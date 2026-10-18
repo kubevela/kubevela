@@ -83,11 +83,11 @@ var _ = Describe("helm releases follow the definition confinement rules", func()
 		DeferCleanup(func() { p.actionConfigFactory, p.kubeClientFactory = saveConfig, saveClient })
 		releaseNamespaces = nil
 		cfg = fakeActionConfig()
-		p.actionConfigFactory = func(ns string) (*action.Configuration, error) {
+		p.actionConfigFactory = func(_ context.Context, ns string) (*action.Configuration, error) {
 			releaseNamespaces = append(releaseNamespaces, ns)
 			return cfg, nil
 		}
-		p.kubeClientFactory = func() (kubernetes.Interface, error) { return clientsetfake.NewSimpleClientset(), nil }
+		p.kubeClientFactory = func(context.Context) (kubernetes.Interface, error) { return clientsetfake.NewSimpleClientset(), nil }
 	})
 
 	// chartWith caches a chart holding templates under a fresh name.

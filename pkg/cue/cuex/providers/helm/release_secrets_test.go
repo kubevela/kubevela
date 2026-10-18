@@ -40,7 +40,7 @@ func providerWithFakeClientset(seed ...*corev1.Secret) (*Provider, *clientsetfak
 	}
 	cs := clientsetfake.NewSimpleClientset(objs...)
 	p := NewProviderWithConfig(nil)
-	p.kubeClientFactory = func() (kubernetes.Interface, error) { return cs, nil }
+	p.kubeClientFactory = func(context.Context) (kubernetes.Interface, error) { return cs, nil }
 	return p, cs
 }
 
@@ -71,13 +71,13 @@ var _ = Describe("release_secrets", func() {
 				},
 			}
 			p, _ := providerWithFakeClientset(owned1, owned2, external)
-			names := p.listReleaseSecretNames(ns, "r")
+			names := p.listReleaseSecretNames(context.Background(), ns, "r")
 			Expect(names).To(ConsistOf("sh.helm.release.v1.r.v1", "sh.helm.release.v1.r.v2"))
 		})
 
 		It("returns empty when no matching helm secrets exist", func() {
 			p, _ := providerWithFakeClientset()
-			Expect(p.listReleaseSecretNames("default", "missing")).To(BeEmpty())
+			Expect(p.listReleaseSecretNames(context.Background(), "default", "missing")).To(BeEmpty())
 		})
 	})
 
@@ -94,7 +94,7 @@ var _ = Describe("release_secrets", func() {
 			p, cs := providerWithFakeClientset(external)
 			velaCtx := &ContextParams{AppName: "app", AppNamespace: ns, Name: "comp"}
 
-			p.labelReleaseSecrets(ns, "r", velaCtx)
+			p.labelReleaseSecrets(context.Background(), ns, "r", velaCtx)
 
 			patched, err := cs.CoreV1().Secrets(ns).Get(GinkgoT().Context(), "sh.helm.release.v1.r.v1", metav1.GetOptions{})
 			Expect(err).ShouldNot(HaveOccurred())
@@ -119,7 +119,7 @@ var _ = Describe("release_secrets", func() {
 			p.ownerAppExists = func(context.Context, string, string) (bool, error) { return false, nil }
 			velaCtx := &ContextParams{AppName: "new-app", AppNamespace: ns, Name: "comp"}
 
-			p.labelReleaseSecrets(ns, "r", velaCtx)
+			p.labelReleaseSecrets(context.Background(), ns, "r", velaCtx)
 
 			got, err := cs.CoreV1().Secrets(ns).Get(GinkgoT().Context(), "sh.helm.release.v1.r.v1", metav1.GetOptions{})
 			Expect(err).ShouldNot(HaveOccurred())
@@ -140,7 +140,7 @@ var _ = Describe("release_secrets", func() {
 				},
 			}
 			p, cs := providerWithFakeClientset(owned)
-			p.labelReleaseSecrets(ns, "r", &ContextParams{AppName: "app", AppNamespace: ns, Name: "comp"})
+			p.labelReleaseSecrets(context.Background(), ns, "r", &ContextParams{AppName: "app", AppNamespace: ns, Name: "comp"})
 
 			for _, a := range cs.Actions() {
 				Expect(a.GetVerb()).To(Equal("list"), "nothing but the list")
@@ -156,7 +156,7 @@ var _ = Describe("release_secrets", func() {
 			}}
 			p, cs := providerWithFakeClientset(theirs)
 			p.ownerAppExists = func(context.Context, string, string) (bool, error) { return true, nil }
-			p.labelReleaseSecrets(ns, "r", &ContextParams{AppName: "app", AppNamespace: ns, Name: "comp"})
+			p.labelReleaseSecrets(context.Background(), ns, "r", &ContextParams{AppName: "app", AppNamespace: ns, Name: "comp"})
 
 			got, err := cs.CoreV1().Secrets(ns).Get(GinkgoT().Context(), theirs.Name, metav1.GetOptions{})
 			Expect(err).ShouldNot(HaveOccurred())
@@ -165,7 +165,7 @@ var _ = Describe("release_secrets", func() {
 
 		It("is a no-op for nil context", func() {
 			p, _ := providerWithFakeClientset()
-			Expect(func() { p.labelReleaseSecrets("default", "r", nil) }).ToNot(Panic())
+			Expect(func() { p.labelReleaseSecrets(context.Background(), "default", "r", nil) }).ToNot(Panic())
 		})
 	})
 
@@ -191,7 +191,7 @@ var _ = Describe("release_secrets", func() {
 				},
 			}
 			p, cs := providerWithFakeClientset(target1, target2, unrelated)
-			Expect(p.deleteReleaseSecretsDirect(ns, "r", nil)).To(Succeed())
+			Expect(p.deleteReleaseSecretsDirect(context.Background(), ns, "r", nil)).To(Succeed())
 
 			remaining, err := cs.CoreV1().Secrets(ns).List(GinkgoT().Context(), metav1.ListOptions{})
 			Expect(err).ShouldNot(HaveOccurred())
@@ -213,13 +213,13 @@ var _ = Describe("release_secrets", func() {
 
 			p, cs := providerWithFakeClientset(theirs.DeepCopy())
 			p.ownerAppExists = func(context.Context, string, string) (bool, error) { return true, nil }
-			Expect(p.deleteReleaseSecretsDirect(ns, "r", velaCtx)).To(MatchError(ContainSubstring("belongs to Application rel-ns/other")))
+			Expect(p.deleteReleaseSecretsDirect(context.Background(), ns, "r", velaCtx)).To(MatchError(ContainSubstring("belongs to Application rel-ns/other")))
 			_, err := cs.CoreV1().Secrets(ns).Get(GinkgoT().Context(), theirs.Name, metav1.GetOptions{})
 			Expect(err).ShouldNot(HaveOccurred(), "left in place")
 
 			p, cs = providerWithFakeClientset(theirs.DeepCopy())
 			p.ownerAppExists = func(context.Context, string, string) (bool, error) { return false, nil }
-			Expect(p.deleteReleaseSecretsDirect(ns, "r", velaCtx)).To(Succeed())
+			Expect(p.deleteReleaseSecretsDirect(context.Background(), ns, "r", velaCtx)).To(Succeed())
 			remaining, err := cs.CoreV1().Secrets(ns).List(GinkgoT().Context(), metav1.ListOptions{})
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(remaining.Items).To(BeEmpty())
@@ -233,7 +233,7 @@ var _ = Describe("release_secrets", func() {
 			}}
 			p, cs := providerWithFakeClientset(partial)
 			p.ownerAppExists = func(context.Context, string, string) (bool, error) { return true, nil }
-			err := p.deleteReleaseSecretsDirect(ns, "r", &ContextParams{AppName: "app", AppNamespace: ns, Name: "comp"})
+			err := p.deleteReleaseSecretsDirect(context.Background(), ns, "r", &ContextParams{AppName: "app", AppNamespace: ns, Name: "comp"})
 			Expect(err).To(MatchError(ContainSubstring("incomplete ownership labels")))
 			_, err = cs.CoreV1().Secrets(ns).Get(GinkgoT().Context(), partial.Name, metav1.GetOptions{})
 			Expect(err).ShouldNot(HaveOccurred(), "left in place")
@@ -247,7 +247,7 @@ var _ = Describe("release_secrets", func() {
 			cs.PrependReactor("delete", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
 				return true, nil, fmt.Errorf("delete refused")
 			})
-			err := p.deleteReleaseSecretsDirect(ns, "r", &ContextParams{AppName: "app", AppNamespace: ns, Name: "comp"})
+			err := p.deleteReleaseSecretsDirect(context.Background(), ns, "r", &ContextParams{AppName: "app", AppNamespace: ns, Name: "comp"})
 			Expect(err).To(MatchError(ContainSubstring("delete refused")))
 		})
 	})

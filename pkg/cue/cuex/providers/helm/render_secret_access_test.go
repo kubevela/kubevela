@@ -125,8 +125,8 @@ var _ = Describe("Render reads Secrets as the Application's user may", func() {
 		saveConfig, saveClient := p.actionConfigFactory, p.kubeClientFactory
 		relCfg = fakeActionConfig()
 		cs := clientsetfake.NewSimpleClientset()
-		p.actionConfigFactory = func(string) (*action.Configuration, error) { return relCfg, nil }
-		p.kubeClientFactory = func() (kubernetes.Interface, error) { return cs, nil }
+		p.actionConfigFactory = func(context.Context, string) (*action.Configuration, error) { return relCfg, nil }
+		p.kubeClientFactory = func(context.Context) (kubernetes.Interface, error) { return cs, nil }
 		p.cache.Put("repo/"+sourceCacheID("values-chart")+"/1.0.0", createChartArchive(&chart.Chart{
 			Metadata:  &chart.Metadata{Name: "values-chart", Version: "1.0.0", APIVersion: chart.APIVersionV2},
 			Templates: []*chart.File{{Name: "templates/cm.yaml", Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-cm\n")}},

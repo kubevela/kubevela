@@ -23,7 +23,6 @@ import (
 	"fmt"
 
 	"github.com/pkg/errors"
-	"helm.sh/helm/v3/pkg/action"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/klog/v2"
@@ -37,11 +36,11 @@ import (
 // Strategy: always delete the secrets directly via the Kubernetes API first,
 // since corrupted secrets cannot be reliably handled by Helm's own storage
 // driver or uninstall action.
-func (p *Provider) cleanOrphanedReleaseSecrets(_ *action.Configuration, releaseName, releaseNamespace string, velaCtx *ContextParams) error {
+func (p *Provider) cleanOrphanedReleaseSecrets(ctx context.Context, releaseName, releaseNamespace string, velaCtx *ContextParams) error {
 	// Primary approach: delete secrets directly via Kubernetes API.
 	// This is the most reliable method for corrupted secrets.
 	klog.Infof("Helm provider [%s]: Cleaning up release secrets for %s in namespace %s via direct deletion", velaContextStr(velaCtx), releaseName, releaseNamespace)
-	if err := p.deleteReleaseSecretsDirect(releaseNamespace, releaseName, velaCtx); err != nil {
+	if err := p.deleteReleaseSecretsDirect(ctx, releaseNamespace, releaseName, velaCtx); err != nil {
 		return fmt.Errorf("failed to clean release secrets for %s: %w", releaseName, err)
 	}
 	return nil
@@ -50,8 +49,8 @@ func (p *Provider) cleanOrphanedReleaseSecrets(_ *action.Configuration, releaseN
 // listReleaseSecretNames returns the names of all Helm release secrets for the
 // given release. Used to track all revision secrets in the ResourceTracker so
 // GC cleans them all up on Application deletion.
-func (p *Provider) listReleaseSecretNames(namespace, releaseName string) []string {
-	clientset, err := p.kubeClientFactory()
+func (p *Provider) listReleaseSecretNames(ctx context.Context, namespace, releaseName string) []string {
+	clientset, err := p.kubeClientFactory(ctx)
 	if err != nil {
 		klog.V(4).Infof("Helm provider: Failed to build kubernetes client for listing secrets: %v", err)
 		return nil
@@ -81,11 +80,11 @@ func (p *Provider) listReleaseSecretNames(namespace, releaseName string) []strin
 // labelReleaseSecrets labels every Secret of a release as owned by this component, replacing
 // a departed owner's labels. Called during adoption so that listReleaseSecretNames picks them
 // up for GC tracking and the resource keeper accepts them.
-func (p *Provider) labelReleaseSecrets(namespace, releaseName string, velaCtx *ContextParams) {
+func (p *Provider) labelReleaseSecrets(ctx context.Context, namespace, releaseName string, velaCtx *ContextParams) {
 	if velaCtx == nil {
 		return
 	}
-	clientset, err := p.kubeClientFactory()
+	clientset, err := p.kubeClientFactory(ctx)
 	if err != nil {
 		klog.V(4).Infof("Helm provider [%s]: Failed to build kubernetes client for labeling release secrets: %v", velaContextStr(velaCtx), err)
 		return
@@ -126,8 +125,8 @@ func (p *Provider) labelReleaseSecrets(namespace, releaseName string, velaCtx *C
 // deleteReleaseSecretsDirect uses the Kubernetes API directly to delete Helm
 // release secrets. This is the last-resort cleanup for secrets that are too
 // corrupted for Helm's own storage driver or uninstall action to handle.
-func (p *Provider) deleteReleaseSecretsDirect(namespace, releaseName string, velaCtx *ContextParams) error {
-	clientset, err := p.kubeClientFactory()
+func (p *Provider) deleteReleaseSecretsDirect(ctx context.Context, namespace, releaseName string, velaCtx *ContextParams) error {
+	clientset, err := p.kubeClientFactory(ctx)
 	if err != nil {
 		return err
 	}

@@ -31,6 +31,8 @@ import (
 	"helm.sh/helm/v3/pkg/kube"
 	kubefake "helm.sh/helm/v3/pkg/kube/fake"
 	"helm.sh/helm/v3/pkg/storage/driver"
+
+	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 )
 
 // waitingKube is Helm's printing fake whose readiness wait lasts until block is closed and then
@@ -138,7 +140,7 @@ var _ = Describe("helm operation slots while Helm waits", func() {
 
 		short, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
-		_, err := p.releaseLocks.acquire(short, "team-a/rel")
+		_, err := p.releaseLocks.acquire(short, releaseCacheKey(pkgmulticluster.Local, "team-a", "rel"))
 		Expect(err).To(HaveOccurred(), "another operation could start on a release that is waiting")
 
 		release()

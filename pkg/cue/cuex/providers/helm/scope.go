@@ -81,7 +81,7 @@ func checkReleaseScope(ctx context.Context, releaseName, releaseNamespace string
 		return nil
 	}
 	if err := renderscope.CheckWrite(ctx, renderscope.Target{
-		Namespace: releaseNamespace, Name: releaseName, GroupKind: releaseGroupKind, Namespaced: true,
+		Cluster: clusterFrom(ctx), Namespace: releaseNamespace, Name: releaseName, GroupKind: releaseGroupKind, Namespaced: true,
 	}); err != nil {
 		return err
 	}
@@ -150,7 +150,7 @@ func (r *scopePostRenderer) Run(renderedManifests *bytes.Buffer) (*bytes.Buffer,
 			return nil, err
 		}
 		for _, item := range items {
-			t := renderscope.TargetOf(cli, "", item)
+			t := renderscope.TargetOf(cli, clusterFrom(r.ctx), item)
 			if t.Namespaced && t.Namespace == "" {
 				t.Namespace = r.releaseNamespace // as Helm installs it
 			}

@@ -151,7 +151,7 @@ spec:
 			// May return a KubeVersion (if cluster available) or nil (if not)
 			// Either way, it should not panic
 			Expect(func() {
-				_ = p.getKubeVersion()
+				_ = p.getKubeVersion(context.Background())
 			}).ToNot(Panic())
 		})
 	})

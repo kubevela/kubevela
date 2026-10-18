@@ -179,10 +179,9 @@ func (a *releaseAdmission) check(docs ...string) error {
 		return nil
 	}
 	if a.tenant != nil {
-		// Helm installs only on the hub cluster on this release line.
 		cli := singleton.KubeClient.Get()
 		for _, u := range objs {
-			t := renderscope.TargetOf(cli, "", u)
+			t := renderscope.TargetOf(cli, clusterFrom(a.tenant), u)
 			if t.Namespaced && t.Namespace == "" {
 				t.Namespace = a.releaseNamespace // as Helm installs it
 			}
@@ -329,9 +328,7 @@ func namespaceCreationAdmitted(namespace string) bool {
 // confineLookups reports whether a chart's template-time reads (lookup) must keep to the
 // Application's namespace: under namespace confinement, whoever the render acts as. Both flags
 // are platform rules, not grants a user's own rights can widen, as ref-objects reads also keep
-// to the namespace under --ref-objects-available-scope=namespace. (Helm's client is not
-// impersonated on this branch, so a named user's lookup would otherwise read with the
-// controller's rights.)
+// to the namespace under --ref-objects-available-scope=namespace.
 func confineLookups() bool {
 	return !resourcekeeper.AllowCrossNamespaceResource || component.RefObjectsAvailableScope == component.RefObjectsAvailableScopeNamespace
 }

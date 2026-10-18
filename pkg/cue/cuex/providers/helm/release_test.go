@@ -83,9 +83,9 @@ func fakeActionConfig() *action.Configuration {
 // fake action.Configuration + clientset.
 func installProviderWithFake(cfg *action.Configuration) *Provider {
 	p := NewProviderWithConfig(nil)
-	p.actionConfigFactory = func(string) (*action.Configuration, error) { return cfg, nil }
+	p.actionConfigFactory = func(context.Context, string) (*action.Configuration, error) { return cfg, nil }
 	cs := clientsetfake.NewSimpleClientset()
-	p.kubeClientFactory = func() (kubernetes.Interface, error) { return cs, nil }
+	p.kubeClientFactory = func(context.Context) (kubernetes.Interface, error) { return cs, nil }
 	return p
 }
 
@@ -369,7 +369,7 @@ var _ = Describe("release", func() {
 				Config: map[string]interface{}{"owner": app},
 				Labels: labels,
 			})).To(Succeed())
-			cs, err := p.kubeClientFactory()
+			cs, err := p.kubeClientFactory(context.Background())
 			Expect(err).ShouldNot(HaveOccurred())
 			secretLabels := map[string]string{"owner": "helm", "name": relName}
 			for k, v := range labels {
@@ -426,7 +426,7 @@ var _ = Describe("release", func() {
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(version).To(Equal(2))
 
-			cs, _ := p.kubeClientFactory()
+			cs, _ := p.kubeClientFactory(context.Background())
 			s, err := cs.CoreV1().Secrets(relNS).Get(context.Background(), "sh.helm.release.v1."+relName+".v1", metav1.GetOptions{})
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(s.Labels).To(HaveKeyWithValue("app.oam.dev/namespace", relNS))
