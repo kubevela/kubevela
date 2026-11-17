@@ -205,7 +205,7 @@ jobs:
           reaction: "true"
           reaction-type: "eyes"
           allow-edits: "false"
-          permission-level: read
+          permission-level: write
       - name: Handle Command
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
