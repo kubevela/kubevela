@@ -24,6 +24,8 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
@@ -108,6 +110,15 @@ var _ = Describe("The Config CRD's templateRef rule", Label("core-config"), func
 		patched = noRef.DeepCopy()
 		patched.Spec.TemplateRef = &configv1alpha1.ConfigTemplateReference{Name: "ct-a", Namespace: namespace}
 		refused(k8sClient.Patch(ctx, patched, client.MergeFrom(noRef)))
+
+		By("adding it to a Config whose stored object has no spec at all")
+		bare := &unstructured.Unstructured{}
+		bare.SetGroupVersionKind(configv1alpha1.SchemeGroupVersion.WithKind("Config"))
+		bare.SetName("no-spec")
+		bare.SetNamespace(namespace)
+		Expect(k8sClient.Create(ctx, bare)).Should(Succeed())
+		addRef := []byte(`{"spec":{"templateRef":{"name":"ct-a","namespace":"` + namespace + `"}}}`)
+		refused(k8sClient.Patch(ctx, bare, client.RawPatch(types.MergePatchType, addRef)))
 
 		By("an update that leaves templateRef as it is")
 		patched = withRef.DeepCopy()

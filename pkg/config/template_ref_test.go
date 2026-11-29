@@ -18,6 +18,7 @@ package config
 
 import (
 	"os"
+	"regexp"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,11 +26,20 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// The Config CRD carries the rule as generated from the marker on ConfigSpec; the chart is what
-// users apply, so a change to the marker that is not regenerated, or a hand edit of the chart,
-// shows here.
+const (
+	configAPITypesFile = "../../apis/config.oam.dev/v1alpha1/config_types.go"
+	configCRDChartFile = "../../charts/vela-core/crds/config.oam.dev_configs.yaml"
+)
+
+// markerRule reads the CEL rule markers of the Config API types. controller-gen copies them
+// into the chart CRD, so the two have to agree for the shipped rule to be the reviewed one.
+var markerRule = regexp.MustCompile(`\+kubebuilder:validation:XValidation:rule="([^"]+)",message="([^"]+)"`)
+
+// The Config CRD carries the rule as generated from the marker on the Config type; the chart is
+// what users apply, so a marker change that was not regenerated into the chart, or a hand edit of
+// the chart, shows here.
 func TestTemplateRefRuleIsInTheConfigCRD(t *testing.T) {
-	data, err := os.ReadFile("../../charts/vela-core/crds/config.oam.dev_configs.yaml")
+	data, err := os.ReadFile(configCRDChartFile)
 	require.NoError(t, err)
 
 	var crd apiextensionsv1.CustomResourceDefinition
@@ -37,10 +47,22 @@ func TestTemplateRefRuleIsInTheConfigCRD(t *testing.T) {
 	require.Len(t, crd.Spec.Versions, 1)
 	require.NotNil(t, crd.Spec.Versions[0].Schema)
 
-	spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
-	require.Len(t, spec.XValidations, 1)
-	require.Equal(t,
-		"has(self.templateRef) == has(oldSelf.templateRef) && (!has(self.templateRef) || self.templateRef == oldSelf.templateRef)",
-		spec.XValidations[0].Rule)
-	require.Equal(t, TemplateRefImmutableMessage, spec.XValidations[0].Message)
+	// The rule is on the object, not on spec: a transition rule on an optional field is skipped
+	// when an update sets or unsets that field, so on spec it would miss a Config stored without
+	// spec gaining a spec.templateRef.
+	root := crd.Spec.Versions[0].Schema.OpenAPIV3Schema
+	require.Len(t, root.XValidations, 1)
+	require.Empty(t, root.Properties["spec"].XValidations,
+		"a rule on spec is skipped when an update sets or unsets spec")
+
+	src, err := os.ReadFile(configAPITypesFile)
+	require.NoError(t, err)
+	markers := markerRule.FindAllStringSubmatch(string(src), -1)
+	require.Len(t, markers, 1, "expected exactly one CEL rule marker in the Config API types")
+
+	require.Equal(t, markers[0][1], root.XValidations[0].Rule,
+		"the chart CRD rule is stale: run `make manifests` after changing the marker")
+	require.Equal(t, markers[0][2], root.XValidations[0].Message,
+		"the chart CRD message is stale: run `make manifests` after changing the marker")
+	require.Equal(t, TemplateRefImmutableMessage, root.XValidations[0].Message)
 }
