@@ -59,7 +59,7 @@ template: {
 	if f := byName["ports"]; f.Type != "list" || len(f.Fields) != 1 || f.Fields[0].Usage != "The port" {
 		t.Errorf("ports: %+v", f)
 	}
-	if got := displayType(byName["labels"].Type); got != "map of string to string" {
+	if got := displayType(byName["labels"].Type); got != "map[string]string" {
 		t.Errorf("labels: %s", got)
 	}
 	if f := byName["check"]; f.Type != "one of" || len(f.Alternatives) != 2 {
@@ -69,14 +69,47 @@ template: {
 
 func TestDisplayType(t *testing.T) {
 	for src, want := range map[string]string{
-		`"a" | "b"`:   "a or b",
-		`[...string]`: "list of string",
-		`{...}`:       "object",
-		`int`:         "int",
+		`"a" | "b"`:       "a or b",
+		`[...string]`:     "[]string",
+		`{...}`:           "object",
+		`int`:             "int",
+		`int & >=0`:       "int",
+		`_`:               "any",
+		`{[string]: int}`: "map[string]int",
 	} {
 		if got := displayType(src); got != want {
 			t.Errorf("%s: got %q, want %q", src, got, want)
 		}
+	}
+}
+
+// Fields are listed as the addon catalog lists them: hidden ones left out, a default stated in the usage moved to
+// the default tag, immutable ones locked.
+func TestFieldMarkers(t *testing.T) {
+	d, err := readDefinition([]byte(`
+"x": {type: "trait", attributes: {}}
+template: parameter: {
+	// +usage=The image to run
+	// +immutable
+	image: string
+	// +ignore
+	internal?: bool
+	// +usage=Replicas to run. Default: 1
+	replicas?: int
+}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Params) != 2 || d.Params[0].Name != "image" || !d.Params[0].Immutable {
+		t.Fatalf("params: %+v", d.Params)
+	}
+	row := fieldRow(d.Params[1])
+	if !strings.Contains(row, "default <code>1</code>") || !strings.Contains(row, ">Replicas to run.<") {
+		t.Errorf("replicas: %s", row)
+	}
+	if !strings.Contains(fieldRow(d.Params[0]), "addon-param-lock") {
+		t.Errorf("image is not locked")
 	}
 }
 

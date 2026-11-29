@@ -151,7 +151,11 @@ func (r resolver) fields(s *ast.StructLit, depth int) []Field {
 		if err != nil || strings.HasPrefix(name, "#") || strings.HasPrefix(name, "_") {
 			continue
 		}
-		f := Field{Name: name, Optional: field.Constraint == token.OPTION, Usage: usage(field)}
+		hidden, immutable := markers(field)
+		if hidden {
+			continue
+		}
+		f := Field{Name: name, Optional: field.Constraint == token.OPTION, Usage: usage(field), Immutable: immutable}
 		v := field.Value
 		if dv, rest, ok := splitDefault(v); ok {
 			f.Default, v = oneLine(dv), rest
@@ -250,6 +254,9 @@ func listElem(v ast.Expr) ast.Expr {
 }
 
 // displayType is how a page shows a field's type, from its CUE source.
+var basicKinds = map[string]bool{"string": true, "int": true, "number": true, "float": true, "bool": true, "bytes": true,
+	"null": true, "uint": true, "int32": true, "int64": true, "uint32": true, "uint64": true, "float64": true}
+
 func displayType(t string) string {
 	switch t {
 	case "struct", "list", "one of", "":
@@ -262,8 +269,8 @@ func displayType(t string) string {
 	return typeText(e)
 }
 
-// typeText is a field's type as a reader would say it: "a or b" for literal choices, "list of string", "object" for
-// an open struct, else its CUE source.
+// typeText is a field's type as the addon catalog prints it: "a or b" for literal choices, []string, map[string]int,
+// object for a struct, any for top, the kind for a constrained one (int & >=0), else its CUE source.
 func typeText(v ast.Expr) string {
 	alts := disjuncts(v)
 	if len(alts) > 1 {
@@ -283,7 +290,7 @@ func typeText(v ast.Expr) string {
 		if len(x.Elts) == 1 {
 			if f, ok := x.Elts[0].(*ast.Field); ok {
 				if l, ok := f.Label.(*ast.ListLit); ok && len(l.Elts) == 1 {
-					return "map of " + typeText(l.Elts[0]) + " to " + typeText(f.Value)
+					return "map[" + typeText(l.Elts[0]) + "]" + typeText(f.Value)
 				}
 			}
 		}
@@ -291,9 +298,27 @@ func typeText(v ast.Expr) string {
 	case *ast.ListLit:
 		if el := listElem(x); el != nil {
 			if t := typeText(el); t != "" {
-				return "list of " + t
+				return "[]" + t
 			}
-			return "list"
+		}
+		return "list"
+	case *ast.Ident:
+		if x.Name == "_" {
+			return "any"
+		}
+	case *ast.CallExpr:
+		if fn, ok := x.Fun.(*ast.Ident); ok && fn.Name == "close" {
+			return "object"
+		}
+	case *ast.ParenExpr:
+		return typeText(x.X)
+	case *ast.BinaryExpr:
+		if x.Op == token.AND {
+			for _, side := range []ast.Expr{x.X, x.Y} {
+				if id, ok := side.(*ast.Ident); ok && basicKinds[id.Name] {
+					return id.Name
+				}
+			}
 		}
 	}
 	return oneLine(v)

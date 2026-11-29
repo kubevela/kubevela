@@ -51,12 +51,14 @@ type Function struct {
 
 // Field is one field of a function's parameters or results. A struct with fields of its own has Type "struct".
 type Field struct {
-	Name     string  `json:"name"`
-	Type     string  `json:"type"`
-	Default  string  `json:"default,omitempty"`
-	Optional bool    `json:"optional,omitempty"`
-	Usage    string  `json:"usage,omitempty"`
-	Fields   []Field `json:"fields,omitempty"`
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Default  string `json:"default,omitempty"`
+	Optional bool   `json:"optional,omitempty"`
+	Usage    string `json:"usage,omitempty"`
+	// Immutable is a field marked // +immutable: set when the component is first deployed.
+	Immutable bool    `json:"immutable,omitempty"`
+	Fields    []Field `json:"fields,omitempty"`
 	// Alternatives are the shapes a field written as a disjunction of structs may take.
 	Alternatives [][]Field `json:"alternatives,omitempty"`
 }
@@ -589,6 +591,23 @@ func docComment(n ast.Node) string {
 		}
 	}
 	return strings.TrimSpace(strings.Join(lines, " "))
+}
+
+// markers reads a field's // +ignore, // +ui:hidden and // +immutable comments: hidden fields are left off the
+// reference, as VelaUX leaves them off its forms.
+func markers(n ast.Node) (hidden, immutable bool) {
+	for _, cg := range ast.Comments(n) {
+		for _, c := range cg.List {
+			line := strings.TrimSpace(strings.TrimPrefix(c.Text, "//"))
+			switch {
+			case strings.HasPrefix(line, "+ignore"), strings.HasPrefix(line, "+ui:hidden"):
+				hidden = true
+			case strings.HasPrefix(line, "+immutable"):
+				immutable = true
+			}
+		}
+	}
+	return hidden, immutable
 }
 
 // usage is a field's // +usage= comment.

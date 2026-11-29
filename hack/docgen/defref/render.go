@@ -22,7 +22,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"golang.org/x/mod/semver"
@@ -199,35 +201,28 @@ func (w *writer) providerPage(p ProviderPage) error {
 			b.add(w.issueCallout(is.Slug)...)
 		}
 	}
-	described := false
+	b.add("## Index", "")
 	for _, f := range p.Functions {
-		described = described || f.Description != ""
-	}
-	if described {
-		b.add("| Function | What it does |", "| --- | --- |")
-		for _, f := range p.Functions {
-			b.add(fmt.Sprintf("| [`%s`](#%s) | %s |", f.Name, anchor(f.Name), esc(firstSentence(f.Description))))
+		line := fmt.Sprintf("- [`%s`](#%s)", f.Name, anchor(f.Name))
+		if d := firstSentence(f.Description); d != "" {
+			line += ": " + esc(d)
 		}
-	} else {
-		var names []string
-		for _, f := range p.Functions {
-			names = append(names, fmt.Sprintf("[`%s`](#%s)", f.Name, anchor(f.Name)))
-		}
-		b.add(strings.Join(names, " · "))
+		b.add(line)
 	}
 	b.add("")
 	for _, f := range p.Functions {
 		b.add(fmt.Sprintf("## `%s` {#%s}", f.Name, anchor(f.Name)), "")
+		b.add("```cue", signature(f.Name, f.Flat, f.Params, f.Returns), "```", "")
+		if len(f.Ranges) > 1 {
+			b.add("<small>"+rangeLabel(f.Ranges[len(f.Ranges)-1])+"</small>", "")
+		}
 		if f.Extends != "" {
 			b.add(fmt.Sprintf("Built on [`%s`](#%s).", f.Extends, anchor(strings.TrimPrefix(f.Extends, "#"))), "")
-		}
-		if len(f.Ranges) > 1 {
-			b.add("*"+rangeLabel(f.Ranges[len(f.Ranges)-1])+"*", "")
 		}
 		if f.Description != "" {
 			b.add(esc(f.Description), "")
 		}
-		params, returns := "Parameters", "Returns"
+		params := "Parameters"
 		if f.Flat {
 			params = "Fields"
 		}
@@ -236,38 +231,105 @@ func (w *writer) providerPage(p ProviderPage) error {
 			b.add(fieldList(f.Params)...)
 		}
 		if len(f.Returns) > 0 {
-			b.add("**"+returns+"**", "")
+			b.add("**Returns**", "")
 			b.add(fieldList(results(f.Returns))...)
 		}
-		for _, r := range f.Ranges[:len(f.Ranges)-1] {
-			old := f.Older[r.From]
-			b.add("<details>", "<summary>"+rangeLabel(r)+"</summary>", "")
-			b.add(fieldList(append(append([]Field{}, old.Params...), old.Returns...))...)
-			b.add("</details>", "")
-		}
 		for _, ex := range f.Examples {
-			title := ex.Title
-			if title == "" {
-				title = "Example"
+			b.add("**Example**", "")
+			if ex.Title != "" {
+				b.add(esc(ex.Title), "")
 			}
-			b.add("**Example:** "+esc(title), "", "```cue", ex.Source, "```", "")
+			b.add("```cue", ex.Source, "```", "")
 		}
 		if len(f.Sites) > 0 {
-			b.add("**In the shipped definitions**", "")
+			b.add("<details>", "<summary>In the shipped definitions</summary>", "")
 			for _, s := range f.Sites {
-				b.add(fmt.Sprintf("From [%s](%s):", s.Definition, relLink(rel, definitionsDir+"/"+s.Definition+".md")), "", "```cue", strings.TrimSpace(s.Source), "```", "")
+				b.add(fmt.Sprintf("[%s](%s)", s.Definition, relLink(rel, definitionsDir+"/"+s.Definition+".md")), "", "```cue", strings.TrimSpace(s.Source), "```", "")
 			}
+			b.add("</details>", "")
+		}
+		for i := len(f.Ranges) - 2; i >= 0; i-- {
+			r := f.Ranges[i]
+			old := f.Older[r.From]
+			b.add("<details>", "<summary>"+rangeLabel(r)+"</summary>", "")
+			b.add("```cue", signature(f.Name, f.Flat, old.Params, old.Returns), "```", "")
+			b.add("</details>", "")
 		}
 		if len(f.UsedBy) > 0 {
 			var links []string
 			for _, d := range f.UsedBy {
 				links = append(links, fmt.Sprintf("[%s](%s)", d, relLink(rel, definitionsDir+"/"+d+".md")))
 			}
-			b.add("**Used by:** "+strings.Join(links, ", ")+".", "")
+			b.add("**Used by:** "+strings.Join(links, ", "), "")
 		}
 	}
 	return w.write(rel, b.String())
 }
+
+// signature is a provider function's declaration as CUE: its $params and $returns, or its fields when it has
+// neither.
+func signature(name string, flat bool, params, returns []Field) string {
+	var b strings.Builder
+	b.WriteString(name + ": {\n")
+	if flat {
+		writeFields(&b, params, 1)
+	} else {
+		for _, part := range []struct {
+			label  string
+			fields []Field
+		}{{"$params", params}, {"$returns", returns}} {
+			if len(part.fields) == 0 {
+				continue
+			}
+			b.WriteString(indent(1) + part.label + ": {\n")
+			writeFields(&b, part.fields, 2)
+			b.WriteString(indent(1) + "}\n")
+		}
+	}
+	b.WriteString("}")
+	return b.String()
+}
+
+func writeFields(b *strings.Builder, fs []Field, depth int) {
+	for _, f := range fs {
+		label := f.Name
+		if !cueIdent.MatchString(label) {
+			label = strconv.Quote(label)
+		}
+		if f.Optional {
+			label += "?"
+		}
+		b.WriteString(indent(depth) + label + ": ")
+		switch {
+		case len(f.Alternatives) > 0:
+			for i, alt := range f.Alternatives {
+				if i > 0 {
+					b.WriteString(" | ")
+				}
+				b.WriteString("{\n")
+				writeFields(b, alt, depth+1)
+				b.WriteString(indent(depth) + "}")
+			}
+		case len(f.Fields) > 0 && f.Type == "list":
+			b.WriteString("[...{\n")
+			writeFields(b, f.Fields, depth+1)
+			b.WriteString(indent(depth) + "}]")
+		case len(f.Fields) > 0:
+			b.WriteString("{\n")
+			writeFields(b, f.Fields, depth+1)
+			b.WriteString(indent(depth) + "}")
+		case f.Default != "":
+			b.WriteString("*" + f.Default + " | " + f.Type)
+		default:
+			b.WriteString(f.Type)
+		}
+		b.WriteString("\n")
+	}
+}
+
+var cueIdent = regexp.MustCompile(`^[#$_a-zA-Z][$_a-zA-Z0-9]*$`)
+
+func indent(depth int) string { return strings.Repeat("\t", depth) }
 
 // lineAffected is whether an issue touches any patch of this writer's line.
 func (w *writer) lineAffected(is Issue) bool {
@@ -355,16 +417,32 @@ func fieldList(fs []Field) []string {
 			}
 			out = append(out, "</details>", "")
 		case len(f.Fields) > 0:
-			label := fmt.Sprintf("(%d)", len(f.Fields))
+			name := f.Name
 			if f.Type == "list" {
-				label = fmt.Sprintf("list, each with %d fields", len(f.Fields))
+				name += "[]"
 			}
-			out = append(out, "", "<details>", fmt.Sprintf("<summary><code>%s</code> %s%s</summary>", esc(f.Name), label, summaryUsage(f)), "")
+			out = append(out, "", "<details>", fmt.Sprintf("<summary><code>%s</code> (%d)%s</summary>", esc(name), countLeaves(f.Fields), summaryUsage(f)), "")
 			out = append(out, fieldList(f.Fields)...)
 			out = append(out, "</details>", "")
 		}
 	}
 	return append(out, "")
+}
+
+// countLeaves is how many fields a fold holds, counting through nested folds.
+func countLeaves(fs []Field) int {
+	n := 0
+	for _, f := range fs {
+		switch {
+		case len(f.Fields) > 0:
+			n += countLeaves(f.Fields)
+		case len(f.Alternatives) > 0:
+			n++
+		default:
+			n++
+		}
+	}
+	return n
 }
 
 // results marks returned fields optional: a result is filled in, never required of the caller.
@@ -386,18 +464,48 @@ func summaryUsage(f Field) string {
 }
 
 func fieldRow(f Field) string {
-	head := fmt.Sprintf(`<code>%s</code> <span className="addon-param-type">%s</span>`, esc(f.Name), esc(displayType(f.Type)))
-	switch {
-	case f.Default != "":
-		d := strings.Trim(f.Default, `"`)
-		if d == "" {
-			d = f.Default
+	use, def := f.Usage, ""
+	if f.Default != "" {
+		def = strings.Trim(f.Default, `"`)
+		if def == "" {
+			def = f.Default
 		}
-		head += fmt.Sprintf(` <span className="addon-param-default">default <code>%s</code></span>`, esc(d))
-	case !f.Optional:
+	}
+	if m := defaultInUsage.FindStringSubmatchIndex(use); m != nil {
+		if def == "" {
+			def = use[m[2]:m[3]]
+		}
+		use = strings.TrimRight(use[:m[0]], " ")
+	}
+	head := fmt.Sprintf(`<code>%s</code> <span className="addon-param-type">%s</span>`, esc(f.Name), esc(displayType(f.Type)))
+	if def != "" {
+		head += fmt.Sprintf(` <span className="addon-param-default">default <code>%s</code></span>`, esc(def))
+	} else if !f.Optional {
 		head += ` <span className="addon-param-req">required</span>`
 	}
-	return fmt.Sprintf(`<div className="addon-param"><div className="addon-param-head">%s</div><div className="addon-param-desc">%s</div></div>`, head, esc(f.Usage))
+	if f.Immutable {
+		head += lockIcon
+	}
+	return fmt.Sprintf(`<div className="addon-param"><div className="addon-param-head">%s</div><div className="addon-param-desc">%s</div></div>`, head, esc(capitalise(use)))
+}
+
+// defaultInUsage is a default stated in the usage's last sentence; a dot inside it (a version, a host) doesn't end it.
+var defaultInUsage = regexp.MustCompile(`(?i)[,]?\s*(?:Default:|defaults? to)\s*((?:[^.]|\.\S)+?)\.?$`)
+
+// lockIcon marks an immutable field, as the addon catalog's pages do.
+const lockIcon = ` <span className="addon-param-lock" role="img" tabIndex="0" data-tip="Immutable: set it when the component is ` +
+	`first deployed. KubeVela refuses an update that changes it, unless the Application has the annotation ` +
+	`app.oam.dev/force-param-mutations: &quot;true&quot;." aria-label="Immutable"><svg viewBox="0 0 24 24" ` +
+	`width="14" height="14" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2" fill="none" ` +
+	`stroke="currentColor" strokeWidth="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" ` +
+	`stroke="currentColor" strokeWidth="2"/></svg></span>`
+
+func capitalise(s string) string {
+	if s == "" {
+		return s
+	}
+	r := []rune(s)
+	return strings.ToUpper(string(r[0])) + string(r[1:])
 }
 
 // versionPicker is the patch-range dropdown at the top of a definition's page: each range the line shipped, newest
