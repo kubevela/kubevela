@@ -97,7 +97,7 @@ jobs:
       # /assign is handled here, not in issue-commands.json: the commands action
       # also allows anyone whose login is a substring of .github/comment.userlist.
       - name: Handle /assign (maintainers and triagers assign, others get the assignment rule)
-        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
