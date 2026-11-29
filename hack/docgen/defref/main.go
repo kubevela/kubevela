@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -38,14 +39,34 @@ func main() {
 	oldest := flag.String("oldest", "v1.9", "the oldest minor line to cover")
 	draft := flag.String("draft-issues", "", "write known issues drafted from fix commits to this file")
 	workflowDir := flag.String("workflow-repo", "../workflow", "a kubevela/workflow checkout, for the vela/op it pins")
+	kvExamples := flag.String("examples-kubevela", "", "a kubevela working tree to read provider examples from (default: -repo)")
+	wfExamples := flag.String("examples-workflow", "", "a kubevela/workflow working tree to read provider examples from (default: -workflow-repo)")
+	actionsDoc := flag.String("actions-doc", "../kubevela.github.io/versioned_docs/version-v1.9/platform-engineers/workflow/cue-actions.md",
+		"the site's CUE actions page, whose vela/op examples are checked against the patches before 1.10")
 	flag.Parse()
-	if err := run(repo{dir: *dir}, repo{dir: *workflowDir}, *defs, *oldest, *draft); err != nil {
+	if *kvExamples == "" {
+		*kvExamples = *dir
+	}
+	if *wfExamples == "" {
+		*wfExamples = *workflowDir
+	}
+	files, err := exampleFiles(*kvExamples, *wfExamples)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "defref:", err)
+		os.Exit(1)
+	}
+	if md, err := os.ReadFile(*actionsDoc); err == nil { // #nosec G304
+		files[*actionsDoc] = md
+	} else {
+		fmt.Fprintln(os.Stderr, "defref: warning: no examples before 1.10:", err)
+	}
+	if err := run(repo{dir: *dir}, repo{dir: *workflowDir}, *defs, *oldest, *draft, files); err != nil {
 		fmt.Fprintln(os.Stderr, "defref:", err)
 		os.Exit(1)
 	}
 }
 
-func run(r, wf repo, defsDir, oldest, draftFile string) error {
+func run(r, wf repo, defsDir, oldest, draftFile string, exampleSrc map[string][]byte) error {
 	tags, err := r.tags()
 	if err != nil {
 		return err
@@ -76,6 +97,7 @@ func run(r, wf repo, defsDir, oldest, draftFile string) error {
 		}
 		changed, calling := 0, 0
 		usedBy := map[string][]string{} // "<package>.<#Fn>" -> definitions calling it
+		sites := map[string][]CallSite{}
 		packages, unresolved := map[string]int{}, map[string]bool{}
 		ops := map[string]wrappers{}
 		for _, name := range sortedKeys(hashes) {
@@ -100,6 +122,13 @@ func run(r, wf repo, defsDir, oldest, draftFile string) error {
 			if len(us) > 0 {
 				calling++
 			}
+			cs, err := callSites(name, src, ops[latest])
+			if err != nil {
+				return fmt.Errorf("%s at %s: %w", name, latest, err)
+			}
+			for k, v := range cs {
+				sites[k] = append(sites[k], v...)
+			}
 			for _, u := range us {
 				usedBy[u.Package+"."+u.Function] = append(usedBy[u.Package+"."+u.Function], name)
 				packages[u.Package]++
@@ -118,7 +147,7 @@ func run(r, wf repo, defsDir, oldest, draftFile string) error {
 		}
 		fmt.Printf("%s: %d tags, %d definitions, %d changed within the line, %d call providers %v; vela/op's own: %v\n",
 			l.Minor, len(l.Tags), len(hashes), changed, calling, packages, sortedKeys(unresolved))
-		if err := providerLine(r, wf, l, usedBy); err != nil {
+		if err := providerLine(r, wf, l, usedBy, sites, exampleSrc); err != nil {
 			return err
 		}
 	}
@@ -137,15 +166,63 @@ func run(r, wf repo, defsDir, oldest, draftFile string) error {
 
 // providerLine reads the provider functions each tag of a line ships, cuts them into ranges, and reports the
 // functions definitions call that no provider declares.
-func providerLine(r, wf repo, l Line, usedBy map[string][]string) error {
+func providerLine(r, wf repo, l Line, usedBy map[string][]string, sites map[string][]CallSite, exampleSrc map[string][]byte) error {
 	hashes := map[string]map[string]string{} // function -> tag -> hash
 	latest := map[string]Function{}
+	shownAt := map[string]map[string][]string{} // function -> tag -> example files shown
+	failing := map[string][]string{}            // example file -> tags it fails at, where its function exists
+	cache := map[string]error{}
+	reason := map[string]string{} // example file -> why it first failed
 	for _, t := range l.Tags {
-		fns, err := providerFunctions(r, wf, t)
+		ps, err := providerFunctions(r, wf, t)
 		if err != nil {
 			return fmt.Errorf("providers at %s: %w", t, err)
 		}
-		for k, f := range fns {
+		w, err := opIndex(r, wf, t)
+		if err != nil {
+			return fmt.Errorf("vela/op at %s: %w", t, err)
+		}
+		exs, err := examples(exampleSrc, w)
+		if err != nil {
+			return err
+		}
+		for _, ex := range exs {
+			if strings.Contains(ex.File, ".md#") && !ps.Flat {
+				continue
+			}
+			var present []string
+			for _, u := range ex.Calls {
+				if _, ok := ps.Functions[u.Package+"."+u.Function]; ok {
+					present = append(present, u.Package+"."+u.Function)
+				}
+			}
+			if len(present) == 0 {
+				continue
+			}
+			key := ex.File + "@" + sourcesHash(ps, w)
+			cerr, seen := cache[key]
+			if !seen {
+				src := []byte(ex.Source)
+				if cerr = compileExample(src, ps.Sources); cerr == nil {
+					cerr = exampleFits(src, w, ps.Functions)
+				}
+				cache[key] = cerr
+			}
+			if cerr != nil {
+				failing[ex.File] = append(failing[ex.File], t)
+				if reason[ex.File] == "" {
+					reason[ex.File] = strings.Join(strings.Fields(cerr.Error()), " ")
+				}
+				continue
+			}
+			for _, k := range present {
+				if shownAt[k] == nil {
+					shownAt[k] = map[string][]string{}
+				}
+				shownAt[k][t] = append(shownAt[k][t], ex.File)
+			}
+		}
+		for k, f := range ps.Functions {
 			if hashes[k] == nil {
 				hashes[k] = map[string]string{}
 			}
@@ -170,9 +247,93 @@ func providerLine(r, wf repo, l Line, usedBy map[string][]string) error {
 			missing = append(missing, k)
 		}
 	}
+	last := l.Tags[len(l.Tags)-1]
+	withExample, withSites := 0, 0
+	for k := range hashes {
+		if len(shownAt[k][last]) > 0 {
+			withExample++
+		}
+		if len(sites[k]) > 0 {
+			withSites++
+		}
+	}
 	fmt.Printf("%s providers: %d packages, %d functions, %d changed within the line, %d used by a definition; called but not found: %v\n",
 		l.Minor, len(packages), len(hashes), changed, used, missing)
+	fmt.Printf("%s examples: %d of %d functions at %s have one, %d have call sites; %d examples fail somewhere\n",
+		l.Minor, withExample, len(hashes), last, withSites, len(failing))
+	for _, f := range sortedKeys(failing) {
+		fmt.Printf("  %s fails at %s: %s\n", f, rangeText(failing[f]), reason[f])
+	}
 	return nil
+}
+
+// exampleFiles reads the curated examples beside each provider in a kubevela and a workflow working tree.
+func exampleFiles(kvDir, wfDir string) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	for _, pattern := range []string{
+		filepath.Join(kvDir, "pkg", "workflow", "providers", "*", "examples", "*.cue"),
+		filepath.Join(kvDir, "pkg", "cue", "cuex", "providers", "*", "examples", "*.cue"),
+		filepath.Join(wfDir, "pkg", "providers", "*", "examples", "*.cue"),
+	} {
+		files, err := filepath.Glob(pattern)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			b, err := os.ReadFile(f) // #nosec G304
+			if err != nil {
+				return nil, err
+			}
+			out[f] = b
+		}
+	}
+	return out, nil
+}
+
+// examples reads every example, the site's CUE actions page (.md) and the curated .cue files, with a tag's wrappers.
+func examples(files map[string][]byte, w wrappers) ([]Example, error) {
+	var out []Example
+	for _, f := range sortedKeys(files) {
+		if strings.HasSuffix(f, ".md") {
+			exs, err := actionsDocExamples(f, files[f], w)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, exs...)
+			continue
+		}
+		ex, err := readExample(f, files[f], w)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", f, err)
+		}
+		out = append(out, ex)
+	}
+	return out, nil
+}
+
+// sourcesHash identifies a tag's providers and wrappers, so a check against identical ones isn't run twice.
+func sourcesHash(ps *providers, w wrappers) string {
+	h := sha256.New()
+	for _, k := range sortedKeys(ps.Sources) {
+		h.Write([]byte(k))
+		for _, b := range ps.Sources[k] {
+			h.Write(b)
+		}
+	}
+	for _, k := range sortedKeys(w) {
+		for _, f := range sortedKeys(w[k]) {
+			fmt.Fprintf(h, "%s.%s=%v;", k, f, w[k][f])
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+// rangeText shows a list of tags by its first and last, for reports.
+func rangeText(tags []string) string {
+	if len(tags) == 1 {
+		return tags[0]
+	}
+	return fmt.Sprintf("%s ... %s (%d patches)", tags[0], tags[len(tags)-1], len(tags))
 }
 
 // definitionName is "<type>/<name>" for a definition file under dir; test files and anything else are skipped.

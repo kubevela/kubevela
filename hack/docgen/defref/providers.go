@@ -34,13 +34,17 @@ import (
 
 // Function is a provider function a workflow step can call: what it takes and what it gives back.
 type Function struct {
-	Package string  `json:"package"`
-	Name    string  `json:"name"`
-	Do      string  `json:"do,omitempty"`
-	Extends string  `json:"extends,omitempty"`
-	Params  []Field `json:"params,omitempty"`
-	Returns []Field `json:"returns,omitempty"`
-	Hash    string  `json:"hash"`
+	Package string `json:"package"`
+	Name    string `json:"name"`
+	Do      string `json:"do,omitempty"`
+	Extends string `json:"extends,omitempty"`
+	// Description is the comment above the function in its provider file.
+	Description string  `json:"description,omitempty"`
+	Params      []Field `json:"params,omitempty"`
+	Returns     []Field `json:"returns,omitempty"`
+	Hash        string  `json:"hash"`
+	// Flat is the layout before 1.10: parameters and results are the function's own fields, not $params and $returns.
+	Flat bool `json:"-"`
 }
 
 // Field is one field of a function's parameters or results. A struct with fields of its own has Type "struct".
@@ -53,14 +57,23 @@ type Field struct {
 	Fields   []Field `json:"fields,omitempty"`
 }
 
-// providerFunctions lists the provider functions a kubevela tag ships, keyed "<package>.<#Fn>": kubevela's own and
-// those of the workflow version its go.mod pins.
+// providers is what a kubevela tag ships of the providers: each function, keyed "<package>.<#Fn>", and each
+// package's CUE as a definition imports it, for checking examples against.
+type providers struct {
+	Functions map[string]Function
+	Sources   map[string][][]byte
+	// Flat is the layout before 1.10, the one the site's CUE actions page is written for.
+	Flat bool
+}
+
+// providerFunctions reads the providers a kubevela tag ships: kubevela's own and those of the workflow version its
+// go.mod pins.
 //
 // Before 1.10 each provider file is a package in scope inside vela/op by its file name, with its fields flat, and
 // vela/op adds functions of its own. From 1.10 each provider directory is the package vela/<dir>, its functions'
 // parameters under $params and results under $returns; legacy/ holds vela/op's copies of them, and vela/op's own
 // functions are the ones there that no package declares.
-func providerFunctions(kv, wf repo, tag string) (map[string]Function, error) {
+func providerFunctions(kv, wf repo, tag string) (*providers, error) {
 	goMod, err := kv.show(tag, "go.mod")
 	if err != nil {
 		return nil, err
@@ -70,6 +83,10 @@ func providerFunctions(kv, wf repo, tag string) (map[string]Function, error) {
 		return nil, err
 	}
 	out := map[string]Function{}
+	sources := map[string][][]byte{}
+	addSource := func(pkg string, src []byte) {
+		sources[pkg] = append(sources[pkg], src)
+	}
 	add := func(fns []Function, where string) {
 		for _, f := range fns {
 			key := f.Package + "." + f.Name
@@ -96,11 +113,19 @@ func providerFunctions(kv, wf repo, tag string) (map[string]Function, error) {
 				if err != nil {
 					return nil, err
 				}
-				fns, err := providerFile("vela/"+strings.TrimSuffix(path.Base(f), ".cue"), src, true)
+				name := strings.TrimSuffix(path.Base(f), ".cue")
+				fns, err := providerFile("vela/"+name, src, true)
 				if err != nil {
 					return nil, fmt.Errorf("%s at %s: %w", f, s.ref, err)
 				}
 				add(fns, s.ref)
+				// As KubeVela assembles them: each file a struct named for it, inside vela/op, and kube and query
+				// inside vela/ql too.
+				wrapped := []byte(name + ": {\n" + string(src) + "\n}")
+				addSource(opPackage, wrapped)
+				if name == "kube" || name == "query" {
+					addSource(qlPackage, wrapped)
+				}
 			}
 		}
 		for _, s := range []struct {
@@ -120,8 +145,9 @@ func providerFunctions(kv, wf repo, tag string) (map[string]Function, error) {
 				return nil, fmt.Errorf("%s at %s: %w", s.dir, s.ref, err)
 			}
 			add(fns, s.ref)
+			addSource(s.wrapper, src)
 		}
-		return out, nil
+		return &providers{Functions: out, Sources: sources, Flat: true}, nil
 	}
 	for _, s := range []source{{wf, wfRef, "pkg/providers"}, {kv, tag, "pkg/workflow/providers"}, {kv, tag, "pkg/cue/cuex/providers"}} {
 		files, err := s.r.files(s.ref, s.dir)
@@ -131,6 +157,11 @@ func providerFunctions(kv, wf repo, tag string) (map[string]Function, error) {
 		for _, f := range cueFiles(files) {
 			rel := strings.TrimPrefix(f, s.dir+"/")
 			if strings.HasPrefix(rel, "legacy/") {
+				src, err := s.r.show(s.ref, f)
+				if err != nil {
+					return nil, err
+				}
+				addSource(opPackage, src)
 				own, err := legacyOwn(s.r, s.ref, files, f)
 				if err != nil {
 					return nil, err
@@ -154,9 +185,10 @@ func providerFunctions(kv, wf repo, tag string) (map[string]Function, error) {
 				return nil, fmt.Errorf("%s at %s: %w", f, s.ref, err)
 			}
 			add(fns, s.ref)
+			addSource("vela/"+path.Dir(rel), src)
 		}
 	}
-	return out, nil
+	return &providers{Functions: out, Sources: sources}, nil
 }
 
 // cueFiles keeps the CUE files that aren't tests.
@@ -236,6 +268,8 @@ func providerFile(pkg string, src []byte, flat bool) ([]Function, error) {
 		if !ok {
 			continue
 		}
+		fn.Description = docComment(field)
+		fn.Flat = flat
 		if flat || body == nil {
 			fn.Params = fields(bodyOf(field.Value))
 		} else {
@@ -292,6 +326,8 @@ func opOwnFunctions(wrapper string, src []byte) ([]Function, error) {
 		if !ok {
 			continue
 		}
+		fn.Description = docComment(field)
+		fn.Flat = true
 		fn.Params = fields(bodyOf(field.Value))
 		if fn.Hash, err = hashFunction(fn, field.Value); err != nil {
 			return nil, err
@@ -374,6 +410,25 @@ func stringField(s *ast.StructLit, name string) string {
 	return ""
 }
 
+// docComment is the comment block directly above a declaration, without its // markers; +usage= lines and the
+// file's leading "// kube.cue" style name are left out.
+func docComment(n ast.Node) string {
+	var lines []string
+	for _, cg := range ast.Comments(n) {
+		if !cg.Doc {
+			continue
+		}
+		for _, c := range cg.List {
+			t := strings.TrimSpace(strings.TrimPrefix(c.Text, "//"))
+			if strings.HasPrefix(t, "+") || strings.HasSuffix(t, ".cue") {
+				continue
+			}
+			lines = append(lines, t)
+		}
+	}
+	return strings.TrimSpace(strings.Join(lines, " "))
+}
+
 // usage is a field's // +usage= comment.
 func usage(n ast.Node) string {
 	for _, cg := range ast.Comments(n) {
@@ -398,7 +453,7 @@ func oneLine(n ast.Node) string {
 // hashFunction hashes what a function's page shows (its fields and their usage) and its source without comments, so
 // spacing and plain comments don't count as a change.
 func hashFunction(fn Function, n ast.Node) (string, error) {
-	shown, err := json.Marshal([]any{fn.Do, fn.Params, fn.Returns})
+	shown, err := json.Marshal([]any{fn.Do, fn.Description, fn.Params, fn.Returns})
 	if err != nil {
 		return "", err
 	}
