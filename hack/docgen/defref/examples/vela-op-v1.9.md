@@ -110,9 +110,9 @@ import "vela/op"
 
 myLog: op.#Log & {
   data: "my custom log"
-	resources: [{
-		labelsSelector: {"test-key": "test-value"}
-	}]
+  source: resources: [{
+    labelSelector: {"test-key": "test-value"}
+  }]
 }
 ```
 
@@ -159,14 +159,16 @@ Used to save or read user-defined data in the context of workflow.
 **Example**
 
 ```
-put: op.ws.#DoVar & {
+import "vela/op"
+
+put: op.#DoVar & {
   method: "Put"
   path: "foo.score"
   value: 100
 }
 
 // The user can get the data saved above through get.value (100)
-get: op.ws.#DoVar & {
+get: op.#DoVar & {
   method: "Get"
   path: "foo.score"
 }
@@ -223,15 +225,16 @@ Send HTTP request to the specified URL.
 **Example**
 
 ```
-import "vela/op"
+import (
+  "encoding/json"
+  "vela/op"
+)
 
 myRequest: op.#HTTPDo & {
   method: "POST"
   url:    "http://my-url.com"
   request: {
-    body: {
-      "hello": "body"
-    }
+    body: json.Marshal({hello: "body"})
   }
 }
 ```
@@ -363,7 +366,7 @@ myApply: op.#Apply & {
     kind: "Deployment"
     apiVersion: "apps/v1"
     metadata: name: "test-app"
-    spec: { 
+    spec: {
       replicas: 2
       ...
     }
@@ -395,7 +398,7 @@ myApply: op.#ApplyInParallel & {
     kind: "Deployment"
     apiVersion: "apps/v1"
     metadata: name: "test-app"
-    spec: { 
+    spec: {
       replicas: 2
       ...
     }
@@ -403,7 +406,7 @@ myApply: op.#ApplyInParallel & {
     kind: "Deployment"
     apiVersion: "apps/v1"
     metadata: name: "test-app2"
-    spec: { 
+    spec: {
       replicas: 2
       ...
     }
@@ -527,7 +530,7 @@ Delete resources in the Kubernetes cluster.
 ```
 import "vela/op"
 myDelete: op.#Delete & {
-  resource: {
+  value: {
     kind: "Deployment"
     apiVersion: "apps/v1"
     metadata: name: "my-app"
@@ -635,9 +638,7 @@ env: "prod"
 
 app: op.#Steps & {
   if env == "prod" {
-    load: op.#Load & {
-      component: "component-name"
-    }
+    load: op.#Load & {}
     apply: op.#Apply & {
       value: load.value.workload
     }
@@ -647,7 +648,7 @@ app: op.#Steps & {
       url: "http://my-url.com"
     }
   }
-} 
+}
 ```
 
 ## Deprecated Operations
