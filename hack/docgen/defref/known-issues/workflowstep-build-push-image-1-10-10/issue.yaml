@@ -1,0 +1,13 @@
+affected:
+- from: v1.10.0
+  to: v1.10.9
+definition: workflowstep/build-push-image
+description: 'Drafted from the fixing commit: describe what went wrong, and add a
+  repro.cue or confirm the definition''s own source shows it.'
+fixed:
+- v1.10.10
+prs:
+- 7634
+title: '[Backport release-1.10] Fix: default build-push-image to a maintained kaniko
+  image for the eMudhra CA fix (#7634)'
+unverified: true

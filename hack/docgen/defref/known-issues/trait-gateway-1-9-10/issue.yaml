@@ -1,0 +1,12 @@
+affected:
+- from: v1.9.8
+  to: v1.9.9
+definition: trait/gateway
+description: 'Drafted from the fixing commit: describe what went wrong, and add a
+  repro.cue or confirm the definition''s own source shows it.'
+fixed:
+- v1.9.10
+prs:
+- 6477
+title: 'Fix: allow different service and container port (#6477)'
+unverified: true

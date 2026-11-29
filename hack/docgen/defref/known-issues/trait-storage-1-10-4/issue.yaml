@@ -1,0 +1,12 @@
+affected:
+- from: v1.10.0
+  to: v1.10.3
+definition: trait/storage
+description: 'Drafted from the fixing commit: describe what went wrong, and add a
+  repro.cue or confirm the definition''s own source shows it.'
+fixed:
+- v1.10.4
+prs:
+- 6812
+title: 'Fix: Address Wrong `Storage` trait for hostPath volumes #6811 (#6812)'
+unverified: true

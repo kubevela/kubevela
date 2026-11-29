@@ -1,0 +1,12 @@
+affected:
+- from: v1.11.0
+  to: v1.11.1
+definition: workflowstep/vela-cli
+description: 'Drafted from the fixing commit: describe what went wrong, and add a
+  repro.cue or confirm the definition''s own source shows it.'
+fixed:
+- v1.11.2
+prs:
+- 7592
+title: '[Backport release-1.11] Fix: fixes from the v1.12 release testing (#7592)'
+unverified: true

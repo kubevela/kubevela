@@ -1,0 +1,12 @@
+affected:
+- from: v1.9.0
+  to: v1.9.10
+definition: trait/startup-probe
+description: 'Drafted from the fixing commit: describe what went wrong, and add a
+  repro.cue or confirm the definition''s own source shows it.'
+fixed:
+- v1.9.11
+prs:
+- 6472
+title: 'Fix(CUE): fix variable error bug in startup-probe (#6472)'
+unverified: true
