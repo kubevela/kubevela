@@ -46,45 +46,62 @@ const (
 	traitDefAnnotation        = "addon.oam.dev/traitDefinitions"
 	workflowStepDefAnnotation = "addon.oam.dev/workflowStepDefinitions"
 	policyDefAnnotation       = "addon.oam.dev/policyDefinitions"
+	sourceDefAnnotation       = "addon.oam.dev/sourceDefinitions"
 	defKeytemplate            = "addon-%s-%s"
 	compMapKey                = "comp"
 	traitMapKey               = "trait"
 	wfStepMapKey              = "wfStep"
 	policyMapKey              = "policy"
+	sourceMapKey              = "source"
 )
+
+// addonDefKind is one definition kind an addon can ship: the annotation on the
+// addon's Application that lists the names it created, and the key prefix the
+// in-use check matches an Application's types against.
+type addonDefKind struct {
+	kind       string
+	annotation string
+	mapKey     string
+}
+
+// addonDefKinds are the definition kinds an addon can ship.
+var addonDefKinds = []addonDefKind{
+	{kind: v1beta1.ComponentDefinitionKind, annotation: compDefAnnotation, mapKey: compMapKey},
+	{kind: v1beta1.TraitDefinitionKind, annotation: traitDefAnnotation, mapKey: traitMapKey},
+	{kind: v1beta1.WorkflowStepDefinitionKind, annotation: workflowStepDefAnnotation, mapKey: wfStepMapKey},
+	{kind: v1beta1.PolicyDefinitionKind, annotation: policyDefAnnotation, mapKey: policyMapKey},
+	{kind: v1beta1.SourceDefinitionKind, annotation: sourceDefAnnotation, mapKey: sourceMapKey},
+}
+
+// addonDefKindOf returns the addonDefKind for a definition's Kubernetes kind.
+func addonDefKindOf(kind string) (addonDefKind, bool) {
+	for _, k := range addonDefKinds {
+		if k.kind == kind {
+			return k, true
+		}
+	}
+	return addonDefKind{}, false
+}
 
 // parse addon's created x-defs in addon-app's annotation, this will be used to check whether app still using it while disabling.
 func passDefInAppAnnotation(defs []*unstructured.Unstructured, app *v1beta1.Application) error {
-	var comps, traits, workflowSteps, policies []string
+	names := map[string][]string{}
 	for _, def := range defs {
 		if !checkBondComponentExist(*def, *app) {
 			// if the definition binding a component, and the component not exist, skip recording.
 			continue
 		}
-		switch def.GetObjectKind().GroupVersionKind().Kind {
-		case v1beta1.ComponentDefinitionKind:
-			comps = append(comps, def.GetName())
-		case v1beta1.TraitDefinitionKind:
-			traits = append(traits, def.GetName())
-		case v1beta1.WorkflowStepDefinitionKind:
-			workflowSteps = append(workflowSteps, def.GetName())
-		case v1beta1.PolicyDefinitionKind:
-			policies = append(policies, def.GetName())
-		default:
-			return fmt.Errorf("cannot handle definition types %s, name %s", def.GetObjectKind().GroupVersionKind().Kind, def.GetName())
+		kind := def.GetObjectKind().GroupVersionKind().Kind
+		k, ok := addonDefKindOf(kind)
+		if !ok {
+			return fmt.Errorf("cannot handle definition types %s, name %s", kind, def.GetName())
 		}
+		names[k.annotation] = append(names[k.annotation], def.GetName())
 	}
-	if len(comps) != 0 {
-		app.SetAnnotations(util.MergeMapOverrideWithDst(app.GetAnnotations(), map[string]string{compDefAnnotation: strings.Join(comps, ",")}))
-	}
-	if len(traits) != 0 {
-		app.SetAnnotations(util.MergeMapOverrideWithDst(app.GetAnnotations(), map[string]string{traitDefAnnotation: strings.Join(traits, ",")}))
-	}
-	if len(workflowSteps) != 0 {
-		app.SetAnnotations(util.MergeMapOverrideWithDst(app.GetAnnotations(), map[string]string{workflowStepDefAnnotation: strings.Join(workflowSteps, ",")}))
-	}
-	if len(policies) != 0 {
-		app.SetAnnotations(util.MergeMapOverrideWithDst(app.GetAnnotations(), map[string]string{policyDefAnnotation: strings.Join(policies, ",")}))
+	for _, k := range addonDefKinds {
+		if len(names[k.annotation]) != 0 {
+			app.SetAnnotations(util.MergeMapOverrideWithDst(app.GetAnnotations(), map[string]string{k.annotation: strings.Join(names[k.annotation], ",")}))
+		}
 	}
 	return nil
 }
@@ -102,10 +119,7 @@ func checkAddonHasBeenUsed(ctx context.Context, k8sClient client.Client, name st
 
 	createdDefs := make(map[string]bool)
 	for key, defNames := range addonApp.GetAnnotations() {
-		switch key {
-		case compDefAnnotation, traitDefAnnotation, workflowStepDefAnnotation, policyDefAnnotation:
-			merge2DefMap(key, defNames, createdDefs)
-		}
+		merge2DefMap(key, defNames, createdDefs)
 	}
 
 	if len(createdDefs) == 0 {
@@ -148,25 +162,30 @@ CHECKNEXT:
 				}
 			}
 		}
+
+		for _, s := range app.Spec.Sources {
+			if createdDefs[fmt.Sprintf(defKeytemplate, sourceMapKey, s.Type)] {
+				res = append(res, app)
+				continue CHECKNEXT
+			}
+		}
 	}
 	return res, nil
 }
 
 // merge2DefMap will parse annotation in addon's app to 'created x-definition'. Then stroe them in defMap
 func merge2DefMap(defType string, defNames string, defMap map[string]bool) {
-	list := strings.Split(defNames, ",")
-	template := "addon-%s-%s"
-	for _, defName := range list {
-		switch defType {
-		case compDefAnnotation:
-			defMap[fmt.Sprintf(template, compMapKey, defName)] = true
-		case traitDefAnnotation:
-			defMap[fmt.Sprintf(template, traitMapKey, defName)] = true
-		case workflowStepDefAnnotation:
-			defMap[fmt.Sprintf(template, wfStepMapKey, defName)] = true
-		case policyDefAnnotation:
-			defMap[fmt.Sprintf(template, policyMapKey, defName)] = true
+	var mapKey string
+	for _, k := range addonDefKinds {
+		if k.annotation == defType {
+			mapKey = k.mapKey
 		}
+	}
+	if mapKey == "" {
+		return
+	}
+	for _, defName := range strings.Split(defNames, ",") {
+		defMap[fmt.Sprintf(defKeytemplate, mapKey, defName)] = true
 	}
 }
 
@@ -231,19 +250,18 @@ func findLegacyAddonDefs(ctx context.Context, k8sClient client.Client, addonName
 			}
 		}
 	}
-	for _, defObject := range defObjects {
-		switch defObject.GetObjectKind().GroupVersionKind().Kind {
-		case v1beta1.ComponentDefinitionKind:
-			defs[fmt.Sprintf(defKeytemplate, "comp", defObject.GetName())] = true
-		case v1beta1.TraitDefinitionKind:
-			defs[fmt.Sprintf(defKeytemplate, "trait", defObject.GetName())] = true
-		case v1beta1.WorkflowStepDefinitionKind:
-			defs[fmt.Sprintf(defKeytemplate, "wfStep", defObject.GetName())] = true
-		case v1beta1.PolicyDefinitionKind:
+	addonDefsFromObjects(defObjects, defs)
+	return nil
+}
 
+// addonDefsFromObjects records each rendered definition in defs under the key
+// the in-use check matches an Application's types against.
+func addonDefsFromObjects(defObjects []*unstructured.Unstructured, defs map[string]bool) {
+	for _, defObject := range defObjects {
+		if k, ok := addonDefKindOf(defObject.GetObjectKind().GroupVersionKind().Kind); ok {
+			defs[fmt.Sprintf(defKeytemplate, k.mapKey, defObject.GetName())] = true
 		}
 	}
-	return nil
 }
 
 func appsDependsOnAddonErrInfo(apps []v1beta1.Application) string {

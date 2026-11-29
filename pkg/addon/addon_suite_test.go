@@ -474,6 +474,55 @@ var _ = Describe("test enable addon in local dir", func() {
 	})
 })
 
+var _ = Describe("test enable addon with source definitions", func() {
+	sourceNames := []string{"test-cue-source", "test-yaml-source"}
+	cleanUp := func() {
+		app := v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Namespace: "vela-system", Name: "addon-test-source"}}
+		Expect(k8sClient.Delete(ctx, &app)).Should(SatisfyAny(BeNil(), util.NotFoundMatcher{}))
+		for _, name := range sourceNames {
+			def := v1beta1.SourceDefinition{ObjectMeta: metav1.ObjectMeta{Namespace: "vela-system", Name: name}}
+			Expect(k8sClient.Delete(ctx, &def)).Should(SatisfyAny(BeNil(), util.NotFoundMatcher{}))
+		}
+	}
+	BeforeEach(cleanUp)
+	AfterEach(cleanUp)
+
+	It("applies the addon's SourceDefinitions, owned by the addon app, and records them on it", func() {
+		ctx := context.Background()
+		_, err := EnableAddonByLocalDir(ctx, "test-source", "./testdata/test-source", k8sClient, dc, apply.NewAPIApplicator(k8sClient), cfg, nil, false)
+		Expect(err).Should(BeNil())
+
+		app := v1beta1.Application{}
+		Expect(k8sClient.Get(ctx, types2.NamespacedName{Namespace: "vela-system", Name: "addon-test-source"}, &app)).Should(BeNil())
+		Expect(app.GetAnnotations()).Should(HaveKeyWithValue(sourceDefAnnotation, "test-yaml-source,test-cue-source"))
+
+		for _, name := range sourceNames {
+			def := v1beta1.SourceDefinition{}
+			Expect(k8sClient.Get(ctx, types2.NamespacedName{Namespace: "vela-system", Name: name}, &def)).Should(BeNil())
+			owner := metav1.GetControllerOf(&def)
+			Expect(owner).ShouldNot(BeNil())
+			Expect(owner.Kind).Should(Equal(v1beta1.ApplicationKind))
+			Expect(owner.Name).Should(Equal("addon-test-source"))
+		}
+
+		By("refusing an addon whose SourceDefinition another addon owns")
+		r := component.NewLocalReader("./testdata/test-source", "other-addon")
+		metas, err := r.ListAddonMeta()
+		Expect(err).Should(BeNil())
+		meta := metas[r.Name()]
+		uiData, err := GetUIDataFromReader(r, &meta, UIMetaOptions)
+		Expect(err).Should(BeNil())
+		pkg, err := GetInstallPackageFromReader(r, &meta, uiData)
+		Expect(err).Should(BeNil())
+		defs, err := RenderDefinitions(pkg, cfg)
+		Expect(err).Should(BeNil())
+		conflicts, err := checkConflictDefs(ctx, k8sClient, defs, "addon-other-addon")
+		Expect(err).Should(BeNil())
+		Expect(conflicts).Should(HaveKeyWithValue("test-cue-source", ContainSubstring("already exist in test-source")))
+		Expect(conflicts).Should(HaveKeyWithValue("test-yaml-source", ContainSubstring("already exist in test-source")))
+	})
+})
+
 var _ = Describe("test dry-run addon from local dir", func() {
 	BeforeEach(func() {
 		app := v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Namespace: "vela-system", Name: "addon-example"}}
