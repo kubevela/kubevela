@@ -327,7 +327,8 @@ func legacyOwn(r repo, ref string, files []string, legacy string) (map[string]Fu
 	if err != nil {
 		return nil, err
 	}
-	fns, err := providerFile(opPackage, src, false)
+	// The legacy files keep the layout before $params: a function's parameters are its own fields.
+	fns, err := providerFile(opPackage, src, true)
 	if err != nil {
 		return nil, fmt.Errorf("%s at %s: %w", legacy, ref, err)
 	}

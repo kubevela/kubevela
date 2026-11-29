@@ -116,19 +116,33 @@ func opAliases(wrapper string, src []byte) (map[string]Use, error) {
 	return out, nil
 }
 
-// legacyFunctions reads one of the legacy provider files vela/op is assembled from (1.10 on): each #Fn it declares is
-// that provider package's function, reached through vela/op.
+// legacyFunctions reads one of the legacy provider files vela/op is assembled from (1.10 on): each function it
+// declares is that provider package's function, reached through vela/op, and a bare alias (#Load: #LoadComponets)
+// is the function it names. Types (#Placement) are left out.
 func legacyFunctions(pkg string, src []byte) (map[string]Use, error) {
 	f, err := parser.ParseFile(path.Base(pkg)+".cue", src, parser.ParseComments)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]Use{}
+	aliases := map[string]string{}
 	for _, decl := range f.Decls {
-		if field, ok := decl.(*ast.Field); ok {
-			if name, _, _ := ast.LabelName(field.Label); strings.HasPrefix(name, "#") {
-				out[name] = Use{Package: pkg, Function: name, Via: opPackage}
-			}
+		field, ok := decl.(*ast.Field)
+		if !ok {
+			continue
+		}
+		name, _, _ := ast.LabelName(field.Label)
+		if id, ok := field.Value.(*ast.Ident); ok && strings.HasPrefix(id.Name, "#") {
+			aliases[name] = id.Name
+			continue
+		}
+		if _, _, isFn := function(pkg, name, field.Value); isFn {
+			out[name] = Use{Package: pkg, Function: name, Via: opPackage}
+		}
+	}
+	for name, target := range aliases {
+		if u, ok := out[target]; ok {
+			out[name] = u
 		}
 	}
 	return out, nil

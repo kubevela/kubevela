@@ -95,14 +95,24 @@ func TestLegacyFunctions(t *testing.T) {
 #Read: {
 	#do: "read"
 }
+#Placement: {
+	cluster:   string
+	namespace: string
+}
+#LoadComponets: {
+	#do: "load"
+}
+#Load: #LoadComponets
 helper: 1
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]Use{
-		"#Apply": {Package: "vela/kube", Function: "#Apply", Via: "vela/op"},
-		"#Read":  {Package: "vela/kube", Function: "#Read", Via: "vela/op"},
+		"#Apply":         {Package: "vela/kube", Function: "#Apply", Via: "vela/op"},
+		"#Read":          {Package: "vela/kube", Function: "#Read", Via: "vela/op"},
+		"#LoadComponets": {Package: "vela/kube", Function: "#LoadComponets", Via: "vela/op"},
+		"#Load":          {Package: "vela/kube", Function: "#LoadComponets", Via: "vela/op"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("legacyFunctions:\n got %v\nwant %v", got, want)

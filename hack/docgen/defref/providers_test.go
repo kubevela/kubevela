@@ -17,6 +17,8 @@ limitations under the License.
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -214,5 +216,31 @@ func TestProviderFileTypes(t *testing.T) {
 	}
 	if len(fns) != 1 || fns[0].Name != "#DeployCloudResource" {
 		t.Fatalf("want only #DeployCloudResource, got %+v", fns)
+	}
+}
+
+func TestLegacyOwnFlat(t *testing.T) {
+	dir := t.TempDir()
+	legacy := "pkg/providers/legacy/terraform/terraform.cue"
+	if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(legacy)), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	src := "#DeployCloudResource: {\n\t// +usage=The env to deploy to\n\tenv: string\n\tname: string\n\tdeploy: #Apply & {}\n}\n#Apply: {\n\t#do: \"apply\"\n}\n"
+	if err := os.WriteFile(filepath.Join(dir, legacy), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := repo{dir: dir}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"}} {
+		if _, err := r.git(args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := legacyOwn(r, "HEAD", []string{legacy}, legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn := got["#DeployCloudResource"]
+	if !fn.Flat || len(fn.Params) < 2 || fn.Params[0].Name != "env" {
+		t.Fatalf("want the legacy layout's own fields as parameters, got %+v", fn)
 	}
 }
