@@ -1,0 +1,9 @@
+title: vela/terraform doesn't compile
+package: step vela/terraform
+description: |
+  `#LoadTerraformComponents` declares `components: [...#Component]`, and the package declares no `#Component` (in
+  1.9 it was `multicluster.#Component`), so any step importing `vela/terraform` fails to compile. No shipped
+  definition imports it.
+affected:
+- from: v1.10.0
+  to: v1.11.2

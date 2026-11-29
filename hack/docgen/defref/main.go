@@ -29,15 +29,14 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-
-	"sigs.k8s.io/yaml"
 )
 
 func main() {
 	dir := flag.String("repo", ".", "the git repository to read tags from")
 	defs := flag.String("definitions", "vela-templates/definitions/internal", "the definitions directory in that repository, as <type>/<name>.cue")
 	oldest := flag.String("oldest", "v1.9", "the oldest minor line to cover")
-	draft := flag.String("draft-issues", "", "write known issues drafted from fix commits to this file")
+	issuesDir := flag.String("known-issues", "hack/docgen/defref/known-issues", "the known-issues folders, one per issue")
+	draft := flag.Bool("draft-issues", false, "add an unverified folder under -known-issues for each fix commit no folder covers")
 	workflowDir := flag.String("workflow-repo", "../workflow", "a kubevela/workflow checkout, for the vela/op it pins")
 	pkgDir := flag.String("pkg-repo", "../pkg", "a kubevela/pkg checkout, for the template packages it pins")
 	kvExamples := flag.String("examples-kubevela", "", "a kubevela working tree to read provider examples from (default: -repo)")
@@ -89,19 +88,25 @@ func main() {
 	} else {
 		fmt.Fprintln(os.Stderr, "defref: warning: no examples before 1.10:", err)
 	}
-	if err := run(repo{dir: *dir}, repo{dir: *workflowDir}, repo{dir: *pkgDir}, *defs, *oldest, *draft, files); err != nil {
+	if err := run(repo{dir: *dir}, repo{dir: *workflowDir}, repo{dir: *pkgDir}, *defs, *oldest, *issuesDir, *draft, files); err != nil {
 		fmt.Fprintln(os.Stderr, "defref:", err)
 		os.Exit(1)
 	}
 }
 
-func run(r, wf, pk repo, defsDir, oldest, draftFile string, exampleSrc map[string][]byte) error {
+func run(r, wf, pk repo, defsDir, oldest, issuesDir string, draft bool, exampleSrc map[string][]byte) error {
 	tags, err := r.tags()
 	if err != nil {
 		return err
 	}
+	issues, err := readIssues(issuesDir)
+	if err != nil {
+		return err
+	}
 	var drafts []KnownIssue
+	var all []string
 	for _, l := range lines(tags, oldest) {
+		all = append(all, l.Tags...)
 		hashes := map[string]map[string]string{} // definition -> tag -> hash
 		for _, t := range l.Tags {
 			files, err := r.files(t, defsDir)
@@ -181,15 +186,29 @@ func run(r, wf, pk repo, defsDir, oldest, draftFile string, exampleSrc map[strin
 			return err
 		}
 	}
-	if draftFile != "" {
-		out, err := yaml.Marshal(drafts)
+	problems, err := verifyIssues(&tagIndex{kv: r, wf: wf, pk: pk}, defsDir, all, issues)
+	if err != nil {
+		return err
+	}
+	for _, p := range problems {
+		fmt.Fprintln(os.Stderr, p)
+	}
+	unverified := 0
+	for _, is := range issues {
+		if is.Unverified {
+			unverified++
+		}
+	}
+	fmt.Printf("known issues: %d, %d unverified, %d claims that don't hold\n", len(issues), unverified, len(problems))
+	if draft {
+		n, err := draftFolders(issuesDir, drafts, issues)
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(draftFile, out, 0o600); err != nil {
-			return err
-		}
-		fmt.Printf("%d known issues drafted to %s\n", len(drafts), draftFile)
+		fmt.Printf("%d known issues drafted under %s\n", n, issuesDir)
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%d known-issue claims don't hold", len(problems))
 	}
 	return nil
 }

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -67,6 +68,9 @@ type providers struct {
 	Contexts map[string][]string
 	// Flat is the layout before 1.10, the one the site's CUE actions page is written for.
 	Flat bool
+	// Undeclared lists, per package ("<context> vela/<name>"), the definitions its files refer to that none of
+	// them declares: the package doesn't compile.
+	Undeclared map[string][]string
 }
 
 // fnKey identifies a function: its context, its package and its name, e.g. "step vela/kube.#Apply". The context
@@ -101,6 +105,7 @@ func providerFunctions(kv, wf, pk repo, tag string) (*providers, error) {
 	out := map[string]Function{}
 	types := map[string]bool{}
 	dirs := map[string][]string{}
+	undeclared := map[string][]string{}
 	add := func(fns []Function, context, where string) {
 		for _, f := range fns {
 			f.Context = context
@@ -153,7 +158,7 @@ func providerFunctions(kv, wf, pk repo, tag string) (*providers, error) {
 			}
 			add(fns, stepContext, s.ref)
 		}
-		return &providers{Functions: out, Types: types, Contexts: dirs, Flat: true}, nil
+		return &providers{Functions: out, Types: types, Contexts: dirs, Flat: true, Undeclared: undeclared}, nil
 	}
 
 	goMod, err := kv.show(tag, "go.mod")
@@ -233,11 +238,13 @@ func providerFunctions(kv, wf, pk repo, tag string) (*providers, error) {
 			if name == "" {
 				name = path.Base(s.dir)
 			}
+			var srcs [][]byte
 			for _, f := range cues {
 				b, err := s.r.show(s.ref, f)
 				if err != nil {
 					return nil, err
 				}
+				srcs = append(srcs, b)
 				fns, err := providerFile("vela/"+name, b, false)
 				if err != nil {
 					return nil, fmt.Errorf("%s at %s: %w", f, s.ref, err)
@@ -246,6 +253,9 @@ func providerFunctions(kv, wf, pk repo, tag string) (*providers, error) {
 				for _, t := range typeNames(b) {
 					types[fnKey(context, "vela/"+name, t)] = true
 				}
+			}
+			if refs := undeclaredRefs(srcs); len(refs) > 0 {
+				undeclared[context+" vela/"+name] = refs
 			}
 		}
 	}
@@ -269,7 +279,7 @@ func providerFunctions(kv, wf, pk repo, tag string) (*providers, error) {
 			add(fns, stepContext, s.ref)
 		}
 	}
-	return &providers{Functions: out, Types: types, Contexts: dirs}, nil
+	return &providers{Functions: out, Types: types, Contexts: dirs, Undeclared: undeclared}, nil
 }
 
 // typeNames lists the exported definitions a provider file declares that aren't functions: types such as
@@ -614,4 +624,57 @@ func hashFunction(fn Function, n ast.Node) (string, error) {
 	}
 	sum := sha256.Sum256(append(shown, []byte(strings.Join(kept, "\n"))...))
 	return hex.EncodeToString(sum[:8]), nil
+}
+
+// undeclaredRefs lists the definitions (#Name) a package's files refer to without a package qualifier that no file
+// declares at its top level or around the reference.
+func undeclaredRefs(srcs [][]byte) []string {
+	declared := map[string]bool{}
+	var files []*ast.File
+	for _, src := range srcs {
+		f, err := parser.ParseFile("provider.cue", src)
+		if err != nil {
+			continue
+		}
+		files = append(files, f)
+		ast.Walk(f, func(n ast.Node) bool {
+			if field, ok := n.(*ast.Field); ok {
+				if name, _, err := ast.LabelName(field.Label); err == nil && strings.HasPrefix(name, "#") {
+					declared[name] = true
+				}
+			}
+			return true
+		}, nil)
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, f := range files {
+		ast.Walk(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.Field:
+				// The label declares; only the value can refer.
+				ast.Walk(n.Value, func(m ast.Node) bool {
+					if id, ok := m.(*ast.Ident); ok && isRef(id) && !declared[id.Name] && !seen[id.Name] {
+						seen[id.Name] = true
+						out = append(out, id.Name)
+					}
+					_, isSel := m.(*ast.SelectorExpr)
+					if isSel {
+						// pkg.#X is another package's; only its package part is a reference here.
+						return false
+					}
+					return true
+				}, nil)
+				return false
+			}
+			return true
+		}, nil)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// isRef is an identifier naming a definition, such as #Component, as opposed to #do or #provider.
+func isRef(id *ast.Ident) bool {
+	return len(id.Name) > 1 && id.Name[0] == '#' && id.Name[1] >= 'A' && id.Name[1] <= 'Z'
 }
