@@ -39,8 +39,10 @@ func main() {
 	oldest := flag.String("oldest", "v1.9", "the oldest minor line to cover")
 	draft := flag.String("draft-issues", "", "write known issues drafted from fix commits to this file")
 	workflowDir := flag.String("workflow-repo", "../workflow", "a kubevela/workflow checkout, for the vela/op it pins")
+	pkgDir := flag.String("pkg-repo", "../pkg", "a kubevela/pkg checkout, for the template packages it pins")
 	kvExamples := flag.String("examples-kubevela", "", "a kubevela working tree to read provider examples from (default: -repo)")
 	wfExamples := flag.String("examples-workflow", "", "a kubevela/workflow working tree to read provider examples from (default: -workflow-repo)")
+	pkExamples := flag.String("examples-pkg", "", "a kubevela/pkg working tree to read provider examples from (default: -pkg-repo)")
 	actionsDoc := flag.String("actions-doc", "../kubevela.github.io/versioned_docs/version-v1.9/platform-engineers/workflow/cue-actions.md",
 		"the site's CUE actions page, whose vela/op examples are checked against the patches before 1.10")
 	check := flag.Bool("check-examples", false, "only check the curated examples against the two example working trees' HEADs, "+
@@ -52,13 +54,16 @@ func main() {
 	if *wfExamples == "" {
 		*wfExamples = *workflowDir
 	}
-	files, err := exampleFiles(*kvExamples, *wfExamples)
+	if *pkExamples == "" {
+		*pkExamples = *pkgDir
+	}
+	files, err := exampleFiles(map[string]string{"kubevela": *kvExamples, "workflow": *wfExamples, "pkg": *pkExamples})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "defref:", err)
 		os.Exit(1)
 	}
 	if *check {
-		missing, problems, err := checkExamples(repo{dir: *kvExamples}, repo{dir: *wfExamples, pin: "HEAD"}, files)
+		missing, problems, skipped, err := checkExamples(repo{dir: *kvExamples}, repo{dir: *wfExamples, pin: "HEAD"}, repo{dir: *pkExamples, pin: "HEAD"}, files)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "defref:", err)
 			os.Exit(1)
@@ -69,7 +74,11 @@ func main() {
 		if len(missing) > 0 {
 			fmt.Printf("without an example: %s\n", strings.Join(missing, " "))
 		}
-		fmt.Printf("defref -check-examples: %d examples, %d problems, %d functions without one\n", len(files), len(problems), len(missing))
+		if len(skipped) > 0 {
+			fmt.Printf("not registered by KubeVela, so not checked: %s\n", strings.Join(skipped, " "))
+		}
+		fmt.Printf("defref -check-examples: %d examples, %d problems, %d skipped, %d functions without one\n",
+			len(files), len(problems), len(skipped), len(missing))
 		if len(problems) > 0 {
 			os.Exit(1)
 		}
@@ -80,13 +89,13 @@ func main() {
 	} else {
 		fmt.Fprintln(os.Stderr, "defref: warning: no examples before 1.10:", err)
 	}
-	if err := run(repo{dir: *dir}, repo{dir: *workflowDir}, *defs, *oldest, *draft, files); err != nil {
+	if err := run(repo{dir: *dir}, repo{dir: *workflowDir}, repo{dir: *pkgDir}, *defs, *oldest, *draft, files); err != nil {
 		fmt.Fprintln(os.Stderr, "defref:", err)
 		os.Exit(1)
 	}
 }
 
-func run(r, wf repo, defsDir, oldest, draftFile string, exampleSrc map[string][]byte) error {
+func run(r, wf, pk repo, defsDir, oldest, draftFile string, exampleSrc map[string][]byte) error {
 	tags, err := r.tags()
 	if err != nil {
 		return err
@@ -147,10 +156,11 @@ func run(r, wf repo, defsDir, oldest, draftFile string, exampleSrc map[string][]
 				return fmt.Errorf("%s at %s: %w", name, latest, err)
 			}
 			for k, v := range cs {
-				sites[k] = append(sites[k], v...)
+				sites[contextOf(name)+" "+k] = append(sites[contextOf(name)+" "+k], v...)
 			}
 			for _, u := range us {
-				usedBy[u.Package+"."+u.Function] = append(usedBy[u.Package+"."+u.Function], name)
+				k := fnKey(contextOf(name), u.Package, u.Function)
+				usedBy[k] = append(usedBy[k], name)
 				packages[u.Package]++
 				if u.Package == opPackage {
 					unresolved[u.Function] = true
@@ -167,7 +177,7 @@ func run(r, wf repo, defsDir, oldest, draftFile string, exampleSrc map[string][]
 		}
 		fmt.Printf("%s: %d tags, %d definitions, %d changed within the line, %d call providers %v; vela/op's own: %v\n",
 			l.Minor, len(l.Tags), len(hashes), changed, calling, packages, sortedKeys(unresolved))
-		if err := providerLine(r, wf, l, usedBy, sites, exampleSrc); err != nil {
+		if err := providerLine(r, wf, pk, l, usedBy, sites, exampleSrc); err != nil {
 			return err
 		}
 	}
@@ -186,7 +196,7 @@ func run(r, wf repo, defsDir, oldest, draftFile string, exampleSrc map[string][]
 
 // providerLine reads the provider functions each tag of a line ships, cuts them into ranges, and reports the
 // functions definitions call that no provider declares.
-func providerLine(r, wf repo, l Line, usedBy map[string][]string, sites map[string][]CallSite, exampleSrc map[string][]byte) error {
+func providerLine(r, wf, pk repo, l Line, usedBy map[string][]string, sites map[string][]CallSite, exampleSrc map[string][]byte) error {
 	hashes := map[string]map[string]string{} // function -> tag -> hash
 	latest := map[string]Function{}
 	shownAt := map[string]map[string][]string{} // function -> tag -> example files shown
@@ -194,7 +204,7 @@ func providerLine(r, wf repo, l Line, usedBy map[string][]string, sites map[stri
 	cache := map[string]error{}
 	reason := map[string]string{} // example file -> why it first failed
 	for _, t := range l.Tags {
-		ps, err := providerFunctions(r, wf, t)
+		ps, err := providerFunctions(r, wf, pk, t)
 		if err != nil {
 			return fmt.Errorf("providers at %s: %w", t, err)
 		}
@@ -210,36 +220,35 @@ func providerLine(r, wf repo, l Line, usedBy map[string][]string, sites map[stri
 			if strings.Contains(ex.File, ".md#") && !ps.Flat {
 				continue
 			}
-			var present []string
-			for _, u := range ex.Calls {
-				if _, ok := ps.Functions[u.Package+"."+u.Function]; ok {
-					present = append(present, u.Package+"."+u.Function)
+			for _, context := range exampleContexts(ex, ps) {
+				var present []string
+				for _, u := range ex.Calls {
+					if k := fnKey(context, u.Package, u.Function); ps.Functions[k].Name != "" {
+						present = append(present, k)
+					}
 				}
-			}
-			if len(present) == 0 {
-				continue
-			}
-			key := ex.File + "@" + sourcesHash(ps, w)
-			cerr, seen := cache[key]
-			if !seen {
-				src := []byte(ex.Source)
-				if cerr = compileExample(src, ps.Sources); cerr == nil {
-					cerr = exampleFits(src, w, ps.Functions)
+				if len(present) == 0 {
+					continue
 				}
-				cache[key] = cerr
-			}
-			if cerr != nil {
-				failing[ex.File] = append(failing[ex.File], t)
-				if reason[ex.File] == "" {
-					reason[ex.File] = strings.Join(strings.Fields(cerr.Error()), " ")
+				key := ex.File + "@" + context + "@" + functionsHash(ps, w)
+				cerr, seen := cache[key]
+				if !seen {
+					cerr = exampleFits([]byte(ex.Source), context, w, ps.Functions, ps.Types)
+					cache[key] = cerr
 				}
-				continue
-			}
-			for _, k := range present {
-				if shownAt[k] == nil {
-					shownAt[k] = map[string][]string{}
+				if cerr != nil {
+					failing[ex.File] = append(failing[ex.File], t)
+					if reason[ex.File] == "" {
+						reason[ex.File] = strings.Join(strings.Fields(cerr.Error()), " ")
+					}
+					continue
 				}
-				shownAt[k][t] = append(shownAt[k][t], ex.File)
+				for _, k := range present {
+					if shownAt[k] == nil {
+						shownAt[k] = map[string][]string{}
+					}
+					shownAt[k][t] = append(shownAt[k][t], ex.File)
+				}
 			}
 		}
 		for k, f := range ps.Functions {
@@ -287,37 +296,43 @@ func providerLine(r, wf repo, l Line, usedBy map[string][]string, sites map[stri
 	return nil
 }
 
-// checkExamples checks every curated example against the providers at kv's and wf's HEAD: each must compile, fit
-// and call something. It returns the functions with no example and one line per problem.
-func checkExamples(kv, wf repo, files map[string][]byte) (missing, problems []string, err error) {
-	ps, err := providerFunctions(kv, wf, "HEAD")
+// checkExamples checks every curated example against the providers at the three trees' HEADs, in each context that
+// imports the package it sits beside: each must fit and call something. It returns the functions with no example,
+// one line per problem, and the examples beside a package KubeVela doesn't register.
+func checkExamples(kv, wf, pk repo, files map[string][]byte) (missing, problems, skipped []string, err error) {
+	ps, err := providerFunctions(kv, wf, pk, "HEAD")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	w, err := opIndex(kv, wf, "HEAD")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	exs, err := examples(files, w)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	covered := map[string]bool{}
 	for _, ex := range exs {
-		src := []byte(ex.Source)
-		err := compileExample(src, ps.Sources)
-		if err == nil {
-			err = exampleFits(src, w, ps.Functions)
-		}
-		if err == nil && len(ex.Calls) == 0 {
-			err = fmt.Errorf("calls no provider function")
-		}
-		if err != nil {
-			problems = append(problems, ex.File+": "+strings.Join(strings.Fields(err.Error()), " "))
+		cs := exampleContexts(ex, ps)
+		if len(cs) == 0 {
+			// workflow's own packages that KubeVela registers its copy of instead (vela/config): they belong to
+			// standalone vela-workflow's pages.
+			skipped = append(skipped, ex.File)
 			continue
 		}
-		for _, u := range ex.Calls {
-			covered[u.Package+"."+u.Function] = true
+		for _, context := range cs {
+			err := exampleFits([]byte(ex.Source), context, w, ps.Functions, ps.Types)
+			if err == nil && len(ex.Calls) == 0 {
+				err = fmt.Errorf("calls no provider function")
+			}
+			if err != nil {
+				problems = append(problems, ex.File+" ("+context+"): "+strings.Join(strings.Fields(err.Error()), " "))
+				continue
+			}
+			for _, u := range ex.Calls {
+				covered[fnKey(context, u.Package, u.Function)] = true
+			}
 		}
 	}
 	for _, k := range sortedKeys(ps.Functions) {
@@ -326,18 +341,30 @@ func checkExamples(kv, wf repo, files map[string][]byte) (missing, problems []st
 			missing = append(missing, k)
 		}
 	}
-	return missing, problems, nil
+	return missing, problems, skipped, nil
 }
 
-// exampleFiles reads the curated examples beside each provider in a kubevela and a workflow working tree.
-func exampleFiles(kvDir, wfDir string) (map[string][]byte, error) {
+// exampleContexts is where an example is checked: every context that imports the package it sits beside. The
+// site's CUE actions page is for workflow steps.
+func exampleContexts(ex Example, ps *providers) []string {
+	if ex.Dir == "" {
+		return []string{stepContext}
+	}
+	return ps.Contexts[ex.Dir]
+}
+
+// exampleFiles reads the curated examples beside each provider in kubevela's, workflow's and kubevela/pkg's working
+// trees, keyed <repository>:<path from its root>.
+func exampleFiles(trees map[string]string) (map[string][]byte, error) {
 	out := map[string][]byte{}
-	for _, pattern := range []string{
-		filepath.Join(kvDir, "pkg", "workflow", "providers", "*", "examples", "*.cue"),
-		filepath.Join(kvDir, "pkg", "cue", "cuex", "providers", "*", "examples", "*.cue"),
-		filepath.Join(wfDir, "pkg", "providers", "*", "examples", "*.cue"),
+	for _, g := range []struct{ repo, pattern string }{
+		{"kubevela", "pkg/workflow/providers/*/examples/*.cue"},
+		{"kubevela", "pkg/cue/cuex/providers/*/examples/*.cue"},
+		{"workflow", "pkg/providers/*/examples/*.cue"},
+		{"pkg", "cue/cuex/providers/*/examples/*.cue"},
 	} {
-		files, err := filepath.Glob(pattern)
+		repoName, pattern, root := g.repo, g.pattern, trees[g.repo]
+		files, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(pattern)))
 		if err != nil {
 			return nil, err
 		}
@@ -346,7 +373,11 @@ func exampleFiles(kvDir, wfDir string) (map[string][]byte, error) {
 			if err != nil {
 				return nil, err
 			}
-			out[f] = b
+			rel, err := filepath.Rel(root, f)
+			if err != nil {
+				return nil, err
+			}
+			out[repoName+":"+filepath.ToSlash(rel)] = b
 		}
 	}
 	return out, nil
@@ -373,14 +404,11 @@ func examples(files map[string][]byte, w wrappers) ([]Example, error) {
 	return out, nil
 }
 
-// sourcesHash identifies a tag's providers and wrappers, so a check against identical ones isn't run twice.
-func sourcesHash(ps *providers, w wrappers) string {
+// functionsHash identifies a tag's functions and wrappers, so a check against identical ones isn't run twice.
+func functionsHash(ps *providers, w wrappers) string {
 	h := sha256.New()
-	for _, k := range sortedKeys(ps.Sources) {
-		h.Write([]byte(k))
-		for _, b := range ps.Sources[k] {
-			h.Write(b)
-		}
+	for _, k := range sortedKeys(ps.Functions) {
+		fmt.Fprintf(h, "%s=%s;", k, ps.Functions[k].Hash)
 	}
 	for _, k := range sortedKeys(w) {
 		for _, f := range sortedKeys(w[k]) {

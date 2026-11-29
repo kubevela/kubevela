@@ -34,6 +34,7 @@ import (
 
 // Function is a provider function a workflow step can call: what it takes and what it gives back.
 type Function struct {
+	Context string `json:"context"`
 	Package string `json:"package"`
 	Name    string `json:"name"`
 	Do      string `json:"do,omitempty"`
@@ -57,35 +58,53 @@ type Field struct {
 	Fields   []Field `json:"fields,omitempty"`
 }
 
-// providers is what a kubevela tag ships of the providers: each function, keyed "<package>.<#Fn>", and each
-// package's CUE as a definition imports it, for checking examples against.
+// providers is what a kubevela tag ships of the providers: each function, keyed by fnKey.
 type providers struct {
 	Functions map[string]Function
-	Sources   map[string][][]byte
+	// Types are the other exported definitions packages declare (velaconfig's #ObjectRef), keyed by fnKey.
+	Types map[string]bool
+	// Contexts maps a provider directory, from its repository's root, to the contexts that import its package.
+	Contexts map[string][]string
 	// Flat is the layout before 1.10, the one the site's CUE actions page is written for.
 	Flat bool
 }
 
-// providerFunctions reads the providers a kubevela tag ships: kubevela's own and those of the workflow version its
-// go.mod pins.
+// fnKey identifies a function: its context, its package and its name, e.g. "step vela/kube.#Apply". The context
+// matters because one import path can name a different package in a step and in a template.
+func fnKey(context, pkg, name string) string { return context + " " + pkg + "." + name }
+
+// contextOf is the context a definition's template imports packages in: a workflow step's, or a component, trait or
+// policy template's.
+func contextOf(definition string) string {
+	switch {
+	case strings.HasPrefix(definition, "workflowstep/"):
+		return stepContext
+	case strings.HasPrefix(definition, "source/"):
+		return sourceContext
+	}
+	return templateContext
+}
+
+// providerFunctions reads the providers a kubevela tag ships, from the packages it registers, wherever they live:
+// kubevela, the workflow version its go.mod pins, or the kubevela/pkg version it pins.
 //
 // Before 1.10 each provider file is a package in scope inside vela/op by its file name, with its fields flat, and
-// vela/op adds functions of its own. From 1.10 each provider directory is the package vela/<dir>, its functions'
-// parameters under $params and results under $returns; legacy/ holds vela/op's copies of them, and vela/op's own
-// functions are the ones there that no package declares.
-func providerFunctions(kv, wf repo, tag string) (*providers, error) {
+// vela/op and vela/ql add functions of their own; there is only the step context. From 1.10 workflow steps import
+// what pkg/workflow/providers/compiler.go registers, and templates what pkg/cue/cuex/compiler.go builds
+// WorkloadCompiler with; functions take $params and give $returns. vela/op's own functions are the ones its legacy
+// files declare and no package does.
+func providerFunctions(kv, wf, pk repo, tag string) (*providers, error) {
 	wfRef, err := workflowRef(kv, wf, tag)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]Function{}
-	sources := map[string][][]byte{}
-	addSource := func(pkg string, src []byte) {
-		sources[pkg] = append(sources[pkg], src)
-	}
-	add := func(fns []Function, where string) {
+	types := map[string]bool{}
+	dirs := map[string][]string{}
+	add := func(fns []Function, context, where string) {
 		for _, f := range fns {
-			key := f.Package + "." + f.Name
+			f.Context = context
+			key := fnKey(context, f.Package, f.Name)
 			if old, ok := out[key]; ok && old.Hash != f.Hash {
 				fmt.Fprintf(os.Stderr, "defref: warning: %s at %s differs from an earlier copy; keeping the first\n", key, where)
 				continue
@@ -109,19 +128,11 @@ func providerFunctions(kv, wf repo, tag string) (*providers, error) {
 				if err != nil {
 					return nil, err
 				}
-				name := strings.TrimSuffix(path.Base(f), ".cue")
-				fns, err := providerFile("vela/"+name, src, true)
+				fns, err := providerFile("vela/"+strings.TrimSuffix(path.Base(f), ".cue"), src, true)
 				if err != nil {
 					return nil, fmt.Errorf("%s at %s: %w", f, s.ref, err)
 				}
-				add(fns, s.ref)
-				// As KubeVela assembles them: each file a struct named for it, inside vela/op, and kube and query
-				// inside vela/ql too.
-				wrapped := []byte(name + ": {\n" + string(src) + "\n}")
-				addSource(opPackage, wrapped)
-				if name == "kube" || name == "query" {
-					addSource(qlPackage, wrapped)
-				}
+				add(fns, stepContext, s.ref)
 			}
 		}
 		for _, s := range []struct {
@@ -140,51 +151,146 @@ func providerFunctions(kv, wf repo, tag string) (*providers, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s at %s: %w", s.dir, s.ref, err)
 			}
-			add(fns, s.ref)
-			addSource(s.wrapper, src)
+			add(fns, stepContext, s.ref)
 		}
-		return &providers{Functions: out, Sources: sources, Flat: true}, nil
+		return &providers{Functions: out, Types: types, Contexts: dirs, Flat: true}, nil
 	}
-	for _, s := range []source{{wf, wfRef, "pkg/providers"}, {kv, tag, "pkg/workflow/providers"}, {kv, tag, "pkg/cue/cuex/providers"}} {
+
+	goMod, err := kv.show(tag, "go.mod")
+	if err != nil {
+		return nil, err
+	}
+	pkRef, err := pinnedRef(string(goMod), "github.com/kubevela/pkg")
+	if err != nil {
+		return nil, err
+	}
+	resolve := func(importPath string) (source, bool) {
+		for _, m := range []struct {
+			module string
+			s      source
+		}{
+			{"github.com/oam-dev/kubevela/", source{kv, tag, ""}},
+			{"github.com/kubevela/workflow/", source{wf, wfRef, ""}},
+			{"github.com/kubevela/pkg/", source{pk, pkRef, ""}},
+		} {
+			if dir, ok := strings.CutPrefix(importPath, m.module); ok {
+				m.s.dir = dir
+				return m.s, true
+			}
+		}
+		return source{}, false
+	}
+	regs := map[string][]registration{}
+	src, err := kv.show(tag, "pkg/workflow/providers/compiler.go")
+	if err != nil {
+		return nil, err
+	}
+	if regs[stepContext], err = stepRegistrations(src); err != nil {
+		return nil, err
+	}
+	if src, err := kv.show(tag, "pkg/cue/cuex/compiler.go"); err == nil {
+		for context, compiler := range map[string]string{templateContext: "WorkloadCompiler", sourceContext: "SourceCompiler"} {
+			if regs[context], err = compilerRegistrations(src, compiler); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, context := range contexts {
+		for _, reg := range regs[context] {
+			if reg.Name == "op" || reg.Name == "ql" {
+				continue // vela/op and vela/ql: their own functions are read from the legacy files below.
+			}
+			s, ok := resolve(reg.ImportPath)
+			if !ok {
+				return nil, fmt.Errorf("%s registers %s, which isn't in kubevela, workflow or kubevela/pkg", tag, reg.ImportPath)
+			}
+			files, err := s.r.files(s.ref, s.dir)
+			if err != nil {
+				return nil, err
+			}
+			var cues []string
+			var gos [][]byte
+			for _, f := range files {
+				if path.Dir(f) != s.dir || strings.HasSuffix(f, "_test.go") || strings.HasSuffix(f, "_test.cue") {
+					continue
+				}
+				switch path.Ext(f) {
+				case ".cue":
+					cues = append(cues, f)
+				case ".go":
+					b, err := s.r.show(s.ref, f)
+					if err != nil {
+						return nil, err
+					}
+					gos = append(gos, b)
+				}
+			}
+			dirs[s.dir] = append(dirs[s.dir], context)
+			name := reg.Name
+			if name == "" {
+				name = providerName(gos)
+			}
+			if name == "" {
+				name = path.Base(s.dir)
+			}
+			for _, f := range cues {
+				b, err := s.r.show(s.ref, f)
+				if err != nil {
+					return nil, err
+				}
+				fns, err := providerFile("vela/"+name, b, false)
+				if err != nil {
+					return nil, fmt.Errorf("%s at %s: %w", f, s.ref, err)
+				}
+				add(fns, context, s.ref)
+				for _, t := range typeNames(b) {
+					types[fnKey(context, "vela/"+name, t)] = true
+				}
+			}
+		}
+	}
+	for _, s := range []source{{wf, wfRef, "pkg/providers"}, {kv, tag, "pkg/workflow/providers"}} {
 		files, err := s.r.files(s.ref, s.dir)
 		if err != nil {
 			return nil, err
 		}
 		for _, f := range cueFiles(files) {
-			rel := strings.TrimPrefix(f, s.dir+"/")
-			if strings.HasPrefix(rel, "legacy/") {
-				src, err := s.r.show(s.ref, f)
-				if err != nil {
-					return nil, err
-				}
-				addSource(opPackage, src)
-				own, err := legacyOwn(s.r, s.ref, files, f)
-				if err != nil {
-					return nil, err
-				}
-				fns := make([]Function, 0, len(own))
-				for _, k := range sortedKeys(own) {
-					fns = append(fns, own[k])
-				}
-				add(fns, s.ref)
+			if !strings.HasPrefix(f, s.dir+"/legacy/") {
 				continue
 			}
-			if strings.Count(rel, "/") != 1 {
-				continue
-			}
-			src, err := s.r.show(s.ref, f)
+			own, err := legacyOwn(s.r, s.ref, files, f)
 			if err != nil {
 				return nil, err
 			}
-			fns, err := providerFile("vela/"+path.Dir(rel), src, false)
-			if err != nil {
-				return nil, fmt.Errorf("%s at %s: %w", f, s.ref, err)
+			fns := make([]Function, 0, len(own))
+			for _, k := range sortedKeys(own) {
+				fns = append(fns, own[k])
 			}
-			add(fns, s.ref)
-			addSource("vela/"+path.Dir(rel), src)
+			add(fns, stepContext, s.ref)
 		}
 	}
-	return &providers{Functions: out, Sources: sources}, nil
+	return &providers{Functions: out, Types: types, Contexts: dirs}, nil
+}
+
+// typeNames lists the exported definitions a provider file declares that aren't functions: types such as
+// velaconfig's #ObjectRef.
+func typeNames(src []byte) []string {
+	f, err := parser.ParseFile("provider.cue", src)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, decl := range f.Decls {
+		field, ok := decl.(*ast.Field)
+		if !ok {
+			continue
+		}
+		name, _, _ := ast.LabelName(field.Label)
+		if _, _, isFn := function("", name, field.Value); !isFn && len(name) > 1 && name[0] == '#' && name[1] >= 'A' && name[1] <= 'Z' {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // cueFiles keeps the CUE files that aren't tests.

@@ -21,21 +21,16 @@ import (
 	"path"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
-	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/ast"
-	"cuelang.org/go/cue/cuecontext"
 	"cuelang.org/go/cue/format"
 	"cuelang.org/go/cue/parser"
 	"cuelang.org/go/cue/token"
-
-	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
 )
 
 // Example is a curated example of calling provider functions: a CUE file that imports the packages it calls. It is
-// shown on the page of each function it calls, at every patch it compiles against.
+// shown on the page of each function it calls, at every patch it fits (exampleFits).
 type Example struct {
 	// File is where the example comes from, for reports.
 	File string `json:"file"`
@@ -43,6 +38,9 @@ type Example struct {
 	Title  string `json:"title,omitempty"`
 	Source string `json:"source"`
 	Calls  []Use  `json:"calls"`
+	// Dir is the provider directory the example sits beside, from its repository's root; the contexts that import
+	// that package are the ones the example is checked in.
+	Dir string `json:"-"`
 }
 
 // CallSite is a field in a shipped definition that calls a provider function.
@@ -57,6 +55,12 @@ func readExample(file string, src []byte, w wrappers) (Example, error) {
 		return Example{}, err
 	}
 	ex := Example{File: file}
+	// A curated example is named <repository>:<path from its root>; its directory is the one above examples/.
+	if _, rel, ok := strings.Cut(file, ":"); ok {
+		if i := strings.LastIndex(rel, "/examples/"); i >= 0 {
+			ex.Dir = rel[:i]
+		}
+	}
 	lines := strings.Split(strings.TrimSpace(string(src)), "\n")
 	var title []string
 	for len(lines) > 0 && strings.HasPrefix(strings.TrimSpace(lines[0]), "//") {
@@ -70,123 +74,6 @@ func readExample(file string, src []byte, w wrappers) (Example, error) {
 		return Example{}, err
 	}
 	return ex, nil
-}
-
-// compileExample checks an example against the packages a patch ships: each vela/* import is replaced by a struct of
-// that package's CUE, named as the example imports it; the whole must compile and the example's fields validate. The packages' own
-// imports move to the top. A call to a function the package lacks is only incomplete here: exampleFits reports it.
-func compileExample(src []byte, pkgs map[string][][]byte) error {
-	f, err := parser.ParseFile("example.cue", src, parser.ParseComments)
-	if err != nil {
-		return err
-	}
-	var specs []*ast.ImportSpec
-	seen := map[string]bool{}
-	hoist := func(s *ast.ImportSpec) {
-		key := s.Path.Value
-		if s.Name != nil {
-			key = s.Name.Name + " " + key
-		}
-		if !seen[key] {
-			seen[key] = true
-			specs = append(specs, &ast.ImportSpec{Name: s.Name, Path: ast.NewString(mustUnquote(s.Path.Value))})
-		}
-	}
-	var body []ast.Decl
-	var own []string
-	bound := map[string]string{} // import name -> the let it is bound to
-	for _, decl := range f.Decls {
-		imp, ok := decl.(*ast.ImportDecl)
-		if !ok {
-			if field, ok := decl.(*ast.Field); ok {
-				if name, _, err := ast.LabelName(field.Label); err == nil {
-					own = append(own, name)
-				}
-			}
-			body = append(body, decl)
-			continue
-		}
-		for _, spec := range imp.Specs {
-			p := mustUnquote(spec.Path.Value)
-			if !strings.HasPrefix(p, "vela/") {
-				hoist(spec)
-				continue
-			}
-			files, ok := pkgs[p]
-			if !ok {
-				return fmt.Errorf("imports %s, which this patch doesn't have", p)
-			}
-			name := path.Base(p)
-			if spec.Name != nil {
-				name = spec.Name.Name
-			}
-			var elts []ast.Decl
-			for i, src := range files {
-				pf, err := parser.ParseFile(fmt.Sprintf("%s-%d.cue", name, i), src)
-				if err != nil {
-					return fmt.Errorf("%s: %w", p, err)
-				}
-				for _, d := range pf.Decls {
-					switch d := d.(type) {
-					case *ast.ImportDecl:
-						for _, s := range d.Specs {
-							hoist(s)
-						}
-					case *ast.Package:
-					default:
-						elts = append(elts, d)
-					}
-				}
-			}
-			// A let, not a field: only what the example reaches is evaluated, as when the engine imports it. Its name
-			// can't be the import's, which a field inside the package may share (vela/config's $params: config).
-			bound[name] = "__pkg_" + name
-			body = append(body, &ast.LetClause{Ident: ast.NewIdent(bound[name]), Expr: &ast.StructLit{Elts: elts}})
-		}
-	}
-	for _, d := range body {
-		ast.Walk(d, func(n ast.Node) bool {
-			if sel, ok := n.(*ast.SelectorExpr); ok {
-				if x, ok := sel.X.(*ast.Ident); ok && bound[x.Name] != "" {
-					sel.X = ast.NewIdent(bound[x.Name])
-				}
-			}
-			return true
-		}, nil)
-	}
-	out := &ast.File{}
-	if len(specs) > 0 {
-		out.Decls = append(out.Decls, &ast.ImportDecl{Specs: specs})
-	}
-	out.Decls = append(out.Decls, body...)
-	b, err := format.Node(out)
-	if err != nil {
-		return err
-	}
-	// Older packages add lists with +, which the CUE of their day allowed; rewrite it as KubeVela does definitions.
-	up, err := upgrade.Upgrade(string(b))
-	if err != nil {
-		return err
-	}
-	v := cuecontext.New().CompileString(up)
-	if v.Err() != nil {
-		return v.Err()
-	}
-	// Only the example's own fields: a package can hold a field that is an error on purpose (1.9's NoExist: _|_).
-	for _, name := range own {
-		if err := v.LookupPath(cue.MakePath(cue.Str(name))).Validate(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func mustUnquote(s string) string {
-	u, err := strconv.Unquote(s)
-	if err != nil {
-		return s
-	}
-	return u
 }
 
 // callSites lists, for each provider function a definition calls, the fields that call it: x: pkg.#Fn & {...}.
@@ -281,10 +168,11 @@ func actionsDocExamples(file string, md []byte, w wrappers) ([]Example, error) {
 	return out, nil
 }
 
-// exampleFits checks each call in an example sets only fields its function declares. Functions end in ..., so the
-// compiler accepts any field; this is what catches an example written for another layout, such as 1.9's flat
-// fields against a function that takes $params.
-func exampleFits(src []byte, w wrappers, fns map[string]Function) error {
+// exampleFits checks an example from its CUE syntax alone: each call is to a function the patch has, in the
+// example's context, and sets only fields that function declares, with values of the kind each declares (a string
+// where it takes a string, a struct where it takes a struct). Functions end in ..., so this is also what catches an
+// example written for another layout, such as 1.9's flat fields against a function that takes $params.
+func exampleFits(src []byte, context string, w wrappers, fns map[string]Function, types map[string]bool) error {
 	f, err := parser.ParseFile("example.cue", src)
 	if err != nil {
 		return err
@@ -296,34 +184,43 @@ func exampleFits(src []byte, w wrappers, fns map[string]Function) error {
 		if !ok {
 			return true
 		}
-		b, ok := field.Value.(*ast.BinaryExpr)
-		if !ok || b.Op != token.AND {
-			return true
+		v := field.Value
+		var args *ast.StructLit
+		if b, ok := v.(*ast.BinaryExpr); ok && b.Op == token.AND {
+			v = b.X
+			args, _ = b.Y.(*ast.StructLit)
 		}
-		sel, ok := b.X.(*ast.SelectorExpr)
+		sel, ok := v.(*ast.SelectorExpr)
 		if !ok {
 			return true
 		}
 		x, ok := sel.X.(*ast.Ident)
+		if !ok {
+			return true
+		}
 		p, known := pkgs[x.Name]
 		name, _, _ := ast.LabelName(sel.Sel)
-		args, isStruct := b.Y.(*ast.StructLit)
-		if !ok || !known || !isStruct {
+		if !known || !strings.HasPrefix(name, "#") {
 			return true
 		}
 		u := Use{Package: p, Function: name}
 		if a, ok := w[p][name]; ok {
 			u = a
 		}
-		fn, ok := fns[u.Package+"."+u.Function]
+		fn, ok := fns[fnKey(context, u.Package, u.Function)]
+		if !ok && types[fnKey(context, u.Package, u.Function)] {
+			return true
+		}
 		if !ok {
-			problems = append(problems, fmt.Sprintf("calls %s.%s, which this patch doesn't have", u.Package, u.Function))
+			problems = append(problems, fmt.Sprintf("calls %s.%s, which this patch doesn't have in a %s", u.Package, u.Function, context))
 			return false
 		}
-		for _, bad := range unknownFields(args, fn) {
-			problems = append(problems, fmt.Sprintf("sets %s on %s.%s, which doesn't declare it", bad, u.Package, u.Function))
+		if args != nil {
+			for _, bad := range argProblems(args, fn) {
+				problems = append(problems, fmt.Sprintf("%s on %s.%s", bad, u.Package, u.Function))
+			}
 		}
-		return false
+		return true
 	}, nil)
 	if len(problems) > 0 {
 		return fmt.Errorf("%s", strings.Join(problems, "; "))
@@ -331,21 +228,16 @@ func exampleFits(src []byte, w wrappers, fns map[string]Function) error {
 	return nil
 }
 
-// unknownFields lists the fields args sets that fn doesn't declare, looking inside $params and $returns.
-func unknownFields(args *ast.StructLit, fn Function) []string {
+// argProblems lists what args sets that fn doesn't declare, or sets to the wrong kind, looking inside $params and
+// $returns for a function that takes them.
+func argProblems(args *ast.StructLit, fn Function) []string {
 	if fn.Extends != "" || (len(fn.Params) == 0 && len(fn.Returns) == 0) {
 		// A composite or an open container such as #Steps: anything goes.
 		return nil
 	}
-	nested := !fn.Flat
-	declared := func(fs []Field) map[string]bool {
-		m := map[string]bool{}
-		for _, f := range fs {
-			m[f.Name] = true
-		}
-		return m
+	if fn.Flat {
+		return fieldProblems(args, fn.Params, "")
 	}
-	params, returns := declared(fn.Params), declared(fn.Returns)
 	var out []string
 	for _, el := range args.Elts {
 		field, ok := el.(*ast.Field)
@@ -356,25 +248,104 @@ func unknownFields(args *ast.StructLit, fn Function) []string {
 		if err != nil || strings.HasPrefix(name, "#") || strings.HasPrefix(name, "_") {
 			continue
 		}
+		inner, isStruct := field.Value.(*ast.StructLit)
 		switch {
-		case name == "$params" || name == "$returns":
-			inner, ok := field.Value.(*ast.StructLit)
-			if !ok {
-				continue
+		case name == "$params" && isStruct:
+			out = append(out, fieldProblems(inner, fn.Params, "$params.")...)
+		case name == "$returns" && isStruct:
+			out = append(out, fieldProblems(inner, fn.Returns, "$returns.")...)
+		case name != "$params" && name != "$returns":
+			out = append(out, "sets "+name+", which it doesn't declare (it takes $params)")
+		}
+	}
+	return out
+}
+
+// fieldProblems checks the fields a struct sets against the fields declared for it, recursing into declared
+// structs.
+func fieldProblems(s *ast.StructLit, declared []Field, prefix string) []string {
+	byName := map[string]Field{}
+	for _, f := range declared {
+		byName[f.Name] = f
+	}
+	var out []string
+	for _, el := range s.Elts {
+		field, ok := el.(*ast.Field)
+		if !ok {
+			continue
+		}
+		name, _, err := ast.LabelName(field.Label)
+		if err != nil || strings.HasPrefix(name, "#") || strings.HasPrefix(name, "_") {
+			continue
+		}
+		d, ok := byName[name]
+		if !ok {
+			out = append(out, "sets "+prefix+name+", which it doesn't declare")
+			continue
+		}
+		if inner, ok := field.Value.(*ast.StructLit); ok && len(d.Fields) > 0 {
+			out = append(out, fieldProblems(inner, d.Fields, prefix+name+".")...)
+			continue
+		}
+		if got := literalKind(field.Value); got != "" {
+			if want := declaredKinds(d); len(want) > 0 && !want[got] {
+				out = append(out, fmt.Sprintf("sets %s%s to a %s, where it takes %s", prefix, name, got, d.Type))
 			}
-			want := params
-			if name == "$returns" {
-				want = returns
-			}
-			for _, el := range inner.Elts {
-				if f, ok := el.(*ast.Field); ok {
-					if n, _, err := ast.LabelName(f.Label); err == nil && !want[n] {
-						out = append(out, name+"."+n)
-					}
-				}
-			}
-		case nested, !params[name]:
-			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// literalKind is the kind of a literal value: string, number, bool, struct or list; "" for anything else (a
+// reference, an expression), which isn't checked.
+func literalKind(e ast.Expr) string {
+	switch e := e.(type) {
+	case *ast.BasicLit:
+		switch e.Kind {
+		case token.STRING:
+			return "string"
+		case token.INT, token.FLOAT:
+			return "number"
+		case token.TRUE, token.FALSE:
+			return "bool"
+		}
+	case *ast.Ident:
+		if e.Name == "true" || e.Name == "false" {
+			return "bool"
+		}
+	case *ast.StructLit:
+		return "struct"
+	case *ast.ListLit:
+		return "list"
+	case *ast.Interpolation:
+		return "string"
+	}
+	return ""
+}
+
+// declaredKinds reads the kinds a field's declared type allows, from its source: string | *"x", {...}, [...string],
+// int, bool. A type naming anything else (a definition, _) allows anything, and gives none.
+func declaredKinds(f Field) map[string]bool {
+	if f.Type == "struct" {
+		return map[string]bool{"struct": true}
+	}
+	out := map[string]bool{}
+	for _, alt := range append(strings.Split(f.Type, "|"), f.Default) {
+		alt = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(alt), "*"))
+		switch {
+		case alt == "":
+		case alt == "string" || strings.HasPrefix(alt, `"`) || strings.HasPrefix(alt, "=~") || strings.HasPrefix(alt, "!="):
+			out["string"] = true
+		case alt == "int" || alt == "number" || alt == "float" || alt == "uint" || (alt[0] >= '0' && alt[0] <= '9') || strings.HasPrefix(alt, ">") || strings.HasPrefix(alt, "<"):
+			out["number"] = true
+		case alt == "bool" || alt == "true" || alt == "false":
+			out["bool"] = true
+		case strings.HasPrefix(alt, "{"):
+			out["struct"] = true
+		case strings.HasPrefix(alt, "["):
+			out["list"] = true
+		default:
+			return nil
 		}
 	}
 	return out

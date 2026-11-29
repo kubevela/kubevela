@@ -40,29 +40,6 @@ const kubeV110 = `import "strings"
 _lower: strings.ToLower("X")
 `
 
-// An example compiles against the patch it's checked for, and not against one where the function's shape differs.
-func TestCompileExample(t *testing.T) {
-	pkgs := map[string][][]byte{"vela/kube": {[]byte(kubeV110)}}
-	good := []byte(`// Apply a ConfigMap to the hub.
-import "vela/kube"
-
-apply: kube.#Apply & {
-	$params: value: {apiVersion: "v1", kind: "ConfigMap", metadata: name: "demo"}
-}
-`)
-	if err := compileExample(good, pkgs); err != nil {
-		t.Fatalf("want it to compile, got %v", err)
-	}
-	for name, src := range map[string]string{
-		"a parameter the function doesn't take": "import \"vela/kube\"\napply: kube.#Apply & {$params: wait: true}\n",
-		"a package the patch doesn't have":      "import \"vela/http\"\nget: http.#HTTPGet & {}\n",
-	} {
-		if err := compileExample([]byte(src), pkgs); err == nil {
-			t.Errorf("%s: want an error", name)
-		}
-	}
-}
-
 // An example's title is its leading comment; its calls go through the wrappers to the function behind them.
 func TestReadExample(t *testing.T) {
 	src := []byte("// Apply a ConfigMap\n// to the hub.\nimport \"vela/op\"\n\na: op.#Apply & {}\n")
@@ -135,7 +112,7 @@ func TestExampleFits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	index := map[string]Function{"vela/kube.#Apply": fns[0]}
+	index := map[string]Function{fnKey(stepContext, "vela/kube", "#Apply"): fns[0]}
 	for name, c := range map[string]struct {
 		src string
 		ok  bool
@@ -144,19 +121,16 @@ func TestExampleFits(t *testing.T) {
 		"the 1.9 flat layout":  {"import \"vela/kube\"\na: kube.#Apply & {value: {}}\n", false},
 		"an unknown parameter": {"import \"vela/kube\"\na: kube.#Apply & {$params: wait: true}\n", false},
 		"an unknown function":  {"import \"vela/kube\"\na: kube.#Patch & {}\n", false},
+		"the wrong kind":       {"import \"vela/kube\"\na: kube.#Apply & {$params: cluster: {name: \"x\"}}\n", false},
+		"a reference":          {"import \"vela/kube\"\na: kube.#Apply & {$params: cluster: parameter.cluster}\n", true},
 	} {
-		err := exampleFits([]byte(c.src), wrappers{}, index)
+		err := exampleFits([]byte(c.src), stepContext, wrappers{}, index, nil)
 		if (err == nil) != c.ok {
 			t.Errorf("%s: got %v", name, err)
 		}
 	}
-}
-
-// A package whose functions have a field named like the package still binds: vela/config's $params: config.
-func TestCompileExampleFieldNamedLikePackage(t *testing.T) {
-	pkgs := map[string][][]byte{"vela/config": {[]byte("#CreateConfig: {\n\t#do: \"create\"\n\t$params: {name: string, config: {...}}\n\t...\n}\n")}}
-	src := []byte("import \"vela/config\"\n\nc: config.#CreateConfig & {$params: {name: \"x\", config: {a: 1}}}\n")
-	if err := compileExample(src, pkgs); err != nil {
-		t.Fatal(err)
+	// vela/kube in a template is another package: workflow's #Apply isn't there.
+	if err := exampleFits([]byte("import \"vela/kube\"\na: kube.#Apply & {}\n"), templateContext, wrappers{}, index, nil); err == nil {
+		t.Error("in a template: want an error")
 	}
 }
