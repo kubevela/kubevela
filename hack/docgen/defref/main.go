@@ -36,6 +36,7 @@ func main() {
 	defs := flag.String("definitions", "vela-templates/definitions/internal", "the definitions directory in that repository, as <type>/<name>.cue")
 	oldest := flag.String("oldest", "v1.9", "the oldest minor line to cover")
 	issuesDir := flag.String("known-issues", "hack/docgen/defref/known-issues", "the known-issues folders, one per issue")
+	nextRef := flag.String("next", "", "also write a next line from this ref of -repo (e.g. upstream/master), for the docs of the unreleased version")
 	out := flag.String("out", "", "write each line's pages under this directory, as <minor>/...")
 	draft := flag.Bool("draft-issues", false, "add an unverified folder under -known-issues for each fix commit no folder covers")
 	workflowDir := flag.String("workflow-repo", "../workflow", "a kubevela/workflow checkout, for the vela/op it pins")
@@ -43,8 +44,8 @@ func main() {
 	kvExamples := flag.String("examples-kubevela", "", "a kubevela working tree to read provider examples from (default: -repo)")
 	wfExamples := flag.String("examples-workflow", "", "a kubevela/workflow working tree to read provider examples from (default: -workflow-repo)")
 	pkExamples := flag.String("examples-pkg", "", "a kubevela/pkg working tree to read provider examples from (default: -pkg-repo)")
-	actionsDoc := flag.String("actions-doc", "../kubevela.github.io/versioned_docs/version-v1.9/platform-engineers/workflow/cue-actions.md",
-		"the site's CUE actions page, whose vela/op examples are checked against the patches before 1.10")
+	actionsDoc := flag.String("actions-doc", "hack/docgen/defref/examples/vela-op-v1.9.md",
+		"the 1.9 docs' CUE actions page, whose vela/op examples are checked against the patches before 1.10")
 	check := flag.Bool("check-examples", false, "only check the curated examples against the two example working trees' HEADs, "+
 		"list the functions without one, then exit")
 	flag.Parse()
@@ -89,13 +90,13 @@ func main() {
 	} else {
 		fmt.Fprintln(os.Stderr, "defref: warning: no examples before 1.10:", err)
 	}
-	if err := run(repo{dir: *dir}, repo{dir: *workflowDir}, repo{dir: *pkgDir}, *defs, *oldest, *issuesDir, *out, *draft, files); err != nil {
+	if err := run(repo{dir: *dir}, repo{dir: *workflowDir}, repo{dir: *pkgDir}, *defs, *oldest, *issuesDir, *out, *nextRef, *draft, files); err != nil {
 		fmt.Fprintln(os.Stderr, "defref:", err)
 		os.Exit(1)
 	}
 }
 
-func run(r, wf, pk repo, defsDir, oldest, issuesDir, outDir string, draft bool, exampleSrc map[string][]byte) error {
+func run(r, wf, pk repo, defsDir, oldest, issuesDir, outDir, nextRef string, draft bool, exampleSrc map[string][]byte) error {
 	tags, err := r.tags()
 	if err != nil {
 		return err
@@ -107,8 +108,14 @@ func run(r, wf, pk repo, defsDir, oldest, issuesDir, outDir string, draft bool, 
 	var drafts []KnownIssue
 	var all []string
 	x := &tagIndex{kv: r, wf: wf, pk: pk}
-	for _, l := range lines(tags, oldest) {
-		all = append(all, l.Tags...)
+	ls := lines(tags, oldest)
+	if nextRef != "" && outDir != "" {
+		ls = append(ls, Line{Minor: "next", Tags: []string{nextRef}})
+	}
+	for _, l := range ls {
+		if l.Minor != "next" {
+			all = append(all, l.Tags...)
+		}
 		var w *writer
 		if outDir != "" {
 			w = &writer{dir: filepath.Join(outDir, l.Minor), minor: l.Minor, issues: issues}

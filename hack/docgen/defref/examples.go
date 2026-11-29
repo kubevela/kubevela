@@ -144,7 +144,7 @@ var (
 	exampleBlock  = regexp.MustCompile("(?s)\\*\\*Example\\*\\*\\s*```[a-z]*\\n(.*?)```")
 )
 
-// actionsDocExamples reads the examples on the site's CUE actions page (platform-engineers/workflow/cue-actions.md),
+// actionsDocExamples reads the examples on the 1.9 docs' CUE actions page (kept as examples/vela-op-v1.9.md),
 // which are written for vela/op before 1.10: one per function heading.
 func actionsDocExamples(file string, md []byte, w wrappers) ([]Example, error) {
 	var out []Example
