@@ -45,10 +45,11 @@ func pinnedRef(goMod, module string) (string, error) {
 	return "", fmt.Errorf("go.mod has no %s", module)
 }
 
-// opIndex maps each vela/op function at a kubevela tag to the provider function behind it. Before 1.10 vela/op is
-// kubevela's and workflow's op.cue, mostly aliases; from 1.10 it is assembled from both repositories' legacy provider
-// files, each of which declares its package's functions.
-func opIndex(kv, wf repo, tag string) (map[string]Use, error) {
+// opIndex maps each wrapper function at a kubevela tag to the provider function behind it. Before 1.10 vela/op is
+// kubevela's and workflow's op.cue, and vela/ql kubevela's ql.cue, mostly aliases; from 1.10 vela/op is assembled from
+// both repositories' legacy provider files. A function a legacy file declares that its package doesn't is vela/op's
+// own.
+func opIndex(kv, wf repo, tag string) (wrappers, error) {
 	goMod, err := kv.show(tag, "go.mod")
 	if err != nil {
 		return nil, err
@@ -57,28 +58,32 @@ func opIndex(kv, wf repo, tag string) (map[string]Use, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]Use{}
-	add := func(m map[string]Use) {
+	out := wrappers{opPackage: {}, qlPackage: {}}
+	add := func(wrapper string, m map[string]Use) {
 		for k, v := range m {
-			out[k] = v
+			out[wrapper][k] = v
 		}
 	}
-	if src, err := kv.show(tag, "pkg/stdlib/op.cue"); err == nil {
+	if _, err := kv.show(tag, "pkg/stdlib/op.cue"); err == nil {
 		for _, s := range []struct {
-			r    repo
-			ref  string
-			file string
-		}{{kv, tag, ""}, {wf, wfRef, "pkg/stdlib/actions/v1/op.cue"}} {
-			if s.file != "" {
-				if src, err = s.r.show(s.ref, s.file); err != nil {
-					return nil, err
-				}
-			}
-			m, err := opAliases(src)
+			r       repo
+			ref     string
+			file    string
+			wrapper string
+		}{
+			{kv, tag, "pkg/stdlib/op.cue", opPackage},
+			{wf, wfRef, "pkg/stdlib/actions/v1/op.cue", opPackage},
+			{kv, tag, "pkg/stdlib/ql.cue", qlPackage},
+		} {
+			src, err := s.r.show(s.ref, s.file)
 			if err != nil {
 				return nil, err
 			}
-			add(m)
+			m, err := opAliases(s.wrapper, src)
+			if err != nil {
+				return nil, err
+			}
+			add(s.wrapper, m)
 		}
 		return out, nil
 	}
@@ -87,23 +92,31 @@ func opIndex(kv, wf repo, tag string) (map[string]Use, error) {
 		ref string
 		dir string
 	}{{kv, tag, "pkg/workflow/providers/legacy"}, {wf, wfRef, "pkg/providers/legacy"}} {
-		files, err := s.r.files(s.ref, s.dir)
+		files, err := s.r.files(s.ref, path.Dir(s.dir))
 		if err != nil {
 			return nil, err
 		}
-		for _, f := range files {
-			if !strings.HasSuffix(f, ".cue") {
+		for _, f := range cueFiles(files) {
+			if !strings.HasPrefix(f, s.dir+"/") {
 				continue
+			}
+			own, err := legacyOwn(s.r, s.ref, files, f)
+			if err != nil {
+				return nil, err
 			}
 			src, err := s.r.show(s.ref, f)
 			if err != nil {
 				return nil, err
 			}
-			m, err := legacyFunctions("vela/"+path.Base(path.Dir(f)), src)
+			pkg, _ := legacyCounterpart(files, f)
+			m, err := legacyFunctions(pkg, src)
 			if err != nil {
 				return nil, fmt.Errorf("%s at %s: %w", f, s.ref, err)
 			}
-			add(m)
+			for k := range own {
+				m[k] = Use{Package: opPackage, Function: k}
+			}
+			add(opPackage, m)
 		}
 	}
 	return out, nil

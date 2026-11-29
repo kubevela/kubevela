@@ -37,6 +37,12 @@ type Use struct {
 // opPackage is the wrapper over the providers that older definitions import.
 const opPackage = "vela/op"
 
+// qlPackage is vela/op's counterpart for queries before 1.10.
+const qlPackage = "vela/ql"
+
+// wrappers maps a wrapper package (vela/op, vela/ql) to each of its functions' provider function.
+type wrappers map[string]map[string]Use
+
 // imports maps each vela/* import's name in the file to its path.
 func imports(f *ast.File) map[string]string {
 	out := map[string]string{}
@@ -78,7 +84,7 @@ func calls(f *ast.File) map[Use]bool {
 
 // opAliases reads vela/op's source before 1.10: each of its definitions that is just another package's function
 // (#Apply: kube.#Apply) maps to that function. Definitions written in vela/op itself are left out.
-func opAliases(src []byte) (map[string]Use, error) {
+func opAliases(wrapper string, src []byte) (map[string]Use, error) {
 	f, err := parser.ParseFile("op.cue", src, parser.ParseComments)
 	if err != nil {
 		return nil, err
@@ -105,7 +111,7 @@ func opAliases(src []byte) (map[string]Use, error) {
 			// Before 1.10 vela/op imports nothing: KubeVela puts each provider package in scope by its name.
 			p = "vela/" + x.Name
 		}
-		out[name] = Use{Package: p, Function: target, Via: opPackage}
+		out[name] = Use{Package: p, Function: target, Via: wrapper}
 	}
 	return out, nil
 }
@@ -128,16 +134,16 @@ func legacyFunctions(pkg string, src []byte) (map[string]Use, error) {
 	return out, nil
 }
 
-// uses lists the provider functions a definition calls, sorted, following vela/op's aliases to the provider behind
-// them.
-func uses(src []byte, op map[string]Use) ([]Use, error) {
+// uses lists the provider functions a definition calls, sorted, following the wrappers' aliases to the provider
+// behind them.
+func uses(src []byte, w wrappers) ([]Use, error) {
 	f, err := parser.ParseFile("definition.cue", src, parser.ParseComments)
 	if err != nil {
 		return nil, err
 	}
 	seen := map[Use]bool{}
 	for u := range calls(f) {
-		if a, ok := op[u.Function]; ok && u.Package == opPackage {
+		if a, ok := w[u.Package][u.Function]; ok {
 			u = a
 		}
 		seen[u] = true

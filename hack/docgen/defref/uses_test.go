@@ -49,7 +49,7 @@ template: {
 }
 
 func TestUsesFollowsVelaOp(t *testing.T) {
-	op, err := opAliases([]byte(`
+	op, err := opAliases(opPackage, []byte(`
 import (
 	"vela/kube"
 	"vela/oam"
@@ -71,7 +71,7 @@ template: {
 	s: op.#Steps & {}
 }
 `
-	got, err := uses([]byte(src), op)
+	got, err := uses([]byte(src), wrappers{opPackage: op})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ helper: 1
 }
 
 func TestOpAliasesWithoutImports(t *testing.T) {
-	got, err := opAliases([]byte(`
+	got, err := opAliases(opPackage, []byte(`
 #Deploy: multicluster.#Deploy
 #ApplyApplication: #Steps & {}
 `))

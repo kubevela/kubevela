@@ -1,0 +1,417 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+
+	"cuelang.org/go/cue/ast"
+	"cuelang.org/go/cue/format"
+	"cuelang.org/go/cue/parser"
+	"cuelang.org/go/cue/token"
+)
+
+// Function is a provider function a workflow step can call: what it takes and what it gives back.
+type Function struct {
+	Package string  `json:"package"`
+	Name    string  `json:"name"`
+	Do      string  `json:"do,omitempty"`
+	Extends string  `json:"extends,omitempty"`
+	Params  []Field `json:"params,omitempty"`
+	Returns []Field `json:"returns,omitempty"`
+	Hash    string  `json:"hash"`
+}
+
+// Field is one field of a function's parameters or results. A struct with fields of its own has Type "struct".
+type Field struct {
+	Name     string  `json:"name"`
+	Type     string  `json:"type"`
+	Default  string  `json:"default,omitempty"`
+	Optional bool    `json:"optional,omitempty"`
+	Usage    string  `json:"usage,omitempty"`
+	Fields   []Field `json:"fields,omitempty"`
+}
+
+// providerFunctions lists the provider functions a kubevela tag ships, keyed "<package>.<#Fn>": kubevela's own and
+// those of the workflow version its go.mod pins.
+//
+// Before 1.10 each provider file is a package in scope inside vela/op by its file name, with its fields flat, and
+// vela/op adds functions of its own. From 1.10 each provider directory is the package vela/<dir>, its functions'
+// parameters under $params and results under $returns; legacy/ holds vela/op's copies of them, and vela/op's own
+// functions are the ones there that no package declares.
+func providerFunctions(kv, wf repo, tag string) (map[string]Function, error) {
+	goMod, err := kv.show(tag, "go.mod")
+	if err != nil {
+		return nil, err
+	}
+	wfRef, err := pinnedRef(string(goMod), "github.com/kubevela/workflow")
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]Function{}
+	add := func(fns []Function, where string) {
+		for _, f := range fns {
+			key := f.Package + "." + f.Name
+			if old, ok := out[key]; ok && old.Hash != f.Hash {
+				fmt.Fprintf(os.Stderr, "defref: warning: %s at %s differs from an earlier copy; keeping the first\n", key, where)
+				continue
+			}
+			out[key] = f
+		}
+	}
+	type source struct {
+		r   repo
+		ref string
+		dir string
+	}
+	if _, err := kv.show(tag, "pkg/stdlib/op.cue"); err == nil {
+		for _, s := range []source{{wf, wfRef, "pkg/stdlib/actions/v1/pkgs"}, {kv, tag, "pkg/stdlib/pkgs"}} {
+			files, err := s.r.files(s.ref, s.dir)
+			if err != nil {
+				return nil, err
+			}
+			for _, f := range cueFiles(files) {
+				src, err := s.r.show(s.ref, f)
+				if err != nil {
+					return nil, err
+				}
+				fns, err := providerFile("vela/"+strings.TrimSuffix(path.Base(f), ".cue"), src, true)
+				if err != nil {
+					return nil, fmt.Errorf("%s at %s: %w", f, s.ref, err)
+				}
+				add(fns, s.ref)
+			}
+		}
+		for _, s := range []struct {
+			source
+			wrapper string
+		}{
+			{source{wf, wfRef, "pkg/stdlib/actions/v1/op.cue"}, opPackage},
+			{source{kv, tag, "pkg/stdlib/op.cue"}, opPackage},
+			{source{kv, tag, "pkg/stdlib/ql.cue"}, qlPackage},
+		} {
+			src, err := s.r.show(s.ref, s.dir)
+			if err != nil {
+				return nil, err
+			}
+			fns, err := opOwnFunctions(s.wrapper, src)
+			if err != nil {
+				return nil, fmt.Errorf("%s at %s: %w", s.dir, s.ref, err)
+			}
+			add(fns, s.ref)
+		}
+		return out, nil
+	}
+	for _, s := range []source{{wf, wfRef, "pkg/providers"}, {kv, tag, "pkg/workflow/providers"}, {kv, tag, "pkg/cue/cuex/providers"}} {
+		files, err := s.r.files(s.ref, s.dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range cueFiles(files) {
+			rel := strings.TrimPrefix(f, s.dir+"/")
+			if strings.HasPrefix(rel, "legacy/") {
+				own, err := legacyOwn(s.r, s.ref, files, f)
+				if err != nil {
+					return nil, err
+				}
+				fns := make([]Function, 0, len(own))
+				for _, k := range sortedKeys(own) {
+					fns = append(fns, own[k])
+				}
+				add(fns, s.ref)
+				continue
+			}
+			if strings.Count(rel, "/") != 1 {
+				continue
+			}
+			src, err := s.r.show(s.ref, f)
+			if err != nil {
+				return nil, err
+			}
+			fns, err := providerFile("vela/"+path.Dir(rel), src, false)
+			if err != nil {
+				return nil, fmt.Errorf("%s at %s: %w", f, s.ref, err)
+			}
+			add(fns, s.ref)
+		}
+	}
+	return out, nil
+}
+
+// cueFiles keeps the CUE files that aren't tests.
+func cueFiles(files []string) []string {
+	var out []string
+	for _, f := range files {
+		if strings.HasSuffix(f, ".cue") && !strings.HasSuffix(f, "_test.cue") {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// legacyCounterpart is the package a legacy provider file copies, and its file: the non-legacy directory in the same
+// repository that holds a file of the same name (legacy/workspace/workspace.cue is vela/builtin's). With none, the
+// package is named for the legacy directory and file is "".
+func legacyCounterpart(files []string, legacy string) (pkg, file string) {
+	base := path.Base(legacy)
+	for _, f := range files {
+		if f != legacy && path.Base(f) == base && !strings.Contains(f, "/legacy/") {
+			return "vela/" + path.Base(path.Dir(f)), f
+		}
+	}
+	return "vela/" + path.Base(path.Dir(legacy)), ""
+}
+
+// legacyOwn is the functions a legacy provider file declares that its package doesn't: vela/op's own, such as
+// #DeployCloudResource.
+func legacyOwn(r repo, ref string, files []string, legacy string) (map[string]Function, error) {
+	src, err := r.show(ref, legacy)
+	if err != nil {
+		return nil, err
+	}
+	fns, err := providerFile(opPackage, src, false)
+	if err != nil {
+		return nil, fmt.Errorf("%s at %s: %w", legacy, ref, err)
+	}
+	declared := map[string]bool{}
+	if pkg, file := legacyCounterpart(files, legacy); file != "" {
+		csrc, err := r.show(ref, file)
+		if err != nil {
+			return nil, err
+		}
+		cfns, err := providerFile(pkg, csrc, false)
+		if err != nil {
+			return nil, fmt.Errorf("%s at %s: %w", file, ref, err)
+		}
+		for _, f := range cfns {
+			declared[f.Name] = true
+		}
+	}
+	out := map[string]Function{}
+	for _, f := range fns {
+		if !declared[f.Name] {
+			out[f.Name] = f
+		}
+	}
+	return out, nil
+}
+
+// providerFile reads the functions a provider file declares: each top-level #Fn with a #do, which is what makes the
+// engine call a provider. flat is the layout before 1.10, where a function's parameters and results are its own
+// fields.
+func providerFile(pkg string, src []byte, flat bool) ([]Function, error) {
+	f, err := parser.ParseFile(path.Base(pkg)+".cue", src, parser.ParseComments)
+	if err != nil {
+		return nil, err
+	}
+	var out []Function
+	for _, decl := range f.Decls {
+		field, ok := decl.(*ast.Field)
+		if !ok {
+			continue
+		}
+		name, _, _ := ast.LabelName(field.Label)
+		fn, body, ok := function(pkg, name, field.Value)
+		if !ok {
+			continue
+		}
+		if flat || body == nil {
+			fn.Params = fields(bodyOf(field.Value))
+		} else {
+			fn.Params = fields(structField(body, "$params"))
+			fn.Returns = fields(structField(body, "$returns"))
+		}
+		if fn.Hash, err = hashFunction(fn, field.Value); err != nil {
+			return nil, err
+		}
+		out = append(out, fn)
+	}
+	return out, nil
+}
+
+// function reads a top-level declaration as a function: an exported definition (#Apply, not #loadSecretInfo) that is
+// a struct, or another function with fields set (#HTTPPost: #HTTPDo & {method: "POST"}). body is the struct it adds.
+func function(pkg, name string, v ast.Expr) (Function, *ast.StructLit, bool) {
+	if len(name) < 2 || name[0] != '#' || name[1] < 'A' || name[1] > 'Z' {
+		return Function{}, nil, false
+	}
+	fn := Function{Package: pkg, Name: name}
+	if b, ok := v.(*ast.BinaryExpr); ok && b.Op == token.AND {
+		if id, ok := b.X.(*ast.Ident); ok {
+			fn.Extends = id.Name
+		}
+		v = b.Y
+	}
+	body, ok := v.(*ast.StructLit)
+	if !ok {
+		return Function{}, nil, false
+	}
+	fn.Do = stringField(body, "#do")
+	if fn.Extends != "" {
+		return fn, nil, true
+	}
+	return fn, body, true
+}
+
+// opOwnFunctions reads a wrapper's source before 1.10 (vela/op, vela/ql) for the functions written in it, rather than aliased from a
+// provider package: #Steps, #ConditionalWait, #ApplyApplication and the like.
+func opOwnFunctions(wrapper string, src []byte) ([]Function, error) {
+	f, err := parser.ParseFile("op.cue", src, parser.ParseComments)
+	if err != nil {
+		return nil, err
+	}
+	var out []Function
+	for _, decl := range f.Decls {
+		field, ok := decl.(*ast.Field)
+		if !ok {
+			continue
+		}
+		name, _, _ := ast.LabelName(field.Label)
+		fn, _, ok := function(wrapper, name, field.Value)
+		if !ok {
+			continue
+		}
+		fn.Params = fields(bodyOf(field.Value))
+		if fn.Hash, err = hashFunction(fn, field.Value); err != nil {
+			return nil, err
+		}
+		out = append(out, fn)
+	}
+	return out, nil
+}
+
+// fields lists a struct's regular fields, skipping definitions (#do, #provider) and hidden or $-prefixed ones.
+func fields(s *ast.StructLit) []Field {
+	if s == nil {
+		return nil
+	}
+	var out []Field
+	for _, el := range s.Elts {
+		field, ok := el.(*ast.Field)
+		if !ok {
+			continue
+		}
+		name, _, err := ast.LabelName(field.Label)
+		if err != nil || strings.HasPrefix(name, "#") || strings.HasPrefix(name, "_") || strings.HasPrefix(name, "$") {
+			continue
+		}
+		f := Field{Name: name, Optional: field.Constraint == token.OPTION, Usage: usage(field)}
+		v := field.Value
+		if b, ok := v.(*ast.BinaryExpr); ok && b.Op == token.OR {
+			if u, ok := b.X.(*ast.UnaryExpr); ok && u.Op == token.MUL {
+				f.Default = oneLine(u.X)
+				v = b.Y
+			}
+		}
+		if st, ok := v.(*ast.StructLit); ok {
+			if sub := fields(st); len(sub) > 0 {
+				f.Type, f.Fields = "struct", sub
+			}
+		}
+		if f.Type == "" {
+			f.Type = oneLine(v)
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// bodyOf is the struct literal a declaration adds: its value, or the right of a conjunction.
+func bodyOf(v ast.Expr) *ast.StructLit {
+	if b, ok := v.(*ast.BinaryExpr); ok && b.Op == token.AND {
+		v = b.Y
+	}
+	st, _ := v.(*ast.StructLit)
+	return st
+}
+
+// structField is the struct a field of s holds, or nil.
+func structField(s *ast.StructLit, name string) *ast.StructLit {
+	for _, el := range s.Elts {
+		if field, ok := el.(*ast.Field); ok {
+			if n, _, _ := ast.LabelName(field.Label); n == name {
+				st, _ := field.Value.(*ast.StructLit)
+				return st
+			}
+		}
+	}
+	return nil
+}
+
+// stringField is the string literal a field of s holds, or "".
+func stringField(s *ast.StructLit, name string) string {
+	for _, el := range s.Elts {
+		if field, ok := el.(*ast.Field); ok {
+			if n, _, _ := ast.LabelName(field.Label); n == name {
+				if lit, ok := field.Value.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					v, _ := strconv.Unquote(lit.Value)
+					return v
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// usage is a field's // +usage= comment.
+func usage(n ast.Node) string {
+	for _, cg := range ast.Comments(n) {
+		for _, c := range cg.List {
+			if u, ok := strings.CutPrefix(strings.TrimSpace(strings.TrimPrefix(c.Text, "//")), "+usage="); ok {
+				return strings.TrimSpace(u)
+			}
+		}
+	}
+	return ""
+}
+
+// oneLine is an expression's CUE source on one line.
+func oneLine(n ast.Node) string {
+	b, err := format.Node(n)
+	if err != nil {
+		return ""
+	}
+	return strings.Join(strings.Fields(string(b)), " ")
+}
+
+// hashFunction hashes what a function's page shows (its fields and their usage) and its source without comments, so
+// spacing and plain comments don't count as a change.
+func hashFunction(fn Function, n ast.Node) (string, error) {
+	shown, err := json.Marshal([]any{fn.Do, fn.Params, fn.Returns})
+	if err != nil {
+		return "", err
+	}
+	b, err := format.Node(n, format.Simplify())
+	if err != nil {
+		return "", err
+	}
+	var kept []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(t, "//") {
+			kept = append(kept, strings.Join(strings.Fields(t), " "))
+		}
+	}
+	sum := sha256.Sum256(append(shown, []byte(strings.Join(kept, "\n"))...))
+	return hex.EncodeToString(sum[:8]), nil
+}

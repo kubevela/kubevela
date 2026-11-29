@@ -75,8 +75,9 @@ func run(r, wf repo, defsDir, oldest, draftFile string) error {
 			}
 		}
 		changed, calling := 0, 0
+		usedBy := map[string][]string{} // "<package>.<#Fn>" -> definitions calling it
 		packages, unresolved := map[string]int{}, map[string]bool{}
-		ops := map[string]map[string]Use{}
+		ops := map[string]wrappers{}
 		for _, name := range sortedKeys(hashes) {
 			rs := ranges(l.Tags, hashes[name])
 			if len(rs) > 1 {
@@ -100,6 +101,7 @@ func run(r, wf repo, defsDir, oldest, draftFile string) error {
 				calling++
 			}
 			for _, u := range us {
+				usedBy[u.Package+"."+u.Function] = append(usedBy[u.Package+"."+u.Function], name)
 				packages[u.Package]++
 				if u.Package == opPackage {
 					unresolved[u.Function] = true
@@ -116,6 +118,9 @@ func run(r, wf repo, defsDir, oldest, draftFile string) error {
 		}
 		fmt.Printf("%s: %d tags, %d definitions, %d changed within the line, %d call providers %v; vela/op's own: %v\n",
 			l.Minor, len(l.Tags), len(hashes), changed, calling, packages, sortedKeys(unresolved))
+		if err := providerLine(r, wf, l, usedBy); err != nil {
+			return err
+		}
 	}
 	if draftFile != "" {
 		out, err := yaml.Marshal(drafts)
@@ -127,6 +132,46 @@ func run(r, wf repo, defsDir, oldest, draftFile string) error {
 		}
 		fmt.Printf("%d known issues drafted to %s\n", len(drafts), draftFile)
 	}
+	return nil
+}
+
+// providerLine reads the provider functions each tag of a line ships, cuts them into ranges, and reports the
+// functions definitions call that no provider declares.
+func providerLine(r, wf repo, l Line, usedBy map[string][]string) error {
+	hashes := map[string]map[string]string{} // function -> tag -> hash
+	latest := map[string]Function{}
+	for _, t := range l.Tags {
+		fns, err := providerFunctions(r, wf, t)
+		if err != nil {
+			return fmt.Errorf("providers at %s: %w", t, err)
+		}
+		for k, f := range fns {
+			if hashes[k] == nil {
+				hashes[k] = map[string]string{}
+			}
+			hashes[k][t] = f.Hash
+			latest[k] = f
+		}
+	}
+	changed, used := 0, 0
+	packages := map[string]bool{}
+	for k := range hashes {
+		packages[latest[k].Package] = true
+		if len(ranges(l.Tags, hashes[k])) > 1 {
+			changed++
+		}
+		if len(usedBy[k]) > 0 {
+			used++
+		}
+	}
+	var missing []string
+	for _, k := range sortedKeys(usedBy) {
+		if _, ok := hashes[k]; !ok {
+			missing = append(missing, k)
+		}
+	}
+	fmt.Printf("%s providers: %d packages, %d functions, %d changed within the line, %d used by a definition; called but not found: %v\n",
+		l.Minor, len(packages), len(hashes), changed, used, missing)
 	return nil
 }
 
