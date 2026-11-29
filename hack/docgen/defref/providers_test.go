@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -242,5 +243,32 @@ func TestLegacyOwnFlat(t *testing.T) {
 	fn := got["#DeployCloudResource"]
 	if !fn.Flat || len(fn.Params) < 2 || fn.Params[0].Name != "env" {
 		t.Fatalf("want the legacy layout's own fields as parameters, got %+v", fn)
+	}
+}
+
+func TestSignatureKeepsOptionalReturns(t *testing.T) {
+	fns, err := providerFile("vela/x", []byte(`#Get: {
+	#do: "get"
+	$params: name: string
+	$returns?: {
+		result: {
+			value: string
+		} | {
+			error: string
+		}
+	}
+}
+`), false)
+	if err != nil || len(fns) != 1 {
+		t.Fatal(fns, err)
+	}
+	fn := fns[0]
+	if got := signature(fn.Name, fn.Flat, fn.ReturnsOptional, fn.Params, fn.Returns); !strings.Contains(got, "$returns?: {") {
+		t.Errorf("signature drops the ?:\n%s", got)
+	}
+	for _, alt := range results(fn.Returns)[0].Alternatives {
+		if !alt[0].Optional {
+			t.Errorf("a result in an alternative shows as required: %+v", alt[0])
+		}
 	}
 }

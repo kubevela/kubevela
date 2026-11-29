@@ -44,7 +44,9 @@ type Function struct {
 	Description string  `json:"description,omitempty"`
 	Params      []Field `json:"params,omitempty"`
 	Returns     []Field `json:"returns,omitempty"`
-	Hash        string  `json:"hash"`
+	// ReturnsOptional is a $returns declared $returns?.
+	ReturnsOptional bool   `json:"returnsOptional,omitempty"`
+	Hash            string `json:"hash"`
 	// Flat is the layout before 1.10: parameters and results are the function's own fields, not $params and $returns.
 	Flat bool `json:"-"`
 }
@@ -381,6 +383,7 @@ func providerFile(pkg string, src []byte, flat bool) ([]Function, error) {
 		} else {
 			fn.Params = fields(structField(body, "$params"))
 			fn.Returns = fields(structField(body, "$returns"))
+			fn.ReturnsOptional = optionalField(body, "$returns")
 		}
 		if fn.Hash, err = hashFunction(fn, field.Value); err != nil {
 			return nil, err
@@ -547,6 +550,18 @@ func structField(s *ast.StructLit, name string) *ast.StructLit {
 		}
 	}
 	return nil
+}
+
+// optionalField is whether s declares a field name?.
+func optionalField(s *ast.StructLit, name string) bool {
+	for _, el := range s.Elts {
+		if field, ok := el.(*ast.Field); ok {
+			if n, _, _ := ast.LabelName(field.Label); n == name {
+				return field.Constraint == token.OPTION
+			}
+		}
+	}
+	return false
 }
 
 // stringField is the string literal a field of s holds, or "".

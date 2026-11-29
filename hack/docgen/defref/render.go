@@ -210,7 +210,7 @@ func (w *writer) providerPage(p ProviderPage) error {
 		name, _ := json.Marshal(f.Name)
 		summary, _ := json.Marshal(firstSentence(f.Description))
 		b.add(fmt.Sprintf(`<ProviderFunction id="%s" name={%s} summary={%s}>`, anchor(f.Name), name, summary), "")
-		b.add("```cue", signature(f.Name, f.Flat, f.Params, f.Returns), "```", "")
+		b.add("```cue", signature(f.Name, f.Flat, f.ReturnsOptional, f.Params, f.Returns), "```", "")
 		if len(f.Ranges) > 1 {
 			b.add("<small>"+rangeLabel(f.Ranges[len(f.Ranges)-1])+"</small>", "")
 		}
@@ -256,7 +256,7 @@ func (w *writer) providerPage(p ProviderPage) error {
 			r := f.Ranges[i]
 			old := f.Older[r.From]
 			b.add("<details>", "<summary>"+rangeLabel(r)+"</summary>", "")
-			b.add("```cue", signature(f.Name, f.Flat, old.Params, old.Returns), "```", "")
+			b.add("```cue", signature(f.Name, f.Flat, old.ReturnsOptional, old.Params, old.Returns), "```", "")
 			b.add("</details>", "")
 		}
 		if len(f.UsedBy) > 0 {
@@ -277,7 +277,7 @@ func (w *writer) providerPage(p ProviderPage) error {
 
 // signature is a provider function's declaration as CUE: its $params and $returns, or its fields when it has
 // neither.
-func signature(name string, flat bool, params, returns []Field) string {
+func signature(name string, flat, returnsOptional bool, params, returns []Field) string {
 	var b strings.Builder
 	b.WriteString(name + ": {\n")
 	if flat {
@@ -286,7 +286,7 @@ func signature(name string, flat bool, params, returns []Field) string {
 		for _, part := range []struct {
 			label  string
 			fields []Field
-		}{{"$params", params}, {"$returns", returns}} {
+		}{{"$params", params}, {returnsLabel(returnsOptional), returns}} {
 			if len(part.fields) == 0 {
 				continue
 			}
@@ -297,6 +297,14 @@ func signature(name string, flat bool, params, returns []Field) string {
 	}
 	b.WriteString("}")
 	return b.String()
+}
+
+// returnsLabel is $returns as its function declares it.
+func returnsLabel(optional bool) string {
+	if optional {
+		return "$returns?"
+	}
+	return "$returns"
 }
 
 func writeFields(b *strings.Builder, fs []Field, depth int) {
@@ -457,6 +465,13 @@ func results(fs []Field) []Field {
 	for i, f := range fs {
 		f.Optional = true
 		f.Fields = results(f.Fields)
+		alts := make([][]Field, len(f.Alternatives))
+		for j, a := range f.Alternatives {
+			alts[j] = results(a)
+		}
+		if len(alts) > 0 {
+			f.Alternatives = alts
+		}
 		out[i] = f
 	}
 	return out
