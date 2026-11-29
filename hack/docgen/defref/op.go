@@ -50,11 +50,25 @@ func workflowRef(kv, wf repo, tag string) (string, error) {
 	if wf.pin != "" {
 		return wf.pin, nil
 	}
+	if project == workflowProject {
+		return tag, nil
+	}
 	goMod, err := kv.show(tag, "go.mod")
 	if err != nil {
 		return "", err
 	}
 	return pinnedRef(string(goMod), "github.com/kubevela/workflow")
+}
+
+// flatProviders is whether a tag has the layout before $params, with each provider a package in scope inside
+// vela/op: KubeVela before 1.10, workflow before 0.7.
+func flatProviders(kv, wf repo, tag, wfRef string) bool {
+	if project == workflowProject {
+		_, err := wf.show(wfRef, "pkg/providers/compiler.go")
+		return err != nil
+	}
+	_, err := kv.show(tag, "pkg/stdlib/op.cue")
+	return err == nil
 }
 
 // opIndex maps each wrapper function at a kubevela tag to the provider function behind it. Before 1.10 vela/op is
@@ -72,17 +86,18 @@ func opIndex(kv, wf repo, tag string) (wrappers, error) {
 			out[wrapper][k] = v
 		}
 	}
-	if _, err := kv.show(tag, "pkg/stdlib/op.cue"); err == nil {
-		for _, s := range []struct {
+	if flatProviders(kv, wf, tag, wfRef) {
+		type wrapperFile struct {
 			r       repo
 			ref     string
 			file    string
 			wrapper string
-		}{
-			{kv, tag, "pkg/stdlib/op.cue", opPackage},
-			{wf, wfRef, "pkg/stdlib/actions/v1/op.cue", opPackage},
-			{kv, tag, "pkg/stdlib/ql.cue", qlPackage},
-		} {
+		}
+		files := []wrapperFile{{wf, wfRef, "pkg/stdlib/actions/v1/op.cue", opPackage}}
+		if project == kubevelaProject {
+			files = append(files, wrapperFile{kv, tag, "pkg/stdlib/op.cue", opPackage}, wrapperFile{kv, tag, "pkg/stdlib/ql.cue", qlPackage})
+		}
+		for _, s := range files {
 			src, err := s.r.show(s.ref, s.file)
 			if err != nil {
 				return nil, err

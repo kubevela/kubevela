@@ -25,13 +25,14 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 )
 
 func main() {
+	flag.StringVar(&project, "project", kubevelaProject, "the project to generate for: kubevela, or workflow (-repo is then a workflow checkout, "+
+		"read for its chart's step definitions and its own providers)")
 	dir := flag.String("repo", ".", "the git repository to read tags from")
 	defs := flag.String("definitions", "vela-templates/definitions/internal", "the definitions directory in that repository, as <type>/<name>.cue")
 	oldest := flag.String("oldest", "v1.9", "the oldest minor line to cover")
@@ -49,6 +50,23 @@ func main() {
 	check := flag.Bool("check-examples", false, "only check the curated examples against the two example working trees' HEADs, "+
 		"list the functions without one, then exit")
 	flag.Parse()
+	switch project {
+	case kubevelaProject:
+	case workflowProject:
+		// Workflow's lines start at 0.6 and have no known issues yet; set flags win.
+		set := map[string]bool{}
+		flag.Visit(func(f *flag.Flag) { set[f.Name] = true })
+		if !set["oldest"] {
+			*oldest = "v0.6"
+		}
+		if !set["known-issues"] {
+			*issuesDir = ""
+		}
+		*workflowDir = *dir
+	default:
+		fmt.Fprintln(os.Stderr, "defref: -project is kubevela or workflow")
+		os.Exit(2)
+	}
 	if *kvExamples == "" {
 		*kvExamples = *dir
 	}
@@ -124,20 +142,21 @@ func run(r, wf, pk repo, defsDir, oldest, issuesDir, outDir, nextRef string, dra
 			}
 		}
 		hashes := map[string]map[string]string{} // definition -> tag -> hash
+		fileAt := map[string]map[string]string{} // definition -> tag -> file
 		for _, t := range l.Tags {
-			files, err := r.files(t, defsDir)
+			files, err := definitionFiles(r, t, defsDir)
 			if err != nil {
 				return err
 			}
-			for _, f := range files {
-				name, ok := definitionName(defsDir, f)
-				if !ok {
-					continue
-				}
-				src, err := r.show(t, f)
+			for name, f := range files {
+				src, err := definitionSource(r, t, f)
 				if err != nil {
 					return err
 				}
+				if fileAt[name] == nil {
+					fileAt[name] = map[string]string{}
+				}
+				fileAt[name][t] = f
 				sum := sha256.Sum256(src)
 				if hashes[name] == nil {
 					hashes[name] = map[string]string{}
@@ -161,7 +180,7 @@ func run(r, wf, pk repo, defsDir, oldest, issuesDir, outDir, nextRef string, dra
 					return fmt.Errorf("vela/op at %s: %w", latest, err)
 				}
 			}
-			src, err := r.show(latest, path.Join(defsDir, name+".cue"))
+			src, err := definitionSource(r, latest, fileAt[name][latest])
 			if err != nil {
 				return err
 			}
@@ -187,7 +206,10 @@ func run(r, wf, pk repo, defsDir, oldest, issuesDir, outDir, nextRef string, dra
 					unresolved[u.Function] = true
 				}
 			}
-			file := path.Join(defsDir, name+".cue")
+			file := fileAt[name][l.Tags[len(l.Tags)-1]]
+			if file == "" {
+				file = fileAt[name][latest]
+			}
 			if w != nil {
 				var drs []DefinitionRange
 				for _, rg := range rs {
@@ -196,7 +218,7 @@ func run(r, wf, pk repo, defsDir, oldest, issuesDir, outDir, nextRef string, dra
 							return fmt.Errorf("vela/op at %s: %w", rg.From, err)
 						}
 					}
-					src, err := r.show(rg.From, file)
+					src, err := definitionSource(r, rg.From, fileAt[name][rg.From])
 					if err != nil {
 						return err
 					}

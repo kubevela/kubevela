@@ -126,8 +126,23 @@ func providerFunctions(kv, wf, pk repo, tag string) (*providers, error) {
 		ref string
 		dir string
 	}
-	if _, err := kv.show(tag, "pkg/stdlib/op.cue"); err == nil {
-		for _, s := range []source{{wf, wfRef, "pkg/stdlib/actions/v1/pkgs"}, {kv, tag, "pkg/stdlib/pkgs"}} {
+	if flatProviders(kv, wf, tag, wfRef) {
+		pkgs := []source{{wf, wfRef, "pkg/stdlib/actions/v1/pkgs"}}
+		wrappers := []struct {
+			source
+			wrapper string
+		}{{source{wf, wfRef, "pkg/stdlib/actions/v1/op.cue"}, opPackage}}
+		if project == kubevelaProject {
+			pkgs = append(pkgs, source{kv, tag, "pkg/stdlib/pkgs"})
+			wrappers = append(wrappers, struct {
+				source
+				wrapper string
+			}{source{kv, tag, "pkg/stdlib/op.cue"}, opPackage}, struct {
+				source
+				wrapper string
+			}{source{kv, tag, "pkg/stdlib/ql.cue"}, qlPackage})
+		}
+		for _, s := range pkgs {
 			files, err := s.r.files(s.ref, s.dir)
 			if err != nil {
 				return nil, err
@@ -144,14 +159,7 @@ func providerFunctions(kv, wf, pk repo, tag string) (*providers, error) {
 				add(fns, stepContext, s.ref)
 			}
 		}
-		for _, s := range []struct {
-			source
-			wrapper string
-		}{
-			{source{wf, wfRef, "pkg/stdlib/actions/v1/op.cue"}, opPackage},
-			{source{kv, tag, "pkg/stdlib/op.cue"}, opPackage},
-			{source{kv, tag, "pkg/stdlib/ql.cue"}, qlPackage},
-		} {
+		for _, s := range wrappers {
 			src, err := s.r.show(s.ref, s.dir)
 			if err != nil {
 				return nil, err
@@ -190,7 +198,11 @@ func providerFunctions(kv, wf, pk repo, tag string) (*providers, error) {
 		return source{}, false
 	}
 	regs := map[string][]registration{}
-	src, err := kv.show(tag, "pkg/workflow/providers/compiler.go")
+	compiler := "pkg/workflow/providers/compiler.go"
+	if project == workflowProject {
+		compiler = "pkg/providers/compiler.go"
+	}
+	src, err := kv.show(tag, compiler)
 	if err != nil {
 		return nil, err
 	}

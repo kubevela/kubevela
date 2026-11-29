@@ -56,6 +56,9 @@ type Issue struct {
 
 // readIssues reads every known-issues/<slug>/ folder.
 func readIssues(dir string) ([]Issue, error) {
+	if dir == "" {
+		return nil, nil
+	}
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
