@@ -14,6 +14,8 @@
 [![Releases](https://img.shields.io/github/release/kubevela/kubevela/all.svg?style=flat-square)](https://github.com/kubevela/kubevela/releases)
 [![TODOs](https://img.shields.io/endpoint?url=https://api.tickgit.com/badge?repo=github.com/kubevela/kubevela)](https://www.tickgit.com/browse?repo=github.com/kubevela/kubevela)
 [![X](https://img.shields.io/twitter/url?style=social&url=https%3A%2F%2Fx.com%2Fkubevela)](https://x.com/kubevela)
+[![LinkedIn](https://img.shields.io/badge/LinkedIn-KubeVela-blue?style=social)](https://www.linkedin.com/company/kubevela)
+[![YouTube](https://img.shields.io/badge/YouTube-KubeVela-red?style=social&logo=youtube)](https://www.youtube.com/@KubeVela)
 [![Artifact HUB](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/kubevela)](https://artifacthub.io/packages/search?repo=kubevela)
 [![CII Best Practices](https://bestpractices.coreinfrastructure.org/projects/4602/badge)](https://bestpractices.coreinfrastructure.org/projects/4602)
 
