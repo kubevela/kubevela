@@ -141,3 +141,10 @@ func TestPinnedRef(t *testing.T) {
 		t.Fatal("a module go.mod lacks is an error")
 	}
 }
+
+func TestPkgRefPinned(t *testing.T) {
+	// A pinned pkg tree is read at its pin, not at the version kubevela's go.mod names (which isn't read at all).
+	if got, err := pkgRef(repo{dir: "/nonexistent"}, repo{pin: "HEAD"}, "v1.11.0"); err != nil || got != "HEAD" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}

@@ -168,11 +168,7 @@ func providerFunctions(kv, wf, pk repo, tag string) (*providers, error) {
 		return &providers{Functions: out, Types: types, Contexts: dirs, Flat: true, Undeclared: undeclared}, nil
 	}
 
-	goMod, err := kv.show(tag, "go.mod")
-	if err != nil {
-		return nil, err
-	}
-	pkRef, err := pinnedRef(string(goMod), "github.com/kubevela/pkg")
+	pkRef, err := pkgRef(kv, pk, tag)
 	if err != nil {
 		return nil, err
 	}

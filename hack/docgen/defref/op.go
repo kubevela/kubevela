@@ -60,6 +60,18 @@ func workflowRef(kv, wf repo, tag string) (string, error) {
 	return pinnedRef(string(goMod), "github.com/kubevela/workflow")
 }
 
+// pkgRef is the kubevela/pkg ref a kubevela tag builds with: the one its go.mod pins, unless pk names its own.
+func pkgRef(kv, pk repo, tag string) (string, error) {
+	if pk.pin != "" {
+		return pk.pin, nil
+	}
+	goMod, err := kv.show(tag, "go.mod")
+	if err != nil {
+		return "", err
+	}
+	return pinnedRef(string(goMod), "github.com/kubevela/pkg")
+}
+
 // flatProviders is whether a tag has the layout before $params, with each provider a package in scope inside
 // vela/op: KubeVela before 1.10, workflow before 0.7.
 func flatProviders(kv, wf repo, tag, wfRef string) bool {

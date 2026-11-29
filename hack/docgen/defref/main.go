@@ -174,7 +174,9 @@ func run(r, wf, pk repo, defsDir, oldest, issuesDir, outDir, nextRef string, dra
 			if len(rs) > 1 {
 				changed++
 			}
-			latest := rs[len(rs)-1].From
+			// The newest patch the definition is in: vela/op and the providers can change under an unchanged
+			// definition.
+			latest := rs[len(rs)-1].To
 			if ops[latest] == nil {
 				if ops[latest], err = opIndex(r, wf, latest); err != nil {
 					return fmt.Errorf("vela/op at %s: %w", latest, err)
