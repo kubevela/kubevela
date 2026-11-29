@@ -54,7 +54,6 @@ import (
 	"github.com/oam-dev/kubevela/pkg/registry/component"
 	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
-	commonutil "github.com/oam-dev/kubevela/pkg/utils/common"
 	httpoption "github.com/oam-dev/kubevela/pkg/utils/common"
 	version2 "github.com/oam-dev/kubevela/version"
 )
@@ -1770,7 +1769,7 @@ func TestInstallDependencyInstallsAllMissingDependencies(t *testing.T) {
 	primaryReg := &Registry{Name: "primary", OSS: &OSSAddonSource{Endpoint: primarySrv.URL}}
 	secondaryReg := Registry{Name: "secondary", OSS: &OSSAddonSource{Endpoint: secondarySrv.URL}}
 
-	k8sClient := fake.NewClientBuilder().WithScheme(commonutil.Scheme).Build()
+	k8sClient := fake.NewClientBuilder().WithScheme(httpoption.Scheme).Build()
 	ds := NewRegistryDataStore(k8sClient)
 	require.NoError(t, ds.AddRegistry(ctx, *primaryReg))
 	require.NoError(t, ds.AddRegistry(ctx, secondaryReg))
