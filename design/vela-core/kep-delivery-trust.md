@@ -189,10 +189,15 @@ The same incident, twice:
 | Revision hashes are 64-bit and are never checked when a revision is loaded | They cannot prove that content is unchanged | No |
 | `ref-objects` can load objects from a URL | Content nobody approved enters the app at render time | Yes: the `DisableReferObjectsFromURL` gate |
 | CueX external providers skip TLS verification | Definition logic can be fed by an impersonated endpoint | No. The setting lives in `kubevela/pkg` and vela-core exposes no flag for it |
+| The built-in `helmchart` component installs a Helm release while CUE is being rendered, through the Helm SDK | A write to the cluster that never reaches `resourceKeeper.Dispatch`, so a gate placed only there would not see it | No |
 
 The good news: component dispatch and workflow `kube.#Apply` already meet in one function,
 `resourceKeeper.Dispatch`, which runs an `AdmissionCheck` handler chain. The gate has a
 natural home.
+
+One path does not meet there: the `helmchart` component above. Its Helm provider already
+runs a post-renderer over every manifest a chart produces, which gives the gate a second
+place to stand.
 
 ### Goals
 
@@ -423,6 +428,10 @@ flowchart TB
 - **Two hooks.** One before a definition is evaluated. One before any write to a cluster, as
   a new `TrustAdmissionHandler` in the existing `AdmissionCheck` chain. With no matching
   policy both hooks return at once.
+- **One more write path.** The built-in `helmchart` component installs through the Helm SDK
+  during rendering and skips `Dispatch`. The same check also has to run in that provider's
+  post-renderer, which sees every rendered manifest. Images in those charts can then be
+  inspected, unlike a Flux `HelmRelease` that is handed to another controller.
 - **What the write hook does.** It walks the Pod templates in known workload kinds, resolves
   each tag to a digest once, and checks that digest against the policy. In Enforce mode it
   also rewrites the image reference to the digest, so a tag that moves later changes nothing.
@@ -866,6 +875,8 @@ The API and CLI come first in every phase. VelaUX pages follow and never block a
 | Images signed, SBOM attested, SLSA provenance generated on release | `.github/workflows/registry.yml`, `release.yml` |
 | No Sigstore, in-toto or SLSA verification code | search of `pkg`, `cmd`, `apis`, `references` |
 | A failed mandatory global policy holds an app at its revision | `policy_hold.go` |
+| `helmchart` renders with `helm.#Render`, which installs or upgrades a release through the Helm SDK with a post-renderer, outside `Dispatch` | `vela-templates/definitions/internal/component/helmchart.cue`, `pkg/cue/cuex/providers/helm/install.go`, `upgrade.go`, `postrender.go`, `pkg/cue/cuex/compiler.go` |
+| ResourceTracker writes during dispatch keep the Application author's identity in the request context | `pkg/resourcekeeper/dispatch.go`, `utils.go`, `pkg/auth/round_trippers.go` |
 | VelaUX permissions are a resource path plus actions, and VelaUX loads plugins | `kubevela/velaux` at `6fed0ed`: `pkg/server/domain/service/rbac.go`, `plugins/` |
 
 **Asserted, not verified.** Every API, command, gate, condition and reason in this document
@@ -884,6 +895,9 @@ prototype, benchmark or penetration test exists.
 8. Should a `TrustRevocation` carry a signed advisory that spokes verify, or is RBAC on the hub enough for the first release?
 9. Should a revocation be able to block on a target that has no enforcing policy, if security asks for it by name?
 10. Do the trust pages ship as a VelaUX plugin, as proposed, or inside VelaUX itself?
+11. With impersonation on, ResourceTracker writes appear to go out under the Application author's identity. How does Part 1 row 3 tell vela-core's own writes from an author's? One option is to write records as vela-core itself. This was read in code and not tested on a cluster.
+12. How does the verifier reach private registries to resolve tags and fetch signatures? The pull secrets live on the target clusters, not next to the verifier.
+13. A revocation by package needs SBOMs. Where do they come from, and where are they kept: fetched from image attestations on demand, or indexed when a delivery record is written?
 
 ## References
 
