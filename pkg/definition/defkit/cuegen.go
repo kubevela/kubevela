@@ -23,9 +23,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 )
 
 // sortedKeys returns the keys of a map[string]V in sorted order.
