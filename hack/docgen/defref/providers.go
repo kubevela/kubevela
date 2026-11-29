@@ -57,6 +57,8 @@ type Field struct {
 	Optional bool    `json:"optional,omitempty"`
 	Usage    string  `json:"usage,omitempty"`
 	Fields   []Field `json:"fields,omitempty"`
+	// Alternatives are the shapes a field written as a disjunction of structs may take.
+	Alternatives [][]Field `json:"alternatives,omitempty"`
 }
 
 // providers is what a kubevela tag ships of the providers: each function, keyed by fnKey.
@@ -518,6 +520,11 @@ func fields(s *ast.StructLit) []Field {
 		if st, ok := v.(*ast.StructLit); ok {
 			if sub := fields(st); len(sub) > 0 {
 				f.Type, f.Fields = "struct", sub
+			}
+		}
+		if st, ok := listElem(v).(*ast.StructLit); ok && f.Type == "" {
+			if sub := fields(st); len(sub) > 0 {
+				f.Type, f.Fields = "list", sub
 			}
 		}
 		if f.Type == "" {
