@@ -107,3 +107,27 @@ func TestProviderName(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestWrappedPackage(t *testing.T) {
+	src := [][]byte{[]byte(`package guardedhttp
+
+import (
+	"strings"
+
+	kvhttp "github.com/kubevela/pkg/cue/cuex/providers/http"
+	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
+	"github.com/kubevela/pkg/util/runtime"
+)
+
+// Package is vela/http with a guarded "do".
+var Package = runtime.Must(cuexruntime.NewInternalPackage(kvhttp.ProviderName,
+	strings.Join(kvhttp.Package.GetTemplates(), "\n"), nil))
+`)}
+	if got := wrappedPackage(src); got != "github.com/kubevela/pkg/cue/cuex/providers/http" {
+		t.Errorf("got %q", got)
+	}
+	own := [][]byte{[]byte("package kube\n\nconst ProviderName = \"kube\"\n")}
+	if got := wrappedPackage(own); got != "" {
+		t.Errorf("a package with its own template: got %q", got)
+	}
+}

@@ -121,11 +121,6 @@ func providerFunctions(kv, wf, pk repo, tag string) (*providers, error) {
 			out[key] = f
 		}
 	}
-	type source struct {
-		r   repo
-		ref string
-		dir string
-	}
 	if flatProviders(kv, wf, tag, wfRef) {
 		pkgs := []source{{wf, wfRef, "pkg/stdlib/actions/v1/pkgs"}}
 		wrappers := []struct {
@@ -221,29 +216,15 @@ func providerFunctions(kv, wf, pk repo, tag string) (*providers, error) {
 			if reg.Name == "op" || reg.Name == "ql" {
 				continue // vela/op and vela/ql: their own functions are read from the legacy files below.
 			}
-			s, ok := resolve(reg.ImportPath)
-			if !ok {
-				return nil, fmt.Errorf("%s registers %s, which isn't in kubevela, workflow or kubevela/pkg", tag, reg.ImportPath)
-			}
-			files, err := s.r.files(s.ref, s.dir)
+			s, cues, gos, err := packageSources(resolve, reg.ImportPath, tag)
 			if err != nil {
 				return nil, err
 			}
-			var cues []string
-			var gos [][]byte
-			for _, f := range files {
-				if path.Dir(f) != s.dir || strings.HasSuffix(f, "_test.go") || strings.HasSuffix(f, "_test.cue") {
-					continue
-				}
-				switch path.Ext(f) {
-				case ".cue":
-					cues = append(cues, f)
-				case ".go":
-					b, err := s.r.show(s.ref, f)
-					if err != nil {
-						return nil, err
-					}
-					gos = append(gos, b)
+			// A package that keeps another's name and template, replacing only its Go functions, is documented as
+			// that one.
+			if w := wrappedPackage(gos); w != "" && reg.Name == "" {
+				if s, cues, gos, err = packageSources(resolve, w, tag); err != nil {
+					return nil, err
 				}
 			}
 			dirs[s.dir] = append(dirs[s.dir], context)
@@ -715,4 +696,42 @@ func undeclaredRefs(srcs [][]byte) []string {
 // isRef is an identifier naming a definition, such as #Component, as opposed to #do or #provider.
 func isRef(id *ast.Ident) bool {
 	return len(id.Name) > 1 && id.Name[0] == '#' && id.Name[1] >= 'A' && id.Name[1] <= 'Z'
+}
+
+// packageSources reads a provider package's directory at the ref its module is resolved to: its CUE files, and its
+// Go sources.
+func packageSources(resolve func(string) (source, bool), importPath, tag string) (source, []string, [][]byte, error) {
+	s, ok := resolve(importPath)
+	if !ok {
+		return source{}, nil, nil, fmt.Errorf("%s registers %s, which isn't in kubevela, workflow or kubevela/pkg", tag, importPath)
+	}
+	files, err := s.r.files(s.ref, s.dir)
+	if err != nil {
+		return source{}, nil, nil, err
+	}
+	var cues []string
+	var gos [][]byte
+	for _, f := range files {
+		if path.Dir(f) != s.dir || strings.HasSuffix(f, "_test.go") || strings.HasSuffix(f, "_test.cue") {
+			continue
+		}
+		switch path.Ext(f) {
+		case ".cue":
+			cues = append(cues, f)
+		case ".go":
+			b, err := s.r.show(s.ref, f)
+			if err != nil {
+				return source{}, nil, nil, err
+			}
+			gos = append(gos, b)
+		}
+	}
+	return s, cues, gos, nil
+}
+
+// source is a directory of one repository at a ref.
+type source struct {
+	r   repo
+	ref string
+	dir string
 }

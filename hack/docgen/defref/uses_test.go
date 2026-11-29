@@ -131,6 +131,12 @@ func TestPinnedRef(t *testing.T) {
 	if got, _ := pinnedRef(goMod, "github.com/kubevela/pkg"); got != "v1.11.2" {
 		t.Fatalf("tag: got %q", got)
 	}
+	if got, _ := pinnedRef("module x\n\nrequire github.com/kubevela/pkg v1.11.2 // indirect\n", "github.com/kubevela/pkg"); got != "v1.11.2" {
+		t.Fatalf("single-line, indirect: got %q", got)
+	}
+	if got, _ := pinnedRef("module x\n\nrequire (\n\tgithub.com/kubevela/pkg v1.11.2 // indirect\n)\n", "github.com/kubevela/pkg"); got != "v1.11.2" {
+		t.Fatalf("block, indirect: got %q", got)
+	}
 	if _, err := pinnedRef(goMod, "github.com/kubevela/missing"); err == nil {
 		t.Fatal("a module go.mod lacks is an error")
 	}

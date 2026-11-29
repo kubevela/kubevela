@@ -151,6 +151,37 @@ func providerName(srcs [][]byte) string {
 	return ""
 }
 
+// wrappedPackage is the import path of the provider package whose name and template a package's Package is built
+// from (NewInternalPackage(x.ProviderName, ...)), as a package that only replaces another's Go functions is, or "".
+func wrappedPackage(srcs [][]byte) string {
+	for _, src := range srcs {
+		f, err := goparser.ParseFile(gotoken.NewFileSet(), "provider.go", src, 0)
+		if err != nil {
+			continue
+		}
+		imps, found := goImports(f), ""
+		goast.Inspect(f, func(n goast.Node) bool {
+			c, ok := n.(*goast.CallExpr)
+			if !ok || found != "" {
+				return found == ""
+			}
+			if s, ok := c.Fun.(*goast.SelectorExpr); !ok || s.Sel.Name != "NewInternalPackage" || len(c.Args) == 0 {
+				return true
+			}
+			if a, ok := c.Args[0].(*goast.SelectorExpr); ok && a.Sel.Name == "ProviderName" {
+				if x, ok := a.X.(*goast.Ident); ok {
+					found = imps[x.Name]
+				}
+			}
+			return false
+		})
+		if found != "" {
+			return found
+		}
+	}
+	return ""
+}
+
 // goImports maps each import's name in a Go file to its path.
 func goImports(f *goast.File) map[string]string {
 	out := map[string]string{}

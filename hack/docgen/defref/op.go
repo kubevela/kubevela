@@ -32,7 +32,7 @@ func pinnedRef(goMod, module string) (string, error) {
 	for _, l := range strings.Split(goMod, "\n") {
 		f := strings.Fields(l)
 		if len(f) >= 2 && (f[0] == module || (f[0] == "require" && len(f) >= 3 && f[1] == module)) {
-			v := f[len(f)-1]
+			v := f[1]
 			if f[0] == "require" {
 				v = f[2]
 			}
