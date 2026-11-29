@@ -117,7 +117,8 @@ func callSites(def string, src []byte, w wrappers) (map[string][]CallSite, error
 		}
 		key := u.Package + "." + u.Function
 		out[key] = append(out[key], CallSite{Definition: def, Source: string(b)})
-		return false
+		// A group's body holds calls of its own.
+		return true
 	}, nil)
 	return out, nil
 }
@@ -249,7 +250,11 @@ func argProblems(args *ast.StructLit, fn Function) []string {
 			continue
 		}
 		inner, isStruct := field.Value.(*ast.StructLit)
+		_, isScalar := field.Value.(*ast.BasicLit)
+		_, isList := field.Value.(*ast.ListLit)
 		switch {
+		case (name == "$params" || name == "$returns") && (isScalar || isList):
+			out = append(out, "sets "+name+" to a value that isn't a struct")
 		case name == "$params" && isStruct:
 			out = append(out, fieldProblems(inner, fn.Params, "$params.")...)
 		case name == "$returns" && isStruct:

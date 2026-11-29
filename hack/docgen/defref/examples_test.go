@@ -83,6 +83,27 @@ template: {
 	}
 }
 
+func TestCallSitesNested(t *testing.T) {
+	src := []byte(`import (
+	"vela/kube"
+	"vela/op"
+)
+
+template: deploy: op.#Steps & {
+	apply: kube.#Apply & {
+		$params: value: parameter.value
+	}
+}
+`)
+	got, err := callSites("workflowstep/deploy", src, wrappers{opPackage: {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got["vela/kube.#Apply"]) != 1 || len(got["vela/op.#Steps"]) != 1 {
+		t.Errorf("want the group and the call inside it, got %v", sortedKeys(got))
+	}
+}
+
 func TestShortest(t *testing.T) {
 	sites := []CallSite{{"a", "xxxxx"}, {"b", "xx"}, {"b", "x"}, {"c", "xxx"}}
 	got := shortest(sites, 2)
@@ -120,6 +141,8 @@ func TestExampleFits(t *testing.T) {
 		"as declared":          {"import \"vela/kube\"\na: kube.#Apply & {$params: {cluster: \"x\", value: {}}}\n", true},
 		"the 1.9 flat layout":  {"import \"vela/kube\"\na: kube.#Apply & {value: {}}\n", false},
 		"an unknown parameter": {"import \"vela/kube\"\na: kube.#Apply & {$params: wait: true}\n", false},
+		"a scalar $params":     {"import \"vela/kube\"\na: kube.#Apply & {$params: \"x\"}\n", false},
+		"a list $returns":      {"import \"vela/kube\"\na: kube.#Apply & {$returns: []}\n", false},
 		"an unknown function":  {"import \"vela/kube\"\na: kube.#Patch & {}\n", false},
 		"the wrong kind":       {"import \"vela/kube\"\na: kube.#Apply & {$params: cluster: {name: \"x\"}}\n", false},
 		"a reference":          {"import \"vela/kube\"\na: kube.#Apply & {$params: cluster: parameter.cluster}\n", true},
@@ -132,5 +155,17 @@ func TestExampleFits(t *testing.T) {
 	// vela/kube in a template is another package: workflow's #Apply isn't there.
 	if err := exampleFits([]byte("import \"vela/kube\"\na: kube.#Apply & {}\n"), templateContext, wrappers{}, index, nil); err == nil {
 		t.Error("in a template: want an error")
+	}
+}
+
+func TestCallsAFunction(t *testing.T) {
+	fns := map[string]Function{fnKey(stepContext, "vela/kube", "#Apply"): {Name: "#Apply"}}
+	types := Example{Calls: []Use{{Package: "vela/kube", Function: "#Resource"}}}
+	if callsAFunction(types, stepContext, fns) {
+		t.Error("an example naming only a type calls no function")
+	}
+	calls := Example{Calls: []Use{{Package: "vela/kube", Function: "#Resource"}, {Package: "vela/kube", Function: "#Apply"}}}
+	if !callsAFunction(calls, stepContext, fns) {
+		t.Error("an example calling #Apply calls a function")
 	}
 }

@@ -470,7 +470,7 @@ func checkExamples(kv, wf, pk repo, files map[string][]byte) (missing, problems,
 		}
 		for _, context := range cs {
 			err := exampleFits([]byte(ex.Source), context, w, ps.Functions, ps.Types)
-			if err == nil && len(ex.Calls) == 0 {
+			if err == nil && !callsAFunction(ex, context, ps.Functions) {
 				err = fmt.Errorf("calls no provider function")
 			}
 			if err != nil {
@@ -489,6 +489,16 @@ func checkExamples(kv, wf, pk repo, files map[string][]byte) (missing, problems,
 		}
 	}
 	return missing, problems, skipped, nil
+}
+
+// callsAFunction is whether an example calls one of the functions in a context, rather than only naming its types.
+func callsAFunction(ex Example, context string, fns map[string]Function) bool {
+	for _, u := range ex.Calls {
+		if fns[fnKey(context, u.Package, u.Function)].Name != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // exampleContexts is where an example is checked: every context that imports the package it sits beside. The
