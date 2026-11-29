@@ -22,8 +22,10 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,6 +39,7 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chartutil"
 	registryauth "oras.land/oras-go/v2/registry/remote/auth"
+	"oras.land/oras-go/v2/registry/remote/errcode"
 
 	"github.com/oam-dev/kubevela/pkg/registry/component"
 )
@@ -708,6 +711,102 @@ func TestOCIListAddonKeepsReadFailuresDistinct(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestGHCRCatalogUnverifiedRequiresBothScopedDenials(t *testing.T) {
+	const registry = "oci://ghcr.io/example/addons"
+	const portableScope = "repository:example/addons/kubevela-addon-catalog:pull"
+	portableDenial := &errcode.ErrorResponse{
+		Method: http.MethodGet,
+		URL: &url.URL{
+			Scheme:   "https",
+			Host:     "ghcr.io",
+			Path:     "/token",
+			RawQuery: url.Values{"scope": {portableScope}, "service": {"ghcr.io"}}.Encode(),
+		},
+		StatusCode: http.StatusForbidden,
+		Errors:     errcode.Errors{{Code: errcode.ErrorCodeDenied}},
+	}
+
+	for _, tc := range []struct {
+		name        string
+		host        string
+		indexErr    error
+		tokenErr    error
+		denyPull    bool
+		credentials bool
+		unverified  bool
+	}{
+		{"both scoped denials", "ghcr.io", portableDenial, nil, false, false, true},
+		{"unrelated portable failure", "ghcr.io", assert.AnError, nil, false, false, false},
+		{"enumeration transport failure", "ghcr.io", portableDenial, assert.AnError, false, false, false},
+		{"different registry host", "registry.example.invalid", portableDenial, nil, false, false, false},
+		{"denial after finding an existing tag", "ghcr.io", portableDenial, nil, true, false, false},
+		{"denial with configured credentials", "ghcr.io", portableDenial, nil, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubUnreachableTransport(t)
+			portableCatalogTagsFn = func(string, string, string, string, bool) ([]string, error) {
+				if tc.denyPull {
+					return []string{"0.0.1"}, nil
+				}
+				return nil, tc.indexErr
+			}
+			portableCatalogPullFn = func(string, string, string, string, bool) ([]byte, error) {
+				return nil, tc.indexErr
+			}
+			tokenRequests := 0
+			useCatalogHTTPClient(t, &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Path {
+				case "/v2/_catalog":
+					return &http.Response{
+						Request:    req,
+						StatusCode: http.StatusUnauthorized,
+						Header: http.Header{"Www-Authenticate": {
+							`Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:user/image:pull"`,
+						}},
+						Body: http.NoBody,
+					}, nil
+				case "/token":
+					tokenRequests++
+					assert.Contains(t, req.URL.Query()["scope"], registryauth.ScopeRegistryCatalog)
+					if tc.tokenErr != nil {
+						return nil, tc.tokenErr
+					}
+					return &http.Response{
+						Request:    req,
+						StatusCode: http.StatusForbidden,
+						Body:       io.NopCloser(strings.NewReader(`{"errors":[{"code":"DENIED"}]}`)),
+					}, nil
+				default:
+					return nil, fmt.Errorf("unexpected registry request %s", req.URL.Path)
+				}
+			})})
+
+			backend := &ociHelmBackend{
+				url:            strings.Replace(registry, "ghcr.io", tc.host, 1),
+				catalogIndexFn: listPortableOCICatalog,
+			}
+			if tc.credentials {
+				backend.username, backend.token = "fixture-user", "redacted"
+			}
+			_, err := ociFacade(backend).ListAddon()
+			require.Error(t, err)
+			assert.Equal(t, 1, tokenRequests)
+			assert.NotErrorIs(t, err, ErrOCICatalogAbsent)
+			if tc.unverified {
+				assert.ErrorIs(t, err, ErrGHCRCatalogUnverified)
+				assert.ErrorIs(t, err, tc.indexErr)
+				assert.ErrorContains(t, err, "failed to list OCI catalog at ghcr.io")
+			} else {
+				assert.NotErrorIs(t, err, ErrGHCRCatalogUnverified)
+				assert.ErrorContains(t, err, tc.indexErr.Error())
+			}
+			if tc.tokenErr != nil {
+				assert.ErrorContains(t, err, tc.tokenErr.Error())
+			}
+		})
+	}
 }
 
 // TestClassifyCatalogAbsenceProbe pins the gate that authorises overwriting a

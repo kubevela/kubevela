@@ -1189,8 +1189,8 @@ func isSkippableRegistryError(err error) bool {
 // name.
 //
 // A registry that merely cannot serve an addon -- missing, unreachable, anything
-// isSkippableRegistryError recognises -- is skipped and logged, so one broken
-// registry does not break the whole listing. Any other failure (bad credentials,
+// isSkippableRegistryError recognises, or a paired GHCR denial without
+// configured credentials -- is skipped and logged. Any other failure (bad credentials,
 // a malformed registry record) is returned, because swallowing it would surface
 // later as a misleading "addon ... cannot be found" instead of the real cause.
 func listAvailableAddons(registries []ItemInfoLister) (itemInfoMap, error) {
@@ -1203,7 +1203,7 @@ func listAvailableAddons(registries []ItemInfoLister) (itemInfoMap, error) {
 			if l, ok := registry.(registryLister); ok {
 				name = l.r.Name
 			}
-			if !isSkippableRegistryError(err) {
+			if !isSkippableRegistryError(err) && !errors.Is(err, ErrGHCRCatalogUnverified) {
 				return nil, errors.Wrapf(err, "failed to list addons in registry %s", name)
 			}
 			klog.Warningf("skip registry %s: failed to list addons: %v", name, err)

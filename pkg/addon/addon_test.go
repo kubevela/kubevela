@@ -1519,6 +1519,16 @@ func TestListAvailableAddonsSkipsFailingRegistry(t *testing.T) {
 	assert.Equal(t, expected, res)
 }
 
+func TestListAvailableAddonsSkipsUnverifiedGHCRCatalog(t *testing.T) {
+	registries := []ItemInfoLister{
+		&AddonInfoListerMock{expectedErr: fmt.Errorf("catalog denied: %w", ErrGHCRCatalogUnverified)},
+		&AddonInfoListerMock{expectedData: itemInfoMap{"velaux": {Name: "velaux"}}},
+	}
+	result, err := listAvailableAddons(registries)
+	require.NoError(t, err)
+	assert.Contains(t, result, "velaux")
+}
+
 func TestListAvailableAddonsPropagatesFatalError(t *testing.T) {
 	// Bad credentials is not a "this registry cannot serve the addon" condition.
 	// Swallowing it made dependency resolution report "addon ... cannot be found"

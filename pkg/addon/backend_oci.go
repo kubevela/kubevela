@@ -468,6 +468,11 @@ func (b *ociHelmBackend) listUIDataWithOrigin(ctx context.Context) ([]*UIData, c
 	names, err := list(ctx, b.url, b.username, b.token)
 	if err != nil {
 		if indexErr != nil {
+			host, _ := component.OCIRegistryLocation(b.url)
+			if b.username == "" && b.token == "" &&
+				errors.Is(indexErr, errGHCRPortableCatalogDenied) && isGHCRTokenDenial(host, registryauth.ScopeRegistryCatalog, err) {
+				return nil, catalogOriginRegistryEnumeration, fmt.Errorf("%w: portable catalog (%w) and registry catalog (%w)", ErrGHCRCatalogUnverified, indexErr, err)
+			}
 			// Only a genuine absence on BOTH sides means there is no catalog. If
 			// either failure was a read error, callers must not treat the result as
 			// an empty catalog.

@@ -20,8 +20,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -32,6 +35,7 @@ import (
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/registry"
+	"oras.land/oras-go/v2/registry/remote/errcode"
 
 	"github.com/oam-dev/kubevela/pkg/registry/component"
 )
@@ -83,10 +87,16 @@ var (
 	portableCatalogPullFn = component.PullOCIChartWithTransport
 )
 
+var errGHCRPortableCatalogDenied = errors.New("GHCR denied access to the addon catalog")
+
 func listPortableOCICatalogWithTransport(registryURL, username, password string, plainHTTP bool) ([]*UIData, error) {
 	repoRef, host := component.OCIRepoRef(registryURL, ociCatalogChartName)
 	tags, err := portableCatalogTagsFn(repoRef, host, username, password, plainHTTP)
 	if err != nil {
+		scope := "repository:" + strings.TrimPrefix(repoRef, host+"/") + ":pull"
+		if isGHCRTokenDenial(host, scope, err) {
+			return nil, fmt.Errorf("%w. Check registry credentials and package permissions because catalog existence could not be verified: %w", errGHCRPortableCatalogDenied, err)
+		}
 		// A registry that has never had a catalog pushed answers "repository does
 		// not exist". That is an absence, not a read failure, so the first push to
 		// such a registry can still bootstrap the catalog.
@@ -103,6 +113,27 @@ func listPortableOCICatalogWithTransport(registryURL, username, password string,
 		return nil, errors.Wrap(err, "failed to pull portable OCI addon catalog")
 	}
 	return decodeOCIAddonCatalog(archive)
+}
+
+// A GHCR token denial can indicate either a missing package or an inaccessible one.
+func isGHCRTokenDenial(host, scope string, err error) bool {
+	if !strings.EqualFold(host, "ghcr.io") {
+		return false
+	}
+	response, ok := component.OCIErrorResponse(err)
+	if !ok || response.Method != http.MethodGet || response.StatusCode != http.StatusForbidden || response.URL == nil {
+		return false
+	}
+	tokenURL := response.URL
+	if tokenURL.Scheme != "https" || !strings.EqualFold(tokenURL.Host, "ghcr.io") || tokenURL.Path != "/token" {
+		return false
+	}
+	if !slices.Contains(tokenURL.Query()["scope"], scope) {
+		return false
+	}
+	return slices.ContainsFunc(response.Errors, func(err errcode.Error) bool {
+		return err.Code == errcode.ErrorCodeDenied
+	})
 }
 
 func decodeOCIAddonCatalog(archive []byte) ([]*UIData, error) {
