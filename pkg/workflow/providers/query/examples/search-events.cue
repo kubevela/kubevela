@@ -5,7 +5,9 @@ import (
 	"vela/query"
 )
 
+// "" is the hub cluster; name a member cluster to look there instead.
 pod: kube.#Read & {
+	$params: cluster: ""
 	$params: value: {
 		apiVersion: "v1"
 		kind:       "Pod"
@@ -18,7 +20,10 @@ pod: kube.#Read & {
 
 if pod.$returns.value.metadata.uid != _|_ {
 	podEvents: query.#SearchEvents & {
-		$params: value: pod.$returns.value
+		$params: {
+			cluster: pod.$params.cluster
+			value:   pod.$returns.value
+		}
 	}
 	if podEvents.$returns.list != _|_ {
 		status: events: [for e in podEvents.$returns.list {"\(e.reason): \(e.message)"}]
