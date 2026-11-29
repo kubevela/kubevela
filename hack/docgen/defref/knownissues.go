@@ -177,25 +177,37 @@ func (is Issue) reproduces(x *tagIndex, defsDir, tag string, src []byte) (outcom
 	if err != nil {
 		return outcome{}, err
 	}
-	switch {
-	case src != nil:
-		return outcome{true, exampleFits(src, is.Context, w, ps.Functions, ps.Types)}, nil
-	case is.Definition != "":
+	if is.Definition != "" {
 		def, err := x.kv.show(tag, path.Join(defsDir, is.Definition+".cue"))
 		if err != nil {
 			return outcome{}, nil //nolint:nilerr // the definition isn't in this patch
 		}
-		return outcome{true, exampleFits(def, contextOf(is.Definition), w, ps.Functions, ps.Types)}, nil
+		if src == nil {
+			src = def
+		}
+		context := is.Context
+		if context == "" {
+			context = contextOf(is.Definition)
+		}
+		return outcome{true, exampleFits(src, context, w, ps.Functions, ps.Types)}, nil
 	}
-	if refs, bad := ps.Undeclared[is.Package]; bad {
-		return outcome{true, fmt.Errorf("%s refers to %s, which it doesn't declare", is.Package, strings.Join(refs, ", "))}, nil
-	}
+	refs, undeclared := ps.Undeclared[is.Package]
+	present := undeclared
 	for k := range ps.Functions {
 		if strings.HasPrefix(k, is.Package+".") {
-			return outcome{Present: true}, nil
+			present = true
+			break
 		}
 	}
-	return outcome{}, nil
+	switch {
+	case !present:
+		return outcome{}, nil
+	case src != nil:
+		return outcome{true, exampleFits(src, is.Context, w, ps.Functions, ps.Types)}, nil
+	case undeclared:
+		return outcome{true, fmt.Errorf("%s refers to %s, which it doesn't declare", is.Package, strings.Join(refs, ", "))}, nil
+	}
+	return outcome{Present: true}, nil
 }
 
 // verifyIssues checks each verified issue's claim at every tag: the repro fails on each affected patch and passes

@@ -378,9 +378,12 @@ func providerFile(pkg string, src []byte, flat bool) ([]Function, error) {
 		}
 		fn.Description = docComment(field)
 		fn.Flat = flat
-		if flat || body == nil {
+		switch {
+		case flat:
+			fn.Params = flatParams(fn, field.Value)
+		case body == nil:
 			fn.Params = fields(bodyOf(field.Value))
-		} else {
+		default:
 			fn.Params = fields(structField(body, "$params"))
 			fn.Returns = fields(structField(body, "$returns"))
 			fn.ReturnsOptional = optionalField(body, "$returns")
@@ -480,7 +483,7 @@ func opOwnFunctions(wrapper string, src []byte) ([]Function, error) {
 		}
 		fn.Description = docComment(field)
 		fn.Flat = true
-		fn.Params = fields(bodyOf(field.Value))
+		fn.Params = flatParams(fn, field.Value)
 		if fn.Hash, err = hashFunction(fn, field.Value); err != nil {
 			return nil, err
 		}
@@ -528,6 +531,60 @@ func fields(s *ast.StructLit) []Field {
 		out = append(out, f)
 	}
 	return out
+}
+
+// flatParams is a function's parameters in the layout before $params: its own fields, or for a composite (no #do, or
+// 1.9's #do: "steps"), only its inputs.
+func flatParams(fn Function, v ast.Expr) []Field {
+	body := bodyOf(v)
+	if (fn.Do == "" || fn.Do == "steps") && body != nil {
+		return fields(inputs(body))
+	}
+	return fields(body)
+}
+
+// inputs keeps the fields of a composite function in the layout before $params that a caller sets: the steps it runs
+// (prepare: #Prepare & {...}) and the copies it takes for them (env_: env) are left out.
+func inputs(s *ast.StructLit) *ast.StructLit {
+	out := &ast.StructLit{}
+	for _, el := range s.Elts {
+		field, ok := el.(*ast.Field)
+		if !ok {
+			continue
+		}
+		if name, _, _ := ast.LabelName(field.Label); strings.HasSuffix(name, "_") || !declaration(field.Value) {
+			continue
+		}
+		out.Elts = append(out.Elts, field)
+	}
+	return out
+}
+
+// cueTypes are the identifiers a field's declaration may name (types, and close); any other is a reference to a value.
+var cueTypes = map[string]bool{"string": true, "int": true, "bool": true, "number": true, "float": true,
+	"bytes": true, "_": true, "null": true, "close": true}
+
+// declaration is whether a value only declares what a field takes, with no reference to another field or function.
+func declaration(v ast.Expr) bool {
+	ok := true
+	ast.Walk(v, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.Ident:
+			if !cueTypes[n.Name] {
+				ok = false
+			}
+		case *ast.SelectorExpr, *ast.Comprehension:
+			ok = false
+		case *ast.Field:
+			// A nested field's label isn't a reference; only its value is checked.
+			if !declaration(n.Value) {
+				ok = false
+			}
+			return false
+		}
+		return ok
+	}, nil)
+	return ok
 }
 
 // bodyOf is the struct literal a declaration adds: its value, or the right of a conjunction.

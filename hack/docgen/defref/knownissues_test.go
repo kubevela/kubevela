@@ -86,3 +86,20 @@ func TestReadIssues(t *testing.T) {
 		}
 	}
 }
+
+func TestReproducesOnlyWhereTheTargetIs(t *testing.T) {
+	// A patch without the definition or package: the repro isn't run there, so it can't count as a claim that fails.
+	x := &tagIndex{kv: repo{dir: t.TempDir()},
+		ps: map[string]*providers{"v1.9.0": {Functions: map[string]Function{}}},
+		w:  map[string]wrappers{"v1.9.0": {}}}
+	repro := []byte("import \"vela/kube\"\na: kube.#Apply & {}\n")
+	for _, is := range []Issue{{Definition: "component/missing"}, {Package: "step vela/kube", Context: stepContext}} {
+		got, err := is.reproduces(x, "vela-templates/definitions/internal", "v1.9.0", repro)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Present {
+			t.Errorf("%+v: want absent at a patch without its target, got %+v", is, got)
+		}
+	}
+}

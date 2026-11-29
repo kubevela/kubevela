@@ -272,3 +272,38 @@ func TestSignatureKeepsOptionalReturns(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderFileFlatComposite(t *testing.T) {
+	fns, err := providerFile("vela/op", []byte(`#DeployCloudResource: {
+	env:       string
+	namespace: *"default" | string
+	env_:      env
+	prepare: #Prepare & {inputs: env: env_}
+	deploy: #Steps & {
+		apply: #Apply & {value: prepare.outputs}
+	}
+}
+#ShareCloudResource: {
+	#do: "steps"
+	env:   string
+	env_:  env
+	share: #Apply & {value: env_}
+}
+#Apply: {
+	#do: "apply"
+	value: {...}
+}
+`), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range [][]string{{"env", "namespace"}, {"env"}} {
+		var names []string
+		for _, f := range fns[i].Params {
+			names = append(names, f.Name)
+		}
+		if !reflect.DeepEqual(names, want) {
+			t.Errorf("%s: a composite's parameters are its inputs, not its steps: got %v, want %v", fns[i].Name, names, want)
+		}
+	}
+}
