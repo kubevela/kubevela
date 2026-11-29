@@ -37,14 +37,15 @@ func main() {
 	defs := flag.String("definitions", "vela-templates/definitions/internal", "the definitions directory in that repository, as <type>/<name>.cue")
 	oldest := flag.String("oldest", "v1.9", "the oldest minor line to cover")
 	draft := flag.String("draft-issues", "", "write known issues drafted from fix commits to this file")
+	workflowDir := flag.String("workflow-repo", "../workflow", "a kubevela/workflow checkout, for the vela/op it pins")
 	flag.Parse()
-	if err := run(repo{dir: *dir}, *defs, *oldest, *draft); err != nil {
+	if err := run(repo{dir: *dir}, repo{dir: *workflowDir}, *defs, *oldest, *draft); err != nil {
 		fmt.Fprintln(os.Stderr, "defref:", err)
 		os.Exit(1)
 	}
 }
 
-func run(r repo, defsDir, oldest, draftFile string) error {
+func run(r, wf repo, defsDir, oldest, draftFile string) error {
 	tags, err := r.tags()
 	if err != nil {
 		return err
@@ -73,11 +74,36 @@ func run(r repo, defsDir, oldest, draftFile string) error {
 				hashes[name][t] = hex.EncodeToString(sum[:8])
 			}
 		}
-		changed := 0
+		changed, calling := 0, 0
+		packages, unresolved := map[string]int{}, map[string]bool{}
+		ops := map[string]map[string]Use{}
 		for _, name := range sortedKeys(hashes) {
 			rs := ranges(l.Tags, hashes[name])
 			if len(rs) > 1 {
 				changed++
+			}
+			latest := rs[len(rs)-1].From
+			if ops[latest] == nil {
+				if ops[latest], err = opIndex(r, wf, latest); err != nil {
+					return fmt.Errorf("vela/op at %s: %w", latest, err)
+				}
+			}
+			src, err := r.show(latest, path.Join(defsDir, name+".cue"))
+			if err != nil {
+				return err
+			}
+			us, err := uses(src, ops[latest])
+			if err != nil {
+				return fmt.Errorf("%s at %s: %w", name, latest, err)
+			}
+			if len(us) > 0 {
+				calling++
+			}
+			for _, u := range us {
+				packages[u.Package]++
+				if u.Package == opPackage {
+					unresolved[u.Function] = true
+				}
 			}
 			file := path.Join(defsDir, name+".cue")
 			drafts = append(drafts, draftIssues(name, rs, func(from, to string) []Commit {
@@ -88,7 +114,8 @@ func run(r repo, defsDir, oldest, draftFile string) error {
 				return cs
 			})...)
 		}
-		fmt.Printf("%s: %d tags, %d definitions, %d changed within the line\n", l.Minor, len(l.Tags), len(hashes), changed)
+		fmt.Printf("%s: %d tags, %d definitions, %d changed within the line, %d call providers %v; vela/op's own: %v\n",
+			l.Minor, len(l.Tags), len(hashes), changed, calling, packages, sortedKeys(unresolved))
 	}
 	if draftFile != "" {
 		out, err := yaml.Marshal(drafts)
