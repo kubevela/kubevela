@@ -45,16 +45,24 @@ func pinnedRef(goMod, module string) (string, error) {
 	return "", fmt.Errorf("go.mod has no %s", module)
 }
 
+// workflowRef is the workflow ref a kubevela tag builds with: the one its go.mod pins, unless wf names its own.
+func workflowRef(kv, wf repo, tag string) (string, error) {
+	if wf.pin != "" {
+		return wf.pin, nil
+	}
+	goMod, err := kv.show(tag, "go.mod")
+	if err != nil {
+		return "", err
+	}
+	return pinnedRef(string(goMod), "github.com/kubevela/workflow")
+}
+
 // opIndex maps each wrapper function at a kubevela tag to the provider function behind it. Before 1.10 vela/op is
 // kubevela's and workflow's op.cue, and vela/ql kubevela's ql.cue, mostly aliases; from 1.10 vela/op is assembled from
 // both repositories' legacy provider files. A function a legacy file declares that its package doesn't is vela/op's
 // own.
 func opIndex(kv, wf repo, tag string) (wrappers, error) {
-	goMod, err := kv.show(tag, "go.mod")
-	if err != nil {
-		return nil, err
-	}
-	wfRef, err := pinnedRef(string(goMod), "github.com/kubevela/workflow")
+	wfRef, err := workflowRef(kv, wf, tag)
 	if err != nil {
 		return nil, err
 	}

@@ -74,11 +74,7 @@ type providers struct {
 // parameters under $params and results under $returns; legacy/ holds vela/op's copies of them, and vela/op's own
 // functions are the ones there that no package declares.
 func providerFunctions(kv, wf repo, tag string) (*providers, error) {
-	goMod, err := kv.show(tag, "go.mod")
-	if err != nil {
-		return nil, err
-	}
-	wfRef, err := pinnedRef(string(goMod), "github.com/kubevela/workflow")
+	wfRef, err := workflowRef(kv, wf, tag)
 	if err != nil {
 		return nil, err
 	}
@@ -285,15 +281,23 @@ func providerFile(pkg string, src []byte, flat bool) ([]Function, error) {
 }
 
 // function reads a top-level declaration as a function: an exported definition (#Apply, not #loadSecretInfo) that is
-// a struct, or another function with fields set (#HTTPPost: #HTTPDo & {method: "POST"}). body is the struct it adds.
+// another function with fields set (#HTTPPost: #HTTPDo & {method: "POST"}), or a struct that calls a provider (#do),
+// calls other functions, or is open for steps (#Steps). body is the struct it adds.
 func function(pkg, name string, v ast.Expr) (Function, *ast.StructLit, bool) {
 	if len(name) < 2 || name[0] != '#' || name[1] < 'A' || name[1] > 'Z' {
 		return Function{}, nil, false
 	}
 	fn := Function{Package: pkg, Name: name}
 	if b, ok := v.(*ast.BinaryExpr); ok && b.Op == token.AND {
-		if id, ok := b.X.(*ast.Ident); ok {
-			fn.Extends = id.Name
+		switch x := b.X.(type) {
+		case *ast.Ident:
+			fn.Extends = x.Name
+		case *ast.SelectorExpr:
+			// #HTTPPost: http.#Do & {...} in vela/op before 1.10.
+			if pkg, ok := x.X.(*ast.Ident); ok {
+				sel, _, _ := ast.LabelName(x.Sel)
+				fn.Extends = pkg.Name + "." + sel
+			}
 		}
 		v = b.Y
 	}
@@ -302,10 +306,45 @@ func function(pkg, name string, v ast.Expr) (Function, *ast.StructLit, bool) {
 		return Function{}, nil, false
 	}
 	fn.Do = stringField(body, "#do")
-	if fn.Extends != "" {
+	switch {
+	case fn.Extends != "":
 		return fn, nil, true
+	case fn.Do != "" || callsFunction(body) || openOnly(body):
+		return fn, body, true
 	}
-	return fn, body, true
+	// A struct of plain fields is a type, such as vela/op's #Placement.
+	return Function{}, nil, false
+}
+
+// callsFunction reports whether a struct calls another function anywhere inside it: x: #Fn & {...} or
+// x: pkg.#Fn & {...}, as composites like #DeployCloudResource do.
+func callsFunction(s *ast.StructLit) bool {
+	found := false
+	ast.Walk(s, func(n ast.Node) bool {
+		b, ok := n.(*ast.BinaryExpr)
+		if found || !ok || b.Op != token.AND {
+			return !found
+		}
+		var name string
+		switch x := b.X.(type) {
+		case *ast.Ident:
+			name = x.Name
+		case *ast.SelectorExpr:
+			name, _, _ = ast.LabelName(x.Sel)
+		}
+		found = len(name) > 1 && name[0] == '#' && name[1] >= 'A' && name[1] <= 'Z'
+		return !found
+	}, nil)
+	return found
+}
+
+// openOnly reports a struct that is only ..., such as #Steps, which the engine runs as a group of steps.
+func openOnly(s *ast.StructLit) bool {
+	if len(s.Elts) != 1 {
+		return false
+	}
+	_, ok := s.Elts[0].(*ast.Ellipsis)
+	return ok
 }
 
 // opOwnFunctions reads a wrapper's source before 1.10 (vela/op, vela/ql) for the functions written in it, rather than aliased from a

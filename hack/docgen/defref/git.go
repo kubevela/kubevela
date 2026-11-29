@@ -24,7 +24,11 @@ import (
 )
 
 // repo reads a git repository's tags and files at a tag without checking anything out.
-type repo struct{ dir string }
+// repo is a git checkout. pin, for a workflow checkout, is the ref to read instead of the one kubevela pins.
+type repo struct {
+	dir string
+	pin string
+}
 
 func (r repo) git(args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", r.dir}, args...)...) // #nosec G204

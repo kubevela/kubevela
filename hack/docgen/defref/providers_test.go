@@ -196,3 +196,23 @@ func TestProviderFileComposites(t *testing.T) {
 		t.Errorf("#HTTPPost: %+v", post)
 	}
 }
+
+// A struct of plain fields is a type, not a function; a composite that calls others is one.
+func TestProviderFileTypes(t *testing.T) {
+	src := []byte(`#Placement: {
+	clusterSelector?: {name?: string}
+}
+#DeployCloudResource: {
+	env: string
+	prepare: #Placement & {}
+	apply: kube.#Apply & {}
+}
+`)
+	fns, err := providerFile("vela/op", src, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fns) != 1 || fns[0].Name != "#DeployCloudResource" {
+		t.Fatalf("want only #DeployCloudResource, got %+v", fns)
+	}
+}

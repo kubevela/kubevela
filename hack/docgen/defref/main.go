@@ -43,6 +43,8 @@ func main() {
 	wfExamples := flag.String("examples-workflow", "", "a kubevela/workflow working tree to read provider examples from (default: -workflow-repo)")
 	actionsDoc := flag.String("actions-doc", "../kubevela.github.io/versioned_docs/version-v1.9/platform-engineers/workflow/cue-actions.md",
 		"the site's CUE actions page, whose vela/op examples are checked against the patches before 1.10")
+	check := flag.Bool("check-examples", false, "only check the curated examples against the two example working trees' HEADs, "+
+		"list the functions without one, then exit")
 	flag.Parse()
 	if *kvExamples == "" {
 		*kvExamples = *dir
@@ -54,6 +56,24 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "defref:", err)
 		os.Exit(1)
+	}
+	if *check {
+		missing, problems, err := checkExamples(repo{dir: *kvExamples}, repo{dir: *wfExamples, pin: "HEAD"}, files)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "defref:", err)
+			os.Exit(1)
+		}
+		for _, p := range problems {
+			fmt.Fprintln(os.Stderr, p)
+		}
+		if len(missing) > 0 {
+			fmt.Printf("without an example: %s\n", strings.Join(missing, " "))
+		}
+		fmt.Printf("defref -check-examples: %d examples, %d problems, %d functions without one\n", len(files), len(problems), len(missing))
+		if len(problems) > 0 {
+			os.Exit(1)
+		}
+		return
 	}
 	if md, err := os.ReadFile(*actionsDoc); err == nil { // #nosec G304
 		files[*actionsDoc] = md
@@ -265,6 +285,48 @@ func providerLine(r, wf repo, l Line, usedBy map[string][]string, sites map[stri
 		fmt.Printf("  %s fails at %s: %s\n", f, rangeText(failing[f]), reason[f])
 	}
 	return nil
+}
+
+// checkExamples checks every curated example against the providers at kv's and wf's HEAD: each must compile, fit
+// and call something. It returns the functions with no example and one line per problem.
+func checkExamples(kv, wf repo, files map[string][]byte) (missing, problems []string, err error) {
+	ps, err := providerFunctions(kv, wf, "HEAD")
+	if err != nil {
+		return nil, nil, err
+	}
+	w, err := opIndex(kv, wf, "HEAD")
+	if err != nil {
+		return nil, nil, err
+	}
+	exs, err := examples(files, w)
+	if err != nil {
+		return nil, nil, err
+	}
+	covered := map[string]bool{}
+	for _, ex := range exs {
+		src := []byte(ex.Source)
+		err := compileExample(src, ps.Sources)
+		if err == nil {
+			err = exampleFits(src, w, ps.Functions)
+		}
+		if err == nil && len(ex.Calls) == 0 {
+			err = fmt.Errorf("calls no provider function")
+		}
+		if err != nil {
+			problems = append(problems, ex.File+": "+strings.Join(strings.Fields(err.Error()), " "))
+			continue
+		}
+		for _, u := range ex.Calls {
+			covered[u.Package+"."+u.Function] = true
+		}
+	}
+	for _, k := range sortedKeys(ps.Functions) {
+		// vela/op's own functions are the older way in; their pages point at the packages instead.
+		if !covered[k] && ps.Functions[k].Package != opPackage {
+			missing = append(missing, k)
+		}
+	}
+	return missing, problems, nil
 }
 
 // exampleFiles reads the curated examples beside each provider in a kubevela and a workflow working tree.
