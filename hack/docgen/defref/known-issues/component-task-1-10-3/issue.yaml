@@ -1,0 +1,12 @@
+affected:
+- from: v1.10.0
+  to: v1.10.2
+definition: component/task
+description: 'Drafted from the fixing commit: describe what went wrong, and add a
+  repro.cue or confirm the definition''s own source shows it.'
+fixed:
+- v1.10.3
+prs:
+- 6733
+title: 'Fix: support task component to be one-time run to completion (#6733)'
+unverified: true

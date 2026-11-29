@@ -1,0 +1,13 @@
+affected:
+- from: v1.10.0
+  to: v1.10.2
+definition: component/webservice
+description: 'Drafted from the fixing commit: describe what went wrong, and add a
+  repro.cue or confirm the definition''s own source shows it.'
+fixed:
+- v1.10.3
+prs:
+- 6714
+title: 'Fix: modified webservice component definition to define resource req and
+  … (#6714)'
+unverified: true

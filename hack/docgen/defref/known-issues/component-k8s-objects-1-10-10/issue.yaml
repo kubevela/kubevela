@@ -1,0 +1,12 @@
+affected:
+- from: v1.10.0
+  to: v1.10.9
+definition: component/k8s-objects
+description: 'Drafted from the fixing commit: describe what went wrong, and add a
+  repro.cue or confirm the definition''s own source shows it.'
+fixed:
+- v1.10.10
+prs:
+- 7476
+title: '[Backport release-1.10] Fixes from master for a 1.10 patch release (#7476)'
+unverified: true

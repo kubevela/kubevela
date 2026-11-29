@@ -1,0 +1,12 @@
+affected:
+- from: v1.9.0
+  to: v1.9.6
+definition: trait/gateway
+description: 'Drafted from the fixing commit: describe what went wrong, and add a
+  repro.cue or confirm the definition''s own source shows it.'
+fixed:
+- v1.9.7
+prs:
+- 6329
+title: 'Fix: gateway trait miss port name (#6329)'
+unverified: true

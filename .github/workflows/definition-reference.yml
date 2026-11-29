@@ -1,0 +1,131 @@
+name: Definition-Reference
+
+# Generates the definition and provider reference for the KubeVela docs and the standalone workflow docs
+# (hack/docgen/defref), and publishes it to the docs-site branch, which the docs site fetches when it builds.
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - v*
+  pull_request:
+    branches:
+      - master
+    # What the generator reads: the shipped definitions, the provider registrations, packages and examples, and
+    # the go.mod that pins workflow and pkg.
+    paths:
+      - hack/docgen/defref/**
+      - .github/workflows/definition-reference.yml
+      - vela-templates/definitions/internal/**
+      - pkg/workflow/providers/**
+      - pkg/cue/cuex/**
+      - go.mod
+  # Daily, for releases and changes in kubevela/workflow and kubevela/pkg, which publish no event here.
+  schedule:
+    - cron: '30 4 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: '1.27.1'
+
+jobs:
+  generate:
+    runs-on: ubuntu-22.04
+    # A publish needs every tag and the default branches of all three repositories, whatever triggered it.
+    steps:
+      - name: Check out kubevela
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          path: kubevela
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || 'master' }}
+
+      - name: Check out kubevela/workflow
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          repository: kubevela/workflow
+          path: workflow
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out kubevela/pkg
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          repository: kubevela/pkg
+          path: pkg
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: kubevela/go.sum
+
+      - name: Test the generator
+        working-directory: kubevela
+        run: go test ./hack/docgen/defref/...
+
+      - name: Generate
+        working-directory: kubevela
+        run: hack/docgen/defref/publish.sh --dry-run
+
+  publish:
+    needs: generate
+    if: github.event_name != 'pull_request' && github.repository == 'kubevela/kubevela'
+    # One publish at a time, oldest first, so an older run never overwrites newer pages.
+    concurrency:
+      group: definition-reference-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out kubevela
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          path: kubevela
+          fetch-depth: 0
+          ref: master
+
+      - name: Check out kubevela/workflow
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          repository: kubevela/workflow
+          path: workflow
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out kubevela/pkg
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          repository: kubevela/pkg
+          path: pkg
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: kubevela/go.sum
+
+      - name: Generate and push the docs-site branch
+        working-directory: kubevela
+        run: hack/docgen/defref/publish.sh
+
+      - name: Ask the docs site to rebuild
+        env:
+          TOKEN: ${{ secrets.DOCS_DISPATCH_TOKEN }}
+        run: |
+          # The site also rebuilds every 3 hours, so without the token the pages arrive then.
+          if [ -z "$TOKEN" ]; then
+            echo "No DOCS_DISPATCH_TOKEN; the docs site picks the pages up on its next build."
+            exit 0
+          fi
+          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/kubevela/kubevela.github.io/dispatches \
+            -d '{"event_type":"definition-reference"}'
