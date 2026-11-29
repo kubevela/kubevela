@@ -12,7 +12,12 @@
 set -euo pipefail
 
 dry_run=false
-[ "${1:-}" = "--dry-run" ] && dry_run=true
+case "${1:-}" in
+  "") ;;
+  --dry-run) dry_run=true ;;
+  *) echo "publish.sh: unknown argument $1 (usage: publish.sh [--dry-run])" >&2; exit 2 ;;
+esac
+[ $# -le 1 ] || { echo "publish.sh: one argument at most (usage: publish.sh [--dry-run])" >&2; exit 2; }
 root=$(git rev-parse --show-toplevel)
 workflow=${DEFREF_WORKFLOW_DIR:-$root/../workflow}
 pkg=${DEFREF_PKG_DIR:-$root/../pkg}

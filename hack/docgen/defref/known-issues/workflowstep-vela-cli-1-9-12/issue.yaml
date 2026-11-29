@@ -8,5 +8,5 @@ fixed:
 - v1.9.12
 prs:
 - 6619
-title: 'Fix(CUE): fix volumns variable err bug in vela-cli (#6619)'
+title: 'Fix(CUE): fix volumes variable err bug in vela-cli (#6619)'
 unverified: true

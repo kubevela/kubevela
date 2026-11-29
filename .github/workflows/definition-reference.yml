@@ -11,9 +11,15 @@ on:
   pull_request:
     branches:
       - master
+    # What the generator reads: the shipped definitions, the provider registrations, packages and examples, and
+    # the go.mod that pins workflow and pkg.
     paths:
       - hack/docgen/defref/**
       - .github/workflows/definition-reference.yml
+      - vela-templates/definitions/internal/**
+      - pkg/workflow/providers/**
+      - pkg/cue/cuex/**
+      - go.mod
   # Daily, for releases and changes in kubevela/workflow and kubevela/pkg, which publish no event here.
   schedule:
     - cron: '30 4 * * *'

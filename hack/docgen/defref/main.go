@@ -549,11 +549,14 @@ func examples(files map[string][]byte, w wrappers) ([]Example, error) {
 	return out, nil
 }
 
-// functionsHash identifies a tag's functions and wrappers, so a check against identical ones isn't run twice.
+// functionsHash identifies a tag's functions, types and wrappers, so a check against identical ones isn't run twice.
 func functionsHash(ps *providers, w wrappers) string {
 	h := sha256.New()
 	for _, k := range sortedKeys(ps.Functions) {
 		fmt.Fprintf(h, "%s=%s;", k, ps.Functions[k].Hash)
+	}
+	for _, k := range sortedKeys(ps.Types) {
+		fmt.Fprintf(h, "type %s;", k)
 	}
 	for _, k := range sortedKeys(w) {
 		for _, f := range sortedKeys(w[k]) {
