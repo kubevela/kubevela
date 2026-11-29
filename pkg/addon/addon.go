@@ -1017,51 +1017,38 @@ func (h *Installer) installDependency(ctx context.Context, addon *InstallPackage
 
 		depHandler.args = depArgs
 
-		var depAddon *InstallPackage
 		depVersion, err := calculateDependencyVersionToInstall(*dep, installedAddons, availableAddons)
 		if err != nil {
 			return err
 		}
 		// try to install the dependent addon from the same registry with the current addon
-		depAddon, err = h.loadInstallPackage(dep.Name, depVersion)
-		if err == nil {
-			additionalInfo, err := depHandler.enableAddon(ctx, depAddon)
-			if err != nil {
-				return errors.Wrap(err, "fail to dispatch dependent addon resource")
+		depAddon, err := h.loadInstallPackage(dep.Name, depVersion)
+		if isSkippableRegistryError(err) {
+			for _, registry := range h.registries {
+				// try to install dependent addon from other registries
+				depHandler.r = &Registry{
+					Name: registry.Name, Helm: registry.Helm, OSS: registry.OSS, Git: registry.Git, Gitee: registry.Gitee, Gitlab: registry.Gitlab,
+				}
+				depHandler.registryMeta = nil
+				depAddon, err = depHandler.loadInstallPackage(dep.Name, depVersion)
+				if err == nil || !isSkippableRegistryError(err) {
+					break
+				}
 			}
-			if len(additionalInfo) > 0 {
-				klog.Infof("addon %s installed with additional info: %s\n", addon.Name, additionalInfo)
-			}
-			return nil
 		}
-		if !isSkippableRegistryError(err) {
-			return err
-		}
-		for _, registry := range h.registries {
-			// try to install dependent addon from other registries
-			depHandler.r = &Registry{
-				Name: registry.Name, Helm: registry.Helm, OSS: registry.OSS, Git: registry.Git, Gitee: registry.Gitee, Gitlab: registry.Gitlab,
-			}
-			depAddon, err = depHandler.loadInstallPackage(dep.Name, depVersion)
-			if err == nil {
-				break
-			}
+		if err != nil {
 			if isSkippableRegistryError(err) {
-				continue
+				return fmt.Errorf("dependency addon: %s with version: %s cannot be found from all registries", dep.Name, depVersion)
 			}
 			return err
 		}
-		if err == nil {
-			additionalInfo, err := depHandler.enableAddon(ctx, depAddon)
-			if err != nil {
-				return errors.Wrap(err, "fail to dispatch dependent addon resource")
-			}
-			if len(additionalInfo) > 0 {
-				klog.Infof("addon %s installed with additional info: %s\n", addon.Name, additionalInfo)
-			}
-			return nil
+		additionalInfo, err := depHandler.enableAddon(ctx, depAddon)
+		if err != nil {
+			return errors.Wrap(err, "fail to dispatch dependent addon resource")
 		}
-		return fmt.Errorf("dependency addon: %s with version: %s cannot be found from all registries", dep.Name, depVersion)
+		if len(additionalInfo) > 0 {
+			klog.Infof("addon %s installed with additional info: %s\n", addon.Name, additionalInfo)
+		}
 	}
 	if h.dryRun && len(dependencies) > 0 {
 		klog.Warningf("dry run addon won't install dependencies, please make sure your system has already installed these addons: %v", strings.Join(dependencies, ", "))

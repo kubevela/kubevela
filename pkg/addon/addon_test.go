@@ -53,6 +53,8 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/registry/component"
 	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
+	"github.com/oam-dev/kubevela/pkg/utils/apply"
+	commonutil "github.com/oam-dev/kubevela/pkg/utils/common"
 	httpoption "github.com/oam-dev/kubevela/pkg/utils/common"
 	version2 "github.com/oam-dev/kubevela/version"
 )
@@ -1718,4 +1720,84 @@ func TestGenAddonAPISchemaReportsTheGeneratorsError(t *testing.T) {
 	err := genAddonAPISchema(addon)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "conflicting values int and string")
+}
+
+func newTestOSSRegistryServer(t *testing.T, addonNames ...string) *httptest.Server {
+	t.Helper()
+	files := make(map[string]string)
+	var keys []string
+	for _, n := range addonNames {
+		metaKey := n + "/metadata.yaml"
+		tmplKey := n + "/template.yaml"
+		files[metaKey] = fmt.Sprintf("name: %s\nversion: 1.0.0\n", n)
+		files[tmplKey] = fmt.Sprintf("apiVersion: core.oam.dev/v1beta1\nkind: Application\nmetadata:\n  name: addon-%s\n  namespace: vela-system\nspec:\n  components: []\n", n)
+		keys = append(keys, metaKey, tmplKey)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.Contains(req.URL.RawQuery, "prefix") {
+			prefix := req.URL.Query().Get("prefix")
+			res := ListBucketResult{}
+			for _, k := range keys {
+				if strings.HasPrefix(k, prefix) {
+					res.Files = append(res.Files, File{Name: k, Size: len(files[k])})
+					res.Count++
+				}
+			}
+			data, err := xml.Marshal(res)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write(data)
+			return
+		}
+		key := strings.TrimPrefix(req.URL.Path, "/")
+		if content, ok := files[key]; ok {
+			_, _ = w.Write([]byte(content))
+			return
+		}
+		http.NotFound(w, req)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestInstallDependencyInstallsAllMissingDependencies(t *testing.T) {
+	ctx := context.Background()
+	primarySrv := newTestOSSRegistryServer(t, "dep-a", "dep-b")
+	secondarySrv := newTestOSSRegistryServer(t, "dep-c")
+
+	primaryReg := &Registry{Name: "primary", OSS: &OSSAddonSource{Endpoint: primarySrv.URL}}
+	secondaryReg := Registry{Name: "secondary", OSS: &OSSAddonSource{Endpoint: secondarySrv.URL}}
+
+	k8sClient := fake.NewClientBuilder().WithScheme(commonutil.Scheme).Build()
+	ds := NewRegistryDataStore(k8sClient)
+	require.NoError(t, ds.AddRegistry(ctx, *primaryReg))
+	require.NoError(t, ds.AddRegistry(ctx, secondaryReg))
+	applicator := apply.NewAPIApplicator(k8sClient)
+	installer := NewAddonInstaller(
+		ctx, k8sClient, nil, applicator, nil,
+		primaryReg, nil, NewCache(nil), []Registry{secondaryReg},
+	)
+	installer.skipVersionValidate = true
+
+	parent := &InstallPackage{
+		Meta: Meta{
+			Name:    "parent-addon",
+			Version: "1.0.0",
+			Dependencies: []*Dependency{
+				{Name: "dep-a"},
+				{Name: "dep-c"},
+				{Name: "dep-b"},
+			},
+		},
+	}
+
+	require.NoError(t, installer.installDependency(ctx, parent))
+
+	for _, depName := range []string{"dep-a", "dep-b", "dep-c"} {
+		app, err := FetchAddonRelatedApp(ctx, k8sClient, depName)
+		require.NoError(t, err, "expected dependency %s to be installed", depName)
+		assert.Equal(t, depName, app.Labels[oam.LabelAddonName])
+	}
 }
