@@ -94,6 +94,7 @@ func compileExample(src []byte, pkgs map[string][][]byte) error {
 	}
 	var body []ast.Decl
 	var own []string
+	bound := map[string]string{} // import name -> the let it is bound to
 	for _, decl := range f.Decls {
 		imp, ok := decl.(*ast.ImportDecl)
 		if !ok {
@@ -137,9 +138,21 @@ func compileExample(src []byte, pkgs map[string][][]byte) error {
 					}
 				}
 			}
-			// A let, not a field: only what the example reaches is evaluated, as when the engine imports it.
-			body = append(body, &ast.LetClause{Ident: ast.NewIdent(name), Expr: &ast.StructLit{Elts: elts}})
+			// A let, not a field: only what the example reaches is evaluated, as when the engine imports it. Its name
+			// can't be the import's, which a field inside the package may share (vela/config's $params: config).
+			bound[name] = "__pkg_" + name
+			body = append(body, &ast.LetClause{Ident: ast.NewIdent(bound[name]), Expr: &ast.StructLit{Elts: elts}})
 		}
+	}
+	for _, d := range body {
+		ast.Walk(d, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				if x, ok := sel.X.(*ast.Ident); ok && bound[x.Name] != "" {
+					sel.X = ast.NewIdent(bound[x.Name])
+				}
+			}
+			return true
+		}, nil)
 	}
 	out := &ast.File{}
 	if len(specs) > 0 {

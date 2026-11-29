@@ -151,3 +151,12 @@ func TestExampleFits(t *testing.T) {
 		}
 	}
 }
+
+// A package whose functions have a field named like the package still binds: vela/config's $params: config.
+func TestCompileExampleFieldNamedLikePackage(t *testing.T) {
+	pkgs := map[string][][]byte{"vela/config": {[]byte("#CreateConfig: {\n\t#do: \"create\"\n\t$params: {name: string, config: {...}}\n\t...\n}\n")}}
+	src := []byte("import \"vela/config\"\n\nc: config.#CreateConfig & {$params: {name: \"x\", config: {a: 1}}}\n")
+	if err := compileExample(src, pkgs); err != nil {
+		t.Fatal(err)
+	}
+}
