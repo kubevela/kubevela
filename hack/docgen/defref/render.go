@@ -201,6 +201,10 @@ func (w *writer) providerPage(p ProviderPage) error {
 			b.add(w.issueCallout(is.Slug)...)
 		}
 	}
+	onPage := map[string]bool{}
+	for _, f := range p.Functions {
+		onPage[f.Name] = true
+	}
 	b.add("## Index", "")
 	for _, f := range p.Functions {
 		line := fmt.Sprintf("- [`%s`](#%s)", f.Name, anchor(f.Name))
@@ -217,7 +221,13 @@ func (w *writer) providerPage(p ProviderPage) error {
 			b.add("<small>"+rangeLabel(f.Ranges[len(f.Ranges)-1])+"</small>", "")
 		}
 		if f.Extends != "" {
-			b.add(fmt.Sprintf("Built on [`%s`](#%s).", f.Extends, anchor(strings.TrimPrefix(f.Extends, "#"))), "")
+			// Only a function on this page is linked: one from another package, or from vela/builtin since 1.10,
+			// is named as written.
+			if onPage[f.Extends] {
+				b.add(fmt.Sprintf("Built on [`%s`](#%s).", f.Extends, anchor(strings.TrimPrefix(f.Extends, "#"))), "")
+			} else {
+				b.add(fmt.Sprintf("Built on `%s`.", f.Extends), "")
+			}
 		}
 		if f.Description != "" {
 			b.add(esc(f.Description), "")
