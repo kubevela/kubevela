@@ -2320,6 +2320,27 @@ var _ = Describe("CUEGenerator", func() {
 				cue := comp.ToCue()
 				Expect(cue).To(ContainSubstring(`type: "deployments.apps"`))
 			})
+
+			DescribeTable("should infer valid workload types for core, irregular plural, and grouped kinds",
+				func(apiVersion, kind, wantType string) {
+					comp := defkit.NewComponent("test").
+						Workload(apiVersion, kind)
+
+					cue := comp.ToCue()
+					Expect(cue).To(ContainSubstring(`type: "` + wantType + `"`))
+				},
+				Entry("apps Deployment", "apps/v1", "Deployment", "deployments.apps"),
+				Entry("apps StatefulSet", "apps/v1", "StatefulSet", "statefulsets.apps"),
+				Entry("apps DaemonSet", "apps/v1", "DaemonSet", "daemonsets.apps"),
+				Entry("batch Job", "batch/v1", "Job", "jobs.batch"),
+				Entry("batch CronJob", "batch/v1", "CronJob", "cronjobs.batch"),
+				Entry("autoscaling HorizontalPodAutoscaler", "autoscaling/v2", "HorizontalPodAutoscaler", "horizontalpodautoscalers.autoscaling"),
+				Entry("core ConfigMap omits v1 group", "v1", "ConfigMap", "configmaps"),
+				Entry("core Service omits v1 group", "v1", "Service", "services"),
+				Entry("core Endpoints stays endpoints", "v1", "Endpoints", "endpoints"),
+				Entry("networking Ingress irregular plural", "networking.k8s.io/v1", "Ingress", "ingresses.networking.k8s.io"),
+				Entry("networking NetworkPolicy irregular plural", "networking.k8s.io/v1", "NetworkPolicy", "networkpolicies.networking.k8s.io"),
+			)
 		})
 
 		Context("RawHeaderBlock in Component Template", func() {

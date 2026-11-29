@@ -24,6 +24,8 @@ import (
 	"strings"
 
 	"github.com/oam-dev/kubevela/pkg/definition/inherit"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // sortedKeys returns the keys of a map[string]V in sorted order.
@@ -3870,20 +3872,16 @@ func (g *CUEGenerator) writeWorkload(sb *strings.Builder, c *ComponentDefinition
 
 // inferWorkloadType infers the workload type from API version and kind.
 func (g *CUEGenerator) inferWorkloadType(w WorkloadType) string {
-	switch {
-	case w.APIVersion() == "apps/v1" && w.Kind() == "Deployment":
-		return "deployments.apps"
-	case w.APIVersion() == "apps/v1" && w.Kind() == "StatefulSet":
-		return "statefulsets.apps"
-	case w.APIVersion() == "apps/v1" && w.Kind() == "DaemonSet":
-		return "daemonsets.apps"
-	case w.APIVersion() == "batch/v1" && w.Kind() == "Job":
-		return "jobs.batch"
-	case w.APIVersion() == "batch/v1" && w.Kind() == "CronJob":
-		return "cronjobs.batch"
-	default:
-		return strings.ToLower(w.Kind()) + "s." + strings.Split(w.APIVersion(), "/")[0]
+	gv, err := schema.ParseGroupVersion(w.APIVersion())
+	if err == nil && w.Kind() != "" {
+		plural, _ := meta.UnsafeGuessKindToResource(gv.WithKind(w.Kind()))
+		return plural.GroupResource().String()
 	}
+	kind := strings.ToLower(w.Kind()) + "s"
+	if group, _, hasGroup := strings.Cut(w.APIVersion(), "/"); hasGroup && group != "" {
+		return kind + "." + group
+	}
+	return kind
 }
 
 // writeStatus writes the status configuration.
