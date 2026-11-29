@@ -1,4 +1,4 @@
-// Wait until a Terraform component's cloud resource is provisioned and its connection Secret written.
+// Wait until a Terraform component reports healthy, its cloud resource provisioned.
 import (
 	"vela/builtin"
 	"vela/terraform"

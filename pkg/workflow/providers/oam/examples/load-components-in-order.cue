@@ -1,4 +1,4 @@
-// Load the Application's components as a list, in the order the Application declares them, to apply them one by one.
+// Load the Application's components as a list, in the order the Application declares them, and list their names.
 import "vela/oam"
 
 components: oam.#LoadComponetsInOrder & {}

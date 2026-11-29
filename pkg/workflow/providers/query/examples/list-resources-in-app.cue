@@ -15,7 +15,7 @@ resources: query.#ListResourcesInApp & {
 }
 
 if resources.$returns.list != _|_ {
-	status: deployments: [for r in resources.$returns.list {
+	status: deployments: [for r in resources.$returns.list if r.object != _|_ {
 		cluster: r.cluster
 		name:    r.object.metadata.name
 	}]

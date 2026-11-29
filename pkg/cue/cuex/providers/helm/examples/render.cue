@@ -24,7 +24,7 @@ chart: helm.#Render & {
 if chart.$returns != _|_ {
 	outputs: {
 		for i, r in chart.$returns.resources {
-			"resource-\(i)": r
+			"helm-resource-\(i)": r
 		}
 	}
 }
