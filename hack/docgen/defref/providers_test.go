@@ -277,6 +277,7 @@ func TestProviderFileFlatComposite(t *testing.T) {
 	fns, err := providerFile("vela/op", []byte(`#DeployCloudResource: {
 	env:       string
 	namespace: *"default" | string
+	retries:   *3 | uint
 	env_:      env
 	prepare: #Prepare & {inputs: env: env_}
 	deploy: #Steps & {
@@ -297,7 +298,7 @@ func TestProviderFileFlatComposite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, want := range [][]string{{"env", "namespace"}, {"env"}} {
+	for i, want := range [][]string{{"env", "namespace", "retries"}, {"env"}} {
 		var names []string
 		for _, f := range fns[i].Params {
 			names = append(names, f.Name)

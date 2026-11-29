@@ -561,8 +561,9 @@ func inputs(s *ast.StructLit) *ast.StructLit {
 }
 
 // cueTypes are the identifiers a field's declaration may name (types, and close); any other is a reference to a value.
-var cueTypes = map[string]bool{"string": true, "int": true, "bool": true, "number": true, "float": true,
-	"bytes": true, "_": true, "null": true, "close": true}
+var cueTypes = map[string]bool{"string": true, "int": true, "uint": true, "bool": true, "number": true,
+	"float": true, "bytes": true, "_": true, "null": true, "close": true, "int8": true, "int16": true, "int32": true,
+	"int64": true, "uint8": true, "uint16": true, "uint32": true, "uint64": true, "float32": true, "float64": true}
 
 // declaration is whether a value only declares what a field takes, with no reference to another field or function.
 func declaration(v ast.Expr) bool {

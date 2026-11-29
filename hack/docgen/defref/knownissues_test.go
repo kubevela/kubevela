@@ -103,3 +103,31 @@ func TestReproducesOnlyWhereTheTargetIs(t *testing.T) {
 		}
 	}
 }
+
+func TestReproducesDefinitionInItsOwnContext(t *testing.T) {
+	// A component's own source is checked where components render, whatever the issue's repro context defaults to.
+	dir := t.TempDir()
+	defs := "vela-templates/definitions/internal"
+	if err := os.MkdirAll(filepath.Join(dir, defs, "component"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	src := "import \"vela/kube\"\ntemplate: cm: kube.#Get & {$params: resource: {}}\n"
+	if err := os.WriteFile(filepath.Join(dir, defs, "component", "web.cue"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := repo{dir: dir}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"}} {
+		if _, err := r.git(args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fns := map[string]Function{fnKey(templateContext, "vela/kube", "#Get"): {Name: "#Get", Params: []Field{{Name: "resource"}}}}
+	x := &tagIndex{kv: r, ps: map[string]*providers{"HEAD": {Functions: fns}}, w: map[string]wrappers{"HEAD": {}}}
+	got, err := Issue{Definition: "component/web", Context: stepContext}.reproduces(x, defs, "HEAD", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Present || got.Shown != nil {
+		t.Fatalf("want the component checked as a template, got %+v", got)
+	}
+}

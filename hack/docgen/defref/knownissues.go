@@ -182,14 +182,11 @@ func (is Issue) reproduces(x *tagIndex, defsDir, tag string, src []byte) (outcom
 		if err != nil {
 			return outcome{}, nil //nolint:nilerr // the definition isn't in this patch
 		}
+		// A repro is checked where the issue says; the definition's own source where its type renders.
 		if src == nil {
-			src = def
+			return outcome{true, exampleFits(def, contextOf(is.Definition), w, ps.Functions, ps.Types)}, nil
 		}
-		context := is.Context
-		if context == "" {
-			context = contextOf(is.Definition)
-		}
-		return outcome{true, exampleFits(src, context, w, ps.Functions, ps.Types)}, nil
+		return outcome{true, exampleFits(src, is.Context, w, ps.Functions, ps.Types)}, nil
 	}
 	refs, undeclared := ps.Undeclared[is.Package]
 	present := undeclared
