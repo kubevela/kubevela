@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	common2 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
@@ -109,27 +110,33 @@ func (h *Installer) hub(ctx context.Context) HubReader {
 	return h.cliHub(ctx)
 }
 
-// cliHub reads the hub from outside vela-core: the feature gates and version
-// vela-core publishes when it starts (the image tag when it publishes none),
-// the cluster's version, and the kinds it serves.
+// cliHub reads the hub the installer works on, from outside vela-core.
 func (h *Installer) cliHub(ctx context.Context) HubReader {
+	return NewCLIHubReader(ctx, h.cli, h.config)
+}
+
+// NewCLIHubReader reads the hub from outside vela-core: the feature gates and
+// version vela-core publishes when it starts (the image tag when it
+// publishes none), the cluster's version, read only with config, and the
+// kinds it serves.
+func NewCLIHubReader(ctx context.Context, cli client.Client, config *rest.Config) HubReader {
 	return func() (crate.Cluster, crate.Facts, error) {
 		var cluster crate.Cluster
-		if h.config != nil {
-			c, err := crateservice.ClusterInfo(h.config)
+		if config != nil {
+			c, err := crateservice.ClusterInfo(config)
 			if err != nil {
 				return crate.Cluster{}, crate.Facts{}, err
 			}
 			cluster = c
 		}
-		gates, err := publishedGates(ctx, h.cli)
+		gates, err := publishedGates(ctx, cli)
 		if err != nil {
 			return crate.Cluster{}, crate.Facts{}, err
 		}
 		cluster.VelaVersion = ""
 		if gates != nil {
 			cluster.VelaVersion = gates.Annotations[features.FeatureGatesVersionAnnotation]
-		} else if tag, err := fetchVelaCoreImageTag(ctx, h.cli); err == nil {
+		} else if tag, err := fetchVelaCoreImageTag(ctx, cli); err == nil {
 			cluster.VelaVersion = tag
 		}
 		var published map[string]bool
@@ -139,7 +146,10 @@ func (h *Installer) cliHub(ctx context.Context) HubReader {
 				published[name] = state == "true"
 			}
 		}
-		mapper := h.cli.RESTMapper()
+		mapper := cli.RESTMapper()
+		if config != nil {
+			mapper = crateservice.HubMapper(config)
+		}
 		return cluster, crate.Facts{
 			VelaVersion:       cluster.VelaVersion,
 			KubernetesVersion: cluster.KubernetesVersion.GitVersion,

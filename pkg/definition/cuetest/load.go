@@ -170,8 +170,9 @@ type Case struct {
 	// Generated marks a case vela def test adds of its own, such as one for
 	// each scenario of an addon or each line of a crate.
 	Generated bool
-	// line is the crate line a generated line case expects to install.
-	line string
+	// line is the crate line a generated line case expects to install, and
+	// lineOff the failure when it does not.
+	line, lineOff string
 	// AddonUpgrade is the installed addon an #AddonRender case upgrades.
 	AddonUpgrade AddonUpgrade
 	// failure fails the case without running it, for a case generated from
@@ -229,6 +230,7 @@ func Load(path string) ([]*Suite, error) {
 		for _, c := range s.Cases {
 			if c.Test == TestAddonRender {
 				addons = append(addons, c.Addon)
+				crates = append(crates, inlineCrateDirs(c.Addon)...)
 			}
 			if c.Test == TestCrateRender {
 				crates = append(crates, c.Crate)
@@ -1162,7 +1164,7 @@ func (c *Case) result() (map[string]any, error) {
 			return map[string]any{}, err
 		}
 		if c.line != "" && !rendered.Lines[c.line] {
-			return nil, caseFailure("lines." + c.line + ": does not install under the crate's default parameters")
+			return nil, caseFailure(c.lineOff)
 		}
 		return rendered.result()
 	}

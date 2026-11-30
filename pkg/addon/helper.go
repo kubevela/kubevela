@@ -193,11 +193,45 @@ func removeConflictingDefinitions(definitions []ElementFile, conflicts []string)
 }
 
 // GetAddonStatus is general func for cli and apiServer get addon status
-func GetAddonStatus(ctx context.Context, cli client.Client, name string) (Status, error) {
+func GetAddonStatus(ctx context.Context, cli client.Client, name string, opts ...StatusOption) (Status, error) {
+	var o statusOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	status, app, err := addonStatus(ctx, cli, name)
+	if err != nil || app == nil || o.drift == nil {
+		return status, err
+	}
+	installed, _, err := installedParameters(ctx, cli, name)
+	if err == nil {
+		status.RenderDrift, err = CheckRenderDrift(ctx, cli, app, installed, *o.drift)
+	}
+	if err != nil {
+		status.RenderDriftError = err.Error()
+	}
+	return status, nil
+}
+
+// StatusOption adds to what GetAddonStatus reports.
+type StatusOption func(*statusOptions)
+
+type statusOptions struct {
+	drift *DriftInputs
+}
+
+// WithRenderDrift has GetAddonStatus compare the facts the addon rendered
+// with against in, into Status.RenderDrift.
+func WithRenderDrift(in DriftInputs) StatusOption {
+	return func(o *statusOptions) { o.drift = &in }
+}
+
+// addonStatus is the addon's status, and its Application unless it is
+// disabled.
+func addonStatus(ctx context.Context, cli client.Client, name string) (Status, *v1beta1.Application, error) {
 	var addonStatus Status
 	joinedClusters, err := multicluster.NewClusterClient(cli).List(ctx)
 	if err != nil {
-		return addonStatus, errors.Wrap(err, "failed to list registered clusters")
+		return addonStatus, nil, errors.Wrap(err, "failed to list registered clusters")
 	}
 	var joinedClusterMap = make(map[string]bool)
 	for _, joinedCluster := range joinedClusters.Items {
@@ -208,9 +242,9 @@ func GetAddonStatus(ctx context.Context, cli client.Client, name string) (Status
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			addonStatus.AddonPhase = disabled
-			return addonStatus, nil
+			return addonStatus, nil, nil
 		}
-		return addonStatus, err
+		return addonStatus, nil, err
 	}
 	labels := app.GetLabels()
 	addonStatus.AppStatus = &app.Status
@@ -233,7 +267,7 @@ func GetAddonStatus(ctx context.Context, cli client.Client, name string) (Status
 
 	if app.Status.Workflow != nil && app.Status.Workflow.Suspend {
 		addonStatus.AddonPhase = suspend
-		return addonStatus, nil
+		return addonStatus, app, nil
 	}
 
 	// Get addon parameters
@@ -242,13 +276,13 @@ func GetAddonStatus(ctx context.Context, cli client.Client, name string) (Status
 	if err != nil {
 		// Not found error can be ignored. Others can't.
 		if !apierrors.IsNotFound(err) {
-			return addonStatus, err
+			return addonStatus, nil, err
 		}
 	} else {
 		// Although normally `else` is not preferred, we must use `else` here.
 		args, err := FetchArgsFromSecret(&sec)
 		if err != nil {
-			return addonStatus, err
+			return addonStatus, nil, err
 		}
 		addonStatus.Parameters = args
 	}
@@ -256,13 +290,13 @@ func GetAddonStatus(ctx context.Context, cli client.Client, name string) (Status
 	switch app.Status.Phase {
 	case commontypes.ApplicationRunning:
 		addonStatus.AddonPhase = enabled
-		return addonStatus, nil
+		return addonStatus, app, nil
 	case commontypes.ApplicationDeleting:
 		addonStatus.AddonPhase = disabling
-		return addonStatus, nil
+		return addonStatus, app, nil
 	default:
 		addonStatus.AddonPhase = enabling
-		return addonStatus, nil
+		return addonStatus, app, nil
 	}
 }
 
@@ -470,6 +504,12 @@ type Status struct {
 	Parameters       map[string]interface{}
 	// Where the addon is from. Can be empty if not installed.
 	InstalledRegistry string
+	// RenderDrift is how the hub has changed since the addon last rendered,
+	// and what rendering it again would change; nil when nothing has, or
+	// when WithRenderDrift was not given.
+	RenderDrift *RenderDrift `json:"renderDrift,omitempty"`
+	// RenderDriftError says why the drift could not be checked.
+	RenderDriftError string `json:"renderDriftError,omitempty"`
 }
 
 // checkVersionPinSupported rejects a version pin that a non-versioned registry

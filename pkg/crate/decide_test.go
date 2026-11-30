@@ -220,3 +220,35 @@ func TestDecideNarrowsAMemberInEveryLine(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, "crate crossplane: no line has member usage", err.Error())
 }
+
+func TestALineExampleNeverAffectsAnInstall(t *testing.T) {
+	fsys := crossplaneFS("")
+	fsys["v1/_version.cue"] = &fstest.MapFile{Data: []byte(`apiVersion: "v1"
+enabled: parameter.major == 1
+example: {
+	parameter: major: 1
+	facts: {kubernetes: "v1.31.0", featureGates: EnableCrateComponent: true}
+}
+`)}
+	fsys["v2/_version.cue"] = &fstest.MapFile{Data: []byte(`apiVersion: "v2"
+_served: context.cluster.kubernetesVersion.minor >= 30
+enabled: parameter.major == 2 && _served
+example: parameter: major: 2 & 3
+`)}
+	parsed, err := ParseCrate(fsys)
+	require.NoError(t, err, "a line's example is accepted, even one only a test would find wrong")
+	for name, tc := range map[string]struct {
+		install Install
+		want    []string
+	}{
+		"defaults":           {install: Install{Cluster: cluster(31)}, want: []string{"v2"}},
+		"an older cluster":   {install: Install{Cluster: cluster(29)}, want: nil},
+		"the other line set": {install: Install{Parameters: map[string]any{"major": 1}, Cluster: cluster(29)}, want: []string{"v1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			decided, err := Decide(context.Background(), parsed, tc.install, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, enabledLineNames(decided), "the example is read by tests only")
+		})
+	}
+}

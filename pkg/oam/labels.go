@@ -97,6 +97,9 @@ const (
 	// AnnotationAddonPlan records, on an addon's Application, the plan it was
 	// last enabled or upgraded with.
 	AnnotationAddonPlan = "addons.oam.dev/plan"
+	// AnnotationAddonRenderedWith records, on an addon's Application, the
+	// cluster facts its templates last rendered with.
+	AnnotationAddonRenderedWith = "addons.oam.dev/rendered-with"
 	// AnnotationAddonPreviousVersion records, on an addon's Application, the
 	// version its most recent version change came from.
 	AnnotationAddonPreviousVersion = "addons.oam.dev/previous-version"

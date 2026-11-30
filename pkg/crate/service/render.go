@@ -123,7 +123,7 @@ func (r *rendererImpl) facts(cluster crate.Cluster) crate.Facts {
 	if r.factsFn != nil {
 		return r.factsFn(cluster)
 	}
-	return HubFacts(cluster, singleton.KubeClient.Get().RESTMapper())
+	return HubFacts(cluster, HubMapper(singleton.KubeConfig.Get()))
 }
 
 // RenderApplication builds the crate's owned Application. It is pure: given a

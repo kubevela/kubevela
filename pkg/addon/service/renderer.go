@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"golang.org/x/sync/singleflight"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -89,6 +90,15 @@ type rendererImpl struct {
 
 	// clusterFn is a seam for tests; production reads the hub's version.
 	clusterFn func() (crate.Cluster, error)
+
+	// hub is the hub's versions as last read, kept for hubFactsTTL.
+	hub hubClusterCache
+
+	// now is a seam for tests; nil is time.Now.
+	now func() time.Time
+
+	// mapperFn is a seam for tests; nil maps from the hub's discovery.
+	mapperFn func() meta.RESTMapper
 
 	// fetchFn lets unit tests supply a pinned package without registry I/O.
 	// Production uses r.fetchPackage.
@@ -267,12 +277,54 @@ func (r *rendererImpl) hubReader() pkgaddon.HubReader {
 		if err != nil {
 			return crate.Cluster{}, crate.Facts{}, err
 		}
-		return cluster, crateservice.HubFacts(cluster, r.client().RESTMapper()), nil
+		return cluster, crateservice.HubFacts(cluster, r.mapper()), nil
 	}
 }
 
-// hubCluster returns the injected cluster (tests) or reads the hub's.
+// mapper maps kinds as the hub serves them at this read: the injected
+// mapper, the injected client's (tests), or one from discovery.
+func (r *rendererImpl) mapper() meta.RESTMapper {
+	switch {
+	case r.mapperFn != nil:
+		return r.mapperFn()
+	case r.cli != nil:
+		return r.cli.RESTMapper()
+	}
+	return crateservice.HubMapper(r.restConfig())
+}
+
+// hubFactsTTL is how long the hub's versions are kept between reads.
+const hubFactsTTL = time.Minute
+
+// hubClusterCache is the hub's versions and when they were read.
+type hubClusterCache struct {
+	mu      sync.Mutex
+	cluster crate.Cluster
+	read    time.Time
+}
+
+// hubCluster returns the hub's versions, read again once hubFactsTTL has
+// passed since the last successful read.
 func (r *rendererImpl) hubCluster() (crate.Cluster, error) {
+	now := time.Now
+	if r.now != nil {
+		now = r.now
+	}
+	r.hub.mu.Lock()
+	defer r.hub.mu.Unlock()
+	if !r.hub.read.IsZero() && now().Sub(r.hub.read) < hubFactsTTL {
+		return r.hub.cluster, nil
+	}
+	cluster, err := r.readHubCluster()
+	if err != nil {
+		return crate.Cluster{}, err
+	}
+	r.hub.cluster, r.hub.read = cluster, now()
+	return cluster, nil
+}
+
+// readHubCluster returns the injected cluster (tests) or reads the hub's.
+func (r *rendererImpl) readHubCluster() (crate.Cluster, error) {
 	if r.clusterFn != nil {
 		return r.clusterFn()
 	}

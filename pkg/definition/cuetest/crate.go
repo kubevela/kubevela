@@ -17,6 +17,7 @@ limitations under the License.
 package cuetest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,7 +28,10 @@ import (
 	"strings"
 
 	"cuelang.org/go/cue"
+	"cuelang.org/go/cue/ast"
 	"cuelang.org/go/cue/cuecontext"
+	"cuelang.org/go/cue/format"
+	"cuelang.org/go/cue/parser"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -55,16 +59,15 @@ type RenderedCrate struct {
 	Lines map[string]bool
 	// Definitions are keyed by kind, then installed name.
 	Definitions map[string]map[string]map[string]any
-	// Objects are the auxiliary objects, keyed by kind, then name.
-	Objects map[string]map[string]CrateObject
+	// Objects are the auxiliary objects, keyed by placement, then kind, then
+	// name. The placement is hub or runtime: a runtime object installs on the
+	// clusters the installer places the crate on, or on the hub when it names
+	// none.
+	Objects map[string]map[string]map[string]CrateObject
 }
 
-// CrateObject is an auxiliary object and where it installs.
+// CrateObject is an auxiliary object and the line that ships it.
 type CrateObject struct {
-	// Placement is the object's class, hub or runtime: a runtime object
-	// installs on the clusters the installer places the crate on, or on the
-	// hub when it names none.
-	Placement string `json:"placement"`
 	// Line is the line that ships the object, empty for a crate-level one.
 	Line   string         `json:"line,omitempty"`
 	Object map[string]any `json:"object"`
@@ -120,7 +123,7 @@ func renderedCrate(parsed *crate.Crate, rendered map[string]any) (*RenderedCrate
 	if err != nil {
 		return nil, err
 	}
-	out := &RenderedCrate{Application: app, Definitions: map[string]map[string]map[string]any{}, Objects: map[string]map[string]CrateObject{}}
+	out := &RenderedCrate{Application: app, Definitions: map[string]map[string]map[string]any{}, Objects: map[string]map[string]map[string]CrateObject{}}
 	record, _, _ := unstructured.NestedString(app, "metadata", "annotations", types.AnnoDefinitionCrateLines)
 	if err := json.Unmarshal([]byte(record), &out.Lines); err != nil {
 		return nil, fmt.Errorf("crate %s: reading %s: %w", parsed.Name, types.AnnoDefinitionCrateLines, err)
@@ -158,17 +161,22 @@ func renderedCrate(parsed *crate.Crate, rendered map[string]any) (*RenderedCrate
 				out.Definitions[kind][objName] = obj
 				continue
 			}
-			if out.Objects[kind] == nil {
-				out.Objects[kind] = map[string]CrateObject{}
-			}
-			if _, clash := out.Objects[kind][objName]; clash {
-				return nil, fmt.Errorf("crate %s ships two %ss named %q", parsed.Name, kind, objName)
-			}
 			placement := oam.PlacementHub
 			if runtime[name] {
 				placement = oam.PlacementRuntime
 			}
-			out.Objects[kind][objName] = CrateObject{Placement: placement, Line: t.line, Object: obj}
+			if out.Objects[placement] == nil {
+				out.Objects[placement] = map[string]map[string]CrateObject{}
+			}
+			byName := out.Objects[placement][kind]
+			if byName == nil {
+				byName = map[string]CrateObject{}
+				out.Objects[placement][kind] = byName
+			}
+			if _, clash := byName[objName]; clash {
+				return nil, fmt.Errorf("crate %s ships two %s %ss named %q", parsed.Name, placement, kind, objName)
+			}
+			byName[objName] = CrateObject{Line: t.line, Object: obj}
 		}
 	}
 	return out, nil
@@ -194,16 +202,20 @@ func runtimeComponents(app map[string]any) map[string]bool {
 
 func (r *RenderedCrate) result() (map[string]any, error) {
 	objects := make(map[string]any, len(r.Objects))
-	for kind, named := range r.Objects {
-		byName := make(map[string]any, len(named))
-		for name, o := range named {
-			m, err := toMap(o)
-			if err != nil {
-				return nil, err
+	for placement, kinds := range r.Objects {
+		byKind := make(map[string]any, len(kinds))
+		for kind, named := range kinds {
+			byName := make(map[string]any, len(named))
+			for name, o := range named {
+				m, err := toMap(o)
+				if err != nil {
+					return nil, err
+				}
+				byName[name] = m
 			}
-			byName[name] = m
+			byKind[kind] = byName
 		}
-		objects[kind] = byName
+		objects[placement] = byKind
 	}
 	lines := make(map[string]any, len(r.Lines))
 	for v, on := range r.Lines {
@@ -295,8 +307,9 @@ func markCase(c *Case, v cue.Value, fileAttrs []cue.Attribute) error {
 }
 
 // crateSubject resolves a Form 3 reference, <crate>/<line>/<name>, to the
-// definition of kind that line ships, in the crate the test file is in or
-// among the inline crates of the addon it is in. It is not ok for any other
+// definition of kind that line ships as the crate install stamps it, under
+// its installed name, in the crate the test file is in or among the inline
+// crates of the addon it is in. It is not ok for any other
 // reference, or for a test file in neither. A reference naming no such
 // definition fails as an Application's would.
 func (l *loader) crateSubject(testFile, ref string, kind Kind) (Subject, bool, error) {
@@ -339,9 +352,13 @@ func (l *loader) crateSubject(testFile, ref string, kind Kind) (Subject, bool, e
 		if u.GetName() != name || u.GetKind() != defKind {
 			continue
 		}
-		obj, err := toMap(d)
+		installed, err := installedDefinitions(parsed)
 		if err != nil {
 			return Subject{}, true, err
+		}
+		obj, ok := installed[defKind][naming.DefinitionName(crateName, line, name)]
+		if !ok {
+			return Subject{}, true, fmt.Errorf("no definition %s: the crate install does not stamp it", ref)
 		}
 		s, err := subjectOf(&definition.Definition{Unstructured: unstructured.Unstructured{Object: obj}})
 		if err != nil {
@@ -351,6 +368,27 @@ func (l *loader) crateSubject(testFile, ref string, kind Kind) (Subject, bool, e
 		return s, true, nil
 	}
 	return Subject{}, true, fmt.Errorf("no definition %s: line %s of crate %s has no %s %s", ref, line, crateName, capabilityWord(kind), name)
+}
+
+// installedDefinitions are the definitions of every line of parsed as the
+// crate install stamps them, keyed by kind, then installed name.
+func installedDefinitions(parsed *crate.Crate) (map[string]map[string]map[string]any, error) {
+	all := *parsed
+	all.Condition, all.Disabled = nil, false
+	all.Lines = make(map[string]crate.Line, len(parsed.Lines))
+	for v, line := range parsed.Lines {
+		line.Enabled, line.Condition = true, nil
+		all.Lines[v] = line
+	}
+	app, err := craterender.RenderApplication(&all, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	rendered, err := renderedCrate(parsed, app)
+	if err != nil {
+		return nil, err
+	}
+	return rendered.Definitions, nil
 }
 
 // crate parses the crate in dir, once.
@@ -446,8 +484,9 @@ func crateDirs(path string) ([]string, error) {
 }
 
 // lineSuites are a suite for each crate in dirs: a case for each line,
-// rendering the crate with its default parameters and expecting the line to
-// install with every definition it ships stamped with its crate identity.
+// rendering the crate with the line's example, or its default parameters
+// when it has none, and expecting the line to install with every definition
+// it ships stamped with its crate identity.
 func lineSuites(dirs []string) []*Suite {
 	seen := map[string]bool{}
 	var out []*Suite
@@ -463,14 +502,19 @@ func lineSuites(dirs []string) []*Suite {
 			s.Err = err
 			continue
 		}
-		files := lineFiles(dir)
+		files, err := lineFiles(dir)
+		if err != nil {
+			s.Err = err
+			continue
+		}
 		for _, v := range sortedKeys(parsed.Lines) {
-			c, err := lineCase(dir, parsed, v)
+			f, ok := files[v]
+			c, err := lineCase(dir, parsed, v, f.example)
 			if err != nil {
 				s.Err = err
 				break
 			}
-			if f, ok := files[v]; ok {
+			if ok {
 				c.File, c.Line = displayPath(f.path), f.line
 			}
 			c.suite = s
@@ -480,10 +524,10 @@ func lineSuites(dirs []string) []*Suite {
 	return out
 }
 
-// lineCase expects line v of the crate in dir to install under its default
-// parameters, with each definition it ships stamped as the crate renderer
-// stamps it.
-func lineCase(dir string, parsed *crate.Crate, v string) (*Case, error) {
+// lineCase expects line v of the crate in dir to install under its example,
+// or its default parameters when example is nil, with each definition it
+// ships stamped as the crate renderer stamps it.
+func lineCase(dir string, parsed *crate.Crate, v string, example *LineExample) (*Case, error) {
 	definitions := map[string]any{}
 	for _, d := range parsed.Lines[v].Definitions {
 		u := unstructured.Unstructured{Object: d}
@@ -520,6 +564,13 @@ func lineCase(dir string, parsed *crate.Crate, v string) (*Case, error) {
 		Crate:     dir,
 		Generated: true,
 		line:      v,
+		lineOff: "lines." + v + ": does not install under the crate's default parameters; " +
+			"give the line an example in its _version.cue: a parameter set, and facts, under which it installs",
+	}
+	if example != nil {
+		c.Name = "line " + v + " installs under its example"
+		c.CrateInput = CrateInput{Parameter: example.Parameter, Facts: example.Facts}
+		c.lineOff = "lines." + v + ": does not install under its example"
 	}
 	labels, err := caseLabels(c, nil, []string{"line"})
 	if err != nil {
@@ -529,25 +580,35 @@ func lineCase(dir string, parsed *crate.Crate, v string) (*Case, error) {
 	return c, nil
 }
 
-// lineFile is the control file of a line and the line it declares the
-// line's apiVersion on.
+// LineExample is what a line's _version.cue gives under example: a parameter
+// set, and facts, under which the line installs. vela def test renders the
+// line's generated case with it; an install never reads it.
+type LineExample struct {
+	Parameter map[string]any `json:"parameter,omitempty"`
+	Facts     *AddonFacts    `json:"facts,omitempty"`
+}
+
+// lineFile is the control file of a line, the line it declares the line's
+// apiVersion on, and the line's example, nil when it gives none.
 type lineFile struct {
-	path string
-	line int
+	path    string
+	line    int
+	example *LineExample
 }
 
 var apiVersionField = regexp.MustCompile(`^\s*apiVersion\s*:\s*"([^"]+)"`)
 
 // lineFiles finds each line's _version.cue in the crate in dir, by the
-// apiVersion it declares.
-func lineFiles(dir string) map[string]lineFile {
+// apiVersion it declares, and reads its example.
+func lineFiles(dir string) (map[string]lineFile, error) {
 	out := map[string]lineFile{}
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
 		if !e.IsDir() || !strings.HasPrefix(e.Name(), "v") {
 			continue
 		}
-		p := filepath.Join(dir, e.Name(), "_version.cue")
+		rel := filepath.Join(e.Name(), "_version.cue")
+		p := filepath.Join(dir, rel)
 		//nolint:gosec // the crate's own line file, which parsing just read
 		src, err := os.ReadFile(p)
 		if err != nil {
@@ -555,10 +616,61 @@ func lineFiles(dir string) map[string]lineFile {
 		}
 		for i, l := range strings.Split(string(src), "\n") {
 			if m := apiVersionField.FindStringSubmatch(l); m != nil {
-				out[m[1]] = lineFile{path: p, line: i + 1}
+				example, err := lineExample(rel, src)
+				if err != nil {
+					return nil, err
+				}
+				out[m[1]] = lineFile{path: p, line: i + 1, example: example}
 				break
 			}
 		}
 	}
-	return out
+	return out, nil
+}
+
+// lineExample reads the example field of the line file src, named rel.
+func lineExample(rel string, src []byte) (*LineExample, error) {
+	f, err := parser.ParseFile(rel, src)
+	if err != nil {
+		return nil, err
+	}
+	var expr ast.Expr
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.Field); ok {
+			if label, _, _ := ast.LabelName(fd.Label); label == "example" {
+				expr = fd.Value
+			}
+		}
+	}
+	if expr == nil {
+		return nil, nil
+	}
+	body, err := format.Node(expr)
+	if err != nil {
+		return nil, fmt.Errorf("%s: example: %w", rel, err)
+	}
+	v := cuecontext.New().CompileBytes(body)
+	if err := v.Validate(cue.Concrete(true)); err != nil {
+		return nil, fmt.Errorf("%s: example must be concrete: %w", rel, err)
+	}
+	var raw map[string]json.RawMessage
+	if err := v.Decode(&raw); err != nil {
+		return nil, fmt.Errorf("%s: example must be a struct: %w", rel, err)
+	}
+	for _, k := range sortedKeys(raw) {
+		if k != "parameter" && k != "facts" {
+			return nil, fmt.Errorf("%s: example: unknown field %q", rel, k)
+		}
+	}
+	b, err := v.MarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	ex := &LineExample{}
+	if err := dec.Decode(ex); err != nil {
+		return nil, fmt.Errorf("%s: example: %w", rel, err)
+	}
+	return ex, nil
 }

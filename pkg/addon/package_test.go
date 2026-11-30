@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -114,4 +115,43 @@ func TestPushOCILeavesTheSourceAlone(t *testing.T) {
 	err := p.pushOCI(&HelmSource{URL: "oci://127.0.0.1:1/addon"})
 	require.ErrorContains(t, err, "failed to push OCI addon")
 	require.Equal(t, before, snapshot(t, src))
+}
+
+func TestAddonChartLeavesOutTests(t *testing.T) {
+	for name, keep := range map[string]bool{"a generated Chart.yaml": false, "a kept Chart.yaml": true} {
+		t.Run(name, func(t *testing.T) {
+			src := addonSource(t, staleChart)
+			for _, f := range []string{
+				"addon_test.cue",
+				"tests/scenarios_test.cue",
+				"tests/fixtures/app.yaml",
+				"crates/kit/kit_test.cue",
+				"crates/kit/v1/definitions/tag_test.cue",
+				"crates/kit/tests/lines_test.cue",
+				"crates/kit/tests/fixtures/app.yaml",
+			} {
+				require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(src, f)), 0o750))
+				require.NoError(t, os.WriteFile(filepath.Join(src, f), []byte("import \"vela/test\"\n"), 0o600))
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(src, "crates", "kit", "_crate.cue"), []byte("crate: \"kit\"\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(src, "crates", "kit", "v1", "definitions", "tag.cue"), []byte("tag: {}\n"), 0o600))
+			require.NoError(t, os.MkdirAll(filepath.Join(src, "resources", "tests"), 0o750))
+			require.NoError(t, os.WriteFile(filepath.Join(src, "resources", "tests", "kept.yaml"), []byte("kind: ConfigMap\n"), 0o600))
+
+			ch, err := addonChart(src, keep)
+			require.NoError(t, err)
+			var names []string
+			for _, f := range ch.Raw {
+				names = append(names, f.Name)
+			}
+			require.Contains(t, names, "crates/kit/_crate.cue")
+			require.Contains(t, names, "crates/kit/v1/definitions/tag.cue")
+			require.Contains(t, names, "resources/tests/kept.yaml", "only a top-level tests folder is left out")
+			for _, n := range names {
+				require.NotContains(t, n, "_test.cue")
+				require.False(t, strings.HasPrefix(n, "tests/"), n)
+				require.False(t, strings.HasPrefix(n, "crates/kit/tests/"), n)
+			}
+		})
+	}
 }

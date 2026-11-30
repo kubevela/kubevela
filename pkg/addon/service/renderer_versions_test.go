@@ -20,13 +20,18 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	"k8s.io/client-go/discovery"
+	fakediscovery "k8s.io/client-go/discovery/fake"
+	clienttesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -35,6 +40,7 @@ import (
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/addon/service/api"
 	"github.com/oam-dev/kubevela/pkg/crate"
+	crateservice "github.com/oam-dev/kubevela/pkg/crate/service"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
@@ -202,7 +208,8 @@ func componentNamesOf(res *api.AddonResult) []string {
 func TestRenderAddonSeesTheHub(t *testing.T) {
 	ctx := context.Background()
 	minor := 31
-	r := &rendererImpl{cli: icClient(interceptor.Funcs{}),
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	r := &rendererImpl{cli: icClient(interceptor.Funcs{}), now: func() time.Time { return now },
 		clusterFn: func() (crate.Cluster, error) {
 			return crate.Cluster{KubernetesVersion: crate.Version{Major: 1, Minor: minor, GitVersion: fmt.Sprintf("v1.%d.0", minor)}, VelaVersion: "v1.12.0"}, nil
 		},
@@ -218,8 +225,10 @@ func TestRenderAddonSeesTheHub(t *testing.T) {
 	annotations := (&unstructured.Unstructured{Object: res.Application}).GetAnnotations()
 	assert.Equal(t, "1.12.0", annotations["vela"])
 	assert.Equal(t, fmt.Sprint(utilfeature.DefaultMutableFeatureGate.Enabled(features.EnableAddonComponent)), annotations["gate"], "vela-core's own feature gates")
+	assert.Contains(t, annotations[oam.AnnotationAddonRenderedWith], `"kubernetesVersion":"v1.31.0","velaVersion":"v1.12.0"`, "the facts are recorded")
 
 	minor = 30
+	now = now.Add(hubFactsTTL)
 	res, err = r.RenderAddon(ctx, req)
 	require.NoError(t, err)
 	assert.NotContains(t, componentNamesOf(res), "modern", "the cached render is redone on the new version")
@@ -285,4 +294,77 @@ func TestRenderAddonSeesThePreviousParameters(t *testing.T) {
 	res, err = r.RenderAddon(ctx, req)
 	require.NoError(t, err)
 	assert.Equal(t, "c", (&unstructured.Unstructured{Object: res.Application}).GetAnnotations()["previous-mode"], "the cached render follows the Secret")
+}
+
+// The hub's versions are read at most once a minute, so repeated renders,
+// cache hits included, do not each call discovery.
+func TestHubClusterIsReadOnceAMinute(t *testing.T) {
+	ctx := context.Background()
+	reads := 0
+	minor := 31
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	r := icFixed(icClient(interceptor.Funcs{}), versionedPackage("2.0.8"))
+	r.clusterFn = func() (crate.Cluster, error) {
+		reads++
+		return crate.Cluster{KubernetesVersion: crate.Version{Major: 1, Minor: minor, GitVersion: fmt.Sprintf("v1.%d.0", minor)}, VelaVersion: "v1.12.0"}, nil
+	}
+	r.now = func() time.Time { return now }
+
+	for range 3 {
+		_, err := r.RenderAddon(ctx, versionedRequest)
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 1, reads, "one read for a render and its cache hits")
+
+	minor = 32
+	now = now.Add(59 * time.Second)
+	cluster, _, err := r.hubReader()()
+	require.NoError(t, err)
+	assert.Equal(t, "v1.31.0", cluster.KubernetesVersion.GitVersion, "within the minute")
+	assert.Equal(t, 1, reads)
+
+	now = now.Add(time.Second)
+	cluster, _, err = r.hubReader()()
+	require.NoError(t, err)
+	assert.Equal(t, "v1.32.0", cluster.KubernetesVersion.GitVersion, "a minute on")
+	assert.Equal(t, 2, reads)
+}
+
+// A failed read is not kept: the next render reads again.
+func TestHubClusterDoesNotKeepAFailedRead(t *testing.T) {
+	reads := 0
+	r := &rendererImpl{cli: icClient(interceptor.Funcs{}), clusterFn: func() (crate.Cluster, error) {
+		reads++
+		if reads == 1 {
+			return crate.Cluster{}, errICBoom
+		}
+		return icHub()
+	}}
+	_, _, err := r.hubReader()()
+	assert.ErrorIs(t, err, errICBoom)
+	cluster, _, err := r.hubReader()()
+	require.NoError(t, err)
+	assert.Equal(t, "v1.31.0", cluster.KubernetesVersion.GitVersion)
+	assert.Equal(t, 2, reads)
+}
+
+// A long-running vela-core sees an API go when its CRD is deleted.
+func TestHubReaderSeesAnAPIGoAway(t *testing.T) {
+	dc := &fakediscovery.FakeDiscovery{Fake: &clienttesting.Fake{Resources: []*metav1.APIResourceList{{
+		GroupVersion: "gateway.networking.k8s.io/v1",
+		APIResources: []metav1.APIResource{{Name: "gateways", Kind: "Gateway", Namespaced: true}},
+	}}}}
+	r := &rendererImpl{clusterFn: icHub, cli: icClient(interceptor.Funcs{}), mapperFn: func() meta.RESTMapper {
+		return crateservice.DiscoveryMapper(func() (discovery.DiscoveryInterface, error) { return dc, nil })
+	}}
+	serves := func() bool {
+		_, facts, err := r.hubReader()()
+		require.NoError(t, err)
+		on, err := facts.Serves("gateway.networking.k8s.io", "Gateway")
+		require.NoError(t, err)
+		return on
+	}
+	assert.True(t, serves())
+	dc.Resources = nil
+	assert.False(t, serves())
 }

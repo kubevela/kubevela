@@ -36,10 +36,12 @@ import "vela/test"
 
 "the settings go to the runtime clusters": test.#CrateRender & {
 	crate: "."
-	expect: objects: ConfigMap: "toolkit-settings": {
-		placement: "runtime"
-		line:      "v2"
-		object: data: tier: "standard"
+	expect: objects: {
+		runtime: ConfigMap: "toolkit-settings": {
+			line: "v2"
+			object: data: tier: "standard"
+		}
+		hub?: _|_
 	}
 }
 
@@ -63,7 +65,7 @@ import "vela/test"
 	facts: {vela: "v1.12.0", kubernetes: "v1.29.3", featureGates: EnableCrateComponent: true}
 	expect: {
 		lines: {v1: true, v2: false}
-		objects: ConfigMap?: _|_
+		objects: runtime?: _|_
 	}
 }
 
@@ -160,5 +162,9 @@ _workload: {apiVersion: "apps/v1", kind: "Deployment", metadata: name: "web"}
 "Form 3: a source": test.#SourceExec & {
 	definition: "toolkit/v2/catalog"
 	context: appName: "shop"
-	expect: output: app: "shop"
+	expect: {
+		output: app: "shop"
+		// The cache key is the installed name's, as the controller keys it.
+		storage: key: =~"^toolkit-v2-catalog-"
+	}
 }

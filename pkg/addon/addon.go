@@ -947,7 +947,7 @@ func (h *Installer) enableAddon(ctx context.Context, addon *InstallPackage) (str
 			return "", err
 		}
 		if addon.Hub, err = NewHubContext(h.hub(ctx)); err != nil {
-			return "", err
+			upgradeNote += fmt.Sprintf("Warning: rendering addon %s without the cluster's versions and feature gates: %v\n", addon.Name, err)
 		}
 		if err = ReadPreviousParameters(ctx, h.cli, addon, h.args); err != nil {
 			return "", err
@@ -1482,6 +1482,34 @@ func hasNotCoveredClusters(clusterArgValue interface{}, addonClusters []string) 
 	return needInstallAddonDep, depClusters
 }
 
+// writeRenderChange writes to the dry-run output, as YAML comments, what app
+// changes from the installed addon Application it replaces.
+func (h *Installer) writeRenderChange(app *v1beta1.Application) error {
+	installed := &v1beta1.Application{}
+	err := h.cli.Get(h.ctx, client.ObjectKey{Namespace: app.Namespace, Name: app.Name}, installed)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the installed addon application %s: %w", app.Name, err)
+	}
+	change, err := DescribeRenderChange(installed, app)
+	if err != nil || change == nil {
+		return err
+	}
+	header := fmt.Sprintf("# Compared with the installed addon %s %s:", h.addon.Name, installed.GetLabels()[oam.LabelAddonVersion])
+	lines := change.Lines()
+	if len(lines) == 0 {
+		h.dryRunBuff.WriteString(header + " the facts and the plan are unchanged\n")
+		return nil
+	}
+	h.dryRunBuff.WriteString(header + "\n")
+	for _, l := range lines {
+		h.dryRunBuff.WriteString("#   " + l + "\n")
+	}
+	return nil
+}
+
 // createOrUpdate will return true if updated
 func (h *Installer) createOrUpdate(app *v1beta1.Application) (bool, error) {
 	// Set the publish version for the addon application
@@ -1581,6 +1609,9 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 	}
 
 	if h.dryRun {
+		if err := h.writeRenderChange(app); err != nil {
+			return err
+		}
 		result, err := yaml.Marshal(app)
 		if err != nil {
 			return errors.Wrapf(err, "dry-run marshal app into yaml %s", app.Name)

@@ -24,6 +24,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/rest"
 
@@ -31,15 +32,25 @@ import (
 )
 
 // cdVersionServer serves /version as an API server would, or fails it with status.
+// cdVersionServer answers with info at /version and, for discovery, serves
+// ConfigMaps in the core group; every path fails with status unless it is OK.
 func cdVersionServer(t *testing.T, info version.Info, status int) *rest.Config {
 	t.Helper()
+	discovery := map[string]interface{}{
+		"/version": info,
+		"/api":     metav1.APIVersions{TypeMeta: metav1.TypeMeta{Kind: "APIVersions"}, Versions: []string{"v1"}},
+		"/apis":    metav1.APIGroupList{TypeMeta: metav1.TypeMeta{Kind: "APIGroupList", APIVersion: "v1"}},
+		"/api/v1": metav1.APIResourceList{TypeMeta: metav1.TypeMeta{Kind: "APIResourceList", APIVersion: "v1"}, GroupVersion: "v1",
+			APIResources: []metav1.APIResource{{Name: "configmaps", Kind: "ConfigMap", Namespaced: true, Verbs: metav1.Verbs{"get"}}}},
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/version" || status != http.StatusOK {
+		body, ok := discovery[r.URL.Path]
+		if !ok || status != http.StatusOK {
 			http.Error(w, "unavailable", status)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(info)
+		_ = json.NewEncoder(w).Encode(body)
 	}))
 	t.Cleanup(srv.Close)
 	return &rest.Config{Host: srv.URL}

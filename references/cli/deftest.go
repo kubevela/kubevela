@@ -79,12 +79,16 @@ func NewDefinitionTestCommand() *cobra.Command {
 			"#AddonRender renders an addon as enabling it would, and #CrateRender a crate as installing it would; " +
 			"#WorkflowStepExec runs a workflow step and #SourceExec resolves a source. A case's definition is the path of its .cue file, relative to the " +
 			"test file, with \".cue\" optional; a test file in a crate, or in an addon with inline crates, can " +
-			"name one of their definitions as an Application does, <crate>/<line>/<name>.\n\n" +
+			"name one of their definitions as an Application does, <crate>/<line>/<name>, tested as the crate " +
+			"install stamps it, under its installed name <crate>-<line>-<name>.\n\n" +
 			"Cases are also generated, with no test written for them, and counted in the summary: for each scenario " +
 			"of a conditional addon, that it holds under its example; for each line of a crate (a directory with a " +
-			"_crate.cue, an addon's inline crates among them), that it installs under the crate's default " +
-			"parameters with every definition stamped with its crate identity. They cover the addons and crates " +
-			"under PATH and those a case names, so a crate with no test files is still checked.\n\n" +
+			"_crate.cue, an addon's inline crates among them), that it installs with every definition stamped with " +
+			"its crate identity, under the crate's default parameters or, for a line off by default, under the " +
+			"example its _version.cue gives (example: {parameter: ..., facts: ...}); a line off by default with no " +
+			"example fails, as a scenario without one does. Installing a crate never reads a line's example. " +
+			"They cover the addons and crates under PATH, those a case names and the inline crates of an addon " +
+			"a case names, so a crate with no test files is still checked.\n\n" +
 			"A case passes when its expectation subsumes the result. Label cases with @label(...) and select them with " +
 			"the Ginkgo-compatible --label-filter, --focus, --skip and --focus-file. A case marked @pending(reason) " +
 			"is not run, and is counted as pending; --check-pending runs it too, and fails it if it passes, since " +

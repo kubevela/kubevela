@@ -51,9 +51,9 @@ func TestRenderCrateInstallsWhatTheControllerWould(t *testing.T) {
 	require.Equal(t, map[string]bool{"v1": true, "v2": true}, rendered.Lines)
 	require.Equal(t, []string{"SourceDefinition", "TraitDefinition", "WorkflowStepDefinition"}, sortedKeys(rendered.Definitions))
 	require.Equal(t, []string{"toolkit-v1-gadget", "toolkit-v2-gadget"}, sortedKeys(rendered.Definitions["TraitDefinition"]))
-	settings := rendered.Objects["ConfigMap"]["toolkit-settings"]
-	require.Equal(t, "runtime", settings.Placement)
+	settings := rendered.Objects["runtime"]["ConfigMap"]["toolkit-settings"]
 	require.Equal(t, "v2", settings.Line)
+	require.NotContains(t, rendered.Objects, "hub")
 }
 
 func TestRenderCrateRefusesUnmetRequirementsAsAnInstallDoes(t *testing.T) {
@@ -213,4 +213,212 @@ func TestAnAddonsInlineCratesAreChecked(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"line v1 installs under default parameters", "line v2 installs under default parameters"}, names)
+}
+
+// betaCrate writes a crate whose line v2beta1 is off under its default
+// parameters, with v2beta1's _version.cue as given.
+func betaCrate(t *testing.T, version string) string {
+	t.Helper()
+	dir := t.TempDir()
+	write(t, dir, "_crate.cue", "crate: \"mini\"\nversion: \"1.0.0\"\nparameter: beta: *false | bool\n")
+	write(t, dir, "v1/_version.cue", "apiVersion: \"v1\"\n")
+	write(t, dir, "v1/definitions/tag.cue", "tag: {type: \"trait\", attributes: appliesToWorkloads: [\"*\"]}\ntemplate: {patch: {}, parameter: {}}\n")
+	write(t, dir, "v2beta1/_version.cue", version)
+	write(t, dir, "v2beta1/definitions/tag.cue", "tag: {type: \"trait\", attributes: appliesToWorkloads: [\"*\"]}\ntemplate: {patch: {}, parameter: {}}\n")
+	return dir
+}
+
+// lineResults runs the generated line cases of the crate in dir, by name.
+func lineResults(t *testing.T, dir string) map[string][]string {
+	t.Helper()
+	suites, err := Load(dir)
+	require.NoError(t, err)
+	require.Len(t, suites, 1)
+	require.NoError(t, suites[0].Err)
+	got := map[string][]string{}
+	for _, c := range suites[0].Cases {
+		require.True(t, c.Generated)
+		got[c.Name] = c.Run()
+	}
+	return got
+}
+
+func TestALineOffByDefaultInstallsUnderItsExample(t *testing.T) {
+	dir := betaCrate(t, "apiVersion: \"v2beta1\"\nenabled: parameter.beta\nexample: parameter: beta: true\n")
+	require.Equal(t, map[string][]string{
+		"line v1 installs under default parameters": nil,
+		"line v2beta1 installs under its example":   nil,
+	}, lineResults(t, dir))
+}
+
+func TestALineExampleSetsTheFacts(t *testing.T) {
+	dir := betaCrate(t, `apiVersion: "v2beta1"
+enabled: context.cluster.kubernetesVersion.minor >= 31
+system: featureGates: ["EnableCrateComponent"]
+example: facts: {vela: "v1.12.0", kubernetes: "v1.31.2", featureGates: EnableCrateComponent: true}
+`)
+	require.Empty(t, lineResults(t, dir)["line v2beta1 installs under its example"])
+}
+
+func TestALineOffByDefaultNeedsAnExample(t *testing.T) {
+	dir := betaCrate(t, "apiVersion: \"v2beta1\"\nenabled: parameter.beta\n")
+	require.Equal(t, []string{"lines.v2beta1: does not install under the crate's default parameters; " +
+		"give the line an example in its _version.cue: a parameter set, and facts, under which it installs"},
+		lineResults(t, dir)["line v2beta1 installs under default parameters"])
+}
+
+func TestALineThatStaysOffUnderItsExampleFails(t *testing.T) {
+	dir := betaCrate(t, "apiVersion: \"v2beta1\"\nenabled: parameter.beta\nexample: parameter: beta: false\n")
+	require.Equal(t, []string{"lines.v2beta1: does not install under its example"},
+		lineResults(t, dir)["line v2beta1 installs under its example"])
+}
+
+func TestALineExampleIsChecked(t *testing.T) {
+	for name, tc := range map[string]struct{ example, want string }{
+		"an unknown field":    {"example: values: beta: true", `v2beta1/_version.cue: example: unknown field "values"`},
+		"a parameter not set": {"example: parameter: beta: bool", "v2beta1/_version.cue: example must be concrete"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := betaCrate(t, "apiVersion: \"v2beta1\"\nenabled: parameter.beta\n"+tc.example+"\n")
+			suites, err := Load(dir)
+			require.NoError(t, err)
+			require.ErrorContains(t, suites[0].Err, tc.want)
+		})
+	}
+}
+
+func TestForm3ResolvesToTheInstalledDefinition(t *testing.T) {
+	s := loadOne(t, "testdata/crates/toolkit/toolkit_test.cue")
+	subjects := map[string]Subject{}
+	for _, c := range s.Cases {
+		subjects[c.Name] = c.Subject
+	}
+	gadget := subjects["Form 3: a trait of line v2"]
+	require.Equal(t, "toolkit-v2-gadget", gadget.Name)
+	require.NotNil(t, gadget.Object)
+	require.Equal(t, "toolkit-v2-gadget", gadget.Object.GetName())
+	require.Equal(t, map[string]string{
+		"definition.oam.dev/crate":             "toolkit",
+		"definition.oam.dev/crate-api-version": "v2",
+		"definition.oam.dev/name":              "gadget",
+		"addons.oam.dev/name":                  "toolkit",
+	}, gadget.Object.GetLabels())
+	require.Equal(t, "toolkit-v2-gadget", gadget.Object.GetAnnotations()["definition.oam.dev/crate-full-name"])
+	catalog := subjects["Form 3: a source"]
+	require.Equal(t, "toolkit-v2-catalog", catalog.Name)
+	require.Contains(t, catalog.Template, `key: "toolkit-v2-catalog-`, "the source's cache key is re-keyed for its installed name")
+}
+
+func TestForm3TraitOutputsAreKeyedByTheInstalledName(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "toolkit")
+	require.NoError(t, os.CopyFS(dir, os.DirFS("testdata/crates/toolkit")))
+	require.NoError(t, os.Remove(filepath.Join(dir, "toolkit_test.cue")))
+	write(t, dir, "v2/definitions/badge.cue", `badge: {
+	type: "trait"
+	attributes: appliesToWorkloads: ["*"]
+}
+template: {
+	outputs: badge: {apiVersion: "v1", kind: "ConfigMap", metadata: name: context.name + "-badge"}
+	parameter: {}
+}
+`)
+	write(t, dir, "tests/badge_test.cue", `import "vela/test"
+"a trait's outputs are keyed by its installed name": test.#ComponentRender & {
+	definition: "../../traits/app"
+	parameter: image: "nginx"
+	traits: [{definition: "toolkit/v2/badge"}]
+	expect: traits: "toolkit-v2-badge": outputs: badge: metadata: name: "test-component-badge"
+}
+`)
+	src, err := os.ReadFile("testdata/traits/app.cue")
+	require.NoError(t, err)
+	write(t, filepath.Dir(dir), "traits/app.cue", string(src))
+	s := loadOne(t, filepath.Join(dir, "tests", "badge_test.cue"))
+	require.Empty(t, s.Cases[0].Run())
+}
+
+// sharedCrate writes a crate shipping a ConfigMap named shared from the
+// crate's auxiliary/ and from line v1's, each with the placement given.
+func sharedCrate(t *testing.T, crateLevel, line string) string {
+	t.Helper()
+	dir := t.TempDir()
+	object := func(placement, from string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: shared\n  annotations:\n    resource.oam.dev/placement: " +
+			placement + "\ndata:\n  from: " + from + "\n"
+	}
+	write(t, dir, "_crate.cue", "crate: \"mini\"\nversion: \"1.0.0\"\n")
+	write(t, dir, "auxiliary/shared.yaml", object(crateLevel, "crate"))
+	write(t, dir, "v1/_version.cue", "apiVersion: \"v1\"\n")
+	write(t, dir, "v1/auxiliary/shared.yaml", object(line, "line"))
+	write(t, dir, "v1/definitions/tag.cue", "tag: {type: \"trait\", attributes: appliesToWorkloads: [\"*\"]}\ntemplate: {patch: {}, parameter: {}}\n")
+	return dir
+}
+
+func TestCrateObjectsAreKeyedByPlacement(t *testing.T) {
+	dir := sharedCrate(t, "hub", "runtime")
+	write(t, dir, "mini_test.cue", `import "vela/test"
+"the same ConfigMap goes to the hub and the runtime clusters": test.#CrateRender & {
+	crate: "."
+	expect: objects: {
+		hub: ConfigMap: shared: {line?: _|_, object: data: from: "crate"}
+		runtime: ConfigMap: shared: {line: "v1", object: data: from: "line"}
+	}
+}
+`)
+	s := loadOne(t, filepath.Join(dir, "mini_test.cue"))
+	require.Empty(t, s.Cases[0].Run())
+}
+
+func TestCrateObjectsRefuseADuplicateWithinAPlacement(t *testing.T) {
+	_, err := RenderCrate(sharedCrate(t, "runtime", "runtime"), CrateInput{})
+	require.EqualError(t, err, "crate mini ships two runtime ConfigMaps named \"shared\"")
+}
+
+func TestCrateObjectsNeedAPlacement(t *testing.T) {
+	dir := sharedCrate(t, "hub", "runtime")
+	write(t, dir, "mini_test.cue", "import \"vela/test\"\nx: test.#CrateRender & {crate: \".\", expect: objects: ConfigMap: shared: {}}\n")
+	suites, err := Load(filepath.Join(dir, "mini_test.cue"))
+	require.NoError(t, err)
+	require.ErrorContains(t, suites[0].Err, "expect.objects.ConfigMap: field not allowed")
+}
+
+func TestTheInlineCratesOfAnAddonACaseNamesAreChecked(t *testing.T) {
+	dir := t.TempDir()
+	abs, err := filepath.Abs("testdata/addons/kit")
+	require.NoError(t, err)
+	rel, err := filepath.Rel(dir, abs)
+	require.NoError(t, err)
+	src := "import \"vela/test\"\n" +
+		"x: test.#AddonRender & {addon: \"" + filepath.ToSlash(rel) + "\", expect: {}}\n" +
+		"y: test.#AddonRender & {addon: \"" + filepath.ToSlash(rel) + "\", parameter: extras: true, expect: {}}\n"
+	write(t, dir, "a_test.cue", src)
+	suites, err := Load(dir)
+	require.NoError(t, err)
+	inline := filepath.Join("testdata", "addons", "kit", "crates", "kit-inline", CrateFileName)
+	found := 0
+	for _, s := range suites {
+		require.NoError(t, s.Err, s.File)
+		if s.File != inline {
+			continue
+		}
+		found++
+		var names []string
+		for _, c := range s.Cases {
+			names = append(names, c.Name)
+		}
+		require.Equal(t, []string{"line v1 installs under default parameters", "line v2 installs under default parameters"}, names)
+	}
+	require.Equal(t, 1, found, "the addon's inline crate is checked, once")
+}
+
+func TestAnAddonsInlineCratesAreCheckedOnceWhenItsCasesNameIt(t *testing.T) {
+	suites, err := Load("testdata/addons/kit")
+	require.NoError(t, err)
+	found := 0
+	for _, s := range suites {
+		if filepath.Base(s.File) == CrateFileName {
+			found++
+		}
+	}
+	require.Equal(t, 1, found)
 }

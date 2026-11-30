@@ -188,8 +188,9 @@ func TestAddonNamedByACaseOutsideThePathIsChecked(t *testing.T) {
 	write(t, dir, "a_test.cue", "import \"vela/test\"\nx: test.#AddonRender & {addon: \""+filepath.ToSlash(rel)+"\", expect: {}}")
 	suites, err := Load(dir)
 	require.NoError(t, err)
-	require.Len(t, suites, 2)
+	require.Len(t, suites, 3, "the test file, the addon's scenarios and its inline crate's lines")
 	require.Len(t, suites[1].Cases, 3)
+	require.Len(t, suites[2].Cases, 2)
 }
 
 func TestScenarioCasesPointAtTheirScenario(t *testing.T) {

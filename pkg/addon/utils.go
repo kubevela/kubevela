@@ -19,6 +19,7 @@ package addon
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -41,6 +42,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/definition"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
+	"github.com/oam-dev/kubevela/pkg/utils"
 	"github.com/oam-dev/kubevela/pkg/utils/addon"
 )
 
@@ -444,8 +446,9 @@ func MakeChartCompatible(addonDir string, overwrite bool) error {
 }
 
 // addonChart loads an addon as a Helm chart without writing to it: a packaged
-// chart is loaded as it is, and a directory gets a Chart.yaml generated from its
-// metadata.yaml, unless keepChartMetadata is set and it already has a valid one.
+// chart is loaded as it is, and a directory is loaded from a copy without its
+// tests, with a Chart.yaml generated from its metadata.yaml unless
+// keepChartMetadata is set and it already has a valid one.
 func addonChart(name string, keepChartMetadata bool) (*chart.Chart, error) {
 	if info, err := os.Stat(name); err != nil || !info.IsDir() {
 		return loader.Load(name)
@@ -453,14 +456,13 @@ func addonChart(name string, keepChartMetadata bool) (*chart.Chart, error) {
 	if isAddonDir, err := IsAddonDir(name); !isAddonDir {
 		return nil, fmt.Errorf("%s is not an addon dir: %w", name, err)
 	}
-	if isChartDir, _ := chartutil.IsChartDir(name); isChartDir && keepChartMetadata {
-		return loader.LoadDir(name)
+	var chartMeta *chart.Metadata
+	if isChartDir, _ := chartutil.IsChartDir(name); !isChartDir || !keepChartMetadata {
+		var err error
+		if chartMeta, err = generateChartMetadata(name); err != nil {
+			return nil, err
+		}
 	}
-	chartMeta, err := generateChartMetadata(name)
-	if err != nil {
-		return nil, err
-	}
-	// The chart is loaded from a copy, so the generated Chart.yaml never lands in the source.
 	tmp, err := os.MkdirTemp("", "vela-addon-chart-")
 	if err != nil {
 		return nil, err
@@ -469,13 +471,58 @@ func addonChart(name string, keepChartMetadata bool) (*chart.Chart, error) {
 		_ = os.RemoveAll(tmp)
 	}()
 	dir := filepath.Join(tmp, filepath.Base(filepath.Clean(name)))
-	if err := os.CopyFS(dir, os.DirFS(name)); err != nil {
+	if err := copyAddonTree(name, dir); err != nil {
 		return nil, fmt.Errorf("copy the addon in %s: %w", name, err)
 	}
-	if err := chartutil.SaveChartfile(filepath.Join(dir, chartutil.ChartfileName), chartMeta); err != nil {
-		return nil, err
+	if chartMeta != nil {
+		if err := chartutil.SaveChartfile(filepath.Join(dir, chartutil.ChartfileName), chartMeta); err != nil {
+			return nil, err
+		}
 	}
 	return loader.LoadDir(dir)
+}
+
+// copyAddonTree copies the addon at src into dst, leaving out the tests of
+// the addon and of each inline crate, which vela def test runs from the
+// source.
+func copyAddonTree(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		if isAddonTestPath(rel, d.IsDir()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		target := filepath.Join(dst, rel)
+		switch {
+		case d.IsDir():
+			return os.MkdirAll(target, 0o750)
+		case !d.Type().IsRegular():
+			return fmt.Errorf("%s is not a regular file", rel)
+		}
+		data, err := os.ReadFile(filepath.Clean(p))
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o600)
+	})
+}
+
+// isAddonTestPath reports whether rel, relative to an addon's root, is test
+// content of the addon or of one of its inline crates.
+func isAddonTestPath(rel string, isDir bool) bool {
+	if utils.IsCUETestPath(rel, isDir) {
+		return true
+	}
+	parts := strings.SplitN(filepath.ToSlash(rel), "/", 3)
+	return len(parts) == 3 && parts[0] == CratesDirName && utils.IsCUETestPath(parts[2], isDir)
 }
 
 // generateChartMetadata generates a Chart.yaml file (chart.Metadata) from an addon metadata file (metadata.yaml).

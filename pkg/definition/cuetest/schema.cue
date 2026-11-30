@@ -212,8 +212,18 @@ package test
 // definition stamped with its crate identity under its installed name,
 // <crate>-<line>-<name>. A requirement the facts do not meet fails it as
 // an install would. vela def test also checks each line of every crate it
-// finds, without a case: that it installs under the crate's default
-// parameters, its definitions stamped.
+// finds, without a case: that it installs, its definitions stamped, under
+// the crate's default parameters or under the line's example. A line off by
+// default, such as one enabled by a parameter defaulting to false, gives one
+// in its _version.cue, which an install never reads:
+//
+//	example: {
+//		parameter: beta: true
+//		facts: kubernetes: "v1.31.0"
+//	}
+//
+// parameter and facts are as for #CrateRender, and both are optional. A line
+// off by default with no example fails.
 #CrateRender: {
 	$test: "crate-render"
 	// crate is the crate's directory, holding _crate.cue, relative to the
@@ -244,12 +254,14 @@ package test
 		// definitions are keyed by kind, then installed name, as in
 		// definitions: TraitDefinition: "kit-v1-gadget": {...}.
 		definitions?: [string]: [string]: {...}
-		// objects are the auxiliary objects, keyed by kind, then name: the
-		// line that ships each (absent for the crate's own), its placement,
-		// hub or runtime, and the object.
-		objects?: [string]: [string]: {
-			line?:      string
-			placement?: "hub" | "runtime"
+		// objects are the auxiliary objects, keyed by placement, hub or
+		// runtime, then kind, then name, as in
+		// objects: runtime: ConfigMap: "kit-settings": {...}: the line that
+		// ships each (absent for the crate's own) and the object. A crate can
+		// ship an object of one kind and name to both placements; two in one
+		// placement are refused.
+		objects?: ["hub" | "runtime"]: [string]: [string]: {
+			line?: string
 			object?: {...}
 		}
 		// application is the crate's owned Application.
@@ -407,7 +419,9 @@ _#case: {
 	// test file; ".cue" may be omitted, so "webservice" is webservice.cue beside it.
 	// Where no such file exists, a test file in a crate, or in an addon with
 	// inline crates, can name one of their definitions as an Application
-	// does, <crate>/<line>/<name>, such as "kit/v1/gadget".
+	// does, <crate>/<line>/<name>, such as "kit/v1/gadget". It is tested as
+	// the crate install stamps it, under its installed name, kit-v1-gadget,
+	// which a trait's outputs are keyed by and a source's cache key carries.
 	definition: string
 	// context sets fields of the `context` the definition sees. The fields
 	// allowed, and their types, are those the context registry

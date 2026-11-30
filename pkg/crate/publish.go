@@ -160,9 +160,6 @@ func crateAnnotations(parsed *Crate) map[string]string {
 	return annotations
 }
 
-// testsDirName is the crate's top-level folder of tests and their fixtures.
-const testsDirName = "tests"
-
 // copyCrateTree copies the crate tree at src into dst.
 //
 // Tests stay with the source: *_test.cue files at any depth and the
@@ -191,12 +188,12 @@ func copyCrateTree(src, dst string) error {
 			return os.MkdirAll(dst, 0o750)
 		}
 		if d.IsDir() {
-			if d.Name() == ".git" || rel == testsDirName {
+			if d.Name() == ".git" || utils.IsCUETestPath(rel, true) {
 				return filepath.SkipDir
 			}
 			return os.MkdirAll(filepath.Join(dst, rel), 0o750)
 		}
-		if rel == ".helmignore" || rel == chartutil.ChartfileName || utils.IsCUETestFile(rel) {
+		if rel == ".helmignore" || rel == chartutil.ChartfileName || utils.IsCUETestPath(rel, false) {
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {

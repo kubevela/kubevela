@@ -309,6 +309,9 @@ func generateAppFramework(addon *InstallPackage, parameters map[string]interface
 	if addon.PreviousVersion != "" {
 		app.SetAnnotations(util.MergeMapOverrideWithDst(app.GetAnnotations(), map[string]string{oam.AnnotationAddonPreviousVersion: addon.PreviousVersion}))
 	}
+	if err := recordRenderedFacts(app, addon); err != nil {
+		return nil, nil, err
+	}
 
 	for _, aux := range auxiliaryObjects {
 		aux.SetLabels(util.MergeMapOverrideWithDst(aux.GetLabels(), map[string]string{oam.LabelAddonName: addon.Name, oam.LabelAddonVersion: addon.Version}))

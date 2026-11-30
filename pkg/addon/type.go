@@ -99,7 +99,8 @@ type InstallPackage struct {
 	// types.DefaultKubeVelaNS.
 	Namespace string `json:"-"`
 
-	// Hub is the hub the addon renders against; nil when it is not read.
+	// Hub is the hub the addon renders against; nil when it is not read or
+	// could not be.
 	Hub *HubContext `json:"-"`
 
 	// PreviousParameters and PreviousScenarios are the parameters and
