@@ -132,22 +132,17 @@ func trimLastAppliedConfigurationForSpecialResources(desired client.Object) bool
 	if desired == nil {
 		return false
 	}
+	// Secrets, ConfigMaps and CRDs can outgrow the 256 KiB annotation limit, so they get no last-applied record.
+	switch desired.(type) {
+	case *corev1.ConfigMap, *corev1.Secret, *v1.CustomResourceDefinition:
+		return false
+	}
 	gvk := desired.GetObjectKind().GroupVersionKind()
-	gp, kd := gvk.Group, gvk.Kind
-	if gp == "" {
-		// group is empty means it's Kubernetes core API, we won't record annotation for Secret and Configmap
-		if kd == "Secret" || kd == "ConfigMap" || kd == "CustomResourceDefinition" {
-			return false
-		}
-		if _, ok := desired.(*corev1.ConfigMap); ok {
-			return false
-		}
-		if _, ok := desired.(*corev1.Secret); ok {
-			return false
-		}
-		if _, ok := desired.(*v1.CustomResourceDefinition); ok {
-			return false
-		}
+	switch {
+	case gvk.Group == "" && (gvk.Kind == "Secret" || gvk.Kind == "ConfigMap"):
+		return false
+	case gvk.Group == v1.GroupName && gvk.Kind == "CustomResourceDefinition":
+		return false
 	}
 	ann := desired.GetAnnotations()
 	if ann != nil && oam.IsSkipLastAppliedConfig(ann[oam.AnnotationLastAppliedConfig]) {

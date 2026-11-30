@@ -606,7 +606,7 @@ func TestAppendAuxComponentsGroupsAndOmitsEmpty(t *testing.T) {
 		{name: "addon-schemas", objects: nil}, // empty -> omitted
 	}
 
-	appendAuxComponents(appMap, groups)
+	_, _ = appendAuxComponents(appMap, groups)
 
 	comps := appMap["spec"].(map[string]interface{})["components"].([]interface{})
 	require.Len(t, comps, 2) // the original component + addon-definitions only
@@ -781,7 +781,7 @@ func TestAppendAuxComponentsAvoidsNameCollisions(t *testing.T) {
 		},
 	}
 
-	appendAuxComponents(appMap, []auxComponent{{name: "addon-definitions", objects: []*unstructured.Unstructured{obj}}})
+	_, _ = appendAuxComponents(appMap, []auxComponent{{name: "addon-definitions", objects: []*unstructured.Unstructured{obj}}})
 
 	comps := appMap["spec"].(map[string]interface{})["components"].([]interface{})
 	names := make([]string, 0, len(comps))

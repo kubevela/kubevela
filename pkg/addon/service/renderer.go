@@ -46,10 +46,10 @@ import (
 	common2 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
+	pkgappfile "github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/addon/service/api"
 	"github.com/oam-dev/kubevela/pkg/crate"
 	crateservice "github.com/oam-dev/kubevela/pkg/crate/service"
-	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/registry/component"
 	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
@@ -86,6 +86,9 @@ type rendererImpl struct {
 	// chartVersionsFn lets unit tests list a chart's versions without a
 	// chart repository. Nil reads the repository's index.
 	chartVersionsFn func(ctx context.Context, repo, chart string) ([]string, error)
+
+	// clusterFn is a seam for tests; production reads the hub's version.
+	clusterFn func() (crate.Cluster, error)
 
 	// fetchFn lets unit tests supply a pinned package without registry I/O.
 	// Production uses r.fetchPackage.
@@ -251,26 +254,23 @@ func NewRenderer() api.Renderer {
 // gate. cmd/core calls this from run(), once the gates are known.
 func Register() { api.SetDefaultRenderer(NewRenderer()) }
 
-// crateDecider settles an inline crate's enabled conditions against the hub,
-// narrowed by the lines and members the addon's plan selects. The crate
-// reads only its own parameters, the cluster and the read-only packages,
-// never the addon's parameters.
+// crateDecider decides an inline crate against the hub vela-core runs on.
 func (r *rendererImpl) crateDecider(ctx context.Context, namespace string, plan *pkgaddon.Plan) pkgaddon.CrateDecider {
-	return func(c *crate.Crate) (*crate.Crate, error) {
-		lines, members := plan.CrateSelection(c.Name)
-		if !c.NeedsDecide() && lines == nil && members == nil {
-			return c, nil
+	return pkgaddon.NewCrateDecider(ctx, namespace, plan, func() (crate.Cluster, crate.Facts, error) {
+		cluster, err := r.hubCluster()
+		if err != nil {
+			return crate.Cluster{}, crate.Facts{}, err
 		}
-		in := crate.Install{Namespace: namespace, Lines: lines, Definitions: members}
-		if c.NeedsDecide() {
-			cluster, err := crateservice.ClusterInfo(r.restConfig())
-			if err != nil {
-				return nil, err
-			}
-			in.Cluster = cluster
-		}
-		return crate.Decide(ctx, c, in, velacuex.ConditionCompiler.Get())
+		return cluster, crateservice.HubFacts(cluster, r.client().RESTMapper()), nil
+	})
+}
+
+// hubCluster returns the injected cluster (tests) or reads the hub's.
+func (r *rendererImpl) hubCluster() (crate.Cluster, error) {
+	if r.clusterFn != nil {
+		return r.clusterFn()
 	}
+	return crateservice.ClusterInfo(r.restConfig())
 }
 
 // client returns the injected client (tests) or the shared singleton (production).
@@ -466,7 +466,7 @@ func (r *rendererImpl) clusterFacts(ctx context.Context, req api.AddonRequest, p
 	}
 	decide := r.crateDecider(ctx, req.Namespace, facts.Plan)
 	for _, c := range pkg.InlineCrates {
-		if lines, members := facts.Plan.CrateSelection(c.Name); !c.NeedsDecide() && lines == nil && members == nil {
+		if lines, members := facts.Plan.CrateSelection(c.Name); !c.NeedsDecide() && !c.HasRequirements() && lines == nil && members == nil {
 			continue
 		}
 		decided, err := decide(c)
@@ -646,6 +646,17 @@ func (r *rendererImpl) renderPackage(ctx context.Context, req api.AddonRequest, 
 	// The addon template's own outputs (RenderApp's aux) have no fixed category,
 	// so they go into a catch-all component.
 	groups = append(groups, auxComponent{name: addonAuxiliariesComponentName, objects: aux})
+	if app.Spec.Workflow == nil {
+		// A definition may name a kind the addon's own resources or outputs
+		// serve, and the definition webhook refuses a kind the cluster does
+		// not serve yet. An addon's own workflow places them behind its steps
+		// instead.
+		for i := range groups {
+			if groups[i].name == addonDefinitionsComponentName {
+				groups[i].after = append(slices.Clone(dependsOn), addonAuxiliariesComponentName)
+			}
+		}
+	}
 
 	setAddonRegistryLabel(app, registryName)
 	setCrateInstallNamespace(app, req.Namespace)
@@ -656,19 +667,21 @@ func (r *rendererImpl) renderPackage(ctx context.Context, req api.AddonRequest, 
 	}
 	appMap["apiVersion"] = "core.oam.dev/v1beta1"
 	appMap["kind"] = "Application"
-	dropEmptyWorkflow(appMap)
+	pkgaddon.DropEmptyWorkflow(appMap)
 
-	auxNames := appendAuxComponents(appMap, groups)
+	auxNames, groupNames := appendAuxComponents(appMap, groups)
 	ensureAddonComponentStateKeepPolicy(appMap)
-	crateNames := append(componentNames(crateComps), componentNames(inlineCrateComps)...)
-	// Only a workflow the addon wrote needs steps for the components the
-	// render adds; the one pinCrateComponentsToHub writes deploys them all.
-	addedBefore, addedAfter := auxNames, crateNames
-	if !hasWorkflow(appMap) {
-		addedBefore, addedAfter = nil, nil
+	var before, after []string
+	for _, name := range auxNames {
+		if name == groupNames[addonDefinitionsComponentName] {
+			after = append(after, name)
+		} else {
+			before = append(before, name)
+		}
 	}
-	pinCrateComponentsToHub(appMap, crateNames)
-	if err := writeExplicitWorkflow(appMap, addedBefore, addedAfter); err != nil {
+	after = append(after, componentNames(crateComps)...)
+	after = append(after, componentNames(inlineCrateComps)...)
+	if err := pkgaddon.PlaceAddedComponents(appMap, before, after); err != nil {
 		return nil, fmt.Errorf("render addon %q: %w", req.Name, err)
 	}
 	sanitizeManifest(appMap)
@@ -761,6 +774,11 @@ const addonComponentStateKeepPolicyName = "addon-component-state-keep"
 // so the two never drift apart.
 const addonAuxiliariesComponentName = "addon-auxiliaries"
 
+// addonDefinitionsComponentName holds the definitions an addon ships other
+// than its workflow step definitions, which go in
+// appfile.CarriedDefinitionsComponent.
+const addonDefinitionsComponentName = "addon-definitions"
+
 // ensureAddonComponentStateKeepPolicy disables the legacy implicit apply-once
 // behavior for component-installed addons unless the addon declares its own.
 func ensureAddonComponentStateKeepPolicy(m map[string]interface{}) {
@@ -834,6 +852,9 @@ func (r *rendererImpl) fetchExactVersion(ctx context.Context, registryName, addo
 type auxComponent struct {
 	name    string
 	objects []*unstructured.Unstructured
+	// after names the components this one waits for, by component name or
+	// by the name of another group; a group that renders nothing is skipped.
+	after []string
 }
 
 // auxComponents renders the addon's definition, config-template, schema, view
@@ -879,8 +900,17 @@ func (r *rendererImpl) auxComponents(ctx context.Context, installPkg *pkgaddon.I
 			secretObjs = []*unstructured.Unstructured{secret}
 		}
 	}
+	var stepDefs, otherDefs []*unstructured.Unstructured
+	for _, d := range defs {
+		if d.GetKind() == "WorkflowStepDefinition" {
+			stepDefs = append(stepDefs, d)
+		} else {
+			otherDefs = append(otherDefs, d)
+		}
+	}
 	return []auxComponent{
-		{name: "addon-definitions", objects: defs},
+		{name: pkgappfile.CarriedDefinitionsComponent, objects: stepDefs},
+		{name: addonDefinitionsComponentName, objects: otherDefs},
 		{name: "addon-config-templates", objects: configTemplates},
 		{name: "addon-schemas", objects: schemas},
 		{name: "addon-views", objects: views},
@@ -890,9 +920,9 @@ func (r *rendererImpl) auxComponents(ctx context.Context, installPkg *pkgaddon.I
 
 // appendAuxComponents wraps each non-empty group as a k8s-objects component,
 // appends it to the Application's spec.components and returns the names it
-// gave them. Each auxiliary object is sanitized (status + creationTimestamp)
+// gave them, in order and by group name. Each auxiliary object is sanitized (status + creationTimestamp)
 // before nesting so the manifest completes cleanly as CUE.
-func appendAuxComponents(appMap map[string]interface{}, groups []auxComponent) []string {
+func appendAuxComponents(appMap map[string]interface{}, groups []auxComponent) ([]string, map[string]string) {
 	var names []string
 	spec, ok := appMap["spec"].(map[string]interface{})
 	if !ok {
@@ -916,6 +946,13 @@ func appendAuxComponents(appMap map[string]interface{}, groups []auxComponent) [
 		}
 	}
 
+	type rendered struct {
+		name  string
+		objs  []interface{}
+		after []string
+	}
+	groupName := map[string]string{}
+	var out []rendered
 	for _, g := range groups {
 		objs := make([]interface{}, 0, len(g.objects))
 		for _, o := range g.objects {
@@ -930,15 +967,36 @@ func appendAuxComponents(appMap map[string]interface{}, groups []auxComponent) [
 		}
 		name := uniqueComponentName(g.name, used)
 		used[name] = true
-		names = append(names, name)
-		comps = append(comps, map[string]interface{}{
-			"name":       name,
+		groupName[g.name] = name
+		out = append(out, rendered{name: name, objs: objs, after: g.after})
+	}
+	isGroup := map[string]bool{}
+	for _, g := range groups {
+		isGroup[g.name] = true
+	}
+	for _, r := range out {
+		names = append(names, r.name)
+		comp := map[string]interface{}{
+			"name":       r.name,
 			"type":       "k8s-objects",
-			"properties": map[string]interface{}{"objects": objs},
-		})
+			"properties": map[string]interface{}{"objects": r.objs},
+		}
+		var dependsOn []interface{}
+		for _, a := range r.after {
+			switch {
+			case groupName[a] != "":
+				dependsOn = append(dependsOn, groupName[a])
+			case !isGroup[a]:
+				dependsOn = append(dependsOn, a)
+			}
+		}
+		if len(dependsOn) > 0 {
+			comp["dependsOn"] = dependsOn
+		}
+		comps = append(comps, comp)
 	}
 	spec["components"] = comps
-	return names
+	return names, groupName
 }
 
 // componentNames returns the Name of each component, in order. Used to turn
@@ -1007,31 +1065,6 @@ func (r *rendererImpl) resolvePinnedVersion(ctx context.Context, addonName, vers
 	}
 	return nil, "", fmt.Errorf("addon %q version %q not found in registries %v%s: %w",
 		addonName, version, candidates, skippedGitNote(excludedGit), errors.Join(errs...))
-}
-
-// hasWorkflow reports whether the addon Application has a workflow.
-func hasWorkflow(app map[string]interface{}) bool {
-	spec, _ := app["spec"].(map[string]interface{})
-	_, ok := spec["workflow"]
-	return ok
-}
-
-// dropEmptyWorkflow removes a workflow with no steps and no ref, so the render
-// treats it as no workflow: crates are kept on the hub and the steps it writes
-// apply the components it adds in order. The controller generates every step
-// for such a workflow anyway. A mode goes with it, since the only steps left to
-// order are the ones the render writes.
-func dropEmptyWorkflow(app map[string]interface{}) {
-	spec, _ := app["spec"].(map[string]interface{})
-	wf, ok := spec["workflow"].(map[string]interface{})
-	if !ok {
-		return
-	}
-	steps, _ := wf["steps"].([]interface{})
-	ref, _ := wf["ref"].(string)
-	if len(steps) == 0 && ref == "" {
-		delete(spec, "workflow")
-	}
 }
 
 // deprecatedInUse is each definition the plan leaves out that Applications

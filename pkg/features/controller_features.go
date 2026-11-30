@@ -198,7 +198,7 @@ const (
 	// without the package; this gate controls whether the render service is wired up and
 	// whether the shared Application webhook runs its crate-specific validation branch.
 	// When disabled, an Application using type: crate fails at render with an actionable
-	// message.
+	// message. An addon's inline crates install either way: an admin installs the addon.
 	EnableCrateComponent featuregate.Feature = "EnableCrateComponent"
 
 	// AutoMigrateLegacyConfigs runs one adoption sweep when the controller starts:

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package service
+package addon
 
 import (
 	"encoding/json"
@@ -100,9 +100,9 @@ func pinCrateComponentsToHub(app map[string]interface{}, crateNames []string) {
 		others = append(others, name)
 	}
 
-	componentsOverride := claimName(addonComponentsOverride, used)
-	cratesTopology := claimName(addonCratesTopology, used)
-	cratesOverride := claimName(addonCratesOverride, used)
+	componentsOverride := ClaimName(addonComponentsOverride, used)
+	cratesTopology := ClaimName(addonCratesTopology, used)
+	cratesOverride := ClaimName(addonCratesOverride, used)
 	spec["policies"] = append(policies,
 		policyMap(componentsOverride, v1alpha1.OverridePolicyType, map[string]interface{}{"selector": others}),
 		policyMap(cratesTopology, v1alpha1.TopologyPolicyType, map[string]interface{}{"clusters": []interface{}{pkgmulticluster.Local}}),
@@ -113,10 +113,10 @@ func pinCrateComponentsToHub(app map[string]interface{}, crateNames []string) {
 	steps := make([]interface{}, 0, len(topologies)+1)
 	for _, topology := range topologies {
 		stepPolicies := append(append(stringsToList(overrides), componentsOverride), topology)
-		steps = append(steps, deployStepMap(claimName("deploy-"+topology, stepNames), stepPolicies))
+		steps = append(steps, deployStepMap(ClaimName("deploy-"+topology, stepNames), stepPolicies))
 	}
 	cratePolicies := append(append(stringsToList(overrides), cratesTopology), cratesOverride)
-	steps = append(steps, deployStepMap(claimName(addonCratesStep, stepNames), cratePolicies))
+	steps = append(steps, deployStepMap(ClaimName(addonCratesStep, stepNames), cratePolicies))
 	spec["workflow"] = map[string]interface{}{"mode": workflowMode(workflowv1alpha1.WorkflowModeStep), "steps": steps}
 }
 
@@ -275,7 +275,7 @@ func applyAddedComponents(steps []interface{}, before, after []string, dag bool)
 	out := make([]interface{}, 0, len(before)+len(steps)+len(after))
 	var earlier []string
 	for _, comp := range before {
-		name := claimName(comp, used)
+		name := ClaimName(comp, used)
 		out = append(out, applyComponentStepMap(name, comp))
 		earlier = append(earlier, name)
 	}
@@ -292,7 +292,7 @@ func applyAddedComponents(steps []interface{}, before, after []string, dag bool)
 		out = append(out, raw)
 	}
 	for _, comp := range after {
-		s := applyComponentStepMap(claimName(comp, used), comp)
+		s := applyComponentStepMap(ClaimName(comp, used), comp)
 		if dag {
 			s["dependsOn"] = stringsToList(earlier)
 		}
@@ -317,10 +317,13 @@ func applyComponentStepMap(name, component string) map[string]interface{} {
 	return map[string]interface{}{"name": name, "type": "apply-component", "properties": map[string]interface{}{"component": component}}
 }
 
-// claimName returns a name from base that used does not hold yet, and marks it
-// used.
-func claimName(base string, used map[string]bool) string {
-	name := uniqueComponentName(base, used)
+// ClaimName returns base, or base with the first free numeric suffix, and
+// marks it used.
+func ClaimName(base string, used map[string]bool) string {
+	name := base
+	for suffix := 2; used[name]; suffix++ {
+		name = fmt.Sprintf("%s-%d", base, suffix)
+	}
 	used[name] = true
 	return name
 }
@@ -339,4 +342,43 @@ func stringsToList(in []string) []interface{} {
 		out = append(out, s)
 	}
 	return out
+}
+
+// HasWorkflow reports whether the addon Application has a workflow.
+func HasWorkflow(app map[string]interface{}) bool {
+	spec, _ := app["spec"].(map[string]interface{})
+	_, ok := spec["workflow"]
+	return ok
+}
+
+// DropEmptyWorkflow removes a workflow with no steps and no ref, so the render
+// treats it as no workflow: crates are kept on the hub and the steps it writes
+// apply the components it adds in order. The controller generates every step
+// for such a workflow anyway. A mode goes with it, since the only steps left to
+// order are the ones the render writes.
+func DropEmptyWorkflow(app map[string]interface{}) {
+	spec, _ := app["spec"].(map[string]interface{})
+	wf, ok := spec["workflow"].(map[string]interface{})
+	if !ok {
+		return
+	}
+	steps, _ := wf["steps"].([]interface{})
+	ref, _ := wf["ref"].(string)
+	if len(steps) == 0 && ref == "" {
+		delete(spec, "workflow")
+	}
+}
+
+// PlaceAddedComponents keeps an addon's crate components on the hub and makes
+// its workflow explicit, with steps for the components a render adds: before
+// ahead of the addon's own steps, the crates behind them. Only a workflow the
+// addon wrote needs those steps; the one pinCrateComponentsToHub writes, or the
+// controller would generate, deploys every component.
+func PlaceAddedComponents(app map[string]interface{}, before, crateNames []string) error {
+	addedBefore, addedAfter := before, crateNames
+	if !HasWorkflow(app) {
+		addedBefore, addedAfter = nil, nil
+	}
+	pinCrateComponentsToHub(app, crateNames)
+	return writeExplicitWorkflow(app, addedBefore, addedAfter)
 }

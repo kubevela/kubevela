@@ -94,6 +94,16 @@ type Template struct {
 // processing.
 func LoadTemplate(ctx context.Context, cli client.Client, capName string, capType types.CapType, annotations map[string]string) (*Template, error) {
 	ctx = multicluster.WithCluster(ctx, multicluster.Local)
+	tmpl, err := loadTemplate(ctx, cli, capName, capType, annotations)
+	if err != nil && kerrors.IsNotFound(err) {
+		if missing := missingCrateDefinition(ctx, cli, capName, capType); missing != nil {
+			return nil, missing
+		}
+	}
+	return tmpl, err
+}
+
+func loadTemplate(ctx context.Context, cli client.Client, capName string, capType types.CapType, annotations map[string]string) (*Template, error) {
 
 	resolved, err := ResolveCrateType(ctx, cli, capName, capType)
 	if err != nil {

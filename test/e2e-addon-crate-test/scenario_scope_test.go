@@ -124,11 +124,9 @@ func TestScopedCrateFixturesPreserveTopologyAndResolution(t *testing.T) {
 	for _, id := range []string{"02", "03"} {
 		ctx := oamutil.SetNamespaceInCtx(context.Background(), "vela-system")
 		note := "note-s" + id + "-abcdef0123456789"
-		wantFullName := "widget-kit-s" + id + "-abcdef0123456789-v1-" + note
-		// A unique crate-label match is still rejected toward Form 3 (the
-		// crate is never inferred from a bare name); what this test actually
-		// checks is that the scoping fixtures resolve the fallback search to
-		// the right scoped definition, named correctly in the rejection.
+		wantFullName := "widget-kit-s" + id + "-abcdef0123456789/v1/" + note
+		// A bare name never resolves to a crate-backed definition; the
+		// refusal names the scoped definition by its Form 3 reference.
 		if _, err := appfile.ResolveCrateType(ctx, cli, note, veltypes.TypeTrait); err == nil || !strings.Contains(err.Error(), wantFullName) {
 			t.Fatalf("scoped Form 1 note resolution = %v, want an error naming %q", err, wantFullName)
 		}

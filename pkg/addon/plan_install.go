@@ -255,21 +255,80 @@ func markPendingDefinitions(ctx context.Context, cli client.Client, appName stri
 	return nil
 }
 
+// appliedAhead reports whether applyNewDefinitionsAhead applies d: a
+// workflow step definition the addon adds or still holds as pending, which
+// the addon Application's own workflow may use. Any other definition may
+// name a kind the addon's resources serve, so it waits for the Application.
+func appliedAhead(d *unstructured.Unstructured) bool {
+	return d.GetLabels()[oam.LabelAddonPending] != "" && d.GetKind() == "WorkflowStepDefinition"
+}
+
 // applyNewDefinitionsAhead applies, before the addon Application, each
-// definition it adds or that is still pending from an earlier attempt, so
-// the Application's workflow can use them. They are pending, and are owned
-// by the Application when the rest of its outputs are applied after it.
+// definition appliedAhead selects. They are pending, and are owned by the
+// Application when the rest of its outputs are applied after it.
 func (h *Installer) applyNewDefinitionsAhead(app *v1beta1.Application, defs []*unstructured.Unstructured) error {
 	if err := markPendingDefinitions(h.ctx, h.cli, app.Name, defs); err != nil {
 		return err
 	}
 	for _, d := range defs {
-		if d.GetLabels()[oam.LabelAddonPending] == "" || !checkBondComponentExist(*d, *app) {
+		if !appliedAhead(d) || !checkBondComponentExist(*d, *app) {
 			continue
 		}
 		if err := h.apply.Apply(h.ctx, d.DeepCopy(), apply.DisableUpdateAnnotation()); err != nil {
 			return fmt.Errorf("apply definition %s ahead of addon application %s: %w", d.GetName(), app.Name, err)
 		}
+	}
+	return nil
+}
+
+// removeUnownedPending deletes the definitions pending for the addon
+// Application appName that nothing owns, ones applied ahead of an
+// Application that was never created, and returns how many it deleted.
+func removeUnownedPending(ctx context.Context, cli client.Client, appName string) (int, error) {
+	var removed int
+	for _, kind := range []string{"ComponentDefinition", "TraitDefinition", "PolicyDefinition", "WorkflowStepDefinition"} {
+		list := &unstructured.UnstructuredList{}
+		list.SetAPIVersion(v1beta1.SchemeGroupVersion.String())
+		list.SetKind(kind + "List")
+		if err := cli.List(ctx, list, client.MatchingLabels{oam.LabelAddonPending: appName}); err != nil {
+			return removed, fmt.Errorf("list %ss pending for %s: %w", kind, appName, err)
+		}
+		for i := range list.Items {
+			d := &list.Items[i]
+			if len(d.GetOwnerReferences()) > 0 {
+				continue
+			}
+			if err := cli.Delete(ctx, d); client.IgnoreNotFound(err) != nil {
+				return removed, fmt.Errorf("delete %s %s: %w", kind, d.GetName(), err)
+			}
+			removed++
+		}
+	}
+	return removed, nil
+}
+
+// ownDefinitionAppliedAhead makes app the owner of a definition
+// applyNewDefinitionsAhead applied. It patches only the owner references,
+// so the Application controller may already have released it.
+func ownDefinitionAppliedAhead(ctx context.Context, cli client.Client, d *unstructured.Unstructured, app *v1beta1.Application) error {
+	current := &unstructured.Unstructured{}
+	current.SetGroupVersionKind(d.GroupVersionKind())
+	namespace := d.GetNamespace()
+	if namespace == "" {
+		namespace = types.DefaultKubeVelaNS
+	}
+	if err := cli.Get(ctx, client.ObjectKey{Namespace: namespace, Name: d.GetName()}, current); err != nil {
+		return fmt.Errorf("read definition %s to own it: %w", d.GetName(), err)
+	}
+	for _, ref := range current.GetOwnerReferences() {
+		if ref.Kind == v1beta1.ApplicationKind && ref.Name == app.Name && ref.UID == app.UID {
+			return nil
+		}
+	}
+	owned := current.DeepCopy()
+	addOwner(owned, app)
+	if err := cli.Patch(ctx, owned, client.MergeFrom(current)); err != nil {
+		return fmt.Errorf("own definition %s: %w", d.GetName(), err)
 	}
 	return nil
 }

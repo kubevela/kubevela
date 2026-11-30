@@ -25,6 +25,7 @@ import (
 	common2 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/policy/placement"
 )
 
@@ -62,7 +63,7 @@ func applyAddonPlacement(app *v1beta1.Application, addonName string, place *v1al
 		return fmt.Errorf("encode placement for addon %q: %w", addonName, err)
 	}
 	app.Spec.Policies = append(app.Spec.Policies, v1beta1.AppPolicy{
-		Name:       claimName(addonPlacementPolicy, used),
+		Name:       pkgaddon.ClaimName(addonPlacementPolicy, used),
 		Type:       v1alpha1.TopologyPolicyType,
 		Properties: &runtime.RawExtension{Raw: raw},
 	})

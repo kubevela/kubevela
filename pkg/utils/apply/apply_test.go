@@ -674,6 +674,37 @@ func TestFilterSpecialAnn(t *testing.T) {
 	assert.Equal(t, true, trimLastAppliedConfigurationForSpecialResources(dp))
 }
 
+func TestFilterSpecialAnnByGVK(t *testing.T) {
+	withGVK := func(o client.Object, gvk schema.GroupVersionKind) client.Object {
+		o.GetObjectKind().SetGroupVersionKind(gvk)
+		return o
+	}
+	unstructuredOf := func(gvk schema.GroupVersionKind) client.Object {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(gvk)
+		u.SetName("x")
+		return u
+	}
+	crdGVK := v1.SchemeGroupVersion.WithKind("CustomResourceDefinition")
+	cases := map[string]struct {
+		obj  client.Object
+		want bool
+	}{
+		"unstructured CRD":                     {obj: unstructuredOf(crdGVK), want: false},
+		"typed CRD with its GVK set":           {obj: withGVK(&v1.CustomResourceDefinition{}, crdGVK), want: false},
+		"unstructured ConfigMap":               {obj: unstructuredOf(corev1.SchemeGroupVersion.WithKind("ConfigMap")), want: false},
+		"unstructured Secret":                  {obj: unstructuredOf(corev1.SchemeGroupVersion.WithKind("Secret")), want: false},
+		"unstructured Deployment":              {obj: unstructuredOf(appsv1.SchemeGroupVersion.WithKind("Deployment")), want: true},
+		"a Secret kind outside the core group": {obj: unstructuredOf(schema.GroupVersionKind{Group: "example.com", Version: "v1", Kind: "Secret"}), want: true},
+		"a CRD kind outside apiextensions":     {obj: unstructuredOf(schema.GroupVersionKind{Group: "example.com", Version: "v1", Kind: "CustomResourceDefinition"}), want: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, trimLastAppliedConfigurationForSpecialResources(tc.obj))
+		})
+	}
+}
+
 func TestTakeOverIf(t *testing.T) {
 	r := require.New(t)
 	accept := TakeOverIf(func(existing client.Object) bool { return existing.GetLabels()["made-by"] == "migration" })

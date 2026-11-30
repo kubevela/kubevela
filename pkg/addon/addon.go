@@ -835,12 +835,14 @@ type Installer struct {
 	apply  apply.Applicator
 	// upgrade is what the last dispatch did to definitions the plan leaves
 	// out, for the caller to report.
-	upgrade             *UpgradePlan
-	r                   *Registry
-	registryMeta        map[string]SourceMeta
-	args                map[string]interface{}
-	cache               *Cache
-	dc                  *discovery.DiscoveryClient
+	upgrade      *UpgradePlan
+	r            *Registry
+	registryMeta map[string]SourceMeta
+	args         map[string]interface{}
+	cache        *Cache
+	dc           *discovery.DiscoveryClient
+	// hubReader is a seam for tests; nil reads the hub from the CLI.
+	hubReader           HubReader
 	skipVersionValidate bool
 	overrideDefs        bool
 
@@ -920,6 +922,7 @@ func (h *Installer) enableAddon(ctx context.Context, addon *InstallPackage) (str
 	if err != nil {
 		return "", err
 	}
+	var upgradeNote string
 	if h.cli != nil {
 		compared, note, err := CheckUpgrade(ctx, h.cli, addon, h.args, UpgradeInputs{Acknowledged: h.acknowledged, AddonVersions: func() []string { return h.addonVersions(addon.Name) }})
 		if err != nil {
@@ -927,7 +930,7 @@ func (h *Installer) enableAddon(ctx context.Context, addon *InstallPackage) (str
 		}
 		addon.Plan.UpgradeVersion = compared
 		if note != "" {
-			klog.Warningf("addon %s: %s", addon.Name, note)
+			upgradeNote = "Note: " + note + "\n"
 		}
 	}
 	plan := addon.Plan
@@ -958,9 +961,9 @@ func (h *Installer) enableAddon(ctx context.Context, addon *InstallPackage) (str
 	if err != nil {
 		klog.Warningf("fail to render notes for addon %s: %v\n", addon.Name, err)
 		// notes don't affect the installation, so just print warn logs instead of abort with errors
-		return "", nil
+		return upgradeNote, nil
 	}
-	return additionalInfo, nil
+	return upgradeNote + additionalInfo, nil
 }
 
 func (h *Installer) loadInstallPackage(name, version string) (*InstallPackage, error) {
@@ -1516,6 +1519,9 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 		return err
 	}
 	app.Name = appName
+	if app, err = h.withCrateComponents(ctx, app, addon); err != nil {
+		return err
+	}
 
 	app.SetLabels(util.MergeMapOverrideWithDst(app.GetLabels(), map[string]string{oam.LabelAddonRegistry: h.r.Name}))
 
@@ -1581,6 +1587,9 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 	} else {
 		updated, err := h.createOrUpdate(app)
 		if err != nil {
+			if _, cleanErr := removeUnownedPending(h.ctx, h.cli, app.Name); cleanErr != nil {
+				return fmt.Errorf("%w; and removing the definitions applied ahead of it: %v", err, cleanErr)
+			}
 			return err
 		}
 		if updated {
@@ -1614,6 +1623,12 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 			h.dryRunBuff.WriteString("---\n")
 			h.dryRunBuff.Write(result)
 			h.dryRunBuff.WriteString("\n")
+			continue
+		}
+		if appliedAhead(o) {
+			if err := ownDefinitionAppliedAhead(h.ctx, h.cli, o, app); err != nil {
+				return err
+			}
 			continue
 		}
 		addOwner(o, app)
@@ -1828,6 +1843,9 @@ func FetchAddonRelatedApp(ctx context.Context, cli client.Client, addonName stri
 func checkAddonVersionMeetRequired(ctx context.Context, require *SystemRequirements, k8sClient client.Client, dc *discovery.DiscoveryClient) error {
 	if require == nil {
 		return nil
+	}
+	if err := checkFeatureGates(ctx, k8sClient, require.FeatureGates); err != nil {
+		return err
 	}
 
 	// if not semver version, bypass check cli/ux. eg: {branch name/git commit id/UNKNOWN}

@@ -646,7 +646,8 @@ func expectPublishVersionRefused(ctx context.Context, ns, name, value string) er
 }
 
 // expectConsumerOfRemovedDefinition checks what happens to an Application in
-// the given namespace whose definition a crate upgrade or rollback removed:
+// the given namespace whose definition, a Form 3 reference, a crate upgrade or
+// rollback removed:
 //   - admission refuses any update of it, here a publishVersion bump;
 //   - the controller re-parses it from the live definitions on its next
 //     reconcile, fails, and reports the definition with phase rendering;
@@ -659,7 +660,7 @@ func expectPublishVersionRefused(ctx context.Context, ns, name, value string) er
 func expectConsumerOfRemovedDefinition(ctx context.Context, namespace string, gvk schema.GroupVersionKind, name, definition, widget, publishVersion string) {
 	before := mustGetApp(ctx, namespace, name)
 	err := expectPublishVersionRefused(ctx, namespace, name, publishVersion)
-	Expect(err.Error()).Should(SatisfyAll(ContainSubstring(`"`+definition+`"`), ContainSubstring("not found")), name)
+	Expect(err.Error()).Should(ContainSubstring("no definition "+definition+":"), name)
 
 	waitAppStatusContains(ctx, namespace, name, definition, reconcileWait)
 	after := mustGetApp(ctx, namespace, name)

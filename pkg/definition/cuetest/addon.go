@@ -23,6 +23,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/oam-dev/kubevela/pkg/crate"
+	"k8s.io/apimachinery/pkg/api/meta"
+	utilversion "k8s.io/apimachinery/pkg/util/version"
+
 	clusterv1alpha1 "github.com/oam-dev/cluster-gateway/pkg/apis/cluster/v1alpha1"
 	clustercommon "github.com/oam-dev/cluster-gateway/pkg/common"
 	corev1 "k8s.io/api/core/v1"
@@ -50,24 +54,79 @@ type RenderedAddon struct {
 	ConfigTemplates map[string]map[string]any
 	Schemas         map[string]map[string]any
 	Views           map[string]map[string]any
+	// Plan is the install plan: which scenarios hold, and what they install.
+	Plan map[string]any
 }
 
-// RenderAddon renders the addon in dir with the given parameters, through
-// the same functions `vela addon enable` uses, without installing anything:
-// its godef/ Go definitions are compiled in and it is validated, and a Go
-// definition named as a CUE one is refused, as without --override-definitions.
-// The hub it renders against has registered every cluster parameter.clusters
-// names.
+// AddonInput is what an addon renders with: its parameters, which of the
+// APIs its metadata.cue declares the cluster serves (any left out is not),
+// and, when given, the facts its requirements are checked against.
+type AddonInput struct {
+	Parameter map[string]any
+	APIs      map[string]bool
+	Facts     *AddonFacts
+}
+
+// AddonFacts stand in for the hub an addon's requirements are checked
+// against: vela-core's version and feature gates, the cluster's version,
+// and the API kinds it serves as Kind.group, beyond those APIs names.
+type AddonFacts struct {
+	Vela         string          `json:"vela,omitempty"`
+	Kubernetes   string          `json:"kubernetes,omitempty"`
+	FeatureGates map[string]bool `json:"featureGates,omitempty"`
+	APIs         []string        `json:"apis,omitempty"`
+}
+
+// RenderAddon renders the addon in dir with the given parameters; see
+// RenderAddonWith.
 func RenderAddon(dir string, parameter map[string]any) (*RenderedAddon, error) {
-	pkg, err := addon.PrepareLocalInstallPackage(context.Background(), filepath.Base(dir), dir, false)
+	return RenderAddonWith(dir, AddonInput{Parameter: parameter})
+}
+
+// RenderAddonWith renders the addon in dir through the same functions
+// `vela addon enable` uses, without installing anything: its godef/ Go
+// definitions are compiled in and it is validated, and a Go definition named
+// as a CUE one is refused, as without --override-definitions. It is planned
+// first, so only what the plan installs is rendered, and its crates become
+// components. Requirements are checked only when in.Facts is given. The hub
+// it renders against has registered every cluster parameter.clusters names.
+func RenderAddonWith(dir string, in AddonInput) (*RenderedAddon, error) {
+	ctx := context.Background()
+	pkg, err := addon.PrepareLocalInstallPackage(ctx, filepath.Base(dir), dir, false)
 	if err != nil {
 		return nil, err
 	}
-	ctx := context.Background()
+	parameter := in.Parameter
+	if parameter == nil {
+		parameter = map[string]any{}
+	}
+	known, err := declaredAPIs(pkg, in.APIs)
+	if err != nil {
+		return nil, err
+	}
+	// Every declared API is in known, so the mapper is never read.
+	if pkg, err = addon.PlanFor(ctx, meta.NewDefaultRESTMapper(nil), pkg, parameter, known); err != nil {
+		return nil, err
+	}
+	hub := in.hub(pkg)
+	if in.Facts != nil {
+		_, facts, _ := hub()
+		if err := addon.CheckPlannedRequirements(pkg, pkg.Plan, facts); err != nil {
+			return nil, err
+		}
+	}
 	cli := fake.NewClientBuilder().WithObjects(clusterSecrets(parameter)...).Build()
 	app, auxiliaries, err := addon.RenderApp(ctx, pkg, cli, parameter)
 	if err != nil {
 		return nil, err
+	}
+	if app, err = addon.AddCrateComponents(ctx, app, pkg, parameter, hub); err != nil {
+		return nil, err
+	}
+	if pkg.Conditions != nil {
+		if err := addon.RecordPlan(app, pkg.Plan); err != nil {
+			return nil, err
+		}
 	}
 	out := &RenderedAddon{Components: map[string]map[string]any{}}
 	if out.Application, err = toMap(app); err != nil {
@@ -81,10 +140,11 @@ func RenderAddon(dir string, parameter map[string]any) (*RenderedAddon, error) {
 	for _, obj := range auxiliaries {
 		out.Auxiliaries = append(out.Auxiliaries, obj.Object)
 	}
-	definitions, err := addon.RenderDefinitions(pkg, nil)
+	rendered, err := addon.RenderDefinitions(pkg, nil)
 	if err != nil {
 		return nil, err
 	}
+	definitions := addon.ApplyingDefinitions(pkg.Plan, rendered)
 	configTemplates, err := addon.RenderConfigTemplates(ctx, pkg, cli)
 	if err != nil {
 		return nil, err
@@ -93,8 +153,12 @@ func RenderAddon(dir string, parameter map[string]any) (*RenderedAddon, error) {
 	if err != nil {
 		return nil, err
 	}
+	schemas = addon.ApplyingSchemas(pkg.Plan, rendered, schemas)
 	views, err := addon.RenderViews(ctx, pkg)
 	if err != nil {
+		return nil, err
+	}
+	if out.Plan, err = toMap(pkg.Plan); err != nil {
 		return nil, err
 	}
 	if out.Definitions, err = byKindAndName(definitions); err != nil {
@@ -152,6 +216,7 @@ func (r *RenderedAddon) result() map[string]any {
 		"configTemplates": objects(r.ConfigTemplates),
 		"schemas":         objects(r.Schemas),
 		"views":           objects(r.Views),
+		"plan":            r.Plan,
 	}
 }
 
@@ -204,4 +269,64 @@ func toMap(v any) (map[string]any, error) {
 		return nil, fmt.Errorf("decoding %T: %w", v, err)
 	}
 	return out, nil
+}
+
+// declaredAPIs is a result for every API metadata.cue declares: served if
+// apis says so, else not. An API it does not declare is refused.
+func declaredAPIs(pkg *addon.InstallPackage, apis map[string]bool) (map[string]bool, error) {
+	declared := map[string]addon.APIRef{}
+	if pkg.Conditions != nil {
+		declared = pkg.Conditions.APIs
+	}
+	for _, name := range sortedKeys(apis) {
+		if _, ok := declared[name]; !ok {
+			return nil, fmt.Errorf("apis.%s is not declared in system.apis", name)
+		}
+	}
+	known := make(map[string]bool, len(declared))
+	for name := range declared {
+		known[name] = apis[name]
+	}
+	return known, nil
+}
+
+// hub stands in for the hub an inline crate's conditions and requirements
+// read. Without facts every requirement is met and the cluster's version
+// is unknown.
+func (in AddonInput) hub(pkg *addon.InstallPackage) addon.HubReader {
+	return func() (crate.Cluster, crate.Facts, error) {
+		f := in.Facts
+		if f == nil {
+			return crate.Cluster{}, crate.Facts{
+				Gate:   func(string) (bool, bool) { return true, true },
+				Serves: func(string, string) (bool, error) { return true, nil },
+			}, nil
+		}
+		cluster := crate.Cluster{VelaVersion: f.Vela, KubernetesVersion: crate.Version{GitVersion: f.Kubernetes}}
+		if v, err := utilversion.ParseGeneric(f.Kubernetes); err == nil {
+			cluster.KubernetesVersion.Major, cluster.KubernetesVersion.Minor = int(v.Major()), int(v.Minor())
+		}
+		served := map[string]bool{}
+		for _, api := range f.APIs {
+			served[api] = true
+		}
+		if pkg.Conditions != nil {
+			for name, ref := range pkg.Conditions.APIs {
+				if in.APIs[name] {
+					served[ref.Kind+"."+ref.Group] = true
+				}
+			}
+		}
+		return cluster, crate.Facts{
+			VelaVersion:       f.Vela,
+			KubernetesVersion: f.Kubernetes,
+			Gate: func(name string) (bool, bool) {
+				on, known := f.FeatureGates[name]
+				return on, known
+			},
+			Serves: func(group, kind string) (bool, error) {
+				return served[kind+"."+group], nil
+			},
+		}, nil
+	}
 }

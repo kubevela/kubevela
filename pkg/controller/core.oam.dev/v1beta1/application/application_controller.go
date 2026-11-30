@@ -187,7 +187,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	setVelaVersion(app)
 	logCtx.AddTag("publish_version", app.GetAnnotations()[oam.AnnotationPublishVersion])
 
-	appParser := appfile.NewApplicationParser(r.Client)
+	appParser := appfile.NewApplicationParser(appfile.WithCarriedDefinitions(r.Client, app))
 	handler, err := NewAppHandler(logCtx, r, app)
 	if err != nil {
 		return r.endWithNegativeCondition(logCtx, app, condition.ReconcileError(err), common.ApplicationStarting)
@@ -341,6 +341,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	app.Status.Workflow.Ref = resolvedWorkflowRef(appFile)
 	logDebug(logCtx, fmt.Sprintf("Workflow return state=%s", workflowState))
 	postDispatchApplied := false
+	// releaseErr ends an otherwise successful reconcile with an error, so the
+	// release is retried with the work queue's backoff rather than at the resync.
+	var releaseErr error
 	applyPostDispatchTraits := func() error {
 		if postDispatchApplied || !feature.DefaultMutableFeatureGate.Enabled(features.MultiStageComponentApply) {
 			return nil
@@ -389,6 +392,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		}
 		if err := releasePendingDefinitions(logCtx, r.Client, app); err != nil {
 			logCtx.Error(err, "cannot release the addon's pending definitions")
+			releaseErr = err
 		}
 		if err := recordInstalledVersion(logCtx, r.Client, app); err != nil {
 			logCtx.Error(err, "cannot record the addon's installed version")
@@ -462,7 +466,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	})
 	r.Recorder.Event(app, event.Normal(velatypes.ReasonDeployed, velatypes.MessageDeployed))
 	// Use Update instead of Patch when components were removed to properly clear status arrays
-	return r.gcResourceTrackers(logCtx, handler, phase, true, componentsRemoved)
+	result, gcErr := r.gcResourceTrackers(logCtx, handler, phase, true, componentsRemoved)
+	if gcErr == nil && releaseErr != nil {
+		return ctrl.Result{}, releaseErr
+	}
+	return result, gcErr
 }
 
 // refreshSourceDrivenComponents re-resolves source values and re-dispatches

@@ -34,15 +34,6 @@ import (
 	"github.com/oam-dev/kubevela/pkg/features"
 )
 
-// enableCrateComponent turns EnableCrateComponent on for tests that exercise
-// the inline-render happy path; RenderInlineCrateComponents refuses outright
-// when the gate is off (mirroring the external path's own CueX gate check).
-func enableCrateComponent(t *testing.T) {
-	t.Helper()
-	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate,
-		features.EnableCrateComponent, true)
-}
-
 // mapFileReader is a minimal AsyncReader backed by a path->content map, so a
 // test can simulate several files belonging to one addon tree. Unlike
 // fixedFileReader (crate_import_test.go), it returns different content per
@@ -211,22 +202,23 @@ func TestRenderInlineCrateComponentsNoInlineCratesIsEmpty(t *testing.T) {
 	assert.Empty(t, comps)
 }
 
-func TestRenderInlineCrateComponentsRefusesWhenGateOff(t *testing.T) {
-	// Feature gates default to false. An inline crate has no CueX render to
-	// gate the way type: crate's does (pkg/cue/cuex/providers/crate/crate.go),
-	// so without its own check it would install regardless of
-	// EnableCrateComponent -- this pins that it does not.
+func TestRenderInlineCrateComponentsIgnoresCrateComponentGate(t *testing.T) {
+	// An addon's inline crates install with EnableCrateComponent off: the gate
+	// covers type: crate components in user Applications, not an addon an
+	// admin installs.
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate,
+		features.EnableCrateComponent, false)
 	files := s3CrateFiles("crates/aws-s3", "aws-s3")
 	pkg := &InstallPackage{Meta: Meta{Name: "example"}}
 	require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))
 
-	_, err := RenderInlineCrateComponents(pkg, nil, nil, "", nil, nil)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "EnableCrateComponent")
+	comps, err := RenderInlineCrateComponents(pkg, nil, nil, "", nil, nil)
+	require.NoError(t, err)
+	require.Len(t, comps, 1)
+	assert.Equal(t, "k8s-objects", comps[0].Type)
 }
 
 func TestRenderInlineCrateComponentsEmitsK8sObjectsComponent(t *testing.T) {
-	enableCrateComponent(t)
 	files := s3CrateFiles("crates/aws-s3", "aws-s3")
 	pkg := &InstallPackage{Meta: Meta{Name: "example"}}
 	require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))
@@ -284,7 +276,6 @@ func TestRenderInlineCrateComponentsMatchesExternalPathForSameSource(t *testing.
 }
 
 func TestRenderInlineCrateComponentsOrdersAfterResources(t *testing.T) {
-	enableCrateComponent(t)
 	files := s3CrateFiles("crates/aws-s3", "aws-s3")
 	pkg := &InstallPackage{Meta: Meta{Name: "example"}}
 	require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))
@@ -296,7 +287,6 @@ func TestRenderInlineCrateComponentsOrdersAfterResources(t *testing.T) {
 }
 
 func TestRenderInlineCrateComponentsErrorsOnCollisionWithImport(t *testing.T) {
-	enableCrateComponent(t)
 	files := s3CrateFiles("crates/aws-s3", "aws-s3")
 	pkg := &InstallPackage{
 		Meta:    Meta{Name: "example"},
@@ -312,7 +302,6 @@ func TestRenderInlineCrateComponentsErrorsOnCollisionWithImport(t *testing.T) {
 }
 
 func TestRenderInlineCrateComponentsErrorsOnCollisionWithHandWrittenComponent(t *testing.T) {
-	enableCrateComponent(t)
 	files := s3CrateFiles("crates/aws-s3", "aws-s3")
 	pkg := &InstallPackage{Meta: Meta{Name: "example"}}
 	require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))
@@ -330,7 +319,6 @@ func TestRenderInlineCrateComponentsErrorsOnCollisionWithHandWrittenComponent(t 
 }
 
 func TestMixedAddonRendersBothInlineAndImportedCrates(t *testing.T) {
-	enableCrateComponent(t)
 	files := s3CrateFiles("crates/aws-s3", "aws-s3")
 	pkg := &InstallPackage{
 		Meta:    Meta{Name: "example"},

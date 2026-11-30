@@ -31,6 +31,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	common2 "github.com/oam-dev/kubevela/pkg/utils/common"
 )
@@ -42,7 +43,7 @@ const shippedStep = `{"apiVersion":"core.oam.dev/v1beta1","kind":"WorkflowStepDe
 func addonApp(name, namespace string, objects string) *v1beta1.Application {
 	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
 	app.Spec.Components = []common.ApplicationComponent{{
-		Name: "addon-definitions", Type: "k8s-objects", Properties: rawJSON(`{"objects":[` + objects + `]}`),
+		Name: appfile.CarriedDefinitionsComponent, Type: "k8s-objects", Properties: rawJSON(`{"objects":[` + objects + `]}`),
 	}}
 	app.Spec.Workflow = &v1beta1.Workflow{Steps: []wfv1alpha1.WorkflowStep{
 		{WorkflowStepBase: wfv1alpha1.WorkflowStepBase{Name: "wait", Type: "wait-ready"}},

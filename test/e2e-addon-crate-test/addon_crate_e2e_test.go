@@ -456,16 +456,15 @@ var _ = Describe("Addons that import crates", func() {
 		It("rejects a Form 1 trait that both crates ship, at admission", func() {
 			results := createEachFromFile(ctx, testdataPath("apps", "consumer-ambiguous-traits.yaml"))
 			Expect(results).Should(HaveLen(1))
-			// The crate list in the message follows the order the definitions
-			// were listed in, which is not sorted, so each name is checked on
-			// its own.
+			// A bare name that crates ship is refused with the Form 3
+			// reference of each definition of that name.
 			for name, typeName := range map[string]string{"ambiguous-form1": scope.Text("labeler")} {
 				Expect(results[name]).Should(HaveOccurred(), name)
 				Expect(results[name].Error()).Should(SatisfyAll(
-					ContainSubstring(`type "`+typeName+`" is ambiguous: definitions from crates [`),
-					ContainSubstring(scope.Text("gadget-kit")),
-					ContainSubstring(scope.Text("widget-kit")),
-					ContainSubstring("] all match"),
+					ContainSubstring(`no definition named "`+typeName+`"; crate-backed definitions of that name: `),
+					ContainSubstring(scope.Text("gadget-kit/v1/labeler")),
+					ContainSubstring(scope.Text("widget-kit/v1/labeler")),
+					ContainSubstring("use {crate}/{apiVersion}/{name} (Form 3)"),
 				), name)
 			}
 			for name := range results {
@@ -549,8 +548,8 @@ var _ = Describe("Addons that import crates", func() {
 		It("refuses ambiguous, disabled-line and malformed references at admission", func() {
 			results := createEachFromFile(ctx, testdataPath("apps", "consumer-rejected.yaml"))
 			want := map[string]string{
-				"reject-form1-ambiguous":           scope.Text(`type "widget" is ambiguous`),
-				"reject-disabled-line":             scope.Text("widget-kit-v1beta1-widget"),
+				"reject-form1-ambiguous":           scope.Text(`no definition named "widget"; crate-backed definitions of that name: `),
+				"reject-disabled-line":             scope.Text("no definition widget-kit/v1beta1/widget:"),
 				"reject-two-segment-disabled-line": `two-segment references are not supported`,
 				"reject-bad-api-version":           `"1" is not a valid API version`,
 				"reject-too-many-segments":         "expected either 1 segment (name, Form 1) or 3 segments (crate/v<N>/name, Form 3)",
@@ -877,7 +876,7 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 			Expect(err).ShouldNot(HaveOccurred(), "nothing deletes a consumer's already-applied objects")
 
 			By("the v2 consumer cannot be updated, and fails to parse on its next reconcile")
-			expectConsumerOfRemovedDefinition(ctx, "v2-consumer", scope.Text("widget-kit-v2-widget"), "premium-widget", "after-1.2.0")
+			expectConsumerOfRemovedDefinition(ctx, "v2-consumer", scope.Text("widget-kit/v2/widget"), "premium-widget", "after-1.2.0")
 		})
 
 		It("rolling back to 1.0.0 brings v2 back and drops the gauge", func() {
@@ -891,7 +890,7 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 
 			// widget-kit-v1-gauge only exists from 1.1.0, so the gauge consumer
 			// is now in the position the v2 consumer was in on 1.2.0.
-			expectConsumerOfRemovedDefinition(ctx, "gauge-consumer", scope.Text("widget-kit-v1-gauge"), "", "after-rollback")
+			expectConsumerOfRemovedDefinition(ctx, "gauge-consumer", scope.Text("widget-kit/v1/gauge"), "", "after-rollback")
 			_, err := getConfigMap(ctx, testNS, "fuel-gauge")
 			Expect(err).ShouldNot(HaveOccurred(), "nothing deletes a consumer's already-applied objects")
 		})
@@ -1061,7 +1060,7 @@ var _ = Describe("Addons that import crates", func() {
 		It("leaves the consumer broken: its Gadget is gone with the kind and a new render finds no definition", func() {
 			// Deleting the CRD deleted every Gadget, so unlike scenario 07 the
 			// consumer's applied object of the removed crate is gone too.
-			expectConsumerOfRemovedDefinition(ctx, "suite-consumer", scope.Text("gadget-kit-v1-gadget"), "", "after-removal")
+			expectConsumerOfRemovedDefinition(ctx, "suite-consumer", scope.Text("gadget-kit/v1/gadget"), "", "after-removal")
 			Expect(isNotFound(ctx, crd(gadgetsCRD))).Should(BeTrue(), "the Gadget kind no longer exists")
 			_, err := getUnstructured(ctx, widgetGVK, testNS, "keep-widget")
 			Expect(err).ShouldNot(HaveOccurred(), "the other crate's object is untouched")
@@ -1258,7 +1257,7 @@ var _ = Describe("Addons that import crates", func() {
 
 			// The Widget went with its CRD, so only the refusal and the parse
 			// failure are left to check.
-			expectConsumerOfRemovedDefinition(ctx, "widget-consumer", scope.Text("widget-kit-v1-widget"), "", "after-uninstall")
+			expectConsumerOfRemovedDefinition(ctx, "widget-consumer", scope.Text("widget-kit/v1/widget"), "", "after-uninstall")
 			_, err = getConfigMap(ctx, testNS, "blue-widget-card")
 			Expect(err).ShouldNot(HaveOccurred(), "the built-in object is still there while the consumer fails to parse")
 		})
@@ -1605,7 +1604,7 @@ var _ = Describe("Addons that import crates", func() {
 	})
 
 	// --- Scenario 16 ---
-	Context("vela addon enable installs the same addon without its crates (scenario 16)", Ordered, Label("addon-crate-scenario-16"), func() {
+	Context("vela addon enable installs the same addon with its crates (scenario 16)", Ordered, Label("addon-crate-scenario-16"), func() {
 		scope := scenarioScopes["16"]
 		var widgetPlatformApp string
 		var addonWidgetPlatform string
@@ -1635,14 +1634,21 @@ var _ = Describe("Addons that import crates", func() {
 			uninstall(widgetPlatformApp, addonWidgetPlatform, crateWidgetKit)
 		})
 
-		It("the legacy installer ignores _imports.cue", func() {
+		It("the CLI installs the imported crate as a type: crate component", func() {
 			runVelaSucceed("addon", "enable", addonRegistryName+scope.Text("/widget-platform"), "--version", "1.0.0", "-y")
 			app := mustGetApp(ctx, systemNS, addonWidgetPlatform)
-			Expect(componentNames(app)).Should(ConsistOf("platform-info", scope.Text("widget-platform-resources"), "team-config"))
+			Expect(componentNames(app)).Should(ContainElements("platform-info", scope.Text("widget-platform-resources"), "team-config", scope.Text("widget-kit")))
 			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAddonName, scope.Text("widget-platform")))
 			Expect(app.Labels).ShouldNot(HaveKey(oam.LabelAppName), "a CLI install has no owning Application")
-			Expect(isNotFound(ctx, &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: crateWidgetKit, Namespace: systemNS}})).Should(BeTrue())
-			Expect(crateDefinitionNames(ctx, systemNS, scope.Text("widget-kit"))).Should(BeEmpty())
+			for _, c := range app.Spec.Components {
+				if c.Name == scope.Text("widget-kit") {
+					Expect(c.Type).Should(Equal("crate"))
+					Expect(c.DependsOn).Should(ContainElement(scope.Text("widget-platform-resources")))
+				}
+			}
+			waitAppRunning(ctx, systemNS, addonWidgetPlatform, reconcileWait)
+			waitAppRunning(ctx, systemNS, crateWidgetKit, reconcileWait)
+			Expect(crateDefinitionNames(ctx, systemNS, scope.Text("widget-kit"))).ShouldNot(BeEmpty())
 			_, err := getTraitDefinition(ctx, systemNS, scope.Text("platform-owner"))
 			Expect(err).ShouldNot(HaveOccurred(), "the CLI applies the addon's own definitions")
 			Expect(strings.ToLower(runVelaSucceed("addon", "status", scope.Text("widget-platform")))).Should(ContainSubstring("enabled"))

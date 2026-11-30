@@ -46,7 +46,7 @@ func TestRegisterInstallsTheDefaultRenderer(t *testing.T) {
 
 func TestRenderCrateThroughTheFetchSeam(t *testing.T) {
 	var asked []string
-	r := &rendererImpl{fetchFn: func(_ context.Context, registry, crateName, version string) (*crate.Crate, error) {
+	r := &rendererImpl{clusterFn: hubCluster, fetchFn: func(_ context.Context, registry, crateName, version string) (*crate.Crate, error) {
 		asked = []string{registry, crateName, version}
 		return fixtureCrate(), nil
 	}}
@@ -67,11 +67,11 @@ func TestRenderCrateThroughTheFetchSeam(t *testing.T) {
 
 func TestRenderCrateReportsFetchAndRenderFailures(t *testing.T) {
 	boom := errors.New("registry unreachable")
-	failing := &rendererImpl{fetchFn: func(context.Context, string, string, string) (*crate.Crate, error) { return nil, boom }}
+	failing := &rendererImpl{clusterFn: hubCluster, fetchFn: func(context.Context, string, string, string) (*crate.Crate, error) { return nil, boom }}
 	_, err := failing.RenderCrate(context.Background(), api.CrateRequest{Crate: "s3"})
 	assert.ErrorIs(t, err, boom)
 
-	unrenderable := &rendererImpl{fetchFn: func(context.Context, string, string, string) (*crate.Crate, error) {
+	unrenderable := &rendererImpl{clusterFn: hubCluster, fetchFn: func(context.Context, string, string, string) (*crate.Crate, error) {
 		return &crate.Crate{Name: "Not_A_DNS_Label"}, nil
 	}}
 	_, err = unrenderable.RenderCrate(context.Background(), api.CrateRequest{Crate: "s3"})
@@ -165,4 +165,9 @@ func TestDeepCopyCoversNestedSlices(t *testing.T) {
 	maps := out["maps"].([]interface{})
 	assert.Equal(t, "b", maps[0].(map[string]interface{})["a"], "a slice of maps is widened to []interface{} as it is copied")
 	assert.Equal(t, 1, out["scalar"])
+}
+
+// hubCluster stands in for the hub, so a test reads no real cluster.
+func hubCluster() (crate.Cluster, error) {
+	return crate.Cluster{VelaVersion: "v1.12.0", KubernetesVersion: crate.Version{Major: 1, Minor: 31, GitVersion: "v1.31.0"}}, nil
 }

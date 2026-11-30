@@ -92,8 +92,8 @@ spec:
 		}, nil)
 
 		steps := workflowSteps(app)
-		Expect(stepNames(steps)).To(Equal([]string{"addon-definitions", "apply"}))
-		Expect(appliedComponent(steps[0])).To(Equal("addon-definitions"))
+		Expect(stepNames(steps)).To(Equal([]string{"addon-step-definitions", "apply"}))
+		Expect(appliedComponent(steps[0])).To(Equal("addon-step-definitions"))
 	})
 
 	It("applies the crates it imports after its own steps", func() {
@@ -118,15 +118,15 @@ spec:
 
 	It("names its steps apart from the addon's own", func() {
 		own := applyMarker
-		own.Name = "addon-definitions"
+		own.Name = "addon-step-definitions"
 		app := renderAddon(pkgaddon.InstallPackage{
 			AppTemplate: withWorkflow(&v1beta1.Workflow{Steps: []wfv1alpha1.WorkflowStep{own}}),
 			Definitions: []pkgaddon.ElementFile{definition},
 		}, nil)
 
 		steps := workflowSteps(app)
-		Expect(stepNames(steps)).To(Equal([]string{"addon-definitions-2", "addon-definitions"}))
-		Expect(appliedComponent(steps[0])).To(Equal("addon-definitions"))
+		Expect(stepNames(steps)).To(Equal([]string{"addon-step-definitions-2", "addon-step-definitions"}))
+		Expect(appliedComponent(steps[0])).To(Equal("addon-step-definitions"))
 		Expect(appliedComponent(steps[1])).To(Equal("marker"))
 	})
 
@@ -140,8 +140,8 @@ spec:
 		}, nil)
 
 		steps := workflowSteps(app)
-		Expect(stepNames(steps)).To(Equal([]string{"addon-definitions", "apply"}))
-		Expect(steps[1]["dependsOn"]).To(ConsistOf("addon-definitions"))
+		Expect(stepNames(steps)).To(Equal([]string{"addon-step-definitions", "apply"}))
+		Expect(steps[1]["dependsOn"]).To(ConsistOf("addon-step-definitions"))
 	})
 
 	It("adds no steps to the workflow written for an addon that places itself", func() {
@@ -195,7 +195,7 @@ spec:
 			},
 		}
 		_, err := r.resolveAndRender(context.Background(), api.AddonRequest{Name: "ref-addon", SkipVersionValidate: true})
-		Expect(err).To(MatchError(ContainSubstring("addon-definitions")))
+		Expect(err).To(MatchError(ContainSubstring("addon-step-definitions")))
 	})
 
 	It("leaves a workflow ref alone when it adds nothing to apply", func() {

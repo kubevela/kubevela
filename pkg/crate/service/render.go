@@ -44,6 +44,9 @@ type rendererImpl struct {
 	fetchFn func(ctx context.Context, registry, crateName, version string) (*crate.Crate, error)
 	// clusterFn is a seam for tests; production reads the hub's version.
 	clusterFn func() (crate.Cluster, error)
+	// factsFn is a seam for tests; production reads vela-core's own gates
+	// and the hub's kinds.
+	factsFn func(crate.Cluster) crate.Facts
 }
 
 // NewRenderer builds the crate render service. It reads the Kubernetes client
@@ -84,6 +87,11 @@ func (r *rendererImpl) RenderCrate(ctx context.Context, req api.CrateRequest) (*
 	if err != nil {
 		return nil, err
 	}
+	if decided.HasRequirements() {
+		if err := crate.CheckRequirements(decided, r.facts(cluster)); err != nil {
+			return nil, err
+		}
+	}
 	app, err := RenderApplication(decided, req.Namespace, req.Placement)
 	if err != nil {
 		return nil, err
@@ -97,6 +105,14 @@ func (r *rendererImpl) cluster() (crate.Cluster, error) {
 		return r.clusterFn()
 	}
 	return ClusterInfo(singleton.KubeConfig.Get())
+}
+
+// facts returns the injected facts (tests) or the hub's.
+func (r *rendererImpl) facts(cluster crate.Cluster) crate.Facts {
+	if r.factsFn != nil {
+		return r.factsFn(cluster)
+	}
+	return HubFacts(cluster, singleton.KubeClient.Get().RESTMapper())
 }
 
 // RenderApplication builds the crate's owned Application. It is pure: given a

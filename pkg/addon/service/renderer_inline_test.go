@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -37,15 +38,6 @@ import (
 	cratesvc "github.com/oam-dev/kubevela/pkg/crate/service"
 	"github.com/oam-dev/kubevela/pkg/features"
 )
-
-// enableCrateComponentForInlineTest turns EnableCrateComponent on; inline
-// crate rendering refuses outright when the gate is off, the same way the
-// external path's own CueX gate check does.
-func enableCrateComponentForInlineTest(t *testing.T) {
-	t.Helper()
-	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate,
-		features.EnableCrateComponent, true)
-}
 
 const inlineBucketDefinition = `apiVersion: core.oam.dev/v1beta1
 kind: ComponentDefinition
@@ -90,7 +82,8 @@ func renderInNamespace(t *testing.T, pkg pkgaddon.InstallPackage, namespace stri
 	t.Helper()
 	pkg.Meta = pkgaddon.Meta{Name: "inline-addon", Version: "1.0.0"}
 	r := &rendererImpl{
-		cli: fakeClientWithRegistry(t),
+		cli:       fakeClientWithRegistry(t),
+		clusterFn: func() (crate.Cluster, error) { return crate.Cluster{VelaVersion: "v1.12.0"}, nil },
 		findPackagesFn: func(_ context.Context, _ client.Client, _, _ []string) ([]*pkgaddon.WholeAddonPackage, error) {
 			return []*pkgaddon.WholeAddonPackage{{InstallPackage: pkg, RegistryName: "fixture"}}, nil
 		},
@@ -118,7 +111,6 @@ func componentsByName(t *testing.T, app map[string]interface{}) map[string]map[s
 }
 
 func TestResolveAndRenderEmitsInlineCrateAsK8sObjectsComponent(t *testing.T) {
-	enableCrateComponentForInlineTest(t)
 	app, err := renderWith(t, pkgaddon.InstallPackage{
 		AppTemplate:   &v1beta1.Application{},
 		YAMLTemplates: []pkgaddon.ElementFile{{Name: "crd.yaml", Data: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: crd-stand-in\n"}},
@@ -140,8 +132,36 @@ func TestResolveAndRenderEmitsInlineCrateAsK8sObjectsComponent(t *testing.T) {
 	assert.Equal(t, "vela-system", owned["metadata"].(map[string]interface{})["namespace"])
 }
 
+// An addon component installs its inline crates with EnableCrateComponent
+// off; only a user's type: crate component needs the gate.
+func TestResolveAndRenderInlineCrateIgnoresCrateComponentGate(t *testing.T) {
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate,
+		features.EnableCrateComponent, false)
+	app, err := renderWith(t, pkgaddon.InstallPackage{
+		AppTemplate:  &v1beta1.Application{},
+		InlineCrates: []*crate.Crate{parsedInlineCrate(t, "aws-s3")},
+	})
+	require.NoError(t, err)
+	c, ok := componentsByName(t, app)["aws-s3"]
+	require.True(t, ok, "inline crate component must be present")
+	assert.Equal(t, "k8s-objects", c["type"])
+}
+
+// An inline crate's requirements are checked against the hub before it
+// renders.
+func TestResolveAndRenderInlineCrateChecksRequirements(t *testing.T) {
+	c := parsedInlineCrate(t, "aws-s3")
+	c.Requirements = crate.Requirements{APIs: []crate.APIRef{{Group: "y.io", Kind: "Other"}}}
+	_, err := renderWith(t, pkgaddon.InstallPackage{
+		AppTemplate:  &v1beta1.Application{},
+		InlineCrates: []*crate.Crate{c},
+	})
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, crate.ErrRequirementNotMet))
+	assert.Contains(t, err.Error(), "crate aws-s3 needs the API Other.y.io")
+}
+
 func TestResolveAndRenderInlineCrateDependsOnAddonAuxiliaries(t *testing.T) {
-	enableCrateComponentForInlineTest(t)
 	cueTemplate := `output: {
 	apiVersion: "core.oam.dev/v1beta1"
 	kind:       "Application"
@@ -172,7 +192,6 @@ outputs: crossplaneProvider: {
 }
 
 func TestResolveAndRenderInlineAndImportedCratesCoexist(t *testing.T) {
-	enableCrateComponentForInlineTest(t)
 	app, err := renderWith(t, pkgaddon.InstallPackage{
 		AppTemplate:  &v1beta1.Application{},
 		InlineCrates: []*crate.Crate{parsedInlineCrate(t, "aws-s3")},
@@ -186,7 +205,6 @@ func TestResolveAndRenderInlineAndImportedCratesCoexist(t *testing.T) {
 }
 
 func TestResolveAndRenderInlineCrateCollisions(t *testing.T) {
-	enableCrateComponentForInlineTest(t)
 	handWritten := common2.ApplicationComponent{
 		Name:       "aws-s3",
 		Type:       "crate",
@@ -267,7 +285,6 @@ func definitionNamespaces(t *testing.T, comp map[string]interface{}) []string {
 }
 
 func TestResolveAndRenderInlineCrateDefinitionsFollowTheInstallingNamespace(t *testing.T) {
-	enableCrateComponentForInlineTest(t)
 	app, err := renderInNamespace(t, pkgaddon.InstallPackage{
 		AppTemplate:  &v1beta1.Application{},
 		InlineCrates: []*crate.Crate{parsedInlineCrate(t, "aws-s3")},
@@ -284,7 +301,6 @@ func TestResolveAndRenderInlineCrateDefinitionsFollowTheInstallingNamespace(t *t
 }
 
 func TestResolveAndRenderInlineCrateWithoutANamespaceUsesVelaSystem(t *testing.T) {
-	enableCrateComponentForInlineTest(t)
 	app, err := renderWith(t, pkgaddon.InstallPackage{
 		AppTemplate:  &v1beta1.Application{},
 		InlineCrates: []*crate.Crate{parsedInlineCrate(t, "aws-s3")},
@@ -295,7 +311,6 @@ func TestResolveAndRenderInlineCrateWithoutANamespaceUsesVelaSystem(t *testing.T
 
 // An inline crate installs only the members the addon's plan selects.
 func TestAnInlineCrateInstallsWhatThePlanSelects(t *testing.T) {
-	enableCrateComponentForInlineTest(t)
 	parsed, err := crate.ParseCrate(cratesvc.MapFS{
 		"_crate.cue":                 []byte("crate: \"aws\"\nversion: \"0.1.0\""),
 		"v1/_version.cue":            []byte(`apiVersion: "v1"`),

@@ -302,3 +302,31 @@ func TestRenderCrateComponentsErrorsOnRepeatedCrateName(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `"aws-s3"`)
 }
+
+func TestRenderCrateComponentsPassesPlannedLines(t *testing.T) {
+	addon := &InstallPackage{
+		Meta:    Meta{Name: "platform-storage"},
+		Imports: []CrateImport{{Crate: "aws-s3", Enabled: true}},
+		Plan:    &Plan{Crates: map[string]CratePlan{"aws-s3": {Lines: map[string]bool{"v1": false, "v2": true}}}},
+	}
+	comps, err := RenderCrateComponents(addon, nil, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, comps, 1)
+	var props map[string]interface{}
+	require.NoError(t, json.Unmarshal(comps[0].Properties.Raw, &props))
+	assert.Equal(t, map[string]interface{}{"v1": false, "v2": true}, props["lines"])
+}
+
+func TestRenderCrateComponentsRefusesPlannedMembersOfImport(t *testing.T) {
+	// type: crate installs whole lines, so a selection of members cannot be
+	// carried to it.
+	addon := &InstallPackage{
+		Meta:    Meta{Name: "platform-storage"},
+		Imports: []CrateImport{{Crate: "aws-s3", Enabled: true}},
+		Plan:    &Plan{Definitions: map[string]bool{"aws-s3/v1/bucket": false}},
+	}
+	_, err := RenderCrateComponents(addon, nil, nil, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "aws-s3/v1/bucket")
+	assert.Contains(t, err.Error(), "imported")
+}

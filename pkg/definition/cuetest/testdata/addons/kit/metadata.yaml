@@ -1,0 +1,7 @@
+name: kit
+version: 1.0.0
+description: A conditional test addon
+system:
+  vela: ">=1.12.0"
+  featureGates:
+    - EnableCrateComponent

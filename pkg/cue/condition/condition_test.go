@@ -165,63 +165,6 @@ func TestAnEvaluationErrorNamesTheEntryAndExpression(t *testing.T) {
 	assert.Contains(t, err.Error(), `dependencies[0] (hami): if parameter.version: not a bool (found "yes")`)
 }
 
-const metadataCUE = `
-dependencies: [
-	{name: "cert-manager", version: ">=3.0.0"},
-	{name: "fluxcd", version: ">=2.3.0", if: parameter.installWith == "flux"},
-]
-system: conditional: [
-	{kubernetes: ">=1.35.0", if: parameter.version =~ "^[^0-9]*2([^0-9]|$)"},
-	{api: "argocd", if: parameter.installWith == "argo"},
-]
-crates: crossplane: lines: [
-	{apiVersion: "v1", if: parameter.version =~ "^[^0-9]*1([^0-9]|$)"},
-	{apiVersion: "v2", if: parameter.version =~ "^[^0-9]*2([^0-9]|$)"},
-]
-`
-
-func TestDocumentListsEveryEntryWithoutParameters(t *testing.T) {
-	doc, err := ParseDocument("metadata.cue", metadataCUE, addonScope(t))
-	require.NoError(t, err)
-
-	var listed []string
-	for _, e := range doc.Entries {
-		cond := "always"
-		if e.Condition != nil {
-			cond = e.Condition.Source
-		}
-		listed = append(listed, e.Path+" | "+cond)
-	}
-	assert.Equal(t, []string{
-		`dependencies[0] | always`,
-		`dependencies[1] | parameter.installWith == "flux"`,
-		`system.conditional[0] | parameter.version =~ "^[^0-9]*2([^0-9]|$)"`,
-		`system.conditional[1] | parameter.installWith == "argo"`,
-		`crates.crossplane.lines[0] | parameter.version =~ "^[^0-9]*1([^0-9]|$)"`,
-		`crates.crossplane.lines[1] | parameter.version =~ "^[^0-9]*2([^0-9]|$)"`,
-	}, listed)
-	assert.Equal(t, map[string]any{"name": "fluxcd", "version": ">=2.3.0"}, doc.Entries[1].Fields)
-	assert.Equal(t, map[string]any{"apiVersion": "v2"}, doc.Entries[5].Fields)
-}
-
-func TestDocumentSelect(t *testing.T) {
-	doc, err := ParseDocument("metadata.cue", metadataCUE, addonScope(t))
-	require.NoError(t, err)
-	applies, err := doc.Select(context.Background(), Inputs{Parameter: map[string]any{"installWith": "vela", "version": "2.5.0"}})
-	require.NoError(t, err)
-	var paths []string
-	for _, e := range applies {
-		paths = append(paths, e.Path)
-	}
-	assert.Equal(t, []string{"dependencies[0]", "system.conditional[0]", "crates.crossplane.lines[1]"}, paths)
-}
-
-func TestDocumentEntriesNameTheirConditionInErrors(t *testing.T) {
-	_, err := ParseDocument("metadata.cue", `dependencies: [{name: "x", if: parameter.nope}]`, addonScope(t))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "metadata.cue: dependencies[0] (x): reads parameter.nope")
-}
-
 // crateScope is a crate control file's: its own parameters, context, system
 // and read-only packages.
 func crateScope() Scope {
@@ -323,20 +266,6 @@ func TestMapParametersAreDeclaredByTheirPattern(t *testing.T) {
 	got, err := c.Eval(context.Background(), Inputs{Parameter: map[string]any{"labels": map[string]any{"team": "a"}}})
 	require.NoError(t, err)
 	assert.True(t, got)
-}
-
-func TestDocumentStatic(t *testing.T) {
-	doc, err := ParseDocument("metadata.cue", `
-system: {
-	apis: gateway: {group: "gateway.networking.k8s.io", kind: "Gateway"}
-	conditional: [{api: "gateway", if: parameter.llm == true}]
-}
-dependencies: [{name: "cert-manager"}]
-`, addonScope(t))
-	require.NoError(t, err)
-	assert.Equal(t, map[string]any{
-		"system": map[string]any{"apis": map[string]any{"gateway": map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway"}}},
-	}, doc.Static)
 }
 
 // A form places a scenario's hint under what its condition reads.

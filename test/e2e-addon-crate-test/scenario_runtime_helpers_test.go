@@ -20,6 +20,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -100,7 +101,12 @@ func (s *scenarioScope) pushAddonFixture(dir string) string {
 	DeferCleanup(func() { _ = os.RemoveAll(tmp) })
 	target := filepath.Join(tmp, dir)
 	Expect(copyDir(s.Path("addons", dir), target)).To(Succeed())
-	return runVelaSucceed("addon", "push", target, addonRegistry.host, "-f")
+	args := []string{"addon", "push", target, addonRegistry.host, "-f"}
+	if strings.HasPrefix(dir, "broken-imports") {
+		// Refusing an unparsable _imports.cue is the controller's part under test.
+		args = append(args, "--skip-lint")
+	}
+	return runVelaSucceed(args...)
 }
 
 func (s *scenarioScope) uninstall(ctx context.Context, appName, addonAppName string, crateApps ...string) {
@@ -162,6 +168,8 @@ func (s *scenarioScope) publishInitialFixtures() {
 		addons = []string{"broken-imports-inline-1.0.1", "broken-imports-inline-1.0.2", "broken-imports-inline-1.0.3"}
 	case "19":
 		addons = []string{"inline-mixed-1.0.0"}
+	case "23":
+		crates, addons = nil, []string{"cond-addon-1.0.0"}
 	case "08":
 		addons = []string{"widget-latest-1.0.0", "widget-platform-1.0.0", "widget-platform-1.1.0", "widget-platform-1.2.0"}
 	case "09":

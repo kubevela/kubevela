@@ -73,7 +73,13 @@ func EnableAddon(ctx context.Context, name string, version string, cli client.Cl
 // DisableAddon will disable addon from cluster.
 func DisableAddon(ctx context.Context, cli client.Client, name string, config *rest.Config, force bool) error {
 	app, err := FetchAddonRelatedApp(ctx, cli, name)
-	// if app not exist, report error
+	if apierrors.IsNotFound(err) {
+		// An enable refused before its Application was created can leave
+		// pending definitions behind; disabling removes them.
+		if removed, cleanErr := removeUnownedPending(ctx, cli, addonutil.Addon2AppName(name)); cleanErr != nil || removed > 0 {
+			return cleanErr
+		}
+	}
 	if err != nil {
 		return err
 	}

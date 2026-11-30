@@ -633,6 +633,7 @@ $ HELM_REPO_USERNAME=name HELM_REPO_PASSWORD=pswd vela addon push mongo-1.0.0.tg
 	f.BoolVarP(&p.ForceUpload, "force", "f", false, "force upload even if chart version exists")
 	f.BoolVarP(&p.UseHTTP, "use-http", "", false, "use HTTP")
 	f.BoolVarP(&p.KeepChartMetadata, "keep-chartmeta", "", false, "do not update Chart.yaml automatically according to addon metadata (only when addon dir provided)")
+	f.BoolVar(&p.SkipLint, "skip-lint", false, "push an addon directory without linting it first")
 	f.Int64VarP(&p.Timeout, "timeout", "t", 30, "The duration (in seconds) vela cli will wait to get response from ChartMuseum")
 
 	useIOStreamsInput(cmd, ioStreams)
@@ -1339,6 +1340,7 @@ func transClusters(cstr string) []interface{} {
 
 // NewAddonPackageCommand create addon package command
 func NewAddonPackageCommand(_ common.Args) *cobra.Command {
+	var skipLint bool
 	cmd := &cobra.Command{
 		Use:     "package",
 		Short:   "package an addon directory",
@@ -1353,6 +1355,15 @@ func NewAddonPackageCommand(_ common.Args) *cobra.Command {
 				return err
 			}
 
+			ctx := cmd.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			if !skipLint {
+				if err := pkgaddon.LintAddonDir(ctx, addonDict, cmd.ErrOrStderr()); err != nil {
+					return errors.Wrapf(err, "fail to package %s", addonDict)
+				}
+			}
 			archive, err := pkgaddon.PackageAddon(addonDict)
 			if err != nil {
 				return errors.Wrapf(err, "fail to package %s into helm chart archive", addonDict)
@@ -1362,6 +1373,7 @@ func NewAddonPackageCommand(_ common.Args) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&skipLint, "skip-lint", false, "package the addon without linting it first")
 	return cmd
 }
 

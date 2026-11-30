@@ -123,7 +123,7 @@ func (h *ValidatingHandler) ValidateDeprecatedDefinitions(ctx context.Context, a
 		}
 		msg := fmt.Sprintf("%s %s is deprecated", noun, typ)
 		if life.By != "" {
-			msg += fmt.Sprintf(": %s no longer installs it", life.By)
+			msg += fmt.Sprintf(": %s, as it is enabled now, no longer installs it", life.By)
 		}
 		if hadIt || life.Permitted || allowed[typ] || allowed[def.GetName()] {
 			for _, p := range paths {

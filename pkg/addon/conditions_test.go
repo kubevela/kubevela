@@ -203,9 +203,9 @@ func TestParseConditionsRefuses(t *testing.T) {
 			doc:     `definitions: [{name: "kserve/llm-inference-service"}]`,
 			wantErr: "addon crossplane: metadata.cue: definitions[0]: name kserve/llm-inference-service: a crate member is named crate/line/name",
 		},
-		"every member of a line": {
-			doc:     `definitions: [{name: "crossplane/v2/*"}]`,
-			wantErr: "definitions[0]: name crossplane/v2/*: * stands only for a whole line, as crossplane/*/<name>",
+		"every member of every line": {
+			doc:     `definitions: [{name: "crossplane/*/*"}]`,
+			wantErr: "definitions[0]: name crossplane/*/*: * stands only for a whole line, as crossplane/*/<name>",
 		},
 		"every crate": {
 			doc:     `definitions: [{name: "*/v1/metrics"}]`,

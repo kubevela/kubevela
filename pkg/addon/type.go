@@ -151,6 +151,8 @@ type ElementFile struct {
 type SystemRequirements struct {
 	VelaVersion       string `json:"vela,omitempty"`
 	KubernetesVersion string `json:"kubernetes,omitempty"`
+	// FeatureGates are the vela-core feature gates the addon needs on.
+	FeatureGates []string `json:"featureGates,omitempty"`
 }
 
 // GoDefModule contains information about a Go-based definition module in an addon

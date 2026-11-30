@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	"cuelang.org/go/cue/cuecontext"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -237,6 +238,14 @@ func RenderCrateComponents(addon *InstallPackage, existingComponents []common2.A
 		if imp.Version != "" {
 			properties["version"] = imp.Version
 		}
+		lines, members := addon.Plan.CrateSelection(imp.Crate)
+		if members != nil {
+			return nil, fmt.Errorf("addon %s: %s selects definitions of the imported crate %s (%s); an imported crate installs whole lines, so select its lines instead",
+				addon.Name, MetadataCUEFileName, imp.Crate, memberRefs(imp.Crate, members))
+		}
+		if lines != nil {
+			properties["lines"] = lines
+		}
 		if imp.Placement != nil {
 			place, err := resolvePlacement(imp.Crate, imp.Placement, policies)
 			if err != nil {
@@ -294,4 +303,13 @@ func resolvePlacement(crate string, place *ImportPlacement, policies []v1beta1.A
 		return nil, fmt.Errorf("crates/_imports.cue: crate %q: placement.fromPolicy %q: %w", crate, place.FromPolicy, err)
 	}
 	return resolved, nil
+}
+
+// memberRefs names a crate's selected members as metadata.cue does.
+func memberRefs(crateName string, members map[string]bool) string {
+	refs := make([]string, 0, len(members))
+	for _, m := range sortedKeys(members) {
+		refs = append(refs, crateName+"/"+m)
+	}
+	return strings.Join(refs, ", ")
 }

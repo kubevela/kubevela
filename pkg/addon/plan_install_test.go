@@ -245,8 +245,12 @@ func TestEnableAppliesNewDefinitionsBeforeTheApplication(t *testing.T) {
 	var events []string
 	cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
-			events = append(events, "create "+o.GetName())
+			events = append(events, "create "+o.GetName()+" pending="+o.GetLabels()[oam.LabelAddonPending])
 			return c.Create(ctx, o, opts...)
+		},
+		Patch: func(ctx context.Context, c client.WithWatch, o client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			events = append(events, "patch "+o.GetName())
+			return c.Patch(ctx, o, patch, opts...)
 		},
 	}).Build()
 	pkg := &InstallPackage{Meta: Meta{Name: "x", Version: "1.0.0"}, Definitions: []ElementFile{{Name: "wait-ready.yaml", Data: `apiVersion: core.oam.dev/v1beta1
@@ -259,13 +263,13 @@ spec:
     cue:
       template: "parameter: {}"
 `}}}
-	h := NewAddonInstaller(context.Background(), cli, nil, recordingApplicator{&events}, nil, &Registry{Name: "r"}, nil, nil, nil)
+	h := NewAddonInstaller(context.Background(), cli, nil, apply.NewAPIApplicator(cli), nil, &Registry{Name: "r"}, nil, nil, nil)
 	h.addon = pkg
 	require.NoError(t, h.dispatchAddonResource(context.Background(), pkg))
 	assert.Equal(t, []string{
-		"apply wait-ready pending=addon-x",
-		"create addon-x",
-		"apply wait-ready owned pending=addon-x",
+		"create wait-ready pending=addon-x",
+		"create addon-x pending=",
+		"patch wait-ready",
 	}, events)
 }
 

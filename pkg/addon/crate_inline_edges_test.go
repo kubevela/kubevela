@@ -45,7 +45,6 @@ func ownedApplication(t *testing.T, pkg *InstallPackage) map[string]interface{} 
 // Decision 2 of the story design: an inline crate has no namespace override,
 // so every definition it ships installs into vela-system.
 func TestRenderInlineCrateComponentsInstallsDefinitionsIntoVelaSystem(t *testing.T) {
-	enableCrateComponent(t)
 	files := s3CrateFiles("crates/aws-s3", "aws-s3")
 	pkg := &InstallPackage{Meta: Meta{Name: "example"}}
 	require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))
@@ -69,7 +68,6 @@ func TestRenderInlineCrateComponentsInstallsDefinitionsIntoVelaSystem(t *testing
 }
 
 func TestReadInlineCratesDirTwoDirectoriesClaimingOneCrateNameCollide(t *testing.T) {
-	enableCrateComponent(t)
 	files := map[string]string{}
 	maps.Copy(files, s3CrateFiles("crates/first", "dup"))
 	maps.Copy(files, s3CrateFiles("crates/second", "dup"))
@@ -83,7 +81,6 @@ func TestReadInlineCratesDirTwoDirectoriesClaimingOneCrateNameCollide(t *testing
 }
 
 func TestRenderInlineCrateComponentsDisabledImportDoesNotCollide(t *testing.T) {
-	enableCrateComponent(t)
 	files := s3CrateFiles("crates/aws-s3", "aws-s3")
 	pkg := &InstallPackage{
 		Meta:    Meta{Name: "example"},
@@ -97,7 +94,6 @@ func TestRenderInlineCrateComponentsDisabledImportDoesNotCollide(t *testing.T) {
 }
 
 func TestRenderInlineCrateComponentsAvoidsNameClashWithNonCrateComponent(t *testing.T) {
-	enableCrateComponent(t)
 	files := s3CrateFiles("crates/aws-s3", "aws-s3")
 	pkg := &InstallPackage{Meta: Meta{Name: "example"}}
 	require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))

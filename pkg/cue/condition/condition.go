@@ -254,6 +254,7 @@ func (f *File) Eval(ctx context.Context, in Inputs, compiler Compiler) (value bo
 		return false, false, err
 	}
 	falsifyUnsetFields(parsed.Decls, in.Parameter)
+	parsed.Decls = withoutField(parsed.Decls, RootSystem)
 	body, err := format.Node(parsed)
 	if err != nil {
 		return false, false, fmt.Errorf("%s: %w", f.Name, err)
@@ -275,201 +276,6 @@ func (f *File) Eval(ctx context.Context, in Inputs, compiler Compiler) (value bo
 	}
 	b, err := boolAt(v, f.Field, f.Name, f.Field)
 	return b, true, err
-}
-
-// Entry is one struct in a Document: a list element, or a struct carrying an
-// `if`.
-type Entry struct {
-	// Path is where it sits, e.g. "crates.crossplane.lines[1]".
-	Path string
-	// Fields are its fields other than `if`.
-	Fields map[string]any
-	// Condition is its `if`, nil when it always applies.
-	Condition *Expression
-}
-
-// Document is a CUE file of entries, such as an addon's metadata.cue.
-type Document struct {
-	Name    string
-	Entries []Entry
-	// Static is everything in the document outside its entries, such as
-	// system.apis declarations.
-	Static map[string]any
-}
-
-// ParseDocument reads every entry of a document, its fields and its
-// condition, without evaluating any condition. Fields must be static.
-func ParseDocument(name, src string, scope Scope) (*Document, error) {
-	f, err := parser.ParseFile(name, src)
-	if err != nil {
-		return nil, err
-	}
-	if len(f.Imports) > 0 {
-		return nil, fmt.Errorf("%s: imports are not allowed", name)
-	}
-	doc := &Document{Name: name}
-	var walkErr error
-	collectEntries(f.Decls, "", func(path string, st *ast.StructLit) {
-		if walkErr != nil {
-			return
-		}
-		e, err := newEntry(name, path, st, scope)
-		if err != nil {
-			walkErr = err
-			return
-		}
-		doc.Entries = append(doc.Entries, *e)
-	})
-	if walkErr != nil {
-		return nil, walkErr
-	}
-	src2, err := format.Node(&ast.File{Decls: staticDecls(f.Decls)})
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
-	}
-	doc.Static = map[string]any{}
-	if err := cuecontext.New().CompileBytes(src2).Decode(&doc.Static); err != nil {
-		return nil, fmt.Errorf("%s: fields outside entries must be static: %w", name, err)
-	}
-	return doc, nil
-}
-
-// staticDecls is decls without its entries: a struct carrying `if` and a list
-// of structs are left out, and a struct left empty goes with them.
-func staticDecls(decls []ast.Decl) []ast.Decl {
-	var out []ast.Decl
-	for _, d := range decls {
-		fd, ok := d.(*ast.Field)
-		if !ok {
-			continue
-		}
-		switch v := fd.Value.(type) {
-		case *ast.StructLit:
-			if hasIf(v) {
-				continue
-			}
-			inner := staticDecls(v.Elts)
-			if len(inner) == 0 {
-				continue
-			}
-			out = append(out, &ast.Field{Label: fd.Label, Value: &ast.StructLit{Elts: inner}})
-		case *ast.ListLit:
-			if listOfStructs(v) {
-				continue
-			}
-			out = append(out, fd)
-		default:
-			out = append(out, fd)
-		}
-	}
-	return out
-}
-
-func listOfStructs(l *ast.ListLit) bool {
-	for _, el := range l.Elts {
-		if _, ok := el.(*ast.StructLit); ok {
-			return true
-		}
-	}
-	return false
-}
-
-// Select returns the entries whose condition holds, in document order.
-func (d *Document) Select(ctx context.Context, in Inputs) ([]Entry, error) {
-	var out []Entry
-	for _, e := range d.Entries {
-		if e.Condition != nil {
-			ok, err := e.Condition.Eval(ctx, in)
-			if err != nil {
-				return nil, err
-			}
-			if !ok {
-				continue
-			}
-		}
-		out = append(out, e)
-	}
-	return out, nil
-}
-
-func newEntry(doc, path string, st *ast.StructLit, scope Scope) (*Entry, error) {
-	var cond ast.Expr
-	rest := &ast.StructLit{}
-	for _, el := range st.Elts {
-		if fd, ok := el.(*ast.Field); ok && labelName(fd.Label) == "if" {
-			cond = fd.Value
-			continue
-		}
-		rest.Elts = append(rest.Elts, el)
-	}
-	src, err := format.Node(rest)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %s: %w", doc, path, err)
-	}
-	v := cuecontext.New().CompileBytes(src)
-	fields := map[string]any{}
-	if err := v.Decode(&fields); err != nil {
-		return nil, fmt.Errorf("%s: %s: fields other than if must be static: %w", doc, path, err)
-	}
-	e := &Entry{Path: path, Fields: fields}
-	if cond != nil {
-		where := doc + ": " + path
-		for _, k := range []string{"name", "apiVersion", "api"} {
-			if s, ok := fields[k].(string); ok {
-				where += " (" + s + ")"
-				break
-			}
-		}
-		if e.Condition, err = newExpression(where, cond, scope); err != nil {
-			return nil, err
-		}
-	}
-	return e, nil
-}
-
-// collectEntries walks decls, calling fn for every list element struct and
-// every struct with an `if` field, without descending into either.
-func collectEntries(decls []ast.Decl, prefix string, fn func(string, *ast.StructLit)) {
-	for _, d := range decls {
-		fd, ok := d.(*ast.Field)
-		if !ok {
-			continue
-		}
-		path := labelName(fd.Label)
-		if prefix != "" {
-			path = prefix + "." + path
-		}
-		collectValue(fd.Value, path, fn)
-	}
-}
-
-func collectValue(v ast.Expr, path string, fn func(string, *ast.StructLit)) {
-	switch x := v.(type) {
-	case *ast.StructLit:
-		if hasIf(x) {
-			fn(path, x)
-			return
-		}
-		collectEntries(x.Elts, path, fn)
-	case *ast.ListLit:
-		for i, el := range x.Elts {
-			p := fmt.Sprintf("%s[%d]", path, i)
-			if st, ok := el.(*ast.StructLit); ok {
-				fn(p, st)
-				continue
-			}
-			collectValue(el, p, fn)
-		}
-	}
-}
-
-func hasIf(st *ast.StructLit) bool {
-	for _, el := range st.Elts {
-		if fd, ok := el.(*ast.Field); ok && labelName(fd.Label) == "if" {
-			return true
-		}
-	}
-	return false
 }
 
 // checkReads refuses a free identifier outside scope.Roots and, with a
@@ -811,4 +617,19 @@ func listOrNone(s []string) string {
 	c := append([]string(nil), s...)
 	sort.Strings(c)
 	return strings.Join(c, ", ")
+}
+
+// withoutField drops the top-level field name. A control file's own system
+// block holds its requirements; what a condition reads as system is the input.
+func withoutField(decls []ast.Decl, name string) []ast.Decl {
+	out := decls[:0:0]
+	for _, d := range decls {
+		if fd, ok := d.(*ast.Field); ok {
+			if label, _, _ := ast.LabelName(fd.Label); label == name {
+				continue
+			}
+		}
+		out = append(out, d)
+	}
+	return out
 }

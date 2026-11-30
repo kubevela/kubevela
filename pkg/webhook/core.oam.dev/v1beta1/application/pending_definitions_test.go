@@ -82,13 +82,13 @@ func TestADeprecatedDefinitionTakesAnOptInForNewUses(t *testing.T) {
 	errs, warnings := h.ValidateDeprecatedDefinitions(context.Background(), app(nil, "xbucket-v1"), nil)
 	require.Len(t, errs, 1)
 	require.Equal(t, "spec.components[0].type", errs[0].Field)
-	require.Equal(t, "component type xbucket-v1 is deprecated: crossplane@2.0.0 no longer installs it; to use it anyway, list it in the app.oam.dev/allow-deprecated annotation", errs[0].Detail)
+	require.Equal(t, "component type xbucket-v1 is deprecated: crossplane@2.0.0, as it is enabled now, no longer installs it; to use it anyway, list it in the app.oam.dev/allow-deprecated annotation", errs[0].Detail)
 	require.Empty(t, warnings)
 
 	errs, warnings = h.ValidateDeprecatedDefinitions(context.Background(),
 		app(map[string]string{oam.AnnotationAllowDeprecated: "other, xbucket-v1"}, "xbucket-v1"), nil)
 	require.Empty(t, errs)
-	require.Equal(t, []string{"spec.components[0].type: component type xbucket-v1 is deprecated: crossplane@2.0.0 no longer installs it"}, warnings)
+	require.Equal(t, []string{"spec.components[0].type: component type xbucket-v1 is deprecated: crossplane@2.0.0, as it is enabled now, no longer installs it"}, warnings)
 
 	errs, warnings = h.ValidateDeprecatedDefinitions(context.Background(), app(nil, "xbucket-v1"), app(nil, "xbucket-v1"))
 	require.Empty(t, errs, "an Application already using it keeps it")

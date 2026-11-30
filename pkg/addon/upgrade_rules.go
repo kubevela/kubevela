@@ -682,7 +682,7 @@ func publishedVersions(ctx context.Context, pkg *InstallPackage, in UpgradeInput
 }
 
 func chartVersions(ctx context.Context, repo, chart string) ([]string, error) {
-	index, err := helm.LoadRepoIndex(ctx, repo, nil)
+	index, err := helm.LoadRepoIndex(ctx, repo, &helm.RepoCredential{})
 	if err != nil {
 		return nil, err
 	}

@@ -124,7 +124,8 @@ package test
 // #AddonRender renders an addon as `vela addon enable` would install it: its
 // Application, with its components keyed by name, the objects it installs
 // beside the Application, and the definitions, config templates, schemas and
-// views it ships. It stops at the Application: rendering its components is
+// views it ships, planned as an enable plans it: only what the plan
+// installs is rendered, and the addon's crates are its components. It stops at the Application: rendering its components is
 // for the definitions' own tests, which a definition the addon ships can have
 // beside it. Addon templates compile without providers, so an addon case
 // takes no mocks. The hub it renders against has registered every cluster
@@ -135,8 +136,24 @@ package test
 	// addon is the addon's directory, relative to the test file.
 	addon: string
 	parameter?: {...}
+	// apis says which of the APIs metadata.cue's system.apis declares the
+	// cluster serves; one left out is not served.
+	apis?: [string]: bool
+	// facts stand in for the hub the addon's and its inline crates'
+	// requirements are checked against; without facts they are not checked.
+	// apis lists further API kinds served, as Kind.group.
+	facts?: {
+		vela?:       string
+		kubernetes?: string
+		featureGates?: [string]: bool
+		apis?: [...string]
+	}
 	mocks?: [string]: [string]: _
 	expect: {
+		// plan is the install plan: scenarios, apis, requirements,
+		// dependencies, definitions and crates, as recorded on the
+		// Application's addons.oam.dev/plan annotation.
+		plan?: {...}
 		application?: {...}
 		components?: [string]: {...}
 		auxiliaries?: [...{...}]

@@ -45,6 +45,8 @@ type Line struct {
 	// annotation of its own, so the folder beats this default. It applies
 	// to the line's auxiliary objects. Definitions stay on the hub.
 	Placement string
+	// Requirements are v<N>/_version.cue's system block.
+	Requirements Requirements
 	// Auxiliary holds the objects read from v<N>/auxiliary/, in filename order
 	// (and document order within a multi-document file).
 	// Empty for a line that ships no auxiliary/.
@@ -88,6 +90,8 @@ type Crate struct {
 	// Condition is _crate.cue's enabled when it is an expression. A false
 	// crate-level enabled switches every line off.
 	Condition *condition.File
+	// Requirements are _crate.cue's system block.
+	Requirements Requirements
 	// Disabled is a literal enabled: false in _crate.cue.
 	Disabled bool
 	// decided records that Decide has run.

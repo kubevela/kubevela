@@ -1,0 +1,11 @@
+apiVersion: core.oam.dev/v1beta1
+kind: TraitDefinition
+metadata:
+  name: gadget
+spec:
+  appliesToWorkloads: ["*"]
+  schematic:
+    cue:
+      template: |
+        patch: metadata: labels: gadget: "true"
+        parameter: {}

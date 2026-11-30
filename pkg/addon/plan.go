@@ -19,6 +19,7 @@ package addon
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/oam-dev/kubevela/pkg/crate"
@@ -38,9 +39,9 @@ type Plan struct {
 	Requirements []PlannedRequirement `json:"requirements,omitempty"`
 	Dependencies []PlannedDependency  `json:"dependencies,omitempty"`
 	// Definitions are each definition metadata.cue names, by object name or
-	// crate/line/name, and whether it is installed. A glob is expanded to
-	// the members it matches, except in a crate the addon imports, which is
-	// expanded when that crate is fetched.
+	// crate/line/name, and whether it is installed. A glob, crate/*/name or
+	// crate/line/*, is expanded to the members it matches, except in a crate
+	// the addon imports, which is expanded when that crate is fetched.
 	Definitions map[string]bool      `json:"definitions,omitempty"`
 	Crates      map[string]CratePlan `json:"crates,omitempty"`
 	// UpgradeVersion is the version the upgrade rules compared, which the
@@ -306,6 +307,22 @@ func (s *shipped) expand(pkg *InstallPackage, d ConditionalDefinition) ([]string
 		}
 		return names, nil
 	}
+	if len(parts) == 3 && parts[2] == "*" {
+		var names []string
+		lines := map[string]bool{}
+		for _, n := range sortedKeys(s.names) {
+			if p := strings.Split(n, "/"); len(p) == 3 && p[0] == parts[0] {
+				lines[p[1]] = true
+				if p[1] == parts[1] {
+					names = append(names, n)
+				}
+			}
+		}
+		if len(names) == 0 {
+			return nil, fail("a line crate %s does not have; it has %s", parts[0], strings.Join(sortedKeys(lines), ", "))
+		}
+		return names, nil
+	}
 	if s.names[d.Name] {
 		return []string{d.Name}, nil
 	}
@@ -334,21 +351,34 @@ func (s *shipped) shipsCrate(crateName string) bool {
 }
 
 // CrateSelection is what the plan selects of one crate, as crate.Install
-// takes it: lines by apiVersion, members by <line>/<name>, or */<name>.
+// takes it: lines by apiVersion, members by <line>/<name>, or */<name>. An
+// unexpanded <line>/* selects its line, which is off when either it or the
+// crate's lines turn it off.
 func (p *Plan) CrateSelection(crateName string) (lines, members map[string]bool) {
 	if p == nil {
 		return nil, nil
 	}
 	if cp, ok := p.Crates[crateName]; ok && len(cp.Lines) > 0 {
-		lines = cp.Lines
+		lines = maps.Clone(cp.Lines)
 	}
 	for name, on := range p.Definitions {
-		if rest, ok := strings.CutPrefix(name, crateName+"/"); ok && strings.Count(rest, "/") == 1 {
-			if members == nil {
-				members = map[string]bool{}
-			}
-			members[rest] = on
+		rest, ok := strings.CutPrefix(name, crateName+"/")
+		if !ok || strings.Count(rest, "/") != 1 {
+			continue
 		}
+		if line, ok := strings.CutSuffix(rest, "/*"); ok {
+			if lines == nil {
+				lines = map[string]bool{}
+			}
+			if sel, named := lines[line]; !named || sel {
+				lines[line] = on
+			}
+			continue
+		}
+		if members == nil {
+			members = map[string]bool{}
+		}
+		members[rest] = on
 	}
 	return lines, members
 }

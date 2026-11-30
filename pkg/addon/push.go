@@ -64,6 +64,8 @@ type PushCmd struct {
 	Out                io.Writer
 	Timeout            int64
 	KeepChartMetadata  bool
+	// SkipLint pushes an addon directory without linting it first.
+	SkipLint bool
 	// We need it to search in addon registries.
 	// If you use URL, instead of registry names, then it is not needed.
 	Client client.Client
@@ -100,6 +102,15 @@ func IsDirectAddonPushTarget(target string) bool {
 // Push pushes addons (i.e. Helm Charts) to ChartMuseum or an OCI registry.
 // It will package the addon into a Helm Chart if necessary.
 func (p *PushCmd) Push(ctx context.Context) error {
+	if info, err := os.Stat(p.ChartName); err == nil && info.IsDir() && !p.SkipLint {
+		out := p.Out
+		if out == nil {
+			out = io.Discard
+		}
+		if err := LintAddonDir(ctx, p.ChartName, out); err != nil {
+			return err
+		}
+	}
 	if IsOCIURL(p.RepoName) {
 		return p.pushToOCI(ctx, &HelmSource{
 			URL:      p.RepoName,

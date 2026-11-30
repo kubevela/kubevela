@@ -18,6 +18,7 @@ package appfile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -33,6 +34,26 @@ import (
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 )
 
+// TypeReferenceError is a type reference that names no usable definition, as
+// opposed to a definition that could not be read.
+type TypeReferenceError struct {
+	err error
+}
+
+func (e *TypeReferenceError) Error() string { return e.err.Error() }
+
+func (e *TypeReferenceError) Unwrap() error { return e.err }
+
+// IsTypeReferenceError reports whether err is, or wraps, a TypeReferenceError.
+func IsTypeReferenceError(err error) bool {
+	var ref *TypeReferenceError
+	return errors.As(err, &ref)
+}
+
+func refusef(format string, args ...any) error {
+	return &TypeReferenceError{err: fmt.Errorf(format, args...)}
+}
+
 // parseTypeRef parses a component type string into its KEP-2.20 shape (1 or 3)
 // and identity fields. Two-segment strings are always invalid.
 //
@@ -44,20 +65,20 @@ func parseTypeRef(typeName string) (form int, crate, apiVersion, name string, er
 	case 1:
 		return 1, "", "", parts[0], nil
 	case 2:
-		return 0, "", "", "", fmt.Errorf(
+		return 0, "", "", "", refusef(
 			"invalid type reference %q: two-segment references are not supported; "+
 				"expected either 1 segment (name, Form 1) or 3 segments (crate/v<N>/name, Form 3)",
 			typeName)
 	case 3:
 		if !naming.IsValidAPIVersion(parts[1]) {
-			return 0, "", "", "", fmt.Errorf(
+			return 0, "", "", "", refusef(
 				"invalid type reference %q: %q is not a valid API version; "+
 					"expected v<N>, v<N>alpha<N>, or v<N>beta<N> (e.g. v1, v1alpha1, v2beta2)",
 				typeName, parts[1])
 		}
 		return 3, parts[0], parts[1], parts[2], nil
 	default:
-		return 0, "", "", "", fmt.Errorf(
+		return 0, "", "", "", refusef(
 			"invalid type reference %q: expected either 1 segment (name, Form 1) "+
 				"or 3 segments (crate/v<N>/name, Form 3)",
 			typeName)
@@ -95,14 +116,14 @@ func resolveForm3(ctx context.Context, cli client.Reader, typeName, crateName, a
 	}
 	gotCrate, gotAPIVersion := definitionIdentity(obj)
 	if gotCrate == "" {
-		return "", fmt.Errorf("type %q: definition %q is not in a crate (no spec.crate)", typeName, derived)
+		return "", refusef("type %q: definition %q is not in a crate (no spec.crate)", typeName, derived)
 	}
 	short, err := naming.CheckStamp(naming.StampFrom(gotCrate, gotAPIVersion, obj.GetName(), obj.GetLabels(), obj.GetAnnotations()))
 	if err != nil {
-		return "", fmt.Errorf("type %q: definition %q has an inconsistent crate identity: %w", typeName, derived, err)
+		return "", refusef("type %q: definition %q has an inconsistent crate identity: %w", typeName, derived, err)
 	}
 	if gotCrate != crateName || gotAPIVersion != apiVersion || short != name {
-		return "", fmt.Errorf("type %q names definition %q, which is %s/%s/%s", typeName, derived, gotCrate, gotAPIVersion, short)
+		return "", refusef("type %q names definition %q, which is %s/%s/%s", typeName, derived, gotCrate, gotAPIVersion, short)
 	}
 	return derived, nil
 }
@@ -115,7 +136,7 @@ func resolveForm1(ctx context.Context, cli client.Reader, typeName, name string,
 	obj := definitionObjectFor(capType)
 	if err := oamutil.GetDefinition(ctx, cli, obj, name); err == nil {
 		if crateName := definitionCrate(obj); crateName != "" {
-			return "", fmt.Errorf(
+			return "", refusef(
 				"type %q resolves to crate-backed definition %q (spec.crate=%q); use {crate}/{apiVersion}/{name} (Form 3)",
 				typeName, name, crateName)
 		}
@@ -134,7 +155,7 @@ func resolveForm1(ctx context.Context, cli client.Reader, typeName, name string,
 	if len(refs) == 0 {
 		return typeName, nil
 	}
-	return "", fmt.Errorf(
+	return "", refusef(
 		"no definition named %q; crate-backed definitions of that name: %s; use {crate}/{apiVersion}/{name} (Form 3)",
 		typeName, strings.Join(refs, ", "))
 }
@@ -289,4 +310,79 @@ func DefinitionExists(ctx context.Context, cli client.Reader, name string, capTy
 		return err
 	}
 	return nil
+}
+
+
+// crateKinds are the capability types whose definitions a crate can install.
+var crateKinds = []types.CapType{
+	types.TypeComponentDefinition, types.TypeTrait, types.TypePolicy, types.TypeWorkflowStep, types.TypeSource,
+}
+
+// missingCrateDefinition explains, in Form 3 terms, why the definition a Form 3
+// reference names is not installed: the crate is not, the line is not, or the
+// line has no definition of that kind and name. It is nil for any other
+// reference, for one whose definition is installed, and when the crate's
+// definitions cannot be listed.
+func missingCrateDefinition(ctx context.Context, cli client.Reader, typeName string, capType types.CapType) error {
+	form, crateName, apiVersion, name, err := parseTypeRef(typeName)
+	if err != nil || form != 3 {
+		return nil
+	}
+	name, _, _ = strings.Cut(name, "@")
+	if capType == types.TypeWorkload {
+		capType = types.TypeComponentDefinition
+	}
+	appNs := oamutil.GetDefinitionNamespaceWithCtx(ctx)
+	namespaces := []string{appNs}
+	if appNs != oam.SystemDefinitionNamespace {
+		namespaces = append(namespaces, oam.SystemDefinitionNamespace)
+	}
+	lines := map[string]bool{}
+	for _, kind := range crateKinds {
+		for _, ns := range namespaces {
+			objs, err := listDefinitions(ctx, cli, kind, client.InNamespace(ns),
+				client.MatchingLabels{types.LabelDefinitionCrate: crateName})
+			if err != nil {
+				return nil
+			}
+			for _, o := range objs {
+				lines[o.GetLabels()[types.LabelDefinitionCrateAPIVersion]] = true
+				if kind == capType && o.GetLabels()[types.LabelDefinitionCrateAPIVersion] == apiVersion &&
+					o.GetAnnotations()[types.AnnoDefinitionCrateFullName] == naming.FullName(crateName, apiVersion, name) {
+					return nil
+				}
+			}
+		}
+	}
+	switch {
+	case len(lines) == 0:
+		return refusef("no definition %s: crate %s is not installed", typeName, crateName)
+	case !lines[apiVersion]:
+		installed := make([]string, 0, len(lines))
+		for l := range lines {
+			installed = append(installed, l)
+		}
+		sort.Strings(installed)
+		return refusef("no definition %s: crate %s has no line %s installed (installed: %s)",
+			typeName, crateName, apiVersion, strings.Join(installed, ", "))
+	default:
+		return refusef("no definition %s: line %s of crate %s has no %s %s",
+			typeName, apiVersion, crateName, capabilityWord(capType), name)
+	}
+}
+
+// capabilityWord is how a message names a definition of capType.
+func capabilityWord(capType types.CapType) string {
+	switch capType {
+	case types.TypeTrait:
+		return "trait"
+	case types.TypePolicy:
+		return "policy"
+	case types.TypeWorkflowStep:
+		return "workflow step"
+	case types.TypeSource:
+		return "source"
+	default:
+		return "component"
+	}
 }

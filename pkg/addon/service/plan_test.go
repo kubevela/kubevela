@@ -35,6 +35,8 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/addon/service/api"
+	"github.com/oam-dev/kubevela/pkg/crate"
+	cratesvc "github.com/oam-dev/kubevela/pkg/crate/service"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	velacommon "github.com/oam-dev/kubevela/pkg/utils/common"
 )
@@ -154,6 +156,49 @@ definitions: [{name: "route", scenario: "no-gateway"}]`, "")
 	require.NoError(t, err)
 	assert.Empty(t, definitionNames(t, res), "Gateway API is served now")
 	assert.Equal(t, 1, fetches, "the registry is read once")
+}
+
+// An inline crate's requirements are re-checked on a cache hit, so a
+// cluster that stops meeting them stops the cached render.
+func TestACachedRenderRechecksCrateRequirements(t *testing.T) {
+	inline, err := crate.ParseCrate(cratesvc.MapFS{
+		"_crate.cue":                 []byte("crate: \"kit\"\nversion: \"0.1.0\"\nsystem: apis: [{group: \"x.io\", kind: \"Thing\"}]\n"),
+		"v1/_version.cue":            []byte(`apiVersion: "v1"`),
+		"v1/definitions/bucket.yaml": []byte("apiVersion: core.oam.dev/v1beta1\nkind: ComponentDefinition\nmetadata:\n  name: bucket\n"),
+	})
+	require.NoError(t, err)
+	pkg := &pkgaddon.InstallPackage{Meta: pkgaddon.Meta{Name: "kit", Version: "1.0.0"}, AppTemplate: &v1beta1.Application{}, InlineCrates: []*crate.Crate{inline}}
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "x.io", Version: "v1"}})
+	mapper.Add(schema.GroupVersionKind{Group: "x.io", Version: "v1", Kind: "Thing"}, meta.RESTScopeNamespace)
+	served := true
+	r := &rendererImpl{
+		cli:       fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithRESTMapper(apiSwitch{mapper, &served}).Build(),
+		clusterFn: func() (crate.Cluster, error) { return crate.Cluster{VelaVersion: "v1.12.0"}, nil },
+		fetchFn: func(context.Context, api.AddonRequest) (*pkgaddon.InstallPackage, string, error) {
+			return pkg, "fixture", nil
+		},
+	}
+	req := api.AddonRequest{Name: "kit", Version: "1.0.0", SkipVersionValidate: true}
+
+	_, err = r.RenderAddon(context.Background(), req)
+	require.NoError(t, err)
+	served = false
+	_, err = r.RenderAddon(context.Background(), req)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, crate.ErrRequirementNotMet))
+}
+
+// apiSwitch serves its mapper's kinds while *on.
+type apiSwitch struct {
+	meta.RESTMapper
+	on *bool
+}
+
+func (a apiSwitch) RESTMapping(gk schema.GroupKind, versions ...string) (*meta.RESTMapping, error) {
+	if !*a.on {
+		return nil, &meta.NoKindMatchError{GroupKind: gk}
+	}
+	return a.RESTMapper.RESTMapping(gk, versions...)
 }
 
 // The addon component's own workflow is the only writer of its

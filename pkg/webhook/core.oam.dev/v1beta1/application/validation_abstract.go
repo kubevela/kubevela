@@ -45,6 +45,8 @@ func (h *ValidatingHandler) ValidateAbstractTypes(ctx context.Context, app *v1be
 	judge := func(path *field.Path, typ string, component bool) {
 		abstract, err := h.isAbstract(ctx, app, typ, component)
 		switch {
+		case appfile.IsTypeReferenceError(err):
+			errs = append(errs, field.Invalid(path, typ, err.Error()))
 		case err != nil:
 			// The definition could not be read for a reason other than its
 			// absence, so whether it is abstract is unknown. Admitting on an
@@ -103,10 +105,10 @@ func (h *ValidatingHandler) isAbstract(ctx context.Context, app *v1beta1.Applica
 	if err != nil {
 		// A type that names no definition resolves without error and fails
 		// elsewhere with a message that says so. An error here is a failed read,
-		// a wrong crate reference or a spelling that will not parse; admitting on
-		// it is how a transient error becomes a way past the check, and the
-		// type-resolution check that would otherwise report these runs only behind
-		// the ValidateDefinitionPermissions gate.
+		// or a wrong crate reference or a spelling that will not parse, reported
+		// as it stands. Admitting on it is how a transient error becomes a way
+		// past the check, and the type-resolution check that would otherwise
+		// report these runs only behind the ValidateDefinitionPermissions gate.
 		return false, err
 	}
 

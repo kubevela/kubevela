@@ -27,7 +27,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -38,7 +37,6 @@ import (
 	"github.com/oam-dev/kubevela/pkg/addon/service/api"
 	"github.com/oam-dev/kubevela/pkg/crate"
 	cratesvc "github.com/oam-dev/kubevela/pkg/crate/service"
-	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 )
@@ -120,14 +118,6 @@ func ownedCratePolicies(app map[string]interface{}, componentName string) map[st
 }
 
 var _ = Describe("inline crate placement", func() {
-	BeforeEach(func() {
-		prev := utilfeature.DefaultMutableFeatureGate.Enabled(features.EnableCrateComponent)
-		Expect(utilfeature.DefaultMutableFeatureGate.SetFromMap(map[string]bool{string(features.EnableCrateComponent): true})).To(Succeed())
-		DeferCleanup(func() {
-			Expect(utilfeature.DefaultMutableFeatureGate.SetFromMap(map[string]bool{string(features.EnableCrateComponent): prev})).To(Succeed())
-		})
-	})
-
 	It("sends the runtime objects to the clusters of the addon's placement", func() {
 		app := renderInlineAddon(&v1alpha1.Placement{Clusters: []string{"spoke-1"}})
 		policies := ownedCratePolicies(app, "edge-kit")

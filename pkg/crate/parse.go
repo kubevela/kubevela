@@ -76,6 +76,11 @@ func ParseCrate(fsys fs.FS) (*Crate, error) {
 		return nil, fmt.Errorf("parse crate: %w", err)
 	}
 
+	reqs, err := readRequirements(fsys, "_crate.cue")
+	if err != nil {
+		return nil, fmt.Errorf("parse crate: %w", err)
+	}
+
 	var warnings []string
 	auxiliary, err := readAuxiliaryDir(fsys, "auxiliary", &warnings)
 	if err != nil {
@@ -108,7 +113,7 @@ func ParseCrate(fsys fs.FS) (*Crate, error) {
 
 	return &Crate{
 		Name: name, Version: version, Placement: place, Warnings: warnings, Auxiliary: auxiliary, Lines: lines,
-		Parameters: params, Condition: crateCond, Disabled: !crateEnabled,
+		Parameters: params, Condition: crateCond, Disabled: !crateEnabled, Requirements: reqs,
 	}, nil
 }
 
@@ -139,6 +144,11 @@ func parseLine(fsys fs.FS, dir string, scope condition.Scope, warnings *[]string
 	place, err := readPlacementDefault(fsys, versionPath)
 	if err != nil {
 		return nil, fmt.Errorf("read placement: %w", err)
+	}
+
+	reqs, err := readRequirements(fsys, versionPath)
+	if err != nil {
+		return nil, err
 	}
 
 	auxiliary, err := readAuxiliaryDir(fsys, path.Join(dir, "auxiliary"), warnings)
@@ -191,7 +201,7 @@ func parseLine(fsys fs.FS, dir string, scope condition.Scope, warnings *[]string
 		defs = append(defs, rendered)
 	}
 
-	return &Line{APIVersion: apiVersion, Enabled: enabled, Condition: cond, Placement: place, Auxiliary: auxiliary, Definitions: defs}, nil
+	return &Line{APIVersion: apiVersion, Enabled: enabled, Condition: cond, Placement: place, Requirements: reqs, Auxiliary: auxiliary, Definitions: defs}, nil
 }
 
 // renderDefinition compiles a single definition file into its unstructured
