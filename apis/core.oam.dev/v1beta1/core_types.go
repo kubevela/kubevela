@@ -290,6 +290,10 @@ func (td *TraitDefinition) GetCondition(conditionType condition.ConditionType) c
 // legacy, non-crate definition.
 func (td *TraitDefinition) GetCrate() string { return td.Spec.Crate }
 
+// GetCrateAPIVersion returns the API line this definition belongs to, or ""
+// for a legacy, non-crate definition.
+func (td *TraitDefinition) GetCrateAPIVersion() string { return td.Spec.APIVersion }
+
 // +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 

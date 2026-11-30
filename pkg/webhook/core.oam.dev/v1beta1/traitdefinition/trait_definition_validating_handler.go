@@ -215,7 +215,7 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 		}
 
 		// Validate identity fields: crate and apiVersion are set together or not at all.
-		if resp, denied := webhookutils.DenyOnInvalidIdentity(logger, "TraitDefinition", obj.Spec.Crate, obj.Spec.APIVersion, req.UID); denied {
+		if resp, denied := webhookutils.DenyOnInvalidIdentity(logger, "TraitDefinition", obj, obj.Spec.Crate, obj.Spec.APIVersion, req.UID); denied {
 			return resp
 		}
 

@@ -140,6 +140,10 @@ type PolicyDefinition struct {
 // legacy, non-crate definition.
 func (pd *PolicyDefinition) GetCrate() string { return pd.Spec.Crate }
 
+// GetCrateAPIVersion returns the API line this definition belongs to, or ""
+// for a legacy, non-crate definition.
+func (pd *PolicyDefinition) GetCrateAPIVersion() string { return pd.Spec.APIVersion }
+
 // +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 

@@ -19,16 +19,25 @@ limitations under the License.
 // by vela crate publish, the registry fetch, and vela crate deploy.
 package crate
 
+import (
+	"cuelang.org/go/cue"
+
+	"github.com/oam-dev/kubevela/pkg/cue/condition"
+)
+
 // Line is one API line of a crate: its version identity, the auxiliary objects
 // backing it, and its rendered ComponentDefinitions.
 type Line struct {
 	// APIVersion is the API line identifier, e.g. "v1", "v1beta1".
 	APIVersion string
-	// Enabled is the crate author's install switch for this line, read from
-	// v<N>/_version.cue's top-level enabled field. Absent means true: a line
-	// ships installable unless its author opts out. The render service
-	// installs every enabled line and skips the rest.
+	// Enabled says whether this line installs. A literal enabled in
+	// v<N>/_version.cue sets it when parsed, and absent means true. An
+	// expression sets it when Decide runs, together with the installer's
+	// selection. The render service installs every enabled line.
 	Enabled bool
+	// Condition is v<N>/_version.cue's enabled when it is an expression, nil
+	// when it is a literal or absent.
+	Condition *condition.File
 	// Placement is the line default read from the placement field in
 	// v<N>/_version.cue. The value is hub or runtime. Empty means the line
 	// sets no default. An object annotation resource.oam.dev/placement wins
@@ -73,4 +82,31 @@ type Crate struct {
 	Auxiliary []map[string]interface{}
 	// Lines are the crate's API lines, keyed by APIVersion.
 	Lines map[string]Line
+	// Parameters is the schema of _crate.cue's parameter field, nil when the
+	// crate takes none. Its enabled conditions may read only these paths.
+	Parameters *cue.Value
+	// Condition is _crate.cue's enabled when it is an expression. A false
+	// crate-level enabled switches every line off.
+	Condition *condition.File
+	// Disabled is a literal enabled: false in _crate.cue.
+	Disabled bool
+	// decided records that Decide has run.
+	decided bool
+}
+
+// NeedsDecide reports whether the crate has an enabled condition that Decide
+// has not yet evaluated.
+func (c *Crate) NeedsDecide() bool {
+	if c.decided {
+		return false
+	}
+	if c.Condition != nil {
+		return true
+	}
+	for _, l := range c.Lines {
+		if l.Condition != nil {
+			return true
+		}
+	}
+	return false
 }

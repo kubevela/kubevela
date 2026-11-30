@@ -28,10 +28,14 @@ import (
 	"strings"
 
 	"cuelang.org/go/cue"
+	"cuelang.org/go/cue/ast"
 	"cuelang.org/go/cue/cuecontext"
+	"cuelang.org/go/cue/format"
+	"cuelang.org/go/cue/parser"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 
+	"github.com/oam-dev/kubevela/pkg/cue/condition"
 	"github.com/oam-dev/kubevela/pkg/definition"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
@@ -62,6 +66,16 @@ func ParseCrate(fsys fs.FS) (*Crate, error) {
 		return nil, fmt.Errorf("parse crate: read placement: %w", err)
 	}
 
+	params, err := readParameterSchema(fsys, "_crate.cue")
+	if err != nil {
+		return nil, fmt.Errorf("parse crate: %w", err)
+	}
+	scope := conditionScope(params)
+	crateEnabled, crateCond, err := readEnabled(fsys, "_crate.cue", scope)
+	if err != nil {
+		return nil, fmt.Errorf("parse crate: %w", err)
+	}
+
 	var warnings []string
 	auxiliary, err := readAuxiliaryDir(fsys, "auxiliary", &warnings)
 	if err != nil {
@@ -78,7 +92,7 @@ func ParseCrate(fsys fs.FS) (*Crate, error) {
 		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "v") {
 			continue
 		}
-		line, err := parseLine(fsys, entry.Name(), &warnings)
+		line, err := parseLine(fsys, entry.Name(), scope, &warnings)
 		if err != nil {
 			return nil, fmt.Errorf("parse line %s: %w", entry.Name(), err)
 		}
@@ -92,7 +106,10 @@ func ParseCrate(fsys fs.FS) (*Crate, error) {
 		return nil, fmt.Errorf("parse crate: %w", err)
 	}
 
-	return &Crate{Name: name, Version: version, Placement: place, Warnings: warnings, Auxiliary: auxiliary, Lines: lines}, nil
+	return &Crate{
+		Name: name, Version: version, Placement: place, Warnings: warnings, Auxiliary: auxiliary, Lines: lines,
+		Parameters: params, Condition: crateCond, Disabled: !crateEnabled,
+	}, nil
 }
 
 // ParseCrateDir reads a crate from a local directory. It is the
@@ -104,7 +121,7 @@ func ParseCrateDir(dir string) (*Crate, error) {
 
 // parseLine reads one v<N> line directory from fsys: its apiVersion,
 // Composition, and every file under definitions/ in sorted filename order.
-func parseLine(fsys fs.FS, dir string, warnings *[]string) (*Line, error) {
+func parseLine(fsys fs.FS, dir string, scope condition.Scope, warnings *[]string) (*Line, error) {
 	versionPath := path.Join(dir, "_version.cue")
 	apiVersion, err := readCUEStringField(fsys, versionPath, "apiVersion")
 	if err != nil {
@@ -114,7 +131,7 @@ func parseLine(fsys fs.FS, dir string, warnings *[]string) (*Line, error) {
 		return nil, err
 	}
 
-	enabled, err := readCUEBoolField(fsys, versionPath, "enabled", true)
+	enabled, cond, err := readEnabled(fsys, versionPath, scope)
 	if err != nil {
 		return nil, fmt.Errorf("read enabled: %w", err)
 	}
@@ -156,6 +173,9 @@ func parseLine(fsys fs.FS, dir string, warnings *[]string) (*Line, error) {
 		if err != nil {
 			return nil, fmt.Errorf("render definition %s: %w", name, err)
 		}
+		if spec, _ := rendered["spec"].(map[string]interface{}); spec["crate"] != nil || spec["apiVersion"] != nil {
+			return nil, fmt.Errorf("%s sets crate or apiVersion; a crate's definitions take both from _crate.cue and the line", defPath)
+		}
 		if err := validateDefinitionName(rendered, defPath); err != nil {
 			return nil, err
 		}
@@ -171,7 +191,7 @@ func parseLine(fsys fs.FS, dir string, warnings *[]string) (*Line, error) {
 		defs = append(defs, rendered)
 	}
 
-	return &Line{APIVersion: apiVersion, Enabled: enabled, Placement: place, Auxiliary: auxiliary, Definitions: defs}, nil
+	return &Line{APIVersion: apiVersion, Enabled: enabled, Condition: cond, Placement: place, Auxiliary: auxiliary, Definitions: defs}, nil
 }
 
 // renderDefinition compiles a single definition file into its unstructured
@@ -471,20 +491,47 @@ func unmarshalYAML(data []byte) (map[string]interface{}, error) {
 	return obj, nil
 }
 
-// lookupCUEField compiles the small identity CUE file at p in fsys and
-// returns the value at fieldPath along with whether it exists, shared by
-// readCUEStringField and readCUEBoolField.
+// lookupCUEField returns the literal value of the top-level field fieldPath
+// in the CUE file at p, and whether the file sets it. Only the field's own
+// expression is compiled, so the rest of the file may import packages or read
+// parameter and context; the identity fields themselves must be literals.
 func lookupCUEField(fsys fs.FS, p, fieldPath string) (cue.Value, bool, error) {
+	expr, err := topLevelField(fsys, p, fieldPath)
+	if err != nil || expr == nil {
+		return cue.Value{}, false, err
+	}
+	src, err := format.Node(expr)
+	if err != nil {
+		return cue.Value{}, false, fmt.Errorf("%s: %w", p, err)
+	}
+	val := cuecontext.New().CompileBytes(src)
+	if err := val.Err(); err != nil || !val.IsConcrete() {
+		return cue.Value{}, false, fmt.Errorf("field %s in %s must be a literal", fieldPath, p)
+	}
+	return val, true, nil
+}
+
+// topLevelField returns the value expression of the top-level field name in
+// the CUE file at p, nil when the file does not set it.
+func topLevelField(fsys fs.FS, p, name string) (ast.Expr, error) {
 	data, err := fs.ReadFile(fsys, p)
 	if err != nil {
-		return cue.Value{}, false, err
+		return nil, err
 	}
-	val := cuecontext.New().CompileBytes(data)
-	if err := val.Err(); err != nil {
-		return cue.Value{}, false, err
+	f, err := parser.ParseFile(p, data)
+	if err != nil {
+		return nil, err
 	}
-	field := val.LookupPath(cue.ParsePath(fieldPath))
-	return field, field.Exists(), nil
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.Field)
+		if !ok {
+			continue
+		}
+		if label, _, _ := ast.LabelName(fd.Label); label == name {
+			return fd.Value, nil
+		}
+	}
+	return nil, nil
 }
 
 // readPlacementDefault reads the optional placement field. A missing field
@@ -524,16 +571,51 @@ func readCUEStringField(fsys fs.FS, p, fieldPath string) (string, error) {
 	return field.String()
 }
 
-// readCUEBoolField returns the bool value at fieldPath. A missing field
-// yields def, so an optional switch like "enabled" can default without every
-// crate having to declare it.
-func readCUEBoolField(fsys fs.FS, p, fieldPath string, def bool) (bool, error) {
-	field, exists, err := lookupCUEField(fsys, p, fieldPath)
+// readEnabled reads the enabled field of the control file at p. A literal
+// sets the result; an expression is parsed into a condition for Decide, with
+// what it reads checked against scope. Absent means enabled.
+func readEnabled(fsys fs.FS, p string, scope condition.Scope) (bool, *condition.File, error) {
+	expr, err := topLevelField(fsys, p, "enabled")
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	if !exists {
-		return def, nil
+	if expr == nil {
+		return true, nil, nil
 	}
-	return field.Bool()
+	if lit, ok := expr.(*ast.Ident); ok && (lit.Name == "true" || lit.Name == "false") {
+		return lit.Name == "true", nil, nil
+	}
+	if lit, ok := expr.(*ast.BasicLit); ok {
+		if lit.Value == "true" || lit.Value == "false" {
+			return lit.Value == "true", nil, nil
+		}
+		return false, nil, fmt.Errorf("enabled in %s must be a bool or a condition, found %s", p, lit.Value)
+	}
+	data, err := fs.ReadFile(fsys, p)
+	if err != nil {
+		return false, nil, err
+	}
+	cond, err := condition.ParseFile(p, string(data), "enabled", scope)
+	if err != nil {
+		return false, nil, err
+	}
+	return true, cond, nil
+}
+
+// readParameterSchema compiles _crate.cue's parameter field, nil when the
+// crate declares none.
+func readParameterSchema(fsys fs.FS, p string) (*cue.Value, error) {
+	expr, err := topLevelField(fsys, p, "parameter")
+	if err != nil || expr == nil {
+		return nil, err
+	}
+	src, err := format.Node(expr)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	val := cuecontext.New().CompileBytes(src)
+	if err := val.Err(); err != nil {
+		return nil, fmt.Errorf("%s: parameter: %w", p, err)
+	}
+	return &val, nil
 }

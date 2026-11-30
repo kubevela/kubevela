@@ -178,7 +178,7 @@ func (def *Definition) ToCUE() (*cue.Value, string, error) {
 		}
 	}
 	obj := map[string]interface{}{
-		def.GetName(): map[string]interface{}{
+		def.cueKey(): map[string]interface{}{
 			"type":        def.GetType(),
 			"alias":       alias,
 			"description": desc,
@@ -214,7 +214,7 @@ func (def *Definition) ToCUEString() (string, error) {
 	var metadataString string
 	syntax := val.Syntax()
 	if sl, ok := syntax.(*ast.StructLit); ok {
-		field, err := findAndDecodeFieldByLabel(sl, def.GetName())
+		field, err := findAndDecodeFieldByLabel(sl, def.cueKey())
 		if err != nil {
 			return "", err
 		}
@@ -379,6 +379,9 @@ func (def *Definition) FromCUE(val *cue.Value, templateString string) error {
 					return err
 				}
 				for _k, _v := range _annotations {
+					if err := refuseIdentityKey(_k); err != nil {
+						return err
+					}
 					if strings.Contains(_k, "oam.dev") {
 						annotations[_k] = _v
 					} else {
@@ -391,6 +394,9 @@ func (def *Definition) FromCUE(val *cue.Value, templateString string) error {
 					return err
 				}
 				for _k, _v := range _labels {
+					if err := refuseIdentityKey(_k); err != nil {
+						return err
+					}
 					if strings.Contains(_k, "oam.dev") {
 						labels[_k] = _v
 					} else {
@@ -404,6 +410,7 @@ func (def *Definition) FromCUE(val *cue.Value, templateString string) error {
 			}
 		}
 	}
+	stampCrateIdentity(def, spec, labels, annotations)
 	// A SourceDefinition's cache key is generated, not authored: infer it from the
 	// context the template reads and write it into storage.key, recording which
 	// rules were used so the same ones validate it later. Doing this here rather

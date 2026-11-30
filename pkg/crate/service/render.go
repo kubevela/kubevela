@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/crate/service/api"
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/policy/placement"
 )
@@ -40,6 +42,8 @@ type rendererImpl struct {
 	// FetchCrate is built per call, so no Kubernetes client is required at
 	// construction time (init runs before the singletons are populated).
 	fetchFn func(ctx context.Context, registry, crateName, version string) (*crate.Crate, error)
+	// clusterFn is a seam for tests; production reads the hub's version.
+	clusterFn func() (crate.Cluster, error)
 }
 
 // NewRenderer builds the crate render service. It reads the Kubernetes client
@@ -67,11 +71,32 @@ func (r *rendererImpl) RenderCrate(ctx context.Context, req api.CrateRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	app, err := RenderApplication(parsed, req.Namespace, req.Placement)
+	cluster, err := r.cluster()
+	if err != nil {
+		return nil, err
+	}
+	decided, err := crate.Decide(ctx, parsed, crate.Install{
+		Parameters: req.Parameters,
+		Lines:      req.Lines,
+		Namespace:  req.Namespace,
+		Cluster:    cluster,
+	}, velacuex.ConditionCompiler.Get())
+	if err != nil {
+		return nil, err
+	}
+	app, err := RenderApplication(decided, req.Namespace, req.Placement)
 	if err != nil {
 		return nil, err
 	}
 	return &api.CrateResult{Application: app}, nil
+}
+
+// cluster returns the injected cluster (tests) or reads the hub's.
+func (r *rendererImpl) cluster() (crate.Cluster, error) {
+	if r.clusterFn != nil {
+		return r.clusterFn()
+	}
+	return ClusterInfo(singleton.KubeConfig.Get())
 }
 
 // RenderApplication builds the crate's owned Application. It is pure: given a
@@ -103,6 +128,9 @@ func RenderApplication(parsed *crate.Crate, definitionNamespace string, place *v
 	if parsed == nil || parsed.Name == "" {
 		return nil, fmt.Errorf("render crate: crate has no name")
 	}
+	if parsed.NeedsDecide() {
+		return nil, fmt.Errorf("render crate %s: it has enabled conditions; run crate.Decide before rendering it", parsed.Name)
+	}
 	if errs := validation.IsDNS1123Label(parsed.Name); len(errs) > 0 {
 		return nil, fmt.Errorf("render crate: invalid crate name %q: %s", parsed.Name, strings.Join(errs, "; "))
 	}
@@ -110,12 +138,16 @@ func RenderApplication(parsed *crate.Crate, definitionNamespace string, place *v
 		definitionNamespace = types.DefaultKubeVelaNS
 	}
 
+	lines, err := linesRecord(parsed)
+	if err != nil {
+		return nil, err
+	}
 	triggered, err := partitionTriggered(parsed, place)
 	if err != nil {
 		return nil, err
 	}
 	if triggered {
-		return renderPartitioned(parsed, definitionNamespace, place)
+		return renderPartitioned(parsed, definitionNamespace, place, lines)
 	}
 
 	comps := []interface{}{}
@@ -166,6 +198,7 @@ func RenderApplication(parsed *crate.Crate, definitionNamespace string, place *v
 				// so it is always the concrete tag that was actually fetched --
 				// including when the fetch request asked for "latest".
 				types.AnnoDefinitionCrateVersion: parsed.Version,
+				types.AnnoDefinitionCrateLines:   lines,
 			},
 		},
 		"spec": map[string]interface{}{
@@ -173,6 +206,20 @@ func RenderApplication(parsed *crate.Crate, definitionNamespace string, place *v
 			"policies":   []interface{}{crateStateKeepPolicy()},
 		},
 	}, nil
+}
+
+// linesRecord is the AnnoDefinitionCrateLines value: every line and whether
+// it installs. json.Marshal sorts the keys, so the value is stable.
+func linesRecord(parsed *crate.Crate) (string, error) {
+	lines := make(map[string]bool, len(parsed.Lines))
+	for v, l := range parsed.Lines {
+		lines[v] = l.Enabled
+	}
+	b, err := json.Marshal(lines)
+	if err != nil {
+		return "", fmt.Errorf("render crate %s: record its lines: %w", parsed.Name, err)
+	}
+	return string(b), nil
 }
 
 // cratePlacementNames are the policy and workflow step names the crate
@@ -253,7 +300,7 @@ func anyMarked(objs []map[string]interface{}) (bool, error) {
 // always hub, under the same tier name a flat render would have used.
 // dependsOn stays inside one class: a hub tier depends on the hub tier above
 // it, a runtime tier on the runtime tier above it.
-func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Placement) (map[string]interface{}, error) {
+func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Placement, lines string) (map[string]interface{}, error) {
 	comps := []interface{}{}
 	var refs []placement.Component
 
@@ -335,6 +382,7 @@ func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Pl
 			},
 			"annotations": map[string]interface{}{
 				types.AnnoDefinitionCrateVersion: parsed.Version,
+				types.AnnoDefinitionCrateLines:   lines,
 			},
 		},
 		"spec": spec,

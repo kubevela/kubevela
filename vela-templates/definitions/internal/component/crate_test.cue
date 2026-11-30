@@ -140,3 +140,32 @@ _rendered: $returns: application: {
 	mocks: "vela/crate": "#Render": _rendered
 	expect: error: =~"namespace is no longer accepted"
 }
+
+"the crate's parameters and line selection pass through": test.#ComponentRender & {
+	definition: "crate"
+	context: {
+		name:      "crossplane"
+		namespace: "team-a"
+	}
+	parameter: {
+		parameters: major: 2
+		lines: v1:         false
+	}
+	mocks: "vela/crate": "#Render": _rendered
+	expect: calls: "vela/crate": "#Render": [{$params: {
+		parameters: major: 2
+		lines: v1:         false
+		...
+	}}]
+}
+
+"a line selection must be true or false": test.#ComponentRender & {
+	definition: "crate"
+	context: {
+		name:      "crossplane"
+		namespace: "team-a"
+	}
+	parameter: lines: v1: "off"
+	mocks: "vela/crate": "#Render": _rendered
+	expect: error: =~"lines.v1"
+}

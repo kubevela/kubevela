@@ -206,7 +206,7 @@ func TestReadInlineCratesDirDoesNotMisreadCratesImportsFile(t *testing.T) {
 }
 
 func TestRenderInlineCrateComponentsNoInlineCratesIsEmpty(t *testing.T) {
-	comps, err := RenderInlineCrateComponents(&InstallPackage{}, nil, nil, "", nil)
+	comps, err := RenderInlineCrateComponents(&InstallPackage{}, nil, nil, "", nil, nil)
 	require.NoError(t, err)
 	assert.Empty(t, comps)
 }
@@ -220,7 +220,7 @@ func TestRenderInlineCrateComponentsRefusesWhenGateOff(t *testing.T) {
 	pkg := &InstallPackage{Meta: Meta{Name: "example"}}
 	require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))
 
-	_, err := RenderInlineCrateComponents(pkg, nil, nil, "", nil)
+	_, err := RenderInlineCrateComponents(pkg, nil, nil, "", nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "EnableCrateComponent")
 }
@@ -231,7 +231,7 @@ func TestRenderInlineCrateComponentsEmitsK8sObjectsComponent(t *testing.T) {
 	pkg := &InstallPackage{Meta: Meta{Name: "example"}}
 	require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))
 
-	comps, err := RenderInlineCrateComponents(pkg, nil, []string{"example-resources"}, "", nil)
+	comps, err := RenderInlineCrateComponents(pkg, nil, []string{"example-resources"}, "", nil, nil)
 	require.NoError(t, err)
 	require.Len(t, comps, 1)
 
@@ -289,7 +289,7 @@ func TestRenderInlineCrateComponentsOrdersAfterResources(t *testing.T) {
 	pkg := &InstallPackage{Meta: Meta{Name: "example"}}
 	require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))
 
-	comps, err := RenderInlineCrateComponents(pkg, nil, []string{"example-resources", "example-config"}, "", nil)
+	comps, err := RenderInlineCrateComponents(pkg, nil, []string{"example-resources", "example-config"}, "", nil, nil)
 	require.NoError(t, err)
 	require.Len(t, comps, 1)
 	assert.Equal(t, []string{"example-resources", "example-config"}, comps[0].DependsOn)
@@ -304,7 +304,7 @@ func TestRenderInlineCrateComponentsErrorsOnCollisionWithImport(t *testing.T) {
 	}
 	require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))
 
-	_, err := RenderInlineCrateComponents(pkg, nil, nil, "", nil)
+	_, err := RenderInlineCrateComponents(pkg, nil, nil, "", nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `"aws-s3"`)
 	assert.Contains(t, err.Error(), "crates/_imports.cue")
@@ -324,7 +324,7 @@ func TestRenderInlineCrateComponentsErrorsOnCollisionWithHandWrittenComponent(t 
 			Properties: &runtime.RawExtension{Raw: []byte(`{"crate":"aws-s3"}`)},
 		},
 	}
-	_, err := RenderInlineCrateComponents(pkg, existing, nil, "", nil)
+	_, err := RenderInlineCrateComponents(pkg, existing, nil, "", nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `"aws-s3"`)
 }
@@ -343,7 +343,7 @@ func TestMixedAddonRendersBothInlineAndImportedCrates(t *testing.T) {
 	require.Len(t, importComps, 1)
 	assert.Equal(t, "aws-efs", importComps[0].Name)
 
-	inlineComps, err := RenderInlineCrateComponents(pkg, nil, nil, "", nil)
+	inlineComps, err := RenderInlineCrateComponents(pkg, nil, nil, "", nil, nil)
 	require.NoError(t, err)
 	require.Len(t, inlineComps, 1)
 	assert.Equal(t, "aws-s3", inlineComps[0].Name)

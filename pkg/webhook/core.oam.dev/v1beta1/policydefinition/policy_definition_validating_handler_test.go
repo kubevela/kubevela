@@ -26,6 +26,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/utils/kubeconfig"
 
 	"github.com/kubevela/pkg/util/singleton"
@@ -405,6 +406,12 @@ func TestHandleValidatesIdentityFields(t *testing.T) {
 				Schematic: &common.Schematic{CUE: &common.CUE{Template: "output: {}"}},
 				Crate:     crate, APIVersion: apiVersion,
 			},
+		}
+		if def.Spec.Crate != "" && def.Spec.APIVersion != "" {
+			short := def.Name
+			def.Name = naming.DefinitionName(def.Spec.Crate, def.Spec.APIVersion, short)
+			def.Labels = naming.IdentityLabels(def.Spec.Crate, def.Spec.APIVersion, short)
+			def.Annotations = map[string]string{naming.AnnoFullNameKey: naming.FullName(def.Spec.Crate, def.Spec.APIVersion, short)}
 		}
 		raw, err := json.Marshal(def)
 		require.NoError(t, err)

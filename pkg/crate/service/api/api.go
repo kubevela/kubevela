@@ -46,6 +46,12 @@ type CrateRequest struct {
 	// objects land. Nil means the installer did not ask. A runtime marker on the
 	// crate can still partition the render on its own.
 	Placement *v1alpha1.Placement
+	// Parameters are values for the crate's own parameters, read by its
+	// enabled conditions.
+	Parameters map[string]interface{}
+	// Lines narrows which API lines install: false switches a line off, true
+	// leaves it to the crate. A line not named is left to the crate.
+	Lines map[string]bool
 }
 
 // CrateResult is the rendered output: the crate's owned Application as a

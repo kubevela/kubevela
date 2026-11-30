@@ -38,9 +38,10 @@ const (
 	// published artifact, comma-separated and sorted.
 	AnnotationLines = "crates.oam.dev/lines"
 
-	// AnnotationEnabledLines is the OCI annotation recording the subset of
-	// lines their author left enabled, which is what the render service
-	// installs. It is absent when no line is enabled.
+	// AnnotationEnabledLines is the OCI annotation recording the lines not
+	// switched off by a literal enabled: false. A line whose enabled is a
+	// condition is listed, since only an install can decide it. It is absent
+	// when every line is switched off.
 	AnnotationEnabledLines = "crates.oam.dev/enabled-lines"
 
 	// chartTypeLibrary marks the artifact a Helm library chart so nobody can

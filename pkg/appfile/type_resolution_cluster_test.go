@@ -70,6 +70,33 @@ func definitionOf(capType types.CapType, ns, name string, labels map[string]stri
 	}
 }
 
+// crateDefinitionOf returns a definition carrying the full identity the crate
+// render service stamps. Kinds without spec.crate get only the labels and
+// annotation.
+func crateDefinitionOf(capType types.CapType, ns, crate, apiVersion, name string) client.Object {
+	obj := definitionOf(capType, ns, naming.DefinitionName(crate, apiVersion, name), naming.IdentityLabels(crate, apiVersion, name))
+	obj.SetAnnotations(map[string]string{naming.AnnoFullNameKey: naming.FullName(crate, apiVersion, name)})
+	switch d := obj.(type) {
+	case *v1beta1.ComponentDefinition:
+		d.Spec.Crate, d.Spec.APIVersion = crate, apiVersion
+	case *v1beta1.TraitDefinition:
+		d.Spec.Crate, d.Spec.APIVersion = crate, apiVersion
+	case *v1beta1.PolicyDefinition:
+		d.Spec.Crate, d.Spec.APIVersion = crate, apiVersion
+	case *v1beta1.WorkflowStepDefinition:
+		d.Spec.Crate, d.Spec.APIVersion = crate, apiVersion
+	}
+	return obj
+}
+
+// The identity keys in pkg/crate/naming restate apis/types; they must agree.
+func TestNamingKeysMatchTheAPITypes(t *testing.T) {
+	assert.Equal(t, types.LabelDefinitionCrate, naming.LabelCrateKey)
+	assert.Equal(t, types.LabelDefinitionCrateAPIVersion, naming.LabelAPIVersionKey)
+	assert.Equal(t, types.LabelDefinitionName, naming.LabelNameKey)
+	assert.Equal(t, types.AnnoDefinitionCrateFullName, naming.AnnoFullNameKey)
+}
+
 func resolutionClient(t *testing.T, objs ...client.Object) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -85,8 +112,7 @@ func appCtx() context.Context {
 type faultyReader struct {
 	client.Reader
 	getErr error
-	// listErr is consulted per List call with its options, so a test can fail
-	// only the namespaced listings or only the cluster-wide one.
+	// listErr is consulted per List call with its options.
 	listErr func(opts []client.ListOption) error
 }
 
@@ -106,15 +132,6 @@ func (f faultyReader) List(ctx context.Context, list client.ObjectList, opts ...
 	return f.Reader.List(ctx, list, opts...)
 }
 
-func isNamespaced(opts []client.ListOption) bool {
-	for _, o := range opts {
-		if _, ok := o.(client.InNamespace); ok {
-			return true
-		}
-	}
-	return false
-}
-
 func TestParseTypeRef_Form3InvalidAPIVersion(t *testing.T) {
 	_, _, _, _, err := parseTypeRef("s3/latest/bucket")
 	require.Error(t, err)
@@ -127,11 +144,54 @@ func TestResolveCrateTypeRejectsAnUnparsableReference(t *testing.T) {
 	assert.Contains(t, err.Error(), "3 segments")
 }
 
-func TestResolveCrateTypeForm3IsPureStringMath(t *testing.T) {
-	// No definition exists; Form 3 does not look.
-	got, err := ResolveCrateType(appCtx(), resolutionClient(t), "s3/v1/bucket", types.TypeComponentDefinition)
-	require.NoError(t, err)
-	assert.Equal(t, naming.DefinitionName("s3", "v1", "bucket"), got)
+func TestResolveCrateTypeForm3(t *testing.T) {
+	capType := types.TypeComponentDefinition
+
+	t.Run("an absent definition gives the derived name for the caller to report", func(t *testing.T) {
+		got, err := ResolveCrateType(appCtx(), resolutionClient(t), "s3/v1/bucket", capType)
+		require.NoError(t, err)
+		assert.Equal(t, naming.DefinitionName("s3", "v1", "bucket"), got)
+	})
+
+	t.Run("a fully stamped definition resolves", func(t *testing.T) {
+		cli := resolutionClient(t, crateDefinitionOf(capType, oam.SystemDefinitionNamespace, "s3", "v1", "bucket"))
+		got, err := ResolveCrateType(appCtx(), cli, "s3/v1/bucket", capType)
+		require.NoError(t, err)
+		assert.Equal(t, "s3-v1-bucket", got)
+	})
+
+	t.Run("a legacy definition at the derived name is refused", func(t *testing.T) {
+		cli := resolutionClient(t, definitionOf(capType, oam.SystemDefinitionNamespace, "s3-v1-bucket", nil))
+		_, err := ResolveCrateType(appCtx(), cli, "s3/v1/bucket", capType)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `definition "s3-v1-bucket" is not in a crate`)
+	})
+
+	t.Run("a hyphen clash names the crate the definition belongs to", func(t *testing.T) {
+		// a/v1/b-v1-c and a-v1-b/v1/c both derive a-v1-b-v1-c.
+		cli := resolutionClient(t, crateDefinitionOf(capType, appNS, "a-v1-b", "v1", "c"))
+		got, err := ResolveCrateType(appCtx(), cli, "a-v1-b/v1/c", capType)
+		require.NoError(t, err)
+		assert.Equal(t, "a-v1-b-v1-c", got)
+
+		_, err = ResolveCrateType(appCtx(), cli, "a/v1/b-v1-c", capType)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `type "a/v1/b-v1-c" names definition "a-v1-b-v1-c", which is a-v1-b/v1/c`)
+	})
+
+	t.Run("an incomplete stamp is refused", func(t *testing.T) {
+		def := crateDefinitionOf(capType, appNS, "s3", "v1", "bucket")
+		def.SetAnnotations(nil)
+		_, err := ResolveCrateType(appCtx(), resolutionClient(t, def), "s3/v1/bucket", capType)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "crate-full-name is missing")
+	})
+
+	t.Run("a failed get is reported", func(t *testing.T) {
+		boom := errors.New("apiserver unavailable")
+		_, err := ResolveCrateType(appCtx(), faultyReader{Reader: resolutionClient(t), getErr: boom}, "s3/v1/bucket", capType)
+		assert.ErrorIs(t, err, boom)
+	})
 }
 
 func TestResolveCrateTypeRejectsTwoSegmentReferencesEverywhere(t *testing.T) {
@@ -155,75 +215,79 @@ func TestResolveCrateTypeForm1(t *testing.T) {
 	t.Run("a legacy definition wins and is returned unchanged", func(t *testing.T) {
 		cli := resolutionClient(t,
 			definitionOf(capType, oam.SystemDefinitionNamespace, "bucket", nil),
-			// A crate also installs a "bucket"; the plain name must keep
-			// meaning what it meant before crates existed.
-			definitionOf(capType, appNS, "s3-v1-bucket", stampedLabels("s3", "v1", "bucket")),
+			crateDefinitionOf(capType, appNS, "s3", "v1", "bucket"),
 		)
 		got, err := ResolveCrateType(appCtx(), cli, "bucket", capType)
 		require.NoError(t, err)
 		assert.Equal(t, "bucket", got)
 	})
 
-	t.Run("exact-name crate-backed definition is rejected", func(t *testing.T) {
+	t.Run("an exact-name crate-backed definition is refused toward Form 3", func(t *testing.T) {
 		crateBacked := &v1beta1.ComponentDefinition{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "bucket",
-				Namespace: oam.SystemDefinitionNamespace,
-			},
-			Spec: v1beta1.ComponentDefinitionSpec{
-				Crate: "s3",
-			},
+			ObjectMeta: metav1.ObjectMeta{Name: "bucket", Namespace: oam.SystemDefinitionNamespace},
+			Spec:       v1beta1.ComponentDefinitionSpec{Crate: "s3", APIVersion: "v1"},
 		}
-		cli := resolutionClient(t, crateBacked)
-		_, err := ResolveCrateType(appCtx(), cli, "bucket", capType)
+		_, err := ResolveCrateType(appCtx(), resolutionClient(t, crateBacked), "bucket", capType)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `crate-backed definition`)
 		assert.Contains(t, err.Error(), `use {crate}/{apiVersion}/{name} (Form 3)`)
 	})
 
-	t.Run("a unique crate-label match is rejected the same way an exact-name match is", func(t *testing.T) {
-		cli := resolutionClient(t, definitionOf(capType, appNS, "s3-v1-bucket", stampedLabels("s3", "v1", "bucket")))
+	t.Run("a crate-backed definition of that short name is named in the error, not resolved", func(t *testing.T) {
+		cli := resolutionClient(t, crateDefinitionOf(capType, appNS, "s3", "v1", "bucket"))
 		_, err := ResolveCrateType(appCtx(), cli, "bucket", capType)
-		require.Error(t, err, "a unique crate-backed hit must not be silently accepted")
-		assert.Contains(t, err.Error(), `crate-backed definition "s3-v1-bucket"`)
-		assert.Contains(t, err.Error(), `use {crate}/{apiVersion}/{name} (Form 3)`)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `no definition named "bucket"; crate-backed definitions of that name: s3/v1/bucket`)
+		assert.Contains(t, err.Error(), "use {crate}/{apiVersion}/{name} (Form 3)")
 	})
 
-	t.Run("a unique match carrying only the name label, not the crate label, is not crate-backed and resolves normally", func(t *testing.T) {
+	t.Run("every crate offering the short name is listed", func(t *testing.T) {
+		cli := resolutionClient(t,
+			crateDefinitionOf(capType, appNS, "s3", "v1", "bucket"),
+			crateDefinitionOf(capType, oam.SystemDefinitionNamespace, "gcs", "v1", "bucket"),
+		)
+		_, err := ResolveCrateType(appCtx(), cli, "bucket", capType)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "gcs/v1/bucket, s3/v1/bucket")
+	})
+
+	t.Run("a definition with only the name label never stands in for another name", func(t *testing.T) {
 		cli := resolutionClient(t, definitionOf(capType, appNS, "hand-labeled-bucket", map[string]string{types.LabelDefinitionName: "bucket"}))
 		got, err := ResolveCrateType(appCtx(), cli, "bucket", capType)
-		require.NoError(t, err, "the label search only filters on the name label, so a hit with no crate label is not crate-backed")
-		assert.Equal(t, "hand-labeled-bucket", got)
+		require.NoError(t, err)
+		assert.Equal(t, "bucket", got, "the caller's own lookup reports the not-found")
+	})
+
+	t.Run("namespaces other than the app's and vela-system are not searched", func(t *testing.T) {
+		cli := resolutionClient(t, crateDefinitionOf(capType, "platform-crates", "s3", "v1", "bucket"))
+		got, err := ResolveCrateType(appCtx(), cli, "bucket", capType)
+		require.NoError(t, err)
+		assert.Equal(t, "bucket", got)
+	})
+
+	t.Run("the same crate in both namespaces is listed once", func(t *testing.T) {
+		cli := resolutionClient(t, crateDefinitionOf(capType, oam.SystemDefinitionNamespace, "s3", "v1", "bucket"))
+		_, err := ResolveCrateType(context.Background(), cli, "bucket", capType)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "of that name: s3/v1/bucket;")
 	})
 
 	t.Run("no definition at all returns the name for the caller to report", func(t *testing.T) {
 		got, err := ResolveCrateType(appCtx(), resolutionClient(t), "bucket", capType)
 		require.NoError(t, err)
-		assert.Equal(t, "bucket", got, "the caller's own lookup reports the authoritative not-found")
-	})
-
-	t.Run("ambiguous across crates", func(t *testing.T) {
-		cli := resolutionClient(t,
-			definitionOf(capType, appNS, "s3-v1-bucket", stampedLabels("s3", "v1", "bucket")),
-			definitionOf(capType, appNS, "gcs-v1-bucket", stampedLabels("gcs", "v1", "bucket")),
-		)
-		_, err := ResolveCrateType(appCtx(), cli, "bucket", capType)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), `type "bucket" is ambiguous`)
-		assert.Contains(t, err.Error(), "use {crate}/{apiVersion}/{name} (Form 3)")
+		assert.Equal(t, "bucket", got)
 	})
 
 	t.Run("a failed get other than not-found is reported", func(t *testing.T) {
 		boom := errors.New("apiserver unavailable")
-		cli := faultyReader{Reader: resolutionClient(t), getErr: boom}
-		_, err := ResolveCrateType(appCtx(), cli, "bucket", capType)
+		_, err := ResolveCrateType(appCtx(), faultyReader{Reader: resolutionClient(t), getErr: boom}, "bucket", capType)
 		assert.ErrorIs(t, err, boom)
 	})
 
-	t.Run("a failed label search is not an error", func(t *testing.T) {
+	t.Run("a failed label search only loses the hint", func(t *testing.T) {
 		cli := faultyReader{Reader: resolutionClient(t), listErr: func([]client.ListOption) error { return errors.New("list refused") }}
 		got, err := ResolveCrateType(appCtx(), cli, "bucket", capType)
-		require.NoError(t, err, "a bare name resolved fine before crates existed; the search is best-effort")
+		require.NoError(t, err)
 		assert.Equal(t, "bucket", got)
 	})
 }
@@ -239,7 +303,7 @@ func TestResolveCrateTypeCoversEveryDefinitionKind(t *testing.T) {
 		t.Run(string(capType), func(t *testing.T) {
 			cli := resolutionClient(t,
 				definitionOf(capType, oam.SystemDefinitionNamespace, "legacy", nil),
-				definitionOf(capType, appNS, "kit-v1-thing", stampedLabels("kit", "v1", "thing")),
+				crateDefinitionOf(capType, appNS, "kit", "v1", "thing"),
 			)
 
 			got, err := ResolveCrateType(appCtx(), cli, "legacy", capType)
@@ -247,8 +311,8 @@ func TestResolveCrateTypeCoversEveryDefinitionKind(t *testing.T) {
 			assert.Equal(t, "legacy", got)
 
 			_, err = ResolveCrateType(appCtx(), cli, "thing", capType)
-			require.Error(t, err, "a bare name falling back to a unique crate-label match is still rejected toward Form 3")
-			assert.Contains(t, err.Error(), `crate-backed definition "kit-v1-thing"`)
+			require.Error(t, err, "a bare name is never resolved to a crate-backed definition")
+			assert.Contains(t, err.Error(), "kit/v1/thing")
 
 			require.NoError(t, DefinitionExists(appCtx(), cli, "kit-v1-thing", capType))
 
@@ -257,80 +321,6 @@ func TestResolveCrateTypeCoversEveryDefinitionKind(t *testing.T) {
 			assert.Contains(t, err.Error(), "two-segment references are not supported")
 		})
 	}
-}
-
-func TestListCrateDefinitionsSearchesClusterWideAsALastResort(t *testing.T) {
-	capType := types.TypeComponentDefinition
-	// Installed into an operator-chosen namespace that is neither the app
-	// namespace nor vela-system.
-	cli := resolutionClient(t, definitionOf(capType, "platform-crates", "s3-v1-bucket", stampedLabels("s3", "v1", "bucket")))
-
-	_, err := ResolveCrateType(appCtx(), cli, "bucket", capType)
-	require.Error(t, err, "the cluster-wide listing still finds the crate-backed definition, which is still rejected toward Form 3")
-	assert.Contains(t, err.Error(), `crate-backed definition "s3-v1-bucket"`)
-
-	t.Run("the cluster-wide listing can fail on its own", func(t *testing.T) {
-		boom := errors.New("forbidden at cluster scope")
-		faulty := faultyReader{Reader: cli, listErr: func(opts []client.ListOption) error {
-			if isNamespaced(opts) {
-				return nil
-			}
-			return boom
-		}}
-		got, err := ResolveCrateType(appCtx(), faulty, "bucket", capType)
-		require.NoError(t, err, "form-1 crate label search is best-effort and falls back to the plain lookup on list errors")
-		assert.Equal(t, "bucket", got)
-	})
-
-	t.Run("a namespaced hit skips the cluster-wide listing", func(t *testing.T) {
-		withLocal := resolutionClient(t,
-			definitionOf(capType, appNS, "gcs-v1-bucket", stampedLabels("gcs", "v1", "bucket")),
-			definitionOf(capType, "platform-crates", "s3-v1-bucket", stampedLabels("s3", "v1", "bucket")),
-		)
-		faulty := faultyReader{Reader: withLocal, listErr: func(opts []client.ListOption) error {
-			if isNamespaced(opts) {
-				return nil
-			}
-			return errors.New("must not be called")
-		}}
-		_, err := ResolveCrateType(appCtx(), faulty, "bucket", capType)
-		require.Error(t, err, "the definition in a searched namespace wins without widening the search, and is still rejected toward Form 3")
-		assert.Contains(t, err.Error(), `crate-backed definition "gcs-v1-bucket"`)
-	})
-}
-
-func TestListCrateDefinitionsDeduplicatesTheSystemNamespace(t *testing.T) {
-	capType := types.TypeComponentDefinition
-	cli := resolutionClient(t, definitionOf(capType, oam.SystemDefinitionNamespace, "s3-v1-bucket", stampedLabels("s3", "v1", "bucket")))
-
-	// No app namespace in the context means the app namespace is vela-system
-	// itself; the one definition must be listed once, not reported ambiguous
-	// (and, listed once, is still rejected toward Form 3).
-	_, err := ResolveCrateType(context.Background(), cli, "bucket", capType)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), `crate-backed definition "s3-v1-bucket"`)
-}
-
-func TestResolveUniqueNamesEachCrateOnce(t *testing.T) {
-	matches := []client.Object{
-		definitionOf(types.TypeComponentDefinition, appNS, "s3-v1-bucket", stampedLabels("s3", "v1", "bucket")),
-		definitionOf(types.TypeComponentDefinition, oam.SystemDefinitionNamespace, "s3-v1-bucket", stampedLabels("s3", "v1", "bucket")),
-		// A definition without a crate label is named by itself.
-		definitionOf(types.TypeComponentDefinition, appNS, "hand-made-bucket", map[string]string{types.LabelDefinitionName: "bucket"}),
-	}
-	_, err := resolveUnique("bucket", matches, "pick one")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "definitions from crates [s3, hand-made-bucket] all match; pick one",
-		"the same crate in two namespaces is listed once; an unlabelled definition is listed by name")
-
-	got, err := resolveUnique("bucket", matches[:1], "pick one")
-	require.NoError(t, err)
-	assert.Equal(t, "s3-v1-bucket", got)
-
-	_, err = resolveUnique("bucket", nil, "pick one")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), `no definition found for type "bucket"`)
-	assert.ErrorIs(t, err, ErrNoDefinition)
 }
 
 func TestDefinitionExists(t *testing.T) {

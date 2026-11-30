@@ -155,6 +155,10 @@ func checkCrateNameCollisions(declaredBy map[string][]string) error {
 	return nil
 }
 
+// CrateDecider settles a crate's enabled conditions, as crate.Decide does
+// with the installer's inputs bound.
+type CrateDecider func(*crate.Crate) (*crate.Crate, error)
+
 // RenderInlineCrateComponents builds one type: k8s-objects ApplicationComponent
 // per inline crate bundled in the addon (crates/<name>/_crate.cue), each
 // wrapping the already-rendered owned Application as its single literal
@@ -173,7 +177,11 @@ func checkCrateNameCollisions(declaredBy map[string][]string) error {
 // place is the addon's placement from the type: addon component. Each inline
 // crate's runtime objects go to those clusters, the same as an imported
 // crate that sets no placement of its own. Nil keeps everything on the hub.
-func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []common2.ApplicationComponent, resourceComponentNames []string, namespace string, place *v1alpha1.Placement) ([]common2.ApplicationComponent, error) {
+//
+// decide settles each inline crate's enabled conditions and the addon's line
+// selection before it renders. Nil renders a crate only if it has no
+// conditions.
+func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []common2.ApplicationComponent, resourceComponentNames []string, namespace string, place *v1alpha1.Placement, decide CrateDecider) ([]common2.ApplicationComponent, error) {
 	if len(addon.InlineCrates) == 0 {
 		return nil, nil
 	}
@@ -198,7 +206,15 @@ func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []com
 
 	var comps []common2.ApplicationComponent
 	for _, inlineCrate := range addon.InlineCrates {
-		app, err := craterender.RenderApplication(inlineCrate, namespace, place)
+		toRender := inlineCrate
+		if decide != nil {
+			decided, err := decide(inlineCrate)
+			if err != nil {
+				return nil, fmt.Errorf("decide inline crate %q for addon %q: %w", inlineCrate.Name, addon.Name, err)
+			}
+			toRender = decided
+		}
+		app, err := craterender.RenderApplication(toRender, namespace, place)
 		if err != nil {
 			return nil, fmt.Errorf("render inline crate %q for addon %q: %w", inlineCrate.Name, addon.Name, err)
 		}

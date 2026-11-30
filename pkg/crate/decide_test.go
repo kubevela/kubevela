@@ -1,0 +1,179 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package crate
+
+import (
+	"context"
+	"testing"
+	"testing/fstest"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const lineDef = "apiVersion: core.oam.dev/v1beta1\nkind: ComponentDefinition\nmetadata:\n  name: xrd\n"
+
+// crossplaneFS is a crate with a line per Crossplane major, each deciding
+// from the crate's own parameter and the cluster.
+func crossplaneFS(crateExtra string) fstest.MapFS {
+	return fstest.MapFS{
+		"_crate.cue": {Data: []byte(`crate: "crossplane"
+version: "1.0.0"
+parameter: {
+	major: *2 | 1 | 2
+	strict?: bool
+}
+` + crateExtra)},
+		"v1/_version.cue":         {Data: []byte("apiVersion: \"v1\"\nenabled: parameter.major == 1\n")},
+		"v1/definitions/xrd.yaml": {Data: []byte(lineDef)},
+		"v2/_version.cue": {Data: []byte(`apiVersion: "v2"
+_served: context.cluster.kubernetesVersion.minor >= 30
+enabled: parameter.major == 2 && _served
+`)},
+		"v2/definitions/xrd.yaml": {Data: []byte(lineDef)},
+	}
+}
+
+func cluster(minor int) Cluster {
+	return Cluster{KubernetesVersion: Version{Major: 1, Minor: minor, GitVersion: "v1.x"}, VelaVersion: "v1.12.0"}
+}
+
+func enabledLineNames(c *Crate) []string {
+	var out []string
+	for _, v := range sortedLineNames(c) {
+		if c.Lines[v].Enabled {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func TestDecide(t *testing.T) {
+	ctx := context.Background()
+	cases := map[string]struct {
+		crateExtra string
+		install    Install
+		want       []string
+		wantErr    string
+	}{
+		"parameter defaults apply": {install: Install{Cluster: cluster(31)}, want: []string{"v2"}},
+		"a parameter picks the line": {
+			install: Install{Parameters: map[string]any{"major": 1}, Cluster: cluster(31)}, want: []string{"v1"},
+		},
+		"the cluster can rule a line out": {install: Install{Cluster: cluster(29)}, want: nil},
+		"the installer narrows": {
+			install: Install{Cluster: cluster(31), Lines: map[string]bool{"v2": false}}, want: nil,
+		},
+		"the installer cannot force a line on": {
+			install: Install{Cluster: cluster(31), Lines: map[string]bool{"v1": true}}, want: []string{"v2"},
+		},
+		"a crate-level enabled switches every line": {
+			crateExtra: "enabled: context.cluster.velaVersion != \"v1.12.0\"\n",
+			install:    Install{Cluster: cluster(31)}, want: nil,
+		},
+		"a selection naming no line is refused": {
+			install: Install{Cluster: cluster(31), Lines: map[string]bool{"v3": true}},
+			wantErr: `crate crossplane has no line v3`,
+		},
+		"a parameter outside the schema is refused": {
+			install: Install{Cluster: cluster(31), Parameters: map[string]any{"major": 3}},
+			wantErr: "crate crossplane parameters",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			parsed, err := ParseCrate(crossplaneFS(tc.crateExtra))
+			require.NoError(t, err)
+			decided, err := Decide(ctx, parsed, tc.install, nil)
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, enabledLineNames(decided))
+			assert.False(t, decided.NeedsDecide())
+			assert.True(t, parsed.NeedsDecide(), "the parsed crate, which a fetch cache shares, is left as it was")
+		})
+	}
+}
+
+func TestParseCrateKeepsLiteralEnabledWithoutDecide(t *testing.T) {
+	fsys := crossplaneFS("")
+	fsys["v1/_version.cue"] = &fstest.MapFile{Data: []byte("apiVersion: \"v1\"\nenabled: false\n")}
+	parsed, err := ParseCrate(fsys)
+	require.NoError(t, err)
+	assert.False(t, parsed.Lines["v1"].Enabled)
+	assert.Nil(t, parsed.Lines["v1"].Condition)
+	assert.NotNil(t, parsed.Lines["v2"].Condition, "an expression waits for Decide")
+	assert.True(t, parsed.NeedsDecide())
+}
+
+func TestParseCrateRefusesAConditionReadingAnUndeclaredParameter(t *testing.T) {
+	fsys := crossplaneFS("")
+	fsys["v1/_version.cue"] = &fstest.MapFile{Data: []byte("apiVersion: \"v1\"\nenabled: parameter.majr == 1\n")}
+	_, err := ParseCrate(fsys)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "v1/_version.cue: reads parameter.majr, which the parameters do not declare")
+}
+
+func TestParseCrateRefusesAConditionReadingTheInstaller(t *testing.T) {
+	fsys := crossplaneFS("")
+	fsys["v1/_version.cue"] = &fstest.MapFile{Data: []byte("apiVersion: \"v1\"\nenabled: addon.parameter.version == \"1\"\n")}
+	_, err := ParseCrate(fsys)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "may read only context, parameter, system; found addon")
+}
+
+func TestParseCrateReadsIdentityBesideAnImport(t *testing.T) {
+	fsys := crossplaneFS("")
+	fsys["v2/_version.cue"] = &fstest.MapFile{Data: []byte(`import "vela/kube"
+
+apiVersion: "v2"
+_crd: kube.#Get & {$params: resource: {apiVersion: "apiextensions.k8s.io/v1", kind: "CustomResourceDefinition", metadata: name: "x"}}
+enabled: _crd.$returns != _|_
+`)}
+	parsed, err := ParseCrate(fsys)
+	require.NoError(t, err)
+	assert.Equal(t, "v2", parsed.Lines["v2"].APIVersion)
+
+	_, err = Decide(context.Background(), parsed, Install{Cluster: cluster(31)}, nil)
+	require.Error(t, err, "an import needs a compiler")
+	assert.Contains(t, err.Error(), "no compiler was given")
+}
+
+func TestParseCrateRefusesAnIdentityFieldThatIsNotALiteral(t *testing.T) {
+	fsys := crossplaneFS("")
+	fsys["v1/_version.cue"] = &fstest.MapFile{Data: []byte("apiVersion: context.apiVersion\n")}
+	_, err := ParseCrate(fsys)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "field apiVersion in v1/_version.cue must be a literal")
+}
+
+func TestParseCrateRefusesALineDefinitionWithItsOwnCrateIdentity(t *testing.T) {
+	fsys := crossplaneFS("")
+	fsys["v1/definitions/xrd.cue"] = &fstest.MapFile{Data: []byte(`xrd: {
+	type: "component"
+	attributes: {crate: "other", apiVersion: "v1", workload: type: "autodetects.core.oam.dev"}
+}
+template: output: {}
+`)}
+	delete(fsys, "v1/definitions/xrd.yaml")
+	_, err := ParseCrate(fsys)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "v1/definitions/xrd.cue sets crate or apiVersion; a crate's definitions take both from _crate.cue and the line")
+}

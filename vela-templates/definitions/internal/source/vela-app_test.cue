@@ -73,3 +73,31 @@ _shop: {
 	resources: [_shop]
 	expect: storage: {ttl: "1m", onStaleFailure: "fail", keyInputs: ["namespace"]}
 }
+
+"reports the lines an installed crate decided": test.#SourceExec & {
+	definition: "vela-app"
+	parameter: {name: "crate-crossplane", namespace: "vela-system"}
+	resources: [{
+		apiVersion: "core.oam.dev/v1beta1"
+		kind:       "Application"
+		metadata: {
+			name:      "crate-crossplane"
+			namespace: "vela-system"
+			labels: "definition.oam.dev/crate": "crossplane"
+			annotations: {
+				"definition.oam.dev/crate-version": "1.0.0"
+				"definition.oam.dev/crate-lines":   #"{"v1":false,"v2":true}"#
+			}
+		}
+		spec: components: []
+		status: {status: "running", services: [{name: "crossplane-v2-defs", namespace: "vela-system", healthy: true}]}
+	}]
+	expect: output: crate: {name: "crossplane", version: "1.0.0", lines: {v1: false, v2: true}}
+}
+
+"an Application that is not a crate has no crate": test.#SourceExec & {
+	definition: "vela-app"
+	parameter: name: "shop"
+	resources: [_shop]
+	expect: output: crate?: _|_
+}

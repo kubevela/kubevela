@@ -120,6 +120,30 @@ func TestRenderApplication_StampsResolvedVersionAnnotation(t *testing.T) {
 	require.Equal(t, "1.0.0", annos[types.AnnoDefinitionCrateVersion])
 }
 
+// The owned Application records every line and whether it installed, so the
+// vela-app source and kubectl show what a crate decided.
+func TestRenderApplicationRecordsTheEnabledLines(t *testing.T) {
+	lines := map[string]crate.Line{
+		"v1": {APIVersion: "v1", Enabled: false},
+		"v2": {APIVersion: "v2", Enabled: true},
+	}
+	flat := &crate.Crate{Name: "crossplane", Version: "1.0.0", Lines: lines}
+	partitioned := &crate.Crate{Name: "crossplane", Version: "1.0.0", Lines: lines, Placement: oam.PlacementRuntime}
+	for name, tc := range map[string]struct {
+		parsed *crate.Crate
+		place  *v1alpha1.Placement
+	}{
+		"flat":        {parsed: flat},
+		"partitioned": {parsed: partitioned, place: &v1alpha1.Placement{Clusters: []string{"spoke"}}},
+	} {
+		app, err := RenderApplication(tc.parsed, "", tc.place)
+		require.NoError(t, err, name)
+		require.NoError(t, err)
+		annos := app["metadata"].(map[string]interface{})["annotations"].(map[string]interface{})
+		require.Equal(t, `{"v1":false,"v2":true}`, annos[types.AnnoDefinitionCrateLines], name)
+	}
+}
+
 func TestRenderApplication_DefaultsToVelaSystemWithLabel(t *testing.T) {
 	app, err := RenderApplication(&crate.Crate{Name: "s3"}, "", nil)
 	require.NoError(t, err)

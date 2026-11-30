@@ -45,6 +45,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/crate"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	craterender "github.com/oam-dev/kubevela/pkg/crate/service"
 	"github.com/oam-dev/kubevela/pkg/features"
 )
@@ -763,6 +764,12 @@ func TestHandleValidatesIdentityFields(t *testing.T) {
 			TypeMeta:   metav1.TypeMeta{Kind: "ComponentDefinition", APIVersion: "core.oam.dev/v1beta1"},
 			ObjectMeta: metav1.ObjectMeta{Name: "identity-comp", Namespace: "vela-system"},
 			Spec:       v1beta1.ComponentDefinitionSpec{Workload: common.WorkloadTypeDescriptor{Type: "deployments.apps"}, Crate: crateName, APIVersion: apiVersion},
+		}
+		if def.Spec.Crate != "" && def.Spec.APIVersion != "" {
+			short := def.Name
+			def.Name = naming.DefinitionName(def.Spec.Crate, def.Spec.APIVersion, short)
+			def.Labels = naming.IdentityLabels(def.Spec.Crate, def.Spec.APIVersion, short)
+			def.Annotations = map[string]string{naming.AnnoFullNameKey: naming.FullName(def.Spec.Crate, def.Spec.APIVersion, short)}
 		}
 		raw, err := json.Marshal(def)
 		require.NoError(t, err)

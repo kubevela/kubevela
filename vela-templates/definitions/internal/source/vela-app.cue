@@ -1,10 +1,14 @@
-import "vela/kube"
+import (
+	"encoding/json"
+
+	"vela/kube"
+)
 
 "vela-app": {
 	type: "source"
 	annotations: {}
 	labels: {}
-	description: "The status of another KubeVela Application - phase, overall health, workflow state, and per-component status broken down by the cluster each is placed in. Status only; never its spec."
+	description: "The status of another KubeVela Application - phase, overall health, workflow state, and per-component status broken down by the cluster each is placed in; for a crate's Application, the crate version and which of its lines installed. Status only; never its spec."
 }
 
 template: {
@@ -24,6 +28,11 @@ template: {
 		}
 		components: [...string]
 		clusters: [...string]
+		crate?: {
+			name:    string
+			version: string
+			lines: [string]: bool
+		}
 		services: [string]: {
 			healthy: bool
 			clusters: [string]: {
@@ -63,6 +72,8 @@ template: {
 	}
 
 	_status: *_app.$returns.status | {}
+	_labels: *_app.$returns.metadata.labels | {}
+	_annos:  *_app.$returns.metadata.annotations | {}
 	_services: *_status.services | []
 
 	_placed: [for s in _services {
@@ -92,6 +103,16 @@ template: {
 				terminated: *_status.workflow.terminated | false
 				finished:   *_status.workflow.finished | false
 				message:    *_status.workflow.message | ""
+			}
+		}
+		if _labels["definition.oam.dev/crate"] != _|_ {
+			crate: {
+				name:    _labels["definition.oam.dev/crate"]
+				version: *_annos["definition.oam.dev/crate-version"] | ""
+				lines: [
+					if _annos["definition.oam.dev/crate-lines"] != _|_ {json.Unmarshal(_annos["definition.oam.dev/crate-lines"])},
+					{},
+				][0]
 			}
 		}
 		components: _names

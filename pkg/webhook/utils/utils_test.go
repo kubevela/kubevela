@@ -38,6 +38,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/controller/core.oam.dev/v1beta1/core"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/logging"
 )
 
@@ -561,18 +562,30 @@ output: kube.#Read & {
 	})
 }
 
+func stampedMeta(crate, apiVersion, name string) metav1.ObjectMeta {
+	return metav1.ObjectMeta{
+		Name:        naming.DefinitionName(crate, apiVersion, name),
+		Labels:      naming.IdentityLabels(crate, apiVersion, name),
+		Annotations: map[string]string{naming.AnnoFullNameKey: naming.FullName(crate, apiVersion, name)},
+	}
+}
+
 func TestValidateDefinitionIdentity(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {
+		meta       metav1.ObjectMeta
 		crate      string
 		apiVersion string
 		wantErr    string
 	}{
-		"bothSet":         {crate: "s3", apiVersion: "v1"},
-		"bothEmpty":       {},
-		"crateOnly":       {crate: "s3", wantErr: "spec.crate is set but spec.apiVersion is empty"},
-		"apiVersionOnly":  {apiVersion: "v1", wantErr: "spec.apiVersion is set but spec.crate is empty"},
-		"prereleaseValid": {crate: "s3", apiVersion: "v1beta2"},
+		"fully stamped": {meta: stampedMeta("s3", "v1", "bucket"), crate: "s3", apiVersion: "v1"},
+		"legacy":        {meta: metav1.ObjectMeta{Name: "bucket"}},
+		"legacy with only the name label": {
+			meta: metav1.ObjectMeta{Name: "my-bucket", Labels: map[string]string{naming.LabelNameKey: "bucket"}},
+		},
+		"crateOnly":       {meta: stampedMeta("s3", "v1", "bucket"), crate: "s3", wantErr: "spec.crate is set but spec.apiVersion is empty"},
+		"apiVersionOnly":  {meta: metav1.ObjectMeta{Name: "bucket"}, apiVersion: "v1", wantErr: "spec.apiVersion is set but spec.crate is empty"},
+		"prereleaseValid": {meta: stampedMeta("s3", "v1beta2", "bucket"), crate: "s3", apiVersion: "v1beta2"},
 		"crateHasUppercase": {
 			crate:      "Widget-Kit",
 			apiVersion: "v1",
@@ -583,11 +596,34 @@ func TestValidateDefinitionIdentity(t *testing.T) {
 			apiVersion: "v1",
 			wantErr:    "spec.crate \"widget kit\" is not a valid DNS-1123 label",
 		},
+		"spec fields without the stamp": {
+			meta: metav1.ObjectMeta{Name: "s3-v1-bucket"}, crate: "s3", apiVersion: "v1",
+			wantErr: "crate-full-name is missing",
+		},
+		"a name the identity does not derive": {
+			meta:  func() metav1.ObjectMeta { m := stampedMeta("s3", "v1", "bucket"); m.Name = "bucket"; return m }(),
+			crate: "s3", apiVersion: "v1",
+			wantErr: `metadata.name "bucket" must be "s3-v1-bucket"`,
+		},
+		"the stamp of another crate": {
+			meta:  stampedMeta("a-v1-b", "v1", "c"),
+			crate: "a", apiVersion: "v1",
+			wantErr: `label definition.oam.dev/crate is "a-v1-b", must be "a"`,
+		},
+		"identity labels on a legacy definition": {
+			meta:    metav1.ObjectMeta{Name: "bucket", Labels: map[string]string{naming.LabelCrateKey: "s3"}},
+			wantErr: "label definition.oam.dev/crate is set but spec.crate is empty",
+		},
+		"full-name annotation on a legacy definition": {
+			meta:    metav1.ObjectMeta{Name: "bucket", Annotations: map[string]string{naming.AnnoFullNameKey: "s3-v1-bucket"}},
+			wantErr: "annotation definition.oam.dev/crate-full-name is set but spec.crate is empty",
+		},
 	}
 	for caseName, cs := range cases {
 		t.Run(caseName, func(t *testing.T) {
 			t.Parallel()
-			err := ValidateDefinitionIdentity(cs.crate, cs.apiVersion)
+			meta := cs.meta
+			err := ValidateDefinitionIdentity(&meta, cs.crate, cs.apiVersion)
 			if cs.wantErr == "" {
 				assert.NoError(t, err)
 				return
@@ -599,15 +635,16 @@ func TestValidateDefinitionIdentity(t *testing.T) {
 
 func TestDenyOnInvalidIdentity(t *testing.T) {
 	logger := logging.New()
+	stamped := stampedMeta("s3", "v1", "bucket")
 
 	t.Run("consistent identity is not denied", func(t *testing.T) {
-		resp, denied := DenyOnInvalidIdentity(logger, "ComponentDefinition", "s3", "v1", types.UID("req-1"))
+		resp, denied := DenyOnInvalidIdentity(logger, "ComponentDefinition", &stamped, "s3", "v1", types.UID("req-1"))
 		assert.False(t, denied)
 		assert.Equal(t, admission.Response{}, resp)
 	})
 
 	t.Run("inconsistent identity is denied, naming the kind and the requestUID", func(t *testing.T) {
-		resp, denied := DenyOnInvalidIdentity(logger, "ComponentDefinition", "s3", "", types.UID("req-2"))
+		resp, denied := DenyOnInvalidIdentity(logger, "ComponentDefinition", &stamped, "s3", "", types.UID("req-2"))
 		assert.True(t, denied)
 		assert.False(t, resp.Allowed)
 		assert.Contains(t, resp.Result.Message, "spec.crate is set but spec.apiVersion is empty")

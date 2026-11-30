@@ -54,6 +54,10 @@ type RenderVars struct {
 	// Placement is the installer's cluster request. Nil means they did not ask.
 	// Objects marked runtime follow it. Unmarked objects stay on the hub.
 	Placement *v1alpha1.Placement `json:"placement,omitempty"`
+	// Parameters are values for the crate's own parameters.
+	Parameters map[string]interface{} `json:"parameters,omitempty"`
+	// Lines narrows which API lines install.
+	Lines map[string]bool `json:"lines,omitempty"`
 }
 
 // ResultVars is the $returns shape.
@@ -92,11 +96,13 @@ func Render(ctx context.Context, params *RenderParams) (*RenderReturns, error) {
 		return nil, fmt.Errorf("crate renderer not initialized")
 	}
 	res, err := r.RenderCrate(ctx, api.CrateRequest{
-		Crate:     p.Crate,
-		Registry:  p.Registry,
-		Namespace: p.Namespace,
-		Version:   p.Version,
-		Placement: p.Placement,
+		Crate:      p.Crate,
+		Registry:   p.Registry,
+		Namespace:  p.Namespace,
+		Version:    p.Version,
+		Placement:  p.Placement,
+		Parameters: p.Parameters,
+		Lines:      p.Lines,
 	})
 	if err != nil {
 		return nil, err

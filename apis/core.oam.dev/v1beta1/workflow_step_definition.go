@@ -97,6 +97,10 @@ type WorkflowStepDefinition struct {
 // legacy, non-crate definition.
 func (wd *WorkflowStepDefinition) GetCrate() string { return wd.Spec.Crate }
 
+// GetCrateAPIVersion returns the API line this definition belongs to, or ""
+// for a legacy, non-crate definition.
+func (wd *WorkflowStepDefinition) GetCrateAPIVersion() string { return wd.Spec.APIVersion }
+
 // +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 

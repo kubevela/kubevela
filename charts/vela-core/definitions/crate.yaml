@@ -53,6 +53,12 @@ spec:
         		if parameter.placement != _|_ {
         			placement: parameter.placement
         		}
+        		if parameter.parameters != _|_ {
+        			parameters: parameter.parameters
+        		}
+        		if parameter.lines != _|_ {
+        			lines: parameter.lines
+        		}
         	}
         }
 
@@ -65,6 +71,10 @@ spec:
         	registry: *"" | string
         	// +usage=Package version, which is the OCI tag that `vela crate publish` writes from the `version` field of `_crate.cue`. Empty selects the highest published semver tag when the workflow of the Application runs. This is not the API line (`v1`, `v2`).
         	version: *"" | string
+        	// +usage=Values for the parameters the crate declares in `_crate.cue`. The crate's `enabled` conditions read them.
+        	parameters?: {...}
+        	// +usage=API lines to install, by apiVersion. `false` leaves a line out. `true` leaves it to the crate, which can still leave it out. A line not named is left to the crate.
+        	lines?: [string]: bool
         	// +usage=Clusters that receive the objects that the crate marks `runtime`. Objects with no mark and definitions stay on the hub. Without `placement`, all objects install on the hub.
         	placement?: {
         		// +usage=Names of the clusters, as `vela cluster list` shows them. `local` is the hub. Do not set it together with `clusterLabelSelector`.

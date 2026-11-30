@@ -46,6 +46,9 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/addon/service/api"
+	"github.com/oam-dev/kubevela/pkg/crate"
+	crateservice "github.com/oam-dev/kubevela/pkg/crate/service"
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/registry/component"
 )
@@ -227,6 +230,22 @@ func NewRenderer() api.Renderer {
 // gate. cmd/core calls this from run(), once the gates are known.
 func Register() { api.SetDefaultRenderer(NewRenderer()) }
 
+// crateDecider settles an inline crate's enabled conditions against the hub.
+// The crate reads only its own parameters, the cluster and the read-only
+// packages, never the addon's parameters.
+func (r *rendererImpl) crateDecider(ctx context.Context, namespace string) pkgaddon.CrateDecider {
+	return func(c *crate.Crate) (*crate.Crate, error) {
+		if !c.NeedsDecide() {
+			return c, nil
+		}
+		cluster, err := crateservice.ClusterInfo(r.restConfig())
+		if err != nil {
+			return nil, err
+		}
+		return crate.Decide(ctx, c, crate.Install{Namespace: namespace, Cluster: cluster}, velacuex.ConditionCompiler.Get())
+	}
+}
+
 // client returns the injected client (tests) or the shared singleton (production).
 func (r *rendererImpl) client() client.Client {
 	if r.cli != nil {
@@ -406,7 +425,7 @@ func (r *rendererImpl) resolveAndRender(ctx context.Context, req api.AddonReques
 	// CueX render runs later), an inline crate renders eagerly, right here,
 	// so req.Namespace -- the addon's own installing namespace -- is already
 	// in hand and can be passed straight through with no annotation needed.
-	inlineCrateComps, err := pkgaddon.RenderInlineCrateComponents(installPkg, existingForInline, dependsOn, req.Namespace, req.Placement)
+	inlineCrateComps, err := pkgaddon.RenderInlineCrateComponents(installPkg, existingForInline, dependsOn, req.Namespace, req.Placement, r.crateDecider(ctx, req.Namespace))
 	if err != nil {
 		return nil, fmt.Errorf("render inline crate components for addon %q: %w", req.Name, err)
 	}

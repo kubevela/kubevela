@@ -152,6 +152,10 @@ func (cd *ComponentDefinition) GetCondition(conditionType condition.ConditionTyp
 // not need a type switch over every kind that carries one.
 func (cd *ComponentDefinition) GetCrate() string { return cd.Spec.Crate }
 
+// GetCrateAPIVersion returns the API line this definition belongs to, or ""
+// for a legacy, non-crate definition.
+func (cd *ComponentDefinition) GetCrateAPIVersion() string { return cd.Spec.APIVersion }
+
 // +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 

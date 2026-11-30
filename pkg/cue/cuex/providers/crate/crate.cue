@@ -14,6 +14,8 @@ package crate
 			clusterLabelSelector?: [string]: string
 			allowEmpty?:           bool
 		}
+		parameters?: {...}
+		lines?: [string]: bool
 	}
 	$returns?: {
 		application: {...}

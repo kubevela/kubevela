@@ -17,14 +17,11 @@ limitations under the License.
 package appfile
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/oam-dev/kubevela/pkg/crate/naming"
 )
 
 // --- parseTypeRef ---
@@ -105,26 +102,4 @@ func TestParseTypeRef_HyphenOnlyName_IsForm1(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, form)
 	assert.Equal(t, "my-component", name)
-}
-
-// --- resolveForm3 (no cluster call) ---
-
-func TestResolveForm3_Simple(t *testing.T) {
-	got := resolveForm3("s3", "v1", "bucket")
-	assert.Equal(t, "s3-v1-bucket", got)
-}
-
-func TestResolveForm3_LongName_Truncated(t *testing.T) {
-	crateName := strings.Repeat("m", 100)
-	av := strings.Repeat("a", 100)
-	name := strings.Repeat("n", 100)
-	got := resolveForm3(crateName, av, name)
-	assert.LessOrEqual(t, len(got), naming.MaxObjectNameLen)
-	assert.Equal(t, '-', rune(got[len(got)-9]))
-}
-
-func TestResolveForm3_SameLongNamesGetDistinctResults(t *testing.T) {
-	a := resolveForm3(strings.Repeat("x", 200), "v1", "alpha")
-	b := resolveForm3(strings.Repeat("x", 200), "v1", "beta")
-	assert.NotEqual(t, a, b)
 }
