@@ -159,14 +159,14 @@ func EnableAddonByLocalDir(ctx context.Context, name string, dir string, cli cli
 	if err != nil {
 		return "", err
 	}
-	h := NewAddonInstaller(ctx, cli, dc, applicator, config, &Registry{Name: LocalAddonRegistryName}, args, nil, nil, opts...)
-	needEnableAddonNames, err := h.checkDependency(pkg)
-	if err != nil {
-		return "", err
+	// Dependencies resolve from the configured registries, as for an addon enabled from a registry.
+	var registries []Registry
+	if len(pkg.Dependencies) > 0 {
+		if registries, err = NewRegistryDataStore(cli).ListRegistries(ctx); err != nil {
+			return "", errors.Wrap(err, "failed to list addon registries for dependencies")
+		}
 	}
-	if len(needEnableAddonNames) > 0 {
-		return "", fmt.Errorf("you must first enable dependencies: %v", needEnableAddonNames)
-	}
+	h := NewAddonInstaller(ctx, cli, dc, applicator, config, &Registry{Name: LocalAddonRegistryName}, args, nil, registries, opts...)
 	return h.enableAddon(ctx, pkg)
 }
 

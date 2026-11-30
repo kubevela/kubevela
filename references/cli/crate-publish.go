@@ -77,7 +77,7 @@ func NewCratePublishCommand(c common.Args, ioStreams cmdutil.IOStreams) *cobra.C
 	cmd := &cobra.Command{
 		Use:   "publish <dir> [oci-ref]",
 		Short: "Publish a crate to an OCI or ECR registry.",
-		Long:  "Validate a crate source tree and publish it as an OCI artifact tagged from its own version. A published version is immutable: change the crate, bump version in _crate.cue, publish again.",
+		Long:  "Validate a crate source tree and publish it as an OCI artifact tagged from its own version. A published version is immutable: change the crate, bump version in _crate.cue, publish again. Test files (*_test.cue, and the crate's top-level tests/ folder) stay with the source.",
 		Example: `  Publish to the configured default registry:
 	vela crate publish ./crates/s3
 

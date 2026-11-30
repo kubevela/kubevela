@@ -112,7 +112,7 @@ func TestConditionalAddonCases(t *testing.T) {
 	suites, err := Load("testdata/addons/kit/kit_test.cue")
 	require.NoError(t, err)
 	require.NoError(t, suites[0].Err)
-	require.Len(t, suites[0].Cases, 11)
+	require.Len(t, suites[0].Cases, 27)
 	for _, c := range suites[0].Cases {
 		require.Empty(t, c.Run(), c.Name)
 	}

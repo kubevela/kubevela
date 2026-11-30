@@ -188,7 +188,7 @@ spec:
 			AppTemplate: withWorkflow(&v1beta1.Workflow{Ref: "my-wf"}),
 			Definitions: []pkgaddon.ElementFile{definition},
 		}
-		r := &rendererImpl{
+		r := &rendererImpl{clusterFn: icHub,
 			cli: fake.NewClientBuilder().Build(),
 			findPackagesFn: func(_ context.Context, _ client.Client, _, _ []string) ([]*pkgaddon.WholeAddonPackage, error) {
 				return []*pkgaddon.WholeAddonPackage{{InstallPackage: pkg, RegistryName: "fixture"}}, nil

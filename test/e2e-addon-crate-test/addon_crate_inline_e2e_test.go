@@ -589,7 +589,9 @@ var _ = Describe("Addons that bundle crates inline", func() {
 			Eventually(func(g Gomega) { crateState(g, "1.1.0", widgetKitTiers) }, installWait, pollInterval).Should(Succeed())
 			waitAppRunning(ctx, testNS, widgetPlatformApp, installWait)
 			waitAppRunning(ctx, systemNS, crateWidgetKit, installWait)
-			Expect(mustGetApp(ctx, systemNS, addonWidgetPlatform).Labels).Should(HaveKeyWithValue(oam.LabelAddonVersion, "1.1.0"))
+			upgraded := mustGetApp(ctx, systemNS, addonWidgetPlatform)
+			Expect(upgraded.Labels).Should(HaveKeyWithValue(oam.LabelAddonVersion, "1.1.0"))
+			Expect(upgraded.Annotations).Should(HaveKeyWithValue(oam.AnnotationAddonPreviousVersion, "1.0.0"), "the addon Application records the version it was upgraded from")
 			Eventually(func() []string { return crateDefinitionNames(ctx, testNS, scope.Text("widget-kit-inline")) }, reconcileWait, pollInterval).Should(ConsistOf(append([]string{scope.Text("widget-kit-inline-v1-gauge")}, widgetKitDefinitions...)))
 			info, err := getConfigMap(ctx, testNS, scope.Text("widget-kit-inline-crate-info"))
 			Expect(err).ShouldNot(HaveOccurred())
@@ -632,6 +634,7 @@ var _ = Describe("Addons that bundle crates inline", func() {
 			setAddonVersion(ctx, widgetPlatformApp, "1.0.0")
 			Eventually(func(g Gomega) { crateState(g, "1.0.0", widgetKitTiers) }, installWait, pollInterval).Should(Succeed())
 			waitAppRunning(ctx, testNS, widgetPlatformApp, installWait)
+			Expect(mustGetApp(ctx, systemNS, addonWidgetPlatform).Annotations).Should(HaveKeyWithValue(oam.AnnotationAddonPreviousVersion, "1.2.0"), "a rollback records the version it came from")
 			Eventually(func() []string { return crateDefinitionNames(ctx, testNS, scope.Text("widget-kit-inline")) }, reconcileWait, pollInterval).Should(ConsistOf(widgetKitDefinitions))
 
 			bumpPublishVersion(ctx, testNS, "v2-consumer-inline", "after-rollback")

@@ -97,6 +97,9 @@ const (
 	// AnnotationAddonPlan records, on an addon's Application, the plan it was
 	// last enabled or upgraded with.
 	AnnotationAddonPlan = "addons.oam.dev/plan"
+	// AnnotationAddonPreviousVersion records, on an addon's Application, the
+	// version its most recent version change came from.
+	AnnotationAddonPreviousVersion = "addons.oam.dev/previous-version"
 	// AnnotationAddonInstalledVersion records, on an addon's Application, the
 	// version its upgrade rules compared when its workflow last succeeded.
 	AnnotationAddonInstalledVersion = "addons.oam.dev/installed-version"

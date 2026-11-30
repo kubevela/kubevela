@@ -94,7 +94,7 @@ func TestRegisterInstallsTheDefaultRenderer(t *testing.T) {
 }
 
 func TestFetchExactVersionDefaultsToRegistryLookup(t *testing.T) {
-	r := &rendererImpl{cli: fakeClientWithRegistry(t)}
+	r := &rendererImpl{clusterFn: icHub, cli: fakeClientWithRegistry(t)}
 	_, err := r.fetchExactVersion(context.Background(), "missing-registry", "example", "1.0.0")
 	require.Error(t, err, "with no fetchExactFn override, the default path must hit the real registry lookup")
 }
@@ -111,13 +111,13 @@ func TestValidateSystemRequirements(t *testing.T) {
 		t.Cleanup(func() { singleton.KubeConfig.Set(nil) })
 		singleton.KubeConfig.Set(nil)
 
-		r := &rendererImpl{cli: fakeClientWithRegistry(t)}
+		r := &rendererImpl{clusterFn: icHub, cli: fakeClientWithRegistry(t)}
 		err := r.validateSystemRequirements(context.Background(), "example", &pkgaddon.InstallPackage{})
 		assert.NoError(t, err)
 	})
 
 	t.Run("passes when the addon declares no system requirements", func(t *testing.T) {
-		r := &rendererImpl{
+		r := &rendererImpl{clusterFn: icHub,
 			cli:    fakeClientWithRegistry(t),
 			config: &rest.Config{Host: "https://example.invalid"},
 		}
@@ -126,7 +126,7 @@ func TestValidateSystemRequirements(t *testing.T) {
 	})
 
 	t.Run("wraps discovery client construction errors", func(t *testing.T) {
-		r := &rendererImpl{
+		r := &rendererImpl{clusterFn: icHub,
 			cli: fakeClientWithRegistry(t),
 			config: &rest.Config{
 				Host:            "https://example.invalid",
@@ -139,7 +139,7 @@ func TestValidateSystemRequirements(t *testing.T) {
 	})
 
 	t.Run("wraps requirement check failures", func(t *testing.T) {
-		r := &rendererImpl{
+		r := &rendererImpl{clusterFn: icHub,
 			cli:    fakeClientWithRegistry(t),
 			config: &rest.Config{Host: "https://example.invalid"},
 		}
@@ -153,7 +153,7 @@ func TestValidateSystemRequirements(t *testing.T) {
 }
 
 func TestAuxComponentsPropagatesRenderErrors(t *testing.T) {
-	r := &rendererImpl{cli: fakeClientWithRegistry(t)}
+	r := &rendererImpl{clusterFn: icHub, cli: fakeClientWithRegistry(t)}
 	installPkg := &pkgaddon.InstallPackage{
 		Definitions: []pkgaddon.ElementFile{{Name: "broken.yaml", Data: "{"}},
 	}
@@ -163,7 +163,7 @@ func TestAuxComponentsPropagatesRenderErrors(t *testing.T) {
 }
 
 func TestRenderAddonNotFound(t *testing.T) {
-	r := &rendererImpl{cli: fakeClientWithRegistry(t)}
+	r := &rendererImpl{clusterFn: icHub, cli: fakeClientWithRegistry(t)}
 	_, err := r.RenderAddon(context.Background(), api.AddonRequest{Name: "does-not-exist"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
@@ -176,14 +176,14 @@ func TestValidateSystemRequirementsNilPasses(t *testing.T) {
 }
 
 func TestRenderAddonSkipVersionValidateStillResolves(t *testing.T) {
-	r := &rendererImpl{cli: fakeClientWithRegistry(t)}
+	r := &rendererImpl{clusterFn: icHub, cli: fakeClientWithRegistry(t)}
 	_, err := r.RenderAddon(context.Background(), api.AddonRequest{Name: "does-not-exist", SkipVersionValidate: true})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
 }
 
 func TestRenderAddonCachesByKey(t *testing.T) {
-	r := &rendererImpl{cli: fakeClientWithRegistry(t)}
+	r := &rendererImpl{clusterFn: icHub, cli: fakeClientWithRegistry(t)}
 	var calls int
 	r.resolveFn = func(_ context.Context, req api.AddonRequest) (*api.AddonResult, error) {
 		calls++
@@ -218,7 +218,7 @@ func TestRenderAddonCachesByKey(t *testing.T) {
 // full registry/render cost. Without it, N concurrent misses race resolveFn
 // N times before any of them observes another's cache write.
 func TestRenderAddonConcurrentMissesResolveOnce(t *testing.T) {
-	r := &rendererImpl{cli: fakeClientWithRegistry(t)}
+	r := &rendererImpl{clusterFn: icHub, cli: fakeClientWithRegistry(t)}
 	var calls int32
 	release := make(chan struct{})
 	r.resolveFn = func(_ context.Context, req api.AddonRequest) (*api.AddonResult, error) {
@@ -262,7 +262,7 @@ func TestRenderAddonConcurrentMissesResolveOnce(t *testing.T) {
 // the leader, so that caller canceling its own context does not fail
 // concurrent callers whose contexts are still valid.
 func TestRenderAddonSurvivesLeaderContextCancellation(t *testing.T) {
-	r := &rendererImpl{cli: fakeClientWithRegistry(t)}
+	r := &rendererImpl{clusterFn: icHub, cli: fakeClientWithRegistry(t)}
 	entered := make(chan struct{})
 	proceed := make(chan struct{})
 	r.resolveFn = func(ctx context.Context, req api.AddonRequest) (*api.AddonResult, error) {
@@ -297,7 +297,7 @@ func TestRenderAddonSurvivesLeaderContextCancellation(t *testing.T) {
 }
 
 func TestRenderAddonDoesNotCacheLatest(t *testing.T) {
-	r := &rendererImpl{cli: fakeClientWithRegistry(t)}
+	r := &rendererImpl{clusterFn: icHub, cli: fakeClientWithRegistry(t)}
 	var calls int
 	r.resolveFn = func(_ context.Context, _ api.AddonRequest) (*api.AddonResult, error) {
 		calls++
@@ -630,7 +630,7 @@ func TestAppendAuxComponentsGroupsAndOmitsEmpty(t *testing.T) {
 // unparameterized addon component carrying a Secret whose only content was an
 // empty JSON object, which the install path would have deleted.
 func TestResolveAndRenderOmitsArgsSecretWithoutProperties(t *testing.T) {
-	r := &rendererImpl{
+	r := &rendererImpl{clusterFn: icHub,
 		cli: fakeClientWithRegistry(t),
 		findPackagesFn: func(_ context.Context, _ client.Client, _, _ []string) ([]*pkgaddon.WholeAddonPackage, error) {
 			return []*pkgaddon.WholeAddonPackage{{
@@ -660,7 +660,7 @@ func TestResolveAndRenderOmitsArgsSecretWithoutProperties(t *testing.T) {
 }
 
 func TestResolveAndRenderFinalizesApplication(t *testing.T) {
-	r := &rendererImpl{
+	r := &rendererImpl{clusterFn: icHub,
 		cli: fakeClientWithRegistry(t),
 		findPackagesFn: func(_ context.Context, _ client.Client, addonNames, registryNames []string) ([]*pkgaddon.WholeAddonPackage, error) {
 			assert.Equal(t, []string{"example"}, addonNames)
@@ -732,7 +732,7 @@ func TestResolveAndRenderFinalizesApplication(t *testing.T) {
 func TestResolveAndRenderRecordsTheInstallingNamespace(t *testing.T) {
 	render := func(t *testing.T, namespace string) map[string]interface{} {
 		t.Helper()
-		r := &rendererImpl{
+		r := &rendererImpl{clusterFn: icHub,
 			cli: fakeClientWithRegistry(t),
 			findPackagesFn: func(_ context.Context, _ client.Client, _, _ []string) ([]*pkgaddon.WholeAddonPackage, error) {
 				return []*pkgaddon.WholeAddonPackage{{
@@ -819,7 +819,7 @@ func TestUnhashablePropertiesBypassTheCache(t *testing.T) {
 	// Two distinct unhashable requests must each get their own render rather than
 	// sharing one cache entry.
 	calls := 0
-	r := &rendererImpl{resolveFn: func(_ context.Context, req api.AddonRequest) (*api.AddonResult, error) {
+	r := &rendererImpl{clusterFn: icHub, resolveFn: func(_ context.Context, req api.AddonRequest) (*api.AddonResult, error) {
 		calls++
 		return &api.AddonResult{ResolvedVersion: req.Version, Registry: fmt.Sprint(calls)}, nil
 	}}
@@ -844,7 +844,7 @@ func TestUnhashablePropertiesBypassTheCache(t *testing.T) {
 func TestResolvePinnedVersionTriesEveryCandidateRegistry(t *testing.T) {
 	t.Run("falls through to the registry that has the version", func(t *testing.T) {
 		var tried []string
-		r := &rendererImpl{
+		r := &rendererImpl{clusterFn: icHub,
 			fetchExactFn: func(_ context.Context, registryName, addonName, version string) (*pkgaddon.InstallPackage, error) {
 				tried = append(tried, registryName)
 				if registryName != "second" {
@@ -863,7 +863,7 @@ func TestResolvePinnedVersionTriesEveryCandidateRegistry(t *testing.T) {
 
 	t.Run("stops at the first registry that serves the pin", func(t *testing.T) {
 		var tried []string
-		r := &rendererImpl{
+		r := &rendererImpl{clusterFn: icHub,
 			fetchExactFn: func(_ context.Context, registryName, addonName, version string) (*pkgaddon.InstallPackage, error) {
 				tried = append(tried, registryName)
 				return &pkgaddon.InstallPackage{Meta: pkgaddon.Meta{Name: addonName, Version: version}}, nil
@@ -877,7 +877,7 @@ func TestResolvePinnedVersionTriesEveryCandidateRegistry(t *testing.T) {
 	})
 
 	t.Run("reports every registry's reason when none has the pin", func(t *testing.T) {
-		r := &rendererImpl{
+		r := &rendererImpl{clusterFn: icHub,
 			fetchExactFn: func(_ context.Context, registryName, _, _ string) (*pkgaddon.InstallPackage, error) {
 				return nil, fmt.Errorf("boom in %s", registryName)
 			},
@@ -895,7 +895,7 @@ func TestResolvePinnedVersionTriesEveryCandidateRegistry(t *testing.T) {
 // be filled in from every configured registry before any lookup is tried.
 func TestResolvePinnedVersionEmptyCandidatesListsRegistries(t *testing.T) {
 	t.Run("fails when no registry is configured", func(t *testing.T) {
-		r := &rendererImpl{cli: fakeClientWithRegistry(t)}
+		r := &rendererImpl{clusterFn: icHub, cli: fakeClientWithRegistry(t)}
 		_, _, err := r.resolvePinnedVersion(context.Background(), "example", "1.0.0", nil, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "no addon registries are configured")
@@ -906,7 +906,7 @@ func TestResolvePinnedVersionEmptyCandidatesListsRegistries(t *testing.T) {
 		require.NoError(t, pkgaddon.NewRegistryDataStore(cli).AddRegistry(context.Background(), pkgaddon.Registry{Name: "discovered"}))
 
 		var tried []string
-		r := &rendererImpl{
+		r := &rendererImpl{clusterFn: icHub,
 			cli: cli,
 			fetchExactFn: func(_ context.Context, registryName, addonName, version string) (*pkgaddon.InstallPackage, error) {
 				tried = append(tried, registryName)
@@ -927,7 +927,7 @@ func TestResolvePinnedVersionEmptyCandidatesListsRegistries(t *testing.T) {
 // not consult the latest-package lookup at all.
 func TestResolveAndRenderPinnedVersionDoesNotNeedLatest(t *testing.T) {
 	latestCalls := 0
-	r := &rendererImpl{
+	r := &rendererImpl{clusterFn: icHub,
 		cli: fakeClientWithRegistry(t),
 		findPackagesFn: func(context.Context, client.Client, []string, []string) ([]*pkgaddon.WholeAddonPackage, error) {
 			latestCalls++
@@ -972,13 +972,13 @@ func TestClientAndRestConfigFallBackToSingleton(t *testing.T) {
 	cfg := &rest.Config{Host: "https://example.invalid"}
 	singleton.KubeConfig.Set(cfg)
 
-	r := &rendererImpl{}
+	r := &rendererImpl{clusterFn: icHub}
 	assert.Same(t, fakeCli, r.client())
 	assert.Same(t, cfg, r.restConfig())
 }
 
 func TestResolveAndRenderAddsCrateComponentForEnabledImport(t *testing.T) {
-	r := &rendererImpl{
+	r := &rendererImpl{clusterFn: icHub,
 		cli: fakeClientWithRegistry(t),
 		findPackagesFn: func(_ context.Context, _ client.Client, _, _ []string) ([]*pkgaddon.WholeAddonPackage, error) {
 			return []*pkgaddon.WholeAddonPackage{{
@@ -1058,7 +1058,7 @@ outputs: crossplaneProvider: {
 		namespace: "vela-system"
 	}
 }`
-	r := &rendererImpl{
+	r := &rendererImpl{clusterFn: icHub,
 		cli: fakeClientWithRegistry(t),
 		findPackagesFn: func(_ context.Context, _ client.Client, _, _ []string) ([]*pkgaddon.WholeAddonPackage, error) {
 			return []*pkgaddon.WholeAddonPackage{{
@@ -1106,7 +1106,7 @@ outputs: crossplaneProvider: {
 }
 
 func TestResolveAndRenderSkipsDisabledImport(t *testing.T) {
-	r := &rendererImpl{
+	r := &rendererImpl{clusterFn: icHub,
 		cli: fakeClientWithRegistry(t),
 		findPackagesFn: func(_ context.Context, _ client.Client, _, _ []string) ([]*pkgaddon.WholeAddonPackage, error) {
 			return []*pkgaddon.WholeAddonPackage{{
@@ -1144,7 +1144,7 @@ func TestResolveAndRenderErrorsWhenAuthorDeclaredCrateComponentCollidesWithImpor
 		Name: "aws-s3",
 		Type: "crate",
 	}
-	r := &rendererImpl{
+	r := &rendererImpl{clusterFn: icHub,
 		cli: fakeClientWithRegistry(t),
 		findPackagesFn: func(_ context.Context, _ client.Client, _, _ []string) ([]*pkgaddon.WholeAddonPackage, error) {
 			return []*pkgaddon.WholeAddonPackage{{
@@ -1171,7 +1171,7 @@ func TestResolveAndRenderErrorsWhenAuthorDeclaredCrateComponentCollidesWithImpor
 }
 
 func TestResolveAndRenderWithoutImportsIsUnchanged(t *testing.T) {
-	r := &rendererImpl{
+	r := &rendererImpl{clusterFn: icHub,
 		cli: fakeClientWithRegistry(t),
 		findPackagesFn: func(_ context.Context, _ client.Client, _, _ []string) ([]*pkgaddon.WholeAddonPackage, error) {
 			return []*pkgaddon.WholeAddonPackage{{

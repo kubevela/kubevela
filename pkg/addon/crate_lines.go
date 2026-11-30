@@ -29,6 +29,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	velatypes "github.com/oam-dev/kubevela/apis/types"
+	velacache "github.com/oam-dev/kubevela/pkg/cache"
 	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -38,12 +39,70 @@ import (
 var definitionKinds = []string{v1beta1.ComponentDefinitionKind, v1beta1.TraitDefinitionKind, v1beta1.PolicyDefinitionKind,
 	v1beta1.WorkflowStepDefinitionKind, "SourceDefinition"}
 
-// KeepCrateLinesInUse records on pkg's plan each crate line, and each member
-// of an inline crate's line, the plan leaves out that stays installed,
-// deprecated, because an Application uses it. The crate Application collects
-// what it no longer renders, so a line or member is kept by rendering it;
-// once nothing uses it, it is left out and collected.
+// CrateUsage reports whether Applications use the installed definitions of
+// a crate's line, or of one member of it when member is set, and the addon
+// version that first deprecated them, empty when none has.
+type CrateUsage func(ctx context.Context, crateName, line, member string) (inUse bool, deprecatedBy string, err error)
+
+// ClusterCrateUsage reads crate usage from the definitions installed on cli's
+// cluster and the Applications using them.
+func ClusterCrateUsage(cli client.Client) CrateUsage {
+	var users map[string][]types.NamespacedName
+	return func(ctx context.Context, crateName, line, member string) (bool, string, error) {
+		defs, err := lineDefinitions(ctx, cli, crateName, line)
+		if err != nil {
+			return false, "", err
+		}
+		if member != "" {
+			defs = slices.DeleteFunc(defs, func(d unstructured.Unstructured) bool { return crateMemberOf(&d, crateName, line) != member })
+		}
+		if len(defs) == 0 {
+			return false, "", nil
+		}
+		if users == nil {
+			if users, err = definitionUsers(ctx, cli); err != nil {
+				return false, "", err
+			}
+		}
+		inUse, by := false, ""
+		for _, d := range defs {
+			inUse = inUse || len(users[d.GetKind()+"/"+d.GetName()]) > 0
+			if first := d.GetAnnotations()[oam.AnnotationAddonDeprecatedBy]; first != "" {
+				by = first
+			}
+		}
+		return inUse, by, nil
+	}
+}
+
+// ReferencedCrateUsage is crate usage given as the references Applications
+// use, written as Applications write them: <crate>/<line>/<name>, with or
+// without a pinned @<revision>. Every referenced line and member counts as
+// installed, and none as deprecated before.
+func ReferencedCrateUsage(refs []string) CrateUsage {
+	return func(_ context.Context, crateName, line, member string) (bool, string, error) {
+		for _, ref := range refs {
+			parts := strings.Split(velacache.BaseTypeName(ref), "/")
+			if len(parts) == 3 && parts[0] == crateName && parts[1] == line && (member == "" || parts[2] == member) {
+				return true, "", nil
+			}
+		}
+		return false, "", nil
+	}
+}
+
+// KeepCrateLinesInUse keeps the crate lines and members Applications on
+// cli's cluster use; see KeepCrateLinesUsed.
 func KeepCrateLinesInUse(ctx context.Context, cli client.Client, pkg *InstallPackage) error {
+	return KeepCrateLinesUsed(ctx, pkg, ClusterCrateUsage(cli))
+}
+
+// KeepCrateLinesUsed records on pkg's plan each crate line, and each member
+// of an inline crate's line, the plan leaves out that stays installed,
+// deprecated, because usage says an Application uses it. The crate
+// Application collects what it no longer renders, so a line or member is
+// kept by rendering it; once nothing uses it, it is left out and collected.
+func KeepCrateLinesUsed(ctx context.Context, pkg *InstallPackage, usage CrateUsage) error {
 	plan := pkg.Plan
 	if plan == nil {
 		return nil
@@ -59,25 +118,12 @@ func KeepCrateLinesInUse(ctx context.Context, cli client.Client, pkg *InstallPac
 			names = append(names, imp.Crate)
 		}
 	}
-	var users map[string][]types.NamespacedName
-	used := func(defs []unstructured.Unstructured) (bool, string, error) {
-		if len(defs) == 0 {
-			return false, "", nil
+	used := func(name, line, member string) (bool, string, error) {
+		inUse, by, err := usage(ctx, name, line, member)
+		if by == "" {
+			by = pkg.Name + "@" + pkg.Version
 		}
-		if users == nil {
-			var err error
-			if users, err = definitionUsers(ctx, cli); err != nil {
-				return false, "", err
-			}
-		}
-		by, inUse := pkg.Name+"@"+pkg.Version, false
-		for _, d := range defs {
-			inUse = inUse || len(users[d.GetKind()+"/"+d.GetName()]) > 0
-			if first := d.GetAnnotations()[oam.AnnotationAddonDeprecatedBy]; first != "" {
-				by = first
-			}
-		}
-		return inUse, by, nil
+		return inUse, by, err
 	}
 	keep := func(name string, set func(*CratePlan)) {
 		if plan.Crates == nil {
@@ -97,11 +143,7 @@ func KeepCrateLinesInUse(ctx context.Context, cli client.Client, pkg *InstallPac
 			if lines[line] {
 				continue
 			}
-			defs, err := lineDefinitions(ctx, cli, name, line)
-			if err != nil {
-				return err
-			}
-			inUse, by, err := used(defs)
+			inUse, by, err := used(name, line, "")
 			if err != nil {
 				return err
 			}
@@ -121,12 +163,7 @@ func KeepCrateLinesInUse(ctx context.Context, cli client.Client, pkg *InstallPac
 					continue
 				}
 			}
-			defs, err := lineDefinitions(ctx, cli, name, line)
-			if err != nil {
-				return err
-			}
-			defs = slices.DeleteFunc(defs, func(d unstructured.Unstructured) bool { return crateMemberOf(&d, name, line) != member })
-			inUse, by, err := used(defs)
+			inUse, by, err := used(name, line, member)
 			if err != nil {
 				return err
 			}

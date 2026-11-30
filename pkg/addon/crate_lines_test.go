@@ -383,3 +383,31 @@ func TestCLIUpgradePlanListsKeptCrateDefinitions(t *testing.T) {
 	assert.Contains(t, out, "name: aws-s3-v1-queue")
 	assert.Contains(t, out, oam.AnnotationAddonDeprecatedBy+": storage@2.0.0")
 }
+
+// References as Applications write them decide what is kept exactly as the
+// cluster's Applications do.
+func TestKeepCrateLinesUsedByReferences(t *testing.T) {
+	ctx := context.Background()
+
+	pkg := inlineTwoLinePackage(t)
+	require.NoError(t, KeepCrateLinesUsed(ctx, pkg, ReferencedCrateUsage([]string{"aws-s3/v1/bucket"})))
+	assert.Equal(t, map[string]string{"v1": "storage@2.0.0"}, pkg.Plan.Crates["aws-s3"].Deprecated)
+
+	pkg = inlineTwoLinePackage(t)
+	require.NoError(t, KeepCrateLinesUsed(ctx, pkg, ReferencedCrateUsage([]string{"aws-s3/v2/bucket", "other/v1/bucket"})))
+	assert.Empty(t, pkg.Plan.Crates["aws-s3"].Deprecated, "nothing uses the line left out")
+
+	pkg = inlineTwoMemberPackage(t)
+	require.NoError(t, KeepCrateLinesUsed(ctx, pkg, ReferencedCrateUsage([]string{"aws-s3/v1/queue@v2"})))
+	assert.Equal(t, map[string]string{"v1/queue": "storage@2.0.0"}, pkg.Plan.Crates["aws-s3"].DeprecatedDefinitions, "a pinned reference uses the member")
+
+	pkg = inlineTwoMemberPackage(t)
+	require.NoError(t, KeepCrateLinesUsed(ctx, pkg, ReferencedCrateUsage([]string{"aws-s3/v1/bucket"})))
+	assert.Empty(t, pkg.Plan.Crates["aws-s3"].DeprecatedDefinitions, "another member of the line is not the one left out")
+
+	pkg = resourcesPackage("storage")
+	pkg.Imports = []CrateImport{{Crate: "aws-s3", Enabled: true, Version: "1.0.0"}}
+	pkg.Plan = &Plan{Addon: "storage", Version: "1.0.0", Crates: map[string]CratePlan{"aws-s3": {Lines: map[string]bool{"v1": false, "v2": true}}}}
+	require.NoError(t, KeepCrateLinesUsed(ctx, pkg, ReferencedCrateUsage([]string{"aws-s3/v1/bucket"})))
+	assert.Equal(t, map[string]string{"v1": "storage@1.0.0"}, pkg.Plan.Crates["aws-s3"].Deprecated, "an imported crate's line too")
+}

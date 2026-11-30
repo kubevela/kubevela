@@ -328,7 +328,7 @@ func TestAnInlineCrateInstallsWhatThePlanSelects(t *testing.T) {
 	pkg.Conditions, err = pkgaddon.ParseConditions("inline-addon", `scenarios: queues: {label: "Queues", when: parameter.queues, example: parameter: queues: true}
 definitions: [{name: "aws/v1/queue", scenario: "queues"}]`, params)
 	require.NoError(t, err)
-	r := &rendererImpl{
+	r := &rendererImpl{clusterFn: icHub,
 		cli: fakeClientWithRegistry(t),
 		findPackagesFn: func(_ context.Context, _ client.Client, _, _ []string) ([]*pkgaddon.WholeAddonPackage, error) {
 			return []*pkgaddon.WholeAddonPackage{{InstallPackage: pkg, RegistryName: "fixture"}}, nil

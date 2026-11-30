@@ -27,6 +27,8 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
+
+	"github.com/oam-dev/kubevela/pkg/utils"
 )
 
 const (
@@ -158,7 +160,13 @@ func crateAnnotations(parsed *Crate) map[string]string {
 	return annotations
 }
 
+// testsDirName is the crate's top-level folder of tests and their fixtures.
+const testsDirName = "tests"
+
 // copyCrateTree copies the crate tree at src into dst.
+//
+// Tests stay with the source: *_test.cue files at any depth and the
+// top-level tests/ folder are what vela def test runs, not crate content.
 //
 // Three entries are deliberately dropped. A root .helmignore would make
 // Helm's directory loader skip the author's own files (loader applies
@@ -183,12 +191,12 @@ func copyCrateTree(src, dst string) error {
 			return os.MkdirAll(dst, 0o750)
 		}
 		if d.IsDir() {
-			if d.Name() == ".git" {
+			if d.Name() == ".git" || rel == testsDirName {
 				return filepath.SkipDir
 			}
 			return os.MkdirAll(filepath.Join(dst, rel), 0o750)
 		}
-		if rel == ".helmignore" || rel == chartutil.ChartfileName {
+		if rel == ".helmignore" || rel == chartutil.ChartfileName || utils.IsCUETestFile(rel) {
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {

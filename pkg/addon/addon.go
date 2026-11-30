@@ -770,8 +770,13 @@ func renderCUEView(ctx context.Context, elem ElementFile) (*unstructured.Unstruc
 	return util.Object2Unstructured(*cm)
 }
 
-// RenderArgsSecret render addon enable argument to secret to remember when restart or upgrade
+// RenderArgsSecret renders the Secret that remembers an addon's arguments
+// for a restart or upgrade, and the parameters its most recent parameter
+// change came from.
 func RenderArgsSecret(addon *InstallPackage, args map[string]interface{}) *unstructured.Unstructured {
+	if args == nil {
+		args = map[string]interface{}{}
+	}
 	argsByte, err := json.Marshal(args)
 	if err != nil {
 		return nil
@@ -786,6 +791,13 @@ func RenderArgsSecret(addon *InstallPackage, args map[string]interface{}) *unstr
 			AddonParameterDataKey: argsByte,
 		},
 		Type: v1.SecretTypeOpaque,
+	}
+	if addon.PreviousParameters != nil {
+		previous, err := json.Marshal(addon.PreviousParameters)
+		if err != nil {
+			return nil
+		}
+		sec.Data[AddonPreviousParameterDataKey] = previous
 	}
 	u, err := util.Object2Unstructured(sec)
 	if err != nil {
@@ -930,6 +942,15 @@ func (h *Installer) enableAddon(ctx context.Context, addon *InstallPackage) (str
 		addon.Plan.UpgradeVersion = compared
 		if note != "" {
 			upgradeNote = "Note: " + note + "\n"
+		}
+		if addon.PreviousVersion, err = PreviousAddonVersion(ctx, h.cli, addon.Name, addon.Version); err != nil {
+			return "", err
+		}
+		if addon.Hub, err = NewHubContext(h.hub(ctx)); err != nil {
+			return "", err
+		}
+		if err = ReadPreviousParameters(ctx, h.cli, addon, h.args); err != nil {
+			return "", err
 		}
 	}
 	plan := addon.Plan
@@ -1461,26 +1482,6 @@ func hasNotCoveredClusters(clusterArgValue interface{}, addonClusters []string) 
 	return needInstallAddonDep, depClusters
 }
 
-// checkDependency checks if addon's dependency
-func (h *Installer) checkDependency(addon *InstallPackage) ([]string, error) {
-	var app v1beta1.Application
-	var needEnable []string
-	for _, dep := range addon.Dependencies {
-		err := h.cli.Get(h.ctx, client.ObjectKey{
-			Namespace: types.DefaultKubeVelaNS,
-			Name:      addonutil.Addon2AppName(dep.Name),
-		}, &app)
-		if err == nil {
-			continue
-		}
-		if !apierrors.IsNotFound(err) {
-			return nil, err
-		}
-		needEnable = append(needEnable, dep.Name)
-	}
-	return needEnable, nil
-}
-
 // createOrUpdate will return true if updated
 func (h *Installer) createOrUpdate(app *v1beta1.Application) (bool, error) {
 	// Set the publish version for the addon application
@@ -1653,7 +1654,7 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 	}
 
 	InjectSchedulingIntoArgs(h.args, h.scheduling)
-	if len(h.args) > 0 {
+	if len(h.args) > 0 || addon.PreviousParameters != nil {
 		sec := RenderArgsSecret(addon, h.args)
 		addOwner(sec, app)
 		err = h.apply.Apply(h.ctx, sec, apply.DisableUpdateAnnotation())

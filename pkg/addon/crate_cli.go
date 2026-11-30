@@ -132,16 +132,21 @@ func (h *Installer) cliHub(ctx context.Context) HubReader {
 		} else if tag, err := fetchVelaCoreImageTag(ctx, h.cli); err == nil {
 			cluster.VelaVersion = tag
 		}
+		var published map[string]bool
+		if gates != nil {
+			published = make(map[string]bool, len(gates.Data))
+			for name, state := range gates.Data {
+				published[name] = state == "true"
+			}
+		}
 		mapper := h.cli.RESTMapper()
 		return cluster, crate.Facts{
 			VelaVersion:       cluster.VelaVersion,
 			KubernetesVersion: cluster.KubernetesVersion.GitVersion,
+			FeatureGates:      published,
 			Gate: func(name string) (bool, bool) {
-				if gates == nil {
-					return false, false
-				}
-				state, ok := gates.Data[name]
-				return state == "true", ok
+				on, known := published[name]
+				return on, known
 			},
 			Serves: func(group, kind string) (bool, error) {
 				_, err := mapper.RESTMapping(schema.GroupKind{Group: group, Kind: kind})

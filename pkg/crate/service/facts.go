@@ -20,7 +20,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
-	"k8s.io/component-base/featuregate"
 
 	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/features"
@@ -29,18 +28,17 @@ import (
 // HubFacts are what a crate's requirements are checked against inside
 // vela-core: its own version and feature gates, and the kinds the hub serves.
 func HubFacts(cluster crate.Cluster, mapper meta.RESTMapper) crate.Facts {
-	known := map[string]bool{}
+	gates := map[string]bool{}
 	for _, f := range features.KubeVelaFeatures() {
-		known[string(f)] = true
+		gates[string(f)] = utilfeature.DefaultMutableFeatureGate.Enabled(f)
 	}
 	return crate.Facts{
 		VelaVersion:       cluster.VelaVersion,
 		KubernetesVersion: cluster.KubernetesVersion.GitVersion,
+		FeatureGates:      gates,
 		Gate: func(name string) (bool, bool) {
-			if !known[name] {
-				return false, false
-			}
-			return utilfeature.DefaultMutableFeatureGate.Enabled(featuregate.Feature(name)), true
+			on, known := gates[name]
+			return on, known
 		},
 		Serves: func(group, kind string) (bool, error) {
 			_, err := mapper.RESTMapping(schema.GroupKind{Group: group, Kind: kind})

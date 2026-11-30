@@ -34,6 +34,9 @@ type Plan struct {
 	Version string `json:"version"`
 	// Scenarios are every scenario, and whether it holds.
 	Scenarios map[string]bool `json:"scenarios,omitempty"`
+	// PreviousScenarios are the scenarios the addon's most recent parameter
+	// change came from.
+	PreviousScenarios map[string]bool `json:"previousScenarios,omitempty"`
 	// APIs are the system.apis results the plan was made with.
 	APIs         map[string]bool      `json:"apis,omitempty"`
 	Requirements []PlannedRequirement `json:"requirements,omitempty"`

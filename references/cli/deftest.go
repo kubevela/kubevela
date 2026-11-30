@@ -52,6 +52,9 @@ type defTestResult struct {
 	// Upgraded marks an @upgrade case that failed as written and passed once
 	// upgraded: a known issue, not a failure.
 	Upgraded bool `json:"upgraded,omitempty"`
+	// Generated marks a case vela def test adds of its own: one for each
+	// scenario of a conditional addon and each line of a crate.
+	Generated bool `json:"generated,omitempty"`
 	// Reason is the @pending or @upgrade reason.
 	Reason   string   `json:"reason,omitempty"`
 	Passed   bool     `json:"passed"`
@@ -73,9 +76,15 @@ func NewDefinitionTestCommand() *cobra.Command {
 			"#ComponentRender and #TraitRender check what a definition renders from given parameters and context; " +
 			"#ComponentStatus and #TraitStatus check its health, message and details given the state the cluster " +
 			"reports for the rendered objects; #PolicyRender and #ApplicationPolicyRender render a policy; " +
-			"#AddonRender renders an addon as enabling it would; #WorkflowStepExec runs a workflow step and " +
-			"#SourceExec resolves a source. A case's definition is the path of its .cue file, relative to the " +
-			"test file, with \".cue\" optional.\n\n" +
+			"#AddonRender renders an addon as enabling it would, and #CrateRender a crate as installing it would; " +
+			"#WorkflowStepExec runs a workflow step and #SourceExec resolves a source. A case's definition is the path of its .cue file, relative to the " +
+			"test file, with \".cue\" optional; a test file in a crate, or in an addon with inline crates, can " +
+			"name one of their definitions as an Application does, <crate>/<line>/<name>.\n\n" +
+			"Cases are also generated, with no test written for them, and counted in the summary: for each scenario " +
+			"of a conditional addon, that it holds under its example; for each line of a crate (a directory with a " +
+			"_crate.cue, an addon's inline crates among them), that it installs under the crate's default " +
+			"parameters with every definition stamped with its crate identity. They cover the addons and crates " +
+			"under PATH and those a case names, so a crate with no test files is still checked.\n\n" +
 			"A case passes when its expectation subsumes the result. Label cases with @label(...) and select them with " +
 			"the Ginkgo-compatible --label-filter, --focus, --skip and --focus-file. A case marked @pending(reason) " +
 			"is not run, and is counted as pending; --check-pending runs it too, and fails it if it passes, since " +
@@ -84,12 +93,14 @@ func NewDefinitionTestCommand() *cobra.Command {
 			"rewrite of KubeVela's CUE upgrader, to see whether it would rescue one. A case marked @upgrade(reason=...) " +
 			"is a known dependency on the upgrader: if it fails as written it is retried upgraded and counted as " +
 			"upgraded, and if it passes as written it fails until the marker is removed.\n\n" +
-			"Render, status, policy and addon cases contact no cluster. Step and source cases run against a local " +
+			"Render, status, policy, addon and crate cases contact no cluster. Step and source cases run against a local " +
 			"API server with no controllers, started on first use and stopped on exit: its etcd and kube-apiserver " +
 			"binaries come from --envtest-assets or KUBEBUILDER_ASSETS, and its CRDs from --crds or, by default, " +
 			"the vela-core chart found above the test files.",
 		Example: "# Run every definition test under ./definitions\n" +
 			"> vela def test ./definitions\n" +
+			"# Every line of a crate, and its own tests\n" +
+			"> vela def test ./crates/kit\n" +
 			"# List passing cases too\n" +
 			"> vela def test ./definitions -v\n" +
 			"# Machine-readable results\n" +
@@ -144,7 +155,7 @@ func NewDefinitionTestCommand() *cobra.Command {
 				return err
 			}
 			var results []defTestResult
-			var passed, failed, skipped, pending, unpended, upgraded, loadFailed int
+			var passed, failed, skipped, pending, unpended, upgraded, loadFailed, generated int
 			for _, s := range suites {
 				if s.Err != nil {
 					loadFailed++
@@ -166,6 +177,7 @@ func NewDefinitionTestCommand() *cobra.Command {
 				for _, c := range s.Cases {
 					result := defTestResult{
 						File: c.File, Line: c.Line, Definition: c.Subject.Name, Test: string(c.Test), Case: c.Name, Labels: c.Labels,
+						Generated: c.Generated,
 					}
 					if !filter.Match(c) {
 						skipped++
@@ -186,6 +198,9 @@ func NewDefinitionTestCommand() *cobra.Command {
 						continue
 					}
 					outcome := outcomes[c]
+					if c.Generated {
+						generated++
+					}
 					switch {
 					case len(outcome.Failures) > 0:
 						failed++
@@ -223,6 +238,9 @@ func NewDefinitionTestCommand() *cobra.Command {
 				}
 				if loadFailed > 0 {
 					summary += fmt.Sprintf(", %d failed to load", loadFailed)
+				}
+				if generated > 0 {
+					summary += fmt.Sprintf(" (%d generated)", generated)
 				}
 				fmt.Fprintln(out, summary)
 			}

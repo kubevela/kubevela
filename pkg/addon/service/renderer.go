@@ -256,13 +256,19 @@ func Register() { api.SetDefaultRenderer(NewRenderer()) }
 
 // crateDecider decides an inline crate against the hub vela-core runs on.
 func (r *rendererImpl) crateDecider(ctx context.Context, namespace string, plan *pkgaddon.Plan) pkgaddon.CrateDecider {
-	return pkgaddon.NewCrateDecider(ctx, namespace, plan, func() (crate.Cluster, crate.Facts, error) {
+	return pkgaddon.NewCrateDecider(ctx, namespace, plan, r.hubReader())
+}
+
+// hubReader reads the hub vela-core runs on: the cluster's version, and
+// vela-core's own version and feature gates.
+func (r *rendererImpl) hubReader() pkgaddon.HubReader {
+	return func() (crate.Cluster, crate.Facts, error) {
 		cluster, err := r.hubCluster()
 		if err != nil {
 			return crate.Cluster{}, crate.Facts{}, err
 		}
 		return cluster, crateservice.HubFacts(cluster, r.client().RESTMapper()), nil
-	})
+	}
 }
 
 // hubCluster returns the injected cluster (tests) or reads the hub's.
@@ -437,16 +443,35 @@ func (r *rendererImpl) renderEntry(ctx context.Context, req api.AddonRequest, pk
 	return &cachedRender{res: res, pkg: pkg, registry: registry, facts: facts}, nil
 }
 
-// clusterFacts digests what a render of pkg reads from the cluster: the plan,
-// which reads system.apis and records the crate lines and members kept while
-// in use, each inline crate's enabled decision, and the definitions kept
-// deprecated while in use. Empty when the render reads none.
+// clusterFacts digests what a render of pkg reads from the cluster: the
+// version the addon's most recent version change came from, the parameters
+// and scenarios its most recent parameter change came from, the hub's
+// versions and feature gates, the plan, which
+// reads system.apis and records the crate lines and members kept while in
+// use, each inline crate's enabled decision, and the definitions kept
+// deprecated while in use.
 func (r *rendererImpl) clusterFacts(ctx context.Context, req api.AddonRequest, pkg *pkgaddon.InstallPackage) (string, error) {
 	var facts struct {
-		Plan   *pkgaddon.Plan `json:"plan,omitempty"`
-		Crates []*crate.Crate `json:"crates,omitempty"`
-		Kept   []string       `json:"kept,omitempty"`
+		Previous           string               `json:"previous,omitempty"`
+		PreviousParameters map[string]any       `json:"previousParameters,omitempty"`
+		PreviousScenarios  map[string]bool      `json:"previousScenarios,omitempty"`
+		Hub                *pkgaddon.HubContext `json:"hub,omitempty"`
+		Plan               *pkgaddon.Plan       `json:"plan,omitempty"`
+		Crates             []*crate.Crate       `json:"crates,omitempty"`
+		Kept               []string             `json:"kept,omitempty"`
 	}
+	previous, err := pkgaddon.PreviousAddonVersion(ctx, r.client(), pkg.Name, pkg.Version)
+	if err != nil {
+		return "", err
+	}
+	facts.Previous = previous
+	// A copy: pkg is the cached registry package.
+	read := *pkg
+	read.Plan = nil
+	if err := pkgaddon.ReadPreviousParameters(ctx, r.client(), &read, req.Properties); err != nil {
+		return "", err
+	}
+	facts.PreviousParameters, facts.PreviousScenarios = read.PreviousParameters, read.PreviousScenarios
 	if pkg.Conditions != nil {
 		planned, err := pkgaddon.PlanFor(ctx, r.client().RESTMapper(), pkg, req.Properties, nil)
 		if err != nil {
@@ -479,8 +504,8 @@ func (r *rendererImpl) clusterFacts(ctx context.Context, req api.AddonRequest, p
 		}
 		facts.Crates = append(facts.Crates, decided)
 	}
-	if facts.Plan == nil && len(facts.Crates) == 0 {
-		return "", nil
+	if facts.Hub, err = pkgaddon.NewHubContext(r.hubReader()); err != nil {
+		return "", err
 	}
 	b, err := json.Marshal(facts) //nolint:musttag // hashed into the cache key, never decoded
 	if err != nil {
@@ -564,6 +589,15 @@ func (r *rendererImpl) renderPackage(ctx context.Context, req api.AddonRequest, 
 		return nil, err
 	}
 	installPkg.Plan.UpgradeVersion = compared
+	if installPkg.PreviousVersion, err = pkgaddon.PreviousAddonVersion(ctx, r.client(), installPkg.Name, installPkg.Version); err != nil {
+		return nil, err
+	}
+	if installPkg.Hub, err = pkgaddon.NewHubContext(r.hubReader()); err != nil {
+		return nil, err
+	}
+	if err := pkgaddon.ReadPreviousParameters(ctx, r.client(), installPkg, req.Properties); err != nil {
+		return nil, err
+	}
 
 	app, aux, err := pkgaddon.RenderApp(ctx, installPkg, r.client(), req.Properties)
 	if err != nil {
@@ -896,12 +930,13 @@ func (r *rendererImpl) auxComponents(ctx context.Context, installPkg *pkgaddon.I
 	if err != nil {
 		return nil, err
 	}
-	// Only render the args Secret when there are arguments to remember, matching
-	// the install path, which applies the Secret for a parameterized addon and
-	// deletes it for an unparameterized one. Rendering it unconditionally would
-	// leave every addon component carrying a Secret holding the literal "{}".
+	// Only render the args Secret when there are arguments, or previous ones,
+	// to remember, matching the install path, which applies the Secret for a
+	// parameterized addon and deletes it otherwise. Rendering it
+	// unconditionally would leave every addon component carrying a Secret
+	// holding the literal "{}".
 	var secretObjs []*unstructured.Unstructured
-	if len(properties) > 0 {
+	if len(properties) > 0 || installPkg.PreviousParameters != nil {
 		if secret := pkgaddon.RenderArgsSecret(installPkg, properties); secret != nil {
 			secretObjs = []*unstructured.Unstructured{secret}
 		}

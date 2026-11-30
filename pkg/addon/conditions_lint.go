@@ -131,7 +131,7 @@ func (c *Conditions) conditionals() []Conditional {
 // and system.conditional declare, metadata.cue's scenarios, as
 // LintConditions does, and its definitions entries.
 func LintAddon(ctx context.Context, pkg *InstallPackage) ([]LintFinding, error) {
-	out := lintFeatureGates(pkg)
+	out := append(lintVersion(pkg), lintFeatureGates(pkg)...)
 	c := pkg.Conditions
 	if c == nil {
 		return out, nil

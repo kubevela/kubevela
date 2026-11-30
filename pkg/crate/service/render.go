@@ -81,26 +81,33 @@ func (r *rendererImpl) RenderCrate(ctx context.Context, req api.CrateRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	decided, err := crate.Decide(ctx, parsed, crate.Install{
+	app, err := RenderInstall(ctx, parsed, crate.Install{
 		Parameters: req.Parameters,
 		Lines:      req.Lines,
 		Deprecated: req.Deprecated,
 		Namespace:  req.Namespace,
 		Cluster:    cluster,
-	}, velacuex.ConditionCompiler.Get())
-	if err != nil {
-		return nil, err
-	}
-	if decided.HasRequirements() {
-		if err := crate.CheckRequirements(decided, r.facts(cluster)); err != nil {
-			return nil, err
-		}
-	}
-	app, err := RenderApplication(decided, req.Namespace, req.Placement)
+	}, req.Placement, func() crate.Facts { return r.facts(cluster) })
 	if err != nil {
 		return nil, err
 	}
 	return &api.CrateResult{Application: app}, nil
+}
+
+// RenderInstall decides parsed for the installer's inputs, checks the
+// requirements of the crate and of each line it installs against facts,
+// read only when it declares any, and renders its owned Application.
+func RenderInstall(ctx context.Context, parsed *crate.Crate, in crate.Install, place *v1alpha1.Placement, facts func() crate.Facts) (map[string]interface{}, error) {
+	decided, err := crate.Decide(ctx, parsed, in, velacuex.ConditionCompiler.Get())
+	if err != nil {
+		return nil, err
+	}
+	if decided.HasRequirements() {
+		if err := crate.CheckRequirements(decided, facts()); err != nil {
+			return nil, err
+		}
+	}
+	return RenderApplication(decided, in.Namespace, place)
 }
 
 // cluster returns the injected cluster (tests) or reads the hub's.

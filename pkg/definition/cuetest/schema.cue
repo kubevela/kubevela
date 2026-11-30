@@ -22,7 +22,7 @@
 // Label cases for filtering with @label(slow, env:prod): after a case, inside
 // it (or inside a struct it is built from), or at the top of the file for all
 // its cases. Every case is also labelled with its kind (component, trait,
-// policy, application-policy, addon, workflow-step, source) and what it does
+// policy, application-policy, addon, crate, workflow-step, source) and what it does
 // (render, status, exec), and with upgrade when marked @upgrade.
 // @pending(reason), in the same places, parks a case: it loads but does not
 // run.
@@ -131,6 +131,9 @@ package test
 // takes no mocks. The hub it renders against has registered every cluster
 // parameter.clusters names, so an addon without a template that deploys to
 // runtime clusters gets the topology policy enabling it on those would add.
+// Templates see context.addon, context.cluster and context.system as an
+// enable gives them, from namespace, previousVersion, previousParameters
+// and facts below; metadata.cue's scenarios read none of them.
 #AddonRender: {
 	$test: "addon-render"
 	// addon is the addon's directory, relative to the test file.
@@ -139,8 +142,41 @@ package test
 	// apis says which of the APIs metadata.cue's system.apis declares the
 	// cluster serves; one left out is not served.
 	apis?: [string]: bool
+	// namespace is the namespace the addon installs into, which templates
+	// see as context.addon.namespace; it defaults to vela-system.
+	namespace?: string
+	// previousVersion is the version the addon is upgraded from: templates
+	// see it as context.addon.previousVersion, {semver, major, minor, patch},
+	// read behind a guard of its own, since it is absent on a fresh install:
+	//   if context.addon.previousVersion != _|_ {
+	//     if context.addon.previousVersion.major < 2 {...}
+	//   }
+	// metadata.cue's upgrades rules apply to the move, as on an upgrade,
+	// except those comparing a parameter; without it, the render is a
+	// fresh install and no rules apply.
+	previousVersion?: string
+	// previousParameters are the parameters the addon is installed with.
+	// When they differ from parameter, templates see them as
+	// context.addon.previousParameters, and the scenarios they plan as
+	// context.addon.previousScenarios, scenario name to bool; both are absent
+	// on a fresh install, so a template guards each before reading it.
+	previousParameters?: {...}
+	// acknowledge names the upgrades.breaking boundaries the upgrade accepts
+	// crossing, as the CLI's --acknowledge and the addon component's
+	// acknowledge do.
+	acknowledge?: [...string]
+	// inUse are the crate definitions Applications on the hub use, written
+	// as Applications write them, <crate>/<line>/<name>, pinned @<revision>
+	// or not. A line or inline crate member the plan leaves out stays,
+	// deprecated, while one is in use. It needs previousVersion: only an
+	// upgrade leaves out what is installed.
+	inUse?: [...string]
 	// facts stand in for the hub the addon's and its inline crates'
 	// requirements are checked against; without facts they are not checked.
+	// Templates see them as context.cluster.kubernetesVersion and
+	// velaVersion, each {semver, major, minor, patch}, and as
+	// context.system.featureGates; without facts these are absent, so a
+	// template guards each before reading it.
 	// featureGates are vela-core's gates by name, for metadata.yaml's and
 	// each applying system.conditional entry's; a gate left out is unknown.
 	// apis lists further API kinds served, as Kind.group.
@@ -166,6 +202,58 @@ package test
 		configTemplates?: [string]: {...}
 		schemas?: [string]: {...}
 		views?: [string]: {...}
+		error?: _
+	}
+}
+
+// #CrateRender renders a crate as installing it would: its lines decided
+// for the parameters, the installer's selection and the facts, its
+// requirements checked, and its owned Application rendered, with every
+// definition stamped with its crate identity under its installed name,
+// <crate>-<line>-<name>. A requirement the facts do not meet fails it as
+// an install would. vela def test also checks each line of every crate it
+// finds, without a case: that it installs under the crate's default
+// parameters, its definitions stamped.
+#CrateRender: {
+	$test: "crate-render"
+	// crate is the crate's directory, holding _crate.cue, relative to the
+	// test file.
+	crate: string
+	// parameter sets the parameters _crate.cue declares.
+	parameter?: {...}
+	// facts stand in for the hub the crate's conditions read and its
+	// requirements are checked against, as for #AddonRender; without facts
+	// every requirement is met and the cluster's version reads as 0.
+	facts?: {
+		vela?:       string
+		kubernetes?: string
+		featureGates?: [string]: bool
+		apis?: [...string]
+	}
+	// lines narrows which lines install: false leaves a line out, true
+	// installs it only if the crate enables it.
+	lines?: [string]: bool
+	// deprecatedLines and deprecatedDefinitions (keyed <line>/<name>) are
+	// kept although the selection leaves them out, marked deprecated by the
+	// <addon>@<version> given.
+	deprecatedLines?: [string]:       string
+	deprecatedDefinitions?: [string]: string
+	expect: {
+		// lines is every line and whether it installs.
+		lines?: [string]: bool
+		// definitions are keyed by kind, then installed name, as in
+		// definitions: TraitDefinition: "kit-v1-gadget": {...}.
+		definitions?: [string]: [string]: {...}
+		// objects are the auxiliary objects, keyed by kind, then name: the
+		// line that ships each (absent for the crate's own), its placement,
+		// hub or runtime, and the object.
+		objects?: [string]: [string]: {
+			line?:      string
+			placement?: "hub" | "runtime"
+			object?: {...}
+		}
+		// application is the crate's owned Application.
+		application?: {...}
 		error?: _
 	}
 }
@@ -308,7 +396,8 @@ package test
 // _#trait attaches a trait to the component under test. Traits are
 // evaluated in order, each patching the workload the one before it left.
 _#trait: {
-	// definition is the path of the trait's .cue file, as for the component.
+	// definition is the path of the trait's .cue file, or its Form 3
+	// reference, as for the component.
 	definition: string
 	parameter?: {...}
 }
@@ -316,6 +405,9 @@ _#trait: {
 _#case: {
 	// definition is the path of the definition's .cue file, relative to the
 	// test file; ".cue" may be omitted, so "webservice" is webservice.cue beside it.
+	// Where no such file exists, a test file in a crate, or in an addon with
+	// inline crates, can name one of their definitions as an Application
+	// does, <crate>/<line>/<name>, such as "kit/v1/gadget".
 	definition: string
 	// context sets fields of the `context` the definition sees. The fields
 	// allowed, and their types, are those the context registry

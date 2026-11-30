@@ -64,6 +64,9 @@ type Facts struct {
 	KubernetesVersion string
 	// Gate reports whether vela-core has the named gate and whether it is on.
 	Gate func(name string) (on, known bool)
+	// FeatureGates are vela-core's gates by name, on or off; nil when
+	// unknown.
+	FeatureGates map[string]bool
 	// Serves reports whether the cluster serves the kind.
 	Serves func(group, kind string) (bool, error)
 }

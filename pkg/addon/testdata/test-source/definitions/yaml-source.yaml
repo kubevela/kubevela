@@ -1,0 +1,16 @@
+apiVersion: core.oam.dev/v1beta1
+kind: SourceDefinition
+metadata:
+  annotations:
+    definition.oam.dev/description: Returns the name it is given.
+  name: test-yaml-source
+  namespace: vela-system
+spec:
+  schematic:
+    cue:
+      template: |
+        schema: name: string
+
+        parameter: name: string
+
+        output: name: parameter.name

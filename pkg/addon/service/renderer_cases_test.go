@@ -51,7 +51,7 @@ func icClient(funcs interceptor.Funcs, objs ...client.Object) client.Client {
 
 // icFixed renders pkg from registry "fixture" with no registry I/O.
 func icFixed(cli client.Client, pkg *pkgaddon.InstallPackage) *rendererImpl {
-	return &rendererImpl{cli: cli, fetchFn: func(context.Context, api.AddonRequest) (*pkgaddon.InstallPackage, string, error) {
+	return &rendererImpl{clusterFn: icHub, cli: cli, fetchFn: func(context.Context, api.AddonRequest) (*pkgaddon.InstallPackage, string, error) {
 		return pkg, "fixture", nil
 	}}
 }
@@ -108,7 +108,7 @@ func icSchemaNames(res *api.AddonResult) []string {
 // A failed resolve is returned and not cached, so the next request resolves again.
 func TestICRenderAddonDoesNotCacheAFailedResolve(t *testing.T) {
 	calls := 0
-	r := &rendererImpl{resolveFn: func(context.Context, api.AddonRequest) (*api.AddonResult, error) {
+	r := &rendererImpl{clusterFn: icHub, resolveFn: func(context.Context, api.AddonRequest) (*api.AddonResult, error) {
 		calls++
 		return nil, errICBoom
 	}}
@@ -132,19 +132,21 @@ func TestICRenderAddonReportsAFailedRender(t *testing.T) {
 func TestICClusterFacts(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("an addon that reads nothing from the cluster has none", func(t *testing.T) {
+	t.Run("an addon that reads nothing else from the cluster has the installed version and the hub", func(t *testing.T) {
 		pkg := &pkgaddon.InstallPackage{Meta: pkgaddon.Meta{Name: "kit", Version: "1.0.0"},
 			InlineCrates: []*crate.Crate{icInlineCrate(t, "crate: \"kit\"\nversion: \"0.1.0\"\n")}}
+		reads := 0
 		r := &rendererImpl{cli: icClient(interceptor.Funcs{}), clusterFn: func() (crate.Cluster, error) {
-			t.Fatal("a crate with no conditions or requirements does not read the hub")
-			return crate.Cluster{}, nil
+			reads++
+			return icHub()
 		}}
 		facts, err := r.clusterFacts(ctx, api.AddonRequest{Name: "kit"}, pkg)
 		require.NoError(t, err)
-		assert.Empty(t, facts)
+		assert.NotEmpty(t, facts)
+		assert.Equal(t, 1, reads, "a crate with no conditions or requirements does not read the hub itself")
 	})
 	t.Run("arguments the addon refuses", func(t *testing.T) {
-		r := &rendererImpl{cli: icClient(interceptor.Funcs{})}
+		r := &rendererImpl{clusterFn: icHub, cli: icClient(interceptor.Funcs{})}
 		_, err := r.clusterFacts(ctx, api.AddonRequest{Name: "example", Properties: map[string]interface{}{"installWith": "helm"}}, icPlanned(t))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "parameter installWith")
@@ -152,13 +154,16 @@ func TestICClusterFacts(t *testing.T) {
 	t.Run("definitions that do not render", func(t *testing.T) {
 		pkg := icConditioned(t, "rules", "1.0.0", `upgrades: defaults: downgrade: "deny"`, "")
 		pkg.Definitions = []pkgaddon.ElementFile{{Name: "broken.yaml", Data: "{"}}
-		r := &rendererImpl{cli: icClient(interceptor.Funcs{}), config: &rest.Config{Host: "https://example.invalid"}}
+		r := &rendererImpl{clusterFn: icHub, cli: icClient(interceptor.Funcs{}), config: &rest.Config{Host: "https://example.invalid"}}
 		_, err := r.clusterFacts(ctx, api.AddonRequest{Name: "rules"}, pkg)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "render definition file broken.yaml")
 	})
 	t.Run("definition use that cannot be read", func(t *testing.T) {
-		r := &rendererImpl{cli: icClient(interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+		r := &rendererImpl{clusterFn: icHub, cli: icClient(interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, app := obj.(*v1beta1.Application); app {
+				return c.Get(ctx, key, obj, opts...)
+			}
 			return errICBoom
 		}}), config: &rest.Config{Host: "https://example.invalid"}}
 		_, err := r.clusterFacts(ctx, api.AddonRequest{Name: "example"}, icPlanned(t))
@@ -195,7 +200,7 @@ func TestICFetchPackageFailures(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("registries that cannot be read", func(t *testing.T) {
-		r := &rendererImpl{cli: icClient(interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+		r := &rendererImpl{clusterFn: icHub, cli: icClient(interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
 			return errICBoom
 		}})}
 		_, _, err := r.fetchPackage(ctx, api.AddonRequest{Name: "example"})
@@ -203,7 +208,7 @@ func TestICFetchPackageFailures(t *testing.T) {
 		assert.Contains(t, err.Error(), "read the addon registries")
 	})
 	t.Run("a pinned version no registry has", func(t *testing.T) {
-		r := &rendererImpl{cli: icClient(interceptor.Funcs{}),
+		r := &rendererImpl{clusterFn: icHub, cli: icClient(interceptor.Funcs{}),
 			fetchExactFn: func(context.Context, string, string, string) (*pkgaddon.InstallPackage, error) {
 				return nil, pkgaddon.ErrNotExist
 			}}
@@ -213,7 +218,7 @@ func TestICFetchPackageFailures(t *testing.T) {
 		assert.Contains(t, err.Error(), `addon "example" version "9.9.9" not found`)
 	})
 	t.Run("a latest version no registry has", func(t *testing.T) {
-		r := &rendererImpl{cli: icClient(interceptor.Funcs{}),
+		r := &rendererImpl{clusterFn: icHub, cli: icClient(interceptor.Funcs{}),
 			findPackagesFn: func(context.Context, client.Client, []string, []string) ([]*pkgaddon.WholeAddonPackage, error) {
 				return nil, nil
 			}}
@@ -235,7 +240,7 @@ func TestICRenderPackageRefusesAnUpgradeTheRulesDeny(t *testing.T) {
 	pkg := icConditioned(t, "rules", "1.0.0", `upgrades: defaults: downgrade: "deny"`, "")
 	installed := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "addon-rules", Namespace: oam.SystemDefinitionNamespace,
 		Labels: map[string]string{oam.LabelAddonVersion: "2.0.0"}}}
-	r := &rendererImpl{cli: icClient(interceptor.Funcs{}, installed)}
+	r := &rendererImpl{clusterFn: icHub, cli: icClient(interceptor.Funcs{}, installed)}
 	_, err := r.renderPackage(context.Background(), api.AddonRequest{Name: "rules", SkipVersionValidate: true}, pkg, "fixture")
 	var refused *pkgaddon.UpgradeRefusedError
 	require.True(t, errors.As(err, &refused), "%v", err)
@@ -247,7 +252,7 @@ func TestICRenderPackageRefusesAnUpgradeTheRulesDeny(t *testing.T) {
 func TestICRenderGoesAheadWhenTheInstalledVersionIsNotRecorded(t *testing.T) {
 	pkg := icConditioned(t, "rules", "3.0.0", "upgrades: {version: parameter.version, defaults: major: \"deny\"}\n", "parameter: {version: *\"1.20.0\" | string}\n")
 	installed := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "addon-rules", Namespace: oam.SystemDefinitionNamespace}}
-	r := &rendererImpl{cli: icClient(interceptor.Funcs{}, installed)}
+	r := &rendererImpl{clusterFn: icHub, cli: icClient(interceptor.Funcs{}, installed)}
 	res, err := r.renderPackage(context.Background(), api.AddonRequest{Name: "rules", SkipVersionValidate: true}, pkg, "fixture")
 	require.NoError(t, err)
 	annotations := res.Application["metadata"].(map[string]interface{})["annotations"].(map[string]interface{})
@@ -262,7 +267,7 @@ system: {
 }`, "parameter: {installWith: *\"vela\" | \"argo\"}\n")
 	planned, err := pkgaddon.PlanFor(context.Background(), meta.NewDefaultRESTMapper(nil), pkg, map[string]interface{}{"installWith": "argo"}, nil)
 	require.NoError(t, err)
-	r := &rendererImpl{cli: icClient(interceptor.Funcs{}), config: &rest.Config{Host: "https://example.invalid"}}
+	r := &rendererImpl{clusterFn: icHub, cli: icClient(interceptor.Funcs{}), config: &rest.Config{Host: "https://example.invalid"}}
 
 	err = r.validateSystemRequirements(context.Background(), "gitops", planned)
 	require.Error(t, err)

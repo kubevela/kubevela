@@ -34,10 +34,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
+	"github.com/oam-dev/kubevela/pkg/oam"
+	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
+	velacommon "github.com/oam-dev/kubevela/pkg/utils/common"
 )
 
 // RenderedAddon is what enabling an addon would install.
@@ -59,11 +63,28 @@ type RenderedAddon struct {
 
 // AddonInput is what an addon renders with: its parameters, which of the
 // APIs its metadata.cue declares the cluster serves (any left out is not),
-// and, when given, the facts its requirements are checked against.
+// when given, the facts its requirements are checked against, and the
+// installed addon it upgrades.
 type AddonInput struct {
 	Parameter map[string]any
 	APIs      map[string]bool
 	Facts     *AddonFacts
+	AddonUpgrade
+}
+
+// AddonUpgrade is where a render installs the addon and the installed addon
+// it upgrades. Namespace is the namespace the addon installs into, empty for
+// vela-system; PreviousVersion is the installed version, empty for a fresh
+// install; PreviousParameters are the parameters it is installed with, nil
+// for a fresh install; Acknowledge names the breaking boundaries the upgrade accepts
+// crossing; InUse are the crate definitions Applications use, as
+// <crate>/<line>/<name>, pinned @<revision> or not.
+type AddonUpgrade struct {
+	Namespace          string
+	PreviousVersion    string
+	PreviousParameters map[string]any
+	Acknowledge        []string
+	InUse              []string
 }
 
 // AddonFacts stand in for the hub an addon's requirements are checked
@@ -89,14 +110,27 @@ func RenderAddon(dir string, parameter map[string]any) (*RenderedAddon, error) {
 // definitions are compiled in and it is validated, and a Go definition named
 // as a CUE one is refused, as without --override-definitions. It is planned
 // first, so only what the plan installs is rendered, and its crates become
-// components. Requirements are checked only when in.Facts is given. The hub
-// it renders against has registered every cluster parameter.clusters names.
+// components. Requirements are checked, and templates see the hub as
+// context.cluster and context.system.featureGates, only when in.Facts is
+// given. The hub
+// it renders against has registered every cluster parameter.clusters names,
+// and, given in.PreviousVersion, has the addon installed at that version:
+// the upgrade rules apply to the move, templates see it as
+// context.addon.previousVersion, and the crate lines and members in.InUse
+// names stay, deprecated, where the plan leaves them out. Given
+// in.PreviousParameters, the addon is installed with them, and templates see
+// them, and the scenarios they plan, as context.addon.previousParameters and
+// previousScenarios when they differ from the parameters rendered.
 func RenderAddonWith(dir string, in AddonInput) (*RenderedAddon, error) {
 	ctx := context.Background()
 	pkg, err := addon.PrepareLocalInstallPackage(ctx, filepath.Base(dir), dir, false)
 	if err != nil {
 		return nil, err
 	}
+	if len(in.InUse) > 0 && in.PreviousVersion == "" {
+		return nil, fmt.Errorf("inUse needs previousVersion: only an upgrade leaves out what is installed")
+	}
+	pkg.Namespace = in.Namespace
 	parameter := in.Parameter
 	if parameter == nil {
 		parameter = map[string]any{}
@@ -105,18 +139,39 @@ func RenderAddonWith(dir string, in AddonInput) (*RenderedAddon, error) {
 	if err != nil {
 		return nil, err
 	}
+	installed, err := in.installed(ctx, pkg, known)
+	if err != nil {
+		return nil, err
+	}
 	// Every declared API is in known, so the mapper is never read.
 	if pkg, err = addon.PlanFor(ctx, meta.NewDefaultRESTMapper(nil), pkg, parameter, known); err != nil {
 		return nil, err
 	}
+	cli := fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithObjects(append(clusterSecrets(parameter), installed...)...).Build()
+	compared, _, err := addon.CheckUpgrade(ctx, cli, pkg, parameter, addon.UpgradeInputs{Acknowledged: in.Acknowledge})
+	if err != nil {
+		return nil, err
+	}
+	pkg.Plan.UpgradeVersion = compared
+	if pkg.PreviousVersion, err = addon.PreviousAddonVersion(ctx, cli, pkg.Name, pkg.Version); err != nil {
+		return nil, err
+	}
+	if err := addon.ReadPreviousParameters(ctx, cli, pkg, parameter); err != nil {
+		return nil, err
+	}
+	if err := addon.KeepCrateLinesUsed(ctx, pkg, addon.ReferencedCrateUsage(in.InUse)); err != nil {
+		return nil, err
+	}
 	hub := in.hub(pkg)
 	if in.Facts != nil {
+		if pkg.Hub, err = addon.NewHubContext(hub); err != nil {
+			return nil, err
+		}
 		_, facts, _ := hub()
 		if err := addon.CheckPlannedRequirements(pkg, pkg.Plan, facts); err != nil {
 			return nil, err
 		}
 	}
-	cli := fake.NewClientBuilder().WithObjects(clusterSecrets(parameter)...).Build()
 	app, auxiliaries, err := addon.RenderApp(ctx, pkg, cli, parameter)
 	if err != nil {
 		return nil, err
@@ -178,6 +233,38 @@ func RenderAddonWith(dir string, in AddonInput) (*RenderedAddon, error) {
 		}
 	}
 	return out, nil
+}
+
+// installed is the addon as installed before the render: its Application,
+// at PreviousVersion, else at the version rendered, with the plan its
+// PreviousParameters make, and its args Secret holding them. Nothing is
+// installed when neither is given.
+func (up AddonUpgrade) installed(ctx context.Context, pkg *addon.InstallPackage, known map[string]bool) ([]client.Object, error) {
+	if up.PreviousVersion == "" && up.PreviousParameters == nil {
+		return nil, nil
+	}
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{
+		Name:      addonutil.Addon2AppName(pkg.Name),
+		Namespace: types.DefaultKubeVelaNS,
+		Labels:    map[string]string{oam.LabelAddonName: pkg.Name, oam.LabelAddonVersion: pkg.Version},
+	}}
+	if up.PreviousVersion != "" {
+		app.Labels[oam.LabelAddonVersion] = up.PreviousVersion
+		app.Annotations = map[string]string{oam.AnnotationAddonPreviousVersion: up.PreviousVersion}
+	}
+	if up.PreviousParameters == nil {
+		return []client.Object{app}, nil
+	}
+	previous, err := addon.PlanFor(ctx, meta.NewDefaultRESTMapper(nil), pkg, up.PreviousParameters, known)
+	if err != nil {
+		return nil, fmt.Errorf("previousParameters: %w", err)
+	}
+	if pkg.Conditions != nil {
+		if err := addon.RecordPlan(app, previous.Plan); err != nil {
+			return nil, err
+		}
+	}
+	return []client.Object{app, addon.RenderArgsSecret(pkg, up.PreviousParameters)}, nil
 }
 
 // clusterSecrets register the clusters parameter.clusters names, as
@@ -321,6 +408,7 @@ func (in AddonInput) hub(pkg *addon.InstallPackage) addon.HubReader {
 		return cluster, crate.Facts{
 			VelaVersion:       f.Vela,
 			KubernetesVersion: f.Kubernetes,
+			FeatureGates:      f.FeatureGates,
 			Gate: func(name string) (bool, bool) {
 				on, known := f.FeatureGates[name]
 				return on, known

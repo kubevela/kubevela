@@ -16,4 +16,11 @@ system: {
 	]
 }
 definitions: [{name: "kit-extra", scenario: "extras"}]
-crates: "kit-inline": lines: [{apiVersion: "v2", scenario: "gadgets"}]
+crates: {
+	"kit-inline": lines: [{apiVersion: "v2", scenario: "gadgets"}]
+	"widget-kit": lines: [{apiVersion: "v2", scenario: "gadgets"}]
+}
+upgrades: {
+	deny: [{from: "<0.5.0", to: ">=1.0.0", reason: "upgrade to 0.9 first"}]
+	breaking: [{name: "kit-1", from: "<1.0.0", to: ">=1.0.0", message: "1.0 renames the gadget parameters"}]
+}

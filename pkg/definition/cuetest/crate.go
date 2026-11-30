@@ -1,0 +1,564 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package cuetest
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"cuelang.org/go/cue"
+	"cuelang.org/go/cue/cuecontext"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/addon"
+	"github.com/oam-dev/kubevela/pkg/crate"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
+	craterender "github.com/oam-dev/kubevela/pkg/crate/service"
+	"github.com/oam-dev/kubevela/pkg/definition"
+	"github.com/oam-dev/kubevela/pkg/oam"
+)
+
+// CrateFileName is the control file at the root of every crate directory.
+const CrateFileName = "_crate.cue"
+
+// runtimeOverridePolicy is the override policy a crate's partitioned
+// Application lists its runtime components in.
+const runtimeOverridePolicy = "crate-runtime-override"
+
+// RenderedCrate is what installing a crate would install.
+type RenderedCrate struct {
+	// Application is the crate's owned Application.
+	Application map[string]any
+	// Lines is every line and whether it installs.
+	Lines map[string]bool
+	// Definitions are keyed by kind, then installed name.
+	Definitions map[string]map[string]map[string]any
+	// Objects are the auxiliary objects, keyed by kind, then name.
+	Objects map[string]map[string]CrateObject
+}
+
+// CrateObject is an auxiliary object and where it installs.
+type CrateObject struct {
+	// Placement is the object's class, hub or runtime: a runtime object
+	// installs on the clusters the installer places the crate on, or on the
+	// hub when it names none.
+	Placement string `json:"placement"`
+	// Line is the line that ships the object, empty for a crate-level one.
+	Line   string         `json:"line,omitempty"`
+	Object map[string]any `json:"object"`
+}
+
+// CrateInput is what a crate installs with: its parameters, the installer's
+// line selection and what it keeps deprecated, and, when given, the facts
+// its conditions read and its requirements are checked against.
+type CrateInput struct {
+	Parameter map[string]any
+	Facts     *AddonFacts
+	// Lines narrows which lines install; a line set true installs only if
+	// the crate enables it.
+	Lines map[string]bool
+	// DeprecatedLines and DeprecatedDefinitions are kept although the
+	// selection leaves them out, each with the <addon>@<version> that left
+	// it out; definitions are keyed <line>/<name>.
+	DeprecatedLines       map[string]string
+	DeprecatedDefinitions map[string]string
+}
+
+// RenderCrate renders the crate in dir as installing it would: decided for
+// the installer's inputs, its requirements checked, and its owned
+// Application rendered, through the function the crate renderer uses.
+// Without facts every requirement is met and the cluster's version is
+// unknown, which a condition reads as 0.
+func RenderCrate(dir string, in CrateInput) (*RenderedCrate, error) {
+	parsed, err := crate.ParseCrateDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	cluster, facts, err := AddonInput{Facts: in.Facts}.hub(&addon.InstallPackage{})()
+	if err != nil {
+		return nil, err
+	}
+	app, err := craterender.RenderInstall(context.Background(), parsed, crate.Install{
+		Parameters:            in.Parameter,
+		Lines:                 in.Lines,
+		Deprecated:            in.DeprecatedLines,
+		DeprecatedDefinitions: in.DeprecatedDefinitions,
+		Cluster:               cluster,
+	}, nil, func() crate.Facts { return facts })
+	if err != nil {
+		return nil, err
+	}
+	return renderedCrate(parsed, app)
+}
+
+// renderedCrate reads the lines, definitions and objects out of a crate's
+// owned Application.
+func renderedCrate(parsed *crate.Crate, rendered map[string]any) (*RenderedCrate, error) {
+	app, err := toMap(rendered)
+	if err != nil {
+		return nil, err
+	}
+	out := &RenderedCrate{Application: app, Definitions: map[string]map[string]map[string]any{}, Objects: map[string]map[string]CrateObject{}}
+	record, _, _ := unstructured.NestedString(app, "metadata", "annotations", types.AnnoDefinitionCrateLines)
+	if err := json.Unmarshal([]byte(record), &out.Lines); err != nil {
+		return nil, fmt.Errorf("crate %s: reading %s: %w", parsed.Name, types.AnnoDefinitionCrateLines, err)
+	}
+	// Each tier is named for the line it belongs to; an auxiliary tier split
+	// by placement adds -hub to its hub half.
+	type tier struct {
+		line        string
+		definitions bool
+	}
+	tiers := map[string]tier{parsed.Name + "-aux": {}, parsed.Name + "-aux-hub": {}}
+	for v := range parsed.Lines {
+		tiers[fmt.Sprintf("%s-%s-defs", parsed.Name, v)] = tier{line: v, definitions: true}
+		tiers[fmt.Sprintf("%s-%s-aux", parsed.Name, v)] = tier{line: v}
+		tiers[fmt.Sprintf("%s-%s-aux-hub", parsed.Name, v)] = tier{line: v}
+	}
+	runtime := runtimeComponents(app)
+	components, _, _ := unstructured.NestedSlice(app, "spec", "components")
+	for _, c := range components {
+		comp, _ := c.(map[string]any)
+		name, _ := comp["name"].(string)
+		t, known := tiers[name]
+		if !known {
+			return nil, fmt.Errorf("crate %s: component %q is no tier of the crate", parsed.Name, name)
+		}
+		objs, _, _ := unstructured.NestedSlice(comp, "properties", "objects")
+		for _, o := range objs {
+			obj, _ := o.(map[string]any)
+			u := unstructured.Unstructured{Object: obj}
+			kind, objName := u.GetKind(), u.GetName()
+			if t.definitions {
+				if out.Definitions[kind] == nil {
+					out.Definitions[kind] = map[string]map[string]any{}
+				}
+				out.Definitions[kind][objName] = obj
+				continue
+			}
+			if out.Objects[kind] == nil {
+				out.Objects[kind] = map[string]CrateObject{}
+			}
+			if _, clash := out.Objects[kind][objName]; clash {
+				return nil, fmt.Errorf("crate %s ships two %ss named %q", parsed.Name, kind, objName)
+			}
+			placement := oam.PlacementHub
+			if runtime[name] {
+				placement = oam.PlacementRuntime
+			}
+			out.Objects[kind][objName] = CrateObject{Placement: placement, Line: t.line, Object: obj}
+		}
+	}
+	return out, nil
+}
+
+// runtimeComponents are the components a partitioned crate Application
+// installs on runtime clusters; a flat one installs everything on the hub.
+func runtimeComponents(app map[string]any) map[string]bool {
+	out := map[string]bool{}
+	policies, _, _ := unstructured.NestedSlice(app, "spec", "policies")
+	for _, p := range policies {
+		policy, _ := p.(map[string]any)
+		if policy["name"] != runtimeOverridePolicy {
+			continue
+		}
+		selector, _, _ := unstructured.NestedStringSlice(policy, "properties", "selector")
+		for _, name := range selector {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+func (r *RenderedCrate) result() (map[string]any, error) {
+	objects := make(map[string]any, len(r.Objects))
+	for kind, named := range r.Objects {
+		byName := make(map[string]any, len(named))
+		for name, o := range named {
+			m, err := toMap(o)
+			if err != nil {
+				return nil, err
+			}
+			byName[name] = m
+		}
+		objects[kind] = byName
+	}
+	lines := make(map[string]any, len(r.Lines))
+	for v, on := range r.Lines {
+		lines[v] = on
+	}
+	return map[string]any{
+		"application": r.Application,
+		"lines":       lines,
+		"definitions": byKind(r.Definitions),
+		"objects":     objects,
+	}, nil
+}
+
+// crateCase loads a #CrateRender case.
+func crateCase(file, name string, v cue.Value, fileAttrs []cue.Attribute) (*Case, error) {
+	ref, err := v.LookupPath(cue.ParsePath("crate")).String()
+	if err != nil {
+		return nil, fmt.Errorf("crate: %w", err)
+	}
+	dir, err := filepath.Abs(filepath.Join(filepath.Dir(file), ref))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(dir, CrateFileName)); err != nil {
+		return nil, fmt.Errorf("crate %q: no %s in %s", ref, CrateFileName, dir)
+	}
+	parsed, err := crate.ParseCrateDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("crate %q: %w", ref, err)
+	}
+	c := &Case{
+		Name:    name,
+		Test:    TestCrateRender,
+		File:    file,
+		Line:    v.Pos().Line(),
+		Subject: Subject{Kind: KindCrate, Name: parsed.Name},
+		Expect:  v.LookupPath(cue.ParsePath("expect")),
+		Crate:   dir,
+	}
+	if err := markCase(c, v, fileAttrs); err != nil {
+		return nil, err
+	}
+	in := &c.CrateInput
+	for field, into := range map[string]any{
+		"parameter":             &in.Parameter,
+		"lines":                 &in.Lines,
+		"deprecatedLines":       &in.DeprecatedLines,
+		"deprecatedDefinitions": &in.DeprecatedDefinitions,
+	} {
+		if f := v.LookupPath(cue.ParsePath(field)); f.Exists() {
+			if err := f.Validate(cue.Concrete(true)); err != nil {
+				return nil, fmt.Errorf("%s must be concrete: %w", field, err)
+			}
+			if err := f.Decode(into); err != nil {
+				return nil, fmt.Errorf("%s: %w", field, err)
+			}
+		}
+	}
+	if f := v.LookupPath(cue.ParsePath("facts")); f.Exists() {
+		in.Facts = &AddonFacts{}
+		if err := f.Decode(in.Facts); err != nil {
+			return nil, fmt.Errorf("facts: %w", err)
+		}
+	}
+	return c, nil
+}
+
+// markCase reads what a case's attributes and its file's say of it: its
+// labels, @upgrade and @pending, and checks its expected error and
+// attributes.
+func markCase(c *Case, v cue.Value, fileAttrs []cue.Attribute) error {
+	caseAttrs := append(v.Attributes(cue.FieldAttr), v.Attributes(cue.DeclAttr)...)
+	var err error
+	if c.Upgrade, err = upgradeMarker(caseAttrs, fileAttrs); err != nil {
+		return err
+	}
+	ownLabels := labelArgs(caseAttrs)
+	if c.Upgrade != nil {
+		ownLabels = append(ownLabels, upgradeAttr)
+	}
+	if c.Labels, err = caseLabels(c, labelArgs(fileAttrs), ownLabels); err != nil {
+		return err
+	}
+	c.Pending, c.PendingReason = pending(caseAttrs, fileAttrs)
+	if err := checkErrorCategories(c.Expect.LookupPath(cue.ParsePath("error"))); err != nil {
+		return err
+	}
+	return checkReferencedAttributes(c.Expect)
+}
+
+// crateSubject resolves a Form 3 reference, <crate>/<line>/<name>, to the
+// definition of kind that line ships, in the crate the test file is in or
+// among the inline crates of the addon it is in. It is not ok for any other
+// reference, or for a test file in neither. A reference naming no such
+// definition fails as an Application's would.
+func (l *loader) crateSubject(testFile, ref string, kind Kind) (Subject, bool, error) {
+	parts := strings.Split(ref, "/")
+	if len(parts) != 3 || parts[0] == "" || parts[0] == "." || parts[0] == ".." || parts[2] == "" || !naming.IsValidAPIVersion(parts[1]) {
+		return Subject{}, false, nil
+	}
+	crateName, line, name := parts[0], parts[1], parts[2]
+	dirs, err := enclosingCrates(filepath.Dir(testFile))
+	if err != nil || dirs == nil {
+		return Subject{}, false, err
+	}
+	var parsed *crate.Crate
+	var dir string
+	for _, d := range dirs {
+		c, err := l.crate(d)
+		if err != nil {
+			return Subject{}, true, err
+		}
+		if c.Name == crateName {
+			parsed, dir = c, d
+			break
+		}
+	}
+	if parsed == nil {
+		return Subject{}, true, fmt.Errorf("no definition %s: crate %s is not installed", ref, crateName)
+	}
+	key := dir + "#" + ref + "#" + string(kind)
+	if s, ok := l.subjects[key]; ok {
+		return s, true, nil
+	}
+	lineOf, ok := parsed.Lines[line]
+	if !ok {
+		return Subject{}, true, fmt.Errorf("no definition %s: crate %s has no line %s installed (installed: %s)",
+			ref, crateName, line, strings.Join(sortedKeys(parsed.Lines), ", "))
+	}
+	defKind := definitionKind(kind)
+	for _, d := range lineOf.Definitions {
+		u := unstructured.Unstructured{Object: d}
+		if u.GetName() != name || u.GetKind() != defKind {
+			continue
+		}
+		obj, err := toMap(d)
+		if err != nil {
+			return Subject{}, true, err
+		}
+		s, err := subjectOf(&definition.Definition{Unstructured: unstructured.Unstructured{Object: obj}})
+		if err != nil {
+			return Subject{}, true, fmt.Errorf("%s: %w", ref, err)
+		}
+		l.subjects[key] = s
+		return s, true, nil
+	}
+	return Subject{}, true, fmt.Errorf("no definition %s: line %s of crate %s has no %s %s", ref, line, crateName, capabilityWord(kind), name)
+}
+
+// crate parses the crate in dir, once.
+func (l *loader) crate(dir string) (*crate.Crate, error) {
+	if c, ok := l.crates[dir]; ok {
+		return c, nil
+	}
+	c, err := crate.ParseCrateDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("crate %s: %w", dir, err)
+	}
+	l.crates[dir] = c
+	return c, nil
+}
+
+// enclosingCrates are the crates a test file in dir can name: the crate dir
+// is in, else the inline crates of the addon it is in. Nil means it is in
+// neither.
+func enclosingCrates(dir string) ([]string, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, CrateFileName)); err == nil {
+			return []string{dir}, nil
+		}
+		if _, err := os.Stat(filepath.Join(dir, addon.MetadataFileName)); err == nil {
+			return inlineCrateDirs(dir), nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil, nil
+		}
+		dir = parent
+	}
+}
+
+// inlineCrateDirs are the crates under an addon's crates/ folder.
+func inlineCrateDirs(addonDir string) []string {
+	entries, _ := os.ReadDir(filepath.Join(addonDir, addon.CratesDirName))
+	dirs := []string{}
+	for _, e := range entries {
+		d := filepath.Join(addonDir, addon.CratesDirName, e.Name())
+		if _, err := os.Stat(filepath.Join(d, CrateFileName)); e.IsDir() && err == nil {
+			dirs = append(dirs, d)
+		}
+	}
+	sort.Strings(dirs)
+	return dirs
+}
+
+// definitionKind is the object kind of a definition a case of kind tests.
+func definitionKind(kind Kind) string {
+	if kind == KindApplicationPolicy {
+		kind = KindPolicy
+	}
+	return definition.DefinitionTypeToKind[string(kind)]
+}
+
+// capabilityWord is how an Application's type errors name a definition of
+// kind.
+func capabilityWord(kind Kind) string {
+	switch kind {
+	case KindApplicationPolicy:
+		return string(KindPolicy)
+	case KindWorkflowStep:
+		return "workflow step"
+	default:
+		return string(kind)
+	}
+}
+
+// crateDirs are the crates under path: every directory holding a _crate.cue,
+// including an addon's inline crates.
+func crateDirs(path string) ([]string, error) {
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		return nil, err
+	}
+	var dirs []string
+	err := filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Name() != CrateFileName {
+			return err
+		}
+		abs, err := filepath.Abs(filepath.Dir(p))
+		if err != nil {
+			return err
+		}
+		dirs = append(dirs, abs)
+		return nil
+	})
+	return dirs, err
+}
+
+// lineSuites are a suite for each crate in dirs: a case for each line,
+// rendering the crate with its default parameters and expecting the line to
+// install with every definition it ships stamped with its crate identity.
+func lineSuites(dirs []string) []*Suite {
+	seen := map[string]bool{}
+	var out []*Suite
+	for _, dir := range dirs {
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		s := &Suite{File: displayPath(filepath.Join(dir, CrateFileName))}
+		out = append(out, s)
+		parsed, err := crate.ParseCrateDir(dir)
+		if err != nil {
+			s.Err = err
+			continue
+		}
+		files := lineFiles(dir)
+		for _, v := range sortedKeys(parsed.Lines) {
+			c, err := lineCase(dir, parsed, v)
+			if err != nil {
+				s.Err = err
+				break
+			}
+			if f, ok := files[v]; ok {
+				c.File, c.Line = displayPath(f.path), f.line
+			}
+			c.suite = s
+			s.Cases = append(s.Cases, c)
+		}
+	}
+	return out
+}
+
+// lineCase expects line v of the crate in dir to install under its default
+// parameters, with each definition it ships stamped as the crate renderer
+// stamps it.
+func lineCase(dir string, parsed *crate.Crate, v string) (*Case, error) {
+	definitions := map[string]any{}
+	for _, d := range parsed.Lines[v].Definitions {
+		u := unstructured.Unstructured{Object: d}
+		labels := map[string]any{}
+		for k, val := range naming.IdentityLabels(parsed.Name, v, u.GetName()) {
+			labels[k] = val
+		}
+		byName, _ := definitions[u.GetKind()].(map[string]any)
+		if byName == nil {
+			byName = map[string]any{}
+			definitions[u.GetKind()] = byName
+		}
+		byName[naming.DefinitionName(parsed.Name, v, u.GetName())] = map[string]any{
+			"metadata": map[string]any{
+				"labels":      labels,
+				"annotations": map[string]any{types.AnnoDefinitionCrateFullName: naming.FullName(parsed.Name, v, u.GetName())},
+			},
+			"spec": map[string]any{"crate": parsed.Name, "apiVersion": v},
+		}
+	}
+	expect := cuecontext.New().Encode(map[string]any{
+		"lines":       map[string]any{v: true},
+		"definitions": definitions,
+	})
+	if err := expect.Err(); err != nil {
+		return nil, err
+	}
+	c := &Case{
+		Name:      "line " + v + " installs under default parameters",
+		Test:      TestCrateRender,
+		File:      displayPath(filepath.Join(dir, CrateFileName)),
+		Subject:   Subject{Kind: KindCrate, Name: parsed.Name},
+		Expect:    expect,
+		Crate:     dir,
+		Generated: true,
+		line:      v,
+	}
+	labels, err := caseLabels(c, nil, []string{"line"})
+	if err != nil {
+		return nil, err
+	}
+	c.Labels = labels
+	return c, nil
+}
+
+// lineFile is the control file of a line and the line it declares the
+// line's apiVersion on.
+type lineFile struct {
+	path string
+	line int
+}
+
+var apiVersionField = regexp.MustCompile(`^\s*apiVersion\s*:\s*"([^"]+)"`)
+
+// lineFiles finds each line's _version.cue in the crate in dir, by the
+// apiVersion it declares.
+func lineFiles(dir string) map[string]lineFile {
+	out := map[string]lineFile{}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "v") {
+			continue
+		}
+		p := filepath.Join(dir, e.Name(), "_version.cue")
+		//nolint:gosec // the crate's own line file, which parsing just read
+		src, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		for i, l := range strings.Split(string(src), "\n") {
+			if m := apiVersionField.FindStringSubmatch(l); m != nil {
+				out[m[1]] = lineFile{path: p, line: i + 1}
+				break
+			}
+		}
+	}
+	return out
+}

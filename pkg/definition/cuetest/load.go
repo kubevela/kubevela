@@ -41,6 +41,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/appfile"
+	"github.com/oam-dev/kubevela/pkg/crate"
 	cuedefinition "github.com/oam-dev/kubevela/pkg/cue/definition"
 	"github.com/oam-dev/kubevela/pkg/cue/definition/health"
 	"github.com/oam-dev/kubevela/pkg/definition"
@@ -69,6 +70,8 @@ const (
 	TestTraitStatus Test = "trait-status"
 	// TestAddonRender is test.#AddonRender.
 	TestAddonRender Test = "addon-render"
+	// TestCrateRender is test.#CrateRender.
+	TestCrateRender Test = "crate-render"
 	// TestWorkflowStepExec is test.#WorkflowStepExec.
 	TestWorkflowStepExec Test = "workflowstep-exec"
 	// TestSourceExec is test.#SourceExec.
@@ -90,6 +93,7 @@ var tests = map[Test]struct {
 	TestComponentStatus:         {"#ComponentStatus", KindComponent, "status"},
 	TestTraitStatus:             {"#TraitStatus", KindTrait, "status"},
 	TestAddonRender:             {"#AddonRender", KindAddon, "render"},
+	TestCrateRender:             {"#CrateRender", KindCrate, "render"},
 	TestWorkflowStepExec:        {"#WorkflowStepExec", KindWorkflowStep, "exec"},
 	TestSourceExec:              {"#SourceExec", KindSource, "exec"},
 	TestPolicyRender:            {"#PolicyRender", KindPolicy, "render"},
@@ -159,6 +163,17 @@ type Case struct {
 	Addon      string
 	AddonAPIs  map[string]bool
 	AddonFacts *AddonFacts
+	// Crate is the crate directory a #CrateRender case renders, and
+	// CrateInput what it renders with.
+	Crate      string
+	CrateInput CrateInput
+	// Generated marks a case vela def test adds of its own, such as one for
+	// each scenario of an addon or each line of a crate.
+	Generated bool
+	// line is the crate line a generated line case expects to install.
+	line string
+	// AddonUpgrade is the installed addon an #AddonRender case upgrades.
+	AddonUpgrade AddonUpgrade
 	// failure fails the case without running it, for a case generated from
 	// something it cannot run, such as a scenario without an example.
 	failure string
@@ -191,10 +206,14 @@ func Load(path string) ([]*Suite, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(files) == 0 && len(addons) == 0 {
+	crates, err := crateDirs(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 && len(addons) == 0 && len(crates) == 0 {
 		return nil, fmt.Errorf("no *%s files under %s", utils.CUETestFileSuffix, path)
 	}
-	l := &loader{subjects: map[string]Subject{}}
+	l := &loader{subjects: map[string]Subject{}, crates: map[string]*crate.Crate{}}
 	var suites []*Suite
 	for _, f := range files {
 		s, err := l.suite(f)
@@ -211,9 +230,12 @@ func Load(path string) ([]*Suite, error) {
 			if c.Test == TestAddonRender {
 				addons = append(addons, c.Addon)
 			}
+			if c.Test == TestCrateRender {
+				crates = append(crates, c.Crate)
+			}
 		}
 	}
-	for _, s := range scenarioSuites(addons) {
+	for _, s := range append(scenarioSuites(addons), lineSuites(crates)...) {
 		for _, c := range s.Cases {
 			c.Path = path
 		}
@@ -326,6 +348,7 @@ func scenarioCase(file, dir string, pkg *addon.InstallPackage, name string) (*Ca
 		Expect:  expect,
 		Addon:   dir,
 	}
+	c.Generated = true
 	if ex := pkg.Conditions.Scenarios[name].Example; ex != nil {
 		c.Input.Parameter, c.AddonAPIs = ex.Parameter, ex.APIs
 	} else {
@@ -340,8 +363,11 @@ func scenarioCase(file, dir string, pkg *addon.InstallPackage, name string) (*Ca
 }
 
 type loader struct {
-	// subjects caches loaded definitions by file.
+	// subjects caches loaded definitions by file, or by crate directory and
+	// Form 3 reference.
 	subjects map[string]Subject
+	// crates caches parsed crates by directory.
+	crates map[string]*crate.Crate
 }
 
 func testFiles(path string) ([]string, error) {
@@ -449,11 +475,14 @@ func (l *loader) testCase(file, name string, v cue.Value, fileAttrs []cue.Attrib
 	if Test(kind) == TestAddonRender {
 		return l.addonCase(file, name, v, fileAttrs)
 	}
+	if Test(kind) == TestCrateRender {
+		return crateCase(file, name, v, fileAttrs)
+	}
 	ref, err := v.LookupPath(cue.ParsePath("definition")).String()
 	if err != nil {
 		return nil, fmt.Errorf("definition: %w", err)
 	}
-	subject, err := l.subject(file, ref)
+	subject, err := l.subject(file, ref, test.kind)
 	if err != nil {
 		return nil, err
 	}
@@ -609,6 +638,19 @@ func (l *loader) addonCase(file, name string, v cue.Value, fileAttrs []cue.Attri
 			return nil, fmt.Errorf("apis: %w", err)
 		}
 	}
+	for field, into := range map[string]any{
+		"namespace":          &c.AddonUpgrade.Namespace,
+		"previousVersion":    &c.AddonUpgrade.PreviousVersion,
+		"previousParameters": &c.AddonUpgrade.PreviousParameters,
+		"acknowledge":        &c.AddonUpgrade.Acknowledge,
+		"inUse":              &c.AddonUpgrade.InUse,
+	} {
+		if f := v.LookupPath(cue.ParsePath(field)); f.Exists() {
+			if err := f.Decode(into); err != nil {
+				return nil, fmt.Errorf("%s: %w", field, err)
+			}
+		}
+	}
 	if f := v.LookupPath(cue.ParsePath("facts")); f.Exists() {
 		c.AddonFacts = &AddonFacts{}
 		if err := f.Decode(c.AddonFacts); err != nil {
@@ -659,7 +701,7 @@ func (l *loader) attachedTraits(file string, v cue.Value) ([]TraitInput, error) 
 		if err != nil {
 			return nil, fmt.Errorf("traits[%d].definition: %w", i, err)
 		}
-		subject, err := l.subject(file, ref)
+		subject, err := l.subject(file, ref, KindTrait)
 		if err != nil {
 			return nil, fmt.Errorf("traits[%d].%w", i, err)
 		}
@@ -769,8 +811,10 @@ func isUpgradePass(name string) bool {
 }
 
 // subject loads the definition a case refers to: a path relative to its test
-// file, with ".cue" appended when omitted.
-func (l *loader) subject(testFile, ref string) (Subject, error) {
+// file, with ".cue" appended when omitted, or, where no such file exists, a
+// Form 3 reference, <crate>/<line>/<name>, to a definition of kind in the
+// crate the test file is in.
+func (l *loader) subject(testFile, ref string, kind Kind) (Subject, error) {
 	rel := ref
 	if !strings.HasSuffix(rel, ".cue") {
 		rel += ".cue"
@@ -780,6 +824,12 @@ func (l *loader) subject(testFile, ref string) (Subject, error) {
 		return s, nil
 	}
 	if _, err := os.Stat(file); errors.Is(err, fs.ErrNotExist) {
+		if s, ok, err := l.crateSubject(testFile, ref, kind); ok || err != nil {
+			if err != nil {
+				return Subject{}, fmt.Errorf("definition %q: %w", ref, err)
+			}
+			return s, nil
+		}
 		return Subject{}, fmt.Errorf("definition %q: %s does not exist", ref, rel)
 	}
 	s, err := loadSubject(file)
@@ -790,8 +840,7 @@ func (l *loader) subject(testFile, ref string) (Subject, error) {
 	return s, nil
 }
 
-// loadSubject loads a definition through the controller's dry-run template
-// loader, so the template and status snippets are the ones it would use.
+// loadSubject loads a definition file.
 func loadSubject(file string) (Subject, error) {
 	//nolint:gosec // reading the test files the user named is the point
 	src, err := os.ReadFile(file)
@@ -802,6 +851,12 @@ func loadSubject(file string) (Subject, error) {
 	if err := def.FromCUEString(string(src), nil); err != nil {
 		return Subject{}, err
 	}
+	return subjectOf(&def)
+}
+
+// subjectOf loads a definition through the controller's dry-run template
+// loader, so the template and status snippets are the ones it would use.
+func subjectOf(def *definition.Definition) (Subject, error) {
 	name, kind := def.GetName(), Kind(def.GetType())
 	if kind == KindPolicy {
 		if scope, _, _ := unstructured.NestedString(def.Object, "spec", "scope"); scope == string(v1beta1.ApplicationScope) {
@@ -1101,8 +1156,18 @@ func (c *Case) result() (map[string]any, error) {
 	if c.failure != "" {
 		return nil, caseFailure(c.failure)
 	}
+	if c.Test == TestCrateRender {
+		rendered, err := RenderCrate(c.Crate, c.CrateInput)
+		if err != nil {
+			return map[string]any{}, err
+		}
+		if c.line != "" && !rendered.Lines[c.line] {
+			return nil, caseFailure("lines." + c.line + ": does not install under the crate's default parameters")
+		}
+		return rendered.result()
+	}
 	if c.Test == TestAddonRender {
-		rendered, err := RenderAddonWith(c.Addon, AddonInput{Parameter: c.Input.Parameter, APIs: c.AddonAPIs, Facts: c.AddonFacts})
+		rendered, err := RenderAddonWith(c.Addon, AddonInput{Parameter: c.Input.Parameter, APIs: c.AddonAPIs, Facts: c.AddonFacts, AddonUpgrade: c.AddonUpgrade})
 		if err != nil {
 			return map[string]any{}, err
 		}

@@ -66,7 +66,7 @@ func plannedRenderer(t *testing.T, objs ...client.Object) *rendererImpl {
 			{Name: "always.yaml", Data: "apiVersion: core.oam.dev/v1beta1\nkind: TraitDefinition\nmetadata:\n  name: always\n"},
 		},
 	}
-	return &rendererImpl{
+	return &rendererImpl{clusterFn: icHub,
 		cli: fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithObjects(objs...).Build(),
 		findPackagesFn: func(context.Context, client.Client, []string, []string) ([]*pkgaddon.WholeAddonPackage, error) {
 			return []*pkgaddon.WholeAddonPackage{{InstallPackage: pkg, RegistryName: "fixture"}}, nil
@@ -137,7 +137,7 @@ definitions: [{name: "route", scenario: "no-gateway"}]`, "")
 	}
 	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "gateway.networking.k8s.io", Version: "v1"}})
 	fetches := 0
-	r := &rendererImpl{
+	r := &rendererImpl{clusterFn: icHub,
 		cli: fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithRESTMapper(mapper).Build(),
 		fetchFn: func(context.Context, api.AddonRequest) (*pkgaddon.InstallPackage, string, error) {
 			fetches++
@@ -277,7 +277,7 @@ func TestTheAddonComponentChecksUpgradeRules(t *testing.T) {
 	require.NoError(t, err)
 	pkg := &pkgaddon.InstallPackage{Meta: pkgaddon.Meta{Name: "rules", Version: "2.0.0", Conditions: c}, AppTemplate: &v1beta1.Application{}}
 	cli := fake.NewClientBuilder().WithScheme(velacommon.Scheme).Build()
-	r := &rendererImpl{cli: cli, fetchFn: func(context.Context, api.AddonRequest) (*pkgaddon.InstallPackage, string, error) {
+	r := &rendererImpl{clusterFn: icHub, cli: cli, fetchFn: func(context.Context, api.AddonRequest) (*pkgaddon.InstallPackage, string, error) {
 		return pkg, "fixture", nil
 	}}
 	req := api.AddonRequest{Name: "rules", Version: "2.0.0", SkipVersionValidate: true}

@@ -1,9 +1,17 @@
+{{- /* `vela addon registry` and VelaUX edit .data.registries after install, so an upgrade
+       renders the registries already in the cluster and the KubeVela registry only on a
+       fresh install. Without a cluster to look up (helm template), it renders the default. */}}
+{{- $existing := lookup "v1" "ConfigMap" .Release.Namespace "vela-addon-registry" }}
+{{- $registries := dig "data" "registries" "" $existing }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: vela-addon-registry
   namespace: {{ .Release.Namespace }}
 data:
+  {{- if $registries }}
+  registries: {{ $registries | quote }}
+  {{- else }}
   registries: '{
   "KubeVela":{
     "name": "KubeVela",
@@ -12,3 +20,4 @@ data:
     }
   }
 }'
+  {{- end }}

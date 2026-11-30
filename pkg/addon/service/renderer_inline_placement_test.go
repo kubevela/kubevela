@@ -69,7 +69,7 @@ func renderInlineAddon(place *v1alpha1.Placement) map[string]interface{} {
 // renderAddon renders pkg as version 1.0.0 of the addon inline-addon.
 func renderAddon(pkg pkgaddon.InstallPackage, place *v1alpha1.Placement) map[string]interface{} {
 	pkg.Meta = pkgaddon.Meta{Name: "inline-addon", Version: "1.0.0"}
-	r := &rendererImpl{
+	r := &rendererImpl{clusterFn: icHub,
 		cli: fake.NewClientBuilder().Build(),
 		findPackagesFn: func(_ context.Context, _ client.Client, _, _ []string) ([]*pkgaddon.WholeAddonPackage, error) {
 			return []*pkgaddon.WholeAddonPackage{{InstallPackage: pkg, RegistryName: "fixture"}}, nil
