@@ -24,12 +24,14 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -212,4 +214,192 @@ func TestHasComponentParamsSuppliedAtRuntimeLooksAtTheComponentFirst(t *testing.
 	assert.True(t, HasComponentParamsSuppliedAtRuntime(app, "direct"))
 	assert.False(t, HasComponentParamsSuppliedAtRuntime(app, "plain"))
 	assert.False(t, HasComponentParamsSuppliedAtRuntime(app, "absent"))
+}
+
+// templated gives a crate definition a minimal CUE template, so the parser can
+// load it as it would an installed one.
+func templated(obj client.Object) client.Object {
+	schematic := &common.Schematic{CUE: &common.CUE{Template: "parameter: {...}\n"}}
+	switch d := obj.(type) {
+	case *v1beta1.ComponentDefinition:
+		d.Spec.Schematic = &common.Schematic{CUE: &common.CUE{Template: "output: {}\nparameter: {...}\n"}}
+	case *v1beta1.TraitDefinition:
+		d.Spec.Schematic = schematic
+	case *v1beta1.PolicyDefinition:
+		d.Spec.Schematic = schematic
+	case *v1beta1.WorkflowStepDefinition:
+		d.Spec.Schematic = schematic
+	case *v1beta1.SourceDefinition:
+		d.Spec.Schematic = schematic
+	}
+	return obj
+}
+
+// crateKit is one crate line holding a definition of every kind an
+// Application can name.
+func crateKit(apiVersion string) []client.Object {
+	ns := oam.SystemDefinitionNamespace
+	return []client.Object{
+		templated(crateDefinitionOf(types.TypeComponentDefinition, ns, "kit", apiVersion, "box")),
+		templated(crateDefinitionOf(types.TypeTrait, ns, "kit", apiVersion, "tag")),
+		templated(crateDefinitionOf(types.TypePolicy, ns, "kit", apiVersion, "quota")),
+		templated(crateDefinitionOf(types.TypeWorkflowStep, ns, "kit", apiVersion, "note")),
+		templated(crateDefinitionOf(types.TypeWorkflowStep, ns, "kit", apiVersion, "check")),
+		templated(crateDefinitionOf(types.TypeSource, ns, "kit", apiVersion, "lookup")),
+	}
+}
+
+// Every definition type an Application names resolves a Form 3 reference, and
+// a missing line is reported in Form 3 terms.
+func TestEveryApplicationTypeResolvesAForm3Reference(t *testing.T) {
+	props := &runtime.RawExtension{Raw: []byte(`{}`)}
+	for _, tc := range []struct {
+		kind     string
+		ref      string
+		app      func(app *v1beta1.Application)
+		resolved func(t *testing.T, af *Appfile) string
+	}{{
+		kind: "component", ref: "kit/v1/box",
+		app: func(app *v1beta1.Application) { app.Spec.Components[0].Type = "kit/v1/box" },
+		resolved: func(t *testing.T, af *Appfile) string {
+			return af.ParsedComponents[0].FullTemplate.ComponentDefinition.Name
+		},
+	}, {
+		kind: "trait", ref: "kit/v1/tag",
+		app: func(app *v1beta1.Application) {
+			app.Spec.Components[0].Traits = []common.ApplicationTrait{{Type: "kit/v1/tag", Properties: props}}
+		},
+		resolved: func(t *testing.T, af *Appfile) string {
+			return af.ParsedComponents[0].Traits[0].FullTemplate.TraitDefinition.Name
+		},
+	}, {
+		kind: "policy", ref: "kit/v1/quota",
+		app: func(app *v1beta1.Application) {
+			app.Spec.Policies = []v1beta1.AppPolicy{{Name: "quota", Type: "kit/v1/quota", Properties: props}}
+		},
+		resolved: func(t *testing.T, af *Appfile) string {
+			require.Len(t, af.ParsedPolicies, 1)
+			return af.ParsedPolicies[0].FullTemplate.PolicyDefinition.Name
+		},
+	}, {
+		kind: "workflow step", ref: "kit/v1/note",
+		app: func(app *v1beta1.Application) { *app = *crateStepApp("kit/v1/note", "") },
+		resolved: func(t *testing.T, af *Appfile) string {
+			require.Contains(t, af.RelatedWorkflowStepDefinitions, "kit/v1/note")
+			return af.RelatedWorkflowStepDefinitions["kit/v1/note"].Name
+		},
+	}, {
+		kind: "workflow sub-step", ref: "kit/v1/check",
+		app: func(app *v1beta1.Application) { *app = *crateStepApp("deploy", "kit/v1/check") },
+		resolved: func(t *testing.T, af *Appfile) string {
+			require.Contains(t, af.RelatedWorkflowStepDefinitions, "kit/v1/check")
+			return af.RelatedWorkflowStepDefinitions["kit/v1/check"].Name
+		},
+	}, {
+		kind: "source", ref: "kit/v1/lookup",
+		app: func(app *v1beta1.Application) {
+			app.Spec.Sources = []v1beta1.ApplicationSource{{Name: "lookup", Type: "kit/v1/lookup", Properties: props}}
+		},
+		resolved: func(t *testing.T, af *Appfile) string {
+			require.Contains(t, af.RelatedSourceDefinitions, "kit/v1/lookup")
+			return af.RelatedSourceDefinitions["kit/v1/lookup"].Name
+		},
+	}} {
+		app := func() *v1beta1.Application {
+			app := crateStepApp("deploy", "")
+			app.Spec.Workflow = nil
+			tc.app(app)
+			return app
+		}
+		t.Run(tc.kind+" resolves", func(t *testing.T) {
+			cli := crateStepClient(t, append(crateKit("v1"), builtinSteps()...)...)
+			af, err := NewApplicationParser(cli).GenerateAppFile(context.Background(), app())
+			require.NoError(t, err)
+			assert.Equal(t, naming.DefinitionName("kit", "v1", tc.ref[len("kit/v1/"):]), tc.resolved(t, af))
+		})
+		t.Run(tc.kind+" names a missing line", func(t *testing.T) {
+			cli := crateStepClient(t, append(crateKit("v2"), builtinSteps()...)...)
+			_, err := NewApplicationParser(cli).GenerateAppFile(context.Background(), app())
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "no definition "+tc.ref+": crate kit has no line v1 installed (installed: v2)")
+		})
+	}
+}
+
+// builtinSteps are the step definitions the fixtures name beside the crate's.
+func builtinSteps() []client.Object {
+	var objs []client.Object
+	for _, name := range []string{"deploy", "step-group"} {
+		objs = append(objs, &v1beta1.WorkflowStepDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: oam.SystemDefinitionNamespace},
+			Spec:       v1beta1.WorkflowStepDefinitionSpec{Schematic: &common.Schematic{CUE: &common.CUE{Template: "parameter: {...}\n"}}},
+		})
+	}
+	return objs
+}
+
+// appScopedQuota is the kit crate's v1 quota policy, Application-scoped.
+func appScopedQuota() *v1beta1.PolicyDefinition {
+	pd := templated(crateDefinitionOf(types.TypePolicy, oam.SystemDefinitionNamespace, "kit", "v1", "quota")).(*v1beta1.PolicyDefinition)
+	pd.Spec.Scope = v1beta1.ApplicationScope
+	return pd
+}
+
+func quotaApp() *v1beta1.Application {
+	app := crateStepApp("deploy", "")
+	app.Spec.Workflow = nil
+	app.Spec.Policies = []v1beta1.AppPolicy{{Name: "quota", Type: "kit/v1/quota", Properties: &runtime.RawExtension{Raw: []byte(`{}`)}}}
+	return app
+}
+
+// An Application-scoped policy named in Form 3 is applied before parsing, so
+// the parser leaves it out of the policies it renders, as it does by name.
+func TestAnApplicationScopedForm3PolicyIsNotParsed(t *testing.T) {
+	t.Run("from the cluster", func(t *testing.T) {
+		af, err := NewApplicationParser(crateStepClient(t, appScopedQuota())).GenerateAppFile(context.Background(), quotaApp())
+		require.NoError(t, err)
+		assert.Empty(t, af.ParsedPolicies)
+	})
+
+	t.Run("from a revision", func(t *testing.T) {
+		apprev := &v1beta1.ApplicationRevision{
+			ObjectMeta: metav1.ObjectMeta{Name: "app-v1", Namespace: "default"},
+			Spec: v1beta1.ApplicationRevisionSpec{ApplicationRevisionCompressibleFields: v1beta1.ApplicationRevisionCompressibleFields{
+				Application: *quotaApp(),
+				ComponentDefinitions: map[string]*v1beta1.ComponentDefinition{"k8s-objects": {
+					Spec: v1beta1.ComponentDefinitionSpec{Schematic: &common.Schematic{CUE: &common.CUE{Template: "output: {}\nparameter: {...}\n"}}},
+				}},
+				PolicyDefinitions: map[string]v1beta1.PolicyDefinition{"kit-v1-quota": *appScopedQuota()},
+			}},
+		}
+		af, err := NewApplicationParser(crateStepClient(t)).GenerateAppFileFromRevision(apprev)
+		require.NoError(t, err)
+		assert.Empty(t, af.ParsedPolicies)
+	})
+}
+
+// GeneratePolicyManifests skips an Application-scoped policy named in Form 3,
+// wherever it finds the definition.
+func TestPolicyManifestsSkipAnApplicationScopedForm3Policy(t *testing.T) {
+	policy := func() *Component {
+		return &Component{Name: "quota", Type: "kit/v1/quota", engine: definition.NewWorkloadAbstractEngine("quota"),
+			FullTemplate: &Template{TemplateStr: "output: {apiVersion: \"v1\", kind: \"ConfigMap\"}\nparameter: {...}\n"}}
+	}
+
+	t.Run("in the revision", func(t *testing.T) {
+		af := &Appfile{Name: "app", Namespace: "default", AppRevisionName: "app-v1", ParsedPolicies: []*Component{policy()},
+			AppRevision: &v1beta1.ApplicationRevision{Spec: v1beta1.ApplicationRevisionSpec{ApplicationRevisionCompressibleFields: v1beta1.ApplicationRevisionCompressibleFields{
+				PolicyDefinitions: map[string]v1beta1.PolicyDefinition{"kit-v1-quota": *appScopedQuota()},
+			}}}}
+		manifests, err := af.GeneratePolicyManifests(context.Background(), nil)
+		require.NoError(t, err)
+		assert.Empty(t, manifests)
+	})
+
+	t.Run("in the cluster", func(t *testing.T) {
+		af := &Appfile{Name: "app", Namespace: "default", AppRevisionName: "app-v1", ParsedPolicies: []*Component{policy()}, app: quotaApp()}
+		manifests, err := af.GeneratePolicyManifests(context.Background(), resolutionClient(t, appScopedQuota()))
+		require.NoError(t, err)
+		assert.Empty(t, manifests)
+	})
 }

@@ -81,6 +81,9 @@ func (d *WorkflowStepDefinition) GetCondition(conditionType condition.ConditionT
 
 // WorkflowStepDefinition is the Schema for the workflowstepdefinitions API
 // +kubebuilder:resource:scope=Namespaced,categories={oam},shortName=workflowstep
+// +kubebuilder:printcolumn:name="CRATE",type=string,JSONPath=".spec.crate"
+// +kubebuilder:printcolumn:name="LINE",type=string,JSONPath=".spec.apiVersion"
+// +kubebuilder:printcolumn:name="AGE",type=date,JSONPath=".metadata.creationTimestamp"
 // +kubebuilder:storageversion
 // +kubebuilder:subresource:status
 // +genclient

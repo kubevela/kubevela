@@ -320,8 +320,8 @@ func ValidateDefinitionIdentity(obj metav1.Object, crate, apiVersion string) err
 
 // DenyOnInvalidIdentity runs ValidateDefinitionIdentity and, on failure, logs
 // it and builds the admission.Denied response every definition webhook uses
-// for it, so the four definition handlers (ComponentDefinition,
-// TraitDefinition, PolicyDefinition, WorkflowStepDefinition) share one call
+// for it, so the definition handlers (ComponentDefinition, TraitDefinition,
+// PolicyDefinition, WorkflowStepDefinition, SourceDefinition) share one call
 // instead of each copying the block with only the kind name changed.
 //
 // kind names the definition type in the log line (e.g. "ComponentDefinition").

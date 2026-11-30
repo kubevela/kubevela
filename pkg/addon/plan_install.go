@@ -128,11 +128,26 @@ func CheckConditionalRequirements(ctx context.Context, cli client.Client, dc *di
 		if r.Vela != "" || r.Kubernetes != "" {
 			req := &SystemRequirements{VelaVersion: r.Vela, KubernetesVersion: r.Kubernetes}
 			if err := checkAddonVersionMeetRequired(ctx, req, cli, dc); err != nil {
-				return fmt.Errorf("addon %s requires %s for %s: %w", addon.Name, strings.TrimSuffix(r.String(), " ("+r.From+")"), why, err)
+				return fmt.Errorf("addon %s requires %s for %s: %w", addon.Name, versionsOf(r), why, err)
 			}
+		}
+		if err := checkFeatureGates(ctx, cli, r.FeatureGates); err != nil {
+			return fmt.Errorf("addon %s requires feature gates %s for %s: %w", addon.Name, strings.Join(r.FeatureGates, ", "), why, err)
 		}
 	}
 	return nil
+}
+
+// versionsOf names a requirement's version ranges as written.
+func versionsOf(r PlannedRequirement) string {
+	var parts []string
+	if r.Vela != "" {
+		parts = append(parts, "vela "+r.Vela)
+	}
+	if r.Kubernetes != "" {
+		parts = append(parts, "kubernetes "+r.Kubernetes)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // scenarioLabels names scenarios as people read them: by label, else name.
@@ -286,7 +301,7 @@ func (h *Installer) applyNewDefinitionsAhead(app *v1beta1.Application, defs []*u
 // Application that was never created, and returns how many it deleted.
 func removeUnownedPending(ctx context.Context, cli client.Client, appName string) (int, error) {
 	var removed int
-	for _, kind := range []string{"ComponentDefinition", "TraitDefinition", "PolicyDefinition", "WorkflowStepDefinition"} {
+	for _, kind := range []string{"ComponentDefinition", "TraitDefinition", "PolicyDefinition", "WorkflowStepDefinition", "SourceDefinition"} {
 		list := &unstructured.UnstructuredList{}
 		list.SetAPIVersion(v1beta1.SchemeGroupVersion.String())
 		list.SetKind(kind + "List")

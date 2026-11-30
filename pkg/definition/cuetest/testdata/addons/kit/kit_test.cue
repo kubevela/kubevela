@@ -33,8 +33,8 @@ import "vela/test"
 	addon: "."
 	parameter: gadgets: true
 	expect: components: {
-		"widget-kit": {type: "crate", properties: version: "1.0.0", dependsOn: ["kit-resources"]}
-		"kit-inline": {type: "k8s-objects", dependsOn: ["kit-resources"]}
+		"crate-widget-kit": {type: "crate", properties: version: "1.0.0", dependsOn: ["kit-resources"]}
+		"crate-kit-inline": {type: "k8s-objects", dependsOn: ["kit-resources"]}
 	}
 }
 
@@ -55,6 +55,22 @@ import "vela/test"
 	parameter: gadgets: true
 	facts: {vela: "v1.12.0", kubernetes: "v1.30.2", featureGates: EnableCrateComponent: true, apis: ["Gadget.example.com"]}
 	expect: error: =~"Kubernetes >=1.31.0; the cluster is v1.30.2"
+}
+
+"facts: a scenario's feature gate is checked when it holds": test.#AddonRender & {
+	addon: "."
+	parameter: extras: true
+	apis: gateway: true
+	facts: {vela: "v1.12.0", featureGates: {EnableCrateComponent: true, EnableGlobalPolicies: false}, apis: ["Gadget.example.com"]}
+	expect: error: =~"feature gate EnableGlobalPolicies is off in vela-core \\(system.conditional\\[1\\]\\)"
+}
+
+"facts: a scenario's feature gate on": test.#AddonRender & {
+	addon: "."
+	parameter: extras: true
+	apis: gateway: true
+	facts: {vela: "v1.12.0", featureGates: {EnableCrateComponent: true, EnableGlobalPolicies: true}, apis: ["Gadget.example.com"]}
+	expect: plan: scenarios: extras: true
 }
 
 "facts: an inline crate's requirements are checked": test.#AddonRender & {

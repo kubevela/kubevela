@@ -26,6 +26,7 @@ import (
 
 	"github.com/pkg/errors"
 	"helm.sh/helm/v3/pkg/chart"
+	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
 	errors2 "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,6 +36,8 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velatypes "github.com/oam-dev/kubevela/apis/types"
+	velacache "github.com/oam-dev/kubevela/pkg/cache"
 	"github.com/oam-dev/kubevela/pkg/definition"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
@@ -46,16 +49,18 @@ const (
 	traitDefAnnotation        = "addon.oam.dev/traitDefinitions"
 	workflowStepDefAnnotation = "addon.oam.dev/workflowStepDefinitions"
 	policyDefAnnotation       = "addon.oam.dev/policyDefinitions"
+	sourceDefAnnotation       = "addon.oam.dev/sourceDefinitions"
 	defKeytemplate            = "addon-%s-%s"
 	compMapKey                = "comp"
 	traitMapKey               = "trait"
 	wfStepMapKey              = "wfStep"
 	policyMapKey              = "policy"
+	sourceMapKey              = "source"
 )
 
 // parse addon's created x-defs in addon-app's annotation, this will be used to check whether app still using it while disabling.
 func passDefInAppAnnotation(defs []*unstructured.Unstructured, app *v1beta1.Application) error {
-	var comps, traits, workflowSteps, policies []string
+	var comps, traits, workflowSteps, policies, sources []string
 	for _, def := range defs {
 		if !checkBondComponentExist(*def, *app) {
 			// if the definition binding a component, and the component not exist, skip recording.
@@ -70,6 +75,8 @@ func passDefInAppAnnotation(defs []*unstructured.Unstructured, app *v1beta1.Appl
 			workflowSteps = append(workflowSteps, def.GetName())
 		case v1beta1.PolicyDefinitionKind:
 			policies = append(policies, def.GetName())
+		case v1beta1.SourceDefinitionKind:
+			sources = append(sources, def.GetName())
 		default:
 			return fmt.Errorf("cannot handle definition types %s, name %s", def.GetObjectKind().GroupVersionKind().Kind, def.GetName())
 		}
@@ -86,10 +93,16 @@ func passDefInAppAnnotation(defs []*unstructured.Unstructured, app *v1beta1.Appl
 	if len(policies) != 0 {
 		app.SetAnnotations(util.MergeMapOverrideWithDst(app.GetAnnotations(), map[string]string{policyDefAnnotation: strings.Join(policies, ",")}))
 	}
+	if len(sources) != 0 {
+		app.SetAnnotations(util.MergeMapOverrideWithDst(app.GetAnnotations(), map[string]string{sourceDefAnnotation: strings.Join(sources, ",")}))
+	}
 	return nil
 }
 
-// check whether this addon has been used by some applications
+// checkAddonHasBeenUsed lists the Applications using a definition the addon
+// installed: one its Application lists, or one its crate Applications
+// install. Each type an Application writes is resolved to the installed name
+// it names, as admission does.
 func checkAddonHasBeenUsed(ctx context.Context, k8sClient client.Client, name string, addonApp v1beta1.Application, config *rest.Config) ([]v1beta1.Application, error) {
 	apps := v1beta1.ApplicationList{}
 	if err := k8sClient.List(ctx, &apps, client.InNamespace("")); err != nil {
@@ -103,8 +116,20 @@ func checkAddonHasBeenUsed(ctx context.Context, k8sClient client.Client, name st
 	createdDefs := make(map[string]bool)
 	for key, defNames := range addonApp.GetAnnotations() {
 		switch key {
-		case compDefAnnotation, traitDefAnnotation, workflowStepDefAnnotation, policyDefAnnotation:
+		case compDefAnnotation, traitDefAnnotation, workflowStepDefAnnotation, policyDefAnnotation, sourceDefAnnotation:
 			merge2DefMap(key, defNames, createdDefs)
+		}
+	}
+	crates := crateComponentsOf(&addonApp)
+	for _, crateName := range sortedKeys(crates) {
+		defs, err := crateDefinitions(ctx, k8sClient, client.MatchingLabels{velatypes.LabelDefinitionCrate: crateName})
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range defs {
+			if key := addonDefKey(d.GetKind(), d.GetName()); key != "" {
+				createdDefs[key] = true
+			}
 		}
 	}
 
@@ -114,42 +139,43 @@ func checkAddonHasBeenUsed(ctx context.Context, k8sClient client.Client, name st
 		}
 	}
 
+	resolver := newDefinitionResolver(k8sClient)
 	var res []v1beta1.Application
-CHECKNEXT:
-	for _, app := range apps.Items {
-		for _, component := range app.Spec.Components {
-			if createdDefs[fmt.Sprintf(defKeytemplate, compMapKey, component.Type)] {
-				res = append(res, app)
-				// this app has used this addon, there is no need check other components
-				continue CHECKNEXT
+	for i := range apps.Items {
+		app := &apps.Items[i]
+		for _, ref := range definitionReferences(app) {
+			installed := resolver.name(ctx, app.Namespace, ref)
+			if installed == "" {
+				installed = velacache.BaseTypeName(ref.typ)
 			}
-			for _, trait := range component.Traits {
-				if createdDefs[fmt.Sprintf(defKeytemplate, traitMapKey, trait.Type)] {
-					res = append(res, app)
-					continue CHECKNEXT
-				}
-			}
-		}
-
-		if app.Spec.Workflow != nil && len(app.Spec.Workflow.Steps) != 0 {
-			for _, s := range app.Spec.Workflow.Steps {
-				if createdDefs[fmt.Sprintf(defKeytemplate, wfStepMapKey, s.Type)] {
-					res = append(res, app)
-					continue CHECKNEXT
-				}
-			}
-		}
-
-		if len(app.Spec.Policies) != 0 {
-			for _, p := range app.Spec.Policies {
-				if createdDefs[fmt.Sprintf(defKeytemplate, policyMapKey, p.Type)] {
-					res = append(res, app)
-					continue CHECKNEXT
-				}
+			if createdDefs[addonDefKey(ref.kind, installed)] {
+				res = append(res, *app)
+				break
 			}
 		}
 	}
 	return res, nil
+}
+
+// addonDefKey is how the definitions an addon installed are keyed for
+// checkAddonHasBeenUsed; empty for a kind an addon does not install.
+func addonDefKey(kind, name string) string {
+	var key string
+	switch kind {
+	case v1beta1.ComponentDefinitionKind:
+		key = compMapKey
+	case v1beta1.TraitDefinitionKind:
+		key = traitMapKey
+	case v1beta1.WorkflowStepDefinitionKind:
+		key = wfStepMapKey
+	case v1beta1.PolicyDefinitionKind:
+		key = policyMapKey
+	case v1beta1.SourceDefinitionKind:
+		key = sourceMapKey
+	default:
+		return ""
+	}
+	return fmt.Sprintf(defKeytemplate, key, name)
 }
 
 // merge2DefMap will parse annotation in addon's app to 'created x-definition'. Then stroe them in defMap
@@ -166,6 +192,8 @@ func merge2DefMap(defType string, defNames string, defMap map[string]bool) {
 			defMap[fmt.Sprintf(template, wfStepMapKey, defName)] = true
 		case policyDefAnnotation:
 			defMap[fmt.Sprintf(template, policyMapKey, defName)] = true
+		case sourceDefAnnotation:
+			defMap[fmt.Sprintf(template, sourceMapKey, defName)] = true
 		}
 	}
 }
@@ -421,6 +449,41 @@ func MakeChartCompatible(addonDir string, overwrite bool) error {
 	}
 
 	return nil
+}
+
+// addonChart loads an addon as a Helm chart without writing to it: a packaged
+// chart is loaded as it is, and a directory gets a Chart.yaml generated from its
+// metadata.yaml, unless keepChartMetadata is set and it already has a valid one.
+func addonChart(name string, keepChartMetadata bool) (*chart.Chart, error) {
+	if info, err := os.Stat(name); err != nil || !info.IsDir() {
+		return loader.Load(name)
+	}
+	if isAddonDir, err := IsAddonDir(name); !isAddonDir {
+		return nil, fmt.Errorf("%s is not an addon dir: %w", name, err)
+	}
+	if isChartDir, _ := chartutil.IsChartDir(name); isChartDir && keepChartMetadata {
+		return loader.LoadDir(name)
+	}
+	chartMeta, err := generateChartMetadata(name)
+	if err != nil {
+		return nil, err
+	}
+	// The chart is loaded from a copy, so the generated Chart.yaml never lands in the source.
+	tmp, err := os.MkdirTemp("", "vela-addon-chart-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = os.RemoveAll(tmp)
+	}()
+	dir := filepath.Join(tmp, filepath.Base(filepath.Clean(name)))
+	if err := os.CopyFS(dir, os.DirFS(name)); err != nil {
+		return nil, fmt.Errorf("copy the addon in %s: %w", name, err)
+	}
+	if err := chartutil.SaveChartfile(filepath.Join(dir, chartutil.ChartfileName), chartMeta); err != nil {
+		return nil, err
+	}
+	return loader.LoadDir(dir)
 }
 
 // generateChartMetadata generates a Chart.yaml file (chart.Metadata) from an addon metadata file (metadata.yaml).

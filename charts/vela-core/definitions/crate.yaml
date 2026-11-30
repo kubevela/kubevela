@@ -59,6 +59,9 @@ spec:
         		if parameter.lines != _|_ {
         			lines: parameter.lines
         		}
+        		if parameter.deprecatedLines != _|_ {
+        			deprecatedLines: parameter.deprecatedLines
+        		}
         	}
         }
 
@@ -75,6 +78,8 @@ spec:
         	parameters?: {...}
         	// +usage=API lines to install, by apiVersion. `false` leaves a line out. `true` leaves it to the crate, which can still leave it out. A line not named is left to the crate.
         	lines?: [string]: bool
+        	// +usage=Lines kept for the Applications that use them although `lines` leaves them out, each with the addon version that first left it out, `<addon>@<version>`. Their definitions are marked deprecated. An addon upgrade sets it.
+        	deprecatedLines?: [string]: string
         	// +usage=Clusters that receive the objects that the crate marks `runtime`. Objects with no mark and definitions stay on the hub. Without `placement`, all objects install on the hub.
         	placement?: {
         		// +usage=Names of the clusters, as `vela cluster list` shows them. `local` is the hub. Do not set it together with `clusterLabelSelector`.

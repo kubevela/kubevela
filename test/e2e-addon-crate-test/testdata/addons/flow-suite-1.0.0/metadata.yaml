@@ -1,0 +1,10 @@
+# An addon bundling one inline crate whose v1 line ships a source, an
+# Application-scoped policy and a workflow step, the kinds a crate ships
+# besides components and traits.
+name: flow-suite
+version: 1.0.0
+description: "Test addon bundling flow-kit, whose v1 line ships a SourceDefinition, a PolicyDefinition and a WorkflowStepDefinition."
+tags:
+  - test
+  - crate-inline
+dependencies: []

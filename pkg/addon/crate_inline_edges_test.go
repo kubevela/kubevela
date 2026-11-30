@@ -31,7 +31,7 @@ import (
 // crate's k8s-objects component.
 func ownedApplication(t *testing.T, pkg *InstallPackage) map[string]interface{} {
 	t.Helper()
-	comps, err := RenderInlineCrateComponents(pkg, nil, nil, "", nil, nil)
+	comps, err := RenderInlineCrateComponents(pkg, nil, nil, "", nil, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, comps, 1)
 	var props struct {
@@ -75,7 +75,7 @@ func TestReadInlineCratesDirTwoDirectoriesClaimingOneCrateNameCollide(t *testing
 	require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))
 	require.Len(t, pkg.InlineCrates, 2)
 
-	_, err := RenderInlineCrateComponents(pkg, nil, nil, "", nil, nil)
+	_, err := RenderInlineCrateComponents(pkg, nil, nil, "", nil, nil, nil)
 	require.Error(t, err, "two inline crates with the same crate name must not both render")
 	assert.Contains(t, err.Error(), `"dup"`)
 }
@@ -88,7 +88,7 @@ func TestRenderInlineCrateComponentsDisabledImportDoesNotCollide(t *testing.T) {
 	}
 	require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))
 
-	comps, err := RenderInlineCrateComponents(pkg, nil, nil, "", nil, nil)
+	comps, err := RenderInlineCrateComponents(pkg, nil, nil, "", nil, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, comps, 1)
 }
@@ -98,7 +98,7 @@ func TestRenderInlineCrateComponentsAvoidsNameClashWithNonCrateComponent(t *test
 	pkg := &InstallPackage{Meta: Meta{Name: "example"}}
 	require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))
 
-	comps, err := RenderInlineCrateComponents(pkg, []common2.ApplicationComponent{{Name: "aws-s3", Type: "webservice"}}, nil, "", nil, nil)
+	comps, err := RenderInlineCrateComponents(pkg, []common2.ApplicationComponent{{Name: "aws-s3", Type: "webservice"}}, nil, "", nil, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, comps, 1)
 	assert.NotEqual(t, "aws-s3", comps[0].Name, "must not reuse a component name the app already has")

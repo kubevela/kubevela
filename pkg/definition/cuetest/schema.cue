@@ -141,6 +141,8 @@ package test
 	apis?: [string]: bool
 	// facts stand in for the hub the addon's and its inline crates'
 	// requirements are checked against; without facts they are not checked.
+	// featureGates are vela-core's gates by name, for metadata.yaml's and
+	// each applying system.conditional entry's; a gate left out is unknown.
 	// apis lists further API kinds served, as Kind.group.
 	facts?: {
 		vela?:       string

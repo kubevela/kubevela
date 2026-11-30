@@ -142,21 +142,12 @@ func (p *PushCmd) Push(ctx context.Context) error {
 		return err
 	}
 
-	// Make the addon dir a Helm Chart
-	// The user can decide if they want Chart.yaml be in sync with addon metadata.yaml
-	// By default, it will recreate Chart.yaml according to addon metadata.yaml
-	err = MakeChartCompatible(p.ChartName, !p.KeepChartMetadata)
-	// `Not a directory` errors are ignored, that's fine,
-	// since .tgz files are also supported.
-	if err != nil && !strings.Contains(err.Error(), "is not a directory") {
-		return err
-	}
-
-	// Get chart from a directory or .tgz package
-	chart, err := cmhelm.GetChartByName(p.ChartName)
+	// A directory's Chart.yaml follows its metadata.yaml unless the user keeps their own.
+	ch, err := addonChart(p.ChartName, p.KeepChartMetadata)
 	if err != nil {
 		return err
 	}
+	chart := &cmhelm.Chart{Chart: ch}
 
 	// Override chart version using specified version
 	if p.ChartVersion != "" {
@@ -265,18 +256,16 @@ func (p *PushCmd) pushToOCI(ctx context.Context, source *HelmSource) error {
 }
 
 func (p *PushCmd) pushOCI(source *HelmSource) error {
-	if err := MakeChartCompatible(p.ChartName, !p.KeepChartMetadata); err != nil && !strings.Contains(err.Error(), "is not a directory") {
-		return err
-	}
-	addonChart, err := cmhelm.GetChartByName(p.ChartName)
+	ch, err := addonChart(p.ChartName, p.KeepChartMetadata)
 	if err != nil {
 		return err
 	}
+	pushed := &cmhelm.Chart{Chart: ch}
 	if p.ChartVersion != "" {
-		addonChart.SetVersion(p.ChartVersion)
+		pushed.SetVersion(p.ChartVersion)
 	}
 	if p.AppVersion != "" {
-		addonChart.SetAppVersion(p.AppVersion)
+		pushed.SetAppVersion(p.AppVersion)
 	}
 
 	tmp, err := os.MkdirTemp("", "helm-push-oci-")
@@ -286,7 +275,7 @@ func (p *PushCmd) pushOCI(source *HelmSource) error {
 	defer func() {
 		_ = os.RemoveAll(tmp)
 	}()
-	archivePath, err := cmhelm.CreateChartPackage(addonChart, tmp)
+	archivePath, err := cmhelm.CreateChartPackage(pushed, tmp)
 	if err != nil {
 		return err
 	}

@@ -22,9 +22,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/crate"
+	cratesvc "github.com/oam-dev/kubevela/pkg/crate/service"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	common2 "github.com/oam-dev/kubevela/pkg/utils/common"
 )
@@ -72,4 +76,35 @@ func TestADeprecatedPolicyOrSourceTakesAnOptIn(t *testing.T) {
 	errs, warnings = h.ValidateDeprecatedDefinitions(context.Background(), cdPolicyAndSourceApp("shop", "team-a"), cdPolicyAndSourceApp("shop", "team-a"))
 	require.Empty(t, errs, "an Application already using them keeps them")
 	require.Equal(t, []string{"spec.policies[0].type: policy quota is deprecated", "spec.sources[0].type: source inventory is deprecated"}, warnings)
+}
+
+// A crate line an addon upgrade keeps for the Applications using it is
+// deprecated as the crate Application installs it: a new use through its
+// crate reference takes the opt-in, and a use already there is warned of.
+func TestAKeptCrateLineIsDeprecated(t *testing.T) {
+	def := []byte("apiVersion: core.oam.dev/v1beta1\nkind: ComponentDefinition\nmetadata:\n  name: bucket\n")
+	parsed, err := crate.ParseCrate(cratesvc.MapFS{
+		"_crate.cue":                 []byte("crate: \"kit\"\nversion: \"0.1.0\"\n"),
+		"v1/_version.cue":            []byte(`apiVersion: "v1"`),
+		"v1/definitions/bucket.yaml": def,
+	})
+	require.NoError(t, err)
+	decided, err := crate.Decide(context.Background(), parsed, crate.Install{Lines: map[string]bool{"v1": false}, Deprecated: map[string]string{"v1": "kit@2.0.0"}}, nil)
+	require.NoError(t, err)
+	owned, err := cratesvc.RenderApplication(decided, "", nil)
+	require.NoError(t, err)
+	tier := owned["spec"].(map[string]interface{})["components"].([]interface{})[0].(map[string]interface{})
+	installed := &unstructured.Unstructured{Object: tier["properties"].(map[string]interface{})["objects"].([]interface{})[0].(map[string]interface{})}
+	h := &ValidatingHandler{Client: fake.NewClientBuilder().WithScheme(common2.Scheme).WithObjects(installed).Build()}
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}, Spec: v1beta1.ApplicationSpec{
+		Components: []common.ApplicationComponent{{Name: "c", Type: "kit/v1/bucket"}}}}
+
+	errs, warnings := h.ValidateDeprecatedDefinitions(context.Background(), app, nil)
+	require.Len(t, errs, 1)
+	require.Contains(t, errs[0].Detail, "component type kit/v1/bucket is deprecated: kit@2.0.0, as it is enabled now, no longer installs it")
+	require.Empty(t, warnings)
+
+	errs, warnings = h.ValidateDeprecatedDefinitions(context.Background(), app, app)
+	require.Empty(t, errs)
+	require.Len(t, warnings, 1)
 }

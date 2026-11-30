@@ -26,21 +26,23 @@ import (
 
 // CheckPlannedRequirements checks what enabling the addon requires against
 // facts given rather than read from a cluster: metadata.yaml's feature gates,
-// and each version and API requirement the plan applies. A version that is
-// not given, or is not a release, is not checked.
+// and each version, API and feature gate requirement the plan applies. A
+// version that is not given, or is not a release, is not checked.
 func CheckPlannedRequirements(addon *InstallPackage, plan *Plan, f crate.Facts) error {
 	var unmet []string
 	if sys := addon.SystemRequirements; sys != nil {
 		for _, g := range sys.FeatureGates {
-			switch on, known := f.Gate(g); {
-			case !known:
-				unmet = append(unmet, "vela-core has no feature gate "+g)
-			case !on:
-				unmet = append(unmet, "feature gate "+g+" is off in vela-core")
+			if msg := gateUnmet(f, g); msg != "" {
+				unmet = append(unmet, msg)
 			}
 		}
 	}
 	for _, r := range plan.Requirements {
+		for _, g := range r.FeatureGates {
+			if msg := gateUnmet(f, g); msg != "" {
+				unmet = append(unmet, msg+" ("+r.From+")")
+			}
+		}
 		if r.API != "" && !plan.APIs[r.API] {
 			unmet = append(unmet, fmt.Sprintf("the API %s, which the cluster does not serve (%s)", r.API, r.From))
 		}
@@ -59,6 +61,17 @@ func CheckPlannedRequirements(addon *InstallPackage, plan *Plan, f crate.Facts) 
 		return fmt.Errorf("%w: addon %s needs %s", ErrVersionMismatch, addon.Name, strings.Join(unmet, "; "))
 	}
 	return nil
+}
+
+// gateUnmet says why feature gate g is not met, or nothing when it is on.
+func gateUnmet(f crate.Facts, g string) string {
+	switch on, known := f.Gate(g); {
+	case !known:
+		return "vela-core has no feature gate " + g
+	case !on:
+		return "feature gate " + g + " is off in vela-core"
+	}
+	return ""
 }
 
 func versionUnmet(what, constraint, actual, is string) (string, error) {

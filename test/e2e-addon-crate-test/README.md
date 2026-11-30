@@ -10,7 +10,10 @@ import crates through `crates/_imports.cue`. It follows the shape of
   `featureGates.enableAddonComponent=true`,
   `featureGates.enableCrateComponent=true`,
   `admissionWebhooks.enabled=true` and `controllerArgs.reSyncPeriod=1m`
-  (`make e2e-test-local` does all of this).
+  (`make e2e-test-local` does all of this). Scenario 24 also needs
+  `featureGates.enableCelExpressions=true` and
+  `featureGates.enableApplicationScopedPolicies=true`, for the source and the
+  policy its crate ships, and fails naming whichever is off.
 - `bin/vela` built from this source (`CGO_ENABLED=0 go build -o bin/vela ./references/cmd/cli`).
 - The images `docker.io/library/registry:2` and
   `ghcr.io/helm/chartmuseum:v0.16.2` loadable by the cluster.
@@ -76,9 +79,11 @@ same way, `make e2e-addon-crate-test` runs them there (the labels in
 Scenarios with an `i` suffix (02i, 03i, 04i, 07i, 10i, 11i, 12i, 13i, 14i, 16i)
 repeat their external counterpart against a crate bundled inline in the addon
 (`addon_crate_inline_e2e_test.go`), and scenario 19 installs an inline and an
-imported crate from one addon. Inline scenarios need no crate registry, so
+imported crate from one addon. Scenario 24 installs an inline crate shipping
+a source, an Application-scoped policy and a workflow step, and names each in
+Form 3. Inline scenarios need no crate registry, so
 07i does not join the 08/07 chain. Scenario 18 also checks an inline install
-while the gates are off. This leaves 106 specs in parallel-capable scenarios
+while the gates are off. This leaves 131 specs in parallel-capable scenarios
 and 13 serial specs. The same observation windows and parameter/version/line
 contracts are retained.
 
@@ -114,7 +119,7 @@ done
 ```
 
 Inspect process assignments and timestamps for overlapping independent
-scenarios, absence of overlap during the serial phase, all 119 specs passing,
+scenarios, absence of overlap during the serial phase, all 144 specs passing,
 and no scenario namespaces, CRDs, definitions, roles or Applications left
 after cleanup. A dry run proves discovery and scheduling configuration, not
 live concurrent execution or a runtime improvement.
@@ -124,10 +129,11 @@ live concurrent execution or a runtime improvement.
 | path | content |
 | --- | --- |
 | `testdata/crates/` | `widget-kit` 1.0.0/1.1.0/1.2.0, `gadget-kit`, `probe-kit` builds a and b, and `invalid/` trees the publisher must refuse |
-| `testdata/addons/` | `widget-platform` 1.0.0/1.1.0/1.2.0, `kit-suite` 1.0.0/2.0.0, `widget-latest`, `import-options`, `cache-probe` builds a and b, `broken-imports` 1.0.1 to 1.0.7; inline-crate counterparts `widget-platform-inline` 1.0.0/1.1.0/1.2.0, `kit-suite-inline` 1.0.0/2.0.0, `broken-imports-inline` 1.0.1 to 1.0.3, and `inline-mixed` |
+| `testdata/addons/` | `widget-platform` 1.0.0/1.1.0/1.2.0, `kit-suite` 1.0.0/2.0.0, `widget-latest`, `import-options`, `cache-probe` builds a and b, `broken-imports` 1.0.1 to 1.0.7; inline-crate counterparts `widget-platform-inline` 1.0.0/1.1.0/1.2.0, `kit-suite-inline` 1.0.0/2.0.0, `broken-imports-inline` 1.0.1 to 1.0.3, `inline-mixed`, and `flow-suite` (flow-kit: a source, a policy and a workflow step) |
 | `testdata/apps/` | consumer Applications that use the crate definitions |
 | `publish_validation_test.go` | CLI-only checks (`vela crate publish --dry-run`) |
 | `addon_crate_e2e_test.go` | independent ordered scenarios and the narrow serial phase |
+| `addon_crate_kinds_e2e_test.go` | scenario 24: a crate's source, policy and workflow step named in Form 3 |
 | `scenario_scope_helpers_test.go` | generated fixture identities and structured YAML/CUE materialization |
 | `scenario_runtime_helpers_test.go` | scenario ownership, cleanup and publication helpers |
 | `scenario_scope_test.go`, `scheduling_test.go` | cluster-free isolation and execution-contract tests |

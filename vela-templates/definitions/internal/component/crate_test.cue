@@ -169,3 +169,21 @@ _rendered: $returns: application: {
 	mocks: "vela/crate": "#Render": _rendered
 	expect: error: =~"lines.v1"
 }
+
+"a line kept deprecated passes through": test.#ComponentRender & {
+	definition: "crate"
+	context: {
+		name:      "crossplane"
+		namespace: "team-a"
+	}
+	parameter: {
+		lines: v1:           true
+		deprecatedLines: v1: "crossplane@2.0.8"
+	}
+	mocks: "vela/crate": "#Render": _rendered
+	expect: calls: "vela/crate": "#Render": [{$params: {
+		lines: v1:           true
+		deprecatedLines: v1: "crossplane@2.0.8"
+		...
+	}}]
+}

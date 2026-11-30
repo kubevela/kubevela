@@ -196,12 +196,12 @@ func TestRenderCrateComponentsEmitsEnabledImport(t *testing.T) {
 			{Crate: "aws-s3", Enabled: true, Registry: "oam-crates", Version: "1.0.0"},
 		},
 	}
-	comps, err := RenderCrateComponents(addon, nil, []string{"platform-storage-resources"}, nil)
+	comps, err := RenderCrateComponents(addon, nil, []string{"platform-storage-resources"}, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, comps, 1)
 
 	c := comps[0]
-	assert.Equal(t, "aws-s3", c.Name)
+	assert.Equal(t, "crate-aws-s3", c.Name)
 	assert.Equal(t, "crate", c.Type)
 	assert.Equal(t, []string{"platform-storage-resources"}, c.DependsOn)
 
@@ -216,7 +216,7 @@ func TestRenderCrateComponentsOmitsEmptyRegistryAndVersion(t *testing.T) {
 	addon := &InstallPackage{
 		Imports: []CrateImport{{Crate: "aws-s3", Enabled: true}},
 	}
-	comps, err := RenderCrateComponents(addon, nil, nil, nil)
+	comps, err := RenderCrateComponents(addon, nil, nil, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, comps, 1)
 
@@ -230,13 +230,13 @@ func TestRenderCrateComponentsSkipsDisabledImport(t *testing.T) {
 	addon := &InstallPackage{
 		Imports: []CrateImport{{Crate: "aws-s3", Enabled: false}},
 	}
-	comps, err := RenderCrateComponents(addon, nil, nil, nil)
+	comps, err := RenderCrateComponents(addon, nil, nil, nil, nil)
 	require.NoError(t, err)
 	assert.Empty(t, comps)
 }
 
 func TestRenderCrateComponentsNoImportsIsEmpty(t *testing.T) {
-	comps, err := RenderCrateComponents(&InstallPackage{}, nil, nil, nil)
+	comps, err := RenderCrateComponents(&InstallPackage{}, nil, nil, nil, nil)
 	require.NoError(t, err)
 	assert.Empty(t, comps)
 }
@@ -255,7 +255,7 @@ func TestRenderCrateComponentsErrorsWhenCrateAlreadyDeclaredByProperties(t *test
 			Properties: &runtime.RawExtension{Raw: []byte(`{"crate":"aws-s3"}`)},
 		},
 	}
-	_, err := RenderCrateComponents(addon, existing, nil, nil)
+	_, err := RenderCrateComponents(addon, existing, nil, nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `"aws-s3"`)
 	assert.Contains(t, err.Error(), "author-declared-aws-s3")
@@ -272,7 +272,7 @@ func TestRenderCrateComponentsErrorsWhenCrateAlreadyDeclaredByComponentName(t *t
 	existing := []common2.ApplicationComponent{
 		{Name: "aws-s3", Type: "crate"},
 	}
-	_, err := RenderCrateComponents(addon, existing, nil, nil)
+	_, err := RenderCrateComponents(addon, existing, nil, nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `"aws-s3"`)
 }
@@ -284,7 +284,7 @@ func TestRenderCrateComponentsDoesNotSkipOnNonCrateComponentNameCollision(t *tes
 	existing := []common2.ApplicationComponent{
 		{Name: "aws-s3", Type: "k8s-objects"},
 	}
-	comps, err := RenderCrateComponents(addon, existing, nil, nil)
+	comps, err := RenderCrateComponents(addon, existing, nil, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, comps, 1)
 }
@@ -298,7 +298,7 @@ func TestRenderCrateComponentsErrorsOnRepeatedCrateName(t *testing.T) {
 			{Crate: "aws-s3", Enabled: true, Registry: "oam-crates", Version: "2.0.0"},
 		},
 	}
-	_, err := RenderCrateComponents(addon, nil, nil, nil)
+	_, err := RenderCrateComponents(addon, nil, nil, nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `"aws-s3"`)
 }
@@ -309,7 +309,7 @@ func TestRenderCrateComponentsPassesPlannedLines(t *testing.T) {
 		Imports: []CrateImport{{Crate: "aws-s3", Enabled: true}},
 		Plan:    &Plan{Crates: map[string]CratePlan{"aws-s3": {Lines: map[string]bool{"v1": false, "v2": true}}}},
 	}
-	comps, err := RenderCrateComponents(addon, nil, nil, nil)
+	comps, err := RenderCrateComponents(addon, nil, nil, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, comps, 1)
 	var props map[string]interface{}
@@ -325,7 +325,7 @@ func TestRenderCrateComponentsRefusesPlannedMembersOfImport(t *testing.T) {
 		Imports: []CrateImport{{Crate: "aws-s3", Enabled: true}},
 		Plan:    &Plan{Definitions: map[string]bool{"aws-s3/v1/bucket": false}},
 	}
-	_, err := RenderCrateComponents(addon, nil, nil, nil)
+	_, err := RenderCrateComponents(addon, nil, nil, nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "aws-s3/v1/bucket")
 	assert.Contains(t, err.Error(), "imported")

@@ -37,6 +37,10 @@ func TestParseOverridePolicyRelatedDefinitions(t *testing.T) {
 		ObjectMeta: v1.ObjectMeta{Name: "comp", Namespace: oam.SystemDefinitionNamespace},
 	}, &v1beta1.TraitDefinition{
 		ObjectMeta: v1.ObjectMeta{Name: "trait", Namespace: "test"},
+	}, &v1beta1.ComponentDefinition{
+		ObjectMeta: v1.ObjectMeta{Name: "kit-v1-box", Namespace: oam.SystemDefinitionNamespace},
+	}, &v1beta1.TraitDefinition{
+		ObjectMeta: v1.ObjectMeta{Name: "kit-v1-tag", Namespace: oam.SystemDefinitionNamespace},
 	}).Build()
 	r := require.New(t)
 	app := &v1beta1.Application{}
@@ -52,6 +56,11 @@ func TestParseOverridePolicyRelatedDefinitions(t *testing.T) {
 			Policy:        v1beta1.AppPolicy{Properties: &runtime.RawExtension{Raw: []byte(`{"components":[{"type":"comp","traits":[{"type":"trait"}]}]}`)}},
 			ComponentDefs: []*v1beta1.ComponentDefinition{{ObjectMeta: v1.ObjectMeta{Name: "comp", Namespace: oam.SystemDefinitionNamespace}}},
 			TraitDefs:     []*v1beta1.TraitDefinition{{ObjectMeta: v1.ObjectMeta{Name: "trait", Namespace: "test"}}},
+		},
+		"crate-references": {
+			Policy:        v1beta1.AppPolicy{Properties: &runtime.RawExtension{Raw: []byte(`{"components":[{"type":"kit/v1/box","traits":[{"type":"kit/v1/tag"}]}]}`)}},
+			ComponentDefs: []*v1beta1.ComponentDefinition{{ObjectMeta: v1.ObjectMeta{Name: "kit-v1-box", Namespace: oam.SystemDefinitionNamespace}}},
+			TraitDefs:     []*v1beta1.TraitDefinition{{ObjectMeta: v1.ObjectMeta{Name: "kit-v1-tag", Namespace: oam.SystemDefinitionNamespace}}},
 		},
 		"invalid-override-policy": {
 			Policy: v1beta1.AppPolicy{Properties: &runtime.RawExtension{Raw: []byte(`{bad value}`)}},

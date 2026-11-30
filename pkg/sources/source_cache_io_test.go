@@ -118,3 +118,26 @@ func TestFormatExpiryIsSilentRatherThanWrong(t *testing.T) {
 	at := time.Date(2026, 8, 22, 10, 30, 0, 0, time.UTC)
 	require.Equal(t, "2026-08-22T10:30:00Z", formatExpiry(at))
 }
+
+// An entry is labelled with the name of the definition it came from, never with
+// the type the binding wrote: a crate reference and a pinned revision carry
+// characters a label cannot.
+func TestWriteSourceCacheNamesTheDefinitionForAnyTypeSpelling(t *testing.T) {
+	for typ, name := range map[string]string{
+		"atlas":              "atlas",
+		"atlas@v1":           "atlas",
+		"kit/v1/lookup":      "kit-v1-lookup",
+		"kit/v1/lookup@v2":   "kit-v1-lookup",
+		"kit/v1beta1/lookup": "kit-v1beta1-lookup",
+	} {
+		t.Run(typ, func(t *testing.T) {
+			store := &fakeSourceCacheStore{}
+			r := resolverWithStore(store, nil)
+			r.sourceSchemas[typ] = "value: string"
+			require.NoError(t, r.writeSourceCache("k", typ, nil, 0, nil, identityInputs{}))
+			require.Equal(t, name, store.lastMeta.SourceDefName)
+			require.Equal(t, sourceCacheTemplateName(name, "value: string"), store.lastMeta.TemplateName,
+				"the template is the one the SourceDefinition controller names after the definition")
+		})
+	}
+}

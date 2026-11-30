@@ -54,6 +54,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/config"
 	common2 "github.com/oam-dev/kubevela/pkg/controller/common"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
 	"github.com/oam-dev/kubevela/pkg/definition/celexpr"
@@ -1398,19 +1399,20 @@ func (h *AppHandler) changedPolicies(ctx monitorContext.Context, app *v1beta1.Ap
 		if strings.Contains(policy.Type, "@") {
 			continue
 		}
-		stored, ok := latestRev.Spec.PolicyDefinitions[policy.Type]
+		name := policyDefinitionName(policy.Type)
+		stored, ok := latestRev.Spec.PolicyDefinitions[name]
 		if !ok || stored.Spec.Global || stored.Spec.Scope != v1beta1.ApplicationScope {
 			// Not pinned: a newly referenced policy is a spec change, which cuts a revision anyway.
 			continue
 		}
-		pinned[policy.Type] = hashOf(stored)
+		pinned[name] = hashOf(stored)
 		templ, err := appfile.LoadTemplate(ctx, h.Client, policy.Type, types.TypePolicy, app.Annotations)
 		if err != nil || templ.PolicyDefinition == nil {
 			// Explicit policies that fail to load fail the render; leave that to it.
-			liveHash[policy.Type] = pinned[policy.Type]
+			liveHash[name] = pinned[name]
 			continue
 		}
-		live[policy.Type], liveHash[policy.Type] = templ.PolicyDefinition, hashOf(*templ.PolicyDefinition)
+		live[name], liveHash[name] = templ.PolicyDefinition, hashOf(*templ.PolicyDefinition)
 	}
 
 	var changed []string
@@ -1498,11 +1500,7 @@ func (h *AppHandler) renderPoliciesForNewRevision(ctx monitorContext.Context, ap
 
 	for specIdx, policy := range app.Spec.Policies {
 		// Use index to skip non-Application-scoped policies without a full LoadTemplate call.
-		policyName := policy.Type
-		if idx := strings.Index(policyName, "@"); idx > 0 {
-			policyName = policyName[:idx]
-		}
-		metadata := policyScopeIndex.Get(policyName, app.Namespace)
+		metadata := policyScopeIndex.Get(policyDefinitionName(policy.Type), app.Namespace)
 		if metadata == nil || metadata.Scope != v1beta1.ApplicationScope {
 			continue
 		}
@@ -1581,11 +1579,10 @@ func (h *AppHandler) renderPoliciesFromStoredRevision(ctx monitorContext.Context
 	for _, policy := range app.Spec.Policies {
 		storedPolicyDef, found := currentAppRev.Spec.PolicyDefinitions[policy.Type]
 		if !found {
-			policyName := policy.Type
-			if idx := strings.Index(policyName, "@"); idx > 0 {
-				policyName = policyName[:idx]
-			}
-			if meta := policyScopeIndex.Get(policyName, app.Namespace); meta == nil || meta.Scope != v1beta1.ApplicationScope {
+			storedPolicyDef, found = currentAppRev.Spec.PolicyDefinitions[naming.DefinitionNameOf(policy.Type)]
+		}
+		if !found {
+			if meta := policyScopeIndex.Get(policyDefinitionName(policy.Type), app.Namespace); meta == nil || meta.Scope != v1beta1.ApplicationScope {
 				continue
 			}
 			templ, err := appfile.LoadTemplate(ctx, h.Client, policy.Type, types.TypePolicy, app.Annotations)

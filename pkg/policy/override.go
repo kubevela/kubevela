@@ -28,6 +28,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 )
 
 // ParseOverridePolicyRelatedDefinitions get definitions inside override policy
@@ -54,14 +55,14 @@ func ParseOverridePolicyRelatedDefinitions(ctx context.Context, cli client.Clien
 
 	for compDefName := range componentTypes {
 		def := &v1beta1.ComponentDefinition{}
-		if err = oamutil.GetDefinition(ctx, cli, def, compDefName); err != nil {
+		if err = oamutil.GetDefinition(ctx, cli, def, naming.DefinitionNameOf(compDefName)); err != nil {
 			return nil, nil, errors.WithMessagef(err, "failed to get %s definition %s for override policy %s", "component", compDefName, policy.Name)
 		}
 		compDefs = append(compDefs, def)
 	}
 	for traitDefName := range traitTypes {
 		def := &v1beta1.TraitDefinition{}
-		if err = oamutil.GetDefinition(ctx, cli, def, traitDefName); err != nil {
+		if err = oamutil.GetDefinition(ctx, cli, def, naming.DefinitionNameOf(traitDefName)); err != nil {
 			return nil, nil, errors.WithMessagef(err, "failed to get %s definition %s for override policy %s", "trait", traitDefName, policy.Name)
 		}
 		traitDefs = append(traitDefs, def)

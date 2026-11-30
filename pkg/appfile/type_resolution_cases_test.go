@@ -53,7 +53,7 @@ func TestListDefinitionsRefusesAnUnsupportedKind(t *testing.T) {
 
 // A kind with no spec.crate cannot back a Form 3 reference, even under the derived name.
 func TestResolveCrateTypeForm3RefusesAKindWithoutACrateIdentity(t *testing.T) {
-	for _, capType := range []types.CapType{types.TypeWorkload, types.TypeSource} {
+	for _, capType := range []types.CapType{types.TypeWorkload} {
 		t.Run(string(capType), func(t *testing.T) {
 			cli := resolutionClient(t, crateDefinitionOf(capType, appNS, "kit", "v1", "thing"))
 			_, err := ResolveCrateType(appCtx(), cli, "kit/v1/thing", capType)

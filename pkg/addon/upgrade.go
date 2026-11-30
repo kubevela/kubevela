@@ -45,9 +45,21 @@ type DefinitionRef struct {
 // installed, deprecated, with the Applications that use it.
 type DeprecatedDefinition struct {
 	DefinitionRef `json:",inline"`
+	// Type is how Applications write a crate definition,
+	// <crate>/<line>/<name>; empty for a definition the addon installs itself.
+	Type string `json:"type,omitempty"`
 	// By is the addon version that first left it out, once it has.
 	By     string                 `json:"by,omitempty"`
 	UsedBy []types.NamespacedName `json:"usedBy,omitempty"`
+}
+
+// DisplayName is the definition as Applications write it: its Type for a
+// crate definition, else its name.
+func (d DeprecatedDefinition) DisplayName() string {
+	if d.Type != "" {
+		return d.Type
+	}
+	return d.Name
 }
 
 // UpgradePlan is what an enable or upgrade does to the definitions the
@@ -66,14 +78,28 @@ type UpgradePlan struct {
 	// out, which Applications use or an earlier upgrade deprecated: they
 	// stay, deprecated, until removed by hand.
 	Deprecate []DeprecatedDefinition `json:"deprecate,omitempty"`
+	// CrateDeprecate are crate definitions the plan leaves out that the
+	// crate Application keeps rendering, deprecated, while Applications use
+	// them; it collects them once unused.
+	CrateDeprecate []DeprecatedDefinition `json:"crateDeprecate,omitempty"`
 }
 
 // PlanUpgrade sorts the definitions an addon renders by what the plan does
 // with each. Only a definition the addon Application installed, owned by
-// it or pending for it, is pruned or deprecated.
+// it or pending for it, is pruned or deprecated. The crate definitions the
+// plan keeps, as KeepCrateLinesInUse records them, are listed too.
 func PlanUpgrade(ctx context.Context, cli client.Client, appName string, plan *Plan, rendered []*unstructured.Unstructured) (*UpgradePlan, error) {
 	up := &UpgradePlan{}
 	var users map[string][]types.NamespacedName
+	readUsers := func() (map[string][]types.NamespacedName, error) {
+		if users == nil {
+			var err error
+			if users, err = definitionUsers(ctx, cli); err != nil {
+				return nil, err
+			}
+		}
+		return users, nil
+	}
 	for _, d := range rendered {
 		ref := DefinitionRef{Kind: d.GetKind(), Name: d.GetName()}
 		current := &unstructured.Unstructured{}
@@ -98,10 +124,8 @@ func PlanUpgrade(ctx context.Context, cli client.Client, appName string, plan *P
 		if !exists || !installedBy(current, appName) {
 			continue
 		}
-		if users == nil {
-			if users, err = definitionUsers(ctx, cli); err != nil {
-				return nil, err
-			}
+		if _, err = readUsers(); err != nil {
+			return nil, err
 		}
 		usedBy := users[ref.Kind+"/"+ref.Name]
 		if len(usedBy) == 0 && !deprecated {
@@ -110,6 +134,11 @@ func PlanUpgrade(ctx context.Context, cli client.Client, appName string, plan *P
 		}
 		up.Deprecate = append(up.Deprecate, DeprecatedDefinition{DefinitionRef: ref, By: current.GetAnnotations()[oam.AnnotationAddonDeprecatedBy], UsedBy: usedBy})
 	}
+	kept, err := keptCrateDefinitions(ctx, cli, plan, readUsers)
+	if err != nil {
+		return nil, err
+	}
+	up.CrateDeprecate = kept
 	return up, nil
 }
 
@@ -198,6 +227,83 @@ func installedBy(def *unstructured.Unstructured, appName string) bool {
 	return false
 }
 
+// definitionReference is one definition type an Application writes, with
+// the kind of definition it names.
+type definitionReference struct {
+	kind    string
+	capType velatypes.CapType
+	typ     string
+}
+
+// definitionReferences are the definition types app writes: its components
+// and traits, those its override policies name, its policies, workflow steps
+// and sub-steps, and its sources. Built-in policy and step types are left out.
+func definitionReferences(app *v1beta1.Application) []definitionReference {
+	var out []definitionReference
+	use := func(kind string, capType velatypes.CapType, typ string) {
+		out = append(out, definitionReference{kind: kind, capType: capType, typ: typ})
+	}
+	for _, c := range app.Spec.Components {
+		use(v1beta1.ComponentDefinitionKind, velatypes.TypeComponentDefinition, c.Type)
+		for _, t := range c.Traits {
+			use(v1beta1.TraitDefinitionKind, velatypes.TypeTrait, t.Type)
+		}
+	}
+	for _, t := range velacache.OverrideComponentTypes(app) {
+		use(v1beta1.ComponentDefinitionKind, velatypes.TypeComponentDefinition, t)
+	}
+	for _, t := range velacache.OverrideTraitTypes(app) {
+		use(v1beta1.TraitDefinitionKind, velatypes.TypeTrait, t)
+	}
+	for _, p := range app.Spec.Policies {
+		if !appfile.IsBuiltinPolicyType(p.Type) {
+			use(v1beta1.PolicyDefinitionKind, velatypes.TypePolicy, p.Type)
+		}
+	}
+	if app.Spec.Workflow != nil {
+		for _, s := range app.Spec.Workflow.Steps {
+			if !step.IsBuiltinWorkflowStepType(s.Type) {
+				use(v1beta1.WorkflowStepDefinitionKind, velatypes.TypeWorkflowStep, s.Type)
+			}
+			for _, sub := range s.SubSteps {
+				if !step.IsBuiltinWorkflowStepType(sub.Type) {
+					use(v1beta1.WorkflowStepDefinitionKind, velatypes.TypeWorkflowStep, sub.Type)
+				}
+			}
+		}
+	}
+	for _, s := range app.Spec.Sources {
+		use(v1beta1.SourceDefinitionKind, velatypes.TypeSource, s.Type)
+	}
+	return out
+}
+
+// definitionResolver resolves the types Applications write to the names of
+// the definitions they name, as admission does, caching each by namespace.
+type definitionResolver struct {
+	cli      client.Client
+	resolved map[string]string
+}
+
+func newDefinitionResolver(cli client.Client) *definitionResolver {
+	return &definitionResolver{cli: cli, resolved: map[string]string{}}
+}
+
+// name is the installed name of the definition ref names in namespace, with
+// any pinned revision dropped; empty when the type does not resolve.
+func (r *definitionResolver) name(ctx context.Context, namespace string, ref definitionReference) string {
+	key := namespace + "|" + ref.kind + "|" + ref.typ
+	name, ok := r.resolved[key]
+	if !ok {
+		resolved, err := appfile.ResolveCrateType(oamutil.SetNamespaceInCtx(ctx, namespace), r.cli, velacache.BaseTypeName(ref.typ), ref.capType)
+		if err == nil {
+			name = resolved
+		}
+		r.resolved[key] = name
+	}
+	return name
+}
+
 // definitionUsers maps each definition, as <Kind>/<name>, to the
 // Applications whose spec uses it, resolving each type as admission does.
 func definitionUsers(ctx context.Context, cli client.Client) (map[string][]types.NamespacedName, error) {
@@ -206,59 +312,18 @@ func definitionUsers(ctx context.Context, cli client.Client) (map[string][]types
 		return nil, fmt.Errorf("list applications: %w", err)
 	}
 	users := map[string][]types.NamespacedName{}
-	resolved := map[string]string{}
+	resolver := newDefinitionResolver(cli)
 	for i := range apps.Items {
 		app := &apps.Items[i]
-		nsCtx := oamutil.SetNamespaceInCtx(ctx, app.Namespace)
 		seen := map[string]bool{}
-		use := func(kind string, capType velatypes.CapType, typ string) {
-			cacheKey := app.Namespace + "|" + kind + "|" + typ
-			name, ok := resolved[cacheKey]
-			if !ok {
-				r, err := appfile.ResolveCrateType(nsCtx, cli, typ, capType)
-				if err == nil {
-					name = velacache.BaseTypeName(r)
-				}
-				resolved[cacheKey] = name
-			}
-			key := kind + "/" + name
+		for _, ref := range definitionReferences(app) {
+			name := resolver.name(ctx, app.Namespace, ref)
+			key := ref.kind + "/" + name
 			if name == "" || seen[key] {
-				return
+				continue
 			}
 			seen[key] = true
 			users[key] = append(users[key], types.NamespacedName{Namespace: app.Namespace, Name: app.Name})
-		}
-		for _, c := range app.Spec.Components {
-			use(v1beta1.ComponentDefinitionKind, velatypes.TypeComponentDefinition, c.Type)
-			for _, t := range c.Traits {
-				use(v1beta1.TraitDefinitionKind, velatypes.TypeTrait, t.Type)
-			}
-		}
-		for _, t := range velacache.OverrideComponentTypes(app) {
-			use(v1beta1.ComponentDefinitionKind, velatypes.TypeComponentDefinition, t)
-		}
-		for _, t := range velacache.OverrideTraitTypes(app) {
-			use(v1beta1.TraitDefinitionKind, velatypes.TypeTrait, t)
-		}
-		for _, p := range app.Spec.Policies {
-			if !appfile.IsBuiltinPolicyType(p.Type) {
-				use(v1beta1.PolicyDefinitionKind, velatypes.TypePolicy, p.Type)
-			}
-		}
-		if app.Spec.Workflow != nil {
-			for _, s := range app.Spec.Workflow.Steps {
-				if !step.IsBuiltinWorkflowStepType(s.Type) {
-					use(v1beta1.WorkflowStepDefinitionKind, velatypes.TypeWorkflowStep, s.Type)
-				}
-				for _, sub := range s.SubSteps {
-					if !step.IsBuiltinWorkflowStepType(sub.Type) {
-						use(v1beta1.WorkflowStepDefinitionKind, velatypes.TypeWorkflowStep, sub.Type)
-					}
-				}
-			}
-		}
-		for _, s := range app.Spec.Sources {
-			use("SourceDefinition", velatypes.TypeSource, s.Type)
 		}
 	}
 	for k := range users {
@@ -268,12 +333,21 @@ func definitionUsers(ctx context.Context, cli client.Client) (map[string][]types
 }
 
 // DeprecatedDefinitionsOf lists the definitions an addon Application
-// installed that an upgrade deprecated, with the Applications using each.
+// installed that an upgrade deprecated, then those its crate Applications
+// keep deprecated, with the Applications using each.
 func DeprecatedDefinitionsOf(ctx context.Context, cli client.Client, appName string) ([]DeprecatedDefinition, error) {
 	var out []DeprecatedDefinition
 	var users map[string][]types.NamespacedName
-	for _, kind := range []string{v1beta1.ComponentDefinitionKind, v1beta1.TraitDefinitionKind, v1beta1.PolicyDefinitionKind,
-		v1beta1.WorkflowStepDefinitionKind, "SourceDefinition"} {
+	readUsers := func() (map[string][]types.NamespacedName, error) {
+		if users == nil {
+			var err error
+			if users, err = definitionUsers(ctx, cli); err != nil {
+				return nil, err
+			}
+		}
+		return users, nil
+	}
+	for _, kind := range definitionKinds {
 		list := &unstructured.UnstructuredList{}
 		list.SetGroupVersionKind(v1beta1.SchemeGroupVersion.WithKind(kind + "List"))
 		if err := cli.List(ctx, list, client.InNamespace(velatypes.DefaultKubeVelaNS)); err != nil {
@@ -285,15 +359,36 @@ func DeprecatedDefinitionsOf(ctx context.Context, cli client.Client, appName str
 			if by == "" || !installedBy(d, appName) {
 				continue
 			}
-			if users == nil {
-				var err error
-				if users, err = definitionUsers(ctx, cli); err != nil {
-					return nil, err
-				}
+			used, err := readUsers()
+			if err != nil {
+				return nil, err
 			}
 			out = append(out, DeprecatedDefinition{
-				DefinitionRef: DefinitionRef{Kind: kind, Name: d.GetName()}, By: by, UsedBy: users[kind+"/"+d.GetName()],
+				DefinitionRef: DefinitionRef{Kind: kind, Name: d.GetName()}, By: by, UsedBy: used[kind+"/"+d.GetName()],
 			})
+		}
+	}
+	crates, err := InstalledCrateComponents(ctx, cli, appName)
+	if err != nil {
+		return nil, err
+	}
+	for _, crateName := range sortedKeys(crates) {
+		defs, err := crateDefinitions(ctx, cli, client.MatchingLabels{velatypes.LabelDefinitionCrate: crateName})
+		if err != nil {
+			return nil, err
+		}
+		for i := range defs {
+			d := &defs[i]
+			by := d.GetAnnotations()[oam.AnnotationAddonDeprecatedBy]
+			if by == "" {
+				continue
+			}
+			used, err := readUsers()
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, DeprecatedDefinition{DefinitionRef: DefinitionRef{Kind: d.GetKind(), Name: d.GetName()},
+				Type: crateTypeOf(d), By: by, UsedBy: used[d.GetKind()+"/"+d.GetName()]})
 		}
 	}
 	return out, nil

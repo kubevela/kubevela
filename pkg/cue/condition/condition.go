@@ -164,7 +164,7 @@ func newExpression(where string, expr ast.Expr, scope Scope) (*Expression, error
 		return nil, fmt.Errorf("%s: %w", where, err)
 	}
 	astutil.ResolveExpr(expr, func(token.Pos, string, ...interface{}) {})
-	if _, err := checkReads(expr, scope, nil); err != nil {
+	if err := checkReads(expr, scope, nil); err != nil {
 		return nil, fmt.Errorf("%s: %w", where, err)
 	}
 	return &Expression{Where: where, Source: string(src), Reads: readsOf(expr), params: scope.Parameters}, nil
@@ -232,7 +232,7 @@ func ParseFile(name, src, field string, scope Scope) (*File, error) {
 	for _, spec := range f.Imports {
 		importNames[importName(spec)] = true
 	}
-	if _, err := checkReads(f, scope, importNames); err != nil {
+	if err := checkReads(f, scope, importNames); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	return &File{Name: name, Field: field, src: src, imports: imports, params: scope.Parameters}, nil
@@ -279,9 +279,8 @@ func (f *File) Eval(ctx context.Context, in Inputs, compiler Compiler) (value bo
 }
 
 // checkReads refuses a free identifier outside scope.Roots and, with a
-// parameter schema, a parameter path the schema does not declare. It returns
-// the parameter paths read.
-func checkReads(n ast.Node, scope Scope, importNames map[string]bool) ([][]string, error) {
+// parameter schema, a parameter path the schema does not declare.
+func checkReads(n ast.Node, scope Scope, importNames map[string]bool) error {
 	roots := map[string]bool{}
 	for _, r := range scope.Roots {
 		roots[r] = true
@@ -304,7 +303,7 @@ func checkReads(n ast.Node, scope Scope, importNames map[string]bool) ([][]strin
 		}
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if scope.APIs != nil {
 		apis := map[string]bool{}
@@ -313,21 +312,21 @@ func checkReads(n ast.Node, scope Scope, importNames map[string]bool) ([][]strin
 		}
 		for _, p := range systemPaths {
 			if len(p) < 2 || p[0] != "apis" {
-				return nil, fmt.Errorf("reads system.%s; only system.apis.<name> may be read", strings.Join(p, "."))
+				return fmt.Errorf("reads system.%s; only system.apis.<name> may be read", strings.Join(p, "."))
 			}
 			if !apis[p[1]] {
-				return nil, fmt.Errorf("reads system.apis.%s, which is not declared; declared: %s", p[1], listOrNone(scope.APIs))
+				return fmt.Errorf("reads system.apis.%s, which is not declared; declared: %s", p[1], listOrNone(scope.APIs))
 			}
 		}
 	}
 	if scope.Parameters != nil {
 		for _, p := range paths {
 			if !declared(*scope.Parameters, p) {
-				return nil, fmt.Errorf("reads parameter.%s, which the parameters do not declare", strings.Join(p, "."))
+				return fmt.Errorf("reads parameter.%s, which the parameters do not declare", strings.Join(p, "."))
 			}
 		}
 	}
-	return paths, nil
+	return nil
 }
 
 // walkRefs calls ref for every identifier used as a reference (not a label or

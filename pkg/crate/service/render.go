@@ -24,14 +24,17 @@ import (
 	"strings"
 
 	"github.com/kubevela/pkg/util/singleton"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/crate/service/api"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
+	"github.com/oam-dev/kubevela/pkg/definition/cachekey"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/policy/placement"
 )
@@ -81,6 +84,7 @@ func (r *rendererImpl) RenderCrate(ctx context.Context, req api.CrateRequest) (*
 	decided, err := crate.Decide(ctx, parsed, crate.Install{
 		Parameters: req.Parameters,
 		Lines:      req.Lines,
+		Deprecated: req.Deprecated,
 		Namespace:  req.Namespace,
 		Cluster:    cluster,
 	}, velacuex.ConditionCompiler.Get())
@@ -195,7 +199,11 @@ func RenderApplication(parsed *crate.Crate, definitionNamespace string, place *v
 		}
 		defs := make([]interface{}, 0, len(line.Definitions))
 		for _, def := range line.Definitions {
-			defs = append(defs, stampIdentity(def, parsed.Name, apiVersion, definitionNamespace))
+			stamped, err := stampIdentity(def, parsed.Name, apiVersion, definitionNamespace)
+			if err != nil {
+				return nil, fmt.Errorf("render crate: %w", err)
+			}
+			defs = append(defs, stamped)
 		}
 		comps = append(comps, objectsTier(fmt.Sprintf("%s-%s-defs", parsed.Name, apiVersion), defs, dep))
 	}
@@ -360,7 +368,11 @@ func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Pl
 		}
 		defs := make([]interface{}, 0, len(line.Definitions))
 		for _, def := range line.Definitions {
-			defs = append(defs, stampIdentity(def, parsed.Name, apiVersion, namespace))
+			stamped, err := stampIdentity(def, parsed.Name, apiVersion, namespace)
+			if err != nil {
+				return nil, fmt.Errorf("render crate: %w", err)
+			}
+			defs = append(defs, stamped)
 		}
 		defName := fmt.Sprintf("%s-%s-defs", parsed.Name, apiVersion)
 		dep := lineHub
@@ -496,7 +508,10 @@ func objectsTier(name string, objects []interface{}, dependsOn string) map[strin
 // Application, because the two now differ: the Application is control-plane
 // bookkeeping in the system namespace while its definitions install wherever
 // the operator asked for them.
-func stampIdentity(def map[string]interface{}, crateName, apiVersion, namespace string) map[string]interface{} {
+//
+// A SourceDefinition's cache key is prefixed by its object name, so its
+// template is re-keyed for the derived name.
+func stampIdentity(def map[string]interface{}, crateName, apiVersion, namespace string) (map[string]interface{}, error) {
 	out := deepCopyMap(def)
 
 	meta, _ := out["metadata"].(map[string]interface{})
@@ -535,7 +550,31 @@ func stampIdentity(def map[string]interface{}, crateName, apiVersion, namespace 
 	spec["crate"] = crateName
 	spec["apiVersion"] = apiVersion
 
-	return out
+	if out["kind"] == v1beta1.SourceDefinitionKind {
+		if err := rekeySource(out, meta["name"].(string), annos); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// rekeySource stamps a SourceDefinition's cache key for name and records the
+// rules it was stamped with.
+func rekeySource(def map[string]interface{}, name string, annos map[string]interface{}) error {
+	template, found, err := unstructured.NestedString(def, "spec", "schematic", "cue", "template")
+	if err != nil || !found {
+		return fmt.Errorf("source %s has no spec.schematic.cue.template", name)
+	}
+	rekeyed, rules, err := cachekey.Rekey(name, template)
+	if err != nil {
+		return fmt.Errorf("key the cache of source %s: %w", name, err)
+	}
+	if err := unstructured.SetNestedField(def, rekeyed, "spec", "schematic", "cue", "template"); err != nil {
+		return err
+	}
+	annos[cachekey.RulesAnnotation] = rules.Hash
+	annos[cachekey.RulesVersionAnnotation] = rules.Version
+	return nil
 }
 
 // deepCopyMap copies nested maps and slices so stamping never writes through to

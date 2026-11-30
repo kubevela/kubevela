@@ -103,6 +103,21 @@ func Stamp(definitionName, template string) (string, *Rules, error) {
 	return string(out), rules, nil
 }
 
+// Rekey stamps template for definitionName whatever name its $internal block
+// was generated for, as when a crate installs a source under its derived name.
+func Rekey(definitionName, template string) (string, *Rules, error) {
+	file, err := cueparser.ParseFile("-", template, cueparser.ParseComments)
+	if err != nil {
+		return "", nil, fmt.Errorf("parse cue template: %w", err)
+	}
+	stripGenerated(file)
+	out, err := cueformat.Node(file)
+	if err != nil {
+		return "", nil, fmt.Errorf("format cue template: %w", err)
+	}
+	return Stamp(definitionName, string(out))
+}
+
 // generatedNotice heads the $internal block in every stamped template.
 const generatedNotice = "// Generated from the context this template reads - do not edit. " +
 	"Admission re-derives these and rejects a mismatch."

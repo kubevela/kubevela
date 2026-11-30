@@ -231,3 +231,50 @@ func TestScopedDefinitionNamesFitLabelValues(t *testing.T) {
 		}
 	}
 }
+
+// Scenario 24's flow-kit renders its source, policy and step under their
+// scoped installed names, with the source's cache key stamped for that name.
+func TestScopedFlowKitRendersEveryKind(t *testing.T) {
+	s := newScenarioScope("abcdef0123456789", "24", t.TempDir())
+	if err := s.Materialize(testdataPath()); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := pkgcrate.ParseCrateDir(s.Path("addons", "flow-suite-1.0.0", "crates", "flow-kit"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := crateservice.RenderApplication(parsed, s.Namespace, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"SourceDefinition":       s.Text("flow-kit-v1-flow-config"),
+		"PolicyDefinition":       s.Text("flow-kit-v1-flow-tag"),
+		"WorkflowStepDefinition": s.Text("flow-kit-v1-flow-note"),
+	}
+	got := map[string]string{}
+	for _, component := range app["spec"].(map[string]interface{})["components"].([]interface{}) {
+		properties, _ := component.(map[string]interface{})["properties"].(map[string]interface{})
+		objects, _ := properties["objects"].([]interface{})
+		for _, raw := range objects {
+			obj := raw.(map[string]interface{})
+			kind, _ := obj["kind"].(string)
+			if _, ok := want[kind]; !ok {
+				continue
+			}
+			got[kind] = obj["metadata"].(map[string]interface{})["name"].(string)
+			if kind == "SourceDefinition" {
+				var sd v1beta1.SourceDefinition
+				if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj, &sd); err != nil {
+					t.Fatal(err)
+				}
+				if key := sourceCacheKey(sd.Spec.Schematic.CUE.Template); !strings.HasPrefix(key, sd.Name+"-") {
+					t.Errorf("source cache key %q does not begin with %q", key, sd.Name)
+				}
+			}
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("rendered definitions = %v, want %v", got, want)
+	}
+}

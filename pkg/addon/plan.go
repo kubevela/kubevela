@@ -52,11 +52,12 @@ type Plan struct {
 // PlannedRequirement is a requirement that applies. From is
 // metadata.yaml, or the metadata.cue entry it came from.
 type PlannedRequirement struct {
-	Vela       string   `json:"vela,omitempty"`
-	Kubernetes string   `json:"kubernetes,omitempty"`
-	API        string   `json:"api,omitempty"`
-	From       string   `json:"from"`
-	Scenarios  []string `json:"scenarios,omitempty"`
+	Vela         string   `json:"vela,omitempty"`
+	Kubernetes   string   `json:"kubernetes,omitempty"`
+	API          string   `json:"api,omitempty"`
+	FeatureGates []string `json:"featureGates,omitempty"`
+	From         string   `json:"from"`
+	Scenarios    []string `json:"scenarios,omitempty"`
 }
 
 func (r PlannedRequirement) String() string {
@@ -69,6 +70,9 @@ func (r PlannedRequirement) String() string {
 	}
 	if r.API != "" {
 		parts = append(parts, "api "+r.API)
+	}
+	if len(r.FeatureGates) > 0 {
+		parts = append(parts, "featureGates "+strings.Join(r.FeatureGates, ", "))
 	}
 	return strings.Join(parts, ", ") + " (" + r.From + ")"
 }
@@ -93,6 +97,14 @@ func (d PlannedDependency) String() string {
 // members are narrowed through Plan.Definitions, by crate/line/name.
 type CratePlan struct {
 	Lines map[string]bool `json:"lines,omitempty"`
+	// Deprecated are the lines the plan leaves out that stay installed while
+	// Applications use them, each with the <addon>@<version> that first left
+	// it out.
+	Deprecated map[string]string `json:"deprecated,omitempty"`
+	// DeprecatedDefinitions are the members, keyed <line>/<name>, the plan
+	// leaves out of a line that stay installed while Applications use them,
+	// each with the <addon>@<version> that first left it out.
+	DeprecatedDefinitions map[string]string `json:"deprecatedDefinitions,omitempty"`
 }
 
 // PlanAddon plans an enable or upgrade without touching the cluster. The
@@ -152,7 +164,7 @@ func PlanAddon(ctx context.Context, pkg *InstallPackage, args map[string]any, ap
 
 	for _, r := range c.Requirements {
 		if applies(r.Conditional) {
-			p.Requirements = append(p.Requirements, PlannedRequirement{Vela: r.Vela, Kubernetes: r.Kubernetes, API: r.API, From: r.Path, Scenarios: r.Scenarios})
+			p.Requirements = append(p.Requirements, PlannedRequirement{Vela: r.Vela, Kubernetes: r.Kubernetes, API: r.API, FeatureGates: r.FeatureGates, From: r.Path, Scenarios: r.Scenarios})
 		}
 	}
 	for _, d := range c.Dependencies {
@@ -353,7 +365,7 @@ func (s *shipped) shipsCrate(crateName string) bool {
 // CrateSelection is what the plan selects of one crate, as crate.Install
 // takes it: lines by apiVersion, members by <line>/<name>, or */<name>. An
 // unexpanded <line>/* selects its line, which is off when either it or the
-// crate's lines turn it off.
+// crate's lines turn it off. A deprecated line is selected.
 func (p *Plan) CrateSelection(crateName string) (lines, members map[string]bool) {
 	if p == nil {
 		return nil, nil
@@ -380,5 +392,40 @@ func (p *Plan) CrateSelection(crateName string) (lines, members map[string]bool)
 		}
 		members[rest] = on
 	}
+	for line := range p.CrateDeprecated(crateName) {
+		if lines == nil {
+			lines = map[string]bool{}
+		}
+		lines[line] = true
+	}
 	return lines, members
+}
+
+// CrateDeprecated is the lines of one crate the plan keeps deprecated, as
+// crate.Install takes them.
+func (p *Plan) CrateDeprecated(crateName string) map[string]string {
+	if p == nil || len(p.Crates[crateName].Deprecated) == 0 {
+		return nil
+	}
+	return maps.Clone(p.Crates[crateName].Deprecated)
+}
+
+// keepsCrateDefinitions reports a plan that keeps any crate line or member
+// deprecated.
+func (p *Plan) keepsCrateDefinitions() bool {
+	for _, cp := range p.Crates {
+		if len(cp.Deprecated) > 0 || len(cp.DeprecatedDefinitions) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// CrateDeprecatedDefinitions is the members of one crate the plan keeps
+// deprecated, keyed <line>/<name>, as crate.Install takes them.
+func (p *Plan) CrateDeprecatedDefinitions(crateName string) map[string]string {
+	if p == nil || len(p.Crates[crateName].DeprecatedDefinitions) == 0 {
+		return nil
+	}
+	return maps.Clone(p.Crates[crateName].DeprecatedDefinitions)
 }

@@ -58,6 +58,9 @@ type RenderVars struct {
 	Parameters map[string]interface{} `json:"parameters,omitempty"`
 	// Lines narrows which API lines install.
 	Lines map[string]bool `json:"lines,omitempty"`
+	// DeprecatedLines are lines kept deprecated, each with the addon version
+	// that first left it out.
+	DeprecatedLines map[string]string `json:"deprecatedLines,omitempty"`
 }
 
 // ResultVars is the $returns shape.
@@ -103,6 +106,7 @@ func Render(ctx context.Context, params *RenderParams) (*RenderReturns, error) {
 		Placement:  p.Placement,
 		Parameters: p.Parameters,
 		Lines:      p.Lines,
+		Deprecated: p.DeprecatedLines,
 	})
 	if err != nil {
 		return nil, err

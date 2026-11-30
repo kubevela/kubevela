@@ -772,3 +772,13 @@ func TestFormatDeprecatedDefinitions(t *testing.T) {
 	assert.Contains(t, got, "  ComponentDefinition xbucket-v1: left out by crossplane@2.0.0, used by team-a/shop, team-b/tea\n")
 	assert.Contains(t, got, "  TraitDefinition metrics-v1: left out by crossplane@2.0.0, unused\n")
 }
+
+func TestFormatDeprecatedDefinitionsNamesCrateDefinitionsAsApplicationsWriteThem(t *testing.T) {
+	got := formatDeprecatedDefinitions([]pkgaddon.DeprecatedDefinition{
+		{DefinitionRef: pkgaddon.DefinitionRef{Kind: "ComponentDefinition", Name: "aws-s3-v1-bucket"}, Type: "aws-s3/v1/bucket", By: "storage@2.0.0",
+			UsedBy: []k8stypes.NamespacedName{{Namespace: "team-a", Name: "shop"}}},
+	})
+	assert.Equal(t, "Deprecated crate definitions (kept while in use; the next upgrade removes them once unused):\n"+
+		"  ComponentDefinition aws-s3/v1/bucket: left out by storage@2.0.0, used by team-a/shop\n", got)
+	assert.NotContains(t, got, "Deprecated definitions")
+}

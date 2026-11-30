@@ -1,0 +1,17 @@
+# An Application-scoped policy labelling the Application that names it.
+apiVersion: core.oam.dev/v1beta1
+kind: PolicyDefinition
+metadata:
+  name: flow-tag
+  annotations:
+    definition.oam.dev/description: Labels the Application with who tagged it.
+spec:
+  scope: Application
+  schematic:
+    cue:
+      template: |
+        parameter: {
+        	// +usage=Value of the flow.example.com/tagged-by label
+        	by: string
+        }
+        output: labels: "flow.example.com/tagged-by": parameter.by

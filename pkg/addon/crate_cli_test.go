@@ -102,7 +102,7 @@ func TestCLIInstallsImportedCrates(t *testing.T) {
 
 	app, err := cliInstall(t, pkg)
 	require.NoError(t, err)
-	c := cliComponent(t, app, "aws-s3")
+	c := cliComponent(t, app, "crate-aws-s3")
 	assert.Equal(t, "crate", c.Type)
 	assert.Equal(t, "1.0.0", c.props["version"])
 	assert.Equal(t, map[string]interface{}{"v1": false}, c.props["lines"])
@@ -116,7 +116,7 @@ func TestCLIInstallsInlineCrates(t *testing.T) {
 
 	app, err := cliInstall(t, pkg)
 	require.NoError(t, err)
-	c := cliComponent(t, app, "aws-s3")
+	c := cliComponent(t, app, "crate-aws-s3")
 	assert.Equal(t, "k8s-objects", c.Type)
 	assert.Equal(t, []string{"storage-resources"}, c.DependsOn)
 	owned := c.props["objects"].([]interface{})[0].(map[string]interface{})

@@ -302,6 +302,17 @@ func resolveRevisionCapabilityName(capName string, capType types.CapType, apprev
 	return capName, nil
 }
 
+// revisionPolicyDefinition returns the policy definition an application
+// revision snapshotted for policyType, by its name or its crate reference.
+func revisionPolicyDefinition(apprev *v1beta1.ApplicationRevision, policyType string) (v1beta1.PolicyDefinition, bool) {
+	name, err := resolveRevisionCapabilityName(policyType, types.TypePolicy, apprev)
+	if err != nil {
+		return v1beta1.PolicyDefinition{}, false
+	}
+	def, ok := apprev.Spec.PolicyDefinitions[name]
+	return def, ok
+}
+
 func revisionCapabilityExists(capName string, capType types.CapType, apprev *v1beta1.ApplicationRevision) bool {
 	switch capType {
 	case types.TypeComponentDefinition, types.TypeWorkload:

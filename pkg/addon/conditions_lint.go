@@ -128,8 +128,8 @@ func (c *Conditions) conditionals() []Conditional {
 }
 
 // LintAddon lints an addon against itself: the feature gates metadata.yaml
-// declares, and metadata.cue's scenarios, as LintConditions does, and its
-// definitions entries.
+// and system.conditional declare, metadata.cue's scenarios, as
+// LintConditions does, and its definitions entries.
 func LintAddon(ctx context.Context, pkg *InstallPackage) ([]LintFinding, error) {
 	out := lintFeatureGates(pkg)
 	c := pkg.Conditions

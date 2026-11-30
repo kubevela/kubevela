@@ -50,7 +50,7 @@ func addonPolicy(name, typ string, properties map[string]interface{}) v1beta1.Ap
 // nil and false when the component carries none.
 func renderedPlacement(place *ImportPlacement, policies []v1beta1.AppPolicy) (interface{}, bool) {
 	addon := &InstallPackage{Imports: []CrateImport{{Crate: "store", Enabled: true, Placement: place}}}
-	comps, err := RenderCrateComponents(addon, nil, nil, policies)
+	comps, err := RenderCrateComponents(addon, nil, nil, policies, nil)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(comps).To(HaveLen(1))
 	var props map[string]interface{}
@@ -141,7 +141,7 @@ var _ = Describe("RenderCrateComponents placement", func() {
 			addonPolicy("by-label", "topology", map[string]interface{}{"clusterSelector": map[string]interface{}{"tier": "runtime"}}),
 		}
 		addon := &InstallPackage{Imports: []CrateImport{{Crate: "store", Enabled: true, Placement: &ImportPlacement{FromPolicy: "by-label"}}}}
-		_, err := RenderCrateComponents(addon, nil, nil, policies)
+		_, err := RenderCrateComponents(addon, nil, nil, policies, nil)
 		Expect(err).To(MatchError(`crates/_imports.cue: crate "store": placement.fromPolicy "by-label": the policy sets the deprecated clusterSelector, which is ignored unless the DeprecatedPolicySpec feature gate is on; use clusterLabelSelector`))
 	})
 
@@ -152,7 +152,7 @@ var _ = Describe("RenderCrateComponents placement", func() {
 				addonPolicy("ns-only", "topology", map[string]interface{}{"namespace": "addon-ns"}),
 			}
 			addon := &InstallPackage{Imports: []CrateImport{{Crate: "store", Enabled: true, Placement: &ImportPlacement{FromPolicy: policy}}}}
-			_, err := RenderCrateComponents(addon, nil, nil, policies)
+			_, err := RenderCrateComponents(addon, nil, nil, policies, nil)
 			Expect(err).To(MatchError(want))
 		},
 		Entry("a missing policy", "does-not-exist",
@@ -166,7 +166,7 @@ var _ = Describe("RenderCrateComponents placement", func() {
 	It("renders an import with no placement exactly as before, even when the addon has policies", func() {
 		policies := []v1beta1.AppPolicy{addonPolicy("topo-runtime", "topology", map[string]interface{}{"clusters": []interface{}{"spoke"}})}
 		addon := &InstallPackage{Imports: []CrateImport{{Crate: "store", Enabled: true, Registry: "crates", Version: "1.0.5"}}}
-		comps, err := RenderCrateComponents(addon, nil, nil, policies)
+		comps, err := RenderCrateComponents(addon, nil, nil, policies, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(comps).To(HaveLen(1))
 		Expect(string(comps[0].Properties.Raw)).To(MatchJSON(`{"crate":"store","registry":"crates","version":"1.0.5"}`))

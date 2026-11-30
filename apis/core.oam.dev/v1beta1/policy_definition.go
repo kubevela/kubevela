@@ -124,6 +124,9 @@ func (d *PolicyDefinition) GetCondition(conditionType condition.ConditionType) c
 
 // PolicyDefinition is the Schema for the policydefinitions API
 // +kubebuilder:resource:scope=Namespaced,categories={oam},shortName=def-policy
+// +kubebuilder:printcolumn:name="CRATE",type=string,JSONPath=".spec.crate"
+// +kubebuilder:printcolumn:name="LINE",type=string,JSONPath=".spec.apiVersion"
+// +kubebuilder:printcolumn:name="AGE",type=date,JSONPath=".metadata.creationTimestamp"
 // +kubebuilder:storageversion
 // +kubebuilder:subresource:status
 // +genclient

@@ -130,7 +130,8 @@ func TestToObjectsAddsMetadataWhenMissing(t *testing.T) {
 func TestStampIdentityBuildsTheMetadataItNeeds(t *testing.T) {
 	// A definition as bare as the parser could ever hand over: no metadata,
 	// no labels, no annotations, no spec.
-	out := stampIdentity(map[string]interface{}{"kind": "TraitDefinition"}, "s3", "v1", "tenant-a")
+	out, err := stampIdentity(map[string]interface{}{"kind": "TraitDefinition"}, "s3", "v1", "tenant-a")
+	require.NoError(t, err)
 
 	meta := out["metadata"].(map[string]interface{})
 	assert.Equal(t, "s3-v1-", meta["name"], "an empty short name still derives deterministically")

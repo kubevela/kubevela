@@ -21,9 +21,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/crate/naming"
+	"github.com/oam-dev/kubevela/pkg/definition/cachekey"
 )
 
 const crateQueueCUE = `
@@ -107,4 +109,36 @@ func TestToCUEWritesTheShortKeyBack(t *testing.T) {
 	require.NoError(t, again.FromCUEString(out, nil))
 	assert.Equal(t, def.GetName(), again.GetName())
 	assert.Equal(t, def.GetLabels(), again.GetLabels())
+}
+
+const crateLookupSourceCUE = `
+lookup: {
+	type: "source"
+	attributes: {
+		crate:      "kit"
+		apiVersion: "v1"
+	}
+}
+template: {
+	schema: value: string
+	storage: storageTTL: "5m"
+	parameter: name: string
+	output: value: parameter.name
+}
+`
+
+func TestFromCUEDerivesASourceCrateIdentityAndKeysTheCacheByIt(t *testing.T) {
+	def := &Definition{}
+	require.NoError(t, def.FromCUEString(crateLookupSourceCUE, nil))
+
+	assert.Equal(t, "kit-v1-lookup", def.GetName())
+	assert.Equal(t, "kit", def.GetLabels()[types.LabelDefinitionCrate])
+	assert.Equal(t, "kit-v1-lookup", def.GetAnnotations()[types.AnnoDefinitionCrateFullName])
+	spec, _ := def.Object["spec"].(map[string]interface{})
+	assert.Equal(t, "kit", spec["crate"])
+	assert.Equal(t, "v1", spec["apiVersion"])
+
+	tmpl, _, _ := unstructured.NestedString(def.Object, DefinitionTemplateKeys...)
+	require.NoError(t, cachekey.Verify(def.GetName(), tmpl, def.GetAnnotations()[cachekey.RulesAnnotation]),
+		"the cache key is prefixed by the installed name the webhook verifies against")
 }

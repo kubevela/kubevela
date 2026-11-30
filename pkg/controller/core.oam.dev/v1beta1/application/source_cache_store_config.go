@@ -36,6 +36,7 @@ import (
 	apitypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/config"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
@@ -68,8 +69,9 @@ func newConfigAPISourceCacheStore(cli client.Client, templateBySource map[string
 // so volatile status does not leak into the ApplicationRevision snapshot), so
 // ConfigTemplateRef is read from the LIVE SourceDefinition via the client. This
 // name is used to label cache Config entries with config.oam.dev/type, linking
-// them back to the ConfigTemplate version. A missing/not-yet-populated ref is
-// skipped; the cache store then falls back to the raw source type label.
+// them back to the ConfigTemplate version. A crate reference reads the definition
+// installed under its derived name. A missing/not-yet-populated ref is skipped;
+// the cache store then falls back to the definition name label.
 func sourceTemplateRefsByType(ctx context.Context, cli client.Client, af *appfile.Appfile) map[string]string {
 	out := map[string]string{}
 	if af == nil || cli == nil {
@@ -77,11 +79,12 @@ func sourceTemplateRefsByType(ctx context.Context, cli client.Client, af *appfil
 	}
 	for sourceType := range af.RelatedSourceDefinitions {
 		def := &v1beta1.SourceDefinition{}
-		if err := cli.Get(ctx, client.ObjectKey{Namespace: af.Namespace, Name: sourceType}, def); err != nil {
+		name := naming.DefinitionNameOf(sourceType)
+		if err := cli.Get(ctx, client.ObjectKey{Namespace: af.Namespace, Name: name}, def); err != nil {
 			if !apierrors.IsNotFound(err) {
 				continue
 			}
-			if err := cli.Get(ctx, client.ObjectKey{Namespace: oam.SystemDefinitionNamespace, Name: sourceType}, def); err != nil {
+			if err := cli.Get(ctx, client.ObjectKey{Namespace: oam.SystemDefinitionNamespace, Name: name}, def); err != nil {
 				continue
 			}
 		}

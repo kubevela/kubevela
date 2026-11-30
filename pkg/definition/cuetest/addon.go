@@ -23,21 +23,20 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/oam-dev/kubevela/pkg/crate"
-	"k8s.io/apimachinery/pkg/api/meta"
-	utilversion "k8s.io/apimachinery/pkg/util/version"
-
 	clusterv1alpha1 "github.com/oam-dev/cluster-gateway/pkg/apis/cluster/v1alpha1"
 	clustercommon "github.com/oam-dev/cluster-gateway/pkg/common"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utiljson "k8s.io/apimachinery/pkg/util/json"
+	utilversion "k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/addon"
+	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 )
 
@@ -69,7 +68,9 @@ type AddonInput struct {
 
 // AddonFacts stand in for the hub an addon's requirements are checked
 // against: vela-core's version and feature gates, the cluster's version,
-// and the API kinds it serves as Kind.group, beyond those APIs names.
+// and the API kinds it serves as Kind.group, beyond those APIs names. The
+// gates answer metadata.yaml's system.featureGates and those of every
+// system.conditional entry the plan applies.
 type AddonFacts struct {
 	Vela         string          `json:"vela,omitempty"`
 	Kubernetes   string          `json:"kubernetes,omitempty"`
@@ -120,7 +121,7 @@ func RenderAddonWith(dir string, in AddonInput) (*RenderedAddon, error) {
 	if err != nil {
 		return nil, err
 	}
-	if app, err = addon.AddCrateComponents(ctx, app, pkg, parameter, hub); err != nil {
+	if app, err = addon.AddCrateComponents(ctx, app, pkg, parameter, hub, nil); err != nil {
 		return nil, err
 	}
 	if pkg.Conditions != nil {

@@ -95,6 +95,23 @@ func TestRender_PassesPlacement(t *testing.T) {
 	assert.Equal(t, []string{"spoke"}, fake.req.Placement.Clusters)
 }
 
+func TestRender_PassesLinesAndDeprecatedLines(t *testing.T) {
+	enableCrateComponent(t)
+
+	prev := api.DefaultRenderer()
+	t.Cleanup(func() { api.SetDefaultRenderer(prev) })
+
+	fake := &fakeRenderer{res: &api.CrateResult{Application: map[string]interface{}{}}}
+	api.SetDefaultRenderer(fake)
+
+	_, err := Render(context.Background(), &RenderParams{
+		Params: RenderVars{Crate: "store", Lines: map[string]bool{"v1": true}, DeprecatedLines: map[string]string{"v1": "storage@2.0.0"}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"v1": true}, fake.req.Lines)
+	assert.Equal(t, map[string]string{"v1": "storage@2.0.0"}, fake.req.Deprecated)
+}
+
 // TestRender_DefaultsVersionToEmpty asserts an omitted Version reaches the
 // render service as "" (latest), not some other zero value.
 func TestRender_DefaultsVersionToEmpty(t *testing.T) {

@@ -120,7 +120,7 @@ func ownedCratePolicies(app map[string]interface{}, componentName string) map[st
 var _ = Describe("inline crate placement", func() {
 	It("sends the runtime objects to the clusters of the addon's placement", func() {
 		app := renderInlineAddon(&v1alpha1.Placement{Clusters: []string{"spoke-1"}})
-		policies := ownedCratePolicies(app, "edge-kit")
+		policies := ownedCratePolicies(app, "crate-edge-kit")
 		Expect(policies).To(HaveKey("crate-runtime"))
 		Expect(policies["crate-runtime"]["type"]).To(Equal(v1alpha1.TopologyPolicyType))
 		Expect(policies["crate-runtime"]["properties"]).To(HaveKeyWithValue("clusters", ConsistOf("spoke-1")))
@@ -128,14 +128,14 @@ var _ = Describe("inline crate placement", func() {
 
 	It("forwards a label selector and allowEmpty too", func() {
 		app := renderInlineAddon(&v1alpha1.Placement{ClusterLabelSelector: map[string]string{"tier": "runtime"}, AllowEmpty: true})
-		props := ownedCratePolicies(app, "edge-kit")["crate-runtime"]["properties"]
+		props := ownedCratePolicies(app, "crate-edge-kit")["crate-runtime"]["properties"]
 		Expect(props).To(HaveKeyWithValue("clusterLabelSelector", HaveKeyWithValue("tier", "runtime")))
 		Expect(props).To(HaveKeyWithValue("allowEmpty", true))
 	})
 
 	It("keeps everything on the hub without a placement", func() {
 		app := renderInlineAddon(nil)
-		Expect(ownedCratePolicies(app, "edge-kit")).NotTo(HaveKey("crate-runtime"))
+		Expect(ownedCratePolicies(app, "crate-edge-kit")).NotTo(HaveKey("crate-runtime"))
 	})
 
 	// The dispatcher patches the addon Application with no last-applied

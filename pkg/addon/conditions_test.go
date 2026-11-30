@@ -189,7 +189,7 @@ func TestParseConditionsRefuses(t *testing.T) {
 		},
 		"a requirement asking for nothing": {
 			doc:     `system: conditional: [{}]`,
-			wantErr: "addon crossplane: metadata.cue: system.conditional[0]: set one of vela, kubernetes or api",
+			wantErr: "addon crossplane: metadata.cue: system.conditional[0]: set one of vela, kubernetes, api or featureGates",
 		},
 		"a requirement naming an undeclared api": {
 			doc:     `system: conditional: [{api: "argocd"}]`,

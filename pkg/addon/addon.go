@@ -35,7 +35,6 @@ import (
 	"github.com/imdario/mergo"
 	"github.com/pkg/errors"
 	"go.uber.org/multierr"
-	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
@@ -1519,6 +1518,9 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 		return err
 	}
 	app.Name = appName
+	if err := KeepCrateLinesInUse(h.ctx, h.cli, addon); err != nil {
+		return err
+	}
 	if app, err = h.withCrateComponents(ctx, app, addon); err != nil {
 		return err
 	}
@@ -1588,7 +1590,7 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 		updated, err := h.createOrUpdate(app)
 		if err != nil {
 			if _, cleanErr := removeUnownedPending(h.ctx, h.cli, app.Name); cleanErr != nil {
-				return fmt.Errorf("%w; and removing the definitions applied ahead of it: %v", err, cleanErr)
+				return fmt.Errorf("%w; and removing the definitions applied ahead of it: %w", err, cleanErr)
 			}
 			return err
 		}
@@ -1598,7 +1600,7 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 	}
 
 	var upgrade *UpgradePlan
-	if !h.dryRun && addon.Plan != nil && len(addon.Plan.Definitions) > 0 {
+	if !h.dryRun && addon.Plan != nil && (len(addon.Plan.Definitions) > 0 || addon.Plan.keepsCrateDefinitions()) {
 		if upgrade, err = PlanUpgrade(h.ctx, h.cli, app.Name, addon.Plan, renderedDefs); err != nil {
 			return err
 		}
@@ -1969,15 +1971,9 @@ func fetchVelaCoreImageTag(ctx context.Context, k8sClient client.Client) (string
 	return tag, nil
 }
 
-// PackageAddon package vela addon directory into a helm chart compatible archive and return its absolute path
+// PackageAddon packages an addon directory into a Helm chart archive in the working directory and returns its path; the directory is left as it is.
 func PackageAddon(addonDictPath string) (string, error) {
-	// save the Chart.yaml file in order to be compatible with helm chart
-	err := MakeChartCompatible(addonDictPath, true)
-	if err != nil {
-		return "", err
-	}
-
-	ch, err := loader.LoadDir(addonDictPath)
+	ch, err := addonChart(addonDictPath, false)
 	if err != nil {
 		return "", err
 	}

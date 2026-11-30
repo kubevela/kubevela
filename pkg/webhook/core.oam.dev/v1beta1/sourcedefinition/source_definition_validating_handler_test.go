@@ -31,6 +31,7 @@ import (
 
 	oamcommon "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -342,4 +343,46 @@ func nsRestrictions(patterns []string) *oamcommon.DefinitionRestrictions {
 		return nil
 	}
 	return &oamcommon.DefinitionRestrictions{Namespaces: patterns}
+}
+
+// A crate-backed SourceDefinition carries the same identity as the other kinds,
+// and admission checks it the same way.
+func TestHandleValidatesTheCrateIdentity(t *testing.T) {
+	stamped := naming.DefinitionName("kit", "v1", "lookup")
+	template := "$internal: {key: \"" + stamped + "\", keyInputs: []}\nschema: {host: string}\noutput: {host: \"example.com\"}\n"
+	build := func(crate, apiVersion string, labels map[string]string) admission.Request {
+		def := &v1beta1.SourceDefinition{
+			TypeMeta: metav1.TypeMeta{Kind: "SourceDefinition", APIVersion: "core.oam.dev/v1beta1"},
+			ObjectMeta: metav1.ObjectMeta{
+				Name: stamped, Namespace: "vela-system", Labels: labels,
+				Annotations: map[string]string{naming.AnnoFullNameKey: naming.FullName("kit", "v1", "lookup")},
+			},
+			Spec: v1beta1.SourceDefinitionSpec{
+				Crate: crate, APIVersion: apiVersion,
+				Schematic: &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: template}},
+			},
+		}
+		raw, err := json.Marshal(def)
+		require.NoError(t, err)
+		req := sourceDefRequest(t, stamped, template, admissionv1.Create)
+		req.Object = runtime.RawExtension{Raw: raw}
+		return req
+	}
+
+	t.Run("a fully stamped crate source is admitted", func(t *testing.T) {
+		resp := handler(t).Handle(context.Background(), build("kit", "v1", naming.IdentityLabels("kit", "v1", "lookup")))
+		require.True(t, resp.Allowed, "%v", resp.Result)
+	})
+
+	t.Run("a crate without an apiVersion is denied", func(t *testing.T) {
+		resp := handler(t).Handle(context.Background(), build("kit", "", naming.IdentityLabels("kit", "v1", "lookup")))
+		require.False(t, resp.Allowed)
+		require.Contains(t, resp.Result.Message, "requestUID=test-uid")
+	})
+
+	t.Run("identity labels without spec.crate are denied", func(t *testing.T) {
+		resp := handler(t).Handle(context.Background(), build("", "", naming.IdentityLabels("kit", "v1", "lookup")))
+		require.False(t, resp.Allowed)
+		require.Contains(t, resp.Result.Message, "spec.crate is empty")
+	})
 }

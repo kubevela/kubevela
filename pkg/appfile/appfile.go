@@ -350,7 +350,7 @@ func (af *Appfile) isApplicationScopedPolicy(ctx context.Context, cli client.Cli
 
 	// Try to get from AppRevision first
 	if af.AppRevision != nil && af.AppRevision.Spec.PolicyDefinitions != nil {
-		if def, ok := af.AppRevision.Spec.PolicyDefinitions[policy.Type]; ok {
+		if def, ok := revisionPolicyDefinition(af.AppRevision, policy.Type); ok {
 			policyDef = &def
 		}
 	}
@@ -358,7 +358,7 @@ func (af *Appfile) isApplicationScopedPolicy(ctx context.Context, cli client.Cli
 	// If not in AppRevision, look it up from cluster
 	if policyDef == nil && cli != nil {
 		def := &v1beta1.PolicyDefinition{}
-		err := util.GetCapabilityDefinition(ctx, cli, def, policy.Type, af.app.Annotations)
+		err := GetTypeDefinition(ctx, cli, def, policy.Type, types.TypePolicy, af.app.Annotations)
 		if err != nil {
 			return false
 		}

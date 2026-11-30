@@ -388,6 +388,10 @@ func (l *loader) suite(file string) (*Suite, error) {
 	hooks := map[HookWhen]*[]*Hook{Before: &s.Before, BeforeEach: &s.BeforeEach, AfterEach: &s.AfterEach, After: &s.After}
 	exec := false
 	for it.Next() {
+		// A definition is a schema the cases use, never a case or a hook.
+		if it.Selector().IsDefinition() {
+			continue
+		}
 		if err := nestedHookMark(it.Value()); err != nil {
 			return nil, err
 		}

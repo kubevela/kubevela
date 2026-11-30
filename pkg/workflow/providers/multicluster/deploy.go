@@ -281,9 +281,14 @@ func OutputView(output *unstructured.Unstructured, outputs []*unstructured.Unstr
 	return componentVal, nil
 }
 
-// LookupOutput reads one output out of an OutputView.
+// LookupOutput reads one output out of an OutputView: a valueFrom that is not
+// a path is an error, and one not there yet is a LookUpNotFoundErr.
 func LookupOutput(view cue.Value, valueFrom string) (cue.Value, error) {
-	v := view.LookupPath(cue.ParsePath(valueFrom))
+	path := cue.ParsePath(valueFrom)
+	if path.Err() != nil {
+		return cue.Value{}, errors.Wrapf(path.Err(), "invalid output path %q", valueFrom)
+	}
+	v := view.LookupPath(path)
 	if !v.Exists() {
 		return cue.Value{}, workflowerrors.LookUpNotFoundErr(valueFrom)
 	}
@@ -317,8 +322,8 @@ type applyTaskResult struct {
 	waiting string
 	err     error
 	task    *applyTask
-	// outputReady indicates whether all declared outputs are ready
-	outputReady bool
+	// outputNotReady is the path of a healthy task's declared output that is not there yet.
+	outputNotReady string
 }
 
 // applyComponents will apply components to placements.
@@ -368,25 +373,28 @@ HealthCheck:
 		checkResults := slices.ParMap[*applyTask, *applyTaskResult](checkTasks, func(task *applyTask) *applyTaskResult {
 			healthy, _, output, outputs, err := healthCheck(ctx, task.component, nil, task.placement.Cluster, task.placement.Namespace)
 			task.healthy = ptr.To(healthy)
+			outputNotReady := ""
 			if healthy {
 				if errOutput := task.generateOutput(output, outputs, cache, makeValue); errOutput != nil {
 					var notFound workflowerrors.LookUpNotFoundErr
-					if errors.As(errOutput, &notFound) && strings.HasPrefix(string(notFound), "outputs.") && len(outputs) == 0 {
-						// PostDispatch traits are not rendered/applied yet, so trait outputs are unavailable.
-						// Skip blocking the deploy step; the outputs will be populated after PostDispatch runs.
-						errOutput = nil
+					switch {
+					case errors.As(errOutput, &notFound) && strings.HasPrefix(string(notFound), "outputs.") && len(outputs) == 0:
+						// Trait outputs of PostDispatch traits appear only after the deploy step, so they do not hold it.
+					case errors.As(errOutput, &notFound):
+						outputNotReady = string(notFound)
+					default:
+						err = errOutput
 					}
-					err = errOutput
 				}
 			}
-			return &applyTaskResult{healthy: healthy, err: err, task: task, outputReady: true}
+			return &applyTaskResult{healthy: healthy, err: err, task: task, outputNotReady: outputNotReady}
 		}, slices.Parallelism(parallelism))
 
 		for _, res := range checkResults {
 			taskHealthyMap[res.task.key()] = res.healthy
-			if !res.outputReady {
+			if res.outputNotReady != "" {
 				outputsReady = false
-				outputNotReadyReasons = append(outputNotReadyReasons, fmt.Sprintf("%s outputs not ready", res.task.key()))
+				outputNotReadyReasons = append(outputNotReadyReasons, fmt.Sprintf("%s outputs not ready: %s not found", res.task.key(), res.outputNotReady))
 			}
 			if !res.healthy || res.err != nil {
 				unhealthyResults = append(unhealthyResults, res)
@@ -412,16 +420,16 @@ HealthCheck:
 		results = slices.ParMap[*applyTask, *applyTaskResult](todoTasks, func(task *applyTask) *applyTaskResult {
 			err := task.fillInputs(cache, makeValue)
 			if err != nil {
-				return &applyTaskResult{healthy: false, err: err, task: task, outputReady: true}
+				return &applyTaskResult{healthy: false, err: err, task: task}
 			}
 			_, _, healthy, waiting, err := apply(ctx, task.component, nil, task.placement.Cluster, task.placement.Namespace)
 			if waiting != "" {
-				return &applyTaskResult{healthy: false, waiting: waiting, task: task, outputReady: true}
+				return &applyTaskResult{healthy: false, waiting: waiting, task: task}
 			}
 			if err != nil {
-				return &applyTaskResult{healthy: healthy, err: err, task: task, outputReady: true}
+				return &applyTaskResult{healthy: healthy, err: err, task: task}
 			}
-			return &applyTaskResult{healthy: healthy, err: err, task: task, outputReady: true}
+			return &applyTaskResult{healthy: healthy, err: err, task: task}
 		}, slices.Parallelism(parallelism))
 	}
 	var errs []error

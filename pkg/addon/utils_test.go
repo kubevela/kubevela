@@ -17,6 +17,7 @@ limitations under the License.
 package addon
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,11 +27,14 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chartutil"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
@@ -70,6 +74,9 @@ var _ = Describe("Test definition check", func() {
 		w := v1beta1.WorkflowStepDefinition{TypeMeta: metav1.TypeMeta{APIVersion: "core.oam.dev/v1beta1", Kind: "WorkflowStepDefinition"}}
 		w.SetName("my-wfstep")
 
+		src := v1beta1.SourceDefinition{TypeMeta: metav1.TypeMeta{APIVersion: "core.oam.dev/v1beta1", Kind: "SourceDefinition"}}
+		src.SetName("my-source")
+
 		var defs []*unstructured.Unstructured
 		cDef, err := util.Object2Unstructured(c)
 		Expect(err).Should(BeNil())
@@ -80,16 +87,20 @@ var _ = Describe("Test definition check", func() {
 		wDef, err := util.Object2Unstructured(w)
 		Expect(err).Should(BeNil())
 		defs = append(defs, wDef)
+		sDef, err := util.Object2Unstructured(src)
+		Expect(err).Should(BeNil())
+		defs = append(defs, sDef)
 
 		addonApp := v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "addon-app", Namespace: velatypes.DefaultKubeVelaNS}}
 		err = passDefInAppAnnotation(defs, &addonApp)
 		Expect(err).Should(BeNil())
 
 		anno := addonApp.GetAnnotations()
-		Expect(len(anno)).Should(BeEquivalentTo(3))
+		Expect(len(anno)).Should(BeEquivalentTo(4))
 		Expect(anno[compDefAnnotation]).Should(BeEquivalentTo("my-comp"))
 		Expect(anno[traitDefAnnotation]).Should(BeEquivalentTo("my-trait"))
 		Expect(anno[workflowStepDefAnnotation]).Should(BeEquivalentTo("my-wfstep"))
+		Expect(anno[sourceDefAnnotation]).Should(BeEquivalentTo("my-source"))
 	})
 
 	It("Test checkAddonHasBeenUsed func", func() {
@@ -204,7 +215,31 @@ func TestMerge2Map(t *testing.T) {
 	merge2DefMap(compDefAnnotation, "my-comp1,my-comp2", res)
 	merge2DefMap(traitDefAnnotation, "my-trait1,my-trait2", res)
 	merge2DefMap(workflowStepDefAnnotation, "my-wfStep1,my-wfStep2", res)
-	assert.Equal(t, 6, len(res))
+	merge2DefMap(sourceDefAnnotation, "my-source1,my-source2", res)
+	assert.Equal(t, 8, len(res))
+}
+
+// An Application binding a source the addon installed keeps the addon in use.
+func TestCheckAddonHasBeenUsedBySource(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1beta1.AddToScheme(scheme))
+	user := &v1beta1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "reader", Namespace: "default"},
+		Spec:       v1beta1.ApplicationSpec{Sources: []v1beta1.ApplicationSource{{Name: "cfg", Type: "my-source"}}},
+	}
+	other := &v1beta1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "default"},
+		Spec:       v1beta1.ApplicationSpec{Sources: []v1beta1.ApplicationSource{{Name: "cfg", Type: "elsewhere"}}},
+	}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(user, other).Build()
+	addonApp := v1beta1.Application{ObjectMeta: metav1.ObjectMeta{
+		Name: "addon-my-addon", Namespace: velatypes.DefaultKubeVelaNS,
+		Annotations: map[string]string{sourceDefAnnotation: "my-source"},
+	}}
+	used, err := checkAddonHasBeenUsed(context.Background(), cli, "my-addon", addonApp, nil)
+	require.NoError(t, err)
+	require.Len(t, used, 1)
+	assert.Equal(t, "reader", used[0].Name)
 }
 
 func TestUsingAddonInfo(t *testing.T) {

@@ -26,6 +26,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
@@ -390,6 +391,9 @@ type UpgradeNeedsAcknowledgementError struct {
 	// Affected are the Applications using a definition the upgrade leaves
 	// out.
 	Affected []k8stypes.NamespacedName
+	// Definitions are the definitions the upgrade leaves out that
+	// Applications use, with the Applications using each.
+	Definitions []DeprecatedDefinition
 }
 
 func (e *UpgradeNeedsAcknowledgementError) Error() string {
@@ -403,12 +407,15 @@ func (e *UpgradeNeedsAcknowledgementError) Error() string {
 		}
 		flags = append(flags, "--acknowledge "+bd.Name)
 	}
-	if len(e.Affected) > 0 {
-		names := make([]string, 0, len(e.Affected))
-		for _, a := range e.Affected {
-			names = append(names, a.String())
+	if len(e.Definitions) > 0 {
+		b.WriteString("\nIt leaves out definitions these Applications use:")
+		for _, d := range e.Definitions {
+			names := make([]string, 0, len(d.UsedBy))
+			for _, a := range d.UsedBy {
+				names = append(names, a.String())
+			}
+			fmt.Fprintf(&b, "\n  %s %s: used by %s", d.Kind, d.DisplayName(), strings.Join(names, ", "))
 		}
-		fmt.Fprintf(&b, "\nIt leaves out definitions these Applications use: %s", strings.Join(names, ", "))
 	}
 	pronoun := "it"
 	if len(e.Boundaries) > 1 {
@@ -616,31 +623,50 @@ func CheckUpgrade(ctx context.Context, cli client.Client, pkg *InstallPackage, a
 			refused.Route = rules.route(from, compared, in.AddonVersions())
 		}
 	case errors.As(err, &unacked):
-		if unacked.Affected, err = affectedApplications(ctx, cli, pkg); err != nil {
+		if unacked.Definitions, err = affectedDefinitions(ctx, cli, pkg); err != nil {
 			return "", "", err
 		}
+		unacked.Affected = affectedApplications(unacked.Definitions)
 		return compared, note, unacked
 	}
 	return compared, note, err
 }
 
-// affectedApplications are the Applications using a definition the
-// installed addon has and pkg's plan leaves out, sorted.
-func affectedApplications(ctx context.Context, cli client.Client, pkg *InstallPackage) ([]k8stypes.NamespacedName, error) {
-	if pkg.Plan == nil || len(pkg.Plan.Definitions) == 0 {
+// affectedDefinitions are the definitions the installed addon has that pkg's
+// plan leaves out and Applications use: the addon's own, then the crate
+// definitions kept while in use.
+func affectedDefinitions(ctx context.Context, cli client.Client, pkg *InstallPackage) ([]DeprecatedDefinition, error) {
+	if pkg.Plan == nil {
 		return nil, nil
 	}
-	rendered, err := RenderDefinitions(pkg, nil)
-	if err != nil {
+	if err := KeepCrateLinesInUse(ctx, cli, pkg); err != nil {
 		return nil, err
+	}
+	var rendered []*unstructured.Unstructured
+	if len(pkg.Plan.Definitions) > 0 {
+		var err error
+		if rendered, err = RenderDefinitions(pkg, nil); err != nil {
+			return nil, err
+		}
 	}
 	up, err := PlanUpgrade(ctx, cli, addonutil.Addon2AppName(pkg.Name), pkg.Plan, rendered)
 	if err != nil {
 		return nil, err
 	}
+	var out []DeprecatedDefinition
+	for _, d := range append(up.Deprecate, up.CrateDeprecate...) {
+		if len(d.UsedBy) > 0 {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+// affectedApplications are the Applications using any of defs, sorted.
+func affectedApplications(defs []DeprecatedDefinition) []k8stypes.NamespacedName {
 	seen := map[k8stypes.NamespacedName]bool{}
 	var out []k8stypes.NamespacedName
-	for _, d := range up.Deprecate {
+	for _, d := range defs {
 		for _, a := range d.UsedBy {
 			if !seen[a] {
 				seen[a] = true
@@ -649,7 +675,7 @@ func affectedApplications(ctx context.Context, cli client.Client, pkg *InstallPa
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
-	return out, nil
+	return out
 }
 
 func comparedName(rules *UpgradeRules) string {

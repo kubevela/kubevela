@@ -10,7 +10,10 @@ scenarios: {
 }
 system: {
 	apis: gateway: {group: "gateway.networking.k8s.io", kind: "Gateway"}
-	conditional: [{kubernetes: ">=1.31.0", scenario: "gadgets"}]
+	conditional: [
+		{kubernetes: ">=1.31.0", scenario: "gadgets"},
+		{featureGates: ["EnableGlobalPolicies"], scenario: "extras"},
+	]
 }
 definitions: [{name: "kit-extra", scenario: "extras"}]
 crates: "kit-inline": lines: [{apiVersion: "v2", scenario: "gadgets"}]

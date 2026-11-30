@@ -1,0 +1,8 @@
+# Becomes the flow-suite-resources component, which the crate component waits for.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: flow-suite-marker
+  namespace: vela-system
+data:
+  addon: "flow-suite"

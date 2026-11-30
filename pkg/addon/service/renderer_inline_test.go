@@ -119,7 +119,7 @@ func TestResolveAndRenderEmitsInlineCrateAsK8sObjectsComponent(t *testing.T) {
 	require.NoError(t, err)
 
 	comps := componentsByName(t, app)
-	c, ok := comps["aws-s3"]
+	c, ok := comps["crate-aws-s3"]
 	require.True(t, ok, "inline crate component must be present")
 	assert.Equal(t, "k8s-objects", c["type"])
 	assert.Contains(t, c["dependsOn"], "inline-addon-resources")
@@ -142,7 +142,7 @@ func TestResolveAndRenderInlineCrateIgnoresCrateComponentGate(t *testing.T) {
 		InlineCrates: []*crate.Crate{parsedInlineCrate(t, "aws-s3")},
 	})
 	require.NoError(t, err)
-	c, ok := componentsByName(t, app)["aws-s3"]
+	c, ok := componentsByName(t, app)["crate-aws-s3"]
 	require.True(t, ok, "inline crate component must be present")
 	assert.Equal(t, "k8s-objects", c["type"])
 }
@@ -187,8 +187,8 @@ outputs: crossplaneProvider: {
 
 	comps := componentsByName(t, app)
 	require.Contains(t, comps, "addon-auxiliaries")
-	require.Contains(t, comps, "aws-s3")
-	assert.Contains(t, comps["aws-s3"]["dependsOn"], "addon-auxiliaries")
+	require.Contains(t, comps, "crate-aws-s3")
+	assert.Contains(t, comps["crate-aws-s3"]["dependsOn"], "addon-auxiliaries")
 }
 
 func TestResolveAndRenderInlineAndImportedCratesCoexist(t *testing.T) {
@@ -200,8 +200,8 @@ func TestResolveAndRenderInlineAndImportedCratesCoexist(t *testing.T) {
 	require.NoError(t, err)
 
 	comps := componentsByName(t, app)
-	assert.Equal(t, "k8s-objects", comps["aws-s3"]["type"])
-	assert.Equal(t, "crate", comps["aws-efs"]["type"])
+	assert.Equal(t, "k8s-objects", comps["crate-aws-s3"]["type"])
+	assert.Equal(t, "crate", comps["crate-aws-efs"]["type"])
 }
 
 func TestResolveAndRenderInlineCrateCollisions(t *testing.T) {
@@ -291,7 +291,7 @@ func TestResolveAndRenderInlineCrateDefinitionsFollowTheInstallingNamespace(t *t
 	}, "kit-tenant")
 	require.NoError(t, err)
 
-	c := componentsByName(t, app)["aws-s3"]
+	c := componentsByName(t, app)["crate-aws-s3"]
 	require.NotNil(t, c, "inline crate component must be present")
 	assert.Equal(t, []string{"kit-tenant"}, definitionNamespaces(t, c),
 		"an inline crate's definitions install into the addon's own installing namespace, the same as an external import")
@@ -306,7 +306,7 @@ func TestResolveAndRenderInlineCrateWithoutANamespaceUsesVelaSystem(t *testing.T
 		InlineCrates: []*crate.Crate{parsedInlineCrate(t, "aws-s3")},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"vela-system"}, definitionNamespaces(t, componentsByName(t, app)["aws-s3"]))
+	assert.Equal(t, []string{"vela-system"}, definitionNamespaces(t, componentsByName(t, app)["crate-aws-s3"]))
 }
 
 // An inline crate installs only the members the addon's plan selects.
@@ -338,7 +338,7 @@ definitions: [{name: "aws/v1/queue", scenario: "queues"}]`, params)
 		res, err := r.resolveAndRender(context.Background(), api.AddonRequest{Name: "inline-addon", SkipVersionValidate: true,
 			Properties: map[string]interface{}{"queues": queues}})
 		require.NoError(t, err)
-		b, err := json.Marshal(componentsByName(t, res.Application)["aws"])
+		b, err := json.Marshal(componentsByName(t, res.Application)["crate-aws"])
 		require.NoError(t, err)
 		return string(b)
 	}

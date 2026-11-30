@@ -14,7 +14,7 @@ At admission, the webhook resolves a component's `type` reference to a canonical
 
 ## Problem
 
-KubeVela Applications act as a contract between Platform Engineering teams and platform users, abstracting away underlying platform complexity. The X-Definition suite (`ComponentDefinition`, `TraitDefinition`, `WorkflowStepDefinition`, `PolicyDefinition`) is that contract (the stable surface through which users declare what they need).
+KubeVela Applications act as a contract between Platform Engineering teams and platform users, abstracting away underlying platform complexity. The X-Definition suite (`ComponentDefinition`, `TraitDefinition`, `WorkflowStepDefinition`, `PolicyDefinition`, `SourceDefinition`) is that contract (the stable surface through which users declare what they need).
 
 But today, definitions have no stable identity model. This creates several concrete problems for teams managing capability APIs at scale:
 
@@ -85,7 +85,7 @@ Two new optional fields are added to all Definition CRD specs:
 
 ```go
 // Added to ComponentDefinition, TraitDefinition,
-// WorkflowStepDefinition, and PolicyDefinition.
+// WorkflowStepDefinition, PolicyDefinition, and SourceDefinition.
 
 // Crate is the globally unique crate identifier this definition belongs to.
 // Typically set by the addon controller when installing crate-managed definitions,
@@ -719,11 +719,11 @@ The addon source tree supports three categories of deployable resources with dis
 graph TD
     subgraph Addon["Addon"]
         subgraph v1["API Line v1"]
-            Defs1["<b>API Layer</b><br/>X-Definitions<br /><br/><i>ComponentDefinition, TraitDefinition,<br/>WorkflowStepDefinition, PolicyDefinition</i>"]
+            Defs1["<b>API Layer</b><br/>X-Definitions<br /><br/><i>ComponentDefinition, TraitDefinition,<br/>WorkflowStepDefinition, PolicyDefinition,<br/>SourceDefinition</i>"]
             Aux1["<b>Logic Layer</b><br/>v1/auxiliary/<br /><br/><i>Compositions,<br/>KRO ResourceGraphDefinitions</i>"]
         end
         subgraph vN["API Line vN"]
-            DefsN["<b>API Layer</b><br/>X-Definitions<br/><br /><i>ComponentDefinition, TraitDefinition,<br/>WorkflowStepDefinition, PolicyDefinition</i>"]
+            DefsN["<b>API Layer</b><br/>X-Definitions<br/><br /><i>ComponentDefinition, TraitDefinition,<br/>WorkflowStepDefinition, PolicyDefinition,<br/>SourceDefinition</i>"]
             AuxN["<b>Logic Layer</b><br/>vN/auxiliary/<br /><br/><i>Compositions,<br/>KRO ResourceGraphDefinitions</i>"]
         end
         ModAux["<b>Crate Layer</b>  (crate-wide)<br/>crate/auxiliary/<br/><i>XRDs - singleton, shared across all API lines</i>"]

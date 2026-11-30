@@ -119,3 +119,13 @@ func TestCrateDefinition_RejectsNamespaceProperty(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "namespace is no longer accepted")
 }
+
+func TestCrateDefinition_PassesDeprecatedLines(t *testing.T) {
+	req, err := renderCrate(t, process.ContextData{Namespace: "foo"}, map[string]interface{}{
+		"lines":           map[string]interface{}{"v1": true},
+		"deprecatedLines": map[string]interface{}{"v1": "storage@2.0.0"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"v1": true}, req.Lines)
+	assert.Equal(t, map[string]string{"v1": "storage@2.0.0"}, req.Deprecated)
+}

@@ -181,7 +181,10 @@ type CrateDecider func(*crate.Crate) (*crate.Crate, error)
 // decide settles each inline crate's enabled conditions and the addon's line
 // selection before it renders. Nil renders a crate only if it has no
 // conditions.
-func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []common2.ApplicationComponent, resourceComponentNames []string, namespace string, place *v1alpha1.Placement, decide CrateDecider) ([]common2.ApplicationComponent, error) {
+//
+// installed maps each crate to the name of the component the installed addon
+// Application installs it with.
+func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []common2.ApplicationComponent, resourceComponentNames []string, namespace string, place *v1alpha1.Placement, decide CrateDecider, installed map[string]string) ([]common2.ApplicationComponent, error) {
 	if len(addon.InlineCrates) == 0 {
 		return nil, nil
 	}
@@ -213,7 +216,10 @@ func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []com
 		if err != nil {
 			return nil, fmt.Errorf("render inline crate %q for addon %q: %w", inlineCrate.Name, addon.Name, err)
 		}
-		componentName := uniqueImportedComponentName(inlineCrate.Name, usedNames)
+		componentName, err := crateComponentName(addon.Name, inlineCrate.Name, installed, usedNames)
+		if err != nil {
+			return nil, err
+		}
 		comps = append(comps, common2.ApplicationComponent{
 			Name:       componentName,
 			Type:       "k8s-objects",
@@ -231,10 +237,11 @@ func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []com
 type HubReader func() (crate.Cluster, crate.Facts, error)
 
 // NewCrateDecider settles an inline crate's enabled conditions, narrowed by
-// the lines and members plan selects, then checks the requirements of the
-// crate and of each line it installs. hub is read only for a crate with
-// conditions or requirements. The crate reads its own parameters, the cluster
-// and the read-only packages, never the addon's parameters.
+// the lines and members plan selects, with the lines and members it
+// deprecates kept, then checks the requirements of the crate and of each
+// line it installs. hub is read only for a crate with conditions or
+// requirements. The crate reads its own parameters, the cluster and the
+// read-only packages, never the addon's parameters.
 func NewCrateDecider(ctx context.Context, namespace string, plan *Plan, hub HubReader) CrateDecider {
 	return func(c *crate.Crate) (*crate.Crate, error) {
 		lines, members := plan.CrateSelection(c.Name)
@@ -253,7 +260,8 @@ func NewCrateDecider(ctx context.Context, namespace string, plan *Plan, hub HubR
 		decided := c
 		if c.NeedsDecide() || narrowed {
 			var err error
-			in := crate.Install{Namespace: namespace, Lines: lines, Definitions: members, Cluster: cluster}
+			in := crate.Install{Namespace: namespace, Lines: lines, Definitions: members, Deprecated: plan.CrateDeprecated(c.Name),
+				DeprecatedDefinitions: plan.CrateDeprecatedDefinitions(c.Name), Cluster: cluster}
 			if decided, err = crate.Decide(ctx, c, in, velacuex.ConditionCompiler.Get()); err != nil {
 				return nil, err
 			}

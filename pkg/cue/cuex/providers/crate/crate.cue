@@ -15,7 +15,8 @@ package crate
 			allowEmpty?:           bool
 		}
 		parameters?: {...}
-		lines?: [string]: bool
+		lines?: [string]:           bool
+		deprecatedLines?: [string]: string
 	}
 	$returns?: {
 		application: {...}

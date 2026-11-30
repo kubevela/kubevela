@@ -26,6 +26,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/appfile"
 	velamulticluster "github.com/oam-dev/kubevela/pkg/multicluster"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/sources"
@@ -49,7 +51,7 @@ func (h *ValidatingHandler) validatePostDispatchReads(ctx context.Context, app *
 			return def
 		}
 		def := &v1beta1.TraitDefinition{}
-		if err := oamutil.GetCapabilityDefinition(lookupCtx, h.Client, def, traitType, app.GetAnnotations()); err != nil {
+		if err := appfile.GetTypeDefinition(lookupCtx, h.Client, def, traitType, types.TypeTrait, app.GetAnnotations()); err != nil {
 			def = nil
 		}
 		defs[traitType] = def

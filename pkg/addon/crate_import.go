@@ -17,19 +17,22 @@ limitations under the License.
 package addon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"cuelang.org/go/cue/cuecontext"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	common2 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/cue/nesting"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/policy"
@@ -40,7 +43,7 @@ import (
 // addon references by name, resolved from a crate registry when the addon's
 // rendered type: crate component reconciles.
 type CrateImport struct {
-	// Crate is the crate name; also the emitted component's name.
+	// Crate is the crate name.
 	Crate string
 	// Enabled gates whether this import is installed. Absent in the source
 	// file defaults to true.
@@ -194,16 +197,71 @@ func readCrateImportsFile(a *InstallPackage, reader AsyncReader, readPath string
 	return nil
 }
 
-func uniqueImportedComponentName(base string, used map[string]bool) string {
-	if !used[base] {
-		return base
+// crateComponentName is the name of the component that installs a crate:
+// the name the installed addon Application gives it, while no other
+// component takes it, else crate-<crate>, the name of the crate Application
+// it holds. installed maps each crate to its installed component's name.
+func crateComponentName(addon, crateName string, installed map[string]string, used map[string]bool) (string, error) {
+	if name, ok := installed[crateName]; ok && !used[name] {
+		return name, nil
 	}
-	for i := 2; ; i++ {
-		candidate := base + "-" + strconv.Itoa(i)
-		if !used[candidate] {
-			return candidate
+	name := "crate-" + crateName
+	if used[name] {
+		return "", fmt.Errorf("addon %s: component %q is the name of the component that installs crate %s; give the addon's own component another name", addon, name, crateName)
+	}
+	return name, nil
+}
+
+// InstalledCrateComponents maps each crate the installed addon Application
+// appName installs to the name of the component installing it: a type: crate
+// component, or a k8s-objects component holding a crate Application. It is
+// nil when the addon is not installed.
+func InstalledCrateComponents(ctx context.Context, cli client.Reader, appName string) (map[string]string, error) {
+	app := &v1beta1.Application{}
+	if err := cli.Get(ctx, client.ObjectKey{Namespace: types.DefaultKubeVelaNS, Name: appName}, app); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read the installed addon Application %s: %w", appName, err)
+	}
+	return crateComponentsOf(app), nil
+}
+
+// crateComponentsOf maps each crate the addon Application app installs to
+// the name of the component installing it.
+func crateComponentsOf(app *v1beta1.Application) map[string]string {
+	out := map[string]string{}
+	for _, c := range app.Spec.Components {
+		var props struct {
+			Crate   string `json:"crate"`
+			Objects []struct {
+				Kind     string `json:"kind"`
+				Metadata struct {
+					Labels map[string]string `json:"labels"`
+				} `json:"metadata"`
+			} `json:"objects"`
+		}
+		if c.Properties != nil {
+			if err := json.Unmarshal(c.Properties.Raw, &props); err != nil {
+				continue
+			}
+		}
+		switch c.Type {
+		case "crate":
+			name := props.Crate
+			if name == "" {
+				name = c.Name
+			}
+			out[name] = c.Name
+		case "k8s-objects":
+			if len(props.Objects) == 1 && props.Objects[0].Kind == v1beta1.ApplicationKind {
+				if name := props.Objects[0].Metadata.Labels[types.LabelDefinitionCrate]; name != "" {
+					out[name] = c.Name
+				}
+			}
 		}
 	}
+	return out
 }
 
 // RenderCrateComponents builds one type: crate ApplicationComponent per
@@ -214,8 +272,9 @@ func uniqueImportedComponentName(base string, used map[string]bool) string {
 // resourceComponentNames, so the crate's resources never apply
 // before the addon's own operators and CRDs are healthy. policies are the
 // rendered addon Application's own policies, which an import's
-// placement.fromPolicy names.
-func RenderCrateComponents(addon *InstallPackage, existingComponents []common2.ApplicationComponent, resourceComponentNames []string, policies []v1beta1.AppPolicy) ([]common2.ApplicationComponent, error) {
+// placement.fromPolicy names. installed maps each crate to the name of the
+// component the installed addon Application installs it with.
+func RenderCrateComponents(addon *InstallPackage, existingComponents []common2.ApplicationComponent, resourceComponentNames []string, policies []v1beta1.AppPolicy, installed map[string]string) ([]common2.ApplicationComponent, error) {
 	declaredBy := crateDeclaredBy(existingComponents, addon.Imports, addon.InlineCrates)
 	if err := checkCrateNameCollisions(declaredBy); err != nil {
 		return nil, err
@@ -246,6 +305,9 @@ func RenderCrateComponents(addon *InstallPackage, existingComponents []common2.A
 		if lines != nil {
 			properties["lines"] = lines
 		}
+		if deprecated := addon.Plan.CrateDeprecated(imp.Crate); deprecated != nil {
+			properties["deprecatedLines"] = deprecated
+		}
 		if imp.Placement != nil {
 			place, err := resolvePlacement(imp.Crate, imp.Placement, policies)
 			if err != nil {
@@ -257,7 +319,10 @@ func RenderCrateComponents(addon *InstallPackage, existingComponents []common2.A
 		if err != nil {
 			return nil, fmt.Errorf("render crate component %q for addon %q: %w", imp.Crate, addon.Name, err)
 		}
-		componentName := uniqueImportedComponentName(imp.Crate, usedNames)
+		componentName, err := crateComponentName(addon.Name, imp.Crate, installed, usedNames)
+		if err != nil {
+			return nil, err
+		}
 		comps = append(comps, common2.ApplicationComponent{
 			Name:       componentName,
 			Type:       "crate",

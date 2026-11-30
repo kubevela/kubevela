@@ -18,7 +18,6 @@ package addoncratetest
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -124,14 +123,14 @@ var _ = Describe("Addons that bundle crates inline", func() {
 
 			By("components in render order: template, resources, crate import, auxiliary groups")
 			Expect(componentNames(app)).Should(Equal([]string{
-				"platform-info", scope.Text("widget-platform-inline-resources"), "team-config", scope.Text("widget-kit-inline"), "addon-definitions", "addon-secret", "addon-auxiliaries",
+				"platform-info", scope.Text("widget-platform-inline-resources"), "team-config", crateWidgetKit, "addon-definitions", "addon-secret", "addon-auxiliaries",
 			}))
 			Expect(findComponent(app, "platform-info").Type).Should(Equal("k8s-objects"))
 			Expect(findComponent(app, "platform-info").DependsOn).Should(Equal([]string{scope.Text("widget-platform-inline-resources")}))
 			Expect(findComponent(app, "team-config").DependsOn).Should(Equal([]string{scope.Text("widget-platform-inline-resources")}))
 
 			By("the generated crate component depending on the resource components and the outputs, not on template components")
-			crateComp := findComponent(app, scope.Text("widget-kit-inline"))
+			crateComp := findComponent(app, crateWidgetKit)
 			Expect(crateComp.DependsOn).Should(ConsistOf(scope.Text("widget-platform-inline-resources"), "team-config", "addon-auxiliaries"))
 			// Divergence 1/2: an external crate component carries its {crate,
 			// registry, version} request; an inline one has nothing to request.
@@ -194,7 +193,7 @@ var _ = Describe("Addons that bundle crates inline", func() {
 			app := mustGetApp(ctx, systemNS, crateWidgetKit)
 			Expect(app.Labels).Should(HaveKeyWithValue(veltypes.LabelDefinitionCrate, scope.Text("widget-kit-inline")))
 			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAppName, addonWidgetPlatform))
-			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAppComponent, scope.Text("widget-kit-inline")))
+			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAppComponent, crateWidgetKit))
 			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAddonName, scope.Text("widget-platform-inline")), "the addon Application's labels are merged onto everything it dispatches")
 			Expect(app.Annotations).Should(HaveKeyWithValue(veltypes.AnnoDefinitionCrateVersion, "1.0.0"))
 
@@ -357,8 +356,8 @@ var _ = Describe("Addons that bundle crates inline", func() {
 			// Inline crates follow crates/ directory enumeration, which carries
 			// no author-declared order, so the two crate components' relative
 			// order is not asserted.
-			Expect(names[1:]).Should(ConsistOf(scope.Text("widget-kit-inline"), scope.Text("gadget-kit-inline")))
-			for _, name := range []string{scope.Text("widget-kit-inline"), scope.Text("gadget-kit-inline")} {
+			Expect(names[1:]).Should(ConsistOf(crateWidgetKit, crateGadgetKit))
+			for _, name := range []string{crateWidgetKit, crateGadgetKit} {
 				c := findComponent(app, name)
 				Expect(c.Type).Should(Equal("k8s-objects"))
 				Expect(c.DependsOn).Should(Equal([]string{scope.Text("kit-suite-inline-resources")}), scope.Text("kit-suite-inline has no outputs, so there is no addon-auxiliaries dependency"))
@@ -368,7 +367,7 @@ var _ = Describe("Addons that bundle crates inline", func() {
 			for _, name := range []string{crateWidgetKit, crateGadgetKit} {
 				crateApp := mustGetApp(ctx, systemNS, name)
 				Expect(crateApp.Labels).Should(HaveKeyWithValue(oam.LabelAppName, scope.Text("addon-kit-suite-inline")))
-				Expect(crateApp.Labels).Should(HaveKeyWithValue(oam.LabelAppComponent, strings.TrimPrefix(name, "crate-")))
+				Expect(crateApp.Labels).Should(HaveKeyWithValue(oam.LabelAppComponent, name), "the crate component is named after the crate Application")
 			}
 		})
 
@@ -699,7 +698,7 @@ var _ = Describe("Addons that bundle crates inline", func() {
 			setAddonVersion(ctx, scope.Text("kit-suite-inline"), "2.0.0")
 			waitAppGone(ctx, systemNS, crateGadgetKit, installWait)
 			waitAppRunning(ctx, testNS, scope.Text("kit-suite-inline"), installWait)
-			Expect(componentNames(mustGetApp(ctx, systemNS, scope.Text("addon-kit-suite-inline")))).Should(Equal([]string{scope.Text("kit-suite-inline-resources"), scope.Text("widget-kit-inline")}))
+			Expect(componentNames(mustGetApp(ctx, systemNS, scope.Text("addon-kit-suite-inline")))).Should(Equal([]string{scope.Text("kit-suite-inline-resources"), crateWidgetKit}))
 			waitGone(ctx, crd(gadgetsCRD), shortWait)
 			Expect(isNotFound(ctx, componentDefinitionObj(testNS, scope.Text("gadget-kit-inline-v1-gadget")))).Should(BeTrue())
 			Expect(isNotFound(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: scope.Text("gadget-kit-inline-editor")}})).Should(BeTrue())
@@ -1057,9 +1056,9 @@ var _ = Describe("Addons that bundle crates inline", func() {
 		It("the CLI installs the inline crate as a k8s-objects component", func() {
 			runVelaSucceed("addon", "enable", addonRegistryName+scope.Text("/widget-platform-inline"), "--version", "1.0.0", "-y")
 			app := mustGetApp(ctx, systemNS, scope.Text("addon-widget-platform-inline"))
-			Expect(componentNames(app)).Should(ContainElement(scope.Text("widget-kit-inline")))
+			Expect(componentNames(app)).Should(ContainElement(scope.Text("crate-widget-kit-inline")))
 			for _, c := range app.Spec.Components {
-				if c.Name == scope.Text("widget-kit-inline") {
+				if c.Name == scope.Text("crate-widget-kit-inline") {
 					Expect(c.Type).Should(Equal("k8s-objects"))
 				}
 			}
@@ -1096,9 +1095,9 @@ var _ = Describe("Addons that bundle crates inline", func() {
 			waitAppRunning(ctx, systemNS, crateImported, shortWait)
 
 			app := mustGetApp(ctx, systemNS, addonApp)
-			Expect(findComponent(app, scope.Text("widget-kit")).Type).Should(Equal("crate"))
-			Expect(findComponent(app, scope.Text("inline-kit")).Type).Should(Equal("k8s-objects"))
-			for _, name := range []string{scope.Text("widget-kit"), scope.Text("inline-kit")} {
+			Expect(findComponent(app, crateImported).Type).Should(Equal("crate"))
+			Expect(findComponent(app, crateInline).Type).Should(Equal("k8s-objects"))
+			for _, name := range []string{crateImported, crateInline} {
 				Expect(findComponent(app, name).DependsOn).Should(ContainElement(scope.Text("inline-mixed-resources")), name)
 			}
 		})

@@ -19,11 +19,13 @@ package addon
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -282,4 +284,29 @@ func TestGenerateAppFrameworkLeavesTheTemplate(t *testing.T) {
 	app.Spec.Components = append(app.Spec.Components, common2.ApplicationComponent{Name: "added"})
 	assert.Empty(t, pkg.AppTemplate.Spec.Components)
 	assert.Empty(t, pkg.AppTemplate.Name)
+}
+
+// A definition left pending by an Application that was never created is
+// removed whatever its kind; one the Application owns stays.
+func TestRemoveUnownedPendingCoversEveryKind(t *testing.T) {
+	var objs []client.Object
+	for _, kind := range []string{"ComponentDefinition", "TraitDefinition", "PolicyDefinition", "WorkflowStepDefinition", "SourceDefinition"} {
+		d := defObj(kind, "stray-"+strings.ToLower(kind))
+		d.SetAPIVersion("core.oam.dev/v1beta1")
+		d.SetNamespace("vela-system")
+		d.SetLabels(map[string]string{oam.LabelAddonPending: "addon-x"})
+		objs = append(objs, d)
+	}
+	owned := defObj("SourceDefinition", "owned")
+	owned.SetAPIVersion("core.oam.dev/v1beta1")
+	owned.SetNamespace("vela-system")
+	owned.SetLabels(map[string]string{oam.LabelAddonPending: "addon-x"})
+	owned.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "core.oam.dev/v1beta1", Kind: "Application", Name: "addon-x", UID: "u"}})
+	objs = append(objs, owned)
+	cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithObjects(objs...).Build()
+
+	removed, err := removeUnownedPending(context.Background(), cli, "addon-x")
+	require.NoError(t, err)
+	assert.Equal(t, 5, removed)
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Namespace: "vela-system", Name: "owned"}, &v1beta1.SourceDefinition{}))
 }

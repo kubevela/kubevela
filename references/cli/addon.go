@@ -39,6 +39,8 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/kubevela/pkg/cue/cuex"
+
 	common2 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
@@ -592,6 +594,8 @@ $ HELM_REPO_USERNAME=name HELM_REPO_PASSWORD=pswd vela addon push mongo-1.0.0.tg
 			if len(args) != 2 {
 				return fmt.Errorf("two arguments are needed: addon directory/package, name/URL of Chart repository")
 			}
+			// The lint renders the addon offline, never with CUE packages from the current cluster.
+			cuex.EnableExternalPackageForDefaultCompiler = false
 
 			p.Out = cmd.OutOrStdout()
 			p.ChartName = args[0]
@@ -1350,6 +1354,8 @@ func NewAddonPackageCommand(_ common.Args) *cobra.Command {
 			if len(args) < 1 {
 				return fmt.Errorf("must specify addon directory path")
 			}
+			// The lint renders the addon offline, never with CUE packages from the current cluster.
+			cuex.EnableExternalPackageForDefaultCompiler = false
 			addonDict, err := filepath.Abs(args[0])
 			if err != nil {
 				return err
@@ -1441,12 +1447,10 @@ func generateClustersInfo(clusters []string) string {
 }
 
 // formatDeprecatedDefinitions lists the definitions an upgrade of the addon
-// deprecated, with who still uses them; empty when there are none.
+// deprecated, then the crate definitions its crate Applications keep, with
+// who still uses them; empty when there are none.
 func formatDeprecatedDefinitions(defs []pkgaddon.DeprecatedDefinition) string {
-	if len(defs) == 0 {
-		return ""
-	}
-	out := color.New(color.Bold).Sprint("Deprecated definitions") + " (kept while in use; delete by hand once unused):\n"
+	var own, crates string
 	for _, d := range defs {
 		users := "unused"
 		if len(d.UsedBy) > 0 {
@@ -1456,7 +1460,19 @@ func formatDeprecatedDefinitions(defs []pkgaddon.DeprecatedDefinition) string {
 			}
 			users = "used by " + strings.Join(names, ", ")
 		}
-		out += fmt.Sprintf("  %s %s: left out by %s, %s\n", d.Kind, d.Name, d.By, users)
+		line := fmt.Sprintf("  %s %s: left out by %s, %s\n", d.Kind, d.DisplayName(), d.By, users)
+		if d.Type != "" {
+			crates += line
+		} else {
+			own += line
+		}
+	}
+	var out string
+	if own != "" {
+		out += color.New(color.Bold).Sprint("Deprecated definitions") + " (kept while in use; delete by hand once unused):\n" + own
+	}
+	if crates != "" {
+		out += color.New(color.Bold).Sprint("Deprecated crate definitions") + " (kept while in use; the next upgrade removes them once unused):\n" + crates
 	}
 	return out
 }

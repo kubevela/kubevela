@@ -99,12 +99,14 @@ type ConditionalDependency struct {
 }
 
 // ConditionalRequirement is a system.conditional entry: a KubeVela or
-// Kubernetes version range, or a declared API that must be served.
+// Kubernetes version range, a declared API that must be served, or vela-core
+// feature gates that must be on.
 type ConditionalRequirement struct {
-	Vela        string `json:"vela,omitempty"`
-	Kubernetes  string `json:"kubernetes,omitempty"`
-	API         string `json:"api,omitempty"`
-	Conditional `json:",inline"`
+	Vela         string   `json:"vela,omitempty"`
+	Kubernetes   string   `json:"kubernetes,omitempty"`
+	API          string   `json:"api,omitempty"`
+	FeatureGates []string `json:"featureGates,omitempty"`
+	Conditional  `json:",inline"`
 }
 
 // ConditionalDefinition is a definitions entry. Its name is a definition's
@@ -455,7 +457,7 @@ func readExample(v any, path string, fail failFunc) (*ScenarioExample, error) {
 }
 
 func (c *Conditions) readEntries(data map[string]any, fail failFunc) error {
-	each := func(block string, v any, fn func(path string, fields map[string]string, cond Conditional) error, allowed ...string) error {
+	each := func(block string, v any, fn func(path string, fields map[string]string, lists map[string][]string, cond Conditional) error, allowed ...string) error {
 		if v == nil {
 			return nil
 		}
@@ -469,18 +471,18 @@ func (c *Conditions) readEntries(data map[string]any, fail failFunc) error {
 			if !ok {
 				return fail("%s must be a struct", path)
 			}
-			fields, cond, err := c.readEntry(path, m, allowed, fail)
+			fields, lists, cond, err := c.readEntry(path, m, allowed, fail)
 			if err != nil {
 				return err
 			}
-			if err := fn(path, fields, cond); err != nil {
+			if err := fn(path, fields, lists, cond); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 
-	if err := each("dependencies", data["dependencies"], func(path string, f map[string]string, cond Conditional) error {
+	if err := each("dependencies", data["dependencies"], func(path string, f map[string]string, _ map[string][]string, cond Conditional) error {
 		if f["name"] == "" {
 			return fail("%s: name is required", path)
 		}
@@ -490,21 +492,21 @@ func (c *Conditions) readEntries(data map[string]any, fail failFunc) error {
 		return err
 	}
 	sys, _ := data["system"].(map[string]any)
-	if err := each("system.conditional", sys["conditional"], func(path string, f map[string]string, cond Conditional) error {
-		if f["vela"] == "" && f["kubernetes"] == "" && f["api"] == "" {
-			return fail("%s: set one of vela, kubernetes or api", path)
+	if err := each("system.conditional", sys["conditional"], func(path string, f map[string]string, l map[string][]string, cond Conditional) error {
+		if f["vela"] == "" && f["kubernetes"] == "" && f["api"] == "" && len(l["featureGates"]) == 0 {
+			return fail("%s: set one of vela, kubernetes, api or featureGates", path)
 		}
 		if a := f["api"]; a != "" {
 			if _, ok := c.APIs[a]; !ok {
 				return fail("%s: api %q is not declared in system.apis", path, a)
 			}
 		}
-		c.Requirements = append(c.Requirements, ConditionalRequirement{Vela: f["vela"], Kubernetes: f["kubernetes"], API: f["api"], Conditional: cond})
+		c.Requirements = append(c.Requirements, ConditionalRequirement{Vela: f["vela"], Kubernetes: f["kubernetes"], API: f["api"], FeatureGates: l["featureGates"], Conditional: cond})
 		return nil
-	}, "vela", "kubernetes", "api"); err != nil {
+	}, "vela", "kubernetes", "api", "featureGates"); err != nil {
 		return err
 	}
-	if err := each("definitions", data["definitions"], func(path string, f map[string]string, cond Conditional) error {
+	if err := each("definitions", data["definitions"], func(path string, f map[string]string, _ map[string][]string, cond Conditional) error {
 		if f["name"] == "" {
 			return fail("%s: name is required", path)
 		}
@@ -535,7 +537,7 @@ func (c *Conditions) readEntries(data map[string]any, fail failFunc) error {
 			var err error
 			switch k {
 			case "lines":
-				err = each(block, body[k], func(path string, f map[string]string, cond Conditional) error {
+				err = each(block, body[k], func(path string, f map[string]string, _ map[string][]string, cond Conditional) error {
 					if f["apiVersion"] == "" {
 						return fail("%s: apiVersion is required", path)
 					}
@@ -559,11 +561,16 @@ func (c *Conditions) readEntries(data map[string]any, fail failFunc) error {
 	return nil
 }
 
+// listFields are the entry fields written as a list of strings; every other
+// field is a string.
+var listFields = map[string]bool{"featureGates": true}
+
 // readEntry checks an entry's fields and reads its scenario reference, a
 // name or a list of names, any of which makes it apply.
-func (c *Conditions) readEntry(path string, m map[string]any, allowed []string, fail failFunc) (map[string]string, Conditional, error) {
+func (c *Conditions) readEntry(path string, m map[string]any, allowed []string, fail failFunc) (map[string]string, map[string][]string, Conditional, error) {
 	cond := Conditional{Path: path}
 	fields := map[string]string{}
+	lists := map[string][]string{}
 	ok := map[string]bool{}
 	for _, a := range allowed {
 		ok[a] = true
@@ -577,30 +584,47 @@ func (c *Conditions) readEntry(path string, m map[string]any, allowed []string, 
 				for _, e := range s {
 					n, isStr := e.(string)
 					if !isStr {
-						return nil, cond, fail("%s: scenario must be a name or a list of names", path)
+						return nil, nil, cond, fail("%s: scenario must be a name or a list of names", path)
 					}
 					cond.Scenarios = append(cond.Scenarios, n)
 				}
 			default:
-				return nil, cond, fail("%s: scenario must be a name or a list of names", path)
+				return nil, nil, cond, fail("%s: scenario must be a name or a list of names", path)
 			}
 			continue
 		}
 		if !ok[k] {
-			return nil, cond, fail("%s: unknown field %q", path, k)
+			return nil, nil, cond, fail("%s: unknown field %q", path, k)
+		}
+		if listFields[k] {
+			list, isList := m[k].([]any)
+			if !isList {
+				return nil, nil, cond, fail("%s: %s must be a list of strings", path, k)
+			}
+			for i, e := range list {
+				s, isStr := e.(string)
+				if !isStr {
+					return nil, nil, cond, fail("%s: %s must be a list of strings", path, k)
+				}
+				if s == "" {
+					return nil, nil, cond, fail("%s: %s[%d] is empty", path, k, i)
+				}
+				lists[k] = append(lists[k], s)
+			}
+			continue
 		}
 		s, isStr := m[k].(string)
 		if !isStr {
-			return nil, cond, fail("%s: %s must be a string", path, k)
+			return nil, nil, cond, fail("%s: %s must be a string", path, k)
 		}
 		fields[k] = s
 	}
 	for _, n := range cond.Scenarios {
 		if _, declared := c.Scenarios[n]; !declared {
-			return nil, cond, fail("%s: scenario %q is not declared; declared: %s", path, n, namesOrNone(sortedKeys(c.Scenarios)))
+			return nil, nil, cond, fail("%s: scenario %q is not declared; declared: %s", path, n, namesOrNone(sortedKeys(c.Scenarios)))
 		}
 	}
-	return fields, cond, nil
+	return fields, lists, cond, nil
 }
 
 func labelOf(l ast.Label) string {

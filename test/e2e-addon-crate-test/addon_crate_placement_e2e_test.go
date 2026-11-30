@@ -77,7 +77,7 @@ var _ = Describe("Addons that place an imported crate", func() {
 		BeforeAll(func() {
 			addonApp = scope.Text("addon-placement-import")
 			crateApp = scope.Text(fixtureCrateWidgetKit)
-			crateComponent = scope.Text("widget-kit")
+			crateComponent = crateApp
 			scope.prepare(ctx)
 
 			Expect(k8sClient.Create(ctx, scope.addonApplication(scope.Text("placement-import"), scope.Text("placement-import"), "1.0.0",
@@ -134,7 +134,7 @@ var _ = Describe("Addons that place an imported crate", func() {
 		BeforeAll(func() {
 			addonApp = scope.Text("addon-placement-plain")
 			crateApp = scope.Text(fixtureCrateWidgetKit)
-			crateComponent = scope.Text("widget-kit")
+			crateComponent = crateApp
 			scope.prepare(ctx)
 
 			Expect(k8sClient.Create(ctx, withPlacement(scope.addonApplication(scope.Text("placement-plain"), scope.Text("placement-plain"), "1.0.0", nil),
@@ -216,7 +216,7 @@ var _ = Describe("Addons that place an inline crate", func() {
 		It("places the addon with a topology built from the placement and keeps the inline crate on the hub", func() {
 			app := mustGetApp(ctx, systemNS, addonApp)
 			Expect(policyProperties(app, "addon-placement")).Should(Equal(local))
-			Expect(findComponent(app, scope.Text("placed-kit")).Type).Should(Equal("k8s-objects"))
+			Expect(findComponent(app, crateApp).Type).Should(Equal("k8s-objects"))
 			Expect(workflowSteps(app)).Should(HaveKeyWithValue("deploy-addon-crates", []interface{}{"addon-crates-hub", "addon-crates"}),
 				"the inline crate component stays on the hub")
 		})

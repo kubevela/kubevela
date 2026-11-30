@@ -64,6 +64,17 @@ func DefinitionName(crate, apiVersion, name string) string {
 	return TruncateName(crate + "-" + apiVersion + "-" + name)
 }
 
+// DefinitionNameOf is the installed name of the definition a type reference
+// names: DefinitionName for a crate reference (crate/v<N>/name), the reference
+// itself otherwise.
+func DefinitionNameOf(typeRef string) string {
+	parts := strings.Split(typeRef, "/")
+	if len(parts) != 3 || !IsValidAPIVersion(parts[1]) {
+		return typeRef
+	}
+	return DefinitionName(parts[0], parts[1], parts[2])
+}
+
 // TruncateName keeps a derived definition name within the Kubernetes
 // object-name limit.
 func TruncateName(name string) string {

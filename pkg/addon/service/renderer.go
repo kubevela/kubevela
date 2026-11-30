@@ -46,8 +46,8 @@ import (
 	common2 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
-	pkgappfile "github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/addon/service/api"
+	pkgappfile "github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/crate"
 	crateservice "github.com/oam-dev/kubevela/pkg/crate/service"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -438,8 +438,9 @@ func (r *rendererImpl) renderEntry(ctx context.Context, req api.AddonRequest, pk
 }
 
 // clusterFacts digests what a render of pkg reads from the cluster: the plan,
-// which reads system.apis, each inline crate's enabled decision, and the
-// definitions kept deprecated while in use. Empty when the render reads none.
+// which reads system.apis and records the crate lines and members kept while
+// in use, each inline crate's enabled decision, and the definitions kept
+// deprecated while in use. Empty when the render reads none.
 func (r *rendererImpl) clusterFacts(ctx context.Context, req api.AddonRequest, pkg *pkgaddon.InstallPackage) (string, error) {
 	var facts struct {
 		Plan   *pkgaddon.Plan `json:"plan,omitempty"`
@@ -449,6 +450,9 @@ func (r *rendererImpl) clusterFacts(ctx context.Context, req api.AddonRequest, p
 	if pkg.Conditions != nil {
 		planned, err := pkgaddon.PlanFor(ctx, r.client().RESTMapper(), pkg, req.Properties, nil)
 		if err != nil {
+			return "", err
+		}
+		if err := pkgaddon.KeepCrateLinesInUse(ctx, r.client(), planned); err != nil {
 			return "", err
 		}
 		facts.Plan = planned.Plan
@@ -478,7 +482,7 @@ func (r *rendererImpl) clusterFacts(ctx context.Context, req api.AddonRequest, p
 	if facts.Plan == nil && len(facts.Crates) == 0 {
 		return "", nil
 	}
-	b, err := json.Marshal(facts)
+	b, err := json.Marshal(facts) //nolint:musttag // hashed into the cache key, never decoded
 	if err != nil {
 		return "", err
 	}
@@ -544,6 +548,9 @@ func (r *rendererImpl) renderPackage(ctx context.Context, req api.AddonRequest, 
 	if err != nil {
 		return nil, err
 	}
+	if err := pkgaddon.KeepCrateLinesInUse(ctx, r.client(), installPkg); err != nil {
+		return nil, err
+	}
 	if !req.SkipVersionValidate {
 		if err := r.validateSystemRequirements(ctx, req.Name, installPkg); err != nil {
 			return nil, err
@@ -573,23 +580,22 @@ func (r *rendererImpl) renderPackage(ctx context.Context, req api.AddonRequest, 
 		return nil, fmt.Errorf("render resources for addon %q: %w", req.Name, err)
 	}
 	dependsOn := componentNames(resourceComps)
-	crateComps, err := pkgaddon.RenderCrateComponents(installPkg, app.Spec.Components, dependsOn, app.Spec.Policies)
+	installed, err := pkgaddon.InstalledCrateComponents(ctx, r.client(), addonutil.Addon2AppName(req.Name))
+	if err != nil {
+		return nil, err
+	}
+	crateComps, err := pkgaddon.RenderCrateComponents(installPkg, app.Spec.Components, dependsOn, app.Spec.Policies, installed)
 	if err != nil {
 		return nil, fmt.Errorf("render crate components for addon %q: %w", req.Name, err)
 	}
 	if err := applyAddonPlacement(app, req.Name, req.Placement, crateComps); err != nil {
 		return nil, err
 	}
-	// Seed inline naming with crateComps' names too, not just
-	// app.Spec.Components: RenderCrateComponents may have already claimed a
-	// collision-avoiding name (e.g. "foo-2") that RenderInlineCrateComponents
-	// would otherwise pick again independently, since each only sees
-	// app.Spec.Components on its own. The reserved entries carry no Type, so
-	// crateDeclaredBy's hand-written-component check (which only looks at
-	// Type == "crate") skips them -- crateComps are already accounted for
-	// there via addon.Imports directly, and re-adding them as type: crate
-	// would double-count the same import as a second, independent
-	// declaration of the same crate.
+	// Inline naming sees crateComps' names too, so no two crate components
+	// share a name. The reserved entries carry no Type, so crateDeclaredBy's
+	// hand-written-component check (which only looks at Type == "crate")
+	// skips them: crateComps are accounted for there via addon.Imports, and
+	// adding them as type: crate would count the same import twice.
 	existingForInline := append([]common2.ApplicationComponent{}, app.Spec.Components...)
 	for _, c := range crateComps {
 		existingForInline = append(existingForInline, common2.ApplicationComponent{Name: c.Name})
@@ -599,7 +605,7 @@ func (r *rendererImpl) renderPackage(ctx context.Context, req api.AddonRequest, 
 	// CueX render runs later), an inline crate renders eagerly, right here,
 	// so req.Namespace -- the addon's own installing namespace -- is already
 	// in hand and can be passed straight through with no annotation needed.
-	inlineCrateComps, err := pkgaddon.RenderInlineCrateComponents(installPkg, existingForInline, dependsOn, req.Namespace, req.Placement, r.crateDecider(ctx, req.Namespace, installPkg.Plan))
+	inlineCrateComps, err := pkgaddon.RenderInlineCrateComponents(installPkg, existingForInline, dependsOn, req.Namespace, req.Placement, r.crateDecider(ctx, req.Namespace, installPkg.Plan), installed)
 	if err != nil {
 		return nil, fmt.Errorf("render inline crate components for addon %q: %w", req.Name, err)
 	}
@@ -611,8 +617,8 @@ func (r *rendererImpl) renderPackage(ctx context.Context, req api.AddonRequest, 
 		// has to be predicted here, before appendAuxComponents actually creates
 		// it: reserve the same name that call will end up choosing, against
 		// every component already in app.Spec.Components plus every crate
-		// component actually emitted (which already excludes skipped imports and
-		// may include collision-avoiding suffixes). Inline crate components
+		// component actually emitted (which already excludes skipped imports).
+		// Inline crate components
 		// need the exact same wait, for the exact same reason.
 		used := make(map[string]bool, len(app.Spec.Components)+len(crateComps)+len(inlineCrateComps))
 		for _, c := range app.Spec.Components {

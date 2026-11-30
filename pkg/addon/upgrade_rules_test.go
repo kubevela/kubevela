@@ -288,6 +288,7 @@ upgrades: breaking: [{name: "v2", from: "<2.0.0", to: ">=2.0.0", message: "2.0 d
 	require.True(t, errors.As(err, &unacked), "%v", err)
 	assert.Equal(t, []k8stypes.NamespacedName{{Namespace: "team-a", Name: "shop"}}, unacked.Affected)
 	assert.Equal(t, `addon x upgrade from 1.4.0 to 2.0.0 crosses v2: 2.0 drops the legacy API
-It leaves out definitions these Applications use: team-a/shop
+It leaves out definitions these Applications use:
+  ComponentDefinition old-bucket: used by team-a/shop
 Acknowledge it to go ahead: --acknowledge v2`, err.Error())
 }

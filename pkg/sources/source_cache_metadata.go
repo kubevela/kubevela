@@ -61,10 +61,13 @@ func ApplySourceCacheMetadata(obj metav1.Object, sourceType string, meta velapro
 	}
 	labels[apitypes.LabelConfigCatalog] = apitypes.VelaCoreConfig
 	// Preserve an existing type (the template name set by ParseConfig); only fall
-	// back to the source type when nothing linked a template (the Secret-store
-	// path, which has no ConfigTemplate).
+	// back to the definition's name, or the source type without one, when nothing
+	// linked a template (the Secret-store path, which has no ConfigTemplate).
 	if labels[apitypes.LabelConfigType] == "" {
 		labels[apitypes.LabelConfigType] = sourceType
+		if meta.SourceDefName != "" {
+			labels[apitypes.LabelConfigType] = meta.SourceDefName
+		}
 	}
 	if meta.SourceDefName != "" {
 		labels[apitypes.LabelSourceDefinitionName] = meta.SourceDefName

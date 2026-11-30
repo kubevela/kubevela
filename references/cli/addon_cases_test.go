@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -152,4 +153,28 @@ func TestICPackageRefusesAnAddonThatFailsItsLint(t *testing.T) {
 	entries, err := os.ReadDir(cwd)
 	require.NoError(t, err)
 	assert.Empty(t, entries, "no archive is written")
+}
+
+// The status of an enabled addon lists the crate definitions its crate
+// Application keeps deprecated, named as Applications write them.
+func TestICStatusListsKeptCrateDefinitions(t *testing.T) {
+	objs := icEnabledAddon("storage")
+	objs[0].(*v1beta1.Application).Spec.Components = []common2.ApplicationComponent{{Name: "crate-aws-s3", Type: "crate",
+		Properties: &runtime.RawExtension{Raw: []byte(`{"crate":"aws-s3"}`)}}}
+	objs = append(objs,
+		&v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{Name: "aws-s3-v1-bucket", Namespace: types.DefaultKubeVelaNS,
+			Labels: map[string]string{oam.LabelDefinitionDeprecated: "true", types.LabelDefinitionCrate: "aws-s3",
+				types.LabelDefinitionCrateAPIVersion: "v1", types.LabelDefinitionName: "bucket"},
+			Annotations: map[string]string{oam.AnnotationAddonDeprecatedBy: "storage@2.0.0", types.AnnoDefinitionCrateFullName: "aws-s3-v1-bucket"}},
+			Spec: v1beta1.ComponentDefinitionSpec{Crate: "aws-s3", APIVersion: "v1"}},
+		&v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "cart", Namespace: "team-b"}, Spec: v1beta1.ApplicationSpec{
+			Components: []common2.ApplicationComponent{{Name: "c", Type: "aws-s3/v1/bucket@v1"}}}})
+	var err error
+	out := icStdout(t, func() {
+		err = statusAddon("storage", cmdutil.IOStreams{Out: io.Discard, ErrOut: io.Discard}, nil, icStatusArgs(interceptor.Funcs{}, objs...))
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "ComponentDefinition old-bucket: left out by storage@2.0.0, used by team-a/shop")
+	assert.Contains(t, out, "Deprecated crate definitions (kept while in use; the next upgrade removes them once unused):\n"+
+		"  ComponentDefinition aws-s3/v1/bucket: left out by storage@2.0.0, used by team-b/cart\n")
 }

@@ -35,6 +35,7 @@ import (
 
 	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/crate/service/api"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 func cdFetch(c *crate.Crate) func(context.Context, string, string, string) (*crate.Crate, error) {
@@ -58,6 +59,26 @@ func TestRenderCrateReportsAClusterReadFailure(t *testing.T) {
 	r := &rendererImpl{fetchFn: cdFetch(fixtureCrate()), clusterFn: func() (crate.Cluster, error) { return crate.Cluster{}, boom }}
 	_, err := r.RenderCrate(context.Background(), api.CrateRequest{Crate: "s3"})
 	assert.ErrorIs(t, err, boom)
+}
+
+// A deprecated line installs although the selection leaves it out, its
+// definitions marked deprecated.
+func TestRenderCrateKeepsADeprecatedLine(t *testing.T) {
+	r := &rendererImpl{fetchFn: cdFetch(fixtureCrate()), clusterFn: hubCluster}
+	res, err := r.RenderCrate(context.Background(), api.CrateRequest{Crate: "s3",
+		Lines: map[string]bool{"v1": false}, Deprecated: map[string]string{"v1": "storage@2.0.0"}})
+	require.NoError(t, err)
+	var defs map[string]interface{}
+	for _, c := range components(t, res.Application) {
+		if c["name"] == "s3-v1-defs" {
+			defs = c
+		}
+	}
+	require.NotNil(t, defs, "the deprecated line installs")
+	def := defs["properties"].(map[string]interface{})["objects"].([]interface{})[0].(map[string]interface{})
+	meta := def["metadata"].(map[string]interface{})
+	assert.Equal(t, "true", meta["labels"].(map[string]interface{})[oam.LabelDefinitionDeprecated])
+	assert.Equal(t, "storage@2.0.0", meta["annotations"].(map[string]interface{})[oam.AnnotationAddonDeprecatedBy])
 }
 
 func TestRenderCrateReportsADecideFailure(t *testing.T) {

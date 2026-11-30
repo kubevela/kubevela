@@ -333,6 +333,8 @@ e2e-local-cluster:
 		--set featureGates.validateResourcesExist=true \
 		--set featureGates.enableAddonComponent=true \
 		--set featureGates.enableCrateComponent=true \
+		--set featureGates.enableApplicationScopedPolicies=true \
+		--set featureGates.enableCelExpressions=true \
 		--set definitionRestrictions.overrides.addon=null \
 		--set applicationRevisionLimit=5 \
 		--set controllerArgs.reSyncPeriod=1m \

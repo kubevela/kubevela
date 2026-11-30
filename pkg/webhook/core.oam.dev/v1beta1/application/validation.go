@@ -484,6 +484,8 @@ func capTypeFromDefinitionType(definitionType reflect.Type) types.CapType {
 		return types.TypePolicy
 	case reflect.TypeOf(v1beta1.WorkflowStepDefinition{}):
 		return types.TypeWorkflowStep
+	case reflect.TypeOf(v1beta1.SourceDefinition{}):
+		return types.TypeSource
 	default:
 		return types.TypeComponentDefinition
 	}
@@ -529,12 +531,13 @@ func (h *ValidatingHandler) ValidateDefinitionPermissions(ctx context.Context, a
 		func(locations interface{}) []*field.Path {
 			return workflowStepTypePaths(locations.([]workflowStepLocation))
 		})...)
-	for sourceType, indices := range usage.sourceTypes {
-		allowed, err := h.checkDefinitionPermission(ctx, req, "sourcedefinitions", sourceType, app.Namespace)
-		fieldPaths := sourceTypePaths(indices)
-		errs = append(errs, h.processDefinitionPermissionCheck(
-			allowed, err, req, "SourceDefinition", sourceType, app.Namespace, fieldPaths)...)
-	}
+
+	// Validate SourceDefinitions
+	errs = append(errs, h.validateDefinitions(ctx, req, app.Namespace,
+		reflect.TypeOf(v1beta1.SourceDefinition{}), usage.sourceTypes,
+		func(indices interface{}) []*field.Path {
+			return sourceTypePaths(indices.([]int))
+		})...)
 
 	// What the Application reaches through references is checked as if it were named inline,
 	// and the requester must be able to read each object it reaches it through: the controller

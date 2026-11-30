@@ -298,6 +298,24 @@ func definitionIdentity(obj client.Object) (string, string) {
 	return "", ""
 }
 
+// GetTypeDefinition reads into obj the definition an Application type names,
+// resolving a crate reference and reporting a missing Form 3 one in its terms.
+func GetTypeDefinition(ctx context.Context, cli client.Reader, obj client.Object, typeName string, capType types.CapType, annotations map[string]string) error {
+	resolved, err := ResolveCrateType(ctx, cli, typeName, capType)
+	if err != nil {
+		return err
+	}
+	if err := oamutil.GetCapabilityDefinition(ctx, cli, obj, resolved, annotations); err != nil {
+		if apierrors.IsNotFound(err) {
+			if missing := missingCrateDefinition(ctx, cli, typeName, capType); missing != nil {
+				return missing
+			}
+		}
+		return err
+	}
+	return nil
+}
+
 // DefinitionExists verifies that the resolved definition name exists in the app
 // namespace or vela-system. Used by the webhook to catch Form 3 references
 // where resolution is pure string math and does not touch the cluster.
@@ -312,7 +330,6 @@ func DefinitionExists(ctx context.Context, cli client.Reader, name string, capTy
 	return nil
 }
 
-
 // crateKinds are the capability types whose definitions a crate can install.
 var crateKinds = []types.CapType{
 	types.TypeComponentDefinition, types.TypeTrait, types.TypePolicy, types.TypeWorkflowStep, types.TypeSource,
@@ -326,7 +343,7 @@ var crateKinds = []types.CapType{
 func missingCrateDefinition(ctx context.Context, cli client.Reader, typeName string, capType types.CapType) error {
 	form, crateName, apiVersion, name, err := parseTypeRef(typeName)
 	if err != nil || form != 3 {
-		return nil
+		return nil //nolint:nilerr // a reference that does not parse is refused by ResolveCrateType
 	}
 	name, _, _ = strings.Cut(name, "@")
 	if capType == types.TypeWorkload {
@@ -343,7 +360,7 @@ func missingCrateDefinition(ctx context.Context, cli client.Reader, typeName str
 			objs, err := listDefinitions(ctx, cli, kind, client.InNamespace(ns),
 				client.MatchingLabels{types.LabelDefinitionCrate: crateName})
 			if err != nil {
-				return nil
+				return nil //nolint:nilerr // without the listing the caller's own not-found stands
 			}
 			for _, o := range objs {
 				lines[o.GetLabels()[types.LabelDefinitionCrateAPIVersion]] = true

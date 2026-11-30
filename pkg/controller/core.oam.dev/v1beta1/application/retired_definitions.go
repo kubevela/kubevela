@@ -45,8 +45,11 @@ func retiredDefinitionsIn(ctx context.Context, cli client.Client, app *v1beta1.A
 		}
 		seen[key] = true
 		resolved, err := appfile.ResolveCrateType(ctx, cli, typ, capType)
+		if appfile.IsTypeReferenceError(err) {
+			return nil // a type that does not resolve is reported by the parse, not as retired
+		}
 		if err != nil {
-			return nil
+			return err
 		}
 		if err := oamutil.GetDefinition(ctx, cli, def, velacache.BaseTypeName(resolved)); err != nil {
 			if kerrors.IsNotFound(err) {
@@ -67,6 +70,11 @@ func retiredDefinitionsIn(ctx context.Context, cli client.Client, app *v1beta1.A
 			if err := check(t.Type, "trait", types.TypeTrait, &v1beta1.TraitDefinition{}); err != nil {
 				return nil, err
 			}
+		}
+	}
+	for _, src := range app.Spec.Sources {
+		if err := check(src.Type, "source", types.TypeSource, &v1beta1.SourceDefinition{}); err != nil {
+			return nil, err
 		}
 	}
 	for _, p := range app.Spec.Policies {

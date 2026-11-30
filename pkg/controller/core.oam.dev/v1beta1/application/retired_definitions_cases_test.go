@@ -94,3 +94,25 @@ func TestRetiredDefinitionsInNamesARetiredDefinitionOnce(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"trait old-route"}, got)
 }
+
+// A bare name is read to resolve it, and a failed read fails the check rather than skipping it.
+func TestRetiredDefinitionsInReportsAFailedResolve(t *testing.T) {
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"},
+		Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{{Name: "c", Type: "flaky"}}}}
+	_, err := retiredDefinitionsIn(context.Background(), cdFlakyDefinitionClient(), app)
+	assert.ErrorIs(t, err, errCDDefinitionRead)
+}
+
+func TestRetiredDefinitionsInChecksSources(t *testing.T) {
+	retired := &v1beta1.SourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "old-lookup", Namespace: oam.SystemDefinitionNamespace,
+		Labels: map[string]string{oam.LabelDefinitionRetired: "true"}}}
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"},
+		Spec: v1beta1.ApplicationSpec{Sources: []v1beta1.ApplicationSource{{Name: "s", Type: "old-lookup"}}}}
+	got, err := retiredDefinitionsIn(context.Background(), cdFlakyDefinitionClient(retired), app)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"source old-lookup"}, got)
+
+	app.Spec.Sources[0].Type = "flaky@v1"
+	_, err = retiredDefinitionsIn(context.Background(), cdFlakyDefinitionClient(), app)
+	assert.ErrorIs(t, err, errCDDefinitionRead)
+}

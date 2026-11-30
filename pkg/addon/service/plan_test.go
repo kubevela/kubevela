@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -27,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -295,4 +297,276 @@ func TestTheAddonComponentChecksUpgradeRules(t *testing.T) {
 	req.Acknowledge = []string{"v2-api"}
 	_, err = r.RenderAddon(context.Background(), req)
 	assert.NoError(t, err)
+}
+
+const lineParams = "parameter: {major: *2 | 1 | 2}\n"
+
+const lineDoc = `scenarios: {
+	one: {label: "Kit 1", when: parameter.major == 1, example: parameter: major: 1}
+	two: {label: "Kit 2", when: parameter.major == 2, example: parameter: major: 2}
+}
+crates: kit: lines: [{apiVersion: "v1", scenario: "one"}, {apiVersion: "v2", scenario: "two"}]
+`
+
+// kitCrate is a crate with lines v1 and v2, each with a bucket definition.
+func kitCrate(t *testing.T) *crate.Crate {
+	t.Helper()
+	def := []byte("apiVersion: core.oam.dev/v1beta1\nkind: ComponentDefinition\nmetadata:\n  name: bucket\n")
+	c, err := crate.ParseCrate(cratesvc.MapFS{
+		"_crate.cue":                 []byte("crate: \"kit\"\nversion: \"0.1.0\"\n"),
+		"v1/_version.cue":            []byte(`apiVersion: "v1"`),
+		"v1/definitions/bucket.yaml": def,
+		"v2/_version.cue":            []byte(`apiVersion: "v2"`),
+		"v2/definitions/bucket.yaml": def,
+	})
+	require.NoError(t, err)
+	return c
+}
+
+// installedKitV1 is line v1's bucket as the crate Application installs it.
+func installedKitV1(t *testing.T) client.Object {
+	t.Helper()
+	app, err := cratesvc.RenderApplication(kitCrate(t), "", nil)
+	require.NoError(t, err)
+	for _, c := range app["spec"].(map[string]interface{})["components"].([]interface{}) {
+		c := c.(map[string]interface{})
+		if c["name"] == "kit-v1-defs" {
+			return &unstructured.Unstructured{Object: c["properties"].(map[string]interface{})["objects"].([]interface{})[0].(map[string]interface{})}
+		}
+	}
+	t.Fatal("no kit-v1-defs")
+	return nil
+}
+
+func lineRenderer(t *testing.T, imported bool, objs ...client.Object) *rendererImpl {
+	t.Helper()
+	c, err := pkgaddon.ParseConditions("kit", lineDoc, lineParams)
+	require.NoError(t, err)
+	pkg := pkgaddon.InstallPackage{
+		Meta:        pkgaddon.Meta{Name: "kit", Version: "2.0.0", Conditions: c},
+		Parameters:  lineParams,
+		AppTemplate: &v1beta1.Application{},
+	}
+	if imported {
+		pkg.Imports = []pkgaddon.CrateImport{{Crate: "kit", Enabled: true, Version: "0.1.0"}}
+	} else {
+		pkg.InlineCrates = []*crate.Crate{kitCrate(t)}
+	}
+	return &rendererImpl{
+		cli:       fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithObjects(objs...).Build(),
+		clusterFn: func() (crate.Cluster, error) { return crate.Cluster{VelaVersion: "v1.12.0"}, nil },
+		findPackagesFn: func(context.Context, client.Client, []string, []string) ([]*pkgaddon.WholeAddonPackage, error) {
+			return []*pkgaddon.WholeAddonPackage{{InstallPackage: pkg, RegistryName: "fixture"}}, nil
+		},
+	}
+}
+
+func crateComponentOf(t *testing.T, res *api.AddonResult) map[string]interface{} {
+	t.Helper()
+	for _, c := range res.Application["spec"].(map[string]interface{})["components"].([]interface{}) {
+		c := c.(map[string]interface{})
+		if c["type"] == "crate" || c["type"] == "k8s-objects" && c["name"] != "addon-definitions" {
+			return c
+		}
+	}
+	t.Fatal("no crate component")
+	return nil
+}
+
+func kitUser() *v1beta1.Application {
+	return &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}, Spec: v1beta1.ApplicationSpec{
+		Components: []common.ApplicationComponent{{Name: "c", Type: "kit/v1/bucket"}}}}
+}
+
+// The addon component keeps an inline crate line its plan leaves out, its
+// definitions marked deprecated, while an Application uses it, and leaves
+// it out, to be collected, once none does.
+func TestTheAddonComponentKeepsADeselectedInlineCrateLineInUse(t *testing.T) {
+	res, err := lineRenderer(t, false, installedKitV1(t), kitUser()).resolveAndRender(context.Background(), api.AddonRequest{Name: "kit", SkipVersionValidate: true})
+	require.NoError(t, err)
+	owned := crateComponentOf(t, res)["properties"].(map[string]interface{})["objects"].([]interface{})[0].(map[string]interface{})
+	tiers := map[string]map[string]interface{}{}
+	for _, c := range owned["spec"].(map[string]interface{})["components"].([]interface{}) {
+		c := c.(map[string]interface{})
+		tiers[c["name"].(string)] = c
+	}
+	require.Contains(t, tiers, "kit-v1-defs")
+	require.Contains(t, tiers, "kit-v2-defs")
+	def := &unstructured.Unstructured{Object: tiers["kit-v1-defs"]["properties"].(map[string]interface{})["objects"].([]interface{})[0].(map[string]interface{})}
+	assert.Equal(t, "true", def.GetLabels()[oam.LabelDefinitionDeprecated])
+	assert.Equal(t, "kit@2.0.0", def.GetAnnotations()[oam.AnnotationAddonDeprecatedBy])
+
+	res, err = lineRenderer(t, false, installedKitV1(t)).resolveAndRender(context.Background(), api.AddonRequest{Name: "kit", SkipVersionValidate: true})
+	require.NoError(t, err)
+	owned = crateComponentOf(t, res)["properties"].(map[string]interface{})["objects"].([]interface{})[0].(map[string]interface{})
+	var names []string
+	for _, c := range owned["spec"].(map[string]interface{})["components"].([]interface{}) {
+		names = append(names, c.(map[string]interface{})["name"].(string))
+	}
+	assert.Equal(t, []string{"kit-v2-defs"}, names, "unused: collected")
+}
+
+// The addon component keeps an imported crate line the same way, through
+// the crate component's lines and deprecatedLines.
+func TestTheAddonComponentKeepsADeselectedImportedCrateLineInUse(t *testing.T) {
+	res, err := lineRenderer(t, true, installedKitV1(t), kitUser()).resolveAndRender(context.Background(), api.AddonRequest{Name: "kit", SkipVersionValidate: true})
+	require.NoError(t, err)
+	props := crateComponentOf(t, res)["properties"].(map[string]interface{})
+	assert.Equal(t, map[string]interface{}{"v1": true, "v2": true}, props["lines"])
+	assert.Equal(t, map[string]interface{}{"v1": "kit@2.0.0"}, props["deprecatedLines"])
+
+	res, err = lineRenderer(t, true, installedKitV1(t)).resolveAndRender(context.Background(), api.AddonRequest{Name: "kit", SkipVersionValidate: true})
+	require.NoError(t, err)
+	props = crateComponentOf(t, res)["properties"].(map[string]interface{})
+	assert.Equal(t, map[string]interface{}{"v1": false, "v2": true}, props["lines"])
+	assert.NotContains(t, props, "deprecatedLines")
+}
+
+// Whether a left-out crate line is still used is read from the cluster, so
+// a cached render follows it.
+func TestACachedRenderFollowsCrateLineUse(t *testing.T) {
+	shop := kitUser()
+	r := lineRenderer(t, false, installedKitV1(t), shop)
+	pkgs, err := r.findPackagesFn(context.Background(), nil, nil, nil)
+	require.NoError(t, err)
+	r.fetchFn = func(context.Context, api.AddonRequest) (*pkgaddon.InstallPackage, string, error) {
+		return &pkgs[0].InstallPackage, "fixture", nil
+	}
+	req := api.AddonRequest{Name: "kit", Version: "2.0.0", SkipVersionValidate: true}
+	first, err := r.RenderAddon(context.Background(), req)
+	require.NoError(t, err)
+
+	require.NoError(t, r.cli.Delete(context.Background(), shop))
+	second, err := r.RenderAddon(context.Background(), req)
+	require.NoError(t, err)
+	assert.NotSame(t, first, second, "the line is no longer used: rendered again")
+}
+
+// An addon component installed when its crate component took the crate's
+// own name keeps that component, and so the crate Application it holds; a
+// fresh install names it after the crate Application.
+func TestTheAddonComponentKeepsTheInstalledCrateComponent(t *testing.T) {
+	installed := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "addon-kit", Namespace: oam.SystemDefinitionNamespace}, Spec: v1beta1.ApplicationSpec{
+		Components: []common.ApplicationComponent{{Name: "kit", Type: "k8s-objects", Properties: &runtime.RawExtension{Raw: []byte(
+			`{"objects":[{"apiVersion":"core.oam.dev/v1beta1","kind":"Application","metadata":{"name":"crate-kit","labels":{"definition.oam.dev/crate":"kit"}}}]}`)}}}}}
+	res, err := lineRenderer(t, false, installed).resolveAndRender(context.Background(), api.AddonRequest{Name: "kit", SkipVersionValidate: true})
+	require.NoError(t, err)
+	assert.Equal(t, "kit", crateComponentOf(t, res)["name"])
+
+	res, err = lineRenderer(t, false).resolveAndRender(context.Background(), api.AddonRequest{Name: "kit", SkipVersionValidate: true})
+	require.NoError(t, err)
+	assert.Equal(t, "crate-kit", crateComponentOf(t, res)["name"])
+}
+
+const memberDoc = `scenarios: one: {label: "Kit 1", when: parameter.major == 1, example: parameter: major: 1}
+definitions: [{name: "kit/v1/queue", scenario: "one"}]
+`
+
+// memberRenderer renders an addon whose inline crate kit has line v1 with a
+// bucket and a queue, and whose plan leaves out the queue.
+func memberRenderer(t *testing.T, objs ...client.Object) *rendererImpl {
+	t.Helper()
+	def := "apiVersion: core.oam.dev/v1beta1\nkind: ComponentDefinition\nmetadata:\n  name: %s\n"
+	c, err := crate.ParseCrate(cratesvc.MapFS{
+		"_crate.cue":                 []byte("crate: \"kit\"\nversion: \"0.1.0\"\n"),
+		"v1/_version.cue":            []byte(`apiVersion: "v1"`),
+		"v1/definitions/bucket.yaml": []byte(fmt.Sprintf(def, "bucket")),
+		"v1/definitions/queue.yaml":  []byte(fmt.Sprintf(def, "queue")),
+	})
+	require.NoError(t, err)
+	conds, err := pkgaddon.ParseConditions("kit", memberDoc, lineParams)
+	require.NoError(t, err)
+	pkg := pkgaddon.InstallPackage{
+		Meta:         pkgaddon.Meta{Name: "kit", Version: "2.0.0", Conditions: conds},
+		Parameters:   lineParams,
+		AppTemplate:  &v1beta1.Application{},
+		InlineCrates: []*crate.Crate{c},
+	}
+	return &rendererImpl{
+		cli:       fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithObjects(objs...).Build(),
+		clusterFn: func() (crate.Cluster, error) { return crate.Cluster{VelaVersion: "v1.12.0"}, nil },
+		findPackagesFn: func(context.Context, client.Client, []string, []string) ([]*pkgaddon.WholeAddonPackage, error) {
+			return []*pkgaddon.WholeAddonPackage{{InstallPackage: pkg, RegistryName: "fixture"}}, nil
+		},
+	}
+}
+
+// installedKitQueue is line v1's queue as the crate Application installs it.
+func installedKitQueue(t *testing.T) client.Object {
+	t.Helper()
+	r := memberRenderer(t)
+	pkgs, err := r.findPackagesFn(context.Background(), nil, nil, nil)
+	require.NoError(t, err)
+	app, err := cratesvc.RenderApplication(pkgs[0].InlineCrates[0], "", nil)
+	require.NoError(t, err)
+	for _, c := range app["spec"].(map[string]interface{})["components"].([]interface{}) {
+		for _, o := range c.(map[string]interface{})["properties"].(map[string]interface{})["objects"].([]interface{}) {
+			if u := (&unstructured.Unstructured{Object: o.(map[string]interface{})}); u.GetName() == "kit-v1-queue" {
+				return u
+			}
+		}
+	}
+	t.Fatal("no kit-v1-queue")
+	return nil
+}
+
+func queueUser() *v1beta1.Application {
+	return &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}, Spec: v1beta1.ApplicationSpec{
+		Components: []common.ApplicationComponent{{Name: "c", Type: "kit/v1/queue"}}}}
+}
+
+// renderedKitV1 is what the rendered crate Application installs of line v1,
+// by name, each with its deprecated label.
+func renderedKitV1(t *testing.T, res *api.AddonResult) map[string]string {
+	t.Helper()
+	owned := crateComponentOf(t, res)["properties"].(map[string]interface{})["objects"].([]interface{})[0].(map[string]interface{})
+	out := map[string]string{}
+	for _, c := range owned["spec"].(map[string]interface{})["components"].([]interface{}) {
+		c := c.(map[string]interface{})
+		if c["name"] != "kit-v1-defs" {
+			continue
+		}
+		for _, o := range c["properties"].(map[string]interface{})["objects"].([]interface{}) {
+			u := &unstructured.Unstructured{Object: o.(map[string]interface{})}
+			out[u.GetName()] = u.GetLabels()[oam.LabelDefinitionDeprecated]
+		}
+	}
+	return out
+}
+
+// The addon component keeps an inline crate member its plan leaves out of a
+// line it keeps, marked deprecated, while an Application uses it, and leaves
+// it out, to be collected, once none does.
+func TestTheAddonComponentKeepsADeselectedInlineCrateMemberInUse(t *testing.T) {
+	res, err := memberRenderer(t, installedKitQueue(t), queueUser()).resolveAndRender(context.Background(), api.AddonRequest{Name: "kit", SkipVersionValidate: true})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"kit-v1-bucket": "", "kit-v1-queue": "true"}, renderedKitV1(t, res))
+
+	res, err = memberRenderer(t, installedKitQueue(t)).resolveAndRender(context.Background(), api.AddonRequest{Name: "kit", SkipVersionValidate: true})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"kit-v1-bucket": ""}, renderedKitV1(t, res), "unused: collected")
+}
+
+// Whether a left-out crate member is still used is read from the cluster,
+// so a cached render follows it.
+func TestACachedRenderFollowsCrateMemberUse(t *testing.T) {
+	shop := queueUser()
+	r := memberRenderer(t, installedKitQueue(t), shop)
+	pkgs, err := r.findPackagesFn(context.Background(), nil, nil, nil)
+	require.NoError(t, err)
+	r.fetchFn = func(context.Context, api.AddonRequest) (*pkgaddon.InstallPackage, string, error) {
+		return &pkgs[0].InstallPackage, "fixture", nil
+	}
+	req := api.AddonRequest{Name: "kit", Version: "2.0.0", SkipVersionValidate: true}
+	first, err := r.RenderAddon(context.Background(), req)
+	require.NoError(t, err)
+	again, err := r.RenderAddon(context.Background(), req)
+	require.NoError(t, err)
+	assert.Same(t, first, again, "nothing changed: served from the cache")
+
+	require.NoError(t, r.cli.Delete(context.Background(), shop))
+	second, err := r.RenderAddon(context.Background(), req)
+	require.NoError(t, err)
+	assert.NotSame(t, first, second, "the member is no longer used: rendered again")
+	assert.Equal(t, map[string]string{"kit-v1-bucket": ""}, renderedKitV1(t, second))
 }

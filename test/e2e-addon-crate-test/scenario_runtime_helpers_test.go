@@ -170,6 +170,8 @@ func (s *scenarioScope) publishInitialFixtures() {
 		addons = []string{"inline-mixed-1.0.0"}
 	case "23":
 		crates, addons = nil, []string{"cond-addon-1.0.0"}
+	case "24":
+		crates, addons = nil, []string{"flow-suite-1.0.0"}
 	case "08":
 		addons = []string{"widget-latest-1.0.0", "widget-platform-1.0.0", "widget-platform-1.1.0", "widget-platform-1.2.0"}
 	case "09":

@@ -1022,7 +1022,7 @@ func TestResolveAndRenderAddsCrateComponentForEnabledImport(t *testing.T) {
 	}
 	require.NotEmpty(t, resourcesCompName, "the YAML resources component must be present")
 	require.NotNil(t, crateComp, "a type: crate component must be present")
-	assert.Equal(t, "aws-s3", crateComp["name"])
+	assert.Equal(t, "crate-aws-s3", crateComp["name"])
 
 	props, ok := crateComp["properties"].(map[string]interface{})
 	require.True(t, ok, "crate component properties must be a map[string]interface{}")

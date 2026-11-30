@@ -30,8 +30,12 @@ import (
 	cueparser "cuelang.org/go/cue/parser"
 	upstreamcuex "github.com/kubevela/pkg/cue/cuex"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/appfile"
 	velacue "github.com/oam-dev/kubevela/pkg/cue"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/webhook/core.oam.dev/v1beta1/sourcedefinition"
@@ -223,55 +227,47 @@ func extractParameterBlock(tmpl string) (string, bool) {
 	return string(src), true
 }
 
-// getDefinitionTemplate fetches a Component/Trait definition (app namespace with
-// system-namespace fallback) and returns its CUE template string.
-// A version-pinned type - webservice@v1 - names a DefinitionRevision rather than
-// the live definition, so GetCapabilityDefinition is what resolves it, exactly as
-// the render path does. GetDefinition looks for an object literally called
-// "webservice@v1", finds none, and loadTargetParameter then fails open - so the
-// type check was skipped and a mismatched expression reached render.
+// getDefinitionTemplate fetches the Component, Trait, WorkflowStep or Policy
+// definition an Application type names and returns its CUE template, resolved
+// as the render path resolves it: a crate reference by its installed name, a
+// version-pinned type such as webservice@v1 by its DefinitionRevision.
 func (h *ValidatingHandler) getDefinitionTemplate(ctx context.Context, appNamespace, kind, defName string,
 	annotations map[string]string) (string, bool) {
 	lookupCtx := oamutil.SetNamespaceInCtx(ctx, appNamespace)
+	get := func(def client.Object, capType types.CapType) bool {
+		return appfile.GetTypeDefinition(lookupCtx, h.Client, def, defName, capType, annotations) == nil
+	}
+	var schematic *common.Schematic
 	switch kind {
 	case "component":
 		def := &v1beta1.ComponentDefinition{}
-		if err := oamutil.GetCapabilityDefinition(lookupCtx, h.Client, def, defName, annotations); err != nil {
+		if !get(def, types.TypeComponentDefinition) {
 			return "", false
 		}
-		if def.Spec.Schematic == nil || def.Spec.Schematic.CUE == nil {
-			return "", false
-		}
-		return def.Spec.Schematic.CUE.Template, true
+		schematic = def.Spec.Schematic
 	case "trait":
 		def := &v1beta1.TraitDefinition{}
-		if err := oamutil.GetCapabilityDefinition(lookupCtx, h.Client, def, defName, annotations); err != nil {
+		if !get(def, types.TypeTrait) {
 			return "", false
 		}
-		if def.Spec.Schematic == nil || def.Spec.Schematic.CUE == nil {
-			return "", false
-		}
-		return def.Spec.Schematic.CUE.Template, true
+		schematic = def.Spec.Schematic
 	case "workflowstep":
 		def := &v1beta1.WorkflowStepDefinition{}
-		if err := oamutil.GetCapabilityDefinition(lookupCtx, h.Client, def, defName, annotations); err != nil {
+		if !get(def, types.TypeWorkflowStep) {
 			return "", false
 		}
-		if def.Spec.Schematic == nil || def.Spec.Schematic.CUE == nil {
-			return "", false
-		}
-		return def.Spec.Schematic.CUE.Template, true
+		schematic = def.Spec.Schematic
 	case "policy":
 		def := &v1beta1.PolicyDefinition{}
-		if err := oamutil.GetCapabilityDefinition(lookupCtx, h.Client, def, defName, annotations); err != nil {
+		if !get(def, types.TypePolicy) {
 			return "", false
 		}
-		if def.Spec.Schematic == nil || def.Spec.Schematic.CUE == nil {
-			return "", false
-		}
-		return def.Spec.Schematic.CUE.Template, true
+		schematic = def.Spec.Schematic
 	}
-	return "", false
+	if schematic == nil || schematic.CUE == nil {
+		return "", false
+	}
+	return schematic.CUE.Template, true
 }
 
 // getSourceDefinition resolves a binding's type to its definition, honouring a

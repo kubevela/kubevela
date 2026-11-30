@@ -250,14 +250,13 @@ func TestApplyComponentsIO(t *testing.T) {
 		}
 	})
 
-	t.Run("apply components with io failed", func(t *testing.T) {
-		resetStore()
-		components := []apicommon.ApplicationComponent{
+	ioComponents := func(valueFrom string) []apicommon.ApplicationComponent {
+		return []apicommon.ApplicationComponent{
 			{
 				Name: "comp-0",
 				Outputs: wfTypesv1alpha1.StepOutputs{
 					{
-						ValueFrom: "output.spec.error_path",
+						ValueFrom: valueFrom,
 						Name:      "var1",
 					},
 				},
@@ -272,6 +271,34 @@ func TestApplyComponentsIO(t *testing.T) {
 				},
 			},
 		}
+	}
+
+	// An output the healthy producer does not have yet is waited for, not failed:
+	// the step is not ready and the workflow retries it.
+	t.Run("apply components with io waits for an output not there yet", func(t *testing.T) {
+		resetStore()
+		components := ioComponents("output.spec.error_path")
+		placements := []v1alpha1.PlacementDecision{
+			{Cluster: "cluster-0"},
+		}
+		healthy, _, err := applyComponents(ctx, apply, healthCheck, components, placements, parallelism)
+		r.NoError(err)
+		r.False(healthy)
+		for i := 0; i < 2; i++ {
+			healthy, reason, err := applyComponents(ctx, apply, healthCheck, components, placements, parallelism)
+			r.NoError(err)
+			r.False(healthy)
+			r.Contains(reason, "cluster-0///comp-0 outputs not ready")
+			r.Contains(reason, "output.spec.error_path")
+			r.Contains(reason, "cluster-0///comp-1 is waiting dependents")
+		}
+		_, applied := applyMap.Load("cluster-0/comp-1")
+		r.False(applied)
+	})
+
+	t.Run("apply components with io failed on a malformed output", func(t *testing.T) {
+		resetStore()
+		components := ioComponents("output.spec[")
 		placements := []v1alpha1.PlacementDecision{
 			{Cluster: "cluster-0"},
 		}
@@ -279,7 +306,7 @@ func TestApplyComponentsIO(t *testing.T) {
 		r.NoError(err)
 		r.False(healthy)
 		healthy, _, err = applyComponents(ctx, apply, healthCheck, components, placements, parallelism)
-		r.ErrorContains(err, "failed to lookup value")
+		r.ErrorContains(err, `invalid output path "output.spec["`)
 		r.False(healthy)
 	})
 

@@ -52,6 +52,10 @@ type CrateRequest struct {
 	// Lines narrows which API lines install: false switches a line off, true
 	// leaves it to the crate. A line not named is left to the crate.
 	Lines map[string]bool
+	// Deprecated are lines kept for the Applications that use them although
+	// Lines leaves them out, each with the <addon>@<version> that first left
+	// it out; their definitions are marked deprecated.
+	Deprecated map[string]string
 }
 
 // CrateResult is the rendered output: the crate's owned Application as a

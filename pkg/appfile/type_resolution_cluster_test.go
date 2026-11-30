@@ -71,8 +71,7 @@ func definitionOf(capType types.CapType, ns, name string, labels map[string]stri
 }
 
 // crateDefinitionOf returns a definition carrying the full identity the crate
-// render service stamps. Kinds without spec.crate get only the labels and
-// annotation.
+// render service stamps.
 func crateDefinitionOf(capType types.CapType, ns, crate, apiVersion, name string) client.Object {
 	obj := definitionOf(capType, ns, naming.DefinitionName(crate, apiVersion, name), naming.IdentityLabels(crate, apiVersion, name))
 	obj.SetAnnotations(map[string]string{naming.AnnoFullNameKey: naming.FullName(crate, apiVersion, name)})
@@ -84,6 +83,8 @@ func crateDefinitionOf(capType types.CapType, ns, crate, apiVersion, name string
 	case *v1beta1.PolicyDefinition:
 		d.Spec.Crate, d.Spec.APIVersion = crate, apiVersion
 	case *v1beta1.WorkflowStepDefinition:
+		d.Spec.Crate, d.Spec.APIVersion = crate, apiVersion
+	case *v1beta1.SourceDefinition:
 		d.Spec.Crate, d.Spec.APIVersion = crate, apiVersion
 	}
 	return obj
