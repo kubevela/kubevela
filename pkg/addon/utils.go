@@ -280,6 +280,14 @@ func SkipValidateVersion(installer *Installer) {
 	installer.skipVersionValidate = true
 }
 
+// AcknowledgeBreaking accepts crossing the named breaking upgrade
+// boundaries of the addon's upgrade rules.
+func AcknowledgeBreaking(names ...string) InstallOption {
+	return func(installer *Installer) {
+		installer.acknowledged = append(installer.acknowledged, names...)
+	}
+}
+
 // DryRunAddon means only generate yaml for addon instead of installing it
 func DryRunAddon(installer *Installer) {
 	installer.dryRun = true

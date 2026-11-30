@@ -111,3 +111,20 @@ func TestAnAddonWorkflowsDefinitionNamingAnUnservedKindSaysWhy(t *testing.T) {
 	require.NoError(t, releasePendingDefinitions(context.Background(), cli, app))
 	require.Empty(t, get("xqueue").Annotations[oam.AnnotationAddonPendingReason])
 }
+
+// The version an addon's upgrade rules compare is recorded as installed
+// only once the addon's workflow succeeds.
+func TestRecordInstalledVersion(t *testing.T) {
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "addon-crossplane", Namespace: oam.SystemDefinitionNamespace,
+		Annotations: map[string]string{oam.AnnotationAddonPlan: `{"addon":"crossplane","version":"3.0.0","upgradeVersion":"1.20.3"}`}}}
+	cli := fake.NewClientBuilder().WithScheme(common2.Scheme).WithObjects(app).Build()
+	require.NoError(t, recordInstalledVersion(context.Background(), cli, app))
+	got := &v1beta1.Application{}
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(app), got))
+	require.Equal(t, "1.20.3", got.Annotations[oam.AnnotationAddonInstalledVersion])
+	require.Empty(t, app.Annotations[oam.AnnotationAddonInstalledVersion], "the reconcile's copy is left as read")
+
+	other := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a",
+		Annotations: map[string]string{oam.AnnotationAddonPlan: `{"upgradeVersion":"1.0.0"}`}}}
+	require.NoError(t, recordInstalledVersion(context.Background(), cli, other), "not an addon's Application: untouched, so no write")
+}

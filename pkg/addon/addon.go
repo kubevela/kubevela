@@ -40,6 +40,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -827,11 +828,14 @@ func FetchArgsFromSecret(sec *v1.Secret) (map[string]interface{}, error) {
 
 // Installer helps addon enable, dependency-check, dispatch resources
 type Installer struct {
-	ctx                 context.Context
-	config              *rest.Config
-	addon               *InstallPackage
-	cli                 client.Client
-	apply               apply.Applicator
+	ctx    context.Context
+	config *rest.Config
+	addon  *InstallPackage
+	cli    client.Client
+	apply  apply.Applicator
+	// upgrade is what the last dispatch did to definitions the plan leaves
+	// out, for the caller to report.
+	upgrade             *UpgradePlan
 	r                   *Registry
 	registryMeta        map[string]SourceMeta
 	args                map[string]interface{}
@@ -852,6 +856,9 @@ type Installer struct {
 	// apis are the system.apis results found in this install, shared with
 	// the dependencies it installs.
 	apis map[string]bool
+
+	// acknowledged are the breaking upgrade boundaries the user accepts.
+	acknowledged []string
 }
 
 // NewAddonInstaller will create an installer for addon
@@ -902,15 +909,28 @@ func (h *Installer) enableAddon(ctx context.Context, addon *InstallPackage) (str
 	if h.schedulingErr != nil {
 		return "", errors.Wrap(h.schedulingErr, "invalid addon scheduling args")
 	}
-	plan, err := h.planAddon(ctx, addon)
+	if h.apis == nil {
+		h.apis = map[string]bool{}
+	}
+	var mapper meta.RESTMapper
+	if h.cli != nil {
+		mapper = h.cli.RESTMapper()
+	}
+	addon, err = PlanFor(ctx, mapper, addon, h.args, h.apis)
 	if err != nil {
 		return "", err
 	}
-	// A planned copy: the package may be shared through the registry cache.
-	planned := *addon
-	planned.Plan = plan
-	planned.Dependencies = plannedDependencies(plan)
-	addon = &planned
+	if h.cli != nil {
+		compared, note, err := CheckUpgrade(ctx, h.cli, addon, h.args, UpgradeInputs{Acknowledged: h.acknowledged, AddonVersions: func() []string { return h.addonVersions(addon.Name) }})
+		if err != nil {
+			return "", err
+		}
+		addon.Plan.UpgradeVersion = compared
+		if note != "" {
+			klog.Warningf("addon %s: %s", addon.Name, note)
+		}
+	}
+	plan := addon.Plan
 	h.addon = addon
 	if !h.skipVersionValidate {
 		err = checkAddonVersionMeetRequired(h.ctx, addon.SystemRequirements, h.cli, h.dc)
@@ -1505,7 +1525,7 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 		return errors.Wrap(err, "render addon definitions fail")
 	}
 	renderedDefs := defs
-	defs = applyingDefinitions(addon.Plan, defs)
+	defs = ApplyingDefinitions(addon.Plan, defs)
 
 	if !h.overrideDefs {
 		existDefs, err := checkConflictDefs(h.ctx, h.cli, defs, app.Name)
@@ -1528,9 +1548,9 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 	if err != nil {
 		return errors.Wrap(err, "render addon definitions' schema fail")
 	}
-	schemas = applyingSchemas(addon.Plan, renderedDefs, schemas)
+	schemas = ApplyingSchemas(addon.Plan, renderedDefs, schemas)
 	if addon.Plan != nil && addon.Conditions != nil {
-		if err := recordPlan(app, addon.Plan); err != nil {
+		if err := RecordPlan(app, addon.Plan); err != nil {
 			return err
 		}
 	}
@@ -1568,6 +1588,13 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 		}
 	}
 
+	var upgrade *UpgradePlan
+	if !h.dryRun && addon.Plan != nil && len(addon.Plan.Definitions) > 0 {
+		if upgrade, err = PlanUpgrade(h.ctx, h.cli, app.Name, addon.Plan, renderedDefs); err != nil {
+			return err
+		}
+	}
+
 	auxiliaryOutputs = append(auxiliaryOutputs, defs...)
 	auxiliaryOutputs = append(auxiliaryOutputs, templates...)
 	auxiliaryOutputs = append(auxiliaryOutputs, schemas...)
@@ -1599,6 +1626,13 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 	if h.dryRun {
 		fmt.Print(h.dryRunBuff.String())
 		return nil
+	}
+
+	if upgrade != nil {
+		if err := applyUpgrade(h.ctx, h.cli, addon.Name+"@"+addon.Version, upgrade); err != nil {
+			return err
+		}
+		h.upgrade = upgrade
 	}
 
 	InjectSchedulingIntoArgs(h.args, h.scheduling)
@@ -1700,6 +1734,27 @@ type versionRequirementAware interface {
 }
 
 // getAddonVersionMeetSystemRequirement return the addon's latest version which meet the system requirements
+// addonVersions are the addon's versions in the installer's registry, or
+// nil when it has none to list.
+func (h *Installer) addonVersions(addonName string) []string {
+	if h.r == nil || !IsVersionRegistry(*h.r) {
+		return nil
+	}
+	versionedRegistry, err := ToVersionedRegistry(*h.r)
+	if err != nil {
+		return nil
+	}
+	versions, err := versionedRegistry.GetAddonAvailableVersion(addonName)
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(versions))
+	for _, v := range versions {
+		out = append(out, v.Version)
+	}
+	return out
+}
+
 func (h *Installer) getAddonVersionMeetSystemRequirement(addonName string) string {
 	if h.r == nil || !IsVersionRegistry(*h.r) {
 		return ""

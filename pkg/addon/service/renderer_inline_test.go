@@ -18,6 +18,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -289,4 +291,44 @@ func TestResolveAndRenderInlineCrateWithoutANamespaceUsesVelaSystem(t *testing.T
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"vela-system"}, definitionNamespaces(t, componentsByName(t, app)["aws-s3"]))
+}
+
+// An inline crate installs only the members the addon's plan selects.
+func TestAnInlineCrateInstallsWhatThePlanSelects(t *testing.T) {
+	enableCrateComponentForInlineTest(t)
+	parsed, err := crate.ParseCrate(cratesvc.MapFS{
+		"_crate.cue":                 []byte("crate: \"aws\"\nversion: \"0.1.0\""),
+		"v1/_version.cue":            []byte(`apiVersion: "v1"`),
+		"v1/definitions/bucket.yaml": []byte(inlineBucketDefinition),
+		"v1/definitions/queue.yaml":  []byte(strings.Replace(inlineBucketDefinition, "name: bucket", "name: queue", 1)),
+	})
+	require.NoError(t, err)
+	params := "parameter: {queues: *false | bool}\n"
+	pkg := pkgaddon.InstallPackage{
+		Parameters:   params,
+		AppTemplate:  &v1beta1.Application{},
+		InlineCrates: []*crate.Crate{parsed},
+	}
+	pkg.Meta = pkgaddon.Meta{Name: "inline-addon", Version: "1.0.0"}
+	pkg.Conditions, err = pkgaddon.ParseConditions("inline-addon", `scenarios: queues: {label: "Queues", when: parameter.queues, example: parameter: queues: true}
+definitions: [{name: "aws/v1/queue", scenario: "queues"}]`, params)
+	require.NoError(t, err)
+	r := &rendererImpl{
+		cli: fakeClientWithRegistry(t),
+		findPackagesFn: func(_ context.Context, _ client.Client, _, _ []string) ([]*pkgaddon.WholeAddonPackage, error) {
+			return []*pkgaddon.WholeAddonPackage{{InstallPackage: pkg, RegistryName: "fixture"}}, nil
+		},
+	}
+	render := func(queues bool) string {
+		res, err := r.resolveAndRender(context.Background(), api.AddonRequest{Name: "inline-addon", SkipVersionValidate: true,
+			Properties: map[string]interface{}{"queues": queues}})
+		require.NoError(t, err)
+		b, err := json.Marshal(componentsByName(t, res.Application)["aws"])
+		require.NoError(t, err)
+		return string(b)
+	}
+	off := render(false)
+	assert.Contains(t, off, `"bucket"`)
+	assert.NotContains(t, off, `"queue"`)
+	assert.Contains(t, render(true), `"queue"`)
 }

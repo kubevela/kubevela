@@ -85,3 +85,80 @@ func sortedKeys[V any](m map[string]V) []string {
 	sort.Strings(keys)
 	return keys
 }
+
+// ValidateDeprecatedDefinitions refuses a new use of a definition an addon
+// upgrade deprecated, unless the Application lists it in
+// app.oam.dev/allow-deprecated, and warns of every use it admits. A use the
+// stored Application already had is not new.
+func (h *ValidatingHandler) ValidateDeprecatedDefinitions(ctx context.Context, app, oldApp *v1beta1.Application) (field.ErrorList, []string) {
+	defCtx := oamutil.SetNamespaceInCtx(ctx, app.Namespace)
+	allowed := map[string]bool{}
+	for _, n := range strings.Split(app.GetAnnotations()[oam.AnnotationAllowDeprecated], ",") {
+		allowed[strings.TrimSpace(n)] = true
+	}
+	old := &definitionUsage{}
+	if oldApp != nil {
+		old = collectDefinitionUsage(oldApp)
+	}
+	var errs field.ErrorList
+	var warnings []string
+	check := func(typ, noun string, capType types.CapType, def client.Object, paths []*field.Path, hadIt bool) {
+		resolved, err := appfile.ResolveCrateType(defCtx, h.Client, typ, capType)
+		if err != nil || oamutil.GetDefinition(defCtx, h.Client, def, baseDefinitionName(resolved)) != nil {
+			return
+		}
+		life := oam.LifecycleOf(def.GetLabels(), def.GetAnnotations())
+		switch {
+		case life.Retired:
+			for _, p := range paths {
+				if hadIt {
+					warnings = append(warnings, fmt.Sprintf("%s: %s %s is retired: the Application does not reconcile while it uses it", p, noun, typ))
+				} else {
+					errs = append(errs, field.Forbidden(p, fmt.Sprintf("%s %s is retired and cannot be used", noun, typ)))
+				}
+			}
+			return
+		case !life.Deprecated:
+			return
+		}
+		msg := fmt.Sprintf("%s %s is deprecated", noun, typ)
+		if life.By != "" {
+			msg += fmt.Sprintf(": %s no longer installs it", life.By)
+		}
+		if hadIt || life.Permitted || allowed[typ] || allowed[def.GetName()] {
+			for _, p := range paths {
+				warnings = append(warnings, p.String()+": "+msg)
+			}
+			return
+		}
+		for _, p := range paths {
+			errs = append(errs, field.Forbidden(p, msg+"; to use it anyway, list it in the "+oam.AnnotationAllowDeprecated+" annotation"))
+		}
+	}
+	usage := collectDefinitionUsage(app)
+	for _, typ := range sortedKeys(usage.componentTypes) {
+		_, had := old.componentTypes[typ]
+		check(typ, "component type", types.TypeComponentDefinition, &v1beta1.ComponentDefinition{}, componentTypePaths(usage.componentTypes[typ]), had)
+	}
+	for _, typ := range sortedKeys(usage.traitTypes) {
+		_, had := old.traitTypes[typ]
+		check(typ, "trait", types.TypeTrait, &v1beta1.TraitDefinition{}, traitTypePaths(usage.traitTypes[typ]), had)
+	}
+	for _, typ := range sortedKeys(usage.policyTypes) {
+		if !appfile.IsBuiltinPolicyType(typ) {
+			_, had := old.policyTypes[typ]
+			check(typ, "policy", types.TypePolicy, &v1beta1.PolicyDefinition{}, policyTypePaths(usage.policyTypes[typ]), had)
+		}
+	}
+	for _, typ := range sortedKeys(usage.workflowStepTypes) {
+		if !step.IsBuiltinWorkflowStepType(typ) {
+			_, had := old.workflowStepTypes[typ]
+			check(typ, "workflow step", types.TypeWorkflowStep, &v1beta1.WorkflowStepDefinition{}, workflowStepTypePaths(usage.workflowStepTypes[typ]), had)
+		}
+	}
+	for _, typ := range sortedKeys(usage.sourceTypes) {
+		_, had := old.sourceTypes[typ]
+		check(typ, "source", types.TypeSource, &v1beta1.SourceDefinition{}, sourceTypePaths(usage.sourceTypes[typ]), had)
+	}
+	return errs, warnings
+}

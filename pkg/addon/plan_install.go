@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/discovery"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
@@ -37,23 +38,34 @@ import (
 
 // AnnotationAddonPlan records, on the addon's Application, the plan it was
 // last enabled or upgraded with.
-const AnnotationAddonPlan = "addons.oam.dev/plan"
+const AnnotationAddonPlan = oam.AnnotationAddonPlan
 
-// planAddon looks up the APIs metadata.cue declares, reusing what this
-// install already found, and plans the addon with the installer's
-// arguments.
-func (h *Installer) planAddon(ctx context.Context, addon *InstallPackage) (*Plan, error) {
+// PlanFor plans pkg against the cluster mapper reads, and returns a planned
+// copy: Plan set and Dependencies replaced by the plan's. pkg itself is left
+// alone, since the registry cache may share it. known holds system.apis
+// results found earlier in the same install, and gains the new ones.
+func PlanFor(ctx context.Context, mapper meta.RESTMapper, pkg *InstallPackage, args map[string]any, known map[string]bool) (*InstallPackage, error) {
 	var apis map[string]bool
-	if addon.Conditions != nil && len(addon.Conditions.APIs) > 0 {
-		if h.apis == nil {
-			h.apis = map[string]bool{}
+	if pkg.Conditions != nil && len(pkg.Conditions.APIs) > 0 {
+		if mapper == nil {
+			return nil, fmt.Errorf("addon %s: system.apis cannot be looked up without a cluster", pkg.Name)
+		}
+		if known == nil {
+			known = map[string]bool{}
 		}
 		var err error
-		if apis, err = discoverAPIs(h.cli.RESTMapper(), addon.Conditions.APIs, h.apis); err != nil {
-			return nil, fmt.Errorf("addon %s: %w", addon.Name, err)
+		if apis, err = discoverAPIs(mapper, pkg.Conditions.APIs, known); err != nil {
+			return nil, fmt.Errorf("addon %s: %w", pkg.Name, err)
 		}
 	}
-	return PlanAddon(ctx, addon, h.args, apis)
+	plan, err := PlanAddon(ctx, pkg, args, apis)
+	if err != nil {
+		return nil, err
+	}
+	planned := *pkg
+	planned.Plan = plan
+	planned.Dependencies = plannedDependencies(plan)
+	return &planned, nil
 }
 
 // discoverAPIs reports whether each declared API kind is served, at any
@@ -98,6 +110,12 @@ func plannedDependencies(plan *Plan) []*Dependency {
 // applies; the metadata.yaml floor is checked on its own, as for every
 // addon.
 func (h *Installer) checkConditionalRequirements(addon *InstallPackage, plan *Plan) error {
+	return CheckConditionalRequirements(h.ctx, h.cli, h.dc, addon, plan)
+}
+
+// CheckConditionalRequirements checks each requirement metadata.cue makes
+// that the plan applies; metadata.yaml's floor is checked on its own.
+func CheckConditionalRequirements(ctx context.Context, cli client.Client, dc *discovery.DiscoveryClient, addon *InstallPackage, plan *Plan) error {
 	for _, r := range plan.Requirements {
 		if r.From == MetadataFileName {
 			continue
@@ -109,7 +127,7 @@ func (h *Installer) checkConditionalRequirements(addon *InstallPackage, plan *Pl
 		}
 		if r.Vela != "" || r.Kubernetes != "" {
 			req := &SystemRequirements{VelaVersion: r.Vela, KubernetesVersion: r.Kubernetes}
-			if err := checkAddonVersionMeetRequired(h.ctx, req, h.cli, h.dc); err != nil {
+			if err := checkAddonVersionMeetRequired(ctx, req, cli, dc); err != nil {
 				return fmt.Errorf("addon %s requires %s for %s: %w", addon.Name, strings.TrimSuffix(r.String(), " ("+r.From+")"), why, err)
 			}
 		}
@@ -130,8 +148,8 @@ func scenarioLabels(addon *InstallPackage, names []string) string {
 	return strings.Join(out, " or ")
 }
 
-// applyingDefinitions drops the definitions the plan leaves out.
-func applyingDefinitions(plan *Plan, defs []*unstructured.Unstructured) []*unstructured.Unstructured {
+// ApplyingDefinitions drops the definitions the plan leaves out.
+func ApplyingDefinitions(plan *Plan, defs []*unstructured.Unstructured) []*unstructured.Unstructured {
 	if plan == nil || len(plan.Definitions) == 0 {
 		return defs
 	}
@@ -160,10 +178,10 @@ func definitionTypeName(d *unstructured.Unstructured) string {
 	return crateName + "/" + apiVersion + "/" + short
 }
 
-// applyingSchemas drops the UI schemas of the definitions the plan leaves
+// ApplyingSchemas drops the UI schemas of the definitions the plan leaves
 // out. A schema is named <type>-uischema-<object name>; defs are the
 // rendered definitions, which map an object name to the name the plan uses.
-func applyingSchemas(plan *Plan, defs, schemas []*unstructured.Unstructured) []*unstructured.Unstructured {
+func ApplyingSchemas(plan *Plan, defs, schemas []*unstructured.Unstructured) []*unstructured.Unstructured {
 	if plan == nil || len(plan.Definitions) == 0 {
 		return schemas
 	}
@@ -194,8 +212,8 @@ func (p *Plan) skipsDefinition(name string) bool {
 	return listed && !on
 }
 
-// recordPlan writes the plan onto the addon's Application.
-func recordPlan(app *v1beta1.Application, plan *Plan) error {
+// RecordPlan writes the plan onto the addon's Application.
+func RecordPlan(app *v1beta1.Application, plan *Plan) error {
 	b, err := json.Marshal(plan)
 	if err != nil {
 		return fmt.Errorf("record the addon plan: %w", err)
@@ -268,4 +286,37 @@ func ReadPlan(app *v1beta1.Application) (*Plan, error) {
 		return nil, fmt.Errorf("application %s: annotation %s: %w", app.Name, AnnotationAddonPlan, err)
 	}
 	return plan, nil
+}
+
+// CheckDependenciesInstalled refuses an addon whose applying dependency is
+// not enabled, for an install that cannot install it, as the addon
+// component's cannot.
+func CheckDependenciesInstalled(ctx context.Context, cli client.Client, pkg *InstallPackage) error {
+	for _, d := range pkg.Dependencies {
+		status, err := GetAddonStatus(ctx, cli, d.Name)
+		if err != nil {
+			return fmt.Errorf("addon %s: check dependency %s: %w", pkg.Name, d.Name, err)
+		}
+		why := ""
+		if pkg.Plan != nil && pkg.Conditions != nil {
+			for _, pd := range pkg.Plan.Dependencies {
+				if pd.Name == d.Name && len(pd.Scenarios) > 0 {
+					why = " for " + scenarioLabels(pkg, pd.Scenarios)
+				}
+			}
+		}
+		if status.AddonPhase != "enabled" {
+			return fmt.Errorf("addon %s needs addon %s%s, which is not enabled; enable it first, or install it with an addon component this one dependsOn", pkg.Name, d.Name, why)
+		}
+		if d.Version != "" {
+			ok, err := checkSemVer(status.InstalledVersion, d.Version)
+			if err != nil {
+				return fmt.Errorf("addon %s: dependency %s: %w", pkg.Name, d.Name, err)
+			}
+			if !ok {
+				return fmt.Errorf("addon %s needs addon %s %s%s; %s is enabled", pkg.Name, d.Name, d.Version, why, status.InstalledVersion)
+			}
+		}
+	}
+	return nil
 }

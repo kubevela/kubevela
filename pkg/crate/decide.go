@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
 	"cuelang.org/go/cue"
 
@@ -52,6 +53,10 @@ type Install struct {
 	// line set true installs only if the crate also enables it, and a line not
 	// named is left to the crate.
 	Lines map[string]bool
+	// Definitions narrows a line's members, keyed <line>/<name>, or */<name>
+	// for that member in every line: a member set false here does not
+	// install; one set true, or not named, does.
+	Definitions map[string]bool
 	// Namespace is where the definitions install.
 	Namespace string
 	Cluster   Cluster
@@ -131,6 +136,9 @@ func decide(ctx context.Context, c *Crate, in Install, compiler condition.Compil
 		line.Enabled = on
 		c.Lines[v] = line
 	}
+	if err := narrowMembers(c, in.Definitions); err != nil {
+		return err
+	}
 	c.decided = true
 	return nil
 }
@@ -164,4 +172,78 @@ func sortedLineNames(c *Crate) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// narrowMembers drops each member the installer sets false, keyed
+// <line>/<name>; the line's definitions are copied, not edited in place.
+func narrowMembers(c *Crate, sel map[string]bool) error {
+	drop := map[string]map[string]bool{}
+	for key, on := range sel {
+		v, name, ok := strings.Cut(key, "/")
+		if !ok || v == "" || name == "" {
+			return fmt.Errorf("crate %s: %q: a member is selected as <line>/<name>", c.Name, key)
+		}
+		if v == "*" {
+			matched := false
+			for _, lv := range sortedLineNames(c) {
+				for _, d := range c.Lines[lv].Definitions {
+					if memberName(d) == name {
+						matched = true
+						if !on {
+							if drop[lv] == nil {
+								drop[lv] = map[string]bool{}
+							}
+							drop[lv][name] = true
+						}
+					}
+				}
+			}
+			if !matched {
+				return fmt.Errorf("crate %s: no line has member %s", c.Name, name)
+			}
+			continue
+		}
+		line, ok := c.Lines[v]
+		if !ok {
+			return fmt.Errorf("crate %s has no line %s; it has %v", c.Name, v, sortedLineNames(c))
+		}
+		var names []string
+		found := false
+		for _, d := range line.Definitions {
+			n := memberName(d)
+			names = append(names, n)
+			found = found || n == name
+		}
+		if !found {
+			sort.Strings(names)
+			return fmt.Errorf("crate %s line %s has no member %s; it has %s", c.Name, v, name, strings.Join(names, ", "))
+		}
+		if !on {
+			if drop[v] == nil {
+				drop[v] = map[string]bool{}
+			}
+			drop[v][name] = true
+		}
+	}
+	for v, names := range drop {
+		line := c.Lines[v]
+		kept := make([]map[string]interface{}, 0, len(line.Definitions))
+		for _, d := range line.Definitions {
+			if !names[memberName(d)] {
+				kept = append(kept, d)
+			}
+		}
+		line.Definitions = kept
+		c.Lines[v] = line
+	}
+	return nil
+}
+
+func memberName(d map[string]interface{}) string {
+	if meta, ok := d["metadata"].(map[string]interface{}); ok {
+		if n, ok := meta["name"].(string); ok {
+			return n
+		}
+	}
+	return ""
 }

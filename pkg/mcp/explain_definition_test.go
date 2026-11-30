@@ -124,6 +124,15 @@ var _ = Describe("explain_definition", func() {
 		Expect(out.InspectionError).To(BeEmpty())
 	})
 
+	It("reports a definition an addon upgrade deprecated", func() {
+		objs := explainFixtures()
+		objs[1].(*v1beta1.ComponentDefinition).Annotations[oam.AnnotationAddonDeprecatedBy] = "addon-kit"
+		h = startHarness(Options{}, objs...)
+		var out ExplainDefinitionOutput
+		h.call("explain_definition", map[string]any{"name": "webservice"}, &out)
+		Expect(out.Deprecated).To(BeTrue())
+	})
+
 	It("explains a trait definition with behaviour, restrictions and multiple outputs", func() {
 		h = startHarness(Options{Namespaces: []string{"team-b"}}, explainFixtures()...)
 		var out ExplainDefinitionOutput

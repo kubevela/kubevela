@@ -1,0 +1,344 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package addon
+
+import (
+	"context"
+	"fmt"
+	"sort"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velatypes "github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/appfile"
+	velacache "github.com/oam-dev/kubevela/pkg/cache"
+	"github.com/oam-dev/kubevela/pkg/oam"
+	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
+	"github.com/oam-dev/kubevela/pkg/workflow/step"
+)
+
+// DefinitionRef names one definition object.
+type DefinitionRef struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+// DeprecatedDefinition is a definition the plan leaves out that stays
+// installed, deprecated, with the Applications that use it.
+type DeprecatedDefinition struct {
+	DefinitionRef `json:",inline"`
+	// By is the addon version that first left it out, once it has.
+	By     string                 `json:"by,omitempty"`
+	UsedBy []types.NamespacedName `json:"usedBy,omitempty"`
+}
+
+// UpgradePlan is what an enable or upgrade does to the definitions the
+// addon renders.
+type UpgradePlan struct {
+	// Install are applying definitions the cluster does not have.
+	Install []DefinitionRef `json:"install,omitempty"`
+	// Kept are applying definitions the cluster has.
+	Kept []DefinitionRef `json:"kept,omitempty"`
+	// Restore are applying definitions an earlier upgrade deprecated.
+	Restore []DefinitionRef `json:"restore,omitempty"`
+	// Prune are definitions the addon installed, the plan now leaves out
+	// and no Application uses: they are deleted.
+	Prune []DefinitionRef `json:"prune,omitempty"`
+	// Deprecate are definitions the addon installed and the plan now leaves
+	// out, which Applications use or an earlier upgrade deprecated: they
+	// stay, deprecated, until removed by hand.
+	Deprecate []DeprecatedDefinition `json:"deprecate,omitempty"`
+}
+
+// PlanUpgrade sorts the definitions an addon renders by what the plan does
+// with each. Only a definition the addon Application installed, owned by
+// it or pending for it, is pruned or deprecated.
+func PlanUpgrade(ctx context.Context, cli client.Client, appName string, plan *Plan, rendered []*unstructured.Unstructured) (*UpgradePlan, error) {
+	up := &UpgradePlan{}
+	var users map[string][]types.NamespacedName
+	for _, d := range rendered {
+		ref := DefinitionRef{Kind: d.GetKind(), Name: d.GetName()}
+		current := &unstructured.Unstructured{}
+		current.SetGroupVersionKind(d.GroupVersionKind())
+		err := cli.Get(ctx, client.ObjectKey{Namespace: definitionNamespace(d), Name: d.GetName()}, current)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("read definition %s: %w", d.GetName(), err)
+		}
+		exists := err == nil
+		deprecated := exists && current.GetAnnotations()[oam.AnnotationAddonDeprecatedBy] != ""
+		if !plan.skipsDefinition(definitionTypeName(d)) {
+			switch {
+			case !exists:
+				up.Install = append(up.Install, ref)
+			case deprecated:
+				up.Restore = append(up.Restore, ref)
+			default:
+				up.Kept = append(up.Kept, ref)
+			}
+			continue
+		}
+		if !exists || !installedBy(current, appName) {
+			continue
+		}
+		if users == nil {
+			if users, err = definitionUsers(ctx, cli); err != nil {
+				return nil, err
+			}
+		}
+		usedBy := users[ref.Kind+"/"+ref.Name]
+		if len(usedBy) == 0 && !deprecated {
+			up.Prune = append(up.Prune, ref)
+			continue
+		}
+		up.Deprecate = append(up.Deprecate, DeprecatedDefinition{DefinitionRef: ref, By: current.GetAnnotations()[oam.AnnotationAddonDeprecatedBy], UsedBy: usedBy})
+	}
+	return up, nil
+}
+
+// applyUpgrade prunes, deprecates and restores definitions as up says.
+// by is the addon version doing it, <addon>@<version>; a definition
+// already deprecated keeps the version that first deprecated it.
+func applyUpgrade(ctx context.Context, cli client.Client, by string, up *UpgradePlan) error {
+	for _, ref := range up.Prune {
+		if err := cli.Delete(ctx, ref.object()); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("prune %s %s: %w", ref.Kind, ref.Name, err)
+		}
+	}
+	mark := func(ref DefinitionRef, deprecate bool) error {
+		obj := ref.object()
+		if err := cli.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+			return fmt.Errorf("read %s %s: %w", ref.Kind, ref.Name, err)
+		}
+		before := obj.DeepCopy()
+		labels, annotations := obj.GetLabels(), obj.GetAnnotations()
+		if deprecate {
+			if labels == nil {
+				labels = map[string]string{}
+			}
+			if annotations == nil {
+				annotations = map[string]string{}
+			}
+			labels[oam.LabelDefinitionDeprecated] = "true"
+			if annotations[oam.AnnotationAddonDeprecatedBy] == "" {
+				annotations[oam.AnnotationAddonDeprecatedBy] = by
+			}
+		} else {
+			delete(labels, oam.LabelDefinitionDeprecated)
+			delete(labels, oam.LabelDefinitionDeprecatedCustom)
+			delete(annotations, oam.AnnotationAddonDeprecatedBy)
+		}
+		obj.SetLabels(labels)
+		obj.SetAnnotations(annotations)
+		if err := cli.Patch(ctx, obj, client.MergeFrom(before)); err != nil {
+			return fmt.Errorf("mark %s %s: %w", ref.Kind, ref.Name, err)
+		}
+		return nil
+	}
+	for _, d := range up.Deprecate {
+		if err := mark(d.DefinitionRef, true); err != nil {
+			return err
+		}
+	}
+	for _, ref := range up.Restore {
+		if err := mark(ref, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r DefinitionRef) object() *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(v1beta1.SchemeGroupVersion.WithKind(r.Kind))
+	u.SetNamespace(velatypes.DefaultKubeVelaNS)
+	u.SetName(r.Name)
+	return u
+}
+
+func definitionNamespace(d *unstructured.Unstructured) string {
+	if d.GetNamespace() != "" {
+		return d.GetNamespace()
+	}
+	return velatypes.DefaultKubeVelaNS
+}
+
+// installedBy reports a definition the addon Application installed: owned
+// by it, pending for it, or applied by its workflow.
+func installedBy(def *unstructured.Unstructured, appName string) bool {
+	labels := def.GetLabels()
+	if labels[oam.LabelAddonPending] == appName {
+		return true
+	}
+	if labels[oam.LabelAppName] == appName && labels[oam.LabelAppNamespace] == velatypes.DefaultKubeVelaNS {
+		return true
+	}
+	for _, o := range def.GetOwnerReferences() {
+		if o.Kind == v1beta1.ApplicationKind && o.Name == appName {
+			return true
+		}
+	}
+	return false
+}
+
+// definitionUsers maps each definition, as <Kind>/<name>, to the
+// Applications whose spec uses it, resolving each type as admission does.
+func definitionUsers(ctx context.Context, cli client.Client) (map[string][]types.NamespacedName, error) {
+	apps := &v1beta1.ApplicationList{}
+	if err := cli.List(ctx, apps); err != nil {
+		return nil, fmt.Errorf("list applications: %w", err)
+	}
+	users := map[string][]types.NamespacedName{}
+	resolved := map[string]string{}
+	for i := range apps.Items {
+		app := &apps.Items[i]
+		nsCtx := oamutil.SetNamespaceInCtx(ctx, app.Namespace)
+		seen := map[string]bool{}
+		use := func(kind string, capType velatypes.CapType, typ string) {
+			cacheKey := app.Namespace + "|" + kind + "|" + typ
+			name, ok := resolved[cacheKey]
+			if !ok {
+				r, err := appfile.ResolveCrateType(nsCtx, cli, typ, capType)
+				if err == nil {
+					name = velacache.BaseTypeName(r)
+				}
+				resolved[cacheKey] = name
+			}
+			key := kind + "/" + name
+			if name == "" || seen[key] {
+				return
+			}
+			seen[key] = true
+			users[key] = append(users[key], types.NamespacedName{Namespace: app.Namespace, Name: app.Name})
+		}
+		for _, c := range app.Spec.Components {
+			use(v1beta1.ComponentDefinitionKind, velatypes.TypeComponentDefinition, c.Type)
+			for _, t := range c.Traits {
+				use(v1beta1.TraitDefinitionKind, velatypes.TypeTrait, t.Type)
+			}
+		}
+		for _, t := range velacache.OverrideComponentTypes(app) {
+			use(v1beta1.ComponentDefinitionKind, velatypes.TypeComponentDefinition, t)
+		}
+		for _, t := range velacache.OverrideTraitTypes(app) {
+			use(v1beta1.TraitDefinitionKind, velatypes.TypeTrait, t)
+		}
+		for _, p := range app.Spec.Policies {
+			if !appfile.IsBuiltinPolicyType(p.Type) {
+				use(v1beta1.PolicyDefinitionKind, velatypes.TypePolicy, p.Type)
+			}
+		}
+		if app.Spec.Workflow != nil {
+			for _, s := range app.Spec.Workflow.Steps {
+				if !step.IsBuiltinWorkflowStepType(s.Type) {
+					use(v1beta1.WorkflowStepDefinitionKind, velatypes.TypeWorkflowStep, s.Type)
+				}
+				for _, sub := range s.SubSteps {
+					if !step.IsBuiltinWorkflowStepType(sub.Type) {
+						use(v1beta1.WorkflowStepDefinitionKind, velatypes.TypeWorkflowStep, sub.Type)
+					}
+				}
+			}
+		}
+		for _, s := range app.Spec.Sources {
+			use("SourceDefinition", velatypes.TypeSource, s.Type)
+		}
+	}
+	for k := range users {
+		sort.Slice(users[k], func(i, j int) bool { return users[k][i].String() < users[k][j].String() })
+	}
+	return users, nil
+}
+
+// DeprecatedDefinitionsOf lists the definitions an addon Application
+// installed that an upgrade deprecated, with the Applications using each.
+func DeprecatedDefinitionsOf(ctx context.Context, cli client.Client, appName string) ([]DeprecatedDefinition, error) {
+	var out []DeprecatedDefinition
+	var users map[string][]types.NamespacedName
+	for _, kind := range []string{v1beta1.ComponentDefinitionKind, v1beta1.TraitDefinitionKind, v1beta1.PolicyDefinitionKind,
+		v1beta1.WorkflowStepDefinitionKind, "SourceDefinition"} {
+		list := &unstructured.UnstructuredList{}
+		list.SetGroupVersionKind(v1beta1.SchemeGroupVersion.WithKind(kind + "List"))
+		if err := cli.List(ctx, list, client.InNamespace(velatypes.DefaultKubeVelaNS)); err != nil {
+			return nil, fmt.Errorf("list %ss: %w", kind, err)
+		}
+		for i := range list.Items {
+			d := &list.Items[i]
+			by := d.GetAnnotations()[oam.AnnotationAddonDeprecatedBy]
+			if by == "" || !installedBy(d, appName) {
+				continue
+			}
+			if users == nil {
+				var err error
+				if users, err = definitionUsers(ctx, cli); err != nil {
+					return nil, err
+				}
+			}
+			out = append(out, DeprecatedDefinition{
+				DefinitionRef: DefinitionRef{Kind: kind, Name: d.GetName()}, By: by, UsedBy: users[kind+"/"+d.GetName()],
+			})
+		}
+	}
+	return out, nil
+}
+
+// DeprecatedInUse returns, marked deprecated, each rendered definition the
+// plan leaves out that the addon Application installed and an Application
+// still uses. It is for an install whose own workflow applies the addon's
+// definitions, as the addon component's does: rendering it keeps it, and
+// one left out is collected. by is <addon>@<version>, used where no earlier
+// version deprecated it.
+func DeprecatedInUse(ctx context.Context, cli client.Client, appName, by string, plan *Plan, rendered []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
+	if plan == nil || len(plan.Definitions) == 0 {
+		return nil, nil
+	}
+	up, err := PlanUpgrade(ctx, cli, appName, plan, rendered)
+	if err != nil {
+		return nil, err
+	}
+	var out []*unstructured.Unstructured
+	for _, d := range up.Deprecate {
+		if len(d.UsedBy) == 0 {
+			continue
+		}
+		for _, r := range rendered {
+			if r.GetKind() != d.Kind || r.GetName() != d.Name {
+				continue
+			}
+			kept := r.DeepCopy()
+			labels, annotations := kept.GetLabels(), kept.GetAnnotations()
+			if labels == nil {
+				labels = map[string]string{}
+			}
+			if annotations == nil {
+				annotations = map[string]string{}
+			}
+			labels[oam.LabelDefinitionDeprecated] = "true"
+			annotations[oam.AnnotationAddonDeprecatedBy] = by
+			if d.By != "" {
+				annotations[oam.AnnotationAddonDeprecatedBy] = d.By
+			}
+			kept.SetLabels(labels)
+			kept.SetAnnotations(annotations)
+			out = append(out, kept)
+		}
+	}
+	return out, nil
+}

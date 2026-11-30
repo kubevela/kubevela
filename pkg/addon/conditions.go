@@ -50,6 +50,8 @@ type Conditions struct {
 	Requirements []ConditionalRequirement   `json:"requirements,omitempty"`
 	Definitions  []ConditionalDefinition    `json:"definitions,omitempty"`
 	Crates       map[string]CrateConditions `json:"crates,omitempty"`
+	// Upgrades are the version changes an upgrade may make; nil allows all.
+	Upgrades *UpgradeRules `json:"upgrades,omitempty"`
 }
 
 // Scenario is one way the addon can be enabled, such as "installed with
@@ -154,6 +156,10 @@ func ParseConditions(addonName, src, parameterSrc string) (*Conditions, error) {
 		return nil, fail("%s: conditions are written as scenarios; name one with scenario", p)
 	}
 	whens := takeWhens(f)
+	versionPath, err := takeUpgradeVersion(f)
+	if err != nil {
+		return nil, fail("%v", err)
+	}
 	static, err := format.Node(f)
 	if err != nil {
 		return nil, fail("%v", err)
@@ -186,7 +192,58 @@ func ParseConditions(addonName, src, parameterSrc string) (*Conditions, error) {
 	if err := c.readEntries(data, fail); err != nil {
 		return nil, err
 	}
+	if versionPath != nil && !schema.LookupPath(cueParameterPath(versionPath)).Exists() {
+		return nil, fail("upgrades.version: parameter.%s is not declared in parameter.cue", strings.Join(versionPath, "."))
+	}
+	if c.Upgrades, err = readUpgrades(data, versionPath, fail); err != nil {
+		return nil, err
+	}
 	return c, nil
+}
+
+func cueParameterPath(path []string) cue.Path {
+	sel := make([]cue.Selector, len(path))
+	for i, p := range path {
+		sel[i] = cue.Str(p)
+	}
+	return cue.MakePath(sel...)
+}
+
+// takeUpgradeVersion removes upgrades.version from f and returns the
+// parameter path it names, or nil when there is none.
+func takeUpgradeVersion(f *ast.File) ([]string, error) {
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.Field)
+		if !ok || labelOf(fd.Label) != "upgrades" {
+			continue
+		}
+		st, ok := fd.Value.(*ast.StructLit)
+		if !ok {
+			return nil, nil
+		}
+		for i, el := range st.Elts {
+			vf, ok := el.(*ast.Field)
+			if !ok || labelOf(vf.Label) != "version" {
+				continue
+			}
+			var path []string
+			expr := vf.Value
+			for {
+				sel, ok := expr.(*ast.SelectorExpr)
+				if !ok {
+					break
+				}
+				path = append([]string{labelOf(sel.Sel)}, path...)
+				expr = sel.X
+			}
+			if id, ok := expr.(*ast.Ident); !ok || id.Name != "parameter" || len(path) == 0 {
+				return nil, fmt.Errorf("upgrades.version names a parameter, such as parameter.version")
+			}
+			st.Elts = append(st.Elts[:i], st.Elts[i+1:]...)
+			return path, nil
+		}
+	}
+	return nil, nil
 }
 
 // findIf returns the path of the first field named if, which scenarios
@@ -279,7 +336,7 @@ func checkBlocks(data map[string]any, fail failFunc) error {
 					return fail("system.%s is not a metadata.cue field", sk)
 				}
 			}
-		case k == "scenarios" || k == "dependencies" || k == "definitions" || k == "crates":
+		case k == "scenarios" || k == "dependencies" || k == "definitions" || k == "crates" || k == "upgrades":
 		default:
 			return fail("%s is not a metadata.cue field", k)
 		}

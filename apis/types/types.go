@@ -81,7 +81,8 @@ const (
 	// AnnoDefinitionCrateLines records, on the crate's owned Application, every
 	// line and whether it installed, as a JSON object such as {"v1":false,"v2":true}.
 	AnnoDefinitionCrateLines = "definition.oam.dev/crate-lines"
-	// LabelDefinitionDeprecated is the label which describe whether the capability is deprecated
+	// LabelDefinitionDeprecated is the older spelling of the deprecated mark; read a
+	// definition's marks with oam.LifecycleOf, which takes both.
 	LabelDefinitionDeprecated = "custom.definition.oam.dev/deprecated"
 	// LabelDefinitionHidden is the label which describe whether the capability is hidden by UI
 	LabelDefinitionHidden = "custom.definition.oam.dev/ui-hidden"

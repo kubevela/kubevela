@@ -207,6 +207,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		return result, nil
 	}
 
+	// A retired definition stops the whole Application before anything
+	// renders, so nothing is dispatched or collected and what it deployed
+	// keeps running. Deletion is handled above and still goes ahead.
+	retired, err := retiredDefinitionsIn(logCtx, r.Client, app)
+	if err != nil {
+		return r.endWithNegativeCondition(logCtx, app, condition.ReconcileError(err), common.ApplicationStarting)
+	}
+	if len(retired) > 0 {
+		err := fmt.Errorf("uses retired definitions: %s; it is not reconciled until they are removed, and what it deployed keeps running", strings.Join(retired, ", "))
+		r.Recorder.Event(app, event.Warning("DefinitionRetired", err))
+		return r.endWithNegativeCondition(logCtx, app, condition.ErrorCondition("DefinitionRetired", err), common.ApplicationUnhealthy)
+	}
+
 	// Apply Application-scoped policy transforms
 	logCtx, err = handler.ApplyApplicationScopeTransforms(logCtx, app)
 	if err != nil {
@@ -376,6 +389,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		}
 		if err := releasePendingDefinitions(logCtx, r.Client, app); err != nil {
 			logCtx.Error(err, "cannot release the addon's pending definitions")
+		}
+		if err := recordInstalledVersion(logCtx, r.Client, app); err != nil {
+			logCtx.Error(err, "cannot record the addon's installed version")
 		}
 	case workflowv1alpha1.WorkflowStateSkipped:
 		if err := applyPostDispatchTraits(); err != nil {

@@ -154,6 +154,14 @@ func (def *Definition) SetType(t string) error {
 	return nil
 }
 
+// lifecycleLabels are the labels outside UserPrefix that a definition's CUE
+// carries, because they are set by its author.
+var lifecycleLabels = map[string]bool{
+	oam.LabelDefinitionDeprecated:            true,
+	oam.LabelDefinitionPermitDeprecatedUsage: true,
+	oam.LabelDefinitionRetired:               true,
+}
+
 // ToCUE converts Definition to CUE value (with predefined Definition's cue format)
 // nolint:staticcheck
 func (def *Definition) ToCUE() (*cue.Value, string, error) {
@@ -167,8 +175,11 @@ func (def *Definition) ToCUE() (*cue.Value, string, error) {
 	desc := def.GetAnnotations()[DescriptionKey]
 	labels := map[string]string{}
 	for key, val := range def.GetLabels() {
-		if strings.HasPrefix(key, UserPrefix) {
+		switch {
+		case strings.HasPrefix(key, UserPrefix):
 			labels[strings.TrimPrefix(key, UserPrefix)] = val
+		case lifecycleLabels[key]:
+			labels[key] = val
 		}
 	}
 	spec := map[string]interface{}{}

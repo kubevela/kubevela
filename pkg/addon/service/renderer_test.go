@@ -1197,3 +1197,17 @@ func TestResolveAndRenderWithoutImportsIsUnchanged(t *testing.T) {
 		assert.NotEqual(t, "crate", comp["type"], "an addon with no _imports.cue must not gain a crate component")
 	}
 }
+
+// Concurrent renders share the leader's upgrade check, so requests that accept
+// different breaking boundaries never share a key; the order they are named in
+// does not matter.
+func TestAcknowledgementsAreInTheCacheKey(t *testing.T) {
+	key := func(ack ...string) string {
+		k, ok := cacheKey(api.AddonRequest{Name: "a", Version: "2.0.0", Acknowledge: ack})
+		require.True(t, ok)
+		return k
+	}
+	assert.NotEqual(t, key(), key("2.0.0"))
+	assert.NotEqual(t, key("2.0.0"), key("3.0.0"))
+	assert.Equal(t, key("2.0.0", "3.0.0"), key("3.0.0", "2.0.0"))
+}

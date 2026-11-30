@@ -752,3 +752,32 @@ func TestDefinitionListShowsPending(t *testing.T) {
 		"one an addon's workflow applied is never pending, but says why it cannot render yet")
 	require.Regexp(t, `scaler\s+TraitDefinition\s+\S+\s*\n`, out.String())
 }
+
+func TestDefinitionListShowsLifecycle(t *testing.T) {
+	c := initArgs()
+	cli, err := c.GetClient()
+	require.NoError(t, err)
+	for _, d := range []*v1beta1.ComponentDefinition{
+		{ObjectMeta: v1.ObjectMeta{Name: "xbucket-v1", Namespace: VelaTestNamespace,
+			Annotations: map[string]string{oam.AnnotationAddonDeprecatedBy: "crossplane@2.0.0"}}},
+		{ObjectMeta: v1.ObjectMeta{Name: "old-raw", Namespace: VelaTestNamespace,
+			Labels: map[string]string{oam.LabelDefinitionDeprecatedCustom: "true", oam.LabelDefinitionPermitDeprecatedUsage: "true"}}},
+		{ObjectMeta: v1.ObjectMeta{Name: "old-pvc", Namespace: VelaTestNamespace,
+			Labels: map[string]string{oam.LabelDefinitionDeprecated: "true"}}},
+		{ObjectMeta: v1.ObjectMeta{Name: "old-db", Namespace: VelaTestNamespace,
+			Labels: map[string]string{oam.LabelDefinitionRetired: "true"}}},
+	} {
+		require.NoError(t, cli.Create(context.Background(), d))
+	}
+	cmd := NewDefinitionListCommand(c)
+	initCommand(cmd)
+	out := &bytes.Buffer{}
+	cmd.SetOut(out)
+	cmd.SetArgs([]string{"-n", VelaTestNamespace})
+	require.NoError(t, cmd.Execute())
+	require.Contains(t, out.String(), "LIFECYCLE")
+	require.Regexp(t, `xbucket-v1\s+ComponentDefinition\s+\S+\s+deprecated: left out by crossplane@2.0.0`, out.String())
+	require.Regexp(t, `old-raw\s+ComponentDefinition\s+\S+\s+deprecated, permitted`, out.String())
+	require.Regexp(t, `old-pvc\s+ComponentDefinition\s+\S+\s+deprecated\s`, out.String())
+	require.Regexp(t, `old-db\s+ComponentDefinition\s+\S+\s+retired`, out.String())
+}

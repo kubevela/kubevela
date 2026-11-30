@@ -30,6 +30,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
@@ -758,4 +759,16 @@ func TestInjectSchedulingArgs(t *testing.T) {
 		require.False(t, ok)
 		require.Equal(t, 1, args["replicas"])
 	})
+}
+
+func TestFormatDeprecatedDefinitions(t *testing.T) {
+	assert.Empty(t, formatDeprecatedDefinitions(nil))
+	got := formatDeprecatedDefinitions([]pkgaddon.DeprecatedDefinition{
+		{DefinitionRef: pkgaddon.DefinitionRef{Kind: "ComponentDefinition", Name: "xbucket-v1"}, By: "crossplane@2.0.0",
+			UsedBy: []k8stypes.NamespacedName{{Namespace: "team-a", Name: "shop"}, {Namespace: "team-b", Name: "tea"}}},
+		{DefinitionRef: pkgaddon.DefinitionRef{Kind: "TraitDefinition", Name: "metrics-v1"}, By: "crossplane@2.0.0"},
+	})
+	assert.Contains(t, got, "Deprecated definitions")
+	assert.Contains(t, got, "  ComponentDefinition xbucket-v1: left out by crossplane@2.0.0, used by team-a/shop, team-b/tea\n")
+	assert.Contains(t, got, "  TraitDefinition metrics-v1: left out by crossplane@2.0.0, unused\n")
 }

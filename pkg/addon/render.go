@@ -252,7 +252,8 @@ func generateAppFramework(addon *InstallPackage, parameters map[string]interface
 			return nil, nil, err
 		}
 	} else {
-		app = addon.AppTemplate
+		// A copy: the package is cached and rendered again.
+		app = addon.AppTemplate.DeepCopy()
 		if app == nil {
 			app = &v1beta1.Application{
 				TypeMeta: metav1.TypeMeta{APIVersion: v1beta1.SchemeGroupVersion.String(), Kind: v1beta1.ApplicationKind},

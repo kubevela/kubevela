@@ -1080,6 +1080,15 @@ func NewDefinitionListCommand(c common.Args) *cobra.Command {
 				}
 			}
 
+			// LIFECYCLE only when one is deprecated or retired
+			showLifecycle := false
+			for _, def := range definitions {
+				if lifecycleOf(def) != "" {
+					showLifecycle = true
+					break
+				}
+			}
+
 			// We only include SOURCE-ADDON if there is at least one definition from an addon
 			header := []interface{}{"NAME", "TYPE", "NAMESPACE"}
 			if showSourceAddon || showPending {
@@ -1090,6 +1099,9 @@ func NewDefinitionListCommand(c common.Args) *cobra.Command {
 			}
 			if showPending {
 				header = append(header, "PENDING")
+			}
+			if showLifecycle {
+				header = append(header, "LIFECYCLE")
 			}
 			table.AddRow(append(header, "DESCRIPTION")...)
 
@@ -1121,6 +1133,9 @@ func NewDefinitionListCommand(c common.Args) *cobra.Command {
 						pending = "waiting on addon " + pendingOn
 					}
 					row = append(row, pending)
+				}
+				if showLifecycle {
+					row = append(row, lifecycleOf(definition))
 				}
 				table.AddRow(append(row, desc)...)
 			}
@@ -2359,4 +2374,22 @@ func replaceRestrictionsPlaceholder(s, name, kind string) string {
 	marker := fmt.Sprintf("  %s: '%s'\n", restrictionsField, HelmChartRestrictionsPlaceholder)
 	include := fmt.Sprintf("  #{{ include \"definitionRestrictions\" (dict \"name\" %q \"kind\" %q \"root\" $) }}\n", name, kind)
 	return strings.Replace(s, marker, include, 1)
+}
+
+// lifecycleOf describes a definition's deprecated or retired mark, or is
+// empty when it has neither.
+func lifecycleOf(def unstructured.Unstructured) string {
+	l := oam.LifecycleOf(def.GetLabels(), def.GetAnnotations())
+	switch {
+	case l.Retired:
+		return "retired"
+	case !l.Deprecated:
+		return ""
+	case l.By != "":
+		return "deprecated: left out by " + l.By
+	case l.Permitted:
+		return "deprecated, permitted"
+	default:
+		return "deprecated"
+	}
 }

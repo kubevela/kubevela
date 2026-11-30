@@ -18,6 +18,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -139,4 +140,31 @@ func unservedWorkload(cli client.Client, cd *v1beta1.ComponentDefinition) string
 		return fmt.Sprintf("workload kind %s.%s is not served", w.Kind, w.APIVersion)
 	}
 	return ""
+}
+
+// recordInstalledVersion records, on an addon's Application whose workflow
+// has succeeded, the version its plan's upgrade rules compared, so the next
+// upgrade is checked from what is running rather than what was asked for.
+func recordInstalledVersion(ctx context.Context, cli client.Client, app *v1beta1.Application) error {
+	if app.Namespace != oam.SystemDefinitionNamespace || !strings.HasPrefix(app.Name, "addon-") {
+		return nil
+	}
+	raw := app.GetAnnotations()[oam.AnnotationAddonPlan]
+	if raw == "" {
+		return nil
+	}
+	var plan struct {
+		UpgradeVersion string `json:"upgradeVersion"`
+	}
+	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
+		return fmt.Errorf("read annotation %s: %w", oam.AnnotationAddonPlan, err)
+	}
+	if plan.UpgradeVersion == "" || app.GetAnnotations()[oam.AnnotationAddonInstalledVersion] == plan.UpgradeVersion {
+		return nil
+	}
+	// A copy: the reconcile goes on with the Application it read.
+	updated := app.DeepCopy()
+	patch := client.MergeFrom(app)
+	updated.Annotations[oam.AnnotationAddonInstalledVersion] = plan.UpgradeVersion
+	return cli.Patch(ctx, updated, patch)
 }

@@ -177,3 +177,46 @@ template: output: {}
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "v1/definitions/xrd.cue sets crate or apiVersion; a crate's definitions take both from _crate.cue and the line")
 }
+
+func memberNames(c *Crate, line string) []string {
+	var out []string
+	for _, d := range c.Lines[line].Definitions {
+		out = append(out, d["metadata"].(map[string]interface{})["name"].(string))
+	}
+	return out
+}
+
+// The installer can leave a line's member out, never add one.
+func TestDecideNarrowsMembers(t *testing.T) {
+	fs := crossplaneFS("")
+	fs["v2/definitions/metrics.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: core.oam.dev/v1beta1\nkind: TraitDefinition\nmetadata:\n  name: metrics\n")}
+	parsed, err := ParseCrate(fs)
+	require.NoError(t, err)
+
+	decided, err := Decide(context.Background(), parsed, Install{Cluster: cluster(31), Definitions: map[string]bool{"v2/metrics": false, "v2/xrd": true}}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"xrd"}, memberNames(decided, "v2"))
+	assert.Len(t, parsed.Lines["v2"].Definitions, 2, "the parsed crate is left as it was")
+
+	_, err = Decide(context.Background(), parsed, Install{Cluster: cluster(31), Definitions: map[string]bool{"v2/usage": false}}, nil)
+	require.Error(t, err)
+	assert.Equal(t, "crate crossplane line v2 has no member usage; it has metrics, xrd", err.Error())
+
+	_, err = Decide(context.Background(), parsed, Install{Cluster: cluster(31), Definitions: map[string]bool{"metrics": false}}, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "a member is selected as <line>/<name>")
+}
+
+// */<name> selects that member in every line that has it.
+func TestDecideNarrowsAMemberInEveryLine(t *testing.T) {
+	parsed, err := ParseCrate(crossplaneFS(""))
+	require.NoError(t, err)
+	decided, err := Decide(context.Background(), parsed, Install{Cluster: cluster(31), Definitions: map[string]bool{"*/xrd": false}}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, memberNames(decided, "v1"))
+	assert.Empty(t, memberNames(decided, "v2"))
+
+	_, err = Decide(context.Background(), parsed, Install{Cluster: cluster(31), Definitions: map[string]bool{"*/usage": false}}, nil)
+	require.Error(t, err)
+	assert.Equal(t, "crate crossplane: no line has member usage", err.Error())
+}

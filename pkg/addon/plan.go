@@ -43,6 +43,9 @@ type Plan struct {
 	// expanded when that crate is fetched.
 	Definitions map[string]bool      `json:"definitions,omitempty"`
 	Crates      map[string]CratePlan `json:"crates,omitempty"`
+	// UpgradeVersion is the version the upgrade rules compared, which the
+	// next upgrade is checked from.
+	UpgradeVersion string `json:"upgradeVersion,omitempty"`
 }
 
 // PlannedRequirement is a requirement that applies. From is
@@ -328,4 +331,24 @@ func (s *shipped) shipsCrate(crateName string) bool {
 		}
 	}
 	return false
+}
+
+// CrateSelection is what the plan selects of one crate, as crate.Install
+// takes it: lines by apiVersion, members by <line>/<name>, or */<name>.
+func (p *Plan) CrateSelection(crateName string) (lines, members map[string]bool) {
+	if p == nil {
+		return nil, nil
+	}
+	if cp, ok := p.Crates[crateName]; ok && len(cp.Lines) > 0 {
+		lines = cp.Lines
+	}
+	for name, on := range p.Definitions {
+		if rest, ok := strings.CutPrefix(name, crateName+"/"); ok && strings.Count(rest, "/") == 1 {
+			if members == nil {
+				members = map[string]bool{}
+			}
+			members[rest] = on
+		}
+	}
+	return lines, members
 }

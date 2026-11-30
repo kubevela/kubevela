@@ -253,3 +253,16 @@ func TestPlanAddonExpandsALineGlob(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, plan.Definitions, "kserve/*/llm-inference-service", "an imported crate's glob is expanded when it is fetched")
 }
+
+func TestCrateSelection(t *testing.T) {
+	p := &Plan{
+		Crates:      map[string]CratePlan{"crossplane": {Lines: map[string]bool{"v1": false, "v2": true}}},
+		Definitions: map[string]bool{"crossplane/v2/metrics": false, "crossplane/*/usage": true, "kserve/v1/x": false, "issuer": true},
+	}
+	lines, members := p.CrateSelection("crossplane")
+	assert.Equal(t, map[string]bool{"v1": false, "v2": true}, lines)
+	assert.Equal(t, map[string]bool{"v2/metrics": false, "*/usage": true}, members)
+	lines, members = p.CrateSelection("cert-manager")
+	assert.Nil(t, lines)
+	assert.Nil(t, members)
+}
