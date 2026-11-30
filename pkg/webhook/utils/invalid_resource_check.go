@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 // ExtractResourceInfo extracts apiVersion and kind from CUE template without evaluation
@@ -237,6 +238,9 @@ func IsAddonDefinition(obj client.Object) bool {
 
 	// Fallback checks for edge cases where owner references might not be set yet
 	labels := obj.GetLabels()
+	if labels[oam.LabelAddonPending] != "" {
+		return true
+	}
 	if labels != nil {
 		// Check if this is managed by an addon application
 		appName, hasApp := labels["app.oam.dev/name"]

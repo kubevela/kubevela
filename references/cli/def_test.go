@@ -42,6 +42,7 @@ import (
 	common3 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	pkgdef "github.com/oam-dev/kubevela/pkg/definition"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
 	common2 "github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/pkg/utils/util"
@@ -715,4 +716,39 @@ func TestNewDefinitionGenDocCommand(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, string(expected), got.String())
+}
+
+// A definition an addon has yet to finish enabling is listed as pending,
+// with the addon it waits on or the reason it is still pending.
+func TestDefinitionListShowsPending(t *testing.T) {
+	c := initArgs()
+	cli, err := c.GetClient()
+	require.NoError(t, err)
+	for name, ann := range map[string]map[string]string{
+		"gateway-route": nil,
+		"xqueue":        {oam.AnnotationAddonPendingReason: "workload kind XQueue.example.io/v1 is not served"},
+	} {
+		require.NoError(t, cli.Create(context.Background(), &v1beta1.TraitDefinition{ObjectMeta: v1.ObjectMeta{
+			Name: name, Namespace: VelaTestNamespace, Annotations: ann,
+			Labels: map[string]string{oam.LabelAddonPending: "addon-envoy-gateway"},
+		}}))
+	}
+	require.NoError(t, cli.Create(context.Background(), &v1beta1.TraitDefinition{ObjectMeta: v1.ObjectMeta{Name: "scaler", Namespace: VelaTestNamespace}}))
+	require.NoError(t, cli.Create(context.Background(), &v1beta1.ComponentDefinition{ObjectMeta: v1.ObjectMeta{
+		Name: "xbucket", Namespace: VelaTestNamespace,
+		Annotations: map[string]string{oam.AnnotationAddonPendingReason: "workload kind XBucket.example.io/v1 is not served"},
+	}}))
+
+	cmd := NewDefinitionListCommand(c)
+	initCommand(cmd)
+	out := &bytes.Buffer{}
+	cmd.SetOut(out)
+	cmd.SetArgs([]string{"-n", VelaTestNamespace})
+	require.NoError(t, cmd.Execute())
+	require.Contains(t, out.String(), "PENDING")
+	require.Regexp(t, `gateway-route\s+TraitDefinition\s+\S+\s+envoy-gateway\s+waiting on addon envoy-gateway`, out.String())
+	require.Regexp(t, `xqueue\s+.*workload kind XQueue.example.io/v1 is not served`, out.String())
+	require.Regexp(t, `xbucket\s+ComponentDefinition.*workload kind XBucket.example.io/v1 is not served`, out.String(),
+		"one an addon's workflow applied is never pending, but says why it cannot render yet")
+	require.Regexp(t, `scaler\s+TraitDefinition\s+\S+\s*\n`, out.String())
 }

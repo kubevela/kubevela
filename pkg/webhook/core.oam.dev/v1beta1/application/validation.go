@@ -849,6 +849,7 @@ func (h *ValidatingHandler) ValidateCreate(ctx context.Context, app *v1beta1.App
 	if errs := ValidateCUEDepth(app); len(errs) > 0 {
 		return errs, nil
 	}
+	h = h.withCarriedDefinitions(app)
 	if errs := h.ValidateEarlierTrackers(ctx, app); len(errs) > 0 {
 		return errs, nil
 	}
@@ -885,6 +886,7 @@ func (h *ValidatingHandler) validateContent(ctx context.Context, app, oldApp *v1
 	errs, warnings := h.ValidateDefinitionRestrictions(ctx, app, oldApp)
 	errs = append(errs, h.ValidateSources(ctx, app)...)
 	errs = append(errs, h.ValidateAbstractTypes(ctx, app)...)
+	errs = append(errs, h.ValidatePendingDefinitions(ctx, app)...)
 	errs = append(errs, h.ValidateWorkflow(ctx, app)...)
 	errs = append(errs, h.ValidateComponentNames(ctx, app)...)
 	errs = append(errs, h.ValidateTraitConflicts(ctx, app)...)
@@ -914,6 +916,7 @@ func (h *ValidatingHandler) ValidateUpdate(ctx context.Context, newApp, oldApp *
 	if errs := ValidateCUEDepth(newApp); len(errs) > 0 {
 		return errs, nil
 	}
+	h = h.withCarriedDefinitions(newApp)
 	// A definition removed since is no rule that changed: the Application can no longer render,
 	// so its update is validated in full.
 	specUnchanged := apiequality.Semantic.DeepEqual(newApp.Spec, oldApp.Spec) && !h.usesMissingDefinition(ctx, newApp)

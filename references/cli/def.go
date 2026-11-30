@@ -62,6 +62,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/definition/gen_sdk"
 	"github.com/oam-dev/kubevela/pkg/definition/goloader"
 	"github.com/oam-dev/kubevela/pkg/definition/nsrestrict"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/utils"
 	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
@@ -1070,27 +1071,38 @@ func NewDefinitionListCommand(c common.Args) *cobra.Command {
 				}
 			}
 
-			// We only include SOURCE-ADDON if there is at least one definition from an addon
-			switch {
-			case showSourceAddon && showAbstractColumn:
-				table.AddRow("NAME", "TYPE", "NAMESPACE", "SOURCE-ADDON", "ABSTRACT", "DESCRIPTION")
-			case showSourceAddon:
-				table.AddRow("NAME", "TYPE", "NAMESPACE", "SOURCE-ADDON", "DESCRIPTION")
-			case showAbstractColumn:
-				table.AddRow("NAME", "TYPE", "NAMESPACE", "ABSTRACT", "DESCRIPTION")
-			default:
-				table.AddRow("NAME", "TYPE", "NAMESPACE", "DESCRIPTION")
+			// PENDING only when an addon has yet to finish enabling one, or one cannot render yet
+			showPending := false
+			for _, def := range definitions {
+				if def.GetLabels()[oam.LabelAddonPending] != "" || def.GetAnnotations()[oam.AnnotationAddonPendingReason] != "" {
+					showPending = true
+					break
+				}
 			}
+
+			// We only include SOURCE-ADDON if there is at least one definition from an addon
+			header := []interface{}{"NAME", "TYPE", "NAMESPACE"}
+			if showSourceAddon || showPending {
+				header = append(header, "SOURCE-ADDON")
+			}
+			if showAbstractColumn {
+				header = append(header, "ABSTRACT")
+			}
+			if showPending {
+				header = append(header, "PENDING")
+			}
+			table.AddRow(append(header, "DESCRIPTION")...)
 
 			for _, definition := range definitions {
 				desc := ""
 				if annotations := definition.GetAnnotations(); annotations != nil {
 					desc = annotations[pkgdef.DescriptionKey]
 				}
+				pendingOn := strings.TrimPrefix(definition.GetLabels()[oam.LabelAddonPending], "addon-")
 
 				row := []interface{}{definition.GetName(), definition.GetKind(), definition.GetNamespace()}
-				if showSourceAddon {
-					sourceAddon := ""
+				if showSourceAddon || showPending {
+					sourceAddon := pendingOn
 					if len(definition.GetOwnerReferences()) > 0 {
 						sourceAddon = strings.TrimPrefix(definition.GetOwnerReferences()[0].Name, "addon-")
 					}
@@ -1102,6 +1114,13 @@ func NewDefinitionListCommand(c common.Args) *cobra.Command {
 						abstract = "yes"
 					}
 					row = append(row, abstract)
+				}
+				if showPending {
+					pending := definition.GetAnnotations()[oam.AnnotationAddonPendingReason]
+					if pending == "" && pendingOn != "" {
+						pending = "waiting on addon " + pendingOn
+					}
+					row = append(row, pending)
 				}
 				table.AddRow(append(row, desc)...)
 			}

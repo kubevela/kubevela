@@ -87,8 +87,13 @@ func (a addonCueTemplateRender) formatContext() (string, error) {
 	// in case the user defined data has packages
 	contextFile.WriteString(a.addon.Parameters + "\n")
 
-	// add metadata of addon into context
-	contextInfo["metadata"] = a.addon.Meta
+	// add metadata of addon into context; metadata.cue is planned, not read by the template
+	meta := a.addon.Meta
+	meta.Conditions = nil
+	contextInfo["metadata"] = meta
+	if a.addon.Plan != nil && len(a.addon.Plan.APIs) > 0 {
+		contextInfo["system"] = map[string]interface{}{"apis": a.addon.Plan.APIs}
+	}
 	contextJSON, err := json.Marshal(contextInfo)
 	if err != nil {
 		return "", err

@@ -79,6 +79,17 @@ const (
 	// LabelAddonName indicates the name of the corresponding Addon
 	LabelAddonName = "addons.oam.dev/name"
 
+	// LabelAddonPending marks a definition an addon added that its workflow
+	// has not yet succeeded for. Its value is the addon Application, in
+	// vela-system, which alone may use the definition until the label is
+	// cleared.
+	LabelAddonPending = "addons.oam.dev/pending"
+
+	// AnnotationAddonPendingReason says why a definition an addon installed
+	// cannot render yet after the addon's workflow succeeded, such as a
+	// workload kind the cluster does not serve.
+	AnnotationAddonPendingReason = "addons.oam.dev/pending-reason"
+
 	// LabelAddonAuxiliaryName indicates the name of the auxiliary resource in addon app template
 	LabelAddonAuxiliaryName = "addons.oam.dev/auxiliary-name"
 

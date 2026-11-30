@@ -28,6 +28,7 @@ package condition
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -37,6 +38,7 @@ import (
 	"cuelang.org/go/cue/ast"
 	"cuelang.org/go/cue/ast/astutil"
 	"cuelang.org/go/cue/cuecontext"
+	cueerrors "cuelang.org/go/cue/errors"
 	"cuelang.org/go/cue/format"
 	"cuelang.org/go/cue/parser"
 	"cuelang.org/go/cue/token"
@@ -111,8 +113,40 @@ type Expression struct {
 	Where string
 	// Source is the expression as written.
 	Source string
+	// Reads is what the expression reads, so a form can place it.
+	Reads Reads
 	// params is the parameter schema, nil when the scope has none.
 	params *cue.Value
+}
+
+// Reads are the parameter paths and system.apis names an expression reads,
+// each once, sorted.
+type Reads struct {
+	Parameters [][]string `json:"parameters,omitempty"`
+	APIs       []string   `json:"apis,omitempty"`
+}
+
+func readsOf(n ast.Node) Reads {
+	var r Reads
+	seen := map[string]bool{}
+	walkRefs(n, func(*ast.Ident) {}, func(root string, path []string) {
+		key := root + "." + strings.Join(path, ".")
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		switch {
+		case root == RootParameter:
+			r.Parameters = append(r.Parameters, path)
+		case root == RootSystem && len(path) >= 2 && path[0] == "apis":
+			r.APIs = append(r.APIs, path[1])
+		}
+	})
+	sort.Slice(r.Parameters, func(i, j int) bool {
+		return strings.Join(r.Parameters[i], ".") < strings.Join(r.Parameters[j], ".")
+	})
+	sort.Strings(r.APIs)
+	return r
 }
 
 // ParseExpression parses src and checks what it reads against scope.
@@ -133,7 +167,7 @@ func newExpression(where string, expr ast.Expr, scope Scope) (*Expression, error
 	if _, err := checkReads(expr, scope, nil); err != nil {
 		return nil, fmt.Errorf("%s: %w", where, err)
 	}
-	return &Expression{Where: where, Source: string(src), params: scope.Parameters}, nil
+	return &Expression{Where: where, Source: string(src), Reads: readsOf(expr), params: scope.Parameters}, nil
 }
 
 // Eval evaluates the expression over the parameters and their schema
@@ -571,6 +605,39 @@ func declared(schema cue.Value, path []string) bool {
 	return true
 }
 
+// DescribeParameterError reads an error from validating parameters against
+// their schema as one clause per parameter, such as `parameter installWith:
+// conflicting values "vela" and "helm"`, leaving out CUE's disjunction
+// summaries.
+func DescribeParameterError(err error) string {
+	var order []string
+	msgs := map[string][]string{}
+	for _, e := range cueerrors.Errors(err) {
+		path := e.Path()
+		if len(path) > 0 && path[0] == RootParameter {
+			path = path[1:]
+		}
+		key := strings.Join(path, ".")
+		format, args := e.Msg()
+		msg := fmt.Sprintf(format, args...)
+		if strings.HasSuffix(msg, "errors in empty disjunction:") {
+			continue
+		}
+		if _, seen := msgs[key]; !seen {
+			order = append(order, key)
+		}
+		msgs[key] = append(msgs[key], msg)
+	}
+	if len(order) == 0 {
+		return "parameter: " + err.Error()
+	}
+	clauses := make([]string, 0, len(order))
+	for _, k := range order {
+		clauses = append(clauses, "parameter "+k+": "+strings.Join(msgs[k], "; "))
+	}
+	return strings.Join(clauses, ". ")
+}
+
 // withDefaults returns values over the schema's defaults: every field the
 // values or a default make concrete. A value the schema refuses is an error.
 func withDefaults(schema *cue.Value, values map[string]any) (map[string]any, error) {
@@ -582,7 +649,7 @@ func withDefaults(schema *cue.Value, values map[string]any) (map[string]any, err
 	}
 	u := schema.Unify(schema.Context().Encode(values))
 	if err := u.Validate(); err != nil {
-		return nil, fmt.Errorf("parameter: %w", err)
+		return nil, errors.New(DescribeParameterError(err))
 	}
 	out, _ := concrete(u).(map[string]any)
 	if out == nil {

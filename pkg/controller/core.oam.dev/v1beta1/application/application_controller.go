@@ -374,6 +374,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		if workflowInstance.Status.EndTime.IsZero() {
 			r.doWorkflowFinish(logCtx, app, handler, workflowState)
 		}
+		if err := releasePendingDefinitions(logCtx, r.Client, app); err != nil {
+			logCtx.Error(err, "cannot release the addon's pending definitions")
+		}
 	case workflowv1alpha1.WorkflowStateSkipped:
 		if err := applyPostDispatchTraits(); err != nil {
 			return r.endWithNegativeCondition(logCtx, app, condition.ReconcileError(err), common.ApplicationRunningWorkflow)

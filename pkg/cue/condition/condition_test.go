@@ -338,3 +338,11 @@ dependencies: [{name: "cert-manager"}]
 		"system": map[string]any{"apis": map[string]any{"gateway": map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway"}}},
 	}, doc.Static)
 }
+
+// A form places a scenario's hint under what its condition reads.
+func TestAnExpressionSaysWhatItReads(t *testing.T) {
+	e, err := ParseExpression("when", `parameter.llm && !system.apis.gateway && parameter.install.with == "flux" && parameter.llm`,
+		Scope{Roots: []string{RootParameter, RootSystem}, APIs: []string{"gateway"}})
+	require.NoError(t, err)
+	assert.Equal(t, Reads{Parameters: [][]string{{"install", "with"}, {"llm"}}, APIs: []string{"gateway"}}, e.Reads)
+}

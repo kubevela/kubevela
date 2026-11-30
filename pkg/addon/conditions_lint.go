@@ -1,0 +1,165 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package addon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/oam-dev/kubevela/pkg/cue/condition"
+)
+
+// LintSeverity says whether a lint finding fails the addon's checks.
+type LintSeverity string
+
+const (
+	// LintError fails addon checks and packaging.
+	LintError LintSeverity = "error"
+	// LintWarning is reported and passes.
+	LintWarning LintSeverity = "warning"
+)
+
+// LintFinding is one thing an addon author should fix or look at in
+// metadata.cue.
+type LintFinding struct {
+	Severity LintSeverity `json:"severity"`
+	Path     string       `json:"path"`
+	Message  string       `json:"message"`
+}
+
+// LintConditions checks what loading metadata.cue does not, because an
+// enable never needs it: every scenario has an example under which it holds,
+// and every scenario is named by an entry. An API the example leaves out is
+// taken as not served.
+func LintConditions(ctx context.Context, c *Conditions) []LintFinding {
+	if c == nil {
+		return nil
+	}
+	named := map[string]bool{}
+	for _, cond := range c.conditionals() {
+		for _, s := range cond.Scenarios {
+			named[s] = true
+		}
+	}
+	var out []LintFinding
+	for _, name := range sortedKeys(c.Scenarios) {
+		s := c.Scenarios[name]
+		path := "scenarios." + name
+		if f, ok := lintExample(ctx, c, s, path); ok {
+			out = append(out, f)
+		}
+		if s.Hidden && s.Label == "" {
+			out = append(out, LintFinding{Severity: LintWarning, Path: path + ".label",
+				Message: "a hidden scenario's label qualifies the entries it adds, e.g. \"if the cluster has no Gateway API\""})
+		}
+		if !named[name] {
+			out = append(out, LintFinding{Severity: LintWarning, Path: path, Message: "no entry names it; if only the template uses it, this is expected"})
+		}
+	}
+	return out
+}
+
+func lintExample(ctx context.Context, c *Conditions, s Scenario, path string) (LintFinding, bool) {
+	if s.Example == nil {
+		return LintFinding{Severity: LintError, Path: path, Message: "example is required: a parameter set under which the scenario holds"}, true
+	}
+	apis := map[string]bool{}
+	for n := range c.APIs {
+		apis[n] = false
+	}
+	for _, n := range sortedKeys(s.Example.APIs) {
+		if _, ok := c.APIs[n]; !ok {
+			return LintFinding{Severity: LintError, Path: path + ".example.apis." + n, Message: n + " is not declared in system.apis"}, true
+		}
+		apis[n] = s.Example.APIs[n]
+	}
+	if s.cond == nil {
+		return LintFinding{Severity: LintError, Path: path, Message: "the scenario was not parsed from " + MetadataCUEFileName}, true
+	}
+	holds, err := s.cond.Eval(ctx, condition.Inputs{Parameter: s.Example.Parameter, APIs: apis})
+	if err != nil {
+		var ce *condition.Error
+		msg := err.Error()
+		if errors.As(err, &ce) {
+			msg = ce.Err.Error()
+		}
+		return LintFinding{Severity: LintError, Path: path + ".example", Message: msg}, true
+	}
+	if !holds {
+		return LintFinding{Severity: LintError, Path: path + ".example", Message: "the scenario does not hold under its example"}, true
+	}
+	return LintFinding{}, false
+}
+
+// conditionals are every entry's scenario reference, in file order.
+func (c *Conditions) conditionals() []Conditional {
+	var out []Conditional
+	for _, d := range c.Dependencies {
+		out = append(out, d.Conditional)
+	}
+	for _, r := range c.Requirements {
+		out = append(out, r.Conditional)
+	}
+	for _, d := range c.Definitions {
+		out = append(out, d.Conditional)
+	}
+	for _, name := range sortedKeys(c.Crates) {
+		for _, l := range c.Crates[name].Lines {
+			out = append(out, l.Conditional)
+		}
+	}
+	return out
+}
+
+// LintAddon lints an addon's metadata.cue against the addon it describes:
+// its scenarios, as LintConditions does, and its definitions entries.
+func LintAddon(ctx context.Context, pkg *InstallPackage) ([]LintFinding, error) {
+	c := pkg.Conditions
+	if c == nil {
+		return nil, nil
+	}
+	out := LintConditions(ctx, c)
+	if len(c.Definitions) == 0 {
+		return out, nil
+	}
+	s, err := shippedDefinitions(pkg)
+	if err != nil {
+		return nil, err
+	}
+	named := map[string]bool{}
+	for _, d := range c.Definitions {
+		named[d.Name] = true
+	}
+	for _, d := range c.Definitions {
+		parts := strings.Split(d.Name, "/")
+		if len(parts) != 3 || parts[1] == "*" {
+			continue
+		}
+		for _, other := range sortedKeys(s.names) {
+			p := strings.Split(other, "/")
+			if len(p) != 3 || p[0] != parts[0] || p[2] != parts[2] || other == d.Name || named[other] {
+				continue
+			}
+			out = append(out, LintFinding{Severity: LintWarning, Path: d.Path, Message: fmt.Sprintf(
+				"%s has no entry, so it is always installed, while %s is not; give it an entry, or name %s/*/%s",
+				other, d.Name, parts[0], parts[2])})
+		}
+	}
+	return out, nil
+}

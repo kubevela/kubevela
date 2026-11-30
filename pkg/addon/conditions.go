@@ -1,0 +1,701 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package addon
+
+import (
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+
+	"cuelang.org/go/cue"
+	"cuelang.org/go/cue/ast"
+	"cuelang.org/go/cue/cuecontext"
+	"cuelang.org/go/cue/format"
+	"cuelang.org/go/cue/parser"
+	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/oam-dev/kubevela/pkg/cue/condition"
+)
+
+// MetadataCUEFileName is the optional file beside metadata.yaml that names
+// an addon's scenarios and what each one installs or requires.
+const MetadataCUEFileName = "metadata.cue"
+
+// maxMetadataCUESize bounds metadata.cue, which is parsed for every listing.
+const maxMetadataCUESize = 64 << 10
+
+// Conditions are an addon's metadata.cue: its scenarios, and the entries that
+// apply only in some of them.
+type Conditions struct {
+	// Scenarios are named conditions over the parameters and system.apis.
+	Scenarios map[string]Scenario `json:"scenarios,omitempty"`
+	// APIs are the system.apis declarations a scenario may read.
+	APIs         map[string]APIRef          `json:"apis,omitempty"`
+	Dependencies []ConditionalDependency    `json:"dependencies,omitempty"`
+	Requirements []ConditionalRequirement   `json:"requirements,omitempty"`
+	Definitions  []ConditionalDefinition    `json:"definitions,omitempty"`
+	Crates       map[string]CrateConditions `json:"crates,omitempty"`
+}
+
+// Scenario is one way the addon can be enabled, such as "installed with
+// Flux". When is its condition as written.
+type Scenario struct {
+	Label       string `json:"label,omitempty"`
+	Description string `json:"description,omitempty"`
+	When        string `json:"when"`
+	// Hidden scenarios combine others or read the cluster; docs and forms
+	// list their entries under the scenarios they read, not on their own.
+	Hidden  bool             `json:"hidden,omitempty"`
+	Example *ScenarioExample `json:"example,omitempty"`
+	// Reads is what When reads, so a form can place the scenario under the
+	// parameters it depends on.
+	Reads condition.Reads `json:"reads"`
+
+	cond *condition.Expression
+}
+
+// ScenarioExample is a parameter set, and system.apis results, under which
+// the scenario holds. Lint checks it; nothing installs from it.
+type ScenarioExample struct {
+	Parameter map[string]any  `json:"parameter,omitempty"`
+	APIs      map[string]bool `json:"apis,omitempty"`
+}
+
+// APIRef names an API kind whose being served a scenario may read.
+type APIRef struct {
+	Group string `json:"group"`
+	Kind  string `json:"kind"`
+}
+
+// Conditional is what every entry carries: where it was written and the
+// scenarios it applies in. No scenarios means it always applies.
+type Conditional struct {
+	Path      string   `json:"path"`
+	Scenarios []string `json:"scenarios,omitempty"`
+}
+
+// ConditionalDependency is a dependencies entry.
+type ConditionalDependency struct {
+	Dependency  `json:",inline"`
+	Conditional `json:",inline"`
+}
+
+// ConditionalRequirement is a system.conditional entry: a KubeVela or
+// Kubernetes version range, or a declared API that must be served.
+type ConditionalRequirement struct {
+	Vela        string `json:"vela,omitempty"`
+	Kubernetes  string `json:"kubernetes,omitempty"`
+	API         string `json:"api,omitempty"`
+	Conditional `json:",inline"`
+}
+
+// ConditionalDefinition is a definitions entry. Its name is a definition's
+// object name, or a crate member's crate/line/name, where the line may be
+// * for that member in every line of the crate that has it.
+type ConditionalDefinition struct {
+	Name        string `json:"name"`
+	Conditional `json:",inline"`
+}
+
+// ConditionalLine selects a crate's API line.
+type ConditionalLine struct {
+	APIVersion  string `json:"apiVersion"`
+	Conditional `json:",inline"`
+}
+
+// CrateConditions narrow one crate's lines.
+type CrateConditions struct {
+	Lines []ConditionalLine `json:"lines,omitempty"`
+}
+
+// metadataYAMLFields are what only metadata.yaml may set, because it is all
+// an older KubeVela reads.
+var metadataYAMLFields = map[string]bool{
+	"name": true, "version": true, "description": true, "icon": true, "url": true, "tags": true,
+	"uxPlugins": true, "deployTo": true, "needNamespace": true, "invisible": true, "annotations": true,
+}
+
+type failFunc func(format string, args ...any) error
+
+// ParseConditions reads metadata.cue without evaluating anything. Only a
+// scenario's when is an expression; it may read parameter, checked against
+// parameterSrc (the addon's parameter file), and the system.apis the file
+// declares. Everything else is static data.
+func ParseConditions(addonName, src, parameterSrc string) (*Conditions, error) {
+	fail := func(format string, args ...any) error {
+		return fmt.Errorf("addon %s: %s: %s", addonName, MetadataCUEFileName, fmt.Sprintf(format, args...))
+	}
+	if len(src) > maxMetadataCUESize {
+		return nil, fmt.Errorf("addon %s: %s is larger than %d bytes", addonName, MetadataCUEFileName, maxMetadataCUESize)
+	}
+	f, err := parser.ParseFile(MetadataCUEFileName, src)
+	if err != nil {
+		return nil, fmt.Errorf("addon %s: %w", addonName, err)
+	}
+	if len(f.Imports) > 0 {
+		return nil, fail("imports are not allowed")
+	}
+	if p := findIf(f.Decls, ""); p != "" {
+		return nil, fail("%s: conditions are written as scenarios; name one with scenario", p)
+	}
+	whens := takeWhens(f)
+	static, err := format.Node(f)
+	if err != nil {
+		return nil, fail("%v", err)
+	}
+	data := map[string]any{}
+	v := cuecontext.New().CompileBytes(static)
+	if err := v.Decode(&data); err != nil {
+		return nil, fail("only scenarios.<name>.when may be an expression: %v", err)
+	}
+	if err := checkBlocks(data, fail); err != nil {
+		return nil, err
+	}
+
+	c := &Conditions{}
+	if c.APIs, err = readAPIs(data, fail); err != nil {
+		return nil, err
+	}
+	schema, err := parameterSchema(parameterSrc)
+	if err != nil {
+		return nil, fail("parameter.cue: %v", err)
+	}
+	scope := condition.Scope{
+		Roots:      []string{condition.RootParameter, condition.RootSystem},
+		Parameters: &schema,
+		APIs:       sortedKeys(c.APIs),
+	}
+	if c.Scenarios, err = readScenarios(addonName, data, whens, scope, fail); err != nil {
+		return nil, err
+	}
+	if err := c.readEntries(data, fail); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// findIf returns the path of the first field named if, which scenarios
+// replace, or "".
+func findIf(decls []ast.Decl, prefix string) string {
+	for _, d := range decls {
+		fd, ok := d.(*ast.Field)
+		if !ok {
+			continue
+		}
+		path := joinPath(prefix, labelOf(fd.Label))
+		if labelOf(fd.Label) == "if" {
+			return path
+		}
+		if p := findIfIn(fd.Value, path); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+func findIfIn(v ast.Expr, path string) string {
+	switch x := v.(type) {
+	case *ast.StructLit:
+		return findIf(x.Elts, path)
+	case *ast.ListLit:
+		for i, el := range x.Elts {
+			if p := findIfIn(el, fmt.Sprintf("%s[%d]", path, i)); p != "" {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+// takeWhens removes every scenarios.<name>.when from f and returns each as
+// the expression it was written as, so what is left is static.
+func takeWhens(f *ast.File) map[string]ast.Expr {
+	whens := map[string]ast.Expr{}
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.Field)
+		if !ok || labelOf(fd.Label) != "scenarios" {
+			continue
+		}
+		st, ok := fd.Value.(*ast.StructLit)
+		if !ok {
+			continue
+		}
+		for _, sd := range st.Elts {
+			sf, ok := sd.(*ast.Field)
+			if !ok {
+				continue
+			}
+			body, ok := sf.Value.(*ast.StructLit)
+			if !ok {
+				continue
+			}
+			var kept []ast.Decl
+			for _, el := range body.Elts {
+				if wf, ok := el.(*ast.Field); ok && labelOf(wf.Label) == "when" {
+					whens[labelOf(sf.Label)] = wf.Value
+					continue
+				}
+				kept = append(kept, el)
+			}
+			body.Elts = kept
+		}
+	}
+	return whens
+}
+
+// checkBlocks refuses anything at the top of the file, or under system, that
+// metadata.cue does not hold.
+func checkBlocks(data map[string]any, fail failFunc) error {
+	for _, k := range sortedKeys(data) {
+		switch {
+		case metadataYAMLFields[k]:
+			return fail("%s belongs in metadata.yaml", k)
+		case k == "system":
+			sys, ok := data[k].(map[string]any)
+			if !ok {
+				return fail("system must be a struct")
+			}
+			for _, sk := range sortedKeys(sys) {
+				switch sk {
+				case "apis", "conditional":
+				case "vela", "kubernetes":
+					return fail("system.%s belongs in metadata.yaml; a requirement for some scenarios goes in system.conditional", sk)
+				default:
+					return fail("system.%s is not a metadata.cue field", sk)
+				}
+			}
+		case k == "scenarios" || k == "dependencies" || k == "definitions" || k == "crates":
+		default:
+			return fail("%s is not a metadata.cue field", k)
+		}
+	}
+	return nil
+}
+
+func readAPIs(data map[string]any, fail failFunc) (map[string]APIRef, error) {
+	sys, _ := data["system"].(map[string]any)
+	raw, _ := sys["apis"].(map[string]any)
+	apis := map[string]APIRef{}
+	for _, name := range sortedKeys(raw) {
+		m, _ := raw[name].(map[string]any)
+		group, _ := m["group"].(string)
+		kind, _ := m["kind"].(string)
+		for k := range m {
+			if k != "group" && k != "kind" {
+				kind = ""
+			}
+		}
+		if kind == "" {
+			return nil, fail("system.apis.%s must be {group, kind}; group is empty for the core API", name)
+		}
+		apis[name] = APIRef{Group: group, Kind: kind}
+	}
+	return apis, nil
+}
+
+func readScenarios(addonName string, data map[string]any, whens map[string]ast.Expr, scope condition.Scope, fail failFunc) (map[string]Scenario, error) {
+	raw, _ := data["scenarios"].(map[string]any)
+	out := map[string]Scenario{}
+	for _, name := range sortedKeys(raw) {
+		path := "scenarios." + name
+		if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
+			return nil, fail("%s: a scenario name must be a DNS label: %s", path, strings.Join(errs, "; "))
+		}
+		m, ok := raw[name].(map[string]any)
+		if !ok {
+			return nil, fail("%s must be a struct", path)
+		}
+		var s Scenario
+		for _, k := range sortedKeys(m) {
+			var ok bool
+			switch k {
+			case "label":
+				s.Label, ok = m[k].(string)
+			case "description":
+				s.Description, ok = m[k].(string)
+			case "hidden":
+				s.Hidden, ok = m[k].(bool)
+			case "example":
+				var err error
+				if s.Example, err = readExample(m[k], path, fail); err != nil {
+					return nil, err
+				}
+				ok = true
+			default:
+				return nil, fail("%s: unknown field %q", path, k)
+			}
+			if !ok {
+				return nil, fail("%s.%s has the wrong type", path, k)
+			}
+		}
+		w, ok := whens[name]
+		if !ok {
+			return nil, fail("%s: when is required", path)
+		}
+		src, err := format.Node(w)
+		if err != nil {
+			return nil, fail("%s.when: %v", path, err)
+		}
+		if s.cond, err = condition.ParseExpression(MetadataCUEFileName+": "+path+".when", string(src), scope); err != nil {
+			return nil, fmt.Errorf("addon %s: %w", addonName, err)
+		}
+		s.When = s.cond.Source
+		s.Reads = s.cond.Reads
+		out[name] = s
+	}
+	return out, nil
+}
+
+func readExample(v any, path string, fail failFunc) (*ScenarioExample, error) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, fail("%s.example must be a struct", path)
+	}
+	ex := &ScenarioExample{}
+	for _, k := range sortedKeys(m) {
+		switch k {
+		case "parameter":
+			p, ok := m[k].(map[string]any)
+			if !ok {
+				return nil, fail("%s.example.parameter must be a struct", path)
+			}
+			ex.Parameter = p
+		case "apis":
+			a, ok := m[k].(map[string]any)
+			if !ok {
+				return nil, fail("%s.example.apis must be a struct of bools", path)
+			}
+			ex.APIs = map[string]bool{}
+			for n, b := range a {
+				if ex.APIs[n], ok = b.(bool); !ok {
+					return nil, fail("%s.example.apis.%s must be a bool", path, n)
+				}
+			}
+		default:
+			return nil, fail("%s.example: unknown field %q", path, k)
+		}
+	}
+	return ex, nil
+}
+
+func (c *Conditions) readEntries(data map[string]any, fail failFunc) error {
+	each := func(block string, v any, fn func(path string, fields map[string]string, cond Conditional) error, allowed ...string) error {
+		if v == nil {
+			return nil
+		}
+		list, ok := v.([]any)
+		if !ok {
+			return fail("%s must be a list", block)
+		}
+		for i, el := range list {
+			path := fmt.Sprintf("%s[%d]", block, i)
+			m, ok := el.(map[string]any)
+			if !ok {
+				return fail("%s must be a struct", path)
+			}
+			fields, cond, err := c.readEntry(path, m, allowed, fail)
+			if err != nil {
+				return err
+			}
+			if err := fn(path, fields, cond); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	if err := each("dependencies", data["dependencies"], func(path string, f map[string]string, cond Conditional) error {
+		if f["name"] == "" {
+			return fail("%s: name is required", path)
+		}
+		c.Dependencies = append(c.Dependencies, ConditionalDependency{Dependency: Dependency{Name: f["name"], Version: f["version"]}, Conditional: cond})
+		return nil
+	}, "name", "version"); err != nil {
+		return err
+	}
+	sys, _ := data["system"].(map[string]any)
+	if err := each("system.conditional", sys["conditional"], func(path string, f map[string]string, cond Conditional) error {
+		if f["vela"] == "" && f["kubernetes"] == "" && f["api"] == "" {
+			return fail("%s: set one of vela, kubernetes or api", path)
+		}
+		if a := f["api"]; a != "" {
+			if _, ok := c.APIs[a]; !ok {
+				return fail("%s: api %q is not declared in system.apis", path, a)
+			}
+		}
+		c.Requirements = append(c.Requirements, ConditionalRequirement{Vela: f["vela"], Kubernetes: f["kubernetes"], API: f["api"], Conditional: cond})
+		return nil
+	}, "vela", "kubernetes", "api"); err != nil {
+		return err
+	}
+	if err := each("definitions", data["definitions"], func(path string, f map[string]string, cond Conditional) error {
+		if f["name"] == "" {
+			return fail("%s: name is required", path)
+		}
+		if err := checkDefinitionName(f["name"]); err != nil {
+			return fail("%s: %v", path, err)
+		}
+		c.Definitions = append(c.Definitions, ConditionalDefinition{Name: f["name"], Conditional: cond})
+		return nil
+	}, "name"); err != nil {
+		return err
+	}
+	if err := checkDefinitionOverlap(c.Definitions); err != nil {
+		return fail("%v", err)
+	}
+
+	crates, ok := data["crates"].(map[string]any)
+	if data["crates"] != nil && !ok {
+		return fail("crates must be a struct of crate names")
+	}
+	for _, name := range sortedKeys(crates) {
+		body, ok := crates[name].(map[string]any)
+		if !ok {
+			return fail("crates.%s must be a struct", name)
+		}
+		var cc CrateConditions
+		for _, k := range sortedKeys(body) {
+			block := "crates." + name + "." + k
+			var err error
+			switch k {
+			case "lines":
+				err = each(block, body[k], func(path string, f map[string]string, cond Conditional) error {
+					if f["apiVersion"] == "" {
+						return fail("%s: apiVersion is required", path)
+					}
+					cc.Lines = append(cc.Lines, ConditionalLine{APIVersion: f["apiVersion"], Conditional: cond})
+					return nil
+				}, "apiVersion")
+			case "definitions":
+				err = fail("%s is not a metadata.cue field; name a crate's members in definitions, as %s/<line>/<name>, or %s/*/<name> for every line", block, name, name)
+			default:
+				err = fail("%s is not a metadata.cue field; a crate takes lines", block)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if c.Crates == nil {
+			c.Crates = map[string]CrateConditions{}
+		}
+		c.Crates[name] = cc
+	}
+	return nil
+}
+
+// readEntry checks an entry's fields and reads its scenario reference, a
+// name or a list of names, any of which makes it apply.
+func (c *Conditions) readEntry(path string, m map[string]any, allowed []string, fail failFunc) (map[string]string, Conditional, error) {
+	cond := Conditional{Path: path}
+	fields := map[string]string{}
+	ok := map[string]bool{}
+	for _, a := range allowed {
+		ok[a] = true
+	}
+	for _, k := range sortedKeys(m) {
+		if k == "scenario" {
+			switch s := m[k].(type) {
+			case string:
+				cond.Scenarios = []string{s}
+			case []any:
+				for _, e := range s {
+					n, isStr := e.(string)
+					if !isStr {
+						return nil, cond, fail("%s: scenario must be a name or a list of names", path)
+					}
+					cond.Scenarios = append(cond.Scenarios, n)
+				}
+			default:
+				return nil, cond, fail("%s: scenario must be a name or a list of names", path)
+			}
+			continue
+		}
+		if !ok[k] {
+			return nil, cond, fail("%s: unknown field %q", path, k)
+		}
+		s, isStr := m[k].(string)
+		if !isStr {
+			return nil, cond, fail("%s: %s must be a string", path, k)
+		}
+		fields[k] = s
+	}
+	for _, n := range cond.Scenarios {
+		if _, declared := c.Scenarios[n]; !declared {
+			return nil, cond, fail("%s: scenario %q is not declared; declared: %s", path, n, namesOrNone(sortedKeys(c.Scenarios)))
+		}
+	}
+	return fields, cond, nil
+}
+
+func labelOf(l ast.Label) string {
+	switch x := l.(type) {
+	case *ast.Ident:
+		return x.Name
+	case *ast.BasicLit:
+		if s, err := strconv.Unquote(x.Value); err == nil {
+			return s
+		}
+		return x.Value
+	}
+	return ""
+}
+
+func joinPath(prefix, label string) string {
+	if prefix == "" {
+		return label
+	}
+	return prefix + "." + label
+}
+
+func namesOrNone(names []string) string {
+	if len(names) == 0 {
+		return "none"
+	}
+	return strings.Join(names, ", ")
+}
+
+// parameterSchema is the parameter struct parameter.cue declares, or a
+// closed empty struct when the addon has none.
+func parameterSchema(src string) (cue.Value, error) {
+	ctx := cuecontext.New()
+	if strings.TrimSpace(src) == "" {
+		return ctx.CompileString("close({})"), nil
+	}
+	v := ctx.CompileString(src)
+	if v.Err() != nil {
+		return cue.Value{}, v.Err()
+	}
+	p := v.LookupPath(cue.ParsePath("parameter"))
+	if !p.Exists() {
+		return ctx.CompileString("close({})"), nil
+	}
+	return p, nil
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// readConditions parses metadata.cue, when the addon has one, against its
+// parameters. The parameter files are read here when the listing skipped
+// them, without adding them to the listing.
+func readConditions(a *UIData, r AsyncReader, items map[string][]Item) error {
+	files := items[MetadataCUEFileName]
+	if len(files) == 0 {
+		return nil
+	}
+	src, err := r.ReadFile(r.RelativePath(files[0]))
+	if err != nil {
+		return fmt.Errorf("fail to read addon %s file %s: %w", a.Name, MetadataCUEFileName, err)
+	}
+	params, err := parameterSource(a, r, items)
+	if err != nil {
+		return err
+	}
+	c, err := ParseConditions(a.Name, src, params)
+	if err != nil {
+		return err
+	}
+	a.Conditions = c
+	return nil
+}
+
+// parameterSource is the parameter file the addon renders with: the global
+// parameter file when it has one, as the render prefers it.
+func parameterSource(a *UIData, r AsyncReader, items map[string][]Item) (string, error) {
+	if a.GlobalParameters != "" {
+		return a.GlobalParameters, nil
+	}
+	for _, name := range []string{GlobalParameterFileName, ParameterFileName} {
+		if len(items[name]) == 0 {
+			continue
+		}
+		src, err := r.ReadFile(r.RelativePath(items[name][0]))
+		if err != nil {
+			return "", fmt.Errorf("fail to read addon %s file %s: %w", a.Name, name, err)
+		}
+		return src, nil
+	}
+	return a.Parameters, nil
+}
+
+// checkDefinitionName accepts an object name, crate/line/name, or
+// crate/*/name; * stands only for a whole line.
+func checkDefinitionName(name string) error {
+	if !strings.Contains(name, "/") {
+		if strings.Contains(name, "*") {
+			return fmt.Errorf("name %s: * stands only for a crate member's line, as crate/*/name", name)
+		}
+		return nil
+	}
+	parts := strings.Split(name, "/")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return fmt.Errorf("name %s: a crate member is named crate/line/name", name)
+	}
+	if strings.Contains(parts[0], "*") || strings.Contains(parts[2], "*") || (parts[1] != "*" && strings.Contains(parts[1], "*")) {
+		return fmt.Errorf("name %s: * stands only for a whole line, as %s/*/%s", name, strings.ReplaceAll(parts[0], "*", "<crate>"), strings.ReplaceAll(parts[2], "*", "<name>"))
+	}
+	return nil
+}
+
+// checkDefinitionOverlap refuses two entries that could select the same
+// definition, so no entry takes precedence over another: the same name
+// twice, or crate/*/name beside that member named in any line.
+func checkDefinitionOverlap(defs []ConditionalDefinition) error {
+	exact := map[string]string{}
+	globs := map[string]string{}
+	members := map[string][]string{}
+	for _, d := range defs {
+		if earlier, ok := exact[d.Name]; ok {
+			return overlap(earlier, d)
+		}
+		exact[d.Name] = d.Path
+		parts := strings.Split(d.Name, "/")
+		if len(parts) != 3 {
+			continue
+		}
+		member := parts[0] + "/" + parts[2]
+		if parts[1] == "*" {
+			for _, p := range members[member] {
+				return overlap(p, d)
+			}
+			globs[member] = d.Path
+		} else if earlier, ok := globs[member]; ok {
+			return overlap(earlier, d)
+		}
+		members[member] = append(members[member], d.Path)
+	}
+	return nil
+}
+
+func overlap(earlier string, d ConditionalDefinition) error {
+	return fmt.Errorf("%s and %s can both select %s; give each definition one entry, with every scenario it needs", earlier, d.Path, describeOverlap(d.Name))
+}
+
+func describeOverlap(name string) string {
+	parts := strings.Split(name, "/")
+	if len(parts) != 3 || parts[1] != "*" {
+		return name
+	}
+	return "member " + parts[2] + " of crate " + parts[0]
+}
