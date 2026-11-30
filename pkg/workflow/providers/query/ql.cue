@@ -17,6 +17,7 @@
 	}
 
 	$returns: {
+		err?: string
 		list?: [...{
 			cluster:   string
 			component: string
@@ -46,6 +47,7 @@
 	}
 
 	$returns: {
+		err?: string
 		list?: [...{
 			name:             string
 			namespace?:       string
@@ -87,6 +89,7 @@
 		}
 	}
 	$returns: {
+		err?: string
 		list: [...{...}]
 	}
 	...
@@ -110,6 +113,7 @@
 		}
 	}
 	$returns: {
+		err?: string
 		list: [...{...}]
 	}
 	...
@@ -124,6 +128,7 @@
 		cluster: string
 	}
 	$returns: {
+		err?: string
 		list: [...{...}]
 	}
 	...
