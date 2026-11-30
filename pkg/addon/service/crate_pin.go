@@ -262,14 +262,22 @@ func workflowInputs(spec map[string]interface{}) *v1beta1.Application {
 
 // applyAddedComponents returns the addon's own steps with an apply-component
 // step for each component in before ahead of them and each in after behind
-// them, named apart from the addon's steps. In a DAG the addon's steps depend
-// on the steps for before, and the steps for after on every other step.
+// them, named apart from the addon's steps and their sub-steps, which share
+// one namespace. In a DAG the addon's steps depend on the steps for before,
+// and the steps for after on every other step.
 func applyAddedComponents(steps []interface{}, before, after []string, dag bool) []interface{} {
 	used := map[string]bool{}
 	for _, raw := range steps {
 		if s, ok := raw.(map[string]interface{}); ok {
 			name, _ := s["name"].(string)
 			used[name] = true
+			subSteps, _ := s["subSteps"].([]interface{})
+			for _, rawSub := range subSteps {
+				if sub, ok := rawSub.(map[string]interface{}); ok {
+					subName, _ := sub["name"].(string)
+					used[subName] = true
+				}
+			}
 		}
 	}
 	out := make([]interface{}, 0, len(before)+len(steps)+len(after))
