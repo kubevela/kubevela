@@ -40,7 +40,7 @@ require (
 	github.com/imdario/mergo v0.3.16
 	github.com/jeremywohl/flatten/v2 v2.0.0-20211013061545-07e4a09fb8e4
 	github.com/kubevela/pkg v1.11.1-0.20261126171820-6b8007f3ec60
-	github.com/kubevela/workflow v0.8.0-alpha.3
+	github.com/kubevela/workflow v0.8.0-alpha.1.0.20261201111329-0800eb52324f
 	github.com/kyokomi/emoji v2.2.4+incompatible
 	github.com/magiconair/properties v1.8.7
 	github.com/mattn/go-runewidth v0.0.15
