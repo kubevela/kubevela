@@ -103,11 +103,11 @@ func TestReaderFSReportsReadFailuresAndEmptyCrates(t *testing.T) {
 	assert.Contains(t, err.Error(), `crate "s3" is empty`)
 }
 
-func TestSourceFSNeedsAnOCISource(t *testing.T) {
+func TestSourceFSNeedsAnOCIOrGitSource(t *testing.T) {
 	s := NewService(fakeStore{})
-	_, err := s.sourceFS(context.Background(), &component.Registry{Name: "gh", Git: &component.GitAddonSource{URL: "https://github.com/o/r"}}, "s3", "")
+	_, err := s.sourceFS(context.Background(), &component.Registry{Name: "lab", Gitlab: &component.GitlabAddonSource{URL: "https://gitlab.com", Repo: "o/r"}}, "", "s3", "")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `registry "gh" has no supported crate source`)
+	assert.Contains(t, err.Error(), `registry "lab" has no supported crate source`)
 }
 
 func TestPullCrateChartWrapsTheTransportError(t *testing.T) {
@@ -178,5 +178,11 @@ func TestCrateCacheKeyTellsSourcesAndCredentialsApart(t *testing.T) {
 	assert.NotEqual(t, k1, crateCacheKey(&ecr, "s3", "1.1.0"))
 	assert.NotEqual(t, k1, crateCacheKey(&ecr, "gcs", "1.0.0"))
 	assert.NotContains(t, k1, "t1", "the secret itself never reaches the key")
-	assert.Contains(t, crateCacheKey(&git, "s3", ""), "|unknown|", "a source the fetcher cannot read is keyed as such")
+	gitToken := component.Registry{Name: "gh", Git: &component.GitAddonSource{URL: "https://github.com/o/r", Token: "t1"}}
+	gitPath := component.Registry{Name: "gh", Git: &component.GitAddonSource{URL: "https://github.com/o/r", Path: "crates"}}
+	assert.Contains(t, crateCacheKey(&git, "s3", ""), "|git|https://github.com/o/r|")
+	assert.NotEqual(t, crateCacheKey(&git, "s3", "1.0.0"), crateCacheKey(&gitToken, "s3", "1.0.0"))
+	assert.NotEqual(t, crateCacheKey(&git, "s3", "1.0.0"), crateCacheKey(&gitPath, "s3", "1.0.0"))
+	lab := component.Registry{Name: "lab", Gitlab: &component.GitlabAddonSource{URL: "https://gitlab.com", Repo: "o/r"}}
+	assert.Contains(t, crateCacheKey(&lab, "s3", ""), "|unknown|", "a source the fetcher cannot read is keyed as such")
 }

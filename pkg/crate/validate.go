@@ -96,9 +96,8 @@ func validateLines(lines map[string]Line) error {
 	return nil
 }
 
-// ValidateSource rejects a module source without a valid name or an exact
-// semver version, naming where it was read from. A range is refused: the
-// crate version locks what it installs.
+// ValidateSource rejects a source without a valid name, or whose version is
+// neither an exact semver version nor a range, naming where it was read from.
 func ValidateSource(src Source, path string) error {
 	if src.Name == "" {
 		return fmt.Errorf("source.name in %s must not be empty", path)
@@ -107,10 +106,7 @@ func ValidateSource(src Source, path string) error {
 		return fmt.Errorf("source.name %q in %s is invalid: %s", src.Name, path, strings.Join(errs, "; "))
 	}
 	if src.Version == "" {
-		return fmt.Errorf("source.version in %s must not be empty; a module is named at an exact version", path)
+		return fmt.Errorf("source.version in %s must not be empty; a module is named at an exact version or a range", path)
 	}
-	if err := validateCrateVersion(src.Version, path+" source"); err != nil {
-		return fmt.Errorf("%w; a module is named at an exact version", err)
-	}
-	return nil
+	return naming.CheckVersion(src.Version, path+" source")
 }

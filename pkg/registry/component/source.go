@@ -55,6 +55,10 @@ type GitAddonSource struct {
 	Path           string `json:"path,omitempty"`
 	Token          string `json:"token,omitempty"`
 	TokenSecretRef string `json:"tokenSecretRef,omitempty"`
+	// TagFormat is how a git crate registry tags a package version:
+	// GitTagNameVersion (the default when empty) or GitTagVersion. Addon
+	// registries do not read it.
+	TagFormat string `json:"tagFormat,omitempty"`
 }
 
 // GetToken returns the token of the source
@@ -88,6 +92,7 @@ func (g *GitAddonSource) SafeCopy() *GitAddonSource {
 		URL:            g.URL,
 		Path:           g.Path,
 		TokenSecretRef: g.TokenSecretRef,
+		TagFormat:      g.TagFormat,
 	}
 }
 

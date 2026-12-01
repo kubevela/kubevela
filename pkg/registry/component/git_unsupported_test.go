@@ -43,7 +43,7 @@ func TestGitFamilySource(t *testing.T) {
 
 func TestGitSourceUnsupportedWording(t *testing.T) {
 	detail := GitSourceUnsupportedDetail("gitee", CrateGitRemedy)
-	assert.Equal(t, "is a gitee source, and git registries are not supported for addon and crate components; use an OCI registry", detail)
+	assert.Equal(t, `is a gitee source, which this component cannot read; use an OCI registry, or add the repository with "vela crate registry add <name> --git <url>"`, detail)
 
 	err := GitSourceUnsupportedError("team-addons", "git", AddonGitRemedy)
 	assert.ErrorIs(t, err, ErrGitSourceUnsupported, "callers classify the refusal with errors.Is")

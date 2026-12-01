@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -35,6 +36,7 @@ import (
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/cue/condition"
 	"github.com/oam-dev/kubevela/pkg/definition"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -248,11 +250,17 @@ func readSource(fsys fs.FS, p string) (*Source, error) {
 		case "registry":
 			into = &src.Registry
 		default:
+			if slices.Contains(naming.AddressFields, key) {
+				return nil, naming.AddressFieldError("source."+key, p)
+			}
 			return nil, fmt.Errorf("source in %s: unknown field %q; a source is {name, version, registry?}", p, key)
 		}
 		if *into, err = iter.Value().String(); err != nil {
 			return nil, fmt.Errorf("source.%s in %s must be a string", key, p)
 		}
+	}
+	if err := naming.CheckRegistryRef(src.Registry, p); err != nil {
+		return nil, err
 	}
 	if err := ValidateSource(*src, p); err != nil {
 		return nil, err

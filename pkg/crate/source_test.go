@@ -86,13 +86,12 @@ source: {
 	})
 
 	refused := map[string]struct{ src, want string }{
-		"a version range":   {`source: {name: "kit-defs", version: "^2.3.0"}`, `not a valid semver`},
-		"a v prefix":        {`source: {name: "kit-defs", version: "v2.3.0"}`, `not a valid semver`},
-		"a partial version": {`source: {name: "kit-defs", version: "2.3"}`, `not a valid semver`},
+		"a v prefix":        {`source: {name: "kit-defs", version: "v2.3.0"}`, `exact version or a range`},
+		"a partial version": {`source: {name: "kit-defs", version: "2.3"}`, `exact version or a range`},
 		"no version":        {`source: {name: "kit-defs"}`, `source.version`},
 		"no name":           {`source: {version: "2.3.0"}`, `source.name`},
 		"a bad name":        {`source: {name: "Kit_Defs", version: "2.3.0"}`, `source.name "Kit_Defs"`},
-		"an unknown field":  {`source: {name: "kit-defs", version: "2.3.0", oci: "x"}`, `unknown field "oci"`},
+		"an unknown field":  {`source: {name: "kit-defs", version: "2.3.0", tag: "x"}`, `unknown field "tag"`},
 		"a list":            {`source: [{name: "kit-defs", version: "2.3.0"}]`, `source in v2/_version.cue must be`},
 		"a number version":  {`source: {name: "kit-defs", version: 2}`, `source.version`},
 		"an expression":     {`source: {name: parameter.x, version: "2.3.0"}`, `must be a literal`},

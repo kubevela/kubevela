@@ -32,6 +32,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	pkgcrate "github.com/oam-dev/kubevela/pkg/crate"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/logging"
 	"github.com/oam-dev/kubevela/pkg/registry/component"
 )
@@ -53,10 +54,10 @@ func listClusterRegistries(ctx context.Context, cli client.Client) ([]string, ma
 
 // Validator validates crate-specific Application components.
 //
-// It refuses a component that names a Git-backed registry. Crates resolve from
-// an OCI registry only, and the source kind is in the registry ConfigMap, so
-// admission can answer that immediately rather than leaving the author to read
-// a failing Application later.
+// It refuses a component that names a gitee or gitlab registry. Crates resolve
+// from an OCI registry or a git repository only, and the source kind is in the
+// registry ConfigMap, so admission can answer that immediately rather than
+// leaving the author to read a failing Application later.
 //
 // It deliberately does not fetch the crate. That is an OCI pull against a host
 // the cluster does not control, while the apiserver holds the admission request
@@ -79,9 +80,9 @@ func NewValidator(cli client.Client) *Validator {
 // componentProperties is the subset of a type: crate component's properties
 // this validator can check without contacting the registry.
 //
-// Crate and Version are decoded but not otherwise inspected. They stay on the
-// struct because decoding is itself the check: a component that writes a map
-// for crate, or a number for version, fails to decode and is rejected.
+// Crate is decoded but not otherwise inspected. It stays on the struct because
+// decoding is itself the check: a component that writes a map for crate fails
+// to decode and is rejected. Version must be empty, exact or a range.
 //
 // Namespace is decoded but not otherwise inspected either. It stays on the
 // struct, rather than being checked only through the raw map below, because
@@ -102,14 +103,15 @@ const namespaceRemovedDetail = "namespace is no longer accepted: a crate's defin
 
 // ValidateComponents rejects type: crate components that cannot resolve for a
 // reason visible locally: properties that do not decode, a namespace property,
-// a registry that is not configured on this cluster, or a named registry that
-// is Git backed.
+// an address in place of a registry name, a version that is neither exact nor
+// a range, a registry that is not configured on this cluster, or a named
+// registry that is a gitee or gitlab one.
 //
 // A component that names no registry is not checked for its source. Resolving
 // which registry an empty name selects is crate.ResolveRegistry's policy --
 // the sole configured registry, or the one named "catalog" -- and duplicating
 // that policy here is how the two would drift apart. ResolveRegistry applies it,
-// and refuses Git, when the crate is fetched.
+// and refuses gitee and gitlab, when the crate is fetched.
 func (v *Validator) ValidateComponents(ctx context.Context, app *v1beta1.Application) field.ErrorList {
 	startTime := time.Now()
 	logger := logging.WithContext(ctx).WithStep("validate-crate-components")
@@ -161,7 +163,21 @@ func (v *Validator) ValidateComponents(ctx context.Context, app *v1beta1.Applica
 			errs = append(errs, field.Forbidden(path.Child("namespace"), namespaceRemovedDetail))
 		}
 
-		if properties.Registry == "" {
+		addressed := false
+		for _, key := range naming.AddressFields {
+			if _, ok := rawProperties[key]; ok {
+				errs = append(errs, field.Forbidden(path.Child(key), naming.AddressFieldError(key, "the component").Error()))
+				addressed = true
+			}
+		}
+		if err := naming.CheckRegistryRef(properties.Registry, "the component"); err != nil {
+			errs = append(errs, field.Invalid(path.Child("registry"), properties.Registry, err.Error()))
+			addressed = true
+		}
+		if err := naming.CheckVersion(properties.Version, "the component"); err != nil {
+			errs = append(errs, field.Invalid(path.Child("version"), properties.Version, err.Error()))
+		}
+		if addressed || properties.Registry == "" {
 			continue
 		}
 		if !registriesRead {
@@ -171,7 +187,7 @@ func (v *Validator) ValidateComponents(ctx context.Context, app *v1beta1.Applica
 				// this webhook runs with failurePolicy: Fail, so a ConfigMap
 				// read that failed for its own reasons must not block the apply.
 				// ResolveRegistry reports an unknown registry, and refuses a
-				// Git one, at reconcile time.
+				// gitee or gitlab one, at reconcile time.
 				logger.Info("Skipping crate registry checks", "reason", "registry-list-failed", "error", err)
 			} else {
 				registryNames, gitKinds, registriesKnown = names, kinds, true
@@ -189,7 +205,9 @@ func (v *Validator) ValidateComponents(ctx context.Context, app *v1beta1.Applica
 				fmt.Sprintf("is not a configured crate registry; configured: %v", registryNames)))
 			continue
 		}
-		if kind := gitKinds[properties.Registry]; kind != "" {
+		// A plain git repository is a crate registry; gitee and gitlab
+		// entries are not.
+		if kind := gitKinds[properties.Registry]; kind != "" && kind != "git" {
 			errs = append(errs, field.Invalid(path.Child("registry"), properties.Registry,
 				component.GitSourceUnsupportedDetail(kind, component.CrateGitRemedy)))
 		}

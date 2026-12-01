@@ -87,6 +87,11 @@ const (
 	// {"v2":{"name":"kit-defs","version":"2.3.0","revision":"sha256:..."}}.
 	// It is absent when no installed line names a module.
 	AnnoDefinitionCrateSources = "definition.oam.dev/crate-sources"
+	// AnnoDefinitionCrateSource records, on the crate's owned Application, where
+	// the crate itself was read: its registry, exact version, the range that
+	// version was resolved from, and the registry revision, as a JSON object
+	// such as {"name":"s3","version":"1.2.3","registry":"catalog","range":"~1.2.0","revision":"1.2.3@sha256:..."}.
+	AnnoDefinitionCrateSource = "definition.oam.dev/crate-source"
 	// LabelDefinitionDeprecated is the older spelling of the deprecated mark; read a
 	// definition's marks with oam.LifecycleOf, which takes both.
 	LabelDefinitionDeprecated = "custom.definition.oam.dev/deprecated"

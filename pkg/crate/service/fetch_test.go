@@ -148,13 +148,13 @@ func TestFetchCrate_UnknownRegistry(t *testing.T) {
 
 func TestFetchCrate_RejectsUnsupportedSource(t *testing.T) {
 	// A helm entry can live in the shared ConfigMap; crate.ResolveRegistry must
-	// reject it before any fetch. Verifies fetch honors the OCI-only scope.
+	// reject it before any fetch. Verifies fetch honors the OCI and git scope.
 	helmReg := component.Registry{Name: "legacy", Helm: &component.HelmSource{URL: "https://charts.example.com"}}
 	s := newServiceWithFakes(fakeStore{regs: []component.Registry{helmReg}}, nil)
 
 	_, err := s.FetchCrate(context.Background(), "legacy", "s3", "")
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "only OCI registries")
+	require.Contains(t, err.Error(), "OCI and git registries only")
 }
 
 func TestFetchCrate_EmptyNameDefaultsToCatalog(t *testing.T) {

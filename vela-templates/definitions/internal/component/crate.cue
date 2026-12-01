@@ -138,7 +138,7 @@ template: {
 		crate: *context.name | string
 		// +usage=Name of a crate registry added with `vela crate registry add`. Empty selects the only configured registry, or the one named `catalog` when several exist.
 		registry: *"" | string
-		// +usage=Package version, which is the OCI tag that `vela crate publish` writes from the `version` field of `_crate.cue`. Empty selects the highest published semver tag when the workflow of the Application runs. This is not the API line (`v1`, `v2`).
+		// +usage=Package version, which is the tag that `vela crate publish` writes from the `version` field of `_crate.cue`, or a semver range such as `~1.2.0` that selects the highest matching published version, checked again at most every 10 minutes. Empty selects the highest published version when the workflow of the Application runs. This is not the API line (`v1`, `v2`).
 		version: *"" | string
 		// +usage=Values for the parameters the crate declares in `_crate.cue`. The crate's `enabled` conditions read them.
 		parameters?: {...}

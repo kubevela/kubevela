@@ -24,23 +24,25 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// ErrGitSourceUnsupported means a registry backed by Git was named by an
-// Application component. The type: addon and type: crate components resolve
-// packages from an OCI registry or a Helm repository only.
+// ErrGitSourceUnsupported means a Git-hosted registry the component cannot read
+// was named by an Application component. The type: addon component resolves
+// packages from an OCI registry or a Helm repository only; the type: crate
+// component from an OCI registry or a plain git repository, not gitee or gitlab.
 //
 // This restricts the component path, not the registry format. A Git registry
 // stays a valid record and `vela addon enable` keeps installing from it; only
 // the declarative components refuse to resolve one.
-var ErrGitSourceUnsupported = NewError("git registries are not supported for addon and crate components")
+var ErrGitSourceUnsupported = NewError("this git registry kind is not supported for addon and crate components")
 
 // The remedy each component type offers when it refuses a Git registry. They
 // differ because what the two can read differs.
 const (
 	// AddonGitRemedy is what a type: addon component can resolve instead.
 	AddonGitRemedy = "use an OCI registry or a Helm repository"
-	// CrateGitRemedy is what a type: crate component can resolve instead.
-	// Crates have never read a Helm chart repository.
-	CrateGitRemedy = "use an OCI registry"
+	// CrateGitRemedy is what a type: crate component can resolve instead of
+	// a gitee or gitlab registry. Crates have never read a Helm chart
+	// repository.
+	CrateGitRemedy = `use an OCI registry, or add the repository with "vela crate registry add <name> --git <url>"`
 )
 
 // GitFamilySource names the Git flavour a registry is backed by -- "git",
@@ -76,8 +78,7 @@ func GitFamilySource(reg Registry) string {
 // so the wording cannot drift between what admission says and what the
 // resolve reports.
 func GitSourceUnsupportedDetail(kind, remedy string) string {
-	return fmt.Sprintf("is a %s source, and git registries are not supported for addon and crate components; %s",
-		kind, remedy)
+	return fmt.Sprintf("is a %s source, which this component cannot read; %s", kind, remedy)
 }
 
 // GitSourceUnsupportedError reports that registry name is Git backed, naming

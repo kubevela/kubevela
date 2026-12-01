@@ -625,20 +625,21 @@ var _ = Describe("Crate as a component", Ordered, func() {
 			Expect(err).Should(HaveOccurred())
 			Expect(out).Should(ContainSubstring("crates cannot read a registry over https"))
 
-			// The git message is reached by a schemeless .git form instead.
+			// The git message is reached by a schemeless .git form instead,
+			// pointing at --git.
 			out, err = runVelaCommand(repoRoot, "crate", "registry", "add", "b2git", "git@github.com:kubevela/catalog.git")
 			Expect(err).Should(HaveOccurred())
-			Expect(out).Should(ContainSubstring("git registries are not supported"))
+			Expect(out).Should(ContainSubstring("add it with --git"))
 
 			// Schemeless, no .git either -- refused rather than guessed.
 			out, err = runVelaCommand(repoRoot, "crate", "registry", "add", "b3refused", "github.com/kubevela/catalog")
 			Expect(err).Should(HaveOccurred())
 			Expect(out).Should(ContainSubstring("cannot infer the registry type"))
 
-			// --type git explicit.
-			out, err = runVelaCommand(repoRoot, "crate", "registry", "add", "b4refused", gitURL, "--type", "git")
+			// --type git explicit takes an https URL only.
+			out, err = runVelaCommand(repoRoot, "crate", "registry", "add", "b4refused", "git@github.com:kubevela/catalog.git", "--type", "git")
 			Expect(err).Should(HaveOccurred())
-			Expect(out).Should(ContainSubstring("unsupported registry type"))
+			Expect(out).Should(ContainSubstring("must use https"))
 
 			out = runVelaCommandSucceed(repoRoot, "crate", "registry", "list")
 			Expect(out).ShouldNot(ContainSubstring("b1refused"), "none of the rejected adds should have been stored")
@@ -657,10 +658,10 @@ var _ = Describe("Crate as a component", Ordered, func() {
 			Expect(out).Should(ContainSubstring("git"))
 		})
 
-		It("registry get, publish --dry-run and deploy all refuse a git-backed entry before any network call", func() {
+		It("registry get, publish --dry-run and deploy all refuse a gitlab entry before any network call", func() {
 			Expect(store.AddRegistry(ctx, regcomponent.Registry{
-				Name: demoStoreGitRegistryName,
-				Git:  &regcomponent.GitAddonSource{URL: gitURL},
+				Name:   demoStoreGitRegistryName,
+				Gitlab: &regcomponent.GitlabAddonSource{URL: "https://gitlab.com", Repo: "kubevela/catalog"},
 			})).Should(Succeed())
 			DeferCleanup(func() {
 				_ = store.DeleteRegistry(ctx, demoStoreGitRegistryName)
@@ -668,24 +669,24 @@ var _ = Describe("Crate as a component", Ordered, func() {
 
 			out, err := runVelaCommand(repoRoot, "crate", "registry", "get", demoStoreGitRegistryName)
 			Expect(err).Should(HaveOccurred())
-			Expect(out).Should(ContainSubstring("is a git source"))
+			Expect(out).Should(ContainSubstring("is a gitlab source"))
 
 			out, err = runVelaCommand(repoRoot, "crate", "publish", demoStoreFixtureRelPath, "--registry", demoStoreGitRegistryName, "--dry-run")
 			Expect(err).Should(HaveOccurred())
-			Expect(out).Should(ContainSubstring("is a git source"))
+			Expect(out).Should(ContainSubstring("is a gitlab source"))
 
 			out, err = runVelaCommand(repoRoot, "crate", "deploy", demoStoreCrateName, "--registry", demoStoreGitRegistryName)
 			Expect(err).Should(HaveOccurred())
-			Expect(out).Should(ContainSubstring("is a git source"))
+			Expect(out).Should(ContainSubstring("is a gitlab source"))
 			var deployApp v1beta1.Application
 			getErr := k8sClient.Get(ctx, k8stypes.NamespacedName{Name: demoStoreDeployAppName, Namespace: veltypes.DefaultKubeVelaNS}, &deployApp)
 			Expect(k8serrors.IsNotFound(getErr)).Should(BeTrue(), "no deploy Application should have been created")
 		})
 
-		It("the webhook refuses a type: crate component naming a git registry", func() {
+		It("the webhook refuses a type: crate component naming a gitlab registry", func() {
 			Expect(store.AddRegistry(ctx, regcomponent.Registry{
-				Name: demoStoreGitRegistryName,
-				Git:  &regcomponent.GitAddonSource{URL: gitURL},
+				Name:   demoStoreGitRegistryName,
+				Gitlab: &regcomponent.GitlabAddonSource{URL: "https://gitlab.com", Repo: "kubevela/catalog"},
 			})).Should(Succeed())
 			DeferCleanup(func() {
 				_ = store.DeleteRegistry(ctx, demoStoreGitRegistryName)
@@ -703,7 +704,7 @@ var _ = Describe("Crate as a component", Ordered, func() {
 			}
 			err := k8sClient.Create(ctx, app)
 			Expect(err).Should(HaveOccurred())
-			Expect(err.Error()).Should(ContainSubstring("use an OCI registry"))
+			Expect(err.Error()).Should(ContainSubstring("--git"))
 		})
 
 		It("the webhook refuses a type: addon component naming a git registry, with the addon remedy", func() {
@@ -766,17 +767,17 @@ var _ = Describe("Crate as a component", Ordered, func() {
 			}, 60*time.Second, 2*time.Second).Should(ContainSubstring("none is named"))
 		})
 
-		It("with a git registry as the sole configured one, an unnamed registry is refused at reconcile as git", func() {
+		It("with a gitlab registry as the sole configured one, an unnamed registry is refused at reconcile as gitlab", func() {
 			// resolveRegistryByName's sole-registry rule picks this one, so
-			// resolution reaches the git gate instead of the ambiguity error
+			// resolution reaches the gitlab gate instead of the ambiguity error
 			// above.
 			runVelaCommandSucceed(repoRoot, "crate", "registry", "delete", demoStoreRegistryName)
 			DeferCleanup(func() {
 				runVelaCommandSucceed(repoRoot, "crate", "registry", "add", demoStoreRegistryName, registryURL, "--type", "oci")
 			})
 			Expect(store.AddRegistry(ctx, regcomponent.Registry{
-				Name: demoStoreGitRegistryName,
-				Git:  &regcomponent.GitAddonSource{URL: gitURL},
+				Name:   demoStoreGitRegistryName,
+				Gitlab: &regcomponent.GitlabAddonSource{URL: "https://gitlab.com", Repo: "kubevela/catalog"},
 			})).Should(Succeed())
 			DeferCleanup(func() {
 				_ = store.DeleteRegistry(ctx, demoStoreGitRegistryName)
@@ -803,7 +804,7 @@ var _ = Describe("Crate as a component", Ordered, func() {
 					return ""
 				}
 				return workflowMessage(got)
-			}, 60*time.Second, 2*time.Second).Should(ContainSubstring("is a git source"))
+			}, 60*time.Second, 2*time.Second).Should(ContainSubstring("is a gitlab source"))
 		})
 	})
 

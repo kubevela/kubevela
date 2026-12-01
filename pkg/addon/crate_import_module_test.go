@@ -53,7 +53,7 @@ func TestParseCrateImportsModuleLinesRefuses(t *testing.T) {
 			"every source must name its apiLine"},
 		"two sources for one line":      {`{name: "m", version: "1.0.0", apiLine: "v1"}, {name: "m", version: "2.0.0", apiLine: "v1"}`, "line v1 twice"},
 		"an invalid line":               {`{name: "m", version: "1.0.0", apiLine: "line1"}`, `apiLine "line1" is invalid`},
-		"a version range":               {`{name: "m", version: "^1.0.0", apiLine: "v1"}`, "not a valid semver"},
+		"a v-prefixed version":          {`{name: "m", version: "v1.0.0", apiLine: "v1"}`, "exact version or a range"},
 		"no version":                    {`{name: "m", apiLine: "v1"}`, "source.version"},
 		"no module name":                {`{version: "1.0.0", apiLine: "v1"}`, "source.name"},
 		"a module name without apiLine": {`{name: "m", version: "1.0.0"}`, "name names a module, which needs apiLine"},

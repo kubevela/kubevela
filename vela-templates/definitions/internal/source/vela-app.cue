@@ -8,7 +8,7 @@ import (
 	type: "source"
 	annotations: {}
 	labels: {}
-	description: "The status of another KubeVela Application - phase, overall health, workflow state, and per-component status broken down by the cluster each is placed in; for a crate's Application, the crate version, which of its lines installed and the definition module each line was read from. Status only; never its spec."
+	description: "The status of another KubeVela Application - phase, overall health, workflow state, and per-component status broken down by the cluster each is placed in; for a crate's Application, the crate version, the registry, range and revision it was read at, which of its lines installed and the definition module each line was read from. Status only; never its spec."
 }
 
 template: {
@@ -36,6 +36,14 @@ template: {
 				name:      string
 				version:   string
 				registry?: string
+				range?:    string
+				revision?: string
+			}
+			source?: {
+				name:      string
+				version:   string
+				registry?: string
+				range?:    string
 				revision?: string
 			}
 		}
@@ -123,6 +131,9 @@ template: {
 					if _annos["definition.oam.dev/crate-sources"] != _|_ {json.Unmarshal(_annos["definition.oam.dev/crate-sources"])},
 					{},
 				][0]
+				if _annos["definition.oam.dev/crate-source"] != _|_ {
+					source: json.Unmarshal(_annos["definition.oam.dev/crate-source"])
+				}
 			}
 		}
 		components: _names

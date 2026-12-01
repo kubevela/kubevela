@@ -85,8 +85,12 @@ Form 3. Inline scenarios need no crate registry, so
 07i does not join the 08/07 chain. Scenario 18 also checks an inline install
 while the gates are off. Scenario 25 publishes a definition module at two
 versions with `vela def publish-module` and installs both as lines of an
-imported crate and, through `apiLine`, of an addon's module import. This
-leaves 134 specs in parallel-capable scenarios
+imported crate and, through `apiLine`, of an addon's module import.
+Scenario 26 imports a crate by a semver range and checks that the highest
+matching tag installs and is recorded; git registries are covered by unit
+tests only, since the cluster has no git server. Scenario 14 also refuses a
+range that matches nothing and a raw `oci:` source. This
+leaves 136 specs in parallel-capable scenarios
 and 13 serial specs. The same observation windows and parameter/version/line
 contracts are retained.
 
@@ -132,13 +136,14 @@ live concurrent execution or a runtime improvement.
 | path | content |
 | --- | --- |
 | `testdata/crates/` | `widget-kit` 1.0.0/1.1.0/1.2.0, `gadget-kit`, `probe-kit` builds a and b, and `invalid/` trees the publisher must refuse |
-| `testdata/addons/` | `widget-platform` 1.0.0/1.1.0/1.2.0, `kit-suite` 1.0.0/2.0.0, `widget-latest`, `import-options`, `cache-probe` builds a and b, `broken-imports` 1.0.1 to 1.0.7; inline-crate counterparts `widget-platform-inline` 1.0.0/1.1.0/1.2.0, `kit-suite-inline` 1.0.0/2.0.0, `broken-imports-inline` 1.0.1 to 1.0.3, `inline-mixed`, and `flow-suite` (flow-kit: a source, a policy and a workflow step) |
+| `testdata/addons/` | `widget-platform` 1.0.0/1.1.0/1.2.0, `kit-suite` 1.0.0/2.0.0, `widget-latest`, `import-options`, `cache-probe` builds a and b, `range-suite`, `broken-imports` 1.0.1 to 1.0.8; inline-crate counterparts `widget-platform-inline` 1.0.0/1.1.0/1.2.0, `kit-suite-inline` 1.0.0/2.0.0, `broken-imports-inline` 1.0.1 to 1.0.3, `inline-mixed`, and `flow-suite` (flow-kit: a source, a policy and a workflow step) |
 | `testdata/modules/` | `mod-defs` 1.0.0/2.0.0, definition modules for `vela def publish-module`; `mod-kit` (in `testdata/crates/`) and `mod-suite` (in `testdata/addons/`) install them as lines |
 | `testdata/apps/` | consumer Applications that use the crate definitions |
 | `publish_validation_test.go` | CLI-only checks (`vela crate publish --dry-run`) |
 | `addon_crate_e2e_test.go` | independent ordered scenarios and the narrow serial phase |
 | `addon_crate_kinds_e2e_test.go` | scenario 24: a crate's source, policy and workflow step named in Form 3 |
 | `addon_crate_modules_e2e_test.go` | scenario 25: crate lines and `apiLine` imports that install a definition module |
+| `addon_crate_sources_e2e_test.go` | scenario 26: a crate imported by a version range |
 | `scenario_scope_helpers_test.go` | generated fixture identities and structured YAML/CUE materialization |
 | `scenario_runtime_helpers_test.go` | scenario ownership, cleanup and publication helpers |
 | `scenario_scope_test.go`, `scheduling_test.go` | cluster-free isolation and execution-contract tests |

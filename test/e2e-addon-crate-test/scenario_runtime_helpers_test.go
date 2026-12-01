@@ -153,7 +153,7 @@ func (s *scenarioScope) publishInitialFixtures() {
 	case "01":
 		crates = append(crates, "gadget-kit-1.0.0", "probe-kit-1.0.0-a")
 		addons = []string{"widget-platform-1.0.0", "widget-platform-1.1.0", "widget-platform-1.2.0", "kit-suite-1.0.0", "kit-suite-2.0.0", "widget-latest-1.0.0", "import-options-1.0.0", "cache-probe-1.0.0-a"}
-		for _, version := range []string{"1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6", "1.0.7"} {
+		for _, version := range []string{"1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6", "1.0.7", "1.0.8"} {
 			addons = append(addons, "broken-imports-"+version)
 		}
 	case "03", "10":
@@ -188,6 +188,8 @@ func (s *scenarioScope) publishInitialFixtures() {
 		s.publishModuleFixture("mod-defs-1.0.0", "1.0.0")
 		s.publishModuleFixture("mod-defs-2.0.0", "2.0.0")
 		crates, addons = []string{"mod-kit-1.0.0"}, []string{"mod-suite-1.0.0"}
+	case "26":
+		crates, addons = []string{"widget-kit-1.0.0", "widget-kit-1.1.0", "widget-kit-1.2.0"}, []string{"range-suite-1.0.0"}
 	case "08":
 		addons = []string{"widget-latest-1.0.0", "widget-platform-1.0.0", "widget-platform-1.1.0", "widget-platform-1.2.0"}
 	case "09":
@@ -200,7 +202,7 @@ func (s *scenarioScope) publishInitialFixtures() {
 			addons = append(addons, "widget-platform-inline-1.0.0")
 		}
 	case "14":
-		for _, version := range []string{"1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6", "1.0.7"} {
+		for _, version := range []string{"1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6", "1.0.7", "1.0.8"} {
 			addons = append(addons, "broken-imports-"+version)
 		}
 	}

@@ -6,8 +6,9 @@
 //   - exactly ONE entry in `sources`
 //   - a source reads only `registry` (a vela crate registry name; empty
 //     means the sole registry or the one called "catalog") and `version` (an
-//     exact OCI tag; empty means the highest semver tag). `versions` is
-//     accepted but only logged; oci/git/apiLine are ignored.
+//     exact version or a semver range, which installs the highest matching
+//     tag; empty means the highest semver tag). `versions` is
+//     accepted but only logged; an oci or git address is refused.
 // Each enabled entry becomes a `type: crate` component named after the
 // crate, depending on the addon's resource and outputs components.
 imports: [{

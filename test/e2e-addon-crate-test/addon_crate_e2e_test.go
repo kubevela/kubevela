@@ -1406,7 +1406,7 @@ var _ = Describe("Addons that import crates", func() {
 			cases := []struct{ version, component, fragment string }{
 				{"1.0.2", scope.Text("crate-ghost-kit"), scope.Text("ghost-kit")},
 				{"1.0.3", crateWidgetKit, "9.9.9"},
-				{"1.0.4", crateWidgetKit, "~1.0.0"},
+				{"1.0.4", crateWidgetKit, "^2.0.0"},
 			}
 			Expect(k8sClient.Create(ctx, addonApplication(appName, scope.Text("broken-imports"), cases[0].version, nil))).Should(Succeed())
 			for i, tc := range cases {
@@ -1462,6 +1462,7 @@ var _ = Describe("Addons that import crates", func() {
 				{"1.0.5", `must declare exactly one sources[] entry (found 2)`},
 				{"1.0.6", `import missing required field "crate"`},
 				{"1.0.7", `reference "parameter" not found`},
+				{"1.0.8", `names an address`},
 			}
 			for _, tc := range cases {
 				By("broken-imports " + tc.version)

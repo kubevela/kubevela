@@ -53,17 +53,15 @@ func NewStore(cli client.Client) component.RegistryDataStore {
 
 // ResolveRegistry returns the crate registry to use for an operation. A non-empty
 // name selects that registry; an empty name selects a default. The returned
-// Registry is guaranteed to be an OCI source, with its token loaded from its
+// Registry is an OCI source or a git repository, with its token loaded from its
 // secret.
 //
-// Crates support no other kind of source. The crate ConfigMap shares its
-// format with the addon one, though, so an entry configured as git, helm, OSS,
-// gitee, or gitlab can be present -- hand-edited, or written by
-// `vela addon registry` if it is pointed at this ConfigMap. Such an entry is
+// The crate ConfigMap shares its format with the addon one, so an entry
+// configured as helm, OSS, gitee, or gitlab can be present, hand-edited or
+// written by `vela addon registry` pointed at this ConfigMap. Such an entry is
 // rejected here, naming the entry and its actual type, rather than handed to a
-// consumer that assumes an oci:// reg.Helm is set. A Git-backed entry gets its
-// own message, because it is the one kind an existing install may already be
-// using.
+// consumer that cannot read it. A gitee or gitlab entry is told to add its
+// repository as a git registry.
 //
 // With an empty name the rules apply in order: the sole configured registry wins;
 // otherwise a registry named DefaultRegistryName wins; otherwise the choice is
@@ -76,13 +74,23 @@ func ResolveRegistry(ctx context.Context, store component.RegistryDataStore, nam
 	if err != nil {
 		return component.Registry{}, err
 	}
+	if reg.Git != nil {
+		if err := component.CheckGitRegistryURL(reg.Git.URL, reg.Git.Token != "" || reg.Git.TokenSecretRef != ""); err != nil {
+			return component.Registry{}, fmt.Errorf("crate registry %q: %w", reg.Name, err)
+		}
+		if !component.ValidGitTagFormat(reg.Git.TagFormat) {
+			return component.Registry{}, fmt.Errorf("crate registry %q: tag format %q must be %q or %q",
+				reg.Name, reg.Git.TagFormat, component.GitTagNameVersion, component.GitTagVersion)
+		}
+		return reg, nil
+	}
 	if kind := component.GitFamilySource(reg); kind != "" {
 		return component.Registry{}, component.GitSourceUnsupportedError(
 			reg.Name, kind, component.CrateGitRemedy)
 	}
 	if reg.OCIChartSource() == nil {
 		return component.Registry{}, fmt.Errorf(
-			"crate registry %q is a %s source; crates support only OCI registries",
+			"crate registry %q is a %s source; crates support OCI and git registries only",
 			reg.Name, SourceTypeName(reg))
 	}
 	if oci := reg.OCIChartSource(); oci != nil && strings.HasPrefix(strings.ToLower(oci.URL), "http://") {
@@ -96,8 +104,8 @@ func ResolveRegistry(ctx context.Context, store component.RegistryDataStore, nam
 }
 
 // resolveRegistryByName implements ResolveRegistry's name-selection rules,
-// without enforcing that the result is an OCI source. ResolveRegistry
-// applies that check uniformly to every return path below.
+// without enforcing the source kind. ResolveRegistry applies that check
+// uniformly to every return path below.
 func resolveRegistryByName(ctx context.Context, store component.RegistryDataStore, name string) (component.Registry, error) {
 	if name != "" {
 		reg, err := store.GetRegistry(ctx, name)
@@ -133,10 +141,9 @@ func resolveRegistryByName(ctx context.Context, store component.RegistryDataStor
 
 // SourceTypeName names the kind of source configured on a registry entry, or
 // "unknown" if none is set. It covers every source the shared addon ConfigMap
-// format can hold, not just the OCI one crates resolve, so a caller such as
-// list can name an entry ResolveRegistry would reject instead of leaving its
-// type blank.
-
+// format can hold, not just the OCI and git ones crates resolve, so a caller
+// such as list can name an entry ResolveRegistry would reject instead of
+// leaving its type blank.
 func SourceTypeName(reg component.Registry) string {
 	if kind := component.GitFamilySource(reg); kind != "" {
 		return kind

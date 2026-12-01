@@ -29,6 +29,7 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 	"sigs.k8s.io/yaml"
 
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/utils"
 )
 
@@ -153,6 +154,9 @@ func PackageModule(name, version string, moduleYAML []byte, definitions map[stri
 	if err := ValidateSource(Source{Name: name, Version: version}, "the module"); err != nil {
 		return nil, err
 	}
+	if err := validateCrateVersion(version, "the module"); err != nil {
+		return nil, fmt.Errorf("%w; a module is published at an exact version", err)
+	}
 	meta, err := moduleMetadata(name, moduleYAML)
 	if err != nil {
 		return nil, err
@@ -241,8 +245,9 @@ func moduleMetadata(name string, moduleYAML []byte) ([]byte, error) {
 }
 
 // ResolveSources returns a copy of parsed with the definitions of each line's
-// source module appended to the line's own, each source carrying the revision
-// it was read at. Only a line that can install is fetched: one switched off
+// source module appended to the line's own, each source carrying the exact
+// version and the revision it was read at, and the range it was resolved
+// from. Only a line that can install is fetched: one switched off
 // by a literal enabled: false, or in a crate switched off, never installs.
 // A failed fetch fails, so a render never installs a line without its module,
 // and a definition the line and its module both define is refused. parsed is
@@ -285,6 +290,10 @@ func ResolveSources(ctx context.Context, parsed *Crate, fetch ModuleFetcher) (*C
 			}
 			defs = append(defs, d)
 		}
+		if naming.IsVersionRange(src.Version) {
+			src.Range = src.Version
+		}
+		src.Version = m.Version
 		src.Revision = m.Revision
 		line.Source = &src
 		line.Definitions = defs

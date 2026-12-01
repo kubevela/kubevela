@@ -53,9 +53,8 @@ type CrateImport struct {
 	// Registry is the named crate registry to resolve Crate from; empty
 	// means search every configured registry.
 	Registry string
-	// Version is the exact crate package version to install; empty means
-	// latest. addon:build/addon:publish already reject a semver range here,
-	// so this value is trusted as an exact pin by the time it reaches render time.
+	// Version is the crate package version to install: exact, a semver range
+	// resolved when the crate renders, or empty for the latest.
 	Version string
 	// Placement is where the crate's runtime objects go. Nil means the entry
 	// sets no placement, so the component carries none, as before.
@@ -111,14 +110,29 @@ type rawPlacement struct {
 }
 
 // rawCrateSource is one raw sources[] entry: a published crate, or with
-// apiLine a definition module installed as that line. oci and git sources
-// are not read.
+// apiLine a definition module installed as that line. OCI and Git are read
+// only to refuse them: a source names a configured registry, never an address.
 type rawCrateSource struct {
-	Name     string   `json:"name"`
-	Registry string   `json:"registry"`
-	Version  string   `json:"version"`
-	Versions []string `json:"versions"`
-	APILine  string   `json:"apiLine"`
+	Name     string      `json:"name"`
+	Registry string      `json:"registry"`
+	Version  string      `json:"version"`
+	Versions []string    `json:"versions"`
+	APILine  string      `json:"apiLine"`
+	OCI      interface{} `json:"oci"`
+	Git      interface{} `json:"git"`
+}
+
+// checkAddress refuses a source that names an address: an oci or git field,
+// or a registry that is not a registry name.
+func (src rawCrateSource) checkAddress(crateName string) error {
+	where := fmt.Sprintf("crates/_imports.cue crate %q", crateName)
+	switch {
+	case src.OCI != nil:
+		return naming.AddressFieldError("sources[].oci", where)
+	case src.Git != nil:
+		return naming.AddressFieldError("sources[].git", where)
+	}
+	return naming.CheckRegistryRef(src.Registry, where)
 }
 
 // parseCrateImports parses a crates/_imports.cue file's contents into its
@@ -147,6 +161,11 @@ func parseCrateImports(data string) ([]CrateImport, error) {
 		if imp.Enabled != nil {
 			enabled = *imp.Enabled
 		}
+		for _, src := range imp.Sources {
+			if err := src.checkAddress(imp.Crate); err != nil {
+				return nil, err
+			}
+		}
 		lines, err := moduleLines(imp)
 		if err != nil {
 			return nil, err
@@ -171,6 +190,9 @@ func parseCrateImports(data string) ([]CrateImport, error) {
 			klog.Warningf(
 				"crates/_imports.cue: crate %q source declares versions %v, but the API-line filter is not enforced yet; every enabled line in the fetched crate will install",
 				imp.Crate, src.Versions)
+		}
+		if err := naming.CheckVersion(src.Version, fmt.Sprintf("crates/_imports.cue crate %q", imp.Crate)); err != nil {
+			return nil, err
 		}
 		place, err := importPlacement(imp.Crate, imp.Placement)
 		if err != nil {

@@ -31,6 +31,7 @@ import (
 
 	v1alpha1 "github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/crate/service/api"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/validation"
 	"github.com/oam-dev/kubevela/pkg/features"
@@ -48,8 +49,9 @@ type RenderVars struct {
 	Crate     string `json:"crate"`
 	Registry  string `json:"registry"`
 	Namespace string `json:"namespace"`
-	// Version selects the crate package version (the OCI/ECR tag); empty means
-	// latest. Not the API line.
+	// Version selects the crate package version (the published tag), or is a
+	// semver range resolved to the highest matching one; empty means latest.
+	// Not the API line.
 	Version string `json:"version"`
 	// Placement is the installer's cluster request. Nil means they did not ask.
 	// Objects marked runtime follow it. Unmarked objects stay on the hub.
@@ -89,6 +91,12 @@ func Render(ctx context.Context, params *RenderParams) (*RenderReturns, error) {
 	// Checked before the validation-only return, so admission rejects a bad
 	// placement with the same message a render would give.
 	if err := placement.Validate(p.Placement); err != nil {
+		return nil, err
+	}
+	if err := naming.CheckRegistryRef(p.Registry, "the crate component"); err != nil {
+		return nil, err
+	}
+	if err := naming.CheckVersion(p.Version, "the crate component"); err != nil {
 		return nil, err
 	}
 	if validation.IsValidationOnly(ctx) {

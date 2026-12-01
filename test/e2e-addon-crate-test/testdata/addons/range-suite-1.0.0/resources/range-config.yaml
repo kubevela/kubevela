@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: range-suite-config
+  namespace: vela-system
+data:
+  pin: range

@@ -201,12 +201,15 @@ func RenderApplication(parsed *crate.Crate, definitionNamespace string, place *v
 		definitionNamespace = types.DefaultKubeVelaNS
 	}
 
-	lines, err := linesRecord(parsed)
-	if err != nil {
+	var records crateRecords
+	var err error
+	if records.lines, err = linesRecord(parsed); err != nil {
 		return nil, err
 	}
-	sources, err := sourcesRecord(parsed)
-	if err != nil {
+	if records.sources, err = sourcesRecord(parsed); err != nil {
+		return nil, err
+	}
+	if records.origin, err = originRecord(parsed); err != nil {
 		return nil, err
 	}
 	triggered, err := partitionTriggered(parsed, place)
@@ -214,7 +217,7 @@ func RenderApplication(parsed *crate.Crate, definitionNamespace string, place *v
 		return nil, err
 	}
 	if triggered {
-		return renderPartitioned(parsed, definitionNamespace, place, lines, sources)
+		return renderPartitioned(parsed, definitionNamespace, place, records)
 	}
 
 	comps := []interface{}{}
@@ -267,7 +270,7 @@ func RenderApplication(parsed *crate.Crate, definitionNamespace string, place *v
 			// parsed.Version is parsed from the fetched crate's own _crate.cue,
 			// so it is always the concrete tag that was actually fetched --
 			// including when the fetch request asked for "latest".
-			"annotations": crateAnnotations(parsed.Version, lines, sources),
+			"annotations": crateAnnotations(parsed.Version, records),
 		},
 		"spec": map[string]interface{}{
 			"components": comps,
@@ -310,16 +313,37 @@ func sourcesRecord(parsed *crate.Crate) (string, error) {
 	return string(b), nil
 }
 
+// originRecord is the AnnoDefinitionCrateSource value: where the crate was
+// read. It is empty for a crate parsed from files.
+func originRecord(parsed *crate.Crate) (string, error) {
+	if parsed.Origin == nil {
+		return "", nil
+	}
+	b, err := json.Marshal(parsed.Origin)
+	if err != nil {
+		return "", fmt.Errorf("render crate %s: record where it was read: %w", parsed.Name, err)
+	}
+	return string(b), nil
+}
+
 // crateAnnotations are the owned Application's records of what it installs.
-func crateAnnotations(version, lines, sources string) map[string]interface{} {
+func crateAnnotations(version string, records crateRecords) map[string]interface{} {
 	annos := map[string]interface{}{
 		types.AnnoDefinitionCrateVersion: version,
-		types.AnnoDefinitionCrateLines:   lines,
+		types.AnnoDefinitionCrateLines:   records.lines,
 	}
-	if sources != "" {
-		annos[types.AnnoDefinitionCrateSources] = sources
+	if records.sources != "" {
+		annos[types.AnnoDefinitionCrateSources] = records.sources
+	}
+	if records.origin != "" {
+		annos[types.AnnoDefinitionCrateSource] = records.origin
 	}
 	return annos
+}
+
+// crateRecords are the JSON records an owned Application carries.
+type crateRecords struct {
+	lines, sources, origin string
 }
 
 // cratePlacementNames are the policy and workflow step names the crate
@@ -400,7 +424,7 @@ func anyMarked(objs []map[string]interface{}) (bool, error) {
 // always hub, under the same tier name a flat render would have used.
 // dependsOn stays inside one class: a hub tier depends on the hub tier above
 // it, a runtime tier on the runtime tier above it.
-func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Placement, lines, sources string) (map[string]interface{}, error) {
+func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Placement, records crateRecords) (map[string]interface{}, error) {
 	comps := []interface{}{}
 	var refs []placement.Component
 
@@ -484,7 +508,7 @@ func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Pl
 			"labels": map[string]interface{}{
 				types.LabelDefinitionCrate: parsed.Name,
 			},
-			"annotations": crateAnnotations(parsed.Version, lines, sources),
+			"annotations": crateAnnotations(parsed.Version, records),
 		},
 		"spec": spec,
 	}, nil

@@ -200,3 +200,33 @@ func TestRender_IsRefusedWhenTheGateIsDisabled(t *testing.T) {
 	assert.Contains(t, err.Error(), "EnableCrateComponent")
 	assert.Equal(t, api.CrateRequest{}, fake.req, "the renderer must not be reached when the gate is off")
 }
+
+func TestRender_RefusesARegistryAddress(t *testing.T) {
+	enableCrateComponent(t)
+
+	prev := api.DefaultRenderer()
+	t.Cleanup(func() { api.SetDefaultRenderer(prev) })
+	fake := &fakeRenderer{res: &api.CrateResult{Application: map[string]interface{}{}}}
+	api.SetDefaultRenderer(fake)
+
+	_, err := Render(context.Background(), &RenderParams{Params: RenderVars{Crate: "s3", Registry: "oci://ghcr.io/org/crates"}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "vela crate registry add")
+	assert.Empty(t, fake.req.Crate, "nothing is fetched")
+}
+
+func TestRender_TakesAVersionRangeAndRefusesAnythingElse(t *testing.T) {
+	enableCrateComponent(t)
+
+	prev := api.DefaultRenderer()
+	t.Cleanup(func() { api.SetDefaultRenderer(prev) })
+	fake := &fakeRenderer{res: &api.CrateResult{Application: map[string]interface{}{}}}
+	api.SetDefaultRenderer(fake)
+
+	_, err := Render(context.Background(), &RenderParams{Params: RenderVars{Crate: "s3", Version: ">=1.2.0 <2.0.0"}})
+	require.NoError(t, err)
+	assert.Equal(t, ">=1.2.0 <2.0.0", fake.req.Version, "the render service resolves the range")
+
+	_, err = Render(context.Background(), &RenderParams{Params: RenderVars{Crate: "s3", Version: "latest"}})
+	require.ErrorContains(t, err, "exact version or a range")
+}

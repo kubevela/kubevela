@@ -60,18 +60,21 @@ type Line struct {
 	Source *Source
 }
 
-// Source is a published definition module a line installs as its own
-// definitions, fetched when the crate renders.
+// Source names a published package in a configured registry: a definition
+// module a line installs as its own definitions, or the crate itself.
 type Source struct {
-	// Name is the module's name, the repository it is published under.
+	// Name is the package's name, the repository it is published under.
 	Name string `json:"name"`
-	// Version is the exact module version, the tag it is published under.
+	// Version is an exact version or a semver range. Once fetched it is the
+	// exact version that was read.
 	Version string `json:"version"`
-	// Registry is the named registry the module is fetched from. Empty means
-	// the registry the crate itself came from.
+	// Registry is the named registry the package is fetched from. Empty means
+	// the default: for a module, the registry the crate itself came from.
 	Registry string `json:"registry,omitempty"`
-	// Revision is the registry revision the module was read at. Resolving the
-	// line sets it; it stays empty when the registry cannot report one.
+	// Range is the range Version was resolved from, empty for an exact version.
+	Range string `json:"range,omitempty"`
+	// Revision is the registry revision the package was read at: an OCI tag and
+	// digest, or a git commit. It stays empty when the registry cannot report one.
 	Revision string `json:"revision,omitempty"`
 }
 
@@ -103,6 +106,9 @@ type Crate struct {
 	Auxiliary []map[string]interface{}
 	// Lines are the crate's API lines, keyed by APIVersion.
 	Lines map[string]Line
+	// Origin is where a fetched crate was read from, nil for a crate parsed
+	// from files.
+	Origin *Source
 	// Parameters is the schema of _crate.cue's parameter field, nil when the
 	// crate takes none. Its enabled conditions may read only these paths.
 	Parameters *cue.Value

@@ -623,11 +623,13 @@ imports: [
         enabled: true        // AND-ed with the fetched crate's own _crate.cue enabled
         sources: [
             {
-                oci:      { ref: "ghcr.io/org/aws-s3-crate", version: "~1.0.0" }
+                registry: "org-crates"      // a registry configured with vela crate registry add
+                version:  "~1.0.0"
                 versions: ["v1", "v1beta1"]   // API lines to install from this artifact
             },
             {
-                oci:      { ref: "ghcr.io/org/aws-s3-crate", version: "~2.0.0" }
+                registry: "org-crates"
+                version:  "~2.0.0"
                 versions: ["v2"]
             },
         ]
@@ -637,7 +639,8 @@ imports: [
         enabled: true
         sources: [
             {
-                oci:      { ref: "ghcr.io/org/postgres-crate", version: "~1.0.0" }
+                registry: "org-crates"
+                version:  "~1.0.0"
                 // no versions filter - installs all API lines present in the artifact
             },
         ]
@@ -645,7 +648,7 @@ imports: [
     {
         crate:  "microservice"   // DefKit crate - apiLine assigned at import time
         sources: [
-            { oci: { ref: "ghcr.io/org/microservice-crate", version: "~1.0.0" }, apiLine: "v1" },
+            { name: "microservice-defs", registry: "org-crates", version: "~1.0.0", apiLine: "v1" },
         ]
     },
 ]
@@ -655,26 +658,30 @@ imports: [
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `registry` | string | Named addon registry (configured in KubeVela). The crate name is resolved within this registry. Preferred over raw `oci`/`git` refs; registry configuration is the single source of truth for artifact locations. |
-| `oci` | object | Raw OCI artifact reference (`ref` + `version` semver range). Use when the crate lives outside a configured registry. |
-| `git` | object | Raw Git repository reference (`url` + `version` branch/tag/semver range). Use when the crate lives outside a configured registry. |
-| `version` | string | Semver range for the crate artifact. Used with `registry`; the registry resolves the range against its index. |
+| `registry` | string | Name of a crate registry configured in vela-system (`vela crate registry add`). The crate name is resolved within this registry. Empty selects the default registry. |
+| `name` | string | The definition module a source with `apiLine` installs. A crate source takes its name from `imports[].crate`. |
+| `version` | string | An exact version or a semver range (`~1.2.0`, `">=1.2.0 <2.0.0"`). A range resolves to the highest matching version the registry lists. Empty is the highest published. |
 | `versions` | `[string]` | API lines to install from this artifact. If absent, all lines are installed. Only applies to CUE crates. |
 | `apiLine` | string | Assigns an API line identifier to all definitions from a DefKit artifact. Mutually exclusive with `versions`. See DefKit note above. |
 
-**Registry resolution - preferred source form:** When crates are published to a configured KubeVela addon registry, the `registry` + `version` form is preferred over raw `oci`/`git` refs. The full artifact URL is an infrastructure detail that belongs in registry configuration (not repeated across every `_imports.cue`). This also means migrating to a different registry (e.g. from Artifactory to GHCR) requires no changes to any addon source files.
+**Approved registries only:** vela-core fetches crates and definition modules only from registries configured in vela-system: the `vela-crate-registry` ConfigMap and its token Secrets, which only an administrator can write. Every source, in `_imports.cue`, in a line's `source`, and on a `type: crate` component, names a package as `{registry?, name, version}`, never by address. A raw `oci: {ref}` or `git: {url}`, or a `registry` value that is an address rather than a name, is refused when the source is parsed, with a message pointing at `vela crate registry add`. The artifact location is an infrastructure detail that belongs in registry configuration, not repeated across every `_imports.cue`; migrating to a different registry (from Artifactory to GHCR, say) changes no addon source file.
 
 ```cue
-// Preferred - registry-resolved
 sources: [
     { registry: "oam-crates", version: "~1.0.0", versions: ["v1"] },
 ]
-
-// Explicit - raw OCI ref (use when crate is outside a configured registry)
-sources: [
-    { oci: { ref: "ghcr.io/myorg/aws-s3-crate", version: "~1.0.0" }, versions: ["v1"] },
-]
 ```
+
+**Registry kinds:** a crate registry is an OCI registry, or a git repository:
+
+```bash
+vela crate registry add oam-crates oci://ghcr.io/myorg/crates
+vela crate registry add team --git https://github.com/myorg/platform.git --path crates [--token-stdin] [--tag-format 'v{version}']
+```
+
+In a git registry, a crate or a definition module is the directory `<path>/<name>` at a tag. With the default tag format, `{name}-{version}` (`aws-s3-1.2.0`), one repository holds many packages released on their own; with `v{version}`, every package in the repository is released together, and a one-crate repository may keep its crate at `<path>` itself (the root when no path is set): `<path>/<name>` is read when it exists, `<path>` only when it does not. The fetch is shallow at the tag, refused above 50 MiB, over https (a token from the registry's own Secret), and reads no submodules or Git LFS content. What is read is cached by the commit the tag names, so an unchanged tag costs one reference listing. Publishing to a git registry is tagging the repository; `vela crate publish` pushes to OCI registries only. Gitee and GitLab entries of the addon registry format are not crate registries.
+
+**Version ranges:** `version` may be a semver range. It resolves at render time to the highest matching version the registry lists (OCI tags, or a git registry's tags), and is listed again at most once every 10 minutes per registry, name and range, so a newly published matching version installs on the first render after that. An exact version is never listed and never moves. A range that matches nothing fails the render, naming the range and the versions seen; what is installed stays. The resolved version, the range and the revision read (an OCI digest or a git commit) are recorded on the crate's Application (see [`_version.cue` Fields](#_versioncue-fields)).
 
 **`versions` default - all lines:** Omitting `versions` is intentional shorthand for "install all API lines present in the artifact". Addon authors should specify `versions` explicitly when they want to restrict which lines are exposed (for example, to hold back a `v2` line until consumers have been notified). The absence of `versions` is not an error and produces no warning.
 
@@ -693,12 +700,14 @@ imports: [
         sources: [
             {
                 // v1 ships everywhere
-                oci:      { ref: "registry.example.com/crates/aws-s3", version: "~1.0.0" }
+                registry: "example-crates"
+                version:  "~1.0.0"
                 versions: ["v1"]
             },
             {
                 // v2alpha1 only installs in us-east-1 for initial rollout
-                oci:      { ref: "registry.example.com/crates/aws-s3", version: "~2.0.0-alpha" }
+                registry: "example-crates"
+                version:  "~2.0.0-alpha"
                 versions: ["v2alpha1"]
                 enabled:  context.region == "us-east-1"
             },
@@ -913,8 +922,8 @@ labels: {
 >     {
 >         crate: "microservice"
 >         sources: [
->             { oci: { ref: "ghcr.io/org/microservice-crate", version: "~1.0.0" }, apiLine: "v1" },
->             { oci: { ref: "ghcr.io/org/microservice-crate", version: "~2.0.0" }, apiLine: "v2" },
+>             { name: "microservice-defs", registry: "org-crates", version: "~1.0.0", apiLine: "v1" },
+>             { name: "microservice-defs", registry: "org-crates", version: "~2.0.0", apiLine: "v2" },
 >         ]
 >     },
 > ]
@@ -952,30 +961,24 @@ enabled: context.provider == "aws"
 // suffix stripped before comparison - v1.11.0-rc.1 satisfies minKubeVelaVersion: "v1.11.0".
 minKubeVelaVersion: "v1.11.0"
 
-// source specifies where the controller fetches the compiled definitions and
-// auxiliary resources for this API line. Required for DefKit crates; optional
-// for CUE crates whose files are inline in the addon source tree.
-// Accepts an OCI registry reference or a Git repository.
-// Both forms accept an exact tag or a semver range.
+// source names the published definition module this API line installs, in a
+// configured crate registry (OCI or git); never an address. Optional: a line
+// may ship its definitions as files instead, or both.
+// version is an exact version or a semver range.
 source: {
-    oci: {
-        ref:     "ghcr.io/myorg/aws-s3-crate"
-        version: "~1.5.0"   // patch-compatible range: >=1.5.0 <1.6.0 - resolved to highest matching tag at reconcile
-    }
+    name:     "aws-s3-defs"
+    registry: "myorg-crates"   // default: the registry the crate came from
+    version:  "~1.5.0"         // patch-compatible range: >=1.5.0 <1.6.0 - the highest matching version, listed at most every 10 minutes
 }
 // Wider minor range (allows all 1.x updates up to 2.0 - use with care):
-// source: { oci: { ref: "ghcr.io/myorg/aws-s3-crate", version: ">=1.5.0 <2.0.0" } }
+// source: { name: "aws-s3-defs", version: ">=1.5.0 <2.0.0" }
 //
 // Exact pin (fully deterministic - no implicit updates):
-// source: { oci: "ghcr.io/myorg/aws-s3-crate:v1.5.2" }
+// source: { name: "aws-s3-defs", version: "1.5.2" }
 //
-// Git with patch-compatible range:
-// source: {
-//     git: {
-//         url:     "https://github.com/myorg/aws-s3-crate.git"
-//         version: "~1.5.0"   // patch-compatible range: >=1.5.0 <1.6.0
-//     }
-// }
+// The same source from a git registry, added with
+// vela crate registry add myorg-git --git https://github.com/myorg/defs.git:
+// source: { name: "aws-s3-defs", registry: "myorg-git", version: "~1.5.0" }   // tag aws-s3-defs-1.5.x
 //
 // The `~` (patch-compatible) range is recommended for production _version.cue files.
 // It permits patch-level fixes without operator intervention while requiring an explicit
@@ -985,7 +988,7 @@ source: {
 
 Each API line declares its own `source`, allowing v1 and v2 to ship from independent artifacts with decoupled release cycles. If `source` is absent, the controller expects the definition `.cue` files to be present inline in the addon source tree alongside `_version.cue`.
 
-When a semver range is specified, the addon controller resolves it against the registry at each reconcile cycle and fetches the highest matching version. The resolved concrete tag is recorded in `AddonCrateLineStatus.resolvedSourceVersion` (see the API Changes section). This means a crate author can publish patch releases independently and addons that declare a compatible range will pick them up automatically, without an addon rollout.
+When a semver range is specified, the render resolves it against the registry's published versions and fetches the highest matching one, listing them again at most once every 10 minutes per registry, name and range. The crate's Application records each line's source in the `definition.oam.dev/crate-sources` annotation, with the resolved version, the range and the revision read (`{"v1":{"name":"aws-s3-defs","version":"1.5.3","range":"~1.5.0","revision":"1.5.3@sha256:..."}}`), and where the crate itself was read in `definition.oam.dev/crate-source`; the `vela-app` source reports both. This is how 1.12 records a resolution; the `AddonCrateLineStatus.resolvedSourceVersion` status field (see the API Changes section) is planned for a later release. This means a crate author can publish patch releases independently and addons that declare a compatible range will pick them up automatically, without an addon rollout. A range that matches nothing fails the render, and what is installed stays.
 
 ## Cluster Context
 
@@ -1555,9 +1558,11 @@ type AddonCrateLineStatus struct {
     // subsequent reconcile, Deprecated is cleared and the line returns to Active.
     // "line-removed" is one-way - the line is absent from the current addon source.
     DeprecationReason string `json:"deprecationReason,omitempty"`
-    // ResolvedSourceVersion is the concrete tag the controller resolved the
-    // _version.cue source.version constraint to on the last reconcile.
+    // ResolvedSourceVersion is the concrete version the controller resolved the
+    // _version.cue source.version range to on the last reconcile.
     // Empty when source is inline (no registry reference).
+    // Planned: 1.12 records the resolution in the crate Application's
+    // definition.oam.dev/crate-sources annotation instead.
     ResolvedSourceVersion string `json:"resolvedSourceVersion,omitempty"`
     Message               string `json:"message,omitempty"`
 }
@@ -1688,10 +1693,9 @@ my-platform-addon/
 apiVersion: "v1"
 enabled: context.provider == "aws"
 source: {
-    oci: {
-        ref:     "ghcr.io/myorg/aws-s3-crate"
-        version: "~1.5.0"   // auto-update within 1.5.x; a jump to 1.6.x requires updating this file
-    }
+    name:     "aws-s3-defs"
+    registry: "myorg-crates"
+    version:  "~1.5.0"   // auto-update within 1.5.x; a jump to 1.6.x requires updating this file
 }
 ```
 
@@ -1747,8 +1751,9 @@ Evaluated once per reconcile for the addon as a whole. Controls which external c
 | `imports[].crate` | string | yes | Crate identifier; must match the fetched crate's `_crate.cue` `crate` field |
 | `imports[].enabled` | CueX expr | no | Gates the entire crate import. AND-ed with the fetched crate's own `_crate.cue` `enabled`. Defaults to `true` |
 | `imports[].sources` | list | yes | One or more source entries; evaluated in order |
-| `imports[].sources[].oci` | object | one of oci/git | OCI artifact reference: `ref` (registry path) + `version` (semver range) |
-| `imports[].sources[].git` | object | one of oci/git | Git reference: `url` + `version` (branch, tag, or semver range) |
+| `imports[].sources[].registry` | string | no | Name of a configured crate registry (OCI or git). Empty is the default registry. An `oci` or `git` address is refused |
+| `imports[].sources[].name` | string | with `apiLine` | The definition module an `apiLine` source installs |
+| `imports[].sources[].version` | string | no | Exact version or semver range, resolved to the highest matching published version. Empty is the highest published |
 | `imports[].sources[].versions` | `[string]` | no | API lines to install from this artifact. **Absent = all lines.** Applies to CUE crates only |
 | `imports[].sources[].apiLine` | string | no | Assigns an API line identifier to all definitions from a DefKit artifact. Mutually exclusive with `versions` |
 | `imports[].sources[].enabled` | CueX expr | no | Gates this specific source entry. Evaluated with full context. Absent = `true` |
@@ -1776,7 +1781,7 @@ Evaluated once per API line per reconcile. Controls whether a specific API line 
 | `apiVersion` | string | yes | User-facing API line identifier; must match Kubernetes API stability convention (`v1`, `v1beta1`, `v1alpha2`) |
 | `enabled` | CueX expr | no | Gates this API line. If `false`, no auxiliary or definitions for this line are installed. Defaults to `true`. `context.apiVersion` is available here |
 | `minKubeVelaVersion` | string | no | Minimum KubeVela version constraint (`>=`). Line surfaces as `Disabled` if not met |
-| `source` | object | no | Where the controller fetches compiled definitions and auxiliary for this line. Required for DefKit crates; optional for inline CUE crates. Accepts `oci` or `git`. If absent, definitions are expected inline alongside `_version.cue` |
+| `source` | object | no | The definition module this line installs: `{name, version, registry?}` in a configured crate registry (OCI or git), `version` exact or a semver range. An `oci` or `git` address is refused. If absent, definitions are expected inline alongside `_version.cue` |
 
 ### Evaluation order and precedence
 

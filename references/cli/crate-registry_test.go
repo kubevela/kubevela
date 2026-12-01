@@ -363,9 +363,7 @@ func TestListCrateRegistry(t *testing.T) {
 	})
 
 	t.Run("prints git and oci rows sorted by name", func(t *testing.T) {
-		// The git row is deliberate: crates cannot resolve a git registry any
-		// more, but list still has to render one, with its type and path, so an
-		// operator can recognise the entry they need to remove.
+		// A git row renders its type and path beside the OCI one.
 		c := crateArgs(t)
 		var discard bytes.Buffer
 		require.NoError(t, addCrateRegistry(ctx, c, pkgaddon.Registry{
@@ -519,4 +517,71 @@ func TestDeleteCrateRegistry(t *testing.T) {
 		_, err = pkgcrate.NewStore(k8sClient).GetRegistry(ctx, "legacy")
 		assert.True(t, apierrors.IsNotFound(err))
 	})
+}
+
+func TestCrateRegistryFromArgsGit(t *testing.T) {
+	t.Run("a git repository with a path, token and the default tag format", func(t *testing.T) {
+		reg, err := parseCrateRegistry([]string{"team"}, "--git=https://github.com/org/crates.git", "--path=crates", "--token=t0ken")
+		require.NoError(t, err)
+		require.NotNil(t, reg.Git)
+		assert.Nil(t, reg.Helm)
+		assert.Equal(t, pkgaddon.GitAddonSource{URL: "https://github.com/org/crates.git", Path: "crates", Token: "t0ken"}, *reg.Git)
+	})
+
+	t.Run("a one-crate repository tags v<version>", func(t *testing.T) {
+		reg, err := parseCrateRegistry([]string{"kit"}, "--git=https://github.com/org/kit", "--tag-format=v{version}")
+		require.NoError(t, err)
+		assert.Equal(t, "v{version}", reg.Git.TagFormat)
+	})
+
+	t.Run("--type git takes the positional URL", func(t *testing.T) {
+		reg, err := parseCrateRegistry([]string{"team", "https://github.com/org/crates"}, "--type=git")
+		require.NoError(t, err)
+		assert.Equal(t, "https://github.com/org/crates", reg.Git.URL)
+	})
+
+	for name, tc := range map[string]struct {
+		args  []string
+		flags []string
+		want  string
+	}{
+		"ssh":                {[]string{"team"}, []string{"--git=git@github.com:org/crates.git"}, "https"},
+		"a token over http":  {[]string{"team"}, []string{"--git=http://git.internal/crates.git", "--token=t"}, "https"},
+		"an unknown format":  {[]string{"team"}, []string{"--git=https://github.com/org/crates", "--tag-format=release-{version}"}, "{name}-{version}"},
+		"a path outside":     {[]string{"team"}, []string{"--git=https://github.com/org/crates", "--path=../x"}, "path"},
+		"a URL twice":        {[]string{"team", "https://github.com/org/crates"}, []string{"--git=https://github.com/org/crates"}, "--git"},
+		"an OCI username":    {[]string{"team"}, []string{"--git=https://github.com/org/crates", "--username=robot", "--password=p"}, "--token"},
+		"git flags for oci":  {[]string{"team", "oci://ghcr.io/org/crates"}, []string{"--path=crates"}, "--git"},
+		"a .git URL for oci": {[]string{"team", "git@github.com:org/crates.git"}, nil, "--git"},
+		"https is not git":   {[]string{"team", "https://github.com/org/crates"}, nil, "--git"},
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			_, err := parseCrateRegistry(tc.args, tc.flags...)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}
+
+func TestAddCrateRegistryKeepsAGitToken(t *testing.T) {
+	ctx := context.Background()
+	c := crateArgs(t)
+	var out bytes.Buffer
+	require.NoError(t, addCrateRegistry(ctx, c, pkgaddon.Registry{Name: "team",
+		Git: &pkgaddon.GitAddonSource{URL: "https://github.com/org/crates", Token: "t0ken"}}, &out))
+	require.NoError(t, addCrateRegistry(ctx, c, pkgaddon.Registry{Name: "team",
+		Git: &pkgaddon.GitAddonSource{URL: "https://github.com/org/crates", Path: "crates"}}, &out))
+
+	k8sClient, err := c.GetClient()
+	require.NoError(t, err)
+	got, err := pkgcrate.ResolveRegistry(ctx, pkgcrate.NewStore(k8sClient), "team")
+	require.NoError(t, err)
+	assert.Equal(t, "t0ken", got.Git.Token, "re-adding the same repository without a token keeps the stored one")
+	assert.Equal(t, "crates", got.Git.Path)
+
+	out.Reset()
+	require.NoError(t, getCrateRegistry(ctx, c, "team", &out))
+	assert.Contains(t, out.String(), "git")
+	assert.Contains(t, out.String(), "https://github.com/org/crates")
+	assert.NotContains(t, out.String(), "t0ken")
 }

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"path"
 	"sort"
 	"strings"
 
@@ -45,8 +46,14 @@ const (
 	crateRegistryUsernameFlag      = "username"
 	crateRegistryPasswordFlag      = "password"
 	crateRegistryPasswordStdinFlag = "password-stdin"
+	crateRegistryGitFlag           = "git"
+	crateRegistryPathFlag          = "path"
+	crateRegistryTokenFlag         = "token"
+	crateRegistryTokenStdinFlag    = "token-stdin"
+	crateRegistryTagFormatFlag     = "tag-format"
 
 	crateOCIType = "oci"
+	crateGitType = "git"
 )
 
 // NewCrateCommand returns the vela crate command group. The publish and deploy
@@ -70,7 +77,7 @@ func NewCrateRegistryCommand(c common.Args, ioStreams cmdutil.IOStreams) *cobra.
 	cmd := &cobra.Command{
 		Use:   "registry",
 		Short: "Manage crate registries.",
-		Long:  "Manage the OCI registries that crates are published to and fetched from.",
+		Long:  "Manage the OCI registries and git repositories that crates and definition modules are fetched from. vela-core fetches only from registries configured here.",
 	}
 	cmd.AddCommand(
 		NewAddCrateRegistryCommand(c, ioStreams),
@@ -85,19 +92,30 @@ func NewCrateRegistryCommand(c common.Args, ioStreams cmdutil.IOStreams) *cobra.
 // NewAddCrateRegistryCommand returns the vela crate registry add command.
 func NewAddCrateRegistryCommand(c common.Args, _ cmdutil.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "add NAME OCI_URL",
+		Use:   "add NAME [OCI_URL | --git URL]",
 		Short: "Add a crate registry.",
-		Long:  "Add a named OCI registry that crates are published to and fetched from.",
+		Long: `Add a named crate registry: an OCI registry that crates are published to and fetched from, or a git repository they are fetched from.
+
+In a git registry, a crate or a definition module is the directory <path>/<name> at a tag. With the default tag format, {name}-{version}, one repository holds many packages, each tagged on its own (s3-1.2.0). With v{version}, every package in the repository is released together (v1.2.0), and a one-crate repository may keep its crate at <path> itself, the root when --path is unset: <path>/<name> is read when it exists, and <path> only when it does not. The fetch is shallow, at most 50 MiB, over https with the token if one is given, and reads no submodules or Git LFS content.`,
 		Example: `  Add an OCI registry:
 	vela crate registry add catalog oci://ghcr.io/kubevela/crates
 
   Add an OCI registry, reading the password from stdin:
 	printf '%s' "$PASSWORD" | vela crate registry add ghcr oci://ghcr.io/org/crates --username robot --password-stdin
 
+  Add a git repository whose crates live under crates/ and are tagged <name>-<version>:
+	vela crate registry add team --git https://github.com/org/platform.git --path crates
+
+  Add a private one-crate repository tagged v<version>, reading the token from stdin:
+	printf '%s' "$TOKEN" | vela crate registry add kit --git https://github.com/org/kit.git --tag-format 'v{version}' --token-stdin
+
   Re-adding an existing name overwrites it in place, same as vela addon registry add:
 	vela crate registry add catalog oci://ghcr.io/org/fork`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := setCrateRegistryPasswordFromStdin(cmd); err != nil {
+				return err
+			}
+			if err := setCrateRegistryTokenFromStdin(cmd); err != nil {
 				return err
 			}
 			registry, err := crateRegistryFromArgs(cmd, args)
@@ -114,9 +132,9 @@ func NewAddCrateRegistryCommand(c common.Args, _ cmdutil.IOStreams) *cobra.Comma
 // NewUpdateCrateRegistryCommand returns the vela crate registry update command.
 func NewUpdateCrateRegistryCommand(c common.Args, _ cmdutil.IOStreams) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "update NAME OCI_URL",
+		Use:   "update NAME [OCI_URL | --git URL]",
 		Short: "Update a crate registry.",
-		Long:  "Update an existing OCI crate registry. Unlike \"add\", this fails if the registry does not already exist.",
+		Long:  "Update an existing crate registry. Unlike \"add\", this fails if the registry does not already exist.",
 		Example: `  Update a registry's URL:
 	vela crate registry update catalog oci://ghcr.io/org/fork
 
@@ -124,6 +142,9 @@ func NewUpdateCrateRegistryCommand(c common.Args, _ cmdutil.IOStreams) *cobra.Co
 	printf '%s' "$PASSWORD" | vela crate registry update ghcr oci://ghcr.io/org/crates --username robot --password-stdin`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := setCrateRegistryPasswordFromStdin(cmd); err != nil {
+				return err
+			}
+			if err := setCrateRegistryTokenFromStdin(cmd); err != nil {
 				return err
 			}
 			registry, err := crateRegistryFromArgs(cmd, args)
@@ -139,10 +160,31 @@ func NewUpdateCrateRegistryCommand(c common.Args, _ cmdutil.IOStreams) *cobra.Co
 
 // addCrateRegistryFlags registers the flags the add command accepts.
 func addCrateRegistryFlags(cmd *cobra.Command) {
-	cmd.Flags().String(crateRegistryTypeFlag, "", "registry type; only \"oci\" is supported, and it is inferred from the URL when omitted")
+	cmd.Flags().String(crateRegistryTypeFlag, "", "registry type, \"oci\" or \"git\"; inferred when omitted")
 	cmd.Flags().String(crateRegistryUsernameFlag, "", "username for an OCI registry")
 	cmd.Flags().String(crateRegistryPasswordFlag, "", "password for an OCI registry")
 	cmd.Flags().Bool(crateRegistryPasswordStdinFlag, false, "read the OCI registry password from stdin")
+	cmd.Flags().String(crateRegistryGitFlag, "", "https URL of a git repository to fetch crates and modules from")
+	cmd.Flags().String(crateRegistryPathFlag, "", "directory of a git registry holding a directory per package, or with --tag-format v{version} the crate itself; empty is the repository root")
+	cmd.Flags().String(crateRegistryTokenFlag, "", "token for a git registry, sent over https")
+	cmd.Flags().Bool(crateRegistryTokenStdinFlag, false, "read the git registry token from stdin")
+	cmd.Flags().String(crateRegistryTagFormatFlag, pkgcomponent.GitTagNameVersion,
+		fmt.Sprintf("how a git registry tags a package version: %q, or %q when the repository's packages are released together", pkgcomponent.GitTagNameVersion, pkgcomponent.GitTagVersion))
+}
+
+func setCrateRegistryTokenFromStdin(cmd *cobra.Command) error {
+	tokenStdin, err := cmd.Flags().GetBool(crateRegistryTokenStdinFlag)
+	if err != nil {
+		return err
+	}
+	if !tokenStdin {
+		return nil
+	}
+	value, err := readPasswordFromStdin(cmd, cmd.Flags().Changed(crateRegistryTokenFlag), "token")
+	if err != nil {
+		return err
+	}
+	return cmd.Flags().Set(crateRegistryTokenFlag, value)
 }
 
 func setCrateRegistryPasswordFromStdin(cmd *cobra.Command) error {
@@ -160,12 +202,25 @@ func setCrateRegistryPasswordFromStdin(cmd *cobra.Command) error {
 	return cmd.Flags().Set(crateRegistryPasswordFlag, value)
 }
 
-// crateRegistryFromArgs builds a Registry from the positional name and URL plus
-// the add command's flags.
+// crateRegistryFromArgs builds a Registry from the positional name and URL, or
+// the name and --git, plus the add command's flags.
 func crateRegistryFromArgs(cmd *cobra.Command, args []string) (*pkgaddon.Registry, error) {
+	gitURL, err := cmd.Flags().GetString(crateRegistryGitFlag)
+	if err != nil {
+		return nil, err
+	}
+	if gitURL != "" {
+		if len(args) != 1 {
+			return nil, errors.New("with --git, give only the registry name: the URL is --git's")
+		}
+		if err := validateCrateRegistryName(args[0]); err != nil {
+			return nil, err
+		}
+		return gitCrateRegistry(cmd, args[0], gitURL)
+	}
 	if len(args) != 2 {
 		return nil, errors.New("must specify the registry name and URL, for example: " +
-			"vela crate registry add catalog oci://ghcr.io/kubevela/crates")
+			"vela crate registry add catalog oci://ghcr.io/kubevela/crates, or the name and --git <url>")
 	}
 	name, rawURL := args[0], args[1]
 	if err := validateCrateRegistryName(name); err != nil {
@@ -184,7 +239,14 @@ func crateRegistryFromArgs(cmd *cobra.Command, args []string) (*pkgaddon.Registr
 
 	r := &pkgaddon.Registry{Name: name}
 	switch strings.ToLower(registryType) {
+	case crateGitType:
+		return gitCrateRegistry(cmd, name, rawURL)
 	case crateOCIType:
+		for _, flag := range []string{crateRegistryPathFlag, crateRegistryTokenFlag, crateRegistryTagFormatFlag} {
+			if cmd.Flags().Changed(flag) {
+				return nil, fmt.Errorf("--%s is for a git registry, added with --git <url>", flag)
+			}
+		}
 		username, err := cmd.Flags().GetString(crateRegistryUsernameFlag)
 		if err != nil {
 			return nil, err
@@ -214,9 +276,47 @@ func crateRegistryFromArgs(cmd *cobra.Command, args []string) (*pkgaddon.Registr
 		}
 		r.Helm = &pkgaddon.HelmSource{URL: rawURL, Username: username, Token: password}
 	default:
-		return nil, fmt.Errorf("unsupported registry type %q, must be %q", registryType, crateOCIType)
+		return nil, fmt.Errorf("unsupported registry type %q, must be %q or %q", registryType, crateOCIType, crateGitType)
 	}
 	return r, nil
+}
+
+// gitCrateRegistry builds a git crate registry from rawURL and the git flags.
+func gitCrateRegistry(cmd *cobra.Command, name, rawURL string) (*pkgaddon.Registry, error) {
+	for _, flag := range []string{crateRegistryUsernameFlag, crateRegistryPasswordFlag} {
+		if cmd.Flags().Changed(flag) {
+			return nil, fmt.Errorf("--%s is for an OCI registry; a git registry takes --token", flag)
+		}
+	}
+	token, err := cmd.Flags().GetString(crateRegistryTokenFlag)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := cmd.Flags().GetString(crateRegistryPathFlag)
+	if err != nil {
+		return nil, err
+	}
+	format, err := cmd.Flags().GetString(crateRegistryTagFormatFlag)
+	if err != nil {
+		return nil, err
+	}
+	if err := pkgcomponent.CheckGitRegistryURL(rawURL, token != ""); err != nil {
+		return nil, err
+	}
+	if !pkgcomponent.ValidGitTagFormat(format) {
+		return nil, fmt.Errorf("--%s %q must be %q or %q", crateRegistryTagFormatFlag, format, pkgcomponent.GitTagNameVersion, pkgcomponent.GitTagVersion)
+	}
+	clean := path.Clean(strings.Trim(dir, "/"))
+	if clean == "." {
+		clean = ""
+	}
+	if clean == ".." || strings.HasPrefix(clean, "../") {
+		return nil, fmt.Errorf("--%s %q is outside the repository", crateRegistryPathFlag, dir)
+	}
+	if format == pkgcomponent.GitTagNameVersion {
+		format = ""
+	}
+	return &pkgaddon.Registry{Name: name, Git: &pkgaddon.GitAddonSource{URL: rawURL, Path: clean, Token: token, TagFormat: format}}, nil
 }
 
 // validateCrateRegistryName rejects a name that cannot be used as a Kubernetes
@@ -257,9 +357,9 @@ func requireCrateRegistryName(args []string) (string, error) {
 	return name, nil
 }
 
-// inferCrateRegistryType reads the registry type off the URL. OCI is the only
-// type crates support, so the work here is recognising the spellings that mean
-// something else and saying so.
+// inferCrateRegistryType reads the registry type off a positional URL, which
+// is an OCI one; a git repository is added with --git. The work here is
+// recognising the spellings that mean something else and saying so.
 //
 // The scheme is decisive and is checked first: a repository path can end in
 // .git legitimately -- mirroring a repository keeps its name -- so
@@ -278,12 +378,11 @@ func inferCrateRegistryType(rawURL string) (string, error) {
 		// the wrong scheme, and telling the author their URL is something it
 		// plainly is not sends them the wrong way. Name both and show the
 		// rewrite.
-		return "", fmt.Errorf("crates cannot read a registry over https; %q is either a Helm chart repository, "+
-			"which crates do not support, or an OCI registry addressed with the wrong scheme -- if it is the "+
-			"latter, use %q", rawURL, "oci://"+rawURL[len("https://"):])
+		return "", fmt.Errorf("crates cannot read a registry over https; %q is either a git repository, "+
+			"added with --git %s, a Helm chart repository, which crates do not support, or an OCI registry "+
+			"addressed with the wrong scheme -- if it is the latter, use %q", rawURL, rawURL, "oci://"+rawURL[len("https://"):])
 	case strings.HasSuffix(lower, ".git"):
-		return "", fmt.Errorf("%q names a git repository, and git registries are not supported for crates; %s",
-			rawURL, pkgcomponent.CrateGitRemedy)
+		return "", fmt.Errorf("%q names a git repository; add it with --git and its https URL", rawURL)
 	default:
 		return "", fmt.Errorf("cannot infer the registry type from %q; an OCI crate registry URL must use the oci:// scheme (or http:// for a registry served without TLS)", rawURL)
 	}
@@ -404,6 +503,14 @@ func preserveTokenSecretRef(registry *pkgaddon.Registry, existing pkgaddon.Regis
 }
 
 func sameRegistryOrigin(next, prev pkgaddon.Registry) bool {
+	if next.Git != nil || prev.Git != nil {
+		if next.Git == nil || prev.Git == nil {
+			return false
+		}
+		nu, nerr := url.Parse(next.Git.URL)
+		pu, perr := url.Parse(prev.Git.URL)
+		return nerr == nil && perr == nil && strings.EqualFold(nu.Scheme, pu.Scheme) && strings.EqualFold(nu.Host, pu.Host)
+	}
 	n := next.OCIChartSource()
 	p := prev.OCIChartSource()
 	if n == nil || p == nil {
@@ -505,8 +612,8 @@ func listCrateRegistry(ctx context.Context, c common.Args, out io.Writer) error 
 }
 
 // crateRegistrySourceURL renders a display URL for any source the shared
-// addon ConfigMap format can hold. Crates only support OCI, but list must
-// still show a git, helm, OSS, gitee, or gitlab entry -- an operator has to be
+// addon ConfigMap format can hold. Crates support OCI and git, but list must
+// still show a helm, OSS, gitee, or gitlab entry -- an operator has to be
 // able to see a bad entry in order to remove it.
 func crateRegistrySourceURL(registry pkgaddon.Registry) string {
 	switch {
@@ -529,8 +636,6 @@ func crateRegistrySourceURL(registry pkgaddon.Registry) string {
 
 // crateRegistrySourcePath renders the subpath for the source kinds that have
 // one; git, gitee, gitlab, and OSS all carry a Path field, OCI and helm do not.
-// Crates cannot resolve the Path-carrying kinds any more, but list still
-// renders them so an operator can recognise an entry that needs removing.
 func crateRegistrySourcePath(registry pkgaddon.Registry) string {
 	switch {
 	case registry.Git != nil:
@@ -560,6 +665,13 @@ func getCrateRegistry(ctx context.Context, c common.Args, name string, out io.Wr
 	}
 	table := uitable.New()
 	switch {
+	case registry.Git != nil:
+		format := registry.Git.TagFormat
+		if format == "" {
+			format = pkgcomponent.GitTagNameVersion
+		}
+		table.AddRow("NAME", "TYPE", "URL", "PATH", "TAGS")
+		table.AddRow(registry.Name, crateGitType, registry.Git.URL, registry.Git.Path, format)
 	case registry.OCIChartSource() != nil:
 		oci := registry.OCIChartSource()
 		table.AddRow("NAME", "TYPE", "URL", "USERNAME")

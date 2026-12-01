@@ -43,8 +43,7 @@ func ociRegistry(name string) component.Registry {
 	}
 }
 
-// gitRegistry builds a git-sourced registry entry: a valid addon registry
-// entry that crates used to resolve and no longer do.
+// gitRegistry builds a git-sourced registry entry.
 func gitRegistry(name string) component.Registry {
 	return component.Registry{
 		Name: name,
@@ -157,15 +156,35 @@ func TestResolveRegistry(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "legacy")
 		assert.Contains(t, err.Error(), "helm")
-		assert.Contains(t, err.Error(), "only OCI registries")
+		assert.Contains(t, err.Error(), "OCI and git registries only")
 	})
 
-	t.Run("a git-sourced entry is rejected as unsupported", func(t *testing.T) {
-		_, err := ResolveRegistry(ctx, crateStoreWith(t, gitRegistry("legacy")), "legacy")
+	t.Run("a git repository is a crate registry", func(t *testing.T) {
+		reg, err := ResolveRegistry(ctx, crateStoreWith(t, gitRegistry("team")), "team")
+		require.NoError(t, err)
+		require.NotNil(t, reg.Git)
+		assert.Equal(t, "https://github.com/org/team", reg.Git.URL)
+	})
+
+	t.Run("a gitlab or gitee entry is rejected, naming the git registry form", func(t *testing.T) {
+		lab := component.Registry{Name: "lab", Gitlab: &component.GitlabAddonSource{URL: "https://gitlab.com", Repo: "org/crates"}}
+		_, err := ResolveRegistry(ctx, crateStoreWith(t, lab), "lab")
 		require.Error(t, err)
 		assert.ErrorIs(t, err, component.ErrGitSourceUnsupported)
-		assert.Contains(t, err.Error(), "legacy")
-		assert.Contains(t, err.Error(), "git")
+		assert.Contains(t, err.Error(), "--git")
+	})
+
+	t.Run("a git registry must be reached over https", func(t *testing.T) {
+		for name, src := range map[string]*component.GitAddonSource{
+			"ssh":             {URL: "git@github.com:org/crates.git"},
+			"http with token": {URL: "http://git.example.com/crates.git", Token: "t"},
+			"a bad format":    {URL: "https://github.com/org/crates", TagFormat: "release-{version}"},
+		} {
+			_, err := ResolveRegistry(ctx, crateStoreWith(t, component.Registry{Name: "team", Git: src}), "team")
+			assert.Error(t, err, name)
+		}
+		_, err := ResolveRegistry(ctx, crateStoreWith(t, component.Registry{Name: "local", Git: &component.GitAddonSource{URL: "http://git.vela-system.svc/crates.git"}}), "local")
+		assert.NoError(t, err, "a plain-HTTP repository without a token is fine")
 	})
 }
 

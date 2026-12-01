@@ -246,6 +246,15 @@ func (o *cratePublishOptions) resolveTarget(ctx context.Context, cli client.Clie
 	if err != nil {
 		return pkgaddon.Registry{}, err
 	}
+	if reg.Git != nil {
+		dir := "<name>"
+		if reg.Git.Path != "" {
+			dir = reg.Git.Path + "/<name>"
+		}
+		return pkgaddon.Registry{}, fmt.Errorf("crate registry %q is a git repository; publish to it by tagging the repository "+
+			"at the commit holding %s as %s, vela crate publish pushes to OCI registries only",
+			reg.Name, dir, reg.Git.PackageTag("<name>", "<version>"))
+	}
 	oci := reg.OCIChartSource()
 	if oci == nil {
 		return pkgaddon.Registry{}, fmt.Errorf("crate registry %q is a %s source; vela crate publish supports OCI/ECR only",

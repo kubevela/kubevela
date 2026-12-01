@@ -140,3 +140,30 @@ _shop: {
 	resources: [_shop]
 	expect: output: crate?: _|_
 }
+
+"reports where the crate was read and the range it was resolved from": test.#SourceExec & {
+	definition: "vela-app"
+	parameter: {name: "crate-s3", namespace: "vela-system"}
+	resources: [{
+		apiVersion: "core.oam.dev/v1beta1"
+		kind:       "Application"
+		metadata: {
+			name:      "crate-s3"
+			namespace: "vela-system"
+			labels: "definition.oam.dev/crate": "s3"
+			annotations: {
+				"definition.oam.dev/crate-version": "1.2.3"
+				"definition.oam.dev/crate-lines":   #"{"v1":true}"#
+				"definition.oam.dev/crate-source":  #"{"name":"s3","version":"1.2.3","registry":"catalog","range":"~1.2.0","revision":"1.2.3@sha256:abc"}"#
+				"definition.oam.dev/crate-sources": #"{"v1":{"name":"s3-defs","version":"1.0.4","range":"~1.0.0","revision":"1.0.4@sha256:def"}}"#
+			}
+		}
+		spec: components: []
+	}]
+	expect: output: crate: {
+		name:    "s3"
+		version: "1.2.3"
+		source: {name: "s3", version: "1.2.3", registry: "catalog", range: "~1.2.0", revision: "1.2.3@sha256:abc"}
+		sources: v1: {name: "s3-defs", version: "1.0.4", range: "~1.0.0", revision: "1.0.4@sha256:def"}
+	}
+}

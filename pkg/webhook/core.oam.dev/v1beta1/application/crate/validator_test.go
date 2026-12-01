@@ -155,12 +155,21 @@ func TestValidateComponents(t *testing.T) {
 			wantFields: []string{"spec.components[0].properties.registry"},
 			wantReads:  1,
 		},
-		"a git-backed registry is rejected": {
+		"a git registry is accepted": {
 			components: []common.ApplicationComponent{
 				crateComponent(t, "kit", map[string]interface{}{"crate": "widget-kit", "registry": "my-git"}),
 			},
 			lister: func(calls *int) registryLister {
 				return gitRegistries(calls, "git", []string{"my-git"}, "my-git")
+			},
+			wantReads: 1,
+		},
+		"a gitlab registry is rejected": {
+			components: []common.ApplicationComponent{
+				crateComponent(t, "kit", map[string]interface{}{"crate": "widget-kit", "registry": "my-lab"}),
+			},
+			lister: func(calls *int) registryLister {
+				return gitRegistries(calls, "gitlab", []string{"my-lab"}, "my-lab")
 			},
 			wantFields: []string{"spec.components[0].properties.registry"},
 			wantReads:  1,
@@ -193,7 +202,7 @@ func TestValidateComponents(t *testing.T) {
 				crateComponent(t, "kit", map[string]interface{}{"crate": "widget-kit", "registry": "my-git"}),
 			},
 			lister: func(calls *int) registryLister {
-				return gitRegistries(calls, "git", []string{"my-git"}, "my-git")
+				return gitRegistries(calls, "gitee", []string{"my-git"}, "my-git")
 			},
 			wantFields: []string{"spec.components[0].properties", "spec.components[1].properties.registry"},
 			wantReads:  1,
@@ -376,4 +385,43 @@ func TestValidatorRejectsAnUnconfiguredRegistryThroughTheRealConfigMap(t *testin
 	assert.Equal(t, "spec.components[0].properties.registry", errs[0].Field)
 	assert.Equal(t, "no-such-registry", errs[0].BadValue)
 	assert.Contains(t, errs[0].Detail, "ecr-crates")
+}
+
+func TestValidateComponentsRefusesAnAddress(t *testing.T) {
+	for name, tc := range map[string]struct {
+		props map[string]interface{}
+		field string
+	}{
+		"an oci property":      {map[string]interface{}{"crate": "kit", "oci": map[string]interface{}{"ref": "ghcr.io/org/kit"}}, "spec.components[0].properties.oci"},
+		"a git property":       {map[string]interface{}{"crate": "kit", "git": map[string]interface{}{"url": "https://github.com/org/kit"}}, "spec.components[0].properties.git"},
+		"a registry as a URL":  {map[string]interface{}{"crate": "kit", "registry": "oci://ghcr.io/org/crates"}, "spec.components[0].properties.registry"},
+		"a registry as a host": {map[string]interface{}{"crate": "kit", "registry": "ghcr.io/org/crates"}, "spec.components[0].properties.registry"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			v := NewValidator(nil)
+			v.listRegistries = failingRegistries(&calls, errors.New("must not be read"))
+			app := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{
+				crateComponent(t, "kit", tc.props),
+			}}}
+			errs := v.ValidateComponents(context.Background(), app)
+			require.Len(t, errs, 1)
+			assert.Equal(t, tc.field, errs[0].Field)
+			assert.Contains(t, errs[0].Detail, "vela crate registry add")
+			assert.Zero(t, calls, "an address is refused without reading the registries")
+		})
+	}
+}
+
+func TestValidateComponentsChecksTheVersion(t *testing.T) {
+	v := NewValidator(nil)
+	app := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{
+		crateComponent(t, "a", map[string]interface{}{"crate": "a", "version": "~1.2.0"}),
+		crateComponent(t, "b", map[string]interface{}{"crate": "b", "version": "1.2.0"}),
+		crateComponent(t, "c", map[string]interface{}{"crate": "c", "version": "v1.2.0"}),
+	}}}
+	errs := v.ValidateComponents(context.Background(), app)
+	require.Len(t, errs, 1)
+	assert.Equal(t, "spec.components[2].properties.version", errs[0].Field)
+	assert.Contains(t, errs[0].Detail, "exact version or a range")
 }

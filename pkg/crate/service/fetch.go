@@ -48,6 +48,11 @@ type Service struct {
 	// registry; tests set a fake, and one that cannot report a revision
 	// returns ErrRevisionUnsupported so every fetch reads.
 	revision packageRevisioner
+	// listTags lists the versions a range chooses from. Nil means ask the
+	// registry; tests set a fake.
+	listTags tagLister
+	// ranges remembers what each range resolved to. Nil means the package's.
+	ranges *rangeCache
 }
 
 // packageRevisioner names the current revision of one package in a registry.
@@ -64,22 +69,47 @@ func NewService(store component.RegistryDataStore) *Service {
 // the sole registry or the "catalog" default, non-OCI sources are rejected,
 // and unknown names report the configured registries (wrapping ErrRegistryNotFound).
 //
-// version selects the crate package version (the OCI/ECR tag vela crate
-// publish writes from _crate.cue's version field).
+// version selects the crate package version (the tag vela crate publish
+// writes from _crate.cue's version field), or is a range resolved to the
+// highest matching published version. The crate's Origin records where it was
+// read from.
 func (s *Service) FetchCrate(ctx context.Context, registry, crateName, version string) (*crate.Crate, error) {
 	reg, err := crate.ResolveRegistry(ctx, s.store, registry)
 	if err != nil {
 		return nil, err
 	}
+	requested := version
+	if version, err = s.exactVersion(ctx, &reg, "crate", crateName, version); err != nil {
+		return nil, err
+	}
+	parsed, err := s.loadCrate(ctx, &reg, crateName, version)
+	if err != nil {
+		return nil, err
+	}
+	out := *parsed
+	origin := *parsed.Origin
+	if requested != version {
+		origin.Range = requested
+	}
+	out.Origin = &origin
+	return &out, nil
+}
+
+// loadCrate reads crateName at an exact version, or the highest when version
+// is empty, through the revision cache.
+func (s *Service) loadCrate(ctx context.Context, reg *component.Registry, crateName, version string) (*crate.Crate, error) {
 	// The render path runs on every reconcile of every Application that names
 	// this crate, so what it costs the registry is what matters here. Reading
 	// the crate is skipped entirely whenever the registry reports the same
 	// revision it was read at.
 	return crateCache.Load(
-		crateCacheKey(&reg, crateName, version),
+		crateCacheKey(reg, crateName, version),
 		func(lastKnown string) (string, error) {
 			if s.revision != nil {
-				return s.revision(ctx, &reg, crateName, version, lastKnown)
+				return s.revision(ctx, reg, crateName, version, lastKnown)
+			}
+			if reg.Git != nil {
+				return gitRevision(ctx, reg, crateName, version)
 			}
 			// An oci:// registry answers with its manifest digest. The two
 			// spellings OCIChartSource also accepts, http:// and a bare host,
@@ -91,7 +121,7 @@ func (s *Service) FetchCrate(ctx context.Context, registry, crateName, version s
 			// Read at the revision that was checked, so the files parsed here
 			// are the ones that revision names.
 			at := reg.AtRevision(revision)
-			fsys, err := s.sourceFS(ctx, &at, crateName, version)
+			fsys, err := s.sourceFS(ctx, &at, revision, crateName, version)
 			if err != nil {
 				return nil, err
 			}
@@ -99,6 +129,7 @@ func (s *Service) FetchCrate(ctx context.Context, registry, crateName, version s
 			if err != nil {
 				return nil, fmt.Errorf("registry %q, crate %q: %w", reg.Name, crateName, err)
 			}
+			parsed.Origin = &crate.Source{Name: crateName, Version: parsed.Version, Registry: reg.Name, Revision: revision}
 			return parsed, nil
 		},
 	)
@@ -109,20 +140,25 @@ func (s *Service) FetchCrate(ctx context.Context, registry, crateName, version s
 // (rendererImpl.fetch), so a cache on the Service would never see a second hit.
 var crateCache = component.NewRevisionCache[*crate.Crate](component.DefaultRevisionCacheSize)
 
-// ResetCrateCache empties the crate and module caches. It exists for tests, which would
+// ResetCrateCache empties the crate, module and range caches. It exists for tests, which would
 // otherwise carry a crate from one case into the next.
 func ResetCrateCache() {
 	crateCache.Reset()
 	moduleCache.Reset()
+	ranges.reset()
 }
 
 // FetchModule fetches the definition module a crate line names as its source,
-// from the registry named as a crate's is, at the exact version given. It is
+// from the registry named as a crate's is, at the exact version given or the
+// highest a range matches. It is
 // cached by the registry revision it was read at, like a crate, and carries
 // that revision.
 func (s *Service) FetchModule(ctx context.Context, registry, name, version string) (*crate.Module, error) {
 	reg, err := crate.ResolveRegistry(ctx, s.store, registry)
 	if err != nil {
+		return nil, err
+	}
+	if version, err = s.exactVersion(ctx, &reg, "module", name, version); err != nil {
 		return nil, err
 	}
 	return moduleCache.Load(
@@ -131,23 +167,16 @@ func (s *Service) FetchModule(ctx context.Context, registry, name, version strin
 			if s.revision != nil {
 				return s.revision(ctx, &reg, name, version, lastKnown)
 			}
+			if reg.Git != nil {
+				return gitRevision(ctx, &reg, name, version)
+			}
 			return reg.PackageRevision(ctx, name, version, lastKnown)
 		},
 		func(revision string) (*crate.Module, error) {
 			at := reg.AtRevision(revision)
-			if at.OCIChartSource() == nil {
-				return nil, fmt.Errorf("registry %q has no supported module source", reg.Name)
-			}
-			bufs, err := s.pullChart(ctx, &at, name, version)
+			fsys, err := s.moduleFS(ctx, &at, revision, name, version)
 			if err != nil {
-				if component.IsOCIRepositoryNotFound(err) {
-					return nil, fmt.Errorf("module %s@%s is not published to registry %q: %w", name, version, reg.Name, crate.ErrCrateNotFound)
-				}
-				return nil, fmt.Errorf("registry %q: module %s@%s: %w", reg.Name, name, version, err)
-			}
-			fsys, err := readerFS(&component.MemoryReader{Name: name, Files: bufs}, name)
-			if err != nil {
-				return nil, fmt.Errorf("registry %q: module %s@%s: %w", reg.Name, name, version, err)
+				return nil, err
 			}
 			m, err := crate.ParseModule(fsys, name, version)
 			if err != nil {
@@ -157,6 +186,28 @@ func (s *Service) FetchModule(ctx context.Context, registry, name, version strin
 			return m, nil
 		},
 	)
+}
+
+// moduleFS returns a module's tree as an fs.FS, read at revision.
+func (s *Service) moduleFS(ctx context.Context, reg *component.Registry, revision, name, version string) (fs.FS, error) {
+	if reg.Git != nil {
+		return gitFS(ctx, reg, revision, "module", name, version)
+	}
+	if reg.OCIChartSource() == nil {
+		return nil, fmt.Errorf("registry %q has no supported module source", reg.Name)
+	}
+	bufs, err := s.pullChart(ctx, reg, name, version)
+	if err != nil {
+		if component.IsOCIRepositoryNotFound(err) {
+			return nil, fmt.Errorf("module %s@%s is not published to registry %q: %w", name, version, reg.Name, crate.ErrCrateNotFound)
+		}
+		return nil, fmt.Errorf("registry %q: module %s@%s: %w", reg.Name, name, version, err)
+	}
+	fsys, err := readerFS(&component.MemoryReader{Name: name, Files: bufs}, name)
+	if err != nil {
+		return nil, fmt.Errorf("registry %q: module %s@%s: %w", reg.Name, name, version, err)
+	}
+	return fsys, nil
 }
 
 // moduleCache holds parsed modules by the registry revision they were read
@@ -173,6 +224,9 @@ func crateCacheKey(reg *component.Registry, crateName, version string) string {
 	if oci := reg.OCIChartSource(); oci != nil {
 		source = "oci|" + oci.URL
 		secret = oci.Username + "|" + oci.Token
+	} else if reg.Git != nil {
+		source = "git|" + reg.Git.URL + "|" + reg.Git.Path + "|" + reg.Git.TagFormat
+		secret = reg.Git.Token
 	} else {
 		source = "unknown"
 	}
@@ -180,12 +234,15 @@ func crateCacheKey(reg *component.Registry, crateName, version string) string {
 	return strings.Join([]string{reg.Name, source, crateName, version, hex.EncodeToString(sum[:8])}, "|")
 }
 
-// sourceFS returns the crate tree as an fs.FS. crate.ResolveRegistry already
-// guarantees reg is an OCI source (it rejects git, gitee, gitlab, helm and
-// OSS), so there is one branch; the default stays as a guard against a resolver
-// that admitted something it should not have.
-func (s *Service) sourceFS(ctx context.Context, reg *component.Registry, crateName, version string) (fs.FS, error) {
-	if reg.OCIChartSource() != nil {
+// sourceFS returns the crate tree as an fs.FS, read at revision.
+// crate.ResolveRegistry already guarantees reg is an OCI or git source; the
+// default stays as a guard against a resolver that admitted something it
+// should not have.
+func (s *Service) sourceFS(ctx context.Context, reg *component.Registry, revision, crateName, version string) (fs.FS, error) {
+	switch {
+	case reg.Git != nil:
+		return gitFS(ctx, reg, revision, "crate", crateName, version)
+	case reg.OCIChartSource() != nil:
 		return s.ociChartFS(ctx, reg, crateName, version)
 	}
 	return nil, fmt.Errorf("registry %q has no supported crate source", reg.Name)
