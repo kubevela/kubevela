@@ -23,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -32,5 +33,14 @@ func TestAPendingDefinitionIsAnAddonDefinition(t *testing.T) {
 	td := &v1beta1.TraitDefinition{ObjectMeta: metav1.ObjectMeta{Name: "x"}}
 	assert.False(t, IsAddonDefinition(td))
 	td.Labels = map[string]string{oam.LabelAddonPending: "addon-crossplane"}
+	assert.True(t, IsAddonDefinition(td))
+}
+
+// A crate's definitions may name kinds only its auxiliary tiers or the
+// spokes serve, so they are not checked against the hub either.
+func TestACrateDefinitionIsExemptFromTheResourceCheck(t *testing.T) {
+	td := &v1beta1.TraitDefinition{ObjectMeta: metav1.ObjectMeta{Name: "kserve-v1-scaler"}}
+	assert.False(t, IsAddonDefinition(td))
+	td.Labels = map[string]string{types.LabelDefinitionCrate: "kserve"}
 	assert.True(t, IsAddonDefinition(td))
 }

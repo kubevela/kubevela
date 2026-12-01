@@ -285,9 +285,13 @@ func ValidateWorkload(mapper meta.RESTMapper, cd *v1beta1.ComponentDefinition) e
 		return nil
 	}
 
-	// if Type and Definitiondon‘t point to the same workloaddefinition, it will be rejected.
+	// If Type and Definition don't point to the same workload, it is refused.
+	// A kind the hub does not serve is left to the spokes that serve it.
 	if cd.Spec.Workload.Type != "" && cd.Spec.Workload.Definition != (common.WorkloadGVK{}) {
 		defRef, err := util.ConvertWorkloadGVK2Definition(mapper, cd.Spec.Workload.Definition)
+		if meta.IsNoMatchError(err) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}

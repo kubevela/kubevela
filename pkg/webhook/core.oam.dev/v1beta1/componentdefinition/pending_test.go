@@ -22,11 +22,20 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
+
+// servingXBucket serves the kind the definitions below name.
+func servingXBucket() meta.RESTMapper {
+	gv := schema.GroupVersion{Group: "example.io", Version: "v1"}
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{gv})
+	mapper.Add(gv.WithKind("XBucket"), meta.RESTScopeNamespace)
+	return mapper
+}
 
 // An addon's definition can name a kind its own chart installs: it is
 // pending until the addon's workflow has run, and its workload is checked
@@ -39,15 +48,12 @@ func TestAPendingAddonDefinitionMayNameAKindNotYetServed(t *testing.T) {
 			Definition: common.WorkloadGVK{APIVersion: "example.io/v1", Kind: "XBucket"},
 		}},
 	}
-	mapper := meta.NewDefaultRESTMapper(nil)
-
-	require.Error(t, ValidateWorkload(mapper, cd), "an available definition must name a served kind")
+	mapper := servingXBucket()
+	cd.Spec.Workload.Type = "other.example.io"
+	require.Error(t, ValidateWorkload(mapper, cd), "an available definition's type must name its served kind")
 
 	cd.Labels = map[string]string{oam.LabelAddonPending: "addon-crossplane"}
-	require.NoError(t, ValidateWorkload(mapper, cd))
-
-	cd.Spec.Workload.Type = "other.example.io"
-	require.NoError(t, ValidateWorkload(mapper, cd), "pending skips only the lookup; the kind is checked when it becomes available")
+	require.NoError(t, ValidateWorkload(mapper, cd), "pending skips the check; the kind is checked when it becomes available")
 }
 
 // An addon installed by the addon component carries its definitions in its
@@ -63,7 +69,8 @@ func TestADefinitionAnAddonWorkflowAppliesMayNameAKindNotYetServed(t *testing.T)
 			Definition: common.WorkloadGVK{APIVersion: "example.io/v1", Kind: "XBucket"},
 		}},
 	}
-	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper := servingXBucket()
+	cd.Spec.Workload.Type = "other.example.io"
 	require.NoError(t, ValidateWorkload(mapper, cd))
 
 	cd.Labels[oam.LabelAppNamespace] = "team-a"
