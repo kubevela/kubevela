@@ -338,3 +338,73 @@ func TestScopedDefKitCratesKeepTheirGo(t *testing.T) {
 		t.Errorf("dk-suite imports = %+v, want %s", pkg.Imports, s.Text("dk-kit"))
 	}
 }
+
+// Scenario 33's addon passes its scoped crate a tier the crate's schema
+// checks, and param-kit 2.0.0 keeps the v2 line its consumer uses with the
+// auxiliary object 1.0.0 installed it with.
+func TestScopedParamKitChecksAndKeeps(t *testing.T) {
+	ctx := context.Background()
+	s := newScenarioScope("abcdef0123456789", "33", t.TempDir())
+	if err := s.Materialize(testdataPath()); err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := pkgaddon.LoadLocalInstallPackage("param-suite", s.Path("addons", "param-suite-1.0.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1, err := pkgcrate.ParseCrateDir(s.Path("crates", "param-kit-1.0.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetch := func(_ context.Context, registry, name, version string) (*pkgcrate.Crate, error) {
+		if registry != crateRegistryName || name != s.Text("param-kit") || version != "1.0.0" {
+			t.Errorf("fetched %s/%s@%s", registry, name, version)
+		}
+		return v1, nil
+	}
+	for tier, want := range map[string]string{
+		"premium": "",
+		"gold":    "addon " + s.Text("param-suite") + ": crate " + s.Text("param-kit") + " parameters: tier: ",
+	} {
+		planned, err := pkgaddon.PlanFor(ctx, pkg, map[string]any{"tier": tier})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = pkgaddon.CheckImportedCrateParameters(ctx, planned, fetch)
+		switch {
+		case err == nil && want != "":
+			t.Errorf("tier %s: accepted, want %q", tier, want)
+		case err != nil && (want == "" || !strings.HasPrefix(err.Error(), want)):
+			t.Errorf("tier %s: %v, want %q", tier, err, want)
+		}
+	}
+
+	last, err := crateservice.RenderApplication(v1, s.Namespace, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held []pkgcrate.Installed
+	for _, component := range last["spec"].(map[string]interface{})["components"].([]interface{}) {
+		if component.(map[string]interface{})["name"] == s.Text("param-kit-v2-defs") {
+			obj := component.(map[string]interface{})["properties"].(map[string]interface{})["objects"].([]interface{})[0].(map[string]interface{})
+			held = append(held, pkgcrate.Installed{Line: "v2", Member: "dial", Object: obj, Used: true})
+		}
+	}
+	held = append(held, crateservice.InstalledAuxiliary(last, s.Text("param-kit"))...)
+	v2, err := pkgcrate.ParseCrateDir(s.Path("crates", "param-kit-2.0.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := crateservice.RenderInstall(ctx, v2, held, pkgcrate.Install{Namespace: s.Namespace}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, component := range app["spec"].(map[string]interface{})["components"].([]interface{}) {
+		names = append(names, component.(map[string]interface{})["name"].(string))
+	}
+	want := []string{s.Text("param-kit-v1-defs"), s.Text("param-kit-v2-aux"), s.Text("param-kit-v2-defs")}
+	if !reflect.DeepEqual(names, want) {
+		t.Errorf("param-kit 2.0.0 renders %v, want %v", names, want)
+	}
+}

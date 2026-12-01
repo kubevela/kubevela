@@ -58,6 +58,7 @@ import (
 	"github.com/oam-dev/kubevela/cmd/core/app/hooks"
 	"github.com/oam-dev/kubevela/cmd/core/app/hooks/crdvalidation"
 	"github.com/oam-dev/kubevela/cmd/core/app/options"
+	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	addonservice "github.com/oam-dev/kubevela/pkg/addon/service"
 	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/cache"
@@ -164,7 +165,7 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 	// inert until a renderer is installed, so the gate decides whether type: crate
 	// works rather than whether the package compiles.
 	if utilfeature.DefaultMutableFeatureGate.Enabled(features.EnableCrateComponent) {
-		crateservice.Register()
+		crateservice.Register(pkgaddon.HubInstalledCrate())
 		klog.InfoS("Crate-as-component enabled, registered the crate render service")
 	}
 

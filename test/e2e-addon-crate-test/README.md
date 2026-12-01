@@ -92,7 +92,12 @@ tests only, since the cluster has no git server. Scenario 14 also refuses a
 range that matches nothing and a raw `oci:` source. Scenario 30 publishes a
 DefKit crate, which `vela crate publish` compiles to CUE, and installs it
 beside an inline DefKit crate that `vela addon push` compiles; vela-core
-installs the compiled definitions and builds no Go. This leaves 139 specs in parallel-capable scenarios
+installs the compiled definitions and builds no Go. Scenario 33 passes an
+imported crate parameters from `metadata.cue`, which `vela addon plan` and
+`vela addon enable --dry-run` check by fetching the crate, and upgrades it
+to a version that drops a line an Application uses, which stays with its
+auxiliary object until nothing uses it. This leaves 151 specs in
+parallel-capable scenarios
 and 13 serial specs. The same observation windows and parameter/version/line
 contracts are retained.
 

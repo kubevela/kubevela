@@ -288,3 +288,105 @@ func TestCheckParametersNamesTheField(t *testing.T) {
 	_, err = Decide(context.Background(), parsed, Install{Parameters: map[string]any{"majr": 1}}, nil)
 	assert.EqualError(t, err, "crate crossplane parameters: majr: the crate declares no such parameter; it declares major, strict")
 }
+
+// awsS3FS is a crate whose parameter schema nests structs, takes pattern
+// fields and leaves one struct open.
+func awsS3FS() fstest.MapFS {
+	return fstest.MapFS{
+		"_crate.cue": {Data: []byte(`crate: "aws-s3"
+version: "1.0.0"
+parameter: {
+	bucket: *"data" | string
+	tags?: {
+		team?: string
+		env:   *"dev" | string
+	}
+	labels?: [string]: string
+	annotations?: [=~"^x-"]: string
+	extra?: {
+		owner?: string
+		...
+	}
+}
+`)},
+		"v1/_version.cue":         {Data: []byte("apiVersion: \"v1\"\n")},
+		"v1/definitions/xrd.yaml": {Data: []byte(lineDef)},
+	}
+}
+
+func TestCheckParametersFollowsTheSchema(t *testing.T) {
+	parsed, err := ParseCrate(awsS3FS())
+	require.NoError(t, err)
+
+	ok := map[string]map[string]any{
+		"nested field":       {"tags": map[string]any{"team": "core"}},
+		"any-string pattern": {"labels": map[string]any{"app": "web", "tier": "front"}},
+		"regexp pattern":     {"annotations": map[string]any{"x-owner": "core"}},
+		"open struct":        {"extra": map[string]any{"owner": "core", "cost-centre": "42"}},
+	}
+	for name, values := range ok {
+		t.Run(name, func(t *testing.T) {
+			assert.NoError(t, parsed.CheckParameters(values))
+		})
+	}
+
+	refused := map[string]struct {
+		values map[string]any
+		want   string
+	}{
+		"top-level": {map[string]any{"bucketPrefix": "x"},
+			"crate aws-s3 parameters: bucketPrefix: the crate declares no such parameter; it declares annotations, bucket, extra, labels, tags"},
+		"nested": {map[string]any{"tags": map[string]any{"teem": "core"}},
+			"crate aws-s3 parameters: tags.teem: the crate declares no such parameter; it declares tags.env, tags.team"},
+		"pattern not matched": {map[string]any{"annotations": map[string]any{"owner": "core"}},
+			"crate aws-s3 parameters: annotations.owner: the crate declares no such parameter; it declares none"},
+	}
+	for name, tc := range refused {
+		t.Run(name, func(t *testing.T) {
+			err := parsed.CheckParameters(tc.values)
+			require.Error(t, err)
+			assert.Equal(t, tc.want, err.Error())
+		})
+	}
+
+	err = parsed.CheckParameters(map[string]any{"tags": map[string]any{"env": 3}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "crate aws-s3 parameters: tags.env: ")
+
+	decided, err := Decide(context.Background(), parsed, Install{Parameters: map[string]any{"labels": map[string]any{"app": "web"}}}, nil)
+	require.NoError(t, err, "Decide checks parameters the same way")
+	assert.Equal(t, []string{"v1"}, enabledLineNames(decided))
+}
+
+// A schema that is a pattern at the top level takes any name it matches.
+func TestCheckParametersTopLevelPattern(t *testing.T) {
+	for schema, values := range map[string]map[string]any{
+		`[string]: _`:                       {"anything": 1},
+		"name: string\n[=~\"^x-\"]: string": {"name": "a", "x-team": "core"},
+		"name: string\n...":                 {"name": "a", "other": true},
+	} {
+		t.Run(schema, func(t *testing.T) {
+			fsys := awsS3FS()
+			fsys["_crate.cue"] = &fstest.MapFile{Data: []byte("crate: \"kit\"\nversion: \"1.0.0\"\nparameter: {\n" + schema + "\n}\n")}
+			parsed, err := ParseCrate(fsys)
+			require.NoError(t, err)
+			assert.NoError(t, parsed.CheckParameters(values))
+		})
+	}
+	fsys := awsS3FS()
+	fsys["_crate.cue"] = &fstest.MapFile{Data: []byte("crate: \"kit\"\nversion: \"1.0.0\"\nparameter: {\nname: string\n[=~\"^x-\"]: string\n}\n")}
+	parsed, err := ParseCrate(fsys)
+	require.NoError(t, err)
+	assert.EqualError(t, parsed.CheckParameters(map[string]any{"name": "a", "team": "core"}),
+		"crate kit parameters: team: the crate declares no such parameter; it declares name")
+}
+
+func TestCheckParametersInListElements(t *testing.T) {
+	fsys := awsS3FS()
+	fsys["_crate.cue"] = &fstest.MapFile{Data: []byte("crate: \"kit\"\nversion: \"1.0.0\"\nparameter: rules?: [...{port: int}]\n")}
+	parsed, err := ParseCrate(fsys)
+	require.NoError(t, err)
+	require.NoError(t, parsed.CheckParameters(map[string]any{"rules": []any{map[string]any{"port": 80}}}))
+	assert.EqualError(t, parsed.CheckParameters(map[string]any{"rules": []any{map[string]any{"port": 80, "proto": "tcp"}}}),
+		"crate kit parameters: rules.0.proto: the crate declares no such parameter; it declares rules.0.port")
+}

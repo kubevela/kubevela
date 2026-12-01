@@ -125,7 +125,7 @@ func RenderCrate(dir string, in CrateInput) (*RenderedCrate, error) {
 	if err != nil {
 		return nil, err
 	}
-	app, err := craterender.RenderInstall(context.Background(), parsed, crate.Install{
+	app, err := craterender.RenderInstall(context.Background(), parsed, nil, crate.Install{
 		Parameters:            in.Parameter,
 		Lines:                 in.Lines,
 		Deprecated:            in.DeprecatedLines,

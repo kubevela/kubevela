@@ -20,9 +20,11 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"cuelang.org/go/cue"
+	cueerrors "cuelang.org/go/cue/errors"
 
 	"github.com/oam-dev/kubevela/pkg/cue/condition"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -174,7 +176,11 @@ func (c *Crate) CheckParameters(values map[string]any) error {
 }
 
 // effectiveParameters is values over the crate's parameter defaults. A
-// value for a parameter the schema does not declare is refused.
+// value for a field the schema does not declare is refused at any depth:
+// the schema is closed as a definition and unified with values, so a
+// pattern field or an open struct (...) takes the names it allows. Other
+// errors are reported against the schema as written, so their paths start
+// at the parameter.
 func effectiveParameters(c *Crate, values map[string]any) (map[string]any, error) {
 	if c.Parameters == nil {
 		if len(values) > 0 {
@@ -185,18 +191,17 @@ func effectiveParameters(c *Crate, values map[string]any) (map[string]any, error
 	if values == nil {
 		values = map[string]any{}
 	}
-	declared := map[string]bool{}
-	if it, err := c.Parameters.Fields(cue.Optional(true)); err == nil {
-		for it.Next() {
-			declared[it.Selector().Unquoted()] = true
+	schemaPath := cue.MakePath(cue.Def(closedSchema))
+	ctx := c.Parameters.Context()
+	closed := ctx.CompileString("{}").FillPath(schemaPath, *c.Parameters).LookupPath(schemaPath)
+	encoded := condition.EncodeParameters(ctx, values)
+	v := closed.Unify(encoded)
+	if err := v.Validate(cue.Concrete(true)); err != nil {
+		if unknown := undeclaredField(closed, err); unknown != nil {
+			return nil, fmt.Errorf("crate %s parameters: %w", c.Name, unknown)
 		}
 	}
-	for _, k := range sortedKeys(values) {
-		if !declared[k] {
-			return nil, fmt.Errorf("crate %s parameters: %s: the crate declares no such parameter; it declares %s", c.Name, k, strings.Join(sortedKeys(declared), ", "))
-		}
-	}
-	v := c.Parameters.Unify(condition.EncodeParameters(c.Parameters.Context(), values))
+	v = c.Parameters.Unify(encoded)
 	if err := v.Validate(cue.Concrete(true)); err != nil {
 		return nil, fmt.Errorf("crate %s parameters: %w", c.Name, err)
 	}
@@ -205,6 +210,66 @@ func effectiveParameters(c *Crate, values map[string]any) (map[string]any, error
 		return nil, fmt.Errorf("crate %s parameters: %w", c.Name, err)
 	}
 	return out, nil
+}
+
+// closedSchema is the definition the parameter schema is closed under.
+const closedSchema = "#parameter"
+
+// undeclaredField reports the first field, by path, that err refuses as
+// not allowed by the closed schema, naming the fields its parent declares.
+// It is nil when err refuses no such field.
+func undeclaredField(closed cue.Value, err error) error {
+	var paths [][]string
+	for _, e := range cueerrors.Errors(err) {
+		if msg, _ := e.Msg(); msg != "field not allowed" {
+			continue
+		}
+		p := e.Path()
+		if len(p) > 0 && p[0] == closedSchema {
+			p = p[1:]
+		}
+		if len(p) > 0 {
+			paths = append(paths, p)
+		}
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	sort.Slice(paths, func(i, j int) bool { return strings.Join(paths[i], ".") < strings.Join(paths[j], ".") })
+	p := paths[0]
+	parent := p[:len(p)-1]
+	prefix := ""
+	if len(parent) > 0 {
+		prefix = strings.Join(parent, ".") + "."
+	}
+	at := closed
+	for _, name := range parent {
+		if i, err := strconv.Atoi(name); err == nil && at.IncompleteKind() == cue.ListKind {
+			next := at.LookupPath(cue.MakePath(cue.Index(i)))
+			if !next.Exists() {
+				next = at.LookupPath(cue.MakePath(cue.AnyIndex))
+			}
+			at = next
+			continue
+		}
+		next := at.LookupPath(cue.MakePath(cue.Str(name)))
+		if !next.Exists() {
+			next = at.LookupPath(cue.MakePath(cue.Str(name).Optional()))
+		}
+		at = next
+	}
+	var declared []string
+	if it, err := at.Fields(cue.Optional(true)); err == nil {
+		for it.Next() {
+			declared = append(declared, prefix+it.Selector().Unquoted())
+		}
+	}
+	sort.Strings(declared)
+	list := "none"
+	if len(declared) > 0 {
+		list = strings.Join(declared, ", ")
+	}
+	return fmt.Errorf("%s: the crate declares no such parameter; it declares %s", strings.Join(p, "."), list)
 }
 
 func sortedLineNames(c *Crate) []string {

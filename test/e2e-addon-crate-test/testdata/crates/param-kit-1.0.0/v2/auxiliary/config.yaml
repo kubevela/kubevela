@@ -1,0 +1,8 @@
+# Line-level auxiliary for v2, which 2.0.0 drops: it stays while an
+# Application uses the line.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: param-kit-v2-config
+data:
+  line: v2

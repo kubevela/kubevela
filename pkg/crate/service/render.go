@@ -54,6 +54,10 @@ type rendererImpl struct {
 	// fetchModuleFn is a seam for tests. Production fetches a line's module
 	// through the registry store, as fetch does a crate.
 	fetchModuleFn func(ctx context.Context, registry, name, version string) (*crate.Module, error)
+	// installedFn reads what the hub holds of a crate, so a render keeps the
+	// definitions Applications use; nil keeps nothing past the crate's own
+	// decision.
+	installedFn crate.InstalledReader
 }
 
 // NewRenderer builds the crate render service. It reads the Kubernetes client
@@ -62,9 +66,11 @@ type rendererImpl struct {
 func NewRenderer() api.Renderer { return &rendererImpl{} }
 
 // Register installs the render-only crate service as the process-wide renderer
-// used by the vela/crate CueX provider.
-
-func Register() { api.SetDefaultRenderer(NewRenderer()) }
+// used by the vela/crate CueX provider. installed reads what the hub holds of
+// a crate, so each render keeps the definitions Applications use.
+func Register(installed crate.InstalledReader) {
+	api.SetDefaultRenderer(&rendererImpl{installedFn: installed})
+}
 
 // fetch resolves the crate through the injected seam (tests) or the real
 // registry-backed FetchCrate (production).
@@ -121,7 +127,13 @@ func (r *rendererImpl) RenderCrate(ctx context.Context, req api.CrateRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	app, err := RenderInstall(ctx, parsed, crate.Install{
+	var held []crate.Installed
+	if r.installedFn != nil {
+		if held, err = r.installedFn(ctx, parsed.Name); err != nil {
+			return nil, err
+		}
+	}
+	app, err := RenderInstall(ctx, parsed, held, crate.Install{
 		Parameters: req.Parameters,
 		Lines:      req.Lines,
 		Deprecated: req.Deprecated,
@@ -136,8 +148,10 @@ func (r *rendererImpl) RenderCrate(ctx context.Context, req api.CrateRequest) (*
 
 // RenderInstall decides parsed for the installer's inputs, checks the
 // requirements of the crate and of each line it installs against facts,
-// read only when it declares any, and renders its owned Application.
-func RenderInstall(ctx context.Context, parsed *crate.Crate, in crate.Install, place *v1alpha1.Placement, facts func() crate.Facts) (map[string]interface{}, error) {
+// read only when it declares any, keeps what Applications use of held, the
+// crate's installed definitions, as crate.KeepInstalled does, and renders its
+// owned Application.
+func RenderInstall(ctx context.Context, parsed *crate.Crate, held []crate.Installed, in crate.Install, place *v1alpha1.Placement, facts func() crate.Facts) (map[string]interface{}, error) {
 	decided, err := crate.Decide(ctx, parsed, in, velacuex.ConditionCompiler.Get())
 	if err != nil {
 		return nil, err
@@ -146,6 +160,9 @@ func RenderInstall(ctx context.Context, parsed *crate.Crate, in crate.Install, p
 		if err := crate.CheckRequirements(decided, facts()); err != nil {
 			return nil, err
 		}
+	}
+	if len(held) > 0 {
+		decided = crate.KeepInstalled(decided, held, decided.Name+"@"+decided.Version)
 	}
 	return RenderApplication(decided, in.Namespace, place)
 }

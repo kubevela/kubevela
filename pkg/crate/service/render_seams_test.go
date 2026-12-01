@@ -38,10 +38,47 @@ func TestRegisterInstallsTheDefaultRenderer(t *testing.T) {
 	previous := api.DefaultRenderer()
 	t.Cleanup(func() { api.SetDefaultRenderer(previous) })
 
-	Register()
+	Register(nil)
 	r, ok := api.DefaultRenderer().(*rendererImpl)
 	require.True(t, ok, "the vela/crate provider must find this package's renderer")
 	assert.Nil(t, r.fetchFn, "production builds the fetcher per call; nothing is captured at registration")
+	assert.Nil(t, r.installedFn)
+
+	Register(func(context.Context, string) ([]crate.Installed, error) { return nil, nil })
+	assert.NotNil(t, api.DefaultRenderer().(*rendererImpl).installedFn)
+}
+
+// A rendered crate keeps the definitions Applications use that its version
+// no longer installs, as the cluster holds them, and fails when the cluster
+// cannot be read.
+func TestRenderCrateKeepsWhatApplicationsUse(t *testing.T) {
+	held := map[string]interface{}{"apiVersion": "core.oam.dev/v1beta1", "kind": "ComponentDefinition",
+		"metadata": map[string]interface{}{"name": "s3-v0-bucket", "namespace": "vela-system"}, "spec": map[string]interface{}{}}
+	var asked string
+	r := &rendererImpl{clusterFn: hubCluster, fetchFn: func(context.Context, string, string, string) (*crate.Crate, error) { return fixtureCrate(), nil },
+		installedFn: func(_ context.Context, crateName string) ([]crate.Installed, error) {
+			asked = crateName
+			return []crate.Installed{{Line: "v0", Member: "bucket", Object: held, Used: true}}, nil
+		}}
+	res, err := r.RenderCrate(context.Background(), api.CrateRequest{Crate: "s3", Version: "1.0.0"})
+	require.NoError(t, err)
+	assert.Equal(t, "s3", asked)
+	var kept map[string]interface{}
+	for _, c := range components(t, res.Application) {
+		if c["name"] == "s3-v0-defs" {
+			kept = c["properties"].(map[string]interface{})["objects"].([]interface{})[0].(map[string]interface{})
+		}
+	}
+	require.NotNil(t, kept, "the line the crate dropped stays while it is used")
+	meta := kept["metadata"].(map[string]interface{})
+	assert.Equal(t, "s3-v0-bucket", meta["name"])
+	assert.Equal(t, "true", meta["labels"].(map[string]interface{})[oam.LabelDefinitionDeprecated])
+	assert.Equal(t, "s3@1.0.0", meta["annotations"].(map[string]interface{})[oam.AnnotationAddonDeprecatedBy])
+
+	boom := errors.New("apiserver down")
+	r.installedFn = func(context.Context, string) ([]crate.Installed, error) { return nil, boom }
+	_, err = r.RenderCrate(context.Background(), api.CrateRequest{Crate: "s3", Version: "1.0.0"})
+	assert.ErrorIs(t, err, boom)
 }
 
 func TestRenderCrateThroughTheFetchSeam(t *testing.T) {

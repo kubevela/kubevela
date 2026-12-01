@@ -31,7 +31,8 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
-const hubSuffix = "-hub"
+// HubSuffix ends the name of the hub group SplitAux splits from a tier.
+const HubSuffix = "-hub"
 
 // Component is one already-named tier and the class it belongs to.
 type Component struct {
@@ -135,7 +136,7 @@ func SplitAux(base string, objects []map[string]interface{}, inherited ...string
 		groups = append(groups, Group{Name: base, Class: oam.PlacementRuntime, Objects: runtime})
 	}
 	if len(hub) > 0 {
-		groups = append(groups, Group{Name: base + hubSuffix, Class: oam.PlacementHub, Objects: hub})
+		groups = append(groups, Group{Name: base + HubSuffix, Class: oam.PlacementHub, Objects: hub})
 	}
 	return groups, nil
 }

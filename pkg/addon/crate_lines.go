@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/kubevela/pkg/util/singleton"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -32,6 +33,7 @@ import (
 	velacache "github.com/oam-dev/kubevela/pkg/cache"
 	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/crate/naming"
+	crateservice "github.com/oam-dev/kubevela/pkg/crate/service"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -75,6 +77,40 @@ func ClusterCrateUsage(cli client.Client) CrateUsage {
 	}
 }
 
+// ClusterInstalledCrate reads the definitions of a crate installed on cli's
+// cluster, in any namespace, and whether Applications use each, and the
+// auxiliary objects of its lines from the crate Application that installed
+// them.
+func ClusterInstalledCrate(cli client.Client) crate.InstalledReader {
+	return func(ctx context.Context, crateName string) ([]crate.Installed, error) {
+		defs, err := crateDefinitions(ctx, cli, client.MatchingLabels{velatypes.LabelDefinitionCrate: crateName})
+		if err != nil || len(defs) == 0 {
+			return nil, err
+		}
+		users, err := definitionUsers(ctx, cli)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]crate.Installed, 0, len(defs))
+		for i := range defs {
+			d := &defs[i]
+			line := d.GetLabels()[velatypes.LabelDefinitionCrateAPIVersion]
+			out = append(out, crate.Installed{Line: line, Member: crateMemberOf(d, crateName, line), Object: d.Object,
+				Used: len(users[d.GetKind()+"/"+d.GetName()]) > 0})
+		}
+		app := &unstructured.Unstructured{}
+		app.SetGroupVersionKind(v1beta1.ApplicationKindVersionKind)
+		err = cli.Get(ctx, types.NamespacedName{Namespace: velatypes.DefaultKubeVelaNS, Name: "crate-" + crateName}, app)
+		if client.IgnoreNotFound(err) != nil {
+			return nil, fmt.Errorf("read the crate Application of crate %s: %w", crateName, err)
+		}
+		if err == nil {
+			out = append(out, crateservice.InstalledAuxiliary(app.Object, crateName)...)
+		}
+		return out, nil
+	}
+}
+
 // ReferencedCrateUsage is crate usage given as the references Applications
 // use, written as Applications write them: <crate>/<line>/<name>, with or
 // without a pinned @<revision>. Every referenced line and member counts as
@@ -88,6 +124,31 @@ func ReferencedCrateUsage(refs []string) CrateUsage {
 			}
 		}
 		return false, "", nil
+	}
+}
+
+// HubInstalledCrate is ClusterInstalledCrate on the client vela-core shares,
+// read at each call, since startup registers its readers before the client is
+// set.
+func HubInstalledCrate() crate.InstalledReader {
+	return func(ctx context.Context, crateName string) ([]crate.Installed, error) {
+		return ClusterInstalledCrate(singleton.KubeClient.Get())(ctx, crateName)
+	}
+}
+
+// ReferencedInstalledCrate is what a cluster holds of a crate given as the
+// references Applications use, written as ReferencedCrateUsage takes them:
+// each referenced member counts as installed and used, its object unknown.
+func ReferencedInstalledCrate(refs []string) crate.InstalledReader {
+	return func(_ context.Context, crateName string) ([]crate.Installed, error) {
+		var out []crate.Installed
+		for _, ref := range refs {
+			parts := strings.Split(velacache.BaseTypeName(ref), "/")
+			if len(parts) == 3 && parts[0] == crateName {
+				out = append(out, crate.Installed{Line: parts[1], Member: parts[2], Used: true})
+			}
+		}
+		return out, nil
 	}
 }
 

@@ -47,18 +47,20 @@ func (h *Installer) withCrateComponents(ctx context.Context, app *v1beta1.Applic
 	if err != nil {
 		return nil, err
 	}
-	return AddCrateComponents(ctx, app, addon, h.args, h.hub(ctx), installed, crateservice.ModuleFetcher(crate.NewStore(h.cli), ""), defkitcrate.Local())
+	return AddCrateComponents(ctx, app, addon, h.args, h.hub(ctx), ClusterInstalledCrate(h.cli), installed, crateservice.ModuleFetcher(crate.NewStore(h.cli), ""), defkitcrate.Local())
 }
 
 // AddCrateComponents returns app with the components that install the
 // addon's imported and inline crates, kept on the hub and given workflow
 // steps as the addon component's render does. hub is read only when an
-// inline crate has conditions or requirements. installed maps each crate to
+// inline crate has conditions or requirements. held reads what the cluster
+// holds of each inline crate, to keep what Applications use; nil keeps
+// nothing past the crate's own decision. installed maps each crate to
 // the name of the component the installed addon Application installs it
 // with. modules fetches the modules crate lines name, from the default crate
 // registry when a source names none; compile compiles an inline DefKit
 // crate's Go lines. An addon with no crates comes back as it went in.
-func AddCrateComponents(ctx context.Context, app *v1beta1.Application, addon *InstallPackage, args map[string]interface{}, hub HubReader, installed map[string]string, modules crate.ModuleFetcher, compile crate.DefKitCompiler) (*v1beta1.Application, error) {
+func AddCrateComponents(ctx context.Context, app *v1beta1.Application, addon *InstallPackage, args map[string]interface{}, hub HubReader, held crate.InstalledReader, installed map[string]string, modules crate.ModuleFetcher, compile crate.DefKitCompiler) (*v1beta1.Application, error) {
 	if len(addon.Imports) == 0 && len(addon.InlineCrates) == 0 {
 		return app, nil
 	}
@@ -78,7 +80,7 @@ func AddCrateComponents(ctx context.Context, app *v1beta1.Application, addon *In
 	for _, c := range imported {
 		existing = append(existing, common2.ApplicationComponent{Name: c.Name})
 	}
-	inline, err := RenderInlineCrateComponents(addon, existing, dependsOn, "", nil, NewCrateDecider(ctx, "", addon.Plan, hub), installed, NewCrateResolver(ctx, modules, compile))
+	inline, err := RenderInlineCrateComponents(addon, existing, dependsOn, "", nil, NewCrateDecider(ctx, "", addon.Plan, hub, held), installed, NewCrateResolver(ctx, modules, compile))
 	if err != nil {
 		return nil, fmt.Errorf("render inline crate components for addon %s: %w", addon.Name, err)
 	}

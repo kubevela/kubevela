@@ -467,7 +467,7 @@ func TestICCrateDeciderFailures(t *testing.T) {
 		c := icCrate(t, "crate: \"kit\"\nversion: \"0.1.0\"\nsystem: featureGates: [\"EnableCrateComponent\"]\n")
 		decide := NewCrateDecider(context.Background(), "", nil, func() (crate.Cluster, crate.Facts, error) {
 			return crate.Cluster{}, crate.Facts{}, errICBoom
-		})
+		}, nil)
 		_, err := decide(c)
 		assert.True(t, errors.Is(err, errICBoom), "%v", err)
 	})
@@ -477,7 +477,7 @@ func TestICCrateDeciderFailures(t *testing.T) {
 		decide := NewCrateDecider(context.Background(), "", plan, func() (crate.Cluster, crate.Facts, error) {
 			t.Fatal("a crate with no conditions or requirements does not read the hub")
 			return crate.Cluster{}, crate.Facts{}, nil
-		})
+		}, nil)
 		_, err := decide(c)
 		require.Error(t, err)
 		assert.Equal(t, "crate kit has no line v9; it has [v1]", err.Error())

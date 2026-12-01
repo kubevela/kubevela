@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
@@ -392,6 +393,60 @@ func TestACachedRenderFollowsCrateLineUse(t *testing.T) {
 	assert.NotSame(t, first, second, "the line is no longer used: rendered again")
 }
 
+// switchedOffKitRenderer renders an addon without a plan whose inline crate
+// kit switches its own line v1 off, so only use keeps it.
+func switchedOffKitRenderer(t *testing.T, objs ...client.Object) *rendererImpl {
+	t.Helper()
+	def := []byte("apiVersion: core.oam.dev/v1beta1\nkind: ComponentDefinition\nmetadata:\n  name: bucket\n")
+	c, err := crate.ParseCrate(cratesvc.MapFS{
+		"_crate.cue":                 []byte("crate: \"kit\"\nversion: \"0.2.0\"\n"),
+		"v1/_version.cue":            []byte("apiVersion: \"v1\"\nenabled: false\n"),
+		"v1/definitions/bucket.yaml": def,
+		"v2/_version.cue":            []byte(`apiVersion: "v2"`),
+		"v2/definitions/bucket.yaml": def,
+	})
+	require.NoError(t, err)
+	pkg := &pkgaddon.InstallPackage{Meta: pkgaddon.Meta{Name: "kit", Version: "2.0.0"}, AppTemplate: &v1beta1.Application{},
+		InlineCrates: []*crate.Crate{c}}
+	return &rendererImpl{
+		cli:       fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithObjects(objs...).Build(),
+		clusterFn: func() (crate.Cluster, error) { return crate.Cluster{VelaVersion: "v1.12.0"}, nil },
+		fetchFn: func(context.Context, api.AddonRequest) (*pkgaddon.InstallPackage, string, error) {
+			return pkg, "fixture", nil
+		},
+	}
+}
+
+// ownedTiers are the components of the crate Application res renders.
+func ownedTiers(t *testing.T, res *api.AddonResult) []string {
+	t.Helper()
+	owned := crateComponentOf(t, res)["properties"].(map[string]interface{})["objects"].([]interface{})[0].(map[string]interface{})
+	var names []string
+	for _, c := range owned["spec"].(map[string]interface{})["components"].([]interface{}) {
+		names = append(names, c.(map[string]interface{})["name"].(string))
+	}
+	return names
+}
+
+// A line an inline crate switches off itself is kept while an Application
+// uses it, so a cached render of an addon without a plan follows its use.
+func TestACachedRenderFollowsUseOfALineTheCrateSwitchesOff(t *testing.T) {
+	shop := kitUser()
+	r := switchedOffKitRenderer(t, installedKitV1(t), shop)
+	req := api.AddonRequest{Name: "kit", Version: "2.0.0", SkipVersionValidate: true}
+	first, err := r.RenderAddon(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"kit-v1-defs", "kit-v2-defs"}, ownedTiers(t, first), "used: kept")
+	again, err := r.RenderAddon(context.Background(), req)
+	require.NoError(t, err)
+	assert.Same(t, first, again, "nothing changed: served from the cache")
+
+	require.NoError(t, r.cli.Delete(context.Background(), shop))
+	second, err := r.RenderAddon(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"kit-v2-defs"}, ownedTiers(t, second), "unused: collected")
+}
+
 // An addon component installed when its crate component took the crate's
 // own name keeps that component, and so the crate Application it holds; a
 // fresh install names it after the crate Application.
@@ -519,4 +574,28 @@ func TestACachedRenderFollowsCrateMemberUse(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotSame(t, first, second, "the member is no longer used: rendered again")
 	assert.Equal(t, map[string]string{"kit-v1-bucket": ""}, renderedKitV1(t, second))
+}
+
+// One request reads what the cluster holds of each inline crate once, shared
+// by its cache check and its render.
+func TestARenderReadsEachInlineCrateOnce(t *testing.T) {
+	r := switchedOffKitRenderer(t, installedKitV1(t), kitUser())
+	reads := 0
+	r.cli = interceptor.NewClient(r.cli.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if key.Name == "crate-kit" {
+				reads++
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	req := api.AddonRequest{Name: "kit", Version: "2.0.0", SkipVersionValidate: true}
+	_, err := r.RenderAddon(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, 1, reads, "a miss: the cache check and the render share one read")
+
+	reads = 0
+	_, err = r.RenderAddon(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, 1, reads, "a hit: the cache check reads it once")
 }

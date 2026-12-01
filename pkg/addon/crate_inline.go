@@ -278,8 +278,25 @@ type HubReader func() (crate.Cluster, crate.Facts, error)
 // requirements of the crate and of each line it installs. hub is read only
 // for a crate with conditions or requirements. The crate reads its own
 // parameters, the cluster and the read-only packages, never the addon's
-// parameters: the addon computes the crate's from them.
-func NewCrateDecider(ctx context.Context, namespace string, plan *Plan, hub HubReader) CrateDecider {
+// parameters: the addon computes the crate's from them. installed, when set,
+// keeps what Applications use of the crate as the cluster holds it, as
+// crate.KeepInstalled does.
+func NewCrateDecider(ctx context.Context, namespace string, plan *Plan, hub HubReader, installed crate.InstalledReader) CrateDecider {
+	decide := newCrateDecider(ctx, namespace, plan, hub)
+	return func(c *crate.Crate) (*crate.Crate, error) {
+		decided, err := decide(c)
+		if err != nil || installed == nil {
+			return decided, err
+		}
+		defs, err := installed(ctx, c.Name)
+		if err != nil {
+			return nil, err
+		}
+		return crate.KeepInstalled(decided, defs, c.Name+"@"+c.Version), nil
+	}
+}
+
+func newCrateDecider(ctx context.Context, namespace string, plan *Plan, hub HubReader) CrateDecider {
 	return func(c *crate.Crate) (*crate.Crate, error) {
 		lines, members := plan.CrateSelection(c.Name)
 		params := plan.CrateParameters(c.Name)

@@ -262,7 +262,49 @@ func Register() { api.SetDefaultRenderer(NewRenderer()) }
 
 // crateDecider decides an inline crate against the hub vela-core runs on.
 func (r *rendererImpl) crateDecider(ctx context.Context, namespace string, plan *pkgaddon.Plan) pkgaddon.CrateDecider {
-	return pkgaddon.NewCrateDecider(ctx, namespace, plan, r.hubReader())
+	return pkgaddon.NewCrateDecider(ctx, namespace, plan, r.hubReader(), r.installedCrate(ctx))
+}
+
+// installedMemoKey holds, in a request's context, what the cluster holds of
+// each crate as first read.
+type installedMemoKey struct{}
+
+type installedMemo struct {
+	mu    sync.Mutex
+	reads map[string][]crate.Installed
+}
+
+// withInstalledMemo gives one request a single reading of each crate's
+// installed state, shared by its cache check and its render, so both judge
+// the same cluster and neither lists the definitions and their users again.
+func withInstalledMemo(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(installedMemoKey{}).(*installedMemo); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, installedMemoKey{}, &installedMemo{reads: map[string][]crate.Installed{}})
+}
+
+// installedCrate reads what the cluster holds of a crate, once per request
+// when ctx carries a memo. A failed read is not kept.
+func (r *rendererImpl) installedCrate(ctx context.Context) crate.InstalledReader {
+	read := pkgaddon.ClusterInstalledCrate(r.client())
+	memo, ok := ctx.Value(installedMemoKey{}).(*installedMemo)
+	if !ok {
+		return read
+	}
+	return func(ctx context.Context, crateName string) ([]crate.Installed, error) {
+		memo.mu.Lock()
+		defer memo.mu.Unlock()
+		if got, ok := memo.reads[crateName]; ok {
+			return got, nil
+		}
+		got, err := read(ctx, crateName)
+		if err != nil {
+			return nil, err
+		}
+		memo.reads[crateName] = got
+		return got, nil
+	}
 }
 
 // hubReader reads the hub vela-core runs on: the cluster's version, and
@@ -420,6 +462,7 @@ func (r *rendererImpl) RenderAddon(ctx context.Context, req api.AddonRequest) (*
 // from the cluster has changed since. The upgrade rules are checked on every
 // request, since the installed version moves on.
 func (r *rendererImpl) current(ctx context.Context, req api.AddonRequest, key string, e *cachedRender) (*api.AddonResult, error) {
+	ctx = withInstalledMemo(ctx)
 	if e.pkg != nil {
 		if _, err := r.checkUpgrade(ctx, req, e.pkg, e.registry); err != nil {
 			return nil, err
@@ -468,6 +511,7 @@ func (r *rendererImpl) resolveEntry(ctx context.Context, req api.AddonRequest) (
 }
 
 func (r *rendererImpl) renderEntry(ctx context.Context, req api.AddonRequest, pkg *pkgaddon.InstallPackage, registry string) (*cachedRender, error) {
+	ctx = withInstalledMemo(ctx)
 	facts, err := r.clusterFacts(ctx, req, pkg)
 	if err != nil {
 		return nil, err
@@ -483,8 +527,9 @@ func (r *rendererImpl) renderEntry(ctx context.Context, req api.AddonRequest, pk
 // version the addon's most recent version change came from, the parameters
 // and scenarios its most recent parameter change came from, the hub's
 // versions and feature gates, the plan, which records the crate lines and
-// members kept while in use, each inline crate's enabled decision, and the definitions kept
-// deprecated while in use.
+// members kept while in use, each inline crate as decided, with what
+// Applications use of it kept, and the definitions kept deprecated while in
+// use.
 func (r *rendererImpl) clusterFacts(ctx context.Context, req api.AddonRequest, pkg *pkgaddon.InstallPackage) (string, error) {
 	var facts struct {
 		Previous           string               `json:"previous,omitempty"`
@@ -528,11 +573,10 @@ func (r *rendererImpl) clusterFacts(ctx context.Context, req api.AddonRequest, p
 			facts.Kept = append(facts.Kept, d.GetKind()+"/"+d.GetName())
 		}
 	}
+	// Every inline crate is decided: what Applications use of it keeps lines
+	// and members it would leave out, its own switched-off lines included.
 	decide := r.crateDecider(ctx, req.Namespace, facts.Plan)
 	for _, c := range pkg.InlineCrates {
-		if lines, members := facts.Plan.CrateSelection(c.Name); !c.NeedsDecide() && !c.HasRequirements() && lines == nil && members == nil {
-			continue
-		}
 		decided, err := decide(c)
 		if err != nil {
 			return "", err

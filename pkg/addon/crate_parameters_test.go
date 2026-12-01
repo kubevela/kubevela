@@ -162,13 +162,3 @@ func TestRecordPlanLeavesOutCrateParameters(t *testing.T) {
 	assert.NotContains(t, app.Annotations[AnnotationAddonPlan], "s3cr3t")
 	assert.Equal(t, map[string]any{"token": "s3cr3t"}, plan.Crates["aws-s3"].Parameters, "the plan itself is unchanged")
 }
-
-// inlineCratePackage is the addon storage 2.0.0, with no metadata.cue, whose
-// inline crate is files.
-func inlineCratePackage(t *testing.T, files map[string]string) *InstallPackage {
-	t.Helper()
-	pkg := resourcesPackage("storage")
-	pkg.Version = "2.0.0"
-	require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))
-	return pkg
-}
