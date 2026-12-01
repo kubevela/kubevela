@@ -22,7 +22,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime"
 
-	common2 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
@@ -34,16 +33,16 @@ import (
 const addonPlacementPolicy = "addon-placement"
 
 // applyAddonPlacement turns the installer's placement on a type: addon
-// component into the addon's placement. The addon gets a topology policy built
-// from it, and every imported crate that sets no placement of its own gets
-// the same placement, so the crate's runtime objects follow the addon.
+// component into the addon's placement: a topology policy built from it. The
+// addon's crates that set no placement of their own follow that policy, as
+// they follow any addon's single topology policy.
 //
 // An addon that defines its own topology policy decides where it goes, usually
 // from its own parameters, so a placement request is refused rather than
 // silently replacing or ignoring the author's topology. An addon that defines
 // its own workflow is refused too: its deploy steps name their own policies,
 // so the new topology would never take effect. A nil place changes nothing.
-func applyAddonPlacement(app *v1beta1.Application, addonName string, place *v1alpha1.Placement, crateComps []common2.ApplicationComponent) error {
+func applyAddonPlacement(app *v1beta1.Application, addonName string, place *v1alpha1.Placement) error {
 	if place == nil {
 		return nil
 	}
@@ -67,26 +66,5 @@ func applyAddonPlacement(app *v1beta1.Application, addonName string, place *v1al
 		Type:       v1alpha1.TopologyPolicyType,
 		Properties: &runtime.RawExtension{Raw: raw},
 	})
-
-	for i := range crateComps {
-		var compProps map[string]interface{}
-		if crateComps[i].Properties != nil && len(crateComps[i].Properties.Raw) > 0 {
-			if err := json.Unmarshal(crateComps[i].Properties.Raw, &compProps); err != nil {
-				return fmt.Errorf("read crate component %q of addon %q: %w", crateComps[i].Name, addonName, err)
-			}
-		}
-		if compProps == nil {
-			compProps = map[string]interface{}{}
-		}
-		if _, own := compProps["placement"]; own {
-			continue
-		}
-		compProps["placement"] = props
-		b, err := json.Marshal(compProps)
-		if err != nil {
-			return fmt.Errorf("encode crate component %q of addon %q: %w", crateComps[i].Name, addonName, err)
-		}
-		crateComps[i].Properties = &runtime.RawExtension{Raw: b}
-	}
 	return nil
 }

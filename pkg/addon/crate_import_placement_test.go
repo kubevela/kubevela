@@ -163,12 +163,39 @@ var _ = Describe("RenderCrateComponents placement", func() {
 			`crates/_imports.cue: crate "store": placement.fromPolicy "ns-only": placement must set clusters or clusterLabelSelector`),
 	)
 
-	It("renders an import with no placement exactly as before, even when the addon has policies", func() {
-		policies := []v1beta1.AppPolicy{addonPolicy("topo-runtime", "topology", map[string]interface{}{"clusters": []interface{}{"spoke"}})}
-		addon := &InstallPackage{Imports: []CrateImport{{Crate: "store", Enabled: true, Registry: "crates", Version: "1.0.5"}}}
-		comps, err := RenderCrateComponents(addon, nil, nil, policies, nil)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(comps).To(HaveLen(1))
-		Expect(string(comps[0].Properties.Raw)).To(MatchJSON(`{"crate":"store","registry":"crates","version":"1.0.5"}`))
+	DescribeTable("sends an import with no placement where the addon goes",
+		func(policies []v1beta1.AppPolicy, want map[string]interface{}) {
+			got, ok := renderedPlacement(nil, policies)
+			Expect(ok).To(BeTrue())
+			Expect(got).To(Equal(want))
+		},
+		Entry("no topology policy: the addon is on the hub", nil,
+			map[string]interface{}{"clusters": []interface{}{"local"}}),
+		Entry("an override policy only", []v1beta1.AppPolicy{
+			addonPolicy("override-all", "override", map[string]interface{}{"components": []interface{}{}}),
+		}, map[string]interface{}{"clusters": []interface{}{"local"}}),
+		Entry("one topology policy naming clusters", []v1beta1.AppPolicy{
+			addonPolicy("topo-runtime", "topology", map[string]interface{}{"clusters": []interface{}{"spoke"}, "namespace": "addon-ns"}),
+		}, map[string]interface{}{"clusters": []interface{}{"spoke"}}),
+		Entry("one topology policy selecting every cluster", []v1beta1.AppPolicy{
+			addonPolicy("deploy-addon-to-all-clusters", "topology", map[string]interface{}{"clusterLabelSelector": map[string]interface{}{}}),
+		}, map[string]interface{}{"clusterLabelSelector": map[string]interface{}{}}),
+		Entry("one topology policy selecting nothing, which is the hub", []v1beta1.AppPolicy{
+			addonPolicy("ns-only", "topology", map[string]interface{}{"namespace": "addon-ns"}),
+		}, map[string]interface{}{"clusters": []interface{}{"local"}}),
+	)
+
+	It("refuses an import with no placement when the addon has several topology policies", func() {
+		policies := []v1beta1.AppPolicy{
+			addonPolicy("topo-hub", "topology", map[string]interface{}{"clusters": []interface{}{"local"}}),
+			addonPolicy("topo-spokes", "topology", map[string]interface{}{"clusters": []interface{}{"spoke"}}),
+		}
+		addon := &InstallPackage{Meta: Meta{Name: "storage"}, Imports: []CrateImport{{Crate: "store", Enabled: true}}}
+		_, err := RenderCrateComponents(addon, nil, nil, policies, nil)
+		Expect(err).To(MatchError(`addon "storage" places itself with several topology policies ("topo-hub", "topo-spokes"), so crate "store" must name one with placement.fromPolicy in crates/_imports.cue`))
+
+		got, ok := renderedPlacement(&ImportPlacement{FromPolicy: "topo-spokes"}, policies)
+		Expect(ok).To(BeTrue())
+		Expect(got).To(Equal(map[string]interface{}{"clusters": []interface{}{"spoke"}}))
 	})
 })

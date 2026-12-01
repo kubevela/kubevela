@@ -28,6 +28,7 @@ import (
 
 	common2 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/crate"
 	craterender "github.com/oam-dev/kubevela/pkg/crate/service"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
@@ -174,9 +175,11 @@ type CrateDecider func(*crate.Crate) (*crate.Crate, error)
 // namespace is the namespace of the Application that installs the addon, where
 // the crates' definitions install; empty means vela-system.
 //
-// place is the addon's placement from the type: addon component. Each inline
-// crate's runtime objects go to those clusters, the same as an imported
-// crate that sets no placement of its own. Nil keeps everything on the hub.
+// policies are the rendered addon Application's own policies. Each inline
+// crate goes where the topology policy its _crate.cue names with
+// placement.fromPolicy selects, else where the addon goes, as an imported
+// crate does; see cratePlacement. A module import
+// installs definitions only, which stay on the hub.
 //
 // decide settles each inline crate's enabled conditions and the addon's line
 // selection before it renders. Nil renders a crate only if it has no
@@ -189,8 +192,9 @@ type CrateDecider func(*crate.Crate) (*crate.Crate, error)
 // here too, as the crate its ModuleCrate describes. resolve fetches the
 // modules the crates' lines name, before decide runs; nil fetches none, so a
 // crate with a line naming one fails, naming the module.
-func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []common2.ApplicationComponent, resourceComponentNames []string, namespace string, place *v1alpha1.Placement, decide CrateDecider, installed map[string]string, resolve CrateResolver) ([]common2.ApplicationComponent, error) {
+func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []common2.ApplicationComponent, resourceComponentNames []string, namespace string, policies []v1beta1.AppPolicy, decide CrateDecider, installed map[string]string, resolve CrateResolver) ([]common2.ApplicationComponent, error) {
 	crates := append([]*crate.Crate{}, addon.InlineCrates...)
+	inline := len(crates)
 	for _, imp := range addon.Imports {
 		if imp.Enabled && imp.Lines != nil {
 			crates = append(crates, imp.ModuleCrate(addon.Version))
@@ -213,7 +217,18 @@ func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []com
 	}
 
 	var comps []common2.ApplicationComponent
-	for _, inlineCrate := range crates {
+	for i, inlineCrate := range crates {
+		var place *v1alpha1.Placement
+		if i < inline {
+			var err error
+			var own *ImportPlacement
+			if inlineCrate.FromPolicy != "" {
+				own = &ImportPlacement{FromPolicy: inlineCrate.FromPolicy}
+			}
+			if place, err = cratePlacement(addon.Name, inlineSource(inlineCrate.Name), own, policies); err != nil {
+				return nil, err
+			}
+		}
 		toRender, err := resolve(inlineCrate)
 		if err != nil {
 			return nil, fmt.Errorf("render inline crate %q for addon %q: %w", inlineCrate.Name, addon.Name, err)

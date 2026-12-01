@@ -151,7 +151,7 @@ template: {
 		deprecatedLines?: [string]: string
 		// +usage=If false, the crate's auxiliary resources are not installed, only its definitions. Leaving it unset installs them.
 		auxiliary?: bool
-		// +usage=Clusters that receive the objects that the crate marks `runtime`. Objects with no mark and definitions stay on the hub. Without `placement`, all objects install on the hub.
+		// +usage=Clusters that receive the crate's runtime objects: those it marks `runtime`, and those with no mark unless it defaults them to `hub`. Hub objects and definitions stay on the hub. Without `placement`, runtime objects go to every cluster, the hub included.
 		placement?: {
 			// +usage=Names of the clusters, as `vela cluster list` shows them. `local` is the hub. Do not set it together with `clusterLabelSelector`.
 			clusters?: [...string]

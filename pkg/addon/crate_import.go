@@ -22,9 +22,11 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"cuelang.org/go/cue/cuecontext"
+	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -449,13 +451,11 @@ func RenderCrateComponents(addon *InstallPackage, existingComponents []common2.A
 		if params := addon.Plan.CrateParameters(imp.Crate); params != nil {
 			properties["parameters"] = params
 		}
-		if imp.Placement != nil {
-			place, err := resolvePlacement(imp.Crate, imp.Placement, policies)
-			if err != nil {
-				return nil, err
-			}
-			properties["placement"] = placement.TopologyProperties(*place)
+		place, err := cratePlacement(addon.Name, importSource(imp.Crate), imp.Placement, policies)
+		if err != nil {
+			return nil, err
 		}
+		properties["placement"] = placement.TopologyProperties(*place)
 		raw, err := json.Marshal(properties)
 		if err != nil {
 			return nil, fmt.Errorf("render crate component %q for addon %q: %w", imp.Crate, addon.Name, err)
@@ -475,26 +475,106 @@ func RenderCrateComponents(addon *InstallPackage, existingComponents []common2.A
 	return comps, nil
 }
 
-// resolvePlacement returns an import's placement. A literal placement is used
-// as it is. fromPolicy copies the named topology policy's clusters,
-// clusterLabelSelector and allowEmpty, never its namespace: the namespace of a
-// crate's objects follows the installing Application, not the addon's policy.
-func resolvePlacement(crate string, place *ImportPlacement, policies []v1beta1.AppPolicy) (*v1alpha1.Placement, error) {
+// cratePlacement is where one of an addon's crates goes: its own placement
+// when it sets one, else where the addon goes. An addon with no topology
+// policy installs on the hub. An addon with one goes where that policy
+// selects. An addon with several leaves the choice to the crate, which must
+// then name one with fromPolicy.
+func cratePlacement(addonName string, src placementSource, own *ImportPlacement, policies []v1beta1.AppPolicy) (*v1alpha1.Placement, error) {
+	if own != nil {
+		return resolvePlacement(src.prefix, own, policies)
+	}
+	var topologies []v1beta1.AppPolicy
+	for _, p := range policies {
+		if p.Type == v1alpha1.TopologyPolicyType {
+			topologies = append(topologies, p)
+		}
+	}
+	switch len(topologies) {
+	case 0:
+		return hubPlacement(), nil
+	case 1:
+		resolved, err := topologyPlacement(topologies[0])
+		if err != nil {
+			return nil, fmt.Errorf("addon %q: topology policy %q: %w", addonName, topologies[0].Name, err)
+		}
+		// A topology that selects no cluster places the addon on the hub.
+		if resolved.Clusters == nil && resolved.ClusterLabelSelector == nil {
+			return hubPlacement(), nil
+		}
+		if err := placement.Validate(resolved); err != nil {
+			return nil, fmt.Errorf("addon %q: topology policy %q: %w", addonName, topologies[0].Name, err)
+		}
+		return resolved, nil
+	default:
+		names := make([]string, len(topologies))
+		for i, p := range topologies {
+			names[i] = strconv.Quote(p.Name)
+		}
+		return nil, fmt.Errorf("addon %q places itself with several topology policies (%s), so crate %q must name one with %s",
+			addonName, strings.Join(names, ", "), src.crate, src.howToName)
+	}
+}
+
+// placementSource is where a crate's own placement is written, for messages.
+type placementSource struct {
+	crate string
+	// prefix starts an error about the crate's own placement.
+	prefix string
+	// howToName says how the crate names one of several topology policies.
+	howToName string
+}
+
+// importSource is an import's placement in crates/_imports.cue.
+func importSource(crate string) placementSource {
+	return placementSource{crate: crate, prefix: fmt.Sprintf("%s: crate %q", CratesImportsFileName, crate),
+		howToName: "placement.fromPolicy in " + CratesImportsFileName}
+}
+
+// inlineSource is an inline crate's placement in its own _crate.cue.
+func inlineSource(crate string) placementSource {
+	file := fmt.Sprintf("%s/%s/_crate.cue", CratesDirName, crate)
+	return placementSource{crate: crate, prefix: file, howToName: "placement: fromPolicy in " + file}
+}
+
+// hubPlacement selects the hub alone.
+func hubPlacement() *v1alpha1.Placement {
+	return &v1alpha1.Placement{Clusters: []string{pkgmulticluster.Local}}
+}
+
+// resolvePlacement returns a crate's own placement. A literal placement is
+// used as it is. fromPolicy copies the named topology policy's placement.
+// prefix starts each error.
+func resolvePlacement(prefix string, place *ImportPlacement, policies []v1beta1.AppPolicy) (*v1alpha1.Placement, error) {
 	if place.FromPolicy == "" {
 		return place.policyPlacement(), nil
 	}
 	idx := slices.IndexFunc(policies, func(p v1beta1.AppPolicy) bool { return p.Name == place.FromPolicy })
 	if idx < 0 {
-		return nil, fmt.Errorf("crates/_imports.cue: crate %q: placement.fromPolicy %q: no such policy", crate, place.FromPolicy)
+		return nil, fmt.Errorf("%s: placement.fromPolicy %q: no such policy", prefix, place.FromPolicy)
 	}
 	pol := policies[idx]
 	if pol.Type != v1alpha1.TopologyPolicyType {
-		return nil, fmt.Errorf("crates/_imports.cue: crate %q: placement.fromPolicy %q is a %s policy, not topology", crate, place.FromPolicy, pol.Type)
+		return nil, fmt.Errorf("%s: placement.fromPolicy %q is a %s policy, not topology", prefix, place.FromPolicy, pol.Type)
 	}
+	resolved, err := topologyPlacement(pol)
+	if err == nil {
+		err = placement.Validate(resolved)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: placement.fromPolicy %q: %w", prefix, place.FromPolicy, err)
+	}
+	return resolved, nil
+}
+
+// topologyPlacement copies a topology policy's clusters, clusterLabelSelector
+// and allowEmpty, never its namespace: the namespace of a crate's objects
+// follows the installing Application, not the addon's policy.
+func topologyPlacement(pol v1beta1.AppPolicy) (*v1alpha1.Placement, error) {
 	var spec v1alpha1.TopologyPolicySpec
 	if pol.Properties != nil && len(pol.Properties.Raw) > 0 {
 		if err := json.Unmarshal(pol.Properties.Raw, &spec); err != nil {
-			return nil, fmt.Errorf("crates/_imports.cue: crate %q: placement.fromPolicy %q: %w", crate, place.FromPolicy, err)
+			return nil, err
 		}
 	}
 	// Read the selector the way the topology policy itself does, so the crate
@@ -502,13 +582,9 @@ func resolvePlacement(crate string, place *ImportPlacement, policies []v1beta1.A
 	// only while the DeprecatedPolicySpec feature gate is on.
 	selector := policy.GetClusterLabelSelectorInTopology(&spec)
 	if spec.Clusters == nil && selector == nil && spec.DeprecatedClusterSelector != nil {
-		return nil, fmt.Errorf("crates/_imports.cue: crate %q: placement.fromPolicy %q: the policy sets the deprecated clusterSelector, which is ignored unless the %s feature gate is on; use clusterLabelSelector", crate, place.FromPolicy, features.DeprecatedPolicySpec)
+		return nil, fmt.Errorf("the policy sets the deprecated clusterSelector, which is ignored unless the %s feature gate is on; use clusterLabelSelector", features.DeprecatedPolicySpec)
 	}
-	resolved := &v1alpha1.Placement{Clusters: spec.Clusters, ClusterLabelSelector: selector, AllowEmpty: spec.AllowEmpty}
-	if err := placement.Validate(resolved); err != nil {
-		return nil, fmt.Errorf("crates/_imports.cue: crate %q: placement.fromPolicy %q: %w", crate, place.FromPolicy, err)
-	}
-	return resolved, nil
+	return &v1alpha1.Placement{Clusters: spec.Clusters, ClusterLabelSelector: selector, AllowEmpty: spec.AllowEmpty}, nil
 }
 
 // memberRefs names a crate's selected members as metadata.cue does.

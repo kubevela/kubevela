@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -69,9 +70,9 @@ func parseCrate(dir string) (*crate.Crate, error) {
 	return crate.ResolveSources(context.Background(), parsed, Modules)
 }
 
-// runtimeOverridePolicy is the override policy a crate's partitioned
-// Application lists its runtime components in.
-const runtimeOverridePolicy = "crate-runtime-override"
+// runtimeTopology is the topology policy a crate's partitioned Application
+// binds its runtime steps to.
+const runtimeTopology = "crate-runtime"
 
 // RenderedCrate is what installing a crate would install.
 type RenderedCrate struct {
@@ -205,18 +206,28 @@ func renderedCrate(parsed *crate.Crate, rendered map[string]any) (*RenderedCrate
 }
 
 // runtimeComponents are the components a partitioned crate Application
-// installs on runtime clusters; a flat one installs everything on the hub.
+// installs on runtime clusters: those selected by the override of a step bound
+// to the runtime topology. A flat one installs everything on the hub.
 func runtimeComponents(app map[string]any) map[string]bool {
-	out := map[string]bool{}
+	selectors := map[string][]string{}
 	policies, _, _ := unstructured.NestedSlice(app, "spec", "policies")
 	for _, p := range policies {
 		policy, _ := p.(map[string]any)
-		if policy["name"] != runtimeOverridePolicy {
+		name, _ := policy["name"].(string)
+		selectors[name], _, _ = unstructured.NestedStringSlice(policy, "properties", "selector")
+	}
+	out := map[string]bool{}
+	steps, _, _ := unstructured.NestedSlice(app, "spec", "workflow", "steps")
+	for _, s := range steps {
+		step, _ := s.(map[string]any)
+		bound, _, _ := unstructured.NestedStringSlice(step, "properties", "policies")
+		if !slices.Contains(bound, runtimeTopology) {
 			continue
 		}
-		selector, _, _ := unstructured.NestedStringSlice(policy, "properties", "selector")
-		for _, name := range selector {
-			out[name] = true
+		for _, name := range bound {
+			for _, c := range selectors[name] {
+				out[c] = true
+			}
 		}
 	}
 	return out

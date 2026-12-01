@@ -44,6 +44,9 @@ const (
 // The readiness-gate crate has two lines, each with a Deployment in its
 // auxiliary tier that never becomes available. v1's is checked, so v1's
 // definition never installs; v2's is marked +kstatus=exclude, so v2's does.
+// The Deployments are runtime objects and the definitions are hub, so each
+// line's definitions wait in a deploy step of their own for that line's
+// runtime step, not for the other line.
 // Serial because its crate registry is cluster-wide, and scenario 1 resolves
 // the sole configured one.
 var _ = Describe("Crate auxiliary readiness", Serial, Ordered, func() {
@@ -109,5 +112,23 @@ var _ = Describe("Crate auxiliary readiness", Serial, Ordered, func() {
 			g.Expect(ready.Status).Should(Equal(corev1.ConditionFalse))
 			g.Expect(ready.Message).Should(HavePrefix("readiness-gate-v1-aux: "))
 		}, 60*time.Second, 3*time.Second).Should(Succeed())
+	})
+
+	It("gives each line's definitions a step after that line's runtime step only", func() {
+		var owned v1beta1.Application
+		Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: readinessGateOwnedApp, Namespace: veltypes.DefaultKubeVelaNS}, &owned)).Should(Succeed())
+		Expect(owned.Spec.Workflow).ShouldNot(BeNil())
+		Expect(owned.Spec.Workflow.Mode).ShouldNot(BeNil())
+		Expect(string(owned.Spec.Workflow.Mode.Steps)).Should(Equal("DAG"))
+		after := map[string][]string{}
+		for _, step := range owned.Spec.Workflow.Steps {
+			after[step.Name] = step.DependsOn
+		}
+		Expect(after).Should(Equal(map[string][]string{
+			"deploy-crate-v1-runtime":     nil,
+			"deploy-crate-v1-definitions": {"deploy-crate-v1-runtime"},
+			"deploy-crate-v2-runtime":     nil,
+			"deploy-crate-v2-definitions": {"deploy-crate-v2-runtime"},
+		}))
 	})
 })

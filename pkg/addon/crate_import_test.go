@@ -249,7 +249,8 @@ func TestRenderCrateComponentsOmitsEmptyRegistryAndVersion(t *testing.T) {
 
 	var props map[string]interface{}
 	require.NoError(t, json.Unmarshal(comps[0].Properties.Raw, &props))
-	assert.Equal(t, map[string]interface{}{"crate": "aws-s3"}, props)
+	assert.Equal(t, map[string]interface{}{"crate": "aws-s3", "placement": map[string]interface{}{"clusters": []interface{}{"local"}}}, props,
+		"no registry or version, and the hub, where an addon with no topology policy goes")
 	assert.Nil(t, comps[0].DependsOn)
 }
 

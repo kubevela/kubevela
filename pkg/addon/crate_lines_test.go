@@ -95,6 +95,19 @@ func ownedComponents(t *testing.T, c cliComp) map[string]map[string]interface{} 
 	return out
 }
 
+// ownedStep is the workflow step named name of the owned Application c holds.
+func ownedStep(t *testing.T, c cliComp, name string) map[string]interface{} {
+	t.Helper()
+	owned := c.props["objects"].([]interface{})[0].(map[string]interface{})
+	for _, s := range owned["spec"].(map[string]interface{})["workflow"].(map[string]interface{})["steps"].([]interface{}) {
+		if step := s.(map[string]interface{}); step["name"] == name {
+			return step
+		}
+	}
+	t.Fatalf("owned Application of %s has no step %s", c.Name, name)
+	return nil
+}
+
 func firstObjectMeta(comp map[string]interface{}) map[string]interface{} {
 	obj := comp["properties"].(map[string]interface{})["objects"].([]interface{})[0].(map[string]interface{})
 	return obj["metadata"].(map[string]interface{})
@@ -504,9 +517,11 @@ func installedCrateApplication(t *testing.T, c *crate.Crate) client.Object {
 
 // A line a new crate version drops is kept in use with the auxiliary
 // objects the crate Application installed it with, so they are not
-// collected, and they go with the line once nothing uses it.
+// collected, and they go with the line once nothing uses it. The earlier
+// version kept them on the hub, so the crate Application is flat.
 func TestCLIUpgradeKeepsADroppedLinesAuxiliaryObjects(t *testing.T) {
 	previous := twoLineCrateFiles("crates/aws-s3", "aws-s3")
+	previous["crates/aws-s3/_crate.cue"] = "crate: \"aws-s3\"\nversion: \"0.1.0\"\nplacement: \"hub\""
 	previous["crates/aws-s3/v1/auxiliary/composition.yaml"] = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: v1-composition\n"
 	was := inlineCratePackage(t, previous).InlineCrates[0]
 	installed := append(installedLine(t, was, "v1", nil), installedCrateApplication(t, was))
@@ -518,9 +533,10 @@ func TestCLIUpgradeKeepsADroppedLinesAuxiliaryObjects(t *testing.T) {
 	app, err := cliInstall(t, inlineCratePackage(t, dropped), append(installed, appUsing("shop", "aws-s3/v1/bucket"))...)
 	require.NoError(t, err)
 	owned := ownedComponents(t, cliComponent(t, app, "crate-aws-s3"))
-	require.Contains(t, owned, "aws-s3-v1-aux", "the line in use keeps its auxiliary objects")
-	assert.Equal(t, "v1-composition", firstObjectMeta(owned["aws-s3-v1-aux"])["name"])
-	assert.Equal(t, []interface{}{"aws-s3-v1-aux"}, owned["aws-s3-v1-defs"]["dependsOn"], "its definitions still wait for them")
+	require.Contains(t, owned, "aws-s3-v1-aux-hub", "the line in use keeps its auxiliary objects, on the hub where they were")
+	assert.Equal(t, "v1-composition", firstObjectMeta(owned["aws-s3-v1-aux-hub"])["name"])
+	assert.Equal(t, []interface{}{"deploy-crate-v1-hub"}, ownedStep(t, cliComponent(t, app, "crate-aws-s3"), "deploy-crate-v1-definitions")["dependsOn"],
+		"its definitions still wait for them")
 
 	app, err = cliInstall(t, inlineCratePackage(t, dropped), installed...)
 	require.NoError(t, err)

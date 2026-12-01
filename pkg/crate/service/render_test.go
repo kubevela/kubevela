@@ -277,7 +277,9 @@ func TestRenderApplication_DisabledLineIsSkipped(t *testing.T) {
 }
 
 func TestRenderApplication_LinesAreSiblingsNotAChain(t *testing.T) {
-	app, err := RenderApplication(twoLineCrate(true, true), "", nil)
+	parsed := twoLineCrate(true, true)
+	parsed.Placement = oam.PlacementHub
+	app, err := RenderApplication(parsed, "", nil)
 	require.NoError(t, err)
 
 	byName := map[string]map[string]interface{}{}
@@ -310,6 +312,7 @@ func TestRenderApplication_NoCrateAuxiliaryOmitsThatTier(t *testing.T) {
 
 func TestRenderApplication_NoLineAuxiliaryOmitsThatTier(t *testing.T) {
 	parsed := fixtureCrate()
+	parsed.Placement = oam.PlacementHub
 	line := parsed.Lines["v1"]
 	line.Auxiliary = nil
 	parsed.Lines["v1"] = line
@@ -406,7 +409,11 @@ func TestRenderApplication_OneTierPerScopeRegardlessOfKind(t *testing.T) {
 	require.Equal(t, "CompositeResourceDefinition", objects[0].(map[string]interface{})["kind"])
 	require.Equal(t, "ConfigMap", objects[1].(map[string]interface{})["kind"], "source order is preserved")
 
-	require.Equal(t, []interface{}{"s3-aux"}, byName["s3-v1-aux"]["dependsOn"])
+	require.Equal(t, []plannedStep{
+		{"deploy-crate-runtime", "crate-runtime", []interface{}{"s3-aux"}, nil},
+		{"deploy-crate-v1-runtime", "crate-runtime", []interface{}{"s3-v1-aux"}, []interface{}{"deploy-crate-runtime"}},
+		{"deploy-crate-v1-definitions", "crate-hub", []interface{}{"s3-v1-defs"}, []interface{}{"deploy-crate-runtime", "deploy-crate-v1-runtime"}},
+	}, stepPlan(t, app))
 }
 
 func TestRenderApplication_StampsDefinitionIdentity(t *testing.T) {
@@ -514,7 +521,6 @@ func TestRenderApplication_DeclaresApplyOnceOff(t *testing.T) {
 	// What the addon Application stamps onto everything it dispatches.
 	app.SetLabels(map[string]string{oam.LabelAddonName: "widget-platform"})
 
-	require.Len(t, app.Spec.Policies, 1)
 	require.Equal(t, crateStateKeepPolicyName, app.Spec.Policies[0].Name)
 	spec, err := policy.ParsePolicy[v1alpha1.ApplyOncePolicySpec](&app)
 	require.NoError(t, err)

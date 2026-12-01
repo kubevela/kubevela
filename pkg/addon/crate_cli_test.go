@@ -33,6 +33,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workflowv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
+	clusterv1alpha1 "github.com/oam-dev/cluster-gateway/pkg/apis/cluster/v1alpha1"
+	clustercommon "github.com/oam-dev/cluster-gateway/pkg/common"
 
 	common2 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
@@ -46,10 +48,16 @@ import (
 // addon Application it created.
 func cliInstall(t *testing.T, pkg *InstallPackage, objs ...client.Object) (*v1beta1.Application, error) {
 	t.Helper()
+	return cliInstallWithArgs(t, pkg, nil, objs...)
+}
+
+// cliInstallWithArgs is cliInstall with the arguments the addon is enabled with.
+func cliInstallWithArgs(t *testing.T, pkg *InstallPackage, args map[string]interface{}, objs ...client.Object) (*v1beta1.Application, error) {
+	t.Helper()
 	cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithRESTMapper(mapperServing(
 		schema.GroupVersionKind{Group: "x.io", Version: "v1", Kind: "Thing"})).WithObjects(objs...).Build()
 	var events []string
-	h := NewAddonInstaller(context.Background(), cli, nil, recordingApplicator{&events}, nil, &Registry{Name: "r"}, nil, nil, nil)
+	h := NewAddonInstaller(context.Background(), cli, nil, recordingApplicator{&events}, nil, &Registry{Name: "r"}, args, nil, nil)
 	h.addon = pkg
 	if err := h.dispatchAddonResource(context.Background(), pkg); err != nil {
 		return nil, err
@@ -121,6 +129,105 @@ func TestCLIInstallsInlineCrates(t *testing.T) {
 	assert.Equal(t, []string{"storage-resources"}, c.DependsOn)
 	owned := c.props["objects"].([]interface{})[0].(map[string]interface{})
 	assert.Equal(t, "crate-aws-s3", owned["metadata"].(map[string]interface{})["name"])
+}
+
+// placedCratesPackage has an imported crate with no placement, one with its
+// own, and an inline crate with one auxiliary object that sets no placement.
+func placedCratesPackage(t *testing.T) *InstallPackage {
+	t.Helper()
+	pkg := resourcesPackage("storage")
+	pkg.Imports = []CrateImport{
+		{Crate: "aws-s3", Enabled: true},
+		{Crate: "aws-rds", Enabled: true, Placement: &ImportPlacement{Clusters: []string{"spoke-2"}}},
+	}
+	files := s3CrateFiles("crates/edge-kit", "edge-kit")
+	files["crates/edge-kit/auxiliary/defaults.yaml"] = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: edge-defaults\n"
+	require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))
+	return pkg
+}
+
+// ownedRuntimeTopology is the crate-runtime policy's properties in the owned
+// Application an inline crate component carries.
+func ownedRuntimeTopology(t *testing.T, c cliComp) map[string]interface{} {
+	t.Helper()
+	owned := c.props["objects"].([]interface{})[0].(map[string]interface{})
+	for _, p := range owned["spec"].(map[string]interface{})["policies"].([]interface{}) {
+		policy := p.(map[string]interface{})
+		if policy["name"] == "crate-runtime" {
+			return policy["properties"].(map[string]interface{})
+		}
+	}
+	t.Fatalf("owned Application of %s has no crate-runtime policy", c.Name)
+	return nil
+}
+
+// managedCluster is the Secret that registers a managed cluster named name.
+func managedCluster(name string) *corev1.Secret {
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: oam.SystemDefinitionNamespace, Labels: map[string]string{
+		clustercommon.LabelKeyClusterCredentialType: string(clusterv1alpha1.CredentialTypeX509Certificate),
+		clustercommon.LabelKeyClusterEndpointType:   string(clusterv1alpha1.ClusterEndpointTypeConst),
+	}}}
+}
+
+func TestCLIInstallKeepsAHubAddonsCratesOnTheHub(t *testing.T) {
+	hub := map[string]interface{}{"clusters": []interface{}{"local"}}
+	for _, args := range []map[string]interface{}{nil, {"clusters": []interface{}{"spoke-1"}}} {
+		app, err := cliInstallWithArgs(t, placedCratesPackage(t), args)
+		require.NoError(t, err)
+		assert.Equal(t, hub, cliComponent(t, app, "crate-aws-s3").props["placement"], "args %v", args)
+		assert.Equal(t, map[string]interface{}{"clusters": []interface{}{"spoke-2"}}, cliComponent(t, app, "crate-aws-rds").props["placement"],
+			"an import's own placement wins")
+		assert.Equal(t, hub, ownedRuntimeTopology(t, cliComponent(t, app, "crate-edge-kit")),
+			"args %v: an addon that deploys to no runtime cluster stays on the hub, and so do its crates", args)
+	}
+}
+
+func TestCLIInstallSendsARuntimeAddonsCratesToItsClusters(t *testing.T) {
+	pkg := placedCratesPackage(t)
+	pkg.DeployTo = &DeployTo{RuntimeCluster: true}
+	app, err := cliInstallWithArgs(t, pkg, map[string]interface{}{"clusters": []interface{}{"spoke-1"}}, managedCluster("spoke-1"))
+	require.NoError(t, err)
+	withHub := map[string]interface{}{"clusters": []interface{}{"spoke-1", "local"}}
+	assert.Equal(t, withHub, cliComponent(t, app, "crate-aws-s3").props["placement"])
+	assert.Equal(t, withHub, ownedRuntimeTopology(t, cliComponent(t, app, "crate-edge-kit")))
+
+	pkg = placedCratesPackage(t)
+	pkg.DeployTo = &DeployTo{RuntimeCluster: true}
+	app, err = cliInstall(t, pkg)
+	require.NoError(t, err)
+	everyCluster := map[string]interface{}{"clusterLabelSelector": map[string]interface{}{}}
+	assert.Equal(t, everyCluster, cliComponent(t, app, "crate-aws-s3").props["placement"])
+	assert.Equal(t, everyCluster, ownedRuntimeTopology(t, cliComponent(t, app, "crate-edge-kit")))
+}
+
+func TestCLIInstallRefusesCratesThatNameNoneOfSeveralTopologies(t *testing.T) {
+	twoTopologies := func(pkg *InstallPackage) *InstallPackage {
+		pkg.AppTemplate.Spec.Policies = []v1beta1.AppPolicy{
+			{Name: "topo-hub", Type: "topology", Properties: &runtime.RawExtension{Raw: []byte(`{"clusters":["local"]}`)}},
+			{Name: "topo-spokes", Type: "topology", Properties: &runtime.RawExtension{Raw: []byte(`{"clusters":["spoke-1"]}`)}},
+		}
+		return pkg
+	}
+	inlineKit := func(crateCUE string) *InstallPackage {
+		pkg := resourcesPackage("storage")
+		files := s3CrateFiles("crates/edge-kit", "edge-kit")
+		files["crates/edge-kit/_crate.cue"] += crateCUE
+		files["crates/edge-kit/auxiliary/defaults.yaml"] = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: edge-defaults\n"
+		require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))
+		return twoTopologies(pkg)
+	}
+
+	_, err := cliInstall(t, inlineKit(""))
+	require.ErrorContains(t, err, `addon "storage" places itself with several topology policies ("topo-hub", "topo-spokes"), so crate "edge-kit" must name one with placement: fromPolicy in crates/edge-kit/_crate.cue`)
+
+	imported := twoTopologies(resourcesPackage("storage"))
+	imported.Imports = []CrateImport{{Crate: "aws-s3", Enabled: true}}
+	_, err = cliInstall(t, imported)
+	require.ErrorContains(t, err, `so crate "aws-s3" must name one with placement.fromPolicy in crates/_imports.cue`)
+
+	app, err := cliInstall(t, inlineKit("\nplacement: fromPolicy: \"topo-spokes\"\n"))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{"clusters": []interface{}{"spoke-1"}}, ownedRuntimeTopology(t, cliComponent(t, app, "crate-edge-kit")))
 }
 
 func TestCLIInstallKeepsCratesOnTheHub(t *testing.T) {

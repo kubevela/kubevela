@@ -557,7 +557,14 @@ imports: [
 | `crate` | string | The crate name. For a crate source it must match the fetched crate's `_crate.cue`. |
 | `enabled` | bool | A literal; `false` leaves the entry out. Absent is `true`. |
 | `sources` | list | Exactly one crate source, or one module source per `apiLine`. |
-| `placement` | object | Where the crate's runtime objects go: `{clusters?, clusterLabelSelector?, allowEmpty?}`, or `{fromPolicy: <name>}` naming one of the addon Application's topology policies. Refused on a module import, whose definitions stay on the hub. |
+| `placement` | object | Where the crate's runtime objects go: `{clusters?, clusterLabelSelector?, allowEmpty?}`, or `{fromPolicy: <name>}` naming one of the addon Application's topology policies. Absent, they go where the addon goes; an addon with several topology policies needs one named. Refused on a module import, whose definitions stay on the hub. |
+
+An inline crate (`crates/<name>/`) goes where the addon goes too. To pick one of several topology policies, it names one in its own `_crate.cue`, beside its class default (see [_crate.cue Fields](#_cratecue-fields)):
+
+```cue
+// crates/edge-kit/_crate.cue
+placement: {class: "hub", fromPolicy: "spokes"}
+```
 
 **`sources` fields:**
 
@@ -644,13 +651,23 @@ Every auxiliary object is either **hub** (stays on the control plane) or **runti
 | --- | --- | --- |
 | The object's own annotation | `resource.oam.dev/placement: runtime` | That object |
 | The `hub/` folder | `auxiliary/hub/xrd.yaml`, `v1/auxiliary/hub/` | Objects in it with no annotation of their own |
-| The line's default | `placement: "runtime"` in `v1/_version.cue` | The line's auxiliary objects |
-| The crate's default | `placement: "runtime"` in `_crate.cue` | All auxiliary objects |
-| Nothing set | | Hub |
+| The line's default | `placement: "hub"` in `v1/_version.cue` | The line's auxiliary objects |
+| The crate's default | `placement: "hub"` in `_crate.cue` | All auxiliary objects |
+| Nothing set | | Runtime |
 
-The installer asks for clusters: the `type: crate` component's `placement` (`{clusters}` or `{clusterLabelSelector}`, with `allowEmpty`), an `_imports.cue` entry's `placement` (the same fields, or `fromPolicy` naming one of the addon Application's topology policies), or `vela crate deploy --clusters` / `--cluster-selector`. With no placement asked for, everything installs on the hub. **Definitions always stay on the hub**, whatever the placement.
+The installer asks for clusters: the `type: crate` component's `placement` (`{clusters}` or `{clusterLabelSelector}`, with `allowEmpty`), an `_imports.cue` entry's `placement` (the same fields, or `fromPolicy` naming one of the addon Application's topology policies), or `vela crate deploy --clusters` / `--cluster-selector`. With no placement asked for, runtime objects go to every cluster, the hub included, as an addon with `deployTo.runtimeCluster` and no `clusters` argument does: the runtime topology policy has an empty `clusterLabelSelector`, so a cluster that joins later gets them too, and on a single cluster they install on the hub. An addon's crates go where the addon goes. An imported or inline crate that sets no placement of its own reads it from the addon Application's topology policies: with none, the addon installs on the hub and so do its crates; with one (the addon's own, the one a `type: addon` component's `placement` adds, or the one `deployTo.runtimeCluster` adds for `vela addon enable --clusters`), the crates go where it selects; with several, each crate names one, an import with `placement.fromPolicy` in `_imports.cue` and an inline crate with `placement: fromPolicy` in its own `_crate.cue`, and enable refuses a crate that names none, listing the policies. **Definitions always stay on the hub**, whatever the placement.
 
-When anything is runtime, each tier is split into a hub component and a runtime component, and the crate's Application gains the topology policies and deploy steps that put each where it belongs. Ordering holds within each class: a runtime line tier waits for the runtime crate tier, a hub one for the hub crate tier.
+When anything is runtime, each tier is split into a hub component and a runtime component, and the crate's Application gains two topology policies, `crate-hub` (the local cluster) and `crate-runtime` (the placement), and one deploy step per tier, run as a DAG:
+
+| Step | Installs | Waits for |
+| --- | --- | --- |
+| `deploy-crate-hub` | The crate's hub auxiliary objects | Nothing |
+| `deploy-crate-runtime` | The crate's runtime auxiliary objects | `deploy-crate-hub` |
+| `deploy-crate-<line>-hub` | The line's hub auxiliary objects | `deploy-crate-hub` |
+| `deploy-crate-<line>-runtime` | The line's runtime auxiliary objects | The crate's steps and `deploy-crate-<line>-hub` |
+| `deploy-crate-<line>-definitions` | The line's definitions, on the hub | All of the above for that line |
+
+A step with nothing to install is left out, along with any mention of it. Each step has its own override policy, `crate-<step>-override`, selecting its one tier. A deploy step finishes only when its tier is healthy on every cluster it targets, so a line's definitions wait until every placement cluster has that line's runtime objects, and the crate's. One line never waits for another. A crate whose auxiliary objects are all hub, or that has none, installs flat, with no deploy steps.
 
 **Installation ordering**
 
@@ -688,9 +705,11 @@ Each auxiliary tier counts as done once kstatus reads its objects ready ([KEP-2.
 - **Schema-before-implementation**: Crossplane XRDs (crate-level) are always applied before any Composition (API-line-level) referencing them.
 - **Logic-before-API**: Definitions are never visible to Application authors before the compositions backing them exist. Definitions land only once the full stack beneath them is applied.
 
-On upgrade the same ordering applies; updated definitions land only after updated auxiliary resources are applied.
+These hold across placement classes: a line's definitions install only once its auxiliary objects, and the crate's, are healthy on every cluster they go to (see Multi-cluster placement of auxiliary resources, above).
 
-> **Not in 1.12, planned:** waiting for auxiliary objects to report Ready (an XRD's `Established` condition, say) before the next tier, rather than only for them to be applied.
+On upgrade the same ordering applies; updated definitions land only after updated auxiliary resources are healthy.
+
+Healthy means ready, not only applied: each auxiliary tier is judged with kstatus, on by default, so an XRD holds the next tier back until its `Established` condition is `True` (see [KEP-2.30](../2.30-kstatus-health/README.md#crates)).
 
 If the addon's `resources/` do not reach Healthy, no crate installs. If an auxiliary tier fails to apply, the tiers after it and the line's definitions are withheld, and the crate's Application reports the failing component.
 
@@ -743,7 +762,9 @@ parameter: {
 enabled: context.cluster.kubernetesVersion.minor >= 29
 
 // placement is where auxiliary objects with no mark of their own go:
-// "hub" (the default) or "runtime".
+// "runtime" (the default) or "hub". An addon's inline crate may use the
+// struct form, {class?: "hub" | "runtime", fromPolicy?: "<policy>"}, to name
+// the addon topology policy its runtime objects follow.
 placement: "hub"
 
 // system refuses the install, naming what is missing, when the hub doesn't meet it:
@@ -764,6 +785,8 @@ A definition module installed as a line, through a line's `source` or an `_impor
 `enabled` is the crate-level equivalent of `_version.cue`'s `enabled`; disabling a crate is cleaner than disabling every API line individually. A literal `true` or `false` is the common case. An expression may read the crate's own `parameter`, its context (see [Cluster Context](#cluster-context)) and import `vela/kube`, the read-only package; it never reads the parameters of an addon installing it. A term that reads a parameter left unset (with no default) is false.
 
 `parameter` is the crate's install schema. A `type: crate` component passes values in its `parameters` property; an addon's inline crate decides with the defaults.
+
+`placement` is a class string, `"runtime"` or `"hub"`, or a struct holding `class` (the same string) and `fromPolicy`. `fromPolicy` is for an addon's inline crate: it names one of the addon Application's topology policies, and the crate's runtime objects go where that policy selects. It is what an addon placed with several topology policies needs from each of its inline crates. A line's `_version.cue` takes the class string only, and `vela crate publish` refuses a crate that sets `fromPolicy`, since a published crate is not bundled with an addon and its installer places it.
 
 `system` takes `vela` and `kubernetes` (semver constraints) and `featureGates` (vela-core gates that must be on). It refuses the install rather than leaving the crate out quietly; that is what `enabled` is for.
 
@@ -1605,7 +1628,7 @@ Read once per addon render, as literal data. Controls which external crates are 
 | `imports[].crate` | string | yes | Crate identifier; must match the fetched crate's `_crate.cue` `crate` field |
 | `imports[].enabled` | bool | no | A literal; `false` leaves the entry out. The fetched crate's own `_crate.cue` `enabled` still applies. Defaults to `true` |
 | `imports[].sources` | list | yes | One crate source, or one module source per `apiLine` |
-| `imports[].placement` | object | no | `{clusters?, clusterLabelSelector?, allowEmpty?}` or `{fromPolicy}`: where the crate's runtime objects go. Refused on a module import |
+| `imports[].placement` | object | no | `{clusters?, clusterLabelSelector?, allowEmpty?}` or `{fromPolicy}`: where the crate's runtime objects go. Absent, they go where the addon goes; with several topology policies, one must be named. Refused on a module import |
 | `imports[].sources[].registry` | string | no | Name of a configured crate registry (OCI or git). Empty is the default registry. An `oci` or `git` address is refused |
 | `imports[].sources[].name` | string | with `apiLine` | The definition module an `apiLine` source installs |
 | `imports[].sources[].version` | string | no | Exact version or semver range, resolved to the highest matching published version. Empty is the highest published |
@@ -1624,7 +1647,7 @@ Read once per crate render. Controls whether the entire crate (auxiliary, API li
 | `type` | string | no | `"cue"` (default) \| `"defkit"` |
 | `enabled` | bool or expression | no | Gates the entire crate. If `false`, no auxiliary, API lines, or definitions are installed. Defaults to `true` |
 | `parameter` | CUE schema | no | The crate's install parameters; what `enabled` may read, with defaults |
-| `placement` | string | no | `"hub"` (default) \| `"runtime"`: where auxiliary objects with no mark go |
+| `placement` | string | no | `"runtime"` (default) \| `"hub"`: where auxiliary objects with no mark go |
 | `system` | object | no | `{vela?, kubernetes?, featureGates?}`; an unmet requirement refuses the install |
 | `context.required` | `[string]` | no | Not in 1.12, planned: context keys that must be present before install |
 | `metadata` | object | no | Not in 1.12, planned: structured organisational fields (`maintainedBy`, `stage`) |

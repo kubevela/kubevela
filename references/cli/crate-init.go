@@ -265,10 +265,19 @@ File format:
 - A .cue file is a single plain object at its root.
 - Every file in a scope is installed.
 
+Where it installs:
+
+- An auxiliary object goes where the installer places the crate: every
+  cluster, the hub included, unless they name clusters.
+- A file in auxiliary/hub/ or v1/auxiliary/hub/ stays on the hub only. So
+  does every object when _crate.cue or v1/_version.cue sets placement: "hub".
+- Definitions always stay on the hub.
+
 When a tier is ready:
 
-- The line's definitions install once its auxiliary objects are ready, not
-  just applied. Readiness is kstatus's, the rules kubectl and Flux use.
+- The line's definitions install once its auxiliary objects, and the
+  crate's, are ready on every cluster they go to, not just applied.
+  Readiness is kstatus's, the rules kubectl and Flux use.
 - kstatus calls a kind it has no rules for ready as soon as it exists, even
   before its controller has reported anything. Set kstatus: strict: true in
   _crate.cue or v1/_version.cue to wait for Ready=True or a caught-up
@@ -311,7 +320,7 @@ _version.cue:
   apiVersion: "v2"
   source: {
     name:      "kit-defs" // published with: vela def publish-module ./defs
-    version:   "2.3.0"    // exact semver: the crate version locks what it installs
+    version:   "2.3.0"    // a version, or a range such as "~2.3.0" resolved when the crate installs
     registry?: "catalog"  // default: the registry the crate is fetched from
   }
 

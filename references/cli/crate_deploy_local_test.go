@@ -142,6 +142,38 @@ func TestCrateDeployFromADirectory(t *testing.T) {
 	assert.Equal(t, 0, countApplications(t, cli), "a dry run applies nothing")
 }
 
+// ownedRuntimeTopology is the properties of the owned Application's
+// crate-runtime policy.
+func ownedRuntimeTopology(t *testing.T, owned *unstructured.Unstructured) map[string]interface{} {
+	t.Helper()
+	policies, _, err := unstructured.NestedSlice(owned.Object, "spec", "policies")
+	require.NoError(t, err)
+	for _, p := range policies {
+		if policy := p.(map[string]interface{}); policy["name"] == "crate-runtime" {
+			return policy["properties"].(map[string]interface{})
+		}
+	}
+	t.Fatalf("owned Application has no crate-runtime policy")
+	return nil
+}
+
+// Auxiliary objects that set no placement follow the installer's clusters,
+// and every cluster when none is given.
+func TestCrateDeployFromADirectoryPlacesUnmarkedAuxiliary(t *testing.T) {
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+	var out bytes.Buffer
+	require.NoError(t, localDeployOptions(writeLocalCrate(t)).run(context.Background(), cli, &out))
+	_, owned := printedCrate(t, out.Bytes())
+	assert.Equal(t, map[string]interface{}{"clusterLabelSelector": map[string]interface{}{}}, ownedRuntimeTopology(t, owned))
+
+	o := localDeployOptions(writeLocalCrate(t))
+	o.clusters = []string{"spoke-a"}
+	out.Reset()
+	require.NoError(t, o.run(context.Background(), cli, &out))
+	_, owned = printedCrate(t, out.Bytes())
+	assert.Equal(t, map[string]interface{}{"clusters": []interface{}{"spoke-a"}}, ownedRuntimeTopology(t, owned))
+}
+
 // --set gives the crate its parameters, and its lines decide over them.
 func TestCrateDeployFromADirectoryDecidesLinesFromSet(t *testing.T) {
 	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()

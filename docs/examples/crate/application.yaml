@@ -11,9 +11,10 @@ spec:
         crate: store
         registry: crates
         version: "1.0.0"
-        # Clusters for objects marked runtime. Definitions and hub objects
+        # Clusters for the runtime objects. Definitions and hub objects
         # stay on the hub. Set clusters or clusterLabelSelector, not both.
-        # clusterLabelSelector: {} matches every cluster.
+        # clusterLabelSelector: {} matches every cluster, as omitting
+        # placement does.
         placement:
           clusters:
             - spoke

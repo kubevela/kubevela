@@ -688,6 +688,10 @@ func (r *rendererImpl) renderPackage(ctx context.Context, req api.AddonRequest, 
 		}
 	}
 
+	if err := applyAddonPlacement(app, req.Name, req.Placement); err != nil {
+		return nil, err
+	}
+
 	resourceComps, err := pkgaddon.RenderResources(installPkg, req.Properties)
 	if err != nil {
 		return nil, fmt.Errorf("render resources for addon %q: %w", req.Name, err)
@@ -697,12 +701,11 @@ func (r *rendererImpl) renderPackage(ctx context.Context, req api.AddonRequest, 
 	if err != nil {
 		return nil, err
 	}
+	// An addon's crates go where the addon goes, read from its topology
+	// policies, the placement's among them.
 	crateComps, err := pkgaddon.RenderCrateComponents(installPkg, app.Spec.Components, dependsOn, app.Spec.Policies, installed)
 	if err != nil {
 		return nil, fmt.Errorf("render crate components for addon %q: %w", req.Name, err)
-	}
-	if err := applyAddonPlacement(app, req.Name, req.Placement, crateComps); err != nil {
-		return nil, err
 	}
 	// Inline naming sees crateComps' names too, so no two crate components
 	// share a name. The reserved entries carry no Type, so crateDeclaredBy's
@@ -718,7 +721,7 @@ func (r *rendererImpl) renderPackage(ctx context.Context, req api.AddonRequest, 
 	// CueX render runs later), an inline crate renders eagerly, right here,
 	// so req.Namespace -- the addon's own installing namespace -- is already
 	// in hand and can be passed straight through with no annotation needed.
-	inlineCrateComps, err := pkgaddon.RenderInlineCrateComponents(installPkg, existingForInline, dependsOn, req.Namespace, req.Placement, r.crateDecider(ctx, req.Namespace, installPkg.Plan), installed,
+	inlineCrateComps, err := pkgaddon.RenderInlineCrateComponents(installPkg, existingForInline, dependsOn, req.Namespace, app.Spec.Policies, r.crateDecider(ctx, req.Namespace, installPkg.Plan), installed,
 		// vela-core builds no Go: an inline DefKit crate installs what the
 		// vela CLI compiled into it when the addon was packaged.
 		pkgaddon.NewCrateResolver(ctx, crateservice.ModuleFetcher(crate.NewStore(r.client()), ""), nil))

@@ -52,7 +52,9 @@ func withNamespace(obj map[string]interface{}, ns string) map[string]interface{}
 
 func TestInstalledAuxiliaryReadsEachLinesTier(t *testing.T) {
 	t.Run("flat: every object on the hub", func(t *testing.T) {
-		app, err := RenderApplication(fixtureCrate(), "", nil)
+		c := fixtureCrate()
+		c.Placement = oam.PlacementHub
+		app, err := RenderApplication(c, "", nil)
 		require.NoError(t, err)
 		assert.Equal(t, []crate.Installed{{Line: "v1", Auxiliary: true, Placement: oam.PlacementHub,
 			Object: withNamespace(auxObject("Composition", "xbuckets-v1"), "vela-system")}}, InstalledAuxiliary(app, "s3"),
@@ -61,16 +63,16 @@ func TestInstalledAuxiliaryReadsEachLinesTier(t *testing.T) {
 
 	t.Run("partitioned: each object where it installed", func(t *testing.T) {
 		c := fixtureCrate()
-		runtimeObj := auxObject("ConfigMap", "on-runtime")
-		runtimeObj["metadata"].(map[string]interface{})["annotations"] = map[string]interface{}{oam.AnnotationPlacement: oam.PlacementRuntime}
+		hubObj := auxObject("ConfigMap", "on-hub")
+		hubObj["metadata"].(map[string]interface{})["annotations"] = map[string]interface{}{oam.AnnotationPlacement: oam.PlacementHub}
 		v1 := c.Lines["v1"]
-		v1.Auxiliary = append(v1.Auxiliary, runtimeObj)
+		v1.Auxiliary = append(v1.Auxiliary, hubObj)
 		c.Lines["v1"] = v1
 		app, err := RenderApplication(c, "team-a", nil)
 		require.NoError(t, err)
 		assert.ElementsMatch(t, []crate.Installed{
-			{Line: "v1", Auxiliary: true, Placement: oam.PlacementRuntime, Object: withNamespace(runtimeObj, "team-a")},
-			{Line: "v1", Auxiliary: true, Placement: oam.PlacementHub, Object: withNamespace(auxObject("Composition", "xbuckets-v1"), "team-a")},
+			{Line: "v1", Auxiliary: true, Placement: oam.PlacementRuntime, Object: withNamespace(auxObject("Composition", "xbuckets-v1"), "team-a")},
+			{Line: "v1", Auxiliary: true, Placement: oam.PlacementHub, Object: withNamespace(hubObj, "team-a")},
 		}, InstalledAuxiliary(app, "s3"))
 	})
 

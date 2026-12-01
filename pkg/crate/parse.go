@@ -63,7 +63,7 @@ func ParseCrate(fsys fs.FS) (*Crate, error) {
 		return nil, fmt.Errorf("parse crate: %w", err)
 	}
 
-	place, err := readPlacementDefault(fsys, "_crate.cue")
+	place, fromPolicy, err := readCratePlacement(fsys, "_crate.cue")
 	if err != nil {
 		return nil, fmt.Errorf("parse crate: read placement: %w", err)
 	}
@@ -138,7 +138,7 @@ func ParseCrate(fsys fs.FS) (*Crate, error) {
 	}
 
 	return &Crate{
-		Name: name, Version: version, Type: typ, DefKit: defkit, Placement: place, Warnings: warnings, Auxiliary: auxiliary, KStatus: tierKStatus, Lines: lines,
+		Name: name, Version: version, Type: typ, DefKit: defkit, Placement: place, FromPolicy: fromPolicy, Warnings: warnings, Auxiliary: auxiliary, KStatus: tierKStatus, Lines: lines,
 		Parameters: params, Condition: crateCond, Disabled: !crateEnabled, Requirements: reqs,
 	}, nil
 }
@@ -658,6 +658,54 @@ func topLevelField(fsys fs.FS, p, name string) (ast.Expr, error) {
 		}
 	}
 	return nil, nil
+}
+
+// readCratePlacement reads _crate.cue's optional placement field: a class
+// string, as a line's is, or a struct with an optional class and the
+// fromPolicy an inline crate names.
+func readCratePlacement(fsys fs.FS, p string) (string, string, error) {
+	field, exists, err := lookupCUEField(fsys, p, "placement")
+	if err != nil || !exists {
+		return "", "", err
+	}
+	switch field.Kind() {
+	case cue.StringKind:
+		class, err := readPlacementDefault(fsys, p)
+		return class, "", err
+	case cue.StructKind:
+	default:
+		return "", "", fmt.Errorf("field placement in %s is not a string or a struct", p)
+	}
+	var class, fromPolicy string
+	iter, err := field.Fields()
+	if err != nil {
+		return "", "", fmt.Errorf("%s: %w", p, err)
+	}
+	for iter.Next() {
+		name := iter.Selector().Unquoted()
+		value, err := iter.Value().String()
+		switch name {
+		case "class":
+			if err != nil {
+				return "", "", fmt.Errorf("placement.class in %s is not a string", p)
+			}
+			if err := oam.ValidatePlacement(value); err != nil {
+				return "", "", fmt.Errorf("%s: %w", p, err)
+			}
+			class = value
+		case "fromPolicy":
+			if err != nil {
+				return "", "", fmt.Errorf("placement.fromPolicy in %s is not a string", p)
+			}
+			if value == "" {
+				return "", "", fmt.Errorf("placement.fromPolicy in %s must name a topology policy", p)
+			}
+			fromPolicy = value
+		default:
+			return "", "", fmt.Errorf("placement in %s takes class and fromPolicy only, not %q", p, name)
+		}
+	}
+	return class, fromPolicy, nil
 }
 
 // readPlacementDefault reads the optional placement field. A missing field

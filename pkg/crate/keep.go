@@ -79,8 +79,9 @@ func KeepInstalled(decided *Crate, installed []Installed, by string) *Crate {
 		switch {
 		case !exists:
 			if kept := keptObjects(defs, by); anyUsed(defs) && len(kept) > 0 {
+				place := keptPlacement(auxiliary[v])
 				c.Lines[v] = Line{APIVersion: v, Enabled: true, Definitions: kept,
-					Placement: oam.PlacementHub, Auxiliary: keptAuxiliary(auxiliary[v])}
+					Placement: place, Auxiliary: keptAuxiliary(auxiliary[v], place)}
 			}
 		case !line.Enabled:
 			if anyUsed(defs) {
@@ -99,17 +100,30 @@ func KeepInstalled(decided *Crate, installed []Installed, by string) *Crate {
 	return &c
 }
 
-// keptAuxiliary are a dropped line's auxiliary objects, each marked runtime
-// where it installed there without a marker of its own; the line they are
-// kept in defaults to hub, so the rest install where they did.
-func keptAuxiliary(aux []Installed) []map[string]interface{} {
+// keptPlacement is the default of a line kept for its auxiliary objects:
+// hub when every one installed there, as a flat crate Application installs
+// them, and runtime otherwise.
+func keptPlacement(aux []Installed) string {
+	for _, a := range aux {
+		if a.Object != nil && a.Placement == oam.PlacementRuntime {
+			return oam.PlacementRuntime
+		}
+	}
+	return oam.PlacementHub
+}
+
+// keptAuxiliary are a dropped line's auxiliary objects, each marked where it
+// installed when that is not place, the default of the line they are kept in,
+// and it has no marker of its own; the rest take the default, so every one
+// installs where it did.
+func keptAuxiliary(aux []Installed, place string) []map[string]interface{} {
 	var out []map[string]interface{}
 	for _, a := range aux {
 		if a.Object == nil {
 			continue
 		}
 		obj := deepCopyJSONValue(a.Object).(map[string]interface{})
-		if a.Placement == oam.PlacementRuntime {
+		if a.Placement != "" && a.Placement != place {
 			meta, _ := obj["metadata"].(map[string]interface{})
 			if meta == nil {
 				meta = map[string]interface{}{}
@@ -121,7 +135,7 @@ func keptAuxiliary(aux []Installed) []map[string]interface{} {
 					annotations = map[string]interface{}{}
 					meta["annotations"] = annotations
 				}
-				annotations[oam.AnnotationPlacement] = oam.PlacementRuntime
+				annotations[oam.AnnotationPlacement] = a.Placement
 			}
 		}
 		out = append(out, obj)

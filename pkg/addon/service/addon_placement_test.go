@@ -24,7 +24,6 @@ import (
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/runtime"
 
-	common2 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/addon/service/api"
@@ -36,10 +35,6 @@ func rawJSON(v interface{}) *runtime.RawExtension {
 	return &runtime.RawExtension{Raw: b}
 }
 
-func crateComponent(name string, props map[string]interface{}) common2.ApplicationComponent {
-	return common2.ApplicationComponent{Name: name, Type: "crate", Properties: rawJSON(props)}
-}
-
 func topologyPolicy(name string, clusters ...string) v1beta1.AppPolicy {
 	return v1beta1.AppPolicy{Name: name, Type: v1alpha1.TopologyPolicyType, Properties: rawJSON(map[string]interface{}{"clusters": clusters})}
 }
@@ -49,7 +44,7 @@ var _ = Describe("applyAddonPlacement", func() {
 		app := &v1beta1.Application{}
 		place := &v1alpha1.Placement{ClusterLabelSelector: map[string]string{"tier": "runtime"}, AllowEmpty: true}
 
-		Expect(applyAddonPlacement(app, "platform", place, nil)).To(Succeed())
+		Expect(applyAddonPlacement(app, "platform", place)).To(Succeed())
 
 		Expect(app.Spec.Policies).To(HaveLen(1))
 		Expect(app.Spec.Policies[0].Name).To(Equal("addon-placement"))
@@ -57,25 +52,10 @@ var _ = Describe("applyAddonPlacement", func() {
 		Expect(string(app.Spec.Policies[0].Properties.Raw)).To(MatchJSON(`{"clusterLabelSelector":{"tier":"runtime"},"allowEmpty":true}`))
 	})
 
-	It("gives imports without a placement of their own the addon's placement", func() {
-		app := &v1beta1.Application{}
-		comps := []common2.ApplicationComponent{
-			crateComponent("store", map[string]interface{}{"crate": "store"}),
-			crateComponent("cache", map[string]interface{}{"crate": "cache", "placement": map[string]interface{}{"clusters": []interface{}{"spoke-c"}}}),
-		}
-
-		Expect(applyAddonPlacement(app, "platform", &v1alpha1.Placement{Clusters: []string{"spoke-a", "spoke-b"}}, comps)).To(Succeed())
-
-		Expect(string(comps[0].Properties.Raw)).To(MatchJSON(`{"crate":"store","placement":{"clusters":["spoke-a","spoke-b"]}}`),
-			"an import that sets no placement follows the addon")
-		Expect(string(comps[1].Properties.Raw)).To(MatchJSON(`{"crate":"cache","placement":{"clusters":["spoke-c"]}}`),
-			"an import's own placement is kept")
-	})
-
 	It("refuses an addon that places itself", func() {
 		app := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Policies: []v1beta1.AppPolicy{topologyPolicy("deploy-fluxcd", "spoke-a")}}}
 
-		err := applyAddonPlacement(app, "fluxcd", &v1alpha1.Placement{Clusters: []string{"spoke-b"}}, nil)
+		err := applyAddonPlacement(app, "fluxcd", &v1alpha1.Placement{Clusters: []string{"spoke-b"}})
 
 		Expect(err).To(MatchError(`addon "fluxcd" places itself with its topology policy "deploy-fluxcd", so placement cannot be set; use the addon's own parameters instead`))
 		Expect(app.Spec.Policies).To(HaveLen(1), "nothing is added when the request is refused")
@@ -86,7 +66,7 @@ var _ = Describe("applyAddonPlacement", func() {
 			{WorkflowStepBase: wfv1alpha1.WorkflowStepBase{Name: "apply", Type: "apply-component"}},
 		}}}}
 
-		err := applyAddonPlacement(app, "custom", &v1alpha1.Placement{Clusters: []string{"spoke-b"}}, nil)
+		err := applyAddonPlacement(app, "custom", &v1alpha1.Placement{Clusters: []string{"spoke-b"}})
 
 		Expect(err).To(MatchError(`addon "custom" defines its own workflow, so placement cannot be set; use the addon's own parameters instead`))
 		Expect(app.Spec.Policies).To(BeEmpty(), "nothing is added when the request is refused")
@@ -97,7 +77,7 @@ var _ = Describe("applyAddonPlacement", func() {
 			{Name: "addon-placement", Type: v1alpha1.OverridePolicyType},
 		}}}
 
-		Expect(applyAddonPlacement(app, "platform", &v1alpha1.Placement{Clusters: []string{"spoke-a"}}, nil)).To(Succeed())
+		Expect(applyAddonPlacement(app, "platform", &v1alpha1.Placement{Clusters: []string{"spoke-a"}})).To(Succeed())
 
 		Expect(app.Spec.Policies).To(HaveLen(2))
 		Expect(app.Spec.Policies[1].Name).To(Equal("addon-placement-2"))
@@ -105,20 +85,14 @@ var _ = Describe("applyAddonPlacement", func() {
 
 	It("changes nothing without a request", func() {
 		app := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Policies: []v1beta1.AppPolicy{topologyPolicy("deploy-fluxcd", "spoke-a")}}}
-		comps := []common2.ApplicationComponent{crateComponent("store", map[string]interface{}{"crate": "store"})}
-		snapshot := func() string {
-			b, err := json.Marshal(struct {
-				App   *v1beta1.Application
-				Comps []common2.ApplicationComponent
-			}{app, comps})
-			Expect(err).NotTo(HaveOccurred())
-			return string(b)
-		}
-		before := snapshot()
+		before, err := json.Marshal(app)
+		Expect(err).NotTo(HaveOccurred())
 
-		Expect(applyAddonPlacement(app, "fluxcd", nil, comps)).To(Succeed())
+		Expect(applyAddonPlacement(app, "fluxcd", nil)).To(Succeed())
 
-		Expect(snapshot()).To(MatchJSON(before))
+		after, err := json.Marshal(app)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(after).To(MatchJSON(before))
 	})
 })
 

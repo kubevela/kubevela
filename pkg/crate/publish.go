@@ -80,6 +80,9 @@ func PackageCrate(dir, versionOverride string) (*Artifact, error) {
 	if err != nil {
 		return nil, err
 	}
+	if parsed.FromPolicy != "" {
+		return nil, fmt.Errorf("crate %q: placement.fromPolicy names a topology policy of the addon that bundles the crate; a published crate has none, so its installer places it", parsed.Name)
+	}
 
 	tag := parsed.Version
 	if versionOverride != "" {

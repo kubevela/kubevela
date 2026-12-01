@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/kubevela/pkg/util/singleton"
+	workflowv1alpha1 "github.com/kubevela/workflow/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
 
@@ -201,16 +202,17 @@ func (r *rendererImpl) facts(cluster crate.Cluster) crate.Facts {
 // the first install's deploy Application, so MustBeControlledByApp rejects the
 // second (pkg/utils/apply/apply.go).
 //
-// place is the installer's placement request. Nil means they did not ask.
-// An explicit placement marker on a crate-level object or an enabled line,
-// a runtime default on the crate or an enabled line, or a non-nil place,
+// place is the installer's placement request. Nil means they did not ask,
+// and runtime objects then go to every cluster, the hub included
+// (placement.AllClusters). An installed auxiliary object that is runtime, an
+// explicit placement marker on a crate-level object or an enabled line, a
+// runtime default on the crate or an enabled line, or a non-nil place,
 // partitions each auxiliary tier by class and adds the topology policies and
-// deploy steps that put each class where it belongs. A disabled line is
-// checked for a bad marker and then ignored, because it installs nothing.
-// An absent marker is hub, and so is an explicit hub default, so neither
-// leaves the flat shape on its own. With neither a runtime marker nor a
-// request, the Application is the flat shape this function has always
-// returned.
+// deploy steps that put each class where it belongs. An object with no marker
+// and no default is runtime. A disabled line is checked for a bad marker and
+// then ignored, because it installs nothing. Otherwise, with every installed
+// auxiliary object hub or none at all, the Application is the flat shape,
+// which installs on the local cluster.
 func RenderApplication(parsed *crate.Crate, definitionNamespace string, place *v1alpha1.Placement) (map[string]interface{}, error) {
 	if parsed == nil || parsed.Name == "" {
 		return nil, fmt.Errorf("render crate: crate has no name")
@@ -369,26 +371,39 @@ type crateRecords struct {
 	lines, sources, origin string
 }
 
-// cratePlacementNames are the policy and workflow step names the crate
-// renderer gives a partitioned Application. The placement package itself does
-// not know they are for a crate.
-var cratePlacementNames = placement.Names{
-	HubPolicy:       "crate-hub",
-	RuntimePolicy:   "crate-runtime",
-	HubOverride:     "crate-hub-override",
-	RuntimeOverride: "crate-runtime-override",
-	HubStep:         "deploy-crate-hub",
-	RuntimeStep:     "deploy-crate-runtime",
+// crateTopologies are the topology policies of a partitioned Application.
+// The placement package itself does not know they are for a crate.
+var crateTopologies = placement.Topologies{Hub: "crate-hub", Runtime: "crate-runtime"}
+
+// crateStage is the deploy step for one tier: deploy-crate-<scope>-<phase>,
+// with its override policy crate-<scope>-<phase>-override. The crate's own
+// tiers have no scope.
+func crateStage(scope, phase, class, tier string, after []string) placement.Stage {
+	name := phase
+	if scope != "" {
+		name = scope + "-" + phase
+	}
+	st := placement.Stage{
+		Step:     "deploy-crate-" + name,
+		Override: "crate-" + name + "-override",
+		Class:    class,
+		After:    after,
+	}
+	if tier != "" {
+		st.Components = []string{tier}
+	}
+	return st
 }
 
 // partitionTriggered reports whether this render leaves the flat shape.
-// An explicit annotation on an installed object triggers it, and so does a
-// crate or enabled-line default of runtime. The default class is hub, so an
-// absent marker does not, and neither does an explicit hub default: the flat
-// Application already installs on the local cluster. A disabled line is not
-// installed, so its marker does not change the shape. An invalid placement
-// marker is an error even on a disabled line, so a bad value cannot render
-// as if it were unmarked.
+// An installed object that is runtime triggers it, and so do an explicit
+// annotation on an installed object, a crate or enabled-line default of
+// runtime, and a placement request. An object with no annotation and no
+// default is runtime, so only a crate whose installed auxiliary objects are
+// all hub, or that has none, stays flat: the flat Application installs on the
+// local cluster. A disabled line is not installed, so its objects do not
+// change the shape. An invalid placement marker is an error even on a
+// disabled line, so a bad value cannot render as if it were unmarked.
 func partitionTriggered(parsed *crate.Crate, place *v1alpha1.Placement) (bool, error) {
 	found := false
 	if parsed.Placement != "" {
@@ -400,11 +415,11 @@ func partitionTriggered(parsed *crate.Crate, place *v1alpha1.Placement) (bool, e
 			found = true
 		}
 	}
-	marked, err := anyMarked(parsed.Auxiliary)
+	triggers, err := anyTriggers(parsed.Auxiliary, parsed.Placement)
 	if err != nil {
 		return false, err
 	}
-	if marked {
+	if triggers {
 		found = true
 	}
 	for _, line := range parsed.Lines {
@@ -417,25 +432,31 @@ func partitionTriggered(parsed *crate.Crate, place *v1alpha1.Placement) (bool, e
 				found = true
 			}
 		}
-		marked, err := anyMarked(line.Auxiliary)
+		triggers, err := anyTriggers(line.Auxiliary, line.Placement, parsed.Placement)
 		if err != nil {
 			return false, err
 		}
-		if line.Enabled && marked {
+		if line.Enabled && triggers {
 			found = true
 		}
 	}
 	return place != nil || found, nil
 }
 
-func anyMarked(objs []map[string]interface{}) (bool, error) {
+// anyTriggers reports whether any of objs carries a placement annotation or
+// is runtime under the inherited defaults, given in precedence order.
+func anyTriggers(objs []map[string]interface{}, inherited ...string) (bool, error) {
 	found := false
 	for _, obj := range objs {
 		marked, err := placement.Marked(obj)
 		if err != nil {
 			return false, fmt.Errorf("render crate: %w", err)
 		}
-		if marked {
+		class, err := placement.Class(obj, inherited...)
+		if err != nil {
+			return false, fmt.Errorf("render crate: %w", err)
+		}
+		if marked || class == oam.PlacementRuntime {
 			found = true
 		}
 	}
@@ -443,13 +464,16 @@ func anyMarked(objs []map[string]interface{}) (bool, error) {
 }
 
 // renderPartitioned splits every auxiliary tier into the classes it actually
-// contains and emits the two deploy steps that install them. Definitions are
-// always hub, under the same tier name a flat render would have used.
-// dependsOn stays inside one class: a hub tier depends on the hub tier above
-// it, a runtime tier on the runtime tier above it.
+// contains and gives each tier its own deploy step. Definitions are always
+// hub, under the same tier name a flat render would have used. The steps run
+// as a DAG: the crate's hub tier first, then its runtime tier; a line's hub
+// tier after the crate's hub tier; a line's runtime tier after the crate's
+// tiers and its own hub tier; a line's definitions last, after all of those.
+// One line never waits for another. A deploy step finishes only when its tier
+// is healthy on every cluster it targets, so definitions wait for their
+// runtime objects on every cluster.
 func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Placement, records crateRecords) (map[string]interface{}, error) {
 	comps := []interface{}{}
-	var refs []placement.Component
 
 	crateRuntime, crateHub := "", ""
 	if len(parsed.Auxiliary) > 0 {
@@ -459,7 +483,6 @@ func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Pl
 		}
 		for _, g := range groups {
 			comps = append(comps, auxTier(g.Name, toObjects(g.Objects, namespace), "", parsed.KStatus))
-			refs = append(refs, placement.Component{Name: g.Name, Class: g.Class})
 			if g.Class == oam.PlacementHub {
 				crateHub = g.Name
 			} else {
@@ -467,46 +490,49 @@ func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Pl
 			}
 		}
 	}
+	hubStage := crateStage("", "hub", oam.PlacementHub, crateHub, nil)
+	runtimeStage := crateStage("", "runtime", oam.PlacementRuntime, crateRuntime, []string{hubStage.Step})
+	stages := []placement.Stage{hubStage, runtimeStage}
 
 	for _, apiVersion := range enabledLines(parsed) {
 		line := parsed.Lines[apiVersion]
-		lineHub := ""
+		lineRuntime, lineHub := "", ""
 		if len(line.Auxiliary) > 0 {
 			groups, err := placement.SplitAux(fmt.Sprintf("%s-%s-aux", parsed.Name, apiVersion), line.Auxiliary, line.Placement, parsed.Placement)
 			if err != nil {
 				return nil, fmt.Errorf("render crate: %w", err)
 			}
 			for _, g := range groups {
-				dep := crateRuntime
+				comps = append(comps, auxTier(g.Name, toObjects(g.Objects, namespace), "", line.KStatus))
 				if g.Class == oam.PlacementHub {
-					dep = crateHub
 					lineHub = g.Name
+				} else {
+					lineRuntime = g.Name
 				}
-				comps = append(comps, auxTier(g.Name, toObjects(g.Objects, namespace), dep, line.KStatus))
-				refs = append(refs, placement.Component{Name: g.Name, Class: g.Class})
 			}
 		}
-		if len(line.Definitions) == 0 {
-			continue
-		}
-		defs := make([]interface{}, 0, len(line.Definitions))
-		for _, def := range line.Definitions {
-			stamped, err := stampIdentity(def, parsed.Name, apiVersion, namespace)
-			if err != nil {
-				return nil, fmt.Errorf("render crate: %w", err)
+		defName := ""
+		if len(line.Definitions) > 0 {
+			defs := make([]interface{}, 0, len(line.Definitions))
+			for _, def := range line.Definitions {
+				stamped, err := stampIdentity(def, parsed.Name, apiVersion, namespace)
+				if err != nil {
+					return nil, fmt.Errorf("render crate: %w", err)
+				}
+				defs = append(defs, stamped)
 			}
-			defs = append(defs, stamped)
+			defName = fmt.Sprintf("%s-%s-defs", parsed.Name, apiVersion)
+			comps = append(comps, objectsTier(defName, defs, ""))
 		}
-		defName := fmt.Sprintf("%s-%s-defs", parsed.Name, apiVersion)
-		dep := lineHub
-		if dep == "" {
-			dep = crateHub
-		}
-		comps = append(comps, objectsTier(defName, defs, dep))
-		refs = append(refs, placement.Component{Name: defName, Class: oam.PlacementHub})
+		lineHubStage := crateStage(apiVersion, "hub", oam.PlacementHub, lineHub, []string{hubStage.Step})
+		lineRuntimeStage := crateStage(apiVersion, "runtime", oam.PlacementRuntime, lineRuntime,
+			[]string{hubStage.Step, runtimeStage.Step, lineHubStage.Step})
+		defsStage := crateStage(apiVersion, "definitions", oam.PlacementHub, defName,
+			[]string{hubStage.Step, runtimeStage.Step, lineHubStage.Step, lineRuntimeStage.Step})
+		stages = append(stages, lineHubStage, lineRuntimeStage, defsStage)
 	}
 
-	extraPolicies, steps := placement.Assemble(refs, place, cratePlacementNames)
+	extraPolicies, steps := placement.Assemble(stages, place, crateTopologies)
 	policies := []interface{}{crateStateKeepPolicy()}
 	for _, p := range extraPolicies {
 		policies = append(policies, p)
@@ -519,6 +545,7 @@ func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Pl
 		"components": comps,
 		"policies":   policies,
 		"workflow": map[string]interface{}{
+			"mode":  map[string]interface{}{"steps": string(workflowv1alpha1.WorkflowModeDAG)},
 			"steps": stepList,
 		},
 	}

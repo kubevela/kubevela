@@ -6,8 +6,8 @@ cluster. The hub is the cluster where KubeVela itself runs.
 
 You can set the placement in two ways. Apply an Application of
 `type: crate`, as in `application.yaml`, or pass `--clusters` or
-`--cluster-selector` to `vela crate deploy`. Without either flag,
-`vela crate deploy` sends no placement.
+`--cluster-selector` to `vela crate deploy`. Without any placement, the
+runtime objects go to every cluster, the hub included.
 
 ## Enabling the feature
 
@@ -31,15 +31,16 @@ order:
    subdirectories. Any other directory under `auxiliary/` is ignored.
 3. `placement` on the line, in `<line>/_version.cue`.
 4. `placement` on the crate, in `_crate.cue`.
-5. Nothing set. That is hub.
+5. Nothing set. That is runtime.
 
 A value other than `hub` or `runtime`, including an empty string, is rejected
 at publish. Definitions always install on the hub. A placement annotation on a
 definition is accepted and then ignored for class.
 
-In this crate, `placement: "runtime"` is set on the crate and on the `v1`
-line, so unmarked objects follow the installer. `auxiliary/hub/admission.yaml`
-has no annotation, so the folder makes it hub. `auxiliary/hub/keep-runtime.yaml`
+In this crate, `auxiliary/defaults.yaml` has nothing set, so it is runtime and
+follows the installer. The `v1` line sets `placement: "hub"`, so
+`v1/auxiliary/line.yaml` stays on the hub. `auxiliary/hub/admission.yaml` has
+no annotation, so the folder makes it hub. `auxiliary/hub/keep-runtime.yaml`
 carries `runtime`, so the annotation wins and publish warns.
 
 `v1/definitions/bucket.cue` is the v1 capability. It has no placement
@@ -57,15 +58,26 @@ vela crate publish store --registry crates
 
 `application.yaml` asks for the runtime objects on the cluster named `spoke`.
 Set `clusters` or `clusterLabelSelector`, not both. An empty
-`clusterLabelSelector: {}` matches every cluster. Omit `placement` and the
-render stays flat: every object installs on the hub, which is the same result
-as marking them hub.
+`clusterLabelSelector: {}` matches every cluster, and it is what you get when
+you omit `placement`: the runtime objects go to every cluster, the hub
+included, and to each cluster that joins later. On a single cluster that is
+the hub alone. A crate whose objects are all hub installs on the hub whatever
+the placement.
 
 ```shell
 kubectl apply -f application.yaml
 ```
 
 The Application you applied owns `crate-store` in `vela-system`. That owned
-Application has two deploy steps, `deploy-crate-hub` and
-`deploy-crate-runtime`. The hub step selects the local cluster. The runtime
-step selects the clusters from `placement`.
+Application has one deploy step per tier, run as a DAG:
+
+| Step | Installs | Cluster | Waits for |
+| --- | --- | --- | --- |
+| `deploy-crate-hub` | `auxiliary/hub/admission.yaml` | The hub | Nothing |
+| `deploy-crate-runtime` | `auxiliary/defaults.yaml`, `auxiliary/hub/keep-runtime.yaml` | From `placement` | `deploy-crate-hub` |
+| `deploy-crate-v1-hub` | `v1/auxiliary/line.yaml` | The hub | `deploy-crate-hub` |
+| `deploy-crate-v1-definitions` | `bucket`, `note` | The hub | All three above |
+
+A step finishes only when its objects are healthy on every cluster it
+targets, so `bucket` and `note` go live once every cluster from `placement`
+has the runtime objects.

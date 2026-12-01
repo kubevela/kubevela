@@ -198,14 +198,13 @@ var _ = Describe("Addons that bundle crates inline", func() {
 			Expect(app.Annotations).Should(HaveKeyWithValue(veltypes.AnnoDefinitionCrateVersion, "1.0.0"))
 
 			Expect(componentNames(app)).Should(Equal(widgetKitTiers))
-			Expect(findComponent(app, scope.Text("widget-kit-inline-aux")).DependsOn).Should(BeEmpty())
-			Expect(findComponent(app, scope.Text("widget-kit-inline-v1-aux")).DependsOn).Should(Equal([]string{scope.Text("widget-kit-inline-aux")}))
-			Expect(findComponent(app, scope.Text("widget-kit-inline-v1-defs")).DependsOn).Should(Equal([]string{scope.Text("widget-kit-inline-v1-aux")}))
-			Expect(findComponent(app, scope.Text("widget-kit-inline-v2-aux")).DependsOn).Should(Equal([]string{scope.Text("widget-kit-inline-aux")}), "lines are siblings: v2 never waits for v1")
-			Expect(findComponent(app, scope.Text("widget-kit-inline-v2-defs")).DependsOn).Should(Equal([]string{scope.Text("widget-kit-inline-v2-aux")}))
 			for _, c := range app.Spec.Components {
 				Expect(c.Type).Should(Equal("k8s-objects"), c.Name)
+				Expect(c.DependsOn).Should(BeEmpty(), "%s: the deploy steps order the tiers", c.Name)
 			}
+			Expect(crateSteps(app)).Should(Equal(widgetKitSteps(scope.Text("widget-kit-inline"))), "definitions last, and lines are siblings: v2 never waits for v1")
+			Expect(policyProperties(app, "crate-runtime")).Should(Equal(hubPlacement),
+				"the addon has no topology policy, so it and its crate's runtime objects are on the hub")
 		})
 
 		It("level 3: the crate installed its CRDs, auxiliary objects and stamped definitions, and nothing from the disabled line", func() {
@@ -374,8 +373,7 @@ var _ = Describe("Addons that bundle crates inline", func() {
 		It("installs gadget-kit-inline's three tiers and objects", func() {
 			crateApp := mustGetApp(ctx, systemNS, crateGadgetKit)
 			Expect(componentNames(crateApp)).Should(Equal([]string{scope.Text("gadget-kit-inline-aux"), scope.Text("gadget-kit-inline-v1-aux"), scope.Text("gadget-kit-inline-v1-defs")}))
-			Expect(findComponent(crateApp, scope.Text("gadget-kit-inline-v1-aux")).DependsOn).Should(Equal([]string{scope.Text("gadget-kit-inline-aux")}))
-			Expect(findComponent(crateApp, scope.Text("gadget-kit-inline-v1-defs")).DependsOn).Should(Equal([]string{scope.Text("gadget-kit-inline-v1-aux")}))
+			Expect(crateSteps(crateApp)).Should(Equal(gadgetKitSteps(scope.Text("gadget-kit-inline"))))
 			Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: gadgetsCRD}, crd(gadgetsCRD))).Should(Succeed())
 			Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: scope.Text("gadget-kit-inline-editor")}, &rbacv1.ClusterRole{})).Should(Succeed())
 			for _, cm := range []string{scope.Text("gadget-kit-inline-v1-defaults"), scope.Text("gadget-kit-inline-v1-profile")} {

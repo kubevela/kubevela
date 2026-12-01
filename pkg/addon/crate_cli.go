@@ -52,8 +52,9 @@ func (h *Installer) withCrateComponents(ctx context.Context, app *v1beta1.Applic
 
 // AddCrateComponents returns app with the components that install the
 // addon's imported and inline crates, kept on the hub and given workflow
-// steps as the addon component's render does. hub is read only when an
-// inline crate has conditions or requirements. held reads what the cluster
+// steps as the addon component's render does. A crate that sets no placement
+// of its own goes where the addon goes, read from app's topology policies.
+// hub is read only when an inline crate has conditions or requirements. held reads what the cluster
 // holds of each inline crate, to keep what Applications use; nil keeps
 // nothing past the crate's own decision. installed maps each crate to
 // the name of the component the installed addon Application installs it
@@ -80,7 +81,7 @@ func AddCrateComponents(ctx context.Context, app *v1beta1.Application, addon *In
 	for _, c := range imported {
 		existing = append(existing, common2.ApplicationComponent{Name: c.Name})
 	}
-	inline, err := RenderInlineCrateComponents(addon, existing, dependsOn, "", nil, NewCrateDecider(ctx, "", addon.Plan, hub, held), installed, NewCrateResolver(ctx, modules, compile))
+	inline, err := RenderInlineCrateComponents(addon, existing, dependsOn, "", app.Spec.Policies, NewCrateDecider(ctx, "", addon.Plan, hub, held), installed, NewCrateResolver(ctx, modules, compile))
 	if err != nil {
 		return nil, fmt.Errorf("render inline crate components for addon %s: %w", addon.Name, err)
 	}

@@ -105,8 +105,12 @@ type Crate struct {
 	// no default. A line default wins over it, and an object annotation
 	// resource.oam.dev/placement wins over both. A file in auxiliary/hub/
 	// is stamped hub when it has no annotation of its own, so the folder
-	// beats this default. Absent means hub.
+	// beats this default. Absent means runtime.
 	Placement string
+	// FromPolicy is placement.fromPolicy in _crate.cue: the topology policy
+	// of the addon bundling the crate inline that its runtime objects follow.
+	// Empty means the crate names none. A published crate cannot set it.
+	FromPolicy string
 	// Warnings are non-fatal findings from the source tree, such as an
 	// unrecognized folder under auxiliary/ or an object in hub/ whose own
 	// annotation says runtime. vela crate publish prints them. An

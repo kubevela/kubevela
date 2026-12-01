@@ -148,7 +148,7 @@ func auxObject(name string, annotations map[string]interface{}) map[string]inter
 // Application last installed it with, each where it installed; unused, they
 // go with the line.
 func TestKeepInstalledKeepsADroppedLinesAuxiliaryObjects(t *testing.T) {
-	decided := &Crate{Name: "kit", Version: "2.0.0", Placement: oam.PlacementRuntime, Lines: map[string]Line{
+	decided := &Crate{Name: "kit", Version: "2.0.0", Placement: oam.PlacementHub, Lines: map[string]Line{
 		"v2": {APIVersion: "v2", Enabled: true, Definitions: []map[string]interface{}{keepDef("a")}},
 	}}
 	marked := map[string]interface{}{oam.AnnotationPlacement: oam.PlacementHub}
@@ -165,16 +165,22 @@ func TestKeepInstalledKeepsADroppedLinesAuxiliaryObjects(t *testing.T) {
 	require.Contains(t, kept.Lines, "v1")
 	v1 := kept.Lines["v1"]
 	assert.Equal(t, []string{"a"}, members(v1), "the definitions are kept as before")
-	assert.Equal(t, oam.PlacementHub, v1.Placement, "an object with no marker installs on the hub, whatever the crate's default")
+	assert.Equal(t, oam.PlacementRuntime, v1.Placement, "an object with no marker follows the installer's placement, whatever the crate's default")
 	assert.Equal(t, []map[string]interface{}{
-		auxObject("hub-cm", nil),
-		auxObject("runtime-cm", map[string]interface{}{oam.AnnotationPlacement: oam.PlacementRuntime}),
+		auxObject("hub-cm", map[string]interface{}{oam.AnnotationPlacement: oam.PlacementHub}),
+		auxObject("runtime-cm", nil),
 		auxObject("marked-cm", marked),
 	}, v1.Auxiliary)
 	assert.NotContains(t, kept.Lines, "v3", "unused: a dropped line goes with its auxiliary objects")
 
 	installed[0].Used = false
 	assert.NotContains(t, KeepInstalled(decided, installed, "kit@2.0.0").Lines, "v1")
+
+	installed[0].Used = true
+	flat := []Installed{installed[0], installed[1]}
+	v1 = KeepInstalled(decided, flat, "kit@2.0.0").Lines["v1"]
+	assert.Equal(t, oam.PlacementHub, v1.Placement, "a line a flat crate Application installed stays on the hub")
+	assert.Equal(t, []map[string]interface{}{auxObject("hub-cm", nil)}, v1.Auxiliary, "kept as installed")
 }
 
 // An auxiliary object of a line the crate still has is the crate's own to
