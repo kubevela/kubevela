@@ -103,11 +103,11 @@ func TestReaderFSReportsReadFailuresAndEmptyCrates(t *testing.T) {
 	assert.Contains(t, err.Error(), `crate "s3" is empty`)
 }
 
-func TestSourceFSNeedsAnOCIOrGitSource(t *testing.T) {
+func TestSourceForNeedsASource(t *testing.T) {
 	s := NewService(fakeStore{})
-	_, err := s.sourceFS(context.Background(), &component.Registry{Name: "lab", Gitlab: &component.GitlabAddonSource{URL: "https://gitlab.com", Repo: "o/r"}}, "", "s3", "")
+	_, err := s.sourceFor(&component.Registry{Name: "blank"})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `registry "lab" has no supported crate source`)
+	assert.Contains(t, err.Error(), `registry "blank" has no supported source`)
 }
 
 func TestPullCrateChartWrapsTheTransportError(t *testing.T) {
@@ -126,7 +126,7 @@ func TestOCIChartFSNamesTheRegistryOnAnEmptyChart(t *testing.T) {
 		return nil, nil
 	}
 	reg := ociRegistry("ecr")
-	_, err := s.ociChartFS(context.Background(), &reg, "s3", "")
+	_, err := ociSource{s: s, reg: &reg}.read(context.Background(), kindCrate, "s3", "", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `registry "ecr": crate "s3" is empty`)
 }
@@ -184,5 +184,10 @@ func TestCrateCacheKeyTellsSourcesAndCredentialsApart(t *testing.T) {
 	assert.NotEqual(t, crateCacheKey(&git, "s3", "1.0.0"), crateCacheKey(&gitToken, "s3", "1.0.0"))
 	assert.NotEqual(t, crateCacheKey(&git, "s3", "1.0.0"), crateCacheKey(&gitPath, "s3", "1.0.0"))
 	lab := component.Registry{Name: "lab", Gitlab: &component.GitlabAddonSource{URL: "https://gitlab.com", Repo: "o/r"}}
-	assert.Contains(t, crateCacheKey(&lab, "s3", ""), "|unknown|", "a source the fetcher cannot read is keyed as such")
+	assert.Contains(t, crateCacheKey(&lab, "s3", ""), "|gitlab|https://gitlab.com|o/r|")
+	viaAPI := git.AddedTo(component.AddonRegistries)
+	assert.NotEqual(t, crateCacheKey(&git, "s3", "1.0.0"), crateCacheKey(&viaAPI, "s3", "1.0.0"),
+		"a git registry read with git and one read through the GitHub API are different sources")
+	blank := component.Registry{Name: "blank"}
+	assert.Contains(t, crateCacheKey(&blank, "s3", ""), "|unknown|", "a registry with no source is keyed as such")
 }

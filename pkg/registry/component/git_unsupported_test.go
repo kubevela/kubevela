@@ -113,23 +113,21 @@ func TestListRegistryGitKinds(t *testing.T) {
 	})
 }
 
-func TestListRegistryGitKindsInReadsAnotherConfigMap(t *testing.T) {
+func TestListRegistryGitKindsReadsTheCrateListToo(t *testing.T) {
 	ctx := context.Background()
-	crates := registryConfigMap(t, "vela-crate-registry", map[string]Registry{
-		"lab": {Name: "lab", Gitlab: &GitlabAddonSource{URL: "https://gitlab.com", Repo: "o/r"}},
+	crates := registryConfigMap(t, CrateRegistryConfigMap, map[string]Registry{
+		"lab":  {Name: "lab", Gitlab: &GitlabAddonSource{URL: "https://gitlab.com", Repo: "o/r"}},
+		"team": {Name: "team", Git: &GitAddonSource{URL: "https://git.example.com/team.git"}},
 	})
 	addons := registryConfigMap(t, registryConfigMapName, map[string]Registry{
 		"gh": {Name: "gh", Git: &GitAddonSource{URL: "https://github.com/o/r"}},
 	})
 	cli := fakeRegistryClient(t, crates, addons)
 
-	kinds, err := ListRegistryGitKindsIn(ctx, cli, "vela-crate-registry")
+	kinds, err := ListRegistryGitKinds(ctx, cli)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"lab": "gitlab"}, kinds, "the crate ConfigMap is inspected, not the addon one")
-
-	kinds, err = ListRegistryGitKindsIn(ctx, cli, "no-such-configmap")
-	require.NoError(t, err)
-	assert.Nil(t, kinds)
+	assert.Equal(t, map[string]string{"gh": "git", "lab": "gitlab"}, kinds,
+		"a gitlab crate registry is one addons read; a plain git one is not")
 }
 
 func TestListRegistrySources(t *testing.T) {

@@ -63,30 +63,36 @@ func (r *Registry) OCISource() *HelmSource {
 }
 
 // OCIChartSource returns the chart source for a registry the crate chart
-// pull/push path can talk to, or nil for every other kind of entry. It widens
-// OCISource by the two spellings that path has always accepted:
+// pull/push path can talk to, or nil for every other kind of entry. For a
+// registry in the crate list it widens OCISource by two spellings:
 //
 //   - http://host/prefix, an OCI registry served without TLS (a local or
-//     port-forwarded test registry). IsOCIURL rejects that because for an
-//     addon registry http(s):// means a ChartMuseum repository, but crates
-//     never supported ChartMuseum, so the spelling is free here.
+//     port-forwarded test registry).
 //   - a bare host such as an ECR endpoint, the form `vela crate publish`
 //     documents. OCIRegistryLocation parses it the same either way.
 //
-// https:// is still not OCI: that one really does address a chart repository,
-// and treating it as a registry would misroute a hand-edited helm entry that
-// ResolveRegistry is supposed to reject.
+// In the addon list both spellings are chart repositories, as https:// is in
+// either list; ChartRepositorySource returns those.
 func (r *Registry) OCIChartSource() *HelmSource {
 	if oci := r.OCISource(); oci != nil {
 		return oci
 	}
-	if r.Helm == nil || r.Helm.URL == "" {
+	if r.Helm == nil || r.Helm.URL == "" || r.addedAs == AddonRegistries {
 		return nil
 	}
 	if ociURLIsPlainHTTP(r.Helm.URL) || !strings.Contains(r.Helm.URL, "://") {
 		return r.Helm
 	}
 	return nil
+}
+
+// ChartRepositorySource returns the source of a Helm chart repository, one
+// read through its index.yaml, or nil for every other kind of entry.
+func (r *Registry) ChartRepositorySource() *HelmSource {
+	if r.Helm == nil || r.Helm.URL == "" || r.OCIChartSource() != nil {
+		return nil
+	}
+	return r.Helm
 }
 
 // GetTokenSource return the token source of the registry
@@ -124,6 +130,8 @@ type Registry struct {
 	// Unexported and unserialised: it is a property of one read, set by
 	// AtRevision on a copy, never of the stored registry record.
 	readRevision string
+	// addedAs is the list the registry was read from; see AddedAs.
+	addedAs RegistryList
 }
 
 // AtRevision returns a copy of the registry whose reads are pinned to revision,
@@ -154,23 +162,12 @@ type RegistryDataStore interface {
 	GetRegistry(context.Context, string) (Registry, error)
 }
 
-// NewRegistryDataStore get RegistryDataStore operation interface
-func NewRegistryDataStore(cli client.Client) RegistryDataStore {
-	return registryImpl{cli, registryConfigMapName, tokenSecretNamePrefix}
-}
-
-// NewRegistryDataStoreFor returns a RegistryDataStore backed by the ConfigMap named
-// cmName, storing registry tokens in secrets named secretNamePrefix + registry name.
-// The crate registry store uses this so its entries and credentials stay separate
-// from the addon registry store.
-func NewRegistryDataStoreFor(cli client.Client, cmName, secretNamePrefix string) RegistryDataStore {
-	return registryImpl{cli, cmName, secretNamePrefix}
-}
-
+// registryImpl stores one list of registries in its ConfigMap.
 type registryImpl struct {
 	client           client.Client
 	cmName           string
 	secretNamePrefix string
+	list             RegistryList
 }
 
 // getRegistries is a helper to fetch and unmarshal all registries from the ConfigMap
@@ -221,7 +218,7 @@ func (r registryImpl) ListRegistries(ctx context.Context) ([]Registry, error) {
 		if err := loadTokenFromSecret(ctx, r.client, &registry); err != nil {
 			return nil, err
 		}
-		res = append(res, registry)
+		res = append(res, registry.AddedTo(r.list))
 	}
 	return res, nil
 }
@@ -409,7 +406,7 @@ func (r registryImpl) GetRegistry(ctx context.Context, name string) (Registry, e
 	if err := loadTokenFromSecret(ctx, r.client, &res); err != nil {
 		return res, err
 	}
-	return res, nil
+	return res.AddedTo(r.list), nil
 }
 
 // loadTokenFromSecret will load token from secret if exists

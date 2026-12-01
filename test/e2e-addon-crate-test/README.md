@@ -93,14 +93,16 @@ tests only, since the cluster has no git server. Scenario 14 also refuses a
 range that matches nothing and a raw `oci:` source. Scenario 30 publishes a
 DefKit crate, which `vela crate publish` compiles to CUE, and installs it
 beside an inline DefKit crate that `vela addon push` compiles; vela-core
-installs the compiled definitions and builds no Go. Scenario 32 deploys a
-crate from a directory with `vela crate deploy ./dir`, deploys it again after
-editing a definition, and replaces it with a registry deploy of the same
-crate. Scenario 33 passes an imported crate parameters from `metadata.cue`,
-which `vela addon plan` and `vela addon enable --dry-run` check by fetching
-the crate, and upgrades it to a version that drops a line an Application
-uses, which stays with its auxiliary object until nothing uses it. This
-leaves 158 specs in parallel-capable scenarios
+installs the compiled definitions and builds no Go. Scenario 31 uploads a
+crate to the ChartMuseum addon registry and imports it from there by range,
+recording the index digest as its revision. Scenario 32 deploys a crate from
+a directory with `vela crate deploy ./dir`, deploys it again after editing a
+definition, and replaces it with a registry deploy of the same crate.
+Scenario 33 passes an imported crate parameters from `metadata.cue`, which
+`vela addon plan` and `vela addon enable --dry-run` check by fetching the
+crate, and upgrades it to a version that drops a line an Application uses,
+which stays with its auxiliary object until nothing uses it. This leaves 160
+specs in parallel-capable scenarios
 and 13 serial specs. The same observation windows and parameter/version/line
 contracts are retained.
 
@@ -154,7 +156,7 @@ live concurrent execution or a runtime improvement.
 | `addon_crate_e2e_test.go` | independent ordered scenarios and the narrow serial phase |
 | `addon_crate_kinds_e2e_test.go` | scenario 24: a crate's source, policy and workflow step named in Form 3 |
 | `addon_crate_modules_e2e_test.go` | scenario 25: crate lines and `apiLine` imports that install a definition module |
-| `addon_crate_sources_e2e_test.go` | scenario 26: a crate imported by a version range |
+| `addon_crate_sources_e2e_test.go` | scenario 26: a crate imported by a version range; 31: a crate imported from the ChartMuseum addon registry |
 | `addon_crate_defkit_e2e_test.go` | scenario 30: a published and an inline DefKit crate, compiled to CUE by the vela CLI |
 | `crate_deploy_local_e2e_test.go` | scenario 32: a crate deployed from a directory, edited, then replaced by a registry deploy |
 | `scenario_scope_helpers_test.go` | generated fixture identities and structured YAML/CUE materialization |

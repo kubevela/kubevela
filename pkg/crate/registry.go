@@ -29,52 +29,44 @@ import (
 )
 
 const (
-	// CrateRegistryConfigMap is the ConfigMap in vela-system holding crate
-	// registries. It is separate from the addon registry ConfigMap so crates
-	// are configured, listed, and removed independently of addons.
-	CrateRegistryConfigMap = "vela-crate-registry"
+	// CrateRegistryConfigMap is the ConfigMap in vela-system holding the crate
+	// registry list. It is separate from the addon registry list so crate
+	// registries are added and removed independently of addon ones.
+	CrateRegistryConfigMap = component.CrateRegistryConfigMap
 
 	// CrateRegistrySecretPrefix prefixes the secret holding a crate registry's
 	// token. Each registry entry gets its own secret, named
 	// CrateRegistrySecretPrefix + the registry name.
-	CrateRegistrySecretPrefix = "crate-registry-"
+	CrateRegistrySecretPrefix = component.CrateRegistrySecretPrefix
 
-	// DefaultRegistryName is the registry seeded by the chart at install time.
-	// It is the default when a caller does not name a registry and more than one
-	// is configured.
+	// DefaultRegistryName is the registry chosen when a caller names none and
+	// more than one is configured. Nothing creates it; an operator adds it.
 	DefaultRegistryName = "catalog"
 )
 
-// NewStore returns the crate registry store: the shared addon registry
-// implementation pointed at the crate ConfigMap and secret prefix.
+// NewStore returns the crate registry store: the crate registry list, then
+// every addon registry. A name both lists hold is the crate registry. Writes go
+// to the crate list.
 func NewStore(cli client.Client) component.RegistryDataStore {
-	return component.NewRegistryDataStoreFor(cli, CrateRegistryConfigMap, CrateRegistrySecretPrefix)
+	return component.NewCrateRegistryDataStore(cli)
 }
 
-// ResolveRegistry returns the crate registry to use for an operation. A non-empty
-// name selects that registry; an empty name selects a default. The returned
-// Registry is an OCI source or a git repository, with its token loaded from its
-// secret.
+// ResolveRegistry returns the registry to use for a crate operation, with its
+// token loaded from its secret. A non-empty name selects that registry from
+// the crate registries, then the addon registries. Every source kind is a
+// crate registry: an OCI registry, a Helm chart repository, a git repository,
+// a GitHub, Gitee or GitLab repository read through its API, or an OSS bucket.
 //
-// The crate ConfigMap shares its format with the addon one, so an entry
-// configured as helm, OSS, gitee, or gitlab can be present, hand-edited or
-// written by `vela addon registry` pointed at this ConfigMap. Such an entry is
-// rejected here, naming the entry and its actual type, rather than handed to a
-// consumer that cannot read it. A gitee or gitlab entry is told to add its
-// repository as a git registry.
-//
-// With an empty name the rules apply in order: the sole configured registry wins;
-// otherwise a registry named DefaultRegistryName wins; otherwise the choice is
-// ambiguous and an error names the alternatives. Both rules are needed. The sole
-// registry rule alone would start failing as soon as a user adds a second registry
-// alongside the seeded one, and the DefaultRegistryName rule alone would fail for
-// an operator who removed the seeded entry.
+// An empty name selects a default from the crate registries alone, so adding
+// an addon registry never makes it ambiguous. The rules apply in order: the
+// sole crate registry wins; otherwise one named DefaultRegistryName wins;
+// otherwise the choice is ambiguous and an error names the alternatives.
 func ResolveRegistry(ctx context.Context, store component.RegistryDataStore, name string) (component.Registry, error) {
 	reg, err := resolveRegistryByName(ctx, store, name)
 	if err != nil {
 		return component.Registry{}, err
 	}
-	if reg.Git != nil {
+	if reg.Git != nil && reg.AddedAs() != component.AddonRegistries {
 		if err := component.CheckGitRegistryURL(reg.Git.URL, reg.Git.Token != "" || reg.Git.TokenSecretRef != ""); err != nil {
 			return component.Registry{}, fmt.Errorf("crate registry %q: %w", reg.Name, err)
 		}
@@ -84,21 +76,15 @@ func ResolveRegistry(ctx context.Context, store component.RegistryDataStore, nam
 		}
 		return reg, nil
 	}
-	if kind := component.GitFamilySource(reg); kind != "" {
-		return component.Registry{}, component.GitSourceUnsupportedError(
-			reg.Name, kind, component.CrateGitRemedy)
-	}
-	if reg.OCIChartSource() == nil {
-		return component.Registry{}, fmt.Errorf(
-			"crate registry %q is a %s source; crates support OCI and git registries only",
-			reg.Name, SourceTypeName(reg))
-	}
 	if oci := reg.OCIChartSource(); oci != nil && strings.HasPrefix(strings.ToLower(oci.URL), "http://") {
 		if oci.Username != "" || oci.Token != "" || oci.TokenSecretRef != "" {
 			return component.Registry{}, fmt.Errorf(
 				"crate registry %q uses http:// and carries credentials; use oci:// for authenticated registries",
 				reg.Name)
 		}
+	}
+	if SourceTypeName(reg) == "unknown" {
+		return component.Registry{}, fmt.Errorf("registry %q has no source", reg.Name)
 	}
 	return reg, nil
 }
@@ -118,9 +104,15 @@ func resolveRegistryByName(ctx context.Context, store component.RegistryDataStor
 		return component.Registry{}, notFoundError(ctx, store, name)
 	}
 
-	registries, err := store.ListRegistries(ctx)
+	all, err := store.ListRegistries(ctx)
 	if err != nil {
 		return component.Registry{}, err
+	}
+	registries := make([]component.Registry, 0, len(all))
+	for _, reg := range all {
+		if reg.AddedAs() != component.AddonRegistries {
+			registries = append(registries, reg)
+		}
 	}
 	switch len(registries) {
 	case 0:
@@ -140,10 +132,7 @@ func resolveRegistryByName(ctx context.Context, store component.RegistryDataStor
 }
 
 // SourceTypeName names the kind of source configured on a registry entry, or
-// "unknown" if none is set. It covers every source the shared addon ConfigMap
-// format can hold, not just the OCI and git ones crates resolve, so a caller
-// such as list can name an entry ResolveRegistry would reject instead of
-// leaving its type blank.
+// "unknown" if none is set.
 func SourceTypeName(reg component.Registry) string {
 	if kind := component.GitFamilySource(reg); kind != "" {
 		return kind
@@ -165,9 +154,7 @@ func SourceTypeName(reg component.Registry) string {
 // NotFoundError builds the same "not found" error ResolveRegistry returns for
 // an unknown name. It is exported for commands such as delete, which look up
 // a registry directly with store.GetRegistry rather than through
-// ResolveRegistry -- so an entry ResolveRegistry would reject as unsupported
-// can still be found and removed -- but should report an unknown name the
-// same way.
+// ResolveRegistry, but should report an unknown name the same way.
 func NotFoundError(ctx context.Context, store component.RegistryDataStore, name string) error {
 	return notFoundError(ctx, store, name)
 }

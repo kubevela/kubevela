@@ -32,7 +32,6 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/oam-dev/kubevela/apis/types"
-	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	pkgcrate "github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/definition/goloader"
 	"github.com/oam-dev/kubevela/pkg/utils"
@@ -57,11 +56,13 @@ type modulePublishOptions struct {
 
 // NewDefinitionPublishModuleCommand returns the vela def publish-module command.
 func NewDefinitionPublishModuleCommand(c common.Args, ioStreams cmdutil.IOStreams) *cobra.Command {
-	o := &modulePublishOptions{publish: cratePublishOptions{push: pkgaddon.PushOCIChart, tagExists: pkgaddon.OCIChartTagExists}}
+	o := &modulePublishOptions{publish: newCratePublishOptions()}
 	cmd := &cobra.Command{
 		Use:   "publish-module <dir> [oci-ref]",
-		Short: "Publish a definition module to an OCI or ECR registry, for crate lines to install.",
-		Long: `Publish a definition module as an OCI artifact a crate line names as its source.
+		Short: "Publish a definition module to an OCI registry or a Helm chart repository, for crate lines to install.",
+		Long: `Publish a definition module as a Helm chart a crate line names as its source, to
+an OCI registry or a ChartMuseum Helm chart repository. A git registry is
+published to by tagging the repository.
 
 <dir> is either a defkit Go module (it has a go.mod), compiled to CUE here as
 gen-module does, or a directory of CUE and YAML definitions, copied as it is.
@@ -71,8 +72,8 @@ The artifact holds definitions/ and module.yaml. A crate line installs it with
   apiVersion: "v2"
   source: {name: "kit-defs", version: "2.3.0", registry: "catalog"}
 
-The registry is a configured crate registry, so lines fetch it with the same
-tokens their crate is fetched with. A published version is immutable.`,
+The registry is a configured crate or addon registry, so lines fetch it with
+the same tokens their crate is fetched with. A published version is immutable.`,
 		Example: `  Publish a defkit Go module at its git tag to the default registry:
 	vela def publish-module ./kit-defs
 

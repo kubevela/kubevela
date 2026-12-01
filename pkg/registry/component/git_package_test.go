@@ -187,3 +187,15 @@ func sortedKeys(m map[string][]byte) []string {
 	sort.Strings(keys)
 	return keys
 }
+
+// A credential written into a registry URL stays out of the errors that name it.
+func TestGitPackageErrorsLeaveOutURLCredentials(t *testing.T) {
+	g := &GitAddonSource{URL: "https://git:s3cret@127.0.0.1:1/team.git"}
+	_, err := ListGitPackageVersions(context.Background(), g, "kit")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "s3cret")
+	assert.Contains(t, err.Error(), "https://127.0.0.1:1/team.git")
+	_, err = FetchGitPackage(context.Background(), g, "kit", "1.0.0", "")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "s3cret")
+}

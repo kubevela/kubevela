@@ -31,6 +31,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
+	pkgcrate "github.com/oam-dev/kubevela/pkg/crate"
 )
 
 func (s *scenarioScope) prepare(ctx context.Context) {
@@ -93,6 +95,19 @@ func (s *scenarioScope) expectInlineConsumerOfRemovedDefinition(ctx context.Cont
 func (s *scenarioScope) publishCrateFixture(dir string, extra ...string) string {
 	args := append([]string{"crate", "publish", s.Path("crates", dir), crateRegistry.host, "--force"}, extra...)
 	return runVelaSucceed(args...)
+}
+
+// pushCrateToChartMuseum publishes testdata/crates/<dir> to the ChartMuseum
+// the addons are pushed to. The suite registers that registry after every
+// fixture is published, so this uploads to the endpoint this process reaches
+// rather than through vela crate publish --registry. The registry is marked as
+// an addon registry, as a stored one is: an http:// URL outside the addon list
+// is a plain-HTTP OCI registry, not a chart repository.
+func (s *scenarioScope) pushCrateToChartMuseum(dir string) {
+	artifact, err := pkgcrate.PackageCrate(s.Path("crates", dir), "")
+	Expect(err).NotTo(HaveOccurred())
+	museum := pkgaddon.Registry{Name: addonRegistryName, Helm: &pkgaddon.HelmSource{URL: addonRegistry.host}}.AddedTo(pkgaddon.AddonRegistries)
+	Expect(pkgaddon.PushChartRepository(context.Background(), museum, artifact.Crate.Name, artifact.Tag, artifact.Archive, true)).To(Succeed())
 }
 
 // publishModuleFixture publishes testdata/modules/<dir> as a definition module
@@ -194,6 +209,11 @@ func (s *scenarioScope) publishInitialFixtures() {
 		crates, addons = []string{"dk-kit-1.0.0"}, []string{"dk-suite-1.0.0"}
 	case "33":
 		crates, addons = []string{"param-kit-1.0.0", "param-kit-2.0.0"}, []string{"param-suite-1.0.0", "param-suite-2.0.0"}
+	case "31":
+		for _, dir := range []string{"widget-kit-1.0.0", "widget-kit-1.1.0", "widget-kit-1.2.0"} {
+			s.pushCrateToChartMuseum(dir)
+		}
+		crates, addons = nil, []string{"museum-suite-1.0.0"}
 	case "32":
 		addons = nil
 	case "08":

@@ -29,6 +29,7 @@ import (
 
 	pkgcrate "github.com/oam-dev/kubevela/pkg/crate"
 	cratesvc "github.com/oam-dev/kubevela/pkg/crate/service"
+	"github.com/oam-dev/kubevela/pkg/utils"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	cmdutil "github.com/oam-dev/kubevela/pkg/utils/util"
 )
@@ -104,7 +105,7 @@ func (o *crateListOptions) run(ctx context.Context, cli client.Client, out io.Wr
 			if c.Registry != "" {
 				versions, err := o.versions(ctx, c.Registry, c.Name)
 				if err != nil {
-					warnings = append(warnings, fmt.Sprintf("crate %s: %v", c.Name, err))
+					warnings = append(warnings, utils.RedactURLUserinfo(fmt.Sprintf("crate %s: %v", c.Name, err)))
 				}
 				if len(versions) > 0 {
 					available = genAvailableVersionInfo(versions, c.Version, 3)

@@ -95,26 +95,36 @@ func CheckGitRegistryURL(rawURL string, hasToken bool) error {
 
 // PackageTag is the tag version of package name is published under.
 func (g *GitAddonSource) PackageTag(name, version string) string {
-	if g.TagFormat == GitTagVersion {
+	return PackageTag(g.TagFormat, name, version)
+}
+
+// PackageTag is the tag version of package name is published under in a
+// repository tagging with format, GitTagNameVersion when empty.
+func PackageTag(format, name, version string) string {
+	if format == GitTagVersion {
 		return "v" + version
 	}
 	return name + "-" + version
 }
 
-// packageVersion is the version tag publishes for package name, if it does.
-func (g *GitAddonSource) packageVersion(name, tag string) (string, bool) {
+// PackageVersions are the versions of package name among tags, in a
+// repository tagging with format.
+func PackageVersions(format, name string, tags map[string]string) []string {
 	prefix := name + "-"
-	if g.TagFormat == GitTagVersion {
+	if format == GitTagVersion {
 		prefix = "v"
 	}
-	version, ok := strings.CutPrefix(tag, prefix)
-	if !ok {
-		return "", false
+	var versions []string
+	for tag := range tags {
+		version, ok := strings.CutPrefix(tag, prefix)
+		if !ok {
+			continue
+		}
+		if _, err := semver.StrictNewVersion(version); err == nil {
+			versions = append(versions, version)
+		}
 	}
-	if _, err := semver.StrictNewVersion(version); err != nil {
-		return "", false
-	}
-	return version, true
+	return versions
 }
 
 func (g *GitAddonSource) auth() transport.AuthMethod {
@@ -153,23 +163,19 @@ func gitTags(ctx context.Context, g *GitAddonSource) (map[string]string, error) 
 }
 
 // ListGitPackageVersions lists the versions package name is tagged at.
-func ListGitPackageVersions(ctx context.Context, g *GitAddonSource, name string) ([]string, error) {
+func ListGitPackageVersions(ctx context.Context, g *GitAddonSource, name string) (_ []string, err error) {
+	defer func() { err = redactURLs(err) }()
 	tags, err := gitTags(ctx, g)
 	if err != nil {
 		return nil, err
 	}
-	var versions []string
-	for tag := range tags {
-		if v, ok := g.packageVersion(name, tag); ok {
-			versions = append(versions, v)
-		}
-	}
-	return versions, nil
+	return PackageVersions(g.TagFormat, name, tags), nil
 }
 
 // GitPackageCommit is the revision version of package name is tagged at: the
 // commit, or the annotated tag object when the server does not peel it.
-func GitPackageCommit(ctx context.Context, g *GitAddonSource, name, version string) (string, error) {
+func GitPackageCommit(ctx context.Context, g *GitAddonSource, name, version string) (_ string, err error) {
+	defer func() { err = redactURLs(err) }()
 	tags, err := gitTags(ctx, g)
 	if err != nil {
 		return "", err
@@ -186,7 +192,8 @@ func GitPackageCommit(ctx context.Context, g *GitAddonSource, name, version stri
 // keyed by path relative to it. The fetch is shallow, downloads at most
 // maxGitFetchBytes, and reads no submodule or Git LFS content. A non-empty
 // commit must be what GitPackageCommit reported for the tag.
-func FetchGitPackage(ctx context.Context, g *GitAddonSource, name, version, commit string) (map[string][]byte, error) {
+func FetchGitPackage(ctx context.Context, g *GitAddonSource, name, version, commit string) (_ map[string][]byte, err error) {
+	defer func() { err = redactURLs(err) }()
 	ctx, cancel := context.WithTimeout(ctx, gitFetchTimeout)
 	defer cancel()
 	tag := g.PackageTag(name, version)

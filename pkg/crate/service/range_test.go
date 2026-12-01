@@ -170,3 +170,22 @@ func TestRenderApplicationRecordsWhereTheCrateWasRead(t *testing.T) {
 	assert.NotContains(t, app["metadata"].(map[string]interface{})["annotations"], types.AnnoDefinitionCrateSource,
 		"a crate parsed from files records no origin")
 }
+
+// A caller that gives up on a range listing is told which crate and range it gave up on.
+func TestFetchCrateNamesTheRangeACancelledCallerGaveUpOn(t *testing.T) {
+	f := newRangeFixture(t, "1.2.0")
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	f.s.listTags = func(context.Context, *component.Registry, string) ([]string, error) {
+		<-release
+		return f.tags, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := f.s.FetchCrate(ctx, "catalog", "s3", "~1.2.0")
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Contains(t, err.Error(), `registry "catalog"`)
+	assert.Contains(t, err.Error(), `s3`)
+	assert.Contains(t, err.Error(), `"~1.2.0"`)
+}

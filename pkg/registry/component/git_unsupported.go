@@ -19,7 +19,6 @@ package component
 import (
 	"context"
 	"fmt"
-	"sort"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -89,59 +88,35 @@ func GitSourceUnsupportedError(name, kind, remedy string) error {
 		name, GitSourceUnsupportedDetail(kind, remedy), ErrGitSourceUnsupported)
 }
 
-// ListRegistryGitKinds reports which configured addon registries are Git
+// ListRegistryGitKinds reports which registries the addon view holds are Git
 // backed, as the GitFamilySource value keyed by registry name. A registry on
 // any other source is absent, so an empty map means nothing configured is Git.
 //
-// It reads the registry ConfigMap and no token Secret. That is what makes it
+// It reads the registry ConfigMaps and no token Secret. That is what makes it
 // usable from admission: a registry's source kind is in the ConfigMap, and
 // resolving the package it points at is the part admission must not do.
 func ListRegistryGitKinds(ctx context.Context, cli client.Client) (map[string]string, error) {
-	return ListRegistryGitKindsIn(ctx, cli, registryConfigMapName)
-}
-
-// ListRegistryGitKindsIn is ListRegistryGitKinds over a named ConfigMap, so
-// the crate registry can be inspected the same way. Crate registries live
-// in their own ConfigMap but share the record format, and therefore the
-// question.
-func ListRegistryGitKindsIn(ctx context.Context, cli client.Client, cmName string) (map[string]string, error) {
-	registries, err := listRegistryRecordsFrom(ctx, cli, cmName)
+	registries, err := viewRecords(ctx, cli, AddonRegistries)
 	if err != nil {
 		return nil, err
 	}
 	return gitKindsOf(registries), nil
 }
 
-// ListRegistrySources reports the configured addon registries: every name in
-// sorted order, and the Git kinds as ListRegistryGitKinds returns them.
-//
-// Prefer ListRegistryGitKinds when the names are not needed: this one also
-// builds and sorts a slice.
-func ListRegistrySources(ctx context.Context, cli client.Client) (names []string, gitKinds map[string]string, err error) {
-	return ListRegistrySourcesIn(ctx, cli, registryConfigMapName)
-}
-
-// ListRegistrySourcesIn is ListRegistrySources over a named ConfigMap, so the
-// crate registry can be inspected the same way. Crate registries live in
-// their own ConfigMap but share the record format, and therefore the
-// question.
+// ListRegistrySources reports the registries the addon view holds: every name
+// in sorted order, and the Git kinds as ListRegistryGitKinds returns them.
 //
 // Both answers come from one read, because they have to agree. Read
 // separately, a registry created between the calls appears in names but not in
 // gitKinds, and a caller would treat it as non-Git.
-func ListRegistrySourcesIn(ctx context.Context, cli client.Client, cmName string) (names []string, gitKinds map[string]string, err error) {
-	registries, err := listRegistryRecordsFrom(ctx, cli, cmName)
+func ListRegistrySources(ctx context.Context, cli client.Client) (names []string, gitKinds map[string]string, err error) {
+	registries, err := viewRecords(ctx, cli, AddonRegistries)
 	if err != nil {
 		return nil, nil, err
 	}
-	names = make([]string, 0, len(registries))
-	for name := range registries {
-		names = append(names, name)
-	}
 	// Sorted for the same reason ListRegistries sorts: callers treat the order
 	// as a priority, and a map iterates randomly.
-	sort.Strings(names)
-	return names, gitKindsOf(registries), nil
+	return sortedNames(registries), gitKindsOf(registries), nil
 }
 
 // gitKindsOf keeps only the Git-backed entries, keyed by name. The map is

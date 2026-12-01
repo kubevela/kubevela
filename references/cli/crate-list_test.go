@@ -133,6 +133,17 @@ func TestCrateListShowsPublishedVersions(t *testing.T) {
 	assert.NotContains(t, out.String(), "Warning", "rds has no registry to look it up in")
 }
 
+// A registry error can name a URL with a credential in it, which the warning leaves out.
+func TestCrateListWarningLeavesOutURLCredentials(t *testing.T) {
+	var out bytes.Buffer
+	o := &crateListOptions{showVersions: true, versions: func(context.Context, string, string) ([]string, error) {
+		return nil, errors.New("list tags of https://git:s3cret@git.example.com/team.git: authentication required")
+	}}
+	require.NoError(t, o.run(context.Background(), installedCratesClient(s3Installed()...), &out))
+	assert.Contains(t, out.String(), "Warning: crate s3: list tags of https://git.example.com/team.git")
+	assert.NotContains(t, out.String(), "s3cret")
+}
+
 func TestCrateDescribeAnInstalledCrate(t *testing.T) {
 	var out bytes.Buffer
 	o := &crateDescribeOptions{crate: "s3"}

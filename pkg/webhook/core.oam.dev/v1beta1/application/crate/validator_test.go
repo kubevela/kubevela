@@ -46,34 +46,20 @@ func rawProps(t *testing.T, m map[string]interface{}) *runtime.RawExtension {
 }
 
 // registries returns a lister reporting configured as the full set of
-// configured crate registry names, none of them Git backed, plus a counter
-// of how many times it was called, so a test can assert the ConfigMap is read
-// at most once per admission request.
+// registry names a crate can name, plus a counter of how many times it was
+// called, so a test can assert the ConfigMaps are read at most once per
+// admission request.
 func registries(calls *int, configured ...string) registryLister {
-	return func(context.Context, client.Client) ([]string, map[string]string, error) {
+	return func(context.Context, client.Client) ([]string, error) {
 		*calls++
-		return configured, nil, nil
-	}
-}
-
-// gitRegistries is registries, but names of the given kind are also reported
-// as Git backed. configured must include gitNames for a realistic fixture:
-// a Git-backed registry is still a configured one.
-func gitRegistries(calls *int, kind string, gitNames []string, configured ...string) registryLister {
-	kinds := map[string]string{}
-	for _, n := range gitNames {
-		kinds[n] = kind
-	}
-	return func(context.Context, client.Client) ([]string, map[string]string, error) {
-		*calls++
-		return configured, kinds, nil
+		return configured, nil
 	}
 }
 
 func failingRegistries(calls *int, err error) registryLister {
-	return func(context.Context, client.Client) ([]string, map[string]string, error) {
+	return func(context.Context, client.Client) ([]string, error) {
 		*calls++
-		return nil, nil, err
+		return nil, err
 	}
 }
 
@@ -142,9 +128,7 @@ func TestValidateComponents(t *testing.T) {
 			components: []common.ApplicationComponent{
 				crateComponent(t, "kit", map[string]interface{}{"crate": "widget-kit", "registry": "ecr-crates"}),
 			},
-			lister: func(calls *int) registryLister {
-				return gitRegistries(calls, "gitlab", []string{"my-lab"}, "ecr-crates", "my-lab")
-			},
+			lister:    func(calls *int) registryLister { return registries(calls, "ecr-crates", "my-lab") },
 			wantReads: 1,
 		},
 		"an unknown registry name is rejected": {
@@ -159,20 +143,8 @@ func TestValidateComponents(t *testing.T) {
 			components: []common.ApplicationComponent{
 				crateComponent(t, "kit", map[string]interface{}{"crate": "widget-kit", "registry": "my-git"}),
 			},
-			lister: func(calls *int) registryLister {
-				return gitRegistries(calls, "git", []string{"my-git"}, "my-git")
-			},
+			lister:    func(calls *int) registryLister { return registries(calls, "my-git") },
 			wantReads: 1,
-		},
-		"a gitlab registry is rejected": {
-			components: []common.ApplicationComponent{
-				crateComponent(t, "kit", map[string]interface{}{"crate": "widget-kit", "registry": "my-lab"}),
-			},
-			lister: func(calls *int) registryLister {
-				return gitRegistries(calls, "gitlab", []string{"my-lab"}, "my-lab")
-			},
-			wantFields: []string{"spec.components[0].properties.registry"},
-			wantReads:  1,
 		},
 		"the ConfigMap is read once for many components": {
 			components: []common.ApplicationComponent{
@@ -182,10 +154,8 @@ func TestValidateComponents(t *testing.T) {
 				crateComponent(t, "c", map[string]interface{}{"crate": "c", "registry": "my-gitee"}),
 				crateComponent(t, "d", map[string]interface{}{"crate": "d"}),
 			},
-			lister: func(calls *int) registryLister {
-				return gitRegistries(calls, "gitee", []string{"my-git", "my-gitee"}, "ecr", "my-git", "my-gitee")
-			},
-			wantFields: []string{"spec.components[1].properties.registry", "spec.components[3].properties.registry"},
+			lister:     func(calls *int) registryLister { return registries(calls, "ecr", "my-git") },
+			wantFields: []string{"spec.components[3].properties.registry"},
 			wantReads:  1,
 		},
 		"a failed registry read fails open, once": {
@@ -201,9 +171,7 @@ func TestValidateComponents(t *testing.T) {
 				crateComponent(t, "broken", map[string]interface{}{"version": []string{"1", "2"}}),
 				crateComponent(t, "kit", map[string]interface{}{"crate": "widget-kit", "registry": "my-git"}),
 			},
-			lister: func(calls *int) registryLister {
-				return gitRegistries(calls, "gitee", []string{"my-git"}, "my-git")
-			},
+			lister:     func(calls *int) registryLister { return registries(calls, "ecr") },
 			wantFields: []string{"spec.components[0].properties", "spec.components[1].properties.registry"},
 			wantReads:  1,
 		},
@@ -230,23 +198,6 @@ func TestValidateComponents(t *testing.T) {
 			assert.Equal(t, tc.wantReads, calls, "registry ConfigMap reads")
 		})
 	}
-}
-
-func TestValidateComponentsReportsTheOffendingValueAndRemedy(t *testing.T) {
-	calls := 0
-	v := NewValidator(nil)
-	v.listRegistries = gitRegistries(&calls, "gitlab", []string{"my-lab"}, "my-lab")
-	app := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{
-		crateComponent(t, "kit", map[string]interface{}{"crate": "widget-kit", "registry": "my-lab"}),
-	}}}
-
-	errs := v.ValidateComponents(context.Background(), app)
-	require.Len(t, errs, 1)
-	assert.Equal(t, "my-lab", errs[0].BadValue)
-	assert.Equal(t, component.GitSourceUnsupportedDetail("gitlab", component.CrateGitRemedy), errs[0].Detail,
-		"the admission detail is the same sentence the resolver reports")
-	assert.Contains(t, errs[0].Detail, "use an OCI registry")
-	assert.NotContains(t, errs[0].Detail, "Helm repository", "crates never read a Helm chart repository")
 }
 
 func TestValidateComponentsExplainsTheRemovedNamespaceProperty(t *testing.T) {
@@ -307,10 +258,10 @@ func TestValidateComponentsRedactsUndecodableProperties(t *testing.T) {
 	assert.Contains(t, errs[0].Detail, "cannot be decoded as crate component properties")
 }
 
-// TestValidatorReadsTheCrateRegistryConfigMap runs the production lister
-// against a fake API server: the crate registry ConfigMap, not the addon one,
-// decides which names are Git backed.
-func TestValidatorReadsTheCrateRegistryConfigMap(t *testing.T) {
+// TestValidatorReadsBothRegistryLists runs the production lister against a
+// fake API server: a crate names a crate registry or an addon registry, of
+// any source kind.
+func TestValidatorReadsBothRegistryLists(t *testing.T) {
 	records := map[string]component.Registry{
 		"my-lab": {Name: "my-lab", Gitlab: &component.GitlabAddonSource{URL: "https://gitlab.example.com", Repo: "team/crates"}},
 		"ecr":    {Name: "ecr", Helm: &component.HelmSource{URL: "oci://123.dkr.ecr.us-west-2.amazonaws.com/crate"}},
@@ -321,10 +272,8 @@ func TestValidatorReadsTheCrateRegistryConfigMap(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: pkgcrate.CrateRegistryConfigMap, Namespace: velatypes.DefaultKubeVelaNS},
 		Data:       map[string]string{"registries": string(raw)},
 	}
-	// An addon registry of the same name is Git backed too; it must not be
-	// what the crate validator consults.
 	addonRaw, err := json.Marshal(map[string]component.Registry{
-		"ecr": {Name: "ecr", Git: &component.GitAddonSource{URL: "https://github.com/o/r"}},
+		"museum": {Name: "museum", Helm: &component.HelmSource{URL: "http://charts.example.com"}},
 	})
 	require.NoError(t, err)
 	addonCM := &corev1.ConfigMap{
@@ -340,25 +289,21 @@ func TestValidatorReadsTheCrateRegistryConfigMap(t *testing.T) {
 	app := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{
 		crateComponent(t, "lab", map[string]interface{}{"crate": "widget-kit", "registry": "my-lab"}),
 		crateComponent(t, "ecr", map[string]interface{}{"crate": "widget-kit", "registry": "ecr"}),
+		crateComponent(t, "museum", map[string]interface{}{"crate": "widget-kit", "registry": "museum"}),
 	}}}
-	errs := v.ValidateComponents(context.Background(), app)
-	require.Len(t, errs, 1)
-	assert.Equal(t, "spec.components[0].properties.registry", errs[0].Field)
-	assert.Contains(t, errs[0].Detail, "is a gitlab source")
+	assert.Empty(t, v.ValidateComponents(context.Background(), app))
 
-	t.Run("no crate registry ConfigMap at all rejects any named registry", func(t *testing.T) {
+	t.Run("no registry ConfigMap at all rejects any named registry", func(t *testing.T) {
 		empty := NewValidator(fake.NewClientBuilder().WithScheme(scheme).Build())
 		errs := empty.ValidateComponents(context.Background(), app)
-		require.Len(t, errs, 2, "nothing is configured, so both named registries are unknown")
-		assert.Equal(t, "spec.components[0].properties.registry", errs[0].Field)
-		assert.Equal(t, "spec.components[1].properties.registry", errs[1].Field)
+		require.Len(t, errs, 3, "nothing is configured, so every named registry is unknown")
 	})
 }
 
 // TestValidatorRejectsAnUnconfiguredRegistryThroughTheRealConfigMap is
-// TestValidatorReadsTheCrateRegistryConfigMap's sibling for GWCP-110569: the
+// TestValidatorReadsBothRegistryLists's sibling for GWCP-110569: the
 // unknown-name rejection has to work through the real
-// component.ListRegistrySourcesIn path, not just the stubbed seam the table
+// component.ListRegistryNames path, not just the stubbed seam the table
 // test above exercises.
 func TestValidatorRejectsAnUnconfiguredRegistryThroughTheRealConfigMap(t *testing.T) {
 	records := map[string]component.Registry{

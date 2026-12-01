@@ -54,10 +54,8 @@ func gitRegistry(name string) component.Registry {
 	}
 }
 
-// helmRegistry builds a helm-sourced registry entry: a valid addon registry
-// entry, but not one crates can use. The crate ConfigMap shares its format
-// with the addon one, so this can show up hand-edited or written by
-// `vela addon registry` if pointed at the crate ConfigMap.
+// helmRegistry builds a Helm chart repository entry, read through its
+// index.yaml.
 func helmRegistry(name string) component.Registry {
 	return component.Registry{
 		Name: name,
@@ -84,11 +82,20 @@ func (f failingListStore) ListRegistries(context.Context) ([]component.Registry,
 // chart is installed.
 func crateStoreWith(t *testing.T, registries ...component.Registry) component.RegistryDataStore {
 	t.Helper()
+	return listsStoreWith(t, registries, nil)
+}
+
+// listsStoreWith is crateStoreWith with an addon registry list as well.
+func listsStoreWith(t *testing.T, crates, addons []component.Registry) component.RegistryDataStore {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 
 	builder := fake.NewClientBuilder().WithScheme(scheme)
-	if len(registries) > 0 {
+	for cmName, registries := range map[string][]component.Registry{CrateRegistryConfigMap: crates, "vela-addon-registry": addons} {
+		if len(registries) == 0 {
+			continue
+		}
 		byName := map[string]component.Registry{}
 		for _, reg := range registries {
 			byName[reg.Name] = reg
@@ -97,7 +104,7 @@ func crateStoreWith(t *testing.T, registries ...component.Registry) component.Re
 		require.NoError(t, err)
 		builder = builder.WithObjects(&corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      CrateRegistryConfigMap,
+				Name:      cmName,
 				Namespace: velatypes.DefaultKubeVelaNS,
 			},
 			Data: map[string]string{"registries": string(body)},
@@ -151,12 +158,10 @@ func TestResolveRegistry(t *testing.T) {
 		assert.Contains(t, err.Error(), "no crate registry")
 	})
 
-	t.Run("a helm-sourced entry is rejected", func(t *testing.T) {
-		_, err := ResolveRegistry(ctx, crateStoreWith(t, helmRegistry("legacy")), "legacy")
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "legacy")
-		assert.Contains(t, err.Error(), "helm")
-		assert.Contains(t, err.Error(), "OCI and git registries only")
+	t.Run("a Helm chart repository is a crate registry", func(t *testing.T) {
+		reg, err := ResolveRegistry(ctx, crateStoreWith(t, helmRegistry("museum")), "museum")
+		require.NoError(t, err)
+		assert.NotNil(t, reg.ChartRepositorySource())
 	})
 
 	t.Run("a git repository is a crate registry", func(t *testing.T) {
@@ -166,12 +171,41 @@ func TestResolveRegistry(t *testing.T) {
 		assert.Equal(t, "https://github.com/org/team", reg.Git.URL)
 	})
 
-	t.Run("a gitlab or gitee entry is rejected, naming the git registry form", func(t *testing.T) {
-		lab := component.Registry{Name: "lab", Gitlab: &component.GitlabAddonSource{URL: "https://gitlab.com", Repo: "org/crates"}}
-		_, err := ResolveRegistry(ctx, crateStoreWith(t, lab), "lab")
+	t.Run("gitlab, gitee and OSS entries are crate registries", func(t *testing.T) {
+		store := crateStoreWith(t,
+			component.Registry{Name: "lab", Gitlab: &component.GitlabAddonSource{URL: "https://gitlab.com", Repo: "org/crates"}},
+			component.Registry{Name: "tee", Gitee: &component.GiteeAddonSource{URL: "https://gitee.com/org/crates"}},
+			component.Registry{Name: "bucket", OSS: &component.OSSAddonSource{Endpoint: "oss.example.com", Bucket: "b"}})
+		for _, name := range []string{"lab", "tee", "bucket"} {
+			_, err := ResolveRegistry(ctx, store, name)
+			assert.NoError(t, err, name)
+		}
+	})
+
+	t.Run("an addon registry resolves by name", func(t *testing.T) {
+		store := listsStoreWith(t, []component.Registry{ociRegistry("catalog")},
+			[]component.Registry{{Name: "KubeVela", Git: &component.GitAddonSource{URL: "https://github.com/kubevela/catalog/tree/master/addons"}}})
+		reg, err := ResolveRegistry(ctx, store, "KubeVela")
+		require.NoError(t, err)
+		assert.Equal(t, component.AddonRegistries, reg.AddedAs())
+	})
+
+	t.Run("the crate list wins a name both lists hold", func(t *testing.T) {
+		store := listsStoreWith(t, []component.Registry{ociRegistry("shared")}, []component.Registry{helmRegistry("shared")})
+		reg, err := ResolveRegistry(ctx, store, "shared")
+		require.NoError(t, err)
+		assert.Equal(t, component.CrateRegistries, reg.AddedAs())
+	})
+
+	t.Run("the default comes from the crate list only", func(t *testing.T) {
+		store := listsStoreWith(t, []component.Registry{ociRegistry("mine")}, []component.Registry{helmRegistry("KubeVela")})
+		reg, err := ResolveRegistry(ctx, store, "")
+		require.NoError(t, err)
+		assert.Equal(t, "mine", reg.Name)
+
+		_, err = ResolveRegistry(ctx, listsStoreWith(t, nil, []component.Registry{helmRegistry("KubeVela")}), "")
 		require.Error(t, err)
-		assert.ErrorIs(t, err, component.ErrGitSourceUnsupported)
-		assert.Contains(t, err.Error(), "--git")
+		assert.Contains(t, err.Error(), "no crate registry is configured")
 	})
 
 	t.Run("a git registry must be reached over https", func(t *testing.T) {

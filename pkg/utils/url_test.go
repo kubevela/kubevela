@@ -149,3 +149,16 @@ func TestJoinURL(t *testing.T) {
 		assert.Equal(t, tc.err, err)
 	}
 }
+
+func TestRedactURLUserinfo(t *testing.T) {
+	for in, want := range map[string]string{
+		"list tags of https://git:s3cret@git.example.com/team.git: authentication required": "list tags of https://git.example.com/team.git: authentication required",
+		"get https://tok3n@charts.example.com/index.yaml: 401":                              "get https://charts.example.com/index.yaml: 401",
+		`Get "http://u:p@a.example.com/x" and cm://v:w@b.example.com`:                       `Get "http://a.example.com/x" and cm://b.example.com`,
+		"https://git.example.com/team.git":                                                  "https://git.example.com/team.git",
+		"clone https://user:p@ss@git.example.com/team.git failed":                           "clone https://git.example.com/team.git failed",
+		"mail ops@example.com about git@github.com:org/repo.git":                            "mail ops@example.com about git@github.com:org/repo.git",
+	} {
+		assert.Equal(t, want, RedactURLUserinfo(in), in)
+	}
+}

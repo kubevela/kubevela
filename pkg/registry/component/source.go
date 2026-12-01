@@ -20,6 +20,7 @@ limitations under the License.
 package component
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -337,6 +338,18 @@ type AsyncReader interface {
 	RelativePath(item Item) string
 }
 
+// TagLister is a reader that lists its repository's tags, each with the
+// commit it names.
+type TagLister interface {
+	ListTags(ctx context.Context) (map[string]string, error)
+}
+
+// PackageLister is a reader that lists one package directory without listing
+// the whole registry. A missing directory is ErrPackageNotExist.
+type PackageLister interface {
+	ListPackage(name string) (SourceMeta, error)
+}
+
 // ReaderType marks where to read addon files
 type ReaderType string
 
@@ -357,12 +370,21 @@ type ReaderOption func(*readerConfig)
 type readerConfig struct {
 	// ref overrides the branch, tag or commit the registry URL pinned.
 	ref string
+	// packageFile is the file that marks a package directory in a flat
+	// listing; empty is MetadataFileName.
+	packageFile string
 }
 
 // WithRef reads at a specific branch, tag or commit instead of whatever the
 // registry URL pinned.
 func WithRef(ref string) ReaderOption {
 	return func(c *readerConfig) { c.ref = ref }
+}
+
+// WithPackageFile finds packages in a flat listing by file instead of by
+// metadata.yaml: _crate.cue for a crate, module.yaml for a module.
+func WithPackageFile(name string) ReaderOption {
+	return func(c *readerConfig) { c.packageFile = name }
 }
 
 func newReaderConfig(opts []ReaderOption) readerConfig {
@@ -424,6 +446,7 @@ func NewAsyncReader(baseURL, bucket, repo, subPath, token string, rdType ReaderT
 			bucketEndPoint: bucketEndPoint,
 			path:           subPath,
 			client:         resty.New(),
+			packageFile:    cfg.packageFile,
 		}, nil
 	}
 	return nil, fmt.Errorf("invalid addon registry type '%s'", rdType)

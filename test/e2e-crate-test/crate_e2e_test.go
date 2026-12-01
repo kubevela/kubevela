@@ -611,19 +611,23 @@ var _ = Describe("Crate as a component", Ordered, func() {
 		const gitURL = "https://github.com/kubevela/catalog"
 
 		It("the CLI rejects every unsupported URL shape", func() {
-			// https://, no .git -- the scheme is checked first, so this is
-			// the "crates cannot read a registry over https" message, not the
-			// git one.
+			// https://, no .git -- the scheme is checked first, and https is
+			// ambiguous, so the refusal names git, Helm and OCI.
 			out, err := runVelaCommand(repoRoot, "crate", "registry", "add", "b1refused", gitURL)
 			Expect(err).Should(HaveOccurred())
-			Expect(out).Should(ContainSubstring("crates cannot read a registry over https"))
+			Expect(out).Should(SatisfyAll(
+				ContainSubstring("cannot infer the registry type"),
+				ContainSubstring("--git "+gitURL),
+				ContainSubstring("--type helm"),
+				ContainSubstring("oci://github.com/kubevela/catalog")))
 
 			// https://....git -- the scheme is still checked first, so a .git
-			// suffix does not change the answer: same https message as above,
-			// not the git-specific one.
+			// suffix does not change the answer: the same https refusal, not
+			// the git-specific one.
 			out, err = runVelaCommand(repoRoot, "crate", "registry", "add", "b2refused", gitURL+".git")
 			Expect(err).Should(HaveOccurred())
-			Expect(out).Should(ContainSubstring("crates cannot read a registry over https"))
+			Expect(out).Should(SatisfyAll(ContainSubstring("cannot infer the registry type"), ContainSubstring("--type helm")))
+			Expect(out).ShouldNot(ContainSubstring("names a git repository"))
 
 			// The git message is reached by a schemeless .git form instead,
 			// pointing at --git.
@@ -658,7 +662,7 @@ var _ = Describe("Crate as a component", Ordered, func() {
 			Expect(out).Should(ContainSubstring("git"))
 		})
 
-		It("registry get, publish --dry-run and deploy all refuse a gitlab entry before any network call", func() {
+		It("registry get prints a gitlab entry, and publish --dry-run refuses it with the tag to push", func() {
 			Expect(store.AddRegistry(ctx, regcomponent.Registry{
 				Name:   demoStoreGitRegistryName,
 				Gitlab: &regcomponent.GitlabAddonSource{URL: "https://gitlab.com", Repo: "kubevela/catalog"},
@@ -667,23 +671,15 @@ var _ = Describe("Crate as a component", Ordered, func() {
 				_ = store.DeleteRegistry(ctx, demoStoreGitRegistryName)
 			})
 
-			out, err := runVelaCommand(repoRoot, "crate", "registry", "get", demoStoreGitRegistryName)
-			Expect(err).Should(HaveOccurred())
-			Expect(out).Should(ContainSubstring("is a gitlab source"))
+			out := runVelaCommandSucceed(repoRoot, "crate", "registry", "get", demoStoreGitRegistryName)
+			Expect(out).Should(ContainSubstring("gitlab"))
 
-			out, err = runVelaCommand(repoRoot, "crate", "publish", demoStoreFixtureRelPath, "--registry", demoStoreGitRegistryName, "--dry-run")
+			out, err := runVelaCommand(repoRoot, "crate", "publish", demoStoreFixtureRelPath, "--registry", demoStoreGitRegistryName, "--dry-run")
 			Expect(err).Should(HaveOccurred())
-			Expect(out).Should(ContainSubstring("is a gitlab source"))
-
-			out, err = runVelaCommand(repoRoot, "crate", "deploy", demoStoreCrateName, "--registry", demoStoreGitRegistryName)
-			Expect(err).Should(HaveOccurred())
-			Expect(out).Should(ContainSubstring("is a gitlab source"))
-			var deployApp v1beta1.Application
-			getErr := k8sClient.Get(ctx, k8stypes.NamespacedName{Name: demoStoreDeployAppName, Namespace: veltypes.DefaultKubeVelaNS}, &deployApp)
-			Expect(k8serrors.IsNotFound(getErr)).Should(BeTrue(), "no deploy Application should have been created")
+			Expect(out).Should(ContainSubstring("is a gitlab repository; publish to it by tagging the repository"))
 		})
 
-		It("the webhook refuses a type: crate component naming a gitlab registry", func() {
+		It("the webhook admits a type: crate component naming a gitlab registry", func() {
 			Expect(store.AddRegistry(ctx, regcomponent.Registry{
 				Name:   demoStoreGitRegistryName,
 				Gitlab: &regcomponent.GitlabAddonSource{URL: "https://gitlab.com", Repo: "kubevela/catalog"},
@@ -702,9 +698,9 @@ var _ = Describe("Crate as a component", Ordered, func() {
 					}},
 				},
 			}
-			err := k8sClient.Create(ctx, app)
-			Expect(err).Should(HaveOccurred())
-			Expect(err.Error()).Should(ContainSubstring("--git"))
+			// A server-side dry run passes admission without reconciling, so
+			// nothing reads gitlab.com.
+			Expect(k8sClient.Create(ctx, app, client.DryRunAll)).Should(Succeed())
 		})
 
 		It("the webhook refuses a type: addon component naming a git registry, with the addon remedy", func() {
@@ -767,20 +763,18 @@ var _ = Describe("Crate as a component", Ordered, func() {
 			}, 60*time.Second, 2*time.Second).Should(ContainSubstring("none is named"))
 		})
 
-		It("with a gitlab registry as the sole configured one, an unnamed registry is refused at reconcile as gitlab", func() {
-			// resolveRegistryByName's sole-registry rule picks this one, so
-			// resolution reaches the gitlab gate instead of the ambiguity error
-			// above.
+		It("with only addon registries configured, an unnamed registry is refused at reconcile, since the default is a crate registry", func() {
 			runVelaCommandSucceed(repoRoot, "crate", "registry", "delete", demoStoreRegistryName)
 			DeferCleanup(func() {
 				runVelaCommandSucceed(repoRoot, "crate", "registry", "add", demoStoreRegistryName, registryURL, "--type", "oci")
 			})
-			Expect(store.AddRegistry(ctx, regcomponent.Registry{
+			addonStore := regcomponent.NewRegistryDataStore(k8sClient)
+			Expect(addonStore.AddRegistry(ctx, regcomponent.Registry{
 				Name:   demoStoreGitRegistryName,
 				Gitlab: &regcomponent.GitlabAddonSource{URL: "https://gitlab.com", Repo: "kubevela/catalog"},
 			})).Should(Succeed())
 			DeferCleanup(func() {
-				_ = store.DeleteRegistry(ctx, demoStoreGitRegistryName)
+				_ = addonStore.DeleteRegistry(ctx, demoStoreGitRegistryName)
 			})
 
 			app := &v1beta1.Application{
@@ -804,7 +798,7 @@ var _ = Describe("Crate as a component", Ordered, func() {
 					return ""
 				}
 				return workflowMessage(got)
-			}, 60*time.Second, 2*time.Second).Should(ContainSubstring("is a gitlab source"))
+			}, 60*time.Second, 2*time.Second).Should(ContainSubstring("no crate registry is configured"))
 		})
 	})
 
@@ -837,7 +831,7 @@ var _ = Describe("Crate as a component", Ordered, func() {
 			}
 			err = k8sClient.Create(ctx, app)
 			Expect(err).Should(HaveOccurred())
-			Expect(err.Error()).Should(ContainSubstring(`properties.registry": is not a configured crate registry`))
+			Expect(err.Error()).Should(ContainSubstring(`properties.registry": is not a configured crate or addon registry`))
 			Expect(err.Error()).Should(ContainSubstring(demoStoreRegistryName), "the message lists the configured registries")
 		})
 

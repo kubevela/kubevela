@@ -83,3 +83,14 @@ func JoinURL(baseURL, subPath string) (string, error) {
 	URL := parsedURL.String()
 	return URL, nil
 }
+
+// urlUserinfo matches the userinfo of a URL with a scheme, such as the
+// "git:token@" of https://git:token@host/repo.git, up to the authority's last
+// "@", since a password written unescaped can hold one.
+var urlUserinfo = regexp.MustCompile(`\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#\s"'<>]+@`)
+
+// RedactURLUserinfo removes the userinfo, which can hold a password or a token,
+// from every URL in s, so that s can be printed or logged.
+func RedactURLUserinfo(s string) string {
+	return urlUserinfo.ReplaceAllString(s, "${1}")
+}
