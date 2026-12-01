@@ -85,7 +85,7 @@ func (s *Server) Repo(name string) *Repo {
 	return r
 }
 
-// URL of the repository name.
+// RepoURL is the URL of the repository name.
 func (s *Server) RepoURL(name string) string {
 	return s.Server.URL + "/" + name + ".git"
 }

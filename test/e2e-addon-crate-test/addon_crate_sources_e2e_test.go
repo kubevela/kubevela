@@ -55,7 +55,7 @@ var _ = Describe("Crates imported by a version range", func() {
 			Expect(mustGetApp(ctx, systemNS, crateWidgetKit).Annotations).Should(HaveKeyWithValue(veltypes.AnnoDefinitionCrateVersion, "1.1.0"))
 		})
 
-		It("records the range, the version it resolved to and the digest read", func() {
+		It("records the range and the version it resolved to", func() {
 			var source pkgcrate.Source
 			annotation := mustGetApp(ctx, systemNS, crateWidgetKit).Annotations[veltypes.AnnoDefinitionCrateSource]
 			Expect(json.Unmarshal([]byte(annotation), &source)).Should(Succeed(), annotation)
@@ -63,7 +63,9 @@ var _ = Describe("Crates imported by a version range", func() {
 			Expect(source.Version).Should(Equal("1.1.0"))
 			Expect(source.Range).Should(Equal(rng))
 			Expect(source.Registry).Should(Equal(crateRegistryName))
-			Expect(source.Revision).Should(ContainSubstring("sha256:"), "an OCI registry reports the manifest digest")
+			// The suite's registry is spelled http://, which names no revision:
+			// only an oci:// registry reports a manifest digest.
+			Expect(source.Revision).Should(BeEmpty())
 		})
 	})
 })

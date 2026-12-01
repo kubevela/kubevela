@@ -1643,7 +1643,31 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 	auxiliaryOutputs = append(auxiliaryOutputs, schemas...)
 	auxiliaryOutputs = append(auxiliaryOutputs, views...)
 
-	for _, o := range auxiliaryOutputs {
+	if err := h.applyAuxiliaryOutputs(app, auxiliaryOutputs); err != nil {
+		return err
+	}
+
+	if h.dryRun {
+		fmt.Print(h.dryRunBuff.String())
+		return nil
+	}
+
+	if upgrade != nil {
+		if err := applyUpgrade(h.ctx, h.cli, addon.Name+"@"+addon.Version, upgrade); err != nil {
+			return err
+		}
+		h.upgrade = upgrade
+	}
+
+	return h.applyArgsSecret(addon, app)
+}
+
+// applyAuxiliaryOutputs applies what an addon renders beside its Application,
+// owned by it, or writes it to the dry-run output. Objects bound to a
+// component the Application does not have are left out, and definitions
+// applied ahead of the Application are only given their owner.
+func (h *Installer) applyAuxiliaryOutputs(app *v1beta1.Application, outputs []*unstructured.Unstructured) error {
+	for _, o := range outputs {
 		// bind-component means the content is related with the component
 		// if component not exists, the resources shouldn't be applied
 		if !checkBondComponentExist(*o, *app) {
@@ -1666,40 +1690,23 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 			continue
 		}
 		addOwner(o, app)
-		err = h.apply.Apply(h.ctx, o, apply.DisableUpdateAnnotation())
-		if err != nil {
+		if err := h.apply.Apply(h.ctx, o, apply.DisableUpdateAnnotation()); err != nil {
 			return err
-		}
-	}
-
-	if h.dryRun {
-		fmt.Print(h.dryRunBuff.String())
-		return nil
-	}
-
-	if upgrade != nil {
-		if err := applyUpgrade(h.ctx, h.cli, addon.Name+"@"+addon.Version, upgrade); err != nil {
-			return err
-		}
-		h.upgrade = upgrade
-	}
-
-	InjectSchedulingIntoArgs(h.args, h.scheduling)
-	if len(h.args) > 0 || addon.PreviousParameters != nil {
-		sec := RenderArgsSecret(addon, h.args)
-		addOwner(sec, app)
-		err = h.apply.Apply(h.ctx, sec, apply.DisableUpdateAnnotation())
-		if err != nil {
-			return err
-		}
-	} else {
-		// delete addon args secret file
-		deleteErr := deleteArgsSecret(h.ctx, h.cli, addon.Name)
-		if deleteErr != nil {
-			return deleteErr
 		}
 	}
 	return nil
+}
+
+// applyArgsSecret records the parameters an addon was enabled with, or
+// deletes the record when there are none.
+func (h *Installer) applyArgsSecret(addon *InstallPackage, app *v1beta1.Application) error {
+	InjectSchedulingIntoArgs(h.args, h.scheduling)
+	if len(h.args) == 0 && addon.PreviousParameters == nil {
+		return deleteArgsSecret(h.ctx, h.cli, addon.Name)
+	}
+	sec := RenderArgsSecret(addon, h.args)
+	addOwner(sec, app)
+	return h.apply.Apply(h.ctx, sec, apply.DisableUpdateAnnotation())
 }
 
 func (h *Installer) renderNotes(addon *InstallPackage) (string, error) {

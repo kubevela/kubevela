@@ -1061,47 +1061,10 @@ func NewDefinitionListCommand(c common.Args) *cobra.Command {
 			}
 			workingIn := currentNamespace(c)
 
-			// Without --namespace, look where a definition is actually resolved
-			// from: the current namespace, then the system one.
-			searchIn := []string{namespace}
-			if namespace == "" {
-				searchIn = []string{workingIn}
-				if workingIn != types.DefaultKubeVelaNS {
-					searchIn = append(searchIn, types.DefaultKubeVelaNS)
-				}
-			}
-
-			var definitions []unstructured.Unstructured
-			for _, ns := range searchIn {
-				found, err := pkgdef.SearchDefinition(k8sClient,
-					definitionType,
-					ns,
-					filters.ByOwnerAddon(addonName),
-					filters.ByAbstract(showAbstract))
-				if err != nil {
-					return err
-				}
-				definitions = append(definitions, found...)
-			}
-
-			// Leave out what this namespace cannot use. The list is what you can
-			// build with, so a definition reserved for somewhere else is not yours
-			// to see here.
-			objs := make([]client.Object, len(definitions))
-			for i := range definitions {
-				objs[i] = &definitions[i]
-			}
-			usable, err := judgeUsability(cmd.Context(), k8sClient, objs, workingIn)
+			definitions, err := listUsableDefinitions(cmd.Context(), k8sClient, definitionType, namespace, workingIn, addonName, showAbstract)
 			if err != nil {
 				return err
 			}
-			kept := definitions[:0]
-			for i, def := range definitions {
-				if usable[i] {
-					kept = append(kept, def)
-				}
-			}
-			definitions = kept
 
 			if len(definitions) == 0 {
 				cmd.Println("No definition found.")
@@ -2501,4 +2464,51 @@ func lifecycleOf(def unstructured.Unstructured) string {
 	default:
 		return "deprecated"
 	}
+}
+
+// listUsableDefinitions lists the definitions of definitionType that
+// workingIn can use, from namespace or, without one, from where a definition
+// is resolved.
+func listUsableDefinitions(ctx context.Context, k8sClient client.Client, definitionType, namespace, workingIn, addonName string, showAbstract bool) ([]unstructured.Unstructured, error) {
+	// Without --namespace, look where a definition is actually resolved
+	// from: the current namespace, then the system one.
+	searchIn := []string{namespace}
+	if namespace == "" {
+		searchIn = []string{workingIn}
+		if workingIn != types.DefaultKubeVelaNS {
+			searchIn = append(searchIn, types.DefaultKubeVelaNS)
+		}
+	}
+
+	var definitions []unstructured.Unstructured
+	for _, ns := range searchIn {
+		found, err := pkgdef.SearchDefinition(k8sClient,
+			definitionType,
+			ns,
+			filters.ByOwnerAddon(addonName),
+			filters.ByAbstract(showAbstract))
+		if err != nil {
+			return nil, err
+		}
+		definitions = append(definitions, found...)
+	}
+
+	// Leave out what this namespace cannot use. The list is what you can
+	// build with, so a definition reserved for somewhere else is not yours
+	// to see here.
+	objs := make([]client.Object, len(definitions))
+	for i := range definitions {
+		objs[i] = &definitions[i]
+	}
+	usable, err := judgeUsability(ctx, k8sClient, objs, workingIn)
+	if err != nil {
+		return nil, err
+	}
+	kept := definitions[:0]
+	for i, def := range definitions {
+		if usable[i] {
+			kept = append(kept, def)
+		}
+	}
+	return kept, nil
 }

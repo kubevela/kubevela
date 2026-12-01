@@ -132,26 +132,11 @@ func NewDefinitionTestCommand() *cobra.Command {
 			registries := common.Args{Schema: common.Scheme}
 			cuetest.Modules = moduleFetcher(offline, registries.GetClient)
 
-			// Step and source cases start a local API server on first use; its
-			// processes outlive this one unless stopped, interrupted or not.
-			cuetest.ExecClusterOptions = cuetest.ClusterOptions{Assets: envtestAssets}
-			for _, dir := range crds {
-				abs, err := filepath.Abs(dir)
-				if err != nil {
-					return err
-				}
-				cuetest.ExecClusterOptions.CRDs = append(cuetest.ExecClusterOptions.CRDs, abs)
+			stop, err := configureExecCluster(envtestAssets, crds)
+			if err != nil {
+				return err
 			}
-			defer func() { _ = cuetest.StopExecCluster() }()
-			interrupted := make(chan os.Signal, 1)
-			signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM)
-			defer signal.Stop(interrupted)
-			go func() {
-				if sig, ok := <-interrupted; ok {
-					_ = cuetest.StopExecCluster()
-					os.Exit(signalExitCode(sig))
-				}
-			}()
+			defer stop()
 
 			filter, err := cuetest.NewFilter(filterOpts)
 			if err != nil {
@@ -335,4 +320,30 @@ func signalExitCode(sig os.Signal) int {
 		return 128 + int(s)
 	}
 	return 130
+}
+
+// configureExecCluster sets up the local API server step and source cases
+// start on first use, and returns what stops it. Its processes outlive this
+// one unless stopped, so an interrupt stops them too.
+func configureExecCluster(assets string, crds []string) (func(), error) {
+	cuetest.ExecClusterOptions = cuetest.ClusterOptions{Assets: assets}
+	for _, dir := range crds {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return nil, err
+		}
+		cuetest.ExecClusterOptions.CRDs = append(cuetest.ExecClusterOptions.CRDs, abs)
+	}
+	interrupted := make(chan os.Signal, 1)
+	signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		if sig, ok := <-interrupted; ok {
+			_ = cuetest.StopExecCluster()
+			os.Exit(signalExitCode(sig))
+		}
+	}()
+	return func() {
+		signal.Stop(interrupted)
+		_ = cuetest.StopExecCluster()
+	}, nil
 }

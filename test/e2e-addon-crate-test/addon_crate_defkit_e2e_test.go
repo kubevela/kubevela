@@ -89,7 +89,8 @@ var _ = Describe("DefKit crates, compiled to CUE by the vela CLI", func() {
 			source := &v1beta1.SourceDefinition{}
 			Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Namespace: testNS, Name: name}, source)).Should(Succeed())
 			template := source.Spec.Schematic.CUE.Template
-			Expect(sourceCacheKey(template)).Should(HavePrefix(name+"-"), template)
+			// lookup's key reads no inputs, so the key is the installed name itself.
+			Expect(sourceCacheKey(template)).Should(Equal(name), template)
 			Expect(source.Annotations).Should(HaveKey(cachekey.RulesVersionAnnotation))
 			Expect(cachekey.Verify(name, template, source.Annotations[cachekey.RulesAnnotation])).Should(Succeed())
 		})

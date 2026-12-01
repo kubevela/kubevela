@@ -43,6 +43,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 
 	pkgcrate "github.com/oam-dev/kubevela/pkg/crate"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	regcomponent "github.com/oam-dev/kubevela/pkg/registry/component"
 )
 
@@ -265,10 +266,10 @@ var _ = Describe("Crate as a component", Ordered, func() {
 			}, 60*time.Second, 2*time.Second).Should(Succeed())
 		})
 
-		It("refuses Form 1 as ambiguous across two lines", func() {
+		It("refuses a bare name shared by two lines, listing both as Form 3", func() {
 			err := applyManifestFile(ctx, k8sClient, "testdata/crate/consumer-ambiguous.yaml")
 			Expect(err).Should(HaveOccurred())
-			Expect(err.Error()).Should(ContainSubstring("is ambiguous"))
+			Expect(err.Error()).Should(ContainSubstring(`no definition named "bucket"; crate-backed definitions of that name: demo-store/v1/bucket, demo-store/v2/bucket; use {crate}/{apiVersion}/{name} (Form 3)`))
 		})
 
 		It("rejects Form 1 when the exact-name hit is crate-backed, while keeping legacy Form 1 accepted", func() {
@@ -297,12 +298,12 @@ var _ = Describe("Crate as a component", Ordered, func() {
 				},
 			}
 			crateBackedDef := legacyDef.DeepCopy()
-			crateBackedDef.Name = "form1-crate-backed"
-			crateBackedDef.Spec.Crate = "demo-store"
+			crateBackedDef.Name = naming.DefinitionName(demoStoreCrateName, "v1", "form1-backed")
+			crateBackedDef.Labels = naming.IdentityLabels(demoStoreCrateName, "v1", "form1-backed")
+			crateBackedDef.Annotations = map[string]string{veltypes.AnnoDefinitionCrateFullName: naming.FullName(demoStoreCrateName, "v1", "form1-backed")}
+			crateBackedDef.Spec.Crate = demoStoreCrateName
 			crateBackedDef.Spec.APIVersion = "v1"
 
-			Expect(k8sClient.Create(ctx, legacyDef)).Should(Succeed())
-			Expect(k8sClient.Create(ctx, crateBackedDef)).Should(Succeed())
 			DeferCleanup(func() {
 				_ = k8sClient.Delete(ctx, legacyDef)
 				_ = k8sClient.Delete(ctx, crateBackedDef)
@@ -310,6 +311,8 @@ var _ = Describe("Crate as a component", Ordered, func() {
 				_ = k8sClient.Delete(ctx, &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "form1-crate-backed-bad", Namespace: "default"}})
 				_ = k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "legacy-ok", Namespace: "default"}})
 			})
+			Expect(k8sClient.Create(ctx, legacyDef)).Should(Succeed())
+			Expect(k8sClient.Create(ctx, crateBackedDef)).Should(Succeed())
 
 			By("accepting Form 1 on a non-crate legacy definition")
 			Expect(k8sClient.Create(ctx, &v1beta1.Application{
@@ -328,7 +331,7 @@ var _ = Describe("Crate as a component", Ordered, func() {
 				Spec: v1beta1.ApplicationSpec{
 					Components: []common.ApplicationComponent{{
 						Name: "crate-backed-bad",
-						Type: "form1-crate-backed",
+						Type: crateBackedDef.Name,
 					}},
 				},
 			})
@@ -578,10 +581,7 @@ var _ = Describe("Crate as a component", Ordered, func() {
 				_ = k8sClient.Delete(ctx, &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "demo-store-consumer-v2", Namespace: "default"}})
 			}
 			Expect(err).Should(HaveOccurred())
-			// The message currently says "WorkloadDefinition ... not found"
-			// (a known wording bug, tracked as a defect to fix, not a
-			// contract). Assert on the definition name, not that wording.
-			Expect(err.Error()).Should(ContainSubstring("demo-store-v2-bucket"))
+			Expect(err.Error()).Should(ContainSubstring("no definition demo-store/v2/bucket: crate demo-store is not installed"))
 		})
 
 		It("refuses a second install into another namespace and leaves the first untouched", func() {
@@ -639,7 +639,7 @@ var _ = Describe("Crate as a component", Ordered, func() {
 			// --type git explicit takes an https URL only.
 			out, err = runVelaCommand(repoRoot, "crate", "registry", "add", "b4refused", "git@github.com:kubevela/catalog.git", "--type", "git")
 			Expect(err).Should(HaveOccurred())
-			Expect(out).Should(ContainSubstring("must use https"))
+			Expect(out).Should(ContainSubstring("must be an https URL"))
 
 			out = runVelaCommandSucceed(repoRoot, "crate", "registry", "list")
 			Expect(out).ShouldNot(ContainSubstring("b1refused"), "none of the rejected adds should have been stored")

@@ -165,7 +165,7 @@ _rendered: $returns: application: {
 		name:      "crossplane"
 		namespace: "team-a"
 	}
-	parameter: lines: v1: "off"
+	parameter: lines: v1:           "off"
 	mocks: "vela/crate": "#Render": _rendered
 	expect: error: =~"lines.v1"
 }
