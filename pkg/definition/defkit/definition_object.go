@@ -126,6 +126,8 @@ func validateDefinitionSpec(kind string, spec map[string]any) error {
 		typed = &v1beta1.PolicyDefinitionSpec{}
 	case v1beta1.WorkflowStepDefinitionKind:
 		typed = &v1beta1.WorkflowStepDefinitionSpec{}
+	case v1beta1.SourceDefinitionKind:
+		typed = &v1beta1.SourceDefinitionSpec{}
 	default:
 		return nil
 	}
