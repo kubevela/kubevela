@@ -111,6 +111,17 @@ func (comp *Component) EvalContext(ctx process.Context) error {
 	return replacedTypeError(comp.Reference, comp.FullTemplate, comp.engine.Complete(ctx, comp.FullTemplate.TemplateStr, comp.Params))
 }
 
+// traitOfType is the component's trait whose objects carry this trait type,
+// nil when none does.
+func (comp *Component) traitOfType(traitType string) *Trait {
+	for _, tr := range comp.Traits {
+		if tr.Name == traitType || (tr.TypeLabel != "" && tr.TypeLabel == traitType) {
+			return tr
+		}
+	}
+	return nil
+}
+
 // GetTemplateContext get workload template context, it will be used to eval status and health
 func (comp *Component) GetTemplateContext(ctx process.Context, client client.Client, accessor util.NamespaceAccessor) (map[string]interface{}, error) {
 	// if the standard workload is managed by trait, just return empty context
@@ -891,7 +902,7 @@ func evalWorkloadWithContext(pCtx process.Context, comp *Component, ns, appName 
 	compManifest := &types.ComponentManifest{}
 	workload, err := makeWorkloadWithContext(pCtx, comp, ns, appName)
 	if err != nil {
-		return nil, err
+		return nil, replacedTypeError(comp.Reference, comp.FullTemplate, err)
 	}
 	compManifest.ComponentOutput = workload
 
@@ -901,7 +912,11 @@ func evalWorkloadWithContext(pCtx process.Context, comp *Component, ns, appName 
 	for i, assist := range assists {
 		tr, err := assist.Ins.Unstructured()
 		if err != nil {
-			return nil, errors.Wrapf(err, "evaluate trait=%s template for component=%s app=%s", assist.Name, comp.Name, appName)
+			err = errors.Wrapf(err, "evaluate trait=%s template for component=%s app=%s", assist.Name, comp.Name, appName)
+			if trait := comp.traitOfType(assist.Type); trait != nil {
+				err = replacedTypeError(trait.Reference, trait.FullTemplate, err)
+			}
+			return nil, err
 		}
 		labels := util.MergeMapOverrideWithDst(commonLabels, map[string]string{oam.TraitTypeLabel: assist.Type})
 		if assist.Name != "" {

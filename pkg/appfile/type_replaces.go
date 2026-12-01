@@ -18,6 +18,7 @@ package appfile
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -301,15 +302,33 @@ func revisionDefinitions(capType types.CapType, apprev *v1beta1.ApplicationRevis
 	return out
 }
 
+// redirectedTypeError is an error rendering a type redirected to the
+// definition replacing it.
+type redirectedTypeError struct {
+	written, to string
+	err         error
+}
+
+func (e *redirectedTypeError) Error() string {
+	return fmt.Sprintf("type %q (redirected to %q): %v", e.written, e.to, e.err)
+}
+
+func (e *redirectedTypeError) Unwrap() error { return e.err }
+
 // replacedTypeError says, on an error rendering a type redirected to the
 // definition replacing it, which type was written and where it was
 // redirected: the parameters were written for the old type and are checked
-// against the new one.
+// against the new one. An error that already says so for that type is
+// returned as it is.
 func replacedTypeError(written string, tmpl *Template, err error) error {
 	if err == nil || tmpl == nil || tmpl.ReplacedBy == "" {
 		return err
 	}
-	return fmt.Errorf("type %q (redirected to %q): %w", written, tmpl.ReplacedBy, err)
+	var named *redirectedTypeError
+	if stderrors.As(err, &named) && named.written == written {
+		return err
+	}
+	return &redirectedTypeError{written: written, to: tmpl.ReplacedBy, err: err}
 }
 
 // TypeReplacement is a type an Application names that is redirected to the
