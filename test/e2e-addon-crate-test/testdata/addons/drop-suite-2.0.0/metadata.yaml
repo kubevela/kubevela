@@ -1,0 +1,6 @@
+name: drop-suite
+version: 2.0.0
+description: "Test addon whose 2.0.0 no longer ships the drop-gone trait 1.0.0 installed."
+tags:
+  - test
+dependencies: []

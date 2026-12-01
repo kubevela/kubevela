@@ -422,17 +422,6 @@ func (p *Plan) CrateDeprecated(crateName string) map[string]string {
 	return maps.Clone(p.Crates[crateName].Deprecated)
 }
 
-// keepsCrateDefinitions reports a plan that keeps any crate line or member
-// deprecated.
-func (p *Plan) keepsCrateDefinitions() bool {
-	for _, cp := range p.Crates {
-		if len(cp.Deprecated) > 0 || len(cp.DeprecatedDefinitions) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 // CrateDeprecatedDefinitions is the members of one crate the plan keeps
 // deprecated, keyed <line>/<name>, as crate.Install takes them.
 func (p *Plan) CrateDeprecatedDefinitions(crateName string) map[string]string {

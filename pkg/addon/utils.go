@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -114,9 +115,9 @@ func passDefInAppAnnotation(defs []*unstructured.Unstructured, app *v1beta1.Appl
 }
 
 // checkAddonHasBeenUsed lists the Applications using a definition the addon
-// installed: one its Application lists, or one its crate Applications
-// install. Each type an Application writes is resolved to the installed name
-// it names, as admission does.
+// installed: one its Application lists, one it keeps deprecated, or one its
+// crate Applications install. Each type an Application writes is resolved to
+// the installed name it names, as admission does.
 func checkAddonHasBeenUsed(ctx context.Context, k8sClient client.Client, name string, addonApp v1beta1.Application, config *rest.Config) ([]v1beta1.Application, error) {
 	apps := v1beta1.ApplicationList{}
 	if err := k8sClient.List(ctx, &apps, client.InNamespace("")); err != nil {
@@ -144,9 +145,19 @@ func checkAddonHasBeenUsed(ctx context.Context, k8sClient client.Client, name st
 		}
 	}
 
-	if len(createdDefs) == 0 {
+	deprecated, err := deprecatedDefinitionsShippedBy(ctx, k8sClient, addonApp.Name)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(createdDefs) == 0 && len(deprecated) == 0 {
 		if err := findLegacyAddonDefs(ctx, k8sClient, name, addonApp.GetLabels()[oam.LabelAddonRegistry], config, createdDefs); err != nil {
 			return nil, err
+		}
+	}
+	for _, ref := range deprecated {
+		if key := addonDefKey(ref.Kind, ref.Name); key != "" {
+			createdDefs[key] = true
 		}
 	}
 
@@ -296,6 +307,77 @@ func appsDependsOnAddonErrInfo(apps []v1beta1.Application) string {
 		}
 	}
 	return fmt.Sprintf("this addon is being used by: %s applications. Please delete all of them before removing.", strings.Join(appsNamespaceNameList, ", "))
+}
+
+// addonDependent is an enabled addon whose recorded plan depends on another,
+// with the scenarios that dependency applies under.
+type addonDependent struct {
+	name      string
+	scenarios []string
+	deleting  bool
+}
+
+// addonDependents lists the other addons whose recorded plan depends on
+// name, including those still being deleted. Only a plan records an addon's
+// dependencies, so an addon without metadata.cue never counts.
+func addonDependents(ctx context.Context, cli client.Client, name string) ([]addonDependent, error) {
+	apps := v1beta1.ApplicationList{}
+	if err := cli.List(ctx, &apps, client.InNamespace(velatypes.DefaultKubeVelaNS), client.HasLabels{oam.LabelAddonName}); err != nil {
+		return nil, fmt.Errorf("list the enabled addons: %w", err)
+	}
+	var out []addonDependent
+	for i := range apps.Items {
+		app := &apps.Items[i]
+		other := app.Labels[oam.LabelAddonName]
+		if other == name {
+			continue
+		}
+		plan, err := ReadPlan(app)
+		if err != nil {
+			return nil, err
+		}
+		if plan == nil {
+			continue
+		}
+		for _, d := range plan.Dependencies {
+			if d.Name != name {
+				continue
+			}
+			var held []string
+			for _, s := range d.Scenarios {
+				if plan.Scenarios[s] {
+					held = append(held, s)
+				}
+			}
+			if len(d.Scenarios) > 0 && len(held) == 0 {
+				continue
+			}
+			out = append(out, addonDependent{name: other, scenarios: held, deleting: app.DeletionTimestamp != nil})
+			break
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out, nil
+}
+
+func addonDependentsErrInfo(name string, dependents []addonDependent) string {
+	lines := make([]string, 0, len(dependents))
+	for _, d := range dependents {
+		on := name
+		switch len(d.scenarios) {
+		case 0:
+		case 1:
+			on += fmt.Sprintf(" (scenario %s)", d.scenarios[0])
+		default:
+			on += fmt.Sprintf(" (scenarios %s)", strings.Join(d.scenarios, ", "))
+		}
+		if d.deleting {
+			lines = append(lines, fmt.Sprintf("addon %s depends on %s and is still being deleted; wait for it to go, or use --force", d.name, on))
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("addon %s depends on %s; disable %s first, or use --force", d.name, on, d.name))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // IsLocalRegistry checks if the registry is local

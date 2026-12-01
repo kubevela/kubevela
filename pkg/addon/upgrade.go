@@ -20,8 +20,11 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -71,12 +74,14 @@ type UpgradePlan struct {
 	Kept []DefinitionRef `json:"kept,omitempty"`
 	// Restore are applying definitions an earlier upgrade deprecated.
 	Restore []DefinitionRef `json:"restore,omitempty"`
-	// Prune are definitions the addon installed, the plan now leaves out
-	// and no Application uses: they are deleted.
+	// Prune are definitions the addon installed that the plan now leaves out,
+	// or the addon no longer ships, and no Application uses: they are
+	// deleted.
 	Prune []DefinitionRef `json:"prune,omitempty"`
-	// Deprecate are definitions the addon installed and the plan now leaves
-	// out, which Applications use or an earlier upgrade deprecated: they
-	// stay, deprecated, until removed by hand.
+	// Deprecate are definitions the addon installed that the plan now leaves
+	// out, or the addon no longer ships, which Applications use or an
+	// earlier upgrade deprecated: they stay, deprecated, until removed by
+	// hand.
 	Deprecate []DeprecatedDefinition `json:"deprecate,omitempty"`
 	// CrateDeprecate are crate definitions the plan leaves out that the
 	// crate Application keeps rendering, deprecated, while Applications use
@@ -85,10 +90,18 @@ type UpgradePlan struct {
 }
 
 // PlanUpgrade sorts the definitions an addon renders by what the plan does
-// with each. Only a definition the addon Application installed, owned by
-// it or pending for it, is pruned or deprecated. The crate definitions the
-// plan keeps, as KeepCrateLinesInUse records them, are listed too.
+// with each, then the definitions the addon Application installed that it no
+// longer renders. Only a definition the addon Application installed is
+// pruned or deprecated. The crate definitions the plan keeps, as
+// KeepCrateLinesInUse records them, are listed too.
 func PlanUpgrade(ctx context.Context, cli client.Client, appName string, plan *Plan, rendered []*unstructured.Unstructured) (*UpgradePlan, error) {
+	up, _, err := planUpgrade(ctx, cli, appName, plan, rendered)
+	return up, err
+}
+
+// planUpgrade is PlanUpgrade, with the installed object of each definition
+// the addon no longer renders.
+func planUpgrade(ctx context.Context, cli client.Client, appName string, plan *Plan, rendered []*unstructured.Unstructured) (*UpgradePlan, map[DefinitionRef]*unstructured.Unstructured, error) {
 	up := &UpgradePlan{}
 	var users map[string][]types.NamespacedName
 	readUsers := func() (map[string][]types.NamespacedName, error) {
@@ -100,13 +113,26 @@ func PlanUpgrade(ctx context.Context, cli client.Client, appName string, plan *P
 		}
 		return users, nil
 	}
+	leaveOut := func(ref DefinitionRef, current *unstructured.Unstructured) error {
+		if _, err := readUsers(); err != nil {
+			return err
+		}
+		by := current.GetAnnotations()[oam.AnnotationAddonDeprecatedBy]
+		usedBy := users[ref.Kind+"/"+ref.Name]
+		if len(usedBy) == 0 && by == "" {
+			up.Prune = append(up.Prune, ref)
+			return nil
+		}
+		up.Deprecate = append(up.Deprecate, DeprecatedDefinition{DefinitionRef: ref, By: by, UsedBy: usedBy})
+		return nil
+	}
 	for _, d := range rendered {
 		ref := DefinitionRef{Kind: d.GetKind(), Name: d.GetName()}
 		current := &unstructured.Unstructured{}
 		current.SetGroupVersionKind(d.GroupVersionKind())
 		err := cli.Get(ctx, client.ObjectKey{Namespace: definitionNamespace(d), Name: d.GetName()}, current)
 		if err != nil && !apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("read definition %s: %w", d.GetName(), err)
+			return nil, nil, fmt.Errorf("read definition %s: %w", d.GetName(), err)
 		}
 		exists := err == nil
 		deprecated := exists && current.GetAnnotations()[oam.AnnotationAddonDeprecatedBy] != ""
@@ -124,22 +150,105 @@ func PlanUpgrade(ctx context.Context, cli client.Client, appName string, plan *P
 		if !exists || !installedBy(current, appName) {
 			continue
 		}
-		if _, err = readUsers(); err != nil {
-			return nil, err
+		if err := leaveOut(ref, current); err != nil {
+			return nil, nil, err
 		}
-		usedBy := users[ref.Kind+"/"+ref.Name]
-		if len(usedBy) == 0 && !deprecated {
-			up.Prune = append(up.Prune, ref)
-			continue
+	}
+	dropped, err := droppedDefinitions(ctx, cli, appName, rendered)
+	if err != nil {
+		return nil, nil, err
+	}
+	installed := make(map[DefinitionRef]*unstructured.Unstructured, len(dropped))
+	for _, d := range dropped {
+		ref := DefinitionRef{Kind: d.GetKind(), Name: d.GetName()}
+		installed[ref] = d
+		if err := leaveOut(ref, d); err != nil {
+			return nil, nil, err
 		}
-		up.Deprecate = append(up.Deprecate, DeprecatedDefinition{DefinitionRef: ref, By: current.GetAnnotations()[oam.AnnotationAddonDeprecatedBy], UsedBy: usedBy})
 	}
 	kept, err := keptCrateDefinitions(ctx, cli, plan, readUsers)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	up.CrateDeprecate = kept
-	return up, nil
+	return up, installed, nil
+}
+
+// DefinitionsComponent is the component of the addon Application that the
+// addon component applies the addon's definitions with, workflow steps
+// aside.
+const DefinitionsComponent = "addon-definitions"
+
+// droppedDefinitions are the definitions the addon Application installed
+// from the addon's definitions that rendered does not include. Crate
+// definitions are left to keptCrateDefinitions.
+func droppedDefinitions(ctx context.Context, cli client.Client, appName string, rendered []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
+	shipped := make(map[DefinitionRef]bool, len(rendered))
+	for _, d := range rendered {
+		shipped[DefinitionRef{Kind: d.GetKind(), Name: d.GetName()}] = true
+	}
+	var out []*unstructured.Unstructured
+	for _, kind := range definitionKinds {
+		list := &unstructured.UnstructuredList{}
+		list.SetGroupVersionKind(v1beta1.SchemeGroupVersion.WithKind(kind + "List"))
+		err := cli.List(ctx, list, client.InNamespace(velatypes.DefaultKubeVelaNS))
+		if meta.IsNoMatchError(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("list %ss: %w", kind, err)
+		}
+		for i := range list.Items {
+			d := &list.Items[i]
+			d.SetGroupVersionKind(v1beta1.SchemeGroupVersion.WithKind(kind))
+			if shipped[DefinitionRef{Kind: kind, Name: d.GetName()}] || d.GetLabels()[velatypes.LabelDefinitionCrate] != "" ||
+				d.GetDeletionTimestamp() != nil || !shippedBy(d, appName) {
+				continue
+			}
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+// deprecatedDefinitionsShippedBy are the definitions the addon Application
+// installed from the addon's definitions that it keeps deprecated, which its
+// annotations no longer list. Crate definitions are left to their crates.
+func deprecatedDefinitionsShippedBy(ctx context.Context, cli client.Client, appName string) ([]DefinitionRef, error) {
+	var out []DefinitionRef
+	for _, kind := range definitionKinds {
+		list := &unstructured.UnstructuredList{}
+		list.SetGroupVersionKind(v1beta1.SchemeGroupVersion.WithKind(kind + "List"))
+		err := cli.List(ctx, list, client.InNamespace(velatypes.DefaultKubeVelaNS))
+		if meta.IsNoMatchError(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("list %ss: %w", kind, err)
+		}
+		for i := range list.Items {
+			d := &list.Items[i]
+			if d.GetAnnotations()[oam.AnnotationAddonDeprecatedBy] == "" || d.GetLabels()[velatypes.LabelDefinitionCrate] != "" ||
+				!shippedBy(d, appName) {
+				continue
+			}
+			out = append(out, DefinitionRef{Kind: kind, Name: d.GetName()})
+		}
+	}
+	return out, nil
+}
+
+// shippedBy reports a definition the addon Application installed from the
+// addon's definitions: owned by it or pending for it, as the CLI installs
+// them, or applied by its definitions components, as the addon component
+// does. A definition the addon's resources apply is not one.
+func shippedBy(def *unstructured.Unstructured, appName string) bool {
+	labels := def.GetLabels()
+	if labels[oam.LabelAppName] == appName && labels[oam.LabelAppNamespace] == velatypes.DefaultKubeVelaNS {
+		component := labels[oam.LabelAppComponent]
+		return component == DefinitionsComponent || component == appfile.CarriedDefinitionsComponent
+	}
+	return installedBy(def, appName)
 }
 
 // applyUpgrade prunes, deprecates and restores definitions as up says.
@@ -394,17 +503,15 @@ func DeprecatedDefinitionsOf(ctx context.Context, cli client.Client, appName str
 	return out, nil
 }
 
-// DeprecatedInUse returns, marked deprecated, each rendered definition the
-// plan leaves out that the addon Application installed and an Application
-// still uses. It is for an install whose own workflow applies the addon's
-// definitions, as the addon component's does: rendering it keeps it, and
-// one left out is collected. by is <addon>@<version>, used where no earlier
-// version deprecated it.
+// DeprecatedInUse returns, marked deprecated, each definition the addon
+// Application installed that an Application still uses and the plan leaves
+// out or the addon no longer renders. It is for an install whose own
+// workflow applies the addon's definitions, as the addon component's does:
+// rendering it keeps it, and one left out is collected. A definition the
+// addon no longer renders is taken from the cluster. by is
+// <addon>@<version>, used where no earlier version deprecated it.
 func DeprecatedInUse(ctx context.Context, cli client.Client, appName, by string, plan *Plan, rendered []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
-	if plan == nil || len(plan.Definitions) == 0 {
-		return nil, nil
-	}
-	up, err := PlanUpgrade(ctx, cli, appName, plan, rendered)
+	up, installed, err := planUpgrade(ctx, cli, appName, plan, rendered)
 	if err != nil {
 		return nil, err
 	}
@@ -413,27 +520,83 @@ func DeprecatedInUse(ctx context.Context, cli client.Client, appName, by string,
 		if len(d.UsedBy) == 0 {
 			continue
 		}
-		for _, r := range rendered {
-			if r.GetKind() != d.Kind || r.GetName() != d.Name {
-				continue
+		kept := renderedDefinition(rendered, d.DefinitionRef)
+		if current, ok := installed[d.DefinitionRef]; ok {
+			kept = desiredFromInstalled(current)
+		}
+		if kept == nil {
+			continue
+		}
+		labels, annotations := kept.GetLabels(), kept.GetAnnotations()
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		labels[oam.LabelDefinitionDeprecated] = "true"
+		annotations[oam.AnnotationAddonDeprecatedBy] = by
+		if d.By != "" {
+			annotations[oam.AnnotationAddonDeprecatedBy] = d.By
+		}
+		kept.SetLabels(labels)
+		kept.SetAnnotations(annotations)
+		out = append(out, kept)
+	}
+	return out, nil
+}
+
+// InstalledSchemas are the UI schema ConfigMaps the addon Application
+// applied for defs, as objects to apply. A schema is named
+// <type>-uischema-<definition name>.
+func InstalledSchemas(ctx context.Context, cli client.Client, appName string, defs []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
+	if len(defs) == 0 {
+		return nil, nil
+	}
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("ConfigMapList"))
+	if err := cli.List(ctx, list, client.InNamespace(velatypes.DefaultKubeVelaNS),
+		client.MatchingLabels{oam.LabelAppName: appName, oam.LabelAppNamespace: velatypes.DefaultKubeVelaNS}); err != nil {
+		return nil, fmt.Errorf("list UI schemas: %w", err)
+	}
+	var out []*unstructured.Unstructured
+	for _, d := range defs {
+		for i := range list.Items {
+			cm := &list.Items[i]
+			if strings.HasSuffix(cm.GetName(), "-uischema-"+d.GetName()) {
+				cm.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("ConfigMap"))
+				out = append(out, desiredFromInstalled(cm))
 			}
-			kept := r.DeepCopy()
-			labels, annotations := kept.GetLabels(), kept.GetAnnotations()
-			if labels == nil {
-				labels = map[string]string{}
-			}
-			if annotations == nil {
-				annotations = map[string]string{}
-			}
-			labels[oam.LabelDefinitionDeprecated] = "true"
-			annotations[oam.AnnotationAddonDeprecatedBy] = by
-			if d.By != "" {
-				annotations[oam.AnnotationAddonDeprecatedBy] = d.By
-			}
-			kept.SetLabels(labels)
-			kept.SetAnnotations(annotations)
-			out = append(out, kept)
 		}
 	}
 	return out, nil
+}
+
+// renderedDefinition is a copy of the definition ref names in rendered; nil
+// when rendered has none.
+func renderedDefinition(rendered []*unstructured.Unstructured, ref DefinitionRef) *unstructured.Unstructured {
+	for _, r := range rendered {
+		if r.GetKind() == ref.Kind && r.GetName() == ref.Name {
+			return r.DeepCopy()
+		}
+	}
+	return nil
+}
+
+// desiredFromInstalled is an installed definition as an object to apply:
+// without the fields the API server sets, or the record of the last apply.
+func desiredFromInstalled(installed *unstructured.Unstructured) *unstructured.Unstructured {
+	d := installed.DeepCopy()
+	for _, f := range []string{"resourceVersion", "uid", "managedFields", "creationTimestamp", "generation", "selfLink"} {
+		unstructured.RemoveNestedField(d.Object, "metadata", f)
+	}
+	delete(d.Object, "status")
+	annotations := d.GetAnnotations()
+	delete(annotations, oam.AnnotationLastAppliedConfig)
+	delete(annotations, oam.AnnotationLastAppliedTime)
+	if len(annotations) == 0 {
+		annotations = nil
+	}
+	d.SetAnnotations(annotations)
+	return d
 }

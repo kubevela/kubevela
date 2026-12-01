@@ -26,7 +26,6 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
@@ -634,8 +633,8 @@ func CheckUpgrade(ctx context.Context, cli client.Client, pkg *InstallPackage, a
 }
 
 // affectedDefinitions are the definitions the installed addon has that pkg's
-// plan leaves out and Applications use: the addon's own, then the crate
-// definitions kept while in use.
+// plan leaves out or pkg no longer ships, and Applications use: the addon's
+// own, then the crate definitions kept while in use.
 func affectedDefinitions(ctx context.Context, cli client.Client, pkg *InstallPackage) ([]DeprecatedDefinition, error) {
 	if pkg.Plan == nil {
 		return nil, nil
@@ -643,12 +642,9 @@ func affectedDefinitions(ctx context.Context, cli client.Client, pkg *InstallPac
 	if err := KeepCrateLinesInUse(ctx, cli, pkg); err != nil {
 		return nil, err
 	}
-	var rendered []*unstructured.Unstructured
-	if len(pkg.Plan.Definitions) > 0 {
-		var err error
-		if rendered, err = RenderDefinitions(pkg, nil); err != nil {
-			return nil, err
-		}
+	rendered, err := RenderDefinitions(pkg, nil)
+	if err != nil {
+		return nil, err
 	}
 	up, err := PlanUpgrade(ctx, cli, addonutil.Addon2AppName(pkg.Name), pkg.Plan, rendered)
 	if err != nil {

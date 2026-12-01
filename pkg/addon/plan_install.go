@@ -174,7 +174,12 @@ func ApplyingSchemas(plan *Plan, defs, schemas []*unstructured.Unstructured) []*
 	return kept
 }
 
+// skipsDefinition reports a definition the plan names and leaves out; a nil
+// plan leaves out none.
 func (p *Plan) skipsDefinition(name string) bool {
+	if p == nil {
+		return false
+	}
 	on, listed := p.Definitions[name]
 	return listed && !on
 }

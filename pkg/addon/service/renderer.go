@@ -552,26 +552,24 @@ func (r *rendererImpl) clusterFacts(ctx context.Context, req api.AddonRequest, p
 		return "", err
 	}
 	facts.PreviousParameters, facts.PreviousScenarios = read.PreviousParameters, read.PreviousScenarios
-	if pkg.Conditions != nil {
-		planned, err := pkgaddon.PlanFor(ctx, pkg, req.Properties)
-		if err != nil {
-			return "", err
-		}
-		if err := pkgaddon.KeepCrateLinesInUse(ctx, r.client(), planned); err != nil {
-			return "", err
-		}
-		facts.Plan = planned.Plan
-		rendered, err := pkgaddon.RenderDefinitions(planned, r.restConfig())
-		if err != nil {
-			return "", err
-		}
-		kept, err := r.deprecatedInUse(ctx, planned, rendered)
-		if err != nil {
-			return "", err
-		}
-		for _, d := range kept {
-			facts.Kept = append(facts.Kept, d.GetKind()+"/"+d.GetName())
-		}
+	planned, err := pkgaddon.PlanFor(ctx, pkg, req.Properties)
+	if err != nil {
+		return "", err
+	}
+	if err := pkgaddon.KeepCrateLinesInUse(ctx, r.client(), planned); err != nil {
+		return "", err
+	}
+	facts.Plan = planned.Plan
+	rendered, err := pkgaddon.RenderDefinitions(planned, r.restConfig())
+	if err != nil {
+		return "", err
+	}
+	kept, err := r.deprecatedInUse(ctx, planned, rendered)
+	if err != nil {
+		return "", err
+	}
+	for _, d := range kept {
+		facts.Kept = append(facts.Kept, d.GetKind()+"/"+d.GetName())
 	}
 	// Every inline crate is decided: what Applications use of it keeps lines
 	// and members it would leave out, its own switched-off lines included.
@@ -1006,7 +1004,7 @@ func (r *rendererImpl) auxComponents(ctx context.Context, installPkg *pkgaddon.I
 	}
 	schemas = pkgaddon.ApplyingSchemas(installPkg.Plan, rendered, schemas)
 	if len(kept) > 0 {
-		schemas, err = keptSchemas(installPkg, kept, schemas)
+		schemas, err = r.keptSchemas(ctx, installPkg, kept, schemas)
 		if err != nil {
 			return nil, err
 		}
@@ -1199,20 +1197,32 @@ func (r *rendererImpl) deprecatedInUse(ctx context.Context, pkg *pkgaddon.Instal
 	return pkgaddon.DeprecatedInUse(ctx, r.client(), addonutil.Addon2AppName(pkg.Name), pkg.Name+"@"+pkg.Version, pkg.Plan, rendered)
 }
 
-// keptSchemas adds back the UI schemas of the definitions kept deprecated.
-func keptSchemas(pkg *pkgaddon.InstallPackage, kept, schemas []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
+// keptSchemas adds back the UI schemas of the definitions kept deprecated:
+// the addon's own, or, for a definition the addon no longer ships a schema
+// for, the one the addon Application applied.
+func (r *rendererImpl) keptSchemas(ctx context.Context, pkg *pkgaddon.InstallPackage, kept, schemas []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
 	all, err := pkgaddon.RenderDefinitionSchema(pkg)
 	if err != nil {
 		return nil, err
 	}
-	for _, s := range all {
-		for _, d := range kept {
+	var unshipped []*unstructured.Unstructured
+	for _, d := range kept {
+		shipped := false
+		for _, s := range all {
 			if strings.HasSuffix(s.GetName(), "-uischema-"+d.GetName()) {
 				schemas = append(schemas, s)
+				shipped = true
 			}
 		}
+		if !shipped {
+			unshipped = append(unshipped, d)
+		}
 	}
-	return schemas, nil
+	installed, err := pkgaddon.InstalledSchemas(ctx, r.client(), addonutil.Addon2AppName(pkg.Name), unshipped)
+	if err != nil {
+		return nil, err
+	}
+	return append(schemas, installed...), nil
 }
 
 // checkUpgrade applies the addon's upgrade rules to the move from the

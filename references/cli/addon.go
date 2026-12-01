@@ -367,6 +367,11 @@ non-empty new arg
 			}
 
 			fmt.Printf("Addon %s enabled successfully.\n", name)
+			if deprecated, err := deprecatedDefinitionsReport(ctx, k8sClient, name); err != nil {
+				fmt.Fprintf(ioStream.ErrOut, "Could not list the deprecated definitions of addon %s: %v\n", name, err)
+			} else {
+				fmt.Print(deprecated)
+			}
 			AdditionalEndpointPrinter(ctx, c, k8sClient, name, additionalInfo, true)
 			return nil
 		},
@@ -444,7 +449,7 @@ func NewAddonDisableCommand(c common.Args, _ cmdutil.IOStreams) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVarP(&forceDisable, "force", "f", false, "skip checking if applications are still using this addon")
+	cmd.Flags().BoolVarP(&forceDisable, "force", "f", false, "skip checking if applications are still using this addon, or other addons depend on it")
 	return cmd
 }
 
@@ -814,11 +819,11 @@ func statusAddon(name string, ioStreams cmdutil.IOStreams, cmd *cobra.Command, c
 	fmt.Print(statusString)
 	fmt.Print(formatRenderDrift(name, status))
 	if status.AddonPhase == statusEnabled || status.AddonPhase == statusSuspend {
-		deprecated, err := pkgaddon.DeprecatedDefinitionsOf(context.Background(), k8sClient, addonutil.Addon2AppName(name))
+		deprecated, err := deprecatedDefinitionsReport(ctx, k8sClient, name)
 		if err != nil {
 			return err
 		}
-		fmt.Print(formatDeprecatedDefinitions(deprecated))
+		fmt.Print(deprecated)
 		if verboseStatus {
 			app, err := pkgaddon.FetchAddonRelatedApp(ctx, k8sClient, name)
 			if err != nil {
@@ -1566,9 +1571,6 @@ func generateClustersInfo(clusters []string) string {
 	return ret
 }
 
-// formatDeprecatedDefinitions lists the definitions an upgrade of the addon
-// deprecated, then the crate definitions its crate Applications keep, with
-// who still uses them; empty when there are none.
 // formatRenderDrift describes how the cluster has changed since addon name
 // last rendered, and nothing when it has not.
 func formatRenderDrift(name string, status pkgaddon.Status) string {
@@ -1635,6 +1637,19 @@ func formatRecordedPlan(app *v1beta1.Application) (string, error) {
 	return out, nil
 }
 
+// deprecatedDefinitionsReport is formatDeprecatedDefinitions for the
+// definitions addon name keeps deprecated on the cluster.
+func deprecatedDefinitionsReport(ctx context.Context, cli client.Client, name string) (string, error) {
+	deprecated, err := pkgaddon.DeprecatedDefinitionsOf(ctx, cli, addonutil.Addon2AppName(name))
+	if err != nil {
+		return "", err
+	}
+	return formatDeprecatedDefinitions(deprecated), nil
+}
+
+// formatDeprecatedDefinitions lists the definitions an upgrade of the addon
+// deprecated, then the crate definitions its crate Applications keep, with
+// who still uses them; empty when there are none.
 func formatDeprecatedDefinitions(defs []pkgaddon.DeprecatedDefinition) string {
 	var own, crates string
 	for _, d := range defs {

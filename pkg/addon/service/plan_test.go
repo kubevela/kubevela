@@ -26,6 +26,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -35,6 +36,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velatypes "github.com/oam-dev/kubevela/apis/types"
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/addon/service/api"
 	"github.com/oam-dev/kubevela/pkg/crate"
@@ -175,11 +177,115 @@ func TestTheAddonComponentKeepsADeselectedDefinitionInUse(t *testing.T) {
 	assert.Equal(t, []string{"always"}, definitionNames(t, res), "unused: collected")
 }
 
+// A definition an earlier version installed that this one no longer ships
+// stays in addon-definitions, from the cluster and marked deprecated, while
+// Applications use it, and is collected once none does. One the addon's
+// resources applied is not the addon's definition.
+func TestTheAddonComponentKeepsADroppedDefinitionInUse(t *testing.T) {
+	applied := func(name, component string) *v1beta1.TraitDefinition {
+		return &v1beta1.TraitDefinition{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: oam.SystemDefinitionNamespace,
+			Labels: map[string]string{oam.LabelAppName: "addon-example", oam.LabelAppNamespace: oam.SystemDefinitionNamespace,
+				oam.LabelAppComponent: component}}}
+	}
+	gone, fromResources := applied("gone", addonDefinitionsComponentName), applied("from-resources", "resources")
+	shop := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}, Spec: v1beta1.ApplicationSpec{
+		Components: []common.ApplicationComponent{{Name: "c", Type: "webservice", Traits: []common.ApplicationTrait{{Type: "gone"}, {Type: "from-resources"}}}}}}
+
+	res, err := plannedRenderer(t, gone, fromResources, shop).resolveAndRender(context.Background(), api.AddonRequest{Name: "example", SkipVersionValidate: true})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"always", "gone"}, definitionNames(t, res))
+	def := definitionObject(t, res, "gone")
+	assert.Equal(t, "TraitDefinition", def.GetKind())
+	assert.Equal(t, "true", def.GetLabels()[oam.LabelDefinitionDeprecated])
+	assert.Equal(t, "example@1.0.0", def.GetAnnotations()[oam.AnnotationAddonDeprecatedBy])
+	assert.Empty(t, def.GetResourceVersion(), "applied as an object, not as the stored one")
+
+	res, err = plannedRenderer(t, gone, fromResources).resolveAndRender(context.Background(), api.AddonRequest{Name: "example", SkipVersionValidate: true})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"always"}, definitionNames(t, res), "unused: collected")
+}
+
+// A cached render of an addon without a plan drops a dropped definition it
+// kept once no Application uses it.
+func TestACachedRenderCollectsADroppedDefinitionOnceUnused(t *testing.T) {
+	gone := &v1beta1.TraitDefinition{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: oam.SystemDefinitionNamespace,
+		Labels: map[string]string{oam.LabelAppName: "addon-example", oam.LabelAppNamespace: oam.SystemDefinitionNamespace,
+			oam.LabelAppComponent: addonDefinitionsComponentName}}}
+	shop := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}, Spec: v1beta1.ApplicationSpec{
+		Components: []common.ApplicationComponent{{Name: "c", Type: "webservice", Traits: []common.ApplicationTrait{{Type: "gone"}}}}}}
+	pkg := &pkgaddon.InstallPackage{Meta: pkgaddon.Meta{Name: "example", Version: "2.0.0"}, AppTemplate: &v1beta1.Application{},
+		Definitions: []pkgaddon.ElementFile{{Name: "always.yaml", Data: "apiVersion: core.oam.dev/v1beta1\nkind: TraitDefinition\nmetadata:\n  name: always\n"}}}
+	cli := fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithObjects(gone, shop).Build()
+	r := &rendererImpl{clusterFn: icHub, cli: cli, fetchFn: func(context.Context, api.AddonRequest) (*pkgaddon.InstallPackage, string, error) {
+		return pkg, "fixture", nil
+	}}
+	req := api.AddonRequest{Name: "example", Version: "2.0.0", SkipVersionValidate: true}
+
+	res, err := r.RenderAddon(context.Background(), req)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"always", "gone"}, definitionNames(t, res))
+
+	require.NoError(t, cli.Delete(context.Background(), shop))
+	res, err = r.RenderAddon(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"always"}, definitionNames(t, res), "unused: collected")
+}
+
+// A dropped definition kept while in use keeps the UI schema the addon
+// Application applied for it, which the new version no longer ships, and
+// lets it go with the definition.
+func TestTheAddonComponentKeepsADroppedDefinitionsSchema(t *testing.T) {
+	appliedBy := func(component string) map[string]string {
+		return map[string]string{oam.LabelAppName: "addon-example", oam.LabelAppNamespace: oam.SystemDefinitionNamespace,
+			oam.LabelAppComponent: component}
+	}
+	gone := &v1beta1.TraitDefinition{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: oam.SystemDefinitionNamespace,
+		Labels: appliedBy(addonDefinitionsComponentName)}}
+	schema := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "trait-uischema-gone", Namespace: oam.SystemDefinitionNamespace,
+		Labels: appliedBy("addon-schemas"), ResourceVersion: "7"}, Data: map[string]string{velatypes.UISchema: `[{"jsonKey":"replicas"}]`}}
+	someoneElses := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "component-uischema-gone", Namespace: oam.SystemDefinitionNamespace}}
+	shop := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}, Spec: v1beta1.ApplicationSpec{
+		Components: []common.ApplicationComponent{{Name: "c", Type: "webservice", Traits: []common.ApplicationTrait{{Type: "gone"}}}}}}
+	pkg := &pkgaddon.InstallPackage{Meta: pkgaddon.Meta{Name: "example", Version: "2.0.0"}, AppTemplate: &v1beta1.Application{},
+		Definitions: []pkgaddon.ElementFile{{Name: "always.yaml", Data: "apiVersion: core.oam.dev/v1beta1\nkind: TraitDefinition\nmetadata:\n  name: always\n"}},
+		DefSchemas:  []pkgaddon.ElementFile{{Name: "trait-uischema-always.yaml", Data: "- jsonKey: image\n"}}}
+	render := func(objs ...client.Object) *api.AddonResult {
+		r := &rendererImpl{clusterFn: icHub, cli: fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithObjects(objs...).Build(),
+			fetchFn: func(context.Context, api.AddonRequest) (*pkgaddon.InstallPackage, string, error) {
+				return pkg, "fixture", nil
+			}}
+		res, err := r.RenderAddon(context.Background(), api.AddonRequest{Name: "example", Version: "2.0.0", SkipVersionValidate: true})
+		require.NoError(t, err)
+		return res
+	}
+
+	res := render(gone, schema, someoneElses, shop)
+	assert.ElementsMatch(t, []string{"trait-uischema-always", "trait-uischema-gone"}, icSchemaNames(res))
+	kept := componentObject(t, res, "addon-schemas", "trait-uischema-gone")
+	assert.Equal(t, "ConfigMap", kept.GetKind())
+	data, _, _ := unstructured.NestedString(kept.Object, "data", velatypes.UISchema)
+	assert.Equal(t, `[{"jsonKey":"replicas"}]`, data, "kept from the cluster")
+	assert.Empty(t, kept.GetResourceVersion(), "applied as an object, not as the stored one")
+
+	assert.Equal(t, []string{"trait-uischema-always"}, icSchemaNames(render(gone, schema, someoneElses)), "unused: collected with its definition")
+}
+
+// The addon component and pkg/addon name its definitions component alike.
+func TestDefinitionsComponentName(t *testing.T) {
+	assert.Equal(t, pkgaddon.DefinitionsComponent, addonDefinitionsComponentName)
+}
+
 func definitionObject(t *testing.T, res *api.AddonResult, name string) *unstructured.Unstructured {
+	t.Helper()
+	return componentObject(t, res, addonDefinitionsComponentName, name)
+}
+
+// componentObject is the object named name that component applies.
+func componentObject(t *testing.T, res *api.AddonResult, component, name string) *unstructured.Unstructured {
 	t.Helper()
 	for _, c := range res.Application["spec"].(map[string]interface{})["components"].([]interface{}) {
 		comp := c.(map[string]interface{})
-		if comp["name"] != "addon-definitions" {
+		if comp["name"] != component {
 			continue
 		}
 		for _, o := range comp["properties"].(map[string]interface{})["objects"].([]interface{}) {
@@ -189,7 +295,7 @@ func definitionObject(t *testing.T, res *api.AddonResult, name string) *unstruct
 			}
 		}
 	}
-	t.Fatalf("no definition %s", name)
+	t.Fatalf("no %s object %s", component, name)
 	return nil
 }
 

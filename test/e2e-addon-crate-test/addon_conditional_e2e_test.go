@@ -18,6 +18,7 @@ package addoncratetest
 
 import (
 	"context"
+	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -150,10 +152,152 @@ var _ = Describe("Conditional addons", func() {
 			Expect(out).Should(ContainSubstring("  Definitions   all apply\n"))
 		})
 
+		It("vela addon disable refuses while another addon depends on it", func() {
+			skipUnlessHostReachesCluster(addonRegistry, "vela addon disable")
+			dependent := randomName("cond-dependent")
+			stand := &v1beta1.Application{
+				ObjectMeta: metav1.ObjectMeta{Name: "addon-" + dependent, Namespace: systemNS, Labels: map[string]string{oam.LabelAddonName: dependent}},
+				Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{{
+					Name: "nothing", Type: "k8s-objects", Properties: rawExtension(map[string]interface{}{"objects": []interface{}{}}),
+				}}},
+			}
+			Expect(pkgaddon.RecordPlan(stand, &pkgaddon.Plan{
+				Addon: dependent, Version: "1.0.0", Scenarios: map[string]bool{"flux": true},
+				Dependencies: []pkgaddon.PlannedDependency{{Name: scope.Text("cond-addon"), From: pkgaddon.MetadataCUEFileName, Scenarios: []string{"flux"}}},
+			})).Should(Succeed())
+			Expect(k8sClient.Create(ctx, stand)).Should(Succeed())
+			DeferCleanup(func() {
+				deleteApp(ctx, systemNS, stand.Name)
+				waitAppGone(ctx, systemNS, stand.Name, reconcileWait)
+			})
+
+			out, err := runVela("addon", "disable", scope.Text("cond-addon"))
+			Expect(err).Should(HaveOccurred(), "output:\n%s", out)
+			Expect(out).Should(ContainSubstring(fmt.Sprintf("addon %s depends on %s (scenario flux); disable %s first, or use --force", dependent, scope.Text("cond-addon"), dependent)))
+			Expect(isNotFound(ctx, &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: addonApp, Namespace: systemNS}})).Should(BeFalse(), "a refused disable leaves the addon enabled")
+		})
+
 		It("vela addon disable removes the addon the CLI enabled", func() {
 			skipUnlessHostReachesCluster(addonRegistry, "vela addon disable")
 			runVelaSucceed("addon", "disable", scope.Text("cond-addon"))
 			waitAppGone(ctx, systemNS, addonApp, reconcileWait)
+		})
+	})
+
+	// --- Scenario 34 ---
+	// drop-suite 1.0.0 ships drop-keep and drop-gone; 2.0.0 no longer ships
+	// drop-gone. Dropped from the addon, it follows the rule for a definition
+	// a scenario leaves out: kept, deprecated, while an Application uses it.
+	Context("a definition the new version no longer ships is kept, deprecated, while in use (scenario 34)", Ordered, Label("addon-crate-scenario-34"), func() {
+		scope := scenarioScopes["34"]
+		const appName, consumer = "drop-app", "drop-consumer"
+		var addon, addonApp, gone, keep, by string
+		BeforeAll(func() {
+			addon, addonApp = scope.Text("drop-suite"), scope.Text("addon-drop-suite")
+			gone, keep = scope.Text("drop-gone"), scope.Text("drop-keep")
+			by = addon + "@2.0.0"
+			scope.prepare(ctx)
+		})
+		AfterAll(func() {
+			deleteApp(ctx, scope.Namespace, consumer)
+			waitAppGone(ctx, scope.Namespace, consumer, reconcileWait)
+			_, _ = runVela("addon", "disable", addon, "-f")
+			scope.uninstall(ctx, appName, addonApp)
+		})
+
+		createConsumer := func() {
+			app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: consumer, Namespace: scope.Namespace}}
+			app.Spec.Components = []common.ApplicationComponent{{
+				Name: consumer, Type: "k8s-objects",
+				Properties: rawExtension(map[string]interface{}{"objects": []interface{}{map[string]interface{}{
+					"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": consumer}, "data": map[string]interface{}{"k": "v"},
+				}}}),
+				Traits: []common.ApplicationTrait{{Type: keep}, {Type: gone}},
+			}}
+			Expect(k8sClient.Create(ctx, app)).Should(Succeed())
+			waitAppRunning(ctx, scope.Namespace, consumer, reconcileWait)
+		}
+		deprecated := func(g Gomega) {
+			def, err := getTraitDefinition(ctx, systemNS, gone)
+			g.Expect(err).ShouldNot(HaveOccurred())
+			g.Expect(def.Labels).Should(HaveKeyWithValue(oam.LabelDefinitionDeprecated, "true"))
+			g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationAddonDeprecatedBy, by))
+		}
+		statusRow := func() string {
+			return fmt.Sprintf("TraitDefinition %s: left out by %s, used by %s/%s", gone, by, scope.Namespace, consumer)
+		}
+
+		It("installs 1.0.0 with both traits, which a consumer uses", func() {
+			Expect(k8sClient.Create(ctx, scope.addonApplication(appName, addon, "1.0.0", nil))).Should(Succeed())
+			waitAppRunning(ctx, scope.Namespace, appName, reconcileWait)
+			waitAppRunning(ctx, systemNS, addonApp, reconcileWait)
+			for _, name := range []string{keep, gone} {
+				_, err := getTraitDefinition(ctx, systemNS, name)
+				Expect(err).ShouldNot(HaveOccurred())
+			}
+			createConsumer()
+		})
+
+		It("2.0.0 no longer ships drop-gone: the consumer keeps it, deprecated, and drop-keep is untouched", func() {
+			scope.setAddonVersion(ctx, appName, "2.0.0")
+			Eventually(func(g Gomega) {
+				g.Expect(getAppG(g, ctx, systemNS, addonApp).Labels).Should(HaveKeyWithValue(oam.LabelAddonVersion, "2.0.0"))
+			}, reconcileWait, pollInterval).Should(Succeed())
+			waitAppRunning(ctx, scope.Namespace, appName, reconcileWait)
+			Eventually(deprecated, reconcileWait, pollInterval).Should(Succeed())
+			Consistently(deprecated, shortWait, pollInterval).Should(Succeed(), "the addon Application's ResourceTracker does not collect it")
+			def, err := getTraitDefinition(ctx, systemNS, keep)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(def.Labels).ShouldNot(HaveKey(oam.LabelDefinitionDeprecated))
+
+			bumpPublishVersion(ctx, scope.Namespace, consumer, "after-2.0.0")
+			waitAppRunning(ctx, scope.Namespace, consumer, reconcileWait)
+		})
+
+		It("vela addon status lists it among the deprecated definitions, with its user", func() {
+			skipUnlessHostReachesCluster(addonRegistry, "vela addon status")
+			out := runVelaSucceed("addon", "status", addon)
+			Expect(out).Should(ContainSubstring("Deprecated definitions"))
+			Expect(out).Should(ContainSubstring(statusRow()))
+		})
+
+		It("drop-gone goes on the addon's next render once nothing uses it", func() {
+			deleteApp(ctx, scope.Namespace, consumer)
+			waitAppGone(ctx, scope.Namespace, consumer, reconcileWait)
+			// The addon component is unchanged, so its Application is revised
+			// by hand for the addon to render again.
+			bumpPublishVersion(ctx, scope.Namespace, appName, "after-drop-consumer")
+			waitGone(ctx, traitDefinitionObj(systemNS, gone), reconcileWait)
+			_, err := getTraitDefinition(ctx, systemNS, keep)
+			Expect(err).ShouldNot(HaveOccurred())
+		})
+
+		It("vela addon upgrade keeps it deprecated too, and prints it", func() {
+			skipUnlessHostReachesCluster(addonRegistry, "vela addon enable")
+			scope.uninstall(ctx, appName, addonApp)
+			runVelaSucceed("addon", "enable", addonRegistryName+"/"+addon, "--version", "1.0.0", "-y")
+			waitAppRunning(ctx, systemNS, addonApp, reconcileWait)
+			createConsumer()
+
+			out := runVelaSucceed("addon", "upgrade", addonRegistryName+"/"+addon, "--version", "2.0.0")
+			Expect(out).Should(ContainSubstring("Deprecated definitions"))
+			Expect(out).Should(ContainSubstring(statusRow()))
+			Eventually(deprecated, shortWait, pollInterval).Should(Succeed())
+			Expect(mustGetApp(ctx, systemNS, addonApp).Labels).Should(HaveKeyWithValue(oam.LabelAddonVersion, "2.0.0"))
+		})
+
+		It("vela addon disable refuses while an Application uses drop-gone alone", func() {
+			skipUnlessHostReachesCluster(addonRegistry, "vela addon disable")
+			updateApp(ctx, scope.Namespace, consumer, func(app *v1beta1.Application) {
+				app.Spec.Components[0].Traits = []common.ApplicationTrait{{Type: gone}}
+			})
+			waitAppRunning(ctx, scope.Namespace, consumer, reconcileWait)
+
+			out, err := runVela("addon", "disable", addon)
+			Expect(err).Should(HaveOccurred(), "output:\n%s", out)
+			Expect(out).Should(ContainSubstring(fmt.Sprintf("this addon is being used by: %s/%s applications", scope.Namespace, consumer)))
+			Expect(isNotFound(ctx, &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: addonApp, Namespace: systemNS}})).Should(BeFalse(), "a refused disable leaves the addon enabled")
+			Eventually(deprecated, shortWait, pollInterval).Should(Succeed())
 		})
 	})
 })

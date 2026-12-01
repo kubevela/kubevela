@@ -297,7 +297,7 @@ func TestICKeptDefinitionKeepsItsSchema(t *testing.T) {
 
 func TestICKeptSchemasRefusesASchemaThatDoesNotRender(t *testing.T) {
 	pkg := &pkgaddon.InstallPackage{DefSchemas: []pkgaddon.ElementFile{{Name: "component-uischema-issuer.yaml", Data: "key: [\n"}}}
-	_, err := keptSchemas(pkg, nil, nil)
+	_, err := (&rendererImpl{}).keptSchemas(context.Background(), pkg, nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "render uiSchema file component-uischema-issuer.yaml")
 }

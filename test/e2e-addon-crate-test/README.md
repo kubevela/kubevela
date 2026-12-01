@@ -101,7 +101,11 @@ definition, and replaces it with a registry deploy of the same crate.
 Scenario 33 passes an imported crate parameters from `metadata.cue`, which
 `vela addon plan` and `vela addon enable --dry-run` check by fetching the
 crate, and upgrades it to a version that drops a line an Application uses,
-which stays with its auxiliary object until nothing uses it. This leaves 160
+which stays with its auxiliary object until nothing uses it. Scenario 34
+upgrades an addon to a version that no longer ships a trait an Application
+uses, through the addon component and `vela addon upgrade`: the trait stays,
+deprecated, and the addon component collects it on its next render once
+nothing uses it. This leaves 166
 specs in parallel-capable scenarios
 and 13 serial specs. The same observation windows and parameter/version/line
 contracts are retained.

@@ -112,6 +112,23 @@ func TestICStatusListsDeprecatedDefinitions(t *testing.T) {
 	assert.Contains(t, out, "ComponentDefinition old-bucket: left out by crossplane@2.0.0, used by team-a/shop")
 }
 
+// What vela addon upgrade prints after an upgrade lists the definitions the
+// addon keeps deprecated, or why it cannot.
+func TestICDeprecatedDefinitionsReport(t *testing.T) {
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(icEnabledAddon("crossplane")...).Build()
+	out, err := deprecatedDefinitionsReport(context.Background(), cli, "crossplane")
+	require.NoError(t, err)
+	assert.Contains(t, out, "ComponentDefinition old-bucket: left out by crossplane@2.0.0, used by team-a/shop")
+
+	failing := fake.NewClientBuilder().WithScheme(common.Scheme).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return errors.New("boom")
+		},
+	}).Build()
+	_, err = deprecatedDefinitionsReport(context.Background(), failing, "crossplane")
+	require.ErrorContains(t, err, "boom")
+}
+
 func TestICStatusReportsDefinitionsItCannotRead(t *testing.T) {
 	boom := errors.New("boom")
 	c := icStatusArgs(interceptor.Funcs{List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
