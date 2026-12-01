@@ -104,10 +104,14 @@ func sourceFetcher(defaultRegistry string, fetch func(ctx context.Context, regis
 }
 
 // RenderCrate fetches the named crate and the modules its lines name, and
-// renders its owned Application.
+// renders its owned Application. vela-core builds no Go: a DefKit crate
+// installs the definitions the vela CLI compiled into it.
 func (r *rendererImpl) RenderCrate(ctx context.Context, req api.CrateRequest) (*api.CrateResult, error) {
 	parsed, err := r.fetch(ctx, req.Registry, req.Crate, req.Version)
 	if err != nil {
+		return nil, err
+	}
+	if parsed, err = crate.ResolveDefKit(ctx, parsed, nil); err != nil {
 		return nil, err
 	}
 	if parsed, err = crate.ResolveSources(ctx, parsed, r.modules(req.Registry)); err != nil {

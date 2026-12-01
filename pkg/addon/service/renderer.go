@@ -692,7 +692,9 @@ func (r *rendererImpl) renderPackage(ctx context.Context, req api.AddonRequest, 
 	// so req.Namespace -- the addon's own installing namespace -- is already
 	// in hand and can be passed straight through with no annotation needed.
 	inlineCrateComps, err := pkgaddon.RenderInlineCrateComponents(installPkg, existingForInline, dependsOn, req.Namespace, req.Placement, r.crateDecider(ctx, req.Namespace, installPkg.Plan), installed,
-		pkgaddon.NewCrateResolver(ctx, crateservice.ModuleFetcher(crate.NewStore(r.client()), "")))
+		// vela-core builds no Go: an inline DefKit crate installs what the
+		// vela CLI compiled into it when the addon was packaged.
+		pkgaddon.NewCrateResolver(ctx, crateservice.ModuleFetcher(crate.NewStore(r.client()), ""), nil))
 	if err != nil {
 		return nil, fmt.Errorf("render inline crate components for addon %q: %w", req.Name, err)
 	}

@@ -24,12 +24,14 @@ import (
 	"strings"
 
 	"github.com/oam-dev/kubevela/pkg/crate"
+	"github.com/oam-dev/kubevela/pkg/crate/defkitcrate"
 )
 
 // LintAddonDir lints the addon in dir, as packaging and pushing it do: a
-// warning is written to out, and any error finding refuses the addon. The
-// modules its crate lines and module imports name are fetched through
-// modules; nil fetches none, so an addon naming one is refused, naming it.
+// warning is written to out, and any error finding refuses the addon. An
+// inline DefKit crate is compiled on this machine. The modules its crate
+// lines and module imports name are fetched through modules; nil fetches
+// none, so an addon naming one is refused, naming it.
 func LintAddonDir(ctx context.Context, dir string, out io.Writer, modules crate.ModuleFetcher) error {
 	pkg, err := LoadLocalInstallPackage(filepath.Base(dir), dir)
 	if err != nil {
@@ -60,11 +62,12 @@ func LintAddonDir(ctx context.Context, dir string, out io.Writer, modules crate.
 	return nil
 }
 
-// resolveAddonSources fetches the modules pkg's inline crates and module
-// imports name, so its lint sees each line's definitions.
+// resolveAddonSources compiles pkg's inline DefKit crates and fetches the
+// modules its inline crates and module imports name, so its lint sees each
+// line's definitions.
 func resolveAddonSources(ctx context.Context, pkg *InstallPackage, modules crate.ModuleFetcher) error {
 	for i, c := range pkg.InlineCrates {
-		resolved, err := crate.ResolveSources(ctx, c, modules)
+		resolved, err := NewCrateResolver(ctx, modules, defkitcrate.Local())(c)
 		if err != nil {
 			return err
 		}

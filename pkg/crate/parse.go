@@ -83,6 +83,11 @@ func ParseCrate(fsys fs.FS) (*Crate, error) {
 		return nil, fmt.Errorf("parse crate: %w", err)
 	}
 
+	typ, err := readCrateType(fsys, "_crate.cue")
+	if err != nil {
+		return nil, fmt.Errorf("parse crate: %w", err)
+	}
+
 	var warnings []string
 	auxiliary, err := readAuxiliaryDir(fsys, "auxiliary", &warnings)
 	if err != nil {
@@ -99,7 +104,13 @@ func ParseCrate(fsys fs.FS) (*Crate, error) {
 		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "v") {
 			continue
 		}
-		line, err := parseLine(fsys, entry.Name(), scope, &warnings)
+		goPackage := false
+		if typ == TypeDefKit {
+			if goPackage, err = holdsGo(fsys, entry.Name()); err != nil {
+				return nil, fmt.Errorf("parse line %s: %w", entry.Name(), err)
+			}
+		}
+		line, err := parseLine(fsys, entry.Name(), scope, &warnings, goPackage)
 		if err != nil {
 			return nil, fmt.Errorf("parse line %s: %w", entry.Name(), err)
 		}
@@ -113,8 +124,15 @@ func ParseCrate(fsys fs.FS) (*Crate, error) {
 		return nil, fmt.Errorf("parse crate: %w", err)
 	}
 
+	var defkit *DefKitSource
+	if typ == TypeDefKit {
+		if defkit, err = readDefKitSource(fsys); err != nil {
+			return nil, fmt.Errorf("parse crate: %w", err)
+		}
+	}
+
 	return &Crate{
-		Name: name, Version: version, Placement: place, Warnings: warnings, Auxiliary: auxiliary, Lines: lines,
+		Name: name, Version: version, Type: typ, DefKit: defkit, Placement: place, Warnings: warnings, Auxiliary: auxiliary, Lines: lines,
 		Parameters: params, Condition: crateCond, Disabled: !crateEnabled, Requirements: reqs,
 	}, nil
 }
@@ -128,7 +146,9 @@ func ParseCrateDir(dir string) (*Crate, error) {
 
 // parseLine reads one v<N> line directory from fsys: its apiVersion,
 // Composition, and every file under definitions/ in sorted filename order.
-func parseLine(fsys fs.FS, dir string, scope condition.Scope, warnings *[]string) (*Line, error) {
+// A goPackage line is a defkit package whose definitions compile later, so
+// it may ship no files of its own.
+func parseLine(fsys fs.FS, dir string, scope condition.Scope, warnings *[]string, goPackage bool) (*Line, error) {
 	versionPath := path.Join(dir, "_version.cue")
 	apiVersion, err := readCUEStringField(fsys, versionPath, "apiVersion")
 	if err != nil {
@@ -163,10 +183,11 @@ func parseLine(fsys fs.FS, dir string, scope condition.Scope, warnings *[]string
 		return nil, err
 	}
 
-	// A line that names a module may ship no files of its own.
+	// A line that names a module or compiles from Go may ship no files of
+	// its own.
 	defsDir := path.Join(dir, "definitions")
 	entries, err := fs.ReadDir(fsys, defsDir)
-	if err != nil && (source == nil || !errors.Is(err, fs.ErrNotExist)) {
+	if err != nil && ((source == nil && !goPackage) || !errors.Is(err, fs.ErrNotExist)) {
 		return nil, fmt.Errorf("read definitions dir: %w", err)
 	}
 	names := make([]string, 0, len(entries))
@@ -176,7 +197,7 @@ func parseLine(fsys fs.FS, dir string, scope condition.Scope, warnings *[]string
 		}
 	}
 	sort.Strings(names)
-	if source == nil {
+	if source == nil && !goPackage {
 		if err := validateDefinitionsNotEmpty(names, defsDir); err != nil {
 			return nil, err
 		}
@@ -191,7 +212,11 @@ func parseLine(fsys fs.FS, dir string, scope condition.Scope, warnings *[]string
 		defs = append(defs, rendered)
 	}
 
-	return &Line{APIVersion: apiVersion, Enabled: enabled, Condition: cond, Placement: place, Requirements: reqs, Auxiliary: auxiliary, Definitions: defs, Source: source}, nil
+	line := &Line{APIVersion: apiVersion, Enabled: enabled, Condition: cond, Placement: place, Requirements: reqs, Auxiliary: auxiliary, Definitions: defs, Source: source}
+	if goPackage {
+		line.GoPackage = dir
+	}
+	return line, nil
 }
 
 // readDefinitionFile reads and renders one definition file of a line or a
@@ -202,6 +227,13 @@ func readDefinitionFile(fsys fs.FS, defPath string, warnings *[]string) (map[str
 	if err != nil {
 		return nil, fmt.Errorf("read definition %s: %w", name, err)
 	}
+	return checkDefinitionFile(defPath, data, warnings)
+}
+
+// checkDefinitionFile renders the definition file at defPath, holding data,
+// checking what a crate stamps on it is not already set.
+func checkDefinitionFile(defPath string, data []byte, warnings *[]string) (map[string]interface{}, error) {
+	name := path.Base(defPath)
 	rendered, err := renderDefinition(name, data)
 	if err != nil {
 		return nil, fmt.Errorf("render definition %s: %w", name, err)

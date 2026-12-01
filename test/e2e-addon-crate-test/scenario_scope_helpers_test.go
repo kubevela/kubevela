@@ -50,7 +50,7 @@ type scenarioScope struct {
 // IDs ending in "i" run a scenario against a crate bundled inline in the
 // addon instead of one imported from the crate registry.
 var scenarioIDs = []string{
-	"01", "02", "03", "04", "05", "08", "09", "10", "11", "12", "13", "14", "15", "16", "18", "23", "24", "25", "26",
+	"01", "02", "03", "04", "05", "08", "09", "10", "11", "12", "13", "14", "15", "16", "18", "23", "24", "25", "26", "30",
 	"02i", "03i", "04i", "07i", "10i", "11i", "12i", "13i", "14i", "16i", "19", "20", "21", "22",
 }
 var scenarioScopes = func() map[string]*scenarioScope {
@@ -63,11 +63,11 @@ var scenarioScopes = func() map[string]*scenarioScope {
 
 // Names are matched as prefixes in list order, so an inline name must come
 // before the external name it starts with.
-var fixtureCrates = []string{"widget-kit-inline", "gadget-kit-inline", "inline-kit", "widget-kit", "gadget-kit", "probe-kit", "ghost-kit", "placed-kit", "flow-kit", "mod-kit", "mod-import", "mod-defs"}
+var fixtureCrates = []string{"widget-kit-inline", "gadget-kit-inline", "inline-kit", "widget-kit", "gadget-kit", "probe-kit", "ghost-kit", "placed-kit", "flow-kit", "mod-kit", "mod-import", "mod-defs", "dk-kit", "dk-inline"}
 var fixtureAddons = []string{
 	"widget-platform-inline", "kit-suite-inline", "broken-imports-inline", "inline-mixed",
 	"widget-platform", "widget-latest", "kit-suite", "import-options", "cache-probe", "broken-imports", "ghost-addon",
-	"placement-import", "placement-plain", "placement-inline", "cond-addon", "flow-suite", "mod-suite", "range-suite",
+	"placement-import", "placement-plain", "placement-inline", "cond-addon", "flow-suite", "mod-suite", "range-suite", "dk-suite",
 }
 var fixtureExports = []string{"widget", "gadget", "probe", "labeler", "note", "gauge", "platform-owner", "platform-owner-inline",
 	"cond-base", "cond-extra", "cond-thing", "cond-note", "flow-config", "flow-tag", "flow-note"}

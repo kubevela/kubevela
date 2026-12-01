@@ -38,6 +38,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/crate"
+	"github.com/oam-dev/kubevela/pkg/crate/defkitcrate"
 	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	craterender "github.com/oam-dev/kubevela/pkg/crate/service"
 	"github.com/oam-dev/kubevela/pkg/definition"
@@ -52,10 +53,17 @@ const CrateFileName = "_crate.cue"
 // to load, naming the module.
 var Modules crate.ModuleFetcher
 
-// parseCrate parses the crate in dir with the modules its lines name.
+// DefKit compiles a DefKit crate's Go lines, on this machine.
+var DefKit = defkitcrate.Local()
+
+// parseCrate parses the crate in dir, its Go lines compiled and with the
+// modules its lines name.
 func parseCrate(dir string) (*crate.Crate, error) {
 	parsed, err := crate.ParseCrateDir(dir)
 	if err != nil {
+		return nil, err
+	}
+	if parsed, err = crate.ResolveDefKit(context.Background(), parsed, DefKit); err != nil {
 		return nil, err
 	}
 	return crate.ResolveSources(context.Background(), parsed, Modules)
@@ -418,6 +426,9 @@ func InstalledCrateDefinition(file, kind, name string) (obj map[string]any, ok b
 	}
 	parsed, err := crate.ParseCrateDir(dir)
 	if err != nil {
+		return nil, false, fmt.Errorf("crate %s: %w", dir, err)
+	}
+	if parsed, err = crate.ResolveDefKit(context.Background(), parsed, DefKit); err != nil {
 		return nil, false, fmt.Errorf("crate %s: %w", dir, err)
 	}
 	installed, err := installedDefinitions(parsed)

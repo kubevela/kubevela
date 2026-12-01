@@ -25,7 +25,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/chart/loader"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -318,4 +320,39 @@ func TestCratePublishCommandRejectsRegistryFlagWithPositionalRef(t *testing.T) {
 
 	err := cmd.Execute()
 	require.ErrorContains(t, err, "cannot be combined")
+}
+
+// TestCratePublishCompilesADefKitCrate compiles a defkit Go module, so it
+// needs the Go toolchain and this checkout's module.
+func TestCratePublishCompilesADefKitCrate(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles a defkit Go module")
+	}
+	dir := filepath.Join(t.TempDir(), "kit")
+	for rel, content := range map[string]string{
+		"_crate.cue":      "crate: \"kit\"\nversion: \"1.0.0\"\ntype: \"defkit\"\n",
+		"go.mod":          "module example.com/kitcrate\n\ngo 1.27\n",
+		"v1/_version.cue": "apiVersion: \"v1\"\n",
+		"v1/web.go":       "package v1\n\nimport \"github.com/oam-dev/kubevela/pkg/definition/defkit\"\n\n// Web is the web component.\nfunc Web() *defkit.ComponentDefinition {\n\treturn defkit.NewComponent(\"web\").Description(\"web\")\n}\n",
+	} {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o750))
+		require.NoError(t, os.WriteFile(full, []byte(content), 0o600))
+	}
+	rec := &recordedPush{}
+	o := &cratePublishOptions{dir: dir, ociRef: "oci://registry.example.com/crates", push: rec.push, force: true}
+	var out bytes.Buffer
+	require.NoError(t, o.run(context.Background(), nil, &out))
+	assert.Contains(t, out.String(), "Compiled 1 DefKit definitions: v1/definitions/web.cue")
+
+	files, err := loader.LoadArchiveFiles(bytes.NewReader(rec.archive))
+	require.NoError(t, err)
+	var names []string
+	for _, f := range files {
+		names = append(names, f.Name)
+	}
+	require.ElementsMatch(t, []string{"Chart.yaml", "_crate.cue", "v1/_version.cue", "v1/definitions/web.cue"}, names,
+		"an ordinary CUE crate, without its Go")
+	_, err = os.Stat(filepath.Join(dir, "v1", "definitions"))
+	assert.True(t, os.IsNotExist(err), "the source is left as it is")
 }

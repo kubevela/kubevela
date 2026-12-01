@@ -200,7 +200,7 @@ func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []com
 		return nil, nil
 	}
 	if resolve == nil {
-		resolve = NewCrateResolver(context.Background(), nil)
+		resolve = NewCrateResolver(context.Background(), nil, nil)
 	}
 	declaredBy := crateDeclaredBy(existingComponents, addon.Imports, addon.InlineCrates)
 	if err := checkCrateNameCollisions(declaredBy); err != nil {
@@ -248,16 +248,22 @@ func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []com
 	return comps, nil
 }
 
-// CrateResolver fetches the modules a crate's lines name, returning the crate
-// with their definitions as the lines'.
+// CrateResolver compiles a DefKit crate's Go lines and fetches the modules a
+// crate's lines name, returning the crate with their definitions as the
+// lines'.
 type CrateResolver func(*crate.Crate) (*crate.Crate, error)
 
-// NewCrateResolver resolves a crate's line sources through fetch. A nil fetch
-// leaves a crate without sources as it is and fails one with any, naming the
-// module.
-func NewCrateResolver(ctx context.Context, fetch crate.ModuleFetcher) CrateResolver {
+// NewCrateResolver compiles a DefKit crate through compile and resolves a
+// crate's line sources through fetch. A nil fetch leaves a crate without
+// sources as it is and fails one with any, naming the module; a nil compile
+// does the same for a DefKit crate.
+func NewCrateResolver(ctx context.Context, fetch crate.ModuleFetcher, compile crate.DefKitCompiler) CrateResolver {
 	return func(c *crate.Crate) (*crate.Crate, error) {
-		return crate.ResolveSources(ctx, c, fetch)
+		compiled, err := crate.ResolveDefKit(ctx, c, compile)
+		if err != nil {
+			return nil, err
+		}
+		return crate.ResolveSources(ctx, compiled, fetch)
 	}
 }
 

@@ -312,3 +312,29 @@ func TestScopedModuleLinesNameTheScopedModule(t *testing.T) {
 		t.Errorf("module.yaml does not name %s:\n%s", module, data)
 	}
 }
+
+// Scenario 30's DefKit crates keep their Go source and type through the
+// scope, under the scoped crate names.
+func TestScopedDefKitCratesKeepTheirGo(t *testing.T) {
+	s := newScenarioScope("abcdef0123456789", "30", t.TempDir())
+	if err := s.Materialize(testdataPath()); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := pkgcrate.ParseCrateDir(s.Path("crates", "dk-kit-1.0.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Name != s.Text("dk-kit") || parsed.Type != pkgcrate.TypeDefKit || parsed.Lines["v1"].GoPackage != "v1" {
+		t.Errorf("dk-kit = %s %s, line v1 Go package %q; want the scoped DefKit crate with a Go line", parsed.Name, parsed.Type, parsed.Lines["v1"].GoPackage)
+	}
+	pkg, err := pkgaddon.LoadLocalInstallPackage("dk-suite", s.Path("addons", "dk-suite-1.0.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pkg.InlineCrates) != 1 || pkg.InlineCrates[0].Name != s.Text("dk-inline") || pkg.InlineCrates[0].Type != pkgcrate.TypeDefKit {
+		t.Errorf("dk-suite inline crates = %+v, want the scoped DefKit crate dk-inline", pkg.InlineCrates)
+	}
+	if len(pkg.Imports) != 1 || pkg.Imports[0].Crate != s.Text("dk-kit") {
+		t.Errorf("dk-suite imports = %+v, want %s", pkg.Imports, s.Text("dk-kit"))
+	}
+}

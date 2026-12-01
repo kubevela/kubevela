@@ -21,12 +21,14 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	pkgcrate "github.com/oam-dev/kubevela/pkg/crate"
+	"github.com/oam-dev/kubevela/pkg/crate/defkitcrate"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	cmdutil "github.com/oam-dev/kubevela/pkg/utils/util"
 )
@@ -77,7 +79,7 @@ func NewCratePublishCommand(c common.Args, ioStreams cmdutil.IOStreams) *cobra.C
 	cmd := &cobra.Command{
 		Use:   "publish <dir> [oci-ref]",
 		Short: "Publish a crate to an OCI or ECR registry.",
-		Long:  "Validate a crate source tree and publish it as an OCI artifact tagged from its own version. A published version is immutable: change the crate, bump version in _crate.cue, publish again. Test files (*_test.cue, and the crate's top-level tests/ folder) stay with the source.",
+		Long:  "Validate a crate source tree and publish it as an OCI artifact tagged from its own version. A published version is immutable: change the crate, bump version in _crate.cue, publish again. Test files (*_test.cue, and the crate's top-level tests/ folder) stay with the source. A DefKit crate (type: \"defkit\" in _crate.cue) has each line's Go compiled to CUE on this machine and is published as an ordinary CUE crate, without its Go.",
 		Example: `  Publish to the configured default registry:
 	vela crate publish ./crates/s3
 
@@ -165,7 +167,16 @@ func (o *cratePublishOptions) run(ctx context.Context, cli client.Client, out io
 		return fmt.Errorf("--%s cannot be combined with a positional OCI reference; pass one or the other", cratePublishRegistryFlag)
 	}
 
-	artifact, err := pkgcrate.PackageCrate(o.dir, o.version)
+	// vela-core builds no Go, so a DefKit crate is compiled here.
+	dir, compiled, cleanup, err := defkitcrate.BuildTemp(ctx, o.dir)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	if len(compiled) > 0 {
+		fmt.Fprintf(out, "Compiled %d DefKit definitions: %s\n", len(compiled), strings.Join(compiled, ", "))
+	}
+	artifact, err := pkgcrate.PackageCrate(dir, o.version)
 	if err != nil {
 		return err
 	}

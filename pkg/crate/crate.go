@@ -58,6 +58,10 @@ type Line struct {
 	// Source is the published definition module v<N>/_version.cue's source
 	// names, nil when the line ships its definitions as files only.
 	Source *Source
+	// GoPackage is the line's directory when it is a defkit Go package, in a
+	// DefKit crate. Its definitions come from compiling it (ResolveDefKit),
+	// after the line's own definitions/ files.
+	GoPackage string
 }
 
 // Source names a published package in a configured registry: a definition
@@ -87,6 +91,11 @@ type Crate struct {
 	// Version is the crate's own semver, read from _crate.cue's top-level
 	// version field. It is the tag vela crate publish uses for the artifact.
 	Version string
+	// Type is _crate.cue's type, TypeCUE when it sets none.
+	Type string
+	// DefKit is a DefKit crate's source, what compiling its Go lines reads.
+	// Nil for a CUE crate.
+	DefKit *DefKitSource
 	// Placement is the crate default read from the placement field in
 	// _crate.cue. The value is hub or runtime. Empty means the crate sets
 	// no default. A line default wins over it, and an object annotation

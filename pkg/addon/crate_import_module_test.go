@@ -106,7 +106,7 @@ func fetchMicroservice(asked *[]crate.Source) crate.ModuleFetcher {
 func TestRenderInlineCrateComponentsInstallsAModuleImport(t *testing.T) {
 	var asked []crate.Source
 	comps, err := RenderInlineCrateComponents(moduleImportPackage(t), nil, []string{"platform-resources"}, "", nil, nil, nil,
-		NewCrateResolver(context.Background(), fetchMicroservice(&asked)))
+		NewCrateResolver(context.Background(), fetchMicroservice(&asked), nil))
 	require.NoError(t, err)
 	require.Len(t, comps, 1)
 	assert.Equal(t, "crate-microservice", comps[0].Name)
@@ -171,7 +171,7 @@ func TestRenderInlineCrateComponentsFetchesAnInlineLineModule(t *testing.T) {
 			"v2": {APIVersion: "v2", Enabled: true, Source: &crate.Source{Name: "kit-defs", Version: "2.3.0"}},
 		},
 	}}}
-	comps, err := RenderInlineCrateComponents(pkg, nil, nil, "", nil, nil, nil, NewCrateResolver(context.Background(), fetchMicroservice(&asked)))
+	comps, err := RenderInlineCrateComponents(pkg, nil, nil, "", nil, nil, nil, NewCrateResolver(context.Background(), fetchMicroservice(&asked), nil))
 	require.NoError(t, err)
 	require.Len(t, comps, 1)
 	assert.Equal(t, []crate.Source{{Name: "kit-defs", Version: "2.3.0"}}, asked)

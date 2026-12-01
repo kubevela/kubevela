@@ -39,6 +39,8 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	velatypes "github.com/oam-dev/kubevela/apis/types"
 	velacache "github.com/oam-dev/kubevela/pkg/cache"
+	pkgcrate "github.com/oam-dev/kubevela/pkg/crate"
+	"github.com/oam-dev/kubevela/pkg/crate/defkitcrate"
 	"github.com/oam-dev/kubevela/pkg/definition"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
@@ -447,8 +449,9 @@ func MakeChartCompatible(addonDir string, overwrite bool) error {
 
 // addonChart loads an addon as a Helm chart without writing to it: a packaged
 // chart is loaded as it is, and a directory is loaded from a copy without its
-// tests, with a Chart.yaml generated from its metadata.yaml unless
-// keepChartMetadata is set and it already has a valid one.
+// tests, each inline DefKit crate compiled to CUE, with a Chart.yaml generated
+// from its metadata.yaml unless keepChartMetadata is set and it already has a
+// valid one.
 func addonChart(name string, keepChartMetadata bool) (*chart.Chart, error) {
 	if info, err := os.Stat(name); err != nil || !info.IsDir() {
 		return loader.Load(name)
@@ -474,12 +477,58 @@ func addonChart(name string, keepChartMetadata bool) (*chart.Chart, error) {
 	if err := copyAddonTree(name, dir); err != nil {
 		return nil, fmt.Errorf("copy the addon in %s: %w", name, err)
 	}
+	if err := compileInlineDefKitCrates(context.Background(), name, dir); err != nil {
+		return nil, fmt.Errorf("addon %s: %w", name, err)
+	}
 	if chartMeta != nil {
 		if err := chartutil.SaveChartfile(filepath.Join(dir, chartutil.ChartfileName), chartMeta); err != nil {
 			return nil, err
 		}
 	}
 	return loader.LoadDir(dir)
+}
+
+// compileInlineDefKitCrates replaces each inline DefKit crate of the addon
+// copied from src to dst with its compiled CUE crate, since vela-core builds
+// no Go.
+func compileInlineDefKitCrates(ctx context.Context, src, dst string) error {
+	entries, err := os.ReadDir(filepath.Join(src, CratesDirName))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		crateDir := filepath.Join(src, CratesDirName, e.Name())
+		if !e.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(crateDir, "_crate.cue")); err != nil {
+			continue
+		}
+		h, err := pkgcrate.ReadHeader(os.DirFS(crateDir))
+		if err != nil {
+			return fmt.Errorf("inline crate %s: %w", e.Name(), err)
+		}
+		if h.Type != pkgcrate.TypeDefKit {
+			continue
+		}
+		built, _, cleanup, err := defkitcrate.BuildTemp(ctx, crateDir)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, CratesDirName, e.Name())
+		err = os.RemoveAll(target)
+		if err == nil {
+			err = copyAddonTree(built, target)
+		}
+		cleanup()
+		if err != nil {
+			return fmt.Errorf("inline crate %s: %w", e.Name(), err)
+		}
+	}
+	return nil
 }
 
 // copyAddonTree copies the addon at src into dst, leaving out the tests of
