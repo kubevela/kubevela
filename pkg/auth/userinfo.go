@@ -105,9 +105,9 @@ func SetUserInfoInAnnotation(obj *metav1.ObjectMeta, userInfo authv1.UserInfo) {
 }
 
 // RecordedUser is the author obj records, as a SubjectAccessReview asks about them: its username
-// and groups. ok is true only when the mutating webhook stamps that identity from the request,
-// with AuthenticateApplication on and the username stamped (authentication.withUser), and a
-// username is recorded; otherwise the annotations are the author's own claim, or say nothing.
+// and groups. ok is true when AuthenticateApplication is on, the username is stamped
+// (authentication.withUser) and obj records one. The mutating webhook then stamps it from the
+// request for every writer but KubeVela's own, whose Applications keep the annotations it wrote.
 func RecordedUser(obj *metav1.ObjectMeta) (authv1.UserInfo, bool) {
 	if !utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) || !AuthenticationWithUser ||
 		obj.GetAnnotations()[oam.AnnotationApplicationUsername] == "" {
