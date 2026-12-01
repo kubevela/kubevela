@@ -52,11 +52,11 @@ const (
 )
 
 // crateApplication builds a type: crate Application. place is the
-// placement property; nil leaves it off.
+// runtimeClusters property; nil leaves it off.
 func crateApplication(name, namespace, crate, registry, version string, place map[string]any) *v1beta1.Application {
 	props := map[string]any{"crate": crate, "registry": registry, "version": version}
 	if place != nil {
-		props["placement"] = place
+		props["runtimeClusters"] = place
 	}
 	raw, err := json.Marshal(props)
 	Expect(err).NotTo(HaveOccurred())
@@ -132,7 +132,7 @@ var _ = Describe("Crate placement inputs", Serial, func() {
 		Entry("allow-empty alone", []string{"--allow-empty"},
 			"--allow-empty needs --clusters or --cluster-selector"),
 		Entry("a blank cluster name", []string{"--clusters", pkgmulticluster.Local + ","},
-			"placement clusters must not contain an empty name"),
+			"runtimeClusters must not list an empty cluster name"),
 	)
 
 	// The crate provider checks placement before its validation-only return,
@@ -148,11 +148,11 @@ var _ = Describe("Crate placement inputs", Serial, func() {
 			Expect(err.Error()).To(ContainSubstring(want))
 		},
 		Entry("clusters and a selector", map[string]any{"clusters": []string{"spoke"}, "clusterLabelSelector": map[string]string{"tier": "runtime"}},
-			"placement must set clusters or clusterLabelSelector, not both"),
+			"runtimeClusters must set clusters or clusterLabelSelector, not both"),
 		Entry("an empty placement", map[string]any{},
-			"placement must set clusters or clusterLabelSelector"),
+			"runtimeClusters must set clusters or clusterLabelSelector"),
 		Entry("an empty cluster list", map[string]any{"clusters": []string{}},
-			"placement clusters must name at least one cluster"),
+			"runtimeClusters must list at least one cluster in clusters"),
 	)
 
 	Context("with the fixtures published", Ordered, func() {
@@ -211,10 +211,10 @@ var _ = Describe("Crate placement inputs", Serial, func() {
 		}
 		runtimeCMs := []string{placementCMDefaults, placementCMKeepRuntime, placementCMV1Line}
 
-		It("prints the placement property on deploy --dry-run", func() {
+		It("prints the runtimeClusters property on deploy --dry-run", func() {
 			out := runVelaCommandSucceed(repoRoot, "crate", "deploy", placementCrateName, "--registry", registryName,
 				"--version", placementCrateVersion, "--clusters", "spoke-a,spoke-b", "--dry-run")
-			Expect(out).To(ContainSubstring("placement:"))
+			Expect(out).To(ContainSubstring("runtimeClusters:"))
 			Expect(out).To(ContainSubstring("- spoke-a"))
 			Expect(out).To(ContainSubstring("- spoke-b"))
 
@@ -226,7 +226,7 @@ var _ = Describe("Crate placement inputs", Serial, func() {
 
 			out = runVelaCommandSucceed(repoRoot, "crate", "deploy", placementCrateName, "--registry", registryName,
 				"--version", placementCrateVersion, "--dry-run")
-			Expect(out).NotTo(ContainSubstring("placement:"), "no flags leaves the property off")
+			Expect(out).NotTo(ContainSubstring("runtimeClusters:"), "no flags leaves the property off")
 		})
 
 		It("reports the failed runtime step when the selector matches no cluster", func() {

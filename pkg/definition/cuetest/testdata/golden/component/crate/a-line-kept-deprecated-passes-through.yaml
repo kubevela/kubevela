@@ -4,11 +4,11 @@ calls:
     - $params:
         crate: crossplane
         deprecatedLines:
-          v1: crossplane@2.0.8
-        lines:
-          v1: true
+          v1: addon:crossplane@2.0.8
         namespace: team-a
         registry: ""
+        skipLines:
+        - v2
         version: ""
       $returns:
         application:

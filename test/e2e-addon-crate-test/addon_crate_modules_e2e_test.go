@@ -50,8 +50,8 @@ var _ = Describe("Crate lines that install a definition module", func() {
 	// mod-defs is published at 1.0.0 and 2.0.0 with vela def publish-module.
 	// mod-suite imports mod-kit, a published crate whose v1 and v2 name the
 	// two versions, and imports the two versions as lines v1 and v2 of
-	// mod-import with apiLine. vela-core fetches every module at render.
-	Context("a crate's lines from two versions of one module, imported and by apiLine (scenario 25)", Ordered, Label("addon-crate-scenario-25"), func() {
+	// mod-import under modules. vela-core fetches every module at render.
+	Context("a crate's lines from two versions of one module, imported and by modules (scenario 25)", Ordered, Label("addon-crate-scenario-25"), func() {
 		scope := scenarioScopes["25"]
 		var appName, testNS string
 		crates := map[string]string{}
@@ -86,7 +86,7 @@ var _ = Describe("Crate lines that install a definition module", func() {
 			for crate, installed := range crates {
 				app := mustGetApp(ctx, systemNS, "crate-"+installed)
 				var sources map[string]pkgcrate.Source
-				Expect(json.Unmarshal([]byte(app.Annotations[veltypes.AnnoDefinitionCrateSources]), &sources)).Should(Succeed(), crate)
+				Expect(json.Unmarshal([]byte(app.Annotations[veltypes.AnnoCrateLineSources]), &sources)).Should(Succeed(), crate)
 				Expect(sources).Should(HaveLen(2), crate)
 				for line, version := range map[string]string{"v1": "1.0.0", "v2": "2.0.0"} {
 					Expect(sources[line].Name).Should(Equal(scope.Text("mod-defs")), crate)
@@ -97,7 +97,7 @@ var _ = Describe("Crate lines that install a definition module", func() {
 				}
 			}
 			Expect(mustGetApp(ctx, systemNS, "crate-"+crates["mod-import"]).Annotations).Should(
-				HaveKeyWithValue(veltypes.AnnoDefinitionCrateVersion, "1.0.0"), "a module import's crate is at the addon's version")
+				HaveKeyWithValue(veltypes.AnnoCrateVersion, "1.0.0"), "a module import's crate is at the addon's version")
 		})
 
 		It("runs an Application using both lines, each rendering its own module version", func() {

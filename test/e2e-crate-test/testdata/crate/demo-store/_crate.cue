@@ -23,7 +23,7 @@ crate: "demo-store"
 // Must be strict semver: major.minor.patch, no leading "v", no partials like
 // "1.2". It is the tag `vela crate publish` writes the artifact under, and
 // it lands on the owned Application as the
-// "definition.oam.dev/crate-version" annotation.
+// "crates.oam.dev/version" annotation.
 //
 // A published version is immutable. To ship a change, bump this and publish
 // again. (`--version` on publish overrides the tag for a throwaway build; it

@@ -31,7 +31,7 @@ spec:
       properties:
         registry: catalog
         version: "1.1.0"
-        placement:
+        runtimeClusters:
           clusterLabelSelector:
             region: east
 ```

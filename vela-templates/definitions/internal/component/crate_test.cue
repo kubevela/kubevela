@@ -70,7 +70,38 @@ _rendered: $returns: application: {
 	expect: calls: "vela/crate": "#Render": [{$params: namespace: "team-a", ...}]
 }
 
-"placement clusters pass through to crate render": test.#ComponentRender & {
+"runtimeClusters clusters pass through to crate render": test.#ComponentRender & {
+	definition: "crate"
+	context: {
+		name:      "widget"
+		namespace: "team-a"
+	}
+	parameter: runtimeClusters: {
+		clusters: ["spoke"]
+		allowEmpty: true
+	}
+	mocks: "vela/crate": "#Render": _rendered
+	expect: calls: "vela/crate": "#Render": [{$params: runtimeClusters: {
+		clusters: ["spoke"]
+		allowEmpty: true
+	}, ...
+	}]
+}
+
+// 1.12.0-alpha.3 stored the clusters as placement, still read until v1.13:
+// the provider takes it as runtimeClusters.
+"the alpha.3 placement passes through to crate render": test.#ComponentRender & {
+	definition: "crate"
+	context: {
+		name:      "widget"
+		namespace: "team-a"
+	}
+	parameter: placement: clusterLabelSelector: tier: "runtime"
+	mocks: "vela/crate": "#Render": _rendered
+	expect: calls: "vela/crate": "#Render": [{$params: placement: clusterLabelSelector: tier: "runtime", ...}]
+}
+
+"the alpha.3 placement clusters pass through to crate render": test.#ComponentRender & {
 	definition: "crate"
 	context: {
 		name:      "widget"
@@ -88,28 +119,17 @@ _rendered: $returns: application: {
 	}]
 }
 
-"placement clusterLabelSelector passes through to crate render": test.#ComponentRender & {
-	definition: "crate"
-	context: {
-		name:      "widget"
-		namespace: "team-a"
-	}
-	parameter: placement: clusterLabelSelector: tier: "runtime"
-	mocks: "vela/crate": "#Render": _rendered
-	expect: calls: "vela/crate": "#Render": [{$params: placement: clusterLabelSelector: tier: "runtime", ...}]
-}
-
-// The crate provider rejects an empty placement and one that sets both
+// The crate provider rejects an empty runtimeClusters and one that sets both
 // fields. The template hands either one to the provider unchanged.
-"an empty placement reaches the provider unchanged": test.#ComponentRender & {
+"an empty runtimeClusters reaches the provider unchanged": test.#ComponentRender & {
 	definition: "crate"
 	context: {
 		name:      "widget"
 		namespace: "team-a"
 	}
-	parameter: placement: {}
+	parameter: runtimeClusters: {}
 	mocks: "vela/crate": "#Render": _rendered
-	expect: calls: "vela/crate": "#Render": [{$params: placement: {}, ...}]
+	expect: calls: "vela/crate": "#Render": [{$params: runtimeClusters: {}, ...}]
 }
 
 "clusters and a selector together reach the provider unchanged": test.#ComponentRender & {
@@ -118,12 +138,12 @@ _rendered: $returns: application: {
 		name:      "widget"
 		namespace: "team-a"
 	}
-	parameter: placement: {
+	parameter: runtimeClusters: {
 		clusters: ["spoke"]
 		clusterLabelSelector: tier: "runtime"
 	}
 	mocks: "vela/crate": "#Render": _rendered
-	expect: calls: "vela/crate": "#Render": [{$params: placement: {
+	expect: calls: "vela/crate": "#Render": [{$params: runtimeClusters: {
 		clusters: ["spoke"]
 		clusterLabelSelector: tier: "runtime"
 	}, ...
@@ -149,25 +169,55 @@ _rendered: $returns: application: {
 	}
 	parameter: {
 		parameters: major: 2
-		lines: v1:         false
+		skipLines: ["v1"]
 	}
 	mocks: "vela/crate": "#Render": _rendered
 	expect: calls: "vela/crate": "#Render": [{$params: {
 		parameters: major: 2
-		lines: v1:         false
+		skipLines: ["v1"]
 		...
 	}}]
 }
 
-"a line selection must be true or false": test.#ComponentRender & {
+"onlyLines passes through": test.#ComponentRender & {
 	definition: "crate"
 	context: {
 		name:      "crossplane"
 		namespace: "team-a"
 	}
-	parameter: lines: v1:           "off"
+	parameter: onlyLines: ["v2"]
 	mocks: "vela/crate": "#Render": _rendered
-	expect: error: =~"lines.v1"
+	expect: calls: "vela/crate": "#Render": [{$params: {
+		onlyLines: ["v2"]
+		...
+	}}]
+}
+
+"a line in skipLines must be a string": test.#ComponentRender & {
+	definition: "crate"
+	context: {
+		name:      "crossplane"
+		namespace: "team-a"
+	}
+	parameter: skipLines: [false]
+	mocks: "vela/crate": "#Render": _rendered
+	expect: error: =~"skipLines"
+}
+
+// The provider refuses the branch-only lines map, naming onlyLines and
+// skipLines; the template hands it over unchanged.
+"a lines map reaches the provider unchanged": test.#ComponentRender & {
+	definition: "crate"
+	context: {
+		name:      "crossplane"
+		namespace: "team-a"
+	}
+	parameter: lines: v1:           false
+	mocks: "vela/crate": "#Render": _rendered
+	expect: calls: "vela/crate": "#Render": [{$params: {
+		lines: v1: false
+		...
+	}}]
 }
 
 "a line kept deprecated passes through": test.#ComponentRender & {
@@ -177,13 +227,13 @@ _rendered: $returns: application: {
 		namespace: "team-a"
 	}
 	parameter: {
-		lines: v1:           true
-		deprecatedLines: v1: "crossplane@2.0.8"
+		skipLines: ["v2"]
+		deprecatedLines: v1: "addon:crossplane@2.0.8"
 	}
 	mocks: "vela/crate": "#Render": _rendered
 	expect: calls: "vela/crate": "#Render": [{$params: {
-		lines: v1:           true
-		deprecatedLines: v1: "crossplane@2.0.8"
+		skipLines: ["v2"]
+		deprecatedLines: v1: "addon:crossplane@2.0.8"
 		...
 	}}]
 }

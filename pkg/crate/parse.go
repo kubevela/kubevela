@@ -660,52 +660,56 @@ func topLevelField(fsys fs.FS, p, name string) (ast.Expr, error) {
 	return nil, nil
 }
 
-// readCratePlacement reads _crate.cue's optional placement field: a class
-// string, as a line's is, or a struct with an optional class and the
-// fromPolicy an inline crate names.
+// readCratePlacement reads _crate.cue's optional placement class and the
+// topology policy its optional runtimeClusters field names for an inline
+// crate.
 func readCratePlacement(fsys fs.FS, p string) (string, string, error) {
 	field, exists, err := lookupCUEField(fsys, p, "placement")
-	if err != nil || !exists {
+	if err != nil {
 		return "", "", err
 	}
-	switch field.Kind() {
-	case cue.StringKind:
-		class, err := readPlacementDefault(fsys, p)
-		return class, "", err
-	case cue.StructKind:
-	default:
-		return "", "", fmt.Errorf("field placement in %s is not a string or a struct", p)
+	if exists && field.Kind() == cue.StructKind {
+		return "", "", fmt.Errorf(`placement in %s is a class, "hub" or "runtime"; name a topology policy with runtimeClusters: fromPolicy`, p)
 	}
-	var class, fromPolicy string
+	class, err := readPlacementDefault(fsys, p)
+	if err != nil {
+		return "", "", err
+	}
+	fromPolicy, err := readRuntimeClusters(fsys, p)
+	return class, fromPolicy, err
+}
+
+// readRuntimeClusters reads the fromPolicy of _crate.cue's optional
+// runtimeClusters field, the only key it takes there: clusters are the
+// installer's to choose.
+func readRuntimeClusters(fsys fs.FS, p string) (string, error) {
+	field, exists, err := lookupCUEField(fsys, p, "runtimeClusters")
+	if err != nil || !exists {
+		return "", err
+	}
+	if field.Kind() != cue.StructKind {
+		return "", fmt.Errorf("runtimeClusters in %s is not a struct", p)
+	}
+	fromPolicy := ""
 	iter, err := field.Fields()
 	if err != nil {
-		return "", "", fmt.Errorf("%s: %w", p, err)
+		return "", fmt.Errorf("%s: %w", p, err)
 	}
 	for iter.Next() {
 		name := iter.Selector().Unquoted()
-		value, err := iter.Value().String()
-		switch name {
-		case "class":
-			if err != nil {
-				return "", "", fmt.Errorf("placement.class in %s is not a string", p)
-			}
-			if err := oam.ValidatePlacement(value); err != nil {
-				return "", "", fmt.Errorf("%s: %w", p, err)
-			}
-			class = value
-		case "fromPolicy":
-			if err != nil {
-				return "", "", fmt.Errorf("placement.fromPolicy in %s is not a string", p)
-			}
-			if value == "" {
-				return "", "", fmt.Errorf("placement.fromPolicy in %s must name a topology policy", p)
-			}
-			fromPolicy = value
-		default:
-			return "", "", fmt.Errorf("placement in %s takes class and fromPolicy only, not %q", p, name)
+		if name != "fromPolicy" {
+			return "", fmt.Errorf("runtimeClusters in %s takes fromPolicy only, not %q; the installer chooses clusters", p, name)
 		}
+		value, err := iter.Value().String()
+		if err != nil {
+			return "", fmt.Errorf("runtimeClusters.fromPolicy in %s is not a string", p)
+		}
+		if value == "" {
+			return "", fmt.Errorf("runtimeClusters.fromPolicy in %s must name a topology policy", p)
+		}
+		fromPolicy = value
 	}
-	return class, fromPolicy, nil
+	return fromPolicy, nil
 }
 
 // readPlacementDefault reads the optional placement field. A missing field

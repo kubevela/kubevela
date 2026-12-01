@@ -301,7 +301,7 @@ func TestScopedModuleLinesNameTheScopedModule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pkg.Imports) != 2 || pkg.Imports[1].Crate != s.Text("mod-import") || pkg.Imports[1].Lines["v2"].Name != module {
+	if len(pkg.Imports) != 2 || pkg.Imports[1].Crate != s.Text("mod-import") || pkg.Imports[1].Modules["v2"].Name != module {
 		t.Errorf("mod-suite imports = %+v, want mod-import's lines naming %s", pkg.Imports, module)
 	}
 	data, err := os.ReadFile(s.Path("modules", "mod-defs-2.0.0", pkgcrate.ModuleFileName))

@@ -96,20 +96,20 @@ func TestApplyUpgradeErrors(t *testing.T) {
 		cli := urClient(interceptor.Funcs{Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
 			return errURBoom
 		}})
-		err := applyUpgrade(ctx, cli, "x@2", &UpgradePlan{Prune: []DefinitionRef{{Kind: "TraitDefinition", Name: "t"}}})
+		err := applyUpgrade(ctx, cli, "addon:x@2", &UpgradePlan{Prune: []DefinitionRef{{Kind: "TraitDefinition", Name: "t"}}})
 		require.ErrorIs(t, err, errURBoom)
 		assert.Contains(t, err.Error(), "prune TraitDefinition t")
 	})
 	t.Run("prune of a definition already gone", func(t *testing.T) {
-		assert.NoError(t, applyUpgrade(ctx, urClient(interceptor.Funcs{}), "x@2", &UpgradePlan{Prune: []DefinitionRef{{Kind: "TraitDefinition", Name: "t"}}}))
+		assert.NoError(t, applyUpgrade(ctx, urClient(interceptor.Funcs{}), "addon:x@2", &UpgradePlan{Prune: []DefinitionRef{{Kind: "TraitDefinition", Name: "t"}}}))
 	})
 	t.Run("deprecate a missing definition", func(t *testing.T) {
-		err := applyUpgrade(ctx, urClient(interceptor.Funcs{}), "x@2", &UpgradePlan{Deprecate: []DeprecatedDefinition{{DefinitionRef: DefinitionRef{Kind: "ComponentDefinition", Name: "gone"}}}})
+		err := applyUpgrade(ctx, urClient(interceptor.Funcs{}), "addon:x@2", &UpgradePlan{Deprecate: []DeprecatedDefinition{{DefinitionRef: DefinitionRef{Kind: "ComponentDefinition", Name: "gone"}}}})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "read ComponentDefinition gone")
 	})
 	t.Run("restore a missing definition", func(t *testing.T) {
-		err := applyUpgrade(ctx, urClient(interceptor.Funcs{}), "x@2", &UpgradePlan{Restore: []DefinitionRef{{Kind: "ComponentDefinition", Name: "gone"}}})
+		err := applyUpgrade(ctx, urClient(interceptor.Funcs{}), "addon:x@2", &UpgradePlan{Restore: []DefinitionRef{{Kind: "ComponentDefinition", Name: "gone"}}})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "read ComponentDefinition gone")
 	})
@@ -117,7 +117,7 @@ func TestApplyUpgradeErrors(t *testing.T) {
 		cli := urClient(interceptor.Funcs{Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
 			return errURBoom
 		}}, urOwnedDef("a", nil, nil))
-		err := applyUpgrade(ctx, cli, "x@2", &UpgradePlan{Deprecate: []DeprecatedDefinition{{DefinitionRef: DefinitionRef{Kind: "ComponentDefinition", Name: "a"}}}})
+		err := applyUpgrade(ctx, cli, "addon:x@2", &UpgradePlan{Deprecate: []DeprecatedDefinition{{DefinitionRef: DefinitionRef{Kind: "ComponentDefinition", Name: "a"}}}})
 		require.ErrorIs(t, err, errURBoom)
 		assert.Contains(t, err.Error(), "mark ComponentDefinition a")
 	})
@@ -179,7 +179,7 @@ func TestDeprecatedDefinitionsOfErrors(t *testing.T) {
 	})
 	t.Run("listing applications fails", func(t *testing.T) {
 		cli := urClient(interceptor.Funcs{List: urFailApplicationList},
-			urOwnedDef("a", nil, map[string]string{oam.AnnotationAddonDeprecatedBy: "x@1"}))
+			urOwnedDef("a", nil, map[string]string{oam.AnnotationDefinitionDeprecatedBy: "addon:x@1"}))
 		_, err := DeprecatedDefinitionsOf(context.Background(), cli, "addon-x")
 		require.ErrorIs(t, err, errURBoom)
 	})
@@ -192,7 +192,7 @@ func TestDeprecatedInUse(t *testing.T) {
 	plan := &Plan{Definitions: map[string]bool{"used": false, "idle": false}}
 
 	t.Run("no plan keeps nothing", func(t *testing.T) {
-		got, err := DeprecatedInUse(ctx, urClient(interceptor.Funcs{}), "addon-x", "x@2", nil, rendered)
+		got, err := DeprecatedInUse(ctx, urClient(interceptor.Funcs{}), "addon-x", "addon:x@2", nil, rendered)
 		require.NoError(t, err)
 		assert.Nil(t, got)
 	})
@@ -200,22 +200,22 @@ func TestDeprecatedInUse(t *testing.T) {
 		cli := urClient(interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
 			return errURBoom
 		}})
-		_, err := DeprecatedInUse(ctx, cli, "addon-x", "x@2", plan, rendered)
+		_, err := DeprecatedInUse(ctx, cli, "addon-x", "addon:x@2", plan, rendered)
 		require.ErrorIs(t, err, errURBoom)
 	})
 	t.Run("only used definitions are kept, with the version that first deprecated them", func(t *testing.T) {
 		cli := urClient(interceptor.Funcs{},
-			urOwnedDef("used", nil, map[string]string{oam.AnnotationAddonDeprecatedBy: "x@1.5.0"}),
-			urOwnedDef("idle", nil, map[string]string{oam.AnnotationAddonDeprecatedBy: "x@1.5.0"}),
+			urOwnedDef("used", nil, map[string]string{oam.AnnotationDefinitionDeprecatedBy: "addon:x@1.5.0"}),
+			urOwnedDef("idle", nil, map[string]string{oam.AnnotationDefinitionDeprecatedBy: "addon:x@1.5.0"}),
 			&v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}, Spec: v1beta1.ApplicationSpec{
 				Components: []common.ApplicationComponent{{Name: "c", Type: "used"}}}},
 		)
-		got, err := DeprecatedInUse(ctx, cli, "addon-x", "x@2.0.0", plan, rendered)
+		got, err := DeprecatedInUse(ctx, cli, "addon-x", "addon:x@2.0.0", plan, rendered)
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		assert.Equal(t, "used", got[0].GetName())
 		assert.Equal(t, "true", got[0].GetLabels()[oam.LabelDefinitionDeprecated])
-		assert.Equal(t, "x@1.5.0", got[0].GetAnnotations()[oam.AnnotationAddonDeprecatedBy])
+		assert.Equal(t, "addon:x@1.5.0", got[0].GetAnnotations()[oam.AnnotationDefinitionDeprecatedBy])
 		assert.Empty(t, rendered[0].GetAnnotations(), "the rendered object is not changed")
 	})
 }

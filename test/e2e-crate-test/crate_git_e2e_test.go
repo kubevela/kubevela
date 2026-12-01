@@ -205,7 +205,7 @@ var _ = Describe("Crate from a git registry", Serial, Ordered, func() {
 
 		owned := &v1beta1.Application{}
 		Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: "crate-" + gitKitCrate, Namespace: veltypes.DefaultKubeVelaNS}, owned)).Should(Succeed())
-		annotation := owned.Annotations[veltypes.AnnoDefinitionCrateSources]
+		annotation := owned.Annotations[veltypes.AnnoCrateLineSources]
 		var sources map[string]pkgcrate.Source
 		Expect(json.Unmarshal([]byte(annotation), &sources)).Should(Succeed(), annotation)
 		Expect(sources).Should(Equal(map[string]pkgcrate.Source{"v1": {
@@ -236,12 +236,12 @@ func waitCrateSource(ctx context.Context, crate, version string) pkgcrate.Source
 	Eventually(func(g Gomega) {
 		var owned v1beta1.Application
 		g.Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: "crate-" + crate, Namespace: veltypes.DefaultKubeVelaNS}, &owned)).Should(Succeed())
-		g.Expect(owned.Annotations).Should(HaveKeyWithValue(veltypes.AnnoDefinitionCrateVersion, version))
+		g.Expect(owned.Annotations).Should(HaveKeyWithValue(veltypes.AnnoCrateVersion, version))
 		g.Expect(owned.Status.Services).ShouldNot(BeEmpty())
 		for _, svc := range owned.Status.Services {
 			g.Expect(svc.Healthy).Should(BeTrue(), "tier %q: %s", svc.Name, svc.Message)
 		}
-		annotation := owned.Annotations[veltypes.AnnoDefinitionCrateSource]
+		annotation := owned.Annotations[veltypes.AnnoCrateOrigin]
 		g.Expect(json.Unmarshal([]byte(annotation), &source)).Should(Succeed(), annotation)
 	}, 2*time.Minute, 2*time.Second).Should(Succeed())
 	return source

@@ -278,3 +278,12 @@ func TestRemoveUnownedPendingCoversEveryKind(t *testing.T) {
 	assert.Equal(t, 5, removed)
 	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Namespace: "vela-system", Name: "owned"}, &v1beta1.SourceDefinition{}))
 }
+
+// A listed scenario is named by its label in a sentence; a hidden one by its
+// name, since its qualifier is a phrase, not a name.
+func TestScenarioLabelsNameAHiddenScenarioByName(t *testing.T) {
+	c, err := ParseConditions("crossplane", conditionsDoc, conditionsParams)
+	require.NoError(t, err)
+	pkg := &InstallPackage{Meta: Meta{Conditions: c}}
+	assert.Equal(t, "LLM serving or llm-without-gateway", scenarioLabels(pkg, []string{"llm", "llm-without-gateway"}))
+}

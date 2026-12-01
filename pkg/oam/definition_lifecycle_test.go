@@ -31,7 +31,10 @@ func TestLifecycleOf(t *testing.T) {
 		"the older label":        {labels: map[string]string{"custom.definition.oam.dev/deprecated": "true"}, want: DefinitionLifecycle{Deprecated: true}},
 		"the label":              {labels: map[string]string{"definition.oam.dev/deprecated": "true"}, want: DefinitionLifecycle{Deprecated: true}},
 		"a label set to false":   {labels: map[string]string{"definition.oam.dev/deprecated": "false"}, want: DefinitionLifecycle{}},
-		"deprecated by an addon": {annotations: map[string]string{"addons.oam.dev/deprecated-by": "x@2.0.0"}, want: DefinitionLifecycle{Deprecated: true, By: "x@2.0.0"}},
+		"deprecated by an addon": {annotations: map[string]string{"definition.oam.dev/deprecated-by": "addon:x@2.0.0"}, want: DefinitionLifecycle{Deprecated: true, By: "addon:x@2.0.0"}},
+		"deprecated by a crate":  {annotations: map[string]string{"definition.oam.dev/deprecated-by": "crate:x@2.0.0"}, want: DefinitionLifecycle{Deprecated: true, By: "crate:x@2.0.0"}},
+		// The pre-release key was never released, so it is not read.
+		"the pre-release key": {annotations: map[string]string{"addons.oam.dev/deprecated-by": "x@2.0.0"}, want: DefinitionLifecycle{}},
 		"permitted": {
 			labels: map[string]string{"definition.oam.dev/deprecated": "true", "definition.oam.dev/permit-deprecated-usage": "true"},
 			want:   DefinitionLifecycle{Deprecated: true, Permitted: true},
@@ -43,4 +46,12 @@ func TestLifecycleOf(t *testing.T) {
 			assert.Equal(t, tc.want, LifecycleOf(tc.labels, tc.annotations))
 		})
 	}
+}
+
+func TestDeprecatedBy(t *testing.T) {
+	assert.Equal(t, "addon:kit@1.0.0", DeprecatedByAddon("kit", "1.0.0"))
+	assert.Equal(t, "crate:kit@1.0.0", DeprecatedByCrate("kit", "1.0.0"))
+	assert.Equal(t, "addon kit@1.0.0", DefinitionLifecycle{By: "addon:kit@1.0.0"}.ByText())
+	assert.Equal(t, "crate kit@1.0.0", DefinitionLifecycle{By: "crate:kit@1.0.0"}.ByText())
+	assert.Equal(t, "kit@1.0.0", DefinitionLifecycle{By: "kit@1.0.0"}.ByText())
 }

@@ -260,7 +260,7 @@ func TestICRenderGoesAheadWhenTheInstalledVersionIsNotRecorded(t *testing.T) {
 
 func TestICValidateSystemRequirementsChecksThePlan(t *testing.T) {
 	pkg := icConditioned(t, "gitops", "1.0.0", `scenarios: argo: {label: "Installed with Argo CD", when: parameter.installWith == "argo", example: parameter: installWith: "argo"}
-system: conditional: [{featureGates: ["EnableTimeTravel"], scenario: "argo"}]`, "parameter: {installWith: *\"vela\" | \"argo\"}\n")
+requirements: [{featureGates: ["EnableTimeTravel"], scenario: "argo"}]`, "parameter: {installWith: *\"vela\" | \"argo\"}\n")
 	planned, err := pkgaddon.PlanFor(context.Background(), pkg, map[string]interface{}{"installWith": "argo"})
 	require.NoError(t, err)
 	r := &rendererImpl{clusterFn: icHub, cli: icClient(interceptor.Funcs{}), config: &rest.Config{Host: "https://example.invalid"}}

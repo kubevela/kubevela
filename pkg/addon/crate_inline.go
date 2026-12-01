@@ -32,6 +32,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/crate"
 	craterender "github.com/oam-dev/kubevela/pkg/crate/service"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 // readInlineCratesDir groups every crates/<name>/... item (everything
@@ -188,7 +189,7 @@ type CrateDecider func(*crate.Crate) (*crate.Crate, error)
 // installed maps each crate to the name of the component the installed addon
 // Application installs it with.
 //
-// An enabled crates/_imports.cue entry whose sources name apiLines renders
+// An enabled crates/_imports.cue entry of modules renders
 // here too, as the crate its ModuleCrate describes. resolve fetches the
 // modules the crates' lines name, before decide runs; nil fetches none, so a
 // crate with a line naming one fails, naming the module.
@@ -196,7 +197,7 @@ func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []com
 	crates := append([]*crate.Crate{}, addon.InlineCrates...)
 	inline := len(crates)
 	for _, imp := range addon.Imports {
-		if imp.Enabled && imp.Lines != nil {
+		if imp.Enabled && imp.Modules != nil {
 			crates = append(crates, imp.ModuleCrate(addon.Version))
 		}
 	}
@@ -313,7 +314,7 @@ func NewCrateDecider(ctx context.Context, namespace string, plan *Plan, hub HubR
 		if err != nil {
 			return nil, err
 		}
-		return crate.KeepInstalled(decided, defs, c.Name+"@"+c.Version), nil
+		return crate.KeepInstalled(decided, defs, oam.DeprecatedByCrate(c.Name, c.Version)), nil
 	}
 }
 

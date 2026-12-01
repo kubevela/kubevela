@@ -127,9 +127,9 @@ func TestCrateDeployFromADirectory(t *testing.T) {
 	assert.Equal(t, "crate-s3", owned.GetName())
 	assert.Equal(t, velatypes.DefaultKubeVelaNS, owned.GetNamespace())
 	assert.Equal(t, "s3", owned.GetLabels()[velatypes.LabelDefinitionCrate])
-	assert.Equal(t, "1.0.0", owned.GetAnnotations()[velatypes.AnnoDefinitionCrateVersion])
-	assert.JSONEq(t, `{"v1":true,"v2":false}`, owned.GetAnnotations()[velatypes.AnnoDefinitionCrateLines])
-	assert.JSONEq(t, `{"name":"s3","version":"1.0.0","registry":"local"}`, owned.GetAnnotations()[velatypes.AnnoDefinitionCrateSource],
+	assert.Equal(t, "1.0.0", owned.GetAnnotations()[velatypes.AnnoCrateVersion])
+	assert.JSONEq(t, `{"v1":true,"v2":false}`, owned.GetAnnotations()[velatypes.AnnoCrateLines])
+	assert.JSONEq(t, `{"name":"s3","version":"1.0.0","registry":"local"}`, owned.GetAnnotations()[velatypes.AnnoCrateOrigin],
 		"the crate records that it came from a local directory, as a local addon does")
 	assert.Equal(t, []string{"s3-aux", "s3-v1-aux", "s3-v1-defs"}, ownedTierNames(t, owned))
 
@@ -184,7 +184,7 @@ func TestCrateDeployFromADirectoryDecidesLinesFromSet(t *testing.T) {
 
 	_, owned := printedCrate(t, out.Bytes())
 	assert.Equal(t, []string{"s3-aux", "s3-v2-defs"}, ownedTierNames(t, owned))
-	assert.JSONEq(t, `{"v1":false,"v2":true}`, owned.GetAnnotations()[velatypes.AnnoDefinitionCrateLines])
+	assert.JSONEq(t, `{"v1":false,"v2":true}`, owned.GetAnnotations()[velatypes.AnnoCrateLines])
 }
 
 func TestCrateDeployFromADirectoryLineAndNoAuxiliary(t *testing.T) {
@@ -204,7 +204,7 @@ func TestCrateDeployFromADirectoryLineAndNoAuxiliary(t *testing.T) {
 	out.Reset()
 	require.NoError(t, o.run(context.Background(), cli, &out))
 	_, owned = printedCrate(t, out.Bytes())
-	assert.JSONEq(t, `{"v1":false,"v2":false}`, owned.GetAnnotations()[velatypes.AnnoDefinitionCrateLines],
+	assert.JSONEq(t, `{"v1":false,"v2":false}`, owned.GetAnnotations()[velatypes.AnnoCrateLines],
 		"--line narrows what the crate decides; it never switches a line on")
 }
 
@@ -298,7 +298,7 @@ func TestCrateDeployFromARegistryLineAndNoAuxiliary(t *testing.T) {
 	var printed v1beta1.Application
 	require.NoError(t, yaml.Unmarshal(out.Bytes(), &printed))
 	assert.Equal(t, "crate", printed.Spec.Components[0].Type)
-	assert.JSONEq(t, `{"crate":"s3","registry":"catalog","version":"","parameters":{"major":2,"tier":"gold"},"lines":{"*":false,"v1":true},"auxiliary":false}`,
+	assert.JSONEq(t, `{"crate":"s3","registry":"catalog","version":"","parameters":{"major":2,"tier":"gold"},"onlyLines":["v1"],"auxiliary":false}`,
 		string(printed.Spec.Components[0].Properties.Raw))
 
 	o.line = "v2"

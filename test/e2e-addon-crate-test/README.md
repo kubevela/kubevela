@@ -86,7 +86,7 @@ Form 3. Inline scenarios need no crate registry, so
 07i does not join the 08/07 chain. Scenario 18 also checks an inline install
 while the gates are off. Scenario 25 publishes a definition module at two
 versions with `vela def publish-module` and installs both as lines of an
-imported crate and, through `apiLine`, of an addon's module import.
+imported crate and, through `modules`, of an addon's module import.
 Scenario 26 imports a crate by a semver range and checks that the highest
 matching tag installs and is recorded; git registries are covered by unit
 tests only, since the cluster has no git server. Scenario 14 also refuses a
@@ -159,7 +159,7 @@ live concurrent execution or a runtime improvement.
 | `publish_validation_test.go` | CLI-only checks (`vela crate publish --dry-run`) |
 | `addon_crate_e2e_test.go` | independent ordered scenarios and the narrow serial phase |
 | `addon_crate_kinds_e2e_test.go` | scenario 24: a crate's source, policy and workflow step named in Form 3 |
-| `addon_crate_modules_e2e_test.go` | scenario 25: crate lines and `apiLine` imports that install a definition module |
+| `addon_crate_modules_e2e_test.go` | scenario 25: crate lines and `modules` imports that install a definition module |
 | `addon_crate_sources_e2e_test.go` | scenario 26: a crate imported by a version range; 31: a crate imported from the ChartMuseum addon registry |
 | `addon_crate_defkit_e2e_test.go` | scenario 30: a published and an inline DefKit crate, compiled to CUE by the vela CLI |
 | `crate_deploy_local_e2e_test.go` | scenario 32: a crate deployed from a directory, edited, then replaced by a registry deploy |

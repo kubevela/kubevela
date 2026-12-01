@@ -16,6 +16,8 @@ limitations under the License.
 
 package oam
 
+import "strings"
+
 const (
 	// LabelDefinitionDeprecated marks a definition deprecated: a new use of it
 	// is refused unless the Application opts in with AnnotationAllowDeprecated.
@@ -37,15 +39,34 @@ type DefinitionLifecycle struct {
 	// Permitted admits a new use of a deprecated definition.
 	Permitted bool
 	Retired   bool
-	// By is the <addon>@<version> that deprecated it, if an addon did.
+	// By is what deprecated it, addon:<addon>@<version> or
+	// crate:<crate>@<version>, if an addon or a crate did.
 	By string
+}
+
+// DeprecatedByAddon is the deprecated-by value of an addon version.
+func DeprecatedByAddon(name, version string) string {
+	return "addon:" + name + "@" + version
+}
+
+// DeprecatedByCrate is the deprecated-by value of a crate version.
+func DeprecatedByCrate(name, version string) string {
+	return "crate:" + name + "@" + version
+}
+
+// ByText is By as a person reads it: "addon kit@1.0.0".
+func (l DefinitionLifecycle) ByText() string {
+	if kind, ref, ok := strings.Cut(l.By, ":"); ok {
+		return kind + " " + ref
+	}
+	return l.By
 }
 
 // LifecycleOf reads a definition's lifecycle from its labels and
 // annotations.
 func LifecycleOf(labels, annotations map[string]string) DefinitionLifecycle {
 	l := DefinitionLifecycle{
-		By:      annotations[AnnotationAddonDeprecatedBy],
+		By:      annotations[AnnotationDefinitionDeprecatedBy],
 		Retired: labels[LabelDefinitionRetired] == "true",
 	}
 	l.Deprecated = l.By != "" || labels[LabelDefinitionDeprecated] == "true" || labels[LabelDefinitionDeprecatedCustom] == "true"

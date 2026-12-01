@@ -106,7 +106,7 @@ var _ = Describe("An imported crate's parameters and lines", func() {
 			scope.setAddonVersion(ctx, appName, "2.0.0")
 			Eventually(func(g Gomega) {
 				app := getAppG(g, ctx, systemNS, crateApp)
-				g.Expect(app.Annotations).Should(HaveKeyWithValue(veltypes.AnnoDefinitionCrateVersion, "2.0.0"))
+				g.Expect(app.Annotations).Should(HaveKeyWithValue(veltypes.AnnoCrateVersion, "2.0.0"))
 				g.Expect(componentNames(app)).Should(ContainElements(scope.Text("param-kit-v2-aux"), scope.Text("param-kit-v2-defs")))
 			}, installWait, pollInterval).Should(Succeed())
 			waitAppRunning(ctx, systemNS, crateApp, reconcileWait)

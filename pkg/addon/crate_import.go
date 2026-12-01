@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -29,6 +28,7 @@ import (
 	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	common2 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
@@ -59,53 +59,30 @@ type CrateImport struct {
 	// Version is the crate package version to install: exact, a semver range
 	// resolved when the crate renders, or empty for the latest.
 	Version string
-	// Placement is where the crate's runtime objects go. Nil means the entry
-	// sets no placement, so the component carries none, as before.
-	Placement *ImportPlacement
-	// Lines are the definition modules the entry installs as the lines of a
-	// crate named Crate, keyed by apiLine. Nil for an entry that imports a
+	// RuntimeClusters is where the crate's runtime objects go. Nil means the
+	// entry sets none, so the crate goes where the addon goes.
+	RuntimeClusters *ImportPlacement
+	// Modules are the definition modules the entry installs as the lines of a
+	// crate named Crate, keyed by line. Nil for an entry that imports a
 	// published crate. A module import has no Registry or Version of its own.
-	Lines map[string]crate.Source
-	// Versions are the lines of the crate the entry allows, sorted; every
-	// other line is left out. Nil allows every line.
-	Versions []string
+	Modules map[string]crate.Source
 }
 
-// narrow is the line selection a crate component carries: lines, with each
-// line Versions does not allow off unless deprecated keeps it, and every
-// other line off.
-func (imp CrateImport) narrow(lines map[string]bool, deprecated map[string]string) map[string]bool {
-	if imp.Versions == nil {
-		return lines
-	}
-	out := map[string]bool{crate.AllLines: false}
-	for _, v := range imp.Versions {
-		on, named := lines[v]
-		out[v] = on || !named
-	}
-	for v, on := range lines {
-		if _, allowed := out[v]; !allowed {
-			out[v] = on && deprecated[v] != ""
-		}
-	}
-	return out
-}
-
-// ModuleCrate is the crate a module import installs: one line per apiLine,
+// ModuleCrate is the crate a module import installs: one line per module,
 // each naming its module as its source, at the addon's version, so upgrading
 // the addon is what moves it.
 func (imp CrateImport) ModuleCrate(addonVersion string) *crate.Crate {
-	c := &crate.Crate{Name: imp.Crate, Version: addonVersion, Lines: make(map[string]crate.Line, len(imp.Lines))}
-	for v, src := range imp.Lines {
+	c := &crate.Crate{Name: imp.Crate, Version: addonVersion, Lines: make(map[string]crate.Line, len(imp.Modules))}
+	for v, src := range imp.Modules {
 		src := src
 		c.Lines[v] = crate.Line{APIVersion: v, Enabled: true, Source: &src}
 	}
 	return c
 }
 
-// ImportPlacement is an import's placement field. Either FromPolicy names one
-// of the addon Application's own topology policies, resolved when the
-// component is rendered, or the literal fields are copied as they are.
+// ImportPlacement is a runtimeClusters field. Either FromPolicy names one of
+// the addon Application's own topology policies, resolved when the component
+// is rendered, or the literal fields are copied as they are.
 type ImportPlacement struct {
 	Clusters             []string
 	ClusterLabelSelector map[string]string
@@ -118,15 +95,26 @@ type rawCrateImports struct {
 	Imports []rawCrateImport `json:"imports"`
 }
 
-// rawCrateImport is one raw imports[] entry before validation/flattening.
+// rawCrateImport is one raw imports[] entry before validation. OCI and Git
+// are read only to refuse them: an import names a configured registry, never
+// an address.
 type rawCrateImport struct {
-	Crate     string           `json:"crate"`
-	Enabled   *bool            `json:"enabled"`
-	Sources   []rawCrateSource `json:"sources"`
-	Placement *rawPlacement    `json:"placement"`
+	Crate           string                     `json:"crate"`
+	Enabled         *bool                      `json:"enabled"`
+	Registry        string                     `json:"registry"`
+	Version         string                     `json:"version"`
+	RuntimeClusters *rawPlacement              `json:"runtimeClusters"`
+	Modules         map[string]rawModuleSource `json:"modules"`
+	OCI             interface{}                `json:"oci"`
+	Git             interface{}                `json:"git"`
+
+	// Sources and Placement are the 1.12.0-alpha.3 spellings, read by
+	// legacyImport. Deprecated: removed in v1.13.
+	Sources   []rawLegacySource `json:"sources"`
+	Placement *rawPlacement     `json:"placement"`
 }
 
-// rawPlacement is one raw placement field. AllowEmpty is a pointer so a
+// rawPlacement is one raw runtimeClusters field. AllowEmpty is a pointer so a
 // fromPolicy entry that also sets it can be told apart from one that does not.
 type rawPlacement struct {
 	Clusters             []string          `json:"clusters"`
@@ -135,36 +123,85 @@ type rawPlacement struct {
 	FromPolicy           string            `json:"fromPolicy"`
 }
 
-// rawCrateSource is one raw sources[] entry: a published crate, or with
-// apiLine a definition module installed as that line. OCI and Git are read
-// only to refuse them: a source names a configured registry, never an address.
-type rawCrateSource struct {
+// rawModuleSource is one modules.<line> entry: a definition module installed
+// as that line.
+type rawModuleSource struct {
 	Name     string      `json:"name"`
 	Registry string      `json:"registry"`
 	Version  string      `json:"version"`
-	Versions []string    `json:"versions"`
-	APILine  string      `json:"apiLine"`
 	OCI      interface{} `json:"oci"`
 	Git      interface{} `json:"git"`
 }
 
-// checkAddress refuses a source that names an address: an oci or git field,
-// or a registry that is not a registry name.
-func (src rawCrateSource) checkAddress(crateName string) error {
-	where := fmt.Sprintf("crates/_imports.cue crate %q", crateName)
+// rawLegacySource is one 1.12.0-alpha.3 sources[] entry. APILine and Name are
+// read only to refuse them with the modules spelling.
+// Deprecated: removed in v1.13.
+type rawLegacySource struct {
+	Registry string      `json:"registry"`
+	Version  string      `json:"version"`
+	Versions []string    `json:"versions"`
+	APILine  string      `json:"apiLine"`
+	Name     string      `json:"name"`
+	OCI      interface{} `json:"oci"`
+	Git      interface{} `json:"git"`
+}
+
+// checkAddress refuses an address where a registry name belongs: an oci or
+// git field, or a registry that is not a registry name. field prefixes the
+// field names in the message.
+func checkAddress(field string, oci, git interface{}, registry, where string) error {
 	switch {
-	case src.OCI != nil:
-		return naming.AddressFieldError("sources[].oci", where)
-	case src.Git != nil:
-		return naming.AddressFieldError("sources[].git", where)
+	case oci != nil:
+		return naming.AddressFieldError(field+"oci", where)
+	case git != nil:
+		return naming.AddressFieldError(field+"git", where)
 	}
-	return naming.CheckRegistryRef(src.Registry, where)
+	return naming.CheckRegistryRef(registry, where)
+}
+
+// legacyImport reads an entry written in the 1.12.0-alpha.3 shape: a
+// one-entry sources list holding registry and version, and placement for
+// runtimeClusters. versions there was never enforced and is ignored with a
+// warning. Deprecated: the alpha.3 shape is read for 1.12 only, removed in v1.13.
+func legacyImport(imp *rawCrateImport) error {
+	fail := func(format string, args ...any) error {
+		return fmt.Errorf("crates/_imports.cue: crate %q: %s", imp.Crate, fmt.Sprintf(format, args...))
+	}
+	if imp.Placement != nil {
+		if imp.RuntimeClusters != nil {
+			return fail("placement is the older spelling of runtimeClusters; set runtimeClusters only")
+		}
+		imp.RuntimeClusters, imp.Placement = imp.Placement, nil
+	}
+	if imp.Sources == nil {
+		return nil
+	}
+	if imp.Registry != "" || imp.Version != "" || imp.Modules != nil {
+		return fail("sources is the older spelling of registry and version on the import; set those only")
+	}
+	for _, src := range imp.Sources {
+		if src.APILine != "" || src.Name != "" {
+			return fail("a module is written modules: {<line>: {name, version, registry}}, not as a source with apiLine")
+		}
+		if err := checkAddress("sources[].", src.OCI, src.Git, src.Registry, fmt.Sprintf("crates/_imports.cue crate %q", imp.Crate)); err != nil {
+			return err
+		}
+	}
+	if len(imp.Sources) != 1 {
+		return fail("write registry and version on the import itself (sources holds %d entries)", len(imp.Sources))
+	}
+	src := imp.Sources[0]
+	if len(src.Versions) > 0 {
+		klog.Warningf("crates/_imports.cue: crate %q: sources[].versions is ignored; narrow the crate's lines with crates.%s.lines in %s",
+			imp.Crate, imp.Crate, MetadataCUEFileName)
+	}
+	imp.Registry, imp.Version, imp.Sources = src.Registry, src.Version, nil
+	return nil
 }
 
 // parseCrateImports parses a crates/_imports.cue file's contents into its
-// CrateImport entries. Every entry must declare exactly one sources[] entry
-// _imports.cue is evaluated as literal CUE data only -- no
-// context.*/parameter.* expressions.
+// CrateImport entries. _imports.cue is evaluated as literal CUE data only, with
+// no context.* or parameter.* expressions.
 func parseCrateImports(data string) ([]CrateImport, error) {
 	if err := nesting.Check(data, nesting.MaxDepth); err != nil {
 		return nil, fmt.Errorf("_imports.cue: %w", err)
@@ -183,115 +220,80 @@ func parseCrateImports(data string) ([]CrateImport, error) {
 		if imp.Crate == "" {
 			return nil, fmt.Errorf("crates/_imports.cue: import missing required field \"crate\"")
 		}
+		if err := legacyImport(&imp); err != nil {
+			return nil, err
+		}
 		enabled := true
 		if imp.Enabled != nil {
 			enabled = *imp.Enabled
 		}
-		for _, src := range imp.Sources {
-			if err := src.checkAddress(imp.Crate); err != nil {
+		where := fmt.Sprintf("crates/_imports.cue crate %q", imp.Crate)
+		if err := checkAddress("", imp.OCI, imp.Git, imp.Registry, where); err != nil {
+			return nil, err
+		}
+		if imp.Modules != nil {
+			modules, err := moduleLines(imp)
+			if err != nil {
 				return nil, err
 			}
-		}
-		lines, err := moduleLines(imp)
-		if err != nil {
-			return nil, err
-		}
-		if lines != nil {
-			if imp.Placement != nil {
-				return nil, fmt.Errorf("crates/_imports.cue: crate %q: placement has no effect on module lines; a module installs definitions only, which stay on the hub", imp.Crate)
-			}
-			imports = append(imports, CrateImport{Crate: imp.Crate, Enabled: enabled, Lines: lines})
+			imports = append(imports, CrateImport{Crate: imp.Crate, Enabled: enabled, Modules: modules})
 			continue
 		}
-		if len(imp.Sources) != 1 {
-			return nil, fmt.Errorf(
-				"crates/_imports.cue: crate %q must declare exactly one sources[] entry (found %d); only sources naming an apiLine may be several",
-				imp.Crate, len(imp.Sources))
-		}
-		src := imp.Sources[0]
-		if src.Name != "" {
-			return nil, fmt.Errorf("crates/_imports.cue: crate %q: source name names a module, which needs apiLine to say which line it installs as", imp.Crate)
-		}
-		versions, err := allowedLines(imp.Crate, src.Versions)
-		if err != nil {
+		if err := naming.CheckVersion(imp.Version, where); err != nil {
 			return nil, err
 		}
-		if err := naming.CheckVersion(src.Version, fmt.Sprintf("crates/_imports.cue crate %q", imp.Crate)); err != nil {
-			return nil, err
-		}
-		place, err := importPlacement(imp.Crate, imp.Placement)
+		place, err := importPlacement(imp.Crate, imp.RuntimeClusters)
 		if err != nil {
 			return nil, err
 		}
 		imports = append(imports, CrateImport{
-			Crate:     imp.Crate,
-			Enabled:   enabled,
-			Registry:  src.Registry,
-			Version:   src.Version,
-			Placement: place,
-			Versions:  versions,
+			Crate:           imp.Crate,
+			Enabled:         enabled,
+			Registry:        imp.Registry,
+			Version:         imp.Version,
+			RuntimeClusters: place,
 		})
 	}
 	return imports, nil
 }
 
-// allowedLines checks and sorts a source's versions, the lines it allows.
-func allowedLines(crateName string, versions []string) ([]string, error) {
-	if len(versions) == 0 {
-		return nil, nil
-	}
-	out := append([]string{}, versions...)
-	for _, v := range out {
-		if !naming.IsValidAPIVersion(v) {
-			return nil, fmt.Errorf("crates/_imports.cue: crate %q: versions names %q, which is not an API line; it must match %s", crateName, v, naming.APIVersionPattern())
-		}
-	}
-	sort.Strings(out)
-	return out, nil
-}
-
-// moduleLines reads an entry whose sources name apiLines: each a definition
-// module installed as that line. Every source must then name a distinct line,
-// and none may also filter by versions. It is nil for an entry with no
-// apiLine, which imports a published crate.
+// moduleLines reads an entry's modules: each a definition module installed
+// as the line it is keyed by. The entry then has no registry, version or
+// runtimeClusters of its own.
 func moduleLines(imp rawCrateImport) (map[string]crate.Source, error) {
-	named := 0
-	for _, src := range imp.Sources {
-		if src.APILine != "" {
-			named++
-		}
-	}
-	if named == 0 {
-		return nil, nil
-	}
 	fail := func(format string, args ...any) error {
 		return fmt.Errorf("crates/_imports.cue: crate %q: %s", imp.Crate, fmt.Sprintf(format, args...))
 	}
-	if named != len(imp.Sources) {
-		return nil, fail("every source must name its apiLine once one does; a module installs as a line and a crate brings its own")
+	if imp.Registry != "" || imp.Version != "" {
+		return nil, fail("an import with modules has no registry or version of its own; set them on each module")
 	}
-	lines := make(map[string]crate.Source, len(imp.Sources))
-	for _, src := range imp.Sources {
-		if len(src.Versions) > 0 {
-			return nil, fail("apiLine and versions cannot be combined; apiLine names the one line a module installs as")
+	if imp.RuntimeClusters != nil {
+		return nil, fail("runtimeClusters has no effect on modules; a module installs definitions only, which stay on the hub")
+	}
+	if len(imp.Modules) == 0 {
+		return nil, fail("modules is empty; name a module for at least one line")
+	}
+	lines := make(map[string]crate.Source, len(imp.Modules))
+	for _, line := range sortedKeys(imp.Modules) {
+		src := imp.Modules[line]
+		if !naming.IsValidAPIVersion(line) {
+			return nil, fail("modules.%s: %q is not a line, it must match %s", line, line, naming.APIVersionPattern())
 		}
-		if !naming.IsValidAPIVersion(src.APILine) {
-			return nil, fail("apiLine %q is invalid, must match %s", src.APILine, naming.APIVersionPattern())
-		}
-		if _, dup := lines[src.APILine]; dup {
-			return nil, fail("two sources install line %s twice; each apiLine takes one module", src.APILine)
+		where := fmt.Sprintf("crates/_imports.cue crate %q modules.%s", imp.Crate, line)
+		if err := checkAddress("", src.OCI, src.Git, src.Registry, where); err != nil {
+			return nil, err
 		}
 		mod := crate.Source{Name: src.Name, Version: src.Version, Registry: src.Registry}
-		if err := crate.ValidateSource(mod, "crates/_imports.cue apiLine "+src.APILine); err != nil {
+		if err := crate.ValidateSource(mod, "crates/_imports.cue modules."+line); err != nil {
 			return nil, fail("%v", err)
 		}
-		lines[src.APILine] = mod
+		lines[line] = mod
 	}
 	return lines, nil
 }
 
-// importPlacement checks one entry's placement field. fromPolicy cannot be
-// mixed with a literal field, and a literal placement must pass the same check
+// importPlacement checks one entry's runtimeClusters field. fromPolicy cannot
+// be mixed with a literal field, and a literal one must pass the same check
 // the crate provider applies to the component property, so a bad entry fails
 // the addon load instead of the later crate render.
 func importPlacement(crate string, raw *rawPlacement) (*ImportPlacement, error) {
@@ -300,7 +302,7 @@ func importPlacement(crate string, raw *rawPlacement) (*ImportPlacement, error) 
 	}
 	if raw.FromPolicy != "" {
 		if raw.Clusters != nil || raw.ClusterLabelSelector != nil || raw.AllowEmpty != nil {
-			return nil, fmt.Errorf("crates/_imports.cue: crate %q: placement.fromPolicy cannot be combined with clusters, clusterLabelSelector or allowEmpty", crate)
+			return nil, fmt.Errorf("crates/_imports.cue: crate %q: runtimeClusters.fromPolicy cannot be combined with clusters, clusterLabelSelector or allowEmpty", crate)
 		}
 		return &ImportPlacement{FromPolicy: raw.FromPolicy}, nil
 	}
@@ -308,7 +310,7 @@ func importPlacement(crate string, raw *rawPlacement) (*ImportPlacement, error) 
 	if raw.AllowEmpty != nil {
 		place.AllowEmpty = *raw.AllowEmpty
 	}
-	if err := placement.Validate(place.policyPlacement()); err != nil {
+	if err := placement.ValidateField("runtimeClusters", place.policyPlacement()); err != nil {
 		return nil, fmt.Errorf("crates/_imports.cue: crate %q: %w", crate, err)
 	}
 	return place, nil
@@ -410,7 +412,7 @@ func crateComponentsOf(app *v1beta1.Application) map[string]string {
 // resourceComponentNames, so the crate's resources never apply
 // before the addon's own operators and CRDs are healthy. policies are the
 // rendered addon Application's own policies, which an import's
-// placement.fromPolicy names. installed maps each crate to the name of the
+// runtimeClusters.fromPolicy names. installed maps each crate to the name of the
 // component the installed addon Application installs it with.
 func RenderCrateComponents(addon *InstallPackage, existingComponents []common2.ApplicationComponent, resourceComponentNames []string, policies []v1beta1.AppPolicy, installed map[string]string) ([]common2.ApplicationComponent, error) {
 	declaredBy := crateDeclaredBy(existingComponents, addon.Imports, addon.InlineCrates)
@@ -426,7 +428,7 @@ func RenderCrateComponents(addon *InstallPackage, existingComponents []common2.A
 	var comps []common2.ApplicationComponent
 	for _, imp := range addon.Imports {
 		// A module import renders with the inline crates.
-		if !imp.Enabled || imp.Lines != nil {
+		if !imp.Enabled || imp.Modules != nil {
 			continue
 		}
 		properties := map[string]interface{}{"crate": imp.Crate}
@@ -442,8 +444,8 @@ func RenderCrateComponents(addon *InstallPackage, existingComponents []common2.A
 				addon.Name, MetadataCUEFileName, imp.Crate, memberRefs(imp.Crate, members))
 		}
 		deprecated := addon.Plan.CrateDeprecated(imp.Crate)
-		if lines = imp.narrow(lines, deprecated); lines != nil {
-			properties["lines"] = lines
+		if skip := naming.SkippedLines(lines); skip != nil {
+			properties["skipLines"] = skip
 		}
 		if deprecated != nil {
 			properties["deprecatedLines"] = deprecated
@@ -451,11 +453,11 @@ func RenderCrateComponents(addon *InstallPackage, existingComponents []common2.A
 		if params := addon.Plan.CrateParameters(imp.Crate); params != nil {
 			properties["parameters"] = params
 		}
-		place, err := cratePlacement(addon.Name, importSource(imp.Crate), imp.Placement, policies)
+		place, err := cratePlacement(addon.Name, importSource(imp.Crate), imp.RuntimeClusters, policies)
 		if err != nil {
 			return nil, err
 		}
-		properties["placement"] = placement.TopologyProperties(*place)
+		properties["runtimeClusters"] = placement.TopologyProperties(*place)
 		raw, err := json.Marshal(properties)
 		if err != nil {
 			return nil, fmt.Errorf("render crate component %q for addon %q: %w", imp.Crate, addon.Name, err)
@@ -482,7 +484,7 @@ func RenderCrateComponents(addon *InstallPackage, existingComponents []common2.A
 // then name one with fromPolicy.
 func cratePlacement(addonName string, src placementSource, own *ImportPlacement, policies []v1beta1.AppPolicy) (*v1alpha1.Placement, error) {
 	if own != nil {
-		return resolvePlacement(src.prefix, own, policies)
+		return resolvePlacement(src, own, policies)
 	}
 	var topologies []v1beta1.AppPolicy
 	for _, p := range policies {
@@ -502,7 +504,7 @@ func cratePlacement(addonName string, src placementSource, own *ImportPlacement,
 		if resolved.Clusters == nil && resolved.ClusterLabelSelector == nil {
 			return hubPlacement(), nil
 		}
-		if err := placement.Validate(resolved); err != nil {
+		if err := placement.ValidateField("the policy", resolved); err != nil {
 			return nil, fmt.Errorf("addon %q: topology policy %q: %w", addonName, topologies[0].Name, err)
 		}
 		return resolved, nil
@@ -521,6 +523,8 @@ type placementSource struct {
 	crate string
 	// prefix starts an error about the crate's own placement.
 	prefix string
+	// field is the fromPolicy field as the crate's author writes it.
+	field string
 	// howToName says how the crate names one of several topology policies.
 	howToName string
 }
@@ -528,13 +532,13 @@ type placementSource struct {
 // importSource is an import's placement in crates/_imports.cue.
 func importSource(crate string) placementSource {
 	return placementSource{crate: crate, prefix: fmt.Sprintf("%s: crate %q", CratesImportsFileName, crate),
-		howToName: "placement.fromPolicy in " + CratesImportsFileName}
+		field: "runtimeClusters.fromPolicy", howToName: "runtimeClusters.fromPolicy in " + CratesImportsFileName}
 }
 
 // inlineSource is an inline crate's placement in its own _crate.cue.
 func inlineSource(crate string) placementSource {
 	file := fmt.Sprintf("%s/%s/_crate.cue", CratesDirName, crate)
-	return placementSource{crate: crate, prefix: file, howToName: "placement: fromPolicy in " + file}
+	return placementSource{crate: crate, prefix: file, field: "runtimeClusters.fromPolicy", howToName: "runtimeClusters: fromPolicy in " + file}
 }
 
 // hubPlacement selects the hub alone.
@@ -544,25 +548,25 @@ func hubPlacement() *v1alpha1.Placement {
 
 // resolvePlacement returns a crate's own placement. A literal placement is
 // used as it is. fromPolicy copies the named topology policy's placement.
-// prefix starts each error.
-func resolvePlacement(prefix string, place *ImportPlacement, policies []v1beta1.AppPolicy) (*v1alpha1.Placement, error) {
+// src names the field in each error.
+func resolvePlacement(src placementSource, place *ImportPlacement, policies []v1beta1.AppPolicy) (*v1alpha1.Placement, error) {
 	if place.FromPolicy == "" {
 		return place.policyPlacement(), nil
 	}
 	idx := slices.IndexFunc(policies, func(p v1beta1.AppPolicy) bool { return p.Name == place.FromPolicy })
 	if idx < 0 {
-		return nil, fmt.Errorf("%s: placement.fromPolicy %q: no such policy", prefix, place.FromPolicy)
+		return nil, fmt.Errorf("%s: %s %q: no such policy", src.prefix, src.field, place.FromPolicy)
 	}
 	pol := policies[idx]
 	if pol.Type != v1alpha1.TopologyPolicyType {
-		return nil, fmt.Errorf("%s: placement.fromPolicy %q is a %s policy, not topology", prefix, place.FromPolicy, pol.Type)
+		return nil, fmt.Errorf("%s: %s %q is a %s policy, not topology", src.prefix, src.field, place.FromPolicy, pol.Type)
 	}
 	resolved, err := topologyPlacement(pol)
 	if err == nil {
-		err = placement.Validate(resolved)
+		err = placement.ValidateField("the policy", resolved)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s: placement.fromPolicy %q: %w", prefix, place.FromPolicy, err)
+		return nil, fmt.Errorf("%s: %s %q: %w", src.prefix, src.field, place.FromPolicy, err)
 	}
 	return resolved, nil
 }

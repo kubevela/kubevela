@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 // PlanView is what a printed plan says beyond the plan itself.
@@ -93,7 +95,7 @@ func describeScenarios(p *Plan, v PlanView) string {
 		}
 		label := ""
 		if v.Conditions != nil {
-			label = v.Conditions.Scenarios[name].Label
+			label = v.Conditions.Scenarios[name].Title()
 		}
 		if label != "" {
 			name += " (" + label + ")"
@@ -241,14 +243,14 @@ func describeDeprecated(p *Plan) []string {
 	for _, name := range sortedKeys(p.Crates) {
 		cp := p.Crates[name]
 		kept := map[string]string{}
-		for line, by := range cp.Deprecated {
+		for line, by := range cp.DeprecatedLines {
 			kept[line] = by
 		}
 		for member, by := range cp.DeprecatedDefinitions {
 			kept[member] = by
 		}
 		for _, k := range sortedKeys(kept) {
-			out = append(out, fmt.Sprintf("%s/%s kept while in use, left out by %s", name, k, kept[k]))
+			out = append(out, fmt.Sprintf("%s/%s kept while in use, left out by %s", name, k, oam.DefinitionLifecycle{By: kept[k]}.ByText()))
 		}
 	}
 	return out

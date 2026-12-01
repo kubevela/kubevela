@@ -117,7 +117,7 @@ func runtimeAddon() pkgaddon.InstallPackage {
 		InlineCrates: []*crate.Crate{placedInlineCrate()},
 		Imports: []pkgaddon.CrateImport{
 			{Crate: "store", Enabled: true},
-			{Crate: "cache", Enabled: true, Placement: &pkgaddon.ImportPlacement{Clusters: []string{"spoke-2"}}},
+			{Crate: "cache", Enabled: true, RuntimeClusters: &pkgaddon.ImportPlacement{Clusters: []string{"spoke-2"}}},
 		},
 	}
 }
@@ -213,8 +213,8 @@ var _ = Describe("inline crate placement", func() {
 		app := renderAddonWith(runtimeAddon(), nil, nil)
 		everyCluster := map[string]interface{}{"clusterLabelSelector": map[string]interface{}{}}
 		Expect(ownedCratePolicies(app, "crate-edge-kit")["crate-runtime"]["properties"]).To(Equal(everyCluster))
-		Expect(componentProperties(app, "crate-store")).To(HaveKeyWithValue("placement", everyCluster))
-		Expect(componentProperties(app, "crate-cache")).To(HaveKeyWithValue("placement", map[string]interface{}{"clusters": []interface{}{"spoke-2"}}),
+		Expect(componentProperties(app, "crate-store")).To(HaveKeyWithValue("runtimeClusters", everyCluster))
+		Expect(componentProperties(app, "crate-cache")).To(HaveKeyWithValue("runtimeClusters", map[string]interface{}{"clusters": []interface{}{"spoke-2"}}),
 			"an import's own placement wins")
 	})
 
@@ -223,7 +223,7 @@ var _ = Describe("inline crate placement", func() {
 		withHub := map[string]interface{}{"clusters": []interface{}{"spoke-1", "local"}}
 		Expect(ownedCratePolicies(app, "crate-edge-kit")["crate-runtime"]["properties"]).To(Equal(withHub),
 			"the addon's legacy topology adds the hub to the clusters it is enabled with")
-		Expect(componentProperties(app, "crate-store")).To(HaveKeyWithValue("placement", withHub))
+		Expect(componentProperties(app, "crate-store")).To(HaveKeyWithValue("runtimeClusters", withHub))
 		for _, p := range app["spec"].(map[string]interface{})["policies"].([]interface{}) {
 			Expect(p.(map[string]interface{})["name"]).NotTo(Equal("addon-placement"), "the addon's own clusters come from its legacy topology, not a placement")
 		}
@@ -236,7 +236,7 @@ var _ = Describe("inline crate placement", func() {
 
 	It("refuses an inline crate that names no policy when the addon has several topology policies", func() {
 		_, err := tryRenderAddon(topologyAddon(topologyPolicy("topo-hub", "local"), topologyPolicy("topo-spokes", "spoke-1")), nil, nil)
-		Expect(err).To(MatchError(ContainSubstring(`addon "inline-addon" places itself with several topology policies ("topo-hub", "topo-spokes"), so crate "edge-kit" must name one with placement: fromPolicy in crates/edge-kit/_crate.cue`)))
+		Expect(err).To(MatchError(ContainSubstring(`addon "inline-addon" places itself with several topology policies ("topo-hub", "topo-spokes"), so crate "edge-kit" must name one with runtimeClusters: fromPolicy in crates/edge-kit/_crate.cue`)))
 	})
 
 	It("sends an inline crate where its _crate.cue fromPolicy names when the addon has several topology policies", func() {

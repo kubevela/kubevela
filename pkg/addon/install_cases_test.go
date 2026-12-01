@@ -205,7 +205,7 @@ func TestICEnableGoesAheadWhenTheInstalledVersionIsNotRecorded(t *testing.T) {
 
 func TestICEnableChecksTheConditionalRequirements(t *testing.T) {
 	pkg := icConditioned(t, "gitops", "1.0.0", `scenarios: argo: {label: "Installed with Argo CD", when: parameter.installWith == "argo", example: parameter: installWith: "argo"}
-system: conditional: [{featureGates: ["EnableCrateComponent"], scenario: "argo"}]`, "parameter: {installWith: *\"vela\" | \"argo\"}\n")
+requirements: [{featureGates: ["EnableCrateComponent"], scenario: "argo"}]`, "parameter: {installWith: *\"vela\" | \"argo\"}\n")
 	h := icInstaller(icClient(interceptor.Funcs{}), map[string]interface{}{"installWith": "argo"})
 
 	_, err := h.enableAddon(context.Background(), pkg)

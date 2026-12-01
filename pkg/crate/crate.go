@@ -107,7 +107,7 @@ type Crate struct {
 	// is stamped hub when it has no annotation of its own, so the folder
 	// beats this default. Absent means runtime.
 	Placement string
-	// FromPolicy is placement.fromPolicy in _crate.cue: the topology policy
+	// FromPolicy is runtimeClusters.fromPolicy in _crate.cue: the topology policy
 	// of the addon bundling the crate inline that its runtime objects follow.
 	// Empty means the crate names none. A published crate cannot set it.
 	FromPolicy string

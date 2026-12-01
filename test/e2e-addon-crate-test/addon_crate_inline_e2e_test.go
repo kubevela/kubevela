@@ -195,7 +195,7 @@ var _ = Describe("Addons that bundle crates inline", func() {
 			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAppName, addonWidgetPlatform))
 			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAppComponent, crateWidgetKit))
 			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAddonName, scope.Text("widget-platform-inline")), "the addon Application's labels are merged onto everything it dispatches")
-			Expect(app.Annotations).Should(HaveKeyWithValue(veltypes.AnnoDefinitionCrateVersion, "1.0.0"))
+			Expect(app.Annotations).Should(HaveKeyWithValue(veltypes.AnnoCrateVersion, "1.0.0"))
 
 			Expect(componentNames(app)).Should(Equal(widgetKitTiers))
 			for _, c := range app.Spec.Components {
@@ -556,7 +556,7 @@ var _ = Describe("Addons that bundle crates inline", func() {
 
 		crateState := func(g Gomega, version string, tiers []string) {
 			crateApp := mustGetApp(ctx, systemNS, crateWidgetKit)
-			g.Expect(crateApp.Annotations).Should(HaveKeyWithValue(veltypes.AnnoDefinitionCrateVersion, version))
+			g.Expect(crateApp.Annotations).Should(HaveKeyWithValue(veltypes.AnnoCrateVersion, version))
 			g.Expect(componentNames(crateApp)).Should(Equal(tiers))
 		}
 
@@ -612,7 +612,7 @@ var _ = Describe("Addons that bundle crates inline", func() {
 				def, err := getComponentDefinition(ctx, testNS, scope.Text("widget-kit-inline-v2-widget"))
 				g.Expect(err).ShouldNot(HaveOccurred())
 				g.Expect(def.Labels).Should(HaveKeyWithValue(oam.LabelDefinitionDeprecated, "true"))
-				g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationAddonDeprecatedBy, scope.Text("widget-kit-inline")+"@1.2.0"))
+				g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationDefinitionDeprecatedBy, oam.DeprecatedByCrate(scope.Text("widget-kit-inline"), "1.2.0")))
 			}, reconcileWait, pollInterval).Should(Succeed())
 			_, err := getConfigMap(ctx, testNS, scope.Text("widget-kit-inline-v2-line-config"))
 			Expect(err).ShouldNot(HaveOccurred(), "the line is kept whole, its auxiliary objects too")
@@ -626,7 +626,9 @@ var _ = Describe("Addons that bundle crates inline", func() {
 		It("1.2.0 collects the v2 line on its next render once nothing uses it", func() {
 			deleteApp(ctx, testNS, "v2-consumer-inline")
 			waitAppGone(ctx, testNS, "v2-consumer-inline", reconcileWait)
-			bumpPublishVersion(ctx, testNS, widgetPlatformApp, "after-v2-consumer")
+			// A restart, not a publishVersion, which would pin the Application
+			// to its spec and so hold back the rollback below.
+			restartWorkflow(ctx, testNS, widgetPlatformApp, "true")
 			Eventually(func(g Gomega) {
 				crateState(g, "1.2.0", []string{scope.Text("widget-kit-inline-aux"), scope.Text("widget-kit-inline-v1-aux"), scope.Text("widget-kit-inline-v1-defs")})
 			}, installWait, pollInterval).Should(Succeed())
@@ -649,7 +651,7 @@ var _ = Describe("Addons that bundle crates inline", func() {
 			Eventually(func(g Gomega) {
 				def, err := getComponentDefinition(ctx, testNS, scope.Text("widget-kit-inline-v1-gauge"))
 				g.Expect(err).ShouldNot(HaveOccurred())
-				g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationAddonDeprecatedBy, scope.Text("widget-kit-inline")+"@1.0.0"), "1.0.0 has no gauge, so the installed one is kept")
+				g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationDefinitionDeprecatedBy, oam.DeprecatedByCrate(scope.Text("widget-kit-inline"), "1.0.0")), "1.0.0 has no gauge, so the installed one is kept")
 			}, reconcileWait, pollInterval).Should(Succeed())
 			v2, err := getComponentDefinition(ctx, testNS, scope.Text("widget-kit-inline-v2-widget"))
 			Expect(err).ShouldNot(HaveOccurred())

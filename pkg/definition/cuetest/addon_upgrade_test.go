@@ -96,7 +96,7 @@ func ownedDefinitions(t *testing.T, comp map[string]any) map[string][2]string {
 		for _, o := range objects {
 			u := &unstructured.Unstructured{Object: o.(map[string]any)}
 			if u.GetKind() == "TraitDefinition" {
-				out[u.GetName()] = [2]string{u.GetLabels()[oam.LabelDefinitionDeprecated], u.GetAnnotations()[oam.AnnotationAddonDeprecatedBy]}
+				out[u.GetName()] = [2]string{u.GetLabels()[oam.LabelDefinitionDeprecated], u.GetAnnotations()[oam.AnnotationDefinitionDeprecatedBy]}
 			}
 		}
 	}
@@ -106,11 +106,11 @@ func ownedDefinitions(t *testing.T, comp map[string]any) map[string][2]string {
 func TestAddonRenderKeepsCrateLinesInUse(t *testing.T) {
 	kept, err := kitUpgrade(t, AddonUpgrade{PreviousVersion: "1.1.0", InUse: []string{"kit-inline/v2/gadget@v1", "widget-kit/v2/widget"}}, nil)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]any{"v2": "kit@1.0.0"}, kept.Plan["crates"].(map[string]any)["kit-inline"].(map[string]any)["deprecated"])
-	assert.Equal(t, map[string]any{"v2": "kit@1.0.0"}, kept.Components["crate-widget-kit"]["properties"].(map[string]any)["deprecatedLines"])
+	assert.Equal(t, map[string]any{"v2": "addon:kit@1.0.0"}, kept.Plan["crates"].(map[string]any)["kit-inline"].(map[string]any)["deprecatedLines"])
+	assert.Equal(t, map[string]any{"v2": "addon:kit@1.0.0"}, kept.Components["crate-widget-kit"]["properties"].(map[string]any)["deprecatedLines"])
 	assert.Equal(t, map[string][2]string{
 		"kit-inline-v1-gadget": {"", ""},
-		"kit-inline-v2-gadget": {"true", "kit@1.0.0"},
+		"kit-inline-v2-gadget": {"true", "addon:kit@1.0.0"},
 	}, ownedDefinitions(t, kept.Components["crate-kit-inline"]))
 
 	dropped, err := kitUpgrade(t, AddonUpgrade{PreviousVersion: "1.1.0", InUse: []string{"kit-inline/v1/gadget"}}, nil)

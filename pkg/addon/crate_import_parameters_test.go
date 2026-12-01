@@ -85,7 +85,7 @@ func TestImportedCrateParametersAreCheckedWhenPlanned(t *testing.T) {
 		"a value the schema refuses": {doc: `crates: "aws-s3": parameters: versioned: parameter.cloud`,
 			asked:   []string{"catalog/aws-s3@^1.0.0"},
 			wantErr: "addon storage: crate aws-s3 parameters: versioned: "},
-		"no parameters, no fetch": {doc: `crates: "aws-s3": lines: [{apiVersion: "v1"}]`},
+		"no parameters, no fetch": {doc: `crates: "aws-s3": lines: {v1: {}}`},
 		"a crate that cannot be fetched": {doc: storageCrateParametersImported, fetch: &fetchRecorder{err: errors.New("registry \"catalog\" is unreachable")},
 			asked:   []string{"catalog/aws-s3@^1.0.0"},
 			wantErr: "addon storage: fetch crate aws-s3 to check its parameters: registry \"catalog\" is unreachable"},
@@ -134,7 +134,7 @@ func TestADisabledImportIsNotFetched(t *testing.T) {
 // without a fetch.
 func TestAModuleImportTakesNoParameters(t *testing.T) {
 	pkg := importingStorage(t, `crates: "aws-s3": parameters: provider: "gcp"`)
-	pkg.Imports[0] = CrateImport{Crate: "aws-s3", Enabled: true, Lines: map[string]crate.Source{"v1": {Name: "aws-s3-defs", Version: "1.0.0"}}}
+	pkg.Imports[0] = CrateImport{Crate: "aws-s3", Enabled: true, Modules: map[string]crate.Source{"v1": {Name: "aws-s3-defs", Version: "1.0.0"}}}
 	planned, err := PlanFor(context.Background(), pkg, nil)
 	require.NoError(t, err)
 	f := &fetchRecorder{}

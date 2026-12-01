@@ -63,8 +63,8 @@ func LintAddonDir(ctx context.Context, dir string, out io.Writer, modules crate.
 }
 
 // resolveAddonSources compiles pkg's inline DefKit crates and fetches the
-// modules its inline crates and module imports name, so its lint sees each
-// line's definitions.
+// modules its inline crates name, so its lint sees each line's definitions,
+// and checks that the modules its module imports name can be fetched.
 func resolveAddonSources(ctx context.Context, pkg *InstallPackage, modules crate.ModuleFetcher) error {
 	for i, c := range pkg.InlineCrates {
 		resolved, err := NewCrateResolver(ctx, modules, defkitcrate.Local())(c)
@@ -74,7 +74,7 @@ func resolveAddonSources(ctx context.Context, pkg *InstallPackage, modules crate
 		pkg.InlineCrates[i] = resolved
 	}
 	for _, imp := range pkg.Imports {
-		if imp.Enabled && imp.Lines != nil {
+		if imp.Enabled && imp.Modules != nil {
 			if _, err := crate.ResolveSources(ctx, imp.ModuleCrate(pkg.Version), modules); err != nil {
 				return err
 			}

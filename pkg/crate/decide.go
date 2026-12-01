@@ -26,6 +26,7 @@ import (
 	"cuelang.org/go/cue"
 	cueerrors "cuelang.org/go/cue/errors"
 
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/cue/condition"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
@@ -61,13 +62,13 @@ type Install struct {
 	// install; one set true, or not named, does.
 	Definitions map[string]bool
 	// Deprecated are lines kept for the Applications that use them although
-	// the selection leaves them out, each with the <addon>@<version> that
+	// the selection leaves them out, each with the addon:<addon>@<version> that
 	// first left it out: they install as the crate decides, their
 	// definitions marked deprecated.
 	Deprecated map[string]string
 	// DeprecatedDefinitions are members kept for the Applications that use
 	// them although Definitions leaves them out, keyed <line>/<name>, each
-	// with the <addon>@<version> that first left it out: they install, marked
+	// with the addon:<addon>@<version> that first left it out: they install, marked
 	// deprecated.
 	DeprecatedDefinitions map[string]string
 	// Namespace is where the definitions install.
@@ -157,7 +158,7 @@ func decide(ctx context.Context, c *Crate, in Install, compiler condition.Compil
 
 // AllLines is the key of an installer's line selection that names every
 // line the selection does not name itself.
-const AllLines = "*"
+const AllLines = naming.AllLines
 
 // lineSelection is what sel says of line v: its own entry, else "*".
 func lineSelection(sel map[string]bool, v string) (on, named bool) {
@@ -416,7 +417,7 @@ func markDeprecatedMembers(c *Crate, kept map[string]string) {
 }
 
 // markedDeprecated is a copy of d labelled deprecated and annotated with the
-// <addon>@<version> that left it out.
+// addon:<addon>@<version> that left it out.
 func markedDeprecated(d map[string]interface{}, by string) map[string]interface{} {
 	d = deepCopyJSON(d)
 	meta, _ := d["metadata"].(map[string]interface{})
@@ -435,7 +436,7 @@ func markedDeprecated(d map[string]interface{}, by string) map[string]interface{
 		meta["annotations"] = annotations
 	}
 	labels[oam.LabelDefinitionDeprecated] = "true"
-	annotations[oam.AnnotationAddonDeprecatedBy] = by
+	annotations[oam.AnnotationDefinitionDeprecatedBy] = by
 	return d
 }
 

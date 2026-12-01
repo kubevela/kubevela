@@ -74,24 +74,28 @@ const (
 	// identity, for definitions whose full name exceeds the 253-char object-name
 	// limit and therefore had to be truncated and hashed.
 	AnnoDefinitionCrateFullName = "definition.oam.dev/crate-full-name"
-	// AnnoDefinitionCrateVersion carries the concrete crate package version
-	// (the OCI/ECR tag) that was fetched and installed, on the crate's owned
-	// Application.
-	AnnoDefinitionCrateVersion = "definition.oam.dev/crate-version"
-	// AnnoDefinitionCrateLines records, on the crate's owned Application, every
-	// line and whether it installed, as a JSON object such as {"v1":false,"v2":true}.
-	AnnoDefinitionCrateLines = "definition.oam.dev/crate-lines"
-	// AnnoDefinitionCrateSources records, on the crate's owned Application, the
+	// AnnoCrateVersion records, on the crate's owned Application, the crate
+	// package version (the published tag) that was fetched and installed.
+	AnnoCrateVersion = "crates.oam.dev/version"
+	// AnnoCrateLines records, on the crate's owned Application, every line and
+	// whether it installed, as a JSON object such as {"v1":false,"v2":true}.
+	AnnoCrateLines = "crates.oam.dev/lines"
+	// AnnoCrateLineSources records, on the crate's owned Application, the
 	// definition module each installed line names as its source and the
 	// registry revision it was read at, as a JSON object such as
-	// {"v2":{"name":"kit-defs","version":"2.3.0","revision":"sha256:..."}}.
+	// {"v2":{"name":"kit-defs","version":"2.3.0","revision":"2.3.0@sha256:..."}}.
 	// It is absent when no installed line names a module.
-	AnnoDefinitionCrateSources = "definition.oam.dev/crate-sources"
-	// AnnoDefinitionCrateSource records, on the crate's owned Application, where
-	// the crate itself was read: its registry, exact version, the range that
+	AnnoCrateLineSources = "crates.oam.dev/line-sources"
+	// AnnoCrateOrigin records, on the crate's owned Application, where the
+	// crate itself was read: its registry, exact version, the range that
 	// version was resolved from, and the registry revision, as a JSON object
 	// such as {"name":"s3","version":"1.2.3","registry":"catalog","range":"~1.2.0","revision":"1.2.3@sha256:..."}.
-	AnnoDefinitionCrateSource = "definition.oam.dev/crate-source"
+	// Its version is AnnoCrateVersion's; a crate read from files has no origin.
+	AnnoCrateOrigin = "crates.oam.dev/origin"
+	// AnnoDefinitionCrateVersion is the 1.12.0-alpha.3 spelling of
+	// AnnoCrateVersion, still read on Applications that release wrote.
+	// Deprecated: removed in v1.13.
+	AnnoDefinitionCrateVersion = "definition.oam.dev/crate-version"
 	// LabelDefinitionDeprecated is the older spelling of the deprecated mark; read a
 	// definition's marks with oam.LifecycleOf, which takes both.
 	LabelDefinitionDeprecated = "custom.definition.oam.dev/deprecated"

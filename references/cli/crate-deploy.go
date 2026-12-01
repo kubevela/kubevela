@@ -70,13 +70,12 @@ type crateComponentProperties struct {
 	Crate    string `json:"crate"`
 	Registry string `json:"registry"`
 	Version  string `json:"version"`
-	// Placement is omitted when the installer passed no placement flags, so
-	// the printed manifest stays what it was before the flags existed.
-	Placement *v1alpha1.Placement `json:"placement,omitempty"`
+	// RuntimeClusters is omitted when the installer passed no cluster flags.
+	RuntimeClusters *v1alpha1.Placement `json:"runtimeClusters,omitempty"`
 	// Parameters are the crate's own parameters, from --set.
 	Parameters map[string]interface{} `json:"parameters,omitempty"`
-	// Lines narrows the lines that install, from --line.
-	Lines map[string]bool `json:"lines,omitempty"`
+	// OnlyLines narrows the lines that install, from --line.
+	OnlyLines []string `json:"onlyLines,omitempty"`
 	// Auxiliary is false with --no-auxiliary and omitted otherwise.
 	Auxiliary *bool `json:"auxiliary,omitempty"`
 }
@@ -189,8 +188,8 @@ type crateDeployOptions struct {
 	// version selects the crate package version to install; empty installs
 	// the latest published version.
 	version string
-	// clusters, clusterSelector and allowEmpty become the placement property
-	// on the crate component. Runtime objects follow it; hub objects and
+	// clusters, clusterSelector and allowEmpty become the runtimeClusters
+	// property on the crate component. Runtime objects follow it; hub objects and
 	// definitions stay on the local cluster.
 	clusters        []string
 	clusterSelector map[string]string
@@ -368,12 +367,12 @@ func (o *crateDeployOptions) registryApplication(ctx context.Context, cli client
 	}
 
 	props := crateComponentProperties{
-		Crate:      o.crate,
-		Registry:   reg.Name,
-		Version:    o.version,
-		Placement:  place,
-		Parameters: params,
-		Lines:      o.lineSelection(),
+		Crate:           o.crate,
+		Registry:        reg.Name,
+		Version:         o.version,
+		RuntimeClusters: place,
+		Parameters:      params,
+		OnlyLines:       o.onlyLines(),
 	}
 	if o.noAuxiliary {
 		props.Auxiliary = ptr.To(false)
@@ -443,6 +442,15 @@ func (o *crateDeployOptions) parameters() (map[string]interface{}, error) {
 	return params, nil
 }
 
+// onlyLines is --line as the crate component's onlyLines, nil when it is not
+// given. The crate still decides whether that line installs.
+func (o *crateDeployOptions) onlyLines() []string {
+	if o.line == "" {
+		return nil
+	}
+	return []string{o.line}
+}
+
 // lineSelection switches every line off but --line, nil when it is not given.
 // The crate still decides whether that line installs.
 func (o *crateDeployOptions) lineSelection() map[string]bool {
@@ -479,8 +487,8 @@ func looksLikePath(arg string) bool {
 	return strings.ContainsRune(arg, '/') || strings.ContainsRune(arg, filepath.Separator) || strings.HasPrefix(arg, ".")
 }
 
-// placement builds the placement property from the flags. It returns nil when
-// no placement flag is set. It reports flag misuse by flag name, then applies
+// placement builds the runtimeClusters property from the flags. It returns
+// nil when no cluster flag is set. It reports flag misuse by flag name, then applies
 // the same check the crate provider applies to a component property.
 func (o *crateDeployOptions) placement() (*v1alpha1.Placement, error) {
 	hasClusters, hasSelector := len(o.clusters) > 0, len(o.clusterSelector) > 0
@@ -499,7 +507,7 @@ func (o *crateDeployOptions) placement() (*v1alpha1.Placement, error) {
 	} else {
 		place.ClusterLabelSelector = o.clusterSelector
 	}
-	if err := placement.Validate(place); err != nil {
+	if err := placement.ValidateField("runtimeClusters", place); err != nil {
 		return nil, err
 	}
 	return place, nil
@@ -572,7 +580,7 @@ func (o *crateDeployOptions) waitForCrate(ctx context.Context, cli client.Client
 
 		tier, message := firstUnhealthyTier(tiers, services, ownedSettled)
 		if tier == "" && len(tiers) > 0 && appSettled(&deployApp) && ownedSettled {
-			if resolved := ownedApp.Annotations[velatypes.AnnoDefinitionCrateVersion]; resolved != "" {
+			if resolved := pkgcrate.RecordedVersion(ownedApp.Annotations); resolved != "" {
 				fmt.Fprintf(out, "Crate %q (version %s) is installed in namespace %q\n", o.crate, resolved, o.namespace)
 			} else {
 				fmt.Fprintf(out, "Crate %q is installed in namespace %q\n", o.crate, o.namespace)

@@ -39,7 +39,7 @@ const shippedSources = "../../../vela-templates/definitions/internal/source"
 // velaAppSource rebuilds the shipped vela-app source.
 func velaAppSource() *defkit.SourceDefinition {
 	return defkit.NewSource("vela-app").
-		Description("The status of another KubeVela Application - phase, overall health, workflow state, and per-component status broken down by the cluster each is placed in; for a crate's Application, the crate version, the registry, range and revision it was read at, which of its lines installed and the definition module each line was read from. Status only; never its spec.").
+		Description("The status of another KubeVela Application - phase, overall health, workflow state, and per-component status broken down by the cluster each is placed in; for a crate's Application, the crate version, the registry, range and revision it was read at, which of its lines installed and the definition module each line was read from. It reads the Application's status, and a crate Application's labels and annotations; never its spec.").
 		WithImports("encoding/json", "vela/kube").
 		Schema(
 			defkit.String("name"),
@@ -61,14 +61,14 @@ func velaAppSource() *defkit.SourceDefinition {
 				defkit.String("name"),
 				defkit.String("version"),
 				defkit.Map("lines").Of(defkit.ParamTypeBool),
-				defkit.Map("sources").OfObject(
+				defkit.Map("lineSources").OfObject(
 					defkit.String("name"),
 					defkit.String("version"),
 					defkit.String("registry").Optional(),
 					defkit.String("range").Optional(),
 					defkit.String("revision").Optional(),
 				),
-				defkit.Object("source").WithFields(
+				defkit.Object("origin").WithFields(
 					defkit.String("name"),
 					defkit.String("version"),
 					defkit.String("registry").Optional(),
@@ -144,17 +144,23 @@ output: {
 	if _labels["definition.oam.dev/crate"] != _|_ {
 		crate: {
 			name:    _labels["definition.oam.dev/crate"]
-			version: *_annos["definition.oam.dev/crate-version"] | ""
+			// definition.oam.dev/crate-version is 1.12.0-alpha.3's spelling of
+			// crates.oam.dev/version, read until v1.13.
+			version: [
+				if _annos["crates.oam.dev/version"] != _|_ {_annos["crates.oam.dev/version"]},
+				if _annos["definition.oam.dev/crate-version"] != _|_ {_annos["definition.oam.dev/crate-version"]},
+				"",
+			][0]
 			lines: [
-				if _annos["definition.oam.dev/crate-lines"] != _|_ {json.Unmarshal(_annos["definition.oam.dev/crate-lines"])},
+				if _annos["crates.oam.dev/lines"] != _|_ {json.Unmarshal(_annos["crates.oam.dev/lines"])},
 				{},
 			][0]
-			sources: [
-				if _annos["definition.oam.dev/crate-sources"] != _|_ {json.Unmarshal(_annos["definition.oam.dev/crate-sources"])},
+			lineSources: [
+				if _annos["crates.oam.dev/line-sources"] != _|_ {json.Unmarshal(_annos["crates.oam.dev/line-sources"])},
 				{},
 			][0]
-			if _annos["definition.oam.dev/crate-source"] != _|_ {
-				source: json.Unmarshal(_annos["definition.oam.dev/crate-source"])
+			if _annos["crates.oam.dev/origin"] != _|_ {
+				origin: json.Unmarshal(_annos["crates.oam.dev/origin"])
 			}
 		}
 	}

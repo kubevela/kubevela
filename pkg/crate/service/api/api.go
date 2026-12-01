@@ -54,7 +54,7 @@ type CrateRequest struct {
 	// left to the crate without one.
 	Lines map[string]bool
 	// Deprecated are lines kept for the Applications that use them although
-	// Lines leaves them out, each with the <addon>@<version> that first left
+	// Lines leaves them out, each with the addon:<addon>@<version> that first left
 	// it out; their definitions are marked deprecated.
 	Deprecated map[string]string
 	// SkipAuxiliary leaves out the crate's auxiliary objects, its own and its

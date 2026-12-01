@@ -50,7 +50,7 @@ func dryRunPlacement(o *crateDeployOptions) map[string]interface{} {
 	Expect(yaml.Unmarshal(out.Bytes(), &printed)).To(Succeed())
 	var props map[string]interface{}
 	Expect(json.Unmarshal(printed.Spec.Components[0].Properties.Raw, &props)).To(Succeed())
-	place, _ := props["placement"].(map[string]interface{})
+	place, _ := props["runtimeClusters"].(map[string]interface{})
 	return place
 }
 
@@ -115,7 +115,7 @@ var _ = Describe("vela crate deploy placement flags", func() {
 		Entry("allow empty alone", crateDeployOptions{allowEmpty: true},
 			"--allow-empty needs --clusters or --cluster-selector"),
 		Entry("blank cluster name", crateDeployOptions{clusters: []string{"spoke", ""}},
-			"placement clusters must not contain an empty name"),
+			"runtimeClusters must not list an empty cluster name"),
 	)
 
 	It("registers the three flags with their types", func() {

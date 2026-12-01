@@ -31,45 +31,44 @@ import (
 
 const moduleImports = `imports: [{
 	crate: "microservice"
-	sources: [
-		{name: "microservice-defs", version: "1.4.0", apiLine: "v1"},
-		{name: "microservice-defs", version: "2.0.1", apiLine: "v2", registry: "catalog"},
-	]
+	modules: {
+		v1: {name: "microservice-defs", version: "1.4.0"}
+		v2: {name: "microservice-defs", version: "2.0.1", registry: "catalog"}
+	}
 }]`
 
 func TestParseCrateImportsModuleLines(t *testing.T) {
 	imports, err := parseCrateImports(moduleImports)
 	require.NoError(t, err)
 	require.Len(t, imports, 1)
-	assert.Equal(t, CrateImport{Crate: "microservice", Enabled: true, Lines: map[string]crate.Source{
+	assert.Equal(t, CrateImport{Crate: "microservice", Enabled: true, Modules: map[string]crate.Source{
 		"v1": {Name: "microservice-defs", Version: "1.4.0"},
 		"v2": {Name: "microservice-defs", Version: "2.0.1", Registry: "catalog"},
 	}}, imports[0])
 }
 
 func TestParseCrateImportsModuleLinesRefuses(t *testing.T) {
-	for name, tc := range map[string]struct{ sources, want string }{
-		"apiLine with versions": {`{name: "m", version: "1.0.0", apiLine: "v1", versions: ["v1"]}`, "apiLine and versions cannot be combined"},
-		"a source without apiLine beside one with it": {`{name: "m", version: "1.0.0", apiLine: "v1"}, {registry: "catalog", version: "1.0.0"}`,
-			"every source must name its apiLine"},
-		"two sources for one line":      {`{name: "m", version: "1.0.0", apiLine: "v1"}, {name: "m", version: "2.0.0", apiLine: "v1"}`, "line v1 twice"},
-		"an invalid line":               {`{name: "m", version: "1.0.0", apiLine: "line1"}`, `apiLine "line1" is invalid`},
-		"a v-prefixed version":          {`{name: "m", version: "v1.0.0", apiLine: "v1"}`, "exact version or a range"},
-		"no version":                    {`{name: "m", apiLine: "v1"}`, "source.version"},
-		"no module name":                {`{version: "1.0.0", apiLine: "v1"}`, "source.name"},
-		"a module name without apiLine": {`{name: "m", version: "1.0.0"}`, "name names a module, which needs apiLine"},
+	for name, tc := range map[string]struct{ entry, want string }{
+		"a registry beside modules": {`registry: "catalog", modules: v1: {name: "m", version: "1.0.0"}`,
+			"an import with modules has no registry or version of its own; set them on each module"},
+		"a version beside modules": {`version: "1.0.0", modules: v1: {name: "m", version: "1.0.0"}`, "has no registry or version of its own"},
+		"no modules":               {`modules: {}`, "modules is empty"},
+		"an invalid line":          {`modules: line1: {name: "m", version: "1.0.0"}`, `modules.line1: "line1" is not a line`},
+		"a v-prefixed version":     {`modules: v1: {name: "m", version: "v1.0.0"}`, "exact version or a range"},
+		"no version":               {`modules: v1: {name: "m"}`, "source.version"},
+		"no module name":           {`modules: v1: {version: "1.0.0"}`, "source.name"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := parseCrateImports(`imports: [{crate: "microservice", sources: [` + tc.sources + `]}]`)
+			_, err := parseCrateImports(`imports: [{crate: "microservice", ` + tc.entry + `}]`)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
 		})
 	}
 }
 
-func TestParseCrateImportsModuleLinesTakeNoPlacement(t *testing.T) {
-	_, err := parseCrateImports(`imports: [{crate: "microservice", placement: {clusters: ["a"]},
-		sources: [{name: "m", version: "1.0.0", apiLine: "v1"}]}]`)
+func TestParseCrateImportsModuleLinesTakeNoRuntimeClusters(t *testing.T) {
+	_, err := parseCrateImports(`imports: [{crate: "microservice", runtimeClusters: {clusters: ["a"]},
+		modules: v1: {name: "m", version: "1.0.0"}}]`)
 	require.ErrorContains(t, err, "installs definitions only")
 }
 
@@ -135,8 +134,8 @@ func TestRenderInlineCrateComponentsInstallsAModuleImport(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(comps[0].Properties.Raw, &props))
 	app := props.Objects[0]
-	assert.Equal(t, "3.1.0", app.Metadata.Annotations[types.AnnoDefinitionCrateVersion])
-	assert.Contains(t, app.Metadata.Annotations[types.AnnoDefinitionCrateSources], `"revision":"sha256:2.0.1"`)
+	assert.Equal(t, "3.1.0", app.Metadata.Annotations[types.AnnoCrateVersion])
+	assert.Contains(t, app.Metadata.Annotations[types.AnnoCrateLineSources], `"revision":"sha256:2.0.1"`)
 	var defs []string
 	for _, c := range app.Spec.Components {
 		for _, o := range c.Properties.Objects {

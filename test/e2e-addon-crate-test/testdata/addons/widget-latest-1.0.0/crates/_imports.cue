@@ -2,6 +2,6 @@
 // crate fetch resolves the highest semver tag on every reconcile (the
 // revision probe makes an unchanged tag cheap).
 imports: [{
-	crate: "widget-kit"
-	sources: [{registry: "e2e-crates"}]
+	crate:    "widget-kit"
+	registry: "e2e-crates"
 }]

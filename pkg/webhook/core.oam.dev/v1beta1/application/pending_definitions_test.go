@@ -68,7 +68,7 @@ func TestADeprecatedDefinitionTakesAnOptInForNewUses(t *testing.T) {
 	deprecated := &v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{
 		Name: "xbucket-v1", Namespace: oam.SystemDefinitionNamespace,
 		Labels:      map[string]string{"custom.definition.oam.dev/deprecated": "true"},
-		Annotations: map[string]string{oam.AnnotationAddonDeprecatedBy: "crossplane@2.0.0"},
+		Annotations: map[string]string{oam.AnnotationDefinitionDeprecatedBy: "crossplane@2.0.0"},
 	}}
 	h := &ValidatingHandler{Client: fake.NewClientBuilder().WithScheme(common2.Scheme).WithObjects(deprecated).Build()}
 	app := func(annotations map[string]string, types ...string) *v1beta1.Application {

@@ -145,7 +145,7 @@ func TestRenderCrateInstallsALineModuleUnderTheLineIdentity(t *testing.T) {
 
 	annos := res.Application["metadata"].(map[string]interface{})["annotations"].(map[string]interface{})
 	var sources map[string]crate.Source
-	require.NoError(t, json.Unmarshal([]byte(annos[types.AnnoDefinitionCrateSources].(string)), &sources))
+	require.NoError(t, json.Unmarshal([]byte(annos[types.AnnoCrateLineSources].(string)), &sources))
 	assert.Equal(t, map[string]crate.Source{"v2": {Name: "kit-defs", Version: "2.3.0", Revision: "sha256:two"}}, sources)
 }
 
@@ -173,5 +173,5 @@ func TestRenderApplicationRecordsNoSourcesForACrateWithoutThem(t *testing.T) {
 	app, err := RenderApplication(fixtureCrate(), "", nil)
 	require.NoError(t, err)
 	annos := app["metadata"].(map[string]interface{})["annotations"].(map[string]interface{})
-	assert.NotContains(t, annos, types.AnnoDefinitionCrateSources)
+	assert.NotContains(t, annos, types.AnnoCrateLineSources)
 }

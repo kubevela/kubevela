@@ -64,7 +64,7 @@ func TestPlanAddon(t *testing.T) {
 		"defaults: vela installer, Crossplane 2": {
 			scenarios: []string{"crossplane-2"},
 			deps:      []string{"cert-manager"},
-			reqs:      []string{"vela >=1.12.0 (metadata.yaml)", "kubernetes >=1.31.0 (system.conditional[0])"},
+			reqs:      []string{"vela >=1.12.0 (metadata.yaml)", "kubernetes >=1.31.0 (requirements[0])"},
 			defs:      map[string]bool{"cert-manager-default-issuer": false, "kserve/v1/llm-inference-service": false},
 			lines:     map[string]bool{"v1": false, "v2": true},
 		},
@@ -72,7 +72,7 @@ func TestPlanAddon(t *testing.T) {
 			args:      map[string]any{"installWith": "flux"},
 			scenarios: []string{"crossplane-2", "flux"},
 			deps:      []string{"cert-manager", "fluxcd >=2.3.0"},
-			reqs:      []string{"vela >=1.12.0 (metadata.yaml)", "kubernetes >=1.31.0 (system.conditional[0])"},
+			reqs:      []string{"vela >=1.12.0 (metadata.yaml)", "kubernetes >=1.31.0 (requirements[0])"},
 			defs:      map[string]bool{"cert-manager-default-issuer": false, "kserve/v1/llm-inference-service": true},
 			lines:     map[string]bool{"v1": false, "v2": true},
 		},
@@ -80,7 +80,7 @@ func TestPlanAddon(t *testing.T) {
 			args:      map[string]any{"llm": true},
 			scenarios: []string{"crossplane-2", "llm", "llm-without-gateway"},
 			deps:      []string{"cert-manager", "envoy-gateway"},
-			reqs:      []string{"vela >=1.12.0 (metadata.yaml)", "kubernetes >=1.31.0 (system.conditional[0])"},
+			reqs:      []string{"vela >=1.12.0 (metadata.yaml)", "kubernetes >=1.31.0 (requirements[0])"},
 			defs:      map[string]bool{"cert-manager-default-issuer": false, "kserve/v1/llm-inference-service": true},
 			lines:     map[string]bool{"v1": false, "v2": true},
 		},
@@ -88,7 +88,7 @@ func TestPlanAddon(t *testing.T) {
 			args:      map[string]any{"llm": true, "gateway": "existing"},
 			scenarios: []string{"crossplane-2", "llm"},
 			deps:      []string{"cert-manager"},
-			reqs:      []string{"vela >=1.12.0 (metadata.yaml)", "kubernetes >=1.31.0 (system.conditional[0])"},
+			reqs:      []string{"vela >=1.12.0 (metadata.yaml)", "kubernetes >=1.31.0 (requirements[0])"},
 			defs:      map[string]bool{"cert-manager-default-issuer": false, "kserve/v1/llm-inference-service": true},
 			lines:     map[string]bool{"v1": false, "v2": true},
 		},
@@ -96,7 +96,7 @@ func TestPlanAddon(t *testing.T) {
 			args:      map[string]any{"installWith": "argo", "version": "1.20.0", "namespaceIssuers": true},
 			scenarios: []string{"argo", "crossplane-1", "issuers"},
 			deps:      []string{"cert-manager"},
-			reqs:      []string{"vela >=1.12.0 (metadata.yaml)", "featureGates EnableCrateComponent (system.conditional[1])"},
+			reqs:      []string{"vela >=1.12.0 (metadata.yaml)", "featureGates EnableCrateComponent (requirements[1])"},
 			defs:      map[string]bool{"cert-manager-default-issuer": true, "kserve/v1/llm-inference-service": false},
 			lines:     map[string]bool{"v1": true, "v2": false},
 		},
@@ -161,7 +161,7 @@ func TestPlanAddonRefuses(t *testing.T) {
 			mutate: func(p *InstallPackage) {
 				p.InlineCrates[0] = &crate.Crate{Name: "crossplane", Lines: map[string]crate.Line{"v2": {APIVersion: "v2"}}}
 			},
-			wantErr: "addon crossplane: metadata.cue: crates.crossplane.lines[0] selects line v1, which crate crossplane does not have; it has v2",
+			wantErr: "addon crossplane: metadata.cue: crates.crossplane.lines.v1 selects line v1, which crate crossplane does not have; it has v2",
 		},
 		"a selection naming a member no line has": {
 			mutate: func(p *InstallPackage) {

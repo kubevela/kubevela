@@ -53,17 +53,17 @@ dependencies: [{name: "fluxcd", scenario: "flux"}]`,
 dependencies: [{name: "fluxcd", scenario: "flux"}]`,
 			want: []LintFinding{{Severity: LintError, Path: "scenarios.flux.example", Message: `parameter installWith: conflicting values "argo" and "helm"; conflicting values "flux" and "helm"; conflicting values "vela" and "helm"`}},
 		},
-		"a hidden scenario with no label": {
+		"a hidden scenario with no qualifier": {
 			doc: `scenarios: "no-gateway": {hidden: true, when: parameter.llm, example: parameter: llm: true}
 dependencies: [{name: "envoy-gateway", scenario: "no-gateway"}]`,
-			want: []LintFinding{{Severity: LintWarning, Path: "scenarios.no-gateway.label", Message: `a hidden scenario's label qualifies the entries it adds, e.g. "with a Gateway the addon installs"`}},
+			want: []LintFinding{{Severity: LintWarning, Path: "scenarios.no-gateway.qualifier", Message: `a hidden scenario's qualifier says what it adds to its entries, e.g. "with a Gateway the addon installs"`}},
 		},
 		"a scenario no entry names": {
 			doc:  `scenarios: flux: {label: "Flux", when: parameter.installWith == "flux", example: parameter: installWith: "flux"}`,
 			want: []LintFinding{{Severity: LintWarning, Path: "scenarios.flux", Message: "no entry names it; if only the template uses it, this is expected"}},
 		},
 		"a hidden scenario whose example holds": {
-			doc: `scenarios: "own-gateway": {label: "with a Gateway the addon installs", hidden: true, when: parameter.gateway == "install", example: parameter: gateway: "install"}
+			doc: `scenarios: "own-gateway": {qualifier: "with a Gateway the addon installs", hidden: true, when: parameter.gateway == "install", example: parameter: gateway: "install"}
 dependencies: [{name: "envoy-gateway", scenario: "own-gateway"}]`,
 		},
 	}

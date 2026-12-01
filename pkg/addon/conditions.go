@@ -30,6 +30,7 @@ import (
 	"cuelang.org/go/cue/parser"
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/cue/condition"
 )
 
@@ -56,18 +57,31 @@ type Conditions struct {
 // Scenario is one way the addon can be enabled, such as "installed with
 // Flux". When is its condition as written.
 type Scenario struct {
+	// Label names a listed scenario.
 	Label       string `json:"label,omitempty"`
 	Description string `json:"description,omitempty"`
 	When        string `json:"when"`
 	// Hidden scenarios combine others; docs and forms list their entries
 	// under the scenarios they read, not on their own.
-	Hidden  bool             `json:"hidden,omitempty"`
-	Example *ScenarioExample `json:"example,omitempty"`
+	Hidden bool `json:"hidden,omitempty"`
+	// Qualifier is what a hidden scenario says of the entries it adds, as
+	// "with a Gateway the addon installs".
+	Qualifier string           `json:"qualifier,omitempty"`
+	Example   *ScenarioExample `json:"example,omitempty"`
 	// Reads is what When reads, so a form can place the scenario under the
 	// parameters it depends on.
 	Reads condition.Reads `json:"reads"`
 
 	cond *condition.Expression
+}
+
+// Title is how people read the scenario: a listed one's label, a hidden
+// one's qualifier.
+func (s Scenario) Title() string {
+	if s.Hidden {
+		return s.Qualifier
+	}
+	return s.Label
 }
 
 // ScenarioExample is a parameter set under which the scenario holds. Lint
@@ -89,7 +103,7 @@ type ConditionalDependency struct {
 	Conditional `json:",inline"`
 }
 
-// ConditionalRequirement is a system.conditional entry: a KubeVela or
+// ConditionalRequirement is a requirements entry: a KubeVela or
 // Kubernetes version range, or vela-core feature gates that must be on.
 type ConditionalRequirement struct {
 	Vela         string   `json:"vela,omitempty"`
@@ -369,30 +383,16 @@ func takeWhens(f *ast.File) map[string]ast.Expr {
 	return whens
 }
 
-// checkBlocks refuses anything at the top of the file, or under system, that
-// metadata.cue does not hold.
+// checkBlocks refuses anything at the top of the file that metadata.cue does
+// not hold.
 func checkBlocks(data map[string]any, fail failFunc) error {
 	for _, k := range sortedKeys(data) {
 		switch {
 		case metadataYAMLFields[k]:
 			return fail("%s belongs in metadata.yaml", k)
 		case k == "system":
-			sys, ok := data[k].(map[string]any)
-			if !ok {
-				return fail("system must be a struct")
-			}
-			for _, sk := range sortedKeys(sys) {
-				switch sk {
-				case "conditional":
-				case "apis":
-					return fail("system.apis: a scenario cannot read the cluster's APIs; read a parameter instead")
-				case "vela", "kubernetes":
-					return fail("system.%s belongs in metadata.yaml; a requirement for some scenarios goes in system.conditional", sk)
-				default:
-					return fail("system.%s is not a metadata.cue field", sk)
-				}
-			}
-		case k == "scenarios" || k == "dependencies" || k == "definitions" || k == "crates" || k == "upgrades":
+			return fail("system belongs in metadata.yaml; a requirement for some scenarios is written requirements: [{vela?, kubernetes?, featureGates?, scenario?}]")
+		case k == "scenarios" || k == "dependencies" || k == "requirements" || k == "definitions" || k == "crates" || k == "upgrades":
 		default:
 			return fail("%s is not a metadata.cue field", k)
 		}
@@ -425,6 +425,8 @@ func readScenarios(addonName string, data map[string]any, whens map[string]ast.E
 				s.Description, ok = m[k].(string)
 			case "hidden":
 				s.Hidden, ok = m[k].(bool)
+			case "qualifier":
+				s.Qualifier, ok = m[k].(string)
 			case "example":
 				var err error
 				if s.Example, err = readExample(m[k], path, fail); err != nil {
@@ -437,6 +439,12 @@ func readScenarios(addonName string, data map[string]any, whens map[string]ast.E
 			if !ok {
 				return nil, fail("%s.%s has the wrong type", path, k)
 			}
+		}
+		if s.Hidden && s.Label != "" {
+			return nil, fail("%s: label names a listed scenario; a hidden one takes qualifier, what it says of the entries it adds", path)
+		}
+		if !s.Hidden && s.Qualifier != "" {
+			return nil, fail("%s: qualifier is for a hidden scenario; a listed one takes label", path)
 		}
 		w, ok := whens[name]
 		if !ok {
@@ -514,8 +522,7 @@ func (c *Conditions) readEntries(data map[string]any, fail failFunc) error {
 	}, "name", "version"); err != nil {
 		return err
 	}
-	sys, _ := data["system"].(map[string]any)
-	if err := each("system.conditional", sys["conditional"], func(path string, f map[string]string, l map[string][]string, cond Conditional) error {
+	if err := each("requirements", data["requirements"], func(path string, f map[string]string, l map[string][]string, cond Conditional) error {
 		if f["vela"] == "" && f["kubernetes"] == "" && len(l["featureGates"]) == 0 {
 			return fail("%s: set one of vela, kubernetes or featureGates", path)
 		}
@@ -555,13 +562,7 @@ func (c *Conditions) readEntries(data map[string]any, fail failFunc) error {
 			var err error
 			switch k {
 			case "lines":
-				err = each(block, body[k], func(path string, f map[string]string, _ map[string][]string, cond Conditional) error {
-					if f["apiVersion"] == "" {
-						return fail("%s: apiVersion is required", path)
-					}
-					cc.Lines = append(cc.Lines, ConditionalLine{APIVersion: f["apiVersion"], Conditional: cond})
-					return nil
-				}, "apiVersion")
+				err = c.readLines(block, body[k], &cc, fail)
 			case "definitions":
 				err = fail("%s is not a metadata.cue field; name a crate's members in definitions, as %s/<line>/<name>, or %s/*/<name> for every line", block, name, name)
 			default:
@@ -575,6 +576,37 @@ func (c *Conditions) readEntries(data map[string]any, fail failFunc) error {
 			c.Crates = map[string]CrateConditions{}
 		}
 		c.Crates[name] = cc
+	}
+	return nil
+}
+
+// readLines reads a crate's lines, keyed by line: {v2: {scenario: "x"}}.
+// A null lines is absent.
+func (c *Conditions) readLines(block string, v any, cc *CrateConditions, fail failFunc) error {
+	if v == nil {
+		return nil
+	}
+	if _, isList := v.([]any); isList {
+		return fail("%s is keyed by line, as %s: v2: {scenario: \"<name>\"}, not a list", block, block)
+	}
+	lines, ok := v.(map[string]any)
+	if !ok {
+		return fail("%s must be a struct keyed by line", block)
+	}
+	for _, line := range sortedKeys(lines) {
+		path := block + "." + line
+		if !naming.IsValidAPIVersion(line) {
+			return fail("%s: %q is not a line; it must match %s", path, line, naming.APIVersionPattern())
+		}
+		m, ok := lines[line].(map[string]any)
+		if !ok {
+			return fail("%s must be a struct", path)
+		}
+		_, _, cond, err := c.readEntry(path, m, nil, fail)
+		if err != nil {
+			return err
+		}
+		cc.Lines = append(cc.Lines, ConditionalLine{APIVersion: line, Conditional: cond})
 	}
 	return nil
 }
@@ -611,7 +643,7 @@ func (c *Conditions) readEntry(path string, m map[string]any, allowed []string, 
 			}
 			continue
 		}
-		if !ok[k] && k == "api" && strings.HasPrefix(path, "system.conditional") {
+		if !ok[k] && k == "api" && strings.HasPrefix(path, "requirements") {
 			return nil, nil, cond, fail("%s: api: a requirement cannot name the cluster's APIs; read a parameter in a scenario instead", path)
 		}
 		if !ok[k] {

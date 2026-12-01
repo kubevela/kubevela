@@ -137,10 +137,10 @@ func TestCLIUpgradeKeepsADeselectedInlineCrateLineInUse(t *testing.T) {
 	require.Contains(t, owned, "aws-s3-v2-defs")
 	v1 := firstObjectMeta(owned["aws-s3-v1-defs"])
 	assert.Equal(t, "true", v1["labels"].(map[string]interface{})[oam.LabelDefinitionDeprecated])
-	assert.Equal(t, "storage@2.0.0", v1["annotations"].(map[string]interface{})[oam.AnnotationAddonDeprecatedBy])
+	assert.Equal(t, "addon:storage@2.0.0", v1["annotations"].(map[string]interface{})[oam.AnnotationDefinitionDeprecatedBy])
 	v2 := firstObjectMeta(owned["aws-s3-v2-defs"])
 	assert.NotContains(t, v2["labels"], oam.LabelDefinitionDeprecated)
-	assert.Equal(t, map[string]string{"v1": "storage@2.0.0"}, pkg.Plan.Crates["aws-s3"].Deprecated, "the plan records the line it keeps")
+	assert.Equal(t, map[string]string{"v1": "addon:storage@2.0.0"}, pkg.Plan.Crates["aws-s3"].DeprecatedLines, "the plan records the line it keeps")
 
 	pkg = inlineTwoLinePackage(t)
 	app, err = cliInstall(t, pkg, installed...)
@@ -148,18 +148,18 @@ func TestCLIUpgradeKeepsADeselectedInlineCrateLineInUse(t *testing.T) {
 	owned = ownedComponents(t, cliComponent(t, app, "crate-aws-s3"))
 	assert.NotContains(t, owned, "aws-s3-v1-defs", "unused: the line goes")
 	assert.Contains(t, owned, "aws-s3-v2-defs")
-	assert.Empty(t, pkg.Plan.Crates["aws-s3"].Deprecated)
+	assert.Empty(t, pkg.Plan.Crates["aws-s3"].DeprecatedLines)
 }
 
 // A line kept again keeps the version that first left it out.
 func TestCLIUpgradeKeepsTheVersionThatFirstDeprecatedALine(t *testing.T) {
 	pkg := inlineTwoLinePackage(t)
-	installed := installedLine(t, pkg.InlineCrates[0], "v1", map[string]string{oam.AnnotationAddonDeprecatedBy: "storage@1.5.0"})
+	installed := installedLine(t, pkg.InlineCrates[0], "v1", map[string]string{oam.AnnotationDefinitionDeprecatedBy: "addon:storage@1.5.0"})
 
 	app, err := cliInstall(t, pkg, append(installed, appUsing("shop", "aws-s3/v1/bucket"))...)
 	require.NoError(t, err)
 	v1 := firstObjectMeta(ownedComponents(t, cliComponent(t, app, "crate-aws-s3"))["aws-s3-v1-defs"])
-	assert.Equal(t, "storage@1.5.0", v1["annotations"].(map[string]interface{})[oam.AnnotationAddonDeprecatedBy])
+	assert.Equal(t, "addon:storage@1.5.0", v1["annotations"].(map[string]interface{})[oam.AnnotationDefinitionDeprecatedBy])
 }
 
 // An imported crate's line is kept the same way, through the crate
@@ -179,13 +179,13 @@ func TestCLIUpgradeKeepsADeselectedImportedCrateLineInUse(t *testing.T) {
 	app, err := cliInstall(t, imported(), append(installed, appUsing("shop", "aws-s3/v1/bucket"))...)
 	require.NoError(t, err)
 	c := cliComponent(t, app, "crate-aws-s3")
-	assert.Equal(t, map[string]interface{}{"v1": true, "v2": true}, c.props["lines"])
-	assert.Equal(t, map[string]interface{}{"v1": "storage@1.0.0"}, c.props["deprecatedLines"])
+	assert.NotContains(t, c.props, "skipLines")
+	assert.Equal(t, map[string]interface{}{"v1": "addon:storage@1.0.0"}, c.props["deprecatedLines"])
 
 	app, err = cliInstall(t, imported(), installed...)
 	require.NoError(t, err)
 	c = cliComponent(t, app, "crate-aws-s3")
-	assert.Equal(t, map[string]interface{}{"v1": false, "v2": true}, c.props["lines"])
+	assert.Equal(t, []interface{}{"v1"}, c.props["skipLines"])
 	assert.NotContains(t, c.props, "deprecatedLines")
 }
 
@@ -196,7 +196,7 @@ func TestKeepCrateLinesInUseLeavesOtherLinesAlone(t *testing.T) {
 	cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithObjects(append(installed, appUsing("shop", "aws-s3/v2/bucket"))...).Build()
 
 	require.NoError(t, KeepCrateLinesInUse(context.Background(), cli, pkg))
-	assert.Empty(t, pkg.Plan.Crates["aws-s3"].Deprecated)
+	assert.Empty(t, pkg.Plan.Crates["aws-s3"].DeprecatedLines)
 	lines, _ := pkg.Plan.CrateSelection("aws-s3")
 	assert.Equal(t, map[string]bool{"v1": false, "v2": true}, lines)
 }
@@ -204,12 +204,12 @@ func TestKeepCrateLinesInUseLeavesOtherLinesAlone(t *testing.T) {
 // A kept line is selected, whatever else the plan says of it.
 func TestCrateSelectionSelectsADeprecatedLine(t *testing.T) {
 	p := &Plan{
-		Crates:      map[string]CratePlan{"kit": {Lines: map[string]bool{"v1": false}, Deprecated: map[string]string{"v1": "a@1"}}},
+		Crates:      map[string]CratePlan{"kit": {Lines: map[string]bool{"v1": false}, DeprecatedLines: map[string]string{"v1": "addon:a@1"}}},
 		Definitions: map[string]bool{"kit/v1/*": false},
 	}
 	lines, _ := p.CrateSelection("kit")
 	assert.Equal(t, map[string]bool{"v1": true}, lines)
-	assert.Equal(t, map[string]string{"v1": "a@1"}, p.CrateDeprecated("kit"))
+	assert.Equal(t, map[string]string{"v1": "addon:a@1"}, p.CrateDeprecated("kit"))
 	assert.Nil(t, (*Plan)(nil).CrateDeprecated("kit"))
 }
 
@@ -248,8 +248,8 @@ func TestCLIUpgradeKeepsADeselectedInlineCrateMemberInUse(t *testing.T) {
 	require.NoError(t, err)
 	owned := ownedComponents(t, cliComponent(t, app, "crate-aws-s3"))
 	assert.Equal(t, map[string]string{"aws-s3-v1-bucket": "", "aws-s3-v1-queue": "true"}, memberNames(owned["aws-s3-v1-defs"]))
-	assert.Equal(t, map[string]string{"v1/queue": "storage@2.0.0"}, pkg.Plan.Crates["aws-s3"].DeprecatedDefinitions, "the plan records the member it keeps")
-	assert.Empty(t, pkg.Plan.Crates["aws-s3"].Deprecated)
+	assert.Equal(t, map[string]string{"v1/queue": "addon:storage@2.0.0"}, pkg.Plan.Crates["aws-s3"].DeprecatedDefinitions, "the plan records the member it keeps")
+	assert.Empty(t, pkg.Plan.Crates["aws-s3"].DeprecatedLines)
 
 	pkg = inlineTwoMemberPackage(t)
 	app, err = cliInstall(t, pkg, installed...)
@@ -263,13 +263,13 @@ func TestCLIUpgradeKeepsADeselectedInlineCrateMemberInUse(t *testing.T) {
 // plan selects is never kept.
 func TestKeepCrateLinesInUseKeepsOnlyDeselectedMembers(t *testing.T) {
 	pkg := inlineTwoMemberPackage(t)
-	installed := installedLine(t, pkg.InlineCrates[0], "v1", map[string]string{oam.AnnotationAddonDeprecatedBy: "storage@1.5.0"})
+	installed := installedLine(t, pkg.InlineCrates[0], "v1", map[string]string{oam.AnnotationDefinitionDeprecatedBy: "addon:storage@1.5.0"})
 	cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithObjects(append(installed,
 		appUsing("shop", "aws-s3/v1/queue"), appUsing("cart", "aws-s3/v1/bucket"))...).Build()
 
 	require.NoError(t, KeepCrateLinesInUse(context.Background(), cli, pkg))
-	assert.Equal(t, map[string]string{"v1/queue": "storage@1.5.0"}, pkg.Plan.Crates["aws-s3"].DeprecatedDefinitions)
-	assert.Equal(t, map[string]string{"v1/queue": "storage@1.5.0"}, pkg.Plan.CrateDeprecatedDefinitions("aws-s3"))
+	assert.Equal(t, map[string]string{"v1/queue": "addon:storage@1.5.0"}, pkg.Plan.Crates["aws-s3"].DeprecatedDefinitions)
+	assert.Equal(t, map[string]string{"v1/queue": "addon:storage@1.5.0"}, pkg.Plan.CrateDeprecatedDefinitions("aws-s3"))
 	assert.Nil(t, (*Plan)(nil).CrateDeprecatedDefinitions("aws-s3"))
 }
 
@@ -290,7 +290,7 @@ func TestPlanUpgradeListsKeptCrateDefinitions(t *testing.T) {
 	up, err := PlanUpgrade(ctx, cli, "addon-storage", line.Plan, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []DeprecatedDefinition{{DefinitionRef: DefinitionRef{Kind: "ComponentDefinition", Name: "aws-s3-v1-bucket"},
-		Type: "aws-s3/v1/bucket", By: "storage@2.0.0", UsedBy: shopUser()}}, up.CrateDeprecate)
+		Type: "aws-s3/v1/bucket", By: "addon:storage@2.0.0", UsedBy: shopUser()}}, up.CrateDeprecate)
 	assert.Empty(t, up.Deprecate)
 
 	objs = append(installedLine(t, member.InlineCrates[0], "v1", nil), appUsing("shop", "aws-s3/v1/queue"))
@@ -299,7 +299,7 @@ func TestPlanUpgradeListsKeptCrateDefinitions(t *testing.T) {
 	up, err = PlanUpgrade(ctx, cli, "addon-storage", member.Plan, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []DeprecatedDefinition{{DefinitionRef: DefinitionRef{Kind: "ComponentDefinition", Name: "aws-s3-v1-queue"},
-		Type: "aws-s3/v1/queue", By: "storage@2.0.0", UsedBy: shopUser()}}, up.CrateDeprecate, "only the member kept, not the rest of its line")
+		Type: "aws-s3/v1/queue", By: "addon:storage@2.0.0", UsedBy: shopUser()}}, up.CrateDeprecate, "only the member kept, not the rest of its line")
 }
 
 // An upgrade crossing a breaking boundary names the kept crate definitions
@@ -348,13 +348,13 @@ func crateAddonApp(crateName string, imported bool) *v1beta1.Application {
 func TestDeprecatedDefinitionsOfListsKeptCrateDefinitions(t *testing.T) {
 	for _, imported := range []bool{false, true} {
 		pkg := inlineTwoLinePackage(t)
-		objs := append(installedLine(t, pkg.InlineCrates[0], "v1", map[string]string{oam.AnnotationAddonDeprecatedBy: "storage@2.0.0"}),
+		objs := append(installedLine(t, pkg.InlineCrates[0], "v1", map[string]string{oam.AnnotationDefinitionDeprecatedBy: "addon:storage@2.0.0"}),
 			crateAddonApp("aws-s3", imported), appUsing("shop", "aws-s3/v1/bucket"))
 		cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithObjects(objs...).Build()
 		got, err := DeprecatedDefinitionsOf(context.Background(), cli, "addon-storage")
 		require.NoError(t, err)
 		assert.Equal(t, []DeprecatedDefinition{{DefinitionRef: DefinitionRef{Kind: "ComponentDefinition", Name: "aws-s3-v1-bucket"},
-			Type: "aws-s3/v1/bucket", By: "storage@2.0.0", UsedBy: shopUser()}}, got, "imported: %v", imported)
+			Type: "aws-s3/v1/bucket", By: "addon:storage@2.0.0", UsedBy: shopUser()}}, got, "imported: %v", imported)
 
 		got, err = DeprecatedDefinitionsOf(context.Background(), cli, "addon-other")
 		require.NoError(t, err)
@@ -382,19 +382,19 @@ func TestCLIUpgradePlanListsKeptCrateDefinitions(t *testing.T) {
 	h := cliDispatch(t, pkg, nil, append(installed, appUsing("shop", "aws-s3/v1/queue"))...)
 	require.NotNil(t, h.upgrade)
 	assert.Equal(t, []DeprecatedDefinition{{DefinitionRef: DefinitionRef{Kind: "ComponentDefinition", Name: "aws-s3-v1-queue"},
-		Type: "aws-s3/v1/queue", By: "storage@2.0.0", UsedBy: shopUser()}}, h.upgrade.CrateDeprecate)
+		Type: "aws-s3/v1/queue", By: "addon:storage@2.0.0", UsedBy: shopUser()}}, h.upgrade.CrateDeprecate)
 
 	line := inlineTwoLinePackage(t)
 	h = cliDispatch(t, line, nil, append(installedLine(t, line.InlineCrates[0], "v1", nil), appUsing("shop", "aws-s3/v1/bucket"))...)
 	require.NotNil(t, h.upgrade, "a plan that leaves out only a crate line is planned too")
 	assert.Equal(t, []DeprecatedDefinition{{DefinitionRef: DefinitionRef{Kind: "ComponentDefinition", Name: "aws-s3-v1-bucket"},
-		Type: "aws-s3/v1/bucket", By: "storage@2.0.0", UsedBy: shopUser()}}, h.upgrade.CrateDeprecate)
+		Type: "aws-s3/v1/bucket", By: "addon:storage@2.0.0", UsedBy: shopUser()}}, h.upgrade.CrateDeprecate)
 
 	pkg = inlineTwoMemberPackage(t)
 	h = cliDispatch(t, pkg, []InstallOption{DryRunAddon}, append(installed, appUsing("shop", "aws-s3/v1/queue"))...)
 	out := h.dryRunBuff.String()
 	assert.Contains(t, out, "name: aws-s3-v1-queue")
-	assert.Contains(t, out, oam.AnnotationAddonDeprecatedBy+": storage@2.0.0")
+	assert.Contains(t, out, oam.AnnotationDefinitionDeprecatedBy+": addon:storage@2.0.0")
 }
 
 // References as Applications write them decide what is kept exactly as the
@@ -404,15 +404,15 @@ func TestKeepCrateLinesUsedByReferences(t *testing.T) {
 
 	pkg := inlineTwoLinePackage(t)
 	require.NoError(t, KeepCrateLinesUsed(ctx, pkg, ReferencedCrateUsage([]string{"aws-s3/v1/bucket"})))
-	assert.Equal(t, map[string]string{"v1": "storage@2.0.0"}, pkg.Plan.Crates["aws-s3"].Deprecated)
+	assert.Equal(t, map[string]string{"v1": "addon:storage@2.0.0"}, pkg.Plan.Crates["aws-s3"].DeprecatedLines)
 
 	pkg = inlineTwoLinePackage(t)
 	require.NoError(t, KeepCrateLinesUsed(ctx, pkg, ReferencedCrateUsage([]string{"aws-s3/v2/bucket", "other/v1/bucket"})))
-	assert.Empty(t, pkg.Plan.Crates["aws-s3"].Deprecated, "nothing uses the line left out")
+	assert.Empty(t, pkg.Plan.Crates["aws-s3"].DeprecatedLines, "nothing uses the line left out")
 
 	pkg = inlineTwoMemberPackage(t)
 	require.NoError(t, KeepCrateLinesUsed(ctx, pkg, ReferencedCrateUsage([]string{"aws-s3/v1/queue@v2"})))
-	assert.Equal(t, map[string]string{"v1/queue": "storage@2.0.0"}, pkg.Plan.Crates["aws-s3"].DeprecatedDefinitions, "a pinned reference uses the member")
+	assert.Equal(t, map[string]string{"v1/queue": "addon:storage@2.0.0"}, pkg.Plan.Crates["aws-s3"].DeprecatedDefinitions, "a pinned reference uses the member")
 
 	pkg = inlineTwoMemberPackage(t)
 	require.NoError(t, KeepCrateLinesUsed(ctx, pkg, ReferencedCrateUsage([]string{"aws-s3/v1/bucket"})))
@@ -422,7 +422,7 @@ func TestKeepCrateLinesUsedByReferences(t *testing.T) {
 	pkg.Imports = []CrateImport{{Crate: "aws-s3", Enabled: true, Version: "1.0.0"}}
 	pkg.Plan = &Plan{Addon: "storage", Version: "1.0.0", Crates: map[string]CratePlan{"aws-s3": {Lines: map[string]bool{"v1": false, "v2": true}}}}
 	require.NoError(t, KeepCrateLinesUsed(ctx, pkg, ReferencedCrateUsage([]string{"aws-s3/v1/bucket"})))
-	assert.Equal(t, map[string]string{"v1": "storage@1.0.0"}, pkg.Plan.Crates["aws-s3"].Deprecated, "an imported crate's line too")
+	assert.Equal(t, map[string]string{"v1": "addon:storage@1.0.0"}, pkg.Plan.Crates["aws-s3"].DeprecatedLines, "an imported crate's line too")
 }
 
 // inlineCratePackage is the addon storage 2.0.0, with no metadata.cue, whose
@@ -455,7 +455,7 @@ func TestCLIUpgradeKeepsALineTheCrateTurnsOffInUse(t *testing.T) {
 	require.Contains(t, owned, "aws-s3-v1-defs", "the line in use stays installed")
 	v1 := firstObjectMeta(owned["aws-s3-v1-defs"])
 	assert.Equal(t, "true", v1["labels"].(map[string]interface{})[oam.LabelDefinitionDeprecated])
-	assert.Equal(t, "aws-s3@0.1.0", v1["annotations"].(map[string]interface{})[oam.AnnotationAddonDeprecatedBy])
+	assert.Equal(t, "crate:aws-s3@0.1.0", v1["annotations"].(map[string]interface{})[oam.AnnotationDefinitionDeprecatedBy])
 	assert.NotContains(t, firstObjectMeta(owned["aws-s3-v2-defs"])["labels"], oam.LabelDefinitionDeprecated)
 
 	app, err = cliInstall(t, inlineCratePackage(t, off), installed...)
@@ -479,7 +479,7 @@ func TestCLIUpgradeKeepsALineTheCrateDropsInUse(t *testing.T) {
 	require.Contains(t, owned, "aws-s3-v1-defs", "the line in use stays installed")
 	assert.Equal(t, map[string]string{"aws-s3-v1-bucket": "true"}, memberNames(owned["aws-s3-v1-defs"]))
 	v1 := firstObjectMeta(owned["aws-s3-v1-defs"])
-	assert.Equal(t, "aws-s3@0.2.0", v1["annotations"].(map[string]interface{})[oam.AnnotationAddonDeprecatedBy])
+	assert.Equal(t, "crate:aws-s3@0.2.0", v1["annotations"].(map[string]interface{})[oam.AnnotationDefinitionDeprecatedBy])
 
 	app, err = cliInstall(t, inlineCratePackage(t, dropped), installed...)
 	require.NoError(t, err)
@@ -543,4 +543,22 @@ func TestCLIUpgradeKeepsADroppedLinesAuxiliaryObjects(t *testing.T) {
 	owned = ownedComponents(t, cliComponent(t, app, "crate-aws-s3"))
 	assert.NotContains(t, owned, "aws-s3-v1-aux", "unused: they go with the line")
 	assert.NotContains(t, owned, "aws-s3-v1-defs")
+}
+
+// A line whose members were deprecated by different versions reports the
+// earliest of them, by semver.
+func TestClusterCrateUsageReportsTheEarliestDeprecatedBy(t *testing.T) {
+	member := func(name, by string) client.Object {
+		return &v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: oam.SystemDefinitionNamespace,
+			Labels:      map[string]string{velatypes.LabelDefinitionCrate: "aws-s3", velatypes.LabelDefinitionCrateAPIVersion: "v1"},
+			Annotations: map[string]string{oam.AnnotationDefinitionDeprecatedBy: by}}}
+	}
+	cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithObjects(
+		member("aws-s3-v1-bucket", "addon:storage@1.9.0"),
+		member("aws-s3-v1-queue", "addon:storage@1.10.0"),
+		member("aws-s3-v1-topic", ""),
+	).Build()
+	_, by, err := ClusterCrateUsage(cli)(context.Background(), "aws-s3", "v1", "")
+	require.NoError(t, err)
+	assert.Equal(t, "addon:storage@1.9.0", by)
 }

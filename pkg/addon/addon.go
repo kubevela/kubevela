@@ -1668,7 +1668,7 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 	}
 
 	if upgrade != nil {
-		if err := applyUpgrade(h.ctx, h.cli, addon.Name+"@"+addon.Version, upgrade); err != nil {
+		if err := applyUpgrade(h.ctx, h.cli, oam.DeprecatedByAddon(addon.Name, addon.Version), upgrade); err != nil {
 			return err
 		}
 		h.upgrade = upgrade

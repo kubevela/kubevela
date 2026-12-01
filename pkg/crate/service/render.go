@@ -18,6 +18,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -166,7 +168,7 @@ func RenderInstall(ctx context.Context, parsed *crate.Crate, held []crate.Instal
 		}
 	}
 	if len(held) > 0 {
-		decided = crate.KeepInstalled(decided, held, decided.Name+"@"+decided.Version)
+		decided = crate.KeepInstalled(decided, held, oam.DeprecatedByCrate(decided.Name, decided.Version))
 	}
 	return RenderApplication(decided, in.Namespace, place)
 }
@@ -283,6 +285,26 @@ func RenderApplication(parsed *crate.Crate, definitionNamespace string, place *v
 		comps = append(comps, objectsTier(fmt.Sprintf("%s-%s-defs", parsed.Name, apiVersion), defs, dep))
 	}
 
+	return ownedApplication(parsed, records, map[string]interface{}{
+		"components": comps,
+		"policies":   []interface{}{crateStateKeepPolicy()},
+	})
+}
+
+// ownedApplication is the crate's owned Application around spec. Its
+// publishVersion is crate-<name>-<version>-<hash8 of spec>: its own, so it
+// never takes the installing Application's, and new exactly when the spec
+// changes.
+func ownedApplication(parsed *crate.Crate, records crateRecords, spec map[string]interface{}) (map[string]interface{}, error) {
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return nil, fmt.Errorf("render crate %s: hash its spec: %w", parsed.Name, err)
+	}
+	sum := sha256.Sum256(raw)
+	// parsed.Version is parsed from the fetched crate's own _crate.cue, so it
+	// is always the concrete tag that was fetched, also for a "latest" request.
+	annotations := crateAnnotations(parsed.Version, records)
+	annotations[oam.AnnotationPublishVersion] = fmt.Sprintf("crate-%s-%s-%s", parsed.Name, parsed.Version, hex.EncodeToString(sum[:])[:8])
 	return map[string]interface{}{
 		"apiVersion": "core.oam.dev/v1beta1",
 		"kind":       "Application",
@@ -292,19 +314,13 @@ func RenderApplication(parsed *crate.Crate, definitionNamespace string, place *v
 			"labels": map[string]interface{}{
 				types.LabelDefinitionCrate: parsed.Name,
 			},
-			// parsed.Version is parsed from the fetched crate's own _crate.cue,
-			// so it is always the concrete tag that was actually fetched --
-			// including when the fetch request asked for "latest".
-			"annotations": crateAnnotations(parsed.Version, records),
+			"annotations": annotations,
 		},
-		"spec": map[string]interface{}{
-			"components": comps,
-			"policies":   []interface{}{crateStateKeepPolicy()},
-		},
+		"spec": spec,
 	}, nil
 }
 
-// linesRecord is the AnnoDefinitionCrateLines value: every line and whether
+// linesRecord is the AnnoCrateLines value: every line and whether
 // it installs. json.Marshal sorts the keys, so the value is stable.
 func linesRecord(parsed *crate.Crate) (string, error) {
 	lines := make(map[string]bool, len(parsed.Lines))
@@ -318,7 +334,7 @@ func linesRecord(parsed *crate.Crate) (string, error) {
 	return string(b), nil
 }
 
-// sourcesRecord is the AnnoDefinitionCrateSources value: the module each
+// sourcesRecord is the AnnoCrateLineSources value: the module each
 // installing line names, with the revision it was read at. It is empty when
 // no installing line names one.
 func sourcesRecord(parsed *crate.Crate) (string, error) {
@@ -338,7 +354,7 @@ func sourcesRecord(parsed *crate.Crate) (string, error) {
 	return string(b), nil
 }
 
-// originRecord is the AnnoDefinitionCrateSource value: where the crate was
+// originRecord is the AnnoCrateOrigin value: where the crate was
 // read. It is empty for a crate parsed from files.
 func originRecord(parsed *crate.Crate) (string, error) {
 	if parsed.Origin == nil {
@@ -354,14 +370,14 @@ func originRecord(parsed *crate.Crate) (string, error) {
 // crateAnnotations are the owned Application's records of what it installs.
 func crateAnnotations(version string, records crateRecords) map[string]interface{} {
 	annos := map[string]interface{}{
-		types.AnnoDefinitionCrateVersion: version,
-		types.AnnoDefinitionCrateLines:   records.lines,
+		types.AnnoCrateVersion: version,
+		types.AnnoCrateLines:   records.lines,
 	}
 	if records.sources != "" {
-		annos[types.AnnoDefinitionCrateSources] = records.sources
+		annos[types.AnnoCrateLineSources] = records.sources
 	}
 	if records.origin != "" {
-		annos[types.AnnoDefinitionCrateSource] = records.origin
+		annos[types.AnnoCrateOrigin] = records.origin
 	}
 	return annos
 }
@@ -549,19 +565,7 @@ func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Pl
 			"steps": stepList,
 		},
 	}
-	return map[string]interface{}{
-		"apiVersion": "core.oam.dev/v1beta1",
-		"kind":       "Application",
-		"metadata": map[string]interface{}{
-			"name":      "crate-" + parsed.Name,
-			"namespace": types.DefaultKubeVelaNS,
-			"labels": map[string]interface{}{
-				types.LabelDefinitionCrate: parsed.Name,
-			},
-			"annotations": crateAnnotations(parsed.Version, records),
-		},
-		"spec": spec,
-	}, nil
+	return ownedApplication(parsed, records, spec)
 }
 
 // crateStateKeepPolicyName names the apply-once policy every owned

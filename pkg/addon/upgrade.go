@@ -117,7 +117,7 @@ func planUpgrade(ctx context.Context, cli client.Client, appName string, plan *P
 		if _, err := readUsers(); err != nil {
 			return err
 		}
-		by := current.GetAnnotations()[oam.AnnotationAddonDeprecatedBy]
+		by := current.GetAnnotations()[oam.AnnotationDefinitionDeprecatedBy]
 		usedBy := users[ref.Kind+"/"+ref.Name]
 		if len(usedBy) == 0 && by == "" {
 			up.Prune = append(up.Prune, ref)
@@ -135,7 +135,7 @@ func planUpgrade(ctx context.Context, cli client.Client, appName string, plan *P
 			return nil, nil, fmt.Errorf("read definition %s: %w", d.GetName(), err)
 		}
 		exists := err == nil
-		deprecated := exists && current.GetAnnotations()[oam.AnnotationAddonDeprecatedBy] != ""
+		deprecated := exists && current.GetAnnotations()[oam.AnnotationDefinitionDeprecatedBy] != ""
 		if !plan.skipsDefinition(definitionTypeName(d)) {
 			switch {
 			case !exists:
@@ -228,7 +228,7 @@ func deprecatedDefinitionsShippedBy(ctx context.Context, cli client.Client, appN
 		}
 		for i := range list.Items {
 			d := &list.Items[i]
-			if d.GetAnnotations()[oam.AnnotationAddonDeprecatedBy] == "" || d.GetLabels()[velatypes.LabelDefinitionCrate] != "" ||
+			if d.GetAnnotations()[oam.AnnotationDefinitionDeprecatedBy] == "" || d.GetLabels()[velatypes.LabelDefinitionCrate] != "" ||
 				!shippedBy(d, appName) {
 				continue
 			}
@@ -252,7 +252,7 @@ func shippedBy(def *unstructured.Unstructured, appName string) bool {
 }
 
 // applyUpgrade prunes, deprecates and restores definitions as up says.
-// by is the addon version doing it, <addon>@<version>; a definition
+// by is the addon version doing it, addon:<addon>@<version>; a definition
 // already deprecated keeps the version that first deprecated it.
 func applyUpgrade(ctx context.Context, cli client.Client, by string, up *UpgradePlan) error {
 	for _, ref := range up.Prune {
@@ -275,13 +275,13 @@ func applyUpgrade(ctx context.Context, cli client.Client, by string, up *Upgrade
 				annotations = map[string]string{}
 			}
 			labels[oam.LabelDefinitionDeprecated] = "true"
-			if annotations[oam.AnnotationAddonDeprecatedBy] == "" {
-				annotations[oam.AnnotationAddonDeprecatedBy] = by
+			if annotations[oam.AnnotationDefinitionDeprecatedBy] == "" {
+				annotations[oam.AnnotationDefinitionDeprecatedBy] = by
 			}
 		} else {
 			delete(labels, oam.LabelDefinitionDeprecated)
 			delete(labels, oam.LabelDefinitionDeprecatedCustom)
-			delete(annotations, oam.AnnotationAddonDeprecatedBy)
+			delete(annotations, oam.AnnotationDefinitionDeprecatedBy)
 		}
 		obj.SetLabels(labels)
 		obj.SetAnnotations(annotations)
@@ -464,7 +464,7 @@ func DeprecatedDefinitionsOf(ctx context.Context, cli client.Client, appName str
 		}
 		for i := range list.Items {
 			d := &list.Items[i]
-			by := d.GetAnnotations()[oam.AnnotationAddonDeprecatedBy]
+			by := d.GetAnnotations()[oam.AnnotationDefinitionDeprecatedBy]
 			if by == "" || !installedBy(d, appName) {
 				continue
 			}
@@ -488,7 +488,7 @@ func DeprecatedDefinitionsOf(ctx context.Context, cli client.Client, appName str
 		}
 		for i := range defs {
 			d := &defs[i]
-			by := d.GetAnnotations()[oam.AnnotationAddonDeprecatedBy]
+			by := d.GetAnnotations()[oam.AnnotationDefinitionDeprecatedBy]
 			if by == "" {
 				continue
 			}
@@ -509,7 +509,7 @@ func DeprecatedDefinitionsOf(ctx context.Context, cli client.Client, appName str
 // workflow applies the addon's definitions, as the addon component's does:
 // rendering it keeps it, and one left out is collected. A definition the
 // addon no longer renders is taken from the cluster. by is
-// <addon>@<version>, used where no earlier version deprecated it.
+// addon:<addon>@<version>, used where no earlier version deprecated it.
 func DeprecatedInUse(ctx context.Context, cli client.Client, appName, by string, plan *Plan, rendered []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
 	up, installed, err := planUpgrade(ctx, cli, appName, plan, rendered)
 	if err != nil {
@@ -535,9 +535,9 @@ func DeprecatedInUse(ctx context.Context, cli client.Client, appName, by string,
 			annotations = map[string]string{}
 		}
 		labels[oam.LabelDefinitionDeprecated] = "true"
-		annotations[oam.AnnotationAddonDeprecatedBy] = by
+		annotations[oam.AnnotationDefinitionDeprecatedBy] = by
 		if d.By != "" {
-			annotations[oam.AnnotationAddonDeprecatedBy] = d.By
+			annotations[oam.AnnotationDefinitionDeprecatedBy] = d.By
 		}
 		kept.SetLabels(labels)
 		kept.SetAnnotations(annotations)

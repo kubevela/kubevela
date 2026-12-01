@@ -174,7 +174,7 @@ var _ = Describe("Crate as a component", Ordered, func() {
 			out := runVelaCommandSucceed(repoRoot, "crate", "publish", demoStoreFixtureRelPath,
 				"--registry", demoStoreRegistryName, "--version", "9.9.9-dryrun", "--dry-run")
 			Expect(out).Should(ContainSubstring("crates.oam.dev/crate: demo-store"))
-			Expect(out).Should(ContainSubstring("crates.oam.dev/lines: v1,v1alpha1,v2"))
+			Expect(out).Should(ContainSubstring("crates.oam.dev/published-lines: v1,v1alpha1,v2"))
 			Expect(out).Should(ContainSubstring("crates.oam.dev/enabled-lines: v1,v2"))
 
 			tagsResp, tagsBody, err := fetchRegistryJSON(registryBase+"/v2/crates/demo-store/tags/list", "")
@@ -219,7 +219,7 @@ var _ = Describe("Crate as a component", Ordered, func() {
 				var owned v1beta1.Application
 				g.Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: demoStoreOwnedAppName, Namespace: veltypes.DefaultKubeVelaNS}, &owned)).Should(Succeed())
 				g.Expect(owned.Labels[veltypes.LabelDefinitionCrate]).Should(Equal(demoStoreCrateName))
-				g.Expect(owned.Annotations[veltypes.AnnoDefinitionCrateVersion]).Should(Equal(demoStoreCrateVersion))
+				g.Expect(owned.Annotations[veltypes.AnnoCrateVersion]).Should(Equal(demoStoreCrateVersion))
 				g.Expect(owned.Status.Services).Should(HaveLen(5))
 				for _, svc := range owned.Status.Services {
 					g.Expect(svc.Healthy).Should(BeTrue(), "tier %q: %s", svc.Name, svc.Message)
@@ -392,7 +392,7 @@ var _ = Describe("Crate as a component", Ordered, func() {
 			Eventually(func(g Gomega) {
 				var owned v1beta1.Application
 				g.Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: demoStoreOwnedAppName, Namespace: veltypes.DefaultKubeVelaNS}, &owned)).Should(Succeed())
-				g.Expect(owned.Annotations[veltypes.AnnoDefinitionCrateVersion]).Should(Equal(demoStoreUpgradeVersion))
+				g.Expect(owned.Annotations[veltypes.AnnoCrateVersion]).Should(Equal(demoStoreUpgradeVersion))
 			}, 3*time.Minute, 5*time.Second).Should(Succeed())
 
 			ns := veltypes.DefaultKubeVelaNS
@@ -417,7 +417,7 @@ var _ = Describe("Crate as a component", Ordered, func() {
 			Eventually(func(g Gomega) {
 				var owned v1beta1.Application
 				g.Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: demoStoreOwnedAppName, Namespace: ns}, &owned)).Should(Succeed())
-				g.Expect(owned.Annotations[veltypes.AnnoDefinitionCrateVersion]).Should(Equal(demoStoreUpgradeVersion))
+				g.Expect(owned.Annotations[veltypes.AnnoCrateVersion]).Should(Equal(demoStoreUpgradeVersion))
 			}, 90*time.Second, 3*time.Second).Should(Succeed())
 
 			By("publishing a newer tag while the Application spec stays untouched")
@@ -427,7 +427,7 @@ var _ = Describe("Crate as a component", Ordered, func() {
 			Consistently(func(g Gomega) {
 				var owned v1beta1.Application
 				g.Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: demoStoreOwnedAppName, Namespace: ns}, &owned)).Should(Succeed())
-				g.Expect(owned.Annotations[veltypes.AnnoDefinitionCrateVersion]).Should(Equal(demoStoreUpgradeVersion),
+				g.Expect(owned.Annotations[veltypes.AnnoCrateVersion]).Should(Equal(demoStoreUpgradeVersion),
 					"an unpinned install must keep serving whatever it first resolved, until the -rr- gate lands")
 			}, 80*time.Second, 5*time.Second).Should(Succeed())
 

@@ -617,11 +617,21 @@ func (af *Appfile) filterAndSetAnnotations(obj *unstructured.Unstructured) {
 	// Read before the merge below, because the Application's value would otherwise
 	// overwrite the component's own.
 	own := ann[oam.AnnotationLastAppliedConfig]
+	// A rendered Application, such as an addon's crate Application, runs its
+	// own workflow: the installing Application's publishVersion would pin it
+	// to its own spec, so it keeps the one it set.
+	ownPublishVersion, keepPublishVersion := "", false
+	if gvk := obj.GroupVersionKind(); gvk.Group == "core.oam.dev" && gvk.Kind == "Application" {
+		ownPublishVersion, keepPublishVersion = ann[oam.AnnotationPublishVersion]
+	}
 
 	// pass application's all annotations
 	maps.Copy(ann, af.AppAnnotations)
 	for _, k := range FilteredAnnotationKeys(af.AppAnnotations) {
 		delete(ann, k)
+	}
+	if keepPublishVersion {
+		ann[oam.AnnotationPublishVersion] = ownPublishVersion
 	}
 
 	switch {

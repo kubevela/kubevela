@@ -116,7 +116,8 @@ type InstalledDefinition struct {
 	Kind       string `json:"kind"`
 	Namespace  string `json:"namespace,omitempty"`
 	Deprecated bool   `json:"deprecated,omitempty"`
-	// DeprecatedBy is the <addon>@<version> that deprecated it.
+	// DeprecatedBy is what deprecated it, addon:<addon>@<version> or
+	// crate:<crate>@<version>.
 	DeprecatedBy string `json:"deprecatedBy,omitempty"`
 	// Permitted admits a new use while it is deprecated.
 	Permitted bool `json:"permitted,omitempty"`
@@ -253,21 +254,31 @@ func (c *installedCrate) line(v string) *installedLine {
 	return c.lines[v]
 }
 
+// RecordedVersion is the crate version an owned Application records it
+// installed, read from the 1.12.0-alpha.3 annotation when only that is set.
+func RecordedVersion(annotations map[string]string) string {
+	if v := annotations[velatypes.AnnoCrateVersion]; v != "" {
+		return v
+	}
+	// Deprecated: alpha.3's spelling, read for 1.12 only, removed in v1.13.
+	return annotations[velatypes.AnnoDefinitionCrateVersion]
+}
+
 func (c *installedCrate) readOwnedApp(app *v1beta1.Application) {
 	annotations := app.Annotations
-	c.Version = annotations[velatypes.AnnoDefinitionCrateVersion]
+	c.Version = RecordedVersion(annotations)
 	var origin Source
-	if json.Unmarshal([]byte(annotations[velatypes.AnnoDefinitionCrateSource]), &origin) == nil {
+	if json.Unmarshal([]byte(annotations[velatypes.AnnoCrateOrigin]), &origin) == nil {
 		c.Registry, c.Range, c.Revision = origin.Registry, origin.Range, origin.Revision
 	}
 	var lines map[string]bool
-	if json.Unmarshal([]byte(annotations[velatypes.AnnoDefinitionCrateLines]), &lines) == nil {
+	if json.Unmarshal([]byte(annotations[velatypes.AnnoCrateLines]), &lines) == nil {
 		for v, on := range lines {
 			c.line(v).recorded = &on
 		}
 	}
 	var sources map[string]Source
-	if json.Unmarshal([]byte(annotations[velatypes.AnnoDefinitionCrateSources]), &sources) == nil {
+	if json.Unmarshal([]byte(annotations[velatypes.AnnoCrateLineSources]), &sources) == nil {
 		for v, src := range sources {
 			c.line(v).source = &src
 		}

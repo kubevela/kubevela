@@ -766,22 +766,22 @@ func TestInjectSchedulingArgs(t *testing.T) {
 func TestFormatDeprecatedDefinitions(t *testing.T) {
 	assert.Empty(t, formatDeprecatedDefinitions(nil))
 	got := formatDeprecatedDefinitions([]pkgaddon.DeprecatedDefinition{
-		{DefinitionRef: pkgaddon.DefinitionRef{Kind: "ComponentDefinition", Name: "xbucket-v1"}, By: "crossplane@2.0.0",
+		{DefinitionRef: pkgaddon.DefinitionRef{Kind: "ComponentDefinition", Name: "xbucket-v1"}, By: "addon:crossplane@2.0.0",
 			UsedBy: []k8stypes.NamespacedName{{Namespace: "team-a", Name: "shop"}, {Namespace: "team-b", Name: "tea"}}},
-		{DefinitionRef: pkgaddon.DefinitionRef{Kind: "TraitDefinition", Name: "metrics-v1"}, By: "crossplane@2.0.0"},
+		{DefinitionRef: pkgaddon.DefinitionRef{Kind: "TraitDefinition", Name: "metrics-v1"}, By: "addon:crossplane@2.0.0"},
 	})
 	assert.Contains(t, got, "Deprecated definitions")
-	assert.Contains(t, got, "  ComponentDefinition xbucket-v1: left out by crossplane@2.0.0, used by team-a/shop, team-b/tea\n")
-	assert.Contains(t, got, "  TraitDefinition metrics-v1: left out by crossplane@2.0.0, unused\n")
+	assert.Contains(t, got, "  ComponentDefinition xbucket-v1: left out by addon crossplane@2.0.0, used by team-a/shop, team-b/tea\n")
+	assert.Contains(t, got, "  TraitDefinition metrics-v1: left out by addon crossplane@2.0.0, unused\n")
 }
 
 func TestFormatDeprecatedDefinitionsNamesCrateDefinitionsAsApplicationsWriteThem(t *testing.T) {
 	got := formatDeprecatedDefinitions([]pkgaddon.DeprecatedDefinition{
-		{DefinitionRef: pkgaddon.DefinitionRef{Kind: "ComponentDefinition", Name: "aws-s3-v1-bucket"}, Type: "aws-s3/v1/bucket", By: "storage@2.0.0",
+		{DefinitionRef: pkgaddon.DefinitionRef{Kind: "ComponentDefinition", Name: "aws-s3-v1-bucket"}, Type: "aws-s3/v1/bucket", By: "addon:storage@2.0.0",
 			UsedBy: []k8stypes.NamespacedName{{Namespace: "team-a", Name: "shop"}}},
 	})
 	assert.Equal(t, "Deprecated crate definitions (kept while in use; the next upgrade removes them once unused):\n"+
-		"  ComponentDefinition aws-s3/v1/bucket: left out by storage@2.0.0, used by team-a/shop\n", got)
+		"  ComponentDefinition aws-s3/v1/bucket: left out by addon storage@2.0.0, used by team-a/shop\n", got)
 	assert.NotContains(t, got, "Deprecated definitions")
 }
 
@@ -818,13 +818,13 @@ func TestFormatRenderDrift(t *testing.T) {
 
 	got = formatRenderDrift("kit", pkgaddon.Status{RenderDrift: &pkgaddon.RenderDrift{
 		Changes:   []pkgaddon.FactChange{{Fact: "kubernetes", From: "v1.31.2", To: "v1.30.4"}},
-		Unmet:     "addon system requirement not met: addon crossplane needs Kubernetes >=1.31.0; the cluster is v1.30.4 (system.conditional[0])",
+		Unmet:     "addon system requirement not met: addon crossplane needs Kubernetes >=1.31.0; the cluster is v1.30.4 (requirements[0])",
 		AppliesAt: []pkgaddon.RenderTrigger{{Kind: pkgaddon.TriggerApplicationRestart, Application: &pkgaddon.ApplicationRef{Namespace: "default", Name: "platform"}}},
 	}})
 	assert.Equal(t, "==> Rendered against an older cluster\n"+
 		"  kubernetes v1.31.2 -> v1.30.4\n"+
 		"The plan is unaffected: applying the cluster as it is now only re-renders the templates.\n"+
-		"The next render fails: addon system requirement not met: addon crossplane needs Kubernetes >=1.31.0; the cluster is v1.30.4 (system.conditional[0])\n"+
+		"The next render fails: addon system requirement not met: addon crossplane needs Kubernetes >=1.31.0; the cluster is v1.30.4 (requirements[0])\n"+
 		"It applies at:\n"+
 		"  - a restart of Application default/platform (`vela workflow restart platform -n default`)\n", got)
 

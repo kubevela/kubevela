@@ -14,7 +14,7 @@ spec:
         # Clusters for the runtime objects. Definitions and hub objects
         # stay on the hub. Set clusters or clusterLabelSelector, not both.
         # clusterLabelSelector: {} matches every cluster, as omitting
-        # placement does.
-        placement:
+        # runtimeClusters does.
+        runtimeClusters:
           clusters:
             - spoke

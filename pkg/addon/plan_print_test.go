@@ -32,7 +32,7 @@ func TestDescribePlan(t *testing.T) {
 	pkg := planPackage(t)
 	plan, err := PlanAddon(context.Background(), pkg, map[string]any{"installWith": "flux"})
 	require.NoError(t, err)
-	plan.Crates["crossplane"] = CratePlan{Lines: plan.Crates["crossplane"].Lines, Deprecated: map[string]string{"v1": "crossplane@0.9.0"}}
+	plan.Crates["crossplane"] = CratePlan{Lines: plan.Crates["crossplane"].Lines, DeprecatedLines: map[string]string{"v1": "addon:crossplane@0.9.0"}}
 
 	got := DescribePlan(plan, PlanView{Conditions: pkg.Conditions, Checked: true,
 		Dependencies: map[string]string{"cert-manager": "enabled 1.17.0", "fluxcd": "will install"}})
@@ -43,7 +43,7 @@ func TestDescribePlan(t *testing.T) {
 		"  Dependencies  cert-manager enabled 1.17.0, fluxcd >=2.3.0 (Installed with Flux) will install",
 		"  Crates        crossplane: line v2 (Crossplane 2.x or later); v1 not selected",
 		"  Definitions   kserve/v1/llm-inference-service applies; left out: cert-manager-default-issuer",
-		"  Deprecated    crossplane/v1 kept while in use, left out by crossplane@0.9.0",
+		"  Deprecated    crossplane/v1 kept while in use, left out by addon crossplane@0.9.0",
 	}, "\n"), strings.Join(got, "\n"))
 
 	got = DescribePlan(plan, PlanView{})
@@ -54,18 +54,18 @@ func TestDescribePlan(t *testing.T) {
 		"  Dependencies  cert-manager, fluxcd >=2.3.0 (flux)",
 		"  Crates        crossplane: line v2; v1 not selected",
 		"  Definitions   kserve/v1/llm-inference-service applies; left out: cert-manager-default-issuer",
-		"  Deprecated    crossplane/v1 kept while in use, left out by crossplane@0.9.0",
+		"  Deprecated    crossplane/v1 kept while in use, left out by addon crossplane@0.9.0",
 	}, "\n"), strings.Join(got, "\n"), "a recorded plan, without the addon's metadata.cue")
 }
 
 // An addon with nothing conditional prints only what it has.
 func TestDescribePlanOfAPlainAddon(t *testing.T) {
 	plan := &Plan{Addon: "kit", Version: "1.0.0", Definitions: map[string]bool{"a": true, "b": true},
-		Crates: map[string]CratePlan{"s3": {DeprecatedDefinitions: map[string]string{"v1/queue": "kit@0.9.0"}}}}
+		Crates: map[string]CratePlan{"s3": {DeprecatedDefinitions: map[string]string{"v1/queue": "addon:kit@0.9.0"}}}}
 	assert.Equal(t, []string{
 		"Plan for kit 1.0.0",
 		"  Definitions  all apply",
-		"  Deprecated   s3/v1/queue kept while in use, left out by kit@0.9.0",
+		"  Deprecated   s3/v1/queue kept while in use, left out by addon kit@0.9.0",
 	}, DescribePlan(plan, PlanView{}))
 	assert.Equal(t, []string{"Plan for kit 1.0.0"}, DescribePlan(&Plan{Addon: "kit", Version: "1.0.0"}, PlanView{}))
 }

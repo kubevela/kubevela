@@ -80,13 +80,13 @@ func TestPlanAndApplyUpgrade(t *testing.T) {
 	}}, up.Deprecate, "a pinned use is a use")
 	assert.Empty(t, up.Restore)
 
-	require.NoError(t, applyUpgrade(context.Background(), cli, "x@2.0.0", up))
+	require.NoError(t, applyUpgrade(context.Background(), cli, "addon:x@2.0.0", up))
 	err = cli.Get(context.Background(), client.ObjectKey{Namespace: "vela-system", Name: "metrics"}, &v1beta1.TraitDefinition{})
 	assert.True(t, apierrors.IsNotFound(err), "pruned")
 	issuer := &v1beta1.ComponentDefinition{}
 	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Namespace: "vela-system", Name: "issuer"}, issuer))
 	assert.Equal(t, "true", issuer.Labels[oam.LabelDefinitionDeprecated])
-	assert.Equal(t, "x@2.0.0", issuer.Annotations[oam.AnnotationAddonDeprecatedBy])
+	assert.Equal(t, "addon:x@2.0.0", issuer.Annotations[oam.AnnotationDefinitionDeprecatedBy])
 	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Namespace: "vela-system", Name: "someone-elses"}, &v1beta1.TraitDefinition{}),
 		"a definition the addon never installed is left alone")
 
@@ -96,29 +96,29 @@ func TestPlanAndApplyUpgrade(t *testing.T) {
 	up, err = PlanUpgrade(context.Background(), cli, "addon-x", plan, rendered)
 	require.NoError(t, err)
 	assert.Empty(t, up.Prune)
-	assert.Equal(t, []DeprecatedDefinition{{DefinitionRef: DefinitionRef{Kind: "ComponentDefinition", Name: "issuer"}, By: "x@2.0.0"}}, up.Deprecate)
-	require.NoError(t, applyUpgrade(context.Background(), cli, "x@2.0.1", up))
+	assert.Equal(t, []DeprecatedDefinition{{DefinitionRef: DefinitionRef{Kind: "ComponentDefinition", Name: "issuer"}, By: "addon:x@2.0.0"}}, up.Deprecate)
+	require.NoError(t, applyUpgrade(context.Background(), cli, "addon:x@2.0.1", up))
 	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Namespace: "vela-system", Name: "issuer"}, issuer))
-	assert.Equal(t, "x@2.0.0", issuer.Annotations[oam.AnnotationAddonDeprecatedBy], "the version that first deprecated it")
+	assert.Equal(t, "addon:x@2.0.0", issuer.Annotations[oam.AnnotationDefinitionDeprecatedBy], "the version that first deprecated it")
 
 	// selected again: the marks go
 	plan.Definitions["issuer"] = true
 	up, err = PlanUpgrade(context.Background(), cli, "addon-x", plan, rendered)
 	require.NoError(t, err)
 	assert.Equal(t, []DefinitionRef{{Kind: "ComponentDefinition", Name: "issuer"}}, up.Restore)
-	require.NoError(t, applyUpgrade(context.Background(), cli, "x@2.0.1", up))
+	require.NoError(t, applyUpgrade(context.Background(), cli, "addon:x@2.0.1", up))
 	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Namespace: "vela-system", Name: "issuer"}, issuer))
 	assert.Empty(t, issuer.Labels[oam.LabelDefinitionDeprecated])
-	assert.Empty(t, issuer.Annotations[oam.AnnotationAddonDeprecatedBy])
+	assert.Empty(t, issuer.Annotations[oam.AnnotationDefinitionDeprecatedBy])
 }
 
 func TestDeprecatedDefinitionsOf(t *testing.T) {
 	cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithObjects(
 		&v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{Name: "xbucket-v1", Namespace: "vela-system", OwnerReferences: ownedBy("addon-crossplane"),
-			Annotations: map[string]string{oam.AnnotationAddonDeprecatedBy: "crossplane@2.0.0"}}},
+			Annotations: map[string]string{oam.AnnotationDefinitionDeprecatedBy: "addon:crossplane@2.0.0"}}},
 		&v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{Name: "xbucket-v2", Namespace: "vela-system", OwnerReferences: ownedBy("addon-crossplane")}},
 		&v1beta1.TraitDefinition{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "vela-system", OwnerReferences: ownedBy("addon-other"),
-			Annotations: map[string]string{oam.AnnotationAddonDeprecatedBy: "other@1.0.0"}}},
+			Annotations: map[string]string{oam.AnnotationDefinitionDeprecatedBy: "addon:other@1.0.0"}}},
 		&v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}, Spec: v1beta1.ApplicationSpec{
 			Components: []common.ApplicationComponent{{Name: "c", Type: "xbucket-v1"}}}},
 	).Build()
@@ -126,7 +126,7 @@ func TestDeprecatedDefinitionsOf(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []DeprecatedDefinition{{
 		DefinitionRef: DefinitionRef{Kind: "ComponentDefinition", Name: "xbucket-v1"},
-		By:            "crossplane@2.0.0",
+		By:            "addon:crossplane@2.0.0",
 		UsedBy:        []types.NamespacedName{{Namespace: "team-a", Name: "shop"}},
 	}}, got)
 }

@@ -90,7 +90,7 @@ func TestGetInstallPackageFromReaderFindsInlineCratesViaRealReader(t *testing.T)
 func TestGetInstallPackageFromReaderMixedInlineAndImportsViaRealReader(t *testing.T) {
 	files := map[string]string{
 		"metadata.yaml":       "name: mixed-addon\nversion: 1.0.0\n",
-		"crates/_imports.cue": `imports: [{crate: "aws-efs", enabled: true, sources: [{registry: "oam-crates", version: "1.0.0"}]}]`,
+		"crates/_imports.cue": `imports: [{crate: "aws-efs", enabled: true, registry: "oam-crates", version: "1.0.0"}]`,
 	}
 	maps.Copy(files, s3CrateFiles("crates/aws-s3", "aws-s3"))
 	dir := writeAddonTree(t, "mixed-addon", files)

@@ -28,6 +28,7 @@ import (
 
 	v1alpha1 "github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/pkg/crate/service/api"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/validation"
 	"github.com/oam-dev/kubevela/pkg/features"
 )
 
@@ -77,7 +78,7 @@ func TestRender_PassesParamsThroughAndReturnsApplication(t *testing.T) {
 	assert.Equal(t, app, out.Returns.Application)
 }
 
-func TestRender_PassesPlacement(t *testing.T) {
+func TestRender_PassesRuntimeClusters(t *testing.T) {
 	enableCrateComponent(t)
 
 	prev := api.DefaultRenderer()
@@ -88,7 +89,7 @@ func TestRender_PassesPlacement(t *testing.T) {
 
 	place := &v1alpha1.Placement{Clusters: []string{"spoke"}}
 	_, err := Render(context.Background(), &RenderParams{
-		Params: RenderVars{Crate: "store", Registry: "crates", Version: "1.0.1", Placement: place},
+		Params: RenderVars{Crate: "store", Registry: "crates", Version: "1.0.1", RuntimeClusters: place},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, place, fake.req.Placement)
@@ -105,11 +106,34 @@ func TestRender_PassesLinesAndDeprecatedLines(t *testing.T) {
 	api.SetDefaultRenderer(fake)
 
 	_, err := Render(context.Background(), &RenderParams{
-		Params: RenderVars{Crate: "store", Lines: map[string]bool{"v1": true}, DeprecatedLines: map[string]string{"v1": "storage@2.0.0"}},
+		Params: RenderVars{Crate: "store", SkipLines: []string{"v2"}, DeprecatedLines: map[string]string{"v1": "addon:storage@2.0.0"}},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, map[string]bool{"v1": true}, fake.req.Lines)
-	assert.Equal(t, map[string]string{"v1": "storage@2.0.0"}, fake.req.Deprecated)
+	assert.Equal(t, map[string]bool{"v2": false}, fake.req.Lines)
+	assert.Equal(t, map[string]string{"v1": "addon:storage@2.0.0"}, fake.req.Deprecated)
+
+	_, err = Render(context.Background(), &RenderParams{Params: RenderVars{Crate: "store", OnlyLines: []string{"v2"}}})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"*": false, "v2": true}, fake.req.Lines)
+}
+
+// The line selection is checked before the validation-only return, so
+// admission refuses it with the render's message.
+func TestRender_RefusesABadLineSelection(t *testing.T) {
+	enableCrateComponent(t)
+	for name, tc := range map[string]struct {
+		vars RenderVars
+		want string
+	}{
+		"both lists": {RenderVars{Crate: "store", OnlyLines: []string{"v1"}, SkipLines: []string{"v2"}}, "onlyLines and skipLines cannot be set together"},
+		"not a line": {RenderVars{Crate: "store", SkipLines: []string{"*"}}, `skipLines names "*", which is not a line`},
+		"lines map":  {RenderVars{Crate: "store", Lines: map[string]bool{"v1": false}}, "lines is not a crate component property; list the lines to install in onlyLines, or the lines to leave out in skipLines"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Render(validation.WithValidationOnly(context.Background()), &RenderParams{Params: tc.vars})
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
 }
 
 // TestRender_DefaultsVersionToEmpty asserts an omitted Version reaches the

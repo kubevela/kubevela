@@ -102,11 +102,13 @@ func versionsOf(r PlannedRequirement) string {
 	return strings.Join(parts, ", ")
 }
 
-// scenarioLabels names scenarios as people read them: by label, else name.
+// scenarioLabels names scenarios as a sentence reads them: a listed one by
+// its label, else by name. A hidden one goes by name, since its qualifier is
+// a phrase about its entries ("with a Gateway the addon installs").
 func scenarioLabels(addon *InstallPackage, names []string) string {
 	out := make([]string, 0, len(names))
 	for _, n := range names {
-		if s, ok := addon.Conditions.Scenarios[n]; ok && s.Label != "" {
+		if s, ok := addon.Conditions.Scenarios[n]; ok && !s.Hidden && s.Label != "" {
 			out = append(out, s.Label)
 			continue
 		}

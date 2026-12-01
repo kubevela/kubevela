@@ -88,37 +88,43 @@ import "vela/test"
 	expect: lines: {v1: true, v2: false}
 }
 
-"the installer can switch a line off": test.#CrateRender & {
+"the installer can leave a line out": test.#CrateRender & {
 	crate: "."
-	lines: v1: false
+	skipLines: ["v1"]
 	expect: lines: {v1: false, v2: true}
+}
+
+"the installer can install only the lines it names": test.#CrateRender & {
+	crate: "."
+	onlyLines: ["v1"]
+	expect: lines: {v1: true, v2: false}
 }
 
 "a deprecated line stays, marked": test.#CrateRender & {
 	crate: "."
-	lines: v1: false
-	deprecatedLines: v1: "toolkit-addon@1.0.0"
+	skipLines: ["v1"]
+	deprecatedLines: v1: "addon:toolkit-addon@1.0.0"
 	expect: {
 		lines: v1: true
 		definitions: TraitDefinition: "toolkit-v1-gadget": metadata: {
 			labels: "definition.oam.dev/deprecated": "true"
-			annotations: "addons.oam.dev/deprecated-by": "toolkit-addon@1.0.0"
+			annotations: "definition.oam.dev/deprecated-by": "addon:toolkit-addon@1.0.0"
 		}
 	}
 }
 
 "a deprecated definition stays, marked": test.#CrateRender & {
 	crate: "."
-	deprecatedDefinitions: "v2/announce": "toolkit-addon@1.1.0"
+	deprecatedDefinitions: "v2/announce": "addon:toolkit-addon@1.1.0"
 	expect: definitions: {
-		WorkflowStepDefinition: "toolkit-v2-announce": metadata: annotations: "addons.oam.dev/deprecated-by": "toolkit-addon@1.1.0"
+		WorkflowStepDefinition: "toolkit-v2-announce": metadata: annotations: "definition.oam.dev/deprecated-by": "addon:toolkit-addon@1.1.0"
 		TraitDefinition: "toolkit-v2-gadget": metadata: labels: "definition.oam.dev/deprecated"?: _|_
 	}
 }
 
 "a line the crate does not have is refused": test.#CrateRender & {
 	crate: "."
-	lines: v3: true
+	onlyLines: ["v3"]
 	expect: error: =~"crate toolkit has no line v3"
 }
 

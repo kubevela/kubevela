@@ -3,12 +3,12 @@ calls:
     '#Render':
     - $params:
         crate: crossplane
-        lines:
-          v1: false
         namespace: team-a
         parameters:
           major: 2
         registry: ""
+        skipLines:
+        - v1
         version: ""
       $returns:
         application:

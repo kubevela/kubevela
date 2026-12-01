@@ -175,7 +175,7 @@ package test
 	// context.system.featureGates; without facts these are absent, so a
 	// template guards each before reading it.
 	// featureGates are vela-core's gates by name, for metadata.yaml's and
-	// each applying system.conditional entry's; a gate left out is unknown.
+	// each applying requirements entry's; a gate left out is unknown.
 	facts?: {
 		vela?:       string
 		kubernetes?: string
@@ -236,12 +236,16 @@ package test
 		kubernetes?: string
 		featureGates?: [string]: bool
 	}
-	// lines narrows which lines install: false leaves a line out, true
-	// installs it only if the crate enables it.
-	lines?: [string]: bool
+	// onlyLines installs only the lines it names, and skipLines leaves out
+	// the lines it names, as the crate component takes them; one or the
+	// other. Neither installs a line the crate leaves out.
+	onlyLines?: [...string]
+	skipLines?: [...string]
+	// lines is refused, naming onlyLines and skipLines.
+	lines?: _
 	// deprecatedLines and deprecatedDefinitions (keyed <line>/<name>) are
 	// kept although the selection leaves them out, marked deprecated by the
-	// <addon>@<version> given.
+	// addon:<addon>@<version> given.
 	deprecatedLines?: [string]:       string
 	deprecatedDefinitions?: [string]: string
 	expect: {

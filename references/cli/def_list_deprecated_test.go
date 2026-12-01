@@ -48,7 +48,7 @@ func TestDefListDeprecated(t *testing.T) {
 		"gone\tTraitDefinition\tvela-system\tretired\t\trefused\n"+
 		"old-scaler\tTraitDefinition\tvela-system\tdeprecated\t\tallowed\n"+
 		"older-scaler\tTraitDefinition\tteam-a\tdeprecated\t\topt-in\n"+
-		"s3/v1/bucket\tComponentDefinition\tvela-system\tdeprecated\taws@2.0.0\topt-in\n", cells(out.String()))
+		"s3/v1/bucket\tComponentDefinition\tvela-system\tdeprecated\taddon aws@2.0.0\topt-in\n", cells(out.String()))
 }
 
 func TestDefListDeprecatedInOneNamespaceAndType(t *testing.T) {

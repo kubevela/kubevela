@@ -51,7 +51,7 @@ func CheckImportedCrateParameters(ctx context.Context, pkg *InstallPackage, fetc
 			continue
 		}
 		c := imp.ModuleCrate(pkg.Version)
-		if imp.Lines == nil {
+		if imp.Modules == nil {
 			if fetch == nil {
 				unchecked = append(unchecked, imp.Crate)
 				continue

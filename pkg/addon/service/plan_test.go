@@ -170,7 +170,7 @@ func TestTheAddonComponentKeepsADeselectedDefinitionInUse(t *testing.T) {
 	assert.ElementsMatch(t, []string{"always", "issuer"}, definitionNames(t, res))
 	issuer := definitionObject(t, res, "issuer")
 	assert.Equal(t, "true", issuer.GetLabels()[oam.LabelDefinitionDeprecated])
-	assert.Equal(t, "example@1.0.0", issuer.GetAnnotations()[oam.AnnotationAddonDeprecatedBy])
+	assert.Equal(t, "addon:example@1.0.0", issuer.GetAnnotations()[oam.AnnotationDefinitionDeprecatedBy])
 
 	res, err = plannedRenderer(t, installed).resolveAndRender(context.Background(), api.AddonRequest{Name: "example", SkipVersionValidate: true})
 	require.NoError(t, err)
@@ -197,7 +197,7 @@ func TestTheAddonComponentKeepsADroppedDefinitionInUse(t *testing.T) {
 	def := definitionObject(t, res, "gone")
 	assert.Equal(t, "TraitDefinition", def.GetKind())
 	assert.Equal(t, "true", def.GetLabels()[oam.LabelDefinitionDeprecated])
-	assert.Equal(t, "example@1.0.0", def.GetAnnotations()[oam.AnnotationAddonDeprecatedBy])
+	assert.Equal(t, "addon:example@1.0.0", def.GetAnnotations()[oam.AnnotationDefinitionDeprecatedBy])
 	assert.Empty(t, def.GetResourceVersion(), "applied as an object, not as the stored one")
 
 	res, err = plannedRenderer(t, gone, fromResources).resolveAndRender(context.Background(), api.AddonRequest{Name: "example", SkipVersionValidate: true})
@@ -362,7 +362,7 @@ const lineDoc = `scenarios: {
 	one: {label: "Kit 1", when: parameter.major == 1, example: parameter: major: 1}
 	two: {label: "Kit 2", when: parameter.major == 2, example: parameter: major: 2}
 }
-crates: kit: lines: [{apiVersion: "v1", scenario: "one"}, {apiVersion: "v2", scenario: "two"}]
+crates: kit: lines: {v1: {scenario: "one"}, v2: {scenario: "two"}}
 `
 
 // kitCrate is a crate with lines v1 and v2, each with a bucket definition.
@@ -451,7 +451,7 @@ func TestTheAddonComponentKeepsADeselectedInlineCrateLineInUse(t *testing.T) {
 	require.Contains(t, tiers, "kit-v2-defs")
 	def := &unstructured.Unstructured{Object: tiers["kit-v1-defs"]["properties"].(map[string]interface{})["objects"].([]interface{})[0].(map[string]interface{})}
 	assert.Equal(t, "true", def.GetLabels()[oam.LabelDefinitionDeprecated])
-	assert.Equal(t, "kit@2.0.0", def.GetAnnotations()[oam.AnnotationAddonDeprecatedBy])
+	assert.Equal(t, "addon:kit@2.0.0", def.GetAnnotations()[oam.AnnotationDefinitionDeprecatedBy])
 
 	res, err = lineRenderer(t, false, installedKitV1(t)).resolveAndRender(context.Background(), api.AddonRequest{Name: "kit", SkipVersionValidate: true})
 	require.NoError(t, err)
@@ -464,18 +464,18 @@ func TestTheAddonComponentKeepsADeselectedInlineCrateLineInUse(t *testing.T) {
 }
 
 // The addon component keeps an imported crate line the same way, through
-// the crate component's lines and deprecatedLines.
+// the crate component's skipLines and deprecatedLines.
 func TestTheAddonComponentKeepsADeselectedImportedCrateLineInUse(t *testing.T) {
 	res, err := lineRenderer(t, true, installedKitV1(t), kitUser()).resolveAndRender(context.Background(), api.AddonRequest{Name: "kit", SkipVersionValidate: true})
 	require.NoError(t, err)
 	props := crateComponentOf(t, res)["properties"].(map[string]interface{})
-	assert.Equal(t, map[string]interface{}{"v1": true, "v2": true}, props["lines"])
-	assert.Equal(t, map[string]interface{}{"v1": "kit@2.0.0"}, props["deprecatedLines"])
+	assert.NotContains(t, props, "skipLines")
+	assert.Equal(t, map[string]interface{}{"v1": "addon:kit@2.0.0"}, props["deprecatedLines"])
 
 	res, err = lineRenderer(t, true, installedKitV1(t)).resolveAndRender(context.Background(), api.AddonRequest{Name: "kit", SkipVersionValidate: true})
 	require.NoError(t, err)
 	props = crateComponentOf(t, res)["properties"].(map[string]interface{})
-	assert.Equal(t, map[string]interface{}{"v1": false, "v2": true}, props["lines"])
+	assert.Equal(t, []interface{}{"v1"}, props["skipLines"])
 	assert.NotContains(t, props, "deprecatedLines")
 }
 

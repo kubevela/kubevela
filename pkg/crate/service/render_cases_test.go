@@ -66,7 +66,7 @@ func TestRenderCrateReportsAClusterReadFailure(t *testing.T) {
 func TestRenderCrateKeepsADeprecatedLine(t *testing.T) {
 	r := &rendererImpl{fetchFn: cdFetch(fixtureCrate()), clusterFn: hubCluster}
 	res, err := r.RenderCrate(context.Background(), api.CrateRequest{Crate: "s3",
-		Lines: map[string]bool{"v1": false}, Deprecated: map[string]string{"v1": "storage@2.0.0"}})
+		Lines: map[string]bool{"v1": false}, Deprecated: map[string]string{"v1": "addon:storage@2.0.0"}})
 	require.NoError(t, err)
 	var defs map[string]interface{}
 	for _, c := range components(t, res.Application) {
@@ -78,7 +78,7 @@ func TestRenderCrateKeepsADeprecatedLine(t *testing.T) {
 	def := defs["properties"].(map[string]interface{})["objects"].([]interface{})[0].(map[string]interface{})
 	meta := def["metadata"].(map[string]interface{})
 	assert.Equal(t, "true", meta["labels"].(map[string]interface{})[oam.LabelDefinitionDeprecated])
-	assert.Equal(t, "storage@2.0.0", meta["annotations"].(map[string]interface{})[oam.AnnotationAddonDeprecatedBy])
+	assert.Equal(t, "addon:storage@2.0.0", meta["annotations"].(map[string]interface{})[oam.AnnotationDefinitionDeprecatedBy])
 }
 
 func TestRenderCrateReportsADecideFailure(t *testing.T) {

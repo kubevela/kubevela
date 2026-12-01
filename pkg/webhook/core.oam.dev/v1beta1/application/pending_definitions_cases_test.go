@@ -89,7 +89,7 @@ func TestAKeptCrateLineIsDeprecated(t *testing.T) {
 		"v1/definitions/bucket.yaml": def,
 	})
 	require.NoError(t, err)
-	decided, err := crate.Decide(context.Background(), parsed, crate.Install{Lines: map[string]bool{"v1": false}, Deprecated: map[string]string{"v1": "kit@2.0.0"}}, nil)
+	decided, err := crate.Decide(context.Background(), parsed, crate.Install{Lines: map[string]bool{"v1": false}, Deprecated: map[string]string{"v1": "addon:kit@2.0.0"}}, nil)
 	require.NoError(t, err)
 	owned, err := cratesvc.RenderApplication(decided, "", nil)
 	require.NoError(t, err)
@@ -101,7 +101,7 @@ func TestAKeptCrateLineIsDeprecated(t *testing.T) {
 
 	errs, warnings := h.ValidateDeprecatedDefinitions(context.Background(), app, nil)
 	require.Len(t, errs, 1)
-	require.Contains(t, errs[0].Detail, "component type kit/v1/bucket is deprecated: kit@2.0.0, as it is enabled now, no longer installs it")
+	require.Contains(t, errs[0].Detail, "component type kit/v1/bucket is deprecated: addon kit@2.0.0, as it is enabled now, no longer installs it")
 	require.Empty(t, warnings)
 
 	errs, warnings = h.ValidateDeprecatedDefinitions(context.Background(), app, app)

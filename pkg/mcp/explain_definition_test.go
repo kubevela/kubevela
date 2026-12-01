@@ -126,7 +126,7 @@ var _ = Describe("explain_definition", func() {
 
 	It("reports a definition an addon upgrade deprecated", func() {
 		objs := explainFixtures()
-		objs[1].(*v1beta1.ComponentDefinition).Annotations[oam.AnnotationAddonDeprecatedBy] = "addon-kit"
+		objs[1].(*v1beta1.ComponentDefinition).Annotations[oam.AnnotationDefinitionDeprecatedBy] = oam.DeprecatedByAddon("kit", "1.1.0")
 		h = startHarness(Options{}, objs...)
 		var out ExplainDefinitionOutput
 		h.call("explain_definition", map[string]any{"name": "webservice"}, &out)

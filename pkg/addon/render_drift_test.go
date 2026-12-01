@@ -150,7 +150,7 @@ func TestCheckRenderDrift(t *testing.T) {
 		d, err := CheckRenderDrift(ctx, cli, driftInstalled(t, nil), DriftInputs{Hub: driftHub("v1.30.4", "v1.12.0", gates)})
 		require.NoError(t, err)
 		require.NotNil(t, d)
-		assert.Equal(t, "addon system requirement not met: addon crossplane needs Kubernetes >=1.31.0; the cluster is v1.30.4 (system.conditional[0])", d.Unmet)
+		assert.Equal(t, "addon system requirement not met: addon crossplane needs Kubernetes >=1.31.0; the cluster is v1.30.4 (requirements[0])", d.Unmet)
 	})
 	t.Run("a hub that cannot be read", func(t *testing.T) {
 		_, err := CheckRenderDrift(ctx, cli, driftInstalled(t, llm), DriftInputs{Hub: func() (crate.Cluster, crate.Facts, error) {

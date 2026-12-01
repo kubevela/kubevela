@@ -782,7 +782,7 @@ func TestDefinitionListShowsLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	for _, d := range []*v1beta1.ComponentDefinition{
 		{ObjectMeta: v1.ObjectMeta{Name: "xbucket-v1", Namespace: VelaTestNamespace,
-			Annotations: map[string]string{oam.AnnotationAddonDeprecatedBy: "crossplane@2.0.0"}}},
+			Annotations: map[string]string{oam.AnnotationDefinitionDeprecatedBy: "addon:crossplane@2.0.0"}}},
 		{ObjectMeta: v1.ObjectMeta{Name: "old-raw", Namespace: VelaTestNamespace,
 			Labels: map[string]string{oam.LabelDefinitionDeprecatedCustom: "true", oam.LabelDefinitionPermitDeprecatedUsage: "true"}}},
 		{ObjectMeta: v1.ObjectMeta{Name: "old-pvc", Namespace: VelaTestNamespace,
@@ -799,7 +799,7 @@ func TestDefinitionListShowsLifecycle(t *testing.T) {
 	cmd.SetArgs([]string{"-n", VelaTestNamespace})
 	require.NoError(t, cmd.Execute())
 	require.Contains(t, out.String(), "LIFECYCLE")
-	require.Regexp(t, `xbucket-v1\s+ComponentDefinition\s+\S+\s+deprecated: left out by crossplane@2.0.0`, out.String())
+	require.Regexp(t, `xbucket-v1\s+ComponentDefinition\s+\S+\s+deprecated: left out by addon crossplane@2.0.0`, out.String())
 	require.Regexp(t, `old-raw\s+ComponentDefinition\s+\S+\s+deprecated, permitted`, out.String())
 	require.Regexp(t, `old-pvc\s+ComponentDefinition\s+\S+\s+deprecated\s`, out.String())
 	require.Regexp(t, `old-db\s+ComponentDefinition\s+\S+\s+retired`, out.String())

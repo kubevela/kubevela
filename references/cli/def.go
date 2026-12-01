@@ -2463,7 +2463,7 @@ func lifecycleText(l oam.DefinitionLifecycle) string {
 	case !l.Deprecated:
 		return ""
 	case l.By != "":
-		return "deprecated: left out by " + l.By
+		return "deprecated: left out by " + l.ByText()
 	case l.Permitted:
 		return "deprecated, permitted"
 	default:

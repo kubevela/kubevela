@@ -64,20 +64,26 @@ type Stage struct {
 // cluster. An empty cluster list is not, because TopologyProperties would drop it
 // and the runtime class would land on the local cluster without saying so.
 func Validate(p *v1alpha1.Placement) error {
+	return ValidateField("placement", p)
+}
+
+// ValidateField is Validate for a request written under field, which is the
+// subject of each error: a field name or a phrase such as "the policy".
+func ValidateField(field string, p *v1alpha1.Placement) error {
 	if p == nil {
 		return nil
 	}
 	hasClusters, hasSelector := p.Clusters != nil, p.ClusterLabelSelector != nil
 	switch {
 	case hasClusters && hasSelector:
-		return fmt.Errorf("placement must set clusters or clusterLabelSelector, not both")
+		return fmt.Errorf("%s must set clusters or clusterLabelSelector, not both", field)
 	case !hasClusters && !hasSelector:
-		return fmt.Errorf("placement must set clusters or clusterLabelSelector")
+		return fmt.Errorf("%s must set clusters or clusterLabelSelector", field)
 	case hasClusters && len(p.Clusters) == 0:
-		return fmt.Errorf("placement clusters must name at least one cluster")
+		return fmt.Errorf("%s must list at least one cluster in clusters", field)
 	}
 	if slices.ContainsFunc(p.Clusters, func(c string) bool { return strings.TrimSpace(c) == "" }) {
-		return fmt.Errorf("placement clusters must not contain an empty name")
+		return fmt.Errorf("%s must not list an empty cluster name", field)
 	}
 	return nil
 }

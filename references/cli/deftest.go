@@ -99,7 +99,7 @@ func NewDefinitionTestCommand() *cobra.Command {
 			"is a known dependency on the upgrader: if it fails as written it is retried upgraded and counted as " +
 			"upgraded, and if it passes as written it fails until the marker is removed.\n\n" +
 			"A crate line naming a definition module as its source (source: {name, version, registry?} in its _version.cue, " +
-			"or an addon's crates/_imports.cue source with apiLine) is fetched from the crate registries of the current " +
+			"or a line under modules in an addon's crates/_imports.cue) is fetched from the crate registries of the current " +
 			"cluster, the one registry access these cases need; --offline fetches none, and a crate or addon naming a " +
 			"module then fails to load, naming it.\n\n" +
 			"Render, status, policy, addon and crate cases contact no cluster otherwise. Step and source cases run against a local " +

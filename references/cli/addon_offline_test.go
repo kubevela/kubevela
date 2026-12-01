@@ -121,7 +121,7 @@ func TestAddonPlanChecksImportedCrateParameters(t *testing.T) {
 		"template.cue":        "output: {apiVersion: \"core.oam.dev/v1beta1\", kind: \"Application\", spec: components: []}\n",
 		"parameter.cue":       "parameter: {\n\tteam: *\"core\" | string\n}\n",
 		"metadata.cue":        "crates: \"aws-s3\": parameters: tags: team: parameter.team\n",
-		"crates/_imports.cue": "imports: [{crate: \"aws-s3\", sources: [{registry: \"catalog\", version: \"1.0.0\"}]}]\n",
+		"crates/_imports.cue": "imports: [{crate: \"aws-s3\", registry: \"catalog\", version: \"1.0.0\"}]\n",
 	}
 	for name, data := range files {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))

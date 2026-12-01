@@ -1194,7 +1194,7 @@ func (r *rendererImpl) resolvePinnedVersion(ctx context.Context, addonName, vers
 // deprecatedInUse is each definition the plan leaves out that Applications
 // still use, kept in addon-definitions, marked deprecated.
 func (r *rendererImpl) deprecatedInUse(ctx context.Context, pkg *pkgaddon.InstallPackage, rendered []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
-	return pkgaddon.DeprecatedInUse(ctx, r.client(), addonutil.Addon2AppName(pkg.Name), pkg.Name+"@"+pkg.Version, pkg.Plan, rendered)
+	return pkgaddon.DeprecatedInUse(ctx, r.client(), addonutil.Addon2AppName(pkg.Name), oam.DeprecatedByAddon(pkg.Name, pkg.Version), pkg.Plan, rendered)
 }
 
 // keptSchemas adds back the UI schemas of the definitions kept deprecated:

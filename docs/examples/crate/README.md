@@ -4,10 +4,10 @@ Install a crate from an Application and choose which clusters receive the
 objects marked runtime. Definitions, and anything marked hub, stay on the hub
 cluster. The hub is the cluster where KubeVela itself runs.
 
-You can set the placement in two ways. Apply an Application of
-`type: crate`, as in `application.yaml`, or pass `--clusters` or
-`--cluster-selector` to `vela crate deploy`. Without any placement, the
-runtime objects go to every cluster, the hub included.
+You can choose the clusters in two ways. Apply an Application of
+`type: crate` with `runtimeClusters`, as in `application.yaml`, or pass
+`--clusters` or `--cluster-selector` to `vela crate deploy`. Without either,
+the runtime objects go to every cluster, the hub included.
 
 ## Enabling the feature
 
@@ -59,10 +59,10 @@ vela crate publish store --registry crates
 `application.yaml` asks for the runtime objects on the cluster named `spoke`.
 Set `clusters` or `clusterLabelSelector`, not both. An empty
 `clusterLabelSelector: {}` matches every cluster, and it is what you get when
-you omit `placement`: the runtime objects go to every cluster, the hub
+you omit `runtimeClusters`: the runtime objects go to every cluster, the hub
 included, and to each cluster that joins later. On a single cluster that is
 the hub alone. A crate whose objects are all hub installs on the hub whatever
-the placement.
+the runtime clusters.
 
 ```shell
 kubectl apply -f application.yaml
@@ -74,10 +74,10 @@ Application has one deploy step per tier, run as a DAG:
 | Step | Installs | Cluster | Waits for |
 | --- | --- | --- | --- |
 | `deploy-crate-hub` | `auxiliary/hub/admission.yaml` | The hub | Nothing |
-| `deploy-crate-runtime` | `auxiliary/defaults.yaml`, `auxiliary/hub/keep-runtime.yaml` | From `placement` | `deploy-crate-hub` |
+| `deploy-crate-runtime` | `auxiliary/defaults.yaml`, `auxiliary/hub/keep-runtime.yaml` | From `runtimeClusters` | `deploy-crate-hub` |
 | `deploy-crate-v1-hub` | `v1/auxiliary/line.yaml` | The hub | `deploy-crate-hub` |
 | `deploy-crate-v1-definitions` | `bucket`, `note` | The hub | All three above |
 
 A step finishes only when its objects are healthy on every cluster it
-targets, so `bucket` and `note` go live once every cluster from `placement`
+targets, so `bucket` and `note` go live once every cluster from `runtimeClusters`
 has the runtime objects.

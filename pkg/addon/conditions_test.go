@@ -47,8 +47,8 @@ const conditionsDoc = `scenarios: {
 	argo: {label: "Installed with Argo CD", when: parameter.installWith == "argo", example: parameter: installWith: "argo"}
 	llm: {label: "LLM serving", when: parameter.llm, example: parameter: llm: true}
 	"llm-without-gateway": {
-		label:  "with a Gateway the addon installs"
-		hidden: true
+		qualifier: "with a Gateway the addon installs"
+		hidden:    true
 		when:   parameter.llm && parameter.gateway == "install"
 		example: parameter: {llm: true, gateway: "install"}
 	}
@@ -60,7 +60,7 @@ dependencies: [
 	{name: "fluxcd", version: ">=2.3.0", scenario: "flux"},
 	{name: "envoy-gateway", scenario: "llm-without-gateway"},
 ]
-system: conditional: [
+requirements: [
 	{kubernetes: ">=1.31.0", scenario: "crossplane-2"},
 	{featureGates: ["EnableCrateComponent"], scenario: "argo"},
 ]
@@ -69,10 +69,10 @@ definitions: [
 	{name: "kserve/v1/llm-inference-service", scenario: ["llm", "flux"]},
 ]
 crates: {
-	crossplane: lines: [
-		{apiVersion: "v1", scenario: "crossplane-1"},
-		{apiVersion: "v2", scenario: ["crossplane-2"]},
-	]
+	crossplane: lines: {
+		v1: scenario: "crossplane-1"
+		v2: scenario: ["crossplane-2"]
+	}
 }
 `
 
@@ -89,6 +89,7 @@ func TestParseConditionsReadsEveryBlock(t *testing.T) {
 	assert.Equal(t, condition.Reads{Parameters: [][]string{{"installWith"}}}, flux.Reads)
 	hidden := c.Scenarios["llm-without-gateway"]
 	assert.True(t, hidden.Hidden)
+	assert.Equal(t, "with a Gateway the addon installs", hidden.Qualifier)
 	assert.Equal(t, condition.Reads{Parameters: [][]string{{"gateway"}, {"llm"}}}, hidden.Reads)
 	assert.Equal(t, map[string]any{"llm": true, "gateway": "install"}, hidden.Example.Parameter)
 
@@ -112,6 +113,14 @@ func TestParseConditionsReadsEveryBlock(t *testing.T) {
 	assert.Equal(t, []string{"crossplane-2"}, c.Crates["crossplane"].Lines[1].Scenarios)
 }
 
+// An explicit null lines is read as absent, as every other optional block is.
+func TestParseConditionsReadsANullLinesAsAbsent(t *testing.T) {
+	c, err := ParseConditions("crossplane", `crates: crossplane: lines: null`, conditionsParams)
+	require.NoError(t, err)
+	require.Contains(t, c.Crates, "crossplane")
+	assert.Empty(t, c.Crates["crossplane"].Lines)
+}
+
 func TestParseConditionsRefuses(t *testing.T) {
 	cases := map[string]struct {
 		doc     string
@@ -131,7 +140,7 @@ func TestParseConditionsRefuses(t *testing.T) {
 		},
 		"a system.apis declaration": {
 			doc:     `system: apis: gateway: {group: "gateway.networking.k8s.io", kind: "Gateway"}`,
-			wantErr: "addon crossplane: metadata.cue: system.apis: a scenario cannot read the cluster's APIs; read a parameter instead",
+			wantErr: "addon crossplane: metadata.cue: system belongs in metadata.yaml; a requirement for some scenarios is written requirements: [{vela?, kubernetes?, featureGates?, scenario?}]",
 		},
 		"example apis": {
 			doc:     `scenarios: x: {when: true, example: apis: gateway: true}`,
@@ -167,7 +176,31 @@ func TestParseConditionsRefuses(t *testing.T) {
 		},
 		"the vela floor, which only metadata.yaml may set": {
 			doc:     `system: vela: ">=1.12.0"`,
-			wantErr: "addon crossplane: metadata.cue: system.vela belongs in metadata.yaml",
+			wantErr: "addon crossplane: metadata.cue: system belongs in metadata.yaml; a requirement for some scenarios is written requirements: [{vela?, kubernetes?, featureGates?, scenario?}]",
+		},
+		"the 1.12 pre-release system.conditional": {
+			doc:     `system: conditional: [{kubernetes: ">=1.31.0"}]`,
+			wantErr: "addon crossplane: metadata.cue: system belongs in metadata.yaml; a requirement for some scenarios is written requirements: [{vela?, kubernetes?, featureGates?, scenario?}]",
+		},
+		"a hidden scenario with a label": {
+			doc:     `scenarios: x: {label: "with x", hidden: true, when: parameter.llm}`,
+			wantErr: "addon crossplane: metadata.cue: scenarios.x: label names a listed scenario; a hidden one takes qualifier, what it says of the entries it adds",
+		},
+		"a listed scenario with a qualifier": {
+			doc:     `scenarios: x: {qualifier: "with x", when: parameter.llm}`,
+			wantErr: "addon crossplane: metadata.cue: scenarios.x: qualifier is for a hidden scenario; a listed one takes label",
+		},
+		"crate lines as a list": {
+			doc:     `crates: crossplane: lines: [{apiVersion: "v2"}]`,
+			wantErr: `addon crossplane: metadata.cue: crates.crossplane.lines is keyed by line, as crates.crossplane.lines: v2: {scenario: "<name>"}, not a list`,
+		},
+		"a crate line key that is not a line": {
+			doc:     `crates: crossplane: lines: "2": {}`,
+			wantErr: `addon crossplane: metadata.cue: crates.crossplane.lines.2: "2" is not a line`,
+		},
+		"a crate line with an unknown field": {
+			doc:     `crates: crossplane: lines: v2: apiVersion: "v2"`,
+			wantErr: `addon crossplane: metadata.cue: crates.crossplane.lines.v2: unknown field "apiVersion"`,
 		},
 		"a block metadata.cue does not have": {
 			doc:     `views: [{name: "x"}]`,
@@ -186,12 +219,12 @@ func TestParseConditionsRefuses(t *testing.T) {
 			wantErr: "addon crossplane: metadata.cue: dependencies[0]: name is required",
 		},
 		"a requirement asking for nothing": {
-			doc:     `system: conditional: [{}]`,
-			wantErr: "addon crossplane: metadata.cue: system.conditional[0]: set one of vela, kubernetes or featureGates",
+			doc:     `requirements: [{}]`,
+			wantErr: "addon crossplane: metadata.cue: requirements[0]: set one of vela, kubernetes or featureGates",
 		},
 		"a requirement naming an api": {
-			doc:     `system: conditional: [{api: "argocd"}]`,
-			wantErr: "addon crossplane: metadata.cue: system.conditional[0]: api: a requirement cannot name the cluster's APIs; read a parameter in a scenario instead",
+			doc:     `requirements: [{api: "argocd"}]`,
+			wantErr: "addon crossplane: metadata.cue: requirements[0]: api: a requirement cannot name the cluster's APIs; read a parameter in a scenario instead",
 		},
 		"crate members nested under the crate": {
 			doc:     `crates: kserve: definitions: [{name: "llm-inference-service"}]`,

@@ -42,7 +42,7 @@ func TestCrateRenderCases(t *testing.T) {
 		require.Contains(t, c.Labels, "crate")
 		require.Contains(t, c.Labels, "render")
 	}
-	require.Equal(t, 13, ran)
+	require.Equal(t, 14, ran)
 }
 
 func TestRenderCrateInstallsWhatTheControllerWould(t *testing.T) {
@@ -109,6 +109,24 @@ func TestForm3ReferencesOutsideTheCrate(t *testing.T) {
 			require.NoError(t, os.Remove(filepath.Join(dir, "toolkit_test.cue")))
 			write(t, dir, "tests/ref_test.cue", "import \"vela/test\"\nx: test."+tc.test+" & {definition: \""+tc.ref+"\", expect: {}}")
 			suites, err := Load(filepath.Join(dir, "tests", "ref_test.cue"))
+			require.NoError(t, err)
+			require.ErrorContains(t, suites[0].Err, tc.want)
+		})
+	}
+}
+
+func TestCrateCaseSelectsLinesWithOnlyLinesOrSkipLines(t *testing.T) {
+	for name, tc := range map[string]struct{ fields, want string }{
+		"lines, the earlier map":    {fields: `lines: v1: false`, want: "lines is not a #CrateRender field; list the lines to install in onlyLines, or the lines to leave out in skipLines"},
+		"both lists":                {fields: `onlyLines: ["v1"], skipLines: ["v2"]`, want: "onlyLines and skipLines cannot be set together"},
+		"a name that is not a line": {fields: `skipLines: ["one"]`, want: `skipLines names "one", which is not a line`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "toolkit")
+			require.NoError(t, os.CopyFS(dir, os.DirFS("testdata/crates/toolkit")))
+			require.NoError(t, os.Remove(filepath.Join(dir, "toolkit_test.cue")))
+			write(t, dir, "sel_test.cue", "import \"vela/test\"\nx: test.#CrateRender & {crate: \".\", "+tc.fields+", expect: {}}")
+			suites, err := Load(filepath.Join(dir, "sel_test.cue"))
 			require.NoError(t, err)
 			require.ErrorContains(t, suites[0].Err, tc.want)
 		})

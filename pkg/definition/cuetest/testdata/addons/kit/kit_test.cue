@@ -73,7 +73,7 @@ import "vela/test"
 	addon: "."
 	parameter: extras: true
 	facts: {vela: "v1.12.0", featureGates: {EnableCrateComponent: true, EnableGlobalPolicies: false}}
-	expect: error: =~"needs feature gate EnableGlobalPolicies, which is off in vela-core \\(system.conditional\\[1\\]\\)"
+	expect: error: =~"needs feature gate EnableGlobalPolicies, which is off in vela-core \\(requirements\\[1\\]\\)"
 }
 
 "facts: a scenario's feature gate on": test.#AddonRender & {
@@ -105,7 +105,7 @@ import "vela/test"
 }
 
 "previousVersion: an upgrade from 0.x runs the migration": test.#AddonRender & {
-	addon: "."
+	addon:           "."
 	previousVersion: "0.9.0"
 	acknowledge: ["kit-1"]
 	expect: application: {
@@ -115,7 +115,7 @@ import "vela/test"
 }
 
 "previousVersion: a downgrade from 1.x does not": test.#AddonRender & {
-	addon: "."
+	addon:           "."
 	previousVersion: "1.1.0"
 	expect: application: {
 		metadata: annotations: "addons.oam.dev/previous-version": "1.1.0"
@@ -124,49 +124,49 @@ import "vela/test"
 }
 
 "upgrade rules: a move the addon denies is refused": test.#AddonRender & {
-	addon: "."
+	addon:           "."
 	previousVersion: "0.4.0"
 	expect: error: =~"addon kit cannot upgrade from 0.4.0 to 1.0.0: upgrade to 0.9 first"
 }
 
 "upgrade rules: a breaking boundary needs acknowledging": test.#AddonRender & {
-	addon: "."
+	addon:           "."
 	previousVersion: "0.9.0"
 	expect: error: =~"crosses kit-1: 1.0 renames the gadget parameters"
 }
 
 "inUse: a line the plan leaves out stays, deprecated, while in use": test.#AddonRender & {
-	addon: "."
+	addon:           "."
 	previousVersion: "1.1.0"
 	inUse: ["kit-inline/v2/gadget", "widget-kit/v2/widget@v3"]
 	expect: {
 		plan: crates: {
-			"kit-inline": deprecated: v2: "kit@1.0.0"
-			"widget-kit": deprecated: v2: "kit@1.0.0"
+			"kit-inline": deprecatedLines: v2: "addon:kit@1.0.0"
+			"widget-kit": deprecatedLines: v2: "addon:kit@1.0.0"
 		}
 		components: "crate-widget-kit": properties: {
-			lines: v2:           true
-			deprecatedLines: v2: "kit@1.0.0"
+			skipLines?: _|_
+			deprecatedLines: v2: "addon:kit@1.0.0"
 		}
 	}
 }
 
 "inUse: a line nothing uses is left out": test.#AddonRender & {
-	addon: "."
+	addon:           "."
 	previousVersion: "1.1.0"
 	inUse: ["kit-inline/v1/gadget"]
 	expect: {
-		plan: crates: "kit-inline": {lines: v2: false, deprecated?: _|_}
+		plan: crates: "kit-inline": {lines: v2: false, deprecatedLines?: _|_}
 		components: "crate-widget-kit": properties: {
-			lines: v2:        false
+			skipLines: ["v2"]
 			deprecatedLines?: _|_
 		}
 	}
 }
 
 "namespace: templates see the namespace the addon installs into": test.#AddonRender & {
-	addon: "."
-	namespace: "kubevela"
+	addon:           "."
+	namespace:       "kubevela"
 	previousVersion: "0.9.0"
 	acknowledge: ["kit-1"]
 	expect: application: {
@@ -176,7 +176,7 @@ import "vela/test"
 }
 
 "namespace: vela-system by default": test.#AddonRender & {
-	addon: "."
+	addon:           "."
 	previousVersion: "0.9.0"
 	acknowledge: ["kit-1"]
 	expect: application: {
@@ -217,24 +217,24 @@ import "vela/test"
 	addon: "."
 	previousParameters: gadgets: true
 	expect: application: metadata: annotations: {
-		"kit.oam.dev/had-gadgets":       "true"
+		"kit.oam.dev/had-gadgets":      "true"
 		"kit.oam.dev/previous-extras"?: _|_
 	}
 }
 
 "previousParameters: templates see the parameters a change came from": test.#AddonRender & {
 	addon: "."
-	parameter: extras: false
+	parameter: extras:          false
 	previousParameters: extras: true
 	expect: application: metadata: annotations: {
 		"kit.oam.dev/previous-extras": "true"
-		"kit.oam.dev/had-gadgets"?:   _|_
+		"kit.oam.dev/had-gadgets"?:    _|_
 	}
 }
 
 "previousParameters: unchanged parameters are no change": test.#AddonRender & {
 	addon: "."
-	parameter: extras: true
+	parameter: extras:          true
 	previousParameters: extras: true
 	expect: application: metadata: annotations: {
 		"kit.oam.dev/previous-extras"?: _|_

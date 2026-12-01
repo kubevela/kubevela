@@ -44,7 +44,7 @@ func TestLintAddonDir(t *testing.T) {
 	importing := map[string]string{
 		"metadata.yaml":       "name: kit\nversion: 1.0.0\n",
 		"template.cue":        "output: {apiVersion: \"core.oam.dev/v1beta1\", kind: \"Application\", spec: components: []}\n",
-		"crates/_imports.cue": "imports: [{crate: \"widget-kit\", sources: [{registry: \"crates\", version: \"1.0.0\"}]}]\n",
+		"crates/_imports.cue": "imports: [{crate: \"widget-kit\", registry: \"crates\", version: \"1.0.0\"}]\n",
 	}
 
 	t.Run("an error finding refuses the addon", func(t *testing.T) {
@@ -84,7 +84,7 @@ func TestPushLintsAnAddonDirectory(t *testing.T) {
 	dir := writeAddonDir(t, map[string]string{
 		"metadata.yaml":       "name: kit\nversion: 1.0.0\n",
 		"template.cue":        "output: {apiVersion: \"core.oam.dev/v1beta1\", kind: \"Application\", spec: components: []}\n",
-		"crates/_imports.cue": "imports: [{crate: \"widget-kit\", sources: [{registry: \"crates\", version: \"1.0.0\"}]}]\n",
+		"crates/_imports.cue": "imports: [{crate: \"widget-kit\", registry: \"crates\", version: \"1.0.0\"}]\n",
 	})
 	pushed := false
 	p := &PushCmd{RepoName: "oci://registry.example.com/addons", ChartName: dir,
@@ -99,7 +99,7 @@ func TestPushSkipLint(t *testing.T) {
 	dir := writeAddonDir(t, map[string]string{
 		"metadata.yaml":       "name: kit\nversion: 1.0.0\n",
 		"template.cue":        "output: {apiVersion: \"core.oam.dev/v1beta1\", kind: \"Application\", spec: components: []}\n",
-		"crates/_imports.cue": "imports: [{crate: \"widget-kit\", sources: [{registry: \"crates\", version: \"1.0.0\"}]}]\n",
+		"crates/_imports.cue": "imports: [{crate: \"widget-kit\", registry: \"crates\", version: \"1.0.0\"}]\n",
 	})
 	pushed := false
 	p := &PushCmd{RepoName: "oci://registry.example.com/addons", ChartName: dir, SkipLint: true,
@@ -114,7 +114,7 @@ func TestLintAddonDirFetchesTheModulesCrateLinesName(t *testing.T) {
 		"template.cue":               "output: {apiVersion: \"core.oam.dev/v1beta1\", kind: \"Application\", spec: components: []}\n",
 		"crates/kit/_crate.cue":      "crate: \"kit\"\nversion: \"1.0.0\"\n",
 		"crates/kit/v2/_version.cue": "apiVersion: \"v2\"\nsource: {name: \"kit-defs\", version: \"2.3.0\"}\n",
-		"crates/_imports.cue":        "imports: [{crate: \"micro\", sources: [{name: \"micro-defs\", version: \"1.0.0\", apiLine: \"v1\"}]}]\n",
+		"crates/_imports.cue":        "imports: [{crate: \"micro\", modules: v1: {name: \"micro-defs\", version: \"1.0.0\"}}]\n",
 	}
 	t.Run("without a registry it names the module", func(t *testing.T) {
 		err := LintAddonDir(context.Background(), writeAddonDir(t, files), &bytes.Buffer{}, nil)

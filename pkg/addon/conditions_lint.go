@@ -65,9 +65,9 @@ func LintConditions(ctx context.Context, c *Conditions) []LintFinding {
 		if f, ok := lintExample(ctx, s, path); ok {
 			out = append(out, f)
 		}
-		if s.Hidden && s.Label == "" {
-			out = append(out, LintFinding{Severity: LintWarning, Path: path + ".label",
-				Message: "a hidden scenario's label qualifies the entries it adds, e.g. \"with a Gateway the addon installs\""})
+		if s.Hidden && s.Qualifier == "" {
+			out = append(out, LintFinding{Severity: LintWarning, Path: path + ".qualifier",
+				Message: "a hidden scenario's qualifier says what it adds to its entries, e.g. \"with a Gateway the addon installs\""})
 		}
 		if !named[name] {
 			out = append(out, LintFinding{Severity: LintWarning, Path: path, Message: "no entry names it; if only the template uses it, this is expected"})
@@ -119,7 +119,7 @@ func (c *Conditions) conditionals() []Conditional {
 }
 
 // LintAddon lints an addon against itself: the feature gates metadata.yaml
-// and system.conditional declare, metadata.cue's scenarios, as
+// and requirements declare, metadata.cue's scenarios, as
 // LintConditions does, and its definitions entries.
 func LintAddon(ctx context.Context, pkg *InstallPackage) ([]LintFinding, error) {
 	out := append(lintVersion(pkg), lintFeatureGates(pkg)...)

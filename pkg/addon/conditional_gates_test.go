@@ -36,7 +36,7 @@ import (
 const gatesParams = "parameter: namespaceIssuers: *false | bool\n"
 
 const gatesDoc = `scenarios: issuers: {label: "Namespace issuers", when: parameter.namespaceIssuers, example: parameter: namespaceIssuers: true}
-system: conditional: [{featureGates: ["EnableGlobalPolicies"], scenario: "issuers"}]
+requirements: [{featureGates: ["EnableGlobalPolicies"], scenario: "issuers"}]
 `
 
 func gatesPackage(t *testing.T, doc string) *InstallPackage {
@@ -49,7 +49,7 @@ func TestParseConditionsReadsFeatureGates(t *testing.T) {
 	require.Len(t, c.Requirements, 1)
 	assert.Equal(t, ConditionalRequirement{
 		FeatureGates: []string{"EnableGlobalPolicies"},
-		Conditional:  Conditional{Path: "system.conditional[0]", Scenarios: []string{"issuers"}},
+		Conditional:  Conditional{Path: "requirements[0]", Scenarios: []string{"issuers"}},
 	}, c.Requirements[0])
 }
 
@@ -59,20 +59,20 @@ func TestParseConditionsRefusesMalformedFeatureGates(t *testing.T) {
 		wantErr string
 	}{
 		"a single gate written as a string": {
-			doc:     `system: conditional: [{featureGates: "EnableGlobalPolicies"}]`,
-			wantErr: "addon cb: metadata.cue: system.conditional[0]: featureGates must be a list of strings",
+			doc:     `requirements: [{featureGates: "EnableGlobalPolicies"}]`,
+			wantErr: "addon cb: metadata.cue: requirements[0]: featureGates must be a list of strings",
 		},
 		"a gate that is not a string": {
-			doc:     `system: conditional: [{featureGates: [true]}]`,
-			wantErr: "addon cb: metadata.cue: system.conditional[0]: featureGates must be a list of strings",
+			doc:     `requirements: [{featureGates: [true]}]`,
+			wantErr: "addon cb: metadata.cue: requirements[0]: featureGates must be a list of strings",
 		},
 		"an empty gate": {
-			doc:     `system: conditional: [{featureGates: [""]}]`,
-			wantErr: "addon cb: metadata.cue: system.conditional[0]: featureGates[0] is empty",
+			doc:     `requirements: [{featureGates: [""]}]`,
+			wantErr: "addon cb: metadata.cue: requirements[0]: featureGates[0] is empty",
 		},
 		"no gates": {
-			doc:     `system: conditional: [{featureGates: []}]`,
-			wantErr: "addon cb: metadata.cue: system.conditional[0]: set one of vela, kubernetes or featureGates",
+			doc:     `requirements: [{featureGates: []}]`,
+			wantErr: "addon cb: metadata.cue: requirements[0]: set one of vela, kubernetes or featureGates",
 		},
 		"gates on another entry": {
 			doc:     `dependencies: [{name: "fluxcd", featureGates: ["EnableGlobalPolicies"]}]`,
@@ -93,8 +93,8 @@ func TestPlanAddonCarriesConditionalFeatureGates(t *testing.T) {
 	plan, err := PlanAddon(context.Background(), pkg, map[string]any{"namespaceIssuers": true})
 	require.NoError(t, err)
 	require.Len(t, plan.Requirements, 1)
-	assert.Equal(t, PlannedRequirement{FeatureGates: []string{"EnableGlobalPolicies"}, From: "system.conditional[0]", Scenarios: []string{"issuers"}}, plan.Requirements[0])
-	assert.Equal(t, "featureGates EnableGlobalPolicies (system.conditional[0])", plan.Requirements[0].String())
+	assert.Equal(t, PlannedRequirement{FeatureGates: []string{"EnableGlobalPolicies"}, From: "requirements[0]", Scenarios: []string{"issuers"}}, plan.Requirements[0])
+	assert.Equal(t, "featureGates EnableGlobalPolicies (requirements[0])", plan.Requirements[0].String())
 
 	plan, err = PlanAddon(context.Background(), pkg, nil)
 	require.NoError(t, err)
@@ -103,23 +103,23 @@ func TestPlanAddonCarriesConditionalFeatureGates(t *testing.T) {
 
 func TestCheckPlannedRequirementsChecksConditionalFeatureGates(t *testing.T) {
 	pkg := &InstallPackage{Meta: Meta{Name: "cb"}}
-	plan := &Plan{Requirements: []PlannedRequirement{{FeatureGates: []string{"EnableGlobalPolicies"}, From: "system.conditional[0]", Scenarios: []string{"issuers"}}}}
+	plan := &Plan{Requirements: []PlannedRequirement{{FeatureGates: []string{"EnableGlobalPolicies"}, From: "requirements[0]", Scenarios: []string{"issuers"}}}}
 
 	require.NoError(t, CheckPlannedRequirements(pkg, plan, factsWith("", "", map[string]bool{"EnableGlobalPolicies": true})))
 
 	err := CheckPlannedRequirements(pkg, plan, factsWith("", "", map[string]bool{"EnableGlobalPolicies": false}))
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrVersionMismatch))
-	assert.Contains(t, err.Error(), "needs feature gate EnableGlobalPolicies, which is off in vela-core (system.conditional[0])")
+	assert.Contains(t, err.Error(), "needs feature gate EnableGlobalPolicies, which is off in vela-core (requirements[0])")
 
 	err = CheckPlannedRequirements(pkg, plan, factsWith("", "", nil))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "needs feature gate EnableGlobalPolicies, which vela-core does not have (system.conditional[0])")
+	assert.Contains(t, err.Error(), "needs feature gate EnableGlobalPolicies, which vela-core does not have (requirements[0])")
 }
 
 func TestCheckConditionalRequirementsChecksFeatureGates(t *testing.T) {
 	pkg := gatesPackage(t, gatesDoc)
-	plan := &Plan{Requirements: []PlannedRequirement{{FeatureGates: []string{"EnableGlobalPolicies"}, From: "system.conditional[0]", Scenarios: []string{"issuers"}}}}
+	plan := &Plan{Requirements: []PlannedRequirement{{FeatureGates: []string{"EnableGlobalPolicies"}, From: "requirements[0]", Scenarios: []string{"issuers"}}}}
 	published := func(state string) client.Client {
 		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: oam.SystemDefinitionNamespace, Name: features.FeatureGatesConfigMapName},
@@ -142,12 +142,12 @@ func TestCheckConditionalRequirementsChecksFeatureGates(t *testing.T) {
 
 func TestLintAddonRefusesAnUnknownConditionalFeatureGate(t *testing.T) {
 	pkg := gatesPackage(t, `scenarios: issuers: {label: "Namespace issuers", when: parameter.namespaceIssuers, example: parameter: namespaceIssuers: true}
-system: conditional: [{featureGates: ["EnableGlobalPolicys"], scenario: "issuers"}]
+requirements: [{featureGates: ["EnableGlobalPolicys"], scenario: "issuers"}]
 `)
 	pkg.SystemRequirements = &SystemRequirements{VelaVersion: ">=1.12.0"}
 	findings, err := LintAddon(context.Background(), pkg)
 	require.NoError(t, err)
-	assert.Equal(t, []LintFinding{{Severity: LintError, Path: "metadata.cue: system.conditional[0].featureGates",
+	assert.Equal(t, []LintFinding{{Severity: LintError, Path: "metadata.cue: requirements[0].featureGates",
 		Message: "EnableGlobalPolicys is not a KubeVela feature gate"}}, findings)
 
 	pkg = gatesPackage(t, gatesDoc)

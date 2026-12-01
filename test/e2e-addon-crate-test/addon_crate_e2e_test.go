@@ -206,7 +206,7 @@ var _ = Describe("Addons that import crates", func() {
 			Expect(crateComp.Type).Should(Equal("crate"))
 			Expect(crateComp.DependsOn).Should(ConsistOf(scope.Text("widget-platform-resources"), "team-config", "addon-auxiliaries"))
 			Expect(propertiesOf(crateComp.Properties)).Should(Equal(map[string]interface{}{
-				"crate": scope.Text("widget-kit"), "registry": crateRegistryName, "version": "1.0.0", "placement": hubPlacement,
+				"crate": scope.Text("widget-kit"), "registry": crateRegistryName, "version": "1.0.0", "runtimeClusters": hubPlacement,
 			}), "the addon has no topology policy, so it and its crate are on the hub")
 
 			By("the state-keep policy and the skipped last-applied annotation")
@@ -259,7 +259,7 @@ var _ = Describe("Addons that import crates", func() {
 			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAppName, addonWidgetPlatform))
 			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAppComponent, crateWidgetKit))
 			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAddonName, scope.Text("widget-platform")), "the addon Application's labels are merged onto everything it dispatches")
-			Expect(app.Annotations).Should(HaveKeyWithValue(veltypes.AnnoDefinitionCrateVersion, "1.0.0"))
+			Expect(app.Annotations).Should(HaveKeyWithValue(veltypes.AnnoCrateVersion, "1.0.0"))
 
 			Expect(componentNames(app)).Should(Equal(widgetKitTiers))
 			for _, c := range app.Spec.Components {
@@ -432,7 +432,7 @@ var _ = Describe("Addons that import crates", func() {
 				c := findComponent(app, name)
 				Expect(c.Type).Should(Equal("crate"))
 				Expect(c.DependsOn).Should(Equal([]string{scope.Text("kit-suite-resources")}), scope.Text("kit-suite has no outputs, so there is no addon-auxiliaries dependency"))
-				Expect(propertiesOf(c.Properties)).Should(Equal(map[string]interface{}{"crate": strings.TrimPrefix(name, "crate-"), "registry": crateRegistryName, "version": "1.0.0", "placement": hubPlacement}))
+				Expect(propertiesOf(c.Properties)).Should(Equal(map[string]interface{}{"crate": strings.TrimPrefix(name, "crate-"), "registry": crateRegistryName, "version": "1.0.0", "runtimeClusters": hubPlacement}))
 			}
 			Expect(findService(app, crateWidgetKit).Message).Should(Equal("Ready:5/5"))
 			Expect(findService(app, crateGadgetKit).Message).Should(Equal("Ready:3/3"))
@@ -638,14 +638,14 @@ var _ = Describe("Addons that import crates", func() {
 			crateComp := findComponent(app, crateWidgetKit)
 			Expect(crateComp.Type).Should(Equal("crate"))
 			Expect(crateComp.DependsOn).Should(Equal([]string{scope.Text("import-options-resources")}))
-			Expect(propertiesOf(crateComp.Properties)).Should(Equal(map[string]interface{}{"crate": scope.Text("widget-kit"), "version": "1.0.0", "placement": hubPlacement}))
+			Expect(propertiesOf(crateComp.Properties)).Should(Equal(map[string]interface{}{"crate": scope.Text("widget-kit"), "version": "1.0.0", "runtimeClusters": hubPlacement}))
 
 			Expect(isNotFound(ctx, &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: crateGadgetKit, Namespace: systemNS}})).Should(BeTrue(),
 				"enabled: false produces no component at all")
 			Expect(mustGetApp(ctx, systemNS, crateWidgetKit).Labels).Should(HaveKeyWithValue(oam.LabelAppComponent, crateWidgetKit))
 		})
 
-		It("does not enforce the versions filter: every enabled line installs", func() {
+		It("reads the alpha.3 sources shape and ignores its versions: every enabled line installs", func() {
 			Expect(componentNames(mustGetApp(ctx, systemNS, crateWidgetKit))).Should(Equal(widgetKitTiers))
 			_, err := getComponentDefinition(ctx, testNS, scope.Text("widget-kit-v2-widget"))
 			Expect(err).ShouldNot(HaveOccurred(), "versions: [v1] was requested, v2 installs anyway")
@@ -713,7 +713,7 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 			if err != nil {
 				return ""
 			}
-			return app.Annotations[veltypes.AnnoDefinitionCrateVersion]
+			return app.Annotations[veltypes.AnnoCrateVersion]
 		}
 
 		BeforeAll(func() {
@@ -729,7 +729,7 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 
 		It("resolves an unpinned import to the highest tag at install", func() {
 			app := mustGetApp(ctx, systemNS, scope.Text("addon-widget-latest"))
-			Expect(propertiesOf(findComponent(app, crateWidgetKit).Properties)).Should(Equal(map[string]interface{}{"crate": scope.Text("widget-kit"), "registry": crateRegistryName, "placement": hubPlacement}),
+			Expect(propertiesOf(findComponent(app, crateWidgetKit).Properties)).Should(Equal(map[string]interface{}{"crate": scope.Text("widget-kit"), "registry": crateRegistryName, "runtimeClusters": hubPlacement}),
 				"no version property when _imports.cue names none")
 			cd, err := getComponentDefinition(ctx, systemNS, "crate")
 			Expect(err).ShouldNot(HaveOccurred())
@@ -825,7 +825,7 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 
 		crateState := func(g Gomega, version string, tiers []string) {
 			crateApp := mustGetApp(ctx, systemNS, crateWidgetKit)
-			g.Expect(crateApp.Annotations).Should(HaveKeyWithValue(veltypes.AnnoDefinitionCrateVersion, version))
+			g.Expect(crateApp.Annotations).Should(HaveKeyWithValue(veltypes.AnnoCrateVersion, version))
 			g.Expect(componentNames(crateApp)).Should(Equal(tiers))
 		}
 
@@ -877,7 +877,7 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 				def, err := getComponentDefinition(ctx, testNS, scope.Text("widget-kit-v2-widget"))
 				g.Expect(err).ShouldNot(HaveOccurred())
 				g.Expect(def.Labels).Should(HaveKeyWithValue(oam.LabelDefinitionDeprecated, "true"))
-				g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationAddonDeprecatedBy, scope.Text("widget-kit")+"@1.2.0"))
+				g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationDefinitionDeprecatedBy, oam.DeprecatedByCrate(scope.Text("widget-kit"), "1.2.0")))
 			}, reconcileWait, pollInterval).Should(Succeed())
 			_, err := getConfigMap(ctx, testNS, scope.Text("widget-kit-v2-line-config"))
 			Expect(err).ShouldNot(HaveOccurred(), "the line is kept whole, its auxiliary objects too")
@@ -891,9 +891,11 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 		It("1.2.0 collects the v2 line on its next render once nothing uses it", func() {
 			deleteApp(ctx, testNS, "v2-consumer")
 			waitAppGone(ctx, testNS, "v2-consumer", reconcileWait)
-			// The crate component is unchanged, so the addon Application is
-			// revised by hand for the crate to render again.
-			bumpPublishVersion(ctx, systemNS, addonWidgetPlatform, "after-v2-consumer")
+			// The crate component is unchanged, so the addon Application's
+			// workflow is run again by hand for the crate to render again. A
+			// restart, not a publishVersion, which would pin the addon
+			// Application to its spec and so hold back the rollback below.
+			restartWorkflow(ctx, systemNS, addonWidgetPlatform, "true")
 			Eventually(func(g Gomega) {
 				crateState(g, "1.2.0", []string{scope.Text("widget-kit-aux"), scope.Text("widget-kit-v1-aux"), scope.Text("widget-kit-v1-defs")})
 			}, installWait, pollInterval).Should(Succeed())
@@ -916,7 +918,7 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 			Eventually(func(g Gomega) {
 				def, err := getComponentDefinition(ctx, testNS, scope.Text("widget-kit-v1-gauge"))
 				g.Expect(err).ShouldNot(HaveOccurred())
-				g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationAddonDeprecatedBy, scope.Text("widget-kit")+"@1.0.0"), "1.0.0 has no gauge, so the installed one is kept")
+				g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationDefinitionDeprecatedBy, oam.DeprecatedByCrate(scope.Text("widget-kit"), "1.0.0")), "1.0.0 has no gauge, so the installed one is kept")
 			}, reconcileWait, pollInterval).Should(Succeed())
 			v2, err := getComponentDefinition(ctx, testNS, scope.Text("widget-kit-v2-widget"))
 			Expect(err).ShouldNot(HaveOccurred())
@@ -1492,7 +1494,7 @@ var _ = Describe("Addons that import crates", func() {
 
 		It("fails the type: addon component itself when _imports.cue cannot be parsed, installing nothing", func() {
 			cases := []struct{ version, fragment string }{
-				{"1.0.5", `must declare exactly one sources[] entry (found 2)`},
+				{"1.0.5", `write registry and version on the import itself (sources holds 2 entries)`},
 				{"1.0.6", `import missing required field "crate"`},
 				{"1.0.7", `reference "parameter" not found`},
 				{"1.0.8", `names an address`},

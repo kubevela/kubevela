@@ -117,7 +117,7 @@ func TestRenderApplication_StampsResolvedVersionAnnotation(t *testing.T) {
 	meta := app["metadata"].(map[string]interface{})
 	annos, ok := meta["annotations"].(map[string]interface{})
 	require.True(t, ok, "owned app has no metadata.annotations")
-	require.Equal(t, "1.0.0", annos[types.AnnoDefinitionCrateVersion])
+	require.Equal(t, "1.0.0", annos[types.AnnoCrateVersion])
 }
 
 // The owned Application records every line and whether it installed, so the
@@ -140,7 +140,7 @@ func TestRenderApplicationRecordsTheEnabledLines(t *testing.T) {
 		require.NoError(t, err, name)
 		require.NoError(t, err)
 		annos := app["metadata"].(map[string]interface{})["annotations"].(map[string]interface{})
-		require.Equal(t, `{"v1":false,"v2":true}`, annos[types.AnnoDefinitionCrateLines], name)
+		require.Equal(t, `{"v1":false,"v2":true}`, annos[types.AnnoCrateLines], name)
 	}
 }
 
@@ -526,4 +526,31 @@ func TestRenderApplication_DeclaresApplyOnceOff(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, spec, "an explicit policy, so the resource keeper's implicit apply-once for addon-labelled Applications does not apply")
 	require.False(t, spec.Enable)
+}
+
+// The owned Application carries a publishVersion of its own, so it never takes
+// the installing Application's: crate-<name>-<version>-<hash8 of its spec>,
+// the same on every render of one spec and new when the spec changes.
+func TestRenderApplicationStampsItsOwnPublishVersion(t *testing.T) {
+	publishVersion := func(app map[string]interface{}) string {
+		v, _ := app["metadata"].(map[string]interface{})["annotations"].(map[string]interface{})[oam.AnnotationPublishVersion].(string)
+		return v
+	}
+	for name, place := range map[string]*v1alpha1.Placement{"one tier": nil, "split by placement": {Clusters: []string{"spoke"}}} {
+		t.Run(name, func(t *testing.T) {
+			first, err := RenderApplication(fixtureCrate(), "", place)
+			require.NoError(t, err)
+			again, err := RenderApplication(fixtureCrate(), "", place)
+			require.NoError(t, err)
+			require.Regexp(t, `^crate-s3-1\.0\.0-[0-9a-f]{8}$`, publishVersion(first))
+			require.Equal(t, publishVersion(first), publishVersion(again))
+
+			changed := fixtureCrate()
+			changed.Lines["v1"].Definitions[0]["spec"] = map[string]interface{}{"changed": true}
+			other, err := RenderApplication(changed, "", place)
+			require.NoError(t, err)
+			require.Regexp(t, `^crate-s3-1\.0\.0-[0-9a-f]{8}$`, publishVersion(other))
+			require.NotEqual(t, publishVersion(first), publishVersion(other))
+		})
+	}
 }

@@ -36,9 +36,9 @@ const (
 	// name, so a registry listing identifies the crate without pulling it.
 	AnnotationCrate = "crates.oam.dev/crate"
 
-	// AnnotationLines is the OCI annotation recording every API line in the
-	// published artifact, comma-separated and sorted.
-	AnnotationLines = "crates.oam.dev/lines"
+	// AnnotationPublishedLines is the OCI annotation recording every line in
+	// the published artifact, comma-separated and sorted.
+	AnnotationPublishedLines = "crates.oam.dev/published-lines"
 
 	// AnnotationEnabledLines is the OCI annotation recording the lines not
 	// switched off by a literal enabled: false. A line whose enabled is a
@@ -81,7 +81,7 @@ func PackageCrate(dir, versionOverride string) (*Artifact, error) {
 		return nil, err
 	}
 	if parsed.FromPolicy != "" {
-		return nil, fmt.Errorf("crate %q: placement.fromPolicy names a topology policy of the addon that bundles the crate; a published crate has none, so its installer places it", parsed.Name)
+		return nil, fmt.Errorf("crate %q: runtimeClusters.fromPolicy names a topology policy of the addon that bundles the crate; a published crate has none, so its installer places it", parsed.Name)
 	}
 
 	tag := parsed.Version
@@ -163,8 +163,8 @@ func crateAnnotations(parsed *Crate) map[string]string {
 	sort.Strings(enabled)
 
 	annotations := map[string]string{
-		AnnotationCrate: parsed.Name,
-		AnnotationLines: strings.Join(lines, ","),
+		AnnotationCrate:          parsed.Name,
+		AnnotationPublishedLines: strings.Join(lines, ","),
 	}
 	if len(enabled) > 0 {
 		annotations[AnnotationEnabledLines] = strings.Join(enabled, ",")

@@ -2,5 +2,5 @@
 
 imports: [{
 	crate: "widget-kit"
-	sources: [{oci: {ref: "ghcr.io/example/widget-kit", version: "1.0.0"}}]
+	oci: {ref: "ghcr.io/example/widget-kit", version: "1.0.0"}
 }]

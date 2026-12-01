@@ -24,15 +24,16 @@ import (
 )
 
 func TestParseCrateImportsRefusesAnAddress(t *testing.T) {
-	for name, src := range map[string]string{
-		"an oci reference":          `{oci: {ref: "ghcr.io/org/aws-s3-crate", version: "~1.0.0"}}`,
-		"a git repository":          `{git: {url: "https://github.com/org/aws-s3", version: "~1.0.0"}}`,
-		"an oci module line":        `{oci: {ref: "ghcr.io/org/kit-defs", version: "1.0.0"}, apiLine: "v1"}`,
-		"a registry as a URL":       `{registry: "oci://ghcr.io/org", version: "1.0.0"}`,
-		"a module registry as host": `{name: "kit-defs", registry: "ghcr.io/org", version: "1.0.0", apiLine: "v1"}`,
+	for name, entry := range map[string]string{
+		"an oci reference":          `oci: {ref: "ghcr.io/org/aws-s3-crate", version: "~1.0.0"}`,
+		"a git repository":          `git: {url: "https://github.com/org/aws-s3", version: "~1.0.0"}`,
+		"an oci module":             `modules: v1: {oci: {ref: "ghcr.io/org/kit-defs", version: "1.0.0"}}`,
+		"a registry as a URL":       `registry: "oci://ghcr.io/org", version: "1.0.0"`,
+		"a module registry as host": `modules: v1: {name: "kit-defs", registry: "ghcr.io/org", version: "1.0.0"}`,
+		"an alpha.3 oci source":     `sources: [{oci: {ref: "ghcr.io/org/aws-s3-crate", version: "~1.0.0"}}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := parseCrateImports(`imports: [{crate: "aws-s3", sources: [` + src + `]}]`)
+			_, err := parseCrateImports(`imports: [{crate: "aws-s3", ` + entry + `}]`)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "vela crate registry add")
 			assert.Contains(t, err.Error(), "_imports.cue")
@@ -41,15 +42,15 @@ func TestParseCrateImportsRefusesAnAddress(t *testing.T) {
 }
 
 func TestParseCrateImportsTakesAVersionRange(t *testing.T) {
-	imports, err := parseCrateImports(`imports: [{crate: "aws-s3", sources: [{registry: "catalog", version: "~1.0.0"}]}]`)
+	imports, err := parseCrateImports(`imports: [{crate: "aws-s3", registry: "catalog", version: "~1.0.0"}]`)
 	require.NoError(t, err)
 	require.Len(t, imports, 1)
 	assert.Equal(t, "~1.0.0", imports[0].Version)
 
-	imports, err = parseCrateImports(`imports: [{crate: "kit", sources: [{name: "kit-defs", version: ">=2.3.0 <3.0.0", apiLine: "v2"}]}]`)
+	imports, err = parseCrateImports(`imports: [{crate: "kit", modules: v2: {name: "kit-defs", version: ">=2.3.0 <3.0.0"}}]`)
 	require.NoError(t, err)
-	assert.Equal(t, ">=2.3.0 <3.0.0", imports[0].Lines["v2"].Version)
+	assert.Equal(t, ">=2.3.0 <3.0.0", imports[0].Modules["v2"].Version)
 
-	_, err = parseCrateImports(`imports: [{crate: "aws-s3", sources: [{version: "latest"}]}]`)
+	_, err = parseCrateImports(`imports: [{crate: "aws-s3", version: "latest"}]`)
 	require.ErrorContains(t, err, "exact version or a range")
 }

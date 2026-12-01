@@ -68,7 +68,7 @@ func TestPlanUpgradeFindsDefinitionsTheAddonNoLongerShips(t *testing.T) {
 		dropTrait("gone-used", ownedBy("addon-x"), nil, nil),
 		dropTrait("gone-idle", ownedBy("addon-x"), nil, nil),
 		dropTrait("gone-deprecated", ownedBy("addon-x"), map[string]string{oam.LabelDefinitionDeprecated: "true"},
-			map[string]string{oam.AnnotationAddonDeprecatedBy: "x@1.5.0"}),
+			map[string]string{oam.AnnotationDefinitionDeprecatedBy: "addon:x@1.5.0"}),
 		dropTrait("gone-from-component", nil, appliedBy("addon-x", "addon-definitions"), nil),
 		dropTrait("gone-step-from-component", nil, appliedBy("addon-x", "addon-step-definitions"), nil),
 		dropTrait("from-resources", nil, appliedBy("addon-x", "resources"), nil),
@@ -92,7 +92,7 @@ func TestPlanUpgradeFindsDefinitionsTheAddonNoLongerShips(t *testing.T) {
 				{Kind: "TraitDefinition", Name: "gone-step-from-component"},
 			}, up.Prune)
 			assert.Equal(t, []DeprecatedDefinition{
-				{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "gone-deprecated"}, By: "x@1.5.0"},
+				{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "gone-deprecated"}, By: "addon:x@1.5.0"},
 				{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "gone-used"}, UsedBy: []types.NamespacedName{{Namespace: "team-a", Name: "shop"}}},
 			}, up.Deprecate)
 		})
@@ -100,7 +100,7 @@ func TestPlanUpgradeFindsDefinitionsTheAddonNoLongerShips(t *testing.T) {
 
 	up, err := PlanUpgrade(ctx, cli, "addon-x", nil, rendered)
 	require.NoError(t, err)
-	require.NoError(t, applyUpgrade(ctx, cli, "x@2.0.0", up))
+	require.NoError(t, applyUpgrade(ctx, cli, "addon:x@2.0.0", up))
 	for _, name := range []string{"gone-idle", "gone-from-component", "gone-step-from-component"} {
 		_, err := getTrait(t, cli, name)
 		assert.True(t, apierrors.IsNotFound(err), "%s is pruned", name)
@@ -108,21 +108,21 @@ func TestPlanUpgradeFindsDefinitionsTheAddonNoLongerShips(t *testing.T) {
 	used, err := getTrait(t, cli, "gone-used")
 	require.NoError(t, err)
 	assert.Equal(t, "true", used.Labels[oam.LabelDefinitionDeprecated])
-	assert.Equal(t, "x@2.0.0", used.Annotations[oam.AnnotationAddonDeprecatedBy])
+	assert.Equal(t, "addon:x@2.0.0", used.Annotations[oam.AnnotationDefinitionDeprecatedBy])
 	deprecated, err := getTrait(t, cli, "gone-deprecated")
 	require.NoError(t, err)
-	assert.Equal(t, "x@1.5.0", deprecated.Annotations[oam.AnnotationAddonDeprecatedBy], "the version that first deprecated it")
+	assert.Equal(t, "addon:x@1.5.0", deprecated.Annotations[oam.AnnotationDefinitionDeprecatedBy], "the version that first deprecated it")
 	for _, name := range []string{"from-resources", "crate-member", "other-addons", "someone-elses", "kept"} {
 		def, err := getTrait(t, cli, name)
 		require.NoError(t, err, "%s is left alone", name)
-		assert.Empty(t, def.Annotations[oam.AnnotationAddonDeprecatedBy], "%s is left alone", name)
+		assert.Empty(t, def.Annotations[oam.AnnotationDefinitionDeprecatedBy], "%s is left alone", name)
 	}
 
 	listed, err := DeprecatedDefinitionsOf(ctx, cli, "addon-x")
 	require.NoError(t, err)
 	assert.Equal(t, []DeprecatedDefinition{
-		{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "gone-deprecated"}, By: "x@1.5.0"},
-		{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "gone-used"}, By: "x@2.0.0", UsedBy: []types.NamespacedName{{Namespace: "team-a", Name: "shop"}}},
+		{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "gone-deprecated"}, By: "addon:x@1.5.0"},
+		{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "gone-used"}, By: "addon:x@2.0.0", UsedBy: []types.NamespacedName{{Namespace: "team-a", Name: "shop"}}},
 	}, listed, "vela addon status lists it")
 }
 
@@ -154,7 +154,7 @@ func TestDeprecatedInUseKeepsDefinitionsTheAddonNoLongerShips(t *testing.T) {
 		appUsingTrait("shop", "gone-used"),
 	)
 
-	got, err := DeprecatedInUse(ctx, cli, "addon-x", "x@2.0.0", nil, []*unstructured.Unstructured{renderedDef("TraitDefinition", "fresh")})
+	got, err := DeprecatedInUse(ctx, cli, "addon-x", "addon:x@2.0.0", nil, []*unstructured.Unstructured{renderedDef("TraitDefinition", "fresh")})
 	require.NoError(t, err)
 	require.Len(t, got, 1, "only the definition in use is kept")
 	kept := got[0]
@@ -162,7 +162,7 @@ func TestDeprecatedInUseKeepsDefinitionsTheAddonNoLongerShips(t *testing.T) {
 	assert.Equal(t, "gone-used", kept.GetName())
 	assert.Equal(t, velatypes.DefaultKubeVelaNS, kept.GetNamespace())
 	assert.Equal(t, "true", kept.GetLabels()[oam.LabelDefinitionDeprecated])
-	assert.Equal(t, "x@2.0.0", kept.GetAnnotations()[oam.AnnotationAddonDeprecatedBy])
+	assert.Equal(t, "addon:x@2.0.0", kept.GetAnnotations()[oam.AnnotationDefinitionDeprecatedBy])
 	assert.Equal(t, "me", kept.GetAnnotations()["keep"])
 	ref, _, _ := unstructured.NestedString(kept.Object, "spec", "definitionRef", "name")
 	assert.Equal(t, "deployments.apps", ref, "the installed spec is kept")
@@ -201,7 +201,7 @@ func TestICDispatchDeprecatesADefinitionTheAddonNoLongerShips(t *testing.T) {
 			def, err := getTrait(t, cli, "gone-used")
 			require.NoError(t, err)
 			assert.Equal(t, "true", def.Labels[oam.LabelDefinitionDeprecated])
-			assert.Equal(t, "x@2.0.0", def.Annotations[oam.AnnotationAddonDeprecatedBy])
+			assert.Equal(t, "addon:x@2.0.0", def.Annotations[oam.AnnotationDefinitionDeprecatedBy])
 		})
 	}
 }
@@ -232,7 +232,7 @@ func TestCheckAddonHasBeenUsedByDeprecatedDefinitions(t *testing.T) {
 			labels = map[string]string{}
 		}
 		labels[oam.LabelDefinitionDeprecated] = "true"
-		return dropTrait(name, owners, labels, map[string]string{oam.AnnotationAddonDeprecatedBy: "x@2.0.0"})
+		return dropTrait(name, owners, labels, map[string]string{oam.AnnotationDefinitionDeprecatedBy: "addon:x@2.0.0"})
 	}
 	addonApp := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "addon-x", Namespace: velatypes.DefaultKubeVelaNS,
 		Annotations: map[string]string{traitDefAnnotation: "listed"}}}

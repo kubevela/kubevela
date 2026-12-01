@@ -280,9 +280,9 @@ When a tier is ready:
   Readiness is kstatus's, the rules kubectl and Flux use.
 - kstatus calls a kind it has no rules for ready as soon as it exists, even
   before its controller has reported anything. Set kstatus: strict: true in
-  _crate.cue or v1/_version.cue to wait for Ready=True or a caught-up
-  observedGeneration instead, or kstatus: enabled: false to install the
-  definitions as soon as the objects are applied.
+  _crate.cue or v1/_version.cue to wait for Ready=True, Established=True
+  or a caught-up observedGeneration instead, or kstatus: enabled: false to
+  install the definitions as soon as the objects are applied.
 - Mark an object that never reports readiness to leave it out, with a
   comment at the top of its YAML document or CUE file:
 

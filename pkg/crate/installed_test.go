@@ -74,13 +74,13 @@ func hub() client.Client {
 		Properties: &runtime.RawExtension{Raw: []byte(`{"clusterLabelSelector":{"env":"prod"}}`)}}
 	objs := []client.Object{
 		ownedApp("s3", map[string]string{oam.LabelAppName: "addon-aws", oam.LabelAppNamespace: velatypes.DefaultKubeVelaNS}, map[string]string{
-			velatypes.AnnoDefinitionCrateVersion: "1.2.0",
-			velatypes.AnnoDefinitionCrateLines:   `{"v1":false,"v2":true,"v3":false,"v4":true}`,
-			velatypes.AnnoDefinitionCrateSources: `{"v2":{"name":"kit-defs","version":"2.3.0","registry":"catalog","revision":"2.3.0@sha256:bb"}}`,
-			velatypes.AnnoDefinitionCrateSource:  `{"name":"s3","version":"1.2.0","registry":"catalog","range":"~1.2.0","revision":"1.2.0@sha256:aa"}`,
+			velatypes.AnnoCrateVersion:     "1.2.0",
+			velatypes.AnnoCrateLines:       `{"v1":false,"v2":true,"v3":false,"v4":true}`,
+			velatypes.AnnoCrateLineSources: `{"v2":{"name":"kit-defs","version":"2.3.0","registry":"catalog","revision":"2.3.0@sha256:bb"}}`,
+			velatypes.AnnoCrateOrigin:      `{"name":"s3","version":"1.2.0","registry":"catalog","range":"~1.2.0","revision":"1.2.0@sha256:aa"}`,
 		}, runtimePolicy),
 		crateDef("s3", "v1", "bucket", velatypes.DefaultKubeVelaNS,
-			map[string]string{oam.LabelDefinitionDeprecated: "true"}, map[string]string{oam.AnnotationAddonDeprecatedBy: "aws@2.0.0"}),
+			map[string]string{oam.LabelDefinitionDeprecated: "true"}, map[string]string{oam.AnnotationDefinitionDeprecatedBy: "aws@2.0.0"}),
 		crateDef("s3", "v2", "policy", velatypes.DefaultKubeVelaNS, nil, nil),
 		crateDef("s3", "v2", "bucket", velatypes.DefaultKubeVelaNS, nil, nil),
 		crateDef("rds", "v1", "db", "team-a", map[string]string{oam.LabelDefinitionRetired: "true"}, nil),
@@ -158,7 +158,7 @@ func TestGetInstalledNotInstalled(t *testing.T) {
 func TestInstalledByAnApplication(t *testing.T) {
 	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(
 		ownedApp("s3", map[string]string{oam.LabelAppName: "crate-s3-deploy", oam.LabelAppNamespace: "team-a"},
-			map[string]string{velatypes.AnnoDefinitionCrateLines: `{"v1":true}`}),
+			map[string]string{velatypes.AnnoCrateLines: `{"v1":true}`}),
 	).Build()
 	c, err := GetInstalled(context.Background(), cli, "s3")
 	require.NoError(t, err)
@@ -173,4 +173,22 @@ func TestSourceLineState(t *testing.T) {
 	assert.Equal(t, LineOff, SourceLineState(c, Line{Enabled: false}))
 	assert.Equal(t, LineConditional, SourceLineState(c, Line{Condition: &condition.File{}}))
 	assert.Equal(t, LineOff, SourceLineState(&Crate{Disabled: true}, Line{Enabled: true}))
+}
+
+// An owned Application 1.12.0-alpha.3 wrote records its version under the
+// older key, which is still read; the current key wins when both are set.
+func TestRecordedVersionReadsTheAlpha3Key(t *testing.T) {
+	assert.Equal(t, "1.0.0", RecordedVersion(map[string]string{velatypes.AnnoDefinitionCrateVersion: "1.0.0"}))
+	assert.Equal(t, "1.1.0", RecordedVersion(map[string]string{velatypes.AnnoDefinitionCrateVersion: "1.0.0", velatypes.AnnoCrateVersion: "1.1.0"}))
+	assert.Empty(t, RecordedVersion(nil))
+}
+
+func TestListInstalledReadsTheAlpha3VersionKey(t *testing.T) {
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(
+		ownedApp("s3", nil, map[string]string{velatypes.AnnoDefinitionCrateVersion: "1.0.0"}),
+	).Build()
+	crates, err := ListInstalled(context.Background(), cli)
+	require.NoError(t, err)
+	require.Len(t, crates, 1)
+	assert.Equal(t, "1.0.0", crates[0].Version)
 }

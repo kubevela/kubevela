@@ -87,7 +87,7 @@ func TestPlanAddonRefusesAParameterFileThatDoesNotCompile(t *testing.T) {
 }
 
 func TestPlanAddonChecksCrateSelectionsAgainstShippedAndImportedCrates(t *testing.T) {
-	c := cbConditions(t, `crates: crossplane: lines: [{apiVersion: "v2"}]`, "")
+	c := cbConditions(t, `crates: crossplane: lines: {v2: {}}`, "")
 	pkg := &InstallPackage{Meta: Meta{Name: "cb", Conditions: c}}
 	_, err := PlanAddon(context.Background(), pkg, nil)
 	require.Error(t, err)
@@ -101,7 +101,7 @@ func TestPlanAddonChecksCrateSelectionsAgainstShippedAndImportedCrates(t *testin
 
 func TestCheckConditionalRequirementsChecksVersions(t *testing.T) {
 	pkg := &InstallPackage{Meta: Meta{Name: "cb", Conditions: &Conditions{}}}
-	plan := &Plan{Requirements: []PlannedRequirement{{Kubernetes: ">=1.31.0", From: "system.conditional[0]", Scenarios: []string{"crossplane-2"}}}}
+	plan := &Plan{Requirements: []PlannedRequirement{{Kubernetes: ">=1.31.0", From: "requirements[0]", Scenarios: []string{"crossplane-2"}}}}
 	cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).Build()
 	err := CheckConditionalRequirements(context.Background(), cli, nil, pkg, plan)
 	require.Error(t, err)

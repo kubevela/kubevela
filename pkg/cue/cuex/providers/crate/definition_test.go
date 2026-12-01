@@ -25,6 +25,7 @@ import (
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	featuregatetesting "k8s.io/component-base/featuregate/testing"
 
+	v1alpha1 "github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/pkg/crate/service/api"
 	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	"github.com/oam-dev/kubevela/pkg/cue/process"
@@ -122,12 +123,27 @@ func TestCrateDefinition_RejectsNamespaceProperty(t *testing.T) {
 
 func TestCrateDefinition_PassesDeprecatedLines(t *testing.T) {
 	req, err := renderCrate(t, process.ContextData{Namespace: "foo"}, map[string]interface{}{
-		"lines":           map[string]interface{}{"v1": true},
-		"deprecatedLines": map[string]interface{}{"v1": "storage@2.0.0"},
+		"skipLines":       []interface{}{"v2"},
+		"deprecatedLines": map[string]interface{}{"v1": "addon:storage@2.0.0"},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, map[string]bool{"v1": true}, req.Lines)
-	assert.Equal(t, map[string]string{"v1": "storage@2.0.0"}, req.Deprecated)
+	assert.Equal(t, map[string]bool{"v2": false}, req.Lines)
+	assert.Equal(t, map[string]string{"v1": "addon:storage@2.0.0"}, req.Deprecated)
+}
+
+func TestCrateDefinition_PassesOnlyLines(t *testing.T) {
+	req, err := renderCrate(t, process.ContextData{Namespace: "foo"}, map[string]interface{}{
+		"onlyLines": []interface{}{"v2"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"*": false, "v2": true}, req.Lines)
+}
+
+func TestCrateDefinition_RefusesALinesMap(t *testing.T) {
+	_, err := renderCrate(t, process.ContextData{Namespace: "foo"}, map[string]interface{}{
+		"lines": map[string]interface{}{"v1": false},
+	})
+	require.ErrorContains(t, err, "list the lines to install in onlyLines, or the lines to leave out in skipLines")
 }
 
 func TestCrateDefinition_PassesAuxiliary(t *testing.T) {
@@ -138,4 +154,28 @@ func TestCrateDefinition_PassesAuxiliary(t *testing.T) {
 	req, err = renderCrate(t, process.ContextData{Namespace: "foo"}, map[string]interface{}{})
 	require.NoError(t, err)
 	assert.False(t, req.SkipAuxiliary)
+}
+
+func TestCrateDefinition_PassesRuntimeClusters(t *testing.T) {
+	req, err := renderCrate(t, process.ContextData{Namespace: "foo"}, map[string]interface{}{
+		"runtimeClusters": map[string]interface{}{"clusters": []interface{}{"spoke"}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, &v1alpha1.Placement{Clusters: []string{"spoke"}}, req.Placement)
+}
+
+// A component stored by 1.12.0-alpha.3 names its clusters placement, which is
+// still read.
+func TestCrateDefinition_ReadsTheAlpha3Placement(t *testing.T) {
+	req, err := renderCrate(t, process.ContextData{Namespace: "foo"}, map[string]interface{}{
+		"placement": map[string]interface{}{"clusterLabelSelector": map[string]interface{}{"tier": "runtime"}, "allowEmpty": true},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, &v1alpha1.Placement{ClusterLabelSelector: map[string]string{"tier": "runtime"}, AllowEmpty: true}, req.Placement)
+
+	_, err = renderCrate(t, process.ContextData{Namespace: "foo"}, map[string]interface{}{
+		"placement":       map[string]interface{}{"clusters": []interface{}{"a"}},
+		"runtimeClusters": map[string]interface{}{"clusters": []interface{}{"b"}},
+	})
+	require.ErrorContains(t, err, "placement is the older spelling of runtimeClusters; set runtimeClusters only")
 }

@@ -161,13 +161,13 @@ func TestRenderApplicationRecordsWhereTheCrateWasRead(t *testing.T) {
 	require.NoError(t, err)
 	annos := app["metadata"].(map[string]interface{})["annotations"].(map[string]interface{})
 	assert.JSONEq(t, `{"name":"s3","version":"1.2.3","registry":"catalog","range":"~1.2.0","revision":"1.2.3@sha256:1.2.3"}`,
-		annos[types.AnnoDefinitionCrateSource].(string))
-	assert.Equal(t, "1.2.3", annos[types.AnnoDefinitionCrateVersion])
+		annos[types.AnnoCrateOrigin].(string))
+	assert.Equal(t, "1.2.3", annos[types.AnnoCrateVersion])
 
 	parsed.Origin = nil
 	app, err = RenderApplication(parsed, "", nil)
 	require.NoError(t, err)
-	assert.NotContains(t, app["metadata"].(map[string]interface{})["annotations"], types.AnnoDefinitionCrateSource,
+	assert.NotContains(t, app["metadata"].(map[string]interface{})["annotations"], types.AnnoCrateOrigin,
 		"a crate parsed from files records no origin")
 }
 

@@ -211,10 +211,11 @@ spec:
 		})
 		Expect(out).To(ContainSubstring(registryName))
 
-		// vela crate deploy cannot pass placement. Both classes are asked for
+		// The property is written placement, as 1.12.0-alpha.3 stored it,
+		// which is still read as runtimeClusters. Both classes are asked for
 		// the local cluster, so the two deploy steps can succeed without a
 		// second cluster. Which component holds each object is the split.
-		By("Installing the crate with placement.clusters set to the local cluster")
+		By("Installing the crate with the alpha.3 placement.clusters set to the local cluster")
 		props, err := json.Marshal(map[string]any{
 			"crate":    placementCrateName,
 			"registry": registryName,
@@ -259,7 +260,7 @@ spec:
 		}, 5*time.Minute, 2*time.Second).Should(Succeed())
 
 		Expect(owned.Labels[veltypes.LabelDefinitionCrate]).To(Equal(placementCrateName))
-		Expect(owned.Annotations[veltypes.AnnoDefinitionCrateVersion]).To(Equal(placementCrateVersion))
+		Expect(owned.Annotations[veltypes.AnnoCrateVersion]).To(Equal(placementCrateVersion))
 
 		By("Asserting the two topology policies both select the local cluster")
 		Expect(placementPolicy(owned, "crate-hub").Clusters).To(Equal([]string{pkgmulticluster.Local}))

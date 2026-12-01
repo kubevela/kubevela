@@ -51,7 +51,7 @@ func deprecatedMark(d map[string]interface{}) (string, string) {
 	labels, _ := meta["labels"].(map[string]interface{})
 	annotations, _ := meta["annotations"].(map[string]interface{})
 	label, _ := labels[oam.LabelDefinitionDeprecated].(string)
-	by, _ := annotations[oam.AnnotationAddonDeprecatedBy].(string)
+	by, _ := annotations[oam.AnnotationDefinitionDeprecatedBy].(string)
 	return label, by
 }
 
@@ -96,7 +96,7 @@ func TestKeepInstalledKeepsWhatTheCrateDropped(t *testing.T) {
 	}}
 	installed := []Installed{
 		{Line: "v1", Member: "a", Used: true, Object: installedDef("kit", "v1", "a", nil)},
-		{Line: "v1", Member: "b", Object: installedDef("kit", "v1", "b", map[string]interface{}{oam.AnnotationAddonDeprecatedBy: "kit@1.5.0"})},
+		{Line: "v1", Member: "b", Object: installedDef("kit", "v1", "b", map[string]interface{}{oam.AnnotationDefinitionDeprecatedBy: "kit@1.5.0"})},
 		{Line: "v2", Member: "gone", Used: true, Object: installedDef("kit", "v2", "gone", nil)},
 		{Line: "v3", Member: "unused", Object: installedDef("kit", "v3", "unused", nil)},
 	}
@@ -113,7 +113,7 @@ func TestKeepInstalledKeepsWhatTheCrateDropped(t *testing.T) {
 	assert.Equal(t, "kit@1.5.0", by, "the version that first deprecated it")
 	assert.Equal(t, map[string]interface{}{"name": "a",
 		"labels":      map[string]interface{}{"definition.oam.dev/crate": "kit", "team": "a", oam.LabelDefinitionDeprecated: "true"},
-		"annotations": map[string]interface{}{"definition.oam.dev/crate-full-name": "kit-v1-a", oam.AnnotationAddonDeprecatedBy: "kit@2.0.0"}},
+		"annotations": map[string]interface{}{"definition.oam.dev/crate-full-name": "kit-v1-a", oam.AnnotationDefinitionDeprecatedBy: "kit@2.0.0"}},
 		a["metadata"], "applied by its Application again, so what the cluster set is dropped")
 	assert.NotContains(t, a, "status")
 

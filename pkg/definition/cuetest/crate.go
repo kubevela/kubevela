@@ -102,11 +102,11 @@ type CrateObject struct {
 type CrateInput struct {
 	Parameter map[string]any
 	Facts     *AddonFacts
-	// Lines narrows which lines install; a line set true installs only if
-	// the crate enables it.
+	// Lines narrows which lines install, as naming.SelectLines gives it; a
+	// line set true installs only if the crate enables it.
 	Lines map[string]bool
 	// DeprecatedLines and DeprecatedDefinitions are kept although the
-	// selection leaves them out, each with the <addon>@<version> that left
+	// selection leaves them out, each with the addon:<addon>@<version> that left
 	// it out; definitions are keyed <line>/<name>.
 	DeprecatedLines       map[string]string
 	DeprecatedDefinitions map[string]string
@@ -147,9 +147,9 @@ func renderedCrate(parsed *crate.Crate, rendered map[string]any) (*RenderedCrate
 		return nil, err
 	}
 	out := &RenderedCrate{Application: app, Definitions: map[string]map[string]map[string]any{}, Objects: map[string]map[string]map[string]CrateObject{}}
-	record, _, _ := unstructured.NestedString(app, "metadata", "annotations", types.AnnoDefinitionCrateLines)
+	record, _, _ := unstructured.NestedString(app, "metadata", "annotations", types.AnnoCrateLines)
 	if err := json.Unmarshal([]byte(record), &out.Lines); err != nil {
-		return nil, fmt.Errorf("crate %s: reading %s: %w", parsed.Name, types.AnnoDefinitionCrateLines, err)
+		return nil, fmt.Errorf("crate %s: reading %s: %w", parsed.Name, types.AnnoCrateLines, err)
 	}
 	// Each tier is named for the line it belongs to; an auxiliary tier split
 	// by placement adds -hub to its hub half.
@@ -291,10 +291,15 @@ func crateCase(file, name string, v cue.Value, fileAttrs []cue.Attribute) (*Case
 	if err := markCase(c, v, fileAttrs); err != nil {
 		return nil, err
 	}
+	if v.LookupPath(cue.ParsePath("lines")).Exists() {
+		return nil, fmt.Errorf("lines is not a #CrateRender field; list the lines to install in onlyLines, or the lines to leave out in skipLines")
+	}
 	in := &c.CrateInput
+	var onlyLines, skipLines []string
 	for field, into := range map[string]any{
 		"parameter":             &in.Parameter,
-		"lines":                 &in.Lines,
+		"onlyLines":             &onlyLines,
+		"skipLines":             &skipLines,
 		"deprecatedLines":       &in.DeprecatedLines,
 		"deprecatedDefinitions": &in.DeprecatedDefinitions,
 	} {
@@ -307,6 +312,11 @@ func crateCase(file, name string, v cue.Value, fileAttrs []cue.Attribute) (*Case
 			}
 		}
 	}
+	lines, err := naming.SelectLines(onlyLines, skipLines)
+	if err != nil {
+		return nil, err
+	}
+	in.Lines = lines
 	if f := v.LookupPath(cue.ParsePath("facts")); f.Exists() {
 		in.Facts = &AddonFacts{}
 		if err := f.Decode(in.Facts); err != nil {

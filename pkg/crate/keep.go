@@ -181,7 +181,7 @@ func lineDeprecatedBy(defs []Installed, by string) string {
 func installedDeprecatedBy(d Installed) string {
 	meta, _ := d.Object["metadata"].(map[string]interface{})
 	annotations, _ := meta["annotations"].(map[string]interface{})
-	first, _ := annotations[oam.AnnotationAddonDeprecatedBy].(string)
+	first, _ := annotations[oam.AnnotationDefinitionDeprecatedBy].(string)
 	return first
 }
 

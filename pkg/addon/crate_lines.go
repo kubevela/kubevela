@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/kubevela/pkg/util/singleton"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -42,8 +43,9 @@ var definitionKinds = []string{v1beta1.ComponentDefinitionKind, v1beta1.TraitDef
 	v1beta1.WorkflowStepDefinitionKind, "SourceDefinition"}
 
 // CrateUsage reports whether Applications use the installed definitions of
-// a crate's line, or of one member of it when member is set, and the addon
-// version that first deprecated them, empty when none has.
+// a crate's line, or of one member of it when member is set, and the
+// deprecated-by value of the earliest version that deprecated them, empty
+// when none has.
 type CrateUsage func(ctx context.Context, crateName, line, member string) (inUse bool, deprecatedBy string, err error)
 
 // ClusterCrateUsage reads crate usage from the definitions installed on cli's
@@ -69,12 +71,27 @@ func ClusterCrateUsage(cli client.Client) CrateUsage {
 		inUse, by := false, ""
 		for _, d := range defs {
 			inUse = inUse || len(users[d.GetKind()+"/"+d.GetName()]) > 0
-			if first := d.GetAnnotations()[oam.AnnotationAddonDeprecatedBy]; first != "" {
-				by = first
+			if v := d.GetAnnotations()[oam.AnnotationDefinitionDeprecatedBy]; v != "" && (by == "" || deprecatedBefore(v, by)) {
+				by = v
 			}
 		}
 		return inUse, by, nil
 	}
+}
+
+// deprecatedBefore reports whether deprecated-by value a names an earlier
+// version than b. A version that is not semver is never earlier, so the first
+// value read stands.
+func deprecatedBefore(a, b string) bool {
+	version := func(by string) *semver.Version {
+		v, err := semver.NewVersion(by[strings.LastIndex(by, "@")+1:])
+		if err != nil {
+			return nil
+		}
+		return v
+	}
+	va, vb := version(a), version(b)
+	return va != nil && vb != nil && va.LessThan(vb)
 }
 
 // ClusterInstalledCrate reads the definitions of a crate installed on cli's
@@ -182,7 +199,7 @@ func KeepCrateLinesUsed(ctx context.Context, pkg *InstallPackage, usage CrateUsa
 	used := func(name, line, member string) (bool, string, error) {
 		inUse, by, err := usage(ctx, name, line, member)
 		if by == "" {
-			by = pkg.Name + "@" + pkg.Version
+			by = oam.DeprecatedByAddon(pkg.Name, pkg.Version)
 		}
 		return inUse, by, err
 	}
@@ -196,7 +213,7 @@ func KeepCrateLinesUsed(ctx context.Context, pkg *InstallPackage, usage CrateUsa
 	}
 	for _, name := range names {
 		if cp, ok := plan.Crates[name]; ok {
-			cp.Deprecated, cp.DeprecatedDefinitions = nil, nil
+			cp.DeprecatedLines, cp.DeprecatedDefinitions = nil, nil
 			plan.Crates[name] = cp
 		}
 		lines, selected := plan.CrateSelection(name)
@@ -210,10 +227,10 @@ func KeepCrateLinesUsed(ctx context.Context, pkg *InstallPackage, usage CrateUsa
 			}
 			if inUse {
 				keep(name, func(cp *CratePlan) {
-					if cp.Deprecated == nil {
-						cp.Deprecated = map[string]string{}
+					if cp.DeprecatedLines == nil {
+						cp.DeprecatedLines = map[string]string{}
 					}
-					cp.Deprecated[line] = by
+					cp.DeprecatedLines[line] = by
 				})
 			}
 		}
@@ -310,7 +327,7 @@ func keptCrateDefinitions(ctx context.Context, cli client.Client, plan *Plan, us
 	var out []DeprecatedDefinition
 	for _, name := range sortedKeys(plan.Crates) {
 		kept := map[string]string{}
-		for line, by := range plan.Crates[name].Deprecated {
+		for line, by := range plan.Crates[name].DeprecatedLines {
 			kept[line+"/"] = by
 		}
 		for key, by := range plan.Crates[name].DeprecatedDefinitions {

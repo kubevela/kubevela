@@ -81,7 +81,7 @@ func TestDecideKeepsADeprecatedLineAndMarksItsDefinitions(t *testing.T) {
 	def := decided.Lines["v1"].Definitions[0]
 	meta := def["metadata"].(map[string]interface{})
 	assert.Equal(t, "true", meta["labels"].(map[string]interface{})[oam.LabelDefinitionDeprecated])
-	assert.Equal(t, "crossplane@2.0.8", meta["annotations"].(map[string]interface{})[oam.AnnotationAddonDeprecatedBy])
+	assert.Equal(t, "crossplane@2.0.8", meta["annotations"].(map[string]interface{})[oam.AnnotationDefinitionDeprecatedBy])
 	_, marked := parsed.Lines["v1"].Definitions[0]["metadata"].(map[string]interface{})["labels"]
 	assert.False(t, marked, "the parsed crate is left as it was")
 	assert.Nil(t, decided.Lines["v2"].Definitions[0]["metadata"].(map[string]interface{})["labels"])
@@ -111,7 +111,7 @@ func TestDecideKeepsADeprecatedMemberAndMarksIt(t *testing.T) {
 	meta := defs[0]["metadata"].(map[string]interface{})
 	assert.Equal(t, "xrd", meta["name"])
 	assert.Equal(t, "true", meta["labels"].(map[string]interface{})[oam.LabelDefinitionDeprecated])
-	assert.Equal(t, "crossplane@2.0.8", meta["annotations"].(map[string]interface{})[oam.AnnotationAddonDeprecatedBy])
+	assert.Equal(t, "crossplane@2.0.8", meta["annotations"].(map[string]interface{})[oam.AnnotationDefinitionDeprecatedBy])
 	for _, d := range parsed.Lines["v2"].Definitions {
 		assert.Nil(t, d["metadata"].(map[string]interface{})["labels"], "the parsed crate is left as it was")
 	}

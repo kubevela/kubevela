@@ -47,7 +47,7 @@ var _ = Describe("Crates deployed from a directory", func() {
 		var testNS, crateName, deployApp, crateApp, dir string
 		readSource := func() pkgcrate.Source {
 			var source pkgcrate.Source
-			annotation := mustGetApp(ctx, systemNS, crateApp).Annotations[veltypes.AnnoDefinitionCrateSource]
+			annotation := mustGetApp(ctx, systemNS, crateApp).Annotations[veltypes.AnnoCrateOrigin]
 			Expect(json.Unmarshal([]byte(annotation), &source)).Should(Succeed(), annotation)
 			return source
 		}

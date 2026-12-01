@@ -44,13 +44,9 @@ func TestParseConditionsRefusesMalformedBlocks(t *testing.T) {
 			doc:     `upgrades: "anything"`,
 			wantErr: "addon crossplane: metadata.cue: upgrades must be a struct",
 		},
-		"system that is not a struct": {
-			doc:     `system: "x"`,
-			wantErr: "addon crossplane: metadata.cue: system must be a struct",
-		},
-		"an unknown system field": {
+		"system, which only metadata.yaml may set": {
 			doc:     `system: features: ["x"]`,
-			wantErr: "addon crossplane: metadata.cue: system.features is not a metadata.cue field",
+			wantErr: "addon crossplane: metadata.cue: system belongs in metadata.yaml",
 		},
 		"a scenario that is not a struct": {
 			doc:     `scenarios: flux: "parameter.installWith == \"flux\""`,
@@ -92,9 +88,9 @@ func TestParseConditionsRefusesMalformedBlocks(t *testing.T) {
 			doc:     `crates: crossplane: "v2"`,
 			wantErr: "addon crossplane: metadata.cue: crates.crossplane must be a struct",
 		},
-		"a crate line with no apiVersion": {
-			doc:     `crates: crossplane: lines: [{}]`,
-			wantErr: "addon crossplane: metadata.cue: crates.crossplane.lines[0]: apiVersion is required",
+		"a crate line that is not a struct": {
+			doc:     `crates: crossplane: lines: v2: true`,
+			wantErr: "addon crossplane: metadata.cue: crates.crossplane.lines.v2 must be a struct",
 		},
 		"a crate field other than lines": {
 			doc:     `crates: crossplane: members: []`,
@@ -156,7 +152,7 @@ func TestParseConditionsReadsRawStringLabels(t *testing.T) {
 }
 
 func TestParseConditionsIgnoresPatternFields(t *testing.T) {
-	c, err := ParseConditions("crossplane", `crates: [string]: lines: []`, conditionsParams)
+	c, err := ParseConditions("crossplane", `crates: [string]: lines: {}`, conditionsParams)
 	require.NoError(t, err)
 	assert.Empty(t, c.Crates)
 }

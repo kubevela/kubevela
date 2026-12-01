@@ -195,7 +195,7 @@ var _ = Describe("Conditional addons", func() {
 		BeforeAll(func() {
 			addon, addonApp = scope.Text("drop-suite"), scope.Text("addon-drop-suite")
 			gone, keep = scope.Text("drop-gone"), scope.Text("drop-keep")
-			by = addon + "@2.0.0"
+			by = oam.DeprecatedByAddon(addon, "2.0.0")
 			scope.prepare(ctx)
 		})
 		AfterAll(func() {
@@ -221,10 +221,10 @@ var _ = Describe("Conditional addons", func() {
 			def, err := getTraitDefinition(ctx, systemNS, gone)
 			g.Expect(err).ShouldNot(HaveOccurred())
 			g.Expect(def.Labels).Should(HaveKeyWithValue(oam.LabelDefinitionDeprecated, "true"))
-			g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationAddonDeprecatedBy, by))
+			g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationDefinitionDeprecatedBy, by))
 		}
 		statusRow := func() string {
-			return fmt.Sprintf("TraitDefinition %s: left out by %s, used by %s/%s", gone, by, scope.Namespace, consumer)
+			return fmt.Sprintf("TraitDefinition %s: left out by %s, used by %s/%s", gone, oam.DefinitionLifecycle{By: by}.ByText(), scope.Namespace, consumer)
 		}
 
 		It("installs 1.0.0 with both traits, which a consumer uses", func() {

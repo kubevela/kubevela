@@ -54,12 +54,12 @@ var _ = Describe("Crates imported by a version range", func() {
 		It("passes the range to the crate component and installs 1.1.0", func() {
 			app := mustGetApp(ctx, systemNS, scope.Text("addon-range-suite"))
 			Expect(propertiesOf(findComponent(app, crateWidgetKit).Properties)).Should(HaveKeyWithValue("version", rng))
-			Expect(mustGetApp(ctx, systemNS, crateWidgetKit).Annotations).Should(HaveKeyWithValue(veltypes.AnnoDefinitionCrateVersion, "1.1.0"))
+			Expect(mustGetApp(ctx, systemNS, crateWidgetKit).Annotations).Should(HaveKeyWithValue(veltypes.AnnoCrateVersion, "1.1.0"))
 		})
 
 		It("records the range and the version it resolved to", func() {
 			var source pkgcrate.Source
-			annotation := mustGetApp(ctx, systemNS, crateWidgetKit).Annotations[veltypes.AnnoDefinitionCrateSource]
+			annotation := mustGetApp(ctx, systemNS, crateWidgetKit).Annotations[veltypes.AnnoCrateOrigin]
 			Expect(json.Unmarshal([]byte(annotation), &source)).Should(Succeed(), annotation)
 			Expect(source.Name).Should(Equal(scope.Text("widget-kit")))
 			Expect(source.Version).Should(Equal("1.1.0"))
@@ -92,12 +92,12 @@ var _ = Describe("Crates imported by a version range", func() {
 		})
 
 		It("installs 1.1.0 from the chart repository", func() {
-			Expect(mustGetApp(ctx, systemNS, crateWidgetKit).Annotations).Should(HaveKeyWithValue(veltypes.AnnoDefinitionCrateVersion, "1.1.0"))
+			Expect(mustGetApp(ctx, systemNS, crateWidgetKit).Annotations).Should(HaveKeyWithValue(veltypes.AnnoCrateVersion, "1.1.0"))
 		})
 
 		It("records the addon registry and the index digest as the revision", func() {
 			var source pkgcrate.Source
-			annotation := mustGetApp(ctx, systemNS, crateWidgetKit).Annotations[veltypes.AnnoDefinitionCrateSource]
+			annotation := mustGetApp(ctx, systemNS, crateWidgetKit).Annotations[veltypes.AnnoCrateOrigin]
 			Expect(json.Unmarshal([]byte(annotation), &source)).Should(Succeed(), annotation)
 			Expect(source.Name).Should(Equal(scope.Text("widget-kit")))
 			Expect(source.Version).Should(Equal("1.1.0"))

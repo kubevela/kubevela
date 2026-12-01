@@ -17,7 +17,7 @@ KubeVela 1.12 ships the crate format, Form 3 references, crate registries, the c
 | Identity | `spec.crate`, `spec.apiVersion` on all five definition kinds; `{crate}-{apiVersion}-{name}` names; the identity checked on every write | Definition locks on the `ApplicationRevision`; `resolvedType`/`resolvedDefinition` in status |
 | References | Form 1 (`bucket`, legacy only) and Form 3 (`aws-s3/v1/bucket`) | Form 2 (`v1/bucket`) is refused, not planned |
 | Crate source | `_crate.cue`, `v<N>/_version.cue`, `v<N>/definitions/`, `auxiliary/` (with `hub/`), DefKit crates, line `source` modules | `_crate.cue` `context.required`, `metadata`, `labels`; auxiliary CUE with `parameter` and `context` |
-| Delivery | Inline crates and `crates/_imports.cue` in addons; `type: crate` components behind the alpha `EnableCrateComponent` gate; `vela crate deploy` from a registry or a crate directory; OCI and git registries | `_imports.cue` per-source `enabled`, per-line ranges and an enforced `versions`; a built-in `vela` crate |
+| Delivery | Inline crates and `crates/_imports.cue` in addons; `type: crate` components behind the alpha `EnableCrateComponent` gate; `vela crate deploy` from a registry or a crate directory; OCI and git registries | `_imports.cue` per-line version ranges; a built-in `vela` crate |
 | Context | A crate's own `parameter`, `context.crate`, `context.namespace`, `context.cluster`, `context.apiVersion`, and the read-only `vela/kube` package | Platform-supplied context from `Config` resources |
 | Lifecycle | `definition.oam.dev/deprecated`, `permit-deprecated-usage` and `retired`; `app.oam.dev/allow-deprecated`; a deselected line kept while in use | `AddonCrateStatus`; detection conditions; the legacy to crate transition; the parameter schema check policy; recording which gate skipped a crate or line |
 | Testing | `vela def test` with `#CrateRender`, and every line of a crate checked without a case | |
@@ -200,7 +200,7 @@ labels:
   definition.oam.dev/permit-deprecated-usage: "true"    # optional: a new use is admitted with a warning
   definition.oam.dev/retired: "true"                    # no new use; an Application using it stops reconciling
 annotations:
-  addons.oam.dev/deprecated-by: aws@1.3.0               # the addon version that first left it out
+  definition.oam.dev/deprecated-by: addon:aws@1.3.0     # what first left it out: addon:<addon>@<version> or crate:<crate>@<version>
 ```
 
 `custom.definition.oam.dev/deprecated`, the older spelling, is read as the same mark. There is no `deprecated-at` or `disabled` mark.
@@ -514,7 +514,7 @@ A line's `definitions/` holds ordinary definition files (`.cue` in the `vela def
 
 ### Imported Crates - `_imports.cue`
 
-For addons that bundle independently published crates rather than authoring definitions inline, `crates/_imports.cue` names each one. Each entry becomes a `type: crate` component of the addon's Application, so an addon with imports needs the `EnableCrateComponent` gate and declares it in `metadata.yaml`'s `system.featureGates`.
+For addons that bundle independently published crates rather than authoring definitions inline, `crates/_imports.cue` names each one. Each crate entry becomes a `type: crate` component of the addon's Application, named `crate-<crate>` on a first install (an upgrade keeps the name the installed addon gave it), so an addon with crate imports needs the `EnableCrateComponent` gate and declares it in `metadata.yaml`'s `system.featureGates`. A `modules` entry renders as an inline crate does.
 
 ```
 my-addon/
@@ -528,22 +528,24 @@ my-addon/
 // crates/_imports.cue
 imports: [
 	{
-		crate: "aws-s3"
-		sources: [{registry: "org-crates", version: "~1.0.0"}]
+		crate:    "aws-s3"
+		registry: "org-crates"
+		version:  "~1.0.0"
 		// runtime objects go where the addon's own topology policy puts them
-		placement: fromPolicy: "spokes"
+		runtimeClusters: fromPolicy: "spokes"
 	},
 	{
-		crate:   "postgres"
-		enabled: false            // a literal: kept in the file, not installed
-		sources: [{registry: "org-crates", version: "1.4.2"}]
+		crate:    "postgres"
+		enabled:  false           // a literal: kept in the file, not installed
+		registry: "org-crates"
+		version:  "1.4.2"
 	},
 	{
 		crate: "microservice"     // definition modules, each installed as one line of a crate named microservice
-		sources: [
-			{name: "microservice-defs", registry: "org-crates", version: "~1.0.0", apiLine: "v1"},
-			{name: "microservice-defs", registry: "org-crates", version: "~2.0.0", apiLine: "v2"},
-		]
+		modules: {
+			v1: {name: "microservice-defs", registry: "org-crates", version: "~1.0.0"}
+			v2: {name: "microservice-defs", registry: "org-crates", version: "~2.0.0"}
+		}
 	},
 ]
 ```
@@ -556,27 +558,24 @@ imports: [
 |-------|------|-------------|
 | `crate` | string | The crate name. For a crate source it must match the fetched crate's `_crate.cue`. |
 | `enabled` | bool | A literal; `false` leaves the entry out. Absent is `true`. |
-| `sources` | list | Exactly one crate source, or one module source per `apiLine`. |
-| `placement` | object | Where the crate's runtime objects go: `{clusters?, clusterLabelSelector?, allowEmpty?}`, or `{fromPolicy: <name>}` naming one of the addon Application's topology policies. Absent, they go where the addon goes; an addon with several topology policies needs one named. Refused on a module import, whose definitions stay on the hub. |
+| `registry` | string | Name of a crate registry configured in vela-system (`vela crate registry add`). The crate name is resolved within this registry. Empty selects the only configured registry, or the one named `catalog` when there are several. An `oci` or `git` address is refused. |
+| `version` | string | An exact version or a semver range (`~1.2.0`, `">=1.2.0 <2.0.0"`). A range resolves to the highest matching version the registry lists. Empty is the highest published. |
+| `modules` | map | In place of `registry` and `version`: a definition module per line, `<line>: {name, version, registry?}`, each installed as that line of a crate named `crate`, stamping `spec.apiVersion` on its definitions. |
+| `runtimeClusters` | object | Where the crate's runtime objects go: `{clusters?, clusterLabelSelector?, allowEmpty?}`, or `{fromPolicy: <name>}` naming one of the addon Application's topology policies. Absent, they go where the addon goes; an addon with several topology policies needs one named. Refused on a module import, whose definitions stay on the hub. |
+
+Which lines of an imported crate install is narrowed only in `metadata.cue`, under `crates.<name>.lines`.
+
+> **Read until v1.13:** the 1.12.0-alpha.3 shape, `sources: [{registry, version, versions?}]` (one entry) and `placement` for `runtimeClusters`. `versions` was never enforced and is ignored with a warning that points at `metadata.cue`.
 
 An inline crate (`crates/<name>/`) goes where the addon goes too. To pick one of several topology policies, it names one in its own `_crate.cue`, beside its class default (see [_crate.cue Fields](#_cratecue-fields)):
 
 ```cue
 // crates/edge-kit/_crate.cue
-placement: {class: "hub", fromPolicy: "spokes"}
+placement: "hub"
+runtimeClusters: fromPolicy: "spokes"
 ```
 
-**`sources` fields:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `registry` | string | Name of a crate registry configured in vela-system (`vela crate registry add`). The crate name is resolved within this registry. Empty selects the only configured registry, or the one named `catalog` when there are several. |
-| `name` | string | The definition module a source with `apiLine` installs. A crate source takes its name from `imports[].crate`, and setting `name` without `apiLine` is refused. |
-| `version` | string | An exact version or a semver range (`~1.2.0`, `">=1.2.0 <2.0.0"`). A range resolves to the highest matching version the registry lists. Empty is the highest published. |
-| `versions` | `[string]` | Read but not enforced in 1.12: a warning says every enabled line installs. Enforcing it is planned. |
-| `apiLine` | string | Installs a definition module as this API line, stamping `spec.apiVersion` on its definitions. Once one source names an `apiLine`, every source must, each a different line. Mutually exclusive with `versions`. |
-
-> **Not in 1.12, planned:** several crate sources for one crate, each a version range for some of its lines (`~1.0.0` for `v1`, `~2.0.0` for `v2`), and a per-source `enabled`. In 1.12 a crate import takes exactly one source and installs the lines that one version enables; a definition module per line, through `apiLine`, is how lines from different releases sit side by side.
+> **Not in 1.12, planned:** several version ranges for one crate, each for some of its lines (`~1.0.0` for `v1`, `~2.0.0` for `v2`). In 1.12 a crate import installs the lines one version enables; a definition module per line, through `modules`, is how lines from different releases sit side by side.
 
 **Approved registries only:** vela-core fetches crates and definition modules only from registries configured in vela-system: the `vela-crate-registry` ConfigMap and its token Secrets, which only an administrator can write. Every source, in `_imports.cue`, in a line's `source`, and on a `type: crate` component, names a package as `{registry?, name, version}`, never by address. A raw `oci: {ref}` or `git: {url}`, or a `registry` value that is an address rather than a name, is refused when the source is parsed, with a message pointing at `vela crate registry add`. The artifact location is an infrastructure detail that belongs in registry configuration, not repeated across every `_imports.cue`; migrating to a different registry (from Artifactory to GHCR, say) changes no addon source file.
 
@@ -655,9 +654,9 @@ Every auxiliary object is either **hub** (stays on the control plane) or **runti
 | The crate's default | `placement: "hub"` in `_crate.cue` | All auxiliary objects |
 | Nothing set | | Runtime |
 
-The installer asks for clusters: the `type: crate` component's `placement` (`{clusters}` or `{clusterLabelSelector}`, with `allowEmpty`), an `_imports.cue` entry's `placement` (the same fields, or `fromPolicy` naming one of the addon Application's topology policies), or `vela crate deploy --clusters` / `--cluster-selector`. With no placement asked for, runtime objects go to every cluster, the hub included, as an addon with `deployTo.runtimeCluster` and no `clusters` argument does: the runtime topology policy has an empty `clusterLabelSelector`, so a cluster that joins later gets them too, and on a single cluster they install on the hub. An addon's crates go where the addon goes. An imported or inline crate that sets no placement of its own reads it from the addon Application's topology policies: with none, the addon installs on the hub and so do its crates; with one (the addon's own, the one a `type: addon` component's `placement` adds, or the one `deployTo.runtimeCluster` adds for `vela addon enable --clusters`), the crates go where it selects; with several, each crate names one, an import with `placement.fromPolicy` in `_imports.cue` and an inline crate with `placement: fromPolicy` in its own `_crate.cue`, and enable refuses a crate that names none, listing the policies. **Definitions always stay on the hub**, whatever the placement.
+The installer asks for clusters: the `type: crate` component's `runtimeClusters` (`{clusters}` or `{clusterLabelSelector}`, with `allowEmpty`), an `_imports.cue` entry's `runtimeClusters` (the same fields, or `fromPolicy` naming one of the addon Application's topology policies), or `vela crate deploy --clusters` / `--cluster-selector`. `placement` stays the class (`hub` or `runtime`) an author writes; `runtimeClusters` is the target an installer picks. A component stored by 1.12.0-alpha.3 names its clusters `placement`, which is still read until v1.13. With no clusters asked for, runtime objects go to every cluster, the hub included, as an addon with `deployTo.runtimeCluster` and no `clusters` argument does: the runtime topology policy has an empty `clusterLabelSelector`, so a cluster that joins later gets them too, and on a single cluster they install on the hub. An addon's crates go where the addon goes. An imported or inline crate that sets no placement of its own reads it from the addon Application's topology policies: with none, the addon installs on the hub and so do its crates; with one (the addon's own, the one a `type: addon` component's `placement` adds, or the one `deployTo.runtimeCluster` adds for `vela addon enable --clusters`), the crates go where it selects; with several, each crate names one, an import with `placement.fromPolicy` in `_imports.cue` and an inline crate with `placement: fromPolicy` in its own `_crate.cue`, and enable refuses a crate that names none, listing the policies. **Definitions always stay on the hub**, whatever the placement.
 
-When anything is runtime, each tier is split into a hub component and a runtime component, and the crate's Application gains two topology policies, `crate-hub` (the local cluster) and `crate-runtime` (the placement), and one deploy step per tier, run as a DAG:
+When anything is runtime, each tier is split into a hub component and a runtime component, and the crate's Application gains two topology policies, `crate-hub` (the local cluster) and `crate-runtime` (the runtime clusters), and one deploy step per tier, run as a DAG:
 
 | Step | Installs | Waits for |
 | --- | --- | --- |
@@ -762,10 +761,12 @@ parameter: {
 enabled: context.cluster.kubernetesVersion.minor >= 29
 
 // placement is where auxiliary objects with no mark of their own go:
-// "runtime" (the default) or "hub". An addon's inline crate may use the
-// struct form, {class?: "hub" | "runtime", fromPolicy?: "<policy>"}, to name
-// the addon topology policy its runtime objects follow.
+// "runtime" (the default) or "hub".
 placement: "hub"
+
+// runtimeClusters names, for an addon's inline crate, the addon topology
+// policy its runtime objects follow. The installer picks clusters otherwise.
+// runtimeClusters: fromPolicy: "spokes"
 
 // system refuses the install, naming what is missing, when the hub doesn't meet it:
 // vela, kubernetes and featureGates. Whether the cluster serves an API is not
@@ -778,7 +779,7 @@ system: {
 
 `type: "defkit"` makes the crate's root a Go module and each `v<N>/` a defkit Go package. The vela CLI compiles each line to CUE when it runs `vela crate publish`, `vela addon package` (or push) and `vela def test`, and publishes the result as an ordinary CUE crate; vela-core never builds Go. A line's own `definitions/` files, if any, install alongside the compiled ones. `vela crate init <name> --type defkit` lays one out.
 
-A definition module installed as a line, through a line's `source` or an `_imports.cue` source with `apiLine`, is the other way to ship definitions built elsewhere (DefKit among them) as an API line: the line is assigned where the module is installed, so two module versions can install as `v1` and `v2` side by side.
+A definition module installed as a line, through a line's `source` or a line under an `_imports.cue` entry's `modules`, is the other way to ship definitions built elsewhere (DefKit among them) as an API line: the line is assigned where the module is installed, so two module versions can install as `v1` and `v2` side by side.
 
 `version` is the crate's own semver tag, independent of the addon version, and every crate has one, an addon's inline crates included. It is read by `vela crate publish` to determine the registry tag (no `--version` flag needed in the common case). It will also be used by `vela crate validate --check-breaking` (planned for 1.13) to identify which previously-published artifact to compare against.
 
@@ -786,7 +787,7 @@ A definition module installed as a line, through a line's `source` or an `_impor
 
 `parameter` is the crate's install schema. A `type: crate` component passes values in its `parameters` property; an addon's inline crate decides with the defaults.
 
-`placement` is a class string, `"runtime"` or `"hub"`, or a struct holding `class` (the same string) and `fromPolicy`. `fromPolicy` is for an addon's inline crate: it names one of the addon Application's topology policies, and the crate's runtime objects go where that policy selects. It is what an addon placed with several topology policies needs from each of its inline crates. A line's `_version.cue` takes the class string only, and `vela crate publish` refuses a crate that sets `fromPolicy`, since a published crate is not bundled with an addon and its installer places it.
+`placement` is a class string, `"runtime"` or `"hub"`, in `_crate.cue` and in a line's `_version.cue`. `runtimeClusters: fromPolicy` is for an addon's inline crate, in `_crate.cue` only: it names one of the addon Application's topology policies, and the crate's runtime objects go where that policy selects. It is what an addon placed with several topology policies needs from each of its inline crates. `runtimeClusters` takes no other key there, and `vela crate publish` refuses a crate that sets it, since a published crate is not bundled with an addon and its installer places it.
 
 `system` takes `vela` and `kubernetes` (semver constraints) and `featureGates` (vela-core gates that must be on). It refuses the install rather than leaving the crate out quietly; that is what `enabled` is for.
 
@@ -847,7 +848,7 @@ example: parameter: platformVersion: "v2"
 
 Each API line declares its own `source`, allowing v1 and v2 to ship from independent artifacts with decoupled release cycles. If `source` is absent, the line's definitions are the files in its `definitions/` directory; with both, the module's definitions install after the files.
 
-When a semver range is specified, the render resolves it against the registry's published versions and fetches the highest matching one, listing them again at most once every 10 minutes per registry, name and range. The crate's Application records each line's source in the `definition.oam.dev/crate-sources` annotation, with the resolved version, the range and the revision read (`{"v1":{"name":"aws-s3-defs","version":"1.5.3","range":"~1.5.0","revision":"1.5.3@sha256:..."}}`), and where the crate itself was read in `definition.oam.dev/crate-source`; the `vela-app` source reports both. This is how 1.12 records a resolution; the `AddonCrateLineStatus.resolvedSourceVersion` status field (see the API Changes section) is planned for a later release. This means a crate author can publish patch releases independently and addons that declare a compatible range will pick them up automatically, without an addon rollout. A range that matches nothing fails the render, and what is installed stays.
+When a semver range is specified, the render resolves it against the registry's published versions and fetches the highest matching one, listing them again at most once every 10 minutes per registry, name and range. The crate's Application records each line's source in the `crates.oam.dev/line-sources` annotation, with the resolved version, the range and the revision read (`{"v1":{"name":"aws-s3-defs","version":"1.5.3","range":"~1.5.0","revision":"1.5.3@sha256:..."}}`), and where the crate itself was read in `crates.oam.dev/origin`; the `vela-app` source reports both. This is how 1.12 records a resolution; the `AddonCrateLineStatus.resolvedSourceVersion` status field (see the API Changes section) is planned for a later release. This means a crate author can publish patch releases independently and addons that declare a compatible range will pick them up automatically, without an addon rollout. A range that matches nothing fails the render, and what is installed stays.
 
 ## Cluster Context
 
@@ -970,7 +971,7 @@ A line enters the deprecation lifecycle under two conditions:
 
 In both cases, deprecated definitions remain fully functional; Applications pinned to them continue to work. Deprecation surfaces as a warning condition on the Addon CR. This ensures that a cluster context change never silently breaks running Applications.
 
-> **1.12 implementation note:** 1.12 deprecates a line when the addon installing it leaves it out while Applications use it, through a `metadata.cue` line selection ([KEP-2.33](../2.33-conditional-addons/README.md)) on an upgrade or a change of parameters. The lines are recorded on the crate's Application (`definition.oam.dev/crate-lines`) and in the addon's recorded plan (`addons.oam.dev/plan`), not in `Addon` CR status, and `vela addon status <addon>` lists the deprecated definitions with the Applications using each. The Addon CR condition is planned, with [`AddonCrateStatus`](#addoncratestatus-types).
+> **1.12 implementation note:** 1.12 deprecates a line when the addon installing it leaves it out while Applications use it, through a `metadata.cue` line selection ([KEP-2.33](../2.33-conditional-addons/README.md)) on an upgrade or a change of parameters. The lines are recorded on the crate's Application (`crates.oam.dev/lines`) and in the addon's recorded plan (`addons.oam.dev/plan`), not in `Addon` CR status, and `vela addon status <addon>` lists the deprecated definitions with the Applications using each. The Addon CR condition is planned, with [`AddonCrateStatus`](#addoncratestatus-types).
 
 ```mermaid
 stateDiagram-v2
@@ -1339,19 +1340,34 @@ const (
     LabelDefinitionCrate           = "definition.oam.dev/crate"
     LabelDefinitionCrateAPIVersion = "definition.oam.dev/crate-api-version"
     AnnoDefinitionCrateFullName    = "definition.oam.dev/crate-full-name"
-    AnnoDefinitionCrateVersion     = "definition.oam.dev/crate-version" // the crate version installed
-    AnnoDefinitionCrateLines       = "definition.oam.dev/crate-lines"   // {"v1":false,"v2":true}
-    AnnoDefinitionCrateSources     = "definition.oam.dev/crate-sources" // each line's module, version, range, revision
-    AnnoDefinitionCrateSource      = "definition.oam.dev/crate-source"  // where the crate itself was read
+
+    // On the crate's owned Application only.
+    AnnoCrateVersion     = "crates.oam.dev/version"      // the crate version installed
+    AnnoCrateLines       = "crates.oam.dev/lines"        // {"v1":false,"v2":true}
+    AnnoCrateLineSources = "crates.oam.dev/line-sources" // each line's module, version, range, revision
+    AnnoCrateOrigin      = "crates.oam.dev/origin"       // where the crate itself was read
 )
 
+// pkg/crate: on a published crate's OCI manifest.
+const (
+    AnnotationCrate          = "crates.oam.dev/crate"           // the crate name
+    AnnotationPublishedLines = "crates.oam.dev/published-lines" // every line, comma-separated
+    AnnotationEnabledLines   = "crates.oam.dev/enabled-lines"   // the lines not switched off by a literal enabled: false
+)
+```
+
+`definition.oam.dev/` keys sit on definitions; `crates.oam.dev/` keys on the crate's Application and its published artifact. 1.12.0-alpha.3 wrote the installed version as `definition.oam.dev/crate-version`, which is still read until v1.13.
+
+The crate's Application also sets its own `app.oam.dev/publishVersion`, `crate-<name>-<version>-<hash8 of its spec>`: the same on every render of one spec and new when the spec changes. A rendered Application keeps the publishVersion it sets rather than inheriting the installing Application's, which would pin it to its first spec and leave both reporting one workflow revision.
+
+```go
 // pkg/oam: a definition's lifecycle, read with oam.LifecycleOf.
 const (
     LabelDefinitionDeprecated            = "definition.oam.dev/deprecated"
     LabelDefinitionDeprecatedCustom      = "custom.definition.oam.dev/deprecated" // older spelling, same mark
     LabelDefinitionPermitDeprecatedUsage = "definition.oam.dev/permit-deprecated-usage"
     LabelDefinitionRetired               = "definition.oam.dev/retired"
-    AnnotationAddonDeprecatedBy          = "addons.oam.dev/deprecated-by" // <addon>@<version>
+    AnnotationDefinitionDeprecatedBy     = "definition.oam.dev/deprecated-by" // addon:<addon>@<version> | crate:<crate>@<version>
     AnnotationAllowDeprecated            = "app.oam.dev/allow-deprecated" // on an Application
     AnnotationAddonPlan                  = "addons.oam.dev/plan"          // on an addon's Application
     AnnotationPlacement                  = "resource.oam.dev/placement"   // hub | runtime
@@ -1390,7 +1406,7 @@ type AddonCrateLineStatus struct {
     // _version.cue source.version range to on the last reconcile.
     // Empty when source is inline (no registry reference).
     // Planned: 1.12 records the resolution in the crate Application's
-    // definition.oam.dev/crate-sources annotation instead.
+    // crates.oam.dev/line-sources annotation instead.
     ResolvedSourceVersion string `json:"resolvedSourceVersion,omitempty"`
     Message               string `json:"message,omitempty"`
 }
@@ -1627,14 +1643,11 @@ Read once per addon render, as literal data. Controls which external crates are 
 | `imports` | list | yes | List of crate import entries |
 | `imports[].crate` | string | yes | Crate identifier; must match the fetched crate's `_crate.cue` `crate` field |
 | `imports[].enabled` | bool | no | A literal; `false` leaves the entry out. The fetched crate's own `_crate.cue` `enabled` still applies. Defaults to `true` |
-| `imports[].sources` | list | yes | One crate source, or one module source per `apiLine` |
-| `imports[].placement` | object | no | `{clusters?, clusterLabelSelector?, allowEmpty?}` or `{fromPolicy}`: where the crate's runtime objects go. Absent, they go where the addon goes; with several topology policies, one must be named. Refused on a module import |
-| `imports[].sources[].registry` | string | no | Name of a configured crate registry (OCI or git). Empty is the default registry. An `oci` or `git` address is refused |
-| `imports[].sources[].name` | string | with `apiLine` | The definition module an `apiLine` source installs |
-| `imports[].sources[].version` | string | no | Exact version or semver range, resolved to the highest matching published version. Empty is the highest published |
-| `imports[].sources[].versions` | `[string]` | no | Read, not enforced: a warning says every enabled line installs. Enforcing it is planned |
-| `imports[].sources[].apiLine` | string | no | Installs a definition module as this API line. Mutually exclusive with `versions` |
-| `imports[].sources[].enabled` | | | Not in 1.12, planned |
+| `imports[].registry` | string | no | Name of a configured crate registry (OCI, Helm repository or git). Empty is the default registry. An `oci` or `git` address is refused |
+| `imports[].version` | string | no | Exact version or semver range, resolved to the highest matching published version. Empty is the highest published |
+| `imports[].modules` | map | no | `<line>: {name, version, registry?}`: a definition module installed as each line, in place of `registry` and `version` |
+| `imports[].runtimeClusters` | object | no | `{clusters?, clusterLabelSelector?, allowEmpty?}` or `{fromPolicy}`: where the crate's runtime objects go. Absent, they go where the addon goes; with several topology policies, one must be named. Refused on a module import |
+| `imports[].sources`, `imports[].placement` | | | The 1.12.0-alpha.3 spellings, read until v1.13 |
 
 ### `_crate.cue` - Crate identity and crate-level gate
 
@@ -1648,6 +1661,7 @@ Read once per crate render. Controls whether the entire crate (auxiliary, API li
 | `enabled` | bool or expression | no | Gates the entire crate. If `false`, no auxiliary, API lines, or definitions are installed. Defaults to `true` |
 | `parameter` | CUE schema | no | The crate's install parameters; what `enabled` may read, with defaults |
 | `placement` | string | no | `"runtime"` (default) \| `"hub"`: where auxiliary objects with no mark go |
+| `runtimeClusters` | object | no | `{fromPolicy}` only: the addon topology policy an inline crate's runtime objects follow. Refused by `vela crate publish` |
 | `system` | object | no | `{vela?, kubernetes?, featureGates?}`; an unmet requirement refuses the install |
 | `context.required` | `[string]` | no | Not in 1.12, planned: context keys that must be present before install |
 | `metadata` | object | no | Not in 1.12, planned: structured organisational fields (`maintainedBy`, `stage`) |
@@ -1675,10 +1689,10 @@ _imports.cue  →  imported crate _crate.cue  →  _version.cue (per API line)  
 1. `_imports.cue` `imports[].enabled` is read; if `false`, the crate is not installed and its files are not fetched
 2. The crate's `_crate.cue` `enabled` is evaluated (whether the crate is inline or fetched from a registry); if `false`, every line is off
 3. `_version.cue` `enabled` is evaluated per API line; if `false`, that line's auxiliary and definitions are not applied and other lines in the same crate continue
-4. The installer's selection (the `type: crate` component's `lines`, or an addon's `metadata.cue` through [KEP-2.33](../2.33-conditional-addons/README.md)) can switch a line the crate enables off, never one it leaves off on
+4. The installer's selection (the `type: crate` component's `onlyLines` or `skipLines`, or an addon's `metadata.cue` through [KEP-2.33](../2.33-conditional-addons/README.md)) can switch a line the crate enables off, never one it leaves off on
 5. The crate's and each installing line's `system` requirements are checked; an unmet one refuses the install
 
-The crate's Application records every line and whether it installs (`definition.oam.dev/crate-lines`). Recording the gate (`imports`, `crate`, `line` or the installer) and the evaluated expression for each skipped crate or line is planned, with `AddonCrateStatus`.
+The crate's Application records every line and whether it installs (`crates.oam.dev/lines`). Recording the gate (`imports`, `crate`, `line` or the installer) and the evaluated expression for each skipped crate or line is planned, with `AddonCrateStatus`.
 
 ## Non-Goals
 

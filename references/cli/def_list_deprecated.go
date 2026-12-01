@@ -40,7 +40,7 @@ func NewDefinitionListDeprecatedCommand(c common.Args) *cobra.Command {
 		Short: "List deprecated and retired definitions.",
 		Long: "List the definitions marked deprecated or retired, in every namespace unless one is given. " +
 			"A crate-backed definition is named by the <crate>/<line>/<name> an Application uses. " +
-			"DEPRECATED-BY is the addon version that deprecated it. NEW-USES says whether a new Application may use it: " +
+			"DEPRECATED-BY is the addon or crate version that deprecated it. NEW-USES says whether a new Application may use it: " +
 			"allowed (with a warning), opt-in (only with the definition named in the Application's " + oam.AnnotationAllowDeprecated + " annotation), or refused.",
 		Example: "  vela def list-deprecated\n  vela def list-deprecated --type trait --namespace vela-system",
 		Args:    cobra.NoArgs,
@@ -98,7 +98,7 @@ func listDeprecatedDefinitions(k8sClient client.Client, definitionType, namespac
 	for i := range definitions {
 		d := &definitions[i]
 		l := oam.LifecycleOf(d.GetLabels(), d.GetAnnotations())
-		table.AddRow(definitionDisplayName(d), d.GetKind(), d.GetNamespace(), deprecationState(l), l.By, newUses(l))
+		table.AddRow(definitionDisplayName(d), d.GetKind(), d.GetNamespace(), deprecationState(l), l.ByText(), newUses(l))
 	}
 	fmt.Fprintln(out, table.String())
 	return nil

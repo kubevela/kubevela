@@ -73,7 +73,7 @@ func TestRenderCrateKeepsWhatApplicationsUse(t *testing.T) {
 	meta := kept["metadata"].(map[string]interface{})
 	assert.Equal(t, "s3-v0-bucket", meta["name"])
 	assert.Equal(t, "true", meta["labels"].(map[string]interface{})[oam.LabelDefinitionDeprecated])
-	assert.Equal(t, "s3@1.0.0", meta["annotations"].(map[string]interface{})[oam.AnnotationAddonDeprecatedBy])
+	assert.Equal(t, "crate:s3@1.0.0", meta["annotations"].(map[string]interface{})[oam.AnnotationDefinitionDeprecatedBy])
 
 	boom := errors.New("apiserver down")
 	r.installedFn = func(context.Context, string) ([]crate.Installed, error) { return nil, boom }

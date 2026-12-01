@@ -83,13 +83,13 @@ func installedCratesClient(objs ...client.Object) client.Client {
 func s3Installed() []client.Object {
 	return []client.Object{
 		ownedCrateApp("s3", map[string]string{
-			velatypes.AnnoDefinitionCrateVersion: "1.2.0",
-			velatypes.AnnoDefinitionCrateLines:   `{"v1":false,"v2":true,"v3":false}`,
-			velatypes.AnnoDefinitionCrateSources: `{"v2":{"name":"kit-defs","version":"2.3.0","registry":"catalog"}}`,
-			velatypes.AnnoDefinitionCrateSource:  `{"name":"s3","version":"1.2.0","registry":"catalog","range":"~1.2.0"}`,
+			velatypes.AnnoCrateVersion:     "1.2.0",
+			velatypes.AnnoCrateLines:       `{"v1":false,"v2":true,"v3":false}`,
+			velatypes.AnnoCrateLineSources: `{"v2":{"name":"kit-defs","version":"2.3.0","registry":"catalog"}}`,
+			velatypes.AnnoCrateOrigin:      `{"name":"s3","version":"1.2.0","registry":"catalog","range":"~1.2.0"}`,
 		}),
 		crateComponentDef("s3", "v1", "bucket", velatypes.DefaultKubeVelaNS,
-			map[string]string{oam.LabelDefinitionDeprecated: "true"}, map[string]string{oam.AnnotationAddonDeprecatedBy: "aws@2.0.0"}),
+			map[string]string{oam.LabelDefinitionDeprecated: "true"}, map[string]string{oam.AnnotationDefinitionDeprecatedBy: "addon:aws@2.0.0"}),
 		crateComponentDef("s3", "v2", "bucket", velatypes.DefaultKubeVelaNS, nil, nil),
 		crateComponentDef("s3", "v2", "policy", velatypes.DefaultKubeVelaNS, nil, nil),
 	}
@@ -158,7 +158,7 @@ func TestCrateDescribeAnInstalledCrate(t *testing.T) {
 		"v3\toff\n"+
 		"\n"+
 		"DEFINITION\tTYPE\tNAMESPACE\tLIFECYCLE\n"+
-		"s3/v1/bucket\tComponentDefinition\tvela-system\tdeprecated: left out by aws@2.0.0\n"+
+		"s3/v1/bucket\tComponentDefinition\tvela-system\tdeprecated: left out by addon aws@2.0.0\n"+
 		"s3/v2/bucket\tComponentDefinition\tvela-system\n"+
 		"s3/v2/policy\tComponentDefinition\tvela-system\n", cells(out.String()))
 }

@@ -71,7 +71,7 @@ func icEnabledAddon(name string) []client.Object {
 		},
 		&v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{Name: "old-bucket", Namespace: types.DefaultKubeVelaNS,
 			Labels:          map[string]string{oam.LabelDefinitionDeprecated: "true"},
-			Annotations:     map[string]string{oam.AnnotationAddonDeprecatedBy: name + "@2.0.0"},
+			Annotations:     map[string]string{oam.AnnotationDefinitionDeprecatedBy: oam.DeprecatedByAddon(name, "2.0.0")},
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: "core.oam.dev/v1beta1", Kind: "Application", Name: "addon-" + name, UID: "u"}}}},
 		&v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}, Spec: v1beta1.ApplicationSpec{
 			Components: []common2.ApplicationComponent{{Name: "c", Type: "old-bucket"}}}},
@@ -109,7 +109,7 @@ func TestICStatusListsDeprecatedDefinitions(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Contains(t, out, "Deprecated definitions")
-	assert.Contains(t, out, "ComponentDefinition old-bucket: left out by crossplane@2.0.0, used by team-a/shop")
+	assert.Contains(t, out, "ComponentDefinition old-bucket: left out by addon crossplane@2.0.0, used by team-a/shop")
 }
 
 // What vela addon upgrade prints after an upgrade lists the definitions the
@@ -118,7 +118,7 @@ func TestICDeprecatedDefinitionsReport(t *testing.T) {
 	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(icEnabledAddon("crossplane")...).Build()
 	out, err := deprecatedDefinitionsReport(context.Background(), cli, "crossplane")
 	require.NoError(t, err)
-	assert.Contains(t, out, "ComponentDefinition old-bucket: left out by crossplane@2.0.0, used by team-a/shop")
+	assert.Contains(t, out, "ComponentDefinition old-bucket: left out by addon crossplane@2.0.0, used by team-a/shop")
 
 	failing := fake.NewClientBuilder().WithScheme(common.Scheme).WithInterceptorFuncs(interceptor.Funcs{
 		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
@@ -151,7 +151,7 @@ func TestICPackageRefusesAnAddonThatFailsItsLint(t *testing.T) {
 	for name, data := range map[string]string{
 		"metadata.yaml":       "name: kit\nversion: 1.0.0\n",
 		"template.cue":        "output: {apiVersion: \"core.oam.dev/v1beta1\", kind: \"Application\", spec: components: []}\n",
-		"crates/_imports.cue": "imports: [{crate: \"widget-kit\", sources: [{registry: \"crates\", version: \"1.0.0\"}]}]\n",
+		"crates/_imports.cue": "imports: [{crate: \"widget-kit\", registry: \"crates\", version: \"1.0.0\"}]\n",
 	} {
 		p := filepath.Join(dir, name)
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
@@ -182,7 +182,7 @@ func TestICStatusListsKeptCrateDefinitions(t *testing.T) {
 		&v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{Name: "aws-s3-v1-bucket", Namespace: types.DefaultKubeVelaNS,
 			Labels: map[string]string{oam.LabelDefinitionDeprecated: "true", types.LabelDefinitionCrate: "aws-s3",
 				types.LabelDefinitionCrateAPIVersion: "v1", types.LabelDefinitionName: "bucket"},
-			Annotations: map[string]string{oam.AnnotationAddonDeprecatedBy: "storage@2.0.0", types.AnnoDefinitionCrateFullName: "aws-s3-v1-bucket"}},
+			Annotations: map[string]string{oam.AnnotationDefinitionDeprecatedBy: "addon:storage@2.0.0", types.AnnoDefinitionCrateFullName: "aws-s3-v1-bucket"}},
 			Spec: v1beta1.ComponentDefinitionSpec{Crate: "aws-s3", APIVersion: "v1"}},
 		&v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "cart", Namespace: "team-b"}, Spec: v1beta1.ApplicationSpec{
 			Components: []common2.ApplicationComponent{{Name: "c", Type: "aws-s3/v1/bucket@v1"}}}})
@@ -191,7 +191,7 @@ func TestICStatusListsKeptCrateDefinitions(t *testing.T) {
 		err = statusAddon("storage", cmdutil.IOStreams{Out: io.Discard, ErrOut: io.Discard}, nil, icStatusArgs(interceptor.Funcs{}, objs...))
 	})
 	require.NoError(t, err)
-	assert.Contains(t, out, "ComponentDefinition old-bucket: left out by storage@2.0.0, used by team-a/shop")
+	assert.Contains(t, out, "ComponentDefinition old-bucket: left out by addon storage@2.0.0, used by team-a/shop")
 	assert.Contains(t, out, "Deprecated crate definitions (kept while in use; the next upgrade removes them once unused):\n"+
-		"  ComponentDefinition aws-s3/v1/bucket: left out by storage@2.0.0, used by team-b/cart\n")
+		"  ComponentDefinition aws-s3/v1/bucket: left out by addon storage@2.0.0, used by team-b/cart\n")
 }

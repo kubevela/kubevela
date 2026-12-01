@@ -256,7 +256,7 @@ func TestWaitForCrateReportsResolvedVersion(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        "crate-s3",
 			Namespace:   velatypes.DefaultKubeVelaNS,
-			Annotations: map[string]string{velatypes.AnnoDefinitionCrateVersion: "1.2.0"},
+			Annotations: map[string]string{velatypes.AnnoCrateVersion: "1.2.0"},
 			Labels:      map[string]string{oam.LabelAppRevision: "crate-s3-deploy-v1"},
 		},
 		Spec:   v1beta1.ApplicationSpec{Components: comps},

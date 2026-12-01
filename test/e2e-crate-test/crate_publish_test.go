@@ -359,5 +359,5 @@ func verifyPublishedArtifact(base string) {
 	Expect(err).ShouldNot(HaveOccurred(), "manifest body:\n%s", manifestBody)
 	annotations, _ := manifestResp["annotations"].(map[string]interface{})
 	Expect(annotations).Should(HaveKeyWithValue(pkgcrate.AnnotationCrate, cratePublishCrateName), "manifest body:\n%s", manifestBody)
-	Expect(annotations).Should(HaveKeyWithValue(pkgcrate.AnnotationLines, "v1"), "manifest body:\n%s", manifestBody)
+	Expect(annotations).Should(HaveKeyWithValue(pkgcrate.AnnotationPublishedLines, "v1"), "manifest body:\n%s", manifestBody)
 }

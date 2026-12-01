@@ -42,8 +42,15 @@ var _ = Describe("Validate", func() {
 		Entry("only allowEmpty", &v1alpha1.Placement{AllowEmpty: true}, "placement must set clusters or clusterLabelSelector"),
 		Entry("both fields", &v1alpha1.Placement{Clusters: []string{"spoke"}, ClusterLabelSelector: map[string]string{"tier": "runtime"}},
 			"placement must set clusters or clusterLabelSelector, not both"),
-		Entry("an empty cluster list", &v1alpha1.Placement{Clusters: []string{}}, "placement clusters must name at least one cluster"),
-		Entry("a blank cluster name", &v1alpha1.Placement{Clusters: []string{"spoke", ""}}, "placement clusters must not contain an empty name"),
-		Entry("a whitespace cluster name", &v1alpha1.Placement{Clusters: []string{"spoke", "  "}}, "placement clusters must not contain an empty name"),
+		Entry("an empty cluster list", &v1alpha1.Placement{Clusters: []string{}}, "placement must list at least one cluster in clusters"),
+		Entry("a blank cluster name", &v1alpha1.Placement{Clusters: []string{"spoke", ""}}, "placement must not list an empty cluster name"),
+		Entry("a whitespace cluster name", &v1alpha1.Placement{Clusters: []string{"spoke", "  "}}, "placement must not list an empty cluster name"),
 	)
+
+	It("names the subject it is given, which may be a phrase", func() {
+		Expect(ValidateField("the policy", &v1alpha1.Placement{Clusters: []string{}})).To(
+			MatchError("the policy must list at least one cluster in clusters"))
+		Expect(ValidateField("the policy", &v1alpha1.Placement{Clusters: []string{""}})).To(
+			MatchError("the policy must not list an empty cluster name"))
+	})
 })

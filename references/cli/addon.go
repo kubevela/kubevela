@@ -1661,7 +1661,7 @@ func formatDeprecatedDefinitions(defs []pkgaddon.DeprecatedDefinition) string {
 			}
 			users = "used by " + strings.Join(names, ", ")
 		}
-		line := fmt.Sprintf("  %s %s: left out by %s, %s\n", d.Kind, d.DisplayName(), d.By, users)
+		line := fmt.Sprintf("  %s %s: left out by %s, %s\n", d.Kind, d.DisplayName(), oam.DefinitionLifecycle{By: d.By}.ByText(), users)
 		if d.Type != "" {
 			crates += line
 		} else {
