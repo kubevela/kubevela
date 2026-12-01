@@ -30,6 +30,7 @@ package addoncratetest
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"time"
 
@@ -317,6 +318,20 @@ var _ = Describe("Addons that import crates", func() {
 			By("the disabled v1beta1 line leaving nothing behind")
 			Expect(isNotFound(ctx, componentDefinitionObj(testNS, scope.Text("widget-kit-v1beta1-widget")))).Should(BeTrue())
 			Expect(isNotFound(ctx, configMapObj(testNS, scope.Text("widget-kit-v1beta1-preview")))).Should(BeTrue())
+		})
+
+		It("vela crate list and describe show the installed crate, its lines and its definitions by Form 3 name", func() {
+			name := scope.Text("widget-kit")
+			out := runVelaSucceed("crate", "list")
+			Expect(out).Should(MatchRegexp(`(?m)^` + regexp.QuoteMeta(name) + `\s+1\.0\.0\s+v1,v2\s`))
+
+			out = runVelaSucceed("crate", "describe", name)
+			Expect(out).Should(ContainSubstring(name + ": installed (1.0.0)"))
+			Expect(out).Should(MatchRegexp(`(?m)^v1\s+installed`))
+			Expect(out).Should(MatchRegexp(`(?m)^v1beta1\s+off`))
+			for _, line := range []string{"v1", "v2"} {
+				Expect(out).Should(MatchRegexp(`(?m)^` + regexp.QuoteMeta(name+"/"+line+"/"+scope.Text("widget")) + `\s+ComponentDefinition\s+` + regexp.QuoteMeta(testNS)))
+			}
 		})
 
 		It("a consumer uses Form 3, a crate trait and the addon-level trait", func() {

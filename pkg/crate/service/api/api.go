@@ -57,6 +57,9 @@ type CrateRequest struct {
 	// Lines leaves them out, each with the <addon>@<version> that first left
 	// it out; their definitions are marked deprecated.
 	Deprecated map[string]string
+	// SkipAuxiliary leaves out the crate's auxiliary objects, its own and its
+	// lines', so only the definitions install.
+	SkipAuxiliary bool
 }
 
 // CrateResult is the rendered output: the crate's owned Application as a

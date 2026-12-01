@@ -59,7 +59,7 @@ import "vela/test"
 "facts: a gate that is off is refused": test.#AddonRender & {
 	addon: "."
 	facts: {vela: "v1.12.0", featureGates: EnableCrateComponent: false}
-	expect: error: =~"feature gate EnableCrateComponent is off"
+	expect: error: =~"needs feature gate EnableCrateComponent, which is off"
 }
 
 "facts: a scenario's requirement applies only when it holds": test.#AddonRender & {
@@ -73,7 +73,7 @@ import "vela/test"
 	addon: "."
 	parameter: extras: true
 	facts: {vela: "v1.12.0", featureGates: {EnableCrateComponent: true, EnableGlobalPolicies: false}}
-	expect: error: =~"feature gate EnableGlobalPolicies is off in vela-core \\(system.conditional\\[1\\]\\)"
+	expect: error: =~"needs feature gate EnableGlobalPolicies, which is off in vela-core \\(system.conditional\\[1\\]\\)"
 }
 
 "facts: a scenario's feature gate on": test.#AddonRender & {

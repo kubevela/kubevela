@@ -209,3 +209,15 @@ func TestDeepCopyCoversNestedSlices(t *testing.T) {
 func hubCluster() (crate.Cluster, error) {
 	return crate.Cluster{VelaVersion: "v1.12.0", KubernetesVersion: crate.Version{Major: 1, Minor: 31, GitVersion: "v1.31.0"}}, nil
 }
+
+// A request that skips auxiliary renders only the definition tiers.
+func TestRenderCrateSkipsAuxiliary(t *testing.T) {
+	r := &rendererImpl{clusterFn: hubCluster, fetchFn: func(context.Context, string, string, string) (*crate.Crate, error) { return fixtureCrate(), nil }}
+	res, err := r.RenderCrate(context.Background(), api.CrateRequest{Crate: "s3", Version: "1.0.0", SkipAuxiliary: true})
+	require.NoError(t, err)
+	var names []string
+	for _, c := range components(t, res.Application) {
+		names = append(names, c["name"].(string))
+	}
+	assert.Equal(t, []string{"s3-v1-defs"}, names)
+}

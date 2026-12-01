@@ -119,6 +119,7 @@ func DefinitionCommandGroup(c common.Args, order string, ioStreams util.IOStream
 	cmd.AddCommand(
 		NewDefinitionGetCommand(c),
 		NewDefinitionListCommand(c),
+		NewDefinitionListDeprecatedCommand(c),
 		NewDefinitionEditCommand(c),
 		NewDefinitionRenderCommand(c),
 		NewDefinitionTestCommand(),
@@ -2451,7 +2452,11 @@ func replaceRestrictionsPlaceholder(s, name, kind string) string {
 // lifecycleOf describes a definition's deprecated or retired mark, or is
 // empty when it has neither.
 func lifecycleOf(def unstructured.Unstructured) string {
-	l := oam.LifecycleOf(def.GetLabels(), def.GetAnnotations())
+	return lifecycleText(oam.LifecycleOf(def.GetLabels(), def.GetAnnotations()))
+}
+
+// lifecycleText is a definition's lifecycle as the LIFECYCLE column shows it.
+func lifecycleText(l oam.DefinitionLifecycle) string {
 	switch {
 	case l.Retired:
 		return "retired"

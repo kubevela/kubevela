@@ -19,9 +19,13 @@ package service
 import (
 	"context"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
+
+	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/registry/component"
 )
@@ -129,4 +133,34 @@ func registryTags(ctx context.Context, reg *component.Registry, name string) ([]
 		return component.ListOCIChartTags(ctx, *reg, name)
 	}
 	return nil, fmt.Errorf("registry %q cannot list versions", reg.Name)
+}
+
+// ListVersions lists the versions of name published in a configured
+// registry, newest first. A tag that is not a semver version is left out.
+// An empty registry is the default one.
+func (s *Service) ListVersions(ctx context.Context, registry, name string) ([]string, error) {
+	reg, err := crate.ResolveRegistry(ctx, s.store, registry)
+	if err != nil {
+		return nil, err
+	}
+	list := s.listTags
+	if list == nil {
+		list = registryTags
+	}
+	tags, err := list(ctx, &reg, name)
+	if err != nil {
+		return nil, fmt.Errorf("registry %q: crate %s: list its versions: %w", reg.Name, name, err)
+	}
+	versions := make([]*semver.Version, 0, len(tags))
+	for _, t := range tags {
+		if v, err := semver.StrictNewVersion(t); err == nil {
+			versions = append(versions, v)
+		}
+	}
+	sort.Sort(sort.Reverse(semver.Collection(versions)))
+	out := make([]string, len(versions))
+	for i, v := range versions {
+		out[i] = v.Original()
+	}
+	return out, nil
 }

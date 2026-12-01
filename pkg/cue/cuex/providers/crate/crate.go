@@ -63,6 +63,9 @@ type RenderVars struct {
 	// DeprecatedLines are lines kept deprecated, each with the addon version
 	// that first left it out.
 	DeprecatedLines map[string]string `json:"deprecatedLines,omitempty"`
+	// Auxiliary set false installs only the crate's definitions. Nil installs
+	// its auxiliary objects too.
+	Auxiliary *bool `json:"auxiliary,omitempty"`
 }
 
 // ResultVars is the $returns shape.
@@ -107,14 +110,15 @@ func Render(ctx context.Context, params *RenderParams) (*RenderReturns, error) {
 		return nil, fmt.Errorf("crate renderer not initialized")
 	}
 	res, err := r.RenderCrate(ctx, api.CrateRequest{
-		Crate:      p.Crate,
-		Registry:   p.Registry,
-		Namespace:  p.Namespace,
-		Version:    p.Version,
-		Placement:  p.Placement,
-		Parameters: p.Parameters,
-		Lines:      p.Lines,
-		Deprecated: p.DeprecatedLines,
+		Crate:         p.Crate,
+		Registry:      p.Registry,
+		Namespace:     p.Namespace,
+		Version:       p.Version,
+		Placement:     p.Placement,
+		Parameters:    p.Parameters,
+		Lines:         p.Lines,
+		Deprecated:    p.DeprecatedLines,
+		SkipAuxiliary: p.Auxiliary != nil && !*p.Auxiliary,
 	})
 	if err != nil {
 		return nil, err

@@ -187,3 +187,17 @@ _rendered: $returns: application: {
 		...
 	}}]
 }
+
+"leaving out the auxiliary resources passes through": test.#ComponentRender & {
+	definition: "crate"
+	context: {
+		name:      "crossplane"
+		namespace: "team-a"
+	}
+	parameter: auxiliary: false
+	mocks: "vela/crate": "#Render": _rendered
+	expect: calls: "vela/crate": "#Render": [{$params: {
+		auxiliary: false
+		...
+	}}]
+}

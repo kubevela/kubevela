@@ -17,6 +17,7 @@ package crate
 		parameters?: {...}
 		lines?: [string]:           bool
 		deprecatedLines?: [string]: string
+		auxiliary?:                 bool
 	}
 	$returns?: {
 		application: {...}

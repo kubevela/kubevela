@@ -129,3 +129,13 @@ func TestCrateDefinition_PassesDeprecatedLines(t *testing.T) {
 	assert.Equal(t, map[string]bool{"v1": true}, req.Lines)
 	assert.Equal(t, map[string]string{"v1": "storage@2.0.0"}, req.Deprecated)
 }
+
+func TestCrateDefinition_PassesAuxiliary(t *testing.T) {
+	req, err := renderCrate(t, process.ContextData{Namespace: "foo"}, map[string]interface{}{"auxiliary": false})
+	require.NoError(t, err)
+	assert.True(t, req.SkipAuxiliary)
+
+	req, err = renderCrate(t, process.ContextData{Namespace: "foo"}, map[string]interface{}{})
+	require.NoError(t, err)
+	assert.False(t, req.SkipAuxiliary)
+}

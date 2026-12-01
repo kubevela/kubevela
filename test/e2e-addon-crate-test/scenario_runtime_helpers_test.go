@@ -194,6 +194,8 @@ func (s *scenarioScope) publishInitialFixtures() {
 		crates, addons = []string{"dk-kit-1.0.0"}, []string{"dk-suite-1.0.0"}
 	case "33":
 		crates, addons = []string{"param-kit-1.0.0", "param-kit-2.0.0"}, []string{"param-suite-1.0.0", "param-suite-2.0.0"}
+	case "32":
+		addons = nil
 	case "08":
 		addons = []string{"widget-latest-1.0.0", "widget-platform-1.0.0", "widget-platform-1.1.0", "widget-platform-1.2.0"}
 	case "09":

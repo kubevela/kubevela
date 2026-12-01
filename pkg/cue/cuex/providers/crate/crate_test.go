@@ -230,3 +230,22 @@ func TestRender_TakesAVersionRangeAndRefusesAnythingElse(t *testing.T) {
 	_, err = Render(context.Background(), &RenderParams{Params: RenderVars{Crate: "s3", Version: "latest"}})
 	require.ErrorContains(t, err, "exact version or a range")
 }
+
+func TestRender_PassesAuxiliary(t *testing.T) {
+	enableCrateComponent(t)
+
+	prev := api.DefaultRenderer()
+	t.Cleanup(func() { api.SetDefaultRenderer(prev) })
+
+	fake := &fakeRenderer{res: &api.CrateResult{Application: map[string]interface{}{}}}
+	api.SetDefaultRenderer(fake)
+
+	off := false
+	_, err := Render(context.Background(), &RenderParams{Params: RenderVars{Crate: "store", Auxiliary: &off}})
+	require.NoError(t, err)
+	assert.True(t, fake.req.SkipAuxiliary)
+
+	_, err = Render(context.Background(), &RenderParams{Params: RenderVars{Crate: "store"}})
+	require.NoError(t, err)
+	assert.False(t, fake.req.SkipAuxiliary, "auxiliary installs unless the component turns it off")
+}

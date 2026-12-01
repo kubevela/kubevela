@@ -34,9 +34,10 @@ own publishes, pushes and HTTP checks (`make e2e-local-cluster` creates the
 cluster with `-p 30500:30500@server:0 -p 30501:30501@server:0`). On a Linux
 runner the node IP is routable, so one URL serves both sides.
 
-Two specs need the vela CLI on the test machine to fetch *through* the
-stored record: `vela crate deploy --dry-run` (scenario 01) and `vela addon
-enable` (scenario 16). They are skipped, with the reason printed, when the
+Three specs need the vela CLI on the test machine to fetch *through* the
+stored record: `vela crate deploy --dry-run` (scenario 01), `vela addon
+enable` (scenario 16) and the registry deploy that replaces a local one
+(scenario 32). They are skipped, with the reason printed, when the
 node-IP URL is unreachable from the host, and run on a Linux runner.
 
 Overrides, all optional:
@@ -92,12 +93,14 @@ tests only, since the cluster has no git server. Scenario 14 also refuses a
 range that matches nothing and a raw `oci:` source. Scenario 30 publishes a
 DefKit crate, which `vela crate publish` compiles to CUE, and installs it
 beside an inline DefKit crate that `vela addon push` compiles; vela-core
-installs the compiled definitions and builds no Go. Scenario 33 passes an
-imported crate parameters from `metadata.cue`, which `vela addon plan` and
-`vela addon enable --dry-run` check by fetching the crate, and upgrades it
-to a version that drops a line an Application uses, which stays with its
-auxiliary object until nothing uses it. This leaves 151 specs in
-parallel-capable scenarios
+installs the compiled definitions and builds no Go. Scenario 32 deploys a
+crate from a directory with `vela crate deploy ./dir`, deploys it again after
+editing a definition, and replaces it with a registry deploy of the same
+crate. Scenario 33 passes an imported crate parameters from `metadata.cue`,
+which `vela addon plan` and `vela addon enable --dry-run` check by fetching
+the crate, and upgrades it to a version that drops a line an Application
+uses, which stays with its auxiliary object until nothing uses it. This
+leaves 158 specs in parallel-capable scenarios
 and 13 serial specs. The same observation windows and parameter/version/line
 contracts are retained.
 
@@ -133,7 +136,7 @@ done
 ```
 
 Inspect process assignments and timestamps for overlapping independent
-scenarios, absence of overlap during the serial phase, all 147 specs passing,
+scenarios, absence of overlap during the serial phase, all 166 specs passing,
 and no scenario namespaces, CRDs, definitions, roles or Applications left
 after cleanup. A dry run proves discovery and scheduling configuration, not
 live concurrent execution or a runtime improvement.
@@ -153,6 +156,7 @@ live concurrent execution or a runtime improvement.
 | `addon_crate_modules_e2e_test.go` | scenario 25: crate lines and `apiLine` imports that install a definition module |
 | `addon_crate_sources_e2e_test.go` | scenario 26: a crate imported by a version range |
 | `addon_crate_defkit_e2e_test.go` | scenario 30: a published and an inline DefKit crate, compiled to CUE by the vela CLI |
+| `crate_deploy_local_e2e_test.go` | scenario 32: a crate deployed from a directory, edited, then replaced by a registry deploy |
 | `scenario_scope_helpers_test.go` | generated fixture identities and structured YAML/CUE materialization |
 | `scenario_runtime_helpers_test.go` | scenario ownership, cleanup and publication helpers |
 | `scenario_scope_test.go`, `scheduling_test.go` | cluster-free isolation and execution-contract tests |

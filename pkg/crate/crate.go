@@ -148,3 +148,17 @@ func (c *Crate) NeedsDecide() bool {
 	}
 	return false
 }
+
+// WithoutAuxiliary returns a copy of c with no auxiliary objects, its own or
+// any line's, so it installs only definitions. c is left as it is, since a
+// fetched crate is shared.
+func WithoutAuxiliary(c *Crate) *Crate {
+	out := *c
+	out.Auxiliary = nil
+	out.Lines = make(map[string]Line, len(c.Lines))
+	for v, l := range c.Lines {
+		l.Auxiliary = nil
+		out.Lines[v] = l
+	}
+	return &out
+}

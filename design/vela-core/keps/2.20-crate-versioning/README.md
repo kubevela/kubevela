@@ -17,7 +17,7 @@ KubeVela 1.12 ships the crate format, Form 3 references, crate registries, the c
 | Identity | `spec.crate`, `spec.apiVersion` on all five definition kinds; `{crate}-{apiVersion}-{name}` names; the identity checked on every write | Definition locks on the `ApplicationRevision`; `resolvedType`/`resolvedDefinition` in status |
 | References | Form 1 (`bucket`, legacy only) and Form 3 (`aws-s3/v1/bucket`) | Form 2 (`v1/bucket`) is refused, not planned |
 | Crate source | `_crate.cue`, `v<N>/_version.cue`, `v<N>/definitions/`, `auxiliary/` (with `hub/`), DefKit crates, line `source` modules | `_crate.cue` `context.required`, `metadata`, `labels`; auxiliary CUE with `parameter` and `context` |
-| Delivery | Inline crates and `crates/_imports.cue` in addons; `type: crate` components behind the alpha `EnableCrateComponent` gate; `vela crate deploy` from a registry; OCI and git registries | `vela crate deploy ./dir`; `_imports.cue` per-source `enabled`, per-line ranges and an enforced `versions`; a built-in `vela` crate |
+| Delivery | Inline crates and `crates/_imports.cue` in addons; `type: crate` components behind the alpha `EnableCrateComponent` gate; `vela crate deploy` from a registry or a crate directory; OCI and git registries | `_imports.cue` per-source `enabled`, per-line ranges and an enforced `versions`; a built-in `vela` crate |
 | Context | A crate's own `parameter`, `context.crate`, `context.namespace`, `context.cluster`, `context.apiVersion`, and the read-only `vela/kube` package | Platform-supplied context from `Config` resources |
 | Lifecycle | `definition.oam.dev/deprecated`, `permit-deprecated-usage` and `retired`; `app.oam.dev/allow-deprecated`; a deselected line kept while in use | `AddonCrateStatus`; detection conditions; the legacy to crate transition; the parameter schema check policy; recording which gate skipped a crate or line |
 | Testing | `vela def test` with `#CrateRender`, and every line of a crate checked without a case | |
@@ -472,7 +472,7 @@ An addon's crates sit under `crates/`: each directory directly under it is an in
 
 There are two ways to include crates in an addon source tree: **inline** (definitions authored directly in the addon) and **imported** (a crate, or definition modules, fetched from a configured crate registry when the addon renders). Both can coexist in the same addon.
 
-**One Application per crate.** However it is installed, a crate renders one Application, `crate-<name>` in `vela-system`, holding its auxiliary resources and definitions as components. An addon wraps each inline crate's Application in a component of its own Application, and renders each imported crate as a `type: crate` component; a standalone install is a `type: crate` component in any Application, which is what `vela crate deploy` writes. A crate installs once per cluster: a second install of the same crate from a different Application is refused. Its definitions install into the namespace of the Application that installs it (`vela-system` for an addon enabled from the CLI).
+**One Application per crate.** However it is installed, a crate renders one Application, `crate-<name>` in `vela-system`, holding its auxiliary resources and definitions as components. An addon wraps each inline crate's Application in a component of its own Application, and renders each imported crate as a `type: crate` component; a standalone install is a `type: crate` component in any Application, which is what `vela crate deploy` writes. `vela crate deploy ./dir` renders the crate on the CLI's machine instead and wraps its Application in a `k8s-objects` component, as an addon does an inline crate. A crate installs once per cluster: a second install of the same crate from a different Application is refused. Its definitions install into the namespace of the Application that installs it (`vela-system` for an addon enabled from the CLI).
 
 ### Inline Crates
 
@@ -757,7 +757,7 @@ system: {
 
 A definition module installed as a line, through a line's `source` or an `_imports.cue` source with `apiLine`, is the other way to ship definitions built elsewhere (DefKit among them) as an API line: the line is assigned where the module is installed, so two module versions can install as `v1` and `v2` side by side.
 
-`version` is the crate's own semver tag, independent of the addon version, and every crate has one, an addon's inline crates included. It is read by `vela crate publish` to determine the registry tag (no `--version` flag needed in the common case). It is also used by `vela crate validate --check-breaking` to identify which previously-published artifact to compare against.
+`version` is the crate's own semver tag, independent of the addon version, and every crate has one, an addon's inline crates included. It is read by `vela crate publish` to determine the registry tag (no `--version` flag needed in the common case). It will also be used by `vela crate validate --check-breaking` (planned for 1.13) to identify which previously-published artifact to compare against.
 
 `enabled` is the crate-level equivalent of `_version.cue`'s `enabled`; disabling a crate is cleaner than disabling every API line individually. A literal `true` or `false` is the common case. An expression may read the crate's own `parameter`, its context (see [Cluster Context](#cluster-context)) and import `vela/kube`, the read-only package; it never reads the parameters of an addon installing it. A term that reads a parameter left unset (with no default) is false.
 
@@ -1003,7 +1003,7 @@ Dedicated CLI commands, `WorkflowStepDefinition` resources, and a formal removal
 
 ## API Line Parameter Schema Check
 
-> **Not in 1.12, planned.** The admission check, the `--api-line-contract-policy` flag, the `BreakingChangeDetected` condition and the `definition.oam.dev/allow-breaking-change` annotation below are not built. The same comparison run before publish, `vela crate validate --check-breaking` (see [CLI Commands](#cli-commands)), is being added.
+> **Not in 1.12, planned.** The admission check, the `--api-line-contract-policy` flag, the `BreakingChangeDetected` condition and the `definition.oam.dev/allow-breaking-change` annotation below are not built. The same comparison run before publish, `vela crate validate --check-breaking` (see [CLI Commands](#cli-commands)), is planned for 1.13.
 
 When a definition with `spec.apiVersion` set is updated (whether by a crate install, `kubectl apply`, or any other means), the admission webhook can perform a best-effort check for obvious breaking changes to the `parameter:` input schema. This is a static AST-level comparison and does not constitute a full API compatibility guarantee. Changes to the definition's template body, auxiliary resources (Compositions, ResourceGraphDefinitions), or output schema are outside the scope of this check and are not detected.
 
@@ -1436,13 +1436,33 @@ vela crate deploy aws-s3 --dry-run > aws-s3-crate.yaml
 # Put the crate's runtime objects on managed clusters; hub objects and definitions stay local
 vela crate deploy aws-s3 --clusters spoke-a,spoke-b
 vela crate deploy aws-s3 --cluster-selector tier=runtime --allow-empty
+
+# Set the parameters the crate's enabled conditions read
+vela crate deploy aws-s3 --set major=2
+
+# Only the v1 line, and only its definitions
+vela crate deploy aws-s3 --line v1 --no-auxiliary
 ```
 
 `vela crate deploy` writes an Application with one `type: crate` component, applies it, and reports each install tier as it becomes healthy, following the crate's installation ordering. It needs the `EnableCrateComponent` gate on the cluster.
 
-> **Not in 1.12, planned:** deploying from a local directory (`vela crate deploy ./aws-s3`), one line only (`--line v1`), or without auxiliary resources (`--no-auxiliary`). In 1.12 the inner loop is `vela def test` for renders, and publishing a release candidate (`--version 1.1.0-rc1 --force`) to a development registry for a cluster.
+`--line v1` installs that line and leaves every other one out; the crate still decides whether v1 itself installs, and a line Applications use stays, deprecated, as it does for an addon. `--no-auxiliary` installs the definitions without the auxiliary resources, for a cluster that already has what they need. It is refused while the crate has auxiliary resources installed, since leaving their tiers out would delete them.
+
+**Deploying a crate from its directory:**
+
+```bash
+# Render the crate on this machine and install it, with no registry
+vela crate deploy ./aws-s3
+
+# Print the Application instead of applying it
+vela crate deploy ./aws-s3 --line v1 --dry-run
+```
+
+A crate directory is the inner loop: change a definition, deploy again, and the same Application is updated in place. The CLI renders the crate as it renders an addon's inline crate, compiling DefKit lines locally and fetching the modules its lines name from the crate registries (`--registry` picks the default one), and decides its lines over `--set` and `--line` as the registry render does. The Application it applies is the one a registry deploy writes, `crate-<name>-deploy`, but its component is a `k8s-objects` one holding the rendered `crate-<name>` Application, so it needs neither a registry nor the `EnableCrateComponent` gate. The crate records where it was read as the registry `local` (`definition.oam.dev/crate-source`, shown by `vela crate describe`), as a local addon does. A later registry deploy of the same crate into the same namespace updates the same Application and takes it over in place, and a local deploy over a registry one does the same; what Applications use of a line either one leaves out is kept, deprecated, either way. Installing it from an addon too is refused, as for any crate already installed.
 
 **Validation:**
+
+> **Not in 1.12, planned for 1.13:** `vela crate validate` and `--check-breaking`. In 1.12, `vela crate publish` and `vela def test` check a crate before it is published.
 
 ```bash
 # Validate CUE syntax, _crate.cue and _version.cue fields, and naming conventions
@@ -1551,7 +1571,7 @@ vela def test ./my-platform-addon
 | A crate's definitions | A case names a definition as an Application does, `aws-s3/v1/bucket`, and renders it under its installed name, `aws-s3-v1-bucket`. |
 | An addon | `#AddonRender` renders an addon as enabling it would; each scenario of a conditional addon ([KEP-2.33](../2.33-conditional-addons/README.md)) is checked under its example. |
 
-A line whose `source` names a module fetches it from the crate registries of the current cluster; `--offline` fetches none. DefKit lines are compiled on the machine running the tests. Checking that auxiliary resources apply and the ordering holds on a live cluster stays with e2e tests and `vela crate deploy` against a development cluster; `vela crate validate --check-breaking` adds the pre-publish contract check.
+A line whose `source` names a module fetches it from the crate registries of the current cluster; `--offline` fetches none. DefKit lines are compiled on the machine running the tests. Checking that auxiliary resources apply and the ordering holds on a live cluster stays with e2e tests and `vela crate deploy` against a development cluster; `vela crate validate --check-breaking`, planned for 1.13, adds the pre-publish contract check.
 
 ## Control File Reference
 

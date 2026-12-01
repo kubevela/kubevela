@@ -50,7 +50,7 @@ type scenarioScope struct {
 // IDs ending in "i" run a scenario against a crate bundled inline in the
 // addon instead of one imported from the crate registry.
 var scenarioIDs = []string{
-	"01", "02", "03", "04", "05", "08", "09", "10", "11", "12", "13", "14", "15", "16", "18", "23", "24", "25", "26", "30", "33",
+	"01", "02", "03", "04", "05", "08", "09", "10", "11", "12", "13", "14", "15", "16", "18", "23", "24", "25", "26", "30", "32", "33",
 	"02i", "03i", "04i", "07i", "10i", "11i", "12i", "13i", "14i", "16i", "19", "20", "21", "22",
 }
 var scenarioScopes = func() map[string]*scenarioScope {

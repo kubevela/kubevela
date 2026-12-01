@@ -123,6 +123,9 @@ func (r *rendererImpl) RenderCrate(ctx context.Context, req api.CrateRequest) (*
 	if parsed, err = crate.ResolveSources(ctx, parsed, r.modules(req.Registry)); err != nil {
 		return nil, err
 	}
+	if req.SkipAuxiliary {
+		parsed = crate.WithoutAuxiliary(parsed)
+	}
 	cluster, err := r.cluster()
 	if err != nil {
 		return nil, err
