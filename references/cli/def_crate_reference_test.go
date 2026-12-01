@@ -93,8 +93,8 @@ func TestGetSingleDefinitionResolvesACrateReference(t *testing.T) {
 
 	for name, want := range map[string]string{
 		"kit/v2/web": "definition not found",
-		"web":        `no definition named "web"; crate-backed definitions of that name: kit/v1/web; use {crate}/{apiVersion}/{name} (Form 3)`,
-		"label":      `no definition named "label"; crate-backed definitions of that name: kit/v1/label; use {crate}/{apiVersion}/{name} (Form 3)`,
+		"web":        `no definition named "web"; crate-backed definitions of that name: kit/v1/web; write <crate>/<line>/<name>`,
+		"label":      `no definition named "label"; crate-backed definitions of that name: kit/v1/label; write <crate>/<line>/<name>`,
 		"missing":    "definition not found",
 	} {
 		_, err := getSingleDefinition(cmd, name, cli, "", "")

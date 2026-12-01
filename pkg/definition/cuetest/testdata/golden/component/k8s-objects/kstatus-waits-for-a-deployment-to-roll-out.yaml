@@ -1,0 +1,4 @@
+details: {}
+healthy: false
+message: 'output (Deployment/web): Replicas: 0/1'
+traits: {}

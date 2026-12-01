@@ -51,6 +51,10 @@ type Line struct {
 	// (and document order within a multi-document file).
 	// Empty for a line that ships no auxiliary/.
 	Auxiliary []map[string]interface{}
+	// KStatus is how the line's auxiliary tier is judged healthy: the
+	// kstatus block of v<N>/_version.cue and the objects marked
+	// +kstatus=exclude under v<N>/auxiliary/.
+	KStatus TierKStatus
 	// Definitions are the rendered ComponentDefinitions (or other
 	// X-Definitions) under v<N>/definitions/, in sorted filename order. A
 	// render that resolves the line's Source appends the module's after them.
@@ -113,6 +117,10 @@ type Crate struct {
 	// filename order (and document order within a multi-document file). Empty
 	// for infra-less crate that ships no crate-level auxiliary/.
 	Auxiliary []map[string]interface{}
+	// KStatus is how the crate-level auxiliary tier is judged healthy: the
+	// kstatus block of _crate.cue and the objects marked +kstatus=exclude
+	// under auxiliary/.
+	KStatus TierKStatus
 	// Lines are the crate's API lines, keyed by APIVersion.
 	Lines map[string]Line
 	// Origin is where a fetched crate was read from, nil for a crate parsed

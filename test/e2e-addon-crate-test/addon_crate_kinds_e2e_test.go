@@ -225,7 +225,7 @@ var _ = Describe("Crates shipping sources, policies and workflow steps", func() 
 
 		It("refuses a bare name for each kind, naming its Form 3 reference", func() {
 			hint := func(ref string) string {
-				return "crate-backed definitions of that name: " + ref + "; use {crate}/{apiVersion}/{name} (Form 3)"
+				return "crate-backed definitions of that name: " + ref + "; write <crate>/<line>/<name>"
 			}
 			expectRefused(ctx, flowApplication(testNS, "bare-source", scope.Text("flow-config"), policyRef, stepRef), hint(sourceRef))
 			expectRefused(ctx, flowApplication(testNS, "bare-policy", sourceRef, scope.Text("flow-tag"), stepRef), hint(policyRef))

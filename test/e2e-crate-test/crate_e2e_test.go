@@ -269,7 +269,7 @@ var _ = Describe("Crate as a component", Ordered, func() {
 		It("refuses a bare name shared by two lines, listing both as Form 3", func() {
 			err := applyManifestFile(ctx, k8sClient, "testdata/crate/consumer-ambiguous.yaml")
 			Expect(err).Should(HaveOccurred())
-			Expect(err.Error()).Should(ContainSubstring(`no definition named "bucket"; crate-backed definitions of that name: demo-store/v1/bucket, demo-store/v2/bucket; use {crate}/{apiVersion}/{name} (Form 3)`))
+			Expect(err.Error()).Should(ContainSubstring(`no definition named "bucket"; crate-backed definitions of that name: demo-store/v1/bucket, demo-store/v2/bucket; write <crate>/<line>/<name>`))
 		})
 
 		It("rejects Form 1 when the exact-name hit is crate-backed, while keeping legacy Form 1 accepted", func() {
@@ -337,7 +337,7 @@ var _ = Describe("Crate as a component", Ordered, func() {
 			})
 			Expect(err).Should(HaveOccurred())
 			Expect(err.Error()).Should(ContainSubstring("crate-backed definition"))
-			Expect(err.Error()).Should(ContainSubstring("Form 3"))
+			Expect(err.Error()).Should(ContainSubstring("write <crate>/<line>/<name>"))
 		})
 
 		It("stops the render when a required parameter has no value", func() {

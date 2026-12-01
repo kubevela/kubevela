@@ -39,7 +39,7 @@ func NewDefinitionListDeprecatedCommand(c common.Args) *cobra.Command {
 		Use:   "list-deprecated",
 		Short: "List deprecated and retired definitions.",
 		Long: "List the definitions marked deprecated or retired, in every namespace unless one is given. " +
-			"A crate-backed definition is named by the crate/v<N>/name an Application uses. " +
+			"A crate-backed definition is named by the <crate>/<line>/<name> an Application uses. " +
 			"DEPRECATED-BY is the addon version that deprecated it. NEW-USES says whether a new Application may use it: " +
 			"allowed (with a warning), opt-in (only with the definition named in the Application's " + oam.AnnotationAllowDeprecated + " annotation), or refused.",
 		Example: "  vela def list-deprecated\n  vela def list-deprecated --type trait --namespace vela-system",

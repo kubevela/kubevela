@@ -91,5 +91,5 @@ func TestAWorkflowStepRefusesABareNameForACrateBackedStep(t *testing.T) {
 
 	_, err := NewApplicationParser(cli).GenerateAppFile(context.Background(), crateStepApp("note", ""))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "use {crate}/{apiVersion}/{name} (Form 3)")
+	assert.Contains(t, err.Error(), "write <crate>/<line>/<name>")
 }

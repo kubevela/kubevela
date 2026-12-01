@@ -265,6 +265,22 @@ File format:
 - A .cue file is a single plain object at its root.
 - Every file in a scope is installed.
 
+When a tier is ready:
+
+- The line's definitions install once its auxiliary objects are ready, not
+  just applied. Readiness is kstatus's, the rules kubectl and Flux use.
+- kstatus calls a kind it has no rules for ready as soon as it exists, even
+  before its controller has reported anything. Set kstatus: strict: true in
+  _crate.cue or v1/_version.cue to wait for Ready=True or a caught-up
+  observedGeneration instead, or kstatus: enabled: false to install the
+  definitions as soon as the objects are applied.
+- Mark an object that never reports readiness to leave it out, with a
+  comment at the top of its YAML document or CUE file:
+
+    # +kstatus=exclude
+    apiVersion: apiextensions.crossplane.io/v1
+    kind: Composition
+
 ## What goes in v1/definitions/
 
 Each file here is a capability this API line offers to consumers, as a

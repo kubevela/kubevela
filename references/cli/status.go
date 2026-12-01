@@ -31,6 +31,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
+	corev1 "k8s.io/api/core/v1"
 	pkgtypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -42,6 +43,7 @@ import (
 	"github.com/kubevela/workflow/pkg/utils"
 
 	commontypes "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/condition"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
@@ -219,6 +221,9 @@ func printAppStatus(_ context.Context, c client.Client, ioStreams cmdutil.IOStre
 	table.AddRow("  Created at:", app.CreationTimestamp.String())
 	table.AddRow("  Healthy:", healthStatusEmoji)
 	table.AddRow("  Details:", getAppPhaseColor(app.Status.Phase).Sprint(app.Status.Phase))
+	if ready := readyConditionText(app); ready != "" {
+		table.AddRow("  Ready:", ready)
+	}
 	cmd.Printf("%s\n\n", table.String())
 	if err := printWorkflowStatus(c, ioStreams, appName, namespace, detail); err != nil {
 		return err
@@ -513,6 +518,32 @@ func getAppPhaseColor(appPhase commontypes.ApplicationPhase) *color.Color {
 	default:
 		return yellow
 	}
+}
+
+// readyConditionText is the Application's Ready condition as one line: its
+// status alone when True, otherwise followed by the reason and message. It is
+// empty when the controller set no Ready condition (before KubeVela 1.12).
+func readyConditionText(app *v1beta1.Application) string {
+	var cond *condition.Condition
+	for i := range app.Status.Conditions {
+		if app.Status.Conditions[i].Type == condition.TypeReady {
+			cond = &app.Status.Conditions[i]
+		}
+	}
+	if cond == nil {
+		return ""
+	}
+	if cond.Status == corev1.ConditionTrue {
+		return string(cond.Status)
+	}
+	text := string(cond.Status)
+	if cond.Reason != "" {
+		text += " (" + string(cond.Reason) + ")"
+	}
+	if cond.Message != "" {
+		text += ": " + cond.Message
+	}
+	return text
 }
 
 func getAppHealth(app *v1beta1.Application) bool {

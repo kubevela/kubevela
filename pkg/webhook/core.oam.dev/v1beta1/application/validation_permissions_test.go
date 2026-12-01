@@ -183,7 +183,7 @@ func TestValidateDefinitionPermissions(t *testing.T) {
 			},
 			expectedErrorCount:  1,
 			expectedErrorFields: []string{"spec.components[0].type"},
-			expectedErrorMsgs:   []string{"use {crate}/{apiVersion}/{name} (Form 3)"},
+			expectedErrorMsgs:   []string{"write <crate>/<line>/<name>"},
 		},
 		{
 			name: "form1 crate-backed source type is rejected with guidance",
@@ -205,7 +205,7 @@ func TestValidateDefinitionPermissions(t *testing.T) {
 			},
 			expectedErrorCount:  1,
 			expectedErrorFields: []string{"spec.sources[0].type"},
-			expectedErrorMsgs:   []string{"use {crate}/{apiVersion}/{name} (Form 3)"},
+			expectedErrorMsgs:   []string{"write <crate>/<line>/<name>"},
 		},
 		{
 			name: "user lacks ComponentDefinition permission",

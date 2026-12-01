@@ -264,5 +264,5 @@ func TestAnUnparsableCrateScopedTypeIsNotAdmitted(t *testing.T) {
 	h := handlerWith()
 	errs := h.ValidateAbstractTypes(context.Background(), appNaming("team-a", "s3/latest/base"))
 	require.Len(t, errs, 1)
-	require.Contains(t, errs[0].Error(), "is not a valid API version")
+	require.Contains(t, errs[0].Error(), "is not a line")
 }

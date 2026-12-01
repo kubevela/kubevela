@@ -229,7 +229,13 @@ func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []com
 		if err != nil {
 			return nil, fmt.Errorf("render inline crate %q for addon %q: %w", inlineCrate.Name, addon.Name, err)
 		}
-		raw, err := json.Marshal(map[string]interface{}{"objects": []interface{}{app}})
+		// Healthy once the crate's Application reports Ready, which it does
+		// when every tier is healthy. Strict, so the moment before its first
+		// status write does not read as ready.
+		raw, err := json.Marshal(map[string]interface{}{
+			"objects": []interface{}{app},
+			"kstatus": map[string]interface{}{"enabled": true, "strict": true},
+		})
 		if err != nil {
 			return nil, fmt.Errorf("render inline crate %q for addon %q: %w", inlineCrate.Name, addon.Name, err)
 		}

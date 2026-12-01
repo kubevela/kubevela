@@ -66,29 +66,19 @@ func parseTypeRef(typeName string) (form int, crate, apiVersion, name string, er
 	case 1:
 		return 1, "", "", parts[0], nil
 	case 2:
-		return 0, "", "", "", refusef(
-			"invalid type reference %q: two-segment references are not supported; "+
-				"expected either 1 segment (name, Form 1) or 3 segments (crate/v<N>/name, Form 3)",
-			typeName)
+		return 0, "", "", "", refusef("type %q has two segments; write a definition name, or <crate>/<line>/<name>", typeName)
 	case 3:
 		if !naming.IsValidAPIVersion(parts[1]) {
 			return 0, "", "", "", refusef(
-				"invalid type reference %q: %q is not a valid API version; "+
-					"expected v<N>, v<N>alpha<N>, or v<N>beta<N> (e.g. v1, v1alpha1, v2beta2)",
+				"type %q: %q is not a line; a line is v<N>, v<N>alpha<N> or v<N>beta<N>, as v1, v1alpha1, v2beta2",
 				typeName, parts[1])
 		}
 		if parts[0] == "" || parts[2] == "" {
-			return 0, "", "", "", refusef(
-				"invalid type reference %q: the crate and name segments must not be empty; "+
-					"expected crate/v<N>/name (Form 3)",
-				typeName)
+			return 0, "", "", "", refusef("type %q: the crate and name must not be empty; write <crate>/<line>/<name>", typeName)
 		}
 		return 3, parts[0], parts[1], parts[2], nil
 	default:
-		return 0, "", "", "", refusef(
-			"invalid type reference %q: expected either 1 segment (name, Form 1) "+
-				"or 3 segments (crate/v<N>/name, Form 3)",
-			typeName)
+		return 0, "", "", "", refusef("type %q has %d segments; write a definition name, or <crate>/<line>/<name>", typeName, len(parts))
 	}
 }
 
@@ -144,7 +134,7 @@ func resolveForm1(ctx context.Context, cli client.Reader, typeName, name string,
 	if err := oamutil.GetDefinition(ctx, cli, obj, name); err == nil {
 		if crateName := definitionCrate(obj); crateName != "" {
 			return "", refusef(
-				"type %q resolves to crate-backed definition %q (spec.crate=%q); use {crate}/{apiVersion}/{name} (Form 3)",
+				"type %q resolves to crate-backed definition %q (spec.crate=%q); write <crate>/<line>/<name>",
 				typeName, name, crateName)
 		}
 		return typeName, nil
@@ -170,7 +160,7 @@ func resolveForm1(ctx context.Context, cli client.Reader, typeName, name string,
 // references.
 func CrateNameRefusal(name string, refs []string) error {
 	return refusef(
-		"no definition named %q; crate-backed definitions of that name: %s; use {crate}/{apiVersion}/{name} (Form 3)",
+		"no definition named %q; crate-backed definitions of that name: %s; write <crate>/<line>/<name>",
 		name, strings.Join(refs, ", "))
 }
 

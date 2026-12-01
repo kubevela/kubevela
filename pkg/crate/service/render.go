@@ -248,12 +248,11 @@ func RenderApplication(parsed *crate.Crate, definitionNamespace string, place *v
 
 	// The crate-level auxiliary tier is crate-wide and precedes every line
 	// beneath it. Its objects install in source order whatever their kind, and
-	// the tier reports healthy as soon as they are applied: the next tier never
-	// waits for an object to become ready.
+	// the next tier waits until kstatus reads them ready (auxTier).
 	crateDep := ""
 	if len(parsed.Auxiliary) > 0 {
 		crateDep = parsed.Name + "-aux"
-		comps = append(comps, objectsTier(crateDep, toObjects(parsed.Auxiliary, definitionNamespace), ""))
+		comps = append(comps, auxTier(crateDep, toObjects(parsed.Auxiliary, definitionNamespace), "", parsed.KStatus))
 	}
 
 	for _, apiVersion := range enabledLines(parsed) {
@@ -264,7 +263,7 @@ func RenderApplication(parsed *crate.Crate, definitionNamespace string, place *v
 		dep := crateDep
 		if len(line.Auxiliary) > 0 {
 			tier := fmt.Sprintf("%s-%s-aux", parsed.Name, apiVersion)
-			comps = append(comps, objectsTier(tier, toObjects(line.Auxiliary, definitionNamespace), dep))
+			comps = append(comps, auxTier(tier, toObjects(line.Auxiliary, definitionNamespace), dep, line.KStatus))
 			dep = tier
 		}
 
@@ -459,7 +458,7 @@ func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Pl
 			return nil, fmt.Errorf("render crate: %w", err)
 		}
 		for _, g := range groups {
-			comps = append(comps, objectsTier(g.Name, toObjects(g.Objects, namespace), ""))
+			comps = append(comps, auxTier(g.Name, toObjects(g.Objects, namespace), "", parsed.KStatus))
 			refs = append(refs, placement.Component{Name: g.Name, Class: g.Class})
 			if g.Class == oam.PlacementHub {
 				crateHub = g.Name
@@ -483,7 +482,7 @@ func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Pl
 					dep = crateHub
 					lineHub = g.Name
 				}
-				comps = append(comps, objectsTier(g.Name, toObjects(g.Objects, namespace), dep))
+				comps = append(comps, auxTier(g.Name, toObjects(g.Objects, namespace), dep, line.KStatus))
 				refs = append(refs, placement.Component{Name: g.Name, Class: g.Class})
 			}
 		}
@@ -603,10 +602,46 @@ func toObjects(aux []map[string]interface{}, namespace string) []interface{} {
 	return out
 }
 
+// auxTier is an auxiliary tier: an objectsTier whose dependents wait until
+// kstatus reads its objects ready, unless the scope's kstatus block turns
+// that off. The objects the scope marks +kstatus=exclude are not checked.
+// This is KEP-2.13's auxiliary readiness gate: a line's definitions install
+// once what backs them is ready, not merely accepted.
+func auxTier(name string, objects []interface{}, dependsOn string, ks crate.TierKStatus) map[string]interface{} {
+	c := objectsTier(name, objects, dependsOn)
+	if ks.Disabled {
+		return c
+	}
+	block := map[string]interface{}{"enabled": true}
+	if ks.Strict {
+		block["strict"] = true
+	}
+	var exclude []interface{}
+	for _, ref := range ks.Exclude {
+		if holds(objects, ref) {
+			exclude = append(exclude, map[string]interface{}{"group": ref.Group, "kind": ref.Kind, "name": ref.Name})
+		}
+	}
+	if len(exclude) > 0 {
+		block["exclude"] = exclude
+	}
+	c["properties"].(map[string]interface{})["kstatus"] = block
+	return c
+}
+
+// holds reports whether objects include the one ref names.
+func holds(objects []interface{}, ref crate.ObjectRef) bool {
+	for _, o := range objects {
+		if obj, ok := o.(map[string]interface{}); ok && crate.RefOf(obj) == ref {
+			return true
+		}
+	}
+	return false
+}
+
 // objectsTier wraps objects in a k8s-objects component, healthy once applied.
-// Every tier the renderer emits is one of these, so a tier's dependents wait
-// only for its objects to be accepted by the API server, never for them to
-// report ready.
+// A definitions tier is one of these as it stands; an auxiliary tier adds a
+// kstatus check (auxTier).
 func objectsTier(name string, objects []interface{}, dependsOn string) map[string]interface{} {
 	c := map[string]interface{}{
 		"name":       name,

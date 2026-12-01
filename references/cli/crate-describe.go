@@ -47,7 +47,7 @@ func NewCrateDescribeCommand(c common.Args, ioStreams cmdutil.IOStreams) *cobra.
 	cmd := &cobra.Command{
 		Use:   "describe <crate | dir>",
 		Short: "Show a crate's lines and definitions.",
-		Long:  "Show an installed crate's version, registry, lines and the definitions each line installed, by the crate/v<N>/name an Application uses, with their lifecycle. Given a crate directory, show what it declares instead: each line's state, module and requirements, and its definitions.",
+		Long:  "Show an installed crate's version, registry, lines and the definitions each line installed, by the <crate>/<line>/<name> an Application uses, with their lifecycle. Given a crate directory, show what it declares instead: each line's state, module and requirements, and its definitions.",
 		Example: `  Describe an installed crate:
 	vela crate describe s3
 

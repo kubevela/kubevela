@@ -47,19 +47,19 @@ func TestParsePoliciesResolvesOverrideTypesAsApplicationsDo(t *testing.T) {
 		},
 		"stored component name": {
 			props: `{"components":[{"type":"kit-v1-box"}]}`,
-			want:  `type "kit-v1-box" resolves to crate-backed definition "kit-v1-box" (spec.crate="kit"); use {crate}/{apiVersion}/{name} (Form 3)`,
+			want:  `type "kit-v1-box" resolves to crate-backed definition "kit-v1-box" (spec.crate="kit"); write <crate>/<line>/<name>`,
 		},
 		"bare component name": {
 			props: `{"components":[{"type":"box"}]}`,
-			want:  `no definition named "box"; crate-backed definitions of that name: kit/v1/box; use {crate}/{apiVersion}/{name} (Form 3)`,
+			want:  `no definition named "box"; crate-backed definitions of that name: kit/v1/box; write <crate>/<line>/<name>`,
 		},
 		"stored trait name": {
 			props: `{"components":[{"traits":[{"type":"kit-v1-tag"}]}]}`,
-			want:  `type "kit-v1-tag" resolves to crate-backed definition "kit-v1-tag" (spec.crate="kit"); use {crate}/{apiVersion}/{name} (Form 3)`,
+			want:  `type "kit-v1-tag" resolves to crate-backed definition "kit-v1-tag" (spec.crate="kit"); write <crate>/<line>/<name>`,
 		},
 		"bare trait name": {
 			props: `{"components":[{"traits":[{"type":"tag"}]}]}`,
-			want:  `no definition named "tag"; crate-backed definitions of that name: kit/v1/tag; use {crate}/{apiVersion}/{name} (Form 3)`,
+			want:  `no definition named "tag"; crate-backed definitions of that name: kit/v1/tag; write <crate>/<line>/<name>`,
 		},
 	}
 	for name, tc := range cases {

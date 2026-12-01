@@ -55,6 +55,7 @@ import (
 	wfTypes "github.com/kubevela/workflow/pkg/types"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/condition"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	velatypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -3196,7 +3197,7 @@ var _ = Describe("Test Application Controller", func() {
 				},
 			},
 		}))
-		Expect(checkApp.Status.Conditions[len(checkApp.Status.Conditions)-1].Type).Should(BeEquivalentTo("Render"))
+		Expect(checkApp.Status.GetCondition(condition.TypeReady).Status).Should(Equal(corev1.ConditionFalse))
 
 		checkApp.Spec.Components[0] = common.ApplicationComponent{
 			Name:       "myweb-1",

@@ -682,7 +682,7 @@ flowchart LR
    - `v{N}/auxiliary/` applies once the crate tier has (e.g. Crossplane Composition)
    - the line's definitions apply once its auxiliary tier has (go-live gate)
 
-Each auxiliary tier counts as done once the API server has accepted its objects, not once they report Ready: a `k8s-objects` component is healthy when applied. That is enough for the ordering guarantees below, which are about one object existing before another is applied.
+Each auxiliary tier counts as done once kstatus reads its objects ready ([KEP-2.30](../2.30-kstatus-health/README.md)), not merely once the API server has accepted them. A `kstatus` block in `_crate.cue` or `v{N}/_version.cue` (`enabled`, `strict`) tunes its scope's tier, and a `+kstatus=exclude` comment leaves one object out. The definitions tier is healthy once applied. The ordering guarantees below hold either way, since they are about one object existing before another is applied; readiness adds that a line's definitions wait for what backs them to work.
 
 - **Infrastructure-before-logic**: Crossplane Compositions and XRDs are never applied before the Crossplane CRDs exist. Applying them before the operator is running fails immediately; the addon Application's health gate prevents that.
 - **Schema-before-implementation**: Crossplane XRDs (crate-level) are always applied before any Composition (API-line-level) referencing them.

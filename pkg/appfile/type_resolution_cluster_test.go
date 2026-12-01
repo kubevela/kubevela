@@ -136,13 +136,13 @@ func (f faultyReader) List(ctx context.Context, list client.ObjectList, opts ...
 func TestParseTypeRef_Form3InvalidAPIVersion(t *testing.T) {
 	_, _, _, _, err := parseTypeRef("s3/latest/bucket")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `"latest" is not a valid API version`)
+	assert.Contains(t, err.Error(), `"latest" is not a line`)
 }
 
 func TestResolveCrateTypeRejectsAnUnparsableReference(t *testing.T) {
 	_, err := ResolveCrateType(appCtx(), resolutionClient(t), "a/b/c/d", types.TypeComponentDefinition)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "3 segments")
+	assert.Contains(t, err.Error(), "<crate>/<line>/<name>")
 }
 
 func TestResolveCrateTypeForm3(t *testing.T) {
@@ -203,9 +203,8 @@ func TestResolveCrateTypeRejectsTwoSegmentReferencesEverywhere(t *testing.T) {
 		t.Run(string(capType), func(t *testing.T) {
 			_, err := ResolveCrateType(appCtx(), resolutionClient(t), "v1/bucket", capType)
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "two-segment references are not supported")
-			assert.Contains(t, err.Error(), "Form 1")
-			assert.Contains(t, err.Error(), "Form 3")
+			assert.Contains(t, err.Error(), "has two segments; write a definition name, or <crate>/<line>/<name>")
+			assert.NotContains(t, err.Error(), "Form")
 		})
 	}
 }
@@ -231,7 +230,7 @@ func TestResolveCrateTypeForm1(t *testing.T) {
 		_, err := ResolveCrateType(appCtx(), resolutionClient(t, crateBacked), "bucket", capType)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `crate-backed definition`)
-		assert.Contains(t, err.Error(), `use {crate}/{apiVersion}/{name} (Form 3)`)
+		assert.Contains(t, err.Error(), `write <crate>/<line>/<name>`)
 	})
 
 	t.Run("a crate-backed definition of that short name is named in the error, not resolved", func(t *testing.T) {
@@ -239,7 +238,7 @@ func TestResolveCrateTypeForm1(t *testing.T) {
 		_, err := ResolveCrateType(appCtx(), cli, "bucket", capType)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `no definition named "bucket"; crate-backed definitions of that name: s3/v1/bucket`)
-		assert.Contains(t, err.Error(), "use {crate}/{apiVersion}/{name} (Form 3)")
+		assert.Contains(t, err.Error(), "write <crate>/<line>/<name>")
 	})
 
 	t.Run("every crate offering the short name is listed", func(t *testing.T) {
@@ -319,7 +318,7 @@ func TestResolveCrateTypeCoversEveryDefinitionKind(t *testing.T) {
 
 			_, err = ResolveCrateType(appCtx(), cli, "v1/thing", capType)
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "two-segment references are not supported")
+			assert.Contains(t, err.Error(), "has two segments; write a definition name, or <crate>/<line>/<name>")
 		})
 	}
 }

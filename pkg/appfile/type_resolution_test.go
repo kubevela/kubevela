@@ -47,13 +47,17 @@ func TestParseTypeRef_Form3(t *testing.T) {
 func TestParseTypeRef_InvalidTwoSegment(t *testing.T) {
 	_, _, _, _, err := parseTypeRef("s3/bucket")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "two-segment references are not supported")
+	assert.EqualError(t, err, `type "s3/bucket" has two segments; write a definition name, or <crate>/<line>/<name>`)
 }
 
 func TestParseTypeRef_TooManySegments(t *testing.T) {
 	_, _, _, _, err := parseTypeRef("a/b/c/d")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "3 segments")
+	assert.EqualError(t, err, `type "a/b/c/d" has 4 segments; write a definition name, or <crate>/<line>/<name>`)
+}
+
+func TestParseTypeRef_NotALine(t *testing.T) {
+	_, _, _, _, err := parseTypeRef("s3/latest/bucket")
+	assert.EqualError(t, err, `type "s3/latest/bucket": "latest" is not a line; a line is v<N>, v<N>alpha<N> or v<N>beta<N>, as v1, v1alpha1, v2beta2`)
 }
 
 func TestParseTypeRef_Empty(t *testing.T) {
@@ -85,7 +89,7 @@ func TestParseTypeRef_InvalidAPIVersion_Dot(t *testing.T) {
 	for _, tc := range []string{"s3/v1.2/bucket", "s3/v1.0/widget", "s3/latest/bucket"} {
 		_, _, _, _, err := parseTypeRef(tc)
 		require.Errorf(t, err, "expected error for %q", tc)
-		assert.Contains(t, err.Error(), "is not a valid API version", "input: %q", tc)
+		assert.Contains(t, err.Error(), "is not a line", "input: %q", tc)
 	}
 }
 
@@ -94,7 +98,7 @@ func TestParseTypeRef_InvalidAPIVersion_Dot(t *testing.T) {
 func TestParseTypeRef_SlashSeparatedOnly(t *testing.T) {
 	_, _, _, _, err := parseTypeRef("s3/v1-bucket")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "two-segment references are not supported")
+	assert.Contains(t, err.Error(), "has two segments; write a definition name, or <crate>/<line>/<name>")
 }
 
 func TestParseTypeRef_HyphenOnlyName_IsForm1(t *testing.T) {

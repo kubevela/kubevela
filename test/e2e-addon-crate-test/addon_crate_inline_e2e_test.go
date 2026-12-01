@@ -404,7 +404,7 @@ var _ = Describe("Addons that bundle crates inline", func() {
 					ContainSubstring(`no definition named "`+typeName+`"; crate-backed definitions of that name: `),
 					ContainSubstring(scope.Text("gadget-kit-inline/v1/labeler")),
 					ContainSubstring(scope.Text("widget-kit-inline/v1/labeler")),
-					ContainSubstring("use {crate}/{apiVersion}/{name} (Form 3)"),
+					ContainSubstring("write <crate>/<line>/<name>"),
 				), name)
 			}
 			for name := range results {
@@ -487,10 +487,10 @@ var _ = Describe("Addons that bundle crates inline", func() {
 			want := map[string]string{
 				"reject-form1-ambiguous-inline":           scope.Text(`no definition named "widget"; crate-backed definitions of that name: `),
 				"reject-disabled-line-inline":             scope.Text("no definition widget-kit-inline/v1beta1/widget:"),
-				"reject-two-segment-disabled-line-inline": `two-segment references are not supported`,
-				"reject-bad-api-version-inline":           `"1" is not a valid API version`,
-				"reject-too-many-segments-inline":         "expected either 1 segment (name, Form 1) or 3 segments (crate/v<N>/name, Form 3)",
-				"reject-installed-name-inline":            "use {crate}/{apiVersion}/{name} (Form 3)",
+				"reject-two-segment-disabled-line-inline": `has two segments; write a definition name, or <crate>/<line>/<name>`,
+				"reject-bad-api-version-inline":           `"1" is not a line`,
+				"reject-too-many-segments-inline":         "write a definition name, or <crate>/<line>/<name>",
+				"reject-installed-name-inline":            "write <crate>/<line>/<name>",
 			}
 			Expect(results).Should(HaveLen(len(want)))
 			for name, fragment := range want {

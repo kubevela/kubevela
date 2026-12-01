@@ -76,5 +76,5 @@ func TestGetCapabilityByNameResolvesACrateReference(t *testing.T) {
 
 	_, err = GetCapabilityByName(context.Background(), c, "web", "default")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `no definition named "web"; crate-backed definitions of that name: kit/v1/web; use {crate}/{apiVersion}/{name} (Form 3)`)
+	assert.Contains(t, err.Error(), `no definition named "web"; crate-backed definitions of that name: kit/v1/web; write <crate>/<line>/<name>`)
 }

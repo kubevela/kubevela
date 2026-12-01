@@ -21,9 +21,12 @@ import (
 	"strings"
 
 	"cuelang.org/go/cue/ast"
+	"cuelang.org/go/cue/cuecontext"
 	"cuelang.org/go/cue/format"
 	"cuelang.org/go/cue/parser"
 	"cuelang.org/go/cue/token"
+	"github.com/kubevela/workflow/pkg/cue/model/value"
+	"github.com/pkg/errors"
 )
 
 // InheritField is the directive a snippet uses to take a concern over from the
@@ -123,7 +126,11 @@ func superMessage(message string) string {
 // that states `isHealth` adds to it: both must hold. One that declares
 // `$inherit: false` decides alone, and may still read `$super.isHealth` to build
 // on what its parent concluded.
-func checkHealthChain(templateContext map[string]interface{}, snippets []Snippets, parameter interface{}) (bool, error) {
+//
+// verdicts are the levels' kstatus checks, in the chain's order. A level whose
+// check is enabled is healthy only if that check passes too, and needs no
+// isHealth of its own.
+func checkHealthChain(templateContext map[string]interface{}, snippets []Snippets, parameter interface{}, verdicts ...*kstatusVerdict) (bool, error) {
 	healthy := true
 	seen := false
 
@@ -149,7 +156,11 @@ func checkHealthChain(templateContext map[string]interface{}, snippets []Snippet
 			own = withSuper(own, superHealth(healthy))
 		}
 
-		got, err := checkHealthWith(runtimeContextBuff, own)
+		var verdict *kstatusVerdict
+		if i < len(verdicts) {
+			verdict = verdicts[i]
+		}
+		got, err := levelHealth(runtimeContextBuff, own, verdict)
 		if err != nil {
 			return false, err
 		}
@@ -164,6 +175,24 @@ func checkHealthChain(templateContext map[string]interface{}, snippets []Snippet
 		seen = true
 	}
 	return healthy, nil
+}
+
+// levelHealth is one level's verdict: its isHealth AND its kstatus check, when
+// it has one. A level with a kstatus check and no isHealth is judged by kstatus
+// alone; a level with neither fails, as a policy without isHealth always has.
+func levelHealth(runtimeContextBuff, policy string, verdict *kstatusVerdict) (bool, error) {
+	if verdict == nil {
+		return checkHealthWith(runtimeContextBuff, policy)
+	}
+	val := cuecontext.New().CompileString(policy + "\n" + runtimeContextBuff)
+	if val.Err() != nil {
+		return false, errors.WithMessage(val.Err(), "compile health template")
+	}
+	if !val.LookupPath(value.FieldPath(IsHealthPolicy)).Exists() {
+		return verdict.healthy, nil
+	}
+	healthy, err := isHealthOf(val)
+	return healthy && verdict.healthy, err
 }
 
 // statusMessageChain evaluates a chain's custom status.

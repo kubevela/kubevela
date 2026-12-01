@@ -88,7 +88,7 @@ func TestWorkloadTypeLabelForCrateReferences(t *testing.T) {
 func TestLoadTemplateRejectsAnUnparsableType(t *testing.T) {
 	_, err := LoadTemplate(context.Background(), resolutionClient(t), "a/b/c/d", types.TypeComponentDefinition, nil)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "3 segments")
+	assert.Contains(t, err.Error(), "<crate>/<line>/<name>")
 }
 
 // crateRevision is an application revision that snapshotted one legacy
@@ -140,13 +140,13 @@ func TestResolveRevisionCapabilityName(t *testing.T) {
 		{"legacy name as is", "legacy", types.TypeComponentDefinition, "legacy", ""},
 		{"Form 3 derives the snapshotted name", "s3/v1/bucket", types.TypeComponentDefinition, "s3-v1-bucket", ""},
 		{"Form 3 not snapshotted is left for the caller", "nope/v1/bucket", types.TypeComponentDefinition, "nope/v1/bucket", ""},
-		{"two-segment reference is rejected", "v1/widget", types.TypeComponentDefinition, "", "two-segment references are not supported"},
-		{"two-segment reference is rejected for every kind", "v1/thing", types.TypeWorkload, "", "two-segment references are not supported"},
+		{"two-segment reference is rejected", "v1/widget", types.TypeComponentDefinition, "", "has two segments; write a definition name, or <crate>/<line>/<name>"},
+		{"two-segment reference is rejected for every kind", "v1/thing", types.TypeWorkload, "", "has two segments; write a definition name, or <crate>/<line>/<name>"},
 		{"Form 1 source exists", "kit-v1-src", types.TypeSource, "kit-v1-src", ""},
 		{"unknown kind has no snapshot to search", "scope/v1/src", types.CapType("scope"), "scope/v1/src", ""},
-		{"unparsable", "a/b/c/d", types.TypeComponentDefinition, "", "3 segments"},
-		{"an empty crate is refused", "/v1/bucket", types.TypeComponentDefinition, "", `invalid type reference "/v1/bucket": the crate and name segments must not be empty; expected crate/v<N>/name (Form 3)`},
-		{"an empty name is refused", "s3/v1/", types.TypeTrait, "", "the crate and name segments must not be empty"},
+		{"unparsable", "a/b/c/d", types.TypeComponentDefinition, "", "<crate>/<line>/<name>"},
+		{"an empty crate is refused", "/v1/bucket", types.TypeComponentDefinition, "", `type "/v1/bucket": the crate and name must not be empty; write <crate>/<line>/<name>`},
+		{"an empty name is refused", "s3/v1/", types.TypeTrait, "", "the crate and name must not be empty"},
 		{"revisioned component found as a workload", "wl-v1-thing@v2", types.TypeComponentDefinition, "wl-v1-thing", ""},
 		{"revisioned workload", "wl-v1-thing@v1", types.TypeWorkload, "wl-v1-thing", ""},
 		{"revisioned name not snapshotted is parsed as written", "ghost@v1", types.TypeTrait, "ghost@v1", ""},

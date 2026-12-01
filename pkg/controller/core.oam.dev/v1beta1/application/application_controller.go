@@ -217,7 +217,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	if len(retired) > 0 {
 		err := fmt.Errorf("uses retired definitions: %s; it is not reconciled until they are removed, and what it deployed keeps running", strings.Join(retired, ", "))
 		r.Recorder.Event(app, event.Warning("DefinitionRetired", err))
-		return r.endWithNegativeCondition(logCtx, app, condition.ErrorCondition("DefinitionRetired", err), common.ApplicationUnhealthy)
+		cond := condition.ErrorCondition("DefinitionRetired", err)
+		cond.Reason = "DefinitionRetired"
+		return r.endWithNegativeCondition(logCtx, app, cond, common.ApplicationUnhealthy)
 	}
 
 	// Apply Application-scoped policy transforms
@@ -458,12 +460,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		return r.endWithNegativeCondition(logCtx, app, condition.ReconcileError(err), phase)
 	}
 	logDebug(logCtx, "Successfully garbage collect")
-	app.Status.SetConditions(condition.Condition{
-		Type:               condition.ConditionType(common.ReadyCondition.String()),
-		Status:             corev1.ConditionTrue,
-		LastTransitionTime: metav1.Now(),
-		Reason:             condition.ReasonReconcileSuccess,
-	})
 	r.Recorder.Event(app, event.Normal(velatypes.ReasonDeployed, velatypes.MessageDeployed))
 	// Use Update instead of Patch when components were removed to properly clear status arrays
 	result, gcErr := r.gcResourceTrackers(logCtx, handler, phase, true, componentsRemoved)
@@ -812,6 +808,9 @@ func (r *Reconciler) gcResourceTrackers(logCtx monitorContext.Context, handler *
 	if isUpdate {
 		statusUpdater = r.updateStatus
 	}
+	// Every reconcile that settles on a phase writes it here, so this is where
+	// Ready follows the phase. A deletion still in progress overrides it below.
+	handler.app.Status.SetConditions(readyCondition(&handler.app.Status, phase))
 
 	options := []resourcekeeper.GCOption{
 		resourcekeeper.RevisionLimitGCOption(r.appRevisionLimit),
@@ -955,19 +954,76 @@ func (r *Reconciler) handleFinalizers(ctx monitorContext.Context, app *v1beta1.A
 }
 
 func (r *Reconciler) endWithNegativeCondition(ctx context.Context, app *v1beta1.Application, cond condition.Condition, phase common.ApplicationPhase) (ctrl.Result, error) {
-	// Flip the rollup Ready condition alongside the failing sub-condition so health checkers
-	// polling Ready see the failure instead of the last successful reconcile (#7164).
+	// Ready flips False alongside the failing sub-condition, with its reason and
+	// message, so health checkers polling Ready see why (#7164).
+	reason := cond.Reason
+	if reason == "" {
+		reason = condition.ReasonReconcileError
+	}
 	app.SetConditions(cond, condition.Condition{
 		Type:               condition.ConditionType(common.ReadyCondition.String()),
 		Status:             corev1.ConditionFalse,
 		LastTransitionTime: metav1.Now(),
-		Reason:             condition.ReasonReconcileError,
+		Reason:             reason,
 		Message:            cond.Message,
 	})
 	if err := r.patchStatus(ctx, app, phase); err != nil {
 		return r.result(errors.WithMessage(err, "cannot update application status")).ret()
 	}
 	return r.result(fmt.Errorf("object level reconcile error, type: %q, msg: %q", string(cond.Type), cond.Message)).ret()
+}
+
+// readyCondition is the Application's Ready condition for a reconcile that
+// settles on phase: True only when it is running and every component is
+// healthy, so readers that go by Ready (kstatus, Flux, kubectl wait) see the
+// Application's health. Otherwise False, with the phase as the reason and the
+// first unhealthy component as the message.
+func readyCondition(status *common.AppStatus, phase common.ApplicationPhase) condition.Condition {
+	cond := condition.Condition{
+		Type:               condition.TypeReady,
+		Status:             corev1.ConditionFalse,
+		LastTransitionTime: metav1.Now(),
+		Reason:             condition.ConditionReason(phaseReason(phase)),
+	}
+	for _, svc := range status.Services {
+		if svc.Healthy {
+			continue
+		}
+		msg := svc.Message
+		if msg == "" {
+			msg = "not healthy"
+		}
+		cond.Message = svc.Name + ": " + msg
+		return cond
+	}
+	if phase == common.ApplicationRunning {
+		cond.Status = corev1.ConditionTrue
+		cond.Reason = condition.ReasonReconcileSuccess
+	}
+	return cond
+}
+
+// phaseReason is a phase written as a condition reason: runningWorkflow
+// becomes RunningWorkflow.
+func phaseReason(phase common.ApplicationPhase) string {
+	p := string(phase)
+	if p == "" {
+		return p
+	}
+	return strings.ToUpper(p[:1]) + p[1:]
+}
+
+// syncReadyCondition gives a status write the Ready of its phase when it has
+// none yet, or still has a Ready=True from a running phase it has left. A
+// write between reconciles (the revision bookkeeping while rendering) then
+// never pairs a caught-up observedGeneration with a stale Ready. A Ready=False
+// stands: the step that set it (a reconcile error, a deletion in progress)
+// knows why.
+func syncReadyCondition(status *common.AppStatus, phase common.ApplicationPhase) {
+	cur := status.GetCondition(condition.TypeReady)
+	if cur.Status == corev1.ConditionUnknown || (cur.Status == corev1.ConditionTrue && phase != common.ApplicationRunning) {
+		status.SetConditions(readyCondition(status, phase))
+	}
 }
 
 // Application status can be updated by two methods: patch and update.
@@ -992,6 +1048,7 @@ func (r *Reconciler) writeStatusByMethod(ctx context.Context, method method, app
 	// pre-check if the status is changed
 	app.Status.Phase = phase
 	updateObservedGeneration(app)
+	syncReadyCondition(&app.Status, phase)
 	if oldApp, ok := originalAppFrom(ctx); ok && oldApp != nil {
 		keepConditionTransitionTimes(&app.Status.ConditionedStatus, oldApp.Status.ConditionedStatus)
 		if equality.Semantic.DeepEqual(oldApp.Status, app.Status) {

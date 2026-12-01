@@ -68,6 +68,7 @@ func TestCrateInitScaffoldsExpectedFiles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(readme), "s3", "the crate name is substituted into the README")
 	assert.Contains(t, string(readme), "auxiliary/", "the README explains the auxiliary folders")
+	assert.Contains(t, string(readme), "+kstatus=exclude", "the README explains how a tier waits for its objects")
 }
 
 // TestCrateInitNonEmptyDirFails refuses to write into an existing non-empty

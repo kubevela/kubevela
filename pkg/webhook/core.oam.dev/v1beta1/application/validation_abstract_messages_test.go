@@ -32,6 +32,6 @@ func TestABareNameForACrateBackedDefinitionIsRefusedPlainly(t *testing.T) {
 	require.Len(t, errs, 1)
 	require.Equal(t,
 		`spec.components[0].type: Invalid value: "issuer": no definition named "issuer"; `+
-			`crate-backed definitions of that name: cert-manager/v1/issuer; use {crate}/{apiVersion}/{name} (Form 3)`,
+			`crate-backed definitions of that name: cert-manager/v1/issuer; write <crate>/<line>/<name>`,
 		errs[0].Error())
 }

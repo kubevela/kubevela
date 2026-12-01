@@ -88,11 +88,17 @@ func ParseCrate(fsys fs.FS) (*Crate, error) {
 		return nil, fmt.Errorf("parse crate: %w", err)
 	}
 
+	tierKStatus, err := readTierKStatus(fsys, "_crate.cue")
+	if err != nil {
+		return nil, fmt.Errorf("parse crate: %w", err)
+	}
+
 	var warnings []string
-	auxiliary, err := readAuxiliaryDir(fsys, "auxiliary", &warnings)
+	auxiliary, excluded, err := readAuxiliaryDir(fsys, "auxiliary", &warnings)
 	if err != nil {
 		return nil, fmt.Errorf("parse crate: read auxiliary: %w", err)
 	}
+	tierKStatus.Exclude = excluded
 
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
@@ -132,7 +138,7 @@ func ParseCrate(fsys fs.FS) (*Crate, error) {
 	}
 
 	return &Crate{
-		Name: name, Version: version, Type: typ, DefKit: defkit, Placement: place, Warnings: warnings, Auxiliary: auxiliary, Lines: lines,
+		Name: name, Version: version, Type: typ, DefKit: defkit, Placement: place, Warnings: warnings, Auxiliary: auxiliary, KStatus: tierKStatus, Lines: lines,
 		Parameters: params, Condition: crateCond, Disabled: !crateEnabled, Requirements: reqs,
 	}, nil
 }
@@ -173,10 +179,16 @@ func parseLine(fsys fs.FS, dir string, scope condition.Scope, warnings *[]string
 		return nil, err
 	}
 
-	auxiliary, err := readAuxiliaryDir(fsys, path.Join(dir, "auxiliary"), warnings)
+	tierKStatus, err := readTierKStatus(fsys, versionPath)
+	if err != nil {
+		return nil, err
+	}
+
+	auxiliary, excluded, err := readAuxiliaryDir(fsys, path.Join(dir, "auxiliary"), warnings)
 	if err != nil {
 		return nil, fmt.Errorf("read auxiliary: %w", err)
 	}
+	tierKStatus.Exclude = excluded
 
 	source, err := readSource(fsys, versionPath)
 	if err != nil {
@@ -212,7 +224,7 @@ func parseLine(fsys fs.FS, dir string, scope condition.Scope, warnings *[]string
 		defs = append(defs, rendered)
 	}
 
-	line := &Line{APIVersion: apiVersion, Enabled: enabled, Condition: cond, Placement: place, Requirements: reqs, Auxiliary: auxiliary, Definitions: defs, Source: source}
+	line := &Line{APIVersion: apiVersion, Enabled: enabled, Condition: cond, Placement: place, Requirements: reqs, Auxiliary: auxiliary, KStatus: tierKStatus, Definitions: defs, Source: source}
 	if goPackage {
 		line.GoPackage = dir
 	}
@@ -324,36 +336,38 @@ func renderDefinition(name string, data []byte) (map[string]interface{}, error) 
 // and line defaults. An annotation already on the object wins, and a
 // runtime annotation there is a warning. hub/ is not recursed. Any other
 // subdirectory is skipped with a warning. A missing dir is not an error:
-// it means "no auxiliary objects".
-func readAuxiliaryDir(fsys fs.FS, dir string, warnings *[]string) ([]map[string]interface{}, error) {
-	objects, err := readAuxiliaryFiles(fsys, dir, false, warnings)
+// it means "no auxiliary objects". The objects marked +kstatus=exclude are
+// returned beside them.
+func readAuxiliaryDir(fsys fs.FS, dir string, warnings *[]string) ([]map[string]interface{}, []ObjectRef, error) {
+	objects, excluded, err := readAuxiliaryFiles(fsys, dir, false, warnings)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := warnOtherAuxiliaryDirs(fsys, dir, warnings); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	hubDir := path.Join(dir, "hub")
 	if err := warnNestedHubDirs(fsys, hubDir, warnings); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	hubObjects, err := readAuxiliaryFiles(fsys, hubDir, true, warnings)
+	hubObjects, hubExcluded, err := readAuxiliaryFiles(fsys, hubDir, true, warnings)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return append(objects, hubObjects...), nil
+	return append(objects, hubObjects...), append(excluded, hubExcluded...), nil
 }
 
 // readAuxiliaryFiles reads the files directly in dir, in filename order.
 // Subdirectories are skipped. A missing dir returns no objects. When hubFolder
-// is set, an object with no placement annotation is stamped hub.
-func readAuxiliaryFiles(fsys fs.FS, dir string, hubFolder bool, warnings *[]string) ([]map[string]interface{}, error) {
+// is set, an object with no placement annotation is stamped hub. The objects
+// marked +kstatus=exclude are returned beside them.
+func readAuxiliaryFiles(fsys fs.FS, dir string, hubFolder bool, warnings *[]string) ([]map[string]interface{}, []ObjectRef, error) {
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, err
+		return nil, nil, err
 	}
 
 	names := make([]string, 0, len(entries))
@@ -365,30 +379,36 @@ func readAuxiliaryFiles(fsys fs.FS, dir string, hubFolder bool, warnings *[]stri
 	sort.Strings(names)
 
 	var objects []map[string]interface{}
+	var excluded []ObjectRef
 	for _, name := range names {
 		p := path.Join(dir, name)
 		data, err := fs.ReadFile(fsys, p)
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", p, err)
+			return nil, nil, fmt.Errorf("read %s: %w", p, err)
 		}
 		decoded, err := decodeAuxiliaryFile(name, data)
 		if err != nil {
-			return nil, fmt.Errorf("decode %s: %w", p, err)
+			return nil, nil, fmt.Errorf("decode %s: %w", p, err)
 		}
+		marked, err := markedObjects(name, data, decoded)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", p, err)
+		}
+		excluded = append(excluded, marked...)
 		for _, obj := range decoded {
 			if err := checkObjectPlacement(obj, p); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if !hubFolder {
 				continue
 			}
 			if err := applyHubFolder(obj, p, warnings); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		objects = append(objects, decoded...)
 	}
-	return objects, nil
+	return objects, excluded, nil
 }
 
 // warnOtherAuxiliaryDirs records subdirectories other than hub/. Those files

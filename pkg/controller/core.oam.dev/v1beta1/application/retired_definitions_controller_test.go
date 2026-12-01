@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/condition"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/testutil"
@@ -123,6 +124,10 @@ parameter: value: string`}}}}
 		cond := app.Status.GetCondition("DefinitionRetired")
 		Expect(cond.Status).Should(Equal(corev1.ConditionFalse))
 		Expect(cond.Message).Should(ContainSubstring("uses retired definitions: trait retired-scaler"))
+		Expect(string(cond.Reason)).Should(Equal("DefinitionRetired"))
+		ready := app.Status.GetCondition(condition.TypeReady)
+		Expect(ready.Status).Should(Equal(corev1.ConditionFalse))
+		Expect(string(ready.Reason)).Should(Equal("DefinitionRetired"), "Ready carries the reason of the condition that stopped it")
 
 		cm := &corev1.ConfigMap{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: "web"}, cm)).Should(Succeed())
