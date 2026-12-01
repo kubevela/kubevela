@@ -790,6 +790,9 @@ var _ = Describe("CUEGenerator", func() {
 				{"apps/v1", "DaemonSet", "daemonsets.apps"},
 				{"batch/v1", "Job", "jobs.batch"},
 				{"batch/v1", "CronJob", "cronjobs.batch"},
+				{"v1", "Service", "services"},
+				{"networking.k8s.io/v1", "Ingress", "ingresses.networking.k8s.io"},
+				{"example.io/v1", "Policy", "policies.example.io"},
 			}
 
 			for _, tc := range testCases {

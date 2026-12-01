@@ -17,6 +17,7 @@ limitations under the License.
 package defkit_test
 
 import (
+	"fmt"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -905,6 +906,25 @@ var _ = Describe("ComponentDefinition", func() {
 			cue := comp.ToCue()
 			Expect(cue).To(ContainSubstring(`type: "deployments.apps"`))
 		})
+
+		// The type is the workload's group resource, as admission derives it
+		// from the definition: no group for the core API, plural as Kubernetes
+		// guesses it.
+		DescribeTable("names the workload type as its group resource",
+			func(apiVersion, kind, want string) {
+				cue := defkit.NewComponent("test").
+					Workload(apiVersion, kind).
+					Template(func(tpl *defkit.Template) {
+						tpl.Output(defkit.NewResource(apiVersion, kind).Set("metadata.name", defkit.Lit("test")))
+					}).ToCue()
+				Expect(cue).To(ContainSubstring(fmt.Sprintf("type: %q", want)))
+			},
+			Entry("core group", "v1", "ConfigMap", "configmaps"),
+			Entry("core group, plural of a kind ending in s", "v1", "Service", "services"),
+			Entry("named group", "networking.k8s.io/v1", "Ingress", "ingresses.networking.k8s.io"),
+			Entry("named group, kind ending in y", "example.com/v1", "Policy", "policies.example.com"),
+			Entry("apps", "apps/v1", "Deployment", "deployments.apps"),
+		)
 	})
 
 	Context("Validators on Component", func() {
