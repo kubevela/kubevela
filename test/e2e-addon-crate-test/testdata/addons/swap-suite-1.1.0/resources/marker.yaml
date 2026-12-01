@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: swap-suite-marker
+  namespace: vela-system
+data:
+  version: "1.1.0"

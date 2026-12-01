@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -54,16 +55,22 @@ type InstalledReader func(ctx context.Context, crateName string) ([]Installed, e
 // longer has installs as the cluster holds it, a line whole while any of its
 // definitions is used, with the auxiliary objects it was installed with. by is the <crate>@<version> marked where no earlier
 // version deprecated it. What no Application uses is left out, so the crate
-// Application collects it.
+// Application collects it. A definition an enabled line's definition of the
+// same kind replaces is never kept, even in a line kept whole: its
+// Applications resolve to the replacing one.
 func KeepInstalled(decided *Crate, installed []Installed, by string) *Crate {
 	c := *decided
 	c.Lines = make(map[string]Line, len(decided.Lines))
 	for k, v := range decided.Lines {
 		c.Lines[k] = v
 	}
+	replaced := replacedBy(decided)
 	byLine := map[string][]Installed{}
 	auxiliary := map[string][]Installed{}
 	for _, i := range installed {
+		if i.Member != "" && replaced.covers(i.Object, naming.Reference(decided.Name, i.Line, i.Member)) {
+			continue
+		}
 		switch {
 		case i.Line == "":
 		case i.Auxiliary:
@@ -86,7 +93,7 @@ func KeepInstalled(decided *Crate, installed []Installed, by string) *Crate {
 		case !line.Enabled:
 			if anyUsed(defs) {
 				line.Enabled = true
-				line.Definitions = markedLine(line.Definitions, lineDeprecatedBy(defs, by))
+				line.Definitions = markedLine(replaced.without(decided.Name, v, line.Definitions), lineDeprecatedBy(defs, by))
 				line.Definitions = append(line.Definitions, keptObjects(droppedUsed(line, defs), by)...)
 				c.Lines[v] = line
 			}
@@ -235,5 +242,67 @@ func asSource(d Installed) map[string]interface{} {
 		}
 	}
 	out["metadata"] = meta
+	return out
+}
+
+// replacements are the references the definitions of a crate's enabled lines
+// replace, with the kinds replacing each.
+type replacements map[string]map[string]bool
+
+// replacedBy reads what the definitions of c's enabled lines replace.
+func replacedBy(c *Crate) replacements {
+	out := replacements{}
+	for _, line := range c.Lines {
+		if !line.Enabled {
+			continue
+		}
+		for _, d := range line.Definitions {
+			meta, _ := d["metadata"].(map[string]interface{})
+			olds, err := naming.ReplacesOf(stringMap(meta["labels"]), stringMap(meta["annotations"]))
+			if err != nil {
+				continue
+			}
+			kind, _ := d["kind"].(string)
+			for _, old := range olds {
+				if out[old] == nil {
+					out[old] = map[string]bool{}
+				}
+				out[old][kind] = true
+			}
+		}
+	}
+	return out
+}
+
+// without is defs, the definitions of line in crate, less those replaced.
+func (r replacements) without(crate, line string, defs []map[string]interface{}) []map[string]interface{} {
+	var out []map[string]interface{}
+	for _, d := range defs {
+		if !r.covers(d, naming.Reference(crate, line, memberName(d))) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// covers reports whether ref, a definition of obj's kind, is replaced. A
+// definition known only by its use, with no object, is replaced by any kind.
+func (r replacements) covers(obj map[string]interface{}, ref string) bool {
+	kinds := r[ref]
+	if obj == nil {
+		return len(kinds) > 0
+	}
+	kind, _ := obj["kind"].(string)
+	return kinds[kind]
+}
+
+func stringMap(v interface{}) map[string]string {
+	m, _ := v.(map[string]interface{})
+	out := make(map[string]string, len(m))
+	for k, val := range m {
+		if s, ok := val.(string); ok {
+			out[k] = s
+		}
+	}
 	return out
 }

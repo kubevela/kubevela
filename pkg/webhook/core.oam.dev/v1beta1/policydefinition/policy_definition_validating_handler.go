@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velatypes "github.com/oam-dev/kubevela/apis/types"
 	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
 	applicationcontroller "github.com/oam-dev/kubevela/pkg/controller/core.oam.dev/v1beta1/application"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
@@ -155,6 +156,9 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 
 		// Validate identity fields: crate and apiVersion are set together or not at all.
 		if resp, denied := webhookutils.DenyOnInvalidIdentity(logger, "PolicyDefinition", obj, obj.Spec.Crate, obj.Spec.APIVersion, req.UID); denied {
+			return resp
+		}
+		if resp, denied := webhookutils.DenyOnInvalidReplaces(ctx, logger, h.Client, obj, velatypes.TypePolicy, req.UID); denied {
 			return resp
 		}
 

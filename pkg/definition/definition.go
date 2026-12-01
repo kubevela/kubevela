@@ -189,16 +189,18 @@ func (def *Definition) ToCUE() (*cue.Value, string, error) {
 			spec[key] = val
 		}
 	}
-	obj := map[string]interface{}{
-		def.cueKey(): map[string]interface{}{
-			"type":        def.GetType(),
-			"alias":       alias,
-			"description": desc,
-			"annotations": annotations,
-			"labels":      labels,
-			"attributes":  spec,
-		},
+	header := map[string]interface{}{
+		"type":        def.GetType(),
+		"alias":       alias,
+		"description": desc,
+		"annotations": annotations,
+		"labels":      labels,
+		"attributes":  spec,
 	}
+	if replaced := def.GetAnnotations()[naming.AnnoReplacesKey]; replaced != "" {
+		header["replaces"] = strings.Split(replaced, ",")
+	}
+	obj := map[string]interface{}{def.cueKey(): header}
 	codec := gocodec.New((*cue.Runtime)(cuecontext.New()), &gocodec.Config{})
 	val, err := codec.Decode(obj)
 	if err != nil {
@@ -311,6 +313,7 @@ func (def *Definition) FromCUE(val *cue.Value, templateString string) error {
 		spec = map[string]interface{}{}
 	}
 	authoredLabels, authoredAnnotations := map[string]string{}, map[string]string{}
+	var replaces []string
 	codec := gocodec.New(&cue.Runtime{}, &gocodec.Config{})
 	nameFlag := false
 	fields, err := val.Fields()
@@ -374,6 +377,10 @@ func (def *Definition) FromCUE(val *cue.Value, templateString string) error {
 					return fmt.Errorf("abstract must be true or false: %w", err)
 				}
 				spec["abstract"] = abstract
+			case "replaces":
+				if err := codec.Encode(_value, &replaces); err != nil {
+					return fmt.Errorf("replaces must be a list of definition names, such as [\"old-name\"] or [\"<crate>/<line>/<name>\"]: %w", err)
+				}
 			case "alias":
 				alias, err := _value.String()
 				if err != nil {
@@ -422,7 +429,11 @@ func (def *Definition) FromCUE(val *cue.Value, templateString string) error {
 	if err := checkAuthoredIdentity(def.GetName(), spec, authoredLabels, authoredAnnotations); err != nil {
 		return err
 	}
+	key := def.GetName()
 	stampCrateIdentity(def, spec, labels, annotations)
+	if err := stampReplaces(key, spec, replaces, labels, annotations, authoredLabels, authoredAnnotations); err != nil {
+		return err
+	}
 	// A SourceDefinition's cache key is generated, not authored: infer it from the
 	// context the template reads and write it into storage.key, recording which
 	// rules were used so the same ones validate it later. Doing this here rather

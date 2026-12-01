@@ -71,6 +71,11 @@ type Template struct {
 	WorkflowStepDefinition *v1beta1.WorkflowStepDefinition
 	SourceDefinition       *v1beta1.SourceDefinition
 
+	// ReplacedBy is set when the type named no definition and resolved to
+	// the one declaring it replaces the type: that definition as
+	// Applications name it.
+	ReplacedBy string
+
 	// Ancestors are the definitions this one extends, nearest parent first, in
 	// the form the render engine wants them.
 	Ancestors []inherit.Level
@@ -94,22 +99,25 @@ type Template struct {
 // processing.
 func LoadTemplate(ctx context.Context, cli client.Client, capName string, capType types.CapType, annotations map[string]string) (*Template, error) {
 	ctx = multicluster.WithCluster(ctx, multicluster.Local)
-	tmpl, err := loadTemplate(ctx, cli, capName, capType, annotations)
+	resolved, err := ResolveType(ctx, cli, capName, capType)
+	if err != nil {
+		return nil, err
+	}
+	tmpl, err := loadTemplate(ctx, cli, resolved.Name, capType, annotations)
 	if err != nil && kerrors.IsNotFound(err) {
 		if missing := missingCrateDefinition(ctx, cli, capName, capType); missing != nil {
 			return nil, missing
 		}
 	}
-	return tmpl, err
-}
-
-func loadTemplate(ctx context.Context, cli client.Client, capName string, capType types.CapType, annotations map[string]string) (*Template, error) {
-
-	resolved, err := ResolveCrateType(ctx, cli, capName, capType)
 	if err != nil {
 		return nil, err
 	}
-	capName = resolved
+	tmpl.ReplacedBy = resolved.ReplacedBy
+	return tmpl, nil
+}
+
+// loadTemplate loads the template of the definition installed as capName.
+func loadTemplate(ctx context.Context, cli client.Client, capName string, capType types.CapType, annotations map[string]string) (*Template, error) {
 
 	// Application Controller only loads template from ComponentDefinition and TraitDefinition
 	switch capType {
@@ -202,10 +210,26 @@ func LoadTemplateFromRevision(capName string, capType types.CapType, apprev *v1b
 	if apprev == nil {
 		return nil, errors.Errorf("fail to find template for %s as app revision is empty", capName)
 	}
+	written := capName
 	capName, err := resolveRevisionCapabilityName(capName, capType, apprev)
 	if err != nil {
 		return nil, err
 	}
+	tmpl, err := loadTemplateFromRevision(capName, capType, apprev, mapper)
+	if err != nil {
+		return nil, err
+	}
+	if capName != written {
+		if def := revisionDefinitions(capType, apprev)[capName]; def != nil && ReplacesType(def, written) {
+			tmpl.ReplacedBy = DefinitionReference(def)
+		}
+	}
+	return tmpl, nil
+}
+
+// loadTemplateFromRevision loads the template of the definition apprev holds
+// under capName.
+func loadTemplateFromRevision(capName string, capType types.CapType, apprev *v1beta1.ApplicationRevision, mapper meta.RESTMapper) (*Template, error) {
 	switch capType {
 	case types.TypeComponentDefinition, types.TypeWorkload:
 		cd, ok := apprev.Spec.ComponentDefinitions[capName]
@@ -298,6 +322,9 @@ func resolveRevisionCapabilityName(capName string, capType types.CapType, apprev
 		if revisionCapabilityExists(resolved, capType, apprev) {
 			return resolved, nil
 		}
+	}
+	if key, ok, err := revisionReplacing(capName, capType, apprev); err != nil || ok {
+		return key, err
 	}
 	return capName, nil
 }

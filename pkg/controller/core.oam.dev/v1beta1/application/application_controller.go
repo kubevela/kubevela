@@ -249,6 +249,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedParse, err))
 		return r.endWithNegativeCondition(logCtx, app, condition.ErrorCondition("Parsed", err), common.ApplicationRendering)
 	}
+	redirects, err := r.permitRedirects(logCtx, app, appFile.ReplacedTypes())
+	r.recordRedirectedTypes(app, redirects)
+	if err != nil {
+		r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedParse, err))
+		return r.endWithNegativeCondition(logCtx, app, condition.ErrorCondition("Parsed", err), common.ApplicationRendering)
+	}
 	appFile.SourceCacheStore = newConfigAPISourceCacheStore(r.Client, sourceTemplateRefsByType(logCtx, r.Client, appFile))
 	app.Status.SetConditions(condition.ReadyCondition("Parsed"))
 	r.recordRestrictionViolations(app, appvalidation.RestrictionViolations(logCtx, r.Client, app))
@@ -1236,6 +1242,64 @@ func (r *Reconciler) emitIgnoredGlobalSkip(app *v1beta1.Application) {
 	}
 	r.Recorder.Event(app, event.Warning("GlobalPolicySkipIgnored", errors.Errorf(
 		"annotation %s is ignored: global platform policies are mandatory", SkipGlobalPoliciesAnnotation)))
+}
+
+// redirectedCondition lists the types an Application names that are
+// redirected to the definition replacing them. It is informational: Ready
+// does not read it.
+const redirectedCondition condition.ConditionType = "Redirected"
+
+// permitRedirects checks, with definition RBAC on and the Application's user
+// recorded, that the user may get each definition a type it names is
+// redirected to, as admission checks the types it names: the controller
+// renders as itself, and an Application admitted before the redirect existed
+// was never checked against it. The redirects come back with the refused ones
+// marked, and the error refuses the render. Otherwise they are returned as
+// they are.
+func (r *Reconciler) permitRedirects(ctx context.Context, app *v1beta1.Application, redirects []appfile.TypeReplacement) ([]appfile.TypeReplacement, error) {
+	if len(redirects) == 0 || !feature.DefaultMutableFeatureGate.Enabled(features.ValidateDefinitionPermissions) {
+		return redirects, nil
+	}
+	user, ok := auth.RecordedUser(&app.ObjectMeta)
+	if !ok {
+		return redirects, nil
+	}
+	return appfile.PermitRedirects(ctx, r.Client, user, app.Namespace, redirects)
+}
+
+// recordRedirectedTypes records an event for each type the Application names
+// that is redirected to the definition replacing it, and lists them on the
+// Redirected condition, which it removes when none is.
+func (r *Reconciler) recordRedirectedTypes(app *v1beta1.Application, redirects []appfile.TypeReplacement) {
+	for _, redirect := range redirects {
+		r.Recorder.Event(app, event.Normal(velatypes.ReasonTypeRedirected, redirect.String()))
+	}
+	if len(redirects) == 0 {
+		kept := app.Status.Conditions[:0]
+		for _, c := range app.Status.Conditions {
+			if c.Type != redirectedCondition {
+				kept = append(kept, c)
+			}
+		}
+		app.Status.Conditions = kept
+		return
+	}
+	app.Status.SetConditions(condition.Condition{
+		Type: redirectedCondition, Status: corev1.ConditionTrue,
+		Reason:             condition.ConditionReason(velatypes.ReasonTypeRedirected),
+		Message:            appfile.RedirectsMessage(redirects),
+		LastTransitionTime: metav1.Now(),
+	})
+}
+
+// keptOnRestart reports whether a workflow restart keeps cond: the conditions
+// of rendering, which it does not redo, and Redirected, which parsing set.
+func keptOnRestart(cond condition.Condition) bool {
+	if cond.Type == redirectedCondition {
+		return true
+	}
+	condType, err := common.ParseApplicationConditionType(string(cond.Type))
+	return err == nil && condType <= common.RenderCondition
 }
 
 // generateAppFile parses app, or the revision a failing mandatory global holds it at.

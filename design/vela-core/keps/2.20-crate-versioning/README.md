@@ -352,7 +352,9 @@ flowchart TD
 
 **To upgrade to a new API line**, the Application author updates `type` to the new
 version (e.g. `type: aws-s3/v2/bucket`). There is no implicit upgrade path; a spec change
-that does not change the `type` string keeps resolving to the same definition.
+that does not change the `type` string keeps resolving to the same definition. The one
+exception is opt-in and declared by the new definition: see
+[Replacing an older name](#replacing-an-older-name).
 
 **Adding a new API line (v1 → v2 coexistence):** When a `v2` API line is added to an
 existing crate, both `aws-s3-v1-bucket` and `aws-s3-v2-bucket` are installed
@@ -1165,6 +1167,60 @@ Application `type` is reverted.
 # Find deprecated legacy definitions with no active references, older than 7 days
 vela def list-deprecated --addon aws-s3 --no-references --older-than 7d
 ```
+
+### Replacing an older name
+
+A definition may declare the older names it takes over, in its CUE header:
+
+```cue
+"kserve/v1/inference": {
+	type: "component"
+	replaces: ["kserve-inference"]
+}
+```
+
+Each entry is a definition name or a `<crate>/<line>/<name>` reference; a pinned entry
+(`@v2`) is refused. The definition carries one label per name,
+`replaces.definition.oam.dev/<key>: "true"` (the name itself when it is a valid label name
+of 63 characters or fewer, otherwise a stable digest of it), and the annotation
+`definition.oam.dev/replaces` holding the names exactly, sorted and comma separated.
+The definition webhook refuses labels and annotation that disagree.
+
+Resolution follows a claim only on an exact miss:
+
+| Rule | Behaviour |
+|---|---|
+| Exact name | Always wins, while it exists |
+| Search order | Where exact names are searched: the Application's namespace, the X-definition namespace, then `vela-system`; the first namespace holding a claim decides |
+| Kind | The same kind only; a component type is claimed by a ComponentDefinition or a WorkloadDefinition |
+| Two claimers | Refused, naming both |
+| Hops | One; what the replacement itself replaces plays no part |
+| Pins | Never redirected |
+| Label and annotation | Must agree; a claim found by either alone is refused, not skipped |
+| Restrictions and access | Checked against the replacement |
+
+The definition webhook keeps one name to one definition of a kind: it refuses a
+definition named what a visible definition replaces, and a claim on a name a visible
+definition has, unless one Application installed both, as an addon or crate upgrade and
+its rollback do. An addon or crate upgrade collects a dropped definition the new version
+replaces, in use or not, instead of keeping it deprecated. An Application whose
+type resolves through a claim is said to be redirected: admission warns `type "X" is
+redirected to "Y"`, the controller records a `TypeRedirected` event with the same
+message and sets a `Redirected` condition (reason `TypeRedirected`) listing each redirect
+by kind, removed once there is none, and a render error reads `type "X" (redirected to
+"Y"): ...`. The condition is informational and never feeds `Ready`. The Application keeps
+the type as written; `vela status` prints it with the redirect beside it. An addon or crate
+line kept deprecated for its Applications installs without the definitions the crate's
+other enabled lines replace.
+With definition RBAC on, a redirect needs `get` on the replacement: admission refuses one
+the requester cannot get with `type "X" is redirected to "Y", which user "U" cannot get`,
+and the controller runs the same check for the user an Application records before rendering
+through a redirect, failing the render with that message and marking the redirect
+`(not permitted)` on the `Redirected` condition; with no user recorded it renders unchecked.
+
+This gives the legacy to crate transition above a path that needs no edit to
+Applications, as long as the replacement accepts the parameters written for the old
+definition.
 
 ## Controller Detection Logic
 

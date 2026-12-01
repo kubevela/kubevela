@@ -43,23 +43,23 @@ var definitionKinds = []string{v1beta1.ComponentDefinitionKind, v1beta1.TraitDef
 	v1beta1.WorkflowStepDefinitionKind, "SourceDefinition"}
 
 // CrateUsage reports whether Applications use the installed definitions of
-// a crate's line, or of one member of it when member is set, and the
+// a crate's line that counts admits, by member name and kind, and the
 // deprecated-by value of the earliest version that deprecated them, empty
-// when none has.
-type CrateUsage func(ctx context.Context, crateName, line, member string) (inUse bool, deprecatedBy string, err error)
+// when none has. A definition known only by its use has an empty kind.
+type CrateUsage func(ctx context.Context, crateName, line string, counts func(member, kind string) bool) (inUse bool, deprecatedBy string, err error)
 
 // ClusterCrateUsage reads crate usage from the definitions installed on cli's
 // cluster and the Applications using them.
 func ClusterCrateUsage(cli client.Client) CrateUsage {
 	var users map[string][]types.NamespacedName
-	return func(ctx context.Context, crateName, line, member string) (bool, string, error) {
+	return func(ctx context.Context, crateName, line string, counts func(member, kind string) bool) (bool, string, error) {
 		defs, err := lineDefinitions(ctx, cli, crateName, line)
 		if err != nil {
 			return false, "", err
 		}
-		if member != "" {
-			defs = slices.DeleteFunc(defs, func(d unstructured.Unstructured) bool { return crateMemberOf(&d, crateName, line) != member })
-		}
+		defs = slices.DeleteFunc(defs, func(d unstructured.Unstructured) bool {
+			return !counts(crateMemberOf(&d, crateName, line), d.GetKind())
+		})
 		if len(defs) == 0 {
 			return false, "", nil
 		}
@@ -133,10 +133,10 @@ func ClusterInstalledCrate(cli client.Client) crate.InstalledReader {
 // without a pinned @<revision>. Every referenced line and member counts as
 // installed, and none as deprecated before.
 func ReferencedCrateUsage(refs []string) CrateUsage {
-	return func(_ context.Context, crateName, line, member string) (bool, string, error) {
+	return func(_ context.Context, crateName, line string, counts func(member, kind string) bool) (bool, string, error) {
 		for _, ref := range refs {
 			parts := strings.Split(velacache.BaseTypeName(ref), "/")
-			if len(parts) == 3 && parts[0] == crateName && parts[1] == line && (member == "" || parts[2] == member) {
+			if len(parts) == 3 && parts[0] == crateName && parts[1] == line && counts(parts[2], "") {
 				return true, "", nil
 			}
 		}
@@ -196,8 +196,9 @@ func KeepCrateLinesUsed(ctx context.Context, pkg *InstallPackage, usage CrateUsa
 			names = append(names, imp.Crate)
 		}
 	}
-	used := func(name, line, member string) (bool, string, error) {
-		inUse, by, err := usage(ctx, name, line, member)
+	replaced := replacedByInstalled(pkg.InlineCrates, plan)
+	used := func(name, line string, counts func(member, kind string) bool) (bool, string, error) {
+		inUse, by, err := usage(ctx, name, line, counts)
 		if by == "" {
 			by = oam.DeprecatedByAddon(pkg.Name, pkg.Version)
 		}
@@ -221,7 +222,9 @@ func KeepCrateLinesUsed(ctx context.Context, pkg *InstallPackage, usage CrateUsa
 			if lines[line] {
 				continue
 			}
-			inUse, by, err := used(name, line, "")
+			inUse, by, err := used(name, line, func(member, kind string) bool {
+				return !replaced.covers(kind, naming.Reference(name, line, member))
+			})
 			if err != nil {
 				return err
 			}
@@ -236,12 +239,12 @@ func KeepCrateLinesUsed(ctx context.Context, pkg *InstallPackage, usage CrateUsa
 		}
 		for _, key := range sortedKeys(members[name]) {
 			line, member, _ := strings.Cut(key, "/")
-			if on, named := selected[key]; !named || on {
-				if on, named := selected["*/"+member]; !named || on {
-					continue
-				}
+			if !memberOff(selected, key) {
+				continue
 			}
-			inUse, by, err := used(name, line, member)
+			inUse, by, err := used(name, line, func(m, kind string) bool {
+				return m == member && !replaced.covers(kind, naming.Reference(name, line, member))
+			})
 			if err != nil {
 				return err
 			}
@@ -256,6 +259,82 @@ func KeepCrateLinesUsed(ctx context.Context, pkg *InstallPackage, usage CrateUsa
 		}
 	}
 	return nil
+}
+
+// memberOff reports whether the plan leaves out the member key,
+// <line>/<name>, by name or on every line.
+func memberOff(selected map[string]bool, key string) bool {
+	_, member, _ := strings.Cut(key, "/")
+	if on, named := selected[key]; named && !on {
+		return true
+	}
+	on, named := selected["*/"+member]
+	return named && !on
+}
+
+// replacements are crate references replaced, with the kinds replacing each.
+type replacements map[string]map[string]bool
+
+// covers reports whether ref, a definition of kind, is replaced by a
+// definition of its kind. A definition known only by its use, of no kind, is
+// replaced by any.
+func (r replacements) covers(kind, ref string) bool {
+	if kind == "" {
+		return len(r[ref]) > 0
+	}
+	return r[ref][kind]
+}
+
+// replacedByInstalled are the crate references the definitions plan installs
+// from inline crates declare they replace, so the plan keeps none of them for
+// the Applications using them: those resolve to the replacing definition. A
+// definition is installed when its line is, by the plan or else by the crate,
+// and the plan does not leave it out. An imported crate's definitions are not
+// known here; its crate render leaves out what it replaces.
+func replacedByInstalled(crates []*crate.Crate, plan *Plan) replacements {
+	out := replacements{}
+	for _, c := range crates {
+		lines, selected := plan.CrateSelection(c.Name)
+		for v, line := range c.Lines {
+			on := line.Enabled
+			if sel, named := lines[v]; named {
+				on = sel
+			}
+			if !on {
+				continue
+			}
+			for _, d := range line.Definitions {
+				meta, _ := d["metadata"].(map[string]interface{})
+				name, _ := meta["name"].(string)
+				if memberOff(selected, v+"/"+name) {
+					continue
+				}
+				olds, err := naming.ReplacesOf(stringValues(meta["labels"]), stringValues(meta["annotations"]))
+				if err != nil {
+					continue
+				}
+				kind, _ := d["kind"].(string)
+				for _, old := range olds {
+					if out[old] == nil {
+						out[old] = map[string]bool{}
+					}
+					out[old][kind] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+func stringValues(v interface{}) map[string]string {
+	m, _ := v.(map[string]interface{})
+	out := make(map[string]string, len(m))
+	for k, val := range m {
+		if s, ok := val.(string); ok {
+			out[k] = s
+		}
+	}
+	return out
 }
 
 // crateMembers are the members of each line of c, keyed <line>/<name>.

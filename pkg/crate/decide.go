@@ -64,7 +64,8 @@ type Install struct {
 	// Deprecated are lines kept for the Applications that use them although
 	// the selection leaves them out, each with the addon:<addon>@<version> that
 	// first left it out: they install as the crate decides, their
-	// definitions marked deprecated.
+	// definitions marked deprecated, less those the crate's other enabled
+	// lines replace.
 	Deprecated map[string]string
 	// DeprecatedDefinitions are members kept for the Applications that use
 	// them although Definitions leaves them out, keyed <line>/<name>, each
@@ -150,6 +151,7 @@ func decide(ctx context.Context, c *Crate, in Install, compiler condition.Compil
 	if err := narrowMembers(c, in.Definitions, in.DeprecatedDefinitions); err != nil {
 		return err
 	}
+	withoutReplaced(c, in.Deprecated)
 	markDeprecated(c, in.Deprecated)
 	markDeprecatedMembers(c, in.DeprecatedDefinitions)
 	c.decided = true
@@ -382,6 +384,28 @@ func checkMember(c *Crate, key string) error {
 	}
 	sort.Strings(names)
 	return fmt.Errorf("crate %s line %s has no member %s; it has %s", c.Name, v, name, strings.Join(names, ", "))
+}
+
+// withoutReplaced leaves out of each line kept deprecated the definitions
+// that a definition of the same kind in another enabled line replaces: the
+// Applications using them resolve to the replacing one.
+func withoutReplaced(c *Crate, deprecated map[string]string) {
+	if len(deprecated) == 0 {
+		return
+	}
+	enabled := &Crate{Lines: map[string]Line{}}
+	for v, line := range c.Lines {
+		if deprecated[v] == "" {
+			enabled.Lines[v] = line
+		}
+	}
+	replaced := replacedBy(enabled)
+	for v := range deprecated {
+		if line, ok := c.Lines[v]; ok && line.Enabled {
+			line.Definitions = replaced.without(c.Name, v, line.Definitions)
+			c.Lines[v] = line
+		}
+	}
 }
 
 // markDeprecated marks each definition of a deprecated line as an addon

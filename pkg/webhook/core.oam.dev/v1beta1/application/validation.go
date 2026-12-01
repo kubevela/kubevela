@@ -30,9 +30,7 @@ import (
 	authv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/klog/v2"
@@ -185,113 +183,13 @@ func conciseSchematicError(err error) string {
 
 // checkDefinitionPermission checks if user has permission to access a definition in either system namespace or app namespace
 func (h *ValidatingHandler) checkDefinitionPermission(ctx context.Context, req admission.Request, resource, definitionType, appNamespace string) (bool, error) {
-	// A pinned type names a definition and the revision to render it from -
-	// webservice@v1. The definition is the object RBAC is written against, and
-	// the revision is a DefinitionRevision under a different name entirely, so
-	// asking for an object called "webservice@v1" denies every pinned binding.
-	definitionType = baseDefinitionName(definitionType)
-
-	canGetIn := func(namespace string) (bool, error) {
-		return auth.UserCan(ctx, h.Client, req.UserInfo, authv1.ResourceAttributes{
-			Verb: "get", Group: "core.oam.dev", Version: "v1beta1", Resource: resource, Namespace: namespace, Name: definitionType,
-		})
-	}
-
-	// Check permission in vela-system namespace first since most definitions are there
-	// This optimizes for the common case and reduces API calls
-	allowedInSystem, err := canGetIn(oam.SystemDefinitionNamespace)
-	if err != nil {
-		return false, fmt.Errorf("failed to check %s permission in system namespace: %w", resource, err)
-	}
-
-	if allowedInSystem {
-		// User has permission in system namespace
-		// Verify the definition actually exists in vela-system
-		if exists, err := h.definitionExistsInNamespace(ctx, resource, definitionType, oam.SystemDefinitionNamespace); err != nil {
-			klog.Errorf("Failed to check if %s %q exists in vela-system: %v", resource, definitionType, err)
-			// On error checking existence, propagate the error so caller can distinguish system failures from permission denials
-			return false, err
-		} else if !exists {
-			klog.V(4).Infof("%s %q does not exist in vela-system, checking app namespace", resource, definitionType)
-			// Definition doesn't exist in vela-system, fall through to check app namespace
-		} else {
-			// Definition exists in vela-system and user has permission
-			return true, nil
-		}
-	}
-
-	// If not in system namespace and app namespace is different, check app namespace
-	if appNamespace != oam.SystemDefinitionNamespace {
-		allowedInApp, err := canGetIn(appNamespace)
-		if err != nil {
-			return false, fmt.Errorf("failed to check %s permission in namespace %s: %w", resource, appNamespace, err)
-		}
-
-		if allowedInApp {
-			// User has permission in app namespace
-			// But we need to verify the definition actually exists in the app namespace
-			// to prevent users with wildcard permissions from using definitions that only exist in vela-system
-			if exists, err := h.definitionExistsInNamespace(ctx, resource, definitionType, appNamespace); err != nil {
-				klog.V(4).Infof("Failed to check if %s %q exists in namespace %q: %v", resource, definitionType, appNamespace, err)
-				// On error checking existence, propagate the error
-				return false, err
-			} else if !exists {
-				klog.V(4).Infof("%s %q does not exist in namespace %q, denying access", resource, definitionType, appNamespace)
-				return false, nil
-			}
-			// Definition exists and user has permission
-			return true, nil
-		}
-	}
-
-	// User doesn't have permission in either namespace
-	return false, nil
+	return appfile.UserCanGetDefinition(ctx, h.Client, req.UserInfo, resource, definitionType, appNamespace)
 }
 
 // baseDefinitionName strips the revision a type may pin, leaving the definition
 // name. Types carrying no version are returned unchanged.
 func baseDefinitionName(definitionType string) string {
 	return velacache.BaseTypeName(definitionType)
-}
-
-// definitionExistsInNamespace checks if a definition actually exists in the specified namespace
-func (h *ValidatingHandler) definitionExistsInNamespace(ctx context.Context, resource, name, namespace string) (bool, error) {
-	// Determine the object type based on the resource
-	var obj client.Object
-	switch resource {
-	case "componentdefinitions":
-		obj = &v1beta1.ComponentDefinition{}
-	case "traitdefinitions":
-		obj = &v1beta1.TraitDefinition{}
-	case "policydefinitions":
-		obj = &v1beta1.PolicyDefinition{}
-	case "workflowstepdefinitions":
-		obj = &v1beta1.WorkflowStepDefinition{}
-	case "sourcedefinitions":
-		u := &unstructured.Unstructured{}
-		u.SetGroupVersionKind(schema.GroupVersionKind{
-			Group:   v1beta1.Group,
-			Version: v1beta1.Version,
-			Kind:    "SourceDefinition",
-		})
-		obj = u
-	default:
-		return false, fmt.Errorf("unknown resource type: %s", resource)
-	}
-
-	// Try to get the definition from the namespace
-	key := client.ObjectKey{Name: name, Namespace: namespace}
-	if err := h.Client.Get(ctx, key, obj); err != nil {
-		if !errors.IsNotFound(err) {
-			// Handle other errors than not found
-			return false, err
-		}
-		// Definition not found
-		return false, nil
-	}
-
-	// Definition exists
-	return true, nil
 }
 
 // workflowStepLocation represents the location of a workflow step
@@ -452,16 +350,29 @@ func (h *ValidatingHandler) permitDefinition(ctx context.Context, req admission.
 		}
 		return ferrs
 	}
-	resolved, err := appfile.ResolveCrateType(ctx, h.Client, defType, capType)
+	resolution, err := appfile.ResolveType(ctx, h.Client, defType, capType)
 	if err != nil {
 		return toFieldErrs(err.Error())
 	}
+	resolved := resolution.Name
 	// Permission is checked before existence, deliberately. Resolution has to
 	// come first so the check runs against the installed name rather than the
 	// "s3/v1/bucket" spelling, but reporting existence to a caller who has no
 	// permission on the definition would hand them an existence oracle they
-	// did not have before type resolution was introduced.
+	// did not have before type resolution was introduced. A refused redirect
+	// names where the type is redirected, which the admission warnings say to
+	// anyone anyway, and nothing about whether that definition is installed.
 	allowed, permErr := h.checkDefinitionPermission(ctx, req, defInfo.GVR.Resource, resolved, appNamespace)
+	if permErr == nil && !allowed && resolution.ReplacedBy != "" {
+		klog.Infof("User %q does not have permission to access %s %q, which %q is redirected to",
+			req.UserInfo.Username, defInfo.Kind, resolved, defType)
+		refusal := appfile.TypeReplacement{Type: defType, ReplacedBy: resolution.ReplacedBy}.Refusal(req.UserInfo.Username)
+		ferrs := make(field.ErrorList, len(fieldPaths))
+		for i, fp := range fieldPaths {
+			ferrs[i] = field.Forbidden(fp, refusal)
+		}
+		return ferrs
+	}
 	if permErrs := h.processDefinitionPermissionCheck(allowed, permErr, req, defInfo.Kind, resolved, appNamespace, fieldPaths); len(permErrs) > 0 {
 		return permErrs
 	}
@@ -893,6 +804,7 @@ func (h *ValidatingHandler) validateContent(ctx context.Context, app, oldApp *v1
 	deprecatedErrs, deprecated := h.ValidateDeprecatedDefinitions(ctx, app, oldApp)
 	errs = append(errs, deprecatedErrs...)
 	warnings = append(warnings, deprecated...)
+	warnings = append(warnings, h.ValidateReplacedTypes(ctx, app)...)
 	errs = append(errs, h.ValidateWorkflow(ctx, app)...)
 	errs = append(errs, h.ValidateComponentNames(ctx, app)...)
 	errs = append(errs, h.ValidateTraitConflicts(ctx, app)...)

@@ -283,6 +283,33 @@ func loadRemoteApplication(c client.Client, ns string, name string) (*v1beta1.Ap
 	return app, err
 }
 
+// redirectedTypes are the types app names that are redirected to the
+// definition replacing them, by kind and type, as its Redirected condition
+// lists them: where each is redirected, and whether the redirect is not
+// permitted.
+func redirectedTypes(app *v1beta1.Application) map[string]string {
+	cond := app.Status.GetCondition("Redirected")
+	if cond.Status != corev1.ConditionTrue {
+		return nil
+	}
+	out := map[string]string{}
+	for _, r := range pkgappfile.ParseRedirects(cond.Message) {
+		out[r.Kind+"/"+r.Type] = r.ReplacedBy
+		if r.Denied {
+			out[r.Kind+"/"+r.Type] += ", not permitted"
+		}
+	}
+	return out
+}
+
+// withRedirect is typ, with where it is redirected when it is.
+func withRedirect(redirects map[string]string, kind, typ string) string {
+	if to, ok := redirects[kind+"/"+typ]; ok {
+		return fmt.Sprintf("%s (redirected to %s)", typ, to)
+	}
+	return typ
+}
+
 func getComponentType(app *v1beta1.Application, name string) string {
 	for _, c := range app.Spec.Components {
 		if c.Name == name {
@@ -391,6 +418,7 @@ func loopCheckStatus(c client.Client, ioStreams cmdutil.IOStreams, appName strin
 		}
 	}
 
+	redirects := redirectedTypes(remoteApp)
 	if len(remoteApp.Status.Services) > 0 {
 		ioStreams.Infof("Services:\n\n")
 	}
@@ -408,7 +436,7 @@ func loopCheckStatus(c client.Client, ioStreams cmdutil.IOStreams, appName strin
 		if comp.Namespace != "" {
 			ioStreams.Infof("%s", fmt.Sprintf("    Namespace: %s\n", comp.Namespace))
 		}
-		ioStreams.Infof("    Type: %s\n", getComponentType(specApp, compName))
+		ioStreams.Infof("    Type: %s\n", withRedirect(redirects, "ComponentDefinition", getComponentType(specApp, compName)))
 
 		var healthEmoji = emojiSucceed
 		if !comp.Healthy {
@@ -432,7 +460,7 @@ func loopCheckStatus(c client.Client, ioStreams cmdutil.IOStreams, appName strin
 			ioStreams.Infof("    No trait applied\n")
 		}
 		for _, tr := range comp.Traits {
-			ioStreams.Infof("      %s: %s\n", "Type", tr.Type)
+			ioStreams.Infof("      %s: %s\n", "Type", withRedirect(redirects, "TraitDefinition", tr.Type))
 			var trHealthEmoji = emojiSucceed
 			if !tr.Healthy {
 				trHealthEmoji = emojiFail

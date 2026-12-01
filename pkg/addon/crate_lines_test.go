@@ -558,7 +558,7 @@ func TestClusterCrateUsageReportsTheEarliestDeprecatedBy(t *testing.T) {
 		member("aws-s3-v1-queue", "addon:storage@1.10.0"),
 		member("aws-s3-v1-topic", ""),
 	).Build()
-	_, by, err := ClusterCrateUsage(cli)(context.Background(), "aws-s3", "v1", "")
+	_, by, err := ClusterCrateUsage(cli)(context.Background(), "aws-s3", "v1", func(string, string) bool { return true })
 	require.NoError(t, err)
 	assert.Equal(t, "addon:storage@1.9.0", by)
 }

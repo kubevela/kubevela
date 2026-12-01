@@ -22,12 +22,14 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velatypes "github.com/oam-dev/kubevela/apis/types"
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
@@ -298,6 +300,119 @@ var _ = Describe("Conditional addons", func() {
 			Expect(out).Should(ContainSubstring(fmt.Sprintf("this addon is being used by: %s/%s applications", scope.Namespace, consumer)))
 			Expect(isNotFound(ctx, &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: addonApp, Namespace: systemNS}})).Should(BeFalse(), "a refused disable leaves the addon enabled")
 			Eventually(deprecated, shortWait, pollInterval).Should(Succeed())
+		})
+	})
+
+	// --- Scenario 35 ---
+	// swap-suite 1.0.0 ships swap-old; 1.1.0 ships swap-new, which declares
+	// replaces: ["swap-old"]. An Application naming swap-old renders through
+	// swap-new on a fresh install of 1.1.0, and keeps rendering across the
+	// upgrade, which collects swap-old although it is in use.
+	Context("a definition replacing an older name (scenario 35)", Ordered, Label("addon-crate-scenario-35"), func() {
+		scope := scenarioScopes["35"]
+		const appName, consumer = "swap-app", "swap-consumer"
+		var addon, addonApp, oldName, newName string
+		BeforeAll(func() {
+			addon, addonApp = scope.Text("swap-suite"), scope.Text("addon-swap-suite")
+			oldName, newName = scope.Text("swap-old"), scope.Text("swap-new")
+			scope.prepare(ctx)
+		})
+		AfterAll(func() {
+			deleteApp(ctx, scope.Namespace, consumer)
+			waitAppGone(ctx, scope.Namespace, consumer, reconcileWait)
+			scope.uninstall(ctx, appName, addonApp)
+		})
+
+		createConsumer := func() {
+			app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: consumer, Namespace: scope.Namespace}}
+			app.Spec.Components = []common.ApplicationComponent{{
+				Name: consumer, Type: "k8s-objects",
+				Properties: rawExtension(map[string]interface{}{"objects": []interface{}{map[string]interface{}{
+					"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": consumer}, "data": map[string]interface{}{"k": "v"},
+				}}}),
+				Traits: []common.ApplicationTrait{{Type: oldName}},
+			}}
+			Expect(k8sClient.Create(ctx, app)).Should(Succeed())
+			waitAppRunning(ctx, scope.Namespace, consumer, reconcileWait)
+		}
+		rendersWith := func(value string) {
+			Eventually(func(g Gomega) {
+				cm, err := getConfigMap(ctx, scope.Namespace, consumer)
+				g.Expect(err).ShouldNot(HaveOccurred())
+				g.Expect(cm.Labels).Should(HaveKeyWithValue("swap", value))
+			}, reconcileWait, pollInterval).Should(Succeed())
+		}
+		recordsTheReplacement := func() {
+			want := fmt.Sprintf("type %q is redirected to %q", oldName, newName)
+			// Events outlive an Application, so only the current one's count.
+			uid := mustGetApp(ctx, scope.Namespace, consumer).UID
+			Eventually(func(g Gomega) {
+				events := &corev1.EventList{}
+				g.Expect(k8sClient.List(ctx, events, client.InNamespace(scope.Namespace))).Should(Succeed())
+				var messages []string
+				for _, e := range events.Items {
+					if e.InvolvedObject.UID == uid && e.Reason == velatypes.ReasonTypeRedirected {
+						messages = append(messages, e.Message)
+					}
+				}
+				g.Expect(messages).Should(ContainElement(want))
+			}, reconcileWait, pollInterval).Should(Succeed())
+			Eventually(func(g Gomega) {
+				app := getAppG(g, ctx, scope.Namespace, consumer)
+				var redirected []string
+				for _, c := range app.Status.Conditions {
+					if c.Type == "Redirected" && c.Status == corev1.ConditionTrue && c.Reason == velatypes.ReasonTypeRedirected {
+						redirected = append(redirected, c.Message)
+					}
+				}
+				g.Expect(redirected).Should(Equal([]string{fmt.Sprintf("trait %q is redirected to %q", oldName, newName)}))
+			}, reconcileWait, pollInterval).Should(Succeed())
+		}
+
+		It("a fresh install of 1.1.0 stamps what swap-new replaces", func() {
+			Expect(k8sClient.Create(ctx, scope.addonApplication(appName, addon, "1.1.0", nil))).Should(Succeed())
+			waitAppRunning(ctx, scope.Namespace, appName, reconcileWait)
+			waitAppRunning(ctx, systemNS, addonApp, reconcileWait)
+			def, err := getTraitDefinition(ctx, systemNS, newName)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(def.Annotations).Should(HaveKeyWithValue(velatypes.AnnoDefinitionReplaces, oldName))
+			Expect(def.Labels).Should(HaveKeyWithValue(velatypes.LabelDefinitionReplacesPrefix+oldName, "true"))
+			Expect(isNotFound(ctx, traitDefinitionObj(systemNS, oldName))).Should(BeTrue())
+		})
+
+		It("an Application naming swap-old renders through swap-new, and says so", func() {
+			createConsumer()
+			rendersWith("new")
+			recordsTheReplacement()
+		})
+
+		It("installs 1.0.0 afresh: the Application renders swap-old itself", func() {
+			deleteApp(ctx, scope.Namespace, consumer)
+			waitAppGone(ctx, scope.Namespace, consumer, reconcileWait)
+			scope.uninstall(ctx, appName, addonApp)
+			waitGone(ctx, traitDefinitionObj(systemNS, newName), reconcileWait)
+
+			Expect(k8sClient.Create(ctx, scope.addonApplication(appName, addon, "1.0.0", nil))).Should(Succeed())
+			waitAppRunning(ctx, scope.Namespace, appName, reconcileWait)
+			waitAppRunning(ctx, systemNS, addonApp, reconcileWait)
+			createConsumer()
+			rendersWith("old")
+		})
+
+		It("the upgrade to 1.1.0 collects swap-old, in use, and the Application renders through swap-new", func() {
+			scope.setAddonVersion(ctx, appName, "1.1.0")
+			Eventually(func(g Gomega) {
+				g.Expect(getAppG(g, ctx, systemNS, addonApp).Labels).Should(HaveKeyWithValue(oam.LabelAddonVersion, "1.1.0"))
+			}, reconcileWait, pollInterval).Should(Succeed())
+			waitAppRunning(ctx, scope.Namespace, appName, reconcileWait)
+			waitGone(ctx, traitDefinitionObj(systemNS, oldName), reconcileWait)
+			_, err := getTraitDefinition(ctx, systemNS, newName)
+			Expect(err).ShouldNot(HaveOccurred())
+
+			bumpPublishVersion(ctx, scope.Namespace, consumer, "after-1.1.0")
+			waitAppRunning(ctx, scope.Namespace, consumer, reconcileWait)
+			rendersWith("new")
+			recordsTheReplacement()
 		})
 	})
 })

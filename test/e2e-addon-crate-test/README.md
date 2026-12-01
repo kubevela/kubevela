@@ -105,8 +105,11 @@ which stays with its auxiliary object until nothing uses it. Scenario 34
 upgrades an addon to a version that no longer ships a trait an Application
 uses, through the addon component and `vela addon upgrade`: the trait stays,
 deprecated, and the addon component collects it on its next render once
-nothing uses it. This leaves 166
-specs in parallel-capable scenarios
+nothing uses it. Scenario 35 installs an addon whose trait declares it
+replaces an older trait's name: an Application naming the old trait renders
+through the new one on a fresh install, and across the upgrade from the
+version that shipped the old trait, which collects it although it is in use.
+This leaves 171 specs in parallel-capable scenarios
 and 13 serial specs. The same observation windows and parameter/version/line
 contracts are retained.
 

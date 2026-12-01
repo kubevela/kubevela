@@ -74,6 +74,14 @@ const (
 	// identity, for definitions whose full name exceeds the 253-char object-name
 	// limit and therefore had to be truncated and hashed.
 	AnnoDefinitionCrateFullName = "definition.oam.dev/crate-full-name"
+	// LabelDefinitionReplacesPrefix starts the label, set to "true", a
+	// definition carries for each older definition name it replaces. The rest
+	// of the key is the name, or a digest of it when the name is not a valid
+	// label name (a crate reference, or longer than 63 characters).
+	LabelDefinitionReplacesPrefix = "replaces.definition.oam.dev/"
+	// AnnoDefinitionReplaces holds the older definition names a definition
+	// replaces, exactly as Applications write them, sorted and comma-separated.
+	AnnoDefinitionReplaces = "definition.oam.dev/replaces"
 	// AnnoCrateVersion records, on the crate's owned Application, the crate
 	// package version (the published tag) that was fetched and installed.
 	AnnoCrateVersion = "crates.oam.dev/version"

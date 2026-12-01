@@ -201,6 +201,8 @@ func (s *scenarioScope) publishInitialFixtures() {
 		crates, addons = nil, []string{"flow-suite-1.0.0"}
 	case "34":
 		crates, addons = nil, []string{"drop-suite-1.0.0", "drop-suite-2.0.0"}
+	case "35":
+		crates, addons = nil, []string{"swap-suite-1.0.0", "swap-suite-1.1.0"}
 	case "25":
 		s.publishModuleFixture("mod-defs-1.0.0", "1.0.0")
 		s.publishModuleFixture("mod-defs-2.0.0", "2.0.0")

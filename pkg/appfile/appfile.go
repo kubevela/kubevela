@@ -108,7 +108,7 @@ type Component struct {
 
 // EvalContext eval workload template and set the result to context
 func (comp *Component) EvalContext(ctx process.Context) error {
-	return comp.engine.Complete(ctx, comp.FullTemplate.TemplateStr, comp.Params)
+	return replacedTypeError(comp.Reference, comp.FullTemplate, comp.engine.Complete(ctx, comp.FullTemplate.TemplateStr, comp.Params))
 }
 
 // GetTemplateContext get workload template context, it will be used to eval status and health
@@ -166,7 +166,7 @@ func (trait *Trait) GetTypeLabel() string {
 
 // EvalContext eval trait template and set result to context
 func (trait *Trait) EvalContext(ctx process.Context) error {
-	return trait.engine.Complete(ctx, trait.Template, trait.Params)
+	return replacedTypeError(trait.Reference, trait.FullTemplate, trait.engine.Complete(ctx, trait.Template, trait.Params))
 }
 
 // GetTemplateContext get trait template context, it will be used to eval status and health

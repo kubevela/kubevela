@@ -50,7 +50,7 @@ type scenarioScope struct {
 // IDs ending in "i" run a scenario against a crate bundled inline in the
 // addon instead of one imported from the crate registry.
 var scenarioIDs = []string{
-	"01", "02", "03", "04", "05", "08", "09", "10", "11", "12", "13", "14", "15", "16", "18", "23", "24", "25", "26", "30", "31", "32", "33", "34",
+	"01", "02", "03", "04", "05", "08", "09", "10", "11", "12", "13", "14", "15", "16", "18", "23", "24", "25", "26", "30", "31", "32", "33", "34", "35",
 	"02i", "03i", "04i", "07i", "10i", "11i", "12i", "13i", "14i", "16i", "19", "20", "21", "22",
 }
 var scenarioScopes = func() map[string]*scenarioScope {
@@ -67,11 +67,11 @@ var fixtureCrates = []string{"widget-kit-inline", "gadget-kit-inline", "inline-k
 var fixtureAddons = []string{
 	"widget-platform-inline", "kit-suite-inline", "broken-imports-inline", "inline-mixed",
 	"widget-platform", "widget-latest", "kit-suite", "import-options", "cache-probe", "broken-imports", "ghost-addon",
-	"placement-import", "placement-plain", "placement-inline", "cond-addon", "flow-suite", "mod-suite", "range-suite", "museum-suite", "dk-suite", "param-suite", "drop-suite",
+	"placement-import", "placement-plain", "placement-inline", "cond-addon", "flow-suite", "mod-suite", "range-suite", "museum-suite", "dk-suite", "param-suite", "drop-suite", "swap-suite",
 }
 var fixtureExports = []string{"widget", "gadget", "probe", "labeler", "note", "gauge", "platform-owner", "platform-owner-inline",
 	"cond-base", "cond-extra", "cond-thing", "cond-note", "flow-config", "flow-tag", "flow-note",
-	"drop-keep", "drop-gone"}
+	"drop-keep", "drop-gone", "swap-old", "swap-new"}
 var fixtureToken = regexp.MustCompile(`[A-Za-z0-9][A-Za-z0-9._/-]*`)
 
 func newScenarioScope(runID, id, root string) *scenarioScope {

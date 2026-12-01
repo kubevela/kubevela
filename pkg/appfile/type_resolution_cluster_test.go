@@ -96,6 +96,8 @@ func TestNamingKeysMatchTheAPITypes(t *testing.T) {
 	assert.Equal(t, types.LabelDefinitionCrateAPIVersion, naming.LabelAPIVersionKey)
 	assert.Equal(t, types.LabelDefinitionName, naming.LabelNameKey)
 	assert.Equal(t, types.AnnoDefinitionCrateFullName, naming.AnnoFullNameKey)
+	assert.Equal(t, types.LabelDefinitionReplacesPrefix, naming.LabelReplacesPrefix)
+	assert.Equal(t, types.AnnoDefinitionReplaces, naming.AnnoReplacesKey)
 }
 
 func resolutionClient(t *testing.T, objs ...client.Object) client.Client {

@@ -32,6 +32,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -41,6 +42,7 @@ import (
 
 	common3 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	pkgdef "github.com/oam-dev/kubevela/pkg/definition"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
@@ -803,4 +805,47 @@ func TestDefinitionListShowsLifecycle(t *testing.T) {
 	require.Regexp(t, `old-raw\s+ComponentDefinition\s+\S+\s+deprecated, permitted`, out.String())
 	require.Regexp(t, `old-pvc\s+ComponentDefinition\s+\S+\s+deprecated\s`, out.String())
 	require.Regexp(t, `old-db\s+ComponentDefinition\s+\S+\s+retired`, out.String())
+}
+
+func TestDefinitionListShowsReplaces(t *testing.T) {
+	c := initArgs()
+	cli, err := c.GetClient()
+	require.NoError(t, err)
+	ns := "def-list-replaces"
+	require.NoError(t, cli.Create(context.Background(), &corev1.Namespace{ObjectMeta: v1.ObjectMeta{Name: ns}}))
+	labels, value, err := naming.ReplacesStamp([]string{"scaler", "kit/v1/scaler"})
+	require.NoError(t, err)
+	for _, d := range []*v1beta1.TraitDefinition{
+		{ObjectMeta: v1.ObjectMeta{Name: "scaler-next", Namespace: ns, Labels: labels,
+			Annotations: map[string]string{naming.AnnoReplacesKey: value}}},
+		{ObjectMeta: v1.ObjectMeta{Name: "sizer", Namespace: ns}},
+	} {
+		require.NoError(t, cli.Create(context.Background(), d))
+	}
+	cmd := NewDefinitionListCommand(c)
+	initCommand(cmd)
+	out := &bytes.Buffer{}
+	cmd.SetOut(out)
+	cmd.SetArgs([]string{"-n", ns})
+	require.NoError(t, cmd.Execute())
+	require.Contains(t, out.String(), "REPLACES")
+	require.Regexp(t, `scaler-next\s+TraitDefinition\s+\S+\s+kit/v1/scaler, scaler`, out.String())
+}
+
+func TestDefinitionListShowsAReplacesLabelWithoutItsAnnotation(t *testing.T) {
+	c := initArgs()
+	cli, err := c.GetClient()
+	require.NoError(t, err)
+	ns := "def-list-replaces-label"
+	require.NoError(t, cli.Create(context.Background(), &corev1.Namespace{ObjectMeta: v1.ObjectMeta{Name: ns}}))
+	require.NoError(t, cli.Create(context.Background(), &v1beta1.TraitDefinition{ObjectMeta: v1.ObjectMeta{Name: "scaler-next", Namespace: ns,
+		Labels: map[string]string{naming.ReplacesLabel("scaler"): "true"}}}))
+	cmd := NewDefinitionListCommand(c)
+	initCommand(cmd)
+	out := &bytes.Buffer{}
+	cmd.SetOut(out)
+	cmd.SetArgs([]string{"-n", ns})
+	require.NoError(t, cmd.Execute())
+	require.Contains(t, out.String(), "REPLACES")
+	require.Regexp(t, `scaler-next\s+TraitDefinition\s+\S+\s+invalid: `, out.String())
 }

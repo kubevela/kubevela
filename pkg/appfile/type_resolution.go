@@ -83,12 +83,31 @@ func parseTypeRef(typeName string) (form int, crate, apiVersion, name string, er
 }
 
 // ResolveCrateType translates a KEP-2.20 Form 1/3 type string to the
-// installed Kubernetes definition name. A name that matches no definition is
-// returned as is, for the caller's own lookup to report.
+// installed Kubernetes definition name; see ResolveType.
 func ResolveCrateType(ctx context.Context, cli client.Reader, typeName string, capType types.CapType) (string, error) {
+	r, err := ResolveType(ctx, cli, typeName, capType)
+	return r.Name, err
+}
+
+// Resolution is the definition a type an Application names resolves to.
+type Resolution struct {
+	// Name is the definition's installed name.
+	Name string
+	// ReplacedBy is set when no definition has the type's name and one
+	// declares that it replaces it: the replacing definition as Applications
+	// name it, its name or <crate>/<line>/<name>.
+	ReplacedBy string
+}
+
+// ResolveType translates a KEP-2.20 Form 1/3 type string to the installed
+// Kubernetes definition name. Only when no definition has that name, and the
+// type is not pinned to a revision, it resolves to the one definition of the
+// same kind that replaces the type (see resolveReplaced). A name that matches
+// nothing is returned as is, for the caller's own lookup to report.
+func ResolveType(ctx context.Context, cli client.Reader, typeName string, capType types.CapType) (Resolution, error) {
 	form, crateName, apiVersion, name, err := parseTypeRef(typeName)
 	if err != nil {
-		return "", err
+		return Resolution{}, err
 	}
 	switch form {
 	case 3:
@@ -102,44 +121,51 @@ func ResolveCrateType(ctx context.Context, cli client.Reader, typeName string, c
 // definition exists under it, checks that its whole identity agrees: spec.crate,
 // spec.apiVersion, the full-name annotation and the identity labels. The object
 // name alone cannot tell a/v1/b-v1-c from a-v1-b/v1/c.
-func resolveForm3(ctx context.Context, cli client.Reader, typeName, crateName, apiVersion, name string, capType types.CapType) (string, error) {
+func resolveForm3(ctx context.Context, cli client.Reader, typeName, crateName, apiVersion, name string, capType types.CapType) (Resolution, error) {
 	derived := naming.DefinitionName(crateName, apiVersion, name)
 	obj := definitionObjectFor(capType)
 	if err := oamutil.GetDefinition(ctx, cli, obj, derived); err != nil {
-		if apierrors.IsNotFound(err) {
-			return derived, nil
+		if !apierrors.IsNotFound(err) {
+			return Resolution{}, err
 		}
-		return "", err
+		if r, ok, err := resolveReplaced(ctx, cli, typeName, capType); err != nil || ok {
+			return r, err
+		}
+		return Resolution{Name: derived}, nil
 	}
 	gotCrate, gotAPIVersion := definitionIdentity(obj)
 	if gotCrate == "" {
-		return "", refusef("type %q: definition %q is not in a crate (no spec.crate)", typeName, derived)
+		return Resolution{}, refusef("type %q: definition %q is not in a crate (no spec.crate)", typeName, derived)
 	}
 	short, err := naming.CheckStamp(naming.StampFrom(gotCrate, gotAPIVersion, obj.GetName(), obj.GetLabels(), obj.GetAnnotations()))
 	if err != nil {
-		return "", refusef("type %q: definition %q has an inconsistent crate identity: %w", typeName, derived, err)
+		return Resolution{}, refusef("type %q: definition %q has an inconsistent crate identity: %w", typeName, derived, err)
 	}
 	if gotCrate != crateName || gotAPIVersion != apiVersion || short != name {
-		return "", refusef("type %q names definition %q, which is %s/%s/%s", typeName, derived, gotCrate, gotAPIVersion, short)
+		return Resolution{}, refusef("type %q names definition %q, which is %s/%s/%s", typeName, derived, gotCrate, gotAPIVersion, short)
 	}
-	return derived, nil
+	return Resolution{Name: derived}, nil
 }
 
 // resolveForm1 resolves a bare name by exact name only, and only to a
-// definition outside any crate. When nothing has that name, crate-backed
+// definition outside any crate. When nothing has that name, it resolves to
+// the definition replacing it, if one does; failing that, crate-backed
 // definitions with that short name are listed in the error as Form 3
 // references; they are never resolved to.
-func resolveForm1(ctx context.Context, cli client.Reader, typeName, name string, capType types.CapType) (string, error) {
+func resolveForm1(ctx context.Context, cli client.Reader, typeName, name string, capType types.CapType) (Resolution, error) {
 	obj := definitionObjectFor(capType)
 	if err := oamutil.GetDefinition(ctx, cli, obj, name); err == nil {
 		if crateName := definitionCrate(obj); crateName != "" {
-			return "", refusef(
+			return Resolution{}, refusef(
 				"type %q resolves to crate-backed definition %q (spec.crate=%q); write <crate>/<line>/<name>",
 				typeName, name, crateName)
 		}
-		return typeName, nil
+		return Resolution{Name: typeName}, nil
 	} else if !apierrors.IsNotFound(err) {
-		return "", err
+		return Resolution{}, err
+	}
+	if r, ok, err := resolveReplaced(ctx, cli, typeName, capType); err != nil || ok {
+		return r, err
 	}
 
 	refs, err := crateReferencesNamed(ctx, cli, capType, name)
@@ -147,12 +173,12 @@ func resolveForm1(ctx context.Context, cli client.Reader, typeName, name string,
 		// The search only adds a hint; without it the caller reports the
 		// not-found as it would for any missing definition.
 		klog.V(4).InfoS("crate label search failed", "type", typeName, "err", err)
-		return typeName, nil
+		return Resolution{Name: typeName}, nil
 	}
 	if len(refs) == 0 {
-		return typeName, nil
+		return Resolution{Name: typeName}, nil
 	}
-	return "", CrateNameRefusal(typeName, refs)
+	return Resolution{}, CrateNameRefusal(typeName, refs)
 }
 
 // CrateNameRefusal is the refusal of a bare name that names no definition but

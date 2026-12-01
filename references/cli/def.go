@@ -1073,42 +1073,38 @@ func NewDefinitionListCommand(c common.Args) *cobra.Command {
 			}
 			// Determine if there is a definition in the list from some addons
 			// This is used to tell if we want the SOURCE-ADDON column
-			showSourceAddon := false
-			for _, def := range definitions {
+			showSourceAddon := anyDefinition(definitions, func(def unstructured.Unstructured) bool {
 				ownerRef := def.GetOwnerReferences()
-				if len(ownerRef) > 0 && strings.HasPrefix(ownerRef[0].Name, addonutil.AddonAppPrefix) {
-					showSourceAddon = true
-					break
-				}
-			}
+				return len(ownerRef) > 0 && strings.HasPrefix(ownerRef[0].Name, addonutil.AddonAppPrefix)
+			})
 			table := newUITable()
 
 			// Likewise ABSTRACT, only ever on show under --include-abstract
-			showAbstractColumn := false
-			for _, def := range definitions {
-				if filters.IsAbstract(def) {
-					showAbstractColumn = true
-					break
-				}
-			}
+			showAbstractColumn := anyDefinition(definitions, filters.IsAbstract)
 
 			// PENDING only when an addon has yet to finish enabling one, or one cannot render yet
-			showPending := false
-			for _, def := range definitions {
-				if def.GetLabels()[oam.LabelAddonPending] != "" || def.GetAnnotations()[oam.AnnotationAddonPendingReason] != "" {
-					showPending = true
-					break
-				}
-			}
+			showPending := anyDefinition(definitions, func(def unstructured.Unstructured) bool {
+				return def.GetLabels()[oam.LabelAddonPending] != "" || def.GetAnnotations()[oam.AnnotationAddonPendingReason] != ""
+			})
 
 			// LIFECYCLE only when one is deprecated or retired
-			showLifecycle := false
-			for _, def := range definitions {
-				if lifecycleOf(def) != "" {
-					showLifecycle = true
-					break
+			showLifecycle := anyDefinition(definitions, func(def unstructured.Unstructured) bool {
+				return lifecycleOf(def) != ""
+			})
+
+			// REPLACES only when one replaces older definition names, or
+			// carries a replaces label or annotation that is invalid
+			showReplaces := anyDefinition(definitions, func(def unstructured.Unstructured) bool {
+				if _, ok := def.GetAnnotations()[naming.AnnoReplacesKey]; ok {
+					return true
 				}
-			}
+				for k := range def.GetLabels() {
+					if strings.HasPrefix(k, naming.LabelReplacesPrefix) {
+						return true
+					}
+				}
+				return false
+			})
 
 			// We only include SOURCE-ADDON if there is at least one definition from an addon
 			header := []interface{}{"NAME", "TYPE", "NAMESPACE"}
@@ -1123,6 +1119,9 @@ func NewDefinitionListCommand(c common.Args) *cobra.Command {
 			}
 			if showLifecycle {
 				header = append(header, "LIFECYCLE")
+			}
+			if showReplaces {
+				header = append(header, "REPLACES")
 			}
 			table.AddRow(append(header, "DESCRIPTION")...)
 
@@ -1158,6 +1157,9 @@ func NewDefinitionListCommand(c common.Args) *cobra.Command {
 				if showLifecycle {
 					row = append(row, lifecycleOf(definition))
 				}
+				if showReplaces {
+					row = append(row, replacesOf(definition))
+				}
 				table.AddRow(append(row, desc)...)
 			}
 			cmd.Println(table)
@@ -1169,6 +1171,26 @@ func NewDefinitionListCommand(c common.Args) *cobra.Command {
 	cmd.Flags().Bool("include-abstract", false, "Include definitions that may only be extended, which are hidden by default.")
 	cmd.Flags().StringP(Namespace, "n", "", "Specify which namespace the definition locates. Defaults to your current namespace and the system namespace.")
 	return cmd
+}
+
+// anyDefinition reports whether any of definitions satisfies match.
+func anyDefinition(definitions []unstructured.Unstructured, match func(unstructured.Unstructured) bool) bool {
+	for _, def := range definitions {
+		if match(def) {
+			return true
+		}
+	}
+	return false
+}
+
+// replacesOf lists the older names definition replaces, or says its replaces
+// labels and annotation disagree.
+func replacesOf(definition unstructured.Unstructured) string {
+	olds, err := naming.ReplacesOf(definition.GetLabels(), definition.GetAnnotations())
+	if err != nil {
+		return "invalid: " + err.Error()
+	}
+	return strings.Join(olds, ", ")
 }
 
 // judgeUsability reports, per definition, whether an Application in namespace ns
