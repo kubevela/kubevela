@@ -249,9 +249,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedParse, err))
 		return r.endWithNegativeCondition(logCtx, app, condition.ErrorCondition("Parsed", err), common.ApplicationRendering)
 	}
-	redirects, err := r.permitRedirects(logCtx, app, appFile.ReplacedTypes())
-	r.recordRedirectedTypes(app, redirects)
-	if err != nil {
+	if err := r.permitAndRecordRedirects(logCtx, app, appFile.ReplacedTypes()); err != nil {
 		r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedParse, err))
 		return r.endWithNegativeCondition(logCtx, app, condition.ErrorCondition("Parsed", err), common.ApplicationRendering)
 	}
@@ -1265,6 +1263,19 @@ func (r *Reconciler) permitRedirects(ctx context.Context, app *v1beta1.Applicati
 		return redirects, nil
 	}
 	return appfile.PermitRedirects(ctx, r.Client, user, app.Namespace, redirects)
+}
+
+// permitAndRecordRedirects checks the Application's user may follow each
+// redirect and records the result on the Redirected condition. A check that
+// could not be made records nothing, so the condition keeps what the last
+// completed check found.
+func (r *Reconciler) permitAndRecordRedirects(ctx context.Context, app *v1beta1.Application, redirects []appfile.TypeReplacement) error {
+	checked, err := r.permitRedirects(ctx, app, redirects)
+	var unchecked *appfile.RedirectCheckError
+	if !errors.As(err, &unchecked) {
+		r.recordRedirectedTypes(app, checked)
+	}
+	return err
 }
 
 // recordRedirectedTypes records an event for each type the Application names

@@ -112,11 +112,19 @@ func (r TypeReplacement) Refusal(username string) string {
 	return fmt.Sprintf("type %q is redirected to %q, which user %q cannot get", r.Type, r.ReplacedBy, username)
 }
 
+// RedirectCheckError is a redirect check that could not be made, as opposed
+// to one that refused the redirect.
+type RedirectCheckError struct{ err error }
+
+func (e *RedirectCheckError) Error() string { return e.err.Error() }
+
+func (e *RedirectCheckError) Unwrap() error { return e.err }
+
 // PermitRedirects checks that user may get the definition each redirect in rs
 // is redirected to, as admission checks a type an Application names, with the
 // Application in appNamespace. It returns rs with each refused redirect marked
-// Denied, and an error joining their refusals, or the first check that could
-// not be made.
+// Denied, and an error joining their refusals, or a *RedirectCheckError for
+// the first check that could not be made.
 func PermitRedirects(ctx context.Context, cli client.Client, user authenticationv1.UserInfo, appNamespace string, rs []TypeReplacement) ([]TypeReplacement, error) {
 	out := make([]TypeReplacement, len(rs))
 	var refusals []string
@@ -124,7 +132,7 @@ func PermitRedirects(ctx context.Context, cli client.Client, user authentication
 		out[i] = r
 		allowed, err := UserCanGetDefinition(ctx, cli, user, strings.ToLower(r.Kind)+"s", naming.DefinitionNameOf(r.ReplacedBy), appNamespace)
 		if err != nil {
-			return rs, fmt.Errorf("cannot check whether user %q may get %s %q: %w", user.Username, r.Kind, r.ReplacedBy, err)
+			return rs, &RedirectCheckError{err: fmt.Errorf("cannot check whether user %q may get %s %q: %w", user.Username, r.Kind, r.ReplacedBy, err)}
 		}
 		if !allowed {
 			out[i].Denied = true
