@@ -250,6 +250,27 @@ var _ = Describe("Test workflowstepdefinition validating handler", func() {
 			Expect(resp.Allowed).Should(BeFalse())
 		})
 
+		It("refuses a malformed restrict-namespaces annotation added by a metadata-only update", func() {
+			stored := brokenDefinition()
+			stored.Spec.Schematic.CUE.Template = validCueTemplate
+			updated := stored
+			updated.SetAnnotations(map[string]string{oam.AnnotationRestrictNamespaces: "tenant-["})
+			resp := handler.Handle(context.TODO(), updateRequest(stored, updated))
+			Expect(resp.Allowed).Should(BeFalse())
+			Expect(string(resp.Result.Message)).Should(ContainSubstring(oam.AnnotationRestrictNamespaces))
+		})
+
+		It("admits a label change to a stored definition whose restrict-namespaces annotation is malformed, with a warning", func() {
+			stored := brokenDefinition()
+			stored.Spec.Schematic.CUE.Template = validCueTemplate
+			stored.SetAnnotations(map[string]string{oam.AnnotationRestrictNamespaces: "tenant-["})
+			updated := *stored.DeepCopy()
+			updated.SetLabels(map[string]string{"team": "platform"})
+			resp := handler.Handle(context.TODO(), updateRequest(stored, updated))
+			Expect(resp.Allowed).Should(BeTrue(), "%v", resp.Result)
+			Expect(resp.Warnings).ShouldNot(BeEmpty())
+		})
+
 		It("refuses a revision annotation that conflicts with spec.version, whatever the spec", func() {
 			stored := brokenDefinition()
 			stored.Spec.Schematic.CUE.Template = validCueTemplate

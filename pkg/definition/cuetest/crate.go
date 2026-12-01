@@ -370,6 +370,68 @@ func (l *loader) crateSubject(testFile, ref string, kind Kind) (Subject, bool, e
 	return Subject{}, true, fmt.Errorf("no definition %s: line %s of crate %s has no %s %s", ref, line, crateName, capabilityWord(kind), name)
 }
 
+// InstalledCrateDefinition returns the definition of kind named name that file
+// declares, as the crate file sits in installs it: under its derived name,
+// with the crate identity stamped. The crate is the nearest folder above file
+// holding a _crate.cue, the line the folder under it whose _version.cue names
+// it. ok is false for a file in no crate's line.
+func InstalledCrateDefinition(file, kind, name string) (obj map[string]any, ok bool, err error) {
+	abs, err := filepath.Abs(file)
+	if err != nil {
+		return nil, false, err
+	}
+	dir := crateDirOf(filepath.Dir(abs))
+	if dir == "" {
+		return nil, false, nil
+	}
+	rel, err := filepath.Rel(dir, abs)
+	if err != nil {
+		return nil, false, err
+	}
+	lineDir, _, _ := strings.Cut(rel, string(filepath.Separator))
+	lines, err := lineFiles(dir)
+	if err != nil {
+		return nil, false, err
+	}
+	line := ""
+	for v, lf := range lines {
+		if filepath.Dir(lf.path) == filepath.Join(dir, lineDir) {
+			line = v
+		}
+	}
+	if line == "" {
+		return nil, false, nil
+	}
+	parsed, err := crate.ParseCrateDir(dir)
+	if err != nil {
+		return nil, false, fmt.Errorf("crate %s: %w", dir, err)
+	}
+	installed, err := installedDefinitions(parsed)
+	if err != nil {
+		return nil, false, fmt.Errorf("crate %s: %w", dir, err)
+	}
+	obj, found := installed[kind][naming.DefinitionName(parsed.Name, line, name)]
+	if !found {
+		return nil, false, fmt.Errorf("crate %s line %s: the crate install does not stamp %s %s", parsed.Name, line, kind, name)
+	}
+	return obj, true, nil
+}
+
+// crateDirOf is the nearest folder at or above dir holding a _crate.cue, or ""
+// for none.
+func crateDirOf(dir string) string {
+	for {
+		if _, err := os.Stat(filepath.Join(dir, CrateFileName)); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
 // installedDefinitions are the definitions of every line of parsed as the
 // crate install stamps them, keyed by kind, then installed name.
 func installedDefinitions(parsed *crate.Crate) (map[string]map[string]map[string]any, error) {

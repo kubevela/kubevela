@@ -43,6 +43,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -166,7 +167,31 @@ func Check(obj client.Object, ns string, nsLabels map[string]string) error {
 	}
 	_, kind := fromSpec(obj)
 	return fmt.Errorf("%s %q is restricted and cannot be used from namespace %q",
-		kind, obj.GetName(), ns)
+		kind, nameOf(obj), ns)
+}
+
+// crateIdentity is implemented by every definition kind a crate can ship.
+type crateIdentity interface {
+	GetCrate() string
+	GetCrateAPIVersion() string
+}
+
+// nameOf is the name an Application uses for a definition: the Form 3
+// reference (crate/v<N>/name) of a crate-backed one, the object name of any
+// other.
+func nameOf(obj client.Object) string {
+	var crate, apiVersion string
+	switch d := obj.(type) {
+	case crateIdentity:
+		crate, apiVersion = d.GetCrate(), d.GetCrateAPIVersion()
+	case *unstructured.Unstructured:
+		crate, _, _ = unstructured.NestedString(d.Object, "spec", "crate")
+		apiVersion, _, _ = unstructured.NestedString(d.Object, "spec", "apiVersion")
+	}
+	if ref, ok := naming.ReferenceOf(naming.StampFrom(crate, apiVersion, obj.GetName(), obj.GetLabels(), obj.GetAnnotations())); ok {
+		return ref
+	}
+	return obj.GetName()
 }
 
 // Describe renders a definition's restrictions for an operator-facing log line.
@@ -356,6 +381,17 @@ func ValidateObject(obj client.Object) error {
 	if isNil(obj) {
 		return nil
 	}
+	if err := ValidateSpec(obj); err != nil {
+		return err
+	}
+	return ValidateAnnotation(obj.GetAnnotations())
+}
+
+// ValidateSpec validates the spec.restrictions block alone.
+func ValidateSpec(obj client.Object) error {
+	if isNil(obj) {
+		return nil
+	}
 	spec, kind := fromSpec(obj)
 	if err := Validate(spec); err != nil {
 		return fmt.Errorf("spec.restrictions: %w", err)
@@ -363,7 +399,12 @@ func ValidateObject(obj client.Object) error {
 	if err := validateQuotaKind(spec, kind); err != nil {
 		return fmt.Errorf("spec.restrictions: %w", err)
 	}
-	if err := Validate(fromAnnotation(obj.GetAnnotations())); err != nil {
+	return nil
+}
+
+// ValidateAnnotation validates the restrict-namespaces annotation alone.
+func ValidateAnnotation(annotations map[string]string) error {
+	if err := Validate(fromAnnotation(annotations)); err != nil {
 		return fmt.Errorf("%s: %w", oam.AnnotationRestrictNamespaces, err)
 	}
 	return nil

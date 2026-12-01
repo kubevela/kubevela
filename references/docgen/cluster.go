@@ -38,6 +38,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/cue"
 	"github.com/oam-dev/kubevela/pkg/definition"
 	"github.com/oam-dev/kubevela/pkg/definition/cachekey"
@@ -433,30 +434,39 @@ func HandleTemplate(in *runtime.RawExtension, schematic *commontypes.Schematic, 
 	return tmp, nil
 }
 
-// GetCapabilityByName gets capability by definition name
+// GetCapabilityByName gets capability by definition name: a crate-backed
+// definition by its Form 3 reference (crate/v<N>/name), any definition by its
+// object name. It looks in ns, then vela-system.
 func GetCapabilityByName(ctx context.Context, c common.Args, capabilityName string, ns string) (*types.Capability, error) {
-	var (
-		foundCapability bool
-		capability      *types.Capability
-		err             error
-	)
-
 	newClient, err := c.GetClient()
 	if err != nil {
 		return nil, err
 	}
-	var componentDef v1beta1.ComponentDefinition
-	err = newClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: capabilityName}, &componentDef)
-	if err == nil {
-		foundCapability = true
-	} else if kerrors.IsNotFound(err) {
-		err = newClient.Get(ctx, client.ObjectKey{Namespace: types.DefaultKubeVelaNS, Name: capabilityName}, &componentDef)
-		if err == nil {
-			foundCapability = true
+	defCtx := util.SetNamespaceInCtx(ctx, ns)
+	_, _, _, isRef := naming.ParseReference(capabilityName)
+	// get reads the definition of capType that capabilityName names into obj,
+	// reporting whether it exists.
+	get := func(obj client.Object, capType types.CapType) (bool, error) {
+		name := capabilityName
+		if isRef {
+			resolved, rerr := appfile.ResolveCrateType(defCtx, newClient, capabilityName, capType)
+			if rerr != nil {
+				return false, rerr
+			}
+			name = resolved
 		}
+		gerr := newClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, obj)
+		if kerrors.IsNotFound(gerr) {
+			gerr = newClient.Get(ctx, client.ObjectKey{Namespace: types.DefaultKubeVelaNS, Name: name}, obj)
+		}
+		// Any failure leaves the name to the next kind.
+		return gerr == nil, nil
 	}
 
-	if foundCapability {
+	var componentDef v1beta1.ComponentDefinition
+	if found, err := get(&componentDef, types.TypeComponentDefinition); err != nil {
+		return nil, err
+	} else if found {
 		var refName string
 
 		// if workload type of ComponentDefinition is unclear,
@@ -470,87 +480,41 @@ func GetCapabilityByName(ctx context.Context, c common.Args, capabilityName stri
 			}
 			refName = ref.Name
 		}
-
-		capability, err = GetCapabilityByComponentDefinitionObject(componentDef, refName)
-		if err != nil {
-			return nil, err
-		}
-		return capability, nil
+		return GetCapabilityByComponentDefinitionObject(componentDef, refName)
 	}
 
-	foundCapability = false
 	var traitDef v1beta1.TraitDefinition
-	err = newClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: capabilityName}, &traitDef)
-	if err == nil {
-		foundCapability = true
-	} else if kerrors.IsNotFound(err) {
-		err = newClient.Get(ctx, client.ObjectKey{Namespace: types.DefaultKubeVelaNS, Name: capabilityName}, &traitDef)
-		if err == nil {
-			foundCapability = true
-		}
-	}
-	if foundCapability {
-		capability, err = GetCapabilityByTraitDefinitionObject(traitDef)
-		if err != nil {
-			return nil, err
-		}
-		return capability, nil
+	if found, err := get(&traitDef, types.TypeTrait); err != nil {
+		return nil, err
+	} else if found {
+		return GetCapabilityByTraitDefinitionObject(traitDef)
 	}
 
 	var wfStepDef v1beta1.WorkflowStepDefinition
-	err = newClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: capabilityName}, &wfStepDef)
-	if err == nil {
-		foundCapability = true
-	} else if kerrors.IsNotFound(err) {
-		err = newClient.Get(ctx, client.ObjectKey{Namespace: types.DefaultKubeVelaNS, Name: capabilityName}, &wfStepDef)
-		if err == nil {
-			foundCapability = true
-		}
-	}
-	if foundCapability {
-		capability, err = GetCapabilityByWorkflowStepDefinitionObject(wfStepDef)
-		if err != nil {
-			return nil, err
-		}
-		return capability, nil
+	if found, err := get(&wfStepDef, types.TypeWorkflowStep); err != nil {
+		return nil, err
+	} else if found {
+		return GetCapabilityByWorkflowStepDefinitionObject(wfStepDef)
 	}
 
 	var policyDef v1beta1.PolicyDefinition
-	err = newClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: capabilityName}, &policyDef)
-	if err == nil {
-		foundCapability = true
-	} else if kerrors.IsNotFound(err) {
-		err = newClient.Get(ctx, client.ObjectKey{Namespace: types.DefaultKubeVelaNS, Name: capabilityName}, &policyDef)
-		if err == nil {
-			foundCapability = true
-		}
-	}
-	if foundCapability {
-		capability, err = GetCapabilityByPolicyDefinitionObject(policyDef)
-		if err != nil {
-			return nil, err
-		}
-		return capability, nil
+	if found, err := get(&policyDef, types.TypePolicy); err != nil {
+		return nil, err
+	} else if found {
+		return GetCapabilityByPolicyDefinitionObject(policyDef)
 	}
 
 	var sourceDef v1beta1.SourceDefinition
-	err = newClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: capabilityName}, &sourceDef)
-	if err == nil {
-		foundCapability = true
-	} else if kerrors.IsNotFound(err) {
-		err = newClient.Get(ctx, client.ObjectKey{Namespace: types.DefaultKubeVelaNS, Name: capabilityName}, &sourceDef)
-		if err == nil {
-			foundCapability = true
-		}
-	}
-	if foundCapability {
-		capability, err = GetCapabilityBySourceDefinitionObject(sourceDef)
-		if err != nil {
-			return nil, err
-		}
-		return capability, nil
+	if found, err := get(&sourceDef, types.TypeSource); err != nil {
+		return nil, err
+	} else if found {
+		return GetCapabilityBySourceDefinitionObject(sourceDef)
 	}
 
+	if hint := appfile.CrateNameHint(defCtx, newClient, capabilityName,
+		types.TypeComponentDefinition, types.TypeTrait, types.TypeWorkflowStep, types.TypePolicy, types.TypeSource); hint != nil {
+		return nil, hint
+	}
 	if ns == types.DefaultKubeVelaNS {
 		return nil, fmt.Errorf("could not find %s in namespace %s", capabilityName, ns)
 	}

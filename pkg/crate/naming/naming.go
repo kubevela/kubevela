@@ -68,11 +68,27 @@ func DefinitionName(crate, apiVersion, name string) string {
 // names: DefinitionName for a crate reference (crate/v<N>/name), the reference
 // itself otherwise.
 func DefinitionNameOf(typeRef string) string {
-	parts := strings.Split(typeRef, "/")
-	if len(parts) != 3 || !IsValidAPIVersion(parts[1]) {
+	crate, apiVersion, name, ok := ParseReference(typeRef)
+	if !ok {
 		return typeRef
 	}
-	return DefinitionName(parts[0], parts[1], parts[2])
+	return DefinitionName(crate, apiVersion, name)
+}
+
+// ParseReference splits a crate reference, crate/v<N>/name, into its
+// segments; ok is false for any other string.
+func ParseReference(ref string) (crate, apiVersion, name string, ok bool) {
+	parts := strings.Split(ref, "/")
+	if len(parts) != 3 || parts[0] == "" || parts[2] == "" || !IsValidAPIVersion(parts[1]) {
+		return "", "", "", false
+	}
+	return parts[0], parts[1], parts[2], true
+}
+
+// Reference is the crate/v<N>/name reference an Application names a
+// crate-backed definition by.
+func Reference(crate, apiVersion, name string) string {
+	return crate + "/" + apiVersion + "/" + name
 }
 
 // TruncateName keeps a derived definition name within the Kubernetes

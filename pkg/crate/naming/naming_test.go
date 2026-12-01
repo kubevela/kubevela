@@ -27,6 +27,8 @@ func TestDefinitionNameOf(t *testing.T) {
 		"kit/latest/note":  "kit/latest/note",
 		"v1/note":          "v1/note",
 		"a/v1/b/c":         "a/v1/b/c",
+		"/v1/note":         "/v1/note",
+		"kit/v1/":          "kit/v1/",
 	} {
 		if got := DefinitionNameOf(ref); got != want {
 			t.Errorf("DefinitionNameOf(%q) = %q, want %q", ref, got, want)

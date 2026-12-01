@@ -54,7 +54,10 @@ func CheckStamp(s Stamp) (string, error) {
 	}
 	prefix := s.Crate + "-" + s.APIVersion + "-"
 	short := strings.TrimPrefix(s.FullName, prefix)
-	if short == s.FullName || short == "" {
+	if short == "" {
+		return "", fmt.Errorf("annotation %s %q has no name after %q", AnnoFullNameKey, s.FullName, prefix)
+	}
+	if short == s.FullName {
 		return "", fmt.Errorf("annotation %s %q does not start with %q, as spec.crate %q and spec.apiVersion %q require",
 			AnnoFullNameKey, s.FullName, prefix, s.Crate, s.APIVersion)
 	}
@@ -72,6 +75,20 @@ func CheckStamp(s Stamp) (string, error) {
 		}
 	}
 	return short, nil
+}
+
+// ReferenceOf returns the crate/v<N>/name reference an Application names a
+// crate-backed definition by. ok is false for a definition outside any crate
+// and for one whose identity does not agree with itself.
+func ReferenceOf(s Stamp) (ref string, ok bool) {
+	if s.Crate == "" || s.APIVersion == "" {
+		return "", false
+	}
+	short, err := CheckStamp(s)
+	if err != nil {
+		return "", false
+	}
+	return Reference(s.Crate, s.APIVersion, short), true
 }
 
 // StampFrom reads a definition's identity from its spec fields, name, labels

@@ -23,11 +23,14 @@ import (
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 )
@@ -43,8 +46,9 @@ func TestParseOverridePolicyRelatedDefinitions(t *testing.T) {
 		ObjectMeta: v1.ObjectMeta{Name: "kit-v1-tag", Namespace: oam.SystemDefinitionNamespace},
 	}).Build()
 	r := require.New(t)
-	app := &v1beta1.Application{}
-	app.SetNamespace("test")
+	getDef := func(ctx context.Context, cli client.Reader, obj client.Object, typeName string, _ types.CapType, _ map[string]string) error {
+		return oamutil.GetDefinition(ctx, cli, obj, naming.DefinitionNameOf(typeName))
+	}
 	ctx := oamutil.SetNamespaceInCtx(context.Background(), "test")
 	testCases := map[string]struct {
 		Policy        v1beta1.AppPolicy
@@ -83,7 +87,7 @@ func TestParseOverridePolicyRelatedDefinitions(t *testing.T) {
 	}
 	for name, tt := range testCases {
 		t.Run(name, func(t *testing.T) {
-			compDefs, traitDefs, err := ParseOverridePolicyRelatedDefinitions(ctx, cli, app, tt.Policy)
+			compDefs, traitDefs, err := ParseOverridePolicyRelatedDefinitions(ctx, cli, getDef, tt.Policy, nil)
 			if tt.Error != "" {
 				r.NotNil(err)
 				r.Contains(err.Error(), tt.Error)
@@ -102,4 +106,19 @@ func TestParseOverridePolicyRelatedDefinitions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The override's definitions are read with the Application's annotations, so
+// app.oam.dev/autoUpdate resolves a pinned type as it does for the component.
+func TestParseOverridePolicyRelatedDefinitionsPassesTheAnnotations(t *testing.T) {
+	var got []map[string]string
+	getDef := func(_ context.Context, _ client.Reader, _ client.Object, _ string, _ types.CapType, annotations map[string]string) error {
+		got = append(got, annotations)
+		return nil
+	}
+	annotations := map[string]string{oam.AnnotationAutoUpdate: "true"}
+	policy := v1beta1.AppPolicy{Properties: &runtime.RawExtension{Raw: []byte(`{"components":[{"type":"comp@v1","traits":[{"type":"trait@v1"}]}]}`)}}
+	_, _, err := ParseOverridePolicyRelatedDefinitions(context.Background(), nil, getDef, policy, annotations)
+	require.NoError(t, err)
+	require.Equal(t, []map[string]string{annotations, annotations}, got)
 }

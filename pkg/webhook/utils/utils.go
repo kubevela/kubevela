@@ -288,7 +288,9 @@ func ValidateMultipleDefVersionsNotPresent(version, revisionName, objectType str
 // ValidateDefinitionIdentity validates a definition's crate identity.
 // spec.crate and spec.apiVersion are set together or both left empty; when
 // set, the object name, the identity labels and the full-name annotation must
-// all agree with them, and when empty, none of the crate keys may be set. The
+// all agree with them, and when empty, the crate and crate-api-version labels
+// and the full-name annotation may not be set, while the name label may, as on
+// a legacy definition. The
 // apiVersion format is enforced by the CRD schema, not here.
 func ValidateDefinitionIdentity(obj metav1.Object, crate, apiVersion string) error {
 	switch {

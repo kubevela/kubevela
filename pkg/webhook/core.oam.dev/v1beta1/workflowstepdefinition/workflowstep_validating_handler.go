@@ -118,15 +118,19 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 
 	// An update that leaves the spec as it is cannot be refused for a problem the stored
 	// definition already has, or a rule added since it was admitted would refuse every later
-	// label or annotation change. Every check below except the revision annotation reads only
-	// the spec, so with the spec unchanged a failure is the stored definition's and is returned
-	// as a warning instead.
+	// label or annotation change. The checks that read only the spec go through refuse, so with
+	// the spec unchanged their failure is the stored definition's and is returned as a warning
+	// instead. The crate identity and the revision annotation read the labels and annotations
+	// the update itself may change, so they always deny. The restrict-namespaces annotation
+	// denies unless the stored definition carries the same value.
 	var warnings []string
 	specUnchanged := false
+	restrictAnnotationUnchanged := false
 	if req.Operation == admissionv1.Update {
 		stored := &v1beta1.WorkflowStepDefinition{}
 		if err := h.Decoder.DecodeRaw(req.OldObject, stored); err == nil {
 			specUnchanged = apiequality.Semantic.DeepEqual(obj.Spec, stored.Spec)
+			restrictAnnotationUnchanged = obj.Annotations[oam.AnnotationRestrictNamespaces] == stored.Annotations[oam.AnnotationRestrictNamespaces]
 		}
 	}
 	refuse := func(msg string) (admission.Response, bool) {
@@ -188,11 +192,18 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 
 	// Validate namespace restrictions. A malformed glob would otherwise deny
 	// silently at render time, far from where it was written.
-	if err := nsrestrict.ValidateObject(obj); err != nil {
+	if err := nsrestrict.ValidateSpec(obj); err != nil {
 		logger.WithStep("validate-namespace-restrictions").WithError(err).Error(err, "WorkflowStepDefinition namespace restriction is not a valid list of namespace names or globs")
 		if resp, denied := refuse(err.Error()); denied {
 			return resp
 		}
+	}
+	if err := nsrestrict.ValidateAnnotation(obj.Annotations); err != nil {
+		logger.WithStep("validate-namespace-restrictions").WithError(err).Error(err, "WorkflowStepDefinition namespace restriction annotation is not a valid list of namespace names or globs")
+		if !restrictAnnotationUnchanged {
+			return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+		}
+		warnings = append(warnings, err.Error()+" (the stored definition already has this problem; fix it before changing the annotation)")
 	}
 
 	// Validate version conflicts

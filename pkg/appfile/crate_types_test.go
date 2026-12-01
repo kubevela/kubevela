@@ -145,6 +145,8 @@ func TestResolveRevisionCapabilityName(t *testing.T) {
 		{"Form 1 source exists", "kit-v1-src", types.TypeSource, "kit-v1-src", ""},
 		{"unknown kind has no snapshot to search", "scope/v1/src", types.CapType("scope"), "scope/v1/src", ""},
 		{"unparsable", "a/b/c/d", types.TypeComponentDefinition, "", "3 segments"},
+		{"an empty crate is refused", "/v1/bucket", types.TypeComponentDefinition, "", `invalid type reference "/v1/bucket": the crate and name segments must not be empty; expected crate/v<N>/name (Form 3)`},
+		{"an empty name is refused", "s3/v1/", types.TypeTrait, "", "the crate and name segments must not be empty"},
 		{"revisioned component found as a workload", "wl-v1-thing@v2", types.TypeComponentDefinition, "wl-v1-thing", ""},
 		{"revisioned workload", "wl-v1-thing@v1", types.TypeWorkload, "wl-v1-thing", ""},
 		{"revisioned name not snapshotted is parsed as written", "ghost@v1", types.TypeTrait, "ghost@v1", ""},

@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -75,6 +76,12 @@ func parseTypeRef(typeName string) (form int, crate, apiVersion, name string, er
 				"invalid type reference %q: %q is not a valid API version; "+
 					"expected v<N>, v<N>alpha<N>, or v<N>beta<N> (e.g. v1, v1alpha1, v2beta2)",
 				typeName, parts[1])
+		}
+		if parts[0] == "" || parts[2] == "" {
+			return 0, "", "", "", refusef(
+				"invalid type reference %q: the crate and name segments must not be empty; "+
+					"expected crate/v<N>/name (Form 3)",
+				typeName)
 		}
 		return 3, parts[0], parts[1], parts[2], nil
 	default:
@@ -155,9 +162,43 @@ func resolveForm1(ctx context.Context, cli client.Reader, typeName, name string,
 	if len(refs) == 0 {
 		return typeName, nil
 	}
-	return "", refusef(
+	return "", CrateNameRefusal(typeName, refs)
+}
+
+// CrateNameRefusal is the refusal of a bare name that names no definition but
+// is the short name of the crate-backed definitions refs lists, as Form 3
+// references.
+func CrateNameRefusal(name string, refs []string) error {
+	return refusef(
 		"no definition named %q; crate-backed definitions of that name: %s; use {crate}/{apiVersion}/{name} (Form 3)",
-		typeName, strings.Join(refs, ", "))
+		name, strings.Join(refs, ", "))
+}
+
+// CrateNameHint is CrateNameRefusal for a bare name that matches no
+// definition, listing the crate-backed definitions of capTypes with that short
+// name. It is nil when there are none or the search fails. It searches the
+// namespace in ctx and vela-system.
+func CrateNameHint(ctx context.Context, cli client.Reader, name string, capTypes ...types.CapType) error {
+	if strings.Contains(name, "/") {
+		return nil
+	}
+	var all []string
+	for _, capType := range capTypes {
+		refs, err := crateReferencesNamed(ctx, cli, capType, name)
+		if err != nil {
+			return nil //nolint:nilerr // the search only adds a hint to the caller's own not-found
+		}
+		for _, ref := range refs {
+			if !slices.Contains(all, ref) {
+				all = append(all, ref)
+			}
+		}
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	sort.Strings(all)
+	return CrateNameRefusal(name, all)
 }
 
 // crateReferencesNamed lists, as sorted Form 3 references, the crate-backed

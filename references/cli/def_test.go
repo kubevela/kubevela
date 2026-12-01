@@ -626,6 +626,29 @@ func TestNewDefinitionDelCommand(t *testing.T) {
 	}
 }
 
+// With -y the deletion needs no answer, so it works without a terminal.
+func TestDefinitionDelAssumesYes(t *testing.T) {
+	c := initArgs()
+	cmd := NewDefinitionDelCommand(c)
+	initCommand(cmd)
+	traitName := createTrait(c, t)
+	assumeYes = true
+	t.Cleanup(func() { assumeYes = false })
+	cmd.SetIn(strings.NewReader(""))
+	cmd.SetArgs([]string{traitName, "-n", VelaTestNamespace})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("del with -y: %v", err)
+	}
+	cli, err := c.GetClient()
+	if err != nil {
+		t.Fatalf("failed to get client: %v", err)
+	}
+	err = cli.Get(context.Background(), types.NamespacedName{Namespace: VelaTestNamespace, Name: traitName}, &v1beta1.TraitDefinition{})
+	if !errors.IsNotFound(err) {
+		t.Fatalf("definition %s should be deleted, err: %v", traitName, err)
+	}
+}
+
 func TestNewDefinitionVetCommand(t *testing.T) {
 	c := initArgs()
 	cmd := NewDefinitionValidateCommand(c)

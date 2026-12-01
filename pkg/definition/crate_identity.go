@@ -18,6 +18,10 @@ package definition
 
 import (
 	"fmt"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/oam-dev/kubevela/pkg/crate/naming"
 )
@@ -46,12 +50,47 @@ func stampCrateIdentity(def *Definition, spec map[string]interface{}, labels, an
 	annotations[naming.AnnoFullNameKey] = naming.FullName(crate, apiVersion, short)
 }
 
-// refuseIdentityKey rejects a label or annotation that is derived from the
-// definition's key and attributes, so an old-style definition keyed by its
-// installed name fails loudly instead of being prefixed twice.
-func refuseIdentityKey(key string) error {
-	if naming.IsIdentityKey(key) {
-		return fmt.Errorf("%s is derived from the key and attributes (crate, apiVersion); remove it and key the definition by its short name", key)
+// checkAuthoredIdentity refuses a CUE definition whose authored labels,
+// annotations or key conflict with the identity FromCUE derives. Admission
+// applies some of these rules: crate and apiVersion are set together, the
+// crate is a DNS-1123 label and apiVersion a crate line, and a definition
+// outside any crate may carry only the name label. The rest are stricter than
+// admission, since FromCUE writes the identity itself: a crate-backed
+// definition is keyed by its short name and authors none of the identity keys,
+// even ones that agree.
+func checkAuthoredIdentity(key string, spec map[string]interface{}, labels, annotations map[string]string) error {
+	crate, apiVersion := crateIdentity(spec)
+	switch {
+	case crate != "" && apiVersion == "":
+		return fmt.Errorf("attributes.crate is set but attributes.apiVersion is empty: set both or neither")
+	case crate == "" && apiVersion != "":
+		return fmt.Errorf("attributes.apiVersion is set but attributes.crate is empty: set both or neither")
+	case crate == "":
+		for _, k := range []string{naming.LabelCrateKey, naming.LabelAPIVersionKey} {
+			if _, ok := labels[k]; ok {
+				return fmt.Errorf("label %s is set but spec.crate is empty", k)
+			}
+		}
+		if _, ok := annotations[naming.AnnoFullNameKey]; ok {
+			return fmt.Errorf("annotation %s is set but spec.crate is empty", naming.AnnoFullNameKey)
+		}
+		return nil
+	}
+	if errs := validation.IsDNS1123Label(crate); len(errs) != 0 {
+		return fmt.Errorf("attributes.crate %q is not a valid DNS-1123 label: %s", crate, strings.Join(errs, ","))
+	}
+	if !naming.IsValidAPIVersion(apiVersion) {
+		return fmt.Errorf("attributes.apiVersion %q is not a valid crate apiVersion: it must match %s", apiVersion, naming.APIVersionPattern())
+	}
+	for _, m := range []map[string]string{labels, annotations} {
+		for k := range m {
+			if naming.IsIdentityKey(k) {
+				return fmt.Errorf("%s is derived from the key and attributes (crate, apiVersion); remove it and key the definition by its short name", k)
+			}
+		}
+	}
+	if prefix := crate + "-" + apiVersion + "-"; strings.HasPrefix(key, prefix) {
+		return fmt.Errorf("key %q already carries the %q prefix the installed name adds; key the definition by its short name", key, prefix)
 	}
 	return nil
 }
@@ -71,7 +110,18 @@ func (def *Definition) cueKey() string {
 }
 
 func stampOf(def *Definition) naming.Stamp {
-	spec, _ := def.Object["spec"].(map[string]interface{})
+	return stampOfObject(&def.Unstructured)
+}
+
+func stampOfObject(obj *unstructured.Unstructured) naming.Stamp {
+	spec, _ := obj.Object["spec"].(map[string]interface{})
 	crate, apiVersion := crateIdentity(spec)
-	return naming.StampFrom(crate, apiVersion, def.GetName(), def.GetLabels(), def.GetAnnotations())
+	return naming.StampFrom(crate, apiVersion, obj.GetName(), obj.GetLabels(), obj.GetAnnotations())
+}
+
+// CrateReference returns the crate/v<N>/name reference an Application names a
+// crate-backed definition by. ok is false for a definition outside any crate
+// and for one whose identity does not agree with itself.
+func CrateReference(obj *unstructured.Unstructured) (ref string, ok bool) {
+	return naming.ReferenceOf(stampOfObject(obj))
 }

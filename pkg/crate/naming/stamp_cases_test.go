@@ -22,16 +22,16 @@ import (
 )
 
 func TestCheckStampRefusesAFullNameOutsideItsPrefix(t *testing.T) {
-	for name, full := range map[string]string{
-		"another prefix": "gcs-v1-bucket",
-		"prefix only":    "s3-v1-",
+	for name, tc := range map[string]struct{ full, want string }{
+		"another prefix": {"gcs-v1-bucket", `does not start with "s3-v1-"`},
+		"prefix only":    {"s3-v1-", `annotation definition.oam.dev/crate-full-name "s3-v1-" has no name after "s3-v1-"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := stampFor("s3", "v1", "bucket")
-			s.FullName = full
+			s.FullName = tc.full
 			_, err := CheckStamp(s)
-			if err == nil || !strings.Contains(err.Error(), `does not start with "s3-v1-"`) {
-				t.Fatalf("want a prefix error, got %v", err)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %q, got %v", tc.want, err)
 			}
 		})
 	}

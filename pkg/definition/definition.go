@@ -47,6 +47,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	velacue "github.com/oam-dev/kubevela/pkg/cue"
 	"github.com/oam-dev/kubevela/pkg/definition/cachekey"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -309,6 +310,7 @@ func (def *Definition) FromCUE(val *cue.Value, templateString string) error {
 	if !ok {
 		spec = map[string]interface{}{}
 	}
+	authoredLabels, authoredAnnotations := map[string]string{}, map[string]string{}
 	codec := gocodec.New(&cue.Runtime{}, &gocodec.Config{})
 	nameFlag := false
 	fields, err := val.Fields()
@@ -390,9 +392,7 @@ func (def *Definition) FromCUE(val *cue.Value, templateString string) error {
 					return err
 				}
 				for _k, _v := range _annotations {
-					if err := refuseIdentityKey(_k); err != nil {
-						return err
-					}
+					authoredAnnotations[_k] = _v
 					if strings.Contains(_k, "oam.dev") {
 						annotations[_k] = _v
 					} else {
@@ -405,9 +405,7 @@ func (def *Definition) FromCUE(val *cue.Value, templateString string) error {
 					return err
 				}
 				for _k, _v := range _labels {
-					if err := refuseIdentityKey(_k); err != nil {
-						return err
-					}
+					authoredLabels[_k] = _v
 					if strings.Contains(_k, "oam.dev") {
 						labels[_k] = _v
 					} else {
@@ -420,6 +418,9 @@ func (def *Definition) FromCUE(val *cue.Value, templateString string) error {
 				}
 			}
 		}
+	}
+	if err := checkAuthoredIdentity(def.GetName(), spec, authoredLabels, authoredAnnotations); err != nil {
+		return err
 	}
 	stampCrateIdentity(def, spec, labels, annotations)
 	// A SourceDefinition's cache key is generated, not authored: infer it from the
@@ -612,13 +613,15 @@ func SearchDefinition(c client.Client, definitionType, namespace string, additio
 }
 
 // SearchDefinitionRevisions finds DefinitionRevisions.
-// Use defName to filter DefinitionRevisions using the name of the underlying Definition.
+// Use defName to filter DefinitionRevisions using the name of the underlying Definition,
+// or its Form 3 reference for a crate-backed one.
 // Empty defName will keep everything.
 // Use defType to only keep DefinitionRevisions of the specified DefinitionType.
 // Empty defType will search every possible type.
 // Use rev to only keep the revision you want. rev=0 will keep every revision.
 func SearchDefinitionRevisions(ctx context.Context, c client.Client, namespace string,
 	defName string, defType common.DefinitionType, rev int64) ([]v1beta1.DefinitionRevision, error) {
+	defName = naming.DefinitionNameOf(defName)
 	var nameLabels []string
 
 	if defName == "" {
