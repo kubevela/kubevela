@@ -70,6 +70,24 @@ func TestDescribePlanOfAPlainAddon(t *testing.T) {
 	assert.Equal(t, []string{"Plan for kit 1.0.0"}, DescribePlan(&Plan{Addon: "kit", Version: "1.0.0"}, PlanView{}))
 }
 
+// A hidden scenario's entries are noted by its qualifier, what it says of them.
+func TestDescribePlanNotesAHiddenScenarioByItsQualifier(t *testing.T) {
+	doc := `scenarios: {
+	llm: {label: "LLM serving", when: parameter.llm, example: parameter: llm: true}
+	"llm-envoy-gateway": {hidden: true, qualifier: "unless gatewayAPI is existing", when: parameter.llm && parameter.gatewayAPI == "envoy-gateway", example: parameter: llm: true}
+}
+dependencies: [{name: "envoy-gateway", version: ">=1.0.0", scenario: "llm-envoy-gateway"}]`
+	params := `parameter: {llm: *false | bool, gatewayAPI: *"envoy-gateway" | "existing"}`
+	pkg := resourcesPackage("cb")
+	pkg.Parameters = params
+	pkg.Conditions = cbConditions(t, doc, params)
+
+	plan, err := PlanAddon(context.Background(), pkg, map[string]any{"llm": true})
+	require.NoError(t, err)
+	assert.Contains(t, DescribePlan(plan, PlanView{Conditions: pkg.Conditions}),
+		"  Dependencies  envoy-gateway >=1.0.0 (unless gatewayAPI is existing)")
+}
+
 // A dry run prints the plan, as YAML comments, ahead of the objects.
 func TestDryRunPrintsThePlanFirst(t *testing.T) {
 	doc := `scenarios: flux: {label: "the Flux installer", when: parameter.installWith == "flux", example: parameter: installWith: "flux"}

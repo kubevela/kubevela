@@ -74,16 +74,25 @@ func DescribePlan(p *Plan, v PlanView) []string {
 	return out
 }
 
-// why names the scenarios an entry applies in, in brackets; empty for one
-// that always applies.
+// why names the scenarios an entry applies in, in brackets, by each one's
+// title (a hidden scenario's qualifier says what it adds to its entries),
+// else its name; empty for an entry that always applies.
 func (v PlanView) why(scenarios []string) string {
 	if len(scenarios) == 0 {
 		return ""
 	}
-	if v.Conditions == nil {
-		return " (" + strings.Join(scenarios, " or ") + ")"
+	titles := make([]string, 0, len(scenarios))
+	for _, name := range scenarios {
+		title := ""
+		if v.Conditions != nil {
+			title = v.Conditions.Scenarios[name].Title()
+		}
+		if title == "" {
+			title = name
+		}
+		titles = append(titles, title)
 	}
-	return " (" + scenarioLabels(&InstallPackage{Meta: Meta{Conditions: v.Conditions}}, scenarios) + ")"
+	return " (" + strings.Join(titles, " or ") + ")"
 }
 
 func describeScenarios(p *Plan, v PlanView) string {
