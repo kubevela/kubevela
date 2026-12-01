@@ -159,9 +159,8 @@ type Case struct {
 	// Upgrade is set by @upgrade on the case or its file.
 	Upgrade *UpgradeMarker
 	// Addon is the addon directory an #AddonRender case renders, and
-	// AddonAPIs and AddonFacts are the cluster it renders against.
+	// AddonFacts are the cluster it renders against.
 	Addon      string
-	AddonAPIs  map[string]bool
 	AddonFacts *AddonFacts
 	// Crate is the crate directory a #CrateRender case renders, and
 	// CrateInput what it renders with.
@@ -352,7 +351,7 @@ func scenarioCase(file, dir string, pkg *addon.InstallPackage, name string) (*Ca
 	}
 	c.Generated = true
 	if ex := pkg.Conditions.Scenarios[name].Example; ex != nil {
-		c.Input.Parameter, c.AddonAPIs = ex.Parameter, ex.APIs
+		c.Input.Parameter = ex.Parameter
 	} else {
 		c.failure = "scenarios." + name + ": example is required: a parameter set under which the scenario holds"
 	}
@@ -463,6 +462,9 @@ func (l *loader) suite(file string) (*Suite, error) {
 }
 
 func (l *loader) testCase(file, name string, v cue.Value, fileAttrs []cue.Attribute) (*Case, error) {
+	if k, _ := v.LookupPath(cue.MakePath(cue.Str("$test"))).String(); Test(k) == TestAddonRender && v.LookupPath(cue.ParsePath("apis")).Exists() {
+		return nil, fmt.Errorf("apis: a scenario cannot read the cluster's APIs; set the addon's parameter instead")
+	}
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
@@ -633,11 +635,6 @@ func (l *loader) addonCase(file, name string, v cue.Value, fileAttrs []cue.Attri
 		}
 		if err := p.Decode(&c.Input.Parameter); err != nil {
 			return nil, fmt.Errorf("parameter: %w", err)
-		}
-	}
-	if a := v.LookupPath(cue.ParsePath("apis")); a.Exists() {
-		if err := a.Decode(&c.AddonAPIs); err != nil {
-			return nil, fmt.Errorf("apis: %w", err)
 		}
 	}
 	for field, into := range map[string]any{
@@ -1169,7 +1166,7 @@ func (c *Case) result() (map[string]any, error) {
 		return rendered.result()
 	}
 	if c.Test == TestAddonRender {
-		rendered, err := RenderAddonWith(c.Addon, AddonInput{Parameter: c.Input.Parameter, APIs: c.AddonAPIs, Facts: c.AddonFacts, AddonUpgrade: c.AddonUpgrade})
+		rendered, err := RenderAddonWith(c.Addon, AddonInput{Parameter: c.Input.Parameter, Facts: c.AddonFacts, AddonUpgrade: c.AddonUpgrade})
 		if err != nil {
 			return map[string]any{}, err
 		}

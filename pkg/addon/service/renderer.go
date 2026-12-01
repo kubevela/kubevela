@@ -32,7 +32,6 @@ import (
 	"time"
 
 	"golang.org/x/sync/singleflight"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -96,9 +95,6 @@ type rendererImpl struct {
 
 	// now is a seam for tests; nil is time.Now.
 	now func() time.Time
-
-	// mapperFn is a seam for tests; nil maps from the hub's discovery.
-	mapperFn func() meta.RESTMapper
 
 	// fetchFn lets unit tests supply a pinned package without registry I/O.
 	// Production uses r.fetchPackage.
@@ -277,20 +273,8 @@ func (r *rendererImpl) hubReader() pkgaddon.HubReader {
 		if err != nil {
 			return crate.Cluster{}, crate.Facts{}, err
 		}
-		return cluster, crateservice.HubFacts(cluster, r.mapper()), nil
+		return cluster, crateservice.HubFacts(cluster), nil
 	}
-}
-
-// mapper maps kinds as the hub serves them at this read: the injected
-// mapper, the injected client's (tests), or one from discovery.
-func (r *rendererImpl) mapper() meta.RESTMapper {
-	switch {
-	case r.mapperFn != nil:
-		return r.mapperFn()
-	case r.cli != nil:
-		return r.cli.RESTMapper()
-	}
-	return crateservice.HubMapper(r.restConfig())
 }
 
 // hubFactsTTL is how long the hub's versions are kept between reads.
@@ -498,9 +482,8 @@ func (r *rendererImpl) renderEntry(ctx context.Context, req api.AddonRequest, pk
 // clusterFacts digests what a render of pkg reads from the cluster: the
 // version the addon's most recent version change came from, the parameters
 // and scenarios its most recent parameter change came from, the hub's
-// versions and feature gates, the plan, which
-// reads system.apis and records the crate lines and members kept while in
-// use, each inline crate's enabled decision, and the definitions kept
+// versions and feature gates, the plan, which records the crate lines and
+// members kept while in use, each inline crate's enabled decision, and the definitions kept
 // deprecated while in use.
 func (r *rendererImpl) clusterFacts(ctx context.Context, req api.AddonRequest, pkg *pkgaddon.InstallPackage) (string, error) {
 	var facts struct {
@@ -525,7 +508,7 @@ func (r *rendererImpl) clusterFacts(ctx context.Context, req api.AddonRequest, p
 	}
 	facts.PreviousParameters, facts.PreviousScenarios = read.PreviousParameters, read.PreviousScenarios
 	if pkg.Conditions != nil {
-		planned, err := pkgaddon.PlanFor(ctx, r.client().RESTMapper(), pkg, req.Properties, nil)
+		planned, err := pkgaddon.PlanFor(ctx, pkg, req.Properties)
 		if err != nil {
 			return "", err
 		}
@@ -621,7 +604,7 @@ func (r *rendererImpl) renderPackage(ctx context.Context, req api.AddonRequest, 
 
 	// Planned before anything else, so bad arguments are refused first; the
 	// planned copy leaves the registry's package as it was.
-	installPkg, err = pkgaddon.PlanFor(ctx, r.client().RESTMapper(), installPkg, req.Properties, nil)
+	installPkg, err = pkgaddon.PlanFor(ctx, installPkg, req.Properties)
 	if err != nil {
 		return nil, err
 	}

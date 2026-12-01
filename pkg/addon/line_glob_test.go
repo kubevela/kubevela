@@ -88,7 +88,7 @@ func TestPlanAddonExpandsEveryMemberOfALine(t *testing.T) {
 		"v2": {APIVersion: "v2", Definitions: []map[string]interface{}{def("metrics")}},
 	}}
 	pkg.Conditions.Definitions[1].Name = "crossplane/v1/*"
-	plan, err := PlanAddon(context.Background(), pkg, map[string]any{"installWith": "flux"}, map[string]bool{"gateway": false, "argocd": false})
+	plan, err := PlanAddon(context.Background(), pkg, map[string]any{"installWith": "flux"})
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{
 		"cert-manager-default-issuer": false,
@@ -100,7 +100,7 @@ func TestPlanAddonExpandsEveryMemberOfALine(t *testing.T) {
 func TestPlanAddonRefusesALineTheInlineCrateDoesNotHave(t *testing.T) {
 	pkg := planPackage(t)
 	pkg.Conditions.Definitions[1].Name = "kserve/v9/*"
-	_, err := PlanAddon(context.Background(), pkg, nil, map[string]bool{"gateway": false, "argocd": false})
+	_, err := PlanAddon(context.Background(), pkg, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "definitions[1] names kserve/v9/*, a line crate kserve does not have; it has v1")
 }
@@ -112,7 +112,7 @@ func TestPlanAddonKeepsAnImportedCratesLineGlob(t *testing.T) {
 	pkg.Imports = []CrateImport{{Crate: "kserve", Enabled: true}}
 	pkg.InlineCrates = pkg.InlineCrates[:1]
 	pkg.Conditions.Definitions[1].Name = "kserve/v1/*"
-	plan, err := PlanAddon(context.Background(), pkg, nil, map[string]bool{"gateway": false, "argocd": false})
+	plan, err := PlanAddon(context.Background(), pkg, nil)
 	require.NoError(t, err)
 	assert.Contains(t, plan.Definitions, "kserve/v1/*")
 	lines, members := plan.CrateSelection("kserve")

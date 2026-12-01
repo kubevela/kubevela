@@ -25,13 +25,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
-	"k8s.io/client-go/discovery"
-	fakediscovery "k8s.io/client-go/discovery/fake"
-	clienttesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -40,7 +36,6 @@ import (
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/addon/service/api"
 	"github.com/oam-dev/kubevela/pkg/crate"
-	crateservice "github.com/oam-dev/kubevela/pkg/crate/service"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
@@ -346,25 +341,4 @@ func TestHubClusterDoesNotKeepAFailedRead(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "v1.31.0", cluster.KubernetesVersion.GitVersion)
 	assert.Equal(t, 2, reads)
-}
-
-// A long-running vela-core sees an API go when its CRD is deleted.
-func TestHubReaderSeesAnAPIGoAway(t *testing.T) {
-	dc := &fakediscovery.FakeDiscovery{Fake: &clienttesting.Fake{Resources: []*metav1.APIResourceList{{
-		GroupVersion: "gateway.networking.k8s.io/v1",
-		APIResources: []metav1.APIResource{{Name: "gateways", Kind: "Gateway", Namespaced: true}},
-	}}}}
-	r := &rendererImpl{clusterFn: icHub, cli: icClient(interceptor.Funcs{}), mapperFn: func() meta.RESTMapper {
-		return crateservice.DiscoveryMapper(func() (discovery.DiscoveryInterface, error) { return dc, nil })
-	}}
-	serves := func() bool {
-		_, facts, err := r.hubReader()()
-		require.NoError(t, err)
-		on, err := facts.Serves("gateway.networking.k8s.io", "Gateway")
-		require.NoError(t, err)
-		return on
-	}
-	assert.True(t, serves())
-	dc.Resources = nil
-	assert.False(t, serves())
 }

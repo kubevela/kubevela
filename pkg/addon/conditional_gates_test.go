@@ -72,7 +72,7 @@ func TestParseConditionsRefusesMalformedFeatureGates(t *testing.T) {
 		},
 		"no gates": {
 			doc:     `system: conditional: [{featureGates: []}]`,
-			wantErr: "addon cb: metadata.cue: system.conditional[0]: set one of vela, kubernetes, api or featureGates",
+			wantErr: "addon cb: metadata.cue: system.conditional[0]: set one of vela, kubernetes or featureGates",
 		},
 		"gates on another entry": {
 			doc:     `dependencies: [{name: "fluxcd", featureGates: ["EnableGlobalPolicies"]}]`,
@@ -90,13 +90,13 @@ func TestParseConditionsRefusesMalformedFeatureGates(t *testing.T) {
 
 func TestPlanAddonCarriesConditionalFeatureGates(t *testing.T) {
 	pkg := gatesPackage(t, gatesDoc)
-	plan, err := PlanAddon(context.Background(), pkg, map[string]any{"namespaceIssuers": true}, nil)
+	plan, err := PlanAddon(context.Background(), pkg, map[string]any{"namespaceIssuers": true})
 	require.NoError(t, err)
 	require.Len(t, plan.Requirements, 1)
 	assert.Equal(t, PlannedRequirement{FeatureGates: []string{"EnableGlobalPolicies"}, From: "system.conditional[0]", Scenarios: []string{"issuers"}}, plan.Requirements[0])
 	assert.Equal(t, "featureGates EnableGlobalPolicies (system.conditional[0])", plan.Requirements[0].String())
 
-	plan, err = PlanAddon(context.Background(), pkg, nil, nil)
+	plan, err = PlanAddon(context.Background(), pkg, nil)
 	require.NoError(t, err)
 	assert.Empty(t, plan.Requirements, "the gate applies only in its scenario")
 }
@@ -110,11 +110,11 @@ func TestCheckPlannedRequirementsChecksConditionalFeatureGates(t *testing.T) {
 	err := CheckPlannedRequirements(pkg, plan, factsWith("", "", map[string]bool{"EnableGlobalPolicies": false}))
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrVersionMismatch))
-	assert.Contains(t, err.Error(), "feature gate EnableGlobalPolicies is off in vela-core (system.conditional[0])")
+	assert.Contains(t, err.Error(), "needs feature gate EnableGlobalPolicies, which is off in vela-core (system.conditional[0])")
 
 	err = CheckPlannedRequirements(pkg, plan, factsWith("", "", nil))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "vela-core has no feature gate EnableGlobalPolicies (system.conditional[0])")
+	assert.Contains(t, err.Error(), "needs feature gate EnableGlobalPolicies, which vela-core does not have (system.conditional[0])")
 }
 
 func TestCheckConditionalRequirementsChecksFeatureGates(t *testing.T) {
@@ -137,7 +137,6 @@ func TestCheckConditionalRequirementsChecksFeatureGates(t *testing.T) {
 	require.NoError(t, CheckConditionalRequirements(context.Background(), published("true"), nil, pkg, plan))
 
 	plan.Requirements[0].FeatureGates = nil
-	plan.Requirements[0].API = ""
 	require.NoError(t, CheckConditionalRequirements(context.Background(), published("false"), nil, pkg, plan), "a requirement with no gates reads none")
 }
 
@@ -145,12 +144,15 @@ func TestLintAddonRefusesAnUnknownConditionalFeatureGate(t *testing.T) {
 	pkg := gatesPackage(t, `scenarios: issuers: {label: "Namespace issuers", when: parameter.namespaceIssuers, example: parameter: namespaceIssuers: true}
 system: conditional: [{featureGates: ["EnableGlobalPolicys"], scenario: "issuers"}]
 `)
+	pkg.SystemRequirements = &SystemRequirements{VelaVersion: ">=1.12.0"}
 	findings, err := LintAddon(context.Background(), pkg)
 	require.NoError(t, err)
 	assert.Equal(t, []LintFinding{{Severity: LintError, Path: "metadata.cue: system.conditional[0].featureGates",
 		Message: "EnableGlobalPolicys is not a KubeVela feature gate"}}, findings)
 
-	findings, err = LintAddon(context.Background(), gatesPackage(t, gatesDoc))
+	pkg = gatesPackage(t, gatesDoc)
+	pkg.SystemRequirements = &SystemRequirements{VelaVersion: ">=1.12.0"}
+	findings, err = LintAddon(context.Background(), pkg)
 	require.NoError(t, err)
 	assert.Empty(t, findings)
 }

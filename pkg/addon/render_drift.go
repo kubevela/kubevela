@@ -21,26 +21,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
-	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 // RenderedFacts are the cluster facts an addon's templates rendered with,
-// recorded on its Application. Whether each API was served is recorded in
-// the plan; an unknown version or gate list is left out.
+// recorded on its Application; an unknown version or gate list is left out.
 type RenderedFacts struct {
 	Namespace         string          `json:"namespace"`
 	KubernetesVersion string          `json:"kubernetesVersion,omitempty"`
 	VelaVersion       string          `json:"velaVersion,omitempty"`
 	FeatureGates      map[string]bool `json:"featureGates,omitempty"`
-	// APIs are the kinds metadata.cue's system.apis names.
-	APIs map[string]APIRef `json:"apis,omitempty"`
 }
 
 // renderedFactsOf are the facts pkg renders with.
@@ -48,9 +43,6 @@ func renderedFactsOf(pkg *InstallPackage) RenderedFacts {
 	f := RenderedFacts{Namespace: pkg.installNamespace()}
 	if pkg.Hub != nil {
 		f.KubernetesVersion, f.VelaVersion, f.FeatureGates = pkg.Hub.KubernetesVersion, pkg.Hub.VelaVersion, pkg.Hub.FeatureGates
-	}
-	if pkg.Conditions != nil && len(pkg.Conditions.APIs) > 0 {
-		f.APIs = pkg.Conditions.APIs
 	}
 	return f
 }
@@ -82,36 +74,17 @@ func ReadRenderedFacts(app *v1beta1.Application) (*RenderedFacts, error) {
 	return f, nil
 }
 
-// PackageReader reads an addon's package at a version from a registry.
-type PackageReader func(ctx context.Context, registry, name, version string) (*InstallPackage, error)
-
-// RegistryPackages reads packages from the registries cli lists.
-func RegistryPackages(cli client.Client) PackageReader {
-	return func(ctx context.Context, registry, name, version string) (*InstallPackage, error) {
-		return GetAddonInstallPackageFromRegistry(ctx, cli, registry, name, version)
-	}
-}
-
 // DriftInputs are what an addon's recorded facts are compared against: the
-// hub now, and the package to plan with, nil to leave the plan difference
-// unknown when an API has changed.
+// hub now.
 type DriftInputs struct {
-	Hub     HubReader
-	Package PackageReader
+	Hub HubReader
 }
 
-// RenderDrift is how the hub has changed since an addon last rendered, and
-// what rendering it again would change.
+// RenderDrift is how the hub has changed since an addon last rendered. A
+// scenario reads only parameters, so a change to the hub re-renders the
+// templates and leaves the plan as it is.
 type RenderDrift struct {
 	Changes []FactChange `json:"changes"`
-	// PlanUnaffected says a render against the hub now makes the same plan,
-	// so it only re-renders the templates.
-	PlanUnaffected bool `json:"planUnaffected"`
-	// Plan is what a render against the hub now changes in the plan; nil
-	// when it changes nothing or is unknown.
-	Plan *PlanDiff `json:"plan,omitempty"`
-	// PlanUnknown says why the plan difference could not be worked out.
-	PlanUnknown string `json:"planUnknown,omitempty"`
 	// Unmet is the requirements the hub no longer meets, which fail the
 	// next render.
 	Unmet string `json:"unmet,omitempty"`
@@ -166,10 +139,10 @@ func (c FactChange) String() string {
 
 const unknownFact = "unknown"
 
-// CheckRenderDrift compares the facts app, an addon Application installed
-// with parameters, rendered with against in.Hub. It is nil when nothing has
-// changed or app records no facts.
-func CheckRenderDrift(ctx context.Context, cli client.Client, app *v1beta1.Application, parameters map[string]any, in DriftInputs) (*RenderDrift, error) {
+// CheckRenderDrift compares the facts app, an addon Application, rendered
+// with against in.Hub. It is nil when nothing has changed or app records no
+// facts.
+func CheckRenderDrift(ctx context.Context, cli client.Client, app *v1beta1.Application, in DriftInputs) (*RenderDrift, error) {
 	recorded, err := ReadRenderedFacts(app)
 	if err != nil || recorded == nil {
 		return nil, err
@@ -183,41 +156,15 @@ func CheckRenderDrift(ctx context.Context, cli client.Client, app *v1beta1.Appli
 		return nil, err
 	}
 	now := RenderedFacts{Namespace: app.Namespace, KubernetesVersion: cluster.KubernetesVersion.GitVersion, VelaVersion: cluster.VelaVersion,
-		FeatureGates: facts.FeatureGates, APIs: recorded.APIs}
-	var recordedAPIs map[string]bool
-	if plan != nil {
-		recordedAPIs = plan.APIs
-	}
-	nowAPIs, err := servedAPIs(facts, recorded.APIs)
-	if err != nil {
-		return nil, err
-	}
-	changes := compareFacts(*recorded, now, recordedAPIs, nowAPIs)
+		FeatureGates: facts.FeatureGates}
+	changes := compareFacts(*recorded, now)
 	if len(changes) == 0 {
 		return nil, nil
 	}
 	d := &RenderDrift{Changes: changes}
 	name := app.GetLabels()[oam.LabelAddonName]
-	planned, pkg := plan, &InstallPackage{Meta: Meta{Name: name}}
-	if apisChanged(changes) {
-		var read *InstallPackage
-		if planned, read, d.PlanUnknown = replan(ctx, app, parameters, facts, in.Package); read != nil {
-			pkg = read
-		}
-	}
-	switch {
-	case d.PlanUnknown != "":
-	case DiffPlans(plan, planned).Empty():
-		d.PlanUnaffected = true
-	default:
-		diff := DiffPlans(plan, planned)
-		d.Plan = &diff
-	}
-	if check := planned; check != nil || plan != nil {
-		if check == nil {
-			check = plan
-		}
-		if err := CheckPlannedRequirements(pkg, check, facts); err != nil {
+	if plan != nil {
+		if err := CheckPlannedRequirements(&InstallPackage{Meta: Meta{Name: name}}, plan, facts); err != nil {
 			d.Unmet = err.Error()
 		}
 	}
@@ -227,25 +174,9 @@ func CheckRenderDrift(ctx context.Context, cli client.Client, app *v1beta1.Appli
 	return d, nil
 }
 
-// servedAPIs reports whether the hub serves each API now.
-func servedAPIs(facts crate.Facts, apis map[string]APIRef) (map[string]bool, error) {
-	if len(apis) == 0 || facts.Serves == nil {
-		return nil, nil
-	}
-	out := map[string]bool{}
-	for _, name := range sortedKeys(apis) {
-		served, err := facts.Serves(apis[name].Group, apis[name].Kind)
-		if err != nil {
-			return nil, fmt.Errorf("look up system.apis.%s (%s): %w", name, groupKind(apis[name]), err)
-		}
-		out[name] = served
-	}
-	return out, nil
-}
-
 // compareFacts lists the facts that differ between was and now, in a fixed
-// order: versions, namespace, feature gates, then APIs.
-func compareFacts(was, now RenderedFacts, wasAPIs, nowAPIs map[string]bool) []FactChange {
+// order: versions, namespace, then feature gates.
+func compareFacts(was, now RenderedFacts) []FactChange {
 	var out []FactChange
 	add := func(fact, from, to string) {
 		if from == "" {
@@ -272,9 +203,6 @@ func compareFacts(was, now RenderedFacts, wasAPIs, nowAPIs map[string]bool) []Fa
 			add("featureGates."+g, boolFact(was.FeatureGates, g), boolFact(now.FeatureGates, g))
 		}
 	}
-	for _, name := range sortedKeys(unionKeys(keySet(was.APIs), keySet(now.APIs))) {
-		add("apis."+name, boolFact(wasAPIs, name), boolFact(nowAPIs, name))
-	}
 	return out
 }
 
@@ -295,52 +223,6 @@ func unionKeys(a, b map[string]bool) map[string]bool {
 		out[k] = true
 	}
 	return out
-}
-
-func keySet(m map[string]APIRef) map[string]bool {
-	out := map[string]bool{}
-	for k := range m {
-		out[k] = true
-	}
-	return out
-}
-
-func apisChanged(changes []FactChange) bool {
-	for _, c := range changes {
-		if strings.HasPrefix(c.Fact, "apis.") {
-			return true
-		}
-	}
-	return false
-}
-
-// replan plans the installed addon against the hub now, with the
-// parameters it is installed with. Scenarios read only parameters and
-// system.apis, so only an API change can change the plan. It returns why
-// when the package cannot be read.
-func replan(ctx context.Context, app *v1beta1.Application, parameters map[string]any, facts crate.Facts, read PackageReader) (*Plan, *InstallPackage, string) {
-	name, version, registry := app.GetLabels()[oam.LabelAddonName], app.GetLabels()[oam.LabelAddonVersion], app.GetLabels()[oam.LabelAddonRegistry]
-	if registry == LocalAddonRegistryName {
-		return nil, nil, fmt.Sprintf("addon %s was installed from a local directory, so its package cannot be read to plan it; `vela addon upgrade %s --dry-run` from that directory shows the plan", name, name)
-	}
-	if read == nil || registry == "" {
-		return nil, nil, fmt.Sprintf("the package of addon %s was not read; `vela addon upgrade %s --version %s --dry-run` shows the plan", name, name, version)
-	}
-	pkg, err := read(ctx, registry, name, version)
-	if err != nil {
-		return nil, nil, fmt.Sprintf("read addon %s %s from registry %s: %v", name, version, registry, err)
-	}
-	var apis map[string]bool
-	if pkg.Conditions != nil {
-		if apis, err = servedAPIs(facts, pkg.Conditions.APIs); err != nil {
-			return nil, nil, err.Error()
-		}
-	}
-	plan, err := PlanAddon(ctx, pkg, parameterValues(parameters), apis)
-	if err != nil {
-		return nil, nil, fmt.Sprintf("plan addon %s: %v", name, err)
-	}
-	return plan, pkg, ""
 }
 
 // appliesAt is when the addon next renders against the hub: at a change
@@ -487,14 +369,7 @@ func DescribeRenderChange(installed, rendered *v1beta1.Application) (*RenderChan
 	}
 	c := &RenderChange{Plan: DiffPlans(wasPlan, nowPlan)}
 	if wasFacts != nil && nowFacts != nil {
-		var wasAPIs, nowAPIs map[string]bool
-		if wasPlan != nil {
-			wasAPIs = wasPlan.APIs
-		}
-		if nowPlan != nil {
-			nowAPIs = nowPlan.APIs
-		}
-		c.Facts = compareFacts(*wasFacts, *nowFacts, wasAPIs, nowAPIs)
+		c.Facts = compareFacts(*wasFacts, *nowFacts)
 	}
 	return c, nil
 }

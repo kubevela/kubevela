@@ -23,10 +23,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -49,7 +47,7 @@ func cbConditions(t *testing.T, doc, params string) *Conditions {
 func TestPlanAddonRefusesUnparsedAndFailingScenarios(t *testing.T) {
 	ctx := context.Background()
 	pkg := &InstallPackage{Meta: Meta{Name: "cb", Conditions: &Conditions{Scenarios: map[string]Scenario{"flux": {When: "true"}}}}}
-	_, err := PlanAddon(ctx, pkg, nil, nil)
+	_, err := PlanAddon(ctx, pkg, nil)
 	require.Error(t, err)
 	assert.Equal(t, "addon cb: scenario flux was not parsed from metadata.cue", err.Error())
 
@@ -58,14 +56,14 @@ func TestPlanAddonRefusesUnparsedAndFailingScenarios(t *testing.T) {
 		Meta:       Meta{Name: "cb", Conditions: cbConditions(t, `scenarios: odd: {when: parameter.version + 1 == 2}`, params)},
 		Parameters: params,
 	}
-	_, err = PlanAddon(ctx, pkg, nil, nil)
+	_, err = PlanAddon(ctx, pkg, nil)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "addon cb: metadata.cue: scenarios.odd.when")
+	assert.Contains(t, err.Error(), "addon cb: metadata.cue: scenarios.odd: when parameter.version+1 == 2: ")
 }
 
 func TestPlanAddonAppliesAnEntryNamingNoScenario(t *testing.T) {
 	pkg := &InstallPackage{Meta: Meta{Name: "cb", Conditions: cbConditions(t, `dependencies: [{name: "fluxcd"}]`, "")}}
-	plan, err := PlanAddon(context.Background(), pkg, nil, nil)
+	plan, err := PlanAddon(context.Background(), pkg, nil)
 	require.NoError(t, err)
 	require.Len(t, plan.Dependencies, 1)
 	assert.Equal(t, PlannedDependency{Name: "fluxcd", From: "dependencies[0]"}, plan.Dependencies[0])
@@ -76,14 +74,14 @@ func TestPlanAddonRefusesADefinitionThatDoesNotRender(t *testing.T) {
 		Meta:        Meta{Name: "cb", Conditions: cbConditions(t, `definitions: [{name: "issuer"}]`, "")},
 		Definitions: []ElementFile{{Name: "broken.yaml", Data: "kind: [\n"}},
 	}
-	_, err := PlanAddon(context.Background(), pkg, nil, nil)
+	_, err := PlanAddon(context.Background(), pkg, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "addon cb: render definition file broken.yaml")
 }
 
 func TestPlanAddonRefusesAParameterFileThatDoesNotCompile(t *testing.T) {
 	pkg := &InstallPackage{Meta: Meta{Name: "cb"}, Parameters: "parameter: {a: 1 & 2}"}
-	_, err := PlanAddon(context.Background(), pkg, nil, nil)
+	_, err := PlanAddon(context.Background(), pkg, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "addon cb: parameter.cue:")
 }
@@ -91,43 +89,14 @@ func TestPlanAddonRefusesAParameterFileThatDoesNotCompile(t *testing.T) {
 func TestPlanAddonChecksCrateSelectionsAgainstShippedAndImportedCrates(t *testing.T) {
 	c := cbConditions(t, `crates: crossplane: lines: [{apiVersion: "v2"}]`, "")
 	pkg := &InstallPackage{Meta: Meta{Name: "cb", Conditions: c}}
-	_, err := PlanAddon(context.Background(), pkg, nil, nil)
+	_, err := PlanAddon(context.Background(), pkg, nil)
 	require.Error(t, err)
 	assert.Equal(t, "addon cb: metadata.cue: crates.crossplane names a crate the addon neither ships nor imports", err.Error())
 
 	pkg.Imports = []CrateImport{{Crate: "other"}, {Crate: "crossplane"}}
-	plan, err := PlanAddon(context.Background(), pkg, nil, nil)
+	plan, err := PlanAddon(context.Background(), pkg, nil)
 	require.NoError(t, err, "an imported crate's lines are checked when it is fetched")
 	assert.Equal(t, map[string]bool{"v2": true}, plan.Crates["crossplane"].Lines)
-}
-
-// cbMapper is a RESTMapper whose lookups fail with err.
-type cbMapper struct {
-	meta.RESTMapper
-	err error
-}
-
-func (m cbMapper) RESTMappings(schema.GroupKind, ...string) ([]*meta.RESTMapping, error) {
-	return nil, m.err
-}
-
-func TestPlanFor(t *testing.T) {
-	ctx := context.Background()
-	c := cbConditions(t, `system: apis: gateway: {group: "gateway.networking.k8s.io", kind: "Gateway"}`, "")
-	pkg := &InstallPackage{Meta: Meta{Name: "cb", Conditions: c}}
-
-	_, err := PlanFor(ctx, nil, pkg, nil, nil)
-	require.Error(t, err)
-	assert.Equal(t, "addon cb: system.apis cannot be looked up without a cluster", err.Error())
-
-	_, err = PlanFor(ctx, cbMapper{RESTMapper: mapperServing(), err: errors.New("discovery down")}, pkg, nil, nil)
-	require.Error(t, err)
-	assert.Equal(t, "addon cb: look up system.apis.gateway (Gateway.gateway.networking.k8s.io): discovery down", err.Error())
-
-	planned, err := PlanFor(ctx, mapperServing(schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "Gateway"}), pkg, nil, nil)
-	require.NoError(t, err)
-	assert.Equal(t, map[string]bool{"gateway": true}, planned.Plan.APIs)
-	assert.Nil(t, pkg.Plan, "the package itself is left alone")
 }
 
 func TestCheckConditionalRequirementsChecksVersions(t *testing.T) {
@@ -238,7 +207,7 @@ func TestCheckDependenciesInstalled(t *testing.T) {
 	c := cbConditions(t, `scenarios: flux: {label: "Installed with Flux", when: true}
 dependencies: [{name: "fluxcd", version: ">=2.3.0", scenario: "flux"}]`, "")
 	pkg := &InstallPackage{Meta: Meta{Name: "cb", Conditions: c}}
-	planned, err := PlanFor(ctx, nil, pkg, nil, nil)
+	planned, err := PlanFor(ctx, pkg, nil)
 	require.NoError(t, err)
 
 	cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithObjects(cbAddonApp("fluxcd", "2.4.0")).Build()
@@ -262,4 +231,66 @@ dependencies: [{name: "fluxcd", version: ">=2.3.0", scenario: "flux"}]`, "")
 	err = CheckDependenciesInstalled(ctx, cli, planned)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "addon cb: check dependency fluxcd: api down")
+}
+
+// A dependency the installed plan applied and the new one does not is left
+// installed, and the upgrade says so while it is enabled.
+func TestDependenciesLeftBehind(t *testing.T) {
+	ctx := context.Background()
+	doc := `scenarios: flux: {label: "the Flux installer", when: parameter.installWith == "flux", example: parameter: installWith: "flux"}
+dependencies: [{name: "fluxcd", version: ">=2.3.0", scenario: "flux"}]`
+	params := `parameter: {installWith: *"helm" | "flux"}`
+	pkg := &InstallPackage{Meta: Meta{Name: "cb", Version: "1.0.0", Conditions: cbConditions(t, doc, params)}, Parameters: params}
+	withFlux, err := PlanFor(ctx, pkg, map[string]any{"installWith": "flux"})
+	require.NoError(t, err)
+	withHelm, err := PlanFor(ctx, pkg, nil)
+	require.NoError(t, err)
+	installed := cbAddonApp("cb", "1.0.0")
+	require.NoError(t, RecordPlan(installed, withFlux.Plan))
+
+	cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithObjects(installed, cbAddonApp("fluxcd", "2.4.0")).Build()
+	left, err := DependenciesLeftBehind(ctx, cli, withHelm)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"fluxcd was installed for the Flux installer and cb no longer needs it; disable it if nothing else does"}, left)
+
+	left, err = DependenciesLeftBehind(ctx, cli, withFlux)
+	require.NoError(t, err)
+	assert.Empty(t, left, "still needed")
+
+	cli = fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithObjects(installed).Build()
+	left, err = DependenciesLeftBehind(ctx, cli, withHelm)
+	require.NoError(t, err)
+	assert.Empty(t, left, "not enabled, so nothing to disable")
+
+	cli = fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithObjects(cbAddonApp("fluxcd", "2.4.0")).Build()
+	left, err = DependenciesLeftBehind(ctx, cli, withHelm)
+	require.NoError(t, err)
+	assert.Empty(t, left, "a fresh install leaves nothing behind")
+
+	plain := cbAddonApp("cb", "0.9.0")
+	require.NoError(t, RecordPlan(plain, &Plan{Addon: "cb", Version: "0.9.0", Dependencies: []PlannedDependency{{Name: "fluxcd", From: MetadataFileName}}}))
+	cli = fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithObjects(plain, cbAddonApp("fluxcd", "2.4.0")).Build()
+	left, err = DependenciesLeftBehind(ctx, cli, withHelm)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"fluxcd was installed for cb, which no longer needs it; disable it if nothing else does"}, left)
+}
+
+// An upgrade's output carries what it leaves behind.
+func TestEnableSaysWhichDependenciesItLeavesBehind(t *testing.T) {
+	ctx := context.Background()
+	doc := `scenarios: flux: {label: "the Flux installer", when: parameter.installWith == "flux", example: parameter: installWith: "flux"}
+dependencies: [{name: "fluxcd", scenario: "flux"}]`
+	params := `parameter: {installWith: *"helm" | "flux"}`
+	pkg := resourcesPackage("cb")
+	pkg.Version = "1.0.0"
+	pkg.Parameters = params
+	pkg.Conditions = cbConditions(t, doc, params)
+	installed := cbAddonApp("cb", "1.0.0")
+	installed.Status.Phase = common.ApplicationWorkflowSuspending
+	require.NoError(t, RecordPlan(installed, &Plan{Addon: "cb", Version: "1.0.0", Dependencies: []PlannedDependency{{Name: "fluxcd", From: "dependencies[0]", Scenarios: []string{"flux"}}}}))
+
+	h := icInstaller(icClient(interceptor.Funcs{}, installed, cbAddonApp("fluxcd", "2.4.0")), nil, SkipValidateVersion)
+	out, err := h.enableAddon(ctx, pkg)
+	require.NoError(t, err)
+	assert.Contains(t, out, "Note: fluxcd was installed for the Flux installer and cb no longer needs it; disable it if nothing else does\n")
 }

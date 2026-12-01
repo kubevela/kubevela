@@ -66,7 +66,7 @@ func TestLintAddonDir(t *testing.T) {
 	})
 	t.Run("a warning is printed and passes", func(t *testing.T) {
 		files := map[string]string{
-			"metadata.yaml": "name: kit\nversion: 1.0.0\n",
+			"metadata.yaml": "name: kit\nversion: 1.0.0\nsystem:\n  vela: \">=1.12.0\"\n",
 			"template.cue":  "output: {apiVersion: \"core.oam.dev/v1beta1\", kind: \"Application\", spec: components: []}\n",
 			"parameter.cue": "parameter: {extras: *false | bool}\n",
 			"metadata.cue":  "scenarios: extras: {when: parameter.extras, example: parameter: extras: true}\n",

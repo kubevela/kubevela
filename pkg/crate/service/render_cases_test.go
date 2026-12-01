@@ -89,7 +89,7 @@ func TestRenderCrateReportsADecideFailure(t *testing.T) {
 }
 
 // Without seams the renderer reads the hub's version from the kubeconfig
-// singleton and checks requirements against the client singleton's kinds.
+// singleton and checks requirements against it.
 func TestRenderCrateWithoutSeamsReadsTheHub(t *testing.T) {
 	singleton.KubeConfig.Set(cdVersionServer(t, version.Info{Major: "1", Minor: "31", GitVersion: "v1.31.0"}, http.StatusOK))
 	scheme := runtime.NewScheme()
@@ -98,16 +98,15 @@ func TestRenderCrateWithoutSeamsReadsTheHub(t *testing.T) {
 	mapper.Add(corev1.SchemeGroupVersion.WithKind("ConfigMap"), meta.RESTScopeNamespace)
 	singleton.KubeClient.Set(fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(mapper).Build())
 
-	served := &rendererImpl{fetchFn: cdFetch(cdRequirementsCrate(t, "system: {kubernetes: \">=1.30.0\", apis: [{group: \"\", kind: \"ConfigMap\"}]}\n"))}
+	served := &rendererImpl{fetchFn: cdFetch(cdRequirementsCrate(t, "system: kubernetes: \">=1.30.0\"\n"))}
 	res, err := served.RenderCrate(context.Background(), api.CrateRequest{Crate: "kit"})
 	require.NoError(t, err)
 	assert.Equal(t, "crate-kit", res.Application["metadata"].(map[string]interface{})["name"])
 
-	unmet := &rendererImpl{fetchFn: cdFetch(cdRequirementsCrate(t, "system: {kubernetes: \">=1.32.0\", apis: [{group: \"x.io\", kind: \"Thing\"}]}\n"))}
+	unmet := &rendererImpl{fetchFn: cdFetch(cdRequirementsCrate(t, "system: kubernetes: \">=1.32.0\"\n"))}
 	_, err = unmet.RenderCrate(context.Background(), api.CrateRequest{Crate: "kit"})
 	require.ErrorIs(t, err, crate.ErrRequirementNotMet)
 	assert.Contains(t, err.Error(), "needs Kubernetes >=1.32.0; the cluster is v1.31.0")
-	assert.Contains(t, err.Error(), "needs the API Thing.x.io, which the cluster does not serve")
 }
 
 func TestRenderApplicationRefusesAnUndecidedCrate(t *testing.T) {

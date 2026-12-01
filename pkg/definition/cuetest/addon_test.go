@@ -108,11 +108,28 @@ func TestAddonCaseRefusesMocks(t *testing.T) {
 	require.ErrorContains(t, suites[0].Err, "addon templates compile without providers, so there is nothing to mock")
 }
 
+// What the cluster serves is an addon parameter, so a case sets that instead.
+func TestAddonCaseRefusesAPIs(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.CopyFS(filepath.Join(dir, "shop"), os.DirFS("testdata/addons/shop")))
+	file := filepath.Join(dir, "shop_test.cue")
+	require.NoError(t, os.WriteFile(file, []byte(`import "vela/test"
+
+"renders": test.#AddonRender & {
+	addon: "shop"
+	apis: gateway: true
+}
+`), 0o600))
+	suites, err := Load(file)
+	require.NoError(t, err)
+	require.ErrorContains(t, suites[0].Err, "apis: a scenario cannot read the cluster's APIs; set the addon's parameter instead")
+}
+
 func TestConditionalAddonCases(t *testing.T) {
 	suites, err := Load("testdata/addons/kit/kit_test.cue")
 	require.NoError(t, err)
 	require.NoError(t, suites[0].Err)
-	require.Len(t, suites[0].Cases, 27)
+	require.Len(t, suites[0].Cases, 28)
 	for _, c := range suites[0].Cases {
 		require.Empty(t, c.Run(), c.Name)
 	}
@@ -122,13 +139,6 @@ func TestConditionalAddonLeavesOutWhatThePlanSkips(t *testing.T) {
 	rendered, err := RenderAddon("testdata/addons/kit", nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"kit-base"}, sortedKeys(rendered.Definitions["TraitDefinition"]))
-}
-
-func TestAddonCaseAPIsMustBeDeclared(t *testing.T) {
-	_, err := RenderAddonWith("testdata/addons/kit", AddonInput{APIs: map[string]bool{"mesh": true}})
-	require.ErrorContains(t, err, "apis.mesh is not declared in system.apis")
-	_, err = RenderAddonWith("testdata/addons/shop", AddonInput{APIs: map[string]bool{"mesh": true}})
-	require.ErrorContains(t, err, "apis.mesh is not declared in system.apis")
 }
 
 func TestEveryScenarioIsCheckedUnderItsExample(t *testing.T) {
@@ -151,7 +161,7 @@ func TestEveryScenarioIsCheckedUnderItsExample(t *testing.T) {
 	require.Equal(t, []string{
 		"scenario extras holds under its example",
 		"scenario gadgets holds under its example",
-		"scenario no-gateway holds under its example",
+		"scenario own-gateway holds under its example",
 	}, names)
 }
 
@@ -206,8 +216,8 @@ func TestScenarioCasesPointAtTheirScenario(t *testing.T) {
 		}
 	}
 	require.Equal(t, map[string]int{
-		"scenario extras holds under its example":     2,
-		"scenario gadgets holds under its example":    3,
-		"scenario no-gateway holds under its example": 4,
+		"scenario extras holds under its example":      2,
+		"scenario gadgets holds under its example":     3,
+		"scenario own-gateway holds under its example": 4,
 	}, lines)
 }

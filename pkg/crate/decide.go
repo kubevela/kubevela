@@ -52,7 +52,7 @@ type Install struct {
 	Parameters map[string]any
 	// Lines narrows which lines install: a line set false here does not, a
 	// line set true installs only if the crate also enables it, and a line not
-	// named is left to the crate.
+	// named takes the value of "*", or is left to the crate without one.
 	Lines map[string]bool
 	// Definitions narrows a line's members, keyed <line>/<name>, or */<name>
 	// for that member in every line: a member set false here does not
@@ -71,16 +71,13 @@ type Install struct {
 	// Namespace is where the definitions install.
 	Namespace string
 	Cluster   Cluster
-	// APIs are the system.apis results.
-	APIs map[string]bool
 }
 
-// conditionScope is what a crate's enabled may read: its own parameters,
-// context and system, and the read-only packages. It never reads its
-// installer.
+// conditionScope is what a crate's enabled may read: its own parameters and
+// context, and the read-only packages. It never reads its installer.
 func conditionScope(params *cue.Value) condition.Scope {
 	return condition.Scope{
-		Roots:      []string{condition.RootParameter, condition.RootContext, condition.RootSystem},
+		Roots:      []string{condition.RootParameter, condition.RootContext},
 		Imports:    ConditionImports,
 		Parameters: params,
 	}
@@ -104,7 +101,7 @@ func Decide(ctx context.Context, parsed *Crate, in Install, compiler condition.C
 
 func decide(ctx context.Context, c *Crate, in Install, compiler condition.Compiler) error {
 	for _, v := range append(sortedKeys(in.Lines), sortedKeys(in.Deprecated)...) {
-		if _, ok := c.Lines[v]; !ok {
+		if _, ok := c.Lines[v]; !ok && v != AllLines {
 			return fmt.Errorf("crate %s has no line %s; it has %v", c.Name, v, sortedLineNames(c))
 		}
 	}
@@ -117,7 +114,7 @@ func decide(ctx context.Context, c *Crate, in Install, compiler condition.Compil
 		"namespace": in.Namespace,
 		"cluster":   in.Cluster,
 	}
-	inputs := condition.Inputs{Parameter: params, Context: base, APIs: in.APIs}
+	inputs := condition.Inputs{Parameter: params, Context: base}
 
 	crateOn := !c.Disabled
 	if crateOn && c.Condition != nil {
@@ -141,7 +138,7 @@ func decide(ctx context.Context, c *Crate, in Install, compiler condition.Compil
 			}
 			on = on || !present
 		}
-		if sel, named := in.Lines[v]; named && !sel && in.Deprecated[v] == "" {
+		if sel, named := lineSelection(in.Lines, v); named && !sel && in.Deprecated[v] == "" {
 			on = false
 		}
 		line.Enabled = on
@@ -156,7 +153,28 @@ func decide(ctx context.Context, c *Crate, in Install, compiler condition.Compil
 	return nil
 }
 
-// effectiveParameters is values over the crate's parameter defaults.
+// AllLines is the key of an installer's line selection that names every
+// line the selection does not name itself.
+const AllLines = "*"
+
+// lineSelection is what sel says of line v: its own entry, else "*".
+func lineSelection(sel map[string]bool, v string) (on, named bool) {
+	if on, named = sel[v]; named {
+		return on, true
+	}
+	on, named = sel[AllLines]
+	return on, named
+}
+
+// CheckParameters refuses values the crate's parameter schema does not
+// accept, naming the field.
+func (c *Crate) CheckParameters(values map[string]any) error {
+	_, err := effectiveParameters(c, values)
+	return err
+}
+
+// effectiveParameters is values over the crate's parameter defaults. A
+// value for a parameter the schema does not declare is refused.
 func effectiveParameters(c *Crate, values map[string]any) (map[string]any, error) {
 	if c.Parameters == nil {
 		if len(values) > 0 {
@@ -167,7 +185,18 @@ func effectiveParameters(c *Crate, values map[string]any) (map[string]any, error
 	if values == nil {
 		values = map[string]any{}
 	}
-	v := c.Parameters.Unify(c.Parameters.Context().Encode(values))
+	declared := map[string]bool{}
+	if it, err := c.Parameters.Fields(cue.Optional(true)); err == nil {
+		for it.Next() {
+			declared[it.Selector().Unquoted()] = true
+		}
+	}
+	for _, k := range sortedKeys(values) {
+		if !declared[k] {
+			return nil, fmt.Errorf("crate %s parameters: %s: the crate declares no such parameter; it declares %s", c.Name, k, strings.Join(sortedKeys(declared), ", "))
+		}
+	}
+	v := c.Parameters.Unify(condition.EncodeParameters(c.Parameters.Context(), values))
 	if err := v.Validate(cue.Concrete(true)); err != nil {
 		return nil, fmt.Errorf("crate %s parameters: %w", c.Name, err)
 	}

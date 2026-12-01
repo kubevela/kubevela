@@ -6,3 +6,5 @@ tags:
   - test
   - conditional
 dependencies: []
+system:
+  vela: ">=1.12.0"

@@ -154,6 +154,9 @@ func checkAddonHasBeenUsed(ctx context.Context, k8sClient client.Client, name st
 	var res []v1beta1.Application
 	for i := range apps.Items {
 		app := &apps.Items[i]
+		if isAddonOwnApp(app, &addonApp, crates) {
+			continue
+		}
 		for _, ref := range definitionReferences(app) {
 			installed := resolver.name(ctx, app.Namespace, ref)
 			if installed == "" {
@@ -167,6 +170,17 @@ func checkAddonHasBeenUsed(ctx context.Context, k8sClient client.Client, name st
 
 	}
 	return res, nil
+}
+
+// isAddonOwnApp reports whether app is the addon's own Application or one of
+// the crate Applications it installs, which use the addon's definitions
+// without being users of the addon.
+func isAddonOwnApp(app, addonApp *v1beta1.Application, crates map[string]string) bool {
+	if app.Namespace == addonApp.Namespace && app.Name == addonApp.Name {
+		return true
+	}
+	_, ok := crates[app.Labels[velatypes.LabelDefinitionCrate]]
+	return ok && app.Namespace == velatypes.DefaultKubeVelaNS
 }
 
 // addonDefKey is how the definitions an addon installed are keyed for

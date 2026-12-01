@@ -21,6 +21,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -121,14 +122,36 @@ var _ = Describe("Conditional addons", func() {
 			waitAppRunning(ctx, scope.Namespace, appName, reconcileWait)
 		})
 
-		It("vela addon enable plans the same addon from its arguments", func() {
+		It("vela addon enable --dry-run prints the plan ahead of the objects", func() {
 			skipUnlessHostReachesCluster(addonRegistry, "vela addon enable")
 			scope.uninstall(ctx, appName, addonApp)
+			out := runVelaSucceed("addon", "enable", addonRegistryName+"/"+scope.Text("cond-addon"), "--version", "1.0.0", "extras=true", "--dry-run")
+			Expect(out).Should(ContainSubstring("# Plan for " + scope.Text("cond-addon") + " 1.0.0\n"))
+			Expect(out).Should(ContainSubstring("#   Scenarios     extras (With the extra trait)\n"))
+			Expect(out).Should(ContainSubstring("#   Requirements  vela >=1.12.0 ok\n"))
+			Expect(out).Should(ContainSubstring("#   Definitions   all apply\n"))
+			Expect(isNotFound(ctx, &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: addonApp, Namespace: systemNS}})).Should(BeTrue(), "a dry run installs nothing")
+		})
+
+		It("vela addon enable plans the same addon from its arguments", func() {
+			skipUnlessHostReachesCluster(addonRegistry, "vela addon enable")
 			runVelaSucceed("addon", "enable", addonRegistryName+"/"+scope.Text("cond-addon"), "--version", "1.0.0", "extras=true", "-y")
 			waitAppRunning(ctx, systemNS, addonApp, reconcileWait)
 			_, err := getTraitDefinition(ctx, systemNS, scope.Text("cond-extra"))
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(mustGetApp(ctx, systemNS, addonApp).Annotations[oam.AnnotationAddonPlan]).Should(ContainSubstring(`"extras":true`))
+		})
+
+		It("vela addon status -v shows the recorded plan", func() {
+			skipUnlessHostReachesCluster(addonRegistry, "vela addon status")
+			out := runVelaSucceed("addon", "status", scope.Text("cond-addon"), "-v")
+			Expect(out).Should(ContainSubstring("Plan\n"))
+			Expect(out).Should(ContainSubstring("  Scenarios     extras\n"))
+			Expect(out).Should(ContainSubstring("  Definitions   all apply\n"))
+		})
+
+		It("vela addon disable removes the addon the CLI enabled", func() {
+			skipUnlessHostReachesCluster(addonRegistry, "vela addon disable")
 			runVelaSucceed("addon", "disable", scope.Text("cond-addon"))
 			waitAppGone(ctx, systemNS, addonApp, reconcileWait)
 		})

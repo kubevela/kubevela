@@ -74,6 +74,9 @@ func TestDecide(t *testing.T) {
 		"a parameter picks the line": {
 			install: Install{Parameters: map[string]any{"major": 1}, Cluster: cluster(31)}, want: []string{"v1"},
 		},
+		"a whole number decoded from JSON picks the line": {
+			install: Install{Parameters: map[string]any{"major": float64(1)}, Cluster: cluster(31)}, want: []string{"v1"},
+		},
 		"the cluster can rule a line out": {install: Install{Cluster: cluster(29)}, want: nil},
 		"the installer narrows": {
 			install: Install{Cluster: cluster(31), Lines: map[string]bool{"v2": false}}, want: nil,
@@ -136,7 +139,7 @@ func TestParseCrateRefusesAConditionReadingTheInstaller(t *testing.T) {
 	fsys["v1/_version.cue"] = &fstest.MapFile{Data: []byte("apiVersion: \"v1\"\nenabled: addon.parameter.version == \"1\"\n")}
 	_, err := ParseCrate(fsys)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "may read only context, parameter, system; found addon")
+	assert.Contains(t, err.Error(), "may read only context, parameter; found addon")
 }
 
 func TestParseCrateReadsIdentityBesideAnImport(t *testing.T) {
@@ -251,4 +254,37 @@ example: parameter: major: 2 & 3
 			assert.Equal(t, tc.want, enabledLineNames(decided), "the example is read by tests only")
 		})
 	}
+}
+
+// A selection's "*" names every line it does not name, so an installer can
+// allow some lines and leave out the rest.
+func TestDecideStarNamesEveryOtherLine(t *testing.T) {
+	c := &Crate{Name: "kit", Version: "1.0.0", Lines: map[string]Line{
+		"v1": {APIVersion: "v1", Enabled: true}, "v2": {APIVersion: "v2", Enabled: true}, "v3": {APIVersion: "v3", Enabled: true}}}
+	got, err := Decide(context.Background(), c, Install{Lines: map[string]bool{"v1": true, "v2": false, "*": false},
+		Deprecated: map[string]string{"v2": "kit@0.9.0"}}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"v1", "v2"}, enabledLineNames(got), "v3 left out by *; v2 kept, deprecated")
+
+	got, err = Decide(context.Background(), c, Install{Lines: map[string]bool{"v9": true, "*": false}}, nil)
+	assert.Nil(t, got)
+	require.Error(t, err)
+	assert.Equal(t, "crate kit has no line v9; it has [v1 v2 v3]", err.Error())
+}
+
+func TestCheckParametersNamesTheField(t *testing.T) {
+	parsed, err := ParseCrate(crossplaneFS(""))
+	require.NoError(t, err)
+	require.NoError(t, parsed.CheckParameters(map[string]any{"major": 1, "strict": true}))
+
+	err = parsed.CheckParameters(map[string]any{"majr": 1})
+	require.Error(t, err)
+	assert.Equal(t, "crate crossplane parameters: majr: the crate declares no such parameter; it declares major, strict", err.Error())
+
+	err = parsed.CheckParameters(map[string]any{"major": 3})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "crate crossplane parameters: major: ")
+
+	_, err = Decide(context.Background(), parsed, Install{Parameters: map[string]any{"majr": 1}}, nil)
+	assert.EqualError(t, err, "crate crossplane parameters: majr: the crate declares no such parameter; it declares major, strict")
 }

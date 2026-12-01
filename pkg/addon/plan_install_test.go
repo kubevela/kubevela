@@ -52,28 +52,6 @@ func mapperServing(gvks ...schema.GroupVersionKind) meta.RESTMapper {
 	return m
 }
 
-func TestDiscoverAPIs(t *testing.T) {
-	decls := map[string]APIRef{
-		"gateway": {Group: "gateway.networking.k8s.io", Kind: "Gateway"},
-		"argocd":  {Group: "argoproj.io", Kind: "Application"},
-		"pods":    {Kind: "Pod"},
-	}
-	mapper := mapperServing(
-		schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "Gateway"},
-		schema.GroupVersionKind{Version: "v1", Kind: "Pod"},
-	)
-	known := map[string]bool{}
-	got, err := discoverAPIs(mapper, decls, known)
-	require.NoError(t, err)
-	assert.Equal(t, map[string]bool{"gateway": true, "argocd": false, "pods": true}, got)
-	assert.Equal(t, got, known, "results are kept, so a dependency's plan reuses them")
-
-	known["gateway"] = false
-	got, err = discoverAPIs(mapperServing(), map[string]APIRef{"gateway": decls["gateway"]}, known)
-	require.NoError(t, err)
-	assert.False(t, got["gateway"], "a result already found is not looked up again")
-}
-
 func TestPlannedDependenciesReplaceTheMetadataList(t *testing.T) {
 	plan := &Plan{Dependencies: []PlannedDependency{
 		{Name: "cert-manager", From: MetadataFileName},
@@ -93,22 +71,13 @@ func TestEnableRefusesBadArgumentsBeforeTouchingAnything(t *testing.T) {
 	assert.Contains(t, err.Error(), `addon crossplane: parameter installWith: conflicting values`)
 }
 
-func TestConditionalRequirements(t *testing.T) {
+func TestConditionalRequirementsLeaveTheFloorToItsOwnCheck(t *testing.T) {
 	pkg := planPackage(t)
 	plan := &Plan{
-		Addon: "crossplane",
-		APIs:  map[string]bool{"argocd": false, "gateway": true},
-		Requirements: []PlannedRequirement{
-			{Vela: ">=1.12.0", From: MetadataFileName},
-			{API: "argocd", From: "system.conditional[1]", Scenarios: []string{"argo"}},
-		},
+		Addon:        "crossplane",
+		Requirements: []PlannedRequirement{{Vela: ">=1.12.0", From: MetadataFileName}},
 	}
 	h := &Installer{ctx: context.Background()}
-	err := h.checkConditionalRequirements(pkg, plan)
-	require.Error(t, err)
-	assert.Equal(t, "addon crossplane requires API argocd (Application.argoproj.io) for Installed with Argo CD; the cluster does not serve it", err.Error())
-
-	plan.APIs["argocd"] = true
 	require.NoError(t, h.checkConditionalRequirements(pkg, plan), "the floor is checked on its own, as before")
 }
 
@@ -158,7 +127,7 @@ func TestACrateBackedDefinitionIsNamedByForm3(t *testing.T) {
 definitions: [{name: "`+name+`", scenario: "llm"}]`, "parameter: llm: *false | bool\n")
 		require.NoError(t, err)
 		pkg := &InstallPackage{Meta: Meta{Name: "kserve", Conditions: c}, Parameters: "parameter: llm: *false | bool\n", Definitions: files}
-		return PlanAddon(context.Background(), pkg, nil, nil)
+		return PlanAddon(context.Background(), pkg, nil)
 	}
 
 	p, err := plan("kserve/v1alpha1/llm-inference-service")
@@ -196,12 +165,11 @@ func TestRecordPlan(t *testing.T) {
 	assert.Nil(t, none)
 }
 
-func TestTemplateContextCarriesSystemAPIs(t *testing.T) {
+func TestTemplateContextLeavesOutMetadataCUE(t *testing.T) {
 	pkg := planPackage(t)
-	pkg.Plan = &Plan{APIs: map[string]bool{"gateway": true}}
+	pkg.Plan = &Plan{Scenarios: map[string]bool{"flux": true}}
 	src, err := addonCueTemplateRender{addon: pkg}.formatContext()
 	require.NoError(t, err)
-	assert.Contains(t, src, `"system":{"apis":{"gateway":true}}`)
 	assert.NotContains(t, src, `"scenarios"`, "the template context does not carry metadata.cue")
 }
 

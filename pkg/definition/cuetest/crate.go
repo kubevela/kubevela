@@ -121,7 +121,7 @@ func RenderCrate(dir string, in CrateInput) (*RenderedCrate, error) {
 	if err != nil {
 		return nil, err
 	}
-	cluster, facts, err := AddonInput{Facts: in.Facts}.hub(&addon.InstallPackage{})()
+	cluster, facts, err := AddonInput{Facts: in.Facts}.hub()()
 	if err != nil {
 		return nil, err
 	}

@@ -35,14 +35,6 @@ func TestParseConditionsRefusesMalformedBlocks(t *testing.T) {
 			doc:     `scenarios: {`,
 			wantErr: "addon crossplane: ",
 		},
-		"an api without a kind": {
-			doc:     `system: apis: gateway: {group: "gateway.networking.k8s.io"}`,
-			wantErr: "addon crossplane: metadata.cue: system.apis.gateway must be {group, kind}; group is empty for the core API",
-		},
-		"an api with a field beyond group and kind": {
-			doc:     `system: apis: gateway: {group: "g", kind: "Gateway", version: "v1"}`,
-			wantErr: "system.apis.gateway must be {group, kind}",
-		},
 		"a parameter file that does not compile": {
 			doc:     `dependencies: []`,
 			params:  `parameter: {a: 1 & 2}`,
@@ -75,14 +67,6 @@ func TestParseConditionsRefusesMalformedBlocks(t *testing.T) {
 		"an example parameter that is not a struct": {
 			doc:     `scenarios: flux: {when: true, example: parameter: "flux"}`,
 			wantErr: "scenarios.flux.example.parameter must be a struct",
-		},
-		"example apis that are not a struct": {
-			doc:     `scenarios: flux: {when: true, example: apis: ["gateway"]}`,
-			wantErr: "scenarios.flux.example.apis must be a struct of bools",
-		},
-		"an example api that is not a bool": {
-			doc:     `scenarios: flux: {when: true, example: apis: gateway: "yes"}`,
-			wantErr: "scenarios.flux.example.apis.gateway must be a bool",
 		},
 		"an unknown example field": {
 			doc:     `scenarios: flux: {when: true, example: context: {}}`,

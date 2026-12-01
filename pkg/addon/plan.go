@@ -27,8 +27,9 @@ import (
 )
 
 // Plan is what one enable or upgrade of an addon installs and requires, for
-// the arguments it was given and the APIs the cluster serves. It carries no
-// parameter values, so it can be recorded where the arguments cannot.
+// the arguments it was given. The only values it carries are its crates'
+// parameters, which RecordPlan leaves out, so it can be recorded where the
+// arguments cannot.
 type Plan struct {
 	Addon   string `json:"addon"`
 	Version string `json:"version"`
@@ -36,11 +37,9 @@ type Plan struct {
 	Scenarios map[string]bool `json:"scenarios,omitempty"`
 	// PreviousScenarios are the scenarios the addon's most recent parameter
 	// change came from.
-	PreviousScenarios map[string]bool `json:"previousScenarios,omitempty"`
-	// APIs are the system.apis results the plan was made with.
-	APIs         map[string]bool      `json:"apis,omitempty"`
-	Requirements []PlannedRequirement `json:"requirements,omitempty"`
-	Dependencies []PlannedDependency  `json:"dependencies,omitempty"`
+	PreviousScenarios map[string]bool      `json:"previousScenarios,omitempty"`
+	Requirements      []PlannedRequirement `json:"requirements,omitempty"`
+	Dependencies      []PlannedDependency  `json:"dependencies,omitempty"`
 	// Definitions are each definition metadata.cue names, by object name or
 	// crate/line/name, and whether it is installed. A glob, crate/*/name or
 	// crate/line/*, is expanded to the members it matches, except in a crate
@@ -57,7 +56,6 @@ type Plan struct {
 type PlannedRequirement struct {
 	Vela         string   `json:"vela,omitempty"`
 	Kubernetes   string   `json:"kubernetes,omitempty"`
-	API          string   `json:"api,omitempty"`
 	FeatureGates []string `json:"featureGates,omitempty"`
 	From         string   `json:"from"`
 	Scenarios    []string `json:"scenarios,omitempty"`
@@ -70,9 +68,6 @@ func (r PlannedRequirement) String() string {
 	}
 	if r.Kubernetes != "" {
 		parts = append(parts, "kubernetes "+r.Kubernetes)
-	}
-	if r.API != "" {
-		parts = append(parts, "api "+r.API)
 	}
 	if len(r.FeatureGates) > 0 {
 		parts = append(parts, "featureGates "+strings.Join(r.FeatureGates, ", "))
@@ -108,13 +103,15 @@ type CratePlan struct {
 	// leaves out of a line that stay installed while Applications use them,
 	// each with the <addon>@<version> that first left it out.
 	DeprecatedDefinitions map[string]string `json:"deprecatedDefinitions,omitempty"`
+	// Parameters are the values the addon passes the crate's parameters,
+	// computed from the addon's.
+	Parameters map[string]any `json:"parameters,omitempty"`
 }
 
 // PlanAddon plans an enable or upgrade without touching the cluster. The
 // arguments are checked against the addon's parameters first; then each
-// scenario is evaluated once, over the arguments and apis, which must hold a
-// result for every API metadata.cue declares.
-func PlanAddon(ctx context.Context, pkg *InstallPackage, args map[string]any, apis map[string]bool) (*Plan, error) {
+// scenario is evaluated once, over the arguments.
+func PlanAddon(ctx context.Context, pkg *InstallPackage, args map[string]any) (*Plan, error) {
 	p := &Plan{Addon: pkg.Name, Version: pkg.Version}
 	if err := checkArgs(pkg, args); err != nil {
 		return nil, err
@@ -130,17 +127,7 @@ func PlanAddon(ctx context.Context, pkg *InstallPackage, args map[string]any, ap
 		return p, nil
 	}
 
-	in := condition.Inputs{Parameter: args, APIs: map[string]bool{}}
-	for _, name := range sortedKeys(c.APIs) {
-		served, ok := apis[name]
-		if !ok {
-			return nil, fmt.Errorf("addon %s: system.apis.%s was not looked up", pkg.Name, name)
-		}
-		in.APIs[name] = served
-	}
-	if len(in.APIs) > 0 {
-		p.APIs = in.APIs
-	}
+	in := condition.Inputs{Parameter: args}
 	p.Scenarios = map[string]bool{}
 	for _, name := range sortedKeys(c.Scenarios) {
 		s := c.Scenarios[name]
@@ -167,7 +154,7 @@ func PlanAddon(ctx context.Context, pkg *InstallPackage, args map[string]any, ap
 
 	for _, r := range c.Requirements {
 		if applies(r.Conditional) {
-			p.Requirements = append(p.Requirements, PlannedRequirement{Vela: r.Vela, Kubernetes: r.Kubernetes, API: r.API, FeatureGates: r.FeatureGates, From: r.Path, Scenarios: r.Scenarios})
+			p.Requirements = append(p.Requirements, PlannedRequirement{Vela: r.Vela, Kubernetes: r.Kubernetes, FeatureGates: r.FeatureGates, From: r.Path, Scenarios: r.Scenarios})
 		}
 	}
 	for _, d := range c.Dependencies {
@@ -192,7 +179,7 @@ func PlanAddon(ctx context.Context, pkg *InstallPackage, args map[string]any, ap
 		}
 	}
 	for _, name := range sortedKeys(c.Crates) {
-		cp, err := planCrate(pkg, name, c.Crates[name], applies)
+		cp, err := planCrate(ctx, pkg, name, c.Crates[name], in, applies)
 		if err != nil {
 			return nil, err
 		}
@@ -217,15 +204,17 @@ func checkArgs(pkg *InstallPackage, args map[string]any) error {
 	if args == nil {
 		args = map[string]any{}
 	}
-	if err := schema.Unify(schema.Context().Encode(args)).Validate(); err != nil {
+	if err := schema.Unify(condition.EncodeParameters(schema.Context(), args)).Validate(); err != nil {
 		return fmt.Errorf("addon %s: %s", pkg.Name, condition.DescribeParameterError(err))
 	}
 	return nil
 }
 
-// planCrate resolves one crate's line selections. An inline crate's lines
-// are checked here; an imported crate's when it is fetched and decided.
-func planCrate(pkg *InstallPackage, name string, cc CrateConditions, applies func(Conditional) bool) (CratePlan, error) {
+// planCrate resolves one crate's line selections and computes its
+// parameters. An inline crate's lines and parameters are checked here; an
+// imported crate's parameters by CheckImportedCrateParameters, which
+// fetches it, and its lines when it is decided.
+func planCrate(ctx context.Context, pkg *InstallPackage, name string, cc CrateConditions, in condition.Inputs, applies func(Conditional) bool) (CratePlan, error) {
 	fail := func(format string, args ...any) error {
 		return fmt.Errorf("addon %s: %s: %s", pkg.Name, MetadataCUEFileName, fmt.Sprintf(format, args...))
 	}
@@ -257,6 +246,17 @@ func planCrate(pkg *InstallPackage, name string, cc CrateConditions, applies fun
 			cp.Lines = map[string]bool{}
 		}
 		cp.Lines[l.APIVersion] = cp.Lines[l.APIVersion] || applies(l.Conditional)
+	}
+	if cc.values != nil {
+		var err error
+		if cp.Parameters, err = cc.values.Eval(ctx, in); err != nil {
+			return CratePlan{}, fmt.Errorf("addon %s: %w", pkg.Name, err)
+		}
+		if inline != nil {
+			if err := inline.CheckParameters(cp.Parameters); err != nil {
+				return CratePlan{}, fmt.Errorf("addon %s: %w", pkg.Name, err)
+			}
+		}
 	}
 	return cp, nil
 }
@@ -402,6 +402,15 @@ func (p *Plan) CrateSelection(crateName string) (lines, members map[string]bool)
 		lines[line] = true
 	}
 	return lines, members
+}
+
+// CrateParameters is the values the plan passes one crate's parameters;
+// nil when it passes none.
+func (p *Plan) CrateParameters(crateName string) map[string]any {
+	if p == nil || p.Crates[crateName].Parameters == nil {
+		return nil
+	}
+	return maps.Clone(p.Crates[crateName].Parameters)
 }
 
 // CrateDeprecated is the lines of one crate the plan keeps deprecated, as

@@ -34,6 +34,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	velatypes "github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/cue/condition"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
 	"github.com/oam-dev/kubevela/pkg/utils/helm"
@@ -742,7 +743,7 @@ func parameterString(pkg *InstallPackage, args map[string]any, path []string) (s
 	if args == nil {
 		args = map[string]any{}
 	}
-	v := schema.Unify(schema.Context().Encode(args)).LookupPath(cueParameterPath(path))
+	v := schema.Unify(condition.EncodeParameters(schema.Context(), args)).LookupPath(cueParameterPath(path))
 	if d, ok := v.Default(); ok {
 		v = d
 	}

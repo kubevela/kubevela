@@ -795,7 +795,6 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 			widgetClassGVK
 		addonApplication := scope.addonApplication
 		setAddonVersion := scope.setAddonVersion
-		expectConsumerOfRemovedDefinition := scope.expectConsumerOfRemovedDefinition
 		testdataPath := scope.Path
 		uninstall := func(app, addon string, crates ...string) {
 			scope.uninstall(ctx, app, addon, crates...)
@@ -857,8 +856,31 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 			Expect(gauge.Data).Should(Equal(map[string]string{"line": "v1", "crate": scope.Text("widget-kit"), "reading": "80", "since": "1.1.0"}))
 		})
 
-		It("1.2.0 switches the v2 line off: its tiers, definitions and auxiliary objects are garbage-collected, a consumer's Widget is not", func() {
+		It("1.2.0 switches the v2 line off: the v2 consumer keeps it installed, deprecated", func() {
 			setAddonVersion(ctx, widgetPlatformApp, "1.2.0")
+			Eventually(func(g Gomega) { crateState(g, "1.2.0", widgetKitTiers) }, installWait, pollInterval).Should(Succeed())
+			waitAppRunning(ctx, testNS, widgetPlatformApp, installWait)
+			Eventually(func(g Gomega) {
+				def, err := getComponentDefinition(ctx, testNS, scope.Text("widget-kit-v2-widget"))
+				g.Expect(err).ShouldNot(HaveOccurred())
+				g.Expect(def.Labels).Should(HaveKeyWithValue(oam.LabelDefinitionDeprecated, "true"))
+				g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationAddonDeprecatedBy, scope.Text("widget-kit")+"@1.2.0"))
+			}, reconcileWait, pollInterval).Should(Succeed())
+			_, err := getConfigMap(ctx, testNS, scope.Text("widget-kit-v2-line-config"))
+			Expect(err).ShouldNot(HaveOccurred(), "the line is kept whole, its auxiliary objects too")
+			_, err = getUnstructured(ctx, widgetGVK, testNS, "premium-widget")
+			Expect(err).ShouldNot(HaveOccurred())
+
+			bumpPublishVersion(ctx, testNS, "v2-consumer", "after-1.2.0")
+			waitAppRunning(ctx, testNS, "v2-consumer", reconcileWait)
+		})
+
+		It("1.2.0 collects the v2 line on its next render once nothing uses it", func() {
+			deleteApp(ctx, testNS, "v2-consumer")
+			waitAppGone(ctx, testNS, "v2-consumer", reconcileWait)
+			// The crate component is unchanged, so the addon Application is
+			// revised by hand for the crate to render again.
+			bumpPublishVersion(ctx, systemNS, addonWidgetPlatform, "after-v2-consumer")
 			Eventually(func(g Gomega) {
 				crateState(g, "1.2.0", []string{scope.Text("widget-kit-aux"), scope.Text("widget-kit-v1-aux"), scope.Text("widget-kit-v1-defs")})
 			}, installWait, pollInterval).Should(Succeed())
@@ -871,28 +893,26 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(info.Data).Should(HaveKeyWithValue("servedLines", "v1"))
 			Expect(info.Data).Should(HaveKeyWithValue("disabledLines", "v1beta1,v2"))
-
-			_, err = getUnstructured(ctx, widgetGVK, testNS, "premium-widget")
-			Expect(err).ShouldNot(HaveOccurred(), "nothing deletes a consumer's already-applied objects")
-
-			By("the v2 consumer cannot be updated, and fails to parse on its next reconcile")
-			expectConsumerOfRemovedDefinition(ctx, "v2-consumer", scope.Text("widget-kit/v2/widget"), "premium-widget", "after-1.2.0")
 		})
 
-		It("rolling back to 1.0.0 brings v2 back and drops the gauge", func() {
+		It("rolling back to 1.0.0 brings v2 back and keeps the gauge its consumer uses, deprecated", func() {
 			setAddonVersion(ctx, widgetPlatformApp, "1.0.0")
 			Eventually(func(g Gomega) { crateState(g, "1.0.0", widgetKitTiers) }, installWait, pollInterval).Should(Succeed())
 			waitAppRunning(ctx, testNS, widgetPlatformApp, installWait)
-			Eventually(func() []string { return crateDefinitionNames(ctx, testNS, scope.Text("widget-kit")) }, reconcileWait, pollInterval).Should(ConsistOf(widgetKitDefinitions))
+			Eventually(func() []string { return crateDefinitionNames(ctx, testNS, scope.Text("widget-kit")) }, reconcileWait, pollInterval).Should(ConsistOf(append([]string{scope.Text("widget-kit-v1-gauge")}, widgetKitDefinitions...)))
+			Eventually(func(g Gomega) {
+				def, err := getComponentDefinition(ctx, testNS, scope.Text("widget-kit-v1-gauge"))
+				g.Expect(err).ShouldNot(HaveOccurred())
+				g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationAddonDeprecatedBy, scope.Text("widget-kit")+"@1.0.0"), "1.0.0 has no gauge, so the installed one is kept")
+			}, reconcileWait, pollInterval).Should(Succeed())
+			v2, err := getComponentDefinition(ctx, testNS, scope.Text("widget-kit-v2-widget"))
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(v2.Labels).ShouldNot(HaveKey(oam.LabelDefinitionDeprecated))
 
-			bumpPublishVersion(ctx, testNS, "v2-consumer", "after-rollback")
-			waitAppRunning(ctx, testNS, "v2-consumer", reconcileWait)
-
-			// widget-kit-v1-gauge only exists from 1.1.0, so the gauge consumer
-			// is now in the position the v2 consumer was in on 1.2.0.
-			expectConsumerOfRemovedDefinition(ctx, "gauge-consumer", scope.Text("widget-kit/v1/gauge"), "", "after-rollback")
-			_, err := getConfigMap(ctx, testNS, "fuel-gauge")
-			Expect(err).ShouldNot(HaveOccurred(), "nothing deletes a consumer's already-applied objects")
+			bumpPublishVersion(ctx, testNS, "gauge-consumer", "after-rollback")
+			waitAppRunning(ctx, testNS, "gauge-consumer", reconcileWait)
+			_, err = getConfigMap(ctx, testNS, "fuel-gauge")
+			Expect(err).ShouldNot(HaveOccurred())
 		})
 	})
 })

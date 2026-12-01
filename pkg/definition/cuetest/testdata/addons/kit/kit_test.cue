@@ -4,7 +4,7 @@ import "vela/test"
 	addon: "."
 	expect: {
 		plan: {
-			scenarios: {extras: false, gadgets: false, "no-gateway": false}
+			scenarios: {extras: false, gadgets: false, "own-gateway": false}
 			definitions: "kit-extra": false
 			crates: "kit-inline": lines: v2: false
 		}
@@ -16,17 +16,16 @@ import "vela/test"
 "the extras scenario installs the extra trait": test.#AddonRender & {
 	addon: "."
 	parameter: extras: true
-	apis: gateway: true
 	expect: {
-		plan: scenarios: {extras: true, "no-gateway": false}
+		plan: scenarios: {extras: true, "own-gateway": false}
 		definitions: TraitDefinition: "kit-extra": metadata: name: "kit-extra"
 	}
 }
 
-"an API the case leaves out is not served": test.#AddonRender & {
+"a hidden scenario reads the parameters": test.#AddonRender & {
 	addon: "."
-	parameter: extras: true
-	expect: plan: {apis: gateway: false, scenarios: "no-gateway": true}
+	parameter: {extras: true, gateway: "install"}
+	expect: plan: scenarios: "own-gateway": true
 }
 
 "crates install as components, after the addon's resources": test.#AddonRender & {
@@ -38,6 +37,19 @@ import "vela/test"
 	}
 }
 
+"crate parameters: computed from the addon's, passed to each crate": test.#AddonRender & {
+	addon: "."
+	parameter: tier: "premium"
+	expect: {
+		plan: crates: {
+			"kit-inline": parameters: tier: "premium"
+			"widget-kit": parameters: tier: "premium"
+		}
+		components: "crate-widget-kit": properties: parameters: tier: "premium"
+		application: metadata: annotations: "addons.oam.dev/plan": !~"premium"
+	}
+}
+
 "facts: an older vela-core is refused": test.#AddonRender & {
 	addon: "."
 	facts: {vela: "v1.11.2", featureGates: EnableCrateComponent: true}
@@ -46,43 +58,41 @@ import "vela/test"
 
 "facts: a gate that is off is refused": test.#AddonRender & {
 	addon: "."
-	facts: {vela: "v1.12.0", featureGates: EnableCrateComponent: false, apis: ["Gadget.example.com"]}
+	facts: {vela: "v1.12.0", featureGates: EnableCrateComponent: false}
 	expect: error: =~"feature gate EnableCrateComponent is off"
 }
 
 "facts: a scenario's requirement applies only when it holds": test.#AddonRender & {
 	addon: "."
 	parameter: gadgets: true
-	facts: {vela: "v1.12.0", kubernetes: "v1.30.2", featureGates: EnableCrateComponent: true, apis: ["Gadget.example.com"]}
+	facts: {vela: "v1.12.0", kubernetes: "v1.30.2", featureGates: EnableCrateComponent: true}
 	expect: error: =~"Kubernetes >=1.31.0; the cluster is v1.30.2"
 }
 
 "facts: a scenario's feature gate is checked when it holds": test.#AddonRender & {
 	addon: "."
 	parameter: extras: true
-	apis: gateway: true
-	facts: {vela: "v1.12.0", featureGates: {EnableCrateComponent: true, EnableGlobalPolicies: false}, apis: ["Gadget.example.com"]}
+	facts: {vela: "v1.12.0", featureGates: {EnableCrateComponent: true, EnableGlobalPolicies: false}}
 	expect: error: =~"feature gate EnableGlobalPolicies is off in vela-core \\(system.conditional\\[1\\]\\)"
 }
 
 "facts: a scenario's feature gate on": test.#AddonRender & {
 	addon: "."
 	parameter: extras: true
-	apis: gateway: true
-	facts: {vela: "v1.12.0", featureGates: {EnableCrateComponent: true, EnableGlobalPolicies: true}, apis: ["Gadget.example.com"]}
+	facts: {vela: "v1.12.0", featureGates: {EnableCrateComponent: true, EnableGlobalPolicies: true}}
 	expect: plan: scenarios: extras: true
 }
 
 "facts: an inline crate's requirements are checked": test.#AddonRender & {
 	addon: "."
-	facts: {vela: "v1.12.0", kubernetes: "v1.31.0", featureGates: EnableCrateComponent: true}
-	expect: error: =~"needs the API Gadget.example.com"
+	facts: {vela: "v1.12.0", kubernetes: "v1.28.4", featureGates: EnableCrateComponent: true}
+	expect: error: =~"crate kit-inline needs Kubernetes >=1.29.0; the cluster is v1.28.4"
 }
 
 "facts: all met": test.#AddonRender & {
 	addon: "."
 	parameter: gadgets: true
-	facts: {vela: "v1.12.0", kubernetes: "v1.31.0", featureGates: EnableCrateComponent: true, apis: ["Gadget.example.com"]}
+	facts: {vela: "v1.12.0", kubernetes: "v1.31.0", featureGates: EnableCrateComponent: true}
 	expect: plan: crates: "kit-inline": lines: v2: true
 }
 
@@ -177,7 +187,7 @@ import "vela/test"
 
 "facts: templates see the hub's versions and feature gates": test.#AddonRender & {
 	addon: "."
-	facts: {vela: "v1.12.0", kubernetes: "v1.31.0", featureGates: {EnableCrateComponent: true, EnableGlobalPolicies: true}, apis: ["Gadget.example.com"]}
+	facts: {vela: "v1.12.0", kubernetes: "v1.31.0", featureGates: {EnableCrateComponent: true, EnableGlobalPolicies: true}}
 	expect: application: metadata: annotations: {
 		"kit.oam.dev/gateway-api":     "v1"
 		"kit.oam.dev/vela":            "1.12.0"
@@ -187,7 +197,7 @@ import "vela/test"
 
 "facts: an older cluster and a gate off": test.#AddonRender & {
 	addon: "."
-	facts: {vela: "v1.12.0", kubernetes: "v1.30.2", featureGates: {EnableCrateComponent: true, EnableGlobalPolicies: false}, apis: ["Gadget.example.com"]}
+	facts: {vela: "v1.12.0", kubernetes: "v1.30.2", featureGates: {EnableCrateComponent: true, EnableGlobalPolicies: false}}
 	expect: application: metadata: annotations: {
 		"kit.oam.dev/gateway-api"?:     _|_
 		"kit.oam.dev/global-policies"?: _|_

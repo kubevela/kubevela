@@ -272,17 +272,19 @@ func NewCrateResolver(ctx context.Context, fetch crate.ModuleFetcher, compile cr
 // requirements are checked against.
 type HubReader func() (crate.Cluster, crate.Facts, error)
 
-// NewCrateDecider settles an inline crate's enabled conditions, narrowed by
-// the lines and members plan selects, with the lines and members it
-// deprecates kept, then checks the requirements of the crate and of each
-// line it installs. hub is read only for a crate with conditions or
-// requirements. The crate reads its own parameters, the cluster and the
-// read-only packages, never the addon's parameters.
+// NewCrateDecider settles an inline crate's enabled conditions over the
+// parameters plan passes it, narrowed by the lines and members plan selects,
+// with the lines and members it deprecates kept, then checks the
+// requirements of the crate and of each line it installs. hub is read only
+// for a crate with conditions or requirements. The crate reads its own
+// parameters, the cluster and the read-only packages, never the addon's
+// parameters: the addon computes the crate's from them.
 func NewCrateDecider(ctx context.Context, namespace string, plan *Plan, hub HubReader) CrateDecider {
 	return func(c *crate.Crate) (*crate.Crate, error) {
 		lines, members := plan.CrateSelection(c.Name)
-		narrowed := lines != nil || members != nil
-		if !c.NeedsDecide() && !narrowed && !c.HasRequirements() {
+		params := plan.CrateParameters(c.Name)
+		given := lines != nil || members != nil || params != nil
+		if !c.NeedsDecide() && !given && !c.HasRequirements() {
 			return c, nil
 		}
 		var cluster crate.Cluster
@@ -294,9 +296,9 @@ func NewCrateDecider(ctx context.Context, namespace string, plan *Plan, hub HubR
 			}
 		}
 		decided := c
-		if c.NeedsDecide() || narrowed {
+		if c.NeedsDecide() || given {
 			var err error
-			in := crate.Install{Namespace: namespace, Lines: lines, Definitions: members, Deprecated: plan.CrateDeprecated(c.Name),
+			in := crate.Install{Namespace: namespace, Parameters: params, Lines: lines, Definitions: members, Deprecated: plan.CrateDeprecated(c.Name),
 				DeprecatedDefinitions: plan.CrateDeprecatedDefinitions(c.Name), Cluster: cluster}
 			if decided, err = crate.Decide(ctx, c, in, velacuex.ConditionCompiler.Get()); err != nil {
 				return nil, err

@@ -25,7 +25,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/rest"
@@ -172,7 +171,7 @@ func TestICClusterFacts(t *testing.T) {
 	})
 	t.Run("a hub that cannot be read", func(t *testing.T) {
 		pkg := &pkgaddon.InstallPackage{Meta: pkgaddon.Meta{Name: "kit", Version: "1.0.0"},
-			InlineCrates: []*crate.Crate{icInlineCrate(t, "crate: \"kit\"\nversion: \"0.1.0\"\nsystem: apis: [{group: \"x.io\", kind: \"Thing\"}]\n")}}
+			InlineCrates: []*crate.Crate{icInlineCrate(t, "crate: \"kit\"\nversion: \"0.1.0\"\nsystem: featureGates: [\"EnableCrateComponent\"]\n")}}
 		r := &rendererImpl{cli: icClient(interceptor.Funcs{}), clusterFn: func() (crate.Cluster, error) { return crate.Cluster{}, errICBoom }}
 		_, err := r.clusterFacts(ctx, api.AddonRequest{Name: "kit"}, pkg)
 		assert.True(t, errors.Is(err, errICBoom), "%v", err)
@@ -261,17 +260,14 @@ func TestICRenderGoesAheadWhenTheInstalledVersionIsNotRecorded(t *testing.T) {
 
 func TestICValidateSystemRequirementsChecksThePlan(t *testing.T) {
 	pkg := icConditioned(t, "gitops", "1.0.0", `scenarios: argo: {label: "Installed with Argo CD", when: parameter.installWith == "argo", example: parameter: installWith: "argo"}
-system: {
-	apis: argocd: {group: "argoproj.io", kind: "Application"}
-	conditional: [{api: "argocd", scenario: "argo"}]
-}`, "parameter: {installWith: *\"vela\" | \"argo\"}\n")
-	planned, err := pkgaddon.PlanFor(context.Background(), meta.NewDefaultRESTMapper(nil), pkg, map[string]interface{}{"installWith": "argo"}, nil)
+system: conditional: [{featureGates: ["EnableTimeTravel"], scenario: "argo"}]`, "parameter: {installWith: *\"vela\" | \"argo\"}\n")
+	planned, err := pkgaddon.PlanFor(context.Background(), pkg, map[string]interface{}{"installWith": "argo"})
 	require.NoError(t, err)
 	r := &rendererImpl{clusterFn: icHub, cli: icClient(interceptor.Funcs{}), config: &rest.Config{Host: "https://example.invalid"}}
 
 	err = r.validateSystemRequirements(context.Background(), "gitops", planned)
 	require.Error(t, err)
-	assert.Equal(t, "addon gitops requires API argocd (Application.argoproj.io) for Installed with Argo CD; the cluster does not serve it", err.Error())
+	assert.Contains(t, err.Error(), "addon gitops requires feature gates EnableTimeTravel for Installed with Argo CD: ")
 }
 
 // A definition kept deprecated while in use keeps its UI schema; the schema

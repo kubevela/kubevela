@@ -96,6 +96,7 @@ func NewAddonCommand(c common.Args, order string, ioStreams cmdutil.IOStreams) *
 		NewAddonPackageCommand(c),
 		NewAddonInitCommand(),
 		NewAddonPushCommand(c, ioStreams),
+		NewAddonPlanCommand(c),
 	)
 	return cmd
 }
@@ -805,7 +806,7 @@ func statusAddon(name string, ioStreams cmdutil.IOStreams, cmd *cobra.Command, c
 	}
 	ctx := context.Background()
 	statusString, status, err := generateAddonInfo(k8sClient, name, pkgaddon.WithRenderDrift(pkgaddon.DriftInputs{
-		Hub: pkgaddon.NewCLIHubReader(ctx, k8sClient, config), Package: pkgaddon.RegistryPackages(k8sClient)}))
+		Hub: pkgaddon.NewCLIHubReader(ctx, k8sClient, config)}))
 	if err != nil {
 		return err
 	}
@@ -818,6 +819,17 @@ func statusAddon(name string, ioStreams cmdutil.IOStreams, cmd *cobra.Command, c
 			return err
 		}
 		fmt.Print(formatDeprecatedDefinitions(deprecated))
+		if verboseStatus {
+			app, err := pkgaddon.FetchAddonRelatedApp(ctx, k8sClient, name)
+			if err != nil {
+				return err
+			}
+			plan, err := formatRecordedPlan(app)
+			if err != nil {
+				return err
+			}
+			fmt.Print(plan)
+		}
 	}
 
 	if status.AddonPhase != statusEnabled && status.AddonPhase != statusDisabled {
@@ -1398,6 +1410,99 @@ func NewAddonPackageCommand(c common.Args) *cobra.Command {
 	return cmd
 }
 
+// NewAddonPlanCommand plans an addon enable. It reads the cluster only for
+// an addon named from the registries, or to fetch a crate the addon imports
+// and passes parameters.
+func NewAddonPlanCommand(c common.Args) *cobra.Command {
+	var version string
+	var offline bool
+	cmd := &cobra.Command{
+		Use:   "plan",
+		Short: "plan an addon enable",
+		Long: "show what enabling an addon installs and requires for the given parameters. " +
+			"An addon named, not a directory, is read from the cluster's addon registries, " +
+			"and a crate the addon imports and passes parameters is fetched from the cluster's crate registries to check them.",
+		Example: `  Plan an addon directory:
+	vela addon plan <your-local-addon-path> <my-parameter-of-addon>=<my-value>
+  Plan an addon from the registries:
+	vela addon plan <addon-name> --version <addon-version>`,
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			addonArgs, err := parseAddonArgsToMap(args[1:])
+			if err != nil {
+				return err
+			}
+			// Planning renders the addon offline, never with CUE packages from the current cluster.
+			cuex.EnableExternalPackageForDefaultCompiler = false
+			ctx := cmd.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			pkg, err := loadAddonToPlan(ctx, c, args[0], version)
+			if err != nil {
+				return err
+			}
+			planned, err := pkgaddon.PlanFor(ctx, pkg, addonArgs)
+			if err != nil {
+				return err
+			}
+			unchecked, err := pkgaddon.CheckImportedCrateParameters(ctx, planned, crateFetcher(offline, c.GetClient))
+			if err != nil {
+				return err
+			}
+			cmd.Println(strings.Join(pkgaddon.DescribePlan(planned.Plan, pkgaddon.PlanView{Conditions: pkg.Conditions}), "\n"))
+			if len(unchecked) > 0 {
+				cmd.Printf("Note: --%s fetches no crates, so the parameters of crate %s are checked when the addon is enabled\n", offlineFlag, strings.Join(unchecked, ", "))
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&version, "version", "v", "", "specify the addon version to plan, for an addon read from the registries")
+	cmd.Flags().BoolVar(&offline, offlineFlag, false, "plan without fetching the crates the addon imports; their parameters are checked when the addon is enabled")
+	return cmd
+}
+
+// loadAddonToPlan reads the addon in the directory addonOrDir, or the addon
+// it names from the cluster's registries.
+func loadAddonToPlan(ctx context.Context, c common.Args, addonOrDir, version string) (*pkgaddon.InstallPackage, error) {
+	if file, err := os.Stat(addonOrDir); err == nil {
+		if !file.IsDir() {
+			return nil, fmt.Errorf("%s is not addon dir", addonOrDir)
+		}
+		abs, err := filepath.Abs(addonOrDir)
+		if err != nil {
+			return nil, errors.Wrapf(err, "directory %s is invalid", addonOrDir)
+		}
+		return pkgaddon.PrepareLocalInstallPackage(ctx, filepath.Base(abs), abs, false)
+	}
+	if filepath.IsAbs(addonOrDir) || strings.HasPrefix(addonOrDir, ".") || strings.HasSuffix(addonOrDir, "/") {
+		return nil, fmt.Errorf("addon directory %s not found in local file system", addonOrDir)
+	}
+	registryName, name, err := splitSpecifyRegistry(addonOrDir)
+	if err != nil {
+		return nil, err
+	}
+	k8sClient, err := c.GetClient()
+	if err != nil {
+		return nil, err
+	}
+	registries, err := pkgaddon.NewRegistryDataStore(k8sClient).ListRegistries(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range registries {
+		if registryName != "" && r.Name != registryName {
+			continue
+		}
+		pkg, err := pkgaddon.LoadInstallPackage(ctx, k8sClient, r, nil, name, version)
+		if errors.Is(err, pkgaddon.ErrNotExist) || errors.Is(err, pkgaddon.ErrFetch) {
+			continue
+		}
+		return pkg, err
+	}
+	return nil, fmt.Errorf("addon: %s not found in all candidate registries", name)
+}
+
 func splitSpecifyRegistry(name string) (string, string, error) {
 	res := strings.Split(name, "/")
 	switch len(res) {
@@ -1479,17 +1584,7 @@ func formatRenderDrift(name string, status pkgaddon.Status) string {
 	for _, c := range d.Changes {
 		b.WriteString("  " + c.String() + "\n")
 	}
-	switch {
-	case d.PlanUnknown != "":
-		b.WriteString("The plan difference is unknown: " + d.PlanUnknown + "\n")
-	case d.PlanUnaffected:
-		b.WriteString("The plan is unaffected: applying the cluster as it is now only re-renders the templates.\n")
-	case d.Plan != nil:
-		b.WriteString("Applying the cluster as it is now changes the plan:\n")
-		for _, l := range d.Plan.Lines() {
-			b.WriteString("  " + l + "\n")
-		}
-	}
+	b.WriteString("The plan is unaffected: applying the cluster as it is now only re-renders the templates.\n")
 	if d.Unmet != "" {
 		b.WriteString("The next render fails: " + d.Unmet + "\n")
 	}
@@ -1524,6 +1619,20 @@ func describeRenderTrigger(name string, t pkgaddon.RenderTrigger) string {
 	default:
 		return string(t.Kind)
 	}
+}
+
+// formatRecordedPlan is the plan the addon Application app was last enabled
+// or upgraded with; empty when it records none.
+func formatRecordedPlan(app *v1beta1.Application) (string, error) {
+	plan, err := pkgaddon.ReadPlan(app)
+	if err != nil || plan == nil {
+		return "", err
+	}
+	out := color.New(color.FgHiBlue).Sprint("==> ") + color.New(color.Bold).Sprintln("Plan")
+	for _, l := range pkgaddon.DescribePlan(plan, pkgaddon.PlanView{})[1:] {
+		out += l + "\n"
+	}
+	return out, nil
 }
 
 func formatDeprecatedDefinitions(defs []pkgaddon.DeprecatedDefinition) string {

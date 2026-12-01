@@ -71,8 +71,8 @@ type addonCueTemplateRender struct {
 // outputs render with: parameter, and context with metadata (metadata.yaml),
 // addon (namespace, targetVersion, and previousVersion, previousParameters
 // and previousScenarios after a change), cluster (kubernetesVersion and
-// velaVersion) and system (apis and featureGates). A version is {semver,
-// major, minor, patch}. Each part that can be unknown is absent then, so a
+// velaVersion) and system (featureGates). A semantic version is {semver,
+// major, minor, patch}; any other version is {semver} alone. Each part that can be unknown is absent then, so a
 // template guards it before reading inside it, in a nested if, since CUE's
 // && does not short-circuit:
 //
@@ -106,15 +106,8 @@ func (a addonCueTemplateRender) formatContext() (string, error) {
 	meta.Conditions = nil
 	contextInfo["metadata"] = meta
 	contextInfo["addon"] = addonContext(a.addon)
-	system := map[string]interface{}{}
-	if a.addon.Plan != nil && len(a.addon.Plan.APIs) > 0 {
-		system["apis"] = a.addon.Plan.APIs
-	}
 	if a.addon.Hub != nil && a.addon.Hub.FeatureGates != nil {
-		system["featureGates"] = a.addon.Hub.FeatureGates
-	}
-	if len(system) > 0 {
-		contextInfo["system"] = system
+		contextInfo["system"] = map[string]interface{}{"featureGates": a.addon.Hub.FeatureGates}
 	}
 	if cluster := a.addon.Hub.clusterContext(); len(cluster) > 0 {
 		contextInfo["cluster"] = cluster

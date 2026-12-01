@@ -17,18 +17,11 @@ limitations under the License.
 package crate
 
 import (
-	"context"
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestAPIRefStringOmitsTheCoreGroup(t *testing.T) {
-	assert.Equal(t, "ConfigMap", APIRef{Kind: "ConfigMap"}.String())
-	assert.Equal(t, "Thing.x.io", APIRef{Group: "x.io", Kind: "Thing"}.String())
-}
 
 func TestHasRequirements(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -53,15 +46,10 @@ func TestCheckRequirementsSkipsADisabledCrate(t *testing.T) {
 	require.NoError(t, CheckRequirements(parsed, facts{vela: "v1.12.0"}.Facts()))
 }
 
-func TestCheckRequirementsReportsALineAPILookupFailure(t *testing.T) {
-	parsed, err := ParseCrate(requirementsCrateFS("", "", "system: apis: [{group: \"x.io\", kind: \"Thing\"}]\n"))
-	require.NoError(t, err)
-	decided, err := Decide(context.Background(), parsed, Install{Cluster: cluster(31)}, nil)
-	require.NoError(t, err)
-	err = CheckRequirements(decided, facts{vela: "v1.12.0", err: errors.New("discovery is down")}.Facts())
+func TestALineCannotRequireAnAPI(t *testing.T) {
+	_, err := ParseCrate(requirementsCrateFS("", "", "system: apis: [{group: \"x.io\", kind: \"Thing\"}]\n"))
 	require.Error(t, err)
-	assert.False(t, errors.Is(err, ErrRequirementNotMet))
-	assert.Contains(t, err.Error(), "line v2 of crate kit: check the API Thing.x.io: discovery is down")
+	assert.Contains(t, err.Error(), "v2/_version.cue: system.apis: a crate cannot require the cluster's APIs; read a parameter instead")
 }
 
 func TestSatisfiesRefusesAnUnparseableConstraint(t *testing.T) {

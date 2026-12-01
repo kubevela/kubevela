@@ -22,14 +22,13 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -123,59 +122,23 @@ func TestTheAddonComponentRefusesAMissingDependency(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// A cached render is reused while what it read from the cluster holds, and
-// redone from the cached package, without a registry read, once it changes.
-func TestACachedRenderFollowsTheCluster(t *testing.T) {
-	c, err := pkgaddon.ParseConditions("gw", `scenarios: "no-gateway": {label: "if the cluster has no Gateway API", hidden: true, when: !system.apis.gateway, example: {}}
-system: apis: gateway: {group: "gateway.networking.k8s.io", kind: "Gateway"}
-definitions: [{name: "route", scenario: "no-gateway"}]`, "")
-	require.NoError(t, err)
-	pkg := &pkgaddon.InstallPackage{
-		Meta:        pkgaddon.Meta{Name: "gw", Version: "1.0.0", Conditions: c},
-		AppTemplate: &v1beta1.Application{},
-		Definitions: []pkgaddon.ElementFile{{Name: "route.yaml", Data: "apiVersion: core.oam.dev/v1beta1\nkind: TraitDefinition\nmetadata:\n  name: route\n"}},
-	}
-	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "gateway.networking.k8s.io", Version: "v1"}})
-	fetches := 0
-	r := &rendererImpl{clusterFn: icHub,
-		cli: fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithRESTMapper(mapper).Build(),
-		fetchFn: func(context.Context, api.AddonRequest) (*pkgaddon.InstallPackage, string, error) {
-			fetches++
-			return pkg, "fixture", nil
-		},
-	}
-	req := api.AddonRequest{Name: "gw", Version: "1.0.0", SkipVersionValidate: true}
-
-	res, err := r.RenderAddon(context.Background(), req)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"route"}, definitionNames(t, res))
-	again, err := r.RenderAddon(context.Background(), req)
-	require.NoError(t, err)
-	assert.Same(t, res, again, "nothing changed: the cached render")
-
-	mapper.Add(schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "Gateway"}, meta.RESTScopeNamespace)
-	res, err = r.RenderAddon(context.Background(), req)
-	require.NoError(t, err)
-	assert.Empty(t, definitionNames(t, res), "Gateway API is served now")
-	assert.Equal(t, 1, fetches, "the registry is read once")
-}
-
 // An inline crate's requirements are re-checked on a cache hit, so a
 // cluster that stops meeting them stops the cached render.
 func TestACachedRenderRechecksCrateRequirements(t *testing.T) {
 	inline, err := crate.ParseCrate(cratesvc.MapFS{
-		"_crate.cue":                 []byte("crate: \"kit\"\nversion: \"0.1.0\"\nsystem: apis: [{group: \"x.io\", kind: \"Thing\"}]\n"),
+		"_crate.cue":                 []byte("crate: \"kit\"\nversion: \"0.1.0\"\nsystem: kubernetes: \">=1.31.0\"\n"),
 		"v1/_version.cue":            []byte(`apiVersion: "v1"`),
 		"v1/definitions/bucket.yaml": []byte("apiVersion: core.oam.dev/v1beta1\nkind: ComponentDefinition\nmetadata:\n  name: bucket\n"),
 	})
 	require.NoError(t, err)
 	pkg := &pkgaddon.InstallPackage{Meta: pkgaddon.Meta{Name: "kit", Version: "1.0.0"}, AppTemplate: &v1beta1.Application{}, InlineCrates: []*crate.Crate{inline}}
-	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "x.io", Version: "v1"}})
-	mapper.Add(schema.GroupVersionKind{Group: "x.io", Version: "v1", Kind: "Thing"}, meta.RESTScopeNamespace)
-	served := true
+	kubernetes, clock := "v1.31.0", time.Now()
 	r := &rendererImpl{
-		cli:       fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithRESTMapper(apiSwitch{mapper, &served}).Build(),
-		clusterFn: func() (crate.Cluster, error) { return crate.Cluster{VelaVersion: "v1.12.0"}, nil },
+		cli: fake.NewClientBuilder().WithScheme(velacommon.Scheme).Build(),
+		clusterFn: func() (crate.Cluster, error) {
+			return crate.Cluster{VelaVersion: "v1.12.0", KubernetesVersion: crate.Version{GitVersion: kubernetes}}, nil
+		},
+		now: func() time.Time { return clock },
 		fetchFn: func(context.Context, api.AddonRequest) (*pkgaddon.InstallPackage, string, error) {
 			return pkg, "fixture", nil
 		},
@@ -184,23 +147,10 @@ func TestACachedRenderRechecksCrateRequirements(t *testing.T) {
 
 	_, err = r.RenderAddon(context.Background(), req)
 	require.NoError(t, err)
-	served = false
+	kubernetes, clock = "v1.30.4", clock.Add(2*hubFactsTTL)
 	_, err = r.RenderAddon(context.Background(), req)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, crate.ErrRequirementNotMet))
-}
-
-// apiSwitch serves its mapper's kinds while *on.
-type apiSwitch struct {
-	meta.RESTMapper
-	on *bool
-}
-
-func (a apiSwitch) RESTMapping(gk schema.GroupKind, versions ...string) (*meta.RESTMapping, error) {
-	if !*a.on {
-		return nil, &meta.NoKindMatchError{GroupKind: gk}
-	}
-	return a.RESTMapper.RESTMapping(gk, versions...)
 }
 
 // The addon component's own workflow is the only writer of its

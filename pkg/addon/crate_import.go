@@ -21,12 +21,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 
 	"cuelang.org/go/cue/cuecontext"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	common2 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
@@ -51,7 +51,8 @@ type CrateImport struct {
 	// file defaults to true.
 	Enabled bool
 	// Registry is the named crate registry to resolve Crate from; empty
-	// means search every configured registry.
+	// selects the only configured registry, or the one named catalog when
+	// there are several.
 	Registry string
 	// Version is the crate package version to install: exact, a semver range
 	// resolved when the crate renders, or empty for the latest.
@@ -63,6 +64,29 @@ type CrateImport struct {
 	// crate named Crate, keyed by apiLine. Nil for an entry that imports a
 	// published crate. A module import has no Registry or Version of its own.
 	Lines map[string]crate.Source
+	// Versions are the lines of the crate the entry allows, sorted; every
+	// other line is left out. Nil allows every line.
+	Versions []string
+}
+
+// narrow is the line selection a crate component carries: lines, with each
+// line Versions does not allow off unless deprecated keeps it, and every
+// other line off.
+func (imp CrateImport) narrow(lines map[string]bool, deprecated map[string]string) map[string]bool {
+	if imp.Versions == nil {
+		return lines
+	}
+	out := map[string]bool{crate.AllLines: false}
+	for _, v := range imp.Versions {
+		on, named := lines[v]
+		out[v] = on || !named
+	}
+	for v, on := range lines {
+		if _, allowed := out[v]; !allowed {
+			out[v] = on && deprecated[v] != ""
+		}
+	}
+	return out
 }
 
 // ModuleCrate is the crate a module import installs: one line per apiLine,
@@ -186,10 +210,9 @@ func parseCrateImports(data string) ([]CrateImport, error) {
 		if src.Name != "" {
 			return nil, fmt.Errorf("crates/_imports.cue: crate %q: source name names a module, which needs apiLine to say which line it installs as", imp.Crate)
 		}
-		if len(src.Versions) > 0 {
-			klog.Warningf(
-				"crates/_imports.cue: crate %q source declares versions %v, but the API-line filter is not enforced yet; every enabled line in the fetched crate will install",
-				imp.Crate, src.Versions)
+		versions, err := allowedLines(imp.Crate, src.Versions)
+		if err != nil {
+			return nil, err
 		}
 		if err := naming.CheckVersion(src.Version, fmt.Sprintf("crates/_imports.cue crate %q", imp.Crate)); err != nil {
 			return nil, err
@@ -204,9 +227,25 @@ func parseCrateImports(data string) ([]CrateImport, error) {
 			Registry:  src.Registry,
 			Version:   src.Version,
 			Placement: place,
+			Versions:  versions,
 		})
 	}
 	return imports, nil
+}
+
+// allowedLines checks and sorts a source's versions, the lines it allows.
+func allowedLines(crateName string, versions []string) ([]string, error) {
+	if len(versions) == 0 {
+		return nil, nil
+	}
+	out := append([]string{}, versions...)
+	for _, v := range out {
+		if !naming.IsValidAPIVersion(v) {
+			return nil, fmt.Errorf("crates/_imports.cue: crate %q: versions names %q, which is not an API line; it must match %s", crateName, v, naming.APIVersionPattern())
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // moduleLines reads an entry whose sources name apiLines: each a definition
@@ -400,11 +439,15 @@ func RenderCrateComponents(addon *InstallPackage, existingComponents []common2.A
 			return nil, fmt.Errorf("addon %s: %s selects definitions of the imported crate %s (%s); an imported crate installs whole lines, so select its lines instead",
 				addon.Name, MetadataCUEFileName, imp.Crate, memberRefs(imp.Crate, members))
 		}
-		if lines != nil {
+		deprecated := addon.Plan.CrateDeprecated(imp.Crate)
+		if lines = imp.narrow(lines, deprecated); lines != nil {
 			properties["lines"] = lines
 		}
-		if deprecated := addon.Plan.CrateDeprecated(imp.Crate); deprecated != nil {
+		if deprecated != nil {
 			properties["deprecatedLines"] = deprecated
+		}
+		if params := addon.Plan.CrateParameters(imp.Crate); params != nil {
+			properties["parameters"] = params
 		}
 		if imp.Placement != nil {
 			place, err := resolvePlacement(imp.Crate, imp.Placement, policies)

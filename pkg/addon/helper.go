@@ -167,7 +167,11 @@ func EnableAddonByLocalDir(ctx context.Context, name string, dir string, cli cli
 		}
 	}
 	h := NewAddonInstaller(ctx, cli, dc, applicator, config, &Registry{Name: LocalAddonRegistryName}, args, nil, registries, opts...)
-	return h.enableAddon(ctx, pkg)
+	info, err := h.enableAddon(ctx, pkg)
+	if problem := metadataCUEFloor(pkg); problem != "" && err == nil {
+		info = fmt.Sprintf("Warning: addon %s: %s\n", pkg.Name, problem) + info
+	}
+	return info, err
 }
 
 // removeConflictingDefinitions removes definitions from the list that match the conflicting names
@@ -202,10 +206,7 @@ func GetAddonStatus(ctx context.Context, cli client.Client, name string, opts ..
 	if err != nil || app == nil || o.drift == nil {
 		return status, err
 	}
-	installed, _, err := installedParameters(ctx, cli, name)
-	if err == nil {
-		status.RenderDrift, err = CheckRenderDrift(ctx, cli, app, installed, *o.drift)
-	}
+	status.RenderDrift, err = CheckRenderDrift(ctx, cli, app, *o.drift)
 	if err != nil {
 		status.RenderDriftError = err.Error()
 	}

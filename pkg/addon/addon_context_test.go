@@ -81,11 +81,11 @@ func hubPackage() *InstallPackage {
 }
 
 func TestTemplatesSeeTheHub(t *testing.T) {
-	src, err := addonCueTemplateRender{addon: &InstallPackage{Meta: Meta{Name: "kit"}, Plan: &Plan{APIs: map[string]bool{"gateway": true}},
+	src, err := addonCueTemplateRender{addon: &InstallPackage{Meta: Meta{Name: "kit"},
 		Hub: &HubContext{KubernetesVersion: "v1.31.2+k3s1", VelaVersion: "v1.12.0", FeatureGates: map[string]bool{"EnableCrateComponent": true}}}}.formatContext()
 	require.NoError(t, err)
 	assert.Contains(t, src, `"cluster":{"kubernetesVersion":{"major":1,"minor":31,"patch":2,"semver":"1.31.2+k3s1"},"velaVersion":{"major":1,"minor":12,"patch":0,"semver":"1.12.0"}}`)
-	assert.Contains(t, src, `"system":{"apis":{"gateway":true},"featureGates":{"EnableCrateComponent":true}}`)
+	assert.Contains(t, src, `"system":{"featureGates":{"EnableCrateComponent":true}}`)
 
 	src, err = addonCueTemplateRender{addon: &InstallPackage{Meta: Meta{Name: "kit"}}}.formatContext()
 	require.NoError(t, err)
@@ -182,7 +182,7 @@ func TestICEnableRendersWithoutAHubItCannotRead(t *testing.T) {
 // read.
 func TestICEnableFailsWhenARequirementNeedsAHubItCannotRead(t *testing.T) {
 	pkg := hubPackage()
-	pkg.InlineCrates = []*crate.Crate{icCrate(t, "crate: \"kit\"\nversion: \"0.1.0\"\nsystem: apis: [{group: \"x.io\", kind: \"Thing\"}]\n")}
+	pkg.InlineCrates = []*crate.Crate{icCrate(t, "crate: \"kit\"\nversion: \"0.1.0\"\nsystem: featureGates: [\"EnableCrateComponent\"]\n")}
 	h := icInstaller(icClient(interceptor.Funcs{}), nil, SkipValidateVersion)
 	h.hubReader = func() (crate.Cluster, crate.Facts, error) { return crate.Cluster{}, crate.Facts{}, errICBoom }
 	_, err := h.enableAddon(context.Background(), pkg)

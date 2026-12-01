@@ -22,9 +22,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -120,8 +118,7 @@ func (h *Installer) cliHub(ctx context.Context) HubReader {
 
 // NewCLIHubReader reads the hub from outside vela-core: the feature gates and
 // version vela-core publishes when it starts (the image tag when it
-// publishes none), the cluster's version, read only with config, and the
-// kinds it serves.
+// publishes none), and the cluster's version, read only with config.
 func NewCLIHubReader(ctx context.Context, cli client.Client, config *rest.Config) HubReader {
 	return func() (crate.Cluster, crate.Facts, error) {
 		var cluster crate.Cluster
@@ -149,10 +146,6 @@ func NewCLIHubReader(ctx context.Context, cli client.Client, config *rest.Config
 				published[name] = state == "true"
 			}
 		}
-		mapper := cli.RESTMapper()
-		if config != nil {
-			mapper = crateservice.HubMapper(config)
-		}
 		return cluster, crate.Facts{
 			VelaVersion:       cluster.VelaVersion,
 			KubernetesVersion: cluster.KubernetesVersion.GitVersion,
@@ -160,13 +153,6 @@ func NewCLIHubReader(ctx context.Context, cli client.Client, config *rest.Config
 			Gate: func(name string) (bool, bool) {
 				on, known := published[name]
 				return on, known
-			},
-			Serves: func(group, kind string) (bool, error) {
-				_, err := mapper.RESTMapping(schema.GroupKind{Group: group, Kind: kind})
-				if meta.IsNoMatchError(err) {
-					return false, nil
-				}
-				return err == nil, err
 			},
 		}, nil
 	}

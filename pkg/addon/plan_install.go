@@ -23,9 +23,7 @@ import (
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -33,6 +31,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
 )
 
@@ -40,25 +39,11 @@ import (
 // last enabled or upgraded with.
 const AnnotationAddonPlan = oam.AnnotationAddonPlan
 
-// PlanFor plans pkg against the cluster mapper reads, and returns a planned
-// copy: Plan set and Dependencies replaced by the plan's. pkg itself is left
-// alone, since the registry cache may share it. known holds system.apis
-// results found earlier in the same install, and gains the new ones.
-func PlanFor(ctx context.Context, mapper meta.RESTMapper, pkg *InstallPackage, args map[string]any, known map[string]bool) (*InstallPackage, error) {
-	var apis map[string]bool
-	if pkg.Conditions != nil && len(pkg.Conditions.APIs) > 0 {
-		if mapper == nil {
-			return nil, fmt.Errorf("addon %s: system.apis cannot be looked up without a cluster", pkg.Name)
-		}
-		if known == nil {
-			known = map[string]bool{}
-		}
-		var err error
-		if apis, err = discoverAPIs(mapper, pkg.Conditions.APIs, known); err != nil {
-			return nil, fmt.Errorf("addon %s: %w", pkg.Name, err)
-		}
-	}
-	plan, err := PlanAddon(ctx, pkg, args, apis)
+// PlanFor plans pkg and returns a planned copy: Plan set and Dependencies
+// replaced by the plan's. pkg itself is left alone, since the registry cache
+// may share it.
+func PlanFor(ctx context.Context, pkg *InstallPackage, args map[string]any) (*InstallPackage, error) {
+	plan, err := PlanAddon(ctx, pkg, args)
 	if err != nil {
 		return nil, err
 	}
@@ -66,35 +51,6 @@ func PlanFor(ctx context.Context, mapper meta.RESTMapper, pkg *InstallPackage, a
 	planned.Plan = plan
 	planned.Dependencies = plannedDependencies(plan)
 	return &planned, nil
-}
-
-// discoverAPIs reports whether each declared API kind is served, at any
-// version. known holds results found earlier in the same install, and
-// gains the new ones.
-func discoverAPIs(mapper meta.RESTMapper, decls map[string]APIRef, known map[string]bool) (map[string]bool, error) {
-	out := map[string]bool{}
-	for _, name := range sortedKeys(decls) {
-		if served, ok := known[name]; ok {
-			out[name] = served
-			continue
-		}
-		ref := decls[name]
-		mappings, err := mapper.RESTMappings(schema.GroupKind{Group: ref.Group, Kind: ref.Kind})
-		switch {
-		case err == nil:
-			out[name] = len(mappings) > 0
-		case meta.IsNoMatchError(err):
-			out[name] = false
-		default:
-			return nil, fmt.Errorf("look up system.apis.%s (%s): %w", name, groupKind(ref), err)
-		}
-		known[name] = out[name]
-	}
-	return out, nil
-}
-
-func groupKind(ref APIRef) string {
-	return schema.GroupKind{Group: ref.Group, Kind: ref.Kind}.String()
 }
 
 // plannedDependencies are the dependencies an enable installs.
@@ -121,10 +77,6 @@ func CheckConditionalRequirements(ctx context.Context, cli client.Client, dc *di
 			continue
 		}
 		why := scenarioLabels(addon, r.Scenarios)
-		if r.API != "" && !plan.APIs[r.API] {
-			return fmt.Errorf("addon %s requires API %s (%s) for %s; the cluster does not serve it",
-				addon.Name, r.API, groupKind(addon.Conditions.APIs[r.API]), why)
-		}
 		if r.Vela != "" || r.Kubernetes != "" {
 			req := &SystemRequirements{VelaVersion: r.Vela, KubernetesVersion: r.Kubernetes}
 			if err := checkAddonVersionMeetRequired(ctx, req, cli, dc); err != nil {
@@ -227,9 +179,21 @@ func (p *Plan) skipsDefinition(name string) bool {
 	return listed && !on
 }
 
-// RecordPlan writes the plan onto the addon's Application.
+// RecordPlan writes the plan onto the addon's Application, without its
+// crates' parameters: they are computed from the arguments, which only the
+// arguments Secret holds.
 func RecordPlan(app *v1beta1.Application, plan *Plan) error {
-	b, err := json.Marshal(plan)
+	recorded := plan
+	if plan != nil && len(plan.Crates) > 0 {
+		cp := *plan
+		cp.Crates = make(map[string]CratePlan, len(plan.Crates))
+		for name, c := range plan.Crates {
+			c.Parameters = nil
+			cp.Crates[name] = c
+		}
+		recorded = &cp
+	}
+	b, err := json.Marshal(recorded)
 	if err != nil {
 		return fmt.Errorf("record the addon plan: %w", err)
 	}
@@ -393,4 +357,46 @@ func CheckDependenciesInstalled(ctx context.Context, cli client.Client, pkg *Ins
 		}
 	}
 	return nil
+}
+
+// DependenciesLeftBehind words each enabled dependency the installed addon's
+// recorded plan applied and planned no longer does. Dependencies are left
+// installed, since the addon does not own them; this is what says so.
+func DependenciesLeftBehind(ctx context.Context, cli client.Client, planned *InstallPackage) ([]string, error) {
+	app := &v1beta1.Application{}
+	err := cli.Get(ctx, client.ObjectKey{Namespace: types.DefaultKubeVelaNS, Name: addonutil.Addon2AppName(planned.Name)}, app)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the installed addon %s: %w", planned.Name, err)
+	}
+	recorded, err := ReadPlan(app)
+	if err != nil || recorded == nil {
+		return nil, err
+	}
+	needed := map[string]bool{}
+	for _, d := range planned.Dependencies {
+		needed[d.Name] = true
+	}
+	var out []string
+	for _, d := range recorded.Dependencies {
+		if needed[d.Name] {
+			continue
+		}
+		status, err := GetAddonStatus(ctx, cli, d.Name)
+		if err != nil {
+			return nil, fmt.Errorf("addon %s: check dependency %s: %w", planned.Name, d.Name, err)
+		}
+		if status.AddonPhase != "enabled" {
+			continue
+		}
+		if len(d.Scenarios) > 0 && planned.Conditions != nil {
+			out = append(out, fmt.Sprintf("%s was installed for %s and %s no longer needs it; disable it if nothing else does",
+				d.Name, scenarioLabels(planned, d.Scenarios), planned.Name))
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s was installed for %s, which no longer needs it; disable it if nothing else does", d.Name, planned.Name))
+	}
+	return out, nil
 }

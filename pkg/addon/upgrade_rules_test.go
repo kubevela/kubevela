@@ -270,7 +270,7 @@ upgrades: breaking: [{name: "v2", from: "<2.0.0", to: ">=2.0.0", message: "2.0 d
 	require.NoError(t, err)
 	pkg := &InstallPackage{Meta: Meta{Name: "x", Version: "2.0.0", Conditions: c}, Parameters: "parameter: {legacy: *false | bool}\n",
 		Definitions: []ElementFile{{Name: "old-bucket.yaml", Data: "apiVersion: core.oam.dev/v1beta1\nkind: ComponentDefinition\nmetadata:\n  name: old-bucket\n"}}}
-	planned, err := PlanFor(context.Background(), nil, pkg, nil, nil)
+	planned, err := PlanFor(context.Background(), pkg, nil)
 	require.NoError(t, err)
 
 	installedDef := &v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{Name: "old-bucket", Namespace: velatypes.DefaultKubeVelaNS,

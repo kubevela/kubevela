@@ -27,8 +27,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// addonScope is KEP-2.33's: parameter and system.apis, no imports, every
-// parameter path declared.
+// addonScope is KEP-2.33's: parameter only, no imports, every parameter
+// path declared.
 func addonScope(t *testing.T) Scope {
 	t.Helper()
 	schema := cuecontext.New().CompileString(`
@@ -37,7 +37,7 @@ version:     *"2.5.0" | string
 llm?:        bool
 `)
 	require.NoError(t, schema.Err())
-	return Scope{Roots: []string{RootParameter, RootSystem}, Parameters: &schema}
+	return Scope{Roots: []string{RootParameter}, Parameters: &schema}
 }
 
 func TestExpression(t *testing.T) {
@@ -110,15 +110,21 @@ enabled: parameter.major == 2 || _strict
 	assert.True(t, got)
 }
 
-func TestSystemAPIs(t *testing.T) {
-	c, err := ParseExpression("dependencies[1] (envoy-gateway)", `parameter.llm && !system.apis.gateway`, addonScope(t))
-	require.NoError(t, err)
-	got, err := c.Eval(context.Background(), Inputs{
-		Parameter: map[string]any{"llm": true},
-		APIs:      map[string]bool{"gateway": false},
-	})
-	require.NoError(t, err)
-	assert.True(t, got)
+// What the cluster serves is not a condition's to read: an addon or crate
+// asks for it as a parameter.
+func TestSystemAPIsAreRefused(t *testing.T) {
+	want := "reads system.apis.gateway: a condition cannot read the cluster's APIs; read a parameter instead"
+	_, err := ParseExpression("dependencies[1] (envoy-gateway)", `parameter.llm && !system.apis.gateway`, addonScope(t))
+	require.Error(t, err)
+	assert.Equal(t, "dependencies[1] (envoy-gateway): when: "+want, err.Error())
+
+	_, err = ParseFile("v1/_version.cue", `enabled: system.apis.gateway`, "enabled", crateScope())
+	require.Error(t, err)
+	assert.Equal(t, "v1/_version.cue: "+want, err.Error())
+
+	_, err = ParseExpression("x", `system.apis["gateway"]`, Scope{Roots: []string{RootParameter, "system"}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), want)
 }
 
 func TestLoadRefusals(t *testing.T) {
@@ -129,20 +135,20 @@ func TestLoadRefusals(t *testing.T) {
 	}{
 		"a root outside the scope": {
 			src: `context.cluster.kubernetesVersion.minor >= 30`, scope: addonScope,
-			wantErr: `dependencies[2] (envoy-gateway): may read only parameter, system; found context`,
+			wantErr: `dependencies[2] (envoy-gateway): when: may read only parameter; found context`,
 		},
 		"an undeclared parameter": {
 			src: `parameter.verison =~ "^2"`, scope: addonScope,
-			wantErr: `dependencies[2] (envoy-gateway): reads parameter.verison, which the parameters do not declare`,
+			wantErr: `dependencies[2] (envoy-gateway): when: reads parameter.verison, which the parameters do not declare`,
 		},
 		"an import where none are allowed": {
 			src:     `kube.#Get != _|_`,
 			scope:   addonScope,
-			wantErr: `may read only parameter, system; found kube`,
+			wantErr: `may read only parameter; found kube`,
 		},
 		"not an expression": {
 			src: `parameter.installWith ==`, scope: addonScope,
-			wantErr: `dependencies[2] (envoy-gateway): `,
+			wantErr: `dependencies[2] (envoy-gateway): when: `,
 		},
 	}
 	for name, tc := range cases {
@@ -162,13 +168,22 @@ func TestAnEvaluationErrorNamesTheEntryAndExpression(t *testing.T) {
 	require.True(t, errors.As(err, &ce), "got %v", err)
 	assert.Equal(t, "dependencies[0] (hami)", ce.Where)
 	assert.Equal(t, "parameter.version", ce.Source)
-	assert.Contains(t, err.Error(), `dependencies[0] (hami): if parameter.version: not a bool (found "yes")`)
+	assert.Contains(t, err.Error(), `dependencies[0] (hami): when parameter.version: not a bool (found "yes")`)
 }
 
-// crateScope is a crate control file's: its own parameters, context, system
-// and read-only packages.
+// A crate file's error names the file and the field it decides, not its source.
+func TestAFileErrorNamesTheFileAndField(t *testing.T) {
+	f, err := ParseFile("v1/_version.cue", `enabled: parameter.region`, "enabled", crateScope())
+	require.NoError(t, err)
+	_, _, err = f.Eval(context.Background(), Inputs{Parameter: map[string]any{"region": "eu"}}, nil)
+	require.Error(t, err)
+	assert.Equal(t, `v1/_version.cue: enabled: not a bool (found "eu")`, err.Error())
+}
+
+// crateScope is a crate control file's: its own parameters, context and
+// read-only packages.
 func crateScope() Scope {
-	return Scope{Roots: []string{RootParameter, RootContext, RootSystem}, Imports: []string{"vela/kube"}}
+	return Scope{Roots: []string{RootParameter, RootContext}, Imports: []string{"vela/kube"}}
 }
 
 func TestFileEvaluatesAFieldWithItsHelpers(t *testing.T) {
@@ -240,22 +255,7 @@ func TestDefaultsFromTheSchemaApply(t *testing.T) {
 
 	_, err = c.Eval(context.Background(), Inputs{Parameter: map[string]any{"installWith": "helm"}})
 	require.Error(t, err, "a value the schema refuses is an error, not a quiet false")
-	assert.Contains(t, err.Error(), "dependencies[0]: if parameter.installWith == \"vela\": parameter")
-}
-
-func TestSystemAPINamesAreChecked(t *testing.T) {
-	scope := addonScope(t)
-	scope.APIs = []string{"gateway", "argocd"}
-	_, err := ParseExpression("dependencies[1]", `!system.apis.gatway`, scope)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "reads system.apis.gatway, which is not declared; declared: argocd, gateway")
-
-	_, err = ParseExpression("dependencies[1]", `system.cluster.version != ""`, scope)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "reads system.cluster.version; only system.apis.<name> may be read")
-
-	_, err = ParseExpression("dependencies[1]", `!system.apis.gateway`, scope)
-	require.NoError(t, err)
+	assert.Contains(t, err.Error(), "dependencies[0]: when parameter.installWith == \"vela\": parameter")
 }
 
 func TestMapParametersAreDeclaredByTheirPattern(t *testing.T) {
@@ -270,8 +270,21 @@ func TestMapParametersAreDeclaredByTheirPattern(t *testing.T) {
 
 // A form places a scenario's hint under what its condition reads.
 func TestAnExpressionSaysWhatItReads(t *testing.T) {
-	e, err := ParseExpression("when", `parameter.llm && !system.apis.gateway && parameter.install.with == "flux" && parameter.llm`,
-		Scope{Roots: []string{RootParameter, RootSystem}, APIs: []string{"gateway"}})
+	e, err := ParseExpression("when", `parameter.llm && parameter.install.with == "flux" && parameter.llm`,
+		Scope{Roots: []string{RootParameter}})
 	require.NoError(t, err)
-	assert.Equal(t, Reads{Parameters: [][]string{{"install", "with"}, {"llm"}}, APIs: []string{"gateway"}}, e.Reads)
+	assert.Equal(t, Reads{Parameters: [][]string{{"install", "with"}, {"llm"}}}, e.Reads)
+}
+
+// Arguments decoded from JSON carry every number as a float64; a whole one
+// still satisfies an int parameter.
+func TestAWholeNumberFromJSONIsAnInt(t *testing.T) {
+	schema := cuecontext.New().CompileString(`replicas: *1 | int`)
+	require.NoError(t, schema.Err())
+	scope := Scope{Roots: []string{RootParameter}, Parameters: &schema}
+	c, err := ParseExpression("scale", `parameter.replicas > 2`, scope)
+	require.NoError(t, err)
+	got, err := c.Eval(context.Background(), Inputs{Parameter: map[string]any{"replicas": float64(3)}})
+	require.NoError(t, err)
+	assert.True(t, got)
 }

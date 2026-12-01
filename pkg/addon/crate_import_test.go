@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	common2 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 )
 
 func TestParseCrateImportsSingleEnabledImport(t *testing.T) {
@@ -146,21 +147,47 @@ func TestParseCrateImportsNoImportsIsEmpty(t *testing.T) {
 	assert.Empty(t, imports)
 }
 
-func TestParseCrateImportsVersionsFieldDoesNotError(t *testing.T) {
-	// versions (the API-line filter) is parsed but not enforced this story
-	// (see the design doc's scope decisions); it must not fail parsing.
+// versions is an allow-list of the crate's lines: each named line, and no
+// other, may install.
+func TestParseCrateImportsReadsVersionsAsTheLinesAllowed(t *testing.T) {
 	data := `imports: [
     {
         crate: "aws-s3"
         sources: [
-            { registry: "oam-crates", version: "1.0.0", versions: ["v1"] },
+            { registry: "oam-crates", version: "1.0.0", versions: ["v2", "v1"] },
         ]
     },
 ]`
 	imports, err := parseCrateImports(data)
 	require.NoError(t, err)
 	require.Len(t, imports, 1)
-	assert.Equal(t, "aws-s3", imports[0].Crate)
+	assert.Equal(t, []string{"v1", "v2"}, imports[0].Versions)
+
+	_, err = parseCrateImports(`imports: [{crate: "aws-s3", sources: [{registry: "r", versions: ["V1"]}]}]`)
+	require.Error(t, err)
+	assert.Equal(t, `crates/_imports.cue: crate "aws-s3": versions names "V1", which is not an API line; it must match `+naming.APIVersionPattern(), err.Error())
+}
+
+// The lines versions allows reach the crate component as its lines, every
+// other line off, narrowed further by metadata.cue and kept while in use.
+func TestRenderCrateComponentsNarrowsToTheVersionsAllowed(t *testing.T) {
+	render := func(plan *Plan) map[string]interface{} {
+		pkg := resourcesPackage("storage")
+		pkg.Imports = []CrateImport{{Crate: "aws-s3", Enabled: true, Version: "1.0.0", Versions: []string{"v1", "v2"}}}
+		pkg.Plan = plan
+		comps, err := RenderCrateComponents(pkg, nil, nil, nil, nil)
+		require.NoError(t, err)
+		require.Len(t, comps, 1)
+		props := map[string]interface{}{}
+		require.NoError(t, json.Unmarshal(comps[0].Properties.Raw, &props))
+		lines, _ := props["lines"].(map[string]interface{})
+		return lines
+	}
+	assert.Equal(t, map[string]interface{}{"v1": true, "v2": true, "*": false}, render(nil))
+	assert.Equal(t, map[string]interface{}{"v1": false, "v2": true, "v3": false, "*": false}, render(&Plan{Crates: map[string]CratePlan{
+		"aws-s3": {Lines: map[string]bool{"v1": false, "v3": true}}}}), "metadata.cue narrows; it never adds a line versions leaves out")
+	assert.Equal(t, map[string]interface{}{"v1": true, "v2": true, "v3": true, "*": false}, render(&Plan{Crates: map[string]CratePlan{
+		"aws-s3": {Lines: map[string]bool{"v3": false}, Deprecated: map[string]string{"v3": "storage@1.0.0"}}}}), "a line kept while in use stays")
 }
 
 type fixedFileReader struct {

@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"strings"
 
+	"cuelang.org/go/cue"
 	"github.com/Masterminds/semver/v3"
 )
 
@@ -41,21 +42,6 @@ type Requirements struct {
 	Kubernetes string `json:"kubernetes,omitempty"`
 	// FeatureGates are vela-core feature gates that must be on.
 	FeatureGates []string `json:"featureGates,omitempty"`
-	// APIs are kinds the cluster must serve.
-	APIs []APIRef `json:"apis,omitempty"`
-}
-
-// APIRef names an API kind; Group is empty for the core API.
-type APIRef struct {
-	Group string `json:"group"`
-	Kind  string `json:"kind"`
-}
-
-func (a APIRef) String() string {
-	if a.Group == "" {
-		return a.Kind
-	}
-	return a.Kind + "." + a.Group
 }
 
 // Facts are what requirements are checked against.
@@ -67,12 +53,10 @@ type Facts struct {
 	// FeatureGates are vela-core's gates by name, on or off; nil when
 	// unknown.
 	FeatureGates map[string]bool
-	// Serves reports whether the cluster serves the kind.
-	Serves func(group, kind string) (bool, error)
 }
 
 func (r Requirements) empty() bool {
-	return r.Vela == "" && r.Kubernetes == "" && len(r.FeatureGates) == 0 && len(r.APIs) == 0
+	return r.Vela == "" && r.Kubernetes == "" && len(r.FeatureGates) == 0
 }
 
 // HasRequirements reports whether the crate or any of its lines declares one.
@@ -93,6 +77,9 @@ func readRequirements(fsys fs.FS, p string) (Requirements, error) {
 	val, exists, err := lookupCUEField(fsys, p, "system")
 	if err != nil || !exists {
 		return Requirements{}, err
+	}
+	if val.LookupPath(cue.ParsePath("apis")).Exists() {
+		return Requirements{}, fmt.Errorf("%s: system.apis: a crate cannot require the cluster's APIs; read a parameter instead", p)
 	}
 	raw, err := val.MarshalJSON()
 	if err != nil {
@@ -117,11 +104,6 @@ func readRequirements(fsys fs.FS, p string) (Requirements, error) {
 			return Requirements{}, fmt.Errorf("%s: system.featureGates[%d] is empty", p, i)
 		}
 	}
-	for i, a := range r.APIs {
-		if a.Kind == "" {
-			return Requirements{}, fmt.Errorf("%s: system.apis[%d] must be {group, kind}; group is empty for the core API", p, i)
-		}
-	}
 	return r, nil
 }
 
@@ -132,7 +114,7 @@ func CheckRequirements(c *Crate, f Facts) error {
 		return fmt.Errorf("crate %s has enabled conditions; decide it before checking its requirements", c.Name)
 	}
 	var unmet []string
-	check := func(who string, r Requirements) error {
+	check := func(who string, r Requirements) {
 		for _, v := range []struct{ what, constraint, actual, where string }{
 			{"KubeVela", r.Vela, f.VelaVersion, "vela-core is"},
 			{"Kubernetes", r.Kubernetes, f.KubernetesVersion, "the cluster is"},
@@ -149,28 +131,14 @@ func CheckRequirements(c *Crate, f Facts) error {
 				unmet = append(unmet, fmt.Sprintf("%s needs the feature gate %s, which is off in vela-core; start it with --feature-gates=%s=true", who, g, g))
 			}
 		}
-		for _, a := range r.APIs {
-			served, err := f.Serves(a.Group, a.Kind)
-			if err != nil {
-				return fmt.Errorf("%s: check the API %s: %w", who, a, err)
-			}
-			if !served {
-				unmet = append(unmet, fmt.Sprintf("%s needs the API %s, which the cluster does not serve", who, a))
-			}
-		}
-		return nil
 	}
 	if c.Disabled {
 		return nil
 	}
-	if err := check("crate "+c.Name, c.Requirements); err != nil {
-		return err
-	}
+	check("crate "+c.Name, c.Requirements)
 	for _, v := range sortedLineNames(c) {
 		if line := c.Lines[v]; line.Enabled {
-			if err := check(fmt.Sprintf("line %s of crate %s", v, c.Name), line.Requirements); err != nil {
-				return err
-			}
+			check(fmt.Sprintf("line %s of crate %s", v, c.Name), line.Requirements)
 		}
 	}
 	if len(unmet) > 0 {

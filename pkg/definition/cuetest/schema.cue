@@ -139,9 +139,6 @@ package test
 	// addon is the addon's directory, relative to the test file.
 	addon: string
 	parameter?: {...}
-	// apis says which of the APIs metadata.cue's system.apis declares the
-	// cluster serves; one left out is not served.
-	apis?: [string]: bool
 	// namespace is the namespace the addon installs into, which templates
 	// see as context.addon.namespace; it defaults to vela-system.
 	namespace?: string
@@ -179,18 +176,18 @@ package test
 	// template guards each before reading it.
 	// featureGates are vela-core's gates by name, for metadata.yaml's and
 	// each applying system.conditional entry's; a gate left out is unknown.
-	// apis lists further API kinds served, as Kind.group.
 	facts?: {
 		vela?:       string
 		kubernetes?: string
 		featureGates?: [string]: bool
-		apis?: [...string]
 	}
 	mocks?: [string]: [string]: _
 	expect: {
-		// plan is the install plan: scenarios, apis, requirements,
+		// plan is the install plan: scenarios, requirements,
 		// dependencies, definitions and crates, as recorded on the
-		// Application's addons.oam.dev/plan annotation.
+		// Application's addons.oam.dev/plan annotation, plus the
+		// parameters the addon passes each crate, which the annotation
+		// leaves out.
 		plan?: {...}
 		application?: {...}
 		components?: [string]: {...}
@@ -238,7 +235,6 @@ package test
 		vela?:       string
 		kubernetes?: string
 		featureGates?: [string]: bool
-		apis?: [...string]
 	}
 	// lines narrows which lines install: false leaves a line out, true
 	// installs it only if the crate enables it.

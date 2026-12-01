@@ -39,7 +39,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -853,22 +852,23 @@ type Installer struct {
 	cache        *Cache
 	dc           *discovery.DiscoveryClient
 	// hubReader is a seam for tests; nil reads the hub from the CLI.
-	hubReader           HubReader
+	hubReader HubReader
+	// crateFetcher is a seam for tests; nil fetches through the registries
+	// cli reads.
+	crateFetcher        CrateFetcher
 	skipVersionValidate bool
 	overrideDefs        bool
 
 	dryRun     bool
 	dryRunBuff *bytes.Buffer
+	// leftBehind words each enabled dependency this enable no longer needs.
+	leftBehind []string
 
 	installerRuntime map[string]interface{}
 	scheduling       SchedulingProperties
 	schedulingErr    error
 
 	registries []Registry
-
-	// apis are the system.apis results found in this install, shared with
-	// the dependencies it installs.
-	apis map[string]bool
 
 	// acknowledged are the breaking upgrade boundaries the user accepts.
 	acknowledged []string
@@ -922,19 +922,15 @@ func (h *Installer) enableAddon(ctx context.Context, addon *InstallPackage) (str
 	if h.schedulingErr != nil {
 		return "", errors.Wrap(h.schedulingErr, "invalid addon scheduling args")
 	}
-	if h.apis == nil {
-		h.apis = map[string]bool{}
-	}
-	var mapper meta.RESTMapper
-	if h.cli != nil {
-		mapper = h.cli.RESTMapper()
-	}
-	addon, err = PlanFor(ctx, mapper, addon, h.args, h.apis)
+	addon, err = PlanFor(ctx, addon, h.args)
 	if err != nil {
 		return "", err
 	}
 	var upgradeNote string
 	if h.cli != nil {
+		if _, err = CheckImportedCrateParameters(ctx, addon, h.fetchCrate()); err != nil {
+			return "", err
+		}
 		compared, note, err := CheckUpgrade(ctx, h.cli, addon, h.args, UpgradeInputs{Acknowledged: h.acknowledged, AddonVersions: func() []string { return h.addonVersions(addon.Name) }})
 		if err != nil {
 			return "", err
@@ -952,6 +948,12 @@ func (h *Installer) enableAddon(ctx context.Context, addon *InstallPackage) (str
 		if err = ReadPreviousParameters(ctx, h.cli, addon, h.args); err != nil {
 			return "", err
 		}
+		if h.leftBehind, err = DependenciesLeftBehind(ctx, h.cli, addon); err != nil {
+			return "", err
+		}
+		for _, l := range h.leftBehind {
+			upgradeNote += "Note: " + l + "\n"
+		}
 	}
 	plan := addon.Plan
 	h.addon = addon
@@ -962,6 +964,11 @@ func (h *Installer) enableAddon(ctx context.Context, addon *InstallPackage) (str
 			return "", VersionUnMatchError{addonName: addon.Name, err: err, userSelectedAddonVersion: addon.Version, availableVersion: version}
 		}
 		if err = h.checkConditionalRequirements(addon, plan); err != nil {
+			return "", err
+		}
+	}
+	if h.dryRun {
+		if err = h.writePlan(ctx, addon); err != nil {
 			return "", err
 		}
 	}
@@ -984,6 +991,14 @@ func (h *Installer) enableAddon(ctx context.Context, addon *InstallPackage) (str
 		return upgradeNote, nil
 	}
 	return upgradeNote + additionalInfo, nil
+}
+
+// fetchCrate is the injected crate fetcher (tests) or the registries'.
+func (h *Installer) fetchCrate() CrateFetcher {
+	if h.crateFetcher != nil {
+		return h.crateFetcher
+	}
+	return RegistryCrateFetcher(h.cli)
 }
 
 func (h *Installer) loadInstallPackage(name, version string) (*InstallPackage, error) {

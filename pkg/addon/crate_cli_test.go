@@ -164,7 +164,7 @@ func TestCLIInstallWithoutCratesWritesNoWorkflow(t *testing.T) {
 func TestCLIInstallChecksInlineCrateRequirements(t *testing.T) {
 	pkg := resourcesPackage("storage")
 	files := s3CrateFiles("crates/aws-s3", "aws-s3")
-	files["crates/aws-s3/_crate.cue"] += "\nsystem: {featureGates: [\"EnableDefinitionInheritance\"], apis: [{group: \"x.io\", kind: \"Thing\"}, {group: \"y.io\", kind: \"Other\"}]}\n"
+	files["crates/aws-s3/_crate.cue"] += "\nsystem: {featureGates: [\"EnableDefinitionInheritance\"], vela: \">=1.13.0\"}\n"
 	require.NoError(t, readInlineCratesDir(pkg, mapFileReader{files: files}, itemsFor(files), ""))
 	gates := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: features.FeatureGatesConfigMapName, Namespace: oam.SystemDefinitionNamespace,
@@ -176,8 +176,7 @@ func TestCLIInstallChecksInlineCrateRequirements(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, crate.ErrRequirementNotMet))
 	assert.Contains(t, err.Error(), "feature gate EnableDefinitionInheritance, which is off")
-	assert.Contains(t, err.Error(), "the API Other.y.io")
-	assert.NotContains(t, err.Error(), "Thing.x.io")
+	assert.Contains(t, err.Error(), "needs KubeVela >=1.13.0; vela-core is v1.12.0")
 }
 
 func TestCLIHubFacts(t *testing.T) {

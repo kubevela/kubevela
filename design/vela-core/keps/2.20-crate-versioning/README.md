@@ -548,7 +548,7 @@ imports: [
 ]
 ```
 
-`_imports.cue` is literal data: no `parameter`, no `context`, no expressions. Which lines of an imported crate install for the parameters chosen is decided by the addon's `metadata.cue` ([KEP-2.33](../2.33-conditional-addons/README.md)), and the crate's own `enabled` still applies.
+`_imports.cue` is literal data: no `parameter`, no `context`, no expressions. Which lines of an imported crate install for the parameters chosen, and the values the addon passes its parameters, are in the addon's `metadata.cue` ([KEP-2.33](../2.33-conditional-addons/README.md)), and the crate's own `enabled` still applies.
 
 **`imports` fields:**
 
@@ -744,11 +744,12 @@ enabled: context.cluster.kubernetesVersion.minor >= 29
 // "hub" (the default) or "runtime".
 placement: "hub"
 
-// system refuses the install, naming what is missing, when the hub doesn't meet it.
+// system refuses the install, naming what is missing, when the hub doesn't meet it:
+// vela, kubernetes and featureGates. Whether the cluster serves an API is not
+// a requirement; a crate that depends on one takes it as a parameter.
 system: {
 	vela:       ">=1.12.0"
 	kubernetes: ">=1.29.0"
-	apis: [{group: "apiextensions.crossplane.io", kind: "CompositeResourceDefinition"}]
 }
 ```
 
@@ -762,7 +763,7 @@ A definition module installed as a line, through a line's `source` or an `_impor
 
 `parameter` is the crate's install schema. A `type: crate` component passes values in its `parameters` property; an addon's inline crate decides with the defaults.
 
-`system` takes `vela` and `kubernetes` (semver constraints), `featureGates` (vela-core gates that must be on) and `apis` (`{group, kind}` the cluster must serve). It refuses the install rather than leaving the crate out quietly; that is what `enabled` is for.
+`system` takes `vela` and `kubernetes` (semver constraints) and `featureGates` (vela-core gates that must be on). It refuses the install rather than leaving the crate out quietly; that is what `enabled` is for.
 
 > **Not in 1.12, planned:** `metadata` (structured organisational fields such as `maintainedBy`, `stage`), `labels` (pass-through labels stamped on installed resources) and `context.required`. 1.12 doesn't read them.
 
@@ -847,7 +848,7 @@ context: {
 }
 ```
 
-A condition may read only `parameter`, `context` and `system`, and import only `vela/kube`; anything else is refused when the crate is parsed, as is a `parameter.<path>` that `_crate.cue` doesn't declare. Requirements on the KubeVela or Kubernetes version that should refuse an install, rather than leave a line out, belong in `system`.
+A condition may read only `parameter` and `context`, and import only `vela/kube`; anything else is refused when the crate is parsed, as is a `parameter.<path>` that `_crate.cue` doesn't declare. Requirements on the KubeVela or Kubernetes version that should refuse an install, rather than leave a line out, belong in `system`. Whether the cluster serves an API is not something a condition reads, since what a hub can discover of its spokes narrows as permissions do: `system.apis` is refused, and a crate takes it as a parameter its installer sets.
 
 ### Gating an API Line on Platform Version
 
@@ -1546,7 +1547,7 @@ vela def test ./my-platform-addon
 | What | How |
 | --- | --- |
 | Every line installs | Without a case, each line of every crate found (a directory with a `_crate.cue`) must install with every definition stamped with its crate identity, under the crate's default parameters, or under the line's `example` in `_version.cue` for a line off by default. A line off by default with no `example` fails. |
-| A crate install | A `#CrateRender` case renders the crate as installing it would, for given `parameter` and hub `facts` (`vela`, `kubernetes`, `featureGates`, `apis`), and asserts on the lines installed and the crate's Application. A requirement the facts don't meet fails it, as the install would. |
+| A crate install | A `#CrateRender` case renders the crate as installing it would, for given `parameter` and hub `facts` (`vela`, `kubernetes`, `featureGates`), and asserts on the lines installed and the crate's Application. A requirement the facts don't meet fails it, as the install would. |
 | A crate's definitions | A case names a definition as an Application does, `aws-s3/v1/bucket`, and renders it under its installed name, `aws-s3-v1-bucket`. |
 | An addon | `#AddonRender` renders an addon as enabling it would; each scenario of a conditional addon ([KEP-2.33](../2.33-conditional-addons/README.md)) is checked under its example. |
 
@@ -1602,7 +1603,7 @@ Read once per crate render. Controls whether the entire crate (auxiliary, API li
 | `enabled` | bool or expression | no | Gates the entire crate. If `false`, no auxiliary, API lines, or definitions are installed. Defaults to `true` |
 | `parameter` | CUE schema | no | The crate's install parameters; what `enabled` may read, with defaults |
 | `placement` | string | no | `"hub"` (default) \| `"runtime"`: where auxiliary objects with no mark go |
-| `system` | object | no | `{vela?, kubernetes?, featureGates?, apis?}`; an unmet requirement refuses the install |
+| `system` | object | no | `{vela?, kubernetes?, featureGates?}`; an unmet requirement refuses the install |
 | `context.required` | `[string]` | no | Not in 1.12, planned: context keys that must be present before install |
 | `metadata` | object | no | Not in 1.12, planned: structured organisational fields (`maintainedBy`, `stage`) |
 | `labels` | object | no | Not in 1.12, planned: pass-through labels stamped on installed resources |
@@ -1616,7 +1617,7 @@ Read once per API line per crate render. Controls whether a specific API line is
 | `apiVersion` | string | yes | User-facing API line identifier; must match Kubernetes API stability convention (`v1`, `v1beta1`, `v1alpha2`) |
 | `enabled` | bool or expression | no | Gates this API line. If `false`, no auxiliary or definitions for this line are installed. Defaults to `true`. `context.apiVersion` is available here |
 | `placement` | string | no | `"hub"` \| `"runtime"`: the line's default for its auxiliary objects; beats the crate's |
-| `system` | object | no | `{vela?, kubernetes?, featureGates?, apis?}`, checked only when the line installs. Replaces `minKubeVelaVersion` |
+| `system` | object | no | `{vela?, kubernetes?, featureGates?}`, checked only when the line installs. Replaces `minKubeVelaVersion` |
 | `source` | object | no | The definition module this line installs: `{name, version, registry?}` in a configured crate registry (OCI or git), `version` exact or a semver range. An `oci` or `git` address is refused. If absent, the line's definitions are the files in `definitions/` |
 | `example` | object | no | `{parameter?, facts?}` under which the line installs; read only by `vela def test`, for a line off by default |
 

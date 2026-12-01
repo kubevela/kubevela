@@ -31,9 +31,9 @@ import (
 
 func TestErrorUnwrapsToItsCause(t *testing.T) {
 	cause := errors.New("boom")
-	var err error = &Error{Where: "w", Source: "s", Err: cause}
+	var err error = &Error{Where: "w", Field: "when", Source: "s", Err: cause}
 	assert.ErrorIs(t, err, cause)
-	assert.Equal(t, "w: if s: boom", err.Error())
+	assert.Equal(t, "w: when s: boom", err.Error())
 }
 
 func TestExpressionEvalRefusesInputsThatCannotBeEncoded(t *testing.T) {

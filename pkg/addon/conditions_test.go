@@ -32,6 +32,7 @@ const conditionsParams = `parameter: {
 	installWith: *"vela" | "flux" | "argo"
 	version:     *"2.5.0" | string
 	llm?:        bool
+	gateway:     *"install" | "existing"
 	namespaceIssuers: *false | bool
 }
 `
@@ -46,10 +47,10 @@ const conditionsDoc = `scenarios: {
 	argo: {label: "Installed with Argo CD", when: parameter.installWith == "argo", example: parameter: installWith: "argo"}
 	llm: {label: "LLM serving", when: parameter.llm, example: parameter: llm: true}
 	"llm-without-gateway": {
-		label:  "if the cluster has no Gateway API"
+		label:  "with a Gateway the addon installs"
 		hidden: true
-		when:   parameter.llm && !system.apis.gateway
-		example: {parameter: llm: true, apis: gateway: false}
+		when:   parameter.llm && parameter.gateway == "install"
+		example: parameter: {llm: true, gateway: "install"}
 	}
 	"crossplane-1": {label: "Crossplane 1.x", when: parameter.version =~ "^[^0-9]*1([^0-9]|$)", example: parameter: version: "1.20.0"}
 	"crossplane-2": {label: "Crossplane 2.x or later", when: parameter.version =~ "^[^0-9]*[2-9]([^0-9]|$)", example: parameter: version: "2.5.0"}
@@ -59,16 +60,10 @@ dependencies: [
 	{name: "fluxcd", version: ">=2.3.0", scenario: "flux"},
 	{name: "envoy-gateway", scenario: "llm-without-gateway"},
 ]
-system: {
-	apis: {
-		gateway: {group: "gateway.networking.k8s.io", kind: "Gateway"}
-		argocd: {group: "argoproj.io", kind: "Application"}
-	}
-	conditional: [
-		{kubernetes: ">=1.31.0", scenario: "crossplane-2"},
-		{api: "argocd", scenario: "argo"},
-	]
-}
+system: conditional: [
+	{kubernetes: ">=1.31.0", scenario: "crossplane-2"},
+	{featureGates: ["EnableCrateComponent"], scenario: "argo"},
+]
 definitions: [
 	{name: "cert-manager-default-issuer", scenario: "issuers"},
 	{name: "kserve/v1/llm-inference-service", scenario: ["llm", "flux"]},
@@ -85,11 +80,6 @@ func TestParseConditionsReadsEveryBlock(t *testing.T) {
 	c, err := ParseConditions("crossplane", conditionsDoc, conditionsParams)
 	require.NoError(t, err)
 
-	assert.Equal(t, map[string]APIRef{
-		"gateway": {Group: "gateway.networking.k8s.io", Kind: "Gateway"},
-		"argocd":  {Group: "argoproj.io", Kind: "Application"},
-	}, c.APIs)
-
 	require.Len(t, c.Scenarios, 7)
 	flux := c.Scenarios["flux"]
 	assert.Equal(t, "Installed with Flux", flux.Label)
@@ -99,8 +89,8 @@ func TestParseConditionsReadsEveryBlock(t *testing.T) {
 	assert.Equal(t, condition.Reads{Parameters: [][]string{{"installWith"}}}, flux.Reads)
 	hidden := c.Scenarios["llm-without-gateway"]
 	assert.True(t, hidden.Hidden)
-	assert.Equal(t, condition.Reads{Parameters: [][]string{{"llm"}}, APIs: []string{"gateway"}}, hidden.Reads)
-	assert.Equal(t, map[string]bool{"gateway": false}, hidden.Example.APIs)
+	assert.Equal(t, condition.Reads{Parameters: [][]string{{"gateway"}, {"llm"}}}, hidden.Reads)
+	assert.Equal(t, map[string]any{"llm": true, "gateway": "install"}, hidden.Example.Parameter)
 
 	require.Len(t, c.Dependencies, 2)
 	assert.Equal(t, "fluxcd", c.Dependencies[0].Name)
@@ -110,7 +100,7 @@ func TestParseConditionsReadsEveryBlock(t *testing.T) {
 
 	require.Len(t, c.Requirements, 2)
 	assert.Equal(t, ">=1.31.0", c.Requirements[0].Kubernetes)
-	assert.Equal(t, "argocd", c.Requirements[1].API)
+	assert.Equal(t, []string{"EnableCrateComponent"}, c.Requirements[1].FeatureGates)
 
 	require.Len(t, c.Definitions, 2)
 	assert.Equal(t, "cert-manager-default-issuer", c.Definitions[0].Name)
@@ -129,15 +119,23 @@ func TestParseConditionsRefuses(t *testing.T) {
 	}{
 		"a misspelt parameter": {
 			doc:     `scenarios: "crossplane-2": {when: parameter.verison == "2"}`,
-			wantErr: "addon crossplane: metadata.cue: scenarios.crossplane-2.when: reads parameter.verison, which the parameters do not declare",
+			wantErr: "addon crossplane: metadata.cue: scenarios.crossplane-2: when: reads parameter.verison, which the parameters do not declare",
 		},
 		"context, which addon conditions cannot read": {
 			doc:     `scenarios: x: {when: context.namespace == "x"}`,
-			wantErr: "addon crossplane: metadata.cue: scenarios.x.when: may read only parameter, system; found context",
+			wantErr: "addon crossplane: metadata.cue: scenarios.x: when: may read only parameter; found context",
 		},
-		"an undeclared system.apis name": {
-			doc:     `scenarios: x: {when: !system.apis.gatway}`,
-			wantErr: "reads system.apis.gatway, which is not declared; declared: none",
+		"system.apis, which a parameter replaces": {
+			doc:     `scenarios: x: {when: !system.apis.gateway}`,
+			wantErr: "addon crossplane: metadata.cue: scenarios.x: when: reads system.apis.gateway: a condition cannot read the cluster's APIs; read a parameter instead",
+		},
+		"a system.apis declaration": {
+			doc:     `system: apis: gateway: {group: "gateway.networking.k8s.io", kind: "Gateway"}`,
+			wantErr: "addon crossplane: metadata.cue: system.apis: a scenario cannot read the cluster's APIs; read a parameter instead",
+		},
+		"example apis": {
+			doc:     `scenarios: x: {when: true, example: apis: gateway: true}`,
+			wantErr: "addon crossplane: metadata.cue: scenarios.x.example.apis: a scenario cannot read the cluster's APIs; read a parameter instead",
 		},
 		"a scenario without when": {
 			doc:     `scenarios: x: {label: "X"}`,
@@ -161,7 +159,7 @@ func TestParseConditionsRefuses(t *testing.T) {
 		},
 		"an expression outside a scenario's when": {
 			doc:     `dependencies: [{name: parameter.installWith}]`,
-			wantErr: "addon crossplane: metadata.cue: only scenarios.<name>.when may be an expression",
+			wantErr: "addon crossplane: metadata.cue: only scenarios.<name>.when and crates.<name>.parameters may be expressions",
 		},
 		"the name, which only metadata.yaml may set": {
 			doc:     `name: "crossplane"`,
@@ -189,11 +187,11 @@ func TestParseConditionsRefuses(t *testing.T) {
 		},
 		"a requirement asking for nothing": {
 			doc:     `system: conditional: [{}]`,
-			wantErr: "addon crossplane: metadata.cue: system.conditional[0]: set one of vela, kubernetes, api or featureGates",
+			wantErr: "addon crossplane: metadata.cue: system.conditional[0]: set one of vela, kubernetes or featureGates",
 		},
-		"a requirement naming an undeclared api": {
+		"a requirement naming an api": {
 			doc:     `system: conditional: [{api: "argocd"}]`,
-			wantErr: `addon crossplane: metadata.cue: system.conditional[0]: api "argocd" is not declared in system.apis`,
+			wantErr: "addon crossplane: metadata.cue: system.conditional[0]: api: a requirement cannot name the cluster's APIs; read a parameter in a scenario instead",
 		},
 		"crate members nested under the crate": {
 			doc:     `crates: kserve: definitions: [{name: "llm-inference-service"}]`,

@@ -142,7 +142,7 @@ template: {
 		version: *"" | string
 		// +usage=Values for the parameters the crate declares in `_crate.cue`. The crate's `enabled` conditions read them.
 		parameters?: {...}
-		// +usage=API lines to install, by apiVersion. `false` leaves a line out. `true` leaves it to the crate, which can still leave it out. A line not named is left to the crate.
+		// +usage=API lines to install, by apiVersion. `false` leaves a line out. `true` leaves it to the crate, which can still leave it out. A line not named takes the value of `"*"`, or is left to the crate without one.
 		lines?: [string]: bool
 		// +usage=Lines kept for the Applications that use them although `lines` leaves them out, each with the addon version that first left it out, `<addon>@<version>`. Their definitions are marked deprecated. An addon upgrade sets it.
 		deprecatedLines?: [string]: string

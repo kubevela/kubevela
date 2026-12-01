@@ -26,6 +26,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/crate"
+	"github.com/oam-dev/kubevela/pkg/cue/condition"
 )
 
 const moduleImports = `imports: [{
@@ -160,7 +161,7 @@ func TestRenderInlineCrateComponentsWithoutARegistryNamesTheModule(t *testing.T)
 
 func TestPlanSelectsALineOfAModuleImport(t *testing.T) {
 	pkg := moduleImportPackage(t)
-	_, err := planCrate(pkg, "microservice", CrateConditions{}, func(Conditional) bool { return true })
+	_, err := planCrate(context.Background(), pkg, "microservice", CrateConditions{}, condition.Inputs{}, func(Conditional) bool { return true })
 	require.NoError(t, err)
 }
 

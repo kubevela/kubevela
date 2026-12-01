@@ -15,8 +15,8 @@ limitations under the License.
 */
 
 // Package condition evaluates the CUE conditions that decide what an addon or
-// a crate installs: an addon's metadata.cue entries (dependencies, system
-// requirements, crate line selections) and a crate's enabled fields.
+// a crate installs, an addon's scenarios and a crate's enabled fields, and
+// the values an addon computes from its parameters for its crates.
 //
 // Every caller states a Scope: the identifiers its conditions may read, the
 // packages they may import, and the parameter schema their parameter paths
@@ -48,8 +48,11 @@ import (
 const (
 	RootParameter = "parameter"
 	RootContext   = "context"
-	RootSystem    = "system"
 )
+
+// systemField is a control file's requirements block, which is not a root a
+// condition reads.
+const systemField = "system"
 
 // conditionField is the field an Expression is bound to when evaluated. It is
 // regular, not hidden, so it can be looked up by path.
@@ -75,17 +78,12 @@ type Scope struct {
 	// condition reads must exist in it, and its defaults fill what the inputs
 	// leave out.
 	Parameters *cue.Value
-	// APIs, when set, are the declared system.apis names: a condition may read
-	// only system.apis.<name> for one of them.
-	APIs []string
 }
 
 // Inputs are the values a condition is evaluated with.
 type Inputs struct {
 	Parameter map[string]any
 	Context   map[string]any
-	// APIs are the system.apis results: whether each named API is served.
-	APIs map[string]bool
 }
 
 // Compiler compiles CUE that imports packages, such as a cuex compiler.
@@ -94,22 +92,29 @@ type Compiler interface {
 }
 
 // Error is a condition that could not be evaluated, naming where it was
-// written and what it said.
+// written, the field that holds it and, for an expression, what it said.
 type Error struct {
 	Where  string
+	Field  string
 	Source string
 	Err    error
 }
 
 func (e *Error) Error() string {
-	return fmt.Sprintf("%s: if %s: %v", e.Where, e.Source, e.Err)
+	if e.Source == "" {
+		return fmt.Sprintf("%s: %s: %v", e.Where, e.Field, e.Err)
+	}
+	return fmt.Sprintf("%s: %s %s: %v", e.Where, e.Field, e.Source, e.Err)
 }
+
+// whenField is the field an Expression is written in.
+const whenField = "when"
 
 func (e *Error) Unwrap() error { return e.Err }
 
-// Expression is one condition expression, such as an entry's `if`.
+// Expression is one condition expression, a scenario's when.
 type Expression struct {
-	// Where names the condition in errors, e.g. "metadata.cue: dependencies[1] (fluxcd)".
+	// Where names the condition in errors, e.g. "metadata.cue: scenarios.flux".
 	Where string
 	// Source is the expression as written.
 	Source string
@@ -119,11 +124,9 @@ type Expression struct {
 	params *cue.Value
 }
 
-// Reads are the parameter paths and system.apis names an expression reads,
-// each once, sorted.
+// Reads are the parameter paths an expression reads, each once, sorted.
 type Reads struct {
 	Parameters [][]string `json:"parameters,omitempty"`
-	APIs       []string   `json:"apis,omitempty"`
 }
 
 func readsOf(n ast.Node) Reads {
@@ -135,17 +138,13 @@ func readsOf(n ast.Node) Reads {
 			return
 		}
 		seen[key] = true
-		switch {
-		case root == RootParameter:
+		if root == RootParameter {
 			r.Parameters = append(r.Parameters, path)
-		case root == RootSystem && len(path) >= 2 && path[0] == "apis":
-			r.APIs = append(r.APIs, path[1])
 		}
 	})
 	sort.Slice(r.Parameters, func(i, j int) bool {
 		return strings.Join(r.Parameters[i], ".") < strings.Join(r.Parameters[j], ".")
 	})
-	sort.Strings(r.APIs)
 	return r
 }
 
@@ -153,7 +152,7 @@ func readsOf(n ast.Node) Reads {
 func ParseExpression(where, src string, scope Scope) (*Expression, error) {
 	expr, err := parser.ParseExpr(where, src)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", where, err)
+		return nil, fmt.Errorf("%s: %s: %w", where, whenField, err)
 	}
 	return newExpression(where, expr, scope)
 }
@@ -161,11 +160,11 @@ func ParseExpression(where, src string, scope Scope) (*Expression, error) {
 func newExpression(where string, expr ast.Expr, scope Scope) (*Expression, error) {
 	src, err := format.Node(expr)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", where, err)
+		return nil, fmt.Errorf("%s: %s: %w", where, whenField, err)
 	}
 	astutil.ResolveExpr(expr, func(token.Pos, string, ...interface{}) {})
 	if err := checkReads(expr, scope, nil); err != nil {
-		return nil, fmt.Errorf("%s: %w", where, err)
+		return nil, fmt.Errorf("%s: %s: %w", where, whenField, err)
 	}
 	return &Expression{Where: where, Source: string(src), Reads: readsOf(expr), params: scope.Parameters}, nil
 }
@@ -174,25 +173,28 @@ func newExpression(where string, expr ast.Expr, scope Scope) (*Expression, error
 // defaults. A term that reads a parameter still unset is false; the rest of
 // the expression still counts.
 func (e *Expression) Eval(_ context.Context, in Inputs) (bool, error) {
+	fail := func(err error) (bool, error) {
+		return false, &Error{Where: e.Where, Field: whenField, Source: e.Source, Err: err}
+	}
 	params, err := withDefaults(e.params, in.Parameter)
 	if err != nil {
-		return false, &Error{Where: e.Where, Source: e.Source, Err: err}
+		return fail(err)
 	}
 	in.Parameter = params
 	inputs, err := inputsCUE(in)
 	if err != nil {
-		return false, &Error{Where: e.Where, Source: e.Source, Err: err}
+		return fail(err)
 	}
 	expr, err := parser.ParseExpr(e.Where, e.Source)
 	if err != nil {
-		return false, &Error{Where: e.Where, Source: e.Source, Err: err}
+		return fail(err)
 	}
 	src, err := format.Node(falsifyUnset(expr, in.Parameter))
 	if err != nil {
-		return false, &Error{Where: e.Where, Source: e.Source, Err: err}
+		return fail(err)
 	}
 	v := cuecontext.New().CompileString(inputs + conditionField + ": (" + string(src) + ")\n")
-	return boolAt(v, conditionField, e.Where, e.Source)
+	return boolAt(v, conditionField, &Error{Where: e.Where, Field: whenField, Source: e.Source})
 }
 
 // File is a CUE file whose field decides, such as a crate's _version.cue and
@@ -254,7 +256,7 @@ func (f *File) Eval(ctx context.Context, in Inputs, compiler Compiler) (value bo
 		return false, false, err
 	}
 	falsifyUnsetFields(parsed.Decls, in.Parameter)
-	parsed.Decls = withoutField(parsed.Decls, RootSystem)
+	parsed.Decls = withoutField(parsed.Decls, systemField)
 	body, err := format.Node(parsed)
 	if err != nil {
 		return false, false, fmt.Errorf("%s: %w", f.Name, err)
@@ -274,19 +276,20 @@ func (f *File) Eval(ctx context.Context, in Inputs, compiler Compiler) (value bo
 	if !v.LookupPath(cue.ParsePath(f.Field)).Exists() {
 		return false, false, nil
 	}
-	b, err := boolAt(v, f.Field, f.Name, f.Field)
+	b, err := boolAt(v, f.Field, &Error{Where: f.Name, Field: f.Field})
 	return b, true, err
 }
 
-// checkReads refuses a free identifier outside scope.Roots and, with a
-// parameter schema, a parameter path the schema does not declare.
+// checkReads refuses a read of system.apis, a free identifier outside
+// scope.Roots and, with a parameter schema, a parameter path the schema does
+// not declare.
 func checkReads(n ast.Node, scope Scope, importNames map[string]bool) error {
 	roots := map[string]bool{}
 	for _, r := range scope.Roots {
 		roots[r] = true
 	}
-	var paths, systemPaths [][]string
-	var err error
+	var paths [][]string
+	var err, apisErr error
 	walkRefs(n, func(id *ast.Ident) {
 		if err != nil || id.Node != nil || predeclared[id.Name] || importNames[id.Name] {
 			return
@@ -295,29 +298,18 @@ func checkReads(n ast.Node, scope Scope, importNames map[string]bool) error {
 			err = fmt.Errorf("may read only %s; found %s", listOrNone(scope.Roots), id.Name)
 		}
 	}, func(root string, path []string) {
-		switch root {
-		case RootParameter:
+		switch {
+		case root == RootParameter:
 			paths = append(paths, path)
-		case RootSystem:
-			systemPaths = append(systemPaths, path)
+		case root == systemField && path[0] == "apis" && apisErr == nil:
+			apisErr = fmt.Errorf("reads system.%s: a condition cannot read the cluster's APIs; read a parameter instead", strings.Join(path, "."))
 		}
 	})
+	if apisErr != nil {
+		return apisErr
+	}
 	if err != nil {
 		return err
-	}
-	if scope.APIs != nil {
-		apis := map[string]bool{}
-		for _, a := range scope.APIs {
-			apis[a] = true
-		}
-		for _, p := range systemPaths {
-			if len(p) < 2 || p[0] != "apis" {
-				return fmt.Errorf("reads system.%s; only system.apis.<name> may be read", strings.Join(p, "."))
-			}
-			if !apis[p[1]] {
-				return fmt.Errorf("reads system.apis.%s, which is not declared; declared: %s", p[1], listOrNone(scope.APIs))
-			}
-		}
 	}
 	if scope.Parameters != nil {
 		for _, p := range paths {
@@ -443,6 +435,17 @@ func DescribeParameterError(err error) string {
 	return strings.Join(clauses, ". ")
 }
 
+// EncodeParameters is values as CUE, read the way CUE reads JSON: values
+// decoded from JSON carry every number as a float64, and a whole one is an int
+// here, as it is in the JSON it came from.
+func EncodeParameters(ctx *cue.Context, values map[string]any) cue.Value {
+	b, err := json.Marshal(values)
+	if err != nil {
+		return ctx.Encode(values)
+	}
+	return ctx.CompileBytes(b)
+}
+
 // withDefaults returns values over the schema's defaults: every field the
 // values or a default make concrete. A value the schema refuses is an error.
 func withDefaults(schema *cue.Value, values map[string]any) (map[string]any, error) {
@@ -452,7 +455,7 @@ func withDefaults(schema *cue.Value, values map[string]any) (map[string]any, err
 	if values == nil {
 		values = map[string]any{}
 	}
-	u := schema.Unify(schema.Context().Encode(values))
+	u := schema.Unify(EncodeParameters(schema.Context(), values))
 	if err := u.Validate(); err != nil {
 		return nil, errors.New(DescribeParameterError(err))
 	}
@@ -555,7 +558,6 @@ func inputsCUE(in Inputs) (string, error) {
 	}{
 		{RootParameter, orEmpty(in.Parameter)},
 		{RootContext, orEmpty(in.Context)},
-		{RootSystem, map[string]any{"apis": in.APIs}},
 	} {
 		raw, err := json.Marshal(kv.v)
 		if err != nil {
@@ -573,17 +575,22 @@ func orEmpty(m map[string]any) map[string]any {
 	return m
 }
 
-func boolAt(v cue.Value, field, where, src string) (bool, error) {
+// boolAt reads field of v as a bool; an error is reported as named.
+func boolAt(v cue.Value, field string, named *Error) (bool, error) {
+	fail := func(err error) (bool, error) {
+		named.Err = err
+		return false, named
+	}
 	f := v.LookupPath(cue.ParsePath(field))
 	if err := f.Err(); err != nil {
-		return false, &Error{Where: where, Source: src, Err: err}
+		return fail(err)
 	}
 	if f.IncompleteKind() != cue.BoolKind {
-		return false, &Error{Where: where, Source: src, Err: fmt.Errorf("not a bool (found %v)", f)}
+		return fail(fmt.Errorf("not a bool (found %v)", f))
 	}
 	b, err := f.Bool()
 	if err != nil {
-		return false, &Error{Where: where, Source: src, Err: err}
+		return fail(err)
 	}
 	return b, nil
 }
@@ -618,8 +625,8 @@ func listOrNone(s []string) string {
 	return strings.Join(c, ", ")
 }
 
-// withoutField drops the top-level field name. A control file's own system
-// block holds its requirements; what a condition reads as system is the input.
+// withoutField drops the top-level field name: a control file's own system
+// block holds its requirements, which are checked, not evaluated.
 func withoutField(decls []ast.Decl, name string) []ast.Decl {
 	out := decls[:0:0]
 	for _, d := range decls {

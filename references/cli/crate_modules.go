@@ -22,6 +22,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	pkgcrate "github.com/oam-dev/kubevela/pkg/crate"
 	crateservice "github.com/oam-dev/kubevela/pkg/crate/service"
 )
@@ -47,5 +48,20 @@ func moduleFetcher(offline bool, getClient func() (client.Client, error)) pkgcra
 			return nil, err
 		}
 		return crateservice.ModuleFetcher(pkgcrate.NewStore(cli), "")(ctx, src)
+	}
+}
+
+// crateFetcher fetches a crate an addon imports through the crate registries
+// of the cluster getClient reaches. Offline it is nil, so nothing is fetched.
+func crateFetcher(offline bool, getClient func() (client.Client, error)) pkgaddon.CrateFetcher {
+	if offline {
+		return nil
+	}
+	return func(ctx context.Context, registry, name, version string) (*pkgcrate.Crate, error) {
+		cli, err := getClient()
+		if err != nil {
+			return nil, err
+		}
+		return pkgaddon.RegistryCrateFetcher(cli)(ctx, registry, name, version)
 	}
 }

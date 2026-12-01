@@ -38,14 +38,13 @@ func requirementsCrateFS(crateCue, v1Cue, v2Cue string) fstest.MapFS {
 
 func TestParseRequirements(t *testing.T) {
 	c, err := ParseCrate(requirementsCrateFS(
-		"system: {\n\tvela: \">=1.12.0\"\n\tfeatureGates: [\"EnableDefinitionInheritance\"]\n\tapis: [{group: \"apiextensions.crossplane.io\", kind: \"CompositeResourceDefinition\"}]\n}\n",
+		"system: {\n\tvela: \">=1.12.0\"\n\tfeatureGates: [\"EnableDefinitionInheritance\"]\n}\n",
 		"",
 		"system: kubernetes: \">=1.31.0\"\n"))
 	require.NoError(t, err)
 	assert.Equal(t, Requirements{
 		Vela:         ">=1.12.0",
 		FeatureGates: []string{"EnableDefinitionInheritance"},
-		APIs:         []APIRef{{Group: "apiextensions.crossplane.io", Kind: "CompositeResourceDefinition"}},
 	}, c.Requirements)
 	assert.Equal(t, Requirements{}, c.Lines["v1"].Requirements)
 	assert.Equal(t, Requirements{Kubernetes: ">=1.31.0"}, c.Lines["v2"].Requirements)
@@ -55,7 +54,7 @@ func TestParseRequirementsRefusesBadBlocks(t *testing.T) {
 	for name, tc := range map[string]struct{ system, want string }{
 		"unknown field":       {"system: helm: \">=3\"\n", `unknown field "helm"`},
 		"bad constraint":      {"system: vela: \"newest\"\n", "system.vela"},
-		"api without kind":    {"system: apis: [{group: \"x.io\"}]\n", "system.apis[0] must be {group, kind}"},
+		"apis":                {"system: apis: [{group: \"x.io\", kind: \"Thing\"}]\n", "_crate.cue: system.apis: a crate cannot require the cluster's APIs; read a parameter instead"},
 		"empty gate":          {"system: featureGates: [\"\"]\n", "system.featureGates[0] is empty"},
 		"not a struct":        {"system: \"new\"\n", "_crate.cue: system"},
 		"not a literal value": {"system: vela: parameter.v\n", "must be a literal"},
@@ -73,7 +72,7 @@ func TestParseRequirementsRefusesBadBlocks(t *testing.T) {
 
 func TestEnabledConditionIgnoresTheSystemBlock(t *testing.T) {
 	parsed, err := ParseCrate(requirementsCrateFS(
-		"system: apis: [{group: \"x.io\", kind: \"Thing\"}]\nenabled: context.cluster.kubernetesVersion.minor >= 30\n", "", ""))
+		"system: vela: \">=1.12.0\"\nenabled: context.cluster.kubernetesVersion.minor >= 30\n", "", ""))
 	require.NoError(t, err)
 	decided, err := Decide(context.Background(), parsed, Install{Cluster: cluster(31)}, nil)
 	require.NoError(t, err)
@@ -83,8 +82,6 @@ func TestEnabledConditionIgnoresTheSystemBlock(t *testing.T) {
 type facts struct {
 	vela, kubernetes string
 	gates            map[string]bool
-	served           map[string]bool
-	err              error
 }
 
 func (f facts) Facts() Facts {
@@ -95,15 +92,11 @@ func (f facts) Facts() Facts {
 			on, known := f.gates[name]
 			return on, known
 		},
-		Serves: func(group, kind string) (bool, error) {
-			return f.served[group+"/"+kind], f.err
-		},
 	}
 }
 
 func TestCheckRequirements(t *testing.T) {
-	ok := facts{vela: "v1.12.0", kubernetes: "v1.31.2", gates: map[string]bool{"EnableDefinitionInheritance": true, "EnableCueValidation": false},
-		served: map[string]bool{"x.io/Thing": true}}
+	ok := facts{vela: "v1.12.0", kubernetes: "v1.31.2", gates: map[string]bool{"EnableDefinitionInheritance": true, "EnableCueValidation": false}}
 	decide := func(t *testing.T, crateCue, v2Cue string, lines map[string]bool) *Crate {
 		t.Helper()
 		parsed, err := ParseCrate(requirementsCrateFS(crateCue, "", v2Cue))
@@ -114,12 +107,12 @@ func TestCheckRequirements(t *testing.T) {
 	}
 
 	t.Run("met", func(t *testing.T) {
-		c := decide(t, "system: {vela: \">=1.12.0\", kubernetes: \">=1.30.0\", featureGates: [\"EnableDefinitionInheritance\"], apis: [{group: \"x.io\", kind: \"Thing\"}]}\n", "", nil)
+		c := decide(t, "system: {vela: \">=1.12.0\", kubernetes: \">=1.30.0\", featureGates: [\"EnableDefinitionInheritance\"]}\n", "", nil)
 		require.NoError(t, CheckRequirements(c, ok.Facts()))
 	})
 	t.Run("every unmet requirement is named, crate and line", func(t *testing.T) {
 		c := decide(t,
-			"system: {vela: \">=1.13.0\", featureGates: [\"EnableCueValidation\", \"EnableTimeTravel\"], apis: [{group: \"y.io\", kind: \"Other\"}]}\n",
+			"system: {vela: \">=1.13.0\", featureGates: [\"EnableCueValidation\", \"EnableTimeTravel\"]}\n",
 			"system: kubernetes: \">=1.32.0\"\n", nil)
 		err := CheckRequirements(c, ok.Facts())
 		require.Error(t, err)
@@ -128,7 +121,6 @@ func TestCheckRequirements(t *testing.T) {
 			"crate kit needs KubeVela >=1.13.0; vela-core is v1.12.0",
 			"crate kit needs the feature gate EnableCueValidation, which is off in vela-core",
 			"crate kit needs the feature gate EnableTimeTravel, which vela-core does not have",
-			"crate kit needs the API Other.y.io, which the cluster does not serve",
 			"line v2 of crate kit needs Kubernetes >=1.32.0; the cluster is v1.31.2",
 		} {
 			assert.Contains(t, err.Error(), want)
@@ -151,15 +143,6 @@ func TestCheckRequirements(t *testing.T) {
 		f := ok
 		f.vela = "UNKNOWN"
 		require.NoError(t, CheckRequirements(c, f.Facts()))
-	})
-	t.Run("an API lookup that fails is an error, not a refusal", func(t *testing.T) {
-		c := decide(t, "system: apis: [{group: \"x.io\", kind: \"Thing\"}]\n", "", nil)
-		f := ok
-		f.err = errors.New("discovery is down")
-		err := CheckRequirements(c, f.Facts())
-		require.Error(t, err)
-		assert.False(t, errors.Is(err, ErrRequirementNotMet))
-		assert.Contains(t, err.Error(), "discovery is down")
 	})
 	t.Run("an undecided crate is refused", func(t *testing.T) {
 		parsed, err := ParseCrate(requirementsCrateFS("enabled: context.cluster.kubernetesVersion.minor >= 30\n", "", ""))

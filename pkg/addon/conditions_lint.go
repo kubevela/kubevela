@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
+
 	"github.com/oam-dev/kubevela/pkg/cue/condition"
 )
 
@@ -45,8 +47,7 @@ type LintFinding struct {
 
 // LintConditions checks what loading metadata.cue does not, because an
 // enable never needs it: every scenario has an example under which it holds,
-// and every scenario is named by an entry. An API the example leaves out is
-// taken as not served.
+// and every scenario is named by an entry.
 func LintConditions(ctx context.Context, c *Conditions) []LintFinding {
 	if c == nil {
 		return nil
@@ -61,12 +62,12 @@ func LintConditions(ctx context.Context, c *Conditions) []LintFinding {
 	for _, name := range sortedKeys(c.Scenarios) {
 		s := c.Scenarios[name]
 		path := "scenarios." + name
-		if f, ok := lintExample(ctx, c, s, path); ok {
+		if f, ok := lintExample(ctx, s, path); ok {
 			out = append(out, f)
 		}
 		if s.Hidden && s.Label == "" {
 			out = append(out, LintFinding{Severity: LintWarning, Path: path + ".label",
-				Message: "a hidden scenario's label qualifies the entries it adds, e.g. \"if the cluster has no Gateway API\""})
+				Message: "a hidden scenario's label qualifies the entries it adds, e.g. \"with a Gateway the addon installs\""})
 		}
 		if !named[name] {
 			out = append(out, LintFinding{Severity: LintWarning, Path: path, Message: "no entry names it; if only the template uses it, this is expected"})
@@ -75,24 +76,14 @@ func LintConditions(ctx context.Context, c *Conditions) []LintFinding {
 	return out
 }
 
-func lintExample(ctx context.Context, c *Conditions, s Scenario, path string) (LintFinding, bool) {
+func lintExample(ctx context.Context, s Scenario, path string) (LintFinding, bool) {
 	if s.Example == nil {
 		return LintFinding{Severity: LintError, Path: path, Message: "example is required: a parameter set under which the scenario holds"}, true
-	}
-	apis := map[string]bool{}
-	for n := range c.APIs {
-		apis[n] = false
-	}
-	for _, n := range sortedKeys(s.Example.APIs) {
-		if _, ok := c.APIs[n]; !ok {
-			return LintFinding{Severity: LintError, Path: path + ".example.apis." + n, Message: n + " is not declared in system.apis"}, true
-		}
-		apis[n] = s.Example.APIs[n]
 	}
 	if s.cond == nil {
 		return LintFinding{Severity: LintError, Path: path, Message: "the scenario was not parsed from " + MetadataCUEFileName}, true
 	}
-	holds, err := s.cond.Eval(ctx, condition.Inputs{Parameter: s.Example.Parameter, APIs: apis})
+	holds, err := s.cond.Eval(ctx, condition.Inputs{Parameter: s.Example.Parameter})
 	if err != nil {
 		var ce *condition.Error
 		msg := err.Error()
@@ -136,6 +127,9 @@ func LintAddon(ctx context.Context, pkg *InstallPackage) ([]LintFinding, error) 
 	if c == nil {
 		return out, nil
 	}
+	if problem := metadataCUEFloor(pkg); problem != "" {
+		out = append(out, LintFinding{Severity: LintError, Path: MetadataFileName + ": system.vela", Message: problem})
+	}
 	out = append(out, LintConditions(ctx, c)...)
 	if len(c.Definitions) == 0 {
 		return out, nil
@@ -164,4 +158,26 @@ func LintAddon(ctx context.Context, pkg *InstallPackage) ([]LintFinding, error) 
 		}
 	}
 	return out, nil
+}
+
+// newestWithoutMetadataCUE are the newest KubeVela releases that skip
+// metadata.cue: the last 1.11, and the last 1.12 pre-release before it.
+var newestWithoutMetadataCUE = []*semver.Version{semver.MustParse("1.11.999"), semver.MustParse("1.12.0-alpha.3")}
+
+// metadataCUEFloor is what is wrong with the system.vela floor of an addon
+// with a metadata.cue, empty when it refuses every KubeVela that skips the
+// file and installs every entry.
+func metadataCUEFloor(pkg *InstallPackage) string {
+	if pkg.Conditions == nil {
+		return ""
+	}
+	found := "none"
+	if pkg.SystemRequirements != nil && pkg.SystemRequirements.VelaVersion != "" {
+		found = pkg.SystemRequirements.VelaVersion
+		floor, err := semver.NewConstraint(strings.ReplaceAll(found, "v", " "))
+		if err == nil && !floor.Check(newestWithoutMetadataCUE[0]) && !floor.Check(newestWithoutMetadataCUE[1]) {
+			return ""
+		}
+	}
+	return fmt.Sprintf("an addon with %s needs vela >=1.12.0, since older KubeVela skips %s; found %s", MetadataCUEFileName, MetadataCUEFileName, found)
 }

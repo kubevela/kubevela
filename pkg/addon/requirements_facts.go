@@ -26,7 +26,7 @@ import (
 
 // CheckPlannedRequirements checks what enabling the addon requires against
 // facts given rather than read from a cluster: metadata.yaml's feature gates,
-// and each version, API and feature gate requirement the plan applies. A
+// and each version and feature gate requirement the plan applies. A
 // version that is not given, or is not a release, is not checked.
 func CheckPlannedRequirements(addon *InstallPackage, plan *Plan, f crate.Facts) error {
 	var unmet []string
@@ -42,9 +42,6 @@ func CheckPlannedRequirements(addon *InstallPackage, plan *Plan, f crate.Facts) 
 			if msg := gateUnmet(f, g); msg != "" {
 				unmet = append(unmet, msg+" ("+r.From+")")
 			}
-		}
-		if r.API != "" && !plan.APIs[r.API] {
-			unmet = append(unmet, fmt.Sprintf("the API %s, which the cluster does not serve (%s)", r.API, r.From))
 		}
 		if msg, err := versionUnmet("KubeVela", r.Vela, f.VelaVersion, "vela-core is"); err != nil {
 			return err
@@ -67,9 +64,9 @@ func CheckPlannedRequirements(addon *InstallPackage, plan *Plan, f crate.Facts) 
 func gateUnmet(f crate.Facts, g string) string {
 	switch on, known := f.Gate(g); {
 	case !known:
-		return "vela-core has no feature gate " + g
+		return "feature gate " + g + ", which vela-core does not have"
 	case !on:
-		return "feature gate " + g + " is off in vela-core"
+		return "feature gate " + g + ", which is off in vela-core"
 	}
 	return ""
 }

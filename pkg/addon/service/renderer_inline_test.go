@@ -151,14 +151,14 @@ func TestResolveAndRenderInlineCrateIgnoresCrateComponentGate(t *testing.T) {
 // renders.
 func TestResolveAndRenderInlineCrateChecksRequirements(t *testing.T) {
 	c := parsedInlineCrate(t, "aws-s3")
-	c.Requirements = crate.Requirements{APIs: []crate.APIRef{{Group: "y.io", Kind: "Other"}}}
+	c.Requirements = crate.Requirements{FeatureGates: []string{"EnableTimeTravel"}}
 	_, err := renderWith(t, pkgaddon.InstallPackage{
 		AppTemplate:  &v1beta1.Application{},
 		InlineCrates: []*crate.Crate{c},
 	})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, crate.ErrRequirementNotMet))
-	assert.Contains(t, err.Error(), "crate aws-s3 needs the API Other.y.io")
+	assert.Contains(t, err.Error(), "crate aws-s3 needs the feature gate EnableTimeTravel")
 }
 
 func TestResolveAndRenderInlineCrateDependsOnAddonAuxiliaries(t *testing.T) {

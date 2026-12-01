@@ -50,7 +50,8 @@ type CrateRequest struct {
 	// enabled conditions.
 	Parameters map[string]interface{}
 	// Lines narrows which API lines install: false switches a line off, true
-	// leaves it to the crate. A line not named is left to the crate.
+	// leaves it to the crate. A line not named takes the value of "*", or is
+	// left to the crate without one.
 	Lines map[string]bool
 	// Deprecated are lines kept for the Applications that use them although
 	// Lines leaves them out, each with the <addon>@<version> that first left

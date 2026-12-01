@@ -108,6 +108,19 @@ func TestCheckAddonHasBeenUsedByCrateReferences(t *testing.T) {
 		"installed by an import":       {addonApp: crateApp(true), objs: kitDefinitions()},
 	}
 	for setup, s := range setups {
+		t.Run(setup+"/the addon's own Applications", func(t *testing.T) {
+			own := s.addonApp.DeepCopy()
+			own.Spec.Workflow = uses["step"].Workflow
+			objs := append([]client.Object{own, unrelated}, s.objs...)
+			if len(crateComponentsOf(own)) > 0 {
+				objs = append(objs, &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "crate-kit", Namespace: velatypes.DefaultKubeVelaNS,
+					Labels: map[string]string{velatypes.LabelDefinitionCrate: "kit"}}, Spec: uses["component"]})
+			}
+			cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithObjects(objs...).Build()
+			used, err := checkAddonHasBeenUsed(context.Background(), cli, "kit", *own, nil)
+			require.NoError(t, err)
+			assert.Empty(t, used, "an addon's own Application and its crate Applications are not users of it")
+		})
 		for kind, spec := range uses {
 			t.Run(setup+"/"+kind, func(t *testing.T) {
 				user := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "user", Namespace: "team-a"}, Spec: spec}

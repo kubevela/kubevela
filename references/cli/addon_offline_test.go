@@ -18,11 +18,14 @@ package cli
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/kubevela/pkg/cue/cuex"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	cmdutil "github.com/oam-dev/kubevela/pkg/utils/util"
@@ -57,4 +60,91 @@ func TestAddonPackageAndPushLintOffline(t *testing.T) {
 		require.Error(t, cmd.RunE(cmd, []string{missing, "oci://127.0.0.1:1/addons"}))
 		require.False(t, cuex.EnableExternalPackageForDefaultCompiler)
 	})
+}
+
+// vela addon plan plans an addon directory without a cluster.
+func TestAddonPlanCommandPlansADirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "kit")
+	files := map[string]string{
+		"metadata.yaml": "name: kit\nversion: 1.0.0\nsystem:\n  vela: \">=1.12.0\"\n",
+		"template.cue":  "output: {apiVersion: \"core.oam.dev/v1beta1\", kind: \"Application\", spec: components: []}\n",
+		"parameter.cue": "parameter: {\n\tinstallWith: *\"helm\" | \"flux\"\n\tgateway:     *\"install\" | \"existing\"\n}\n",
+		"metadata.cue": `scenarios: {
+	flux: {label: "the Flux installer", when: parameter.installWith == "flux", example: parameter: installWith: "flux"}
+	gateway: {label: "an existing Gateway", when: parameter.gateway == "existing", example: parameter: gateway: "existing"}
+}
+dependencies: [{name: "fluxcd", version: ">=2.3.0", scenario: "flux"}]
+`,
+	}
+	for name, data := range files {
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600))
+	}
+	run := func(args ...string) (string, error) {
+		cmd := NewAddonPlanCommand(common.Args{})
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return out.String(), err
+	}
+
+	out, err := run(dir, "installWith=flux", "gateway=existing")
+	require.NoError(t, err)
+	assert.Equal(t, "Plan for kit 1.0.0\n"+
+		"  Scenarios     flux (the Flux installer), gateway (an existing Gateway)\n"+
+		"  Requirements  vela >=1.12.0\n"+
+		"  Dependencies  fluxcd >=2.3.0 (the Flux installer)\n", out)
+
+	out, err = run(dir)
+	require.NoError(t, err)
+	assert.Equal(t, "Plan for kit 1.0.0\n"+
+		"  Scenarios     none hold; not: flux, gateway\n"+
+		"  Requirements  vela >=1.12.0\n", out)
+
+	_, err = run(dir, "--apis", "gateway=true")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown flag: --apis")
+
+	_, err = run(dir, "installWith=argo")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "addon kit: parameter installWith")
+}
+
+// vela addon plan fetches a crate the addon imports to check the
+// parameters metadata.cue passes it, through the cluster's crate
+// registries; --offline leaves them to the enable.
+func TestAddonPlanChecksImportedCrateParameters(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "kit")
+	files := map[string]string{
+		"metadata.yaml":       "name: kit\nversion: 1.0.0\n",
+		"template.cue":        "output: {apiVersion: \"core.oam.dev/v1beta1\", kind: \"Application\", spec: components: []}\n",
+		"parameter.cue":       "parameter: {\n\tteam: *\"core\" | string\n}\n",
+		"metadata.cue":        "crates: \"aws-s3\": parameters: tags: team: parameter.team\n",
+		"crates/_imports.cue": "imports: [{crate: \"aws-s3\", sources: [{registry: \"catalog\", version: \"1.0.0\"}]}]\n",
+	}
+	for name, data := range files {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600))
+	}
+	run := func(args ...string) (string, error) {
+		c := common.Args{}
+		c.SetClient(fake.NewClientBuilder().Build())
+		cmd := NewAddonPlanCommand(c)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return out.String(), err
+	}
+
+	_, err := run(dir)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "addon kit: fetch crate aws-s3 to check its parameters: ")
+
+	out, err := run(dir, "--offline")
+	require.NoError(t, err)
+	assert.Equal(t, "Plan for kit 1.0.0\n"+
+		`  Crates  aws-s3: parameters tags={"team":"core"}`+"\n"+
+		"Note: --offline fetches no crates, so the parameters of crate aws-s3 are checked when the addon is enabled\n", out)
 }

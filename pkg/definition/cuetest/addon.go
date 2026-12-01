@@ -26,7 +26,6 @@ import (
 	clusterv1alpha1 "github.com/oam-dev/cluster-gateway/pkg/apis/cluster/v1alpha1"
 	clustercommon "github.com/oam-dev/cluster-gateway/pkg/common"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utiljson "k8s.io/apimachinery/pkg/util/json"
@@ -61,13 +60,11 @@ type RenderedAddon struct {
 	Plan map[string]any
 }
 
-// AddonInput is what an addon renders with: its parameters, which of the
-// APIs its metadata.cue declares the cluster serves (any left out is not),
-// when given, the facts its requirements are checked against, and the
-// installed addon it upgrades.
+// AddonInput is what an addon renders with: its parameters, when given, the
+// facts its requirements are checked against, and the installed addon it
+// upgrades.
 type AddonInput struct {
 	Parameter map[string]any
-	APIs      map[string]bool
 	Facts     *AddonFacts
 	AddonUpgrade
 }
@@ -88,15 +85,13 @@ type AddonUpgrade struct {
 }
 
 // AddonFacts stand in for the hub an addon's requirements are checked
-// against: vela-core's version and feature gates, the cluster's version,
-// and the API kinds it serves as Kind.group, beyond those APIs names. The
-// gates answer metadata.yaml's system.featureGates and those of every
+// against: vela-core's version and feature gates and the cluster's version.
+// The gates answer metadata.yaml's system.featureGates and those of every
 // system.conditional entry the plan applies.
 type AddonFacts struct {
 	Vela         string          `json:"vela,omitempty"`
 	Kubernetes   string          `json:"kubernetes,omitempty"`
 	FeatureGates map[string]bool `json:"featureGates,omitempty"`
-	APIs         []string        `json:"apis,omitempty"`
 }
 
 // RenderAddon renders the addon in dir with the given parameters; see
@@ -135,16 +130,11 @@ func RenderAddonWith(dir string, in AddonInput) (*RenderedAddon, error) {
 	if parameter == nil {
 		parameter = map[string]any{}
 	}
-	known, err := declaredAPIs(pkg, in.APIs)
+	installed, err := in.installed(ctx, pkg)
 	if err != nil {
 		return nil, err
 	}
-	installed, err := in.installed(ctx, pkg, known)
-	if err != nil {
-		return nil, err
-	}
-	// Every declared API is in known, so the mapper is never read.
-	if pkg, err = addon.PlanFor(ctx, meta.NewDefaultRESTMapper(nil), pkg, parameter, known); err != nil {
+	if pkg, err = addon.PlanFor(ctx, pkg, parameter); err != nil {
 		return nil, err
 	}
 	cli := fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithObjects(append(clusterSecrets(parameter), installed...)...).Build()
@@ -162,7 +152,7 @@ func RenderAddonWith(dir string, in AddonInput) (*RenderedAddon, error) {
 	if err := addon.KeepCrateLinesUsed(ctx, pkg, addon.ReferencedCrateUsage(in.InUse)); err != nil {
 		return nil, err
 	}
-	hub := in.hub(pkg)
+	hub := in.hub()
 	if in.Facts != nil {
 		if pkg.Hub, err = addon.NewHubContext(hub); err != nil {
 			return nil, err
@@ -239,7 +229,7 @@ func RenderAddonWith(dir string, in AddonInput) (*RenderedAddon, error) {
 // at PreviousVersion, else at the version rendered, with the plan its
 // PreviousParameters make, and its args Secret holding them. Nothing is
 // installed when neither is given.
-func (up AddonUpgrade) installed(ctx context.Context, pkg *addon.InstallPackage, known map[string]bool) ([]client.Object, error) {
+func (up AddonUpgrade) installed(ctx context.Context, pkg *addon.InstallPackage) ([]client.Object, error) {
 	if up.PreviousVersion == "" && up.PreviousParameters == nil {
 		return nil, nil
 	}
@@ -255,7 +245,7 @@ func (up AddonUpgrade) installed(ctx context.Context, pkg *addon.InstallPackage,
 	if up.PreviousParameters == nil {
 		return []client.Object{app}, nil
 	}
-	previous, err := addon.PlanFor(ctx, meta.NewDefaultRESTMapper(nil), pkg, up.PreviousParameters, known)
+	previous, err := addon.PlanFor(ctx, pkg, up.PreviousParameters)
 	if err != nil {
 		return nil, fmt.Errorf("previousParameters: %w", err)
 	}
@@ -359,51 +349,18 @@ func toMap(v any) (map[string]any, error) {
 	return out, nil
 }
 
-// declaredAPIs is a result for every API metadata.cue declares: served if
-// apis says so, else not. An API it does not declare is refused.
-func declaredAPIs(pkg *addon.InstallPackage, apis map[string]bool) (map[string]bool, error) {
-	declared := map[string]addon.APIRef{}
-	if pkg.Conditions != nil {
-		declared = pkg.Conditions.APIs
-	}
-	for _, name := range sortedKeys(apis) {
-		if _, ok := declared[name]; !ok {
-			return nil, fmt.Errorf("apis.%s is not declared in system.apis", name)
-		}
-	}
-	known := make(map[string]bool, len(declared))
-	for name := range declared {
-		known[name] = apis[name]
-	}
-	return known, nil
-}
-
 // hub stands in for the hub an inline crate's conditions and requirements
 // read. Without facts every requirement is met and the cluster's version
 // is unknown.
-func (in AddonInput) hub(pkg *addon.InstallPackage) addon.HubReader {
+func (in AddonInput) hub() addon.HubReader {
 	return func() (crate.Cluster, crate.Facts, error) {
 		f := in.Facts
 		if f == nil {
-			return crate.Cluster{}, crate.Facts{
-				Gate:   func(string) (bool, bool) { return true, true },
-				Serves: func(string, string) (bool, error) { return true, nil },
-			}, nil
+			return crate.Cluster{}, crate.Facts{Gate: func(string) (bool, bool) { return true, true }}, nil
 		}
 		cluster := crate.Cluster{VelaVersion: f.Vela, KubernetesVersion: crate.Version{GitVersion: f.Kubernetes}}
 		if v, err := utilversion.ParseGeneric(f.Kubernetes); err == nil {
 			cluster.KubernetesVersion.Major, cluster.KubernetesVersion.Minor = int(v.Major()), int(v.Minor())
-		}
-		served := map[string]bool{}
-		for _, api := range f.APIs {
-			served[api] = true
-		}
-		if pkg.Conditions != nil {
-			for name, ref := range pkg.Conditions.APIs {
-				if in.APIs[name] {
-					served[ref.Kind+"."+ref.Group] = true
-				}
-			}
 		}
 		return cluster, crate.Facts{
 			VelaVersion:       f.Vela,
@@ -412,9 +369,6 @@ func (in AddonInput) hub(pkg *addon.InstallPackage) addon.HubReader {
 			Gate: func(name string) (bool, bool) {
 				on, known := f.FeatureGates[name]
 				return on, known
-			},
-			Serves: func(group, kind string) (bool, error) {
-				return served[kind+"."+group], nil
 			},
 		}, nil
 	}

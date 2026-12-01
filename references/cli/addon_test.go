@@ -30,8 +30,10 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/pkg/utils/util"
@@ -804,8 +806,7 @@ func TestFormatRenderDrift(t *testing.T) {
 			{Fact: "kubernetes", From: "v1.31.2", To: "v1.32.0"},
 			{Fact: "featureGates.EnableGlobalPolicies", From: "false", To: "true"},
 		},
-		PlanUnaffected: true,
-		AppliesAt:      []pkgaddon.RenderTrigger{{Kind: pkgaddon.TriggerAddonUpgrade}, {Kind: pkgaddon.TriggerAddonEnableChangedParameters}},
+		AppliesAt: []pkgaddon.RenderTrigger{{Kind: pkgaddon.TriggerAddonUpgrade}, {Kind: pkgaddon.TriggerAddonEnableChangedParameters}},
 	}})
 	assert.Equal(t, "==> Rendered against an older cluster\n"+
 		"  kubernetes v1.31.2 -> v1.32.0\n"+
@@ -816,26 +817,36 @@ func TestFormatRenderDrift(t *testing.T) {
 		"  - the next `vela addon enable kit` with changed parameters\n", got)
 
 	got = formatRenderDrift("kit", pkgaddon.Status{RenderDrift: &pkgaddon.RenderDrift{
-		Changes:   []pkgaddon.FactChange{{Fact: "apis.gateway", From: "false", To: "true"}},
-		Plan:      &pkgaddon.PlanDiff{ScenariosOff: []string{"llm-without-gateway"}, DependenciesLeftOut: []string{"envoy-gateway"}},
+		Changes:   []pkgaddon.FactChange{{Fact: "kubernetes", From: "v1.31.2", To: "v1.30.4"}},
 		Unmet:     "addon system requirement not met: addon crossplane needs Kubernetes >=1.31.0; the cluster is v1.30.4 (system.conditional[0])",
 		AppliesAt: []pkgaddon.RenderTrigger{{Kind: pkgaddon.TriggerApplicationRestart, Application: &pkgaddon.ApplicationRef{Namespace: "default", Name: "platform"}}},
 	}})
 	assert.Equal(t, "==> Rendered against an older cluster\n"+
-		"  apis.gateway false -> true\n"+
-		"Applying the cluster as it is now changes the plan:\n"+
-		"  scenario llm-without-gateway turns off\n"+
-		"  dependency envoy-gateway is left out\n"+
+		"  kubernetes v1.31.2 -> v1.30.4\n"+
+		"The plan is unaffected: applying the cluster as it is now only re-renders the templates.\n"+
 		"The next render fails: addon system requirement not met: addon crossplane needs Kubernetes >=1.31.0; the cluster is v1.30.4 (system.conditional[0])\n"+
 		"It applies at:\n"+
 		"  - a restart of Application default/platform (`vela workflow restart platform -n default`)\n", got)
 
-	got = formatRenderDrift("kit", pkgaddon.Status{RenderDrift: &pkgaddon.RenderDrift{
-		Changes:     []pkgaddon.FactChange{{Fact: "apis.gateway", From: "false", To: "true"}},
-		PlanUnknown: "read addon crossplane 1.0.0 from registry r: boom",
-	}})
-	assert.Contains(t, got, "The plan difference is unknown: read addon crossplane 1.0.0 from registry r: boom\n")
-
 	assert.Equal(t, "Could not compare the cluster with the one addon kit rendered against: boom\n",
 		formatRenderDrift("kit", pkgaddon.Status{RenderDriftError: "boom"}))
+}
+
+func TestFormatRecordedPlan(t *testing.T) {
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "addon-kit"}}
+	got, err := formatRecordedPlan(app)
+	require.NoError(t, err)
+	assert.Empty(t, got, "an addon without metadata.cue records no plan")
+
+	require.NoError(t, pkgaddon.RecordPlan(app, &pkgaddon.Plan{Addon: "kit", Version: "1.0.0", Scenarios: map[string]bool{"flux": true, "argo": false},
+		Dependencies: []pkgaddon.PlannedDependency{{Name: "fluxcd", Version: ">=2.3.0", Scenarios: []string{"flux"}}}}))
+	got, err = formatRecordedPlan(app)
+	require.NoError(t, err)
+	assert.Equal(t, "==> Plan\n"+
+		"  Scenarios     flux; not: argo\n"+
+		"  Dependencies  fluxcd >=2.3.0 (flux)\n", got)
+
+	app.Annotations[pkgaddon.AnnotationAddonPlan] = "{"
+	_, err = formatRecordedPlan(app)
+	require.Error(t, err)
 }

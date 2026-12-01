@@ -205,15 +205,12 @@ func TestICEnableGoesAheadWhenTheInstalledVersionIsNotRecorded(t *testing.T) {
 
 func TestICEnableChecksTheConditionalRequirements(t *testing.T) {
 	pkg := icConditioned(t, "gitops", "1.0.0", `scenarios: argo: {label: "Installed with Argo CD", when: parameter.installWith == "argo", example: parameter: installWith: "argo"}
-system: {
-	apis: argocd: {group: "argoproj.io", kind: "Application"}
-	conditional: [{api: "argocd", scenario: "argo"}]
-}`, "parameter: {installWith: *\"vela\" | \"argo\"}\n")
+system: conditional: [{featureGates: ["EnableCrateComponent"], scenario: "argo"}]`, "parameter: {installWith: *\"vela\" | \"argo\"}\n")
 	h := icInstaller(icClient(interceptor.Funcs{}), map[string]interface{}{"installWith": "argo"})
 
 	_, err := h.enableAddon(context.Background(), pkg)
 	require.Error(t, err)
-	assert.Equal(t, "addon gitops requires API argocd (Application.argoproj.io) for Installed with Argo CD; the cluster does not serve it", err.Error())
+	assert.Contains(t, err.Error(), "addon gitops requires feature gates EnableCrateComponent for Installed with Argo CD: ")
 }
 
 func TestICAddonVersions(t *testing.T) {
@@ -273,7 +270,7 @@ func icUpgradingPackage(t *testing.T) *InstallPackage {
 	pkg := icConditioned(t, "x", "2.0.0", `scenarios: legacy: {label: "Legacy API", when: parameter.legacy, example: parameter: legacy: true}
 definitions: [{name: "old-bucket", scenario: "legacy"}]`, icLegacyParams)
 	pkg.Definitions = []ElementFile{{Name: "old-bucket.yaml", Data: "apiVersion: core.oam.dev/v1beta1\nkind: ComponentDefinition\nmetadata:\n  name: old-bucket\n  namespace: vela-system\n"}}
-	planned, err := PlanFor(context.Background(), nil, pkg, nil, nil)
+	planned, err := PlanFor(context.Background(), pkg, nil)
 	require.NoError(t, err)
 	return planned
 }
@@ -467,7 +464,7 @@ func TestICCheckFeatureGatesReportsAReadFailure(t *testing.T) {
 
 func TestICCrateDeciderFailures(t *testing.T) {
 	t.Run("a hub that cannot be read", func(t *testing.T) {
-		c := icCrate(t, "crate: \"kit\"\nversion: \"0.1.0\"\nsystem: apis: [{group: \"x.io\", kind: \"Thing\"}]\n")
+		c := icCrate(t, "crate: \"kit\"\nversion: \"0.1.0\"\nsystem: featureGates: [\"EnableCrateComponent\"]\n")
 		decide := NewCrateDecider(context.Background(), "", nil, func() (crate.Cluster, crate.Facts, error) {
 			return crate.Cluster{}, crate.Facts{}, errICBoom
 		})

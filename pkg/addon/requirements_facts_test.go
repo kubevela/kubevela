@@ -40,10 +40,8 @@ func factsWith(vela, kubernetes string, gates map[string]bool) crate.Facts {
 func TestCheckPlannedRequirements(t *testing.T) {
 	pkg := &InstallPackage{Meta: Meta{Name: "kit", SystemRequirements: &SystemRequirements{FeatureGates: []string{"EnableCrateComponent"}}}}
 	plan := &Plan{
-		APIs: map[string]bool{"xrd": false},
 		Requirements: []PlannedRequirement{
 			{Vela: ">=1.12.0", Kubernetes: ">=1.30.0", From: MetadataFileName},
-			{API: "xrd", From: "scenarios.crossplane", Scenarios: []string{"crossplane"}},
 		},
 	}
 	on := map[string]bool{"EnableCrateComponent": true}
@@ -57,10 +55,9 @@ func TestCheckPlannedRequirements(t *testing.T) {
 		require.Error(t, err)
 		assert.True(t, errors.Is(err, ErrVersionMismatch))
 		for _, want := range []string{
-			"feature gate EnableCrateComponent is off",
+			"feature gate EnableCrateComponent, which is off in vela-core",
 			"KubeVela >=1.12.0; vela-core is v1.11.2",
 			"Kubernetes >=1.30.0; the cluster is v1.29.4",
-			"API xrd, which the cluster does not serve",
 		} {
 			assert.Contains(t, err.Error(), want)
 		}
@@ -68,7 +65,7 @@ func TestCheckPlannedRequirements(t *testing.T) {
 	t.Run("a gate vela-core does not have", func(t *testing.T) {
 		err := CheckPlannedRequirements(pkg, &Plan{}, factsWith("", "", nil))
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "vela-core has no feature gate EnableCrateComponent")
+		assert.Contains(t, err.Error(), "needs feature gate EnableCrateComponent, which vela-core does not have")
 	})
 	t.Run("versions that are not given are not checked", func(t *testing.T) {
 		require.NoError(t, CheckPlannedRequirements(pkg, &Plan{Requirements: plan.Requirements[:1]}, factsWith("", "", on)))

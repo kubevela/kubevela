@@ -1,15 +1,14 @@
 scenarios: {
 	extras: {label: "With the extra trait", when: parameter.extras, example: parameter: extras: true}
 	gadgets: {label: "With gadgets", when: parameter.gadgets, example: parameter: gadgets: true}
-	"no-gateway": {
-		label:   "if the cluster has no Gateway API"
+	"own-gateway": {
+		label:   "with a Gateway the addon installs"
 		hidden:  true
-		when:    parameter.extras && !system.apis.gateway
-		example: {parameter: extras: true, apis: gateway: false}
+		when:    parameter.extras && parameter.gateway == "install"
+		example: parameter: {extras: true, gateway: "install"}
 	}
 }
 system: {
-	apis: gateway: {group: "gateway.networking.k8s.io", kind: "Gateway"}
 	conditional: [
 		{kubernetes: ">=1.31.0", scenario: "gadgets"},
 		{featureGates: ["EnableGlobalPolicies"], scenario: "extras"},
@@ -17,8 +16,14 @@ system: {
 }
 definitions: [{name: "kit-extra", scenario: "extras"}]
 crates: {
-	"kit-inline": lines: [{apiVersion: "v2", scenario: "gadgets"}]
-	"widget-kit": lines: [{apiVersion: "v2", scenario: "gadgets"}]
+	"kit-inline": {
+		lines: [{apiVersion: "v2", scenario: "gadgets"}]
+		parameters: tier: parameter.tier
+	}
+	"widget-kit": {
+		lines: [{apiVersion: "v2", scenario: "gadgets"}]
+		parameters: tier: parameter.tier
+	}
 }
 upgrades: {
 	deny: [{from: "<0.5.0", to: ">=1.0.0", reason: "upgrade to 0.9 first"}]
