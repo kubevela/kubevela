@@ -123,16 +123,27 @@ func ResolveType(ctx context.Context, cli client.Reader, typeName string, capTyp
 // name alone cannot tell a/v1/b-v1-c from a-v1-b/v1/c.
 func resolveForm3(ctx context.Context, cli client.Reader, typeName, crateName, apiVersion, name string, capType types.CapType) (Resolution, error) {
 	derived := naming.DefinitionName(crateName, apiVersion, name)
-	obj := definitionObjectFor(capType)
-	if err := oamutil.GetDefinition(ctx, cli, obj, derived); err != nil {
+	// A component type also loads a WorkloadDefinition of the derived name, so
+	// each kind it can load is held to the identity.
+	for _, ct := range claimTypes(capType) {
+		obj := definitionObjectFor(ct)
+		err := oamutil.GetDefinition(ctx, cli, obj, derived)
+		if err == nil {
+			return form3Identity(obj, typeName, derived, crateName, apiVersion, name)
+		}
 		if !apierrors.IsNotFound(err) {
 			return Resolution{}, err
 		}
-		if r, ok, err := resolveReplaced(ctx, cli, typeName, capType); err != nil || ok {
-			return r, err
-		}
-		return Resolution{Name: derived}, nil
 	}
+	if r, ok, err := resolveReplaced(ctx, cli, typeName, capType); err != nil || ok {
+		return r, err
+	}
+	return Resolution{Name: derived}, nil
+}
+
+// form3Identity accepts obj, found under the name derived from a Form 3
+// reference, only when its crate identity is the one the reference names.
+func form3Identity(obj client.Object, typeName, derived, crateName, apiVersion, name string) (Resolution, error) {
 	gotCrate, gotAPIVersion := definitionIdentity(obj)
 	if gotCrate == "" {
 		return Resolution{}, refusef("type %q: definition %q is not in a crate (no spec.crate)", typeName, derived)

@@ -51,11 +51,13 @@ func TestListDefinitionsRefusesAnUnsupportedKind(t *testing.T) {
 	assert.Contains(t, err.Error(), `unsupported capType "Bogus" for crate type resolution`)
 }
 
-// A kind with no spec.crate cannot back a Form 3 reference, even under the derived name.
+// A kind with no spec.crate cannot back a Form 3 reference, even under the
+// derived name, including a WorkloadDefinition a component type would fall
+// back to.
 func TestResolveCrateTypeForm3RefusesAKindWithoutACrateIdentity(t *testing.T) {
-	for _, capType := range []types.CapType{types.TypeWorkload} {
+	for _, capType := range []types.CapType{types.TypeWorkload, types.TypeComponentDefinition} {
 		t.Run(string(capType), func(t *testing.T) {
-			cli := resolutionClient(t, crateDefinitionOf(capType, appNS, "kit", "v1", "thing"))
+			cli := resolutionClient(t, crateDefinitionOf(types.TypeWorkload, appNS, "kit", "v1", "thing"))
 			_, err := ResolveCrateType(appCtx(), cli, "kit/v1/thing", capType)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), `definition "kit-v1-thing" is not in a crate (no spec.crate)`)
