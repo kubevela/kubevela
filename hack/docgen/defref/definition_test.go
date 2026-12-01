@@ -143,12 +143,19 @@ template: parameter: domain: string
 			t.Errorf("%s: not read as deprecated", label)
 		}
 	}
-	if d, _ := readDefinition([]byte(`"gateway": {type: "trait", labels: {"definition.oam.dev/deprecated": "false"}}` + "\ntemplate: parameter: {}\n")); d.Deprecated {
-		t.Error(`"false" is not deprecated`)
+	d, err := readDefinition([]byte(`"gateway": {type: "trait", labels: {"definition.oam.dev/deprecated": "false"}}` + "\ntemplate: parameter: {}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Kind != "trait" || d.Deprecated {
+		t.Errorf(`"false" is not deprecated: %+v`, d)
 	}
 
 	w := &writer{dir: t.TempDir(), minor: "next"}
-	d, _ := readDefinition([]byte(`"pure-ingress": {type: "trait", labels: {"definition.oam.dev/deprecated": "true"}, description: "Enable public web traffic."}` + "\ntemplate: parameter: domain: string\n"))
+	d, err = readDefinition([]byte(`"pure-ingress": {type: "trait", labels: {"definition.oam.dev/deprecated": "true"}, description: "Enable public web traffic."}` + "\ntemplate: parameter: domain: string\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := w.definitionPages("trait/pure-ingress", []DefinitionRange{{Range: Range{From: "HEAD"}, Definition: d}}); err != nil {
 		t.Fatal(err)
 	}
