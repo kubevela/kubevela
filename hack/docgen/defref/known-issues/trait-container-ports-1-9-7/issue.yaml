@@ -1,0 +1,12 @@
+affected:
+- from: v1.9.4
+  to: v1.9.6
+definition: trait/container-ports
+description: 'Drafted from the fixing commit: describe what went wrong, and add a
+  repro.cue or confirm the definition''s own source shows it.'
+fixed:
+- v1.9.7
+prs:
+- 6274
+title: 'Fix: container-ports trait reserve port name (#6274)'
+unverified: true

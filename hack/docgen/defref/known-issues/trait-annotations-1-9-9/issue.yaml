@@ -1,0 +1,12 @@
+affected:
+- from: v1.9.0
+  to: v1.9.8
+definition: trait/annotations
+description: 'Drafted from the fixing commit: describe what went wrong, and add a
+  repro.cue or confirm the definition''s own source shows it.'
+fixed:
+- v1.9.9
+prs:
+- 6422
+title: 'Fix: add cronjob support for annotations, resources, and volumeMounts (#6422)'
+unverified: true

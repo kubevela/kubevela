@@ -1,0 +1,13 @@
+title: vela/multicluster has no `#GetPlacementsFromTopologyPolicies`
+package: step vela/multicluster
+description: |
+  In 1.10 the function is declared as `#GetPlacementsFromTmulticlusterologyPolicies`, with an action name the
+  provider doesn't register, so neither spelling works through `vela/multicluster`. `vela/op` declares it correctly,
+  which is what the shipped definitions use.
+affected:
+- from: v1.10.0
+  to: v1.10.10
+fixed:
+- v1.11.0
+prs:
+- 7213

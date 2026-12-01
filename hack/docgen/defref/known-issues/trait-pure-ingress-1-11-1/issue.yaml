@@ -1,0 +1,12 @@
+affected:
+- from: v1.11.0
+  to: v1.11.0
+definition: trait/pure-ingress
+description: 'Drafted from the fixing commit: describe what went wrong, and add a
+  repro.cue or confirm the definition''s own source shows it.'
+fixed:
+- v1.11.1
+prs:
+- 7475
+title: '[Backport release-1.11] Fixes from master to 1.11 branch (#7475)'
+unverified: true

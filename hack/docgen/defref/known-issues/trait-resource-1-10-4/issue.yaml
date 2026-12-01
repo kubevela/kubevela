@@ -1,0 +1,12 @@
+affected:
+- from: v1.10.0
+  to: v1.10.3
+definition: trait/resource
+description: 'Drafted from the fixing commit: describe what went wrong, and add a
+  repro.cue or confirm the definition''s own source shows it.'
+fixed:
+- v1.10.4
+prs:
+- 6791
+title: 'Fix: moves resource modification inside patch block (#6791)'
+unverified: true

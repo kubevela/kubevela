@@ -1,0 +1,13 @@
+affected:
+- from: v1.10.0
+  to: v1.10.2
+definition: trait/podsecuritycontext
+description: 'Drafted from the fixing commit: describe what went wrong, and add a
+  repro.cue or confirm the definition''s own source shows it.'
+fixed:
+- v1.10.3
+prs:
+- 6773
+title: 'fix(traitdefinition): podsecuritycontext - Make localhostProfile optional
+  for other types and provide it only for Localhost. Fixes #6772 (#6773)'
+unverified: true

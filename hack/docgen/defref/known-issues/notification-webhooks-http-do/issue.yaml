@@ -1,0 +1,13 @@
+title: notification fails for DingTalk, Lark and Slack messages
+definition: workflowstep/notification
+description: |
+  The step's DingTalk, Lark and Slack branches call `http.#Do`, which `vela/http` doesn't have from 1.10 on: it was
+  renamed `#HTTPDo` when providers moved to `$params`. Email notifications are unaffected. Upgrade to 1.11.0, or
+  send the webhook from a step of your own with `http.#HTTPDo`.
+affected:
+- from: v1.10.0
+  to: v1.10.10
+fixed:
+- v1.11.0
+prs:
+- 7053
