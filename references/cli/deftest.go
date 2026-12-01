@@ -34,6 +34,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/definition/cuetest"
+	"github.com/oam-dev/kubevela/pkg/utils/common"
 )
 
 type defTestResult struct {
@@ -63,7 +64,7 @@ type defTestResult struct {
 
 // NewDefinitionTestCommand creates the `vela def test` command.
 func NewDefinitionTestCommand() *cobra.Command {
-	var verbose, asJSON, failOnPending, checkPending, useUpgrades, failOnUpgrade bool
+	var verbose, asJSON, failOnPending, checkPending, useUpgrades, failOnUpgrade, offline bool
 	var envtestAssets string
 	var crds []string
 	var filterOpts cuetest.FilterOptions
@@ -97,7 +98,11 @@ func NewDefinitionTestCommand() *cobra.Command {
 			"rewrite of KubeVela's CUE upgrader, to see whether it would rescue one. A case marked @upgrade(reason=...) " +
 			"is a known dependency on the upgrader: if it fails as written it is retried upgraded and counted as " +
 			"upgraded, and if it passes as written it fails until the marker is removed.\n\n" +
-			"Render, status, policy, addon and crate cases contact no cluster. Step and source cases run against a local " +
+			"A crate line naming a definition module as its source (source: {name, version, registry?} in its _version.cue, " +
+			"or an addon's crates/_imports.cue source with apiLine) is fetched from the crate registries of the current " +
+			"cluster, the one registry access these cases need; --offline fetches none, and a crate or addon naming a " +
+			"module then fails to load, naming it.\n\n" +
+			"Render, status, policy, addon and crate cases contact no cluster otherwise. Step and source cases run against a local " +
 			"API server with no controllers, started on first use and stopped on exit: its etcd and kube-apiserver " +
 			"binaries come from --envtest-assets or KUBEBUILDER_ASSETS, and its CRDs from --crds or, by default, " +
 			"the vela-core chart found above the test files.",
@@ -124,6 +129,8 @@ func NewDefinitionTestCommand() *cobra.Command {
 			klog.SetLogger(logr.Discard())
 			cuex.EnableExternalPackageForDefaultCompiler = false
 			runOpts := cuetest.RunOptions{Upgrades: useUpgrades, FailOnUpgrade: failOnUpgrade}
+			registries := common.Args{Schema: common.Scheme}
+			cuetest.Modules = moduleFetcher(offline, registries.GetClient)
 
 			// Step and source cases start a local API server on first use; its
 			// processes outlive this one unless stopped, interrupted or not.
@@ -276,6 +283,7 @@ func NewDefinitionTestCommand() *cobra.Command {
 	cmd.Flags().StringVar(&envtestAssets, "envtest-assets", "", "directory holding etcd and kube-apiserver for step and source cases (default: KUBEBUILDER_ASSETS)")
 	cmd.Flags().StringArrayVar(&crds, "crds", nil, "CRD file or directory to install for step and source cases (default: the vela-core chart's, when found); repeatable")
 	cmd.Flags().BoolVar(&failOnUpgrade, "fail-on-upgrade", false, "fail @upgrade cases that fail as written, instead of retrying them upgraded")
+	cmd.Flags().BoolVar(&offline, offlineFlag, false, "fetch no definition modules; a crate or addon whose line names one fails to load")
 	cmd.Flags().StringVar(&filterOpts.LabelFilter, "label-filter", "", "run only cases whose labels match this Ginkgo label query, e.g. 'status && !slow'")
 	cmd.Flags().StringArrayVar(&filterOpts.Focus, "focus", nil, "run only cases whose full text ('<file> <definition> / <case>') matches this regexp; repeatable")
 	cmd.Flags().StringArrayVar(&filterOpts.Skip, "skip", nil, "skip cases whose full text matches this regexp; repeatable")

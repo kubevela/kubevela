@@ -95,6 +95,12 @@ func (s *scenarioScope) publishCrateFixture(dir string, extra ...string) string 
 	return runVelaSucceed(args...)
 }
 
+// publishModuleFixture publishes testdata/modules/<dir> as a definition module
+// at version, to the crate registry its crate lines read it from.
+func (s *scenarioScope) publishModuleFixture(dir, version string) string {
+	return runVelaSucceed("def", "publish-module", s.Path("modules", dir), crateRegistry.host, "--version", version, "--force")
+}
+
 func (s *scenarioScope) pushAddonFixture(dir string) string {
 	tmp, err := os.MkdirTemp("", "addon-push-")
 	Expect(err).NotTo(HaveOccurred())
@@ -102,8 +108,14 @@ func (s *scenarioScope) pushAddonFixture(dir string) string {
 	target := filepath.Join(tmp, dir)
 	Expect(copyDir(s.Path("addons", dir), target)).To(Succeed())
 	args := []string{"addon", "push", target, addonRegistry.host, "-f"}
-	if strings.HasPrefix(dir, "broken-imports") {
+	switch {
+	case strings.HasPrefix(dir, "broken-imports"):
 		// Refusing an unparsable _imports.cue is the controller's part under test.
+		args = append(args, "--skip-lint")
+	case strings.HasPrefix(dir, "mod-suite"):
+		// The lint fetches the modules through the stored registry record,
+		// which the test process may not reach; vela-core fetching them is
+		// what the scenario checks.
 		args = append(args, "--skip-lint")
 	}
 	return runVelaSucceed(args...)
@@ -172,6 +184,10 @@ func (s *scenarioScope) publishInitialFixtures() {
 		crates, addons = nil, []string{"cond-addon-1.0.0"}
 	case "24":
 		crates, addons = nil, []string{"flow-suite-1.0.0"}
+	case "25":
+		s.publishModuleFixture("mod-defs-1.0.0", "1.0.0")
+		s.publishModuleFixture("mod-defs-2.0.0", "2.0.0")
+		crates, addons = []string{"mod-kit-1.0.0"}, []string{"mod-suite-1.0.0"}
 	case "08":
 		addons = []string{"widget-latest-1.0.0", "widget-platform-1.0.0", "widget-platform-1.1.0", "widget-platform-1.2.0"}
 	case "09":

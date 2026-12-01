@@ -177,37 +177,45 @@ func (o *cratePublishOptions) run(ctx context.Context, cli client.Client, out io
 		fmt.Fprintf(out, "Warning: %s\n", w)
 	}
 
+	return o.publish(ctx, cli, out, artifact.Crate.Name, artifact.Tag, artifact.Annotations, artifact.Archive,
+		fmt.Sprintf("bump version in %s/_crate.cue and publish again", o.dir))
+}
+
+// publish pushes an archive packaged as name at tag to the target registry,
+// refusing to overwrite a published tag unless forced. bump says how to
+// publish a new version instead.
+func (o *cratePublishOptions) publish(ctx context.Context, cli client.Client, out io.Writer, name, tag string, annotations map[string]string, archive []byte, bump string) error {
 	reg, err := o.resolveTarget(ctx, cli)
 	if err != nil {
 		return err
 	}
 
-	ref, err := pkgaddon.OCIChartRef(reg, artifact.Crate.Name, artifact.Tag)
+	ref, err := pkgaddon.OCIChartRef(reg, name, tag)
 	if err != nil {
 		return err
 	}
 
 	if o.dryRun {
 		fmt.Fprintf(out, "Would publish %s\n", ref)
-		for _, key := range sortedAnnotationKeys(artifact.Annotations) {
-			fmt.Fprintf(out, "  %s: %s\n", key, artifact.Annotations[key])
+		for _, key := range sortedAnnotationKeys(annotations) {
+			fmt.Fprintf(out, "  %s: %s\n", key, annotations[key])
 		}
 		return nil
 	}
 
 	if !o.force {
-		exists, err := o.tagExists(ctx, reg, artifact.Crate.Name, artifact.Tag)
+		exists, err := o.tagExists(ctx, reg, name, tag)
 		if err != nil {
 			return err
 		}
 		if exists {
-			return fmt.Errorf("%s is already published; bump version in %s/_crate.cue and publish again, or pass --%s to overwrite",
-				ref, o.dir, cratePublishForceFlag)
+			return fmt.Errorf("%s is already published; %s, or pass --%s to overwrite",
+				ref, bump, cratePublishForceFlag)
 		}
 	}
 
-	if err := o.push(ctx, reg, artifact.Crate.Name, artifact.Tag, artifact.Archive); err != nil {
-		return publishError(ref, err)
+	if err := o.push(ctx, reg, name, tag, archive); err != nil {
+		return publishError(ref, bump, err)
 	}
 	fmt.Fprintf(out, "Published %s\n", ref)
 	return nil
@@ -255,12 +263,12 @@ func (o *cratePublishOptions) resolveTarget(ctx context.Context, cli client.Clie
 // publishError turns a registry rejection into a message naming the fix. ECR
 // creates no repository on push, and an IMMUTABLE repository refuses a tag
 // move no matter what the client asks for.
-func publishError(ref string, err error) error {
+func publishError(ref, bump string, err error) error {
 	switch {
 	case pkgaddon.IsOCIRepositoryNotFound(err):
 		return fmt.Errorf("the repository for %s does not exist; create it in the registry first (ECR does not create repositories on push): %w", ref, err)
 	case pkgaddon.IsOCITagImmutable(err):
-		return fmt.Errorf("%s cannot be overwritten because the repository rejects tag changes; bump version in _crate.cue and publish a new version: %w", ref, err)
+		return fmt.Errorf("%s cannot be overwritten because the repository rejects tag changes; %s: %w", ref, bump, err)
 	default:
 		return fmt.Errorf("failed to publish %s: %w", ref, err)
 	}

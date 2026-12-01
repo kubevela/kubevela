@@ -38,6 +38,7 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/registry/component"
 )
 
@@ -66,6 +67,9 @@ type PushCmd struct {
 	KeepChartMetadata  bool
 	// SkipLint pushes an addon directory without linting it first.
 	SkipLint bool
+	// Modules fetches the modules the addon's crate lines name for its lint.
+	// Nil fetches none, so the lint refuses an addon that names one.
+	Modules crate.ModuleFetcher
 	// We need it to search in addon registries.
 	// If you use URL, instead of registry names, then it is not needed.
 	Client client.Client
@@ -107,7 +111,7 @@ func (p *PushCmd) Push(ctx context.Context) error {
 		if out == nil {
 			out = io.Discard
 		}
-		if err := LintAddonDir(ctx, p.ChartName, out); err != nil {
+		if err := LintAddonDir(ctx, p.ChartName, out, p.Modules); err != nil {
 			return err
 		}
 	}

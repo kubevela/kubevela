@@ -37,6 +37,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/definition/cachekey"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/policy/placement"
+	"github.com/oam-dev/kubevela/pkg/registry/component"
 )
 
 // rendererImpl fetches a crate and renders its owned Application.
@@ -50,6 +51,9 @@ type rendererImpl struct {
 	// factsFn is a seam for tests; production reads vela-core's own gates
 	// and the hub's kinds.
 	factsFn func(crate.Cluster) crate.Facts
+	// fetchModuleFn is a seam for tests. Production fetches a line's module
+	// through the registry store, as fetch does a crate.
+	fetchModuleFn func(ctx context.Context, registry, name, version string) (*crate.Module, error)
 }
 
 // NewRenderer builds the crate render service. It reads the Kubernetes client
@@ -71,10 +75,42 @@ func (r *rendererImpl) fetch(ctx context.Context, registry, crateName, version s
 	return NewService(crate.NewStore(singleton.KubeClient.Get())).FetchCrate(ctx, registry, crateName, version)
 }
 
-// RenderCrate fetches the named crate and renders its owned Application.
+// modules fetches the module a line names, from the registry the source names
+// or else from defaultRegistry, the one the crate came from.
+func (r *rendererImpl) modules(defaultRegistry string) crate.ModuleFetcher {
+	fetch := r.fetchModuleFn
+	if fetch == nil {
+		fetch = func(ctx context.Context, registry, name, version string) (*crate.Module, error) {
+			return NewService(crate.NewStore(singleton.KubeClient.Get())).FetchModule(ctx, registry, name, version)
+		}
+	}
+	return sourceFetcher(defaultRegistry, fetch)
+}
+
+// ModuleFetcher fetches the module a crate line names through the registries
+// in store, from the registry the source names or else from defaultRegistry.
+func ModuleFetcher(store component.RegistryDataStore, defaultRegistry string) crate.ModuleFetcher {
+	return sourceFetcher(defaultRegistry, NewService(store).FetchModule)
+}
+
+func sourceFetcher(defaultRegistry string, fetch func(ctx context.Context, registry, name, version string) (*crate.Module, error)) crate.ModuleFetcher {
+	return func(ctx context.Context, src crate.Source) (*crate.Module, error) {
+		registry := src.Registry
+		if registry == "" {
+			registry = defaultRegistry
+		}
+		return fetch(ctx, registry, src.Name, src.Version)
+	}
+}
+
+// RenderCrate fetches the named crate and the modules its lines name, and
+// renders its owned Application.
 func (r *rendererImpl) RenderCrate(ctx context.Context, req api.CrateRequest) (*api.CrateResult, error) {
 	parsed, err := r.fetch(ctx, req.Registry, req.Crate, req.Version)
 	if err != nil {
+		return nil, err
+	}
+	if parsed, err = crate.ResolveSources(ctx, parsed, r.modules(req.Registry)); err != nil {
 		return nil, err
 	}
 	cluster, err := r.cluster()
@@ -169,12 +205,16 @@ func RenderApplication(parsed *crate.Crate, definitionNamespace string, place *v
 	if err != nil {
 		return nil, err
 	}
+	sources, err := sourcesRecord(parsed)
+	if err != nil {
+		return nil, err
+	}
 	triggered, err := partitionTriggered(parsed, place)
 	if err != nil {
 		return nil, err
 	}
 	if triggered {
-		return renderPartitioned(parsed, definitionNamespace, place, lines)
+		return renderPartitioned(parsed, definitionNamespace, place, lines, sources)
 	}
 
 	comps := []interface{}{}
@@ -224,13 +264,10 @@ func RenderApplication(parsed *crate.Crate, definitionNamespace string, place *v
 			"labels": map[string]interface{}{
 				types.LabelDefinitionCrate: parsed.Name,
 			},
-			"annotations": map[string]interface{}{
-				// parsed.Version is parsed from the fetched crate's own _crate.cue,
-				// so it is always the concrete tag that was actually fetched --
-				// including when the fetch request asked for "latest".
-				types.AnnoDefinitionCrateVersion: parsed.Version,
-				types.AnnoDefinitionCrateLines:   lines,
-			},
+			// parsed.Version is parsed from the fetched crate's own _crate.cue,
+			// so it is always the concrete tag that was actually fetched --
+			// including when the fetch request asked for "latest".
+			"annotations": crateAnnotations(parsed.Version, lines, sources),
 		},
 		"spec": map[string]interface{}{
 			"components": comps,
@@ -251,6 +288,38 @@ func linesRecord(parsed *crate.Crate) (string, error) {
 		return "", fmt.Errorf("render crate %s: record its lines: %w", parsed.Name, err)
 	}
 	return string(b), nil
+}
+
+// sourcesRecord is the AnnoDefinitionCrateSources value: the module each
+// installing line names, with the revision it was read at. It is empty when
+// no installing line names one.
+func sourcesRecord(parsed *crate.Crate) (string, error) {
+	sources := map[string]crate.Source{}
+	for _, v := range enabledLines(parsed) {
+		if src := parsed.Lines[v].Source; src != nil {
+			sources[v] = *src
+		}
+	}
+	if len(sources) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal(sources)
+	if err != nil {
+		return "", fmt.Errorf("render crate %s: record its sources: %w", parsed.Name, err)
+	}
+	return string(b), nil
+}
+
+// crateAnnotations are the owned Application's records of what it installs.
+func crateAnnotations(version, lines, sources string) map[string]interface{} {
+	annos := map[string]interface{}{
+		types.AnnoDefinitionCrateVersion: version,
+		types.AnnoDefinitionCrateLines:   lines,
+	}
+	if sources != "" {
+		annos[types.AnnoDefinitionCrateSources] = sources
+	}
+	return annos
 }
 
 // cratePlacementNames are the policy and workflow step names the crate
@@ -331,7 +400,7 @@ func anyMarked(objs []map[string]interface{}) (bool, error) {
 // always hub, under the same tier name a flat render would have used.
 // dependsOn stays inside one class: a hub tier depends on the hub tier above
 // it, a runtime tier on the runtime tier above it.
-func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Placement, lines string) (map[string]interface{}, error) {
+func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Placement, lines, sources string) (map[string]interface{}, error) {
 	comps := []interface{}{}
 	var refs []placement.Component
 
@@ -415,10 +484,7 @@ func renderPartitioned(parsed *crate.Crate, namespace string, place *v1alpha1.Pl
 			"labels": map[string]interface{}{
 				types.LabelDefinitionCrate: parsed.Name,
 			},
-			"annotations": map[string]interface{}{
-				types.AnnoDefinitionCrateVersion: parsed.Version,
-				types.AnnoDefinitionCrateLines:   lines,
-			},
+			"annotations": crateAnnotations(parsed.Version, lines, sources),
 		},
 		"spec": spec,
 	}, nil

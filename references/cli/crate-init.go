@@ -243,8 +243,9 @@ Each file here is a capability this API line offers to consumers, as a
 KubeVela ComponentDefinition. The definition's name comes from its own
 content, not the filename: the crate installs it as
 __CRATE__-v1-<capability>, where <capability> is the top-level key inside
-the file. Add one file per capability; a line with no files here is not valid,
-every line must offer at least one capability.
+the file. Add one file per capability; a line with no files here is not valid
+unless it names a definition module (below), since every line must offer at
+least one capability.
 
 A ComponentDefinition CUE file needs two things:
 
@@ -256,6 +257,23 @@ A ComponentDefinition CUE file needs two things:
 The scaffolded example.cue has the smallest shape that satisfies both; fill
 in the output and parameter to match what your capability actually
 provisions.
+
+## A line from a definition module
+
+A line can install a published definition module as its own definitions,
+instead of, or as well as, files under definitions/. Name it in the line's
+_version.cue:
+
+  apiVersion: "v2"
+  source: {
+    name:      "kit-defs" // published with: vela def publish-module ./defs
+    version:   "2.3.0"    // exact semver: the crate version locks what it installs
+    registry?: "catalog"  // default: the registry the crate is fetched from
+  }
+
+The module is fetched when the crate installs and its definitions install as
+the line's, as __CRATE__-v2-<name>. Two lines can name two versions of one
+module. A name the line's files and its module both define is refused.
 
 ## Next steps
 

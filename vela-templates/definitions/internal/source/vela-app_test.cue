@@ -95,6 +95,45 @@ _shop: {
 	expect: output: crate: {name: "crossplane", version: "1.0.0", lines: {v1: false, v2: true}}
 }
 
+"reports the module each installed line was read from": test.#SourceExec & {
+	definition: "vela-app"
+	parameter: {name: "crate-kit", namespace: "vela-system"}
+	resources: [{
+		apiVersion: "core.oam.dev/v1beta1"
+		kind:       "Application"
+		metadata: {
+			name:      "crate-kit"
+			namespace: "vela-system"
+			labels: "definition.oam.dev/crate": "kit"
+			annotations: {
+				"definition.oam.dev/crate-version": "1.0.0"
+				"definition.oam.dev/crate-lines":   #"{"v1":true,"v2":true}"#
+				"definition.oam.dev/crate-sources": #"{"v2":{"name":"kit-defs","version":"2.3.0","revision":"sha256:abc"}}"#
+			}
+		}
+		spec: components: []
+		status: {status: "running", services: [{name: "kit-v2-defs", namespace: "vela-system", healthy: true}]}
+	}]
+	expect: output: crate: {name: "kit", sources: v2: {name: "kit-defs", version: "2.3.0", revision: "sha256:abc"}}
+}
+
+"a crate whose lines name no module reports no sources": test.#SourceExec & {
+	definition: "vela-app"
+	parameter: {name: "crate-crossplane", namespace: "vela-system"}
+	resources: [{
+		apiVersion: "core.oam.dev/v1beta1"
+		kind:       "Application"
+		metadata: {
+			name:      "crate-crossplane"
+			namespace: "vela-system"
+			labels: "definition.oam.dev/crate":            "crossplane"
+			annotations: "definition.oam.dev/crate-lines": #"{"v1":true}"#
+		}
+		spec: components: []
+	}]
+	expect: output: crate: {name: "crossplane", sources: {}}
+}
+
 "an Application that is not a crate has no crate": test.#SourceExec & {
 	definition: "vela-app"
 	parameter: name: "shop"

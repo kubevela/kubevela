@@ -48,7 +48,7 @@ func (h *Installer) withCrateComponents(ctx context.Context, app *v1beta1.Applic
 	if err != nil {
 		return nil, err
 	}
-	return AddCrateComponents(ctx, app, addon, h.args, h.hub(ctx), installed)
+	return AddCrateComponents(ctx, app, addon, h.args, h.hub(ctx), installed, crateservice.ModuleFetcher(crate.NewStore(h.cli), ""))
 }
 
 // AddCrateComponents returns app with the components that install the
@@ -56,8 +56,10 @@ func (h *Installer) withCrateComponents(ctx context.Context, app *v1beta1.Applic
 // steps as the addon component's render does. hub is read only when an
 // inline crate has conditions or requirements. installed maps each crate to
 // the name of the component the installed addon Application installs it
-// with. An addon with no crates comes back as it went in.
-func AddCrateComponents(ctx context.Context, app *v1beta1.Application, addon *InstallPackage, args map[string]interface{}, hub HubReader, installed map[string]string) (*v1beta1.Application, error) {
+// with. modules fetches the modules crate lines name, from the default crate
+// registry when a source names none. An addon with no crates comes back as it
+// went in.
+func AddCrateComponents(ctx context.Context, app *v1beta1.Application, addon *InstallPackage, args map[string]interface{}, hub HubReader, installed map[string]string, modules crate.ModuleFetcher) (*v1beta1.Application, error) {
 	if len(addon.Imports) == 0 && len(addon.InlineCrates) == 0 {
 		return app, nil
 	}
@@ -77,7 +79,7 @@ func AddCrateComponents(ctx context.Context, app *v1beta1.Application, addon *In
 	for _, c := range imported {
 		existing = append(existing, common2.ApplicationComponent{Name: c.Name})
 	}
-	inline, err := RenderInlineCrateComponents(addon, existing, dependsOn, "", nil, NewCrateDecider(ctx, "", addon.Plan, hub), installed)
+	inline, err := RenderInlineCrateComponents(addon, existing, dependsOn, "", nil, NewCrateDecider(ctx, "", addon.Plan, hub), installed, NewCrateResolver(ctx, modules))
 	if err != nil {
 		return nil, fmt.Errorf("render inline crate components for addon %s: %w", addon.Name, err)
 	}

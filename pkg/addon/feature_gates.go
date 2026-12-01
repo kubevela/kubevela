@@ -62,7 +62,8 @@ func checkFeatureGates(ctx context.Context, cli client.Client, gates []string) e
 // lintFeatureGates checks the gates metadata.yaml and metadata.cue's
 // system.conditional declare are KubeVela's, and that an addon importing
 // crates declares EnableCrateComponent in metadata.yaml, which their type:
-// crate components need. Inline crates need no gate.
+// crate components need. Inline crates and module imports, which render as
+// inline crates do, need no gate.
 func lintFeatureGates(pkg *InstallPackage) []LintFinding {
 	known := map[string]bool{}
 	for _, f := range features.KubeVelaFeatures() {
@@ -89,7 +90,11 @@ func lintFeatureGates(pkg *InstallPackage) []LintFinding {
 			}
 		}
 	}
-	if len(pkg.Imports) > 0 && !declared[string(features.EnableCrateComponent)] {
+	crateImports := false
+	for _, imp := range pkg.Imports {
+		crateImports = crateImports || (imp.Enabled && imp.Lines == nil)
+	}
+	if crateImports && !declared[string(features.EnableCrateComponent)] {
 		out = append(out, LintFinding{Severity: LintError, Path: featureGatesPath, Message: fmt.Sprintf(
 			"the addon imports crates, which install as type: crate components; declare %s", features.EnableCrateComponent)})
 	}

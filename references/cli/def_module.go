@@ -2052,6 +2052,25 @@ type genModuleOptions struct {
 	types     []string
 }
 
+// moduleTypeDirs are the folders gen-module and publish-module write each
+// definition type's CUE to.
+var moduleTypeDirs = map[string]string{
+	"component":     "components",
+	"trait":         "traits",
+	"policy":        "policies",
+	"workflow-step": "workflowsteps",
+}
+
+// moduleCUEPath is where a generated definition's CUE is written, relative to
+// the output directory, slash-separated.
+func moduleCUEPath(def goloader.DefinitionInfo) string {
+	typeDir, ok := moduleTypeDirs[def.Type]
+	if !ok {
+		typeDir = def.Type + "s"
+	}
+	return typeDir + "/" + def.Name + ".cue"
+}
+
 // genModule loads a module and generates CUE files for all definitions
 func genModule(ctx context.Context, streams util.IOStreams, moduleRef string, opts genModuleOptions) error {
 	// Load module options
@@ -2088,14 +2107,7 @@ func genModule(ctx context.Context, streams util.IOStreams, moduleRef string, op
 	}
 
 	// Create output directory structure
-	typeDirs := map[string]string{
-		"component":     "components",
-		"trait":         "traits",
-		"policy":        "policies",
-		"workflow-step": "workflowsteps",
-	}
-
-	for _, dir := range typeDirs {
+	for _, dir := range moduleTypeDirs {
 		dirPath := filepath.Join(absOutputDir, dir)
 		if err := os.MkdirAll(dirPath, 0755); err != nil { //nolint:gosec // G301: Standard permissions for module subdirectories
 			return errors.Wrapf(err, "failed to create directory %s", dirPath)
@@ -2116,15 +2128,11 @@ func genModule(ctx context.Context, streams util.IOStreams, moduleRef string, op
 			continue
 		}
 
-		// Determine output directory based on definition type
-		typeDir, ok := typeDirs[result.Definition.Type]
-		if !ok {
-			typeDir = result.Definition.Type + "s" // fallback
+		rel := moduleCUEPath(result.Definition)
+		outputPath := filepath.Join(absOutputDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil { //nolint:gosec // G301: Standard permissions for module subdirectories
+			return errors.Wrapf(err, "failed to create directory %s", filepath.Dir(outputPath))
 		}
-
-		// Generate filename from definition name
-		filename := result.Definition.Name + ".cue"
-		outputPath := filepath.Join(absOutputDir, typeDir, filename)
 
 		// Write CUE content
 		if err := os.WriteFile(outputPath, []byte(result.CUE), 0644); err != nil { //nolint:gosec // G306: Standard permissions for source files
@@ -2133,7 +2141,7 @@ func genModule(ctx context.Context, streams util.IOStreams, moduleRef string, op
 			continue
 		}
 
-		streams.Infof("  Generated %s/%s\n", typeDir, filename)
+		streams.Infof("  Generated %s\n", rel)
 		generated++
 	}
 

@@ -156,9 +156,15 @@ func parseLine(fsys fs.FS, dir string, scope condition.Scope, warnings *[]string
 		return nil, fmt.Errorf("read auxiliary: %w", err)
 	}
 
+	source, err := readSource(fsys, versionPath)
+	if err != nil {
+		return nil, err
+	}
+
+	// A line that names a module may ship no files of its own.
 	defsDir := path.Join(dir, "definitions")
 	entries, err := fs.ReadDir(fsys, defsDir)
-	if err != nil {
+	if err != nil && (source == nil || !errors.Is(err, fs.ErrNotExist)) {
 		return nil, fmt.Errorf("read definitions dir: %w", err)
 	}
 	names := make([]string, 0, len(entries))
@@ -168,40 +174,90 @@ func parseLine(fsys fs.FS, dir string, scope condition.Scope, warnings *[]string
 		}
 	}
 	sort.Strings(names)
-	if err := validateDefinitionsNotEmpty(names, defsDir); err != nil {
-		return nil, err
+	if source == nil {
+		if err := validateDefinitionsNotEmpty(names, defsDir); err != nil {
+			return nil, err
+		}
 	}
 
 	defs := make([]map[string]interface{}, 0, len(names))
 	for _, name := range names {
-		defPath := path.Join(defsDir, name)
-		data, err := fs.ReadFile(fsys, defPath)
+		rendered, err := readDefinitionFile(fsys, path.Join(defsDir, name), warnings)
 		if err != nil {
-			return nil, fmt.Errorf("read definition %s: %w", name, err)
-		}
-		rendered, err := renderDefinition(name, data)
-		if err != nil {
-			return nil, fmt.Errorf("render definition %s: %w", name, err)
-		}
-		if spec, _ := rendered["spec"].(map[string]interface{}); spec["crate"] != nil || spec["apiVersion"] != nil {
-			return nil, fmt.Errorf("%s sets crate or apiVersion; a crate's definitions take both from _crate.cue and the line", defPath)
-		}
-		if err := validateDefinitionName(rendered, defPath); err != nil {
 			return nil, err
-		}
-		if err := checkObjectPlacement(rendered, defPath); err != nil {
-			return nil, err
-		}
-		// A runtime mark on a definition does not move it. Definitions stay on
-		// the hub, so say so here. hub/ warns for the same mark because there
-		// the annotation wins.
-		if value, marked, _ := objectPlacementValue(rendered); marked && value == oam.PlacementRuntime {
-			notePlacement(warnings, fmt.Sprintf("%s has placement annotation %q; a definition stays on the hub, so the annotation is ignored", defPath, value))
 		}
 		defs = append(defs, rendered)
 	}
 
-	return &Line{APIVersion: apiVersion, Enabled: enabled, Condition: cond, Placement: place, Requirements: reqs, Auxiliary: auxiliary, Definitions: defs}, nil
+	return &Line{APIVersion: apiVersion, Enabled: enabled, Condition: cond, Placement: place, Requirements: reqs, Auxiliary: auxiliary, Definitions: defs, Source: source}, nil
+}
+
+// readDefinitionFile reads and renders one definition file of a line or a
+// module, checking what a crate stamps on it is not already set.
+func readDefinitionFile(fsys fs.FS, defPath string, warnings *[]string) (map[string]interface{}, error) {
+	name := path.Base(defPath)
+	data, err := fs.ReadFile(fsys, defPath)
+	if err != nil {
+		return nil, fmt.Errorf("read definition %s: %w", name, err)
+	}
+	rendered, err := renderDefinition(name, data)
+	if err != nil {
+		return nil, fmt.Errorf("render definition %s: %w", name, err)
+	}
+	if spec, _ := rendered["spec"].(map[string]interface{}); spec["crate"] != nil || spec["apiVersion"] != nil {
+		return nil, fmt.Errorf("%s sets crate or apiVersion; a crate's definitions take both from _crate.cue and the line", defPath)
+	}
+	if err := validateDefinitionName(rendered, defPath); err != nil {
+		return nil, err
+	}
+	if err := checkObjectPlacement(rendered, defPath); err != nil {
+		return nil, err
+	}
+	// A runtime mark on a definition does not move it. Definitions stay on
+	// the hub, so say so here. hub/ warns for the same mark because there
+	// the annotation wins.
+	if value, marked, _ := objectPlacementValue(rendered); marked && value == oam.PlacementRuntime {
+		notePlacement(warnings, fmt.Sprintf("%s has placement annotation %q; a definition stays on the hub, so the annotation is ignored", defPath, value))
+	}
+	return rendered, nil
+}
+
+// readSource reads the optional source field of a line's _version.cue: the
+// definition module the line installs, at an exact version.
+func readSource(fsys fs.FS, p string) (*Source, error) {
+	field, exists, err := lookupCUEField(fsys, p, "source")
+	if err != nil || !exists {
+		return nil, err
+	}
+	if field.Kind() != cue.StructKind {
+		return nil, fmt.Errorf("source in %s must be {name, version, registry?}", p)
+	}
+	src := &Source{}
+	iter, err := field.Fields()
+	if err != nil {
+		return nil, fmt.Errorf("source in %s: %w", p, err)
+	}
+	for iter.Next() {
+		key := iter.Selector().String()
+		var into *string
+		switch key {
+		case "name":
+			into = &src.Name
+		case "version":
+			into = &src.Version
+		case "registry":
+			into = &src.Registry
+		default:
+			return nil, fmt.Errorf("source in %s: unknown field %q; a source is {name, version, registry?}", p, key)
+		}
+		if *into, err = iter.Value().String(); err != nil {
+			return nil, fmt.Errorf("source.%s in %s must be a string", key, p)
+		}
+	}
+	if err := ValidateSource(*src, p); err != nil {
+		return nil, err
+	}
+	return src, nil
 }
 
 // renderDefinition compiles a single definition file into its unstructured

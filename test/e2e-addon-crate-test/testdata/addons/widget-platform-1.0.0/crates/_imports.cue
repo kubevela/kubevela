@@ -3,13 +3,16 @@
 // Rules on this branch:
 //   - literal CUE only: no parameter.* or context.* references
 //   - `crate` is required; `enabled` defaults to true
-//   - exactly ONE entry in `sources`
-//   - a source reads only `registry` (a vela crate registry name; empty
+//   - exactly ONE entry in `sources`, unless every source names an apiLine
+//   - a crate source reads only `registry` (a vela crate registry name; empty
 //     means the sole registry or the one called "catalog") and `version` (an
 //     exact OCI tag; empty means the highest semver tag). `versions` is
-//     accepted but only logged; oci/git/apiLine are ignored.
-// Each enabled entry becomes a `type: crate` component named after the
-// crate, depending on the addon's resource and outputs components.
+//     accepted but only logged; oci and git are ignored.
+//   - a source with `apiLine` names a definition module (`name`, exact
+//     `version`, `registry`) that installs as that line of the crate.
+// Each enabled crate entry becomes a `type: crate` component named after the
+// crate, depending on the addon's resource and outputs components; an entry
+// of module lines renders as an inline crate does.
 imports: [{
 	crate: "widget-kit"
 	sources: [{

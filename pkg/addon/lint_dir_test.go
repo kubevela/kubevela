@@ -23,6 +23,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/oam-dev/kubevela/pkg/crate"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -47,7 +49,7 @@ func TestLintAddonDir(t *testing.T) {
 
 	t.Run("an error finding refuses the addon", func(t *testing.T) {
 		var out bytes.Buffer
-		err := LintAddonDir(context.Background(), writeAddonDir(t, importing), &out)
+		err := LintAddonDir(context.Background(), writeAddonDir(t, importing), &out, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "addon kit fails its lint")
 		assert.Contains(t, err.Error(), "metadata.yaml: system.featureGates: the addon imports crates")
@@ -59,7 +61,7 @@ func TestLintAddonDir(t *testing.T) {
 		}
 		files["metadata.yaml"] = "name: kit\nversion: 1.0.0\nsystem:\n  featureGates: [EnableCrateComponent]\n"
 		var out bytes.Buffer
-		require.NoError(t, LintAddonDir(context.Background(), writeAddonDir(t, files), &out))
+		require.NoError(t, LintAddonDir(context.Background(), writeAddonDir(t, files), &out, nil))
 		assert.Empty(t, out.String())
 	})
 	t.Run("a warning is printed and passes", func(t *testing.T) {
@@ -70,11 +72,11 @@ func TestLintAddonDir(t *testing.T) {
 			"metadata.cue":  "scenarios: extras: {when: parameter.extras, example: parameter: extras: true}\n",
 		}
 		var out bytes.Buffer
-		require.NoError(t, LintAddonDir(context.Background(), writeAddonDir(t, files), &out))
+		require.NoError(t, LintAddonDir(context.Background(), writeAddonDir(t, files), &out, nil))
 		assert.Contains(t, out.String(), "warning: ")
 	})
 	t.Run("a directory that is not an addon", func(t *testing.T) {
-		require.Error(t, LintAddonDir(context.Background(), t.TempDir(), &bytes.Buffer{}))
+		require.Error(t, LintAddonDir(context.Background(), t.TempDir(), &bytes.Buffer{}, nil))
 	})
 }
 
@@ -104,4 +106,23 @@ func TestPushSkipLint(t *testing.T) {
 		ociPushFn: func(context.Context, *HelmSource, bool) error { pushed = true; return nil }}
 	require.NoError(t, p.Push(context.Background()))
 	assert.True(t, pushed)
+}
+
+func TestLintAddonDirFetchesTheModulesCrateLinesName(t *testing.T) {
+	files := map[string]string{
+		"metadata.yaml":              "name: kit\nversion: 1.0.0\n",
+		"template.cue":               "output: {apiVersion: \"core.oam.dev/v1beta1\", kind: \"Application\", spec: components: []}\n",
+		"crates/kit/_crate.cue":      "crate: \"kit\"\nversion: \"1.0.0\"\n",
+		"crates/kit/v2/_version.cue": "apiVersion: \"v2\"\nsource: {name: \"kit-defs\", version: \"2.3.0\"}\n",
+		"crates/_imports.cue":        "imports: [{crate: \"micro\", sources: [{name: \"micro-defs\", version: \"1.0.0\", apiLine: \"v1\"}]}]\n",
+	}
+	t.Run("without a registry it names the module", func(t *testing.T) {
+		err := LintAddonDir(context.Background(), writeAddonDir(t, files), &bytes.Buffer{}, nil)
+		require.ErrorContains(t, err, "installs module kit-defs@2.3.0")
+	})
+	t.Run("with one it reads every module", func(t *testing.T) {
+		var asked []crate.Source
+		require.NoError(t, LintAddonDir(context.Background(), writeAddonDir(t, files), &bytes.Buffer{}, fetchMicroservice(&asked)))
+		assert.ElementsMatch(t, []crate.Source{{Name: "kit-defs", Version: "2.3.0"}, {Name: "micro-defs", Version: "1.0.0"}}, asked)
+	})
 }

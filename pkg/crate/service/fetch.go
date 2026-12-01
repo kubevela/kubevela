@@ -109,9 +109,59 @@ func (s *Service) FetchCrate(ctx context.Context, registry, crateName, version s
 // (rendererImpl.fetch), so a cache on the Service would never see a second hit.
 var crateCache = component.NewRevisionCache[*crate.Crate](component.DefaultRevisionCacheSize)
 
-// ResetCrateCache empties the crate cache. It exists for tests, which would
+// ResetCrateCache empties the crate and module caches. It exists for tests, which would
 // otherwise carry a crate from one case into the next.
-func ResetCrateCache() { crateCache.Reset() }
+func ResetCrateCache() {
+	crateCache.Reset()
+	moduleCache.Reset()
+}
+
+// FetchModule fetches the definition module a crate line names as its source,
+// from the registry named as a crate's is, at the exact version given. It is
+// cached by the registry revision it was read at, like a crate, and carries
+// that revision.
+func (s *Service) FetchModule(ctx context.Context, registry, name, version string) (*crate.Module, error) {
+	reg, err := crate.ResolveRegistry(ctx, s.store, registry)
+	if err != nil {
+		return nil, err
+	}
+	return moduleCache.Load(
+		crateCacheKey(&reg, name, version),
+		func(lastKnown string) (string, error) {
+			if s.revision != nil {
+				return s.revision(ctx, &reg, name, version, lastKnown)
+			}
+			return reg.PackageRevision(ctx, name, version, lastKnown)
+		},
+		func(revision string) (*crate.Module, error) {
+			at := reg.AtRevision(revision)
+			if at.OCIChartSource() == nil {
+				return nil, fmt.Errorf("registry %q has no supported module source", reg.Name)
+			}
+			bufs, err := s.pullChart(ctx, &at, name, version)
+			if err != nil {
+				if component.IsOCIRepositoryNotFound(err) {
+					return nil, fmt.Errorf("module %s@%s is not published to registry %q: %w", name, version, reg.Name, crate.ErrCrateNotFound)
+				}
+				return nil, fmt.Errorf("registry %q: module %s@%s: %w", reg.Name, name, version, err)
+			}
+			fsys, err := readerFS(&component.MemoryReader{Name: name, Files: bufs}, name)
+			if err != nil {
+				return nil, fmt.Errorf("registry %q: module %s@%s: %w", reg.Name, name, version, err)
+			}
+			m, err := crate.ParseModule(fsys, name, version)
+			if err != nil {
+				return nil, fmt.Errorf("registry %q, module %s@%s: %w", reg.Name, name, version, err)
+			}
+			m.Revision = revision
+			return m, nil
+		},
+	)
+}
+
+// moduleCache holds parsed modules by the registry revision they were read
+// at, package scoped for the reason crateCache is.
+var moduleCache = component.NewRevisionCache[*crate.Module](component.DefaultRevisionCacheSize)
 
 // crateCacheKey identifies what was read, which is more than the crate name:
 // it is that crate, at that version, out of that source, read with those

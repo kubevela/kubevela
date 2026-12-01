@@ -121,6 +121,13 @@ func TestLintAddonFeatureGates(t *testing.T) {
 		assert.Equal(t, LintError, findings[0].Severity)
 		assert.Contains(t, findings[0].Message, "EnableTimeTravel is not a KubeVela feature gate")
 	})
+	t.Run("a disabled import installs nothing and needs no gate", func(t *testing.T) {
+		pkg := importing()
+		pkg.Imports[0].Enabled = false
+		findings, err := LintAddon(ctx, pkg)
+		require.NoError(t, err)
+		assert.Empty(t, findings)
+	})
 	t.Run("inline crates need no gate", func(t *testing.T) {
 		pkg := &InstallPackage{Meta: Meta{Name: "kit"}}
 		files := s3CrateFiles("crates/aws-s3", "aws-s3")

@@ -52,8 +52,27 @@ type Line struct {
 	// Empty for a line that ships no auxiliary/.
 	Auxiliary []map[string]interface{}
 	// Definitions are the rendered ComponentDefinitions (or other
-	// X-Definitions) under v<N>/definitions/, in sorted filename order.
+	// X-Definitions) under v<N>/definitions/, in sorted filename order. A
+	// render that resolves the line's Source appends the module's after them.
 	Definitions []map[string]interface{}
+	// Source is the published definition module v<N>/_version.cue's source
+	// names, nil when the line ships its definitions as files only.
+	Source *Source
+}
+
+// Source is a published definition module a line installs as its own
+// definitions, fetched when the crate renders.
+type Source struct {
+	// Name is the module's name, the repository it is published under.
+	Name string `json:"name"`
+	// Version is the exact module version, the tag it is published under.
+	Version string `json:"version"`
+	// Registry is the named registry the module is fetched from. Empty means
+	// the registry the crate itself came from.
+	Registry string `json:"registry,omitempty"`
+	// Revision is the registry revision the module was read at. Resolving the
+	// line sets it; it stays empty when the registry cannot report one.
+	Revision string `json:"revision,omitempty"`
 }
 
 // Crate is a parsed crate source tree: its identity, crate-wide auxiliary

@@ -8,7 +8,7 @@ import (
 	type: "source"
 	annotations: {}
 	labels: {}
-	description: "The status of another KubeVela Application - phase, overall health, workflow state, and per-component status broken down by the cluster each is placed in; for a crate's Application, the crate version and which of its lines installed. Status only; never its spec."
+	description: "The status of another KubeVela Application - phase, overall health, workflow state, and per-component status broken down by the cluster each is placed in; for a crate's Application, the crate version, which of its lines installed and the definition module each line was read from. Status only; never its spec."
 }
 
 template: {
@@ -32,6 +32,12 @@ template: {
 			name:    string
 			version: string
 			lines: [string]: bool
+			sources: [string]: {
+				name:      string
+				version:   string
+				registry?: string
+				revision?: string
+			}
 		}
 		services: [string]: {
 			healthy: bool
@@ -73,7 +79,7 @@ template: {
 
 	_status: *_app.$returns.status | {}
 	_labels: *_app.$returns.metadata.labels | {}
-	_annos:  *_app.$returns.metadata.annotations | {}
+	_annos: *_app.$returns.metadata.annotations | {}
 	_services: *_status.services | []
 
 	_placed: [for s in _services {
@@ -111,6 +117,10 @@ template: {
 				version: *_annos["definition.oam.dev/crate-version"] | ""
 				lines: [
 					if _annos["definition.oam.dev/crate-lines"] != _|_ {json.Unmarshal(_annos["definition.oam.dev/crate-lines"])},
+					{},
+				][0]
+				sources: [
+					if _annos["definition.oam.dev/crate-sources"] != _|_ {json.Unmarshal(_annos["definition.oam.dev/crate-sources"])},
 					{},
 				][0]
 			}

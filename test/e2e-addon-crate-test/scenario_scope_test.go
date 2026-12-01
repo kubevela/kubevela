@@ -35,6 +35,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	veltypes "github.com/oam-dev/kubevela/apis/types"
+	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	pkgcrate "github.com/oam-dev/kubevela/pkg/crate"
 	crateservice "github.com/oam-dev/kubevela/pkg/crate/service"
@@ -276,5 +277,38 @@ func TestScopedFlowKitRendersEveryKind(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("rendered definitions = %v, want %v", got, want)
+	}
+}
+
+// Scenario 25's crate lines and module import name the scoped module, and the
+// module fixture publishes under that name.
+func TestScopedModuleLinesNameTheScopedModule(t *testing.T) {
+	s := newScenarioScope("abcdef0123456789", "25", t.TempDir())
+	if err := s.Materialize(testdataPath()); err != nil {
+		t.Fatal(err)
+	}
+	module := s.Text("mod-defs")
+	parsed, err := pkgcrate.ParseCrateDir(s.Path("crates", "mod-kit-1.0.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line, version := range map[string]string{"v1": "1.0.0", "v2": "2.0.0"} {
+		if src := parsed.Lines[line].Source; src == nil || src.Name != module || src.Version != version {
+			t.Errorf("mod-kit line %s source = %+v, want %s@%s", line, src, module, version)
+		}
+	}
+	pkg, err := pkgaddon.LoadLocalInstallPackage("mod-suite", s.Path("addons", "mod-suite-1.0.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pkg.Imports) != 2 || pkg.Imports[1].Crate != s.Text("mod-import") || pkg.Imports[1].Lines["v2"].Name != module {
+		t.Errorf("mod-suite imports = %+v, want mod-import's lines naming %s", pkg.Imports, module)
+	}
+	data, err := os.ReadFile(s.Path("modules", "mod-defs-2.0.0", pkgcrate.ModuleFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "name: "+module) {
+		t.Errorf("module.yaml does not name %s:\n%s", module, data)
 	}
 }

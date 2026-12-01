@@ -55,7 +55,7 @@ func TestCrateComponentsAreNamedAfterTheirCrateApplication(t *testing.T) {
 
 	inline := inlineS3Package(t)
 	for _, existing := range [][]common2.ApplicationComponent{nil, own} {
-		comps, err := RenderInlineCrateComponents(inline, existing, nil, "", nil, nil, nil)
+		comps, err := RenderInlineCrateComponents(inline, existing, nil, "", nil, nil, nil, nil)
 		require.NoError(t, err)
 		require.Len(t, comps, 1)
 		assert.Equal(t, "crate-aws-s3", comps[0].Name)
@@ -72,7 +72,7 @@ func TestACrateComponentNameTheAddonTakesIsRefused(t *testing.T) {
 	_, err := RenderCrateComponents(imported, own, nil, nil, nil)
 	require.EqualError(t, err, want)
 
-	_, err = RenderInlineCrateComponents(inlineS3Package(t), own, nil, "", nil, nil, nil)
+	_, err = RenderInlineCrateComponents(inlineS3Package(t), own, nil, "", nil, nil, nil, nil)
 	require.EqualError(t, err, want)
 }
 
@@ -87,12 +87,12 @@ func TestAnInstalledCrateComponentKeepsItsName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "aws-s3-2", comps[0].Name)
 
-	comps, err = RenderInlineCrateComponents(inlineS3Package(t), nil, nil, "", nil, nil, installed)
+	comps, err = RenderInlineCrateComponents(inlineS3Package(t), nil, nil, "", nil, nil, installed, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "aws-s3-2", comps[0].Name)
 
 	own := []common2.ApplicationComponent{{Name: "aws-s3", Type: "helmchart"}}
-	comps, err = RenderInlineCrateComponents(inlineS3Package(t), own, nil, "", nil, nil, map[string]string{"aws-s3": "aws-s3"})
+	comps, err = RenderInlineCrateComponents(inlineS3Package(t), own, nil, "", nil, nil, map[string]string{"aws-s3": "aws-s3"}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "crate-aws-s3", comps[0].Name)
 }

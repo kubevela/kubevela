@@ -112,28 +112,37 @@ func PackageCrate(dir, versionOverride string) (*Artifact, error) {
 		Description: fmt.Sprintf("KubeVela crate %s", parsed.Name),
 		Annotations: annotations,
 	}
-	if err := chartutil.SaveChartfile(filepath.Join(treeDir, chartutil.ChartfileName), meta); err != nil {
-		return nil, fmt.Errorf("package crate %q: write %s: %w", parsed.Name, chartutil.ChartfileName, err)
-	}
-
-	ch, err := loader.LoadDir(treeDir)
+	archive, err := packageChart(workdir, treeDir, meta)
 	if err != nil {
-		return nil, fmt.Errorf("package crate %q: load chart: %w", parsed.Name, err)
-	}
-	outDir := filepath.Join(workdir, "out")
-	if err := os.Mkdir(outDir, 0o750); err != nil {
-		return nil, fmt.Errorf("package crate %q: create output directory: %w", parsed.Name, err)
-	}
-	archivePath, err := chartutil.Save(ch, outDir)
-	if err != nil {
-		return nil, fmt.Errorf("package crate %q: package chart: %w", parsed.Name, err)
-	}
-	archive, err := os.ReadFile(filepath.Clean(archivePath))
-	if err != nil {
-		return nil, fmt.Errorf("package crate %q: read archive: %w", parsed.Name, err)
+		return nil, fmt.Errorf("package crate %q: %w", parsed.Name, err)
 	}
 
 	return &Artifact{Crate: parsed, Tag: tag, Annotations: annotations, Archive: archive}, nil
+}
+
+// packageChart writes meta as treeDir's Chart.yaml and returns the gzipped
+// chart archive of treeDir, built under workdir.
+func packageChart(workdir, treeDir string, meta *chart.Metadata) ([]byte, error) {
+	if err := chartutil.SaveChartfile(filepath.Join(treeDir, chartutil.ChartfileName), meta); err != nil {
+		return nil, fmt.Errorf("write %s: %w", chartutil.ChartfileName, err)
+	}
+	ch, err := loader.LoadDir(treeDir)
+	if err != nil {
+		return nil, fmt.Errorf("load chart: %w", err)
+	}
+	outDir := filepath.Join(workdir, "out")
+	if err := os.Mkdir(outDir, 0o750); err != nil {
+		return nil, fmt.Errorf("create output directory: %w", err)
+	}
+	archivePath, err := chartutil.Save(ch, outDir)
+	if err != nil {
+		return nil, fmt.Errorf("package chart: %w", err)
+	}
+	archive, err := os.ReadFile(filepath.Clean(archivePath))
+	if err != nil {
+		return nil, fmt.Errorf("read archive: %w", err)
+	}
+	return archive, nil
 }
 
 // crateAnnotations builds the crate, lines, and enabled-lines annotations,

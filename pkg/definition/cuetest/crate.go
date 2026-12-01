@@ -47,6 +47,20 @@ import (
 // CrateFileName is the control file at the root of every crate directory.
 const CrateFileName = "_crate.cue"
 
+// Modules fetches the definition module a crate line names as its source.
+// Nil fetches none, so a crate or addon whose installing line names one fails
+// to load, naming the module.
+var Modules crate.ModuleFetcher
+
+// parseCrate parses the crate in dir with the modules its lines name.
+func parseCrate(dir string) (*crate.Crate, error) {
+	parsed, err := crate.ParseCrateDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	return crate.ResolveSources(context.Background(), parsed, Modules)
+}
+
 // runtimeOverridePolicy is the override policy a crate's partitioned
 // Application lists its runtime components in.
 const runtimeOverridePolicy = "crate-runtime-override"
@@ -95,7 +109,7 @@ type CrateInput struct {
 // Without facts every requirement is met and the cluster's version is
 // unknown, which a condition reads as 0.
 func RenderCrate(dir string, in CrateInput) (*RenderedCrate, error) {
-	parsed, err := crate.ParseCrateDir(dir)
+	parsed, err := parseCrate(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +256,7 @@ func crateCase(file, name string, v cue.Value, fileAttrs []cue.Attribute) (*Case
 	if _, err := os.Stat(filepath.Join(dir, CrateFileName)); err != nil {
 		return nil, fmt.Errorf("crate %q: no %s in %s", ref, CrateFileName, dir)
 	}
-	parsed, err := crate.ParseCrateDir(dir)
+	parsed, err := parseCrate(dir)
 	if err != nil {
 		return nil, fmt.Errorf("crate %q: %w", ref, err)
 	}
@@ -458,7 +472,7 @@ func (l *loader) crate(dir string) (*crate.Crate, error) {
 	if c, ok := l.crates[dir]; ok {
 		return c, nil
 	}
-	c, err := crate.ParseCrateDir(dir)
+	c, err := parseCrate(dir)
 	if err != nil {
 		return nil, fmt.Errorf("crate %s: %w", dir, err)
 	}
@@ -559,7 +573,7 @@ func lineSuites(dirs []string) []*Suite {
 		seen[dir] = true
 		s := &Suite{File: displayPath(filepath.Join(dir, CrateFileName))}
 		out = append(out, s)
-		parsed, err := crate.ParseCrateDir(dir)
+		parsed, err := parseCrate(dir)
 		if err != nil {
 			s.Err = err
 			continue

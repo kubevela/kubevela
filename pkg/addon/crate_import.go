@@ -33,6 +33,8 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/crate"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/cue/nesting"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/policy"
@@ -58,6 +60,22 @@ type CrateImport struct {
 	// Placement is where the crate's runtime objects go. Nil means the entry
 	// sets no placement, so the component carries none, as before.
 	Placement *ImportPlacement
+	// Lines are the definition modules the entry installs as the lines of a
+	// crate named Crate, keyed by apiLine. Nil for an entry that imports a
+	// published crate. A module import has no Registry or Version of its own.
+	Lines map[string]crate.Source
+}
+
+// ModuleCrate is the crate a module import installs: one line per apiLine,
+// each naming its module as its source, at the addon's version, so upgrading
+// the addon is what moves it.
+func (imp CrateImport) ModuleCrate(addonVersion string) *crate.Crate {
+	c := &crate.Crate{Name: imp.Crate, Version: addonVersion, Lines: make(map[string]crate.Line, len(imp.Lines))}
+	for v, src := range imp.Lines {
+		src := src
+		c.Lines[v] = crate.Line{APIVersion: v, Enabled: true, Source: &src}
+	}
+	return c
 }
 
 // ImportPlacement is an import's placement field. Either FromPolicy names one
@@ -92,12 +110,15 @@ type rawPlacement struct {
 	FromPolicy           string            `json:"fromPolicy"`
 }
 
-// rawCrateSource is one raw sources[] entry. Only registry/version/versions
-// are read; oci/git/apiLine sources are not supported in this story.
+// rawCrateSource is one raw sources[] entry: a published crate, or with
+// apiLine a definition module installed as that line. oci and git sources
+// are not read.
 type rawCrateSource struct {
+	Name     string   `json:"name"`
 	Registry string   `json:"registry"`
 	Version  string   `json:"version"`
 	Versions []string `json:"versions"`
+	APILine  string   `json:"apiLine"`
 }
 
 // parseCrateImports parses a crates/_imports.cue file's contents into its
@@ -122,16 +143,30 @@ func parseCrateImports(data string) ([]CrateImport, error) {
 		if imp.Crate == "" {
 			return nil, fmt.Errorf("crates/_imports.cue: import missing required field \"crate\"")
 		}
-		if len(imp.Sources) != 1 {
-			return nil, fmt.Errorf(
-				"crates/_imports.cue: crate %q must declare exactly one sources[] entry (found %d); multi-source imports are not supported yet",
-				imp.Crate, len(imp.Sources))
-		}
 		enabled := true
 		if imp.Enabled != nil {
 			enabled = *imp.Enabled
 		}
+		lines, err := moduleLines(imp)
+		if err != nil {
+			return nil, err
+		}
+		if lines != nil {
+			if imp.Placement != nil {
+				return nil, fmt.Errorf("crates/_imports.cue: crate %q: placement has no effect on module lines; a module installs definitions only, which stay on the hub", imp.Crate)
+			}
+			imports = append(imports, CrateImport{Crate: imp.Crate, Enabled: enabled, Lines: lines})
+			continue
+		}
+		if len(imp.Sources) != 1 {
+			return nil, fmt.Errorf(
+				"crates/_imports.cue: crate %q must declare exactly one sources[] entry (found %d); only sources naming an apiLine may be several",
+				imp.Crate, len(imp.Sources))
+		}
 		src := imp.Sources[0]
+		if src.Name != "" {
+			return nil, fmt.Errorf("crates/_imports.cue: crate %q: source name names a module, which needs apiLine to say which line it installs as", imp.Crate)
+		}
 		if len(src.Versions) > 0 {
 			klog.Warningf(
 				"crates/_imports.cue: crate %q source declares versions %v, but the API-line filter is not enforced yet; every enabled line in the fetched crate will install",
@@ -150,6 +185,46 @@ func parseCrateImports(data string) ([]CrateImport, error) {
 		})
 	}
 	return imports, nil
+}
+
+// moduleLines reads an entry whose sources name apiLines: each a definition
+// module installed as that line. Every source must then name a distinct line,
+// and none may also filter by versions. It is nil for an entry with no
+// apiLine, which imports a published crate.
+func moduleLines(imp rawCrateImport) (map[string]crate.Source, error) {
+	named := 0
+	for _, src := range imp.Sources {
+		if src.APILine != "" {
+			named++
+		}
+	}
+	if named == 0 {
+		return nil, nil
+	}
+	fail := func(format string, args ...any) error {
+		return fmt.Errorf("crates/_imports.cue: crate %q: %s", imp.Crate, fmt.Sprintf(format, args...))
+	}
+	if named != len(imp.Sources) {
+		return nil, fail("every source must name its apiLine once one does; a module installs as a line and a crate brings its own")
+	}
+	lines := make(map[string]crate.Source, len(imp.Sources))
+	for _, src := range imp.Sources {
+		if len(src.Versions) > 0 {
+			return nil, fail("apiLine and versions cannot be combined; apiLine names the one line a module installs as")
+		}
+		if !naming.IsValidAPIVersion(src.APILine) {
+			return nil, fail("apiLine %q is invalid, must match %s", src.APILine, naming.APIVersionPattern())
+		}
+		if _, dup := lines[src.APILine]; dup {
+			return nil, fail("two sources install line %s twice; each apiLine takes one module", src.APILine)
+		}
+		mod := crate.Source{Name: src.Name, Version: src.Version, Registry: src.Registry}
+		if err := crate.ValidateSource(mod, "crates/_imports.cue apiLine "+src.APILine); err != nil {
+			return nil, fail("%v", err)
+		}
+		lines[src.APILine] = mod
+	}
+	return lines, nil
 }
 
 // importPlacement checks one entry's placement field. fromPolicy cannot be
@@ -287,7 +362,8 @@ func RenderCrateComponents(addon *InstallPackage, existingComponents []common2.A
 
 	var comps []common2.ApplicationComponent
 	for _, imp := range addon.Imports {
-		if !imp.Enabled {
+		// A module import renders with the inline crates.
+		if !imp.Enabled || imp.Lines != nil {
 			continue
 		}
 		properties := map[string]interface{}{"crate": imp.Crate}

@@ -22,17 +22,24 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+
+	"github.com/oam-dev/kubevela/pkg/crate"
 )
 
 // LintAddonDir lints the addon in dir, as packaging and pushing it do: a
-// warning is written to out, and any error finding refuses the addon.
-func LintAddonDir(ctx context.Context, dir string, out io.Writer) error {
+// warning is written to out, and any error finding refuses the addon. The
+// modules its crate lines and module imports name are fetched through
+// modules; nil fetches none, so an addon naming one is refused, naming it.
+func LintAddonDir(ctx context.Context, dir string, out io.Writer, modules crate.ModuleFetcher) error {
 	pkg, err := LoadLocalInstallPackage(filepath.Base(dir), dir)
 	if err != nil {
 		return fmt.Errorf("load the addon in %s: %w", dir, err)
 	}
 	if pkg.Name == "" {
 		return fmt.Errorf("%s is not an addon: it has no %s naming one", dir, MetadataFileName)
+	}
+	if err := resolveAddonSources(ctx, pkg, modules); err != nil {
+		return fmt.Errorf("addon %s: %w", pkg.Name, err)
 	}
 	findings, err := LintAddon(ctx, pkg)
 	if err != nil {
@@ -49,6 +56,26 @@ func LintAddonDir(ctx context.Context, dir string, out io.Writer) error {
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("addon %s fails its lint:\n  %s", pkg.Name, strings.Join(errs, "\n  "))
+	}
+	return nil
+}
+
+// resolveAddonSources fetches the modules pkg's inline crates and module
+// imports name, so its lint sees each line's definitions.
+func resolveAddonSources(ctx context.Context, pkg *InstallPackage, modules crate.ModuleFetcher) error {
+	for i, c := range pkg.InlineCrates {
+		resolved, err := crate.ResolveSources(ctx, c, modules)
+		if err != nil {
+			return err
+		}
+		pkg.InlineCrates[i] = resolved
+	}
+	for _, imp := range pkg.Imports {
+		if imp.Enabled && imp.Lines != nil {
+			if _, err := crate.ResolveSources(ctx, imp.ModuleCrate(pkg.Version), modules); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

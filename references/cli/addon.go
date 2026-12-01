@@ -605,6 +605,12 @@ $ HELM_REPO_USERNAME=name HELM_REPO_PASSWORD=pswd vela addon push mongo-1.0.0.tg
 				return err
 			}
 
+			offline, err := cmd.Flags().GetBool(offlineFlag)
+			if err != nil {
+				return err
+			}
+			p.Modules = moduleFetcher(offline, c.GetClient)
+
 			if !pkgaddon.IsDirectAddonPushTarget(p.RepoName) {
 				kubeClient, err := c.GetClient()
 				if err != nil {
@@ -638,6 +644,7 @@ $ HELM_REPO_USERNAME=name HELM_REPO_PASSWORD=pswd vela addon push mongo-1.0.0.tg
 	f.BoolVarP(&p.UseHTTP, "use-http", "", false, "use HTTP")
 	f.BoolVarP(&p.KeepChartMetadata, "keep-chartmeta", "", false, "do not update Chart.yaml automatically according to addon metadata (only when addon dir provided)")
 	f.BoolVar(&p.SkipLint, "skip-lint", false, "push an addon directory without linting it first")
+	f.Bool(offlineFlag, false, "lint without fetching the definition modules crate lines name; an addon naming one is refused")
 	f.Int64VarP(&p.Timeout, "timeout", "t", 30, "The duration (in seconds) vela cli will wait to get response from ChartMuseum")
 
 	useIOStreamsInput(cmd, ioStreams)
@@ -1350,12 +1357,12 @@ func transClusters(cstr string) []interface{} {
 }
 
 // NewAddonPackageCommand create addon package command
-func NewAddonPackageCommand(_ common.Args) *cobra.Command {
-	var skipLint bool
+func NewAddonPackageCommand(c common.Args) *cobra.Command {
+	var skipLint, offline bool
 	cmd := &cobra.Command{
 		Use:     "package",
 		Short:   "package an addon directory",
-		Long:    "package an addon directory into a helm chart archive. Test files (*_test.cue, and the top-level tests/ folder of the addon and of each inline crate) stay with the source.",
+		Long:    "package an addon directory into a helm chart archive. Test files (*_test.cue, and the top-level tests/ folder of the addon and of each inline crate) stay with the source. The lint fetches the definition modules its crate lines name from the crate registries of the current cluster, unless --offline.",
 		Example: "vela addon package <addon directory>",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) < 1 {
@@ -1373,7 +1380,7 @@ func NewAddonPackageCommand(_ common.Args) *cobra.Command {
 				ctx = context.Background()
 			}
 			if !skipLint {
-				if err := pkgaddon.LintAddonDir(ctx, addonDict, cmd.ErrOrStderr()); err != nil {
+				if err := pkgaddon.LintAddonDir(ctx, addonDict, cmd.ErrOrStderr(), moduleFetcher(offline, c.GetClient)); err != nil {
 					return errors.Wrapf(err, "fail to package %s", addonDict)
 				}
 			}
@@ -1387,6 +1394,7 @@ func NewAddonPackageCommand(_ common.Args) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&skipLint, "skip-lint", false, "package the addon without linting it first")
+	cmd.Flags().BoolVar(&offline, offlineFlag, false, "lint without fetching the definition modules crate lines name; an addon naming one is refused")
 	return cmd
 }
 

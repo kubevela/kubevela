@@ -691,7 +691,8 @@ func (r *rendererImpl) renderPackage(ctx context.Context, req api.AddonRequest, 
 	// CueX render runs later), an inline crate renders eagerly, right here,
 	// so req.Namespace -- the addon's own installing namespace -- is already
 	// in hand and can be passed straight through with no annotation needed.
-	inlineCrateComps, err := pkgaddon.RenderInlineCrateComponents(installPkg, existingForInline, dependsOn, req.Namespace, req.Placement, r.crateDecider(ctx, req.Namespace, installPkg.Plan), installed)
+	inlineCrateComps, err := pkgaddon.RenderInlineCrateComponents(installPkg, existingForInline, dependsOn, req.Namespace, req.Placement, r.crateDecider(ctx, req.Namespace, installPkg.Plan), installed,
+		pkgaddon.NewCrateResolver(ctx, crateservice.ModuleFetcher(crate.NewStore(r.client()), "")))
 	if err != nil {
 		return nil, fmt.Errorf("render inline crate components for addon %q: %w", req.Name, err)
 	}

@@ -176,7 +176,7 @@ func RenderAddonWith(dir string, in AddonInput) (*RenderedAddon, error) {
 	if err != nil {
 		return nil, err
 	}
-	if app, err = addon.AddCrateComponents(ctx, app, pkg, parameter, hub, nil); err != nil {
+	if app, err = addon.AddCrateComponents(ctx, app, pkg, parameter, hub, nil, Modules); err != nil {
 		return nil, err
 	}
 	if pkg.Conditions != nil {

@@ -497,7 +497,7 @@ func TestICLintAddonDirStopsOnADefinitionThatDoesNotRender(t *testing.T) {
 		"definitions/bucket.yaml": "kind: [\n",
 	})
 	var out bytes.Buffer
-	err := LintAddonDir(context.Background(), dir, &out)
+	err := LintAddonDir(context.Background(), dir, &out, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "addon kit")
 	assert.NotContains(t, err.Error(), "fails its lint")

@@ -184,9 +184,23 @@ type CrateDecider func(*crate.Crate) (*crate.Crate, error)
 //
 // installed maps each crate to the name of the component the installed addon
 // Application installs it with.
-func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []common2.ApplicationComponent, resourceComponentNames []string, namespace string, place *v1alpha1.Placement, decide CrateDecider, installed map[string]string) ([]common2.ApplicationComponent, error) {
-	if len(addon.InlineCrates) == 0 {
+//
+// An enabled crates/_imports.cue entry whose sources name apiLines renders
+// here too, as the crate its ModuleCrate describes. resolve fetches the
+// modules the crates' lines name, before decide runs; nil fetches none, so a
+// crate with a line naming one fails, naming the module.
+func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []common2.ApplicationComponent, resourceComponentNames []string, namespace string, place *v1alpha1.Placement, decide CrateDecider, installed map[string]string, resolve CrateResolver) ([]common2.ApplicationComponent, error) {
+	crates := append([]*crate.Crate{}, addon.InlineCrates...)
+	for _, imp := range addon.Imports {
+		if imp.Enabled && imp.Lines != nil {
+			crates = append(crates, imp.ModuleCrate(addon.Version))
+		}
+	}
+	if len(crates) == 0 {
 		return nil, nil
+	}
+	if resolve == nil {
+		resolve = NewCrateResolver(context.Background(), nil)
 	}
 	declaredBy := crateDeclaredBy(existingComponents, addon.Imports, addon.InlineCrates)
 	if err := checkCrateNameCollisions(declaredBy); err != nil {
@@ -199,10 +213,13 @@ func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []com
 	}
 
 	var comps []common2.ApplicationComponent
-	for _, inlineCrate := range addon.InlineCrates {
-		toRender := inlineCrate
+	for _, inlineCrate := range crates {
+		toRender, err := resolve(inlineCrate)
+		if err != nil {
+			return nil, fmt.Errorf("render inline crate %q for addon %q: %w", inlineCrate.Name, addon.Name, err)
+		}
 		if decide != nil {
-			decided, err := decide(inlineCrate)
+			decided, err := decide(toRender)
 			if err != nil {
 				return nil, fmt.Errorf("decide inline crate %q for addon %q: %w", inlineCrate.Name, addon.Name, err)
 			}
@@ -229,6 +246,19 @@ func RenderInlineCrateComponents(addon *InstallPackage, existingComponents []com
 		usedNames[componentName] = true
 	}
 	return comps, nil
+}
+
+// CrateResolver fetches the modules a crate's lines name, returning the crate
+// with their definitions as the lines'.
+type CrateResolver func(*crate.Crate) (*crate.Crate, error)
+
+// NewCrateResolver resolves a crate's line sources through fetch. A nil fetch
+// leaves a crate without sources as it is and fails one with any, naming the
+// module.
+func NewCrateResolver(ctx context.Context, fetch crate.ModuleFetcher) CrateResolver {
+	return func(c *crate.Crate) (*crate.Crate, error) {
+		return crate.ResolveSources(ctx, c, fetch)
+	}
 }
 
 // HubReader reads what deciding a crate and checking its requirements need of

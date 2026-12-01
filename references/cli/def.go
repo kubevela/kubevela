@@ -139,6 +139,7 @@ func DefinitionCommandGroup(c common.Args, order string, ioStreams util.IOStream
 		NewDefinitionListModuleCommand(c, ioStreams),
 		NewDefinitionValidateModuleCommand(c, ioStreams),
 		NewDefinitionGenModuleCommand(c, ioStreams),
+		NewDefinitionPublishModuleCommand(c, ioStreams),
 	)
 	// Set custom help function for grouped output
 	cmd.SetHelpFunc(defHelpFunc)
