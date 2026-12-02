@@ -1702,7 +1702,7 @@ func formatDeprecatedDefinitions(defs []pkgaddon.DeprecatedDefinition) string {
 	}
 	var out string
 	if own != "" {
-		out += color.New(color.Bold).Sprint("Deprecated definitions") + " (kept while in use; delete by hand once unused):\n" + own
+		out += color.New(color.Bold).Sprint("Deprecated definitions") + " (kept while in use; the next upgrade removes them once unused):\n" + own
 	}
 	if crates != "" {
 		out += color.New(color.Bold).Sprint("Deprecated crate definitions") + " (kept while in use; the next upgrade removes them once unused):\n" + crates

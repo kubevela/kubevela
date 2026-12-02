@@ -57,38 +57,63 @@ func renderedReplacing(t *testing.T, kind, name string, olds ...string) *unstruc
 	return u
 }
 
-// A definition the new version drops is collected, used or not, when a
-// definition it renders replaces it: its Applications resolve to that one.
-func TestPlanUpgradeCollectsADroppedDefinitionTheRenderReplaces(t *testing.T) {
+// A definition the new version drops is kept, deprecated, while
+// Applications use it, even when a definition it renders replaces it: an
+// Application naming it resolves to it, exactly, while it exists. One nothing
+// uses is collected.
+func TestPlanUpgradeKeepsAReplacedDefinitionWhileUsed(t *testing.T) {
 	ctx := context.Background()
 	cli := urClient(interceptor.Funcs{},
 		dropTrait("scaler", ownedBy("addon-x"), nil, nil),
 		dropTrait("sizer", ownedBy("addon-x"), map[string]string{oam.LabelDefinitionDeprecated: "true"},
 			map[string]string{oam.AnnotationDefinitionDeprecatedBy: "addon:x@1.5.0"}),
-		dropTrait("gauge", ownedBy("addon-x"), nil, nil),
+		dropTrait("meter", ownedBy("addon-x"), nil, nil),
 		appUsingTrait("shop", "scaler"),
 		appUsingTrait("tea", "sizer"),
-		appUsingTrait("cafe", "gauge"),
 	)
-	rendered := []*unstructured.Unstructured{
-		renderedReplacing(t, "TraitDefinition", "scaler-next", "scaler", "sizer"),
-		renderedReplacing(t, "ComponentDefinition", "gauge-next", "gauge"),
-	}
+	rendered := []*unstructured.Unstructured{renderedReplacing(t, "TraitDefinition", "scaler-next", "scaler", "sizer", "meter")}
 
 	up, err := PlanUpgrade(ctx, cli, "addon-x", nil, rendered)
 	require.NoError(t, err)
-	assert.Equal(t, []DefinitionRef{
-		{Kind: "TraitDefinition", Name: "scaler"},
-		{Kind: "TraitDefinition", Name: "sizer"},
-	}, up.Prune)
+	assert.Equal(t, []DefinitionRef{{Kind: "TraitDefinition", Name: "meter"}}, up.Prune)
 	assert.Equal(t, []DeprecatedDefinition{
-		{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "gauge"}, UsedBy: []types.NamespacedName{{Namespace: "team-a", Name: "cafe"}}},
-	}, up.Deprecate, "a definition of another kind replacing its name is no replacement")
+		{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "scaler"}, UsedBy: []types.NamespacedName{{Namespace: "team-a", Name: "shop"}}},
+		{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "sizer"}, By: "addon:x@1.5.0", UsedBy: []types.NamespacedName{{Namespace: "team-a", Name: "tea"}}},
+	}, up.Deprecate)
 
 	kept, err := DeprecatedInUse(ctx, cli, "addon-x", "addon:x@2.0.0", nil, rendered)
 	require.NoError(t, err)
-	require.Len(t, kept, 1)
-	assert.Equal(t, "gauge", kept[0].GetName())
+	require.Len(t, kept, 2, "the addon component keeps them too")
+}
+
+// A rename chain keeps every Application parsing: swap-suite 1.1.0 ships
+// swap-new replacing swap-old, and 1.2.0 ships swap-newer replacing
+// swap-new only. An Application redirected from swap-old to swap-new keeps
+// swap-new, and one pinned to swap-old@v1 keeps swap-old.
+func TestPlanUpgradeKeepsARenameChainParsing(t *testing.T) {
+	ctx := context.Background()
+	next := dropTrait("swap-new", ownedBy("addon-swap-suite"), map[string]string{}, map[string]string{})
+	stampReplaces(t, next.Labels, next.Annotations, "swap-old")
+	pinned := appUsingTrait("pinned", "swap-old@v1")
+	cli := urClient(interceptor.Funcs{}, next, appUsingTrait("shop", "swap-old"))
+
+	rendered := []*unstructured.Unstructured{renderedReplacing(t, "TraitDefinition", "swap-newer", "swap-new")}
+	up, err := PlanUpgrade(ctx, cli, "addon-swap-suite", nil, rendered)
+	require.NoError(t, err)
+	assert.Empty(t, up.Prune, "shop resolves through swap-new")
+	assert.Equal(t, []DeprecatedDefinition{
+		{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "swap-new"}, UsedBy: []types.NamespacedName{{Namespace: "team-a", Name: "shop"}}},
+	}, up.Deprecate)
+
+	old := dropTrait("swap-old", ownedBy("addon-swap-suite"), nil, nil)
+	cli = urClient(interceptor.Funcs{}, old, pinned)
+	rendered = []*unstructured.Unstructured{renderedReplacing(t, "TraitDefinition", "swap-new", "swap-old")}
+	up, err = PlanUpgrade(ctx, cli, "addon-swap-suite", nil, rendered)
+	require.NoError(t, err)
+	assert.Empty(t, up.Prune, "a pinned use keeps the definition, and with it its revisions")
+	assert.Equal(t, []DeprecatedDefinition{
+		{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "swap-old"}, UsedBy: []types.NamespacedName{{Namespace: "team-a", Name: "pinned"}}},
+	}, up.Deprecate)
 }
 
 // Once the old definition is gone, an Application naming it uses the

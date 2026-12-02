@@ -90,16 +90,30 @@ func TestPlanAndApplyUpgrade(t *testing.T) {
 	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Namespace: "vela-system", Name: "someone-elses"}, &v1beta1.TraitDefinition{}),
 		"a definition the addon never installed is left alone")
 
-	// still left out, now unused: removing it is done by hand
-	require.NoError(t, cli.Delete(context.Background(), &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}}))
-	require.NoError(t, cli.Delete(context.Background(), &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "tea", Namespace: "team-b"}}))
+	// still left out and still used: it stays, marked by the version that
+	// first deprecated it
 	up, err = PlanUpgrade(context.Background(), cli, "addon-x", plan, rendered)
 	require.NoError(t, err)
-	assert.Empty(t, up.Prune)
-	assert.Equal(t, []DeprecatedDefinition{{DefinitionRef: DefinitionRef{Kind: "ComponentDefinition", Name: "issuer"}, By: "addon:x@2.0.0"}}, up.Deprecate)
 	require.NoError(t, applyUpgrade(context.Background(), cli, "addon:x@2.0.1", up))
 	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Namespace: "vela-system", Name: "issuer"}, issuer))
 	assert.Equal(t, "addon:x@2.0.0", issuer.Annotations[oam.AnnotationDefinitionDeprecatedBy], "the version that first deprecated it")
+
+	// still left out, now unused: the next upgrade prunes it
+	saved := []client.Object{}
+	for _, key := range []client.ObjectKey{{Namespace: "team-a", Name: "shop"}, {Namespace: "team-b", Name: "tea"}} {
+		app := &v1beta1.Application{}
+		require.NoError(t, cli.Get(context.Background(), key, app))
+		require.NoError(t, cli.Delete(context.Background(), app))
+		app.ResourceVersion = ""
+		saved = append(saved, app)
+	}
+	up, err = PlanUpgrade(context.Background(), cli, "addon-x", plan, rendered)
+	require.NoError(t, err)
+	assert.Equal(t, []DefinitionRef{{Kind: "ComponentDefinition", Name: "issuer"}}, up.Prune)
+	assert.Empty(t, up.Deprecate)
+	for _, app := range saved {
+		require.NoError(t, cli.Create(context.Background(), app))
+	}
 
 	// selected again: the marks go
 	plan.Definitions["issuer"] = true

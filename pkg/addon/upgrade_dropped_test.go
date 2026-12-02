@@ -60,8 +60,9 @@ func getTrait(t *testing.T, cli client.Client, name string) (*v1beta1.TraitDefin
 }
 
 // A definition the addon installed that the new version no longer ships
-// follows the rule for one its plan leaves out: pruned when unused, kept and
-// deprecated while Applications use it or once an upgrade deprecated it.
+// follows the rule for one its plan leaves out: pruned when unused, even if
+// an earlier upgrade deprecated it, kept and deprecated while Applications
+// use it.
 func TestPlanUpgradeFindsDefinitionsTheAddonNoLongerShips(t *testing.T) {
 	ctx := context.Background()
 	cli := urClient(interceptor.Funcs{},
@@ -87,12 +88,12 @@ func TestPlanUpgradeFindsDefinitionsTheAddonNoLongerShips(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, []DefinitionRef{{Kind: "TraitDefinition", Name: "kept"}}, up.Kept)
 			assert.Equal(t, []DefinitionRef{
+				{Kind: "TraitDefinition", Name: "gone-deprecated"},
 				{Kind: "TraitDefinition", Name: "gone-from-component"},
 				{Kind: "TraitDefinition", Name: "gone-idle"},
 				{Kind: "TraitDefinition", Name: "gone-step-from-component"},
 			}, up.Prune)
 			assert.Equal(t, []DeprecatedDefinition{
-				{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "gone-deprecated"}, By: "addon:x@1.5.0"},
 				{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "gone-used"}, UsedBy: []types.NamespacedName{{Namespace: "team-a", Name: "shop"}}},
 			}, up.Deprecate)
 		})
@@ -101,7 +102,7 @@ func TestPlanUpgradeFindsDefinitionsTheAddonNoLongerShips(t *testing.T) {
 	up, err := PlanUpgrade(ctx, cli, "addon-x", nil, rendered)
 	require.NoError(t, err)
 	require.NoError(t, applyUpgrade(ctx, cli, "addon:x@2.0.0", up))
-	for _, name := range []string{"gone-idle", "gone-from-component", "gone-step-from-component"} {
+	for _, name := range []string{"gone-deprecated", "gone-idle", "gone-from-component", "gone-step-from-component"} {
 		_, err := getTrait(t, cli, name)
 		assert.True(t, apierrors.IsNotFound(err), "%s is pruned", name)
 	}
@@ -109,9 +110,6 @@ func TestPlanUpgradeFindsDefinitionsTheAddonNoLongerShips(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "true", used.Labels[oam.LabelDefinitionDeprecated])
 	assert.Equal(t, "addon:x@2.0.0", used.Annotations[oam.AnnotationDefinitionDeprecatedBy])
-	deprecated, err := getTrait(t, cli, "gone-deprecated")
-	require.NoError(t, err)
-	assert.Equal(t, "addon:x@1.5.0", deprecated.Annotations[oam.AnnotationDefinitionDeprecatedBy], "the version that first deprecated it")
 	for _, name := range []string{"from-resources", "crate-member", "other-addons", "someone-elses", "kept"} {
 		def, err := getTrait(t, cli, name)
 		require.NoError(t, err, "%s is left alone", name)
@@ -121,7 +119,6 @@ func TestPlanUpgradeFindsDefinitionsTheAddonNoLongerShips(t *testing.T) {
 	listed, err := DeprecatedDefinitionsOf(ctx, cli, "addon-x")
 	require.NoError(t, err)
 	assert.Equal(t, []DeprecatedDefinition{
-		{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "gone-deprecated"}, By: "addon:x@1.5.0"},
 		{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "gone-used"}, By: "addon:x@2.0.0", UsedBy: []types.NamespacedName{{Namespace: "team-a", Name: "shop"}}},
 	}, listed, "vela addon status lists it")
 }

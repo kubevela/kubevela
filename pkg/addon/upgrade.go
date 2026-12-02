@@ -33,7 +33,6 @@ import (
 	velatypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	velacache "github.com/oam-dev/kubevela/pkg/cache"
-	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/workflow/step"
@@ -77,12 +76,12 @@ type UpgradePlan struct {
 	Restore []DefinitionRef `json:"restore,omitempty"`
 	// Prune are definitions the addon installed that the plan now leaves out,
 	// or the addon no longer ships, and no Application uses: they are
-	// deleted.
+	// deleted, including one an earlier upgrade deprecated.
 	Prune []DefinitionRef `json:"prune,omitempty"`
 	// Deprecate are definitions the addon installed that the plan now leaves
-	// out, or the addon no longer ships, which Applications use or an
-	// earlier upgrade deprecated: they stay, deprecated, until removed by
-	// hand.
+	// out, or the addon no longer ships, which Applications use, whether by
+	// name, pinned to a revision, or redirected to it: they stay, deprecated,
+	// until an upgrade finds them unused.
 	Deprecate []DeprecatedDefinition `json:"deprecate,omitempty"`
 	// CrateDeprecate are crate definitions the plan leaves out that the
 	// crate Application keeps rendering, deprecated, while Applications use
@@ -114,18 +113,18 @@ func planUpgrade(ctx context.Context, cli client.Client, appName string, plan *P
 		}
 		return users, nil
 	}
-	replaced := replacedByRender(plan, rendered)
+	// A definition left out is kept, deprecated, while an Application uses
+	// it, and collected by the first upgrade after none does. That holds for
+	// one a rendered definition replaces too: an Application naming it
+	// resolves to it while it exists, and one pinned to it renders its
+	// revisions, which go with it.
 	leaveOut := func(ref DefinitionRef, current *unstructured.Unstructured) error {
-		if replaced[ref] {
-			up.Prune = append(up.Prune, ref)
-			return nil
-		}
 		if _, err := readUsers(); err != nil {
 			return err
 		}
 		by := current.GetAnnotations()[oam.AnnotationDefinitionDeprecatedBy]
 		usedBy := users[ref.Kind+"/"+ref.Name]
-		if len(usedBy) == 0 && by == "" {
+		if len(usedBy) == 0 {
 			up.Prune = append(up.Prune, ref)
 			return nil
 		}
@@ -178,27 +177,6 @@ func planUpgrade(ctx context.Context, cli client.Client, appName string, plan *P
 	}
 	up.CrateDeprecate = kept
 	return up, installed, nil
-}
-
-// replacedByRender are the definitions, by kind and name, that a definition
-// rendered and installed replaces: left out, they are collected whether or
-// not Applications use them, since those Applications resolve to the
-// replacing definition once they are gone.
-func replacedByRender(plan *Plan, rendered []*unstructured.Unstructured) map[DefinitionRef]bool {
-	out := map[DefinitionRef]bool{}
-	for _, d := range rendered {
-		if plan.skipsDefinition(definitionTypeName(d)) {
-			continue
-		}
-		olds, err := naming.ReplacesOf(d.GetLabels(), d.GetAnnotations())
-		if err != nil {
-			continue
-		}
-		for _, old := range olds {
-			out[DefinitionRef{Kind: d.GetKind(), Name: naming.DefinitionNameOf(old)}] = true
-		}
-	}
-	return out
 }
 
 // DefinitionsComponent is the component of the addon Application that the
