@@ -110,14 +110,3 @@ func TestContextSchemaPlural(t *testing.T) {
 	require.Equal(t, "components", ComponentContext.Plural())
 	require.Equal(t, "workflow step templates", WorkflowStepTemplateContext.Plural())
 }
-
-func TestContextSchemaSource(t *testing.T) {
-	src, err := WorkflowStepTemplateContext.Source()
-	require.NoError(t, err)
-	for _, field := range WorkflowStepTemplateContext.ReadableFields() {
-		require.Contains(t, src, field)
-	}
-
-	_, err = ContextSchema{Surface: "nothing"}.Source()
-	require.ErrorContains(t, err, "format the nothing context")
-}

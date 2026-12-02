@@ -476,19 +476,18 @@ if parameter.session != context.stepSessionID {
 	msg: "new session"
 }`,
 		},
-		"contextOfTheWrongTypeIsRejected": {
+		// context is left untyped: any field the run time fills in may be read.
+		"contextFieldOutsideTheRegistryIsAccepted": {
 			cueTemplate: `
 parameter: {}
-n: context.stepName & 5`,
-			wantErr: "mismatched types",
+msg: "\(context.stepName)-\(context.spanID)"`,
 		},
-		"misspeltContextFieldInTopLevelIfIsRejected": {
+		"contextMapLookupInTopLevelIfIsAccepted": {
 			cueTemplate: `
 parameter: {}
-if context.stepSesionID == "x" {
-	msg: "hit"
+if context.appLabels["tier"] == "gold" {
+	msg: "gold"
 }`,
-			wantErr: "undefined field: stepSesionID",
 		},
 		"otherMissingReferenceInTopLevelIfIsRejected": {
 			cueTemplate: `
