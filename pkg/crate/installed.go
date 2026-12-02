@@ -174,8 +174,9 @@ func GetInstalled(ctx context.Context, cli client.Client, name string) (*Install
 
 // ListInstalled reads every crate on the hub cli reads, by name: owned
 // Applications in the system namespace, and crate-stamped definitions in
-// every namespace. A record on an owned Application that does not parse is
-// read as absent.
+// every namespace, counted for a crate with an owned Application only when
+// it applied them in a line it records. A record on an owned Application
+// that does not parse is read as absent.
 func ListInstalled(ctx context.Context, cli client.Client) ([]InstalledCrate, error) {
 	crates := map[string]*installedCrate{}
 	get := func(name string) *installedCrate {
@@ -195,6 +196,7 @@ func ListInstalled(ctx context.Context, cli client.Client) ([]InstalledCrate, er
 			continue
 		}
 		get(name).readOwnedApp(app)
+		get(name).owned = true
 	}
 	defs, err := pkgdef.SearchDefinition(cli, "", "", func(obj unstructured.Unstructured) bool {
 		return obj.GetLabels()[velatypes.LabelDefinitionCrate] != "" && obj.GetLabels()[velatypes.LabelDefinitionCrateAPIVersion] != ""
@@ -204,7 +206,11 @@ func ListInstalled(ctx context.Context, cli client.Client) ([]InstalledCrate, er
 	}
 	for i := range defs {
 		d := &defs[i]
-		l := get(d.GetLabels()[velatypes.LabelDefinitionCrate]).line(d.GetLabels()[velatypes.LabelDefinitionCrateAPIVersion])
+		name, v := d.GetLabels()[velatypes.LabelDefinitionCrate], d.GetLabels()[velatypes.LabelDefinitionCrateAPIVersion]
+		if c := crates[name]; c != nil && c.owned && !c.applied(d, v) {
+			continue
+		}
+		l := get(name).line(v)
 		l.definitions = append(l.definitions, installedDefinition(d))
 	}
 
@@ -237,6 +243,8 @@ func SourceLineState(c *Crate, l Line) LineState {
 type installedCrate struct {
 	InstalledCrate
 	lines map[string]*installedLine
+	// owned is whether the crate has an owned Application.
+	owned bool
 }
 
 type installedLine struct {
@@ -245,6 +253,18 @@ type installedLine struct {
 	recorded    *bool
 	source      *Source
 	definitions []InstalledDefinition
+}
+
+// applied reports a definition of a crate with an owned Application that
+// the Application applied, in a line it records: the crate stamp alone is
+// anyone's to write.
+func (c *installedCrate) applied(d *unstructured.Unstructured, line string) bool {
+	labels := d.GetLabels()
+	if labels[oam.LabelAppName] != OwnedApplicationName(c.Name) || labels[oam.LabelAppNamespace] != velatypes.DefaultKubeVelaNS {
+		return false
+	}
+	l := c.lines[line]
+	return l != nil && l.recorded != nil
 }
 
 func (c *installedCrate) line(v string) *installedLine {

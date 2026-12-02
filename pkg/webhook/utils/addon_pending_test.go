@@ -37,10 +37,17 @@ func TestAPendingDefinitionIsAnAddonDefinition(t *testing.T) {
 }
 
 // A crate's definitions may name kinds only its auxiliary tiers or the
-// spokes serve, so they are not checked against the hub either.
+// spokes serve, so they are not checked against the hub either: those its
+// crate Application applies. The crate stamp alone is anyone's to write.
 func TestACrateDefinitionIsExemptFromTheResourceCheck(t *testing.T) {
 	td := &v1beta1.TraitDefinition{ObjectMeta: metav1.ObjectMeta{Name: "kserve-v1-scaler"}}
 	assert.False(t, IsAddonDefinition(td))
 	td.Labels = map[string]string{types.LabelDefinitionCrate: "kserve"}
+	assert.False(t, IsAddonDefinition(td), "stamped by hand")
+	td.Labels[oam.LabelAppName], td.Labels[oam.LabelAppNamespace] = "crate-other", types.DefaultKubeVelaNS
+	assert.False(t, IsAddonDefinition(td), "applied by another crate's Application")
+	td.Labels[oam.LabelAppName], td.Labels[oam.LabelAppNamespace] = "crate-kserve", "team-a"
+	assert.False(t, IsAddonDefinition(td), "applied by an Application of that name outside the system namespace")
+	td.Labels[oam.LabelAppNamespace] = types.DefaultKubeVelaNS
 	assert.True(t, IsAddonDefinition(td))
 }

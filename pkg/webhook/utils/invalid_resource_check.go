@@ -223,7 +223,7 @@ func ValidateOutputResourcesExist(cueTemplate string, mapper meta.RESTMapper, ob
 // IsAddonDefinition reports a definition installed by an addon or a crate,
 // either of which may name kinds that only its own resources or the spokes
 // serve: one owned by an addon's Application, marked pending or managed by
-// one, or carrying a crate label.
+// one, or applied by a crate's Application.
 func IsAddonDefinition(obj client.Object) bool {
 	if obj == nil {
 		return false
@@ -245,8 +245,10 @@ func IsAddonDefinition(obj client.Object) bool {
 		return true
 	}
 	// A crate's definitions, like an addon's, may name kinds only its
-	// auxiliary tiers or the spokes serve.
-	if labels[types.LabelDefinitionCrate] != "" {
+	// auxiliary tiers or the spokes serve: those its crate Application
+	// applies, since the crate stamp alone is anyone's to write.
+	if crate := labels[types.LabelDefinitionCrate]; crate != "" &&
+		labels[oam.LabelAppName] == "crate-"+crate && labels[oam.LabelAppNamespace] == types.DefaultKubeVelaNS {
 		return true
 	}
 	if labels != nil {

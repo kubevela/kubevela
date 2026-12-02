@@ -51,9 +51,10 @@ func ownedCrateApp(name string, annotations map[string]string) *v1beta1.Applicat
 }
 
 // crateComponentDef is a crate-backed ComponentDefinition as the render
-// service stamps it, with extra labels.
+// service stamps it and its crate Application applies it, with extra labels.
 func crateComponentDef(crate, apiVersion, name, namespace string, labels, annotations map[string]string) *v1beta1.ComponentDefinition {
 	l := naming.IdentityLabels(crate, apiVersion, name)
+	l[oam.LabelAppName], l[oam.LabelAppNamespace] = "crate-"+crate, velatypes.DefaultKubeVelaNS
 	for k, v := range labels {
 		l[k] = v
 	}

@@ -68,7 +68,18 @@ func crateDef(crate, apiVersion, name, namespace string, labels, annotations map
 // hub holds crate s3 1.2.0 from registry catalog, installed by addon aws and
 // placed on clusters labelled env=prod: v1 kept deprecated, v2 installed from
 // module kit-defs, v3 switched off, v4 recorded as installing with nothing
-// yet. Crate rds was applied without an owned Application.
+// yet. Crate rds was applied without an owned Application. Two definitions
+// claim s3 that its Application did not apply in a line it records.
+// appliedByCrate are labels with those the crate Application of crate puts
+// on what it applies.
+func appliedByCrate(crate string, labels map[string]string) map[string]string {
+	out := map[string]string{oam.LabelAppName: OwnedApplicationName(crate), oam.LabelAppNamespace: velatypes.DefaultKubeVelaNS}
+	for k, v := range labels {
+		out[k] = v
+	}
+	return out
+}
+
 func hub() client.Client {
 	runtimePolicy := v1beta1.AppPolicy{Name: "crate-runtime", Type: v1alpha1.TopologyPolicyType,
 		Properties: &runtime.RawExtension{Raw: []byte(`{"clusterLabelSelector":{"env":"prod"}}`)}}
@@ -80,9 +91,12 @@ func hub() client.Client {
 			velatypes.AnnoCrateOrigin:      `{"name":"s3","version":"1.2.0","registry":"catalog","range":"~1.2.0","revision":"1.2.0@sha256:aa"}`,
 		}, runtimePolicy),
 		crateDef("s3", "v1", "bucket", velatypes.DefaultKubeVelaNS,
-			map[string]string{oam.LabelDefinitionDeprecated: "true"}, map[string]string{oam.AnnotationDefinitionDeprecatedBy: "aws@2.0.0"}),
-		crateDef("s3", "v2", "policy", velatypes.DefaultKubeVelaNS, nil, nil),
-		crateDef("s3", "v2", "bucket", velatypes.DefaultKubeVelaNS, nil, nil),
+			appliedByCrate("s3", map[string]string{oam.LabelDefinitionDeprecated: "true"}), map[string]string{oam.AnnotationDefinitionDeprecatedBy: "aws@2.0.0"}),
+		crateDef("s3", "v2", "policy", velatypes.DefaultKubeVelaNS, appliedByCrate("s3", nil), nil),
+		crateDef("s3", "v2", "bucket", velatypes.DefaultKubeVelaNS, appliedByCrate("s3", nil), nil),
+		// stamped s3 but applied by someone else, or in a line s3 never recorded
+		crateDef("s3", "v2", "forged", "team-a", nil, nil),
+		crateDef("s3", "v9", "stray", velatypes.DefaultKubeVelaNS, appliedByCrate("s3", nil), nil),
 		crateDef("rds", "v1", "db", "team-a", map[string]string{oam.LabelDefinitionRetired: "true"}, nil),
 	}
 	return fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(objs...).Build()
