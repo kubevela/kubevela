@@ -23,6 +23,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"sort"
+	"time"
 
 	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	"github.com/kubevela/pkg/util/singleton"
@@ -207,6 +210,20 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 			return existingRelease.Manifest, existingRelease.Info.Notes, existingRelease.Version, nil
 		}
 
+		// A failed revision with the same inputs fails the same way when retried
+		// right away, and every attempt is another failed revision, so wait,
+		// longer after each failure. A change to the inputs retries at once.
+		if !needsAdoption {
+			history, err := actionConfig.Releases.History(releaseName)
+			if err != nil {
+				history = []*release.Release{existingRelease}
+			}
+			if wait, ok := failedUpgradeRetryWait(history, existingRelease, fingerprint, postRenderHash, time.Now()); ok {
+				return "", "", 0, fmt.Errorf("helm release %s failed with the same chart, values and post-render, retrying in %s: %s",
+					releaseName, wait.Round(time.Second), existingRelease.Info.Description)
+			}
+		}
+
 		// Release exists — check if it is already deployed with the same fingerprint
 		if !needsAdoption && existingRelease.Info != nil && existingRelease.Info.Status == release.StatusDeployed {
 			clusterFingerprint := computeReleaseFingerprint(existingRelease.Chart, existingRelease.Config)
@@ -310,4 +327,45 @@ func hubAppExists(ctx context.Context, namespace, name string) (bool, error) {
 	default:
 		return false, err
 	}
+}
+
+// Backoff for retrying a release whose latest revision failed with the inputs
+// it is asked for again: failedUpgradeRetryBase after the first failure,
+// doubling after each one, up to failedUpgradeRetryMax.
+const (
+	failedUpgradeRetryBase = 15 * time.Second
+	failedUpgradeRetryMax  = 5 * time.Minute
+)
+
+// failedUpgradeRetryWait reports how much longer to wait before retrying rel,
+// or false when it may be retried now: it did not fail, its inputs differ from
+// the requested ones, or the backoff has passed.
+func failedUpgradeRetryWait(history []*release.Release, rel *release.Release, fingerprint, postRenderHash string, now time.Time) (time.Duration, bool) {
+	sameFailure := func(r *release.Release) bool {
+		return r != nil && r.Info != nil && r.Info.Status == release.StatusFailed &&
+			computeReleaseFingerprint(r.Chart, r.Config) == fingerprint &&
+			r.Labels[postRenderHashLabel] == postRenderHash
+	}
+	if !sameFailure(rel) {
+		return 0, false
+	}
+	sort.Slice(history, func(i, j int) bool { return history[i].Version > history[j].Version })
+	failures := 0
+	for _, r := range history {
+		if !sameFailure(r) {
+			break
+		}
+		failures++
+	}
+	wait := failedUpgradeRetryMax
+	if failures > 0 && failures < 16 {
+		if w := failedUpgradeRetryBase << (failures - 1); w < wait {
+			wait = w
+		}
+	}
+	remaining := wait - now.Sub(rel.Info.LastDeployed.Time)
+	if remaining <= 0 {
+		return 0, false
+	}
+	return remaining, true
 }

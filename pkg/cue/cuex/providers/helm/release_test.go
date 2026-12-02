@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"time"
 
 	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 
@@ -564,6 +565,78 @@ var _ = Describe("release", func() {
 				Expect(err).ShouldNot(HaveOccurred())
 				Expect(v3).To(Equal(2))
 			})
+		})
+	})
+
+	Describe("installOrUpgradeChart after a failed upgrade", func() {
+		const (
+			relName = "rel"
+			relNS   = "ns"
+		)
+		velaCtx := &ContextParams{AppName: "app", AppNamespace: relNS, Name: "comp"}
+		ch := minimalChart("c", "1.0.0")
+		bad := map[string]interface{}{"replicas": 99}
+
+		// failingUpgrade installs a release, then makes every update fail and
+		// attempts one upgrade with bad values, leaving revision 2 failed.
+		failingUpgrade := func() (*action.Configuration, *Provider) {
+			cfg := fakeActionConfig()
+			p := installProviderWithFake(cfg)
+			_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, map[string]interface{}{}, nil, velaCtx)
+			Expect(err).ShouldNot(HaveOccurred())
+			cfg.KubeClient = &kubefake.FailingKubeClient{
+				PrintingKubeClient: kubefake.PrintingKubeClient{Out: io.Discard},
+				UpdateError:        errors.New("the API server rejected it"),
+			}
+			_, _, _, err = p.installOrUpgradeChart(context.Background(), ch, relName, relNS, bad, nil, velaCtx)
+			Expect(err).Should(HaveOccurred())
+			last, err := cfg.Releases.Last(relName)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(last.Version).To(Equal(2))
+			Expect(last.Info.Status).To(Equal(release.StatusFailed))
+			return cfg, p
+		}
+		ageLast := func(cfg *action.Configuration, by time.Duration) {
+			last, err := cfg.Releases.Last(relName)
+			Expect(err).ShouldNot(HaveOccurred())
+			last.Info.LastDeployed = last.Info.LastDeployed.Add(-by)
+			Expect(cfg.Releases.Update(last)).To(Succeed())
+		}
+		lastVersion := func(cfg *action.Configuration) int {
+			last, err := cfg.Releases.Last(relName)
+			Expect(err).ShouldNot(HaveOccurred())
+			return last.Version
+		}
+
+		It("does not retry the same inputs right away, and says why", func() {
+			cfg, p := failingUpgrade()
+			for i := 0; i < 3; i++ {
+				_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, bad, nil, velaCtx)
+				Expect(err).To(MatchError(And(ContainSubstring("the API server rejected it"), ContainSubstring("retrying in"))))
+			}
+			Expect(lastVersion(cfg)).To(Equal(2), "no new failed revision per reconcile")
+		})
+
+		It("retries once the backoff has passed, and backs off longer after each failure", func() {
+			cfg, p := failingUpgrade()
+			ageLast(cfg, failedUpgradeRetryBase+time.Second)
+			_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, bad, nil, velaCtx)
+			Expect(err).To(MatchError(ContainSubstring("the API server rejected it")))
+			Expect(lastVersion(cfg)).To(Equal(3), "retried")
+
+			By("The second failure doubles the wait")
+			ageLast(cfg, failedUpgradeRetryBase+time.Second)
+			_, _, _, err = p.installOrUpgradeChart(context.Background(), ch, relName, relNS, bad, nil, velaCtx)
+			Expect(err).To(MatchError(ContainSubstring("retrying in")))
+			Expect(lastVersion(cfg)).To(Equal(3))
+		})
+
+		It("retries right away when the inputs change", func() {
+			cfg, p := failingUpgrade()
+			cfg.KubeClient = &kubefake.PrintingKubeClient{Out: io.Discard}
+			_, _, v, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, map[string]interface{}{"replicas": 2}, nil, velaCtx)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(v).To(Equal(3))
 		})
 	})
 
