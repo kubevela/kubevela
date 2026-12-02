@@ -207,6 +207,18 @@ var _ = Describe("kstatus in a health policy", func() {
 			Expect(res.Healthy).To(BeTrue())
 		})
 
+		It("refuses a Ready condition that is not True, strict or not, though the generation has caught up", func() {
+			for _, ready := range []string{"False", "Unknown"} {
+				status := readyCond(ready, "credentials rejected")
+				status["observedGeneration"] = int64(1)
+				for _, policy := range []string{"kstatus: enabled: true", "kstatus: {enabled: true, strict: true}"} {
+					res := statusOf(objectsContext(bucket("photos", status), nil), &StatusRequest{Health: policy})
+					Expect(res.Healthy).To(BeFalse(), ready+" "+policy)
+					Expect(res.Message).To(Equal("output (Bucket/photos): credentials rejected"), ready+" "+policy)
+				}
+			}
+		})
+
 		It("waits for Established=True on a kind that carries it, strict or not", func() {
 			xrd := func(established string) map[string]interface{} {
 				return map[string]interface{}{
