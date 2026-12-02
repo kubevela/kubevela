@@ -11,6 +11,7 @@ spec:
   appliesToWorkloads:
     - deployments.apps
     - statefulsets.apps
+    - daemonsets.apps
   podDisruptive: false
   #{{ include "definitionRestrictions" (dict "name" "gateway" "kind" "TraitDefinition" "root" $) }}
   schematic:

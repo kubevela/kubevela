@@ -143,3 +143,22 @@ _web: {
 		] @contains()
 	}}]
 }
+
+"exposes a DaemonSet through a Service and an Ingress": test.#TraitRender & {
+	definition: "gateway"
+	context: {name: "agent", appName: "shop"}
+	workload: {apiVersion: "apps/v1", kind: "DaemonSet", metadata: name: "agent"}
+	parameter: {domain: "agent.example.com", http: {"/": 9100}}
+	expect: outputs: {
+		service: spec: {
+			selector: "app.oam.dev/component": "agent"
+			ports: [{name: "port-9100", port: 9100, targetPort: 9100}] @contains()
+		}
+		ingress: spec: rules: [{
+			host: "agent.example.com"
+			http: {
+				paths: [{path: "/", backend: service: {name: "agent", port: number: 9100}}] @contains()
+			}
+		}]
+	}
+}
