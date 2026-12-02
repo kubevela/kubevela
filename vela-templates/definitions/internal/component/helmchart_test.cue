@@ -169,6 +169,24 @@ _chart: {
 	}}]
 }
 
+// The provider runs the kustomize post-render, so the definition only passes it through.
+"a kustomize post-render passes through to the provider": test.#ComponentRender & _chart & {
+	parameter: options: postRender: kustomize: {
+		patches: [{target: {kind: "StatefulSet", name: "redis"}, patch: "- op: add\n  path: /metadata/labels/team\n  value: platform\n"}]
+		patchesStrategicMerge: [{apiVersion: "v1", kind: "Service", metadata: {name: "redis", labels: team: "platform"}}]
+		patchesJson6902: [{target: {version: "v1", kind: "Service", name: "redis"}, patch: "- op: add\n  path: /metadata/labels/tier\n  value: cache\n"}]
+		images: [{name: "redis", newTag: "7.2"}]
+		replicas: [{name: "redis", count: 3}]
+	}
+	expect: calls: "vela/helm": "#Render": [{$params: options: postRender: kustomize: {
+		patches: [{target: {kind: "StatefulSet", name: "redis"}, patch: "- op: add\n  path: /metadata/labels/team\n  value: platform\n"}]
+		patchesStrategicMerge: [{apiVersion: "v1", kind: "Service", metadata: {name: "redis", labels: team: "platform"}}]
+		patchesJson6902: [{target: {version: "v1", kind: "Service", name: "redis"}, patch: "- op: add\n  path: /metadata/labels/tier\n  value: cache\n"}]
+		images: [{name: "redis", newTag: "7.2"}]
+		replicas: [{name: "redis", count: 3}]
+	}}]
+}
+
 // Credentials and values sources are read from the Application's namespace, wherever the release
 // is installed.
 "chart credentials, a release namespace and values sources pass through": test.#ComponentRender & _chart & {
