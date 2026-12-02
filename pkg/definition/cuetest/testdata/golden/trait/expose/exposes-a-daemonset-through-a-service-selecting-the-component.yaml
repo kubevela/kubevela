@@ -1,0 +1,46 @@
+calls: {}
+output:
+  apiVersion: apps/v1
+  kind: DaemonSet
+  metadata:
+    annotations: {}
+    labels:
+      app.oam.dev/appRevision: shop-v1
+      app.oam.dev/component: agent
+      app.oam.dev/name: shop
+      app.oam.dev/namespace: default
+      app.oam.dev/resourceType: WORKLOAD
+      workload.oam.dev/type: cuetest-workload
+    name: agent
+    namespace: default
+  spec:
+    template:
+      spec:
+        containers:
+        - image: agent:1.0
+          name: agent
+outputs:
+  service:
+    apiVersion: v1
+    kind: Service
+    metadata:
+      annotations: {}
+      labels:
+        app.oam.dev/appRevision: shop-v1
+        app.oam.dev/component: agent
+        app.oam.dev/name: shop
+        app.oam.dev/namespace: default
+        app.oam.dev/resourceType: TRAIT
+        trait.oam.dev/resource: service
+        trait.oam.dev/type: expose
+      name: agent
+      namespace: default
+    spec:
+      ports:
+      - name: port-9100
+        port: 9100
+        protocol: TCP
+        targetPort: 9100
+      selector:
+        app.oam.dev/component: agent
+      type: ClusterIP
