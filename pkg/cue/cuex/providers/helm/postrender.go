@@ -215,6 +215,11 @@ func applicationOwnerLabels(velaCtx *ContextParams) map[string]string {
 // Helm release Secret.
 const postRenderHashLabel = "app.oam.dev/postRenderHash"
 
+// postRenderFingerprintUnavailable stands in for a digest that could not be
+// computed. It must never be "", which means "no post-rendering configured", and
+// it has to be a valid label value just like a real digest.
+const postRenderFingerprintUnavailable = "unfingerprintable"
+
 // helmLabelDelete is Helm's sentinel for removing a release label on upgrade.
 // action.Upgrade merges the supplied labels over the previous release's, so an
 // omitted key is carried forward rather than dropped; only this value deletes.
@@ -315,6 +320,10 @@ func patchLabel(label ast.Label) bool {
 //
 // Returns "" when post-rendering is a no-op, so releases that use none keep
 // matching the absent label on releases installed before this existed.
+//
+// Every non-empty return lands in postRenderHashLabel, so it has to satisfy
+// validation.IsValidLabelValue: at most 63 characters, alphanumeric at both
+// ends. Anything wider and the API server rejects the release Secret outright.
 func postRenderFingerprint(postRender *PostRenderParams) string {
 	effective := effectivePostRender(postRender)
 	if effective == nil {
@@ -326,10 +335,15 @@ func postRenderFingerprint(postRender *PostRenderParams) string {
 		// a sentinel rather than "" so it never compares equal to "unset" and
 		// the upgrade goes ahead instead of being wrongly skipped.
 		klog.Warningf("Helm provider: failed to fingerprint post-render config, forcing upgrade: %v", err)
-		return "unfingerprintable"
+		return postRenderFingerprintUnavailable
 	}
 	h := sha256.Sum256(data)
-	return hex.EncodeToString(h[:])
+	// Truncated to 8 bytes because the digest is stored as a label value, and
+	// those cap at 63 characters: the full hex digest is 64, so the release
+	// Secret was rejected on every install that used post-rendering. 64 bits is
+	// ample for spotting a configuration change, and 16 hex characters is the
+	// width oam.dev/render-hash already uses.
+	return hex.EncodeToString(h[:8])
 }
 
 // helmPostRenderer is satisfied by any post-renderer in this package. It matches

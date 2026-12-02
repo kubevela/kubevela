@@ -21,10 +21,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
 	kyaml "k8s.io/apimachinery/pkg/util/yaml"
 )
 
@@ -462,6 +464,32 @@ var _ = Describe("postRenderFingerprint", func() {
 	It("should change when post-rendering is added to an existing release", func() {
 		Expect(postRenderFingerprint(&PostRenderParams{CUE: &CUEParams{Template: `patch: {}`}})).
 			ToNot(Equal(postRenderFingerprint(nil)))
+	})
+
+	It("should produce a value Kubernetes accepts as a label", func() {
+		// The digest is stamped on the release Secret as postRenderHashLabel, so
+		// a value the API server rejects fails the install outright. Nothing
+		// else in this suite catches that: Helm's in-memory storage driver does
+		// not validate labels, which is how a full sha256 hex digest, 64
+		// characters against a cap of 63, passed every test here and still
+		// broke every install on a real cluster.
+		for _, tmpl := range []string{
+			`patch: metadata: labels: a: "1"`,
+			"if context.resource.kind == \"Deployment\" {\n\tpatch: spec: replicas: 3\n}",
+			`this is not cue {{{`,
+			// A long template, to show the width comes from the digest and not
+			// from the configuration being digested.
+			strings.Repeat("// a long template\n", 500) + `patch: {}`,
+		} {
+			fp := postRenderFingerprint(&PostRenderParams{CUE: &CUEParams{Template: tmpl}})
+			Expect(fp).ToNot(BeEmpty(), "template %q", tmpl)
+			Expect(validation.IsValidLabelValue(fp)).To(BeEmpty(), "template %q", tmpl)
+		}
+		// The fallback digest and the removal sentinel reach the same label.
+		Expect(validation.IsValidLabelValue(postRenderFingerprintUnavailable)).To(BeEmpty())
+		Expect(validation.IsValidLabelValue(helmLabelDelete)).To(BeEmpty())
+		// And the key itself has to be acceptable.
+		Expect(validation.IsQualifiedName(postRenderHashLabel)).To(BeEmpty())
 	})
 })
 
