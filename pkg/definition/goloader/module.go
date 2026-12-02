@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
@@ -699,9 +700,12 @@ func discoverAndLoadDefinitionsFallback(ctx context.Context, modulePath string, 
 	return allResults, nil
 }
 
-// ListModuleDefinitions returns information about definitions in a module without loading them
+// ListModuleDefinitions lists the definitions a module declares by reading its Go source. It
+// compiles and runs nothing of the module, so it is safe on a module that is not yet trusted:
+// a remote module is downloaded, never built. Each definition's FilePath is relative to the
+// module root. Its name is the one the source declares (DeclaredName) when that is a literal,
+// else the one derived from the function name.
 func ListModuleDefinitions(ctx context.Context, moduleRef string, opts ModuleLoadOptions) ([]DefinitionInfo, error) {
-	// Determine path
 	var modulePath string
 	if isLocalPath(moduleRef) {
 		absPath, err := filepath.Abs(moduleRef)
@@ -721,34 +725,48 @@ func ListModuleDefinitions(ctx context.Context, moduleRef string, opts ModuleLoa
 		}
 	}
 
-	// Find all definition files
 	var allDefs []DefinitionInfo
-
-	conventionalDirs := []string{"components", "traits", "policies", "workflows", "."}
-	for _, dir := range conventionalDirs {
-		dirPath := filepath.Join(modulePath, dir)
-		if _, err := os.Stat(dirPath); os.IsNotExist(err) {
-			continue
-		}
-
-		files, err := DiscoverDefinitions(dirPath)
+	err := filepath.WalkDir(modulePath, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			continue
+			return err
 		}
-
-		for _, file := range files {
-			if strings.HasSuffix(file, "_test.go") {
+		name := d.Name()
+		if d.IsDir() {
+			// what the go tool itself leaves out of a module's packages
+			if path != modulePath && (name == "vendor" || name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		if isDef, err := IsGoDefinitionFile(path); err != nil || !isDef {
+			return err
+		}
+		defs, err := AnalyzeGoFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(modulePath, path)
+		if err != nil {
+			return err
+		}
+		for _, def := range defs {
+			if len(opts.Types) > 0 && !slices.Contains(opts.Types, def.Type) {
 				continue
 			}
-
-			defs, err := AnalyzeGoFile(file)
-			if err != nil {
-				continue
+			def.FilePath = rel
+			if def.DeclaredName != "" {
+				def.Name = def.DeclaredName
 			}
-			allDefs = append(allDefs, defs...)
+			allDefs = append(allDefs, def)
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to read module %s: %w", moduleRef, err)
 	}
-
 	return allDefs, nil
 }
 

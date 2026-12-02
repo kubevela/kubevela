@@ -758,6 +758,10 @@ func NewDefinitionListModuleCommand(c common.Args, streams util.IOStreams) *cobr
 		Short: "List all definitions in a Go module.",
 		Long: `List all definitions in a Go module without applying them.
 
+The list is read from the module's Go source: nothing in the module is
+compiled or run, so it is safe on a module you do not trust yet. A name
+the source computes at run time is shown as derived from its function name.
+
 Supports both local paths and remote Go modules:
   - Local path: ./my-definitions, /path/to/definitions
   - Go module: github.com/myorg/definitions@v1.0.0`,
@@ -814,48 +818,38 @@ type listModuleOptions struct {
 	types   []string
 }
 
-// listModule lists all definitions in a module
+// listModule lists the definitions a module declares, read from its Go source. Listing is what
+// one does to a module before trusting it, so nothing of the module is compiled or run.
 func listModule(ctx context.Context, streams util.IOStreams, moduleRef string, opts listModuleOptions) error {
-	// Load module options
 	loadOpts := goloader.DefaultModuleLoadOptions()
 	loadOpts.Version = opts.version
 	if len(opts.types) > 0 {
 		loadOpts.Types = opts.types
 	}
 
-	streams.Infof("Loading module from %s...\n", moduleRef)
-
-	// Load the module
-	module, err := goloader.LoadModule(ctx, moduleRef, loadOpts)
+	defs, err := goloader.ListModuleDefinitions(ctx, moduleRef, loadOpts)
 	if err != nil {
-		return errors.Wrapf(err, "failed to load module from %s", moduleRef)
+		return errors.Wrapf(err, "failed to list module %s", moduleRef)
 	}
 
-	// Print module info
-	streams.Infof("\n%s\n", module.Summary())
+	streams.Infof("Module: %s\n", moduleRef)
+	if opts.version != "" {
+		streams.Infof("Version: %s\n", opts.version)
+	}
+	streams.Infof("Read from source; the module's code was not run. `vela def validate-module` compiles the definitions.\n\n")
 
-	// Print definitions in table format
-	if len(module.Definitions) > 0 {
-		streams.Infof("Definitions:\n")
-		w := tabwriter.NewWriter(streams.Out, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "NAME\tTYPE\tFILE\tSTATUS")
-		for _, def := range module.Definitions {
-			status := "OK"
-			if def.Error != nil {
-				status = fmt.Sprintf("Error: %v", def.Error)
-			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",
-				def.Definition.Name,
-				def.Definition.Type,
-				def.Definition.FilePath,
-				status)
-		}
-		if err := w.Flush(); err != nil {
-			return err
-		}
+	if len(defs) == 0 {
+		streams.Infof("No definitions found.\n")
+		return nil
 	}
 
-	return nil
+	streams.Infof("Definitions:\n")
+	w := tabwriter.NewWriter(streams.Out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "NAME\tTYPE\tFILE")
+	for _, def := range defs {
+		fmt.Fprintf(w, "%s\t%s\t%s\n", def.Name, def.Type, def.FilePath)
+	}
+	return w.Flush()
 }
 
 // NewDefinitionValidateModuleCommand creates the `vela def validate-module` command

@@ -30,6 +30,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -52,6 +53,9 @@ type DefinitionInfo struct {
 	FilePath string
 	// PackageName is the Go package name
 	PackageName string
+	// DeclaredName is the name the function passes to defkit.NewComponent and its siblings,
+	// when that is a string literal: the definition's name, read without running the function.
+	DeclaredName string
 	// Placement contains the definition-level placement constraints (if any)
 	Placement *DefinitionPlacement
 }
@@ -466,10 +470,45 @@ func AnalyzeGoFile(filePath string) ([]DefinitionInfo, error) {
 			FunctionName: fn.Name.Name,
 			FilePath:     filePath,
 			PackageName:  packageName,
+			DeclaredName: declaredName(fn),
 		})
 	}
 
 	return definitions, nil
+}
+
+// definitionConstructors are the defkit functions that name a definition.
+var definitionConstructors = map[string]bool{
+	"NewComponent": true, "NewTrait": true, "NewPolicy": true, "NewWorkflowStep": true,
+}
+
+// declaredName is the string literal a function passes to a defkit constructor, "" when it
+// passes none or something else.
+func declaredName(fn *ast.FuncDecl) string {
+	if fn.Body == nil {
+		return ""
+	}
+	name := ""
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || name != "" || len(call.Args) == 0 {
+			return name == ""
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || !definitionConstructors[sel.Sel.Name] {
+			return true
+		}
+		if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "defkit" {
+			return true
+		}
+		if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			if unquoted, err := strconv.Unquote(lit.Value); err == nil {
+				name = unquoted
+			}
+		}
+		return name == ""
+	})
+	return name
 }
 
 // getDefinitionType extracts the definition type from a return type AST
