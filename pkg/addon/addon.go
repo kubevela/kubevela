@@ -1539,6 +1539,16 @@ func (h *Installer) createOrUpdate(app *v1beta1.Application) (bool, error) {
 	}
 	existApp.Spec = app.Spec
 	existApp.Labels = app.Labels
+	// The installed version is the controller's record of the last workflow
+	// that succeeded; only the next success replaces it.
+	if v, ok := existApp.Annotations[oam.AnnotationAddonInstalledVersion]; ok {
+		if app.Annotations == nil {
+			app.Annotations = map[string]string{}
+		}
+		if _, set := app.Annotations[oam.AnnotationAddonInstalledVersion]; !set {
+			app.Annotations[oam.AnnotationAddonInstalledVersion] = v
+		}
+	}
 	existApp.Annotations = app.Annotations
 	err = h.cli.Update(h.ctx, &existApp)
 	if err != nil {

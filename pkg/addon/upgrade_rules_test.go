@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
@@ -291,4 +292,21 @@ upgrades: breaking: [{name: "v2", from: "<2.0.0", to: ">=2.0.0", message: "2.0 d
 It leaves out definitions these Applications use:
   ComponentDefinition old-bucket: used by team-a/shop
 Acknowledge it to go ahead: --acknowledge v2`, err.Error())
+}
+
+// The installed version is the controller's record of the last success, so
+// updating the addon Application keeps it until a new success replaces it.
+func TestCreateOrUpdateKeepsTheInstalledVersion(t *testing.T) {
+	installed := installedAddon(map[string]string{oam.AnnotationAddonInstalledVersion: "2.0.0"}, nil)
+	cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithObjects(installed).Build()
+	h := &Installer{ctx: context.Background(), cli: cli}
+
+	next := installedAddon(map[string]string{AnnotationAddonPlan: `{"addon":"crossplane","upgradeVersion":"2.1.0"}`}, nil)
+	_, err := h.createOrUpdate(next)
+	require.NoError(t, err)
+
+	got := &v1beta1.Application{}
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(installed), got))
+	assert.Equal(t, "2.0.0", got.Annotations[oam.AnnotationAddonInstalledVersion])
+	assert.NotEmpty(t, got.Annotations[AnnotationAddonPlan])
 }
