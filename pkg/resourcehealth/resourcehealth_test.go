@@ -83,6 +83,16 @@ func TestKStatus(t *testing.T) {
 		}),
 		code:   types.HealthStatusUnHealthy,
 		reason: "Failed",
+	}, {
+		name: "a custom kind whose Established is False is progressing, as a component reads it",
+		obj: object("apiextensions.crossplane.io/v1", "CompositeResourceDefinition", 1, map[string]interface{}{
+			"observedGeneration": int64(1),
+			"conditions": []interface{}{map[string]interface{}{
+				"type": "Established", "status": "False", "message": "names not accepted",
+			}},
+		}),
+		code:   types.HealthStatusProgressing,
+		reason: "InProgress",
 	}}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

@@ -30,6 +30,8 @@ import (
 	"github.com/kubevela/workflow/pkg/cue/model/value"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	kstatus "sigs.k8s.io/cli-utils/pkg/kstatus/status"
+
+	"github.com/oam-dev/kubevela/pkg/resourcehealth"
 )
 
 const (
@@ -226,39 +228,14 @@ func (p *KStatusPolicy) excludes(output string, obj map[string]interface{}) bool
 // object kstatus cannot read is Unknown, with the error as the message.
 func readKStatus(obj map[string]interface{}, strict bool) KStatusResult {
 	u := &unstructured.Unstructured{Object: obj}
-	res, err := kstatus.Compute(u)
+	res, err := resourcehealth.Compute(u)
 	if err != nil {
 		return KStatusResult{Status: string(kstatus.UnknownStatus), Message: err.Error()}
-	}
-	if res.Status == kstatus.CurrentStatus {
-		if status, message, ok := establishedCondition(u); ok && status != "True" {
-			msg := "Established is " + status
-			if message != "" {
-				msg += ": " + message
-			}
-			return KStatusResult{Status: string(kstatus.InProgressStatus), Message: msg}
-		}
 	}
 	if strict && res.Status == kstatus.CurrentStatus && kstatus.GetLegacyConditionsFn(u) == nil && !readinessEvidence(u) {
 		return KStatusResult{Status: string(kstatus.InProgressStatus), Message: noReadinessSignal}
 	}
 	return KStatusResult{Status: string(res.Status), Message: res.Message}
-}
-
-// establishedCondition is the object's Established condition, if it has one.
-// An object carrying it, such as a Crossplane CompositeResourceDefinition, is
-// not ready until it is True, the signal kstatus already reads for a CRD.
-func establishedCondition(u *unstructured.Unstructured) (status, message string, ok bool) {
-	conds, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
-	for _, c := range conds {
-		m, isMap := c.(map[string]interface{})
-		if isMap && m["type"] == "Established" {
-			status, _ = m["status"].(string)
-			message, _ = m["message"].(string)
-			return status, message, true
-		}
-	}
-	return "", "", false
 }
 
 // readinessEvidence reports whether a kind kstatus has no rules for says it is
