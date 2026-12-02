@@ -1,0 +1,66 @@
+calls: {}
+output:
+  apiVersion: apps/v1
+  kind: DaemonSet
+  metadata:
+    annotations: {}
+    labels:
+      app.oam.dev/appRevision: shop-v1
+      app.oam.dev/component: agent
+      app.oam.dev/name: shop
+      app.oam.dev/namespace: default
+      app.oam.dev/resourceType: WORKLOAD
+      workload.oam.dev/type: cuetest-workload
+    name: agent
+    namespace: default
+outputs:
+  ingress:
+    apiVersion: networking.k8s.io/v1
+    kind: Ingress
+    metadata:
+      annotations:
+        kubernetes.io/ingress.class: nginx
+      labels:
+        app.oam.dev/appRevision: shop-v1
+        app.oam.dev/component: agent
+        app.oam.dev/name: shop
+        app.oam.dev/namespace: default
+        app.oam.dev/resourceType: TRAIT
+        trait.oam.dev/resource: ingress
+        trait.oam.dev/type: gateway
+      name: agent
+      namespace: default
+    spec:
+      rules:
+      - host: agent.example.com
+        http:
+          paths:
+          - backend:
+              service:
+                name: agent
+                port:
+                  number: 9100
+            path: /
+            pathType: ImplementationSpecific
+  service:
+    apiVersion: v1
+    kind: Service
+    metadata:
+      annotations: {}
+      labels:
+        app.oam.dev/appRevision: shop-v1
+        app.oam.dev/component: agent
+        app.oam.dev/name: shop
+        app.oam.dev/namespace: default
+        app.oam.dev/resourceType: TRAIT
+        trait.oam.dev/resource: service
+        trait.oam.dev/type: gateway
+      name: agent
+      namespace: default
+    spec:
+      ports:
+      - name: port-9100
+        port: 9100
+        targetPort: 9100
+      selector:
+        app.oam.dev/component: agent
