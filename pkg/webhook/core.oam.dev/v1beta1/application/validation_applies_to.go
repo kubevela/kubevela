@@ -201,7 +201,7 @@ func chainFailure(typ string, err error) error {
 // doesn't exist; a read error is returned. A type that doesn't resolve is
 // skipped, since ValidateAbstractTypes already refuses it in the same phase.
 func (h *ValidatingHandler) readDefinition(ctx context.Context, app *v1beta1.Application, typ string, capType types.CapType, def client.Object) (bool, error) {
-	resolved, err := appfile.ResolveModuleType(ctx, h.Client, typ, capType)
+	resolved, err := appfile.ResolveCrateType(ctx, h.Client, typ, capType)
 	if err != nil {
 		klog.V(4).InfoS("Skipping appliesToWorkloads validation for a type that does not resolve", "type", typ, "err", err)
 		return false, nil
