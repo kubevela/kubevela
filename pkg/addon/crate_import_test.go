@@ -319,3 +319,16 @@ func TestRenderCrateComponentsRefusesPlannedMembersOfImport(t *testing.T) {
 	assert.Contains(t, err.Error(), "aws-s3/v1/bucket")
 	assert.Contains(t, err.Error(), "imported")
 }
+
+func TestParseCrateImportsRefusesUnknownFields(t *testing.T) {
+	for field, src := range map[string]string{
+		"runtimeCluster": `imports: [{crate: "aws-s3", runtimeCluster: {clusters: ["prod"]}}]`,
+		"cluster":        `imports: [{crate: "aws-s3", runtimeClusters: {cluster: ["prod"]}}]`,
+		"verison":        `imports: [{crate: "aws-s3", modules: v1: {name: "m", verison: "1.0.0"}}]`,
+	} {
+		_, err := parseCrateImports(src)
+		require.Error(t, err, field)
+		assert.Contains(t, err.Error(), `unknown field "`+field+`"`, field)
+		assert.Contains(t, err.Error(), "crates/_imports.cue", field)
+	}
+}

@@ -17,6 +17,7 @@ limitations under the License.
 package addon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 
+	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/cuecontext"
 	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -199,6 +201,27 @@ func legacyImport(imp *rawCrateImport) error {
 	return nil
 }
 
+// refuseUnknownImportFields refuses a field no imports[] entry has, at any
+// depth, naming it: a misspelt field would otherwise be dropped, and with it
+// what it decides, such as where the crate runs.
+func refuseUnknownImportFields(val cue.Value) error {
+	imports := val.LookupPath(cue.ParsePath("imports"))
+	if !imports.Exists() {
+		return nil
+	}
+	data, err := imports.MarshalJSON()
+	if err != nil {
+		return fmt.Errorf("decode crates/_imports.cue: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var entries []rawCrateImport
+	if err := dec.Decode(&entries); err != nil {
+		return fmt.Errorf("crates/_imports.cue: %s", strings.TrimPrefix(err.Error(), "json: "))
+	}
+	return nil
+}
+
 // parseCrateImports parses a crates/_imports.cue file's contents into its
 // CrateImport entries. _imports.cue is evaluated as literal CUE data only, with
 // no context.* or parameter.* expressions.
@@ -213,6 +236,9 @@ func parseCrateImports(data string) ([]CrateImport, error) {
 	var raw rawCrateImports
 	if err := val.Decode(&raw); err != nil {
 		return nil, fmt.Errorf("decode crates/_imports.cue: %w", err)
+	}
+	if err := refuseUnknownImportFields(val); err != nil {
+		return nil, err
 	}
 
 	imports := make([]CrateImport, 0, len(raw.Imports))
