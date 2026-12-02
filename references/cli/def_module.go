@@ -17,6 +17,7 @@ limitations under the License.
 package cli
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"os"
@@ -91,6 +92,10 @@ func NewDefinitionApplyModuleCommand(c common.Args, streams util.IOStreams) *cob
 		Use:   "apply-module",
 		Short: "Apply all definitions from a Go module.",
 		Long: `Apply all definitions from a Go module to kubernetes cluster.
+
+This builds and runs the module's Go code on this machine, as you. For a
+module downloaded from elsewhere the command asks first; pass --yes to
+answer in advance, as a script or CI job must.
 
 Supports both local paths and remote Go modules:
   - Local path: ./my-definitions, /path/to/definitions
@@ -307,6 +312,9 @@ func applyModule(ctx context.Context, c common.Args, streams util.IOStreams, mod
 		loadOpts.NamePrefix = opts.prefix
 	}
 
+	if err := confirmModuleCodeRuns(streams, moduleRef, opts.version); err != nil {
+		return err
+	}
 	streams.Infof("Loading module from %s...\n", moduleRef)
 
 	// Load the module (with timing)
@@ -812,6 +820,35 @@ Supports both local paths and remote Go modules:
 	return cmd
 }
 
+// confirmModuleCodeRuns is called before a command loads a module, which builds and runs the
+// module's Go code as the caller. It says so, naming the module. For a module downloaded from
+// elsewhere it also asks first: the answer is the prompt's, or --yes; with neither (a script, a
+// CI job) the command stops before anything is run.
+func confirmModuleCodeRuns(streams util.IOStreams, moduleRef, version string) error {
+	shown := moduleRef
+	if version != "" {
+		shown += " (version " + version + ")"
+	}
+	if goloader.IsLocalModule(moduleRef) {
+		streams.Infof("Running the Go code of module %s to generate its definitions.\n", shown)
+		return nil
+	}
+	streams.Infof("Module %s will be downloaded and its Go code, and that of the modules it depends on, run on this machine with your access: your files, environment and kubeconfig.\n", shown)
+	streams.Infof("`vela def list-module` shows what a module declares without running it.\n")
+	if assumeYes {
+		return nil
+	}
+	// Not UserInput.AskBool: it exits the process when there is nothing to read, and with
+	// nobody to ask the answer here is no.
+	streams.Infof("Run this module's code? (y/n) ")
+	line, _ := bufio.NewReader(streams.In).ReadString('\n')
+	streams.Infof("\n")
+	if answer := strings.ToLower(strings.TrimSpace(line)); answer != "y" && answer != "yes" {
+		return errors.Errorf("the code of remote module %s was not run: answer y at the prompt, or pass --yes", shown)
+	}
+	return nil
+}
+
 // listModuleOptions contains options for listing module contents
 type listModuleOptions struct {
 	version string
@@ -827,14 +864,18 @@ func listModule(ctx context.Context, streams util.IOStreams, moduleRef string, o
 		loadOpts.Types = opts.types
 	}
 
-	defs, err := goloader.ListModuleDefinitions(ctx, moduleRef, loadOpts)
+	listing, err := goloader.ListModule(ctx, moduleRef, loadOpts)
 	if err != nil {
 		return errors.Wrapf(err, "failed to list module %s", moduleRef)
 	}
+	defs := listing.Definitions
 
 	streams.Infof("Module: %s\n", moduleRef)
 	if opts.version != "" {
 		streams.Infof("Version: %s\n", opts.version)
+	}
+	if listing.Metadata != nil && listing.Metadata.Spec.Description != "" {
+		streams.Infof("Description: %s\n", listing.Metadata.Spec.Description)
 	}
 	streams.Infof("Read from source; the module's code was not run. `vela def validate-module` compiles the definitions.\n\n")
 
@@ -859,6 +900,10 @@ func NewDefinitionValidateModuleCommand(c common.Args, streams util.IOStreams) *
 		Use:   "validate-module",
 		Short: "Validate all definitions in a Go module.",
 		Long: `Validate all definitions in a Go module without applying them.
+
+This builds and runs the module's Go code on this machine, as you. For a
+module downloaded from elsewhere the command asks first; pass --yes to
+answer in advance, as a script or CI job must.
 
 Checks:
   - All Go definition files can be parsed
@@ -898,6 +943,9 @@ func validateModule(ctx context.Context, c common.Args, streams util.IOStreams, 
 	loadOpts := goloader.DefaultModuleLoadOptions()
 	loadOpts.Version = version
 
+	if err := confirmModuleCodeRuns(streams, moduleRef, version); err != nil {
+		return err
+	}
 	streams.Infof("Loading module from %s...\n", moduleRef)
 
 	// Load the module
@@ -1968,6 +2016,10 @@ func NewDefinitionGenModuleCommand(_ common.Args, streams util.IOStreams) *cobra
 		Short: "Generate CUE code from Go definitions in a module.",
 		Long: `Generate CUE code from all Go definitions in a module.
 
+This builds and runs the module's Go code on this machine, as you. For a
+module downloaded from elsewhere the command asks first; pass --yes to
+answer in advance, as a script or CI job must.
+
 This command loads a Go definition module, compiles all definitions to CUE,
 and writes the generated CUE files to an output directory organized by type.
 
@@ -2059,6 +2111,9 @@ func genModule(ctx context.Context, streams util.IOStreams, moduleRef string, op
 		loadOpts.Version = opts.version
 	}
 
+	if err := confirmModuleCodeRuns(streams, moduleRef, opts.version); err != nil {
+		return err
+	}
 	streams.Infof("Loading module from %s...\n", moduleRef)
 
 	// Load the module

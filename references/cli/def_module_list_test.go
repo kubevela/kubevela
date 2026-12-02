@@ -22,10 +22,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/pkg/utils/util"
 )
 
@@ -97,4 +99,70 @@ func main() { ` + leaveMarker + ` }
 		Expect(listModule(context.Background(), streams, GinkgoT().TempDir(), listModuleOptions{})).To(Succeed())
 		Expect(out.String()).To(ContainSubstring("No definitions found."))
 	})
+})
+
+var _ = Describe("Running a module's code", func() {
+	const remote = "example.test/someone/definitions"
+
+	var out *bytes.Buffer
+
+	// streamsAnswering are streams whose input is what the user types at a prompt.
+	streamsAnswering := func(answer string) util.IOStreams {
+		return util.IOStreams{In: strings.NewReader(answer), Out: out, ErrOut: out}
+	}
+
+	BeforeEach(func() {
+		out = &bytes.Buffer{}
+		yes := assumeYes
+		assumeYes = false
+		DeferCleanup(func() { assumeYes = yes })
+	})
+
+	DescribeTable("is refused for a remote module nobody agreed to",
+		func(answer string) {
+			err := confirmModuleCodeRuns(streamsAnswering(answer), remote, "v1.2.0")
+			Expect(err).To(MatchError(ContainSubstring("was not run")))
+			Expect(err).To(MatchError(ContainSubstring(remote + " (version v1.2.0)")))
+			Expect(out.String()).To(ContainSubstring("Go code"))
+		},
+		Entry("the answer is no", "n\n"),
+		Entry("the answer is something else", "maybe\n"),
+		Entry("there is nobody to ask, as in a script", ""),
+	)
+
+	DescribeTable("goes ahead for a remote module once agreed to",
+		func(answer string, yes bool) {
+			assumeYes = yes
+			Expect(confirmModuleCodeRuns(streamsAnswering(answer), remote, "")).To(Succeed())
+			Expect(out.String()).To(ContainSubstring(remote))
+			Expect(out.String()).To(ContainSubstring("vela def list-module"))
+		},
+		Entry("y at the prompt", "y\n", false),
+		Entry("yes at the prompt", "YES\n", false),
+		Entry("--yes, with nobody to ask", "", true),
+	)
+
+	It("says so and does not ask for a module on this machine", func() {
+		local := GinkgoT().TempDir()
+		Expect(confirmModuleCodeRuns(streamsAnswering(""), local, "")).To(Succeed())
+		Expect(out.String()).To(ContainSubstring("Running the Go code of module " + local))
+		Expect(out.String()).NotTo(ContainSubstring("(y/n)"))
+	})
+
+	DescribeTable("stops each command before it downloads or runs anything",
+		func(run func(streams util.IOStreams) error) {
+			err := run(streamsAnswering("n\n"))
+			Expect(err).To(MatchError(ContainSubstring("was not run")))
+			Expect(out.String()).NotTo(ContainSubstring("Loading module"))
+		},
+		Entry("validate-module", func(streams util.IOStreams) error {
+			return validateModule(context.Background(), common.Args{}, streams, remote, "")
+		}),
+		Entry("apply-module", func(streams util.IOStreams) error {
+			return applyModule(context.Background(), common.Args{}, streams, remote, applyModuleOptions{dryRun: true})
+		}),
+		Entry("gen-module", func(streams util.IOStreams) error {
+			return genModule(context.Background(), streams, remote, genModuleOptions{})
+		}),
+	)
 })

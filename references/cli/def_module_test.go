@@ -124,7 +124,7 @@ func TestListModuleNonExistentPath(t *testing.T) {
 	cmd.SetArgs([]string{"/non/existent/path"})
 	err := cmd.Execute()
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to load module")
+	assert.Contains(t, err.Error(), "failed to list module")
 }
 
 func TestListModuleEmptyDirectory(t *testing.T) {
@@ -140,7 +140,7 @@ func TestListModuleEmptyDirectory(t *testing.T) {
 	err := cmd.Execute()
 	// Should succeed but with no definitions
 	assert.NoError(t, err)
-	assert.Contains(t, buf.String(), "Loading module")
+	assert.Contains(t, buf.String(), "No definitions found.")
 }
 
 func TestValidateModuleEmptyDirectory(t *testing.T) {
@@ -184,8 +184,8 @@ spec:
 	assert.NoError(t, err)
 
 	output := buf.String()
-	assert.Contains(t, output, "Loading module")
-	assert.Contains(t, output, "A test module for CLI testing")
+	assert.Contains(t, output, "Module: "+tmpDir)
+	assert.Contains(t, output, "Description: A test module for CLI testing")
 }
 
 func TestApplyModuleCommandFlagDefaults(t *testing.T) {

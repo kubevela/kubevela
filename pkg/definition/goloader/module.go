@@ -258,6 +258,12 @@ func LoadModule(ctx context.Context, moduleRef string, opts ModuleLoadOptions) (
 }
 
 // isLocalPath checks if a reference is a local filesystem path
+// IsLocalModule reports whether a module reference is a path on this machine rather than a Go
+// module to download.
+func IsLocalModule(ref string) bool {
+	return isLocalPath(ref)
+}
+
 func isLocalPath(ref string) bool {
 	// Check for absolute path, relative path indicators, or path separators
 	if strings.HasPrefix(ref, "/") ||
@@ -700,12 +706,29 @@ func discoverAndLoadDefinitionsFallback(ctx context.Context, modulePath string, 
 	return allResults, nil
 }
 
-// ListModuleDefinitions lists the definitions a module declares by reading its Go source. It
-// compiles and runs nothing of the module, so it is safe on a module that is not yet trusted:
-// a remote module is downloaded, never built. Each definition's FilePath is relative to the
-// module root. Its name is the one the source declares (DeclaredName) when that is a literal,
-// else the one derived from the function name.
+// ModuleListing is what a module declares, read from its files without running any of it.
+type ModuleListing struct {
+	// Metadata is the module's module.yaml, nil when it has none that parses.
+	Metadata *ModuleMetadata
+	// Definitions are the definitions its Go source declares.
+	Definitions []DefinitionInfo
+}
+
+// ListModuleDefinitions is the Definitions of ListModule.
 func ListModuleDefinitions(ctx context.Context, moduleRef string, opts ModuleLoadOptions) ([]DefinitionInfo, error) {
+	listing, err := ListModule(ctx, moduleRef, opts)
+	if err != nil {
+		return nil, err
+	}
+	return listing.Definitions, nil
+}
+
+// ListModule lists the definitions a module declares by reading its Go source, and its
+// module.yaml. It compiles and runs nothing of the module, so it is safe on a module that is
+// not yet trusted: a remote module is downloaded, never built. Each definition's FilePath is
+// relative to the module root. Its name is the one the source declares (DeclaredName) when
+// that is a literal, else the one derived from the function name.
+func ListModule(ctx context.Context, moduleRef string, opts ModuleLoadOptions) (*ModuleListing, error) {
 	var modulePath string
 	if isLocalPath(moduleRef) {
 		absPath, err := filepath.Abs(moduleRef)
@@ -767,7 +790,11 @@ func ListModuleDefinitions(ctx context.Context, moduleRef string, opts ModuleLoa
 	if err != nil {
 		return nil, fmt.Errorf("failed to read module %s: %w", moduleRef, err)
 	}
-	return allDefs, nil
+	listing := &ModuleListing{Definitions: allDefs}
+	if metadata, err := loadModuleMetadata(modulePath); err == nil {
+		listing.Metadata = metadata
+	}
+	return listing, nil
 }
 
 // ValidateModule validates a module for correctness and compatibility
