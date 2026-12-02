@@ -33,6 +33,7 @@ import (
 
 	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/registry/component"
+	"github.com/oam-dev/kubevela/pkg/utils"
 )
 
 // Service fetches crates. It resolves registries through crate.ResolveRegistry
@@ -77,6 +78,11 @@ func NewService(store component.RegistryDataStore) *Service {
 // highest matching published version. The crate's Origin records where it was
 // read from.
 func (s *Service) FetchCrate(ctx context.Context, registry, crateName, version string) (*crate.Crate, error) {
+	c, err := s.fetchCrate(ctx, registry, crateName, version)
+	return c, redactErr(err)
+}
+
+func (s *Service) fetchCrate(ctx context.Context, registry, crateName, version string) (*crate.Crate, error) {
 	reg, err := crate.ResolveRegistry(ctx, s.store, registry)
 	if err != nil {
 		return nil, err
@@ -163,6 +169,11 @@ func ResetCrateCache() {
 // highest a range matches. It is cached by the registry revision it was read
 // at, like a crate, and carries that revision.
 func (s *Service) FetchModule(ctx context.Context, registry, name, version string) (*crate.Module, error) {
+	m, err := s.fetchModule(ctx, registry, name, version)
+	return m, redactErr(err)
+}
+
+func (s *Service) fetchModule(ctx context.Context, registry, name, version string) (*crate.Module, error) {
 	reg, err := crate.ResolveRegistry(ctx, s.store, registry)
 	if err != nil {
 		return nil, err
@@ -300,4 +311,20 @@ func pullCrateChart(ctx context.Context, reg *component.Registry, crateName, ver
 		return nil, fmt.Errorf("crate %q: pull OCI chart: %w", crateName, err)
 	}
 	return buffered, nil
+}
+
+// redactedError is an error whose message has every URL's userinfo removed,
+// since a fetch error reaches an Application's status, which tenants read.
+// It still unwraps to the original, so errors.Is sees through it.
+type redactedError struct{ err error }
+
+func (e redactedError) Error() string { return utils.RedactURLUserinfo(e.err.Error()) }
+func (e redactedError) Unwrap() error { return e.err }
+
+// redactErr wraps err in a redactedError when its message carries userinfo.
+func redactErr(err error) error {
+	if err == nil || utils.RedactURLUserinfo(err.Error()) == err.Error() {
+		return err
+	}
+	return redactedError{err: err}
 }

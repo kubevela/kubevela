@@ -191,3 +191,17 @@ func TestCrateCacheKeyTellsSourcesAndCredentialsApart(t *testing.T) {
 	blank := component.Registry{Name: "blank"}
 	assert.Contains(t, crateCacheKey(&blank, "s3", ""), "|unknown|", "a registry with no source is keyed as such")
 }
+
+func TestFetchCrateRedactsURLCredentialsFromErrors(t *testing.T) {
+	t.Cleanup(ResetCrateCache)
+	reg := component.Registry{Name: "local", Helm: &component.HelmSource{URL: "http://user:pass@127.0.0.1:30500/crates"}}
+	s := NewService(fakeStore{regs: []component.Registry{reg}})
+	s.pullChart = func(_ context.Context, r *component.Registry, _, _ string) ([]*loader.BufferedFile, error) {
+		return nil, errors.New("GET " + r.Helm.URL + "/s3: connection refused")
+	}
+
+	_, err := s.FetchCrate(context.Background(), "local", "s3", "1.0.0")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "pass")
+	assert.Contains(t, err.Error(), "http://127.0.0.1:30500/crates")
+}

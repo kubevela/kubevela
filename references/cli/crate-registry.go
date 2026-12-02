@@ -218,6 +218,9 @@ func crateRegistryFromArgs(cmd *cobra.Command, args []string) (*pkgaddon.Registr
 		return nil, err
 	}
 	if gitURL != "" {
+		if err := refuseURLCredentials(gitURL, "--token"); err != nil {
+			return nil, err
+		}
 		if len(args) != 1 {
 			return nil, errors.New("with --git, give only the registry name: the URL is --git's")
 		}
@@ -232,6 +235,9 @@ func crateRegistryFromArgs(cmd *cobra.Command, args []string) (*pkgaddon.Registr
 	}
 	name, rawURL := args[0], args[1]
 	if err := validateCrateRegistryName(name); err != nil {
+		return nil, err
+	}
+	if err := refuseURLCredentials(rawURL, "--username and --password"); err != nil {
 		return nil, err
 	}
 
@@ -255,6 +261,17 @@ func crateRegistryFromArgs(cmd *cobra.Command, args []string) (*pkgaddon.Registr
 	default:
 		return nil, fmt.Errorf("unsupported registry type %q, must be %q, %q or %q", registryType, crateOCIType, crateHelmType, crateGitType)
 	}
+}
+
+// refuseURLCredentials refuses a URL carrying userinfo: the registry record is
+// a ConfigMap, so credentials go in through the flags, which store them in a
+// Secret. The error names the URL with its userinfo redacted. A URL that
+// does not parse is left to the registry's own validation.
+func refuseURLCredentials(rawURL, flags string) error {
+	if u, err := url.Parse(rawURL); err == nil && u.User != nil {
+		return fmt.Errorf("the registry URL %q carries credentials; pass them with %s instead", utils.RedactURLUserinfo(rawURL), flags)
+	}
+	return nil
 }
 
 // refuseGitFlags refuses the flags only a git registry takes.

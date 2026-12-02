@@ -95,6 +95,23 @@ func TestCrateRegistryFromArgs(t *testing.T) {
 		}
 	})
 
+	t.Run("credentials in the URL are refused, naming the flags", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"r", "http://user:pass@registry.internal:5000/crates"},
+			{"r", "oci://user:pass@ghcr.io/org/crates"},
+			{"r", "https://user:pass@charts.example.com", "--type=helm"},
+		} {
+			_, err := parseCrateRegistry(args[:2], args[2:]...)
+			require.Error(t, err, args[1])
+			assert.Contains(t, err.Error(), "--username", args[1])
+			assert.NotContains(t, err.Error(), "pass@", args[1])
+		}
+		_, err := parseCrateRegistry([]string{"r"}, "--git=https://user:tok@github.com/org/crates.git")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--token")
+		assert.NotContains(t, err.Error(), "tok@")
+	})
+
 	t.Run("a schemeless URL asks for a scheme", func(t *testing.T) {
 		_, err := parseCrateRegistry(
 			[]string{"catalog", "123456789012.dkr.ecr.us-west-2.amazonaws.com/crates"})
