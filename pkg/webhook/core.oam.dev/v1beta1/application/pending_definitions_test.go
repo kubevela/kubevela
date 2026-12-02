@@ -97,8 +97,9 @@ func TestADeprecatedDefinitionTakesAnOptInForNewUses(t *testing.T) {
 }
 
 // A definition marked deprecated by hand takes the same opt-in; one that
-// also permits deprecated usage only warns; a retired one refuses every new
-// use and keeps an existing one admitted.
+// also permits deprecated usage, or carries only the older label, only
+// warns; a retired one refuses every new use and keeps an existing one
+// admitted.
 func TestDefinitionLifecycleMarks(t *testing.T) {
 	def := func(name string, labels map[string]string) *v1beta1.TraitDefinition {
 		return &v1beta1.TraitDefinition{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: oam.SystemDefinitionNamespace, Labels: labels}}
@@ -128,10 +129,12 @@ func TestDefinitionLifecycleMarks(t *testing.T) {
 	errs, warnings := h.ValidateDeprecatedDefinitions(context.Background(), app(nil, "pvc", "configmap", "ingress", "old-route"), nil)
 	require.ElementsMatch(t, []string{
 		"spec.components[0].traits[0].type: trait pvc is deprecated; to use it anyway, list it in the app.oam.dev/allow-deprecated annotation",
-		"spec.components[0].traits[1].type: trait configmap is deprecated; to use it anyway, list it in the app.oam.dev/allow-deprecated annotation",
 		"spec.components[0].traits[3].type: trait old-route is retired and cannot be used",
 	}, details(errs))
-	require.Equal(t, []string{"spec.components[0].traits[2].type: trait ingress is deprecated"}, warnings)
+	require.Equal(t, []string{
+		"spec.components[0].traits[1].type: trait configmap is deprecated",
+		"spec.components[0].traits[2].type: trait ingress is deprecated",
+	}, warnings, "the older label only warns, as it always did")
 
 	errs, _ = h.ValidateDeprecatedDefinitions(context.Background(), app(map[string]string{oam.AnnotationAllowDeprecated: "old-route"}, "old-route"), nil)
 	require.Len(t, errs, 1, "no opt-in for a retired definition")

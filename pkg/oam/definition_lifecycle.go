@@ -22,8 +22,8 @@ const (
 	// LabelDefinitionDeprecated marks a definition deprecated: a new use of it
 	// is refused unless the Application opts in with AnnotationAllowDeprecated.
 	LabelDefinitionDeprecated = "definition.oam.dev/deprecated"
-	// LabelDefinitionDeprecatedCustom is the older spelling of
-	// LabelDefinitionDeprecated, read as the same mark.
+	// LabelDefinitionDeprecatedCustom is the older mark, which only ever
+	// warned: alone, it admits a new use with a warning.
 	LabelDefinitionDeprecatedCustom = "custom.definition.oam.dev/deprecated"
 	// LabelDefinitionPermitDeprecatedUsage admits a new use of a deprecated
 	// definition with a warning, without the Application opting in.
@@ -69,7 +69,8 @@ func LifecycleOf(labels, annotations map[string]string) DefinitionLifecycle {
 		By:      annotations[AnnotationDefinitionDeprecatedBy],
 		Retired: labels[LabelDefinitionRetired] == "true",
 	}
-	l.Deprecated = l.By != "" || labels[LabelDefinitionDeprecated] == "true" || labels[LabelDefinitionDeprecatedCustom] == "true"
-	l.Permitted = l.Deprecated && labels[LabelDefinitionPermitDeprecatedUsage] == "true"
+	refuses := l.By != "" || labels[LabelDefinitionDeprecated] == "true"
+	l.Deprecated = refuses || labels[LabelDefinitionDeprecatedCustom] == "true"
+	l.Permitted = l.Deprecated && (!refuses || labels[LabelDefinitionPermitDeprecatedUsage] == "true")
 	return l
 }

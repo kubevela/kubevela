@@ -27,8 +27,13 @@ func TestLifecycleOf(t *testing.T) {
 		labels, annotations map[string]string
 		want                DefinitionLifecycle
 	}{
-		"current":                {want: DefinitionLifecycle{}},
-		"the older label":        {labels: map[string]string{"custom.definition.oam.dev/deprecated": "true"}, want: DefinitionLifecycle{Deprecated: true}},
+		"current": {want: DefinitionLifecycle{}},
+		// The older label only ever warned, so it still only warns.
+		"the older label": {labels: map[string]string{"custom.definition.oam.dev/deprecated": "true"}, want: DefinitionLifecycle{Deprecated: true, Permitted: true}},
+		"the older label with the label": {
+			labels: map[string]string{"custom.definition.oam.dev/deprecated": "true", "definition.oam.dev/deprecated": "true"},
+			want:   DefinitionLifecycle{Deprecated: true},
+		},
 		"the label":              {labels: map[string]string{"definition.oam.dev/deprecated": "true"}, want: DefinitionLifecycle{Deprecated: true}},
 		"a label set to false":   {labels: map[string]string{"definition.oam.dev/deprecated": "false"}, want: DefinitionLifecycle{}},
 		"deprecated by an addon": {annotations: map[string]string{"definition.oam.dev/deprecated-by": "addon:x@2.0.0"}, want: DefinitionLifecycle{Deprecated: true, By: "addon:x@2.0.0"}},

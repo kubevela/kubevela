@@ -47,7 +47,7 @@ func TestDefListDeprecated(t *testing.T) {
 	assert.Equal(t, "NAME\tTYPE\tNAMESPACE\tSTATE\tDEPRECATED-BY\tNEW-USES\n"+
 		"gone\tTraitDefinition\tvela-system\tretired\t\trefused\n"+
 		"old-scaler\tTraitDefinition\tvela-system\tdeprecated\t\tallowed\n"+
-		"older-scaler\tTraitDefinition\tteam-a\tdeprecated\t\topt-in\n"+
+		"older-scaler\tTraitDefinition\tteam-a\tdeprecated\t\tallowed\n"+
 		"s3/v1/bucket\tComponentDefinition\tvela-system\tdeprecated\taddon aws@2.0.0\topt-in\n", cells(out.String()))
 }
 
