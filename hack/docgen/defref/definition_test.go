@@ -17,6 +17,8 @@ limitations under the License.
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -120,5 +122,48 @@ func TestEsc(t *testing.T) {
 		if strings.Contains(got, bad) {
 			t.Errorf("%q still holds %q", got, bad)
 		}
+	}
+}
+
+// A definition labelled deprecated, with the label KubeVela 1.12 reads or the one before it, says so on its page, so a
+// reader doesn't start using one an Application will be refused for.
+func TestDeprecatedDefinition(t *testing.T) {
+	for _, label := range []string{`"definition.oam.dev/deprecated": "true"`, `"deprecated": "true"`, `"custom.definition.oam.dev/deprecated": "true"`} {
+		d, err := readDefinition([]byte(`"pure-ingress": {
+	type: "trait"
+	labels: {` + label + `}
+	description: "Enable public web traffic for the component without creating a Service."
+}
+template: parameter: domain: string
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !d.Deprecated {
+			t.Errorf("%s: not read as deprecated", label)
+		}
+	}
+	d, err := readDefinition([]byte(`"gateway": {type: "trait", labels: {"definition.oam.dev/deprecated": "false"}}` + "\ntemplate: parameter: {}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Kind != "trait" || d.Deprecated {
+		t.Errorf(`"false" is not deprecated: %+v`, d)
+	}
+
+	w := &writer{dir: t.TempDir(), minor: "next"}
+	d, err = readDefinition([]byte(`"pure-ingress": {type: "trait", labels: {"definition.oam.dev/deprecated": "true"}, description: "Enable public web traffic."}` + "\ntemplate: parameter: domain: string\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.definitionPages("trait/pure-ingress", []DefinitionRange{{Range: Range{From: "HEAD"}, Definition: d}}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := os.ReadFile(filepath.Join(w.dir, definitionsDir, "trait", "pure-ingress.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(page), ":::warning Deprecated\n") {
+		t.Errorf("the page doesn't say it's deprecated:\n%s", page)
 	}
 }

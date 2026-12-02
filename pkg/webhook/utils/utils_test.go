@@ -230,6 +230,13 @@ func TestValidateCuexTemplate(t *testing.T) {
 			cueTemplate: "name: 'name'",
 			want:        nil,
 		},
+		"contextInTopLevelIf": {
+			cueTemplate: `
+				if context.name == "x" {
+					output: {kind: "ConfigMap"}
+				}`,
+			want: nil,
+		},
 		"contextNouFoundCueTemp": {
 			cueTemplate: `
 				output: {
@@ -445,6 +452,62 @@ load: {
 		found: true
 	}
 }`,
+		},
+		// context is filled in at run time, so a reference to it is not an
+		// error at admission, wherever it sits.
+		"contextInFieldIsAccepted": {
+			cueTemplate: `
+parameter: {}
+msg: context.name`,
+		},
+		"contextInTopLevelIfIsAccepted": {
+			cueTemplate: `
+parameter: {}
+if context.name == "x" {
+	msg: "hit"
+}`,
+		},
+		"contextComparedInTopLevelIfIsAccepted": {
+			cueTemplate: `
+parameter: {
+	session: *"" | string
+}
+if parameter.session != context.stepSessionID {
+	msg: "new session"
+}`,
+		},
+		// context is left untyped: any field the run time fills in may be read.
+		"contextFieldOutsideTheRegistryIsAccepted": {
+			cueTemplate: `
+parameter: {}
+msg: "\(context.stepName)-\(context.spanID)"`,
+		},
+		"runTimeContextFieldsAreAccepted": {
+			cueTemplate: `
+parameter: {}
+msg: "\(context.cluster)-\(context.revision)-\(context.replicaKey)"
+components: context.components`,
+		},
+		"contextAddedToByTheTemplateIsAccepted": {
+			cueTemplate: `
+parameter: {}
+context: extra: "x"
+msg: context.extra`,
+		},
+		"contextMapLookupInTopLevelIfIsAccepted": {
+			cueTemplate: `
+parameter: {}
+if context.appLabels["tier"] == "gold" {
+	msg: "gold"
+}`,
+		},
+		"otherMissingReferenceInTopLevelIfIsRejected": {
+			cueTemplate: `
+parameter: {}
+if contxt.name == "x" {
+	msg: "hit"
+}`,
+			wantErr: `reference "contxt" not found`,
 		},
 	}
 
