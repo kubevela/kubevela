@@ -1828,6 +1828,63 @@ var _ = Describe("Helmchart Kustomize Post-Render Variants", Label("core-helm"),
 		})
 	})
 
+	Context("Kustomize and CUE Together", Ordered, func() {
+		h := newHelmTestContext()
+		BeforeAll(func() { h.CreateNamespace() })
+		AfterAll(func() { h.Cleanup() })
+
+		envOf := func(deploy *appsv1.Deployment) string {
+			for _, c := range deploy.Spec.Template.Spec.Containers {
+				if c.Name != "podinfo" {
+					continue
+				}
+				for _, e := range c.Env {
+					if e.Name == "DEPLOY_ENV" {
+						return e.Value
+					}
+				}
+			}
+			return ""
+		}
+
+		It("runs kustomize, then CUE, then the ownership labels", func() {
+			h.DeployAppFrom(testDataPath("helm/app_helmchart_podinfo_postrender_combined.yaml"))
+			h.WaitForDeploymentReady()
+
+			deploy := &appsv1.Deployment{}
+			Expect(k8sClient.Get(h.Ctx, types.NamespacedName{Namespace: h.Namespace, Name: "podinfo"}, deploy)).Should(Succeed())
+			Expect(deploy.Labels).Should(HaveKeyWithValue("tier", "kustomize"))
+			Expect(deploy.Labels).Should(HaveKeyWithValue("seen-tier", "kustomize"), "CUE sees the kustomize patch")
+			Expect(envOf(deploy)).Should(Equal("prod"))
+			Expect(deploy.Labels).Should(HaveKeyWithValue("app.oam.dev/name", h.App.Name))
+
+			By("Verifying the release hash label fits in a label value")
+			secret := &corev1.Secret{}
+			Expect(k8sClient.Get(h.Ctx, types.NamespacedName{Namespace: h.Namespace, Name: h.LatestHelmSecretName()}, secret)).Should(Succeed())
+			Expect(secret.Labels["app.oam.dev/postRenderHash"]).Should(HaveLen(16))
+		})
+
+		It("upgrades the release when only the CUE template changes", func() {
+			before := len(h.GetHelmSecrets().Items)
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(h.Ctx, h.AppKey, h.App)).Should(Succeed())
+				raw := strings.Replace(string(h.App.Spec.Components[0].Properties.Raw), `value: \"prod\"`, `value: \"staging\"`, 1)
+				g.Expect(raw).Should(ContainSubstring("staging"))
+				h.App.Spec.Components[0].Properties = &runtime.RawExtension{Raw: []byte(raw)}
+				g.Expect(k8sClient.Update(h.Ctx, h.App)).Should(Succeed())
+			}, 30*time.Second, time.Second).Should(Succeed())
+			h.WaitForAppRunning()
+
+			Eventually(func(g Gomega) {
+				g.Expect(len(h.GetHelmSecrets().Items)).Should(BeNumerically(">", before))
+				deploy := &appsv1.Deployment{}
+				g.Expect(k8sClient.Get(h.Ctx, types.NamespacedName{Namespace: h.Namespace, Name: "podinfo"}, deploy)).Should(Succeed())
+				g.Expect(envOf(deploy)).Should(Equal("staging"))
+				g.Expect(deploy.Labels).Should(HaveKeyWithValue("tier", "kustomize"))
+			}, 120*time.Second, 3*time.Second).Should(Succeed())
+		})
+	})
+
 	Context("Invalid Post-Render Settings", func() {
 		// createWithPostRender submits the post-render fixture with its
 		// kustomize settings replaced, and returns the API server's answer.
