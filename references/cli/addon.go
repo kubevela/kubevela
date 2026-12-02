@@ -242,7 +242,7 @@ func NewAddonEnableCommand(c common.Args, ioStream cmdutil.IOStreams) *cobra.Com
 	cmd.Flags().BoolVarP(&overrideDefs, "override-definitions", "", false, "override existing definitions if conflict with those contained in this addon")
 	cmd.Flags().StringArrayVar(&acknowledged, "acknowledge", nil, "accept crossing a breaking upgrade boundary the addon names; repeat for more than one")
 	cmd.Flags().BoolVarP(&dryRun, FlagDryRun, "", false, "render all yaml files out without real execute it")
-	cmd.Flags().BoolVarP(&yes2all, "yes", "y", false, "all checks will be skipped and the default answer is yes for all validation check.")
+	cmd.Flags().BoolVarP(&yes2all, "yes", "y", false, "answer yes to every prompt and skip the system version check; metadata.cue requirements are still checked (skip them with -s)")
 	cmd.Flags().StringToStringVar(&addonNodeSelector, "nodeSelector", nil, "pod nodeSelector key=value pairs (affinity trait (overlays chart values))")
 	cmd.Flags().StringVar(&addonSchedulingFile, "scheduling-file", "", "YAML file with Kubernetes pod scheduling fields (nodeSelector, affinity, tolerations, ...)")
 	return cmd
@@ -766,8 +766,11 @@ func enableAddon(ctx context.Context, k8sClient client.Client, dc *discovery.Dis
 
 func addonOptions() []pkgaddon.InstallOption {
 	var opts []pkgaddon.InstallOption
-	if skipValidate || yes2all {
+	switch {
+	case skipValidate:
 		opts = append(opts, pkgaddon.SkipValidateVersion)
+	case yes2all:
+		opts = append(opts, pkgaddon.SkipSystemVersion)
 	}
 	if overrideDefs || yes2all {
 		opts = append(opts, pkgaddon.OverrideDefinitions)

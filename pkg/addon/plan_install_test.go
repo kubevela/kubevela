@@ -287,3 +287,22 @@ func TestScenarioLabelsNameAHiddenScenarioByName(t *testing.T) {
 	pkg := &InstallPackage{Meta: Meta{Conditions: c}}
 	assert.Equal(t, "LLM serving or llm-without-gateway", scenarioLabels(pkg, []string{"llm", "llm-without-gateway"}))
 }
+
+// -y answers prompts and skips the system version check, but the
+// requirements metadata.cue makes still apply; only -s skips them.
+func TestAnsweringYesStillChecksConditionalRequirements(t *testing.T) {
+	pkg := planPackage(t)
+	plan := &Plan{
+		Addon:        "crossplane",
+		Requirements: []PlannedRequirement{{FeatureGates: []string{"EnableNothing"}, From: "requirements[0]"}},
+	}
+	cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).Build()
+
+	yes := NewAddonInstaller(context.Background(), cli, nil, nil, nil, &Registry{Name: "r"}, nil, nil, nil, SkipSystemVersion)
+	err := yes.checkRequirements(pkg, plan)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "EnableNothing")
+
+	skip := NewAddonInstaller(context.Background(), cli, nil, nil, nil, &Registry{Name: "r"}, nil, nil, nil, SkipValidateVersion)
+	require.NoError(t, skip.checkRequirements(pkg, plan))
+}

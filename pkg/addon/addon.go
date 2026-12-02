@@ -857,7 +857,9 @@ type Installer struct {
 	// cli reads.
 	crateFetcher        CrateFetcher
 	skipVersionValidate bool
-	overrideDefs        bool
+	// skipSystemVersion skips only metadata.yaml's system requirements.
+	skipSystemVersion bool
+	overrideDefs      bool
 
 	dryRun     bool
 	dryRunBuff *bytes.Buffer
@@ -957,15 +959,8 @@ func (h *Installer) enableAddon(ctx context.Context, addon *InstallPackage) (str
 	}
 	plan := addon.Plan
 	h.addon = addon
-	if !h.skipVersionValidate {
-		err = checkAddonVersionMeetRequired(h.ctx, addon.SystemRequirements, h.cli, h.dc)
-		if err != nil {
-			version := h.getAddonVersionMeetSystemRequirement(addon.Name)
-			return "", VersionUnMatchError{addonName: addon.Name, err: err, userSelectedAddonVersion: addon.Version, availableVersion: version}
-		}
-		if err = h.checkConditionalRequirements(addon, plan); err != nil {
-			return "", err
-		}
+	if err = h.checkRequirements(addon, plan); err != nil {
+		return "", err
 	}
 	if h.dryRun {
 		if err = h.writePlan(ctx, addon); err != nil {
@@ -991,6 +986,22 @@ func (h *Installer) enableAddon(ctx context.Context, addon *InstallPackage) (str
 		return upgradeNote, nil
 	}
 	return upgradeNote + additionalInfo, nil
+}
+
+// checkRequirements checks the addon's system requirements, unless skipped,
+// then the requirements metadata.cue makes, which only skipVersionValidate
+// skips.
+func (h *Installer) checkRequirements(addon *InstallPackage, plan *Plan) error {
+	if h.skipVersionValidate {
+		return nil
+	}
+	if !h.skipSystemVersion {
+		if err := checkAddonVersionMeetRequired(h.ctx, addon.SystemRequirements, h.cli, h.dc); err != nil {
+			version := h.getAddonVersionMeetSystemRequirement(addon.Name)
+			return VersionUnMatchError{addonName: addon.Name, err: err, userSelectedAddonVersion: addon.Version, availableVersion: version}
+		}
+	}
+	return h.checkConditionalRequirements(addon, plan)
 }
 
 // fetchCrate is the injected crate fetcher (tests) or the registries'.

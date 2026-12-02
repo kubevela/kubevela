@@ -400,6 +400,12 @@ func SkipValidateVersion(installer *Installer) {
 	installer.skipVersionValidate = true
 }
 
+// SkipSystemVersion skips validating metadata.yaml's system requirements
+// only; the requirements metadata.cue makes are still checked.
+func SkipSystemVersion(installer *Installer) {
+	installer.skipSystemVersion = true
+}
+
 // AcknowledgeBreaking accepts crossing the named breaking upgrade
 // boundaries of the addon's upgrade rules.
 func AcknowledgeBreaking(names ...string) InstallOption {
