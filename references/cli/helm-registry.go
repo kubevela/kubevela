@@ -89,8 +89,9 @@ func NewAddHelmRegistryCommand(c common.Args, _ cmdutil.IOStreams) *cobra.Comman
 		Short: "Add or replace a Helm chart registry.",
 		Long: `Add a Helm chart registry, or replace one with the same name.
 
-URL is oci://host[/path] for an OCI registry, or https://host[/path] for a Helm
-repository or chart download host. A chart matches when its oci:// source, its
+URL is an oci:// address (oci://HOST/PATH) for an OCI registry, or an https://
+address (https://HOST/PATH) for a Helm repository or chart download host. The
+path is optional. A chart matches when its oci:// source, its
 download URL, or its repoURL has the same scheme and host, and starts with the
 registry path. The longest match wins.
 
