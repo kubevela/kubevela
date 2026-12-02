@@ -17,10 +17,12 @@ limitations under the License.
 package propexpr
 
 import (
+	"fmt"
 	"sort"
 	"sync"
 
 	"cuelang.org/go/cue"
+	"cuelang.org/go/cue/format"
 )
 
 // ContextIdent is the second identifier an expression may reference, so an
@@ -189,4 +191,14 @@ func (c ContextSchema) readable() []string {
 		return append([]string(nil), out...)
 	}
 	return out
+}
+
+// Source is this surface's context as CUE source, for a template compiled on
+// its own to unify with, so its reads of context are typed as at render time.
+func (c ContextSchema) Source() (string, error) {
+	b, err := format.Node(c.value.Syntax(cue.Docs(false), cue.Optional(true), cue.Definitions(true)))
+	if err != nil {
+		return "", fmt.Errorf("format the %s context: %w", c.Surface, err)
+	}
+	return string(b), nil
 }

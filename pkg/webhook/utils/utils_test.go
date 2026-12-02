@@ -476,6 +476,20 @@ if parameter.session != context.stepSessionID {
 	msg: "new session"
 }`,
 		},
+		"contextOfTheWrongTypeIsRejected": {
+			cueTemplate: `
+parameter: {}
+n: context.stepName & 5`,
+			wantErr: "mismatched types",
+		},
+		"misspeltContextFieldInTopLevelIfIsRejected": {
+			cueTemplate: `
+parameter: {}
+if context.stepSesionID == "x" {
+	msg: "hit"
+}`,
+			wantErr: "undefined field: stepSesionID",
+		},
 		"otherMissingReferenceInTopLevelIfIsRejected": {
 			cueTemplate: `
 parameter: {}
