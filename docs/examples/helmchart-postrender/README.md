@@ -126,5 +126,7 @@ because those are applied in a separate pass after kustomize exits.
 | [`sidecar-injection.yaml`](./sidecar-injection.yaml) | A sidecar container added by a strategic-merge patch with no `target` |
 | [`labels-and-annotations.yaml`](./labels-and-annotations.yaml) | A label on every Deployment and Service, and a pod template annotation |
 
-Apply any example with `kubectl apply -f <file>`. The examples that use the
-`demo` namespace share the release name `podinfo`, so apply one at a time.
+Apply any example with `kubectl apply -f <file>`. Examples in the same
+namespace share the release name `podinfo`, and a release belongs to one
+Application. Delete the previous example's Application before you apply the
+next one, for example `kubectl delete -f sidecar-injection.yaml`.
