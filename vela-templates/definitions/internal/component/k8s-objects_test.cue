@@ -110,3 +110,12 @@ _bucket: {apiVersion: "s3.aws.example.com/v1", kind: "Bucket", metadata: name: "
 	}
 	expect: healthy: true
 }
+
+"a misspelt kstatus field is refused": test.#ComponentRender & {
+	definition: "k8s-objects"
+	parameter: {
+		objects: [_web]
+		kstatus: {enabled: true, strcit: true}
+	}
+	expect: error: =~"strcit"
+}

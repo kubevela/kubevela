@@ -32,7 +32,7 @@ template: {
 	parameter: {
 		objects: [...{}]
 		// +usage=Judge the objects' health with kstatus, the readiness rules kubectl and Flux use. Without it the component is healthy once its objects are applied
-		kstatus?: {
+		kstatus?: close({
 			// +usage=Switch kstatus health on. Off by default here; a crate's auxiliary tiers have it on unless their kstatus block sets enabled: false.
 			enabled: *false | bool
 			// +usage=For kinds kstatus has no rules for, wait for Ready=True, Established=True or an observed generation that has caught up. kstatus otherwise calls such an object healthy before its controller has reported anything
@@ -44,6 +44,6 @@ template: {
 				kind?:   string
 				name?:   string
 			}]
-		}
+		})
 	}
 }
