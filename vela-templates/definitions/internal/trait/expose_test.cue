@@ -114,7 +114,9 @@ _web: {
 		kind: "Service"
 		metadata: name: "agent"
 		spec: {
-			selector: "app.oam.dev/component": "agent" @exact()
+			selector: {
+				"app.oam.dev/component": "agent" @exact()
+			}
 			ports: [{port: 9100, targetPort: 9100, name: "port-9100", protocol: "TCP"}]
 		}
 	}

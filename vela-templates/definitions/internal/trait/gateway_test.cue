@@ -156,7 +156,9 @@ _web: {
 		}
 		ingress: spec: rules: [{
 			host: "agent.example.com"
-			http: paths: [{path: "/", backend: service: {name: "agent", port: number: 9100}}] @contains()
+			http: {
+				paths: [{path: "/", backend: service: {name: "agent", port: number: 9100}}] @contains()
+			}
 		}]
 	}
 }
