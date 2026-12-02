@@ -77,6 +77,7 @@ func (p *Provider) newInstallAction(actionConfig *action.Configuration, releaseN
 	install.PostRenderer = postRenderer
 	install.CreateNamespace = true
 	install.Labels = releaseLabels
+	install.Description = velaInstallDescription
 	applyCommonInstallOptions(install, options)
 	return install
 }

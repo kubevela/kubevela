@@ -471,6 +471,45 @@ var _ = Describe("release", func() {
 			ch := minimalChart("c", "1.0.0")
 			values := map[string]interface{}{}
 
+			It("re-applies the post-render after a helm upgrade from outside KubeVela", func() {
+				cfg := fakeActionConfig()
+				p := installProviderWithFake(cfg)
+				manifest, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(manifest).To(ContainSubstring("patched: a"))
+
+				By("Upgrading with the same values and no post-renderer, as `helm upgrade` from the CLI does")
+				external := action.NewUpgrade(cfg)
+				external.Namespace = relNS
+				rel, err := external.Run(relName, ch, values)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(rel.Manifest).NotTo(ContainSubstring("patched:"))
+				Expect(rel.Labels).To(HaveKey(postRenderHashLabel), "Helm carries the hash label forward")
+
+				manifest, _, v3, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v3).To(Equal(3), "the release KubeVela did not render must be upgraded")
+				Expect(manifest).To(ContainSubstring("patched: a"))
+
+				_, _, v4, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v4).To(Equal(3), "and then it settles")
+			})
+
+			It("leaves a release without post-render alone after an outside helm upgrade", func() {
+				cfg := fakeActionConfig()
+				p := installProviderWithFake(cfg)
+				_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, nil, velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				external := action.NewUpgrade(cfg)
+				external.Namespace = relNS
+				_, err = external.Run(relName, ch, values)
+				Expect(err).ShouldNot(HaveOccurred())
+				_, _, v, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, nil, velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v).To(Equal(2), "same chart and values render the same, so there is nothing to restore")
+			})
+
 			It("records the post-render hash without a KubeVela context", func() {
 				cfg := fakeActionConfig()
 				p := installProviderWithFake(cfg)

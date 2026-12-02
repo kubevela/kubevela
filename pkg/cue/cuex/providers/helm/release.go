@@ -210,7 +210,14 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 		// Release exists — check if it is already deployed with the same fingerprint
 		if !needsAdoption && existingRelease.Info != nil && existingRelease.Info.Status == release.StatusDeployed {
 			clusterFingerprint := computeReleaseFingerprint(existingRelease.Chart, existingRelease.Config)
-			if clusterFingerprint == fingerprint && existingRelease.Labels[postRenderHashLabel] == postRenderHash {
+			// With a post-render, the latest revision must also be one KubeVela
+			// rendered: a helm upgrade or rollback from the CLI keeps the chart,
+			// values and hash label but drops the post-render patches.
+			postRenderApplied := postRenderHash == "" || renderedByVela(existingRelease)
+			if !postRenderApplied {
+				klog.Infof("Helm provider [%s]: Release %s was last changed outside KubeVela, upgrading to re-apply the post-render", velaContextStr(velaCtx), releaseName)
+			}
+			if clusterFingerprint == fingerprint && existingRelease.Labels[postRenderHashLabel] == postRenderHash && postRenderApplied {
 				klog.V(3).Infof("Helm provider [%s]: Release %s already deployed and unchanged (cluster fingerprint match), skipping upgrade", velaContextStr(velaCtx), releaseName)
 				p.releaseFingerprints[cacheKey] = fingerprint
 				p.releaseManifests[cacheKey] = existingRelease.Manifest

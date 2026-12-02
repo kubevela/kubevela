@@ -38,6 +38,7 @@ func (p *Provider) performUpgrade(ctx context.Context, actionConfig *action.Conf
 	upgrade.Namespace = releaseNamespace
 	upgrade.PostRenderer = postRenderer
 	upgrade.Labels = releaseLabels
+	upgrade.Description = velaUpgradeDescription
 	applyCommonUpgradeOptions(upgrade, options)
 
 	klog.Infof("Helm provider [%s]: Upgrading release %s in namespace %s", velaContextStr(velaCtx), releaseName, releaseNamespace)

@@ -483,6 +483,25 @@ func (r *compositePostRenderer) Run(renderedManifests *bytes.Buffer) (*bytes.Buf
 // post-render changes.
 const postRenderHashLabel = "app.oam.dev/postRenderHash"
 
+// Release descriptions KubeVela sets on the revisions it writes. Unlike labels,
+// which Helm carries forward to the next revision, a description belongs to one
+// revision, so it tells whether KubeVela rendered the latest one.
+const (
+	velaInstallDescription = "Install complete by KubeVela"
+	velaUpgradeDescription = "Upgrade complete by KubeVela"
+)
+
+// renderedByVela reports whether KubeVela wrote the release's latest revision.
+// A `helm upgrade` or `helm rollback` from the CLI renders without KubeVela's
+// post-renderer but keeps its labels, so only the description shows that the
+// post-render patches are gone.
+func renderedByVela(rel *release.Release) bool {
+	if rel == nil || rel.Info == nil {
+		return false
+	}
+	return rel.Info.Description == velaInstallDescription || rel.Info.Description == velaUpgradeDescription
+}
+
 // helmLabelDelete is Helm's sentinel for removing a release label on upgrade.
 // action.Upgrade merges the supplied labels over the previous release's, so an
 // omitted key is carried forward; only this value deletes it. action.Install
