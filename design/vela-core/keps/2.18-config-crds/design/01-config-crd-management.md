@@ -218,7 +218,15 @@ Secret recorded: the Config carries the migration label and the Secret the `conf
 mark, which takes write access to the Secret to set ([Design 03](./03-migration.md)).
 
 **`outputs`** objects are applied in the Config's namespace whatever namespace the template names,
-each with the Config as controller owner.
+each with the Config as controller owner. The controller applies them with its own permissions, so
+what a template may render depends on who owns it; a refused render leaves the Config in `Error`
+and creates nothing, the Secret included:
+
+| Template | `outputs` may hold |
+|---|---|
+| namespace-scoped, a legacy ConfigMap outside `vela-system` included | ConfigMaps and Secrets, and no Secret of type `kubernetes.io/service-account-token` (nor may `output` be one) |
+| `system`, in `vela-system` | any namespaced kind |
+| any | no cluster-scoped object, and no object setting `app.oam.dev/username`, `app.oam.dev/group` or the `app.oam.dev/namespace` label, which admission trusts on the controller's own writes |
 
 **Watches.** A change to any input re-renders at once:
 
