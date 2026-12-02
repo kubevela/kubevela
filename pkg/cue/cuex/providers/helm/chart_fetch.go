@@ -213,7 +213,9 @@ func (p *Provider) fetchChart(ctx context.Context, params *ChartSourceParams, op
 		// confusing cache-hit chart for a misconfigured request.
 		if cached, found := p.cache.Get(cacheKey); found && cached != nil {
 			if ch, err := loader.LoadArchive(bytes.NewReader(cached)); err == nil {
-				if params.Auth != nil && params.Auth.SecretRef != nil {
+				// authTag is set whenever credentials apply, from chart.auth or
+				// from a Helm registry, so an anonymous chart skips the re-check.
+				if authTag != "" {
 					if _, _, err := resolveHTTPOptions(ctx, params, appNamespace, releaseNamespace, sourceType); err != nil {
 						return nil, err
 					}

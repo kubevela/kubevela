@@ -17,6 +17,7 @@ limitations under the License.
 package helm_test
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
@@ -31,6 +32,8 @@ import (
 
 	common2 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/helmregistry"
 )
 
 // ============================================================================
@@ -550,6 +553,168 @@ var _ = Describe("Helmchart Auth", Label("core-helm", "helm-auth"), func() {
 			deployAuthAppExpectFailure(h, "auth-token-charset", "podinfo",
 				chartWithRepoAuth(chartMuseumBearerURL, "creds"),
 				`b64token charset (RFC 6750 §2.1)`)
+		})
+	})
+
+	// ----------- Helm registries (vela helm registry) ------------
+
+	// addHelmRegistry stores a registry scoped to namespaces, with a credentials
+	// Secret in the KubeVela system namespace, and removes both after the spec.
+	// Registries share one ConfigMap, so the update retries on a conflict with
+	// a spec running in parallel.
+	addHelmRegistry := func(h *helmTestContext, name, url string, creds map[string]string, namespaces ...string) {
+		secretName := helmregistry.SecretPrefix + name
+		s := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: types.DefaultKubeVelaNS},
+			Type:       corev1.SecretTypeOpaque,
+			StringData: creds,
+		}
+		Expect(k8sClient.Create(h.Ctx, s)).To(Succeed())
+		r := helmregistry.Registry{Name: name, URL: url, Secret: secretName, Namespaces: namespaces}
+		Eventually(func() error { return helmregistry.Put(h.Ctx, k8sClient, r) }, 30*time.Second, time.Second).Should(Succeed())
+		DeferCleanup(func() {
+			Eventually(func() error {
+				_, err := helmregistry.Delete(context.Background(), k8sClient, name)
+				if err != nil && strings.Contains(err.Error(), "not found") {
+					return nil
+				}
+				return err
+			}, 30*time.Second, time.Second).Should(Succeed())
+			_ = k8sClient.Delete(context.Background(), s)
+		})
+	}
+	setRegistryPassword := func(h *helmTestContext, name, password string) {
+		Eventually(func(g Gomega) {
+			s := &corev1.Secret{}
+			g.Expect(k8sClient.Get(h.Ctx, client.ObjectKey{Namespace: types.DefaultKubeVelaNS, Name: helmregistry.SecretPrefix + name}, s)).To(Succeed())
+			s.Data["password"] = []byte(password)
+			g.Expect(k8sClient.Update(h.Ctx, s)).To(Succeed())
+		}, 30*time.Second, time.Second).Should(Succeed())
+	}
+	chartFromRepo := func(repoURL string) map[string]interface{} {
+		return map[string]interface{}{"source": "podinfo", "repoURL": repoURL, "version": "1.0.0"}
+	}
+	chartFromOCI := func() map[string]interface{} {
+		return map[string]interface{}{"source": ociRegistrySource, "version": "1.0.0"}
+	}
+	registryName := func(prefix string) string { return prefix + "-" + helmTestSuffix() }
+
+	Context("Helm registry / HTTPS Helm repo, no chart.auth", Ordered, func() {
+		h := newHelmTestContext()
+		BeforeAll(func() {
+			h.CreateNamespace()
+			h.AppNamespace = h.Namespace
+		})
+		AfterAll(func() { h.Cleanup() })
+
+		It("pulls with the registry's credentials", func() {
+			addHelmRegistry(h, registryName("cm"), chartMuseumURL,
+				map[string]string{"username": authTestUser, "password": authTestPass}, h.Namespace)
+			deployAuthAppSuccess(h, "registry-repo", "podinfo", chartFromRepo(chartMuseumURL))
+		})
+	})
+
+	Context("Helm registry / OCI with plain HTTP, no chart.auth", Ordered, func() {
+		h := newHelmTestContext()
+		BeforeAll(func() {
+			h.CreateNamespace()
+			h.AppNamespace = h.Namespace
+		})
+		AfterAll(func() { h.Cleanup() })
+
+		It("pulls with the registry's credentials", func() {
+			addHelmRegistry(h, registryName("zot"), "oci://"+ociRegistryHost+"/charts",
+				map[string]string{"username": authTestUser, "password": authTestPass, "insecurePlainHTTP": "true"}, h.Namespace)
+			deployAuthAppSuccess(h, "registry-oci", "podinfo", chartFromOCI())
+		})
+	})
+
+	Context("Helm registry / Application outside the registry's namespaces", Ordered, func() {
+		h := newHelmTestContext()
+		BeforeAll(func() {
+			h.CreateNamespace()
+			h.AppNamespace = h.Namespace
+		})
+		AfterAll(func() { h.Cleanup() })
+
+		It("gets no credentials, so the registry refuses the pull", func() {
+			addHelmRegistry(h, registryName("scoped"), chartMuseumURL,
+				map[string]string{"username": authTestUser, "password": authTestPass}, "some-other-namespace")
+			deployAuthAppExpectFailure(h, "registry-out-of-scope", "podinfo", chartFromRepo(chartMuseumURL), "401")
+		})
+	})
+
+	Context("Helm registry / chart.auth.secretRef wins over the registry", Ordered, func() {
+		h := newHelmTestContext()
+		BeforeAll(func() {
+			h.CreateNamespace()
+			h.AppNamespace = h.Namespace
+		})
+		AfterAll(func() { h.Cleanup() })
+
+		It("pulls with the chart's own Secret when the registry's is wrong", func() {
+			addHelmRegistry(h, registryName("wrong"), chartMuseumURL,
+				map[string]string{"username": authTestUser, "password": "wrong-password"}, h.Namespace)
+			Expect(createSecretInline(h, "creds", corev1.SecretTypeBasicAuth, map[string]string{
+				"username": authTestUser, "password": authTestPass,
+			})).To(Succeed())
+			deployAuthAppSuccess(h, "registry-own-auth", "podinfo", chartWithRepoAuth(chartMuseumURL, "creds"))
+		})
+	})
+
+	Context("Helm registry / rotated credentials", Ordered, func() {
+		h := newHelmTestContext()
+		BeforeAll(func() {
+			h.CreateNamespace()
+			h.AppNamespace = h.Namespace
+		})
+		AfterAll(func() { h.Cleanup() })
+
+		// sharedCacheApp builds an Application whose chart cache key is shared,
+		// so a second Application hits the first one's cached chart unless the
+		// credentials changed.
+		sharedCacheApp := func(prefix, releaseName, cacheKey string) *v1beta1.Application {
+			comp := buildPodinfoComponentForAuth(h, releaseName, chartFromRepo(chartMuseumURL))
+			var props map[string]interface{}
+			Expect(json.Unmarshal(comp.Properties.Raw, &props)).To(Succeed())
+			props["options"].(map[string]interface{})["cache"] = map[string]interface{}{"key": cacheKey}
+			raw, err := json.Marshal(props)
+			Expect(err).NotTo(HaveOccurred())
+			comp.Properties = &runtime.RawExtension{Raw: raw}
+			return &v1beta1.Application{
+				ObjectMeta: metav1.ObjectMeta{Name: prefix + "-" + helmTestSuffix(), Namespace: h.AppNamespace},
+				Spec:       v1beta1.ApplicationSpec{Components: []common2.ApplicationComponent{comp}},
+			}
+		}
+
+		It("takes a password change on the next pull instead of serving the cached chart", func() {
+			name := registryName("rotate")
+			cacheKey := "registry-rotate-" + helmTestSuffix()
+			addHelmRegistry(h, name, chartMuseumURL,
+				map[string]string{"username": authTestUser, "password": authTestPass}, h.Namespace)
+
+			first := sharedCacheApp("registry-rotate-ok", "podinfo", cacheKey)
+			Expect(k8sClient.Create(h.Ctx, first)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(context.Background(), first) })
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(h.Ctx, client.ObjectKeyFromObject(first), first)).To(Succeed())
+				g.Expect(first.Status.Phase).To(Equal(common2.ApplicationRunning))
+			}, 180*time.Second, 5*time.Second).Should(Succeed())
+
+			By("Breaking the registry password; the cached chart must not be served to the next pull")
+			setRegistryPassword(h, name, "rotated-wrong")
+			second := sharedCacheApp("registry-rotate-bad", "podinfo-two", cacheKey)
+			createErr := k8sClient.Create(h.Ctx, second)
+			if createErr != nil {
+				Expect(createErr.Error()).To(ContainSubstring("401"))
+				return
+			}
+			DeferCleanup(func() { _ = k8sClient.Delete(context.Background(), second) })
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(h.Ctx, client.ObjectKeyFromObject(second), second)).To(Succeed())
+				g.Expect(second.Status.Workflow).NotTo(BeNil())
+				g.Expect(string(second.Status.Workflow.Phase)).To(Equal("failed"))
+			}, 180*time.Second, 5*time.Second).Should(Succeed())
 		})
 	})
 })
