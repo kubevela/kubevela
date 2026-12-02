@@ -1987,9 +1987,11 @@ func checkSemVer(actual string, require string) (bool, error) {
 	}
 	if strings.Contains(actual, "-") && !strings.Contains(require, "-") {
 		semVer := strings.TrimPrefix(actual[:strings.Index(actual, "-")], "v") // nolint
-		if strings.Contains(require, ">=") && require[strings.Index(require, "=")+1:] == semVer {
-			// for case: `actual` is 1.5.0-beta.1 require is >=`1.5.0`
-			return false, nil
+		if strings.Contains(require, ">=") && strings.TrimPrefix(strings.TrimSpace(require[strings.Index(require, "=")+1:]), "v") == semVer {
+			// for case: `actual` is 1.5.0-beta.1 require is >=`1.5.0`. 1.12.0's
+			// pre-releases from the first that reads metadata.cue meet it,
+			// since >=1.12.0 is the floor the addon lint asks for.
+			return semVer == "1.12.0" && !v.LessThan(firstMetadataCUEPrerelease), nil
 		}
 		v, err := semver.NewVersion(semVer)
 		if err != nil {

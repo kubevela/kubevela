@@ -164,6 +164,10 @@ func LintAddon(ctx context.Context, pkg *InstallPackage) ([]LintFinding, error) 
 // metadata.cue: the last 1.11, and the last 1.12 pre-release before it.
 var newestWithoutMetadataCUE = []*semver.Version{semver.MustParse("1.11.999"), semver.MustParse("1.12.0-alpha.3")}
 
+// firstMetadataCUEPrerelease is the first 1.12.0 pre-release that reads
+// metadata.cue.
+var firstMetadataCUEPrerelease = semver.MustParse("1.12.0-alpha.4")
+
 // metadataCUEFloor is what is wrong with the system.vela floor of an addon
 // with a metadata.cue, empty when it refuses every KubeVela that skips the
 // file and installs every entry.

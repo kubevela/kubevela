@@ -887,11 +887,28 @@ func TestCheckSemVer(t *testing.T) {
 			require: ">=1.4.0",
 			res:     true,
 		},
+		// 1.12.0's pre-releases from alpha.4 read metadata.cue, so they meet
+		// the >=1.12.0 floor the addon lint asks for.
+		{
+			actual:  "v1.12.0-alpha.4",
+			require: ">=1.12.0",
+			res:     true,
+		},
+		{
+			actual:  "v1.12.0-rc.1",
+			require: ">=v1.12.0",
+			res:     true,
+		},
+		{
+			actual:  "v1.12.0-alpha.3",
+			require: ">=1.12.0",
+			res:     false,
+		},
 	}
 	for _, testCase := range testCases {
 		result, err := checkSemVer(testCase.actual, testCase.require)
 		assert.NoError(t, err)
-		assert.Equal(t, result, testCase.res)
+		assert.Equal(t, testCase.res, result, testCase.actual+" "+testCase.require)
 	}
 }
 
