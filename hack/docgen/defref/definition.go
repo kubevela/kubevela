@@ -33,6 +33,9 @@ type Definition struct {
 	Alternatives [][]Field `json:"alternatives,omitempty"`
 	// ParamType is the parameter's type when it isn't a struct (a list of patches, say).
 	ParamType string `json:"paramType,omitempty"`
+	// Deprecated is the definition's deprecated label: definition.oam.dev/deprecated, or the deprecated and
+	// custom.definition.oam.dev/deprecated labels written before it.
+	Deprecated bool `json:"deprecated,omitempty"`
 }
 
 // readDefinition reads a definition file: its header ("name": {type, description, ...}) and template.parameter.
@@ -72,6 +75,7 @@ func readDefinition(src []byte) (Definition, error) {
 		case isStruct && stringField(st, "type") != "":
 			d.Kind = stringField(st, "type")
 			d.Description = stringField(st, "description")
+			d.Deprecated = deprecated(st)
 		}
 	}
 	if param == nil {
@@ -322,4 +326,25 @@ func typeText(v ast.Expr) string {
 		}
 	}
 	return oneLine(v)
+}
+
+// deprecated says whether a definition header's labels mark it deprecated.
+func deprecated(header *ast.StructLit) bool {
+	for _, el := range header.Elts {
+		f, ok := el.(*ast.Field)
+		if !ok {
+			continue
+		}
+		if n, _, _ := ast.LabelName(f.Label); n != "labels" {
+			continue
+		}
+		if labels, ok := f.Value.(*ast.StructLit); ok {
+			for _, key := range []string{"definition.oam.dev/deprecated", "deprecated", "custom.definition.oam.dev/deprecated"} {
+				if stringField(labels, key) == "true" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

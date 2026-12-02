@@ -131,6 +131,9 @@ func (w *writer) definitionPages(name string, rs []DefinitionRange) error {
 		for _, id := range r.Issues {
 			b.add(w.issueCallout(id)...)
 		}
+		if r.Deprecated {
+			b.add(":::warning Deprecated", "This definition is deprecated and may be removed in a later release.", ":::", "")
+		}
 		if r.Description != "" {
 			b.add(esc(r.Description), "")
 		}
