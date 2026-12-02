@@ -322,8 +322,6 @@ type applyTaskResult struct {
 	waiting string
 	err     error
 	task    *applyTask
-	// outputNotReady is the path of a healthy task's declared output that is not there yet.
-	outputNotReady string
 }
 
 // applyComponents will apply components to placements.
@@ -350,8 +348,6 @@ func applyComponents(ctx context.Context, apply oamprovidertypes.ComponentApply,
 	}
 	unhealthyResults := make([]*applyTaskResult, 0)
 	maxHealthCheckTimes := len(tasks)
-	outputNotReadyReasons := make([]string, 0)
-	outputsReady := true
 HealthCheck:
 	for i := 0; i < maxHealthCheckTimes; i++ {
 		checkTasks := make([]*applyTask, 0)
@@ -373,7 +369,6 @@ HealthCheck:
 		checkResults := slices.ParMap[*applyTask, *applyTaskResult](checkTasks, func(task *applyTask) *applyTaskResult {
 			healthy, _, output, outputs, err := healthCheck(ctx, task.component, nil, task.placement.Cluster, task.placement.Namespace)
 			task.healthy = ptr.To(healthy)
-			outputNotReady := ""
 			if healthy {
 				if errOutput := task.generateOutput(output, outputs, cache, makeValue); errOutput != nil {
 					var notFound workflowerrors.LookUpNotFoundErr
@@ -381,21 +376,19 @@ HealthCheck:
 					case errors.As(errOutput, &notFound) && strings.HasPrefix(string(notFound), "outputs.") && len(outputs) == 0:
 						// Trait outputs of PostDispatch traits appear only after the deploy step, so they do not hold it.
 					case errors.As(errOutput, &notFound):
-						outputNotReady = string(notFound)
+						// An error, not a wait, so the workflow retries the step with
+						// backoff and fails it once the retries run out.
+						err = fmt.Errorf("the component is healthy, but its output %s is not there", string(notFound))
 					default:
 						err = errOutput
 					}
 				}
 			}
-			return &applyTaskResult{healthy: healthy, err: err, task: task, outputNotReady: outputNotReady}
+			return &applyTaskResult{healthy: healthy, err: err, task: task}
 		}, slices.Parallelism(parallelism))
 
 		for _, res := range checkResults {
 			taskHealthyMap[res.task.key()] = res.healthy
-			if res.outputNotReady != "" {
-				outputsReady = false
-				outputNotReadyReasons = append(outputNotReadyReasons, fmt.Sprintf("%s outputs not ready: %s not found", res.task.key(), res.outputNotReady))
-			}
 			if !res.healthy || res.err != nil {
 				unhealthyResults = append(unhealthyResults, res)
 			}
@@ -456,13 +449,11 @@ HealthCheck:
 		}
 	}
 
-	reasons = append(reasons, outputNotReadyReasons...)
-
 	for _, t := range pendingTasks {
 		reasons = append(reasons, fmt.Sprintf("%s is waiting dependents", t.key()))
 	}
 
-	return allHealthy && outputsReady && len(pendingTasks) == 0, strings.Join(reasons, ","), velaerrors.AggregateErrors(errs)
+	return allHealthy && len(pendingTasks) == 0, strings.Join(reasons, ","), velaerrors.AggregateErrors(errs)
 }
 
 func fieldPathToComponent(input string) string {
