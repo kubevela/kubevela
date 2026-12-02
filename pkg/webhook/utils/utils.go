@@ -40,7 +40,6 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/controller/core.oam.dev/v1beta1/core"
-	"github.com/oam-dev/kubevela/pkg/definition/propexpr"
 	"github.com/oam-dev/kubevela/pkg/logging"
 )
 
@@ -189,17 +188,8 @@ func ValidateSourceTemplate(ctx context.Context, cueTemplate string) error {
 // those as "undefined field", not as one of the incomplete/non-concrete shapes
 // checkError already tolerates. Confirmed empirically against the bundled
 // WorkflowStepDefinitions before adding this parameter.
-//
-// context is unified with the type the workflow engine fills it with
-// (propexpr.WorkflowStepTemplateContext), so a template reads it as at run
-// time, in a top-level if as anywhere else, and a read of the wrong type or of a
-// field a step does not have in a top-level if is refused.
 func ValidateWorkflowStepCuexTemplate(ctx context.Context, cueTemplate string) error {
-	stepContext, err := propexpr.WorkflowStepTemplateContext.Source()
-	if err != nil {
-		return err
-	}
-	return validateCuexTemplateWith(ctx, workflowproviders.DefaultCompiler.Get(), cueTemplate+"\ncontext: "+stepContext+"\n")
+	return validateCuexTemplateWith(ctx, workflowproviders.DefaultCompiler.Get(), cueTemplate)
 }
 
 // validateCuexTemplateWith compiles cueTemplate against the given compiler and
