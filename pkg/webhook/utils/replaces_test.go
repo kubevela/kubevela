@@ -181,6 +181,19 @@ func TestValidateReplaces(t *testing.T) {
 			}(),
 			cluster: []client.Object{installedBy(replacesTrait(t, system, "scaler"), "addon-kit")},
 		},
+		"a name another definition already replaces": {
+			obj:     replacesTrait(t, system, "kit-b", "kit-gone"),
+			cluster: []client.Object{replacesTrait(t, system, "kit-a", "kit-gone")},
+			want:    `TraitDefinition kit-b replaces "kit-gone", which TraitDefinition vela-system/kit-a already replaces; one name moves to one definition`,
+		},
+		"a name another team's definition replaces is no clash": {
+			obj:     replacesTrait(t, "team-a", "kit-b", "kit-gone"),
+			cluster: []client.Object{replacesTrait(t, "team-b", "kit-a", "kit-gone")},
+		},
+		"the same Application replacing a name twice across an upgrade": {
+			obj:     installedBy(replacesTrait(t, system, "kit-b", "kit-gone"), "addon-kit"),
+			cluster: []client.Object{installedBy(replacesTrait(t, system, "kit-a", "kit-gone"), "addon-kit")},
+		},
 		"an update of itself is no clash": {
 			obj:     replacesTrait(t, system, "scaler-next", "scaler"),
 			cluster: []client.Object{replacesTrait(t, system, "scaler-next", "scaler")},

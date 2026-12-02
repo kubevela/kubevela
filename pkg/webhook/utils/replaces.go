@@ -37,7 +37,8 @@ import (
 // agree, and it must not replace the name Applications give it. One name
 // names one definition of a kind: it may not replace a name a visible
 // definition of its kind has, nor have a name a visible definition of its
-// kind replaces. Two definitions see each other when they share a namespace
+// kind replaces, nor replace a name a visible definition of its kind already
+// replaces. Two definitions see each other when they share a namespace
 // or one is in vela-system. A definition installed by the same Application as
 // the other is exempt, since an upgrade that drops a definition and ships the
 // one replacing it applies both before the old one is collected, and a
@@ -64,6 +65,19 @@ func ValidateReplaces(ctx context.Context, cli client.Reader, obj client.Object,
 		for _, other := range named {
 			if !isSelf(obj, other) && !sameInstaller(obj, other) {
 				return fmt.Errorf("%s %s replaces %q, which %s %s/%s is; one name names one definition, so remove the claim or the definition",
+					kind, own, old, kind, other.GetNamespace(), other.GetName())
+			}
+		}
+		for _, scope := range scopes {
+			claimers, err := appfile.ListDefinitions(ctx, cli, capType, scope, client.MatchingLabels{naming.ReplacesLabel(old): "true"})
+			if err != nil {
+				return fmt.Errorf("search the definitions replacing %q: %w", old, err)
+			}
+			for _, other := range claimers {
+				if isSelf(obj, other) || sameInstaller(obj, other) || !appfile.ReplacesType(other, old) {
+					continue
+				}
+				return fmt.Errorf("%s %s replaces %q, which %s %s/%s already replaces; one name moves to one definition, so remove one of the claims",
 					kind, own, old, kind, other.GetNamespace(), other.GetName())
 			}
 		}
