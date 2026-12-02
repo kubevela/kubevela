@@ -482,6 +482,18 @@ if parameter.session != context.stepSessionID {
 parameter: {}
 msg: "\(context.stepName)-\(context.spanID)"`,
 		},
+		"runTimeContextFieldsAreAccepted": {
+			cueTemplate: `
+parameter: {}
+msg: "\(context.cluster)-\(context.revision)-\(context.replicaKey)"
+components: context.components`,
+		},
+		"contextAddedToByTheTemplateIsAccepted": {
+			cueTemplate: `
+parameter: {}
+context: extra: "x"
+msg: context.extra`,
+		},
 		"contextMapLookupInTopLevelIfIsAccepted": {
 			cueTemplate: `
 parameter: {}
