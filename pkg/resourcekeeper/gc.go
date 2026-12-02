@@ -32,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
@@ -328,6 +329,12 @@ func (h *gcHandler) checkAndRemoveResourceTrackerFinalizer(ctx context.Context, 
 func (h *gcHandler) Sweep(ctx context.Context) (finished bool, waiting []v1beta1.ManagedResource, err error) {
 	cb := h.monitor("sweep")
 	defer cb()
+	for _, entry := range h.cache.m.Data() {
+		if entry.refreshBeforeSweep {
+			entry.loaded = false
+			entry.refreshBeforeSweep = false
+		}
+	}
 	finished = true
 	for _, rt := range append(h._historyRTs, h._currentRT, h._rootRT) {
 		if rt != nil && rt.GetDeletionTimestamp() != nil {
@@ -421,23 +428,70 @@ func (h *gcHandler) deleteManagedResource(ctx context.Context, mr v1beta1.Manage
 	if entry.err != nil {
 		return entry.err
 	}
-	if entry.exists {
-		return DeleteManagedResourceInApplication(ctx, h.Client, mr, entry.obj, h.app)
+	if !entry.exists {
+		return nil
 	}
+	// a copy: a retry overwrites it
+	if err := deleteManagedResourceWithRetry(ctx, h.Client, mr, entry.obj.DeepCopy(), h.app, true); err != nil {
+		return err
+	}
+	// Keep this pass's dependency snapshot stable. The next Sweep must read
+	// again before deciding whether to retain the tracker finalizer.
+	entry.refreshBeforeSweep = true
 	return nil
 }
 
-// DeleteManagedResourceInApplication delete managed resource in application
+// DeleteManagedResourceInApplication lets app go of a resource it manages: if others share it,
+// app leaves the sharer list and control passes to the next sharer; if it is to be kept (skip-GC,
+// an orphaning app, or the garbage-collect policy), app's labels are removed; otherwise it is
+// deleted. On a conflict, obj is read again and the decision retaken.
 func DeleteManagedResourceInApplication(ctx context.Context, cli client.Client, mr v1beta1.ManagedResource, obj *unstructured.Unstructured, app *v1beta1.Application) error {
+	return deleteManagedResourceWithRetry(ctx, cli, mr, obj, app, false)
+}
+
+// GC must recheck management after a refresh. Explicit workflow deletes also allow
+// unmanaged resources, so for those the recheck applies only if app managed it at first.
+func deleteManagedResourceWithRetry(ctx context.Context, cli client.Client, mr v1beta1.ManagedResource, obj *unstructured.Unstructured, app *v1beta1.Application, managedOnly bool) error {
 	_ctx := multicluster.ContextWithClusterName(ctx, mr.Cluster)
+	uid := obj.GetUID()
+	// an explicit delete of a resource app manages must not delete it once another takes it over
+	managedOnly = managedOnly || IsResourceManagedByApplication(obj, app)
+	refresh := false
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if refresh {
+			// as the controller: the requester may not be allowed to get
+			latest := &unstructured.Unstructured{}
+			latest.SetGroupVersionKind(obj.GroupVersionKind())
+			if err := cli.Get(auth.ContextClearUserInfo(_ctx), client.ObjectKeyFromObject(obj), latest); err != nil {
+				if isResourceNotFound(err) {
+					return nil
+				}
+				return errors.Wrapf(err, "failed to get resource %s", mr.ResourceKey())
+			}
+			if uid != "" && latest.GetUID() != uid {
+				return nil // replaced by another object: the one app held is gone
+			}
+			obj.Object = latest.Object
+		}
+		if managedOnly && !IsResourceManagedByApplication(obj, app) {
+			return nil
+		}
+		refresh = true
+		return deleteManagedResource(_ctx, cli, mr, obj, app)
+	})
+}
+
+func deleteManagedResource(ctx context.Context, cli client.Client, mr v1beta1.ManagedResource, obj *unstructured.Unstructured, app *v1beta1.Application) error {
+	var lastSharer bool
 	if annotations := obj.GetAnnotations(); annotations != nil && annotations[oam.AnnotationAppSharedBy] != "" {
 		sharedBy := apply.RemoveSharer(annotations[oam.AnnotationAppSharedBy], app)
 		if sharedBy != "" {
-			if err := UpdateSharedManagedResourceOwner(_ctx, cli, obj, sharedBy); err != nil {
+			if err := UpdateSharedManagedResourceOwner(ctx, cli, obj, sharedBy); err != nil {
 				return errors.Wrapf(err, "failed to remove sharer from resource %s", mr.ResourceKey())
 			}
 			return nil
 		}
+		lastSharer = true
 		util.RemoveAnnotations(obj, []string{oam.AnnotationAppSharedBy})
 	}
 
@@ -454,10 +508,19 @@ func DeleteManagedResourceInApplication(ctx context.Context, cli client.Client, 
 			delete(labels, oam.LabelAppNamespace)
 			obj.SetLabels(labels)
 		}
-		return errors.Wrapf(cli.Update(_ctx, obj), "skipping deletion for resource")
+		return errors.Wrapf(cli.Update(ctx, obj), "skipping deletion for resource")
 	}
 
-	if err := cli.Delete(_ctx, obj, opts...); err != nil && !kerrors.IsNotFound(err) {
+	// guard against a replaced object, and a sharer joining the last one
+	preconditions := client.Preconditions{}
+	if uid := obj.GetUID(); uid != "" {
+		preconditions.UID = &uid
+	}
+	if rv := obj.GetResourceVersion(); lastSharer && rv != "" {
+		preconditions.ResourceVersion = &rv
+	}
+	opts = append(opts, preconditions)
+	if err := cli.Delete(ctx, obj, opts...); err != nil && !kerrors.IsNotFound(err) {
 		return errors.Wrapf(err, "failed to delete resource %s", mr.ResourceKey())
 	}
 	return nil
