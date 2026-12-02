@@ -43,8 +43,10 @@ import (
 	"github.com/oam-dev/kubevela/pkg/logging"
 )
 
-// ContextRegex to match '**: reference "context" not found'
-var ContextRegex = `^.+:\sreference\s\"context\"\snot\sfound$`
+// ContextRegex matches a missing context reference, which is filled in at
+// run time: 'path: reference "context" not found', or the same with no path
+// when the reference is in a top-level if.
+var ContextRegex = `^(.+:\s)?reference\s\"context\"\snot\sfound$`
 
 // ValidateDefinitionRevision validate whether definition will modify the immutable object definitionRevision
 func ValidateDefinitionRevision(ctx context.Context, cli client.Client, def runtime.Object, defRevNamespacedName types.NamespacedName) error {
