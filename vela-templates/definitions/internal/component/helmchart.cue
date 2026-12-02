@@ -211,12 +211,9 @@ template: {
 			// but before KubeVela stamps its ownership labels (user patches → vela labels).
 			// Currently only the kustomize flavor is supported; a CUE flavor is planned.
 			postRender?: {
-				// +usage=Kustomize patches applied to rendered manifests.
-				// All sub-fields are optional; set only what you need.
+				// +usage=Kustomize patches applied to rendered manifests. All sub-fields are optional.
 				kustomize?: {
-					// +usage=JSON 6902 or strategic-merge patches (preferred).
-					// Each entry requires an inline patch string; target is optional
-					// (strategic-merge patches embed resource identity in the patch itself).
+					// +usage=JSON 6902 or strategic-merge patches (preferred). Each entry needs an inline patch string. target is optional, since a strategic-merge patch names its resource itself.
 					patches?: [...{
 						target?: {
 							kind?:               string
@@ -229,9 +226,7 @@ template: {
 						}
 						patch: string
 					}]
-					// +usage=Strategic-merge patches. Each item is a map object shaped
-					// like the resource to be patched. String-form patches should use
-					// the `patches` field instead (kustomize deprecates this field).
+					// +usage=Strategic-merge patches, each shaped like the resource to patch (deprecated in kustomize; prefer patches).
 					patchesStrategicMerge?: [...{...}]
 					// +usage=RFC 6902 JSON Patch operations (deprecated; prefer `patches`).
 					patchesJson6902?: [...{
@@ -254,7 +249,7 @@ template: {
 					// +usage=Override replica counts by workload name.
 					replicas?: [...{
 						name:  string
-						count: int
+						count: int & >=0
 					}]
 				}
 			}

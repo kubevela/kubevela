@@ -367,8 +367,9 @@ func postRenderFingerprint(postRender *PostRenderParams) string {
 }
 
 // newPostRenderer constructs the appropriate post-renderer for the given options.
-// When postRender.Kustomize is non-nil a compositePostRenderer is returned that
-// runs the kustomize patches first, then injects KubeVela ownership labels.
+// With active kustomize settings it returns a compositePostRenderer that defaults
+// the release namespace, runs the kustomize patches, and then injects the
+// KubeVela ownership labels, so user patches can never override them.
 // Otherwise only the velaLabelPostRenderer is returned.
 func newPostRenderer(postRender *PostRenderParams, velaCtx *ContextParams, releaseName, releaseNamespace string) helmPostRenderer {
 	velaRenderer := &velaLabelPostRenderer{
@@ -379,6 +380,9 @@ func newPostRenderer(postRender *PostRenderParams, velaCtx *ContextParams, relea
 	if kustomize := activeKustomize(postRender); kustomize != nil {
 		return &compositePostRenderer{
 			renderers: []helmPostRenderer{
+				// Default the release namespace first, so a patch target that names
+				// the namespace also matches resources whose template omits it.
+				&velaLabelPostRenderer{releaseNamespace: releaseNamespace},
 				&kustomizePostRenderer{params: kustomize},
 				velaRenderer,
 			},

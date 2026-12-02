@@ -69,8 +69,10 @@ func computeReleaseFingerprint(ch *chart.Chart, values map[string]interface{}) s
 //
 // Dedup: a SHA-256 fingerprint of (chartVersion, values) is checked against an
 // in-memory cache and the live release in the cluster. If the release is already
-// deployed with an identical fingerprint the call is a no-op and the cached
-// manifest is returned, preventing spurious revision bumps on every reconcile.
+// deployed with an identical fingerprint, and its app.oam.dev/postRenderHash
+// label matches the hash of the active post-render config, the call is a no-op
+// and the cached manifest is returned, preventing spurious revision bumps on
+// every reconcile.
 //
 // KubeVela labels are also set on the Helm action (install.Labels / upgrade.Labels)
 // so they are embedded in the Kubernetes release Secret by the Helm SDK. This allows

@@ -41,8 +41,9 @@ components:
 ### `patches` (recommended)
 
 Handles both JSON 6902 operations and strategic-merge patches in one field.
-Each entry needs a `target` selector and either an inline `patch` string or
-a `path` to a file.
+Each entry needs an inline `patch` string. `target` is optional, since a
+strategic-merge patch names its resource itself. File references via `path`
+are not supported, because the patches run on an in-memory filesystem.
 
 ```yaml
 patches:

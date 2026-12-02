@@ -80,7 +80,6 @@ type RenderOptionsParams struct {
 }
 
 // PostRenderParams represents post-rendering configuration.
-// Exactly one of the fields should be set.
 type PostRenderParams struct {
 	Kustomize *KustomizeParams `json:"kustomize,omitempty"`
 }

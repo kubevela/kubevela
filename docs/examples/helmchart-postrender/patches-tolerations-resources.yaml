@@ -1,4 +1,4 @@
-# helmchart + postRender.kustomize example — tolerations + resource limits
+# helmchart + postRender.kustomize example: tolerations and resource requests
 #
 # Patches a chart you do not own (podinfo) to:
 #   1. Add a control-plane toleration to the Deployment via a JSON 6902 patch.

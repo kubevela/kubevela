@@ -395,10 +395,13 @@ spec:
 			renderer := newPostRenderer(params, nil, "rel", "ns")
 			composite, ok := renderer.(*compositePostRenderer)
 			Expect(ok).To(BeTrue())
-			Expect(composite.renderers).To(HaveLen(2))
-			_, isKustomize := composite.renderers[0].(*kustomizePostRenderer)
+			Expect(composite.renderers).To(HaveLen(3))
+			nsDefault, isNSDefault := composite.renderers[0].(*velaLabelPostRenderer)
+			Expect(isNSDefault).To(BeTrue())
+			Expect(nsDefault.context).To(BeNil(), "the first pass only defaults the namespace")
+			_, isKustomize := composite.renderers[1].(*kustomizePostRenderer)
 			Expect(isKustomize).To(BeTrue())
-			_, isVela := composite.renderers[1].(*velaLabelPostRenderer)
+			_, isVela := composite.renderers[2].(*velaLabelPostRenderer)
 			Expect(isVela).To(BeTrue())
 		})
 
@@ -524,5 +527,33 @@ spec:
 			HaveKeyWithValue("owner.oam.dev/name", "my-app"),
 			HaveKeyWithValue("owner.oam.dev/namespace", "app-ns"),
 		), "ownership labels are stamped after the user patch")
+	})
+})
+
+var _ = Describe("post-render namespace defaulting", func() {
+	It("lets a namespace-qualified patch target match a resource whose template omits the namespace", func() {
+		manifest := `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  replicas: 1
+`
+		postRender := &PostRenderParams{Kustomize: &KustomizeParams{
+			Patches: []interface{}{map[string]interface{}{
+				"target": map[string]interface{}{"kind": "Deployment", "name": "web", "namespace": "rel-ns"},
+				"patch":  "- op: replace\n  path: /spec/replicas\n  value: 3\n",
+			}},
+		}}
+		velaCtx := &ContextParams{AppName: "my-app", AppNamespace: "app-ns", Name: "web"}
+
+		result, err := newPostRenderer(postRender, velaCtx, "rel", "rel-ns").Run(bytes.NewBufferString(manifest))
+		Expect(err).ShouldNot(HaveOccurred())
+
+		obj := &unstructured.Unstructured{}
+		Expect(kyaml.NewYAMLOrJSONDecoder(bytes.NewReader(result.Bytes()), 4096).Decode(obj)).To(Succeed())
+		Expect(obj.GetNamespace()).To(Equal("rel-ns"))
+		replicas, _, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas")
+		Expect(replicas).To(Equal(int64(3)))
 	})
 })
