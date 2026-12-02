@@ -32,6 +32,10 @@ import (
 	"github.com/oam-dev/kubevela/pkg/workflow/step"
 )
 
+// definitionsActiveCondition is False while the Application uses a retired
+// definition, which stops its reconcile.
+const definitionsActiveCondition = "DefinitionsActive"
+
 // retiredDefinitionsIn lists, as "<kind> <type>", each definition app uses
 // that is labelled retired, sorted.
 func retiredDefinitionsIn(ctx context.Context, cli client.Client, app *v1beta1.Application) ([]string, error) {

@@ -217,9 +217,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	if len(retired) > 0 {
 		err := fmt.Errorf("uses retired definitions: %s; it is not reconciled until they are removed, and what it deployed keeps running", strings.Join(retired, ", "))
 		r.Recorder.Event(app, event.Warning("DefinitionRetired", err))
-		cond := condition.ErrorCondition("DefinitionRetired", err)
+		cond := condition.ErrorCondition(definitionsActiveCondition, err)
 		cond.Reason = "DefinitionRetired"
 		return r.endWithNegativeCondition(logCtx, app, cond, common.ApplicationUnhealthy)
+	}
+	// The condition appears once a retired definition stops the
+	// Application, and turns True once none does.
+	if app.Status.GetCondition(definitionsActiveCondition).Status == corev1.ConditionFalse {
+		app.Status.SetConditions(condition.ReadyCondition(definitionsActiveCondition))
 	}
 
 	// Apply Application-scoped policy transforms
@@ -1304,9 +1309,10 @@ func (r *Reconciler) recordRedirectedTypes(app *v1beta1.Application, redirects [
 }
 
 // keptOnRestart reports whether a workflow restart keeps cond: the conditions
-// of rendering, which it does not redo, and Redirected, which parsing set.
+// of rendering, which it does not redo, and Redirected and DefinitionsActive,
+// which the reconcile set before it.
 func keptOnRestart(cond condition.Condition) bool {
-	if cond.Type == redirectedCondition {
+	if cond.Type == redirectedCondition || cond.Type == definitionsActiveCondition {
 		return true
 	}
 	condType, err := common.ParseApplicationConditionType(string(cond.Type))

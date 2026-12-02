@@ -110,6 +110,7 @@ parameter: value: string`}}}}
 		testutil.ReconcileOnceAfterFinalizer(reconciler, reconcile.Request{NamespacedName: key})
 		Expect(k8sClient.Get(ctx, key, app)).Should(Succeed())
 		Expect(app.Status.Phase).Should(Equal(common.ApplicationRunning))
+		Expect(app.Status.GetCondition("DefinitionsActive").Status).Should(Equal(corev1.ConditionUnknown), "set only once a retired definition has stopped it")
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: "web"}, &corev1.ConfigMap{})).Should(Succeed())
 
 		By("adding the retired trait, past the webhook")
@@ -121,7 +122,7 @@ parameter: value: string`}}}}
 
 		Expect(k8sClient.Get(ctx, key, app)).Should(Succeed())
 		Expect(app.Status.Phase).Should(Equal(common.ApplicationUnhealthy))
-		cond := app.Status.GetCondition("DefinitionRetired")
+		cond := app.Status.GetCondition("DefinitionsActive")
 		Expect(cond.Status).Should(Equal(corev1.ConditionFalse))
 		Expect(cond.Message).Should(ContainSubstring("uses retired definitions: trait retired-scaler"))
 		Expect(string(cond.Reason)).Should(Equal("DefinitionRetired"))
@@ -139,6 +140,7 @@ parameter: value: string`}}}}
 		testutil.ReconcileRetry(reconciler, reconcile.Request{NamespacedName: key})
 		Expect(k8sClient.Get(ctx, key, app)).Should(Succeed())
 		Expect(app.Status.Phase).Should(Equal(common.ApplicationRunning))
+		Expect(app.Status.GetCondition("DefinitionsActive").Status).Should(Equal(corev1.ConditionTrue))
 
 		Expect(k8sClient.Delete(ctx, app)).Should(Succeed())
 		Expect(k8sClient.Delete(ctx, retired)).Should(Succeed())
