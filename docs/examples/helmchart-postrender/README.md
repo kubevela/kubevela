@@ -61,6 +61,11 @@ Each item is a map object shaped like the resource being patched. Kustomize
 upstream has deprecated this field in favour of `patches`; a deprecation
 advisory is emitted to the controller log but correctness is not affected.
 
+If the chart sets `metadata.namespace` on its resources (many charts do), the
+patch must set the same namespace, or Kustomize reports `no matches for Id`.
+A `patches` entry with a `target` that leaves out `namespace` matches any
+namespace.
+
 ```yaml
 patchesStrategicMerge:
   - apiVersion: apps/v1
