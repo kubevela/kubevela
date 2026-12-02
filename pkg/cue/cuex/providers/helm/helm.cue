@@ -119,12 +119,6 @@ package helm
 					images?: [...]
 					replicas?: [...]
 				}
-				// +usage=External binary
-				exec?: {
-					command: string
-					args?: [...]
-					env?: [...]
-				}
 			}
 		}
 	}

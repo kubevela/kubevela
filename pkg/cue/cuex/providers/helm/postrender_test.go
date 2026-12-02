@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/gomega"
 	"helm.sh/helm/v3/pkg/release"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
 	kyaml "k8s.io/apimachinery/pkg/util/yaml"
 )
 
@@ -389,7 +390,7 @@ spec:
 
 		It("should return a compositePostRenderer when kustomize params are set", func() {
 			params := &PostRenderParams{
-				Kustomize: &KustomizeParams{},
+				Kustomize: &KustomizeParams{Images: []interface{}{map[string]interface{}{"name": "nginx", "newTag": "1.25"}}},
 			}
 			renderer := newPostRenderer(params, nil, "rel", "ns")
 			composite, ok := renderer.(*compositePostRenderer)
@@ -399,6 +400,12 @@ spec:
 			Expect(isKustomize).To(BeTrue())
 			_, isVela := composite.renderers[1].(*velaLabelPostRenderer)
 			Expect(isVela).To(BeTrue())
+		})
+
+		It("should return velaLabelPostRenderer when kustomize params are empty", func() {
+			renderer := newPostRenderer(&PostRenderParams{Kustomize: &KustomizeParams{}}, nil, "rel", "ns")
+			_, ok := renderer.(*velaLabelPostRenderer)
+			Expect(ok).To(BeTrue())
 		})
 
 		It("should return velaLabelPostRenderer when PostRenderParams has no kustomize", func() {
@@ -450,3 +457,26 @@ type errorRenderer struct{}
 func (r *errorRenderer) Run(_ *bytes.Buffer) (*bytes.Buffer, error) {
 	return nil, fmt.Errorf("intentional test error")
 }
+
+var _ = Describe("postRenderFingerprint", func() {
+	kustomize := func(tag string) *PostRenderParams {
+		return &PostRenderParams{Kustomize: &KustomizeParams{Images: []interface{}{
+			map[string]interface{}{"name": "nginx", "newTag": tag},
+		}}}
+	}
+
+	It("is empty when there is nothing to post-render", func() {
+		Expect(postRenderFingerprint(nil)).To(BeEmpty())
+		Expect(postRenderFingerprint(&PostRenderParams{})).To(BeEmpty())
+		Expect(postRenderFingerprint(&PostRenderParams{Kustomize: &KustomizeParams{}})).To(BeEmpty())
+	})
+
+	It("is a valid label value", func() {
+		Expect(validation.IsValidLabelValue(postRenderFingerprint(kustomize("1.25")))).To(BeEmpty())
+	})
+
+	It("is stable for the same config and changes with it", func() {
+		Expect(postRenderFingerprint(kustomize("1.25"))).To(Equal(postRenderFingerprint(kustomize("1.25"))))
+		Expect(postRenderFingerprint(kustomize("1.25"))).NotTo(Equal(postRenderFingerprint(kustomize("1.26"))))
+	})
+})

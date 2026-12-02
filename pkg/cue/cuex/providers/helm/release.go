@@ -99,6 +99,24 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 	// Build labels to embed in the release Secret so KubeVela can track and
 	// delete it via the ResourceTracker when the Application is deleted.
 	releaseLabels := velaOwnerLabels(velaCtx)
+	postRenderHash := postRenderFingerprint(postRender)
+	if postRenderHash != "" {
+		if releaseLabels == nil {
+			releaseLabels = map[string]string{}
+		}
+		releaseLabels[postRenderHashLabel] = postRenderHash
+	}
+	// Upgrades carry the previous release's labels forward, so a removed
+	// post-render must delete its hash explicitly, or the dedup check below
+	// would see a mismatch and upgrade on every reconcile.
+	upgradeLabels := releaseLabels
+	if postRenderHash == "" {
+		upgradeLabels = make(map[string]string, len(releaseLabels)+1)
+		for k, v := range releaseLabels {
+			upgradeLabels[k] = v
+		}
+		upgradeLabels[postRenderHashLabel] = helmLabelDelete
+	}
 
 	// Always check the live release in the cluster before using cached data.
 	// This prevents stale cache entries from masking externally-deleted releases
@@ -190,7 +208,7 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 		// Release exists — check if it is already deployed with the same fingerprint
 		if !needsAdoption && existingRelease.Info != nil && existingRelease.Info.Status == release.StatusDeployed {
 			clusterFingerprint := computeReleaseFingerprint(existingRelease.Chart, existingRelease.Config)
-			if clusterFingerprint == fingerprint {
+			if clusterFingerprint == fingerprint && existingRelease.Labels[postRenderHashLabel] == postRenderHash {
 				klog.V(3).Infof("Helm provider [%s]: Release %s already deployed and unchanged (cluster fingerprint match), skipping upgrade", velaContextStr(velaCtx), releaseName)
 				p.releaseFingerprints[cacheKey] = fingerprint
 				p.releaseManifests[cacheKey] = existingRelease.Manifest
@@ -203,7 +221,7 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 		}
 
 		// Fingerprint differs, needs adoption, or release is not in a clean deployed state — upgrade
-		rel, err := p.performUpgrade(ctx, actionConfig, ch, releaseName, releaseNamespace, values, options, postRenderer, releaseLabels, velaCtx)
+		rel, err := p.performUpgrade(ctx, actionConfig, ch, releaseName, releaseNamespace, values, options, postRenderer, upgradeLabels, velaCtx)
 		if err != nil {
 			return "", "", 0, err
 		}

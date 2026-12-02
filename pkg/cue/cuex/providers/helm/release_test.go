@@ -364,6 +364,70 @@ var _ = Describe("release", func() {
 			Expect(version).To(Equal(1), "pin must suppress the upgrade")
 			Expect(manifest).To(Equal("pinned-manifest"))
 		})
+
+		Context("with a kustomize post-render", func() {
+			cmLabel := func(value string) *RenderOptionsParams {
+				return &RenderOptionsParams{PostRender: &PostRenderParams{Kustomize: &KustomizeParams{
+					PatchesStrategicMerge: []interface{}{map[string]interface{}{
+						"apiVersion": "v1",
+						"kind":       "ConfigMap",
+						"metadata": map[string]interface{}{
+							"name":      relName + "-cm",
+							"namespace": relNS,
+							"labels":    map[string]interface{}{"patched": value},
+						},
+					}},
+				}}}
+			}
+			velaCtx := &ContextParams{AppName: "app", AppNamespace: relNS, Name: "comp"}
+			ch := minimalChart("c", "1.0.0")
+			values := map[string]interface{}{}
+
+			It("upgrades when only the post-render changes", func() {
+				p := installProviderWithFake(fakeActionConfig())
+				_, _, v1, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v1).To(Equal(1))
+
+				manifest, _, v2, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("b"), velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v2).To(Equal(2), "a post-render change must trigger an upgrade")
+				Expect(manifest).To(ContainSubstring("patched: b"))
+			})
+
+			It("does not upgrade when the post-render is unchanged", func() {
+				p := installProviderWithFake(fakeActionConfig())
+				_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+
+				_, _, v2, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v2).To(Equal(1))
+			})
+
+			It("upgrades and clears the hash label when the post-render is removed", func() {
+				cfg := fakeActionConfig()
+				p := installProviderWithFake(cfg)
+				_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				first, err := cfg.Releases.Get(relName, 1)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(first.Labels).To(HaveKey(postRenderHashLabel))
+
+				manifest, _, v2, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, nil, velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v2).To(Equal(2))
+				Expect(manifest).NotTo(ContainSubstring("patched:"))
+				second, err := cfg.Releases.Get(relName, 2)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(second.Labels).NotTo(HaveKey(postRenderHashLabel))
+
+				// And it settles: the next reconcile is a no-op.
+				_, _, v3, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, nil, velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v3).To(Equal(2))
+			})
+		})
 	})
 
 	Describe("installOrUpgradeChart ownership", func() {

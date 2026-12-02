@@ -21,6 +21,9 @@ package helm
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"io"
@@ -317,6 +320,52 @@ func (r *compositePostRenderer) Run(renderedManifests *bytes.Buffer) (*bytes.Buf
 	return buf, nil
 }
 
+// postRenderHashLabel records a digest of the post-render configuration on the
+// Helm release Secret. Post-render settings never reach Helm's stored values, so
+// without it the chart+values dedup check would skip the upgrade when only the
+// post-render changes.
+const postRenderHashLabel = "app.oam.dev/postRenderHash"
+
+// helmLabelDelete is Helm's sentinel for removing a release label on upgrade.
+// action.Upgrade merges the supplied labels over the previous release's, so an
+// omitted key is carried forward; only this value deletes it. action.Install
+// stores labels verbatim, so the sentinel must stay off the install path.
+const helmLabelDelete = "null"
+
+// activeKustomize returns the kustomize settings when they would change the
+// rendered output, or nil. newPostRenderer and postRenderFingerprint both use
+// it, so the renderer and the change detection always agree.
+func activeKustomize(postRender *PostRenderParams) *KustomizeParams {
+	if postRender == nil || postRender.Kustomize == nil {
+		return nil
+	}
+	k := postRender.Kustomize
+	if len(k.Patches) == 0 && len(k.PatchesJson6902) == 0 && len(k.PatchesStrategicMerge) == 0 &&
+		len(k.Images) == 0 && len(k.Replicas) == 0 {
+		return nil
+	}
+	return k
+}
+
+// postRenderFingerprint digests the active post-render configuration. It is
+// 16 hex characters, like the other KubeVela hash labels, so it fits in a label
+// value. It returns "" when nothing is post-rendered, so releases without a
+// post-render keep matching the absent label.
+func postRenderFingerprint(postRender *PostRenderParams) string {
+	kustomize := activeKustomize(postRender)
+	if kustomize == nil {
+		return ""
+	}
+	data, err := json.Marshal(kustomize)
+	if err != nil {
+		// Never compare equal to "unset", so the upgrade goes ahead.
+		klog.Warningf("Helm provider: failed to fingerprint post-render config, forcing upgrade: %v", err)
+		return "unfingerprintable"
+	}
+	h := sha256.Sum256(data)
+	return hex.EncodeToString(h[:8])
+}
+
 // newPostRenderer constructs the appropriate post-renderer for the given options.
 // When postRender.Kustomize is non-nil a compositePostRenderer is returned that
 // runs the kustomize patches first, then injects KubeVela ownership labels.
@@ -327,10 +376,10 @@ func newPostRenderer(postRender *PostRenderParams, velaCtx *ContextParams, relea
 		releaseName:      releaseName,
 		releaseNamespace: releaseNamespace,
 	}
-	if postRender != nil && postRender.Kustomize != nil {
+	if kustomize := activeKustomize(postRender); kustomize != nil {
 		return &compositePostRenderer{
 			renderers: []helmPostRenderer{
-				&kustomizePostRenderer{params: postRender.Kustomize},
+				&kustomizePostRenderer{params: kustomize},
 				velaRenderer,
 			},
 		}
