@@ -103,16 +103,21 @@ func versionsOf(r PlannedRequirement) string {
 }
 
 // scenarioLabels names scenarios as a sentence reads them: a listed one by
-// its label, else by name. A hidden one goes by name, since its qualifier is
-// a phrase about its entries ("with a Gateway the addon installs").
+// its label, else by name. A hidden one goes by name with its qualifier in
+// brackets, since the qualifier is a phrase about its entries ("with a
+// Gateway the addon installs") and the plan shows it the same way.
 func scenarioLabels(addon *InstallPackage, names []string) string {
 	out := make([]string, 0, len(names))
 	for _, n := range names {
-		if s, ok := addon.Conditions.Scenarios[n]; ok && !s.Hidden && s.Label != "" {
+		s, ok := addon.Conditions.Scenarios[n]
+		switch {
+		case ok && !s.Hidden && s.Label != "":
 			out = append(out, s.Label)
-			continue
+		case ok && s.Hidden && s.Qualifier != "":
+			out = append(out, n+" ("+s.Qualifier+")")
+		default:
+			out = append(out, n)
 		}
-		out = append(out, n)
 	}
 	return strings.Join(out, " or ")
 }

@@ -280,12 +280,13 @@ func TestRemoveUnownedPendingCoversEveryKind(t *testing.T) {
 }
 
 // A listed scenario is named by its label in a sentence; a hidden one by its
-// name, since its qualifier is a phrase, not a name.
-func TestScenarioLabelsNameAHiddenScenarioByName(t *testing.T) {
+// name with its qualifier in brackets, as the plan shows it.
+func TestScenarioLabelsQualifyAHiddenScenario(t *testing.T) {
 	c, err := ParseConditions("crossplane", conditionsDoc, conditionsParams)
 	require.NoError(t, err)
 	pkg := &InstallPackage{Meta: Meta{Conditions: c}}
-	assert.Equal(t, "LLM serving or llm-without-gateway", scenarioLabels(pkg, []string{"llm", "llm-without-gateway"}))
+	assert.Equal(t, "LLM serving or llm-without-gateway (with a Gateway the addon installs)",
+		scenarioLabels(pkg, []string{"llm", "llm-without-gateway"}))
 }
 
 // -y answers prompts and skips the system version check, but the
