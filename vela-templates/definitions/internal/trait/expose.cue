@@ -10,7 +10,7 @@ expose: {
 	attributes: {
 		podDisruptive: false
 		stage:         "PostDispatch"
-		appliesToWorkloads: ["deployments.apps", "statefulsets.apps"]
+		appliesToWorkloads: ["deployments.apps", "statefulsets.apps", "daemonsets.apps"]
 		status: {
 			customStatus: #"""
 				service: context.outputs.service

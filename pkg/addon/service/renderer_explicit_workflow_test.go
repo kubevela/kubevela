@@ -130,6 +130,23 @@ spec:
 		Expect(appliedComponent(steps[1])).To(Equal("marker"))
 	})
 
+	It("names its steps apart from the sub-steps of the addon's step groups", func() {
+		sub := applyMarker.WorkflowStepBase
+		sub.Name = "addon-step-definitions"
+		group := wfv1alpha1.WorkflowStep{
+			WorkflowStepBase: wfv1alpha1.WorkflowStepBase{Name: "group", Type: "step-group"},
+			SubSteps:         []wfv1alpha1.WorkflowStepBase{sub},
+		}
+		app := renderAddon(pkgaddon.InstallPackage{
+			AppTemplate: withWorkflow(&v1beta1.Workflow{Steps: []wfv1alpha1.WorkflowStep{group}}),
+			Definitions: []pkgaddon.ElementFile{definition},
+		}, nil)
+
+		steps := workflowSteps(app)
+		Expect(stepNames(steps)).To(Equal([]string{"addon-step-definitions-2", "group"}))
+		Expect(appliedComponent(steps[0])).To(Equal("addon-step-definitions"))
+	})
+
 	It("makes its own steps wait for its definitions when they run as a DAG", func() {
 		app := renderAddon(pkgaddon.InstallPackage{
 			AppTemplate: withWorkflow(&v1beta1.Workflow{
