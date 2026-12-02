@@ -1806,3 +1806,69 @@ var _ = Describe("Helmchart Kustomize Post-Render", Label("core-helm"), Ordered,
 		Consistently(func() int { return len(h.GetHelmSecrets().Items) }, 30*time.Second, 5*time.Second).Should(Equal(settled))
 	})
 })
+
+var _ = Describe("Helmchart Kustomize Post-Render Variants", Label("core-helm"), func() {
+
+	Context("Sidecar Injected by a Strategic-Merge Patch Without a Target", Ordered, func() {
+		h := newHelmTestContext()
+		BeforeAll(func() { h.CreateNamespace() })
+		AfterAll(func() { h.Cleanup() })
+
+		It("adds the sidecar and keeps the chart's own container", func() {
+			h.DeployAppFrom(testDataPath("helm/app_helmchart_podinfo_postrender_sidecar.yaml"))
+			h.WaitForDeploymentReady()
+
+			deploy := &appsv1.Deployment{}
+			Expect(k8sClient.Get(h.Ctx, types.NamespacedName{Namespace: h.Namespace, Name: "podinfo"}, deploy)).Should(Succeed())
+			var names []string
+			for _, c := range deploy.Spec.Template.Spec.Containers {
+				names = append(names, c.Name)
+			}
+			Expect(names).Should(ConsistOf("podinfo", "echo-sidecar"))
+		})
+	})
+
+	Context("Invalid Post-Render Settings", func() {
+		// createWithPostRender submits the post-render fixture with its
+		// kustomize settings replaced, and returns the API server's answer.
+		createWithPostRender := func(kustomize map[string]interface{}) error {
+			raw, err := os.ReadFile(testDataPath("helm/app_helmchart_podinfo_postrender.yaml"))
+			Expect(err).ShouldNot(HaveOccurred())
+			raw = bytes.ReplaceAll(raw, []byte("placeholder_ns"), []byte("default"))
+			app := &v1beta1.Application{}
+			Expect(yaml.Unmarshal(raw, app)).Should(Succeed())
+			var props map[string]interface{}
+			Expect(json.Unmarshal(app.Spec.Components[0].Properties.Raw, &props)).Should(Succeed())
+			props["options"].(map[string]interface{})["postRender"] = map[string]interface{}{"kustomize": kustomize}
+			newRaw, err := json.Marshal(props)
+			Expect(err).ShouldNot(HaveOccurred())
+			app.Spec.Components[0].Properties = &runtime.RawExtension{Raw: newRaw}
+			app.SetNamespace("default")
+			app.SetName("podinfo-invalid-" + helmTestSuffix())
+			err = k8sClient.Create(context.Background(), app)
+			if err == nil {
+				_ = k8sClient.Delete(context.Background(), app)
+			}
+			return err
+		}
+
+		It("rejects a patch that does not apply, with the kustomize error", func() {
+			err := createWithPostRender(map[string]interface{}{
+				"patches": []interface{}{map[string]interface{}{
+					"target": map[string]interface{}{"kind": "Deployment", "name": "podinfo"},
+					"patch":  "- op: test\n  path: /spec/replicas\n  value: 99\n",
+				}},
+			})
+			Expect(err).Should(HaveOccurred())
+			Expect(err.Error()).Should(ContainSubstring("kustomize post-renderer"))
+		})
+
+		It("rejects a negative replica count", func() {
+			err := createWithPostRender(map[string]interface{}{
+				"replicas": []interface{}{map[string]interface{}{"name": "podinfo", "count": -1}},
+			})
+			Expect(err).Should(HaveOccurred())
+			Expect(err.Error()).Should(ContainSubstring("out of bound >=0"))
+		})
+	})
+})

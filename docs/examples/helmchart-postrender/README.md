@@ -118,15 +118,13 @@ because those are applied in a separate pass after kustomize exits.
 
 ## Files in this folder
 
-- [`patches-tolerations-resources.yaml`](./patches-tolerations-resources.yaml) —
-  adds a control-plane toleration and overrides resource requests on a Deployment.
-- [`image-replacement.yaml`](./image-replacement.yaml) —
-  pins a container image to a specific tag and overrides replica count.
+| File | Shows |
+|---|---|
+| [`patches-tolerations-resources.yaml`](./patches-tolerations-resources.yaml) | A toleration (JSON 6902) and resource requests (strategic merge) on a Deployment |
+| [`image-replacement.yaml`](./image-replacement.yaml) | An image tag and replica count override |
+| [`image-digest-pin.yaml`](./image-digest-pin.yaml) | Pinning the image to an immutable digest |
+| [`sidecar-injection.yaml`](./sidecar-injection.yaml) | A sidecar container added by a strategic-merge patch with no `target` |
+| [`labels-and-annotations.yaml`](./labels-and-annotations.yaml) | A label on every Deployment and Service, and a pod template annotation |
 
-Apply any example with:
-
-```bash
-kubectl apply -f patches-tolerations-resources.yaml
-# or
-kubectl apply -f image-replacement.yaml
-```
+Apply any example with `kubectl apply -f <file>`. The examples that use the
+`demo` namespace share the release name `podinfo`, so apply one at a time.
