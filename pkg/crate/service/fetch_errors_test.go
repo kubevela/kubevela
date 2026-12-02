@@ -205,3 +205,26 @@ func TestFetchCrateRedactsURLCredentialsFromErrors(t *testing.T) {
 	assert.NotContains(t, err.Error(), "pass")
 	assert.Contains(t, err.Error(), "http://127.0.0.1:30500/crates")
 }
+
+func TestFetchCrateRefusesACrateThatIsNotTheOneRequested(t *testing.T) {
+	for name, cue := range map[string]string{
+		"another name":    "crate: \"widget-kit\"\nversion: \"1.0.0\"\n",
+		"another version": "crate: \"foo-kit\"\nversion: \"2.0.0\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(ResetCrateCache)
+			reg := component.Registry{Name: "local", Helm: &component.HelmSource{URL: "http://127.0.0.1:30500/crates"}}
+			s := NewService(fakeStore{regs: []component.Registry{reg}})
+			s.pullChart = func(context.Context, *component.Registry, string, string) ([]*loader.BufferedFile, error) {
+				return []*loader.BufferedFile{
+					{Name: "foo-kit/_crate.cue", Data: []byte(cue)},
+					{Name: "foo-kit/v1/_version.cue", Data: []byte("apiVersion: \"v1\"\n")},
+					{Name: "foo-kit/v1/definitions/bucket.yaml", Data: []byte("apiVersion: core.oam.dev/v1beta1\nkind: ComponentDefinition\nmetadata:\n  name: bucket\n")},
+				}, nil
+			}
+			_, err := s.FetchCrate(context.Background(), "local", "foo-kit", "1.0.0")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), `crate "foo-kit" at 1.0.0`)
+		})
+	}
+}

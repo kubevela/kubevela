@@ -99,6 +99,10 @@ func (s *Service) fetchCrate(ctx context.Context, registry, crateName, version s
 	if err != nil {
 		return nil, err
 	}
+	if parsed.Name != crateName || (version != "" && strings.TrimPrefix(parsed.Version, "v") != strings.TrimPrefix(version, "v")) {
+		return nil, fmt.Errorf("registry %q: the crate %q at %s declares itself %s@%s in _crate.cue",
+			reg.Name, crateName, version, parsed.Name, parsed.Version)
+	}
 	out := *parsed
 	origin := *parsed.Origin
 	if requested != version {

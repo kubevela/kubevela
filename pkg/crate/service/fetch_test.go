@@ -96,24 +96,6 @@ func TestFetchCrate(t *testing.T) {
 	require.Contains(t, parsed.Lines, "v1")
 }
 
-// TestFetchCrate_PullerDecidesVersion asserts FetchCrate reports whatever the
-// puller returned rather than the version that was asked for. The fake ignores
-// the requested tag, so a mismatch here would mean FetchCrate had taken the
-// request as the answer instead of reading _crate.cue.
-func TestFetchCrate_PullerDecidesVersion(t *testing.T) {
-	files := map[string]string{
-		"s3/_crate.cue":                 "crate: \"s3\"\nversion: \"1.0.0\"",
-		"s3/v1/_version.cue":            "apiVersion: \"v1\"",
-		"s3/v1/definitions/bucket.yaml": "apiVersion: core.oam.dev/v1beta1\nkind: ComponentDefinition\nmetadata:\n  name: aws-s3-v1\n",
-	}
-	s := newServiceWithFakes(fakeStore{regs: []component.Registry{ociRegistry("catalog")}}, files)
-
-	parsed, err := s.FetchCrate(context.Background(), "catalog", "s3", "9.9.9-does-not-exist")
-	require.NoError(t, err)
-	require.Equal(t, "s3", parsed.Name)
-	require.Equal(t, "1.0.0", parsed.Version)
-}
-
 func TestFetchCrate_EmptyNameResolvesSole(t *testing.T) {
 	files := map[string]string{
 		"s3/_crate.cue":                 "crate: \"s3\"\nversion: \"1.0.0\"",
