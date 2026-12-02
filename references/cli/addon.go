@@ -1425,6 +1425,7 @@ func NewAddonPlanCommand(c common.Args) *cobra.Command {
 		Use:   "plan",
 		Short: "plan an addon enable",
 		Long: "show what enabling an addon installs and requires for the given parameters. " +
+			"An addon already installed is planned with the parameters it was enabled with, those given overriding them. " +
 			"An addon named, not a directory, is read from the cluster's addon registries, " +
 			"and a crate the addon imports and passes parameters is fetched from the cluster's crate registries to check them.",
 		Example: `  Plan an addon directory:
@@ -1447,6 +1448,9 @@ func NewAddonPlanCommand(c common.Args) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if !offline {
+				addonArgs = withInstalledParameters(ctx, c, pkg.Name, addonArgs, cmd.ErrOrStderr())
+			}
 			planned, err := pkgaddon.PlanFor(ctx, pkg, addonArgs)
 			if err != nil {
 				return err
@@ -1463,8 +1467,24 @@ func NewAddonPlanCommand(c common.Args) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&version, "version", "v", "", "specify the addon version to plan, for an addon read from the registries")
-	cmd.Flags().BoolVar(&offline, offlineFlag, false, "plan without fetching the crates the addon imports; their parameters are checked when the addon is enabled")
+	cmd.Flags().BoolVar(&offline, offlineFlag, false, "plan without fetching the crates the addon imports, whose parameters are checked when the addon is enabled, or reading the parameters an installed addon was enabled with")
 	return cmd
+}
+
+// withInstalledParameters is args over the parameters addon name was enabled
+// with, as enable and upgrade merge them, or args alone when the addon is
+// not installed. Planning goes ahead without a cluster, so one it cannot
+// read is reported to errOut and args used alone.
+func withInstalledParameters(ctx context.Context, c common.Args, name string, args map[string]interface{}, errOut io.Writer) map[string]interface{} {
+	k8sClient, err := c.GetClient()
+	if err == nil {
+		var merged map[string]interface{}
+		if merged, err = pkgaddon.MergeAddonInstallArgs(ctx, k8sClient, name, args); err == nil {
+			return merged
+		}
+	}
+	fmt.Fprintf(errOut, "Could not read the installed parameters of addon %s, planning with those given: %v\n", name, err)
+	return args
 }
 
 // loadAddonToPlan reads the addon in the directory addonOrDir, or the addon

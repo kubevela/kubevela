@@ -25,8 +25,11 @@ import (
 	"github.com/kubevela/pkg/cue/cuex"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	cmdutil "github.com/oam-dev/kubevela/pkg/utils/util"
 )
@@ -81,7 +84,9 @@ dependencies: [{name: "fluxcd", version: ">=2.3.0", scenario: "flux"}]
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600))
 	}
 	run := func(args ...string) (string, error) {
-		cmd := NewAddonPlanCommand(common.Args{})
+		c := common.Args{}
+		c.SetClient(fake.NewClientBuilder().Build())
+		cmd := NewAddonPlanCommand(c)
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetArgs(args)
@@ -147,4 +152,41 @@ func TestAddonPlanChecksImportedCrateParameters(t *testing.T) {
 	assert.Equal(t, "Plan for kit 1.0.0\n"+
 		`  Crates  aws-s3: parameters tags={"team":"core"}`+"\n"+
 		"Note: --offline fetches no crates, so the parameters of crate aws-s3 are checked when the addon is enabled\n", out)
+}
+
+// vela addon plan of an installed addon plans with the parameters it was
+// enabled with, as enable and upgrade do, those given overriding them.
+func TestAddonPlanMergesTheInstalledParameters(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "kit")
+	files := map[string]string{
+		"metadata.yaml": "name: kit\nversion: 1.0.0\n",
+		"template.cue":  "output: {apiVersion: \"core.oam.dev/v1beta1\", kind: \"Application\", spec: components: []}\n",
+		"parameter.cue": "parameter: {\n\tinstallWith: *\"helm\" | \"flux\"\n\tgateway:     *\"install\" | \"existing\"\n}\n",
+		"metadata.cue": `scenarios: {
+	flux: {label: "the Flux installer", when: parameter.installWith == "flux", example: parameter: installWith: "flux"}
+	gateway: {label: "an existing Gateway", when: parameter.gateway == "existing", example: parameter: gateway: "existing"}
+}
+`,
+	}
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	for name, data := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600))
+	}
+	installed := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "addon-secret-kit", Namespace: "vela-system"},
+		Data: map[string][]byte{pkgaddon.AddonParameterDataKey: []byte(`{"installWith":"flux"}`)}}
+	run := func(args ...string) string {
+		c := common.Args{}
+		c.SetClient(fake.NewClientBuilder().WithObjects(installed).Build())
+		cmd := NewAddonPlanCommand(c)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs(args)
+		require.NoError(t, cmd.Execute())
+		return out.String()
+	}
+
+	assert.Contains(t, run(dir), "  Scenarios  flux (the Flux installer); not: gateway\n")
+	assert.Contains(t, run(dir, "gateway=existing"), "  Scenarios  flux (the Flux installer), gateway (an existing Gateway)\n")
+	assert.Contains(t, run(dir, "installWith=helm"), "  Scenarios  none hold; not: flux, gateway\n")
+	assert.Contains(t, run(dir, "--offline"), "  Scenarios  none hold; not: flux, gateway\n", "offline reads nothing from the cluster")
 }
