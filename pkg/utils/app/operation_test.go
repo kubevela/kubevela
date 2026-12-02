@@ -22,6 +22,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -75,6 +76,40 @@ var _ = Describe("RollbackApplicationWithRevision", func() {
 		v3 := &v1beta1.ApplicationRevision{}
 		Expect(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp-v3"}, v3)).To(Succeed())
 		Expect(v3.Spec.Application.Spec).To(Equal(spec("c")), "an existing revision is never overwritten")
+	})
+
+	It("removes the new revision and restores the app when its status cannot be updated", func() {
+		cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(objects()...).WithStatusSubresource(&v1beta1.Application{}).
+			WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+				return errors.New("status boom")
+			}}).Build()
+		_, _, err := apputil.RollbackApplicationWithRevision(ctx, cli, "myapp", ns, "myapp-v2", "rollback-1")
+		Expect(err).To(MatchError(ContainSubstring("status boom")))
+
+		rev := &v1beta1.ApplicationRevision{}
+		Expect(apierrors.IsNotFound(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp-v4"}, rev))).To(BeTrue(), "the new revision is removed")
+		got := &v1beta1.Application{}
+		Expect(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp"}, got)).To(Succeed())
+		Expect(got.Spec).To(Equal(spec("a")))
+		Expect(got.Annotations).NotTo(HaveKey(oam.AnnotationPublishVersion))
+		Expect(got.Status.LatestRevision.Name).To(Equal("myapp-v1"), "the status still points at the revision that exists")
+	})
+
+	It("restores the status when the update reports an error after it applied", func() {
+		cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(objects()...).WithStatusSubresource(&v1beta1.Application{}).
+			WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				a, ok := obj.(*v1beta1.Application)
+				if ok && a.Status.LatestRevision != nil && a.Status.LatestRevision.Name == "myapp-v4" {
+					_ = c.SubResource(sub).Update(ctx, obj)
+					return errors.New("timed out after it applied")
+				}
+				return c.SubResource(sub).Update(ctx, obj)
+			}}).Build()
+		_, _, err := apputil.RollbackApplicationWithRevision(ctx, cli, "myapp", ns, "myapp-v2", "rollback-1")
+		Expect(err).To(HaveOccurred())
+		got := &v1beta1.Application{}
+		Expect(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp"}, got)).To(Succeed())
+		Expect(got.Status.LatestRevision.Name).To(Equal("myapp-v1"), "not left pointing at the deleted revision")
 	})
 
 	It("leaves the app as it was when the new revision cannot be created", func() {

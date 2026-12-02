@@ -114,6 +114,7 @@ func (h *AppHandler) PrepareCurrentAppRevision(ctx context.Context, af *appfile.
 	}
 
 	var needGenerateRevision bool
+	h.listedRevisionNames = nil
 	h.isNewRevision, needGenerateRevision, err = h.currentAppRevIsNew(ctx)
 	if err != nil {
 		return err
@@ -122,13 +123,9 @@ func (h *AppHandler) PrepareCurrentAppRevision(ctx context.Context, af *appfile.
 		// Name it after every existing revision, not just the latest: an app
 		// edited back to an older spec points its latest revision at that older
 		// one, and latest+1 would overwrite a revision that is already there.
-		revs, err := GetAppRevisions(ctx, h.Client, h.app.Name, h.app.Namespace)
+		names, err := h.revisionNames(ctx)
 		if err != nil {
-			return errors.Wrap(err, "failed to list app revisions")
-		}
-		names := make([]string, 0, len(revs))
-		for _, rev := range revs {
-			names = append(names, rev.Name)
+			return err
 		}
 		h.currentAppRev.Name, _ = utils.NextAppRevision(h.app, names)
 	}
@@ -138,6 +135,24 @@ func (h *AppHandler) PrepareCurrentAppRevision(ctx context.Context, af *appfile.
 	af.AppRevisionName = h.currentAppRev.Name
 	af.AppRevisionHash = h.currentRevHash
 	return nil
+}
+
+// revisionNames returns the names of the app's revisions, reusing the list
+// currentAppRevIsNew made. With revisions disabled none are kept, so there is
+// nothing to list.
+func (h *AppHandler) revisionNames(ctx context.Context) ([]string, error) {
+	if h.listedRevisionNames != nil || DisableAllApplicationRevision {
+		return h.listedRevisionNames, nil
+	}
+	revs, err := GetAppRevisions(ctx, h.Client, h.app.Name, h.app.Namespace)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to list app revisions")
+	}
+	names := make([]string, 0, len(revs))
+	for _, rev := range revs {
+		names = append(names, rev.Name)
+	}
+	return names, nil
 }
 
 // gatherRevisionSpec will gather all revision spec without metadata and rendered result.
@@ -429,6 +444,10 @@ func (h *AppHandler) currentAppRevIsNew(ctx context.Context) (bool, bool, error)
 	if err != nil {
 		klog.ErrorS(err, "Failed to list app revision", "appName", h.app.Name)
 		return false, false, errors.Wrap(err, "failed to list app revision")
+	}
+	h.listedRevisionNames = make([]string, 0, len(revs))
+	for _, rev := range revs {
+		h.listedRevisionNames = append(h.listedRevisionNames, rev.Name)
 	}
 
 	for _, _rev := range revs {

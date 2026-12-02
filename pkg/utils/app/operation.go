@@ -84,7 +84,7 @@ func RollbackApplicationWithRevision(ctx context.Context, cli client.Client, app
 
 	// freeze the application
 	appKey := client.ObjectKeyFromObject(app)
-	originalSpec, originalPublishVersion := app.Spec.DeepCopy(), oam.GetPublishVersion(app)
+	originalSpec, originalPublishVersion, originalStatus := app.Spec.DeepCopy(), oam.GetPublishVersion(app), app.Status.DeepCopy()
 	controllerRequirement, err := FreezeApplication(ctx, cli, app, func() {
 		app.Spec = matchedRev.Spec.Application.Spec
 		oam.SetPublishVersion(app, publishVersion)
@@ -147,6 +147,17 @@ func RollbackApplicationWithRevision(ctx context.Context, cli client.Client, app
 	}); err != nil {
 		if delErr := cli.Delete(revisionCtx, un); delErr != nil {
 			klog.Warningf("failed to clear the new revision after failed to rollback application:%s:%s", appName, delErr.Error())
+		}
+		// The update can report an error after it applied, so put the original
+		// status back rather than leave it pointing at the deleted revision.
+		if restoreErr := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+			if getErr := cli.Get(ctx, appKey, app); getErr != nil {
+				return getErr
+			}
+			app.Status = *originalStatus
+			return cli.Status().Update(ctx, app)
+		}); restoreErr != nil {
+			klog.Warningf("failed to restore the status of application %s after a failed rollback: %s", appKey, restoreErr.Error())
 		}
 		return nil, nil, errors.Wrapf(err, "failed to update application %s to use new revision %s", appKey, revName)
 	}
