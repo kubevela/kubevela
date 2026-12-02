@@ -306,8 +306,8 @@ var _ = Describe("Conditional addons", func() {
 	// --- Scenario 35 ---
 	// swap-suite 1.0.0 ships swap-old; 1.1.0 ships swap-new, which declares
 	// replaces: ["swap-old"]. An Application naming swap-old renders through
-	// swap-new on a fresh install of 1.1.0, and keeps rendering across the
-	// upgrade, which collects swap-old although it is in use.
+	// swap-new on a fresh install of 1.1.0. Across the upgrade swap-old is
+	// kept while an Application uses it, and that Application keeps rendering it.
 	Context("a definition replacing an older name (scenario 35)", Ordered, Label("addon-crate-scenario-35"), func() {
 		scope := scenarioScopes["35"]
 		const appName, consumer = "swap-app", "swap-consumer"
@@ -399,20 +399,21 @@ var _ = Describe("Conditional addons", func() {
 			rendersWith("old")
 		})
 
-		It("the upgrade to 1.1.0 collects swap-old, in use, and the Application renders through swap-new", func() {
+		It("the upgrade to 1.1.0 keeps swap-old while it is used, and the Application still renders it", func() {
 			scope.setAddonVersion(ctx, appName, "1.1.0")
 			Eventually(func(g Gomega) {
 				g.Expect(getAppG(g, ctx, systemNS, addonApp).Labels).Should(HaveKeyWithValue(oam.LabelAddonVersion, "1.1.0"))
 			}, reconcileWait, pollInterval).Should(Succeed())
 			waitAppRunning(ctx, scope.Namespace, appName, reconcileWait)
-			waitGone(ctx, traitDefinitionObj(systemNS, oldName), reconcileWait)
+			waitAppRunning(ctx, systemNS, addonApp, reconcileWait)
 			_, err := getTraitDefinition(ctx, systemNS, newName)
 			Expect(err).ShouldNot(HaveOccurred())
+			_, err = getTraitDefinition(ctx, systemNS, oldName)
+			Expect(err).ShouldNot(HaveOccurred(), "swap-old is kept while the consumer uses it")
 
 			bumpPublishVersion(ctx, scope.Namespace, consumer, "after-1.1.0")
 			waitAppRunning(ctx, scope.Namespace, consumer, reconcileWait)
-			rendersWith("new")
-			recordsTheReplacement()
+			rendersWith("old")
 		})
 	})
 })
