@@ -99,3 +99,23 @@ _web: {
 	observed: outputs: service: status: loadBalancer: ingress: [{ip: "203.0.113.7"}]
 	expect: {healthy: true, message: "ExternalIP: 203.0.113.7"}
 }
+
+"exposes a DaemonSet through a Service selecting the component": test.#TraitRender & {
+	definition: "expose"
+	context: {name: "agent", appName: "shop"}
+	workload: {
+		apiVersion: "apps/v1"
+		kind:       "DaemonSet"
+		metadata: name: "agent"
+		spec: template: spec: containers: [{name: "agent", image: "agent:1.0"}]
+	}
+	parameter: ports: [{port: 9100}]
+	expect: outputs: service: {
+		kind: "Service"
+		metadata: name: "agent"
+		spec: {
+			selector: "app.oam.dev/component": "agent" @exact()
+			ports: [{port: 9100, targetPort: 9100, name: "port-9100", protocol: "TCP"}]
+		}
+	}
+}
