@@ -23,15 +23,21 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"io"
+	"strings"
 
+	"cuelang.org/go/cue"
+	"cuelang.org/go/cue/ast"
+	"cuelang.org/go/cue/cuecontext"
+	cueparser "cuelang.org/go/cue/parser"
+	"github.com/kubevela/workflow/pkg/cue/model/sets"
 	"github.com/pkg/errors"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/release"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/json"
 	kyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/kustomize/api/krusty"
@@ -301,6 +307,157 @@ func (r *kustomizePostRenderer) Run(renderedManifests *bytes.Buffer) (*bytes.Buf
 	return bytes.NewBuffer(output), nil
 }
 
+// cuePatchFieldName is the field a post-render template must produce. It mirrors
+// the trait authoring model, where a trait patches its workload via `patch: {...}`.
+const cuePatchFieldName = "patch"
+
+// cuePostRenderer applies a user-supplied CUE template to every rendered
+// resource. The template is evaluated once per resource with that resource bound
+// to context.resource, and its patch field is merged back into the resource.
+//
+// The context.Context is carried on the struct because helm's PostRenderer
+// interface has no ctx parameter, and CUE evaluation needs one to stay
+// cancellable alongside the surrounding install/upgrade.
+type cuePostRenderer struct {
+	ctx     context.Context
+	params  *CUEParams
+	velaCtx *ContextParams
+}
+
+// Run implements helmPostRenderer. Resources whose template produces no patch
+// field pass through untouched, which is how a template scopes itself to a
+// subset of kinds (a bare `if context.resource.kind == "Deployment"` guard
+// leaves patch undefined for everything else).
+func (r *cuePostRenderer) Run(renderedManifests *bytes.Buffer) (*bytes.Buffer, error) {
+	if r.params == nil || strings.TrimSpace(r.params.Template) == "" || renderedManifests.Len() == 0 {
+		return renderedManifests, nil
+	}
+
+	// Checked before compiling, not just per resource below: compilation is the
+	// most expensive single step here, and a webhook request that has already
+	// been cancelled should not pay for it.
+	if err := r.ctx.Err(); err != nil {
+		return nil, errors.Wrap(err, "cue post-renderer: cancelled")
+	}
+
+	// A post-render template is evaluated as plain CUE rather than through a
+	// cuex compiler. It is a pure data transform over an already-rendered
+	// resource, so it needs no vela provider packages, and reaching for one
+	// would both re-enter the helm provider that is mid-render and drag in the
+	// kube client singleton, which hard-exits the process when no kubeconfig is
+	// present. The full CUE standard library (strings, list, regexp, ...)
+	// remains available.
+	//
+	// The template is parsed and compiled once for the whole bundle, then bound
+	// to each resource in turn below. Charts routinely render dozens of
+	// resources, and compiling per resource made this scale linearly in parse
+	// work for a template that never changes between them. `context` is declared
+	// as a hole here so the template's references to it resolve at compile time;
+	// each resource fills it with a concrete value.
+	//
+	// Only syntax is checked here. A guard at the top level of the template
+	// (`if context.resource.kind == ...`) cannot be evaluated until a resource
+	// fills context, so evaluation errors are reported per resource instead.
+	f, err := cueparser.ParseFile("post-render", strings.Join([]string{r.params.Template, "context: _"}, "\n"), cueparser.ParseComments)
+	if err != nil {
+		return nil, errors.Wrap(err, "cue post-renderer: invalid template")
+	}
+	cctx := cuecontext.New()
+	tmpl := cctx.BuildFile(f)
+
+	out := &bytes.Buffer{}
+	decoder := kyaml.NewYAMLOrJSONDecoder(bytes.NewReader(renderedManifests.Bytes()), 4096)
+
+	for {
+		obj := &unstructured.Unstructured{}
+		if err := decoder.Decode(obj); err != nil {
+			if stderrors.Is(err, io.EOF) {
+				break
+			}
+			return nil, errors.Wrap(err, "cue post-renderer: failed to decode manifest")
+		}
+		if len(obj.Object) == 0 {
+			continue
+		}
+
+		patched, err := r.patchResource(cctx, tmpl, obj.Object)
+		if err != nil {
+			return nil, err
+		}
+
+		data, err := yaml.Marshal(patched)
+		if err != nil {
+			return nil, errors.Wrapf(err, "cue post-renderer: failed to marshal %s/%s", obj.GetKind(), obj.GetName())
+		}
+		out.WriteString("---\n")
+		out.Write(data)
+	}
+
+	return out, nil
+}
+
+// patchResource evaluates the user template against a single resource and
+// returns the merged result, or the resource unchanged when the template
+// produces no patch for it.
+func (r *cuePostRenderer) patchResource(cctx *cue.Context, tmpl cue.Value, resource map[string]interface{}) (map[string]interface{}, error) {
+	kind, _ := resource["kind"].(string)
+
+	if err := r.ctx.Err(); err != nil {
+		return nil, errors.Wrap(err, "cue post-renderer: cancelled")
+	}
+
+	val := tmpl.FillPath(cue.ParsePath("context"), r.templateContext(resource))
+	if err := val.Err(); err != nil {
+		return nil, errors.Wrapf(err, "cue post-renderer: invalid template for %s", kind)
+	}
+
+	patcher := val.LookupPath(cue.ParsePath(cuePatchFieldName))
+	if !patcher.Exists() {
+		return resource, nil
+	}
+	if err := patcher.Err(); err != nil {
+		return nil, errors.Wrapf(err, "cue post-renderer: invalid patch for %s", kind)
+	}
+
+	base := cctx.Encode(resource)
+	if err := base.Err(); err != nil {
+		return nil, errors.Wrapf(err, "cue post-renderer: failed to encode %s", kind)
+	}
+
+	merged, err := sets.StrategyUnify(base, patcher, sets.CreateUnifyOptionsForPatcher(patcher)...)
+	if err != nil {
+		return nil, errors.Wrapf(err, "cue post-renderer: failed to merge patch into %s", kind)
+	}
+
+	data, err := merged.MarshalJSON()
+	if err != nil {
+		return nil, errors.Wrapf(err, "cue post-renderer: patched %s is incomplete", kind)
+	}
+	// Decode with the apimachinery decoder rather than encoding/json: it keeps
+	// integral values as int64 instead of widening them to float64, so fields
+	// like spec.replicas survive the round-trip as integers.
+	patched := map[string]interface{}{}
+	if err := json.Unmarshal(data, &patched); err != nil {
+		return nil, errors.Wrapf(err, "cue post-renderer: failed to decode patched %s", kind)
+	}
+	return patched, nil
+}
+
+// templateContext builds the `context` struct visible to the user template. It
+// carries the resource under evaluation plus the KubeVela identifiers already
+// available elsewhere in definition templates, so a post-render template can
+// stamp application-derived values without threading them through values.
+func (r *cuePostRenderer) templateContext(resource map[string]interface{}) map[string]interface{} {
+	ctxData := map[string]interface{}{"resource": resource}
+	if r.velaCtx != nil {
+		ctxData["appName"] = r.velaCtx.AppName
+		ctxData["appNamespace"] = r.velaCtx.AppNamespace
+		ctxData["name"] = r.velaCtx.Name
+		ctxData["namespace"] = r.velaCtx.Namespace
+	}
+	return ctxData
+}
+
 // compositePostRenderer chains multiple helmPostRenderer implementations in
 // order, feeding each renderer's output as input to the next.
 type compositePostRenderer struct {
@@ -333,8 +490,7 @@ const postRenderHashLabel = "app.oam.dev/postRenderHash"
 const helmLabelDelete = "null"
 
 // activeKustomize returns the kustomize settings when they would change the
-// rendered output, or nil. newPostRenderer and postRenderFingerprint both use
-// it, so the renderer and the change detection always agree.
+// rendered output, or nil.
 func activeKustomize(postRender *PostRenderParams) *KustomizeParams {
 	if postRender == nil || postRender.Kustomize == nil {
 		return nil
@@ -347,16 +503,96 @@ func activeKustomize(postRender *PostRenderParams) *KustomizeParams {
 	return k
 }
 
-// postRenderFingerprint digests the active post-render configuration. It is
+// activeCUE returns the CUE settings when the template could patch anything, or
+// nil. A blank template, or one that never declares a patch field, leaves every
+// resource untouched.
+func activeCUE(postRender *PostRenderParams) *CUEParams {
+	if postRender == nil || postRender.CUE == nil || strings.TrimSpace(postRender.CUE.Template) == "" {
+		return nil
+	}
+	if !templateCanPatch(postRender.CUE.Template) {
+		return nil
+	}
+	return postRender.CUE
+}
+
+// effectivePostRender returns the post-render configuration that would change
+// the rendered output, or nil when post-rendering is a no-op. newPostRenderer
+// and postRenderFingerprint both use it, so the renderer chain and the change
+// detection always agree. Fingerprinting settings no renderer acts on would
+// force upgrades that render byte-identical manifests.
+func effectivePostRender(postRender *PostRenderParams) *PostRenderParams {
+	kustomize, cueParams := activeKustomize(postRender), activeCUE(postRender)
+	if kustomize == nil && cueParams == nil {
+		return nil
+	}
+	return &PostRenderParams{Kustomize: kustomize, CUE: cueParams}
+}
+
+// templateCanPatch reports whether a post-render template could ever produce a
+// patch, which is the only thing that makes it do any work: patchResource
+// returns the resource untouched when the template has no patch field.
+//
+// Decided on the syntax, not on an evaluation, because whether a patch is
+// actually produced depends on the resource. A patch guarded by
+// `if context.resource.kind == "Deployment"` counts as active even for a chart
+// that renders no Deployment: the alternative is calling it a no-op and then
+// silently skipping the upgrade for a chart that does render one.
+//
+// A template that does not parse counts as active. The renderer will reject it
+// at run time, and the upgrade has to go ahead for that error to surface rather
+// than being deduped away.
+func templateCanPatch(template string) bool {
+	f, err := cueparser.ParseFile("-", template, cueparser.ParseComments)
+	if err != nil || f == nil {
+		return true
+	}
+	return declaresPatch(f.Decls)
+}
+
+// declaresPatch looks for a patch field among declarations that sit at the
+// template's top level, descending into `if`/`for` bodies and embeddings since
+// a field inside one is still a top-level field once evaluated.
+func declaresPatch(decls []ast.Decl) bool {
+	for _, decl := range decls {
+		switch d := decl.(type) {
+		case *ast.Field:
+			if patchLabel(d.Label) {
+				return true
+			}
+		case *ast.Comprehension:
+			if st, ok := d.Value.(*ast.StructLit); ok && declaresPatch(st.Elts) {
+				return true
+			}
+		case *ast.EmbedDecl:
+			if st, ok := d.Expr.(*ast.StructLit); ok && declaresPatch(st.Elts) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func patchLabel(label ast.Label) bool {
+	switch v := label.(type) {
+	case *ast.Ident:
+		return v.Name == cuePatchFieldName
+	case *ast.BasicLit:
+		return strings.Trim(v.Value, `"`) == cuePatchFieldName
+	}
+	return false
+}
+
+// postRenderFingerprint digests the effective post-render configuration. It is
 // 16 hex characters, like the other KubeVela hash labels, so it fits in a label
 // value. It returns "" when nothing is post-rendered, so releases without a
 // post-render keep matching the absent label.
 func postRenderFingerprint(postRender *PostRenderParams) string {
-	kustomize := activeKustomize(postRender)
-	if kustomize == nil {
+	effective := effectivePostRender(postRender)
+	if effective == nil {
 		return ""
 	}
-	data, err := json.Marshal(kustomize)
+	data, err := json.Marshal(effective)
 	if err != nil {
 		// Never compare equal to "unset", so the upgrade goes ahead.
 		klog.Warningf("Helm provider: failed to fingerprint post-render config, forcing upgrade: %v", err)
@@ -366,29 +602,34 @@ func postRenderFingerprint(postRender *PostRenderParams) string {
 	return hex.EncodeToString(h[:8])
 }
 
-// newPostRenderer constructs the appropriate post-renderer for the given options.
-// With active kustomize settings it returns a compositePostRenderer that defaults
-// the release namespace, runs the kustomize patches, and then injects the
-// KubeVela ownership labels, so user patches can never override them.
+// newPostRenderer builds the post-render chain for a release. With an effective
+// post-render it returns a compositePostRenderer that defaults the release
+// namespace, runs the kustomize patches, runs the CUE template, and then injects
+// the KubeVela ownership labels, so user patches can never override them.
 // Otherwise only the velaLabelPostRenderer is returned.
-func newPostRenderer(postRender *PostRenderParams, velaCtx *ContextParams, releaseName, releaseNamespace string) helmPostRenderer {
+//
+// ctx bounds CUE template evaluation, since Helm's PostRenderer interface has
+// no ctx parameter.
+func newPostRenderer(ctx context.Context, postRender *PostRenderParams, velaCtx *ContextParams, releaseName, releaseNamespace string) helmPostRenderer {
 	velaRenderer := &velaLabelPostRenderer{
 		context:          velaCtx,
 		releaseName:      releaseName,
 		releaseNamespace: releaseNamespace,
 	}
-	if kustomize := activeKustomize(postRender); kustomize != nil {
-		return &compositePostRenderer{
-			renderers: []helmPostRenderer{
-				// Default the release namespace first, so a patch target that names
-				// the namespace also matches resources whose template omits it.
-				&velaLabelPostRenderer{releaseNamespace: releaseNamespace},
-				&kustomizePostRenderer{params: kustomize},
-				velaRenderer,
-			},
-		}
+	effective := effectivePostRender(postRender)
+	if effective == nil {
+		return velaRenderer
 	}
-	return velaRenderer
+	// Default the release namespace first, so a kustomize target or a CUE
+	// template that reads metadata.namespace sees it on every namespaced resource.
+	renderers := []helmPostRenderer{&velaLabelPostRenderer{releaseNamespace: releaseNamespace}}
+	if effective.Kustomize != nil {
+		renderers = append(renderers, &kustomizePostRenderer{params: effective.Kustomize})
+	}
+	if effective.CUE != nil {
+		renderers = append(renderers, &cuePostRenderer{ctx: ctx, params: effective.CUE, velaCtx: velaCtx})
+	}
+	return &compositePostRenderer{renderers: append(renderers, velaRenderer)}
 }
 
 // isOwnedByVela checks whether a Helm release was installed/managed by THIS

@@ -383,7 +383,7 @@ spec:
 
 	Describe("newPostRenderer", func() {
 		It("should return a velaLabelPostRenderer when no kustomize params", func() {
-			renderer := newPostRenderer(nil, nil, "rel", "ns")
+			renderer := newPostRenderer(context.Background(), nil, nil, "rel", "ns")
 			_, ok := renderer.(*velaLabelPostRenderer)
 			Expect(ok).To(BeTrue())
 		})
@@ -392,7 +392,7 @@ spec:
 			params := &PostRenderParams{
 				Kustomize: &KustomizeParams{Images: []interface{}{map[string]interface{}{"name": "nginx", "newTag": "1.25"}}},
 			}
-			renderer := newPostRenderer(params, nil, "rel", "ns")
+			renderer := newPostRenderer(context.Background(), params, nil, "rel", "ns")
 			composite, ok := renderer.(*compositePostRenderer)
 			Expect(ok).To(BeTrue())
 			Expect(composite.renderers).To(HaveLen(3))
@@ -406,14 +406,14 @@ spec:
 		})
 
 		It("should return velaLabelPostRenderer when kustomize params are empty", func() {
-			renderer := newPostRenderer(&PostRenderParams{Kustomize: &KustomizeParams{}}, nil, "rel", "ns")
+			renderer := newPostRenderer(context.Background(), &PostRenderParams{Kustomize: &KustomizeParams{}}, nil, "rel", "ns")
 			_, ok := renderer.(*velaLabelPostRenderer)
 			Expect(ok).To(BeTrue())
 		})
 
 		It("should return velaLabelPostRenderer when PostRenderParams has no kustomize", func() {
 			params := &PostRenderParams{Kustomize: nil}
-			renderer := newPostRenderer(params, nil, "rel", "ns")
+			renderer := newPostRenderer(context.Background(), params, nil, "rel", "ns")
 			_, ok := renderer.(*velaLabelPostRenderer)
 			Expect(ok).To(BeTrue())
 		})
@@ -513,7 +513,7 @@ spec:
 		}}
 		velaCtx := &ContextParams{AppName: "my-app", AppNamespace: "app-ns", Name: "web-comp"}
 
-		result, err := newPostRenderer(postRender, velaCtx, "rel", "ns").Run(bytes.NewBufferString(manifest))
+		result, err := newPostRenderer(context.Background(), postRender, velaCtx, "rel", "ns").Run(bytes.NewBufferString(manifest))
 		Expect(err).ShouldNot(HaveOccurred())
 
 		obj := &unstructured.Unstructured{}
@@ -547,7 +547,7 @@ spec:
 		}}
 		velaCtx := &ContextParams{AppName: "my-app", AppNamespace: "app-ns", Name: "web"}
 
-		result, err := newPostRenderer(postRender, velaCtx, "rel", "rel-ns").Run(bytes.NewBufferString(manifest))
+		result, err := newPostRenderer(context.Background(), postRender, velaCtx, "rel", "rel-ns").Run(bytes.NewBufferString(manifest))
 		Expect(err).ShouldNot(HaveOccurred())
 
 		obj := &unstructured.Unstructured{}

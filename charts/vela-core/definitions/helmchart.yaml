@@ -152,9 +152,13 @@ spec:
         		}
 
         		// Post-rendering transformations applied after Helm renders manifests
-        		// but before KubeVela stamps its ownership labels (user patches → vela labels).
-        		// Currently only the kustomize flavor is supported; a CUE flavor is planned.
+        		// but before KubeVela stamps its ownership labels. kustomize runs first,
+        		// then cue, then KubeVela's labels, so neither can patch the labels away.
         		postRender?: {
+        			// +usage=CUE template evaluated once per rendered resource, with that resource bound to context.resource. Its `patch` field is merged back into the resource with trait patch semantics. Producing no `patch` leaves the resource untouched.
+        			cue?: {
+        				template: string
+        			}
         			// +usage=Kustomize patches applied to rendered manifests. All sub-fields are optional.
         			kustomize?: {
         				// +usage=JSON 6902 or strategic-merge patches (preferred). Each entry needs an inline patch string. target is optional, since a strategic-merge patch names its resource itself.

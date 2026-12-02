@@ -116,6 +116,16 @@ KubeVela's `app.oam.dev/*` labels are always stamped last. Patches that
 set or remove labels on resources will not affect KubeVela's tracking labels
 because those are applied in a separate pass after kustomize exits.
 
+## Kustomize and CUE together
+
+`postRender` also takes a `cue` template (see [cue/](./cue/README.md)). You can
+set both. They run in this order:
+
+1. KubeVela sets the release namespace on resources that have none.
+2. `kustomize` patches.
+3. The `cue` template, which sees the result of the Kustomize patches.
+4. KubeVela's `app.oam.dev/*` and `owner.oam.dev/*` labels.
+
 ## Files in this folder
 
 | File | Shows |
