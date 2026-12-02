@@ -471,6 +471,16 @@ var _ = Describe("release", func() {
 			ch := minimalChart("c", "1.0.0")
 			values := map[string]interface{}{}
 
+			It("records the post-render hash without a KubeVela context", func() {
+				cfg := fakeActionConfig()
+				p := installProviderWithFake(cfg)
+				_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), nil)
+				Expect(err).ShouldNot(HaveOccurred())
+				rel, err := cfg.Releases.Get(relName, 1)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(rel.Labels).To(HaveKey(postRenderHashLabel))
+			})
+
 			It("upgrades when only the post-render changes", func() {
 				p := installProviderWithFake(fakeActionConfig())
 				_, _, v1, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), velaCtx)

@@ -181,3 +181,29 @@ var _ = Describe("credentials from a Helm registry", func() {
 		Expect(err).To(MatchError(ContainSubstring("namespace MUST be in the Application namespace")))
 	})
 })
+
+var _ = Describe("chartAuthSecret edge cases", func() {
+	It("returns nothing for nil params", func() {
+		Expect(chartAuthSecret(context.Background(), nil, nil, "ns")).To(BeNil())
+	})
+
+	It("reports a Secret read error that is not NotFound", func() {
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		orig := singleton.KubeClient.Get()
+		DeferCleanup(func() { singleton.KubeClient.Set(orig) })
+		singleton.KubeClient.Set(fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					return errors.New("forbidden")
+				}
+				return nil
+			},
+		}).Build())
+		_, err := computeAuthCacheTag(context.Background(), &ChartSourceParams{
+			Source: "oci://r.example.com/c",
+			Auth:   &AuthParams{SecretRef: &SecretRefParams{Name: "creds"}},
+		}, "app-ns", "app-ns")
+		Expect(err).To(MatchError(ContainSubstring(`reading auth secret "app-ns/creds": forbidden`)))
+	})
+})

@@ -18,6 +18,7 @@ package helmregistry
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -27,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/oam-dev/kubevela/apis/types"
 )
@@ -165,5 +167,55 @@ var _ = Describe("the store", func() {
 		})).To(Succeed())
 		_, err := List(ctx, cli)
 		Expect(err).To(MatchError(ContainSubstring(`helm registry "broken"`)))
+	})
+})
+
+var _ = Describe("the store when the API server fails", func() {
+	var ctx context.Context
+	boom := errors.New("boom")
+	failing := func(funcs interceptor.Funcs, objs ...client.Object) client.Client {
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithInterceptorFuncs(funcs).Build()
+	}
+	failGet := interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+		return boom
+	}}
+	BeforeEach(func() { ctx = context.Background() })
+
+	It("reports a read error from List, Get, Put and Delete", func() {
+		cli := failing(failGet)
+		_, err := List(ctx, cli)
+		Expect(err).To(MatchError(ContainSubstring("reading Helm registries")))
+		_, err = Get(ctx, cli, "x")
+		Expect(err).To(MatchError(boom))
+		Expect(Put(ctx, cli, reg("x", "oci://h"))).To(MatchError(boom))
+		_, err = Delete(ctx, cli, "x")
+		Expect(err).To(MatchError(boom))
+	})
+
+	It("fills in a ConfigMap that has no data", func() {
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: ConfigMapName},
+		}).Build()
+		Expect(Put(ctx, cli, reg("x", "oci://h"))).To(Succeed())
+		registries, err := List(ctx, cli)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(registries).To(HaveLen(1))
+	})
+})
+
+var _ = Describe("Registry.Validate edge cases", func() {
+	It("rejects an invalid secret name and an unparsable URL", func() {
+		Expect(Registry{Name: "r", URL: "oci://h", Secret: "Bad_Secret", Namespaces: []string{"*"}}.Validate()).
+			To(MatchError(ContainSubstring("invalid secret name")))
+		Expect(Registry{Name: "r", URL: "oci://h/%zz", Secret: "s", Namespaces: []string{"*"}}.Validate()).
+			To(MatchError(ContainSubstring("invalid URL")))
+	})
+
+	It("never matches an unparsable stored URL", func() {
+		Expect(Match([]Registry{reg("bad", "oci://h/%zz")}, "oci://h/x", "ns")).To(BeNil())
 	})
 })

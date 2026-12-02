@@ -19,6 +19,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -29,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/helmregistry"
@@ -175,6 +177,81 @@ var _ = Describe("vela helm registry", func() {
 			"Bad_Name", "oci://acme.jfrog.io/helm", "--username", "u", "--password", "p", "--all-namespaces"),
 		Entry("a missing URL", "must specify the registry name and URL", "jfrog"),
 	)
+
+	It("refuses an empty password from stdin and an empty name on delete", func() {
+		_, err := run("\n", "registry", "add", "jfrog", "oci://acme.jfrog.io/helm", "--username", "u", "--password-stdin", "--all-namespaces")
+		Expect(err).To(MatchError(ContainSubstring("password read from stdin is empty")))
+		_, err = run("", "registry", "delete", " ")
+		Expect(err).To(MatchError(ContainSubstring("must specify the registry name")))
+	})
+
+	Context("when the API server fails", func() {
+		boom := errors.New("boom")
+		useClient := func(funcs interceptor.Funcs, objs ...client.Object) {
+			scheme := runtime.NewScheme()
+			Expect(corev1.AddToScheme(scheme)).To(Succeed())
+			cli = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithInterceptorFuncs(funcs).Build()
+			args = common.Args{}
+			args.SetClient(cli)
+		}
+		isSecret := func(obj client.Object) bool { _, ok := obj.(*corev1.Secret); return ok }
+		isConfigMap := func(obj client.Object) bool { _, ok := obj.(*corev1.ConfigMap); return ok }
+
+		It("reports a failed Secret read on add", func() {
+			useClient(interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if isSecret(obj) {
+					return boom
+				}
+				return c.Get(ctx, key, obj, opts...)
+			}})
+			_, err := run("", "registry", "add", "jfrog", "oci://acme.jfrog.io/helm", "--username", "u", "--password", "p", "--all-namespaces")
+			Expect(err).To(MatchError(boom))
+		})
+
+		It("reports a failed registry write on add", func() {
+			useClient(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if isConfigMap(obj) {
+					return boom
+				}
+				return c.Create(ctx, obj, opts...)
+			}})
+			_, err := run("", "registry", "add", "jfrog", "oci://acme.jfrog.io/helm", "--username", "u", "--password", "p", "--all-namespaces")
+			Expect(err).To(MatchError(boom))
+		})
+
+		It("reports a failed list", func() {
+			useClient(interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+				return boom
+			}})
+			_, err := run("", "registry", "list")
+			Expect(err).To(MatchError(ContainSubstring("boom")))
+		})
+
+		It("reports a failed Secret read or delete on delete", func() {
+			cm := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: helmregistry.ConfigMapName},
+				Data:       map[string]string{"jfrog": `{"url":"oci://acme.jfrog.io/helm","secret":"helm-registry-jfrog","namespaces":["*"]}`},
+			}
+			owned := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				Namespace: types.DefaultKubeVelaNS, Name: "helm-registry-jfrog",
+				Labels: map[string]string{helmRegistryOwnerLabel: "jfrog"},
+			}}
+			useClient(interceptor.Funcs{Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+				return boom
+			}}, cm.DeepCopy(), owned)
+			_, err := run("", "registry", "delete", "jfrog")
+			Expect(err).To(MatchError(ContainSubstring("deleting credentials Secret")))
+
+			useClient(interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if isSecret(obj) {
+					return boom
+				}
+				return c.Get(ctx, key, obj, opts...)
+			}}, cm.DeepCopy())
+			_, err = run("", "registry", "delete", "jfrog")
+			Expect(err).To(MatchError(boom))
+		})
+	})
 
 	It("reports a registry that does not exist on delete", func() {
 		_, err := run("", "registry", "delete", "nope")
