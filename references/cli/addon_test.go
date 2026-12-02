@@ -850,3 +850,11 @@ func TestFormatRecordedPlan(t *testing.T) {
 	_, err = formatRecordedPlan(app)
 	require.Error(t, err)
 }
+
+func TestFormatPendingDefinitions(t *testing.T) {
+	assert.Empty(t, formatPendingDefinitions("kit", nil))
+	got := formatPendingDefinitions("kit", []pkgaddon.DefinitionRef{{Kind: "TraitDefinition", Name: "kit-route"}, {Kind: "ComponentDefinition", Name: "kit-db"}})
+	assert.Equal(t, "Definitions held until addon kit's workflow succeeds (other Applications cannot use them yet; "+
+		"\"vela def list\" shows them PENDING, with the reason in addons.oam.dev/pending-reason):\n"+
+		"  TraitDefinition kit-route\n  ComponentDefinition kit-db\n", got)
+}

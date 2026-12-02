@@ -307,3 +307,25 @@ func TestAnsweringYesStillChecksConditionalRequirements(t *testing.T) {
 	skip := NewAddonInstaller(context.Background(), cli, nil, nil, nil, &Registry{Name: "r"}, nil, nil, nil, SkipValidateVersion)
 	require.NoError(t, skip.checkRequirements(pkg, plan))
 }
+
+// The definitions an enable holds are those still pending for its addon.
+func TestPendingDefinitionsOf(t *testing.T) {
+	pending := func(kind, name, app string) client.Object {
+		d := defObj(kind, name)
+		d.SetAPIVersion("core.oam.dev/v1beta1")
+		d.SetNamespace("vela-system")
+		if app != "" {
+			d.SetLabels(map[string]string{oam.LabelAddonPending: app})
+		}
+		return d
+	}
+	cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithObjects(
+		pending("TraitDefinition", "kit-route", "addon-kit"),
+		pending("WorkflowStepDefinition", "kit-step", "addon-kit"),
+		pending("TraitDefinition", "other", "addon-other"),
+		pending("TraitDefinition", "ready", ""),
+	).Build()
+	got, err := PendingDefinitionsOf(context.Background(), cli, "addon-kit")
+	require.NoError(t, err)
+	assert.Equal(t, []DefinitionRef{{Kind: "TraitDefinition", Name: "kit-route"}, {Kind: "WorkflowStepDefinition", Name: "kit-step"}}, got)
+}

@@ -231,6 +231,7 @@ func NewAddonEnableCommand(c common.Args, ioStream cmdutil.IOStreams) *cobra.Com
 				return nil
 			}
 			fmt.Printf("Addon %s enabled successfully.\n", addonName)
+			fmt.Print(enableReport(ctx, k8sClient, addonName, ioStream.ErrOut))
 			AdditionalEndpointPrinter(ctx, c, k8sClient, addonName, additionalInfo, false)
 			return nil
 		},
@@ -367,11 +368,7 @@ non-empty new arg
 			}
 
 			fmt.Printf("Addon %s enabled successfully.\n", name)
-			if deprecated, err := deprecatedDefinitionsReport(ctx, k8sClient, name); err != nil {
-				fmt.Fprintf(ioStream.ErrOut, "Could not list the deprecated definitions of addon %s: %v\n", name, err)
-			} else {
-				fmt.Print(deprecated)
-			}
+			fmt.Print(enableReport(ctx, k8sClient, name, ioStream.ErrOut))
 			AdditionalEndpointPrinter(ctx, c, k8sClient, name, additionalInfo, true)
 			return nil
 		},
@@ -1638,6 +1635,38 @@ func formatRecordedPlan(app *v1beta1.Application) (string, error) {
 		out += l + "\n"
 	}
 	return out, nil
+}
+
+// enableReport is what enable prints after the addon is enabled: the
+// definitions it still holds pending, then those it keeps deprecated.
+// Neither stops the enable, so a failure to read one is printed as such.
+func enableReport(ctx context.Context, cli client.Client, name string, errOut io.Writer) string {
+	var out string
+	if pending, err := pkgaddon.PendingDefinitionsOf(ctx, cli, addonutil.Addon2AppName(name)); err != nil {
+		fmt.Fprintf(errOut, "Could not list the pending definitions of addon %s: %v\n", name, err)
+	} else {
+		out += formatPendingDefinitions(name, pending)
+	}
+	if deprecated, err := deprecatedDefinitionsReport(ctx, cli, name); err != nil {
+		fmt.Fprintf(errOut, "Could not list the deprecated definitions of addon %s: %v\n", name, err)
+	} else {
+		out += deprecated
+	}
+	return out
+}
+
+// formatPendingDefinitions lists the definitions an enable holds until the
+// addon's workflow succeeds; empty when there are none.
+func formatPendingDefinitions(name string, defs []pkgaddon.DefinitionRef) string {
+	if len(defs) == 0 {
+		return ""
+	}
+	out := color.New(color.Bold).Sprintf("Definitions held until addon %s's workflow succeeds", name) +
+		" (other Applications cannot use them yet; \"vela def list\" shows them PENDING, with the reason in " + oam.AnnotationAddonPendingReason + "):\n"
+	for _, d := range defs {
+		out += fmt.Sprintf("  %s %s\n", d.Kind, d.Name)
+	}
+	return out
 }
 
 // deprecatedDefinitionsReport is formatDeprecatedDefinitions for the

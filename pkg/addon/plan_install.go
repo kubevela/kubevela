@@ -272,6 +272,25 @@ func (h *Installer) applyNewDefinitionsAhead(app *v1beta1.Application, defs []*u
 	return nil
 }
 
+// PendingDefinitionsOf lists the definitions still pending for the addon
+// Application appName: those other Applications cannot use until its
+// workflow succeeds.
+func PendingDefinitionsOf(ctx context.Context, cli client.Client, appName string) ([]DefinitionRef, error) {
+	var out []DefinitionRef
+	for _, kind := range definitionKinds {
+		list := &unstructured.UnstructuredList{}
+		list.SetAPIVersion(v1beta1.SchemeGroupVersion.String())
+		list.SetKind(kind + "List")
+		if err := cli.List(ctx, list, client.MatchingLabels{oam.LabelAddonPending: appName}); err != nil {
+			return nil, fmt.Errorf("list %ss pending for %s: %w", kind, appName, err)
+		}
+		for i := range list.Items {
+			out = append(out, DefinitionRef{Kind: kind, Name: list.Items[i].GetName()})
+		}
+	}
+	return out, nil
+}
+
 // removeUnownedPending deletes the definitions pending for the addon
 // Application appName that nothing owns, ones applied ahead of an
 // Application that was never created, and returns how many it deleted.
