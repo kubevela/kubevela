@@ -19,6 +19,7 @@ package helmregistry
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -90,6 +91,10 @@ var _ = Describe("Match", func() {
 			[]Registry{reg("jfrog", "oci://acme.jfrog.io/helm", "team-b", "team-a")}, "oci://acme.jfrog.io/helm/app", "team-a", "jfrog"),
 		Entry("a bare chart name is not a URL",
 			[]Registry{reg("cm", "https://charts.example.com")}, "podinfo", "team-a", ""),
+		Entry("a .. segment cannot climb out of the registry path",
+			[]Registry{reg("jfrog", "oci://acme.jfrog.io/helm")}, "oci://acme.jfrog.io/helm/../private/app", "team-a", ""),
+		Entry("an encoded .. segment cannot climb out either",
+			[]Registry{reg("jfrog", "oci://acme.jfrog.io/helm")}, "oci://acme.jfrog.io/helm/%2e%2e/private/app", "team-a", ""),
 		Entry("equal paths tie-break by name",
 			[]Registry{reg("zeta", "oci://acme.jfrog.io/helm"), reg("alpha", "oci://acme.jfrog.io/helm")},
 			"oci://acme.jfrog.io/helm/app", "team-a", "alpha"),
@@ -109,6 +114,8 @@ var _ = Describe("Registry.Validate", func() {
 		Entry("an unsupported scheme", Registry{Name: "r", URL: "ftp://h", Secret: "s", Namespaces: []string{"*"}}, "must use oci://"),
 		Entry("a URL without a host", Registry{Name: "r", URL: "oci://", Secret: "s", Namespaces: []string{"*"}}, "has no host"),
 		Entry("a URL with credentials in it", Registry{Name: "r", URL: "https://u:p@h", Secret: "s", Namespaces: []string{"*"}}, "must not carry credentials"),
+		Entry("a dotted name", Registry{Name: "acme.jfrog", URL: "oci://h", Secret: "s", Namespaces: []string{"*"}}, "invalid registry name"),
+		Entry("a name longer than a label value", Registry{Name: strings.Repeat("a", 64), URL: "oci://h", Secret: "s", Namespaces: []string{"*"}}, "invalid registry name"),
 		Entry("a missing secret", Registry{Name: "r", URL: "oci://h", Namespaces: []string{"*"}}, "credentials secret is required"),
 		Entry("no namespace scope", Registry{Name: "r", URL: "oci://h", Secret: "s"}, "set the namespaces"),
 		Entry("an invalid namespace", Registry{Name: "r", URL: "oci://h", Secret: "s", Namespaces: []string{"Team A"}}, "invalid namespace"),
@@ -232,23 +239,31 @@ var _ = Describe("concurrent writers", func() {
 	}
 	cmGR := schema.GroupResource{Resource: "configmaps"}
 
-	It("retries an update that lost a race", func() {
-		failed := false
+	It("retries an update that lost a race, in Put and in Delete", func() {
+		armed, conflicts := true, 0
 		cli := fake.NewClientBuilder().WithScheme(scheme()).WithObjects(&corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: ConfigMapName},
 		}).WithInterceptorFuncs(interceptor.Funcs{
 			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
-				if !failed {
-					failed = true
+				if armed {
+					armed = false
+					conflicts++
 					return apierrors.NewConflict(cmGR, ConfigMapName, errors.New("changed"))
 				}
 				return c.Update(ctx, obj, opts...)
 			},
 		}).Build()
 		Expect(Put(ctx, cli, reg("a", "oci://h"))).To(Succeed())
-		_, err := Delete(ctx, cli, "a")
+		Expect(conflicts).To(Equal(1), "Put retried")
+
+		armed = true
+		removed, err := Delete(ctx, cli, "a")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(failed).To(BeTrue())
+		Expect(removed.Name).To(Equal("a"))
+		Expect(conflicts).To(Equal(2), "Delete retried")
+		registries, err := List(ctx, cli)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(registries).To(BeEmpty())
 	})
 
 	It("retries when another writer created the ConfigMap first", func() {

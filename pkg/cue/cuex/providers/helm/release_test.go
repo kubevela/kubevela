@@ -497,6 +497,30 @@ var _ = Describe("release", func() {
 				Expect(v4).To(Equal(3), "and then it settles")
 			})
 
+			It("re-applies the post-render for a pinned release with its pinned values", func() {
+				cfg := fakeActionConfig()
+				p := installProviderWithFake(cfg)
+				pinned := &ContextParams{AppName: "app", AppNamespace: relNS, Name: "comp", PublishVersion: "v1"}
+				pinnedValues := map[string]interface{}{"pinned": "yes"}
+				_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, pinnedValues, cmLabel("a"), pinned)
+				Expect(err).ShouldNot(HaveOccurred())
+
+				external := action.NewUpgrade(cfg)
+				external.Namespace = relNS
+				external.ReuseValues = true
+				_, err = external.Run(relName, ch, nil)
+				Expect(err).ShouldNot(HaveOccurred())
+
+				By("Reconciling with values that drifted, which the pin must keep out")
+				manifest, _, v, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, map[string]interface{}{"pinned": "no"}, cmLabel("a"), pinned)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v).To(Equal(3))
+				Expect(manifest).To(ContainSubstring("patched: a"))
+				rel, err := cfg.Releases.Last(relName)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(rel.Config).To(HaveKeyWithValue("pinned", "yes"), "the pinned values are kept")
+			})
+
 			It("leaves a release without post-render alone after an outside helm upgrade", func() {
 				cfg := fakeActionConfig()
 				p := installProviderWithFake(cfg)
@@ -627,8 +651,28 @@ var _ = Describe("release", func() {
 			By("The second failure doubles the wait")
 			ageLast(cfg, failedUpgradeRetryBase+time.Second)
 			_, _, _, err = p.installOrUpgradeChart(context.Background(), ch, relName, relNS, bad, nil, velaCtx)
-			Expect(err).To(MatchError(ContainSubstring("retrying in")))
+			Expect(err).To(MatchError(ContainSubstring("retrying in 14s")), "30s after the second failure, 16s of it gone")
 			Expect(lastVersion(cfg)).To(Equal(3))
+		})
+
+		It("retries right away for a different chart with the same version", func() {
+			cfg, p := failingUpgrade()
+			cfg.KubeClient = &kubefake.PrintingKubeClient{Out: io.Discard}
+			_, _, v, err := p.installOrUpgradeChart(context.Background(), minimalChart("other", "1.0.0"), relName, relNS, bad, nil, velaCtx)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(v).To(Equal(3))
+		})
+
+		It("keeps credentials out of the retry error", func() {
+			cfg, p := failingUpgrade()
+			last, err := cfg.Releases.Last(relName)
+			Expect(err).ShouldNot(HaveOccurred())
+			last.Info.Description = `Upgrade "rel" failed: Get "https://ci:s3cret@charts.example.com/x?token=abc123": refused`
+			Expect(cfg.Releases.Update(last)).To(Succeed())
+			_, _, _, err = p.installOrUpgradeChart(context.Background(), ch, relName, relNS, bad, nil, velaCtx)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).NotTo(ContainSubstring("s3cret"))
+			Expect(err.Error()).NotTo(ContainSubstring("abc123"))
 		})
 
 		It("retries right away when the inputs change", func() {

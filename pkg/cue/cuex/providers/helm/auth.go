@@ -81,15 +81,76 @@ func chartAuthSecret(ctx context.Context, k8s client.Reader, params *ChartSource
 		// failing every public chart while the API server is unreachable. No
 		// credentials are sent, and the chart cache stays separate: entries
 		// pulled with credentials are keyed by them.
-		klog.Warningf("Helm provider: cannot read Helm registries, pulling chart %s without registry credentials: %v", chartURL, err)
+		klog.Warningf("Helm provider: cannot read Helm registries, pulling chart %s without registry credentials: %v", redactURL(chartURL), err)
 		return nil
 	}
 	r := helmregistry.Match(registries, chartURL, appNamespace)
 	if r == nil {
 		return nil
 	}
-	klog.V(2).Infof("Helm provider: using credentials of Helm registry %q for chart %s", r.Name, chartURL)
+	klog.V(2).Infof("Helm provider: using credentials of Helm registry %q for chart %s", r.Name, redactURL(chartURL))
 	return &secretRef{Name: r.Secret, Namespace: velatypes.DefaultKubeVelaNS, Registry: r.Name}
+}
+
+// redactURL returns u without userinfo, query or fragment, for logs.
+func redactURL(u string) string {
+	parsed, err := neturl.Parse(u)
+	if err != nil {
+		return "<unparsable URL>"
+	}
+	parsed.User, parsed.RawQuery, parsed.Fragment = nil, "", ""
+	return parsed.String()
+}
+
+// resolvedAuthKey carries the credentials a chart fetch resolved once, so the
+// cache key and the download use the same answer. Looking a Helm registry up
+// twice could fail for one and succeed for the other, and then a chart pulled
+// with credentials would be cached under the key for an anonymous pull.
+type resolvedAuthKey struct{}
+
+// withResolvedAuth records ref (nil for an anonymous pull) for the fetch.
+func withResolvedAuth(ctx context.Context, ref *secretRef) context.Context {
+	return context.WithValue(ctx, resolvedAuthKey{}, ref)
+}
+
+// authSecretFor returns the credentials the fetch resolved, or resolves them
+// when the caller did not.
+func authSecretFor(ctx context.Context, params *ChartSourceParams, appNamespace string) *secretRef {
+	if ref, ok := ctx.Value(resolvedAuthKey{}).(*secretRef); ok {
+		return ref
+	}
+	return chartAuthSecret(ctx, singleton.KubeClient.Get(), params, appNamespace)
+}
+
+// sameOrigin reports whether a and b have the same scheme, host and port, with
+// the scheme's default port filled in.
+func sameOrigin(a, b string) bool {
+	ua, errA := neturl.Parse(a)
+	ub, errB := neturl.Parse(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	port := func(u *neturl.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if strings.EqualFold(u.Scheme, "http") {
+			return "80"
+		}
+		return "443"
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Hostname(), ub.Hostname()) && port(ua) == port(ub)
+}
+
+// withoutIdentity returns opts without the credentials that identify the
+// client, for a request to another origin. Trust settings stay.
+func withoutIdentity(opts *common.HTTPOption) *common.HTTPOption {
+	if opts == nil {
+		return nil
+	}
+	c := *opts
+	c.Username, c.Password, c.BearerToken, c.CertFile, c.KeyFile = "", "", "", "", ""
+	return &c
 }
 
 // registryMatchURL is the URL a Helm registry is matched against: the source
@@ -182,7 +243,7 @@ func resolveAuthSecretNamespace(ref secretRef, opts authResolveOptions) (string,
 // cross-namespace Secret reference produces the same RFC-grounded error
 // the resolver would have emitted on the wire fetch path.
 func computeAuthCacheTag(ctx context.Context, params *ChartSourceParams, appNamespace, releaseNamespace string) (string, error) {
-	ref := chartAuthSecret(ctx, singleton.KubeClient.Get(), params, appNamespace)
+	ref := authSecretFor(ctx, params, appNamespace)
 	if ref == nil {
 		return "", nil
 	}
@@ -667,7 +728,7 @@ func normalizeDockerHubAliases(cfgJSON []byte, host string) []byte {
 // Builds authResolveOptions from ChartSourceParams + namespace context, calls
 // resolveAuthOptions, and wraps errors with chart-source context.
 func resolveHTTPOptions(ctx context.Context, params *ChartSourceParams, appNamespace, releaseNamespace, sourceType string) (*common.HTTPOption, []byte, error) {
-	ref := chartAuthSecret(ctx, singleton.KubeClient.Get(), params, appNamespace)
+	ref := authSecretFor(ctx, params, appNamespace)
 	if ref == nil {
 		return nil, nil, nil
 	}

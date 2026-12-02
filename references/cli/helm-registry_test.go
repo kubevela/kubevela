@@ -253,6 +253,70 @@ var _ = Describe("vela helm registry", func() {
 		})
 	})
 
+	It("refuses --secret pointing at a Secret another registry owns", func() {
+		_, err := run("", "registry", "add", "a", "oci://a.example.com", "--username", "u", "--password", "p", "--all-namespaces")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = run("", "registry", "add", "b", "oci://b.example.com", "--secret", "helm-registry-a", "--all-namespaces")
+		Expect(err).To(MatchError(ContainSubstring(`belongs to Helm registry "a"`)))
+	})
+
+	It("keeps a Secret that another registry still references", func() {
+		Expect(cli.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Namespace: types.DefaultKubeVelaNS, Name: "helm-registry-a", Labels: map[string]string{helmRegistryOwnerLabel: "a"},
+		}})).To(Succeed())
+		for _, r := range []helmregistry.Registry{
+			{Name: "a", URL: "oci://a.example.com", Secret: "helm-registry-a", Namespaces: []string{"*"}},
+			{Name: "b", URL: "oci://b.example.com", Secret: "helm-registry-a", Namespaces: []string{"*"}},
+		} {
+			Expect(helmregistry.Put(ctx, cli, r)).To(Succeed())
+		}
+		_, err := run("", "registry", "delete", "a")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = secret("helm-registry-a")
+		Expect(err).NotTo(HaveOccurred(), "registry b still uses it")
+	})
+
+	It("removes the old owned Secret when a registry switches to --secret", func() {
+		_, err := run("", "registry", "add", "a", "oci://a.example.com", "--username", "u", "--password", "p", "--all-namespaces")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cli.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: "mine"}})).To(Succeed())
+		_, err = run("", "registry", "add", "a", "oci://a.example.com", "--secret", "mine", "--all-namespaces")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = secret("helm-registry-a")
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Secret the command created is no longer used")
+	})
+
+	It("can retry a delete whose Secret cleanup failed", func() {
+		_, err := run("", "registry", "add", "a", "oci://a.example.com", "--username", "u", "--password", "p", "--all-namespaces")
+		Expect(err).NotTo(HaveOccurred())
+		failOnce := true
+		wrapped := interceptor.NewClient(cli.(client.WithWatch), interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if failOnce {
+				failOnce = false
+				return errors.New("boom")
+			}
+			return c.Delete(ctx, obj, opts...)
+		}})
+		args = common.Args{}
+		args.SetClient(wrapped)
+		_, err = run("", "registry", "delete", "a")
+		Expect(err).To(HaveOccurred())
+		_, err = run("", "registry", "delete", "a")
+		Expect(err).NotTo(HaveOccurred(), "the registry is still there to retry")
+		_, err = secret("helm-registry-a")
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+	})
+
+	It("uses the IOStreams it is given", func() {
+		in := strings.NewReader("s3cret\n")
+		out := &bytes.Buffer{}
+		cmd := NewHelmCommand(args, "7", cmdutil.IOStreams{In: in, Out: out, ErrOut: out})
+		cmd.SetArgs([]string{"registry", "add", "a", "oci://a.example.com", "--username", "u", "--password-stdin", "--all-namespaces"})
+		cmd.SetContext(ctx)
+		Expect(cmd.Execute()).To(Succeed())
+		Expect(out.String()).To(ContainSubstring("Helm registry a added"))
+	})
+
 	It("reports a registry that does not exist on delete", func() {
 		_, err := run("", "registry", "delete", "nope")
 		Expect(err).To(MatchError(ContainSubstring(`helm registry "nope" not found`)))

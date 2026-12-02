@@ -60,10 +60,10 @@ spec:
         		// rejected, the release namespace included (mirrors the valuesFrom
         		// policy).
         		//
-        		// Leave auth out to use a Helm registry added with
+        		// Leave auth.secretRef out to use a Helm registry added with
         		// `vela helm registry add`: a registry whose URL serves the chart and
         		// that allows the Application's namespace supplies its credentials.
-        		// auth, when set, always wins.
+        		// auth.secretRef, when set, always wins.
         		auth?: {
         			// Reference to a Kubernetes Secret containing credentials.
         			secretRef?: {

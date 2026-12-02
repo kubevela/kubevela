@@ -63,6 +63,17 @@ func NewHelmCommand(c common.Args, order string, ioStreams cmdutil.IOStreams) *c
 		},
 	}
 	cmd.AddCommand(NewHelmRegistryCommand(c, ioStreams))
+	// Subcommands read stdin and write output through cobra, which falls back
+	// to these streams.
+	if ioStreams.In != nil {
+		cmd.SetIn(ioStreams.In)
+	}
+	if ioStreams.Out != nil {
+		cmd.SetOut(ioStreams.Out)
+	}
+	if ioStreams.ErrOut != nil {
+		cmd.SetErr(ioStreams.ErrOut)
+	}
 	return cmd
 }
 
@@ -91,9 +102,10 @@ func NewAddHelmRegistryCommand(c common.Args, _ cmdutil.IOStreams) *cobra.Comman
 
 URL is an oci:// address (oci://HOST/PATH) for an OCI registry, or an https://
 address (https://HOST/PATH) for a Helm repository or chart download host. The
-path is optional. A chart matches when its oci:// source, its
-download URL, or its repoURL has the same scheme and host, and starts with the
-registry path. The longest match wins.
+path is optional. A chart matches when its oci:// source, its download URL, or
+its repoURL has the same scheme and host, and the registry path is a
+whole-segment prefix of the chart path: a registry at /helm matches /helm/app,
+not /helm-private/app. The longest match wins.
 
 Credentials are stored in a Secret in the KubeVela system namespace. Either pass
 --username with --password or --password-stdin, and the command creates the
@@ -207,10 +219,21 @@ func addHelmRegistry(ctx context.Context, k8sClient client.Client, name, url str
 		if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: types.DefaultKubeVelaNS, Name: o.secret}, existing); err != nil {
 			return errors.Wrapf(err, "reading Secret %s/%s", types.DefaultKubeVelaNS, o.secret)
 		}
+		// A Secret the CLI made for another registry is deleted with that
+		// registry, which would break this one.
+		if owner := existing.Labels[helmRegistryOwnerLabel]; owner != "" && owner != name {
+			return errors.Errorf("Secret %s/%s belongs to Helm registry %q; use a Secret of your own", types.DefaultKubeVelaNS, o.secret, owner)
+		}
 	}
 
+	previous, _ := helmregistry.Get(ctx, k8sClient, name)
 	if err := helmregistry.Put(ctx, k8sClient, r); err != nil {
 		return err
+	}
+	if previous != nil && previous.Secret != r.Secret {
+		if err := cleanupOwnedSecret(ctx, k8sClient, name, previous.Secret); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintf(out, "Helm registry %s added for %s\n", name, strings.Join(r.Namespaces, ","))
 	return nil
@@ -294,20 +317,48 @@ func NewDeleteHelmRegistryCommand(c common.Args, _ cmdutil.IOStreams) *cobra.Com
 }
 
 func deleteHelmRegistry(ctx context.Context, k8sClient client.Client, name string, out io.Writer) error {
-	r, err := helmregistry.Delete(ctx, k8sClient, name)
+	r, err := helmregistry.Get(ctx, k8sClient, name)
 	if err != nil {
 		return err
 	}
-	s := &corev1.Secret{}
-	err = k8sClient.Get(ctx, client.ObjectKey{Namespace: types.DefaultKubeVelaNS, Name: r.Secret}, s)
-	switch {
-	case err == nil && s.Labels[helmRegistryOwnerLabel] == name:
-		if err := k8sClient.Delete(ctx, s); err != nil && !apierrors.IsNotFound(err) {
-			return errors.Wrapf(err, "deleting credentials Secret %s/%s", s.Namespace, s.Name)
-		}
-	case err != nil && !apierrors.IsNotFound(err):
+	// Clean up the Secret first: if that fails, the registry is still there
+	// and the delete can be run again.
+	if err := cleanupOwnedSecret(ctx, k8sClient, name, r.Secret); err != nil {
+		return err
+	}
+	if _, err := helmregistry.Delete(ctx, k8sClient, name); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Helm registry %s deleted\n", name)
+	return nil
+}
+
+// cleanupOwnedSecret deletes secretName when the CLI created it for registry
+// and no other registry references it. A Secret the user created is never
+// deleted.
+func cleanupOwnedSecret(ctx context.Context, k8sClient client.Client, registry, secretName string) error {
+	registries, err := helmregistry.List(ctx, k8sClient)
+	if err != nil {
+		return err
+	}
+	for _, other := range registries {
+		if other.Name != registry && other.Secret == secretName {
+			return nil
+		}
+	}
+	s := &corev1.Secret{}
+	err = k8sClient.Get(ctx, client.ObjectKey{Namespace: types.DefaultKubeVelaNS, Name: secretName}, s)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		return err
+	}
+	if s.Labels[helmRegistryOwnerLabel] != registry {
+		return nil
+	}
+	if err := k8sClient.Delete(ctx, s); err != nil && !apierrors.IsNotFound(err) {
+		return errors.Wrapf(err, "deleting credentials Secret %s/%s", s.Namespace, s.Name)
+	}
 	return nil
 }

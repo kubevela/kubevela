@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"path"
 	"sort"
 	"strings"
 
@@ -70,7 +71,9 @@ type Registry struct {
 
 // Validate reports whether the registry can be stored.
 func (r Registry) Validate() error {
-	if errs := validation.IsDNS1123Subdomain(r.Name); len(errs) > 0 {
+	// A DNS label, not a subdomain: the name is also a label value on the
+	// Secret the CLI creates, and label values are at most 63 characters.
+	if errs := validation.IsDNS1123Label(r.Name); len(errs) > 0 {
 		return fmt.Errorf("invalid registry name %q: %s", r.Name, strings.Join(errs, "; "))
 	}
 	if _, err := parseURL(r.URL); err != nil {
@@ -135,7 +138,10 @@ func parseURL(raw string) (location, error) {
 	if port := u.Port(); port != "" && port != defaultPorts[scheme] {
 		host += ":" + port
 	}
-	return location{scheme: scheme, host: host, path: strings.TrimRight(u.Path, "/")}, nil
+	// Clean the decoded path, so a .. segment (plain or percent-encoded) can
+	// never climb out of a registry's path prefix.
+	p := strings.TrimRight(path.Clean("/"+u.Path), "/")
+	return location{scheme: scheme, host: host, path: p}, nil
 }
 
 // covers reports whether the chart at chart is served by the registry at l:
@@ -250,21 +256,30 @@ func Put(ctx context.Context, c client.Client, r Registry) error {
 	})
 }
 
-// Delete removes a registry. It returns the removed registry so the caller can
-// clean up a credentials Secret it created.
+// Delete removes a registry. It returns the removed registry, decoded from the
+// same read it was deleted from, so the caller can clean up a credentials
+// Secret it created.
 func Delete(ctx context.Context, c client.Client, name string) (*Registry, error) {
 	var removed *Registry
 	err := retryOnRace(func() error {
-		r, err := Get(ctx, c, name)
-		if err != nil {
-			return err
-		}
 		cm := &corev1.ConfigMap{}
 		if err := c.Get(ctx, configMapKey(), cm); err != nil {
+			if apierrors.IsNotFound(err) {
+				return fmt.Errorf("helm registry %q not found", name)
+			}
 			return err
 		}
+		raw, ok := cm.Data[name]
+		if !ok {
+			return fmt.Errorf("helm registry %q not found", name)
+		}
+		r := Registry{}
+		if err := json.Unmarshal([]byte(raw), &r); err != nil {
+			return fmt.Errorf("helm registry %q in %s is not valid JSON: %w", name, configMapKey(), err)
+		}
+		r.Name = name
 		delete(cm.Data, name)
-		removed = r
+		removed = &r
 		return c.Update(ctx, cm)
 	})
 	if err != nil {

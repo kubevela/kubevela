@@ -570,6 +570,9 @@ var _ = Describe("Helmchart Auth", Label("core-helm", "helm-auth"), func() {
 			StringData: creds,
 		}
 		Expect(k8sClient.Create(h.Ctx, s)).To(Succeed())
+		// Registered before the Put, so the Secret is removed even if the Put
+		// never succeeds.
+		DeferCleanup(func() { _ = k8sClient.Delete(context.Background(), s) })
 		r := helmregistry.Registry{Name: name, URL: url, Secret: secretName, Namespaces: namespaces}
 		Eventually(func() error { return helmregistry.Put(h.Ctx, k8sClient, r) }, 30*time.Second, time.Second).Should(Succeed())
 		DeferCleanup(func() {
@@ -580,7 +583,6 @@ var _ = Describe("Helmchart Auth", Label("core-helm", "helm-auth"), func() {
 				}
 				return err
 			}, 30*time.Second, time.Second).Should(Succeed())
-			_ = k8sClient.Delete(context.Background(), s)
 		})
 	}
 	setRegistryPassword := func(h *helmTestContext, name, password string) {
