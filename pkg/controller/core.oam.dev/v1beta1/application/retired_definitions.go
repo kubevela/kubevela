@@ -72,6 +72,16 @@ func retiredDefinitionsIn(ctx context.Context, cli client.Client, app *v1beta1.A
 			}
 		}
 	}
+	for _, typ := range velacache.OverrideComponentTypes(app) {
+		if err := check(typ, "component type", types.TypeComponentDefinition, &v1beta1.ComponentDefinition{}); err != nil {
+			return nil, err
+		}
+	}
+	for _, typ := range velacache.OverrideTraitTypes(app) {
+		if err := check(typ, "trait", types.TypeTrait, &v1beta1.TraitDefinition{}); err != nil {
+			return nil, err
+		}
+	}
 	for _, src := range app.Spec.Sources {
 		if err := check(src.Type, "source", types.TypeSource, &v1beta1.SourceDefinition{}); err != nil {
 			return nil, err

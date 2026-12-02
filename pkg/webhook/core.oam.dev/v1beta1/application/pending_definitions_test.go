@@ -23,6 +23,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -138,4 +139,26 @@ func TestDefinitionLifecycleMarks(t *testing.T) {
 	errs, warnings = h.ValidateDeprecatedDefinitions(context.Background(), app(nil, "old-route"), app(nil, "old-route"))
 	require.Empty(t, errs, "an existing use is admitted, so the Application can still be edited")
 	require.Equal(t, []string{"spec.components[0].traits[0].type: trait old-route is retired: the Application does not reconcile while it uses it"}, warnings)
+}
+
+// A type an override policy sets takes the same lifecycle checks as one
+// written on a component, at the policy's path.
+func TestDefinitionLifecycleMarksInOverridePolicies(t *testing.T) {
+	h := &ValidatingHandler{Client: fake.NewClientBuilder().WithScheme(common2.Scheme).WithObjects(
+		&v1beta1.TraitDefinition{ObjectMeta: metav1.ObjectMeta{Name: "kit-retire", Namespace: oam.SystemDefinitionNamespace,
+			Labels: map[string]string{oam.LabelDefinitionRetired: "true"}}},
+	).Build()}
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}, Spec: v1beta1.ApplicationSpec{
+		Components: []common.ApplicationComponent{{Name: "web", Type: "webservice"}},
+		Policies: []v1beta1.AppPolicy{{Name: "o", Type: "override", Properties: &runtime.RawExtension{
+			Raw: []byte(`{"components":[{"name":"web","traits":[{"type":"kit-retire"}]}]}`)}}},
+	}}
+	errs, _ := h.ValidateDeprecatedDefinitions(context.Background(), app, nil)
+	require.Len(t, errs, 1)
+	require.Equal(t, "spec.policies[0].properties.components[0].traits[0].type", errs[0].Field)
+	require.Contains(t, errs[0].Detail, "trait kit-retire is retired")
+
+	errs, warnings := h.ValidateDeprecatedDefinitions(context.Background(), app, app)
+	require.Empty(t, errs)
+	require.Len(t, warnings, 1)
 }

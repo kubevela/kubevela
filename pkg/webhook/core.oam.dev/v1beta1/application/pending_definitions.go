@@ -160,5 +160,15 @@ func (h *ValidatingHandler) ValidateDeprecatedDefinitions(ctx context.Context, a
 		_, had := old.sourceTypes[typ]
 		check(typ, "source", types.TypeSource, &v1beta1.SourceDefinition{}, sourceTypePaths(usage.sourceTypes[typ]), had)
 	}
+	for _, typ := range sortedKeys(usage.overrideComponentTypes) {
+		_, had := old.componentTypes[typ]
+		_, hadOverride := old.overrideComponentTypes[typ]
+		check(typ, "component type", types.TypeComponentDefinition, &v1beta1.ComponentDefinition{}, usage.overrideComponentTypes[typ], had || hadOverride)
+	}
+	for _, typ := range sortedKeys(usage.overrideTraitTypes) {
+		_, had := old.traitTypes[typ]
+		_, hadOverride := old.overrideTraitTypes[typ]
+		check(typ, "trait", types.TypeTrait, &v1beta1.TraitDefinition{}, usage.overrideTraitTypes[typ], had || hadOverride)
+	}
 	return errs, warnings
 }

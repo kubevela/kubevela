@@ -18,6 +18,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -40,6 +41,7 @@ import (
 	wfexpressions "github.com/kubevela/workflow/pkg/expressions"
 	wfbuiltin "github.com/kubevela/workflow/pkg/tasks/builtin"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
@@ -206,6 +208,10 @@ type definitionUsage struct {
 	policyTypes       map[string][]int
 	workflowStepTypes map[string][]workflowStepLocation
 	sourceTypes       map[string][]int
+	// overrideComponentTypes and overrideTraitTypes are the types override
+	// policies set, by the path each is set at.
+	overrideComponentTypes map[string][]*field.Path
+	overrideTraitTypes     map[string][]*field.Path
 }
 
 // collectDefinitionUsage collects all unique definition types and their locations in the application
@@ -256,8 +262,37 @@ func collectDefinitionUsage(app *v1beta1.Application) *definitionUsage {
 	for i, source := range app.Spec.Sources {
 		usage.sourceTypes[source.Type] = append(usage.sourceTypes[source.Type], i)
 	}
+	usage.overrideComponentTypes, usage.overrideTraitTypes = overrideTypes(app)
 
 	return usage
+}
+
+// overrideTypes collects the component and trait types the Application's
+// override policies set, with the path of each. A policy whose properties do
+// not decode is left to the policy's own validation.
+func overrideTypes(app *v1beta1.Application) (map[string][]*field.Path, map[string][]*field.Path) {
+	comps, traits := map[string][]*field.Path{}, map[string][]*field.Path{}
+	for i, p := range app.Spec.Policies {
+		if p.Type != v1alpha1.OverridePolicyType || p.Properties == nil {
+			continue
+		}
+		spec := &v1alpha1.OverridePolicySpec{}
+		if err := json.Unmarshal(p.Properties.Raw, spec); err != nil {
+			continue
+		}
+		base := field.NewPath("spec", "policies").Index(i).Child("properties", "components")
+		for j, c := range spec.Components {
+			if c.Type != "" {
+				comps[c.Type] = append(comps[c.Type], base.Index(j).Child("type"))
+			}
+			for k, t := range c.Traits {
+				if t.Type != "" {
+					traits[t.Type] = append(traits[t.Type], base.Index(j).Child("traits").Index(k).Child("type"))
+				}
+			}
+		}
+	}
+	return comps, traits
 }
 
 // processDefinitionPermissionCheck handles the common logic for processing permission check results
