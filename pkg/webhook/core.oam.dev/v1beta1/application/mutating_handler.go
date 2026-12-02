@@ -24,6 +24,8 @@ import (
 
 	"github.com/kubevela/pkg/controller/sharding"
 	"github.com/pkg/errors"
+	admissionv1 "k8s.io/api/admission/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/klog/v2"
@@ -49,7 +51,10 @@ var _ admission.Handler = &MutatingHandler{}
 
 type appMutator func(ctx context.Context, req admission.Request, oldApp *v1beta1.Application, newApp *v1beta1.Application) (bool, error)
 
-func (h *MutatingHandler) handleIdentity(_ context.Context, req admission.Request, _ *v1beta1.Application, app *v1beta1.Application) (bool, error) {
+// identityAnnotations name the identity an Application runs as. Only this handler writes them.
+var identityAnnotations = []string{oam.AnnotationApplicationUsername, oam.AnnotationApplicationGroup}
+
+func (h *MutatingHandler) handleIdentity(_ context.Context, req admission.Request, oldApp *v1beta1.Application, app *v1beta1.Application) (bool, error) {
 	if !utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
 		return false, nil
 	}
@@ -61,9 +66,56 @@ func (h *MutatingHandler) handleIdentity(_ context.Context, req admission.Reques
 	if metav1.HasAnnotation(app.ObjectMeta, oam.AnnotationApplicationServiceAccountName) {
 		return false, errors.New("service-account annotation is not permitted when authentication enabled")
 	}
+
+	// The Application runs as whoever last wrote what it does. An update that leaves that
+	// alone, such as the garbage collector dropping an owner reference or a controller
+	// adding a finalizer, is not that: the identity stays as it was, whatever the request
+	// carries for it.
+	if req.Operation == admissionv1.Update && !changesWhatRuns(oldApp, app) {
+		return keepIdentity(oldApp, app), nil
+	}
 	klog.Infof("[ApplicationMutatingHandler] Setting UserInfo into Application, UserInfo: %v, Application: %s/%s", req.UserInfo, app.GetNamespace(), app.GetName())
 	auth.SetUserInfoInAnnotation(&app.ObjectMeta, req.UserInfo)
 	return true, nil
+}
+
+// changesWhatRuns is true for an update to the spec, the labels or the annotations, the
+// identity annotations aside: the parts of an Application that decide what it does. The rest of
+// the metadata (owner references, finalizers, managed fields) decides nothing the Application
+// runs.
+func changesWhatRuns(oldApp, app *v1beta1.Application) bool {
+	return !apiequality.Semantic.DeepEqual(oldApp.Spec, app.Spec) ||
+		!apiequality.Semantic.DeepEqual(oldApp.Labels, app.Labels) ||
+		!apiequality.Semantic.DeepEqual(withoutIdentity(oldApp.Annotations), withoutIdentity(app.Annotations))
+}
+
+func withoutIdentity(annotations map[string]string) map[string]string {
+	out := make(map[string]string, len(annotations))
+	for k, v := range annotations {
+		if !slices.Contains(identityAnnotations, k) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// keepIdentity sets app's identity annotations to oldApp's, absent ones included, and reports
+// whether that changed app.
+func keepIdentity(oldApp, app *v1beta1.Application) bool {
+	modified := false
+	for _, key := range identityAnnotations {
+		was, had := oldApp.Annotations[key]
+		is, has := app.Annotations[key]
+		switch {
+		case had && (!has || is != was):
+			metav1.SetMetaDataAnnotation(&app.ObjectMeta, key, was)
+			modified = true
+		case !had && has:
+			delete(app.Annotations, key)
+			modified = true
+		}
+	}
+	return modified
 }
 
 func (h *MutatingHandler) handleWorkflow(_ context.Context, _ admission.Request, _ *v1beta1.Application, app *v1beta1.Application) (modified bool, err error) {
