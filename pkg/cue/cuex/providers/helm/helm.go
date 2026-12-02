@@ -105,6 +105,11 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 
 	klog.V(3).Infof("Helm provider: Release name=%s, namespace=%s", releaseName, releaseNamespace)
 
+	// refused here as well as at install, so a dry-run (admission) says so
+	if err := checkReleaseNamespace(renderParams.Context, releaseNamespace); err != nil {
+		return nil, err
+	}
+
 	// Fetch the chart
 	ch, err := p.fetchChart(ctx, &renderParams.Chart, renderParams.Options, readNamespace, releaseNamespace)
 	if err != nil {

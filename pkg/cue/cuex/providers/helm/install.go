@@ -79,6 +79,10 @@ func (p *Provider) newInstallAction(actionConfig *action.Configuration, releaseN
 	install.Labels = releaseLabels
 	install.Description = velaInstallDescription
 	applyCommonInstallOptions(install, options)
+	// An Application that may not create the namespace installs into its own, which exists.
+	if install.CreateNamespace && postRenderer != nil && !mayCreateNamespace(context.Background(), postRenderer.context, releaseNamespace) {
+		install.CreateNamespace = false
+	}
 	return install
 }
 
