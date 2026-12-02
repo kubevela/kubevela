@@ -41,6 +41,8 @@ spec:
                     namespace: placeholder_ns
                     labels:
                       team: platform
+                      # KubeVela must still win over a patch that sets an ownership label.
+                      app.oam.dev/name: hijack
               patchesJson6902:
                 - target:
                     version: v1

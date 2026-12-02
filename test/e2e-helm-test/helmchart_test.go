@@ -1766,6 +1766,12 @@ var _ = Describe("Helmchart Kustomize Post-Render", Label("core-helm"), Ordered,
 		manifest := runCommandSucceed("helm", "get", "manifest", "podinfo", "-n", h.Namespace)
 		Expect(manifest).Should(ContainSubstring("team: platform"))
 		Expect(manifest).Should(ContainSubstring("ghcr.io/stefanprodan/podinfo:6.11.0"))
+
+		By("Verifying ownership labels are stamped after the user patch in the stored manifest")
+		Expect(manifest).Should(ContainSubstring("app.oam.dev/name: " + h.App.Name))
+		Expect(manifest).Should(ContainSubstring("app.oam.dev/component: podinfo"))
+		Expect(manifest).Should(ContainSubstring("owner.oam.dev/kind: Application"))
+		Expect(manifest).ShouldNot(ContainSubstring("hijack"))
 	})
 
 	It("upgrades the release when only the post-render changes", func() {

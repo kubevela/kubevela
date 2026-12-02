@@ -480,3 +480,49 @@ var _ = Describe("postRenderFingerprint", func() {
 		Expect(postRenderFingerprint(kustomize("1.25"))).NotTo(Equal(postRenderFingerprint(kustomize("1.26"))))
 	})
 })
+
+var _ = Describe("post-render ordering", func() {
+	It("keeps a user patch but never lets it override the KubeVela ownership labels", func() {
+		manifest := `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: ns
+spec:
+  replicas: 1
+`
+		// The patch adds a label of its own and tries to take over every ownership label.
+		postRender := &PostRenderParams{Kustomize: &KustomizeParams{
+			Patches: []interface{}{map[string]interface{}{
+				"target": map[string]interface{}{"kind": "Deployment", "name": "web"},
+				"patch": `- op: add
+  path: /metadata/labels
+  value:
+    team: platform
+    app.oam.dev/name: hijack
+    app.oam.dev/namespace: hijack
+    app.oam.dev/component: hijack
+    owner.oam.dev/kind: Hijack
+    owner.oam.dev/name: hijack
+    owner.oam.dev/namespace: hijack
+`,
+			}},
+		}}
+		velaCtx := &ContextParams{AppName: "my-app", AppNamespace: "app-ns", Name: "web-comp"}
+
+		result, err := newPostRenderer(postRender, velaCtx, "rel", "ns").Run(bytes.NewBufferString(manifest))
+		Expect(err).ShouldNot(HaveOccurred())
+
+		obj := &unstructured.Unstructured{}
+		Expect(kyaml.NewYAMLOrJSONDecoder(bytes.NewReader(result.Bytes()), 4096).Decode(obj)).To(Succeed())
+		Expect(obj.GetLabels()).To(HaveKeyWithValue("team", "platform"), "the user patch must survive")
+		Expect(obj.GetLabels()).To(SatisfyAll(
+			HaveKeyWithValue("app.oam.dev/name", "my-app"),
+			HaveKeyWithValue("app.oam.dev/namespace", "app-ns"),
+			HaveKeyWithValue("app.oam.dev/component", "web-comp"),
+			HaveKeyWithValue("owner.oam.dev/kind", "Application"),
+			HaveKeyWithValue("owner.oam.dev/name", "my-app"),
+			HaveKeyWithValue("owner.oam.dev/namespace", "app-ns"),
+		), "ownership labels are stamped after the user patch")
+	})
+})
