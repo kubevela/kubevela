@@ -119,7 +119,18 @@ func (h *AppHandler) PrepareCurrentAppRevision(ctx context.Context, af *appfile.
 		return err
 	}
 	if h.isNewRevision && needGenerateRevision {
-		h.currentAppRev.Name, _ = utils.GetAppNextRevision(h.app)
+		// Name it after every existing revision, not just the latest: an app
+		// edited back to an older spec points its latest revision at that older
+		// one, and latest+1 would overwrite a revision that is already there.
+		revs, err := GetAppRevisions(ctx, h.Client, h.app.Name, h.app.Namespace)
+		if err != nil {
+			return errors.Wrap(err, "failed to list app revisions")
+		}
+		names := make([]string, 0, len(revs))
+		for _, rev := range revs {
+			names = append(names, rev.Name)
+		}
+		h.currentAppRev.Name, _ = utils.NextAppRevision(h.app, names)
 	}
 
 	// MUST pass app revision name to appfile

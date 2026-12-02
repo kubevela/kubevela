@@ -42,6 +42,34 @@ func GetAppNextRevision(app *v1beta1.Application) (string, int64) {
 	return ConstructRevisionName(app.Name, nextRevision), nextRevision
 }
 
+// NextAppRevision returns the name and number for the app's next revision,
+// given the names of its existing revisions. The number is one more than the
+// highest of the latest revision and every existing one.
+//
+// The latest revision alone is not enough: an app edited back to an older spec
+// reuses that older revision, so its latest revision can be lower than ones
+// that still exist, and latest+1 would name a revision that is already taken.
+func NextAppRevision(app *v1beta1.Application, existing []string) (string, int64) {
+	if app == nil {
+		return "", 0
+	}
+	var highest int64
+	if app.Status.LatestRevision != nil {
+		highest = app.Status.LatestRevision.Revision
+	}
+	prefix := app.Name + "-v"
+	for _, name := range existing {
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		num, err := strconv.ParseInt(strings.TrimPrefix(name, prefix), 10, 64)
+		if err == nil && num > highest {
+			highest = num
+		}
+	}
+	return ConstructRevisionName(app.Name, highest+1), highest + 1
+}
+
 // ConstructRevisionName will generate a revisionName given the componentName and revision
 // will be <componentName>-v<RevisionNumber>, for example: comp-v1
 func ConstructRevisionName(componentName string, revision int64) string {

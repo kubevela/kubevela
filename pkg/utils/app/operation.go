@@ -84,6 +84,7 @@ func RollbackApplicationWithRevision(ctx context.Context, cli client.Client, app
 
 	// freeze the application
 	appKey := client.ObjectKeyFromObject(app)
+	originalSpec, originalPublishVersion := app.Spec.DeepCopy(), oam.GetPublishVersion(app)
 	controllerRequirement, err := FreezeApplication(ctx, cli, app, func() {
 		app.Spec = matchedRev.Spec.Application.Spec
 		oam.SetPublishVersion(app, publishVersion)
@@ -92,16 +93,37 @@ func RollbackApplicationWithRevision(ctx context.Context, cli client.Client, app
 		return nil, nil, errors.Wrapf(err, "failed to freeze application %s before update", appKey)
 	}
 
+	rolledBack := false
 	defer func() {
-		// unfreeze application
-		if err = UnfreezeApplication(ctx, cli, app, nil, controllerRequirement); err != nil {
-			klog.Errorf("failed to unfreeze application %s after update:%s", appKey, err.Error())
+		// unfreeze application, and put the original spec back if the rollback
+		// did not complete, so a failed rollback changes nothing
+		var restore func()
+		if !rolledBack {
+			restore = func() {
+				app.Spec = *originalSpec
+				if originalPublishVersion == "" {
+					delete(app.Annotations, oam.AnnotationPublishVersion)
+				} else {
+					oam.SetPublishVersion(app, originalPublishVersion)
+				}
+			}
+		}
+		if unfreezeErr := UnfreezeApplication(ctx, cli, app, restore, controllerRequirement); unfreezeErr != nil {
+			klog.Errorf("failed to unfreeze application %s after update:%s", appKey, unfreezeErr.Error())
 		}
 	}()
 
-	// create new revision based on the matched revision
-	revName, revisionNum := utils.GetAppNextRevision(app)
+	// create new revision based on the matched revision, numbered after every
+	// existing revision so it never collides with one
+	names := make([]string, 0, len(revs))
+	for _, rev := range revs {
+		names = append(names, rev.Name)
+	}
+	revName, revisionNum := utils.NextAppRevision(app, names)
 	matchedRev.Name = revName
+	// A listed object can come back without apiVersion and kind, which the
+	// unstructured copy below needs.
+	matchedRev.SetGroupVersionKind(v1beta1.ApplicationRevisionGroupVersionKind)
 	oam.SetPublishVersion(matchedRev, publishVersion)
 	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(matchedRev)
 	if err != nil {
@@ -128,6 +150,7 @@ func RollbackApplicationWithRevision(ctx context.Context, cli client.Client, app
 		}
 		return nil, nil, errors.Wrapf(err, "failed to update application %s to use new revision %s", appKey, revName)
 	}
+	rolledBack = true
 	return matchedRev, app, nil
 }
 
