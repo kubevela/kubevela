@@ -35,6 +35,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/types"
@@ -216,7 +217,10 @@ func Get(ctx context.Context, c client.Reader, name string) (*Registry, error) {
 	return nil, fmt.Errorf("helm registry %q not found", name)
 }
 
-// Put adds or replaces a registry after validating it.
+// Put adds or replaces a registry after validating it. Registries share one
+// ConfigMap, so a write that loses a race with another writer (a conflicting
+// update, or a create that someone else won) re-reads and tries again rather
+// than dropping either registry.
 func Put(ctx context.Context, c client.Client, r Registry) error {
 	if err := r.Validate(); err != nil {
 		return err
@@ -225,36 +229,53 @@ func Put(ctx context.Context, c client.Client, r Registry) error {
 	if err != nil {
 		return err
 	}
-	cm := &corev1.ConfigMap{}
-	err = c.Get(ctx, configMapKey(), cm)
-	switch {
-	case apierrors.IsNotFound(err):
-		cm = &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: ConfigMapName},
-			Data:       map[string]string{r.Name: string(raw)},
+	return retryOnRace(func() error {
+		cm := &corev1.ConfigMap{}
+		err := c.Get(ctx, configMapKey(), cm)
+		switch {
+		case apierrors.IsNotFound(err):
+			cm = &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: ConfigMapName},
+				Data:       map[string]string{r.Name: string(raw)},
+			}
+			return c.Create(ctx, cm)
+		case err != nil:
+			return err
 		}
-		return c.Create(ctx, cm)
-	case err != nil:
-		return err
-	}
-	if cm.Data == nil {
-		cm.Data = map[string]string{}
-	}
-	cm.Data[r.Name] = string(raw)
-	return c.Update(ctx, cm)
+		if cm.Data == nil {
+			cm.Data = map[string]string{}
+		}
+		cm.Data[r.Name] = string(raw)
+		return c.Update(ctx, cm)
+	})
 }
 
 // Delete removes a registry. It returns the removed registry so the caller can
 // clean up a credentials Secret it created.
 func Delete(ctx context.Context, c client.Client, name string) (*Registry, error) {
-	r, err := Get(ctx, c, name)
+	var removed *Registry
+	err := retryOnRace(func() error {
+		r, err := Get(ctx, c, name)
+		if err != nil {
+			return err
+		}
+		cm := &corev1.ConfigMap{}
+		if err := c.Get(ctx, configMapKey(), cm); err != nil {
+			return err
+		}
+		delete(cm.Data, name)
+		removed = r
+		return c.Update(ctx, cm)
+	})
 	if err != nil {
 		return nil, err
 	}
-	cm := &corev1.ConfigMap{}
-	if err := c.Get(ctx, configMapKey(), cm); err != nil {
-		return nil, err
-	}
-	delete(cm.Data, name)
-	return r, c.Update(ctx, cm)
+	return removed, nil
+}
+
+// retryOnRace reruns fn while it loses a race on the shared ConfigMap.
+func retryOnRace(fn func() error) error {
+	return retry.OnError(retry.DefaultRetry, func(err error) bool {
+		return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
+	}, fn)
 }

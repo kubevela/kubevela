@@ -24,8 +24,10 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -217,5 +219,58 @@ var _ = Describe("Registry.Validate edge cases", func() {
 
 	It("never matches an unparsable stored URL", func() {
 		Expect(Match([]Registry{reg("bad", "oci://h/%zz")}, "oci://h/x", "ns")).To(BeNil())
+	})
+})
+
+var _ = Describe("concurrent writers", func() {
+	var ctx context.Context
+	BeforeEach(func() { ctx = context.Background() })
+	scheme := func() *runtime.Scheme {
+		s := runtime.NewScheme()
+		Expect(corev1.AddToScheme(s)).To(Succeed())
+		return s
+	}
+	cmGR := schema.GroupResource{Resource: "configmaps"}
+
+	It("retries an update that lost a race", func() {
+		failed := false
+		cli := fake.NewClientBuilder().WithScheme(scheme()).WithObjects(&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: ConfigMapName},
+		}).WithInterceptorFuncs(interceptor.Funcs{
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				if !failed {
+					failed = true
+					return apierrors.NewConflict(cmGR, ConfigMapName, errors.New("changed"))
+				}
+				return c.Update(ctx, obj, opts...)
+			},
+		}).Build()
+		Expect(Put(ctx, cli, reg("a", "oci://h"))).To(Succeed())
+		_, err := Delete(ctx, cli, "a")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(failed).To(BeTrue())
+	})
+
+	It("retries when another writer created the ConfigMap first", func() {
+		raced := false
+		cli := fake.NewClientBuilder().WithScheme(scheme()).WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if !raced {
+					raced = true
+					// Another writer wins the create with its own registry.
+					other := &corev1.ConfigMap{
+						ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: ConfigMapName},
+						Data:       map[string]string{"other": `{"url":"oci://o","secret":"s","namespaces":["*"]}`},
+					}
+					Expect(c.Create(ctx, other)).To(Succeed())
+					return apierrors.NewAlreadyExists(cmGR, ConfigMapName)
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		}).Build()
+		Expect(Put(ctx, cli, reg("mine", "oci://h"))).To(Succeed())
+		registries, err := List(ctx, cli)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(registries).To(HaveLen(2), "neither writer's registry is lost")
 	})
 })
