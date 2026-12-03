@@ -24,6 +24,9 @@ const (
 	ReasonRevisoned       = "Revisioned"
 	ReasonApplied         = "Applied"
 	ReasonDeployed        = "Deployed"
+	// ReasonTypeRedirected is an Application rendering a type no definition
+	// has through the definition that replaces it: the type is redirected.
+	ReasonTypeRedirected = "TypeRedirected"
 
 	ReasonFailedParse     = "FailedParse"
 	ReasonFailedRevision  = "FailedRevision"

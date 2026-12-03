@@ -1,7 +1,7 @@
-// semver range instead of an exact version
+// semver range that no published version matches
 
-// A range is not resolved: it is used verbatim as the OCI tag.
 imports: [{
-	crate: "widget-kit"
-	sources: [{registry: "e2e-crates", version: "~1.0.0"}]
+	crate:    "widget-kit"
+	registry: "e2e-crates"
+	version:  "^2.0.0"
 }]

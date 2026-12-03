@@ -101,6 +101,19 @@ var SourceCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compile
 	return compiler
 })
 
+// ConditionPackages are the packages a crate's enabled condition can import:
+// vela/kube without #Apply and #Patch, since deciding what to install must not
+// change the cluster.
+func ConditionPackages() []cuexruntime.Package {
+	return []cuexruntime.Package{kuberead.Package}
+}
+
+// ConditionCompiler is the compiler crate enabled conditions are evaluated
+// with. It loads no external packages.
+var ConditionCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compiler {
+	return cuex.NewCompilerWithInternalPackages(ConditionPackages()...)
+})
+
 // WorkloadPackages are the packages a component or trait template can import.
 func WorkloadPackages() []cuexruntime.Package {
 	return []cuexruntime.Package{

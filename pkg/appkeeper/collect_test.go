@@ -22,9 +22,12 @@ import (
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 	"github.com/pkg/errors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -506,4 +509,41 @@ func (h *gcHandlerFixture) collector() (*appCollector, resourcekeeper.CollectSta
 		DisableRevisionGC:          h.cfg.disableApplicationRevisionGC,
 		DisableComponentRevisionGC: h.cfg.disableComponentRevisionGC,
 	}
+}
+
+// A component whose kind is no longer served (its CRD deleted, as a crate that
+// ships the CRD and its resources leaves on removal) is gone, not a failure.
+func TestComponentRevisionCleanupTreatsAnUnservedKindAsGone(t *testing.T) {
+	gvk := schema.GroupVersionKind{Group: "kit.example.com", Version: "v1alpha1", Kind: "WidgetClass"}
+	deleted := map[string]bool{}
+	h := &gcHandlerFixture{
+		resourceKeeper: &resourceKeeperFixture{
+			_crRT: &v1beta1.ResourceTracker{},
+			Client: &test.MockClient{
+				MockGet: func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+					return &meta.NoKindMatchError{GroupKind: gvk.GroupKind(), SearchedVersions: []string{gvk.Version}}
+				},
+				MockDelete: func(ctx context.Context, obj client.Object, _ ...client.DeleteOption) error {
+					deleted[obj.GetName()] = true
+					return nil
+				},
+				MockUpdate: test.NewMockUpdateFn(nil),
+				MockList: func(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+					l, _ := list.(*appsv1.ControllerRevisionList)
+					l.Items = []appsv1.ControllerRevision{
+						{ObjectMeta: metav1.ObjectMeta{Name: "widget-v1", Namespace: "default"}, Revision: 1},
+						{ObjectMeta: metav1.ObjectMeta{Name: "widget-v2", Namespace: "default"}, Revision: 2},
+					}
+					return nil
+				},
+			},
+			app: &v1beta1.Application{Status: apicommon.AppStatus{AppliedResources: []apicommon.ClusterObjectReference{{
+				ObjectReference: corev1.ObjectReference{Namespace: "default", Name: "widget", APIVersion: gvk.GroupVersion().String(), Kind: gvk.Kind},
+			}}}},
+		},
+		cfg: &gcConfigFixture{appRevisionLimit: 1},
+	}
+	c, st := h.collector()
+	require.NoError(t, c.cleanUpComponentRevision(context.Background(), st))
+	assert.True(t, deleted["widget-v1"], "the revisions past the limit are still collected")
 }

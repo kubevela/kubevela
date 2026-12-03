@@ -26,6 +26,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
+	"github.com/oam-dev/kubevela/pkg/cue/definition/health"
 	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 	"github.com/oam-dev/kubevela/pkg/features"
 )
@@ -99,6 +100,18 @@ func StatusSources(status *common.Status) []string {
 		return nil
 	}
 	return []string{status.HealthPolicy, status.CustomStatus, status.Details}
+}
+
+// ValidateKStatus refuses a health policy whose kstatus block is written
+// wrongly, since a typo there would read as kstatus switched off.
+func ValidateKStatus(status *common.Status) error {
+	if status == nil {
+		return nil
+	}
+	if err := health.ValidateKStatusPolicy(status.HealthPolicy); err != nil {
+		return fmt.Errorf("healthPolicy: %w", err)
+	}
+	return nil
 }
 
 // admissionCompiler compiles a template for validation, with provider functions

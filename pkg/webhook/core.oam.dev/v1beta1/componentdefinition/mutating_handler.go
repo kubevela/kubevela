@@ -23,6 +23,8 @@ import (
 	"net/http"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -74,6 +76,27 @@ func (h *MutatingHandler) Handle(_ context.Context, req admission.Request) admis
 	return resp
 }
 
+// workloadReference names the WorkloadDefinition a workload kind is served
+// as. Definitions live on the hub while the kind may be served by spokes only,
+// so a kind the hub does not serve takes the definition's own type, or the
+// resource name its kind gives when the type is empty. A kind with no
+// apiVersion is refused as unserved.
+func workloadReference(mapper meta.RESTMapper, def common.WorkloadGVK, workloadType string) (common.DefinitionReference, error) {
+	ref, err := util.ConvertWorkloadGVK2Definition(mapper, def)
+	if err == nil || !meta.IsNoMatchError(err) || def.APIVersion == "" {
+		return ref, err
+	}
+	gv, err := schema.ParseGroupVersion(def.APIVersion)
+	if err != nil {
+		return ref, err
+	}
+	if workloadType == "" {
+		plural, _ := meta.UnsafeGuessKindToResource(gv.WithKind(def.Kind))
+		workloadType = plural.GroupResource().String()
+	}
+	return common.DefinitionReference{Name: workloadType, Version: gv.Version}, nil
+}
+
 // Mutate sets all the default value for the ComponentDefinition
 func (h *MutatingHandler) Mutate(obj *v1beta1.ComponentDefinition) error {
 	klog.InfoS("mutate", "name", obj.Name)
@@ -86,7 +109,7 @@ func (h *MutatingHandler) Mutate(obj *v1beta1.ComponentDefinition) error {
 
 	if obj.Spec.Workload.Definition != (common.WorkloadGVK{}) {
 		// If only Definition field exists, fill Type field according to Definition.
-		defRef, err := util.ConvertWorkloadGVK2Definition(h.Client.RESTMapper(), obj.Spec.Workload.Definition)
+		defRef, err := workloadReference(h.Client.RESTMapper(), obj.Spec.Workload.Definition, obj.Spec.Workload.Type)
 		if err != nil {
 			return err
 		}

@@ -38,6 +38,7 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/registry/component"
 )
 
@@ -64,6 +65,11 @@ type PushCmd struct {
 	Out                io.Writer
 	Timeout            int64
 	KeepChartMetadata  bool
+	// SkipLint pushes an addon directory without linting it first.
+	SkipLint bool
+	// Modules fetches the modules the addon's crate lines name for its lint.
+	// Nil fetches none, so the lint refuses an addon that names one.
+	Modules crate.ModuleFetcher
 	// We need it to search in addon registries.
 	// If you use URL, instead of registry names, then it is not needed.
 	Client client.Client
@@ -100,6 +106,15 @@ func IsDirectAddonPushTarget(target string) bool {
 // Push pushes addons (i.e. Helm Charts) to ChartMuseum or an OCI registry.
 // It will package the addon into a Helm Chart if necessary.
 func (p *PushCmd) Push(ctx context.Context) error {
+	if info, err := os.Stat(p.ChartName); err == nil && info.IsDir() && !p.SkipLint {
+		out := p.Out
+		if out == nil {
+			out = io.Discard
+		}
+		if err := LintAddonDir(ctx, p.ChartName, out, p.Modules); err != nil {
+			return err
+		}
+	}
 	if IsOCIURL(p.RepoName) {
 		return p.pushToOCI(ctx, &HelmSource{
 			URL:      p.RepoName,
@@ -131,21 +146,12 @@ func (p *PushCmd) Push(ctx context.Context) error {
 		return err
 	}
 
-	// Make the addon dir a Helm Chart
-	// The user can decide if they want Chart.yaml be in sync with addon metadata.yaml
-	// By default, it will recreate Chart.yaml according to addon metadata.yaml
-	err = MakeChartCompatible(p.ChartName, !p.KeepChartMetadata)
-	// `Not a directory` errors are ignored, that's fine,
-	// since .tgz files are also supported.
-	if err != nil && !strings.Contains(err.Error(), "is not a directory") {
-		return err
-	}
-
-	// Get chart from a directory or .tgz package
-	chart, err := cmhelm.GetChartByName(p.ChartName)
+	// A directory's Chart.yaml follows its metadata.yaml unless the user keeps their own.
+	ch, err := addonChart(p.ChartName, p.KeepChartMetadata)
 	if err != nil {
 		return err
 	}
+	chart := &cmhelm.Chart{Chart: ch}
 
 	// Override chart version using specified version
 	if p.ChartVersion != "" {
@@ -254,18 +260,16 @@ func (p *PushCmd) pushToOCI(ctx context.Context, source *HelmSource) error {
 }
 
 func (p *PushCmd) pushOCI(source *HelmSource) error {
-	if err := MakeChartCompatible(p.ChartName, !p.KeepChartMetadata); err != nil && !strings.Contains(err.Error(), "is not a directory") {
-		return err
-	}
-	addonChart, err := cmhelm.GetChartByName(p.ChartName)
+	ch, err := addonChart(p.ChartName, p.KeepChartMetadata)
 	if err != nil {
 		return err
 	}
+	pushed := &cmhelm.Chart{Chart: ch}
 	if p.ChartVersion != "" {
-		addonChart.SetVersion(p.ChartVersion)
+		pushed.SetVersion(p.ChartVersion)
 	}
 	if p.AppVersion != "" {
-		addonChart.SetAppVersion(p.AppVersion)
+		pushed.SetAppVersion(p.AppVersion)
 	}
 
 	tmp, err := os.MkdirTemp("", "helm-push-oci-")
@@ -275,7 +279,7 @@ func (p *PushCmd) pushOCI(source *HelmSource) error {
 	defer func() {
 		_ = os.RemoveAll(tmp)
 	}()
-	archivePath, err := cmhelm.CreateChartPackage(addonChart, tmp)
+	archivePath, err := cmhelm.CreateChartPackage(pushed, tmp)
 	if err != nil {
 		return err
 	}

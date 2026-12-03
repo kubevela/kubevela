@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"io"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -43,6 +45,7 @@ import (
 	v1alpha12 "github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/registry/component"
 	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
@@ -471,6 +474,134 @@ var _ = Describe("test enable addon in local dir", func() {
 		Expect(err).Should(BeNil())
 		app := v1beta1.Application{}
 		Expect(k8sClient.Get(ctx, types2.NamespacedName{Namespace: "vela-system", Name: "addon-example"}, &app)).Should(BeNil())
+	})
+})
+
+var _ = Describe("test enable addon in local dir with dependencies", func() {
+	var s *httptest.Server
+	var dir string
+	// saved is the registry ConfigMap other specs left behind, set aside so only the mock registry is configured.
+	var saved *v1.ConfigMap
+	registryKey := types2.NamespacedName{Namespace: types.DefaultKubeVelaNS, Name: "vela-addon-registry"}
+
+	// writeLocalAddon writes a local addon named local-with-deps that depends on the named addon at the version range given.
+	writeLocalAddon := func(depName, depVersion string) {
+		meta := fmt.Sprintf("name: local-with-deps\nversion: 1.0.0\ndependencies:\n  - name: %s\n    version: %q\n", depName, depVersion)
+		Expect(os.WriteFile(filepath.Join(dir, "metadata.yaml"), []byte(meta), 0600)).Should(Succeed())
+	}
+
+	BeforeEach(func() {
+		dir = GinkgoT().TempDir()
+		saved = nil
+		existing := &v1.ConfigMap{}
+		if err := k8sClient.Get(ctx, registryKey, existing); err == nil {
+			saved = existing
+			Expect(k8sClient.Delete(ctx, existing)).Should(Succeed())
+		}
+		s = setupMockServer()
+		Expect(NewRegistryDataStore(k8sClient).AddRegistry(ctx, Registry{Name: "local_deps_test", Helm: &HelmSource{URL: s.URL}})).To(Succeed())
+		for _, name := range []string{"addon-local-with-deps", "addon-bar", "addon-foo"} {
+			app := v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: name}}
+			Expect(k8sClient.Delete(ctx, &app)).Should(SatisfyAny(BeNil(), util.NotFoundMatcher{}))
+		}
+	})
+
+	AfterEach(func() {
+		for _, name := range []string{"addon-local-with-deps", "addon-bar", "addon-foo"} {
+			app := v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: name}}
+			Expect(k8sClient.Delete(ctx, &app)).Should(SatisfyAny(BeNil(), util.NotFoundMatcher{}))
+		}
+		cm := &v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: registryKey.Namespace, Name: registryKey.Name}}
+		Expect(k8sClient.Delete(ctx, cm)).Should(SatisfyAny(BeNil(), util.NotFoundMatcher{}))
+		if saved != nil {
+			saved.ResourceVersion = ""
+			saved.UID = ""
+			Expect(k8sClient.Create(ctx, saved)).Should(Succeed())
+		}
+		s.Close()
+	})
+
+	It("installs a dependency found only in a registry", func() {
+		writeLocalAddon("bar", "<2.0.0")
+		_, err := EnableAddonByLocalDir(ctx, "local-with-deps", dir, k8sClient, dc, apply.NewAPIApplicator(k8sClient), cfg, map[string]interface{}{}, false)
+		Expect(err).Should(BeNil())
+
+		dep := v1beta1.Application{}
+		Expect(k8sClient.Get(ctx, types2.NamespacedName{Namespace: types.DefaultKubeVelaNS, Name: "addon-bar"}, &dep)).Should(BeNil())
+		Expect(dep.Labels[oam.LabelAddonVersion]).Should(Equal("v1.0.0"))
+		Expect(dep.Labels[oam.LabelAddonRegistry]).Should(Equal("local_deps_test"))
+		app := v1beta1.Application{}
+		Expect(k8sClient.Get(ctx, types2.NamespacedName{Namespace: types.DefaultKubeVelaNS, Name: "addon-local-with-deps"}, &app)).Should(BeNil())
+	})
+
+	It("installs every missing dependency, not only the first", func() {
+		meta := "name: local-with-deps\nversion: 1.0.0\ndependencies:\n  - name: bar\n    version: \"<2.0.0\"\n  - name: foo\n"
+		Expect(os.WriteFile(filepath.Join(dir, "metadata.yaml"), []byte(meta), 0600)).Should(Succeed())
+		_, err := EnableAddonByLocalDir(ctx, "local-with-deps", dir, k8sClient, dc, apply.NewAPIApplicator(k8sClient), cfg, map[string]interface{}{}, false)
+		Expect(err).Should(BeNil())
+
+		for _, name := range []string{"addon-bar", "addon-foo", "addon-local-with-deps"} {
+			app := v1beta1.Application{}
+			Expect(k8sClient.Get(ctx, types2.NamespacedName{Namespace: types.DefaultKubeVelaNS, Name: name}, &app)).Should(BeNil(), name)
+		}
+	})
+
+	It("names a dependency missing from every registry", func() {
+		writeLocalAddon("no-such-addon", "")
+		_, err := EnableAddonByLocalDir(ctx, "local-with-deps", dir, k8sClient, dc, apply.NewAPIApplicator(k8sClient), cfg, map[string]interface{}{}, false)
+		Expect(err).Should(HaveOccurred())
+		Expect(err.Error()).Should(ContainSubstring("unresolvable dependency no-such-addon"))
+		app := v1beta1.Application{}
+		Expect(k8sClient.Get(ctx, types2.NamespacedName{Namespace: types.DefaultKubeVelaNS, Name: "addon-local-with-deps"}, &app)).Should(util.NotFoundMatcher{})
+	})
+})
+
+var _ = Describe("test enable addon with source definitions", func() {
+	sourceNames := []string{"test-cue-source", "test-yaml-source"}
+	cleanUp := func() {
+		app := v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Namespace: "vela-system", Name: "addon-test-source"}}
+		Expect(k8sClient.Delete(ctx, &app)).Should(SatisfyAny(BeNil(), util.NotFoundMatcher{}))
+		for _, name := range sourceNames {
+			def := v1beta1.SourceDefinition{ObjectMeta: metav1.ObjectMeta{Namespace: "vela-system", Name: name}}
+			Expect(k8sClient.Delete(ctx, &def)).Should(SatisfyAny(BeNil(), util.NotFoundMatcher{}))
+		}
+	}
+	BeforeEach(cleanUp)
+	AfterEach(cleanUp)
+
+	It("applies the addon's SourceDefinitions, owned by the addon app, and records them on it", func() {
+		ctx := context.Background()
+		_, err := EnableAddonByLocalDir(ctx, "test-source", "./testdata/test-source", k8sClient, dc, apply.NewAPIApplicator(k8sClient), cfg, nil, false)
+		Expect(err).Should(BeNil())
+
+		app := v1beta1.Application{}
+		Expect(k8sClient.Get(ctx, types2.NamespacedName{Namespace: "vela-system", Name: "addon-test-source"}, &app)).Should(BeNil())
+		Expect(app.GetAnnotations()).Should(HaveKeyWithValue(sourceDefAnnotation, "test-yaml-source,test-cue-source"))
+
+		for _, name := range sourceNames {
+			def := v1beta1.SourceDefinition{}
+			Expect(k8sClient.Get(ctx, types2.NamespacedName{Namespace: "vela-system", Name: name}, &def)).Should(BeNil())
+			owner := metav1.GetControllerOf(&def)
+			Expect(owner).ShouldNot(BeNil())
+			Expect(owner.Kind).Should(Equal(v1beta1.ApplicationKind))
+			Expect(owner.Name).Should(Equal("addon-test-source"))
+		}
+
+		By("refusing an addon whose SourceDefinition another addon owns")
+		r := component.NewLocalReader("./testdata/test-source", "other-addon")
+		metas, err := r.ListAddonMeta()
+		Expect(err).Should(BeNil())
+		meta := metas[r.Name()]
+		uiData, err := GetUIDataFromReader(r, &meta, UIMetaOptions)
+		Expect(err).Should(BeNil())
+		pkg, err := GetInstallPackageFromReader(r, &meta, uiData)
+		Expect(err).Should(BeNil())
+		defs, err := RenderDefinitions(pkg, cfg)
+		Expect(err).Should(BeNil())
+		conflicts, err := checkConflictDefs(ctx, k8sClient, defs, "addon-other-addon")
+		Expect(err).Should(BeNil())
+		Expect(conflicts).Should(HaveKeyWithValue("test-cue-source", ContainSubstring("already exist in test-source")))
+		Expect(conflicts).Should(HaveKeyWithValue("test-yaml-source", ContainSubstring("already exist in test-source")))
 	})
 })
 

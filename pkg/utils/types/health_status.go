@@ -35,4 +35,7 @@ type HealthStatus struct {
 	Status  HealthStatusCode `json:"statusCode"`
 	Reason  string           `json:"reason"`
 	Message string           `json:"message"`
+	// Source names what judged a kind the resource tree has no rules of its
+	// own for: "kstatus". Empty for the kinds it has rules for.
+	Source string `json:"source,omitempty"`
 }

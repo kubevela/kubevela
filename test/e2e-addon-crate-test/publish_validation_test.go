@@ -69,7 +69,7 @@ var _ = Describe("Crate publish validation (scenario 17, offline)", Label("addon
 
 		out := runVelaSucceed("crate", "publish", filepath.Join(tmp, "demo-kit"), offlineOCIRef, "--dry-run")
 		Expect(out).Should(ContainSubstring("Would publish"))
-		Expect(out).Should(ContainSubstring("crates.oam.dev/lines: v1"))
+		Expect(out).Should(ContainSubstring("crates.oam.dev/published-lines: v1"))
 	})
 
 	It("refuses a --version override that is not semver", func() {
@@ -84,7 +84,7 @@ var _ = Describe("Crate publish dry run (scenario 01, offline)", Label("addon-cr
 		out := runVelaSucceed("crate", "publish", testdataPath("crates", "widget-kit-1.0.0"), offlineOCIRef, "--dry-run")
 		Expect(out).Should(ContainSubstring("Would publish registry.invalid/crates/widget-kit:1.0.0"))
 		Expect(out).Should(ContainSubstring("crates.oam.dev/crate: widget-kit"))
-		Expect(out).Should(ContainSubstring("crates.oam.dev/lines: v1,v1beta1,v2"))
+		Expect(out).Should(ContainSubstring("crates.oam.dev/published-lines: v1,v1beta1,v2"))
 		Expect(out).Should(ContainSubstring("crates.oam.dev/enabled-lines: v1,v2"))
 
 		out = runVelaSucceed("crate", "publish", testdataPath("crates", "widget-kit-1.1.0"), offlineOCIRef, "--dry-run")
@@ -94,7 +94,7 @@ var _ = Describe("Crate publish dry run (scenario 01, offline)", Label("addon-cr
 		// 1.2.0 switches v2 off: it ships (lines) but is not enabled.
 		out = runVelaSucceed("crate", "publish", testdataPath("crates", "widget-kit-1.2.0"), offlineOCIRef, "--dry-run")
 		Expect(out).Should(ContainSubstring("widget-kit:1.2.0"))
-		Expect(out).Should(ContainSubstring("crates.oam.dev/lines: v1,v1beta1,v2"))
+		Expect(out).Should(ContainSubstring("crates.oam.dev/published-lines: v1,v1beta1,v2"))
 		Expect(out).Should(ContainSubstring("crates.oam.dev/enabled-lines: v1\n"))
 	})
 

@@ -20,6 +20,9 @@ package addon
 			clusterLabelSelector?: [string]: string
 			allowEmpty?: bool
 		}
+		// Breaking upgrade boundaries, named by the addon, that the
+		// installer accepts crossing.
+		acknowledge?: [...string]
 	}
 	$returns?: {
 		resolvedVersion: string

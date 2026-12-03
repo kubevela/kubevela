@@ -31,7 +31,7 @@ import (
 // v1beta1 line with definitions and no auxiliary, and a v2 line with both.
 // explicit controls whether the runtime objects carry placement: runtime and
 // the hub objects carry placement: hub. With explicit false, every auxiliary
-// object is unmarked and therefore hub.
+// object is unmarked and therefore runtime.
 // A line with no definitions is not a publishable crate, so that case is
 // built inline in TestRenderApplication_LineWithoutDefinitionsHasNoDefsTier.
 func storeCrate(explicit bool) *crate.Crate {
@@ -93,25 +93,7 @@ func componentNames(t *testing.T, app map[string]interface{}) []string {
 	return names
 }
 
-func dependsOn(t *testing.T, app map[string]interface{}, name string) string {
-	t.Helper()
-	for _, c := range components(t, app) {
-		if c["name"] != name {
-			continue
-		}
-		raw, ok := c["dependsOn"]
-		if !ok {
-			return ""
-		}
-		deps := raw.([]interface{})
-		require.Len(t, deps, 1)
-		return deps[0].(string)
-	}
-	t.Fatalf("no component %s", name)
-	return ""
-}
-
-func TestRenderApplication_UnmarkedStoreStaysFlat(t *testing.T) {
+func TestRenderApplication_UnmarkedStoreGoesToEveryCluster(t *testing.T) {
 	app, err := RenderApplication(storeCrate(false), "", nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{
@@ -122,7 +104,24 @@ func TestRenderApplication_UnmarkedStoreStaysFlat(t *testing.T) {
 		"store-v2-aux",
 		"store-v2-defs",
 	}, componentNames(t, app))
+	require.Equal(t, []interface{}{"store-aux", "store-v1-aux", "store-v2-aux"}, classTiers(t, app, "crate-runtime"))
+	require.Equal(t, []interface{}{"store-v1-defs", "store-v1beta1-defs", "store-v2-defs"}, classTiers(t, app, "crate-hub"))
+	require.Equal(t, map[string]interface{}{}, policyProp(t, app, "crate-runtime", "clusterLabelSelector"),
+		"with no placement asked for, runtime objects go to every cluster, the hub included")
+	require.Nil(t, policyProp(t, app, "crate-runtime", "clusters"))
+}
 
+func TestRenderApplication_NoAuxiliaryStaysFlat(t *testing.T) {
+	parsed := &crate.Crate{
+		Name:    "store",
+		Version: "1.0.0",
+		Lines: map[string]crate.Line{
+			"v1": {APIVersion: "v1", Enabled: true, Definitions: []map[string]interface{}{definition("bucket")}},
+		},
+	}
+	app, err := RenderApplication(parsed, "", nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{"store-v1-defs"}, componentNames(t, app))
 	spec := app["spec"].(map[string]interface{})
 	require.Len(t, spec["policies"].([]interface{}), 1)
 	_, hasWorkflow := spec["workflow"]
@@ -143,20 +142,59 @@ func TestRenderApplication_HubMarkerPartitionsWithoutARequest(t *testing.T) {
 		"store-v2-defs",
 	}, componentNames(t, app))
 
-	require.Equal(t, "", dependsOn(t, app, "store-aux"))
-	require.Equal(t, "", dependsOn(t, app, "store-aux-hub"))
-	require.Equal(t, "store-aux", dependsOn(t, app, "store-v1-aux"))
-	require.Equal(t, "store-aux-hub", dependsOn(t, app, "store-v1-aux-hub"))
-	require.Equal(t, "store-v1-aux-hub", dependsOn(t, app, "store-v1-defs"))
-	require.Equal(t, "store-aux-hub", dependsOn(t, app, "store-v1beta1-defs"))
-	require.Equal(t, "store-aux", dependsOn(t, app, "store-v2-aux"))
+	for _, c := range components(t, app) {
+		require.NotContains(t, c, "dependsOn", "%s: steps order the tiers, not dependsOn", c["name"])
+	}
 
 	spec := app["spec"].(map[string]interface{})
-	policies := spec["policies"].([]interface{})
-	require.Equal(t, []string{"crate-state-keep", "crate-hub", "crate-hub-override", "crate-runtime-override"}, policyNames(policies))
-	steps := spec["workflow"].(map[string]interface{})["steps"].([]interface{})
-	require.Equal(t, []string{"deploy-crate-hub", "deploy-crate-runtime"}, stepNames(steps))
-	require.Equal(t, []interface{}{"crate-hub", "crate-runtime-override"}, steps[1].(map[string]interface{})["properties"].(map[string]interface{})["policies"])
+	require.Equal(t, []string{
+		"crate-state-keep",
+		"crate-hub",
+		"crate-runtime",
+		"crate-hub-override",
+		"crate-runtime-override",
+		"crate-v1-hub-override",
+		"crate-v1-runtime-override",
+		"crate-v1-definitions-override",
+		"crate-v1beta1-definitions-override",
+		"crate-v2-runtime-override",
+		"crate-v2-definitions-override",
+	}, policyNames(spec["policies"].([]interface{})))
+	workflow := spec["workflow"].(map[string]interface{})
+	require.Equal(t, map[string]interface{}{"steps": "DAG"}, workflow["mode"])
+
+	hubFirst := []interface{}{"deploy-crate-hub"}
+	crateTiers := []interface{}{"deploy-crate-hub", "deploy-crate-runtime"}
+	require.Equal(t, []plannedStep{
+		{"deploy-crate-hub", "crate-hub", []interface{}{"store-aux-hub"}, nil},
+		{"deploy-crate-runtime", "crate-runtime", []interface{}{"store-aux"}, hubFirst},
+		{"deploy-crate-v1-hub", "crate-hub", []interface{}{"store-v1-aux-hub"}, hubFirst},
+		{"deploy-crate-v1-runtime", "crate-runtime", []interface{}{"store-v1-aux"},
+			[]interface{}{"deploy-crate-hub", "deploy-crate-runtime", "deploy-crate-v1-hub"}},
+		{"deploy-crate-v1-definitions", "crate-hub", []interface{}{"store-v1-defs"},
+			[]interface{}{"deploy-crate-hub", "deploy-crate-runtime", "deploy-crate-v1-hub", "deploy-crate-v1-runtime"}},
+		{"deploy-crate-v1beta1-definitions", "crate-hub", []interface{}{"store-v1beta1-defs"}, crateTiers},
+		{"deploy-crate-v2-runtime", "crate-runtime", []interface{}{"store-v2-aux"}, crateTiers},
+		{"deploy-crate-v2-definitions", "crate-hub", []interface{}{"store-v2-defs"},
+			[]interface{}{"deploy-crate-hub", "deploy-crate-runtime", "deploy-crate-v2-runtime"}},
+	}, stepPlan(t, app), "definitions install last, after their line's and the crate's tiers of both classes, and each line waits only for its own")
+}
+
+func TestRenderApplication_OnlyRuntimeAuxiliarySkipsTheHubSteps(t *testing.T) {
+	parsed := &crate.Crate{
+		Name:      "store",
+		Version:   "1.0.0",
+		Auxiliary: []map[string]interface{}{auxObject("ConfigMap", "store-defaults")},
+		Lines: map[string]crate.Line{
+			"v1": {APIVersion: "v1", Enabled: true, Definitions: []map[string]interface{}{definition("bucket")}},
+		},
+	}
+	app, err := RenderApplication(parsed, "", nil)
+	require.NoError(t, err)
+	require.Equal(t, []plannedStep{
+		{"deploy-crate-runtime", "crate-runtime", []interface{}{"store-aux"}, nil},
+		{"deploy-crate-v1-definitions", "crate-hub", []interface{}{"store-v1-defs"}, []interface{}{"deploy-crate-runtime"}},
+	}, stepPlan(t, app))
 }
 
 func TestRenderApplication_PlacementRequestSetsRuntimeClusters(t *testing.T) {
@@ -172,30 +210,26 @@ func TestRenderApplication_PlacementRequestSetsRuntimeClusters(t *testing.T) {
 	require.Equal(t, []interface{}{"spoke-a", "spoke-b"}, policyProp(t, first, "crate-runtime", "clusters"))
 	require.Equal(t, []interface{}{"spoke-c"}, policyProp(t, second, "crate-runtime", "clusters"))
 
-	steps := first["spec"].(map[string]interface{})["workflow"].(map[string]interface{})["steps"].([]interface{})
-	require.Equal(t, []interface{}{"crate-runtime", "crate-runtime-override"}, steps[1].(map[string]interface{})["properties"].(map[string]interface{})["policies"])
+	require.Equal(t, stepPlan(t, first), stepPlan(t, second), "the request changes the runtime topology, not the steps")
 }
 
-func TestRenderApplication_PlacementRequestLeavesUnmarkedObjectsOnHub(t *testing.T) {
+func TestRenderApplication_PlacementRequestTakesUnmarkedObjects(t *testing.T) {
 	app, err := RenderApplication(storeCrate(false), "", &v1alpha1.Placement{Clusters: []string{"spoke-a"}})
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"store-aux-hub",
-		"store-v1-aux-hub",
+		"store-aux",
+		"store-v1-aux",
 		"store-v1-defs",
 		"store-v1beta1-defs",
-		"store-v2-aux-hub",
+		"store-v2-aux",
 		"store-v2-defs",
 	}, componentNames(t, app))
-	require.Empty(t, policyProp(t, app, "crate-runtime-override", "selector"))
+	require.Equal(t, []interface{}{"store-aux", "store-v1-aux", "store-v2-aux"}, classTiers(t, app, "crate-runtime"))
 	require.Equal(t, []interface{}{
-		"store-aux-hub",
-		"store-v1-aux-hub",
 		"store-v1-defs",
 		"store-v1beta1-defs",
-		"store-v2-aux-hub",
 		"store-v2-defs",
-	}, policyProp(t, app, "crate-hub-override", "selector"))
+	}, classTiers(t, app, "crate-hub"))
 	require.Equal(t, []interface{}{"spoke-a"}, policyProp(t, app, "crate-runtime", "clusters"))
 }
 
@@ -255,6 +289,7 @@ func TestRenderApplication_DisabledLineDoesNotPartition(t *testing.T) {
 			"v2": {
 				APIVersion:  "v2",
 				Enabled:     true,
+				Placement:   oam.PlacementHub,
 				Auxiliary:   []map[string]interface{}{auxObject("ConfigMap", "store-v2-defaults")},
 				Definitions: []map[string]interface{}{definition("bucket")},
 			},
@@ -323,8 +358,8 @@ func TestRenderApplication_LineDefaultRuntimeYieldsToHubLabel(t *testing.T) {
 		"store-v1-aux-hub",
 		"store-v1-defs",
 	}, componentNames(t, app))
-	require.Equal(t, []interface{}{"store-aux", "store-v1-aux"}, policyProp(t, app, "crate-runtime-override", "selector"))
-	require.Equal(t, []interface{}{"store-v1-aux-hub", "store-v1-defs"}, policyProp(t, app, "crate-hub-override", "selector"))
+	require.Equal(t, []interface{}{"store-aux", "store-v1-aux"}, classTiers(t, app, "crate-runtime"))
+	require.Equal(t, []interface{}{"store-v1-aux-hub", "store-v1-defs"}, classTiers(t, app, "crate-hub"))
 	require.Equal(t, []interface{}{"spoke"}, policyProp(t, app, "crate-runtime", "clusters"))
 }
 
@@ -349,8 +384,8 @@ func TestRenderApplication_LineDefaultBeatsCrateDefault(t *testing.T) {
 	}
 	app, err := RenderApplication(parsed, "", &v1alpha1.Placement{Clusters: []string{"spoke"}})
 	require.NoError(t, err)
-	require.Equal(t, []interface{}{"store-aux", "store-v1-aux"}, policyProp(t, app, "crate-runtime-override", "selector"))
-	require.Equal(t, []interface{}{"store-v1-aux-hub", "store-v1-defs"}, policyProp(t, app, "crate-hub-override", "selector"))
+	require.Equal(t, []interface{}{"store-aux", "store-v1-aux"}, classTiers(t, app, "crate-runtime"))
+	require.Equal(t, []interface{}{"store-v1-aux-hub", "store-v1-defs"}, classTiers(t, app, "crate-hub"))
 }
 
 func policyNames(policies []interface{}) []string {
@@ -361,10 +396,45 @@ func policyNames(policies []interface{}) []string {
 	return out
 }
 
-func stepNames(steps []interface{}) []string {
-	out := make([]string, len(steps))
-	for i, s := range steps {
-		out[i] = s.(map[string]interface{})["name"].(string)
+// plannedStep is one deploy step of a partitioned Application: the topology
+// it binds to, the tiers its override selects and the steps it waits for.
+type plannedStep struct {
+	Step      string
+	Topology  string
+	Tiers     []interface{}
+	DependsOn []interface{}
+}
+
+func stepPlan(t *testing.T, app map[string]interface{}) []plannedStep {
+	t.Helper()
+	spec := app["spec"].(map[string]interface{})
+	var out []plannedStep
+	for _, raw := range spec["workflow"].(map[string]interface{})["steps"].([]interface{}) {
+		st := raw.(map[string]interface{})
+		policies := st["properties"].(map[string]interface{})["policies"].([]interface{})
+		require.Len(t, policies, 2, "%s binds one topology and one override", st["name"])
+		var deps []interface{}
+		if d, ok := st["dependsOn"]; ok {
+			deps = d.([]interface{})
+		}
+		out = append(out, plannedStep{
+			Step:      st["name"].(string),
+			Topology:  policies[0].(string),
+			Tiers:     policyProp(t, app, policies[1].(string), "selector").([]interface{}),
+			DependsOn: deps,
+		})
+	}
+	return out
+}
+
+// classTiers are the tiers the steps bound to topology install, in step order.
+func classTiers(t *testing.T, app map[string]interface{}, topology string) []interface{} {
+	t.Helper()
+	var out []interface{}
+	for _, st := range stepPlan(t, app) {
+		if st.Topology == topology {
+			out = append(out, st.Tiers...)
+		}
 	}
 	return out
 }

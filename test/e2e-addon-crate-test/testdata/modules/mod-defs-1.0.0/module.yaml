@@ -1,0 +1,6 @@
+# A definition module, published with vela def publish-module
+# <dir> <registry> --version 1.0.0. Crate lines install it as their own.
+apiVersion: core.oam.dev/v1beta1
+kind: DefinitionModule
+metadata:
+  name: mod-defs

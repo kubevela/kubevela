@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: param-suite-config
+  namespace: vela-system
+data:
+  pin: params

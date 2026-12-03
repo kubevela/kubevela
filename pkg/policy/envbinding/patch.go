@@ -28,6 +28,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/policy/utils"
 	errors2 "github.com/oam-dev/kubevela/pkg/utils/errors"
@@ -73,20 +74,22 @@ func MergeComponent(base *common.ApplicationComponent, patch *v1alpha1.EnvCompon
 		newComponent.ExternalRevision = patch.ExternalRevision
 	}
 
-	// prepare traits
+	// prepare traits, keyed by the definition each type names
 	traitMaps := map[string]*common.ApplicationTrait{}
 	var traitOrders []string
 	for _, trait := range base.Traits {
-		traitMaps[trait.Type] = trait.DeepCopy()
-		traitOrders = append(traitOrders, trait.Type)
+		key := naming.DefinitionNameOf(trait.Type)
+		traitMaps[key] = trait.DeepCopy()
+		traitOrders = append(traitOrders, key)
 	}
 
 	// patch traits
 	var errs errors2.ErrorList
 	for _, trait := range patch.Traits {
-		if baseTrait, exists := traitMaps[trait.Type]; exists {
+		key := naming.DefinitionNameOf(trait.Type)
+		if baseTrait, exists := traitMaps[key]; exists {
 			if trait.Disable {
-				delete(traitMaps, trait.Type)
+				delete(traitMaps, key)
 				continue
 			}
 			baseTrait.Properties, err = MergeRawExtension(baseTrait.Properties, trait.Properties)
@@ -97,8 +100,8 @@ func MergeComponent(base *common.ApplicationComponent, patch *v1alpha1.EnvCompon
 			if trait.Disable {
 				continue
 			}
-			traitMaps[trait.Type] = trait.ToApplicationTrait()
-			traitOrders = append(traitOrders, trait.Type)
+			traitMaps[key] = trait.ToApplicationTrait()
+			traitOrders = append(traitOrders, key)
 		}
 	}
 	if errs.HasError() {
@@ -113,6 +116,12 @@ func MergeComponent(base *common.ApplicationComponent, patch *v1alpha1.EnvCompon
 		}
 	}
 	return newComponent, nil
+}
+
+// sameType reports whether two type references name the same definition: a
+// crate reference and the stored name of its definition do.
+func sameType(a, b string) bool {
+	return naming.DefinitionNameOf(a) == naming.DefinitionNameOf(b)
 }
 
 // PatchApplication patch base application with patch and selector
@@ -150,7 +159,7 @@ func PatchComponents(baseComponents []common.ApplicationComponent, patchComponen
 			// 1. if no type name specified in the patch, it will merge all components
 			// 2. if type name specified, it will merge components with the specified type
 			for compName, baseComp := range compMaps {
-				if comp.Type == "" || comp.Type == baseComp.Type {
+				if comp.Type == "" || sameType(comp.Type, baseComp.Type) {
 					compMaps[compName], err = MergeComponent(baseComp, comp.DeepCopy())
 					if err != nil {
 						errs = append(errs, errors.Wrapf(err, "failed to merge component %s", compName))
@@ -168,7 +177,7 @@ func PatchComponents(baseComponents []common.ApplicationComponent, patchComponen
 				for compName, baseComp := range compMaps {
 					if re.MatchString(compName) {
 						addComponent = false
-						if baseComp.Type != comp.Type && comp.Type != "" {
+						if comp.Type != "" && !sameType(baseComp.Type, comp.Type) {
 							compMaps[compName] = comp.ToApplicationComponent()
 						} else {
 							compMaps[compName], err = MergeComponent(baseComp, comp.DeepCopy())

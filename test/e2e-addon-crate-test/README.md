@@ -10,7 +10,10 @@ import crates through `crates/_imports.cue`. It follows the shape of
   `featureGates.enableAddonComponent=true`,
   `featureGates.enableCrateComponent=true`,
   `admissionWebhooks.enabled=true` and `controllerArgs.reSyncPeriod=1m`
-  (`make e2e-test-local` does all of this).
+  (`make e2e-test-local` does all of this). Scenario 24 also needs
+  `featureGates.enableCelExpressions=true` and
+  `featureGates.enableApplicationScopedPolicies=true`, for the source and the
+  policy its crate ships, and fails naming whichever is off.
 - `bin/vela` built from this source (`CGO_ENABLED=0 go build -o bin/vela ./references/cmd/cli`).
 - The images `docker.io/library/registry:2` and
   `ghcr.io/helm/chartmuseum:v0.16.2` loadable by the cluster.
@@ -31,9 +34,10 @@ own publishes, pushes and HTTP checks (`make e2e-local-cluster` creates the
 cluster with `-p 30500:30500@server:0 -p 30501:30501@server:0`). On a Linux
 runner the node IP is routable, so one URL serves both sides.
 
-Two specs need the vela CLI on the test machine to fetch *through* the
-stored record: `vela crate deploy --dry-run` (scenario 01) and `vela addon
-enable` (scenario 16). They are skipped, with the reason printed, when the
+Three specs need the vela CLI on the test machine to fetch *through* the
+stored record: `vela crate deploy --dry-run` (scenario 01), `vela addon
+enable` (scenario 16) and the registry deploy that replaces a local one
+(scenario 32). They are skipped, with the reason printed, when the
 node-IP URL is unreachable from the host, and run on a Linux runner.
 
 Overrides, all optional:
@@ -76,9 +80,36 @@ same way, `make e2e-addon-crate-test` runs them there (the labels in
 Scenarios with an `i` suffix (02i, 03i, 04i, 07i, 10i, 11i, 12i, 13i, 14i, 16i)
 repeat their external counterpart against a crate bundled inline in the addon
 (`addon_crate_inline_e2e_test.go`), and scenario 19 installs an inline and an
-imported crate from one addon. Inline scenarios need no crate registry, so
+imported crate from one addon. Scenario 24 installs an inline crate shipping
+a source, an Application-scoped policy and a workflow step, and names each in
+Form 3. Inline scenarios need no crate registry, so
 07i does not join the 08/07 chain. Scenario 18 also checks an inline install
-while the gates are off. This leaves 106 specs in parallel-capable scenarios
+while the gates are off. Scenario 25 publishes a definition module at two
+versions with `vela def publish-module` and installs both as lines of an
+imported crate and, through `modules`, of an addon's module import.
+Scenario 26 imports a crate by a semver range and checks that the highest
+matching tag installs and is recorded; git registries are covered by unit
+tests only, since the cluster has no git server. Scenario 14 also refuses a
+range that matches nothing and a raw `oci:` source. Scenario 30 publishes a
+DefKit crate, which `vela crate publish` compiles to CUE, and installs it
+beside an inline DefKit crate that `vela addon push` compiles; vela-core
+installs the compiled definitions and builds no Go. Scenario 31 uploads a
+crate to the ChartMuseum addon registry and imports it from there by range,
+recording the index digest as its revision. Scenario 32 deploys a crate from
+a directory with `vela crate deploy ./dir`, deploys it again after editing a
+definition, and replaces it with a registry deploy of the same crate.
+Scenario 33 passes an imported crate parameters from `metadata.cue`, which
+`vela addon plan` and `vela addon enable --dry-run` check by fetching the
+crate, and upgrades it to a version that drops a line an Application uses,
+which stays with its auxiliary object until nothing uses it. Scenario 34
+upgrades an addon to a version that no longer ships a trait an Application
+uses, through the addon component and `vela addon upgrade`: the trait stays,
+deprecated, and the addon component collects it on its next render once
+nothing uses it. Scenario 35 installs an addon whose trait declares it
+replaces an older trait's name: an Application naming the old trait renders
+through the new one on a fresh install, and across the upgrade from the
+version that shipped the old trait, which collects it although it is in use.
+This leaves 171 specs in parallel-capable scenarios
 and 13 serial specs. The same observation windows and parameter/version/line
 contracts are retained.
 
@@ -114,7 +145,7 @@ done
 ```
 
 Inspect process assignments and timestamps for overlapping independent
-scenarios, absence of overlap during the serial phase, all 119 specs passing,
+scenarios, absence of overlap during the serial phase, all 166 specs passing,
 and no scenario namespaces, CRDs, definitions, roles or Applications left
 after cleanup. A dry run proves discovery and scheduling configuration, not
 live concurrent execution or a runtime improvement.
@@ -124,10 +155,17 @@ live concurrent execution or a runtime improvement.
 | path | content |
 | --- | --- |
 | `testdata/crates/` | `widget-kit` 1.0.0/1.1.0/1.2.0, `gadget-kit`, `probe-kit` builds a and b, and `invalid/` trees the publisher must refuse |
-| `testdata/addons/` | `widget-platform` 1.0.0/1.1.0/1.2.0, `kit-suite` 1.0.0/2.0.0, `widget-latest`, `import-options`, `cache-probe` builds a and b, `broken-imports` 1.0.1 to 1.0.7; inline-crate counterparts `widget-platform-inline` 1.0.0/1.1.0/1.2.0, `kit-suite-inline` 1.0.0/2.0.0, `broken-imports-inline` 1.0.1 to 1.0.3, and `inline-mixed` |
+| `testdata/addons/` | `widget-platform` 1.0.0/1.1.0/1.2.0, `kit-suite` 1.0.0/2.0.0, `widget-latest`, `import-options`, `cache-probe` builds a and b, `range-suite`, `broken-imports` 1.0.1 to 1.0.8; inline-crate counterparts `widget-platform-inline` 1.0.0/1.1.0/1.2.0, `kit-suite-inline` 1.0.0/2.0.0, `broken-imports-inline` 1.0.1 to 1.0.3, `inline-mixed`, and `flow-suite` (flow-kit: a source, a policy and a workflow step) |
+| `testdata/modules/` | `mod-defs` 1.0.0/2.0.0, definition modules for `vela def publish-module`; `mod-kit` (in `testdata/crates/`) and `mod-suite` (in `testdata/addons/`) install them as lines |
+| `dk-kit`, `dk-suite` | scenario 30: `dk-kit` (in `testdata/crates/`) is a DefKit crate; `dk-suite` (in `testdata/addons/`) imports it and carries the inline DefKit crate `dk-inline` |
 | `testdata/apps/` | consumer Applications that use the crate definitions |
 | `publish_validation_test.go` | CLI-only checks (`vela crate publish --dry-run`) |
 | `addon_crate_e2e_test.go` | independent ordered scenarios and the narrow serial phase |
+| `addon_crate_kinds_e2e_test.go` | scenario 24: a crate's source, policy and workflow step named in Form 3 |
+| `addon_crate_modules_e2e_test.go` | scenario 25: crate lines and `modules` imports that install a definition module |
+| `addon_crate_sources_e2e_test.go` | scenario 26: a crate imported by a version range; 31: a crate imported from the ChartMuseum addon registry |
+| `addon_crate_defkit_e2e_test.go` | scenario 30: a published and an inline DefKit crate, compiled to CUE by the vela CLI |
+| `crate_deploy_local_e2e_test.go` | scenario 32: a crate deployed from a directory, edited, then replaced by a registry deploy |
 | `scenario_scope_helpers_test.go` | generated fixture identities and structured YAML/CUE materialization |
 | `scenario_runtime_helpers_test.go` | scenario ownership, cleanup and publication helpers |
 | `scenario_scope_test.go`, `scheduling_test.go` | cluster-free isolation and execution-contract tests |

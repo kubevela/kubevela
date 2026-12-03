@@ -1,0 +1,11 @@
+name: dk-suite
+version: 1.0.0
+description: "Test addon importing the DefKit crate dk-kit and carrying the inline DefKit crate dk-inline."
+tags:
+  - test
+  - crate-import
+dependencies: []
+# dk-kit installs as a type: crate component, which needs this gate.
+system:
+  featureGates:
+    - EnableCrateComponent

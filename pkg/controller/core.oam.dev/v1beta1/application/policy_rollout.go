@@ -35,6 +35,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	common2 "github.com/oam-dev/kubevela/pkg/controller/common"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
@@ -157,13 +158,13 @@ func appPolicySelection(annotations map[string]string, s policySetting) (policyS
 	return parsePolicySelection(value)
 }
 
-// policyDefinitionName is the name a setting list refers to a policy by: its PolicyDefinition
-// name, without any @version.
+// policyDefinitionName is the name a setting list refers to a policy by: its installed
+// PolicyDefinition name, without any @version.
 func policyDefinitionName(policyType string) string {
 	if idx := strings.Index(policyType, "@"); idx > 0 {
-		return policyType[:idx]
+		policyType = policyType[:idx]
 	}
-	return policyType
+	return naming.DefinitionNameOf(policyType)
 }
 
 // policySettingEnabledWith resolves s for one policy of app: the app's annotation, then the

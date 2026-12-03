@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
@@ -290,11 +291,17 @@ func (h *AppHandler) generateDispatcher(appRev *v1beta1.ApplicationRevision, pre
 	return manifestDispatchers, nil
 }
 
+// getTraitDispatchStage is the stage a trait dispatches at, by its Application
+// type or its trait.oam.dev/type label, which for a crate trait is the installed name.
 func getTraitDispatchStage(client client.Client, traitType string, appRev *v1beta1.ApplicationRevision, annotations map[string]string) (StageType, error) {
+	name := naming.DefinitionNameOf(traitType)
 	trait, ok := appRev.Spec.TraitDefinitions[traitType]
 	if !ok {
+		trait, ok = appRev.Spec.TraitDefinitions[name]
+	}
+	if !ok {
 		trait = &v1beta1.TraitDefinition{}
-		err := oamutil.GetCapabilityDefinition(context.Background(), client, trait, traitType, annotations)
+		err := oamutil.GetCapabilityDefinition(context.Background(), client, trait, name, annotations)
 		if err != nil {
 			return DefaultDispatch, err
 		}

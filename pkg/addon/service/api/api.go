@@ -47,6 +47,9 @@ type AddonRequest struct {
 	// or workflow refuses it; one that does not gets a topology from it, and so
 	// do its imported crates that set no placement of their own.
 	Placement *v1alpha1.Placement
+	// Acknowledge names the breaking upgrade boundaries of the addon's
+	// upgrade rules that the installer accepts crossing.
+	Acknowledge []string
 }
 
 // AddonResult is the rendered output: the addon Application (with its

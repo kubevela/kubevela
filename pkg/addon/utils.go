@@ -19,13 +19,16 @@ package addon
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 
 	"github.com/pkg/errors"
 	"helm.sh/helm/v3/pkg/chart"
+	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
 	errors2 "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,9 +38,14 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velatypes "github.com/oam-dev/kubevela/apis/types"
+	velacache "github.com/oam-dev/kubevela/pkg/cache"
+	pkgcrate "github.com/oam-dev/kubevela/pkg/crate"
+	"github.com/oam-dev/kubevela/pkg/crate/defkitcrate"
 	"github.com/oam-dev/kubevela/pkg/definition"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
+	"github.com/oam-dev/kubevela/pkg/utils"
 	"github.com/oam-dev/kubevela/pkg/utils/addon"
 )
 
@@ -46,50 +54,70 @@ const (
 	traitDefAnnotation        = "addon.oam.dev/traitDefinitions"
 	workflowStepDefAnnotation = "addon.oam.dev/workflowStepDefinitions"
 	policyDefAnnotation       = "addon.oam.dev/policyDefinitions"
+	sourceDefAnnotation       = "addon.oam.dev/sourceDefinitions"
 	defKeytemplate            = "addon-%s-%s"
 	compMapKey                = "comp"
 	traitMapKey               = "trait"
 	wfStepMapKey              = "wfStep"
 	policyMapKey              = "policy"
+	sourceMapKey              = "source"
 )
+
+// addonDefKind is one definition kind an addon can ship: the annotation on the
+// addon's Application that lists the names it created, and the key prefix the
+// in-use check matches an Application's types against.
+type addonDefKind struct {
+	kind       string
+	annotation string
+	mapKey     string
+}
+
+// addonDefKinds are the definition kinds an addon can ship.
+var addonDefKinds = []addonDefKind{
+	{kind: v1beta1.ComponentDefinitionKind, annotation: compDefAnnotation, mapKey: compMapKey},
+	{kind: v1beta1.TraitDefinitionKind, annotation: traitDefAnnotation, mapKey: traitMapKey},
+	{kind: v1beta1.WorkflowStepDefinitionKind, annotation: workflowStepDefAnnotation, mapKey: wfStepMapKey},
+	{kind: v1beta1.PolicyDefinitionKind, annotation: policyDefAnnotation, mapKey: policyMapKey},
+	{kind: v1beta1.SourceDefinitionKind, annotation: sourceDefAnnotation, mapKey: sourceMapKey},
+}
+
+// addonDefKindOf returns the addonDefKind for a definition's Kubernetes kind.
+func addonDefKindOf(kind string) (addonDefKind, bool) {
+	for _, k := range addonDefKinds {
+		if k.kind == kind {
+			return k, true
+		}
+	}
+	return addonDefKind{}, false
+}
 
 // parse addon's created x-defs in addon-app's annotation, this will be used to check whether app still using it while disabling.
 func passDefInAppAnnotation(defs []*unstructured.Unstructured, app *v1beta1.Application) error {
-	var comps, traits, workflowSteps, policies []string
+	names := map[string][]string{}
 	for _, def := range defs {
 		if !checkBondComponentExist(*def, *app) {
 			// if the definition binding a component, and the component not exist, skip recording.
 			continue
 		}
-		switch def.GetObjectKind().GroupVersionKind().Kind {
-		case v1beta1.ComponentDefinitionKind:
-			comps = append(comps, def.GetName())
-		case v1beta1.TraitDefinitionKind:
-			traits = append(traits, def.GetName())
-		case v1beta1.WorkflowStepDefinitionKind:
-			workflowSteps = append(workflowSteps, def.GetName())
-		case v1beta1.PolicyDefinitionKind:
-			policies = append(policies, def.GetName())
-		default:
-			return fmt.Errorf("cannot handle definition types %s, name %s", def.GetObjectKind().GroupVersionKind().Kind, def.GetName())
+		kind := def.GetObjectKind().GroupVersionKind().Kind
+		k, ok := addonDefKindOf(kind)
+		if !ok {
+			return fmt.Errorf("cannot handle definition types %s, name %s", kind, def.GetName())
 		}
+		names[k.annotation] = append(names[k.annotation], def.GetName())
 	}
-	if len(comps) != 0 {
-		app.SetAnnotations(util.MergeMapOverrideWithDst(app.GetAnnotations(), map[string]string{compDefAnnotation: strings.Join(comps, ",")}))
-	}
-	if len(traits) != 0 {
-		app.SetAnnotations(util.MergeMapOverrideWithDst(app.GetAnnotations(), map[string]string{traitDefAnnotation: strings.Join(traits, ",")}))
-	}
-	if len(workflowSteps) != 0 {
-		app.SetAnnotations(util.MergeMapOverrideWithDst(app.GetAnnotations(), map[string]string{workflowStepDefAnnotation: strings.Join(workflowSteps, ",")}))
-	}
-	if len(policies) != 0 {
-		app.SetAnnotations(util.MergeMapOverrideWithDst(app.GetAnnotations(), map[string]string{policyDefAnnotation: strings.Join(policies, ",")}))
+	for _, k := range addonDefKinds {
+		if len(names[k.annotation]) != 0 {
+			app.SetAnnotations(util.MergeMapOverrideWithDst(app.GetAnnotations(), map[string]string{k.annotation: strings.Join(names[k.annotation], ",")}))
+		}
 	}
 	return nil
 }
 
-// check whether this addon has been used by some applications
+// checkAddonHasBeenUsed lists the Applications using a definition the addon
+// installed: one its Application lists, one it keeps deprecated, or one its
+// crate Applications install. Each type an Application writes is resolved to
+// the installed name it names, as admission does.
 func checkAddonHasBeenUsed(ctx context.Context, k8sClient client.Client, name string, addonApp v1beta1.Application, config *rest.Config) ([]v1beta1.Application, error) {
 	apps := v1beta1.ApplicationList{}
 	if err := k8sClient.List(ctx, &apps, client.InNamespace("")); err != nil {
@@ -102,71 +130,96 @@ func checkAddonHasBeenUsed(ctx context.Context, k8sClient client.Client, name st
 
 	createdDefs := make(map[string]bool)
 	for key, defNames := range addonApp.GetAnnotations() {
-		switch key {
-		case compDefAnnotation, traitDefAnnotation, workflowStepDefAnnotation, policyDefAnnotation:
-			merge2DefMap(key, defNames, createdDefs)
+		merge2DefMap(key, defNames, createdDefs)
+	}
+	crates := crateComponentsOf(&addonApp)
+	for _, crateName := range sortedKeys(crates) {
+		defs, err := crateDefinitions(ctx, k8sClient, client.MatchingLabels{velatypes.LabelDefinitionCrate: crateName})
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range defs {
+			if key := addonDefKey(d.GetKind(), d.GetName()); key != "" {
+				createdDefs[key] = true
+			}
 		}
 	}
 
-	if len(createdDefs) == 0 {
+	deprecated, err := deprecatedDefinitionsShippedBy(ctx, k8sClient, addonApp.Name)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(createdDefs) == 0 && len(deprecated) == 0 {
 		if err := findLegacyAddonDefs(ctx, k8sClient, name, addonApp.GetLabels()[oam.LabelAddonRegistry], config, createdDefs); err != nil {
 			return nil, err
 		}
 	}
+	for _, ref := range deprecated {
+		if key := addonDefKey(ref.Kind, ref.Name); key != "" {
+			createdDefs[key] = true
+		}
+	}
 
+	resolver := newDefinitionResolver(k8sClient)
 	var res []v1beta1.Application
-CHECKNEXT:
-	for _, app := range apps.Items {
-		for _, component := range app.Spec.Components {
-			if createdDefs[fmt.Sprintf(defKeytemplate, compMapKey, component.Type)] {
-				res = append(res, app)
-				// this app has used this addon, there is no need check other components
-				continue CHECKNEXT
+	for i := range apps.Items {
+		app := &apps.Items[i]
+		if isAddonOwnApp(app, &addonApp, crates) {
+			continue
+		}
+		for _, ref := range definitionReferences(app) {
+			installed, err := resolver.name(ctx, app.Namespace, ref)
+			if err != nil {
+				return nil, err
 			}
-			for _, trait := range component.Traits {
-				if createdDefs[fmt.Sprintf(defKeytemplate, traitMapKey, trait.Type)] {
-					res = append(res, app)
-					continue CHECKNEXT
-				}
+			if installed == "" {
+				installed = velacache.BaseTypeName(ref.typ)
+			}
+			if createdDefs[addonDefKey(ref.kind, installed)] {
+				res = append(res, *app)
+				break
 			}
 		}
 
-		if app.Spec.Workflow != nil && len(app.Spec.Workflow.Steps) != 0 {
-			for _, s := range app.Spec.Workflow.Steps {
-				if createdDefs[fmt.Sprintf(defKeytemplate, wfStepMapKey, s.Type)] {
-					res = append(res, app)
-					continue CHECKNEXT
-				}
-			}
-		}
-
-		if len(app.Spec.Policies) != 0 {
-			for _, p := range app.Spec.Policies {
-				if createdDefs[fmt.Sprintf(defKeytemplate, policyMapKey, p.Type)] {
-					res = append(res, app)
-					continue CHECKNEXT
-				}
-			}
-		}
 	}
 	return res, nil
 }
 
+// isAddonOwnApp reports whether app is the addon's own Application or one of
+// the crate Applications it installs, which use the addon's definitions
+// without being users of the addon.
+func isAddonOwnApp(app, addonApp *v1beta1.Application, crates map[string]string) bool {
+	if app.Namespace == addonApp.Namespace && app.Name == addonApp.Name {
+		return true
+	}
+	_, ok := crates[app.Labels[velatypes.LabelDefinitionCrate]]
+	return ok && app.Namespace == velatypes.DefaultKubeVelaNS
+}
+
+// addonDefKey is how the definitions an addon installed are keyed for
+// checkAddonHasBeenUsed; empty for a kind an addon does not install.
+func addonDefKey(kind, name string) string {
+	k, ok := addonDefKindOf(kind)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf(defKeytemplate, k.mapKey, name)
+}
+
 // merge2DefMap will parse annotation in addon's app to 'created x-definition'. Then stroe them in defMap
 func merge2DefMap(defType string, defNames string, defMap map[string]bool) {
-	list := strings.Split(defNames, ",")
-	template := "addon-%s-%s"
-	for _, defName := range list {
-		switch defType {
-		case compDefAnnotation:
-			defMap[fmt.Sprintf(template, compMapKey, defName)] = true
-		case traitDefAnnotation:
-			defMap[fmt.Sprintf(template, traitMapKey, defName)] = true
-		case workflowStepDefAnnotation:
-			defMap[fmt.Sprintf(template, wfStepMapKey, defName)] = true
-		case policyDefAnnotation:
-			defMap[fmt.Sprintf(template, policyMapKey, defName)] = true
+	var mapKey string
+	for _, k := range addonDefKinds {
+		if k.annotation == defType {
+			mapKey = k.mapKey
 		}
+	}
+	if mapKey == "" {
+		return
+	}
+	for _, defName := range strings.Split(defNames, ",") {
+		defMap[fmt.Sprintf(defKeytemplate, mapKey, defName)] = true
 	}
 }
 
@@ -231,19 +284,18 @@ func findLegacyAddonDefs(ctx context.Context, k8sClient client.Client, addonName
 			}
 		}
 	}
-	for _, defObject := range defObjects {
-		switch defObject.GetObjectKind().GroupVersionKind().Kind {
-		case v1beta1.ComponentDefinitionKind:
-			defs[fmt.Sprintf(defKeytemplate, "comp", defObject.GetName())] = true
-		case v1beta1.TraitDefinitionKind:
-			defs[fmt.Sprintf(defKeytemplate, "trait", defObject.GetName())] = true
-		case v1beta1.WorkflowStepDefinitionKind:
-			defs[fmt.Sprintf(defKeytemplate, "wfStep", defObject.GetName())] = true
-		case v1beta1.PolicyDefinitionKind:
+	addonDefsFromObjects(defObjects, defs)
+	return nil
+}
 
+// addonDefsFromObjects records each rendered definition in defs under the key
+// the in-use check matches an Application's types against.
+func addonDefsFromObjects(defObjects []*unstructured.Unstructured, defs map[string]bool) {
+	for _, defObject := range defObjects {
+		if k, ok := addonDefKindOf(defObject.GetObjectKind().GroupVersionKind().Kind); ok {
+			defs[fmt.Sprintf(defKeytemplate, k.mapKey, defObject.GetName())] = true
 		}
 	}
-	return nil
 }
 
 func appsDependsOnAddonErrInfo(apps []v1beta1.Application) string {
@@ -258,6 +310,77 @@ func appsDependsOnAddonErrInfo(apps []v1beta1.Application) string {
 		}
 	}
 	return fmt.Sprintf("this addon is being used by: %s applications. Please delete all of them before removing.", strings.Join(appsNamespaceNameList, ", "))
+}
+
+// addonDependent is an enabled addon whose recorded plan depends on another,
+// with the scenarios that dependency applies under.
+type addonDependent struct {
+	name      string
+	scenarios []string
+	deleting  bool
+}
+
+// addonDependents lists the other addons whose recorded plan depends on
+// name, including those still being deleted. Only a plan records an addon's
+// dependencies, so an addon without metadata.cue never counts.
+func addonDependents(ctx context.Context, cli client.Client, name string) ([]addonDependent, error) {
+	apps := v1beta1.ApplicationList{}
+	if err := cli.List(ctx, &apps, client.InNamespace(velatypes.DefaultKubeVelaNS), client.HasLabels{oam.LabelAddonName}); err != nil {
+		return nil, fmt.Errorf("list the enabled addons: %w", err)
+	}
+	var out []addonDependent
+	for i := range apps.Items {
+		app := &apps.Items[i]
+		other := app.Labels[oam.LabelAddonName]
+		if other == name {
+			continue
+		}
+		plan, err := ReadPlan(app)
+		if err != nil {
+			return nil, err
+		}
+		if plan == nil {
+			continue
+		}
+		for _, d := range plan.Dependencies {
+			if d.Name != name {
+				continue
+			}
+			var held []string
+			for _, s := range d.Scenarios {
+				if plan.Scenarios[s] {
+					held = append(held, s)
+				}
+			}
+			if len(d.Scenarios) > 0 && len(held) == 0 {
+				continue
+			}
+			out = append(out, addonDependent{name: other, scenarios: held, deleting: app.DeletionTimestamp != nil})
+			break
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out, nil
+}
+
+func addonDependentsErrInfo(name string, dependents []addonDependent) string {
+	lines := make([]string, 0, len(dependents))
+	for _, d := range dependents {
+		on := name
+		switch len(d.scenarios) {
+		case 0:
+		case 1:
+			on += fmt.Sprintf(" (scenario %s)", d.scenarios[0])
+		default:
+			on += fmt.Sprintf(" (scenarios %s)", strings.Join(d.scenarios, ", "))
+		}
+		if d.deleting {
+			lines = append(lines, fmt.Sprintf("addon %s depends on %s and is still being deleted; wait for it to go, or use --force", d.name, on))
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("addon %s depends on %s; disable %s first, or use --force", d.name, on, d.name))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // IsLocalRegistry checks if the registry is local
@@ -278,6 +401,20 @@ type InstallOption func(installer *Installer)
 // SkipValidateVersion means skip validating system version
 func SkipValidateVersion(installer *Installer) {
 	installer.skipVersionValidate = true
+}
+
+// SkipSystemVersion skips validating metadata.yaml's system requirements
+// only; the requirements metadata.cue makes are still checked.
+func SkipSystemVersion(installer *Installer) {
+	installer.skipSystemVersion = true
+}
+
+// AcknowledgeBreaking accepts crossing the named breaking upgrade
+// boundaries of the addon's upgrade rules.
+func AcknowledgeBreaking(names ...string) InstallOption {
+	return func(installer *Installer) {
+		installer.acknowledged = append(installer.acknowledged, names...)
+	}
 }
 
 // DryRunAddon means only generate yaml for addon instead of installing it
@@ -415,6 +552,133 @@ func MakeChartCompatible(addonDir string, overwrite bool) error {
 	return nil
 }
 
+// addonChart loads an addon as a Helm chart without writing to it: a packaged
+// chart is loaded as it is, and a directory is loaded from a copy without its
+// tests, each inline DefKit crate compiled to CUE, with a Chart.yaml generated
+// from its metadata.yaml unless keepChartMetadata is set and it already has a
+// valid one.
+func addonChart(name string, keepChartMetadata bool) (*chart.Chart, error) {
+	if info, err := os.Stat(name); err != nil || !info.IsDir() {
+		return loader.Load(name)
+	}
+	if isAddonDir, err := IsAddonDir(name); !isAddonDir {
+		return nil, fmt.Errorf("%s is not an addon dir: %w", name, err)
+	}
+	var chartMeta *chart.Metadata
+	if isChartDir, _ := chartutil.IsChartDir(name); !isChartDir || !keepChartMetadata {
+		var err error
+		if chartMeta, err = generateChartMetadata(name); err != nil {
+			return nil, err
+		}
+	}
+	tmp, err := os.MkdirTemp("", "vela-addon-chart-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = os.RemoveAll(tmp)
+	}()
+	dir := filepath.Join(tmp, filepath.Base(filepath.Clean(name)))
+	if err := copyAddonTree(name, dir); err != nil {
+		return nil, fmt.Errorf("copy the addon in %s: %w", name, err)
+	}
+	if err := compileInlineDefKitCrates(context.Background(), name, dir); err != nil {
+		return nil, fmt.Errorf("addon %s: %w", name, err)
+	}
+	if chartMeta != nil {
+		if err := chartutil.SaveChartfile(filepath.Join(dir, chartutil.ChartfileName), chartMeta); err != nil {
+			return nil, err
+		}
+	}
+	return loader.LoadDir(dir)
+}
+
+// compileInlineDefKitCrates replaces each inline DefKit crate of the addon
+// copied from src to dst with its compiled CUE crate, since vela-core builds
+// no Go.
+func compileInlineDefKitCrates(ctx context.Context, src, dst string) error {
+	entries, err := os.ReadDir(filepath.Join(src, CratesDirName))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		crateDir := filepath.Join(src, CratesDirName, e.Name())
+		if !e.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(crateDir, "_crate.cue")); err != nil {
+			continue
+		}
+		h, err := pkgcrate.ReadHeader(os.DirFS(crateDir))
+		if err != nil {
+			return fmt.Errorf("inline crate %s: %w", e.Name(), err)
+		}
+		if h.Type != pkgcrate.TypeDefKit {
+			continue
+		}
+		built, _, cleanup, err := defkitcrate.BuildTemp(ctx, crateDir)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, CratesDirName, e.Name())
+		err = os.RemoveAll(target)
+		if err == nil {
+			err = copyAddonTree(built, target)
+		}
+		cleanup()
+		if err != nil {
+			return fmt.Errorf("inline crate %s: %w", e.Name(), err)
+		}
+	}
+	return nil
+}
+
+// copyAddonTree copies the addon at src into dst, leaving out the tests of
+// the addon and of each inline crate, which vela def test runs from the
+// source.
+func copyAddonTree(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		if isAddonTestPath(rel, d.IsDir()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		target := filepath.Join(dst, rel)
+		switch {
+		case d.IsDir():
+			return os.MkdirAll(target, 0o750)
+		case !d.Type().IsRegular():
+			return fmt.Errorf("%s is not a regular file", rel)
+		}
+		data, err := os.ReadFile(filepath.Clean(p))
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o600)
+	})
+}
+
+// isAddonTestPath reports whether rel, relative to an addon's root, is test
+// content of the addon or of one of its inline crates.
+func isAddonTestPath(rel string, isDir bool) bool {
+	if utils.IsCUETestPath(rel, isDir) {
+		return true
+	}
+	parts := strings.SplitN(filepath.ToSlash(rel), "/", 3)
+	return len(parts) == 3 && parts[0] == CratesDirName && utils.IsCUETestPath(parts[2], isDir)
+}
+
 // generateChartMetadata generates a Chart.yaml file (chart.Metadata) from an addon metadata file (metadata.yaml).
 // It is mostly used to package an addon into a Helm Chart.
 func generateChartMetadata(addonDirPath string) (*chart.Metadata, error) {
@@ -461,6 +725,9 @@ func generateAnnotation(meta *Meta) map[string]string {
 		if len(meta.SystemRequirements.KubernetesVersion) != 0 {
 			res[kubernetesSystemRequirement] = meta.SystemRequirements.KubernetesVersion
 		}
+		if len(meta.SystemRequirements.FeatureGates) != 0 {
+			res[featureGatesSystemRequirement] = strings.Join(meta.SystemRequirements.FeatureGates, ",")
+		}
 	}
 	res[addonSystemRequirement] = meta.Name
 	return res
@@ -473,6 +740,10 @@ func checkConflictDefs(ctx context.Context, k8sClient client.Client, defs []*uns
 		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(checkDef), checkDef)
 		if err == nil {
 			owner := metav1.GetControllerOf(checkDef)
+			if owner == nil && checkDef.GetLabels()[oam.LabelAddonPending] == appName {
+				// Left pending by an earlier attempt to enable this addon.
+				continue
+			}
 			if owner == nil || owner.Kind != v1beta1.ApplicationKind {
 				res[checkDef.GetName()] = fmt.Sprintf("definition: %s already exist and not belong to any addon \n", checkDef.GetName())
 				continue

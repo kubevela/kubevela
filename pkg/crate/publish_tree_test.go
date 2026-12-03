@@ -54,3 +54,22 @@ func TestPackageCrateDropsGitDirectoriesAtAnyDepth(t *testing.T) {
 	_, kept := files["v1/definitions/widget.yaml"]
 	assert.True(t, kept, "the crate content itself is still there")
 }
+
+func TestPackageCrateLeavesOutTests(t *testing.T) {
+	dir := minimalCrateDir(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "minimal_test.cue"), []byte("import \"vela/test\"\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "v1", "widget_test.cue"), []byte("import \"vela/test\"\n"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "tests", "fixtures"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tests", "fixtures", "app.yaml"), []byte("kind: Application\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tests", "lines_test.cue"), []byte("import \"vela/test\"\n"), 0o600))
+
+	art, err := PackageCrate(dir, "")
+	require.NoError(t, err)
+	files := archiveFS(t, art.Archive, "minimal").(fstestMapFS)
+	for name := range files {
+		assert.False(t, strings.HasSuffix(name, "_test.cue"), "test file %q must not be published", name)
+		assert.False(t, strings.HasPrefix(name, "tests/"), "the tests folder's %q must not be published", name)
+	}
+	_, kept := files["v1/definitions/widget.yaml"]
+	assert.True(t, kept, "the crate content itself is still there")
+}

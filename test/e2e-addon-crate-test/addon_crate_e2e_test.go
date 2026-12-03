@@ -30,6 +30,7 @@ package addoncratetest
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"time"
 
@@ -194,19 +195,19 @@ var _ = Describe("Addons that import crates", func() {
 
 			By("components in render order: template, resources, crate import, auxiliary groups")
 			Expect(componentNames(app)).Should(Equal([]string{
-				"platform-info", scope.Text("widget-platform-resources"), "team-config", scope.Text("widget-kit"), "addon-definitions", "addon-secret", "addon-auxiliaries",
+				"platform-info", scope.Text("widget-platform-resources"), "team-config", crateWidgetKit, "addon-definitions", "addon-secret", "addon-auxiliaries",
 			}))
 			Expect(findComponent(app, "platform-info").Type).Should(Equal("k8s-objects"))
 			Expect(findComponent(app, "platform-info").DependsOn).Should(Equal([]string{scope.Text("widget-platform-resources")}))
 			Expect(findComponent(app, "team-config").DependsOn).Should(Equal([]string{scope.Text("widget-platform-resources")}))
 
 			By("the generated crate component depending on the resource components and the outputs, not on template components")
-			crateComp := findComponent(app, scope.Text("widget-kit"))
+			crateComp := findComponent(app, crateWidgetKit)
 			Expect(crateComp.Type).Should(Equal("crate"))
 			Expect(crateComp.DependsOn).Should(ConsistOf(scope.Text("widget-platform-resources"), "team-config", "addon-auxiliaries"))
 			Expect(propertiesOf(crateComp.Properties)).Should(Equal(map[string]interface{}{
-				"crate": scope.Text("widget-kit"), "registry": crateRegistryName, "version": "1.0.0",
-			}))
+				"crate": scope.Text("widget-kit"), "registry": crateRegistryName, "version": "1.0.0", "runtimeClusters": hubPlacement,
+			}), "the addon has no topology policy, so it and its crate are on the hub")
 
 			By("the state-keep policy and the skipped last-applied annotation")
 			Expect(app.Spec.Policies).Should(HaveLen(1))
@@ -219,7 +220,7 @@ var _ = Describe("Addons that import crates", func() {
 			for _, svc := range app.Status.Services {
 				Expect(svc.Healthy).Should(BeTrue(), "%s: %s", svc.Name, svc.Message)
 			}
-			Expect(findService(app, scope.Text("widget-kit")).Message).Should(Equal("Ready:5/5"))
+			Expect(findService(app, crateWidgetKit).Message).Should(Equal("Ready:5/5"))
 		})
 
 		It("level 2: the addon's own objects, parameters and definition are installed", func() {
@@ -256,19 +257,18 @@ var _ = Describe("Addons that import crates", func() {
 			app := mustGetApp(ctx, systemNS, crateWidgetKit)
 			Expect(app.Labels).Should(HaveKeyWithValue(veltypes.LabelDefinitionCrate, scope.Text("widget-kit")))
 			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAppName, addonWidgetPlatform))
-			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAppComponent, scope.Text("widget-kit")))
+			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAppComponent, crateWidgetKit))
 			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAddonName, scope.Text("widget-platform")), "the addon Application's labels are merged onto everything it dispatches")
-			Expect(app.Annotations).Should(HaveKeyWithValue(veltypes.AnnoDefinitionCrateVersion, "1.0.0"))
+			Expect(app.Annotations).Should(HaveKeyWithValue(veltypes.AnnoCrateVersion, "1.0.0"))
 
 			Expect(componentNames(app)).Should(Equal(widgetKitTiers))
-			Expect(findComponent(app, scope.Text("widget-kit-aux")).DependsOn).Should(BeEmpty())
-			Expect(findComponent(app, scope.Text("widget-kit-v1-aux")).DependsOn).Should(Equal([]string{scope.Text("widget-kit-aux")}))
-			Expect(findComponent(app, scope.Text("widget-kit-v1-defs")).DependsOn).Should(Equal([]string{scope.Text("widget-kit-v1-aux")}))
-			Expect(findComponent(app, scope.Text("widget-kit-v2-aux")).DependsOn).Should(Equal([]string{scope.Text("widget-kit-aux")}), "lines are siblings: v2 never waits for v1")
-			Expect(findComponent(app, scope.Text("widget-kit-v2-defs")).DependsOn).Should(Equal([]string{scope.Text("widget-kit-v2-aux")}))
 			for _, c := range app.Spec.Components {
 				Expect(c.Type).Should(Equal("k8s-objects"), c.Name)
+				Expect(c.DependsOn).Should(BeEmpty(), "%s: the deploy steps order the tiers", c.Name)
 			}
+			Expect(crateSteps(app)).Should(Equal(widgetKitSteps(scope.Text("widget-kit"))), "definitions last, and lines are siblings: v2 never waits for v1")
+			Expect(policyProperties(app, "crate-runtime")).Should(Equal(hubPlacement),
+				"the addon has no topology policy, so it and its crate's runtime objects are on the hub")
 		})
 
 		It("level 3: the crate installed its CRDs, auxiliary objects and stamped definitions, and nothing from the disabled line", func() {
@@ -317,6 +317,20 @@ var _ = Describe("Addons that import crates", func() {
 			By("the disabled v1beta1 line leaving nothing behind")
 			Expect(isNotFound(ctx, componentDefinitionObj(testNS, scope.Text("widget-kit-v1beta1-widget")))).Should(BeTrue())
 			Expect(isNotFound(ctx, configMapObj(testNS, scope.Text("widget-kit-v1beta1-preview")))).Should(BeTrue())
+		})
+
+		It("vela crate list and describe show the installed crate, its lines and its definitions by Form 3 name", func() {
+			name := scope.Text("widget-kit")
+			out := runVelaSucceed("crate", "list")
+			Expect(out).Should(MatchRegexp(`(?m)^` + regexp.QuoteMeta(name) + `\s+1\.0\.0\s+v1,v2\s`))
+
+			out = runVelaSucceed("crate", "describe", name)
+			Expect(out).Should(ContainSubstring(name + ": installed (1.0.0)"))
+			Expect(out).Should(MatchRegexp(`(?m)^v1\s+installed`))
+			Expect(out).Should(MatchRegexp(`(?m)^v1beta1\s+off`))
+			for _, line := range []string{"v1", "v2"} {
+				Expect(out).Should(MatchRegexp(`(?m)^` + regexp.QuoteMeta(name+"/"+line+"/"+scope.Text("widget")) + `\s+ComponentDefinition\s+` + regexp.QuoteMeta(testNS)))
+			}
 		})
 
 		It("a consumer uses Form 3, a crate trait and the addon-level trait", func() {
@@ -413,29 +427,28 @@ var _ = Describe("Addons that import crates", func() {
 
 		It("fans one addon Application out into two crate components and two crate Applications", func() {
 			app := mustGetApp(ctx, systemNS, scope.Text("addon-kit-suite"))
-			Expect(componentNames(app)).Should(Equal([]string{scope.Text("kit-suite-resources"), scope.Text("widget-kit"), scope.Text("gadget-kit")}))
-			for _, name := range []string{scope.Text("widget-kit"), scope.Text("gadget-kit")} {
+			Expect(componentNames(app)).Should(Equal([]string{scope.Text("kit-suite-resources"), crateWidgetKit, crateGadgetKit}))
+			for _, name := range []string{crateWidgetKit, crateGadgetKit} {
 				c := findComponent(app, name)
 				Expect(c.Type).Should(Equal("crate"))
 				Expect(c.DependsOn).Should(Equal([]string{scope.Text("kit-suite-resources")}), scope.Text("kit-suite has no outputs, so there is no addon-auxiliaries dependency"))
-				Expect(propertiesOf(c.Properties)).Should(Equal(map[string]interface{}{"crate": name, "registry": crateRegistryName, "version": "1.0.0"}))
+				Expect(propertiesOf(c.Properties)).Should(Equal(map[string]interface{}{"crate": strings.TrimPrefix(name, "crate-"), "registry": crateRegistryName, "version": "1.0.0", "runtimeClusters": hubPlacement}))
 			}
-			Expect(findService(app, scope.Text("widget-kit")).Message).Should(Equal("Ready:5/5"))
-			Expect(findService(app, scope.Text("gadget-kit")).Message).Should(Equal("Ready:3/3"))
+			Expect(findService(app, crateWidgetKit).Message).Should(Equal("Ready:5/5"))
+			Expect(findService(app, crateGadgetKit).Message).Should(Equal("Ready:3/3"))
 			Expect(findService(mustGetApp(ctx, testNS, scope.Text("kit-suite")), scope.Text("kit-suite")).Message).Should(Equal("Ready:3/3"))
 
 			for _, name := range []string{crateWidgetKit, crateGadgetKit} {
 				crateApp := mustGetApp(ctx, systemNS, name)
 				Expect(crateApp.Labels).Should(HaveKeyWithValue(oam.LabelAppName, scope.Text("addon-kit-suite")))
-				Expect(crateApp.Labels).Should(HaveKeyWithValue(oam.LabelAppComponent, strings.TrimPrefix(name, "crate-")))
+				Expect(crateApp.Labels).Should(HaveKeyWithValue(oam.LabelAppComponent, name), "the crate component is named after the crate Application")
 			}
 		})
 
 		It("installs gadget-kit's three tiers and objects", func() {
 			crateApp := mustGetApp(ctx, systemNS, crateGadgetKit)
 			Expect(componentNames(crateApp)).Should(Equal([]string{scope.Text("gadget-kit-aux"), scope.Text("gadget-kit-v1-aux"), scope.Text("gadget-kit-v1-defs")}))
-			Expect(findComponent(crateApp, scope.Text("gadget-kit-v1-aux")).DependsOn).Should(Equal([]string{scope.Text("gadget-kit-aux")}))
-			Expect(findComponent(crateApp, scope.Text("gadget-kit-v1-defs")).DependsOn).Should(Equal([]string{scope.Text("gadget-kit-v1-aux")}))
+			Expect(crateSteps(crateApp)).Should(Equal(gadgetKitSteps(scope.Text("gadget-kit"))))
 			Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: gadgetsCRD}, crd(gadgetsCRD))).Should(Succeed())
 			Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: scope.Text("gadget-kit-editor")}, &rbacv1.ClusterRole{})).Should(Succeed())
 			for _, cm := range []string{scope.Text("gadget-kit-v1-defaults"), scope.Text("gadget-kit-v1-profile")} {
@@ -456,16 +469,15 @@ var _ = Describe("Addons that import crates", func() {
 		It("rejects a Form 1 trait that both crates ship, at admission", func() {
 			results := createEachFromFile(ctx, testdataPath("apps", "consumer-ambiguous-traits.yaml"))
 			Expect(results).Should(HaveLen(1))
-			// The crate list in the message follows the order the definitions
-			// were listed in, which is not sorted, so each name is checked on
-			// its own.
+			// A bare name that crates ship is refused with the Form 3
+			// reference of each definition of that name.
 			for name, typeName := range map[string]string{"ambiguous-form1": scope.Text("labeler")} {
 				Expect(results[name]).Should(HaveOccurred(), name)
 				Expect(results[name].Error()).Should(SatisfyAll(
-					ContainSubstring(`type "`+typeName+`" is ambiguous: definitions from crates [`),
-					ContainSubstring(scope.Text("gadget-kit")),
-					ContainSubstring(scope.Text("widget-kit")),
-					ContainSubstring("] all match"),
+					ContainSubstring(`no definition named "`+typeName+`"; crate-backed definitions of that name: `),
+					ContainSubstring(scope.Text("gadget-kit/v1/labeler")),
+					ContainSubstring(scope.Text("widget-kit/v1/labeler")),
+					ContainSubstring("write <crate>/<line>/<name>"),
 				), name)
 			}
 			for name := range results {
@@ -549,12 +561,12 @@ var _ = Describe("Addons that import crates", func() {
 		It("refuses ambiguous, disabled-line and malformed references at admission", func() {
 			results := createEachFromFile(ctx, testdataPath("apps", "consumer-rejected.yaml"))
 			want := map[string]string{
-				"reject-form1-ambiguous":           scope.Text(`type "widget" is ambiguous`),
-				"reject-disabled-line":             scope.Text("widget-kit-v1beta1-widget"),
-				"reject-two-segment-disabled-line": `two-segment references are not supported`,
-				"reject-bad-api-version":           `"1" is not a valid API version`,
-				"reject-too-many-segments":         "expected either 1 segment (name, Form 1) or 3 segments (crate/v<N>/name, Form 3)",
-				"reject-installed-name":            "use {crate}/{apiVersion}/{name} (Form 3)",
+				"reject-form1-ambiguous":           scope.Text(`no definition named "widget"; crate-backed definitions of that name: `),
+				"reject-disabled-line":             scope.Text("no definition widget-kit/v1beta1/widget:"),
+				"reject-two-segment-disabled-line": `has two segments; write a definition name, or <crate>/<line>/<name>`,
+				"reject-bad-api-version":           `"1" is not a line`,
+				"reject-too-many-segments":         "write a definition name, or <crate>/<line>/<name>",
+				"reject-installed-name":            "write <crate>/<line>/<name>",
 			}
 			Expect(results).Should(HaveLen(len(want)))
 			for name, fragment := range want {
@@ -619,21 +631,21 @@ var _ = Describe("Addons that import crates", func() {
 			})
 		})
 
-		It("generates one component per enabled import, without a registry when none is named, with a -2 suffix on a name collision", func() {
+		It("generates one component per enabled import, without a registry when none is named, named after its crate Application whatever the addon's own components are called", func() {
 			app := mustGetApp(ctx, systemNS, scope.Text("addon-import-options"))
-			Expect(componentNames(app)).Should(Equal([]string{scope.Text("widget-kit"), scope.Text("import-options-resources"), scope.Text("widget-kit-2")}))
+			Expect(componentNames(app)).Should(Equal([]string{scope.Text("widget-kit"), scope.Text("import-options-resources"), crateWidgetKit}))
 			Expect(findComponent(app, scope.Text("widget-kit")).Type).Should(Equal("k8s-objects"), "the template's own component keeps the name")
-			crateComp := findComponent(app, scope.Text("widget-kit-2"))
+			crateComp := findComponent(app, crateWidgetKit)
 			Expect(crateComp.Type).Should(Equal("crate"))
 			Expect(crateComp.DependsOn).Should(Equal([]string{scope.Text("import-options-resources")}))
-			Expect(propertiesOf(crateComp.Properties)).Should(Equal(map[string]interface{}{"crate": scope.Text("widget-kit"), "version": "1.0.0"}))
+			Expect(propertiesOf(crateComp.Properties)).Should(Equal(map[string]interface{}{"crate": scope.Text("widget-kit"), "version": "1.0.0", "runtimeClusters": hubPlacement}))
 
 			Expect(isNotFound(ctx, &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: crateGadgetKit, Namespace: systemNS}})).Should(BeTrue(),
 				"enabled: false produces no component at all")
-			Expect(mustGetApp(ctx, systemNS, crateWidgetKit).Labels).Should(HaveKeyWithValue(oam.LabelAppComponent, scope.Text("widget-kit-2")))
+			Expect(mustGetApp(ctx, systemNS, crateWidgetKit).Labels).Should(HaveKeyWithValue(oam.LabelAppComponent, crateWidgetKit))
 		})
 
-		It("does not enforce the versions filter: every enabled line installs", func() {
+		It("reads the alpha.3 sources shape and ignores its versions: every enabled line installs", func() {
 			Expect(componentNames(mustGetApp(ctx, systemNS, crateWidgetKit))).Should(Equal(widgetKitTiers))
 			_, err := getComponentDefinition(ctx, testNS, scope.Text("widget-kit-v2-widget"))
 			Expect(err).ShouldNot(HaveOccurred(), "versions: [v1] was requested, v2 installs anyway")
@@ -660,7 +672,7 @@ var _ = Describe("Addons that import crates", func() {
 			By("a registry named catalog makes the empty registry resolve again")
 			runVelaSucceed("crate", "registry", "add", "catalog", crateRegistry.cluster, "--type", "oci")
 			eventuallyReconciled(ctx, []client.Object{appRef(systemNS, scope.Text("addon-import-options"))}, reconcileWait, func(g Gomega) {
-				svc := findService(getAppG(g, ctx, systemNS, scope.Text("addon-import-options")), scope.Text("widget-kit-2"))
+				svc := findService(getAppG(g, ctx, systemNS, scope.Text("addon-import-options")), crateWidgetKit)
 				g.Expect(svc).ShouldNot(BeNil())
 				g.Expect(svc.Healthy).Should(BeTrue(), svc.Message)
 				g.Expect(svc.Message).Should(Equal("Ready:5/5"))
@@ -701,7 +713,7 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 			if err != nil {
 				return ""
 			}
-			return app.Annotations[veltypes.AnnoDefinitionCrateVersion]
+			return app.Annotations[veltypes.AnnoCrateVersion]
 		}
 
 		BeforeAll(func() {
@@ -717,7 +729,7 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 
 		It("resolves an unpinned import to the highest tag at install", func() {
 			app := mustGetApp(ctx, systemNS, scope.Text("addon-widget-latest"))
-			Expect(propertiesOf(findComponent(app, scope.Text("widget-kit")).Properties)).Should(Equal(map[string]interface{}{"crate": scope.Text("widget-kit"), "registry": crateRegistryName}),
+			Expect(propertiesOf(findComponent(app, crateWidgetKit).Properties)).Should(Equal(map[string]interface{}{"crate": scope.Text("widget-kit"), "registry": crateRegistryName, "runtimeClusters": hubPlacement}),
 				"no version property when _imports.cue names none")
 			cd, err := getComponentDefinition(ctx, systemNS, "crate")
 			Expect(err).ShouldNot(HaveOccurred())
@@ -796,7 +808,6 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 			widgetClassGVK
 		addonApplication := scope.addonApplication
 		setAddonVersion := scope.setAddonVersion
-		expectConsumerOfRemovedDefinition := scope.expectConsumerOfRemovedDefinition
 		testdataPath := scope.Path
 		uninstall := func(app, addon string, crates ...string) {
 			scope.uninstall(ctx, app, addon, crates...)
@@ -814,7 +825,7 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 
 		crateState := func(g Gomega, version string, tiers []string) {
 			crateApp := mustGetApp(ctx, systemNS, crateWidgetKit)
-			g.Expect(crateApp.Annotations).Should(HaveKeyWithValue(veltypes.AnnoDefinitionCrateVersion, version))
+			g.Expect(crateApp.Annotations).Should(HaveKeyWithValue(veltypes.AnnoCrateVersion, version))
 			g.Expect(componentNames(crateApp)).Should(Equal(tiers))
 		}
 
@@ -858,8 +869,33 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 			Expect(gauge.Data).Should(Equal(map[string]string{"line": "v1", "crate": scope.Text("widget-kit"), "reading": "80", "since": "1.1.0"}))
 		})
 
-		It("1.2.0 switches the v2 line off: its tiers, definitions and auxiliary objects are garbage-collected, a consumer's Widget is not", func() {
+		It("1.2.0 switches the v2 line off: the v2 consumer keeps it installed, deprecated", func() {
 			setAddonVersion(ctx, widgetPlatformApp, "1.2.0")
+			Eventually(func(g Gomega) { crateState(g, "1.2.0", widgetKitTiers) }, installWait, pollInterval).Should(Succeed())
+			waitAppRunning(ctx, testNS, widgetPlatformApp, installWait)
+			Eventually(func(g Gomega) {
+				def, err := getComponentDefinition(ctx, testNS, scope.Text("widget-kit-v2-widget"))
+				g.Expect(err).ShouldNot(HaveOccurred())
+				g.Expect(def.Labels).Should(HaveKeyWithValue(oam.LabelDefinitionDeprecated, "true"))
+				g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationDefinitionDeprecatedBy, oam.DeprecatedByCrate(scope.Text("widget-kit"), "1.2.0")))
+			}, reconcileWait, pollInterval).Should(Succeed())
+			_, err := getConfigMap(ctx, testNS, scope.Text("widget-kit-v2-line-config"))
+			Expect(err).ShouldNot(HaveOccurred(), "the line is kept whole, its auxiliary objects too")
+			_, err = getUnstructured(ctx, widgetGVK, testNS, "premium-widget")
+			Expect(err).ShouldNot(HaveOccurred())
+
+			bumpPublishVersion(ctx, testNS, "v2-consumer", "after-1.2.0")
+			waitAppRunning(ctx, testNS, "v2-consumer", reconcileWait)
+		})
+
+		It("1.2.0 collects the v2 line on its next render once nothing uses it", func() {
+			deleteApp(ctx, testNS, "v2-consumer")
+			waitAppGone(ctx, testNS, "v2-consumer", reconcileWait)
+			// The crate component is unchanged, so the addon Application's
+			// workflow is run again by hand for the crate to render again. A
+			// restart, not a publishVersion, which would pin the addon
+			// Application to its spec and so hold back the rollback below.
+			restartWorkflow(ctx, systemNS, addonWidgetPlatform, "true")
 			Eventually(func(g Gomega) {
 				crateState(g, "1.2.0", []string{scope.Text("widget-kit-aux"), scope.Text("widget-kit-v1-aux"), scope.Text("widget-kit-v1-defs")})
 			}, installWait, pollInterval).Should(Succeed())
@@ -872,28 +908,26 @@ var _ = Describe("Addons that import crates", Ordered, func() {
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(info.Data).Should(HaveKeyWithValue("servedLines", "v1"))
 			Expect(info.Data).Should(HaveKeyWithValue("disabledLines", "v1beta1,v2"))
-
-			_, err = getUnstructured(ctx, widgetGVK, testNS, "premium-widget")
-			Expect(err).ShouldNot(HaveOccurred(), "nothing deletes a consumer's already-applied objects")
-
-			By("the v2 consumer cannot be updated, and fails to parse on its next reconcile")
-			expectConsumerOfRemovedDefinition(ctx, "v2-consumer", scope.Text("widget-kit-v2-widget"), "premium-widget", "after-1.2.0")
 		})
 
-		It("rolling back to 1.0.0 brings v2 back and drops the gauge", func() {
+		It("rolling back to 1.0.0 brings v2 back and keeps the gauge its consumer uses, deprecated", func() {
 			setAddonVersion(ctx, widgetPlatformApp, "1.0.0")
 			Eventually(func(g Gomega) { crateState(g, "1.0.0", widgetKitTiers) }, installWait, pollInterval).Should(Succeed())
 			waitAppRunning(ctx, testNS, widgetPlatformApp, installWait)
-			Eventually(func() []string { return crateDefinitionNames(ctx, testNS, scope.Text("widget-kit")) }, reconcileWait, pollInterval).Should(ConsistOf(widgetKitDefinitions))
+			Eventually(func() []string { return crateDefinitionNames(ctx, testNS, scope.Text("widget-kit")) }, reconcileWait, pollInterval).Should(ConsistOf(append([]string{scope.Text("widget-kit-v1-gauge")}, widgetKitDefinitions...)))
+			Eventually(func(g Gomega) {
+				def, err := getComponentDefinition(ctx, testNS, scope.Text("widget-kit-v1-gauge"))
+				g.Expect(err).ShouldNot(HaveOccurred())
+				g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationDefinitionDeprecatedBy, oam.DeprecatedByCrate(scope.Text("widget-kit"), "1.0.0")), "1.0.0 has no gauge, so the installed one is kept")
+			}, reconcileWait, pollInterval).Should(Succeed())
+			v2, err := getComponentDefinition(ctx, testNS, scope.Text("widget-kit-v2-widget"))
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(v2.Labels).ShouldNot(HaveKey(oam.LabelDefinitionDeprecated))
 
-			bumpPublishVersion(ctx, testNS, "v2-consumer", "after-rollback")
-			waitAppRunning(ctx, testNS, "v2-consumer", reconcileWait)
-
-			// widget-kit-v1-gauge only exists from 1.1.0, so the gauge consumer
-			// is now in the position the v2 consumer was in on 1.2.0.
-			expectConsumerOfRemovedDefinition(ctx, "gauge-consumer", scope.Text("widget-kit-v1-gauge"), "", "after-rollback")
-			_, err := getConfigMap(ctx, testNS, "fuel-gauge")
-			Expect(err).ShouldNot(HaveOccurred(), "nothing deletes a consumer's already-applied objects")
+			bumpPublishVersion(ctx, testNS, "gauge-consumer", "after-rollback")
+			waitAppRunning(ctx, testNS, "gauge-consumer", reconcileWait)
+			_, err = getConfigMap(ctx, testNS, "fuel-gauge")
+			Expect(err).ShouldNot(HaveOccurred())
 		})
 	})
 })
@@ -1048,7 +1082,7 @@ var _ = Describe("Addons that import crates", func() {
 			setAddonVersion(ctx, scope.Text("kit-suite"), "2.0.0")
 			waitAppGone(ctx, systemNS, crateGadgetKit, installWait)
 			waitAppRunning(ctx, testNS, scope.Text("kit-suite"), installWait)
-			Expect(componentNames(mustGetApp(ctx, systemNS, scope.Text("addon-kit-suite")))).Should(Equal([]string{scope.Text("kit-suite-resources"), scope.Text("widget-kit")}))
+			Expect(componentNames(mustGetApp(ctx, systemNS, scope.Text("addon-kit-suite")))).Should(Equal([]string{scope.Text("kit-suite-resources"), crateWidgetKit}))
 			waitGone(ctx, crd(gadgetsCRD), shortWait)
 			Expect(isNotFound(ctx, componentDefinitionObj(testNS, scope.Text("gadget-kit-v1-gadget")))).Should(BeTrue())
 			Expect(isNotFound(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: scope.Text("gadget-kit-editor")}})).Should(BeTrue())
@@ -1061,7 +1095,7 @@ var _ = Describe("Addons that import crates", func() {
 		It("leaves the consumer broken: its Gadget is gone with the kind and a new render finds no definition", func() {
 			// Deleting the CRD deleted every Gadget, so unlike scenario 07 the
 			// consumer's applied object of the removed crate is gone too.
-			expectConsumerOfRemovedDefinition(ctx, "suite-consumer", scope.Text("gadget-kit-v1-gadget"), "", "after-removal")
+			expectConsumerOfRemovedDefinition(ctx, "suite-consumer", scope.Text("gadget-kit/v1/gadget"), "", "after-removal")
 			Expect(isNotFound(ctx, crd(gadgetsCRD))).Should(BeTrue(), "the Gadget kind no longer exists")
 			_, err := getUnstructured(ctx, widgetGVK, testNS, "keep-widget")
 			Expect(err).ShouldNot(HaveOccurred(), "the other crate's object is untouched")
@@ -1258,7 +1292,7 @@ var _ = Describe("Addons that import crates", func() {
 
 			// The Widget went with its CRD, so only the refusal and the parse
 			// failure are left to check.
-			expectConsumerOfRemovedDefinition(ctx, "widget-consumer", scope.Text("widget-kit-v1-widget"), "", "after-uninstall")
+			expectConsumerOfRemovedDefinition(ctx, "widget-consumer", scope.Text("widget-kit/v1/widget"), "", "after-uninstall")
 			_, err = getConfigMap(ctx, testNS, "blue-widget-card")
 			Expect(err).ShouldNot(HaveOccurred(), "the built-in object is still there while the consumer fails to parse")
 		})
@@ -1405,9 +1439,9 @@ var _ = Describe("Addons that import crates", func() {
 
 		It("loads the addon but fails the generated crate component when the import cannot be fetched", func() {
 			cases := []struct{ version, component, fragment string }{
-				{"1.0.2", scope.Text("ghost-kit"), scope.Text("ghost-kit")},
-				{"1.0.3", scope.Text("widget-kit"), "9.9.9"},
-				{"1.0.4", scope.Text("widget-kit"), "~1.0.0"},
+				{"1.0.2", scope.Text("crate-ghost-kit"), scope.Text("ghost-kit")},
+				{"1.0.3", crateWidgetKit, "9.9.9"},
+				{"1.0.4", crateWidgetKit, "^2.0.0"},
 			}
 			Expect(k8sClient.Create(ctx, addonApplication(appName, scope.Text("broken-imports"), cases[0].version, nil))).Should(Succeed())
 			for i, tc := range cases {
@@ -1460,9 +1494,10 @@ var _ = Describe("Addons that import crates", func() {
 
 		It("fails the type: addon component itself when _imports.cue cannot be parsed, installing nothing", func() {
 			cases := []struct{ version, fragment string }{
-				{"1.0.5", `must declare exactly one sources[] entry (found 2)`},
+				{"1.0.5", `write registry and version on the import itself (sources holds 2 entries)`},
 				{"1.0.6", `import missing required field "crate"`},
 				{"1.0.7", `reference "parameter" not found`},
+				{"1.0.8", `names an address`},
 			}
 			for _, tc := range cases {
 				By("broken-imports " + tc.version)
@@ -1605,7 +1640,7 @@ var _ = Describe("Addons that import crates", func() {
 	})
 
 	// --- Scenario 16 ---
-	Context("vela addon enable installs the same addon without its crates (scenario 16)", Ordered, Label("addon-crate-scenario-16"), func() {
+	Context("vela addon enable installs the same addon with its crates (scenario 16)", Ordered, Label("addon-crate-scenario-16"), func() {
 		scope := scenarioScopes["16"]
 		var widgetPlatformApp string
 		var addonWidgetPlatform string
@@ -1635,14 +1670,21 @@ var _ = Describe("Addons that import crates", func() {
 			uninstall(widgetPlatformApp, addonWidgetPlatform, crateWidgetKit)
 		})
 
-		It("the legacy installer ignores _imports.cue", func() {
+		It("the CLI installs the imported crate as a type: crate component", func() {
 			runVelaSucceed("addon", "enable", addonRegistryName+scope.Text("/widget-platform"), "--version", "1.0.0", "-y")
 			app := mustGetApp(ctx, systemNS, addonWidgetPlatform)
-			Expect(componentNames(app)).Should(ConsistOf("platform-info", scope.Text("widget-platform-resources"), "team-config"))
+			Expect(componentNames(app)).Should(ContainElements("platform-info", scope.Text("widget-platform-resources"), "team-config", crateWidgetKit))
 			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAddonName, scope.Text("widget-platform")))
 			Expect(app.Labels).ShouldNot(HaveKey(oam.LabelAppName), "a CLI install has no owning Application")
-			Expect(isNotFound(ctx, &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: crateWidgetKit, Namespace: systemNS}})).Should(BeTrue())
-			Expect(crateDefinitionNames(ctx, systemNS, scope.Text("widget-kit"))).Should(BeEmpty())
+			for _, c := range app.Spec.Components {
+				if c.Name == crateWidgetKit {
+					Expect(c.Type).Should(Equal("crate"))
+					Expect(c.DependsOn).Should(ContainElement(scope.Text("widget-platform-resources")))
+				}
+			}
+			waitAppRunning(ctx, systemNS, addonWidgetPlatform, reconcileWait)
+			waitAppRunning(ctx, systemNS, crateWidgetKit, reconcileWait)
+			Expect(crateDefinitionNames(ctx, systemNS, scope.Text("widget-kit"))).ShouldNot(BeEmpty())
 			_, err := getTraitDefinition(ctx, systemNS, scope.Text("platform-owner"))
 			Expect(err).ShouldNot(HaveOccurred(), "the CLI applies the addon's own definitions")
 			Expect(strings.ToLower(runVelaSucceed("addon", "status", scope.Text("widget-platform")))).Should(ContainSubstring("enabled"))
@@ -1659,7 +1701,7 @@ var _ = Describe("Addons that import crates", func() {
 			waitAppRunning(ctx, testNS, widgetPlatformApp, retryWait)
 			waitAppRunning(ctx, systemNS, crateWidgetKit, shortWait)
 			app := mustGetApp(ctx, systemNS, addonWidgetPlatform)
-			Expect(componentNames(app)).Should(ContainElements(scope.Text("widget-kit"), "addon-definitions", "addon-auxiliaries"))
+			Expect(componentNames(app)).Should(ContainElements(crateWidgetKit, "addon-definitions", "addon-auxiliaries"))
 			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAppName, widgetPlatformApp))
 		})
 	})

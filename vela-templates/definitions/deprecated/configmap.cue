@@ -2,7 +2,8 @@ configmap: {
 	type: "trait"
 	annotations: {}
 	labels: {
-		"deprecated": "true"
+		"definition.oam.dev/deprecated":              "true"
+		"definition.oam.dev/permit-deprecated-usage": "true"
 	}
 	description: "Create/Attach configmaps on K8s pod for your workload which follows the pod spec in path 'spec.template'. This definition is DEPRECATED, please specify configmap in 'storage' instead."
 	attributes: {

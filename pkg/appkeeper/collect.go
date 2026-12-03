@@ -28,6 +28,7 @@ import (
 	"github.com/pkg/errors"
 	appsv1 "k8s.io/api/apps/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ktypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
@@ -186,7 +187,8 @@ func (c *appCollector) cleanUpComponentRevision(ctx context.Context, s resourcek
 		r.GetObjectKind().SetGroupVersionKind(resource.GroupVersionKind())
 		_ctx := pkgmulticluster.WithCluster(ctx, resource.Cluster)
 		err := c.cli.Get(_ctx, ktypes.NamespacedName{Name: compName, Namespace: ns}, r)
-		notFound := kerrors.IsNotFound(err)
+		// A kind no longer served (its CRD deleted) has no objects left either.
+		notFound := kerrors.IsNotFound(err) || apimeta.IsNoMatchError(err)
 		if err != nil && !notFound {
 			return errors.WithMessagef(err, "get applied resource index=%d", i)
 		}

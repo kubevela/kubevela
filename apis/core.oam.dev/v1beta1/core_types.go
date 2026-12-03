@@ -265,7 +265,10 @@ type TraitDefinitionStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:storageversion
 // +kubebuilder:printcolumn:name="APPLIES-TO",type=string,JSONPath=".spec.appliesToWorkloads"
+// +kubebuilder:printcolumn:name="CRATE",type=string,JSONPath=".spec.crate"
+// +kubebuilder:printcolumn:name="LINE",type=string,JSONPath=".spec.apiVersion"
 // +kubebuilder:printcolumn:name="DESCRIPTION",type=string,JSONPath=".metadata.annotations.definition\\.oam\\.dev/description"
+// +kubebuilder:printcolumn:name="AGE",type=date,JSONPath=".metadata.creationTimestamp"
 // +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 type TraitDefinition struct {
@@ -289,6 +292,10 @@ func (td *TraitDefinition) GetCondition(conditionType condition.ConditionType) c
 // GetCrate returns the crate this definition was published in, or "" for a
 // legacy, non-crate definition.
 func (td *TraitDefinition) GetCrate() string { return td.Spec.Crate }
+
+// GetCrateAPIVersion returns the API line this definition belongs to, or ""
+// for a legacy, non-crate definition.
+func (td *TraitDefinition) GetCrateAPIVersion() string { return td.Spec.APIVersion }
 
 // +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

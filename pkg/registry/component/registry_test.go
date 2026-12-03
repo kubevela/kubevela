@@ -493,7 +493,7 @@ func TestGetRegistries(t *testing.T) {
 
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			ds := registryImpl{client: tc.client, cmName: registryConfigMapName}
+			ds := registryImpl{client: tc.client, cmName: registryConfigMapName, list: AddonRegistries}
 			registries, _, err := ds.getRegistries(ctx)
 			if tc.expectErr {
 				assert.Error(t, err)
@@ -651,13 +651,13 @@ func TestCreateOrUpdateTokenSecret(t *testing.T) {
 	}
 }
 
-func TestRegistryDataStoreForCustomConfigMap(t *testing.T) {
+func TestCrateRegistryDataStoreWritesTheCrateList(t *testing.T) {
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	assert.NoError(t, v1.AddToScheme(scheme))
 	cli := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-	ds := NewRegistryDataStoreFor(cli, "vela-crate-registry", "crate-registry-")
+	ds := NewCrateRegistryDataStore(cli)
 	assert.NoError(t, ds.AddRegistry(ctx, Registry{
 		Name: "catalog",
 		Git: &GitAddonSource{

@@ -183,7 +183,29 @@ func TestValidateDefinitionPermissions(t *testing.T) {
 			},
 			expectedErrorCount:  1,
 			expectedErrorFields: []string{"spec.components[0].type"},
-			expectedErrorMsgs:   []string{"use {crate}/{apiVersion}/{name} (Form 3)"},
+			expectedErrorMsgs:   []string{"write <crate>/<line>/<name>"},
+		},
+		{
+			name: "form1 crate-backed source type is rejected with guidance",
+			app: &v1beta1.Application{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-app", Namespace: "test-ns"},
+				Spec: v1beta1.ApplicationSpec{
+					Sources: []v1beta1.ApplicationSource{{Name: "lookup", Type: "lookup"}},
+				},
+			},
+			userInfo: authenticationv1.UserInfo{Username: "test-user", Groups: []string{"test-group"}},
+			allowedDefinitions: map[string]bool{
+				"sourcedefinitions/vela-system/lookup": true,
+			},
+			existingDefinitions: map[string]bool{
+				"vela-system/lookup": true,
+			},
+			crateBackedDefs: map[string]string{
+				"vela-system/lookup": "kit",
+			},
+			expectedErrorCount:  1,
+			expectedErrorFields: []string{"spec.sources[0].type"},
+			expectedErrorMsgs:   []string{"write <crate>/<line>/<name>"},
 		},
 		{
 			name: "user lacks ComponentDefinition permission",
@@ -1132,7 +1154,7 @@ func (m *mockSARClient) Get(ctx context.Context, key client.ObjectKey, obj clien
 		resource = "policydefinitions"
 	case *v1beta1.WorkflowStepDefinition:
 		resource = "workflowstepdefinitions"
-	case *unstructured.Unstructured:
+	case *v1beta1.SourceDefinition, *unstructured.Unstructured:
 		resource = "sourcedefinitions"
 	default:
 		return m.Client.Get(ctx, key, obj, opts...)
@@ -1161,6 +1183,8 @@ func setCrateField(obj client.Object, crate string) {
 	case *v1beta1.PolicyDefinition:
 		d.Spec.Crate = crate
 	case *v1beta1.WorkflowStepDefinition:
+		d.Spec.Crate = crate
+	case *v1beta1.SourceDefinition:
 		d.Spec.Crate = crate
 	}
 }

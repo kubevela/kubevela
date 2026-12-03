@@ -79,6 +79,40 @@ const (
 	// LabelAddonName indicates the name of the corresponding Addon
 	LabelAddonName = "addons.oam.dev/name"
 
+	// LabelAddonPending marks a definition an addon added that its workflow
+	// has not yet succeeded for. Its value is the addon Application, in
+	// vela-system, which alone may use the definition until the label is
+	// cleared.
+	LabelAddonPending = "addons.oam.dev/pending"
+
+	// AnnotationAddonPendingReason says why a definition an addon installed
+	// cannot render yet after the addon's workflow succeeded, such as a
+	// workload kind the cluster does not serve.
+	AnnotationAddonPendingReason = "addons.oam.dev/pending-reason"
+
+	// AnnotationDefinitionDeprecatedBy names what stopped shipping or
+	// selecting a definition Applications still used: addon:<addon>@<version>
+	// or crate:<crate>@<version>. An addon's definition keeps it, labelled
+	// deprecated, until removed by hand; a crate's goes once no Application
+	// uses it. Shipping or selecting the definition again clears it.
+	AnnotationDefinitionDeprecatedBy = "definition.oam.dev/deprecated-by"
+	// AnnotationAddonPlan records, on an addon's Application, the plan it was
+	// last enabled or upgraded with.
+	AnnotationAddonPlan = "addons.oam.dev/plan"
+	// AnnotationAddonRenderedWith records, on an addon's Application, the
+	// cluster facts its templates last rendered with.
+	AnnotationAddonRenderedWith = "addons.oam.dev/rendered-with"
+	// AnnotationAddonPreviousVersion records, on an addon's Application, the
+	// version its most recent version change came from.
+	AnnotationAddonPreviousVersion = "addons.oam.dev/previous-version"
+	// AnnotationAddonInstalledVersion records, on an addon's Application, the
+	// version its upgrade rules compared when its workflow last succeeded.
+	AnnotationAddonInstalledVersion = "addons.oam.dev/installed-version"
+
+	// AnnotationAllowDeprecated lists, comma separated, the deprecated
+	// definitions an Application may start using.
+	AnnotationAllowDeprecated = "app.oam.dev/allow-deprecated"
+
 	// LabelAddonAuxiliaryName indicates the name of the auxiliary resource in addon app template
 	LabelAddonAuxiliaryName = "addons.oam.dev/auxiliary-name"
 

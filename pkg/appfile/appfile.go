@@ -108,7 +108,18 @@ type Component struct {
 
 // EvalContext eval workload template and set the result to context
 func (comp *Component) EvalContext(ctx process.Context) error {
-	return comp.engine.Complete(ctx, comp.FullTemplate.TemplateStr, comp.Params)
+	return replacedTypeError(comp.Reference, comp.FullTemplate, comp.engine.Complete(ctx, comp.FullTemplate.TemplateStr, comp.Params))
+}
+
+// traitOfType is the component's trait whose objects carry this trait type,
+// nil when none does.
+func (comp *Component) traitOfType(traitType string) *Trait {
+	for _, tr := range comp.Traits {
+		if tr.Name == traitType || (tr.TypeLabel != "" && tr.TypeLabel == traitType) {
+			return tr
+		}
+	}
+	return nil
 }
 
 // GetTemplateContext get workload template context, it will be used to eval status and health
@@ -166,7 +177,7 @@ func (trait *Trait) GetTypeLabel() string {
 
 // EvalContext eval trait template and set result to context
 func (trait *Trait) EvalContext(ctx process.Context) error {
-	return trait.engine.Complete(ctx, trait.Template, trait.Params)
+	return replacedTypeError(trait.Reference, trait.FullTemplate, trait.engine.Complete(ctx, trait.Template, trait.Params))
 }
 
 // GetTemplateContext get trait template context, it will be used to eval status and health
@@ -350,7 +361,7 @@ func (af *Appfile) isApplicationScopedPolicy(ctx context.Context, cli client.Cli
 
 	// Try to get from AppRevision first
 	if af.AppRevision != nil && af.AppRevision.Spec.PolicyDefinitions != nil {
-		if def, ok := af.AppRevision.Spec.PolicyDefinitions[policy.Type]; ok {
+		if def, ok := revisionPolicyDefinition(af.AppRevision, policy.Type); ok {
 			policyDef = &def
 		}
 	}
@@ -358,7 +369,7 @@ func (af *Appfile) isApplicationScopedPolicy(ctx context.Context, cli client.Cli
 	// If not in AppRevision, look it up from cluster
 	if policyDef == nil && cli != nil {
 		def := &v1beta1.PolicyDefinition{}
-		err := util.GetCapabilityDefinition(ctx, cli, def, policy.Type, af.app.Annotations)
+		err := GetTypeDefinition(ctx, cli, def, policy.Type, types.TypePolicy, af.app.Annotations)
 		if err != nil {
 			return false
 		}
@@ -617,11 +628,21 @@ func (af *Appfile) filterAndSetAnnotations(obj *unstructured.Unstructured) {
 	// Read before the merge below, because the Application's value would otherwise
 	// overwrite the component's own.
 	own := ann[oam.AnnotationLastAppliedConfig]
+	// A rendered Application, such as an addon's crate Application, runs its
+	// own workflow: the installing Application's publishVersion would pin it
+	// to its own spec, so it keeps the one it set.
+	ownPublishVersion, keepPublishVersion := "", false
+	if gvk := obj.GroupVersionKind(); gvk.Group == "core.oam.dev" && gvk.Kind == "Application" {
+		ownPublishVersion, keepPublishVersion = ann[oam.AnnotationPublishVersion]
+	}
 
 	// pass application's all annotations
 	maps.Copy(ann, af.AppAnnotations)
 	for _, k := range FilteredAnnotationKeys(af.AppAnnotations) {
 		delete(ann, k)
+	}
+	if keepPublishVersion {
+		ann[oam.AnnotationPublishVersion] = ownPublishVersion
 	}
 
 	switch {
@@ -881,7 +902,7 @@ func evalWorkloadWithContext(pCtx process.Context, comp *Component, ns, appName 
 	compManifest := &types.ComponentManifest{}
 	workload, err := makeWorkloadWithContext(pCtx, comp, ns, appName)
 	if err != nil {
-		return nil, err
+		return nil, replacedTypeError(comp.Reference, comp.FullTemplate, err)
 	}
 	compManifest.ComponentOutput = workload
 
@@ -891,7 +912,11 @@ func evalWorkloadWithContext(pCtx process.Context, comp *Component, ns, appName 
 	for i, assist := range assists {
 		tr, err := assist.Ins.Unstructured()
 		if err != nil {
-			return nil, errors.Wrapf(err, "evaluate trait=%s template for component=%s app=%s", assist.Name, comp.Name, appName)
+			err = errors.Wrapf(err, "evaluate trait=%s template for component=%s app=%s", assist.Name, comp.Name, appName)
+			if trait := comp.traitOfType(assist.Type); trait != nil {
+				err = replacedTypeError(trait.Reference, trait.FullTemplate, err)
+			}
+			return nil, err
 		}
 		labels := util.MergeMapOverrideWithDst(commonLabels, map[string]string{oam.TraitTypeLabel: assist.Type})
 		if assist.Name != "" {

@@ -44,6 +44,7 @@ import (
 	velatypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/resourcehealth"
 	"github.com/oam-dev/kubevela/pkg/utils/types"
 
 	helmreleaseapi "github.com/fluxcd/helm-controller/api/v2beta1"
@@ -632,7 +633,9 @@ var checkServiceStatus = func(obj unstructured.Unstructured) (*types.HealthStatu
 	return &health, nil
 }
 
-// CheckResourceStatus return object status data
+// CheckResourceStatus is an object's health: by the tree's own rules for Pod,
+// Service, PersistentVolumeClaim, ReplicaSet, HelmRelease and HelmRepository,
+// and by kstatus for every other kind.
 func CheckResourceStatus(obj unstructured.Unstructured) (*types.HealthStatus, error) {
 	group := obj.GroupVersionKind().Group
 	kind := obj.GroupVersionKind().Kind
@@ -670,7 +673,7 @@ func CheckResourceStatus(obj unstructured.Unstructured) (*types.HealthStatus, er
 	if checkFunc != nil {
 		return checkFunc(obj)
 	}
-	return &types.HealthStatus{Status: types.HealthStatusHealthy}, nil
+	return resourcehealth.KStatus(&obj), nil
 }
 
 type additionalInfoFunc func(obj unstructured.Unstructured) (map[string]interface{}, error)

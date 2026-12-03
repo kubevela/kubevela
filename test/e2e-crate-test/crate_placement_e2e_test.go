@@ -211,10 +211,11 @@ spec:
 		})
 		Expect(out).To(ContainSubstring(registryName))
 
-		// vela crate deploy cannot pass placement. Both classes are asked for
+		// The property is written placement, as 1.12.0-alpha.3 stored it,
+		// which is still read as runtimeClusters. Both classes are asked for
 		// the local cluster, so the two deploy steps can succeed without a
 		// second cluster. Which component holds each object is the split.
-		By("Installing the crate with placement.clusters set to the local cluster")
+		By("Installing the crate with the alpha.3 placement.clusters set to the local cluster")
 		props, err := json.Marshal(map[string]any{
 			"crate":    placementCrateName,
 			"registry": registryName,
@@ -259,30 +260,32 @@ spec:
 		}, 5*time.Minute, 2*time.Second).Should(Succeed())
 
 		Expect(owned.Labels[veltypes.LabelDefinitionCrate]).To(Equal(placementCrateName))
-		Expect(owned.Annotations[veltypes.AnnoDefinitionCrateVersion]).To(Equal(placementCrateVersion))
+		Expect(owned.Annotations[veltypes.AnnoCrateVersion]).To(Equal(placementCrateVersion))
 
 		By("Asserting the two topology policies both select the local cluster")
 		Expect(placementPolicy(owned, "crate-hub").Clusters).To(Equal([]string{pkgmulticluster.Local}))
 		Expect(placementPolicy(owned, "crate-runtime").Clusters).To(Equal([]string{pkgmulticluster.Local}))
-		Expect(placementPolicy(owned, "crate-hub-override").Selector).To(ConsistOf(
-			placementTierHub,
-			placementTierV1Hub,
-			placementTierV1Defs,
-			placementTierV2Hub,
-			placementTierV2Defs,
-		))
-		Expect(placementPolicy(owned, "crate-runtime-override").Selector).To(ConsistOf(
-			placementTierRuntime,
-			placementTierV1Runtime,
-		))
 
-		By("Asserting both deploy steps are on the owned Application")
+		By("Asserting each tier has its own deploy step, definitions last")
 		Expect(owned.Spec.Workflow).NotTo(BeNil())
-		var steps []string
-		for _, step := range owned.Spec.Workflow.Steps {
-			steps = append(steps, step.Name)
+		Expect(owned.Spec.Workflow.Mode).NotTo(BeNil())
+		Expect(string(owned.Spec.Workflow.Mode.Steps)).To(Equal("DAG"))
+		crateTiers := []string{"deploy-crate-hub", "deploy-crate-runtime"}
+		Expect(crateSteps(owned)).To(Equal(map[string]crateStep{
+			"deploy-crate-hub":     {Topology: "crate-hub", Tiers: []string{placementTierHub}},
+			"deploy-crate-runtime": {Topology: "crate-runtime", Tiers: []string{placementTierRuntime}, After: []string{"deploy-crate-hub"}},
+			"deploy-crate-v1-hub":  {Topology: "crate-hub", Tiers: []string{placementTierV1Hub}, After: []string{"deploy-crate-hub"}},
+			"deploy-crate-v1-runtime": {Topology: "crate-runtime", Tiers: []string{placementTierV1Runtime},
+				After: append(crateTiers, "deploy-crate-v1-hub")},
+			"deploy-crate-v1-definitions": {Topology: "crate-hub", Tiers: []string{placementTierV1Defs},
+				After: append(crateTiers, "deploy-crate-v1-hub", "deploy-crate-v1-runtime")},
+			"deploy-crate-v2-hub": {Topology: "crate-hub", Tiers: []string{placementTierV2Hub}, After: []string{"deploy-crate-hub"}},
+			"deploy-crate-v2-definitions": {Topology: "crate-hub", Tiers: []string{placementTierV2Defs},
+				After: append(crateTiers, "deploy-crate-v2-hub")},
+		}))
+		for _, c := range owned.Spec.Components {
+			Expect(c.DependsOn).To(BeEmpty(), "tier %s: the steps order the tiers", c.Name)
 		}
-		Expect(steps).To(ConsistOf("deploy-crate-hub", "deploy-crate-runtime"))
 
 		By("Asserting each object landed in the tier its placement selects")
 		Expect(componentHolding(&owned, placementCMDefaults)).To(Equal(placementTierRuntime))
@@ -351,6 +354,28 @@ func expectPlacementConfigMapAbsent(ctx context.Context, namespace, name string)
 type placementPolicyView struct {
 	Clusters []string `json:"clusters"`
 	Selector []string `json:"selector"`
+}
+
+// crateStep is one deploy step of a crate's owned Application: the topology
+// it binds, the tiers its override selects and the steps it waits for.
+type crateStep struct {
+	Topology string
+	Tiers    []string
+	After    []string
+}
+
+func crateSteps(app v1beta1.Application) map[string]crateStep {
+	Expect(app.Spec.Workflow).NotTo(BeNil(), "Application %s has no workflow", app.Name)
+	out := map[string]crateStep{}
+	for _, step := range app.Spec.Workflow.Steps {
+		var props struct {
+			Policies []string `json:"policies"`
+		}
+		Expect(json.Unmarshal(rawExtensionBytes(step.Properties), &props)).To(Succeed(), "step %s", step.Name)
+		Expect(props.Policies).To(HaveLen(2), "step %s binds one topology and one override", step.Name)
+		out[step.Name] = crateStep{Topology: props.Policies[0], Tiers: placementPolicy(app, props.Policies[1]).Selector, After: step.DependsOn}
+	}
+	return out
 }
 
 func placementPolicy(app v1beta1.Application, name string) placementPolicyView {

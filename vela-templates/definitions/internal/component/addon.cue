@@ -95,6 +95,9 @@ template: {
 			if parameter.placement != _|_ {
 				placement: parameter.placement
 			}
+			if parameter.acknowledge != _|_ {
+				acknowledge: parameter.acknowledge
+			}
 		}
 	}
 
@@ -123,5 +126,7 @@ template: {
 			// +usage=If true, the install succeeds when `clusterLabelSelector` matches no cluster.
 			allowEmpty?: bool
 		}
+		// +usage=Breaking upgrade boundaries, named in the addon's upgrade rules, that this upgrade may cross.
+		acknowledge?: [...string]
 	}
 }

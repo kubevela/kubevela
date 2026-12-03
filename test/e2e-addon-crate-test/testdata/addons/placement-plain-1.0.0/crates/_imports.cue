@@ -1,7 +1,5 @@
 imports: [{
-	crate: "widget-kit"
-	sources: [{
-		registry: "e2e-crates"
-		version:  "1.0.0"
-	}]
+	crate:    "widget-kit"
+	registry: "e2e-crates"
+	version:  "1.0.0"
 }]

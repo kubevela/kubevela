@@ -2,7 +2,8 @@ ingress: {
 	type: "trait"
 	annotations: {}
 	labels: {
-		"deprecated": "true"
+		"definition.oam.dev/deprecated":              "true"
+		"definition.oam.dev/permit-deprecated-usage": "true"
 	}
 	description: "Enable public web traffic for the component."
 	attributes: {

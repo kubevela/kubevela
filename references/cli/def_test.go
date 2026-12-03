@@ -32,6 +32,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -41,7 +42,9 @@ import (
 
 	common3 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	pkgdef "github.com/oam-dev/kubevela/pkg/definition"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
 	common2 "github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/pkg/utils/util"
@@ -625,6 +628,29 @@ func TestNewDefinitionDelCommand(t *testing.T) {
 	}
 }
 
+// With -y the deletion needs no answer, so it works without a terminal.
+func TestDefinitionDelAssumesYes(t *testing.T) {
+	c := initArgs()
+	cmd := NewDefinitionDelCommand(c)
+	initCommand(cmd)
+	traitName := createTrait(c, t)
+	assumeYes = true
+	t.Cleanup(func() { assumeYes = false })
+	cmd.SetIn(strings.NewReader(""))
+	cmd.SetArgs([]string{traitName, "-n", VelaTestNamespace})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("del with -y: %v", err)
+	}
+	cli, err := c.GetClient()
+	if err != nil {
+		t.Fatalf("failed to get client: %v", err)
+	}
+	err = cli.Get(context.Background(), types.NamespacedName{Namespace: VelaTestNamespace, Name: traitName}, &v1beta1.TraitDefinition{})
+	if !errors.IsNotFound(err) {
+		t.Fatalf("definition %s should be deleted, err: %v", traitName, err)
+	}
+}
+
 func TestNewDefinitionVetCommand(t *testing.T) {
 	c := initArgs()
 	cmd := NewDefinitionValidateCommand(c)
@@ -715,4 +741,111 @@ func TestNewDefinitionGenDocCommand(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, string(expected), got.String())
+}
+
+// A definition an addon has yet to finish enabling is listed as pending,
+// with the addon it waits on or the reason it is still pending.
+func TestDefinitionListShowsPending(t *testing.T) {
+	c := initArgs()
+	cli, err := c.GetClient()
+	require.NoError(t, err)
+	for name, ann := range map[string]map[string]string{
+		"gateway-route": nil,
+		"xqueue":        {oam.AnnotationAddonPendingReason: "workload kind XQueue.example.io/v1 is not served"},
+	} {
+		require.NoError(t, cli.Create(context.Background(), &v1beta1.TraitDefinition{ObjectMeta: v1.ObjectMeta{
+			Name: name, Namespace: VelaTestNamespace, Annotations: ann,
+			Labels: map[string]string{oam.LabelAddonPending: "addon-envoy-gateway"},
+		}}))
+	}
+	require.NoError(t, cli.Create(context.Background(), &v1beta1.TraitDefinition{ObjectMeta: v1.ObjectMeta{Name: "scaler", Namespace: VelaTestNamespace}}))
+	require.NoError(t, cli.Create(context.Background(), &v1beta1.ComponentDefinition{ObjectMeta: v1.ObjectMeta{
+		Name: "xbucket", Namespace: VelaTestNamespace,
+		Annotations: map[string]string{oam.AnnotationAddonPendingReason: "workload kind XBucket.example.io/v1 is not served"},
+	}}))
+
+	cmd := NewDefinitionListCommand(c)
+	initCommand(cmd)
+	out := &bytes.Buffer{}
+	cmd.SetOut(out)
+	cmd.SetArgs([]string{"-n", VelaTestNamespace})
+	require.NoError(t, cmd.Execute())
+	require.Contains(t, out.String(), "PENDING")
+	require.Regexp(t, `gateway-route\s+TraitDefinition\s+\S+\s+envoy-gateway\s+waiting on addon envoy-gateway`, out.String())
+	require.Regexp(t, `xqueue\s+.*workload kind XQueue.example.io/v1 is not served`, out.String())
+	require.Regexp(t, `xbucket\s+ComponentDefinition.*workload kind XBucket.example.io/v1 is not served`, out.String(),
+		"one an addon's workflow applied is never pending, but says why it cannot render yet")
+	require.Regexp(t, `scaler\s+TraitDefinition\s+\S+\s*\n`, out.String())
+}
+
+func TestDefinitionListShowsLifecycle(t *testing.T) {
+	c := initArgs()
+	cli, err := c.GetClient()
+	require.NoError(t, err)
+	for _, d := range []*v1beta1.ComponentDefinition{
+		{ObjectMeta: v1.ObjectMeta{Name: "xbucket-v1", Namespace: VelaTestNamespace,
+			Annotations: map[string]string{oam.AnnotationDefinitionDeprecatedBy: "addon:crossplane@2.0.0"}}},
+		{ObjectMeta: v1.ObjectMeta{Name: "old-raw", Namespace: VelaTestNamespace,
+			Labels: map[string]string{oam.LabelDefinitionDeprecatedCustom: "true", oam.LabelDefinitionPermitDeprecatedUsage: "true"}}},
+		{ObjectMeta: v1.ObjectMeta{Name: "old-pvc", Namespace: VelaTestNamespace,
+			Labels: map[string]string{oam.LabelDefinitionDeprecated: "true"}}},
+		{ObjectMeta: v1.ObjectMeta{Name: "old-db", Namespace: VelaTestNamespace,
+			Labels: map[string]string{oam.LabelDefinitionRetired: "true"}}},
+	} {
+		require.NoError(t, cli.Create(context.Background(), d))
+	}
+	cmd := NewDefinitionListCommand(c)
+	initCommand(cmd)
+	out := &bytes.Buffer{}
+	cmd.SetOut(out)
+	cmd.SetArgs([]string{"-n", VelaTestNamespace})
+	require.NoError(t, cmd.Execute())
+	require.Contains(t, out.String(), "LIFECYCLE")
+	require.Regexp(t, `xbucket-v1\s+ComponentDefinition\s+\S+\s+deprecated: left out by addon crossplane@2.0.0`, out.String())
+	require.Regexp(t, `old-raw\s+ComponentDefinition\s+\S+\s+deprecated, permitted`, out.String())
+	require.Regexp(t, `old-pvc\s+ComponentDefinition\s+\S+\s+deprecated\s`, out.String())
+	require.Regexp(t, `old-db\s+ComponentDefinition\s+\S+\s+retired`, out.String())
+}
+
+func TestDefinitionListShowsReplaces(t *testing.T) {
+	c := initArgs()
+	cli, err := c.GetClient()
+	require.NoError(t, err)
+	ns := "def-list-replaces"
+	require.NoError(t, cli.Create(context.Background(), &corev1.Namespace{ObjectMeta: v1.ObjectMeta{Name: ns}}))
+	labels, value, err := naming.ReplacesStamp([]string{"scaler", "kit/v1/scaler"})
+	require.NoError(t, err)
+	for _, d := range []*v1beta1.TraitDefinition{
+		{ObjectMeta: v1.ObjectMeta{Name: "scaler-next", Namespace: ns, Labels: labels,
+			Annotations: map[string]string{naming.AnnoReplacesKey: value}}},
+		{ObjectMeta: v1.ObjectMeta{Name: "sizer", Namespace: ns}},
+	} {
+		require.NoError(t, cli.Create(context.Background(), d))
+	}
+	cmd := NewDefinitionListCommand(c)
+	initCommand(cmd)
+	out := &bytes.Buffer{}
+	cmd.SetOut(out)
+	cmd.SetArgs([]string{"-n", ns})
+	require.NoError(t, cmd.Execute())
+	require.Contains(t, out.String(), "REPLACES")
+	require.Regexp(t, `scaler-next\s+TraitDefinition\s+\S+\s+kit/v1/scaler, scaler`, out.String())
+}
+
+func TestDefinitionListShowsAReplacesLabelWithoutItsAnnotation(t *testing.T) {
+	c := initArgs()
+	cli, err := c.GetClient()
+	require.NoError(t, err)
+	ns := "def-list-replaces-label"
+	require.NoError(t, cli.Create(context.Background(), &corev1.Namespace{ObjectMeta: v1.ObjectMeta{Name: ns}}))
+	require.NoError(t, cli.Create(context.Background(), &v1beta1.TraitDefinition{ObjectMeta: v1.ObjectMeta{Name: "scaler-next", Namespace: ns,
+		Labels: map[string]string{naming.ReplacesLabel("scaler"): "true"}}}))
+	cmd := NewDefinitionListCommand(c)
+	initCommand(cmd)
+	out := &bytes.Buffer{}
+	cmd.SetOut(out)
+	cmd.SetArgs([]string{"-n", ns})
+	require.NoError(t, cmd.Execute())
+	require.Contains(t, out.String(), "REPLACES")
+	require.Regexp(t, `scaler-next\s+TraitDefinition\s+\S+\s+invalid: `, out.String())
 }

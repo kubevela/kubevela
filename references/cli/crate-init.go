@@ -32,7 +32,9 @@ import (
 )
 
 const (
-	crateInitPathFlag = "path"
+	crateInitPathFlag     = "path"
+	crateInitTypeFlag     = "type"
+	crateInitGoModuleFlag = "go-module"
 
 	// crateNamePlaceholder is substituted with the crate name in every template.
 	crateNamePlaceholder = "__CRATE__"
@@ -41,6 +43,10 @@ const (
 type crateInitOptions struct {
 	name string
 	path string
+	// typ is the crate type, cue or defkit.
+	typ string
+	// goModule is a DefKit crate's Go module path.
+	goModule string
 }
 
 // scaffoldFile is one file written into the crate directory, kept in order so
@@ -65,7 +71,10 @@ func NewCrateInitCommand(_ common.Args, _ cmdutil.IOStreams) *cobra.Command {
 	vela crate init s3
 
   Scaffold under a chosen directory:
-	vela crate init s3 --path ./crates`,
+	vela crate init s3 --path ./crates
+
+  Scaffold a DefKit crate, whose lines are defkit Go packages:
+	vela crate init s3 --type defkit --go-module github.com/myorg/s3-crate`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.name = args[0]
@@ -73,6 +82,8 @@ func NewCrateInitCommand(_ common.Args, _ cmdutil.IOStreams) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&o.path, crateInitPathFlag, ".", "Directory to create the <name>/ crate directory under.")
+	cmd.Flags().StringVar(&o.typ, crateInitTypeFlag, pkgcrate.TypeCUE, "The crate type: cue (definitions as CUE files) or defkit (each line a defkit Go package, compiled to CUE by vela crate publish).")
+	cmd.Flags().StringVar(&o.goModule, crateInitGoModuleFlag, "", "A DefKit crate's Go module path. Empty is example.com/<name>.")
 	return cmd
 }
 
@@ -85,6 +96,15 @@ func (o *crateInitOptions) run(out io.Writer) error {
 	if o.path == "" {
 		o.path = "."
 	}
+	if o.typ == "" {
+		o.typ = pkgcrate.TypeCUE
+	}
+	if o.typ != pkgcrate.TypeCUE && o.typ != pkgcrate.TypeDefKit {
+		return fmt.Errorf("--%s must be %s or %s, not %q", crateInitTypeFlag, pkgcrate.TypeCUE, pkgcrate.TypeDefKit, o.typ)
+	}
+	if o.goModule == "" {
+		o.goModule = "example.com/" + o.name
+	}
 
 	target := filepath.Join(o.path, o.name)
 	nonEmpty, err := dirExistsNonEmpty(target)
@@ -95,7 +115,10 @@ func (o *crateInitOptions) run(out io.Writer) error {
 		return fmt.Errorf("target directory %q already exists and is not empty; choose a different --path or clear the directory", target)
 	}
 
-	files := scaffoldFiles(o.name)
+	files, auxDirs := scaffoldFiles(o.name), crateAuxiliaryDirs()
+	if o.typ == pkgcrate.TypeDefKit {
+		files, auxDirs = defkitScaffoldFiles(o.name, o.goModule), nil
+	}
 	for _, f := range files {
 		full := filepath.Join(target, f.rel)
 		if mkErr := os.MkdirAll(filepath.Dir(full), 0o750); mkErr != nil {
@@ -106,7 +129,6 @@ func (o *crateInitOptions) run(out io.Writer) error {
 		}
 	}
 
-	auxDirs := crateAuxiliaryDirs()
 	for _, d := range auxDirs {
 		if mkErr := os.MkdirAll(filepath.Join(target, d), 0o750); mkErr != nil {
 			return fmt.Errorf("create directory %s: %w", d, mkErr)
@@ -119,7 +141,7 @@ func (o *crateInitOptions) run(out io.Writer) error {
 		return fmt.Errorf("scaffolded crate failed validation (this is a bug in the init templates): %w", err)
 	}
 
-	printGuidance(out, o.name, target, files, auxDirs)
+	printGuidance(out, o.name, target, files, auxDirs, o.typ)
 	return nil
 }
 
@@ -162,7 +184,7 @@ func crateAuxiliaryDirs() []string {
 }
 
 // printGuidance prints the created tree and the next step for the author.
-func printGuidance(out io.Writer, name, target string, files []scaffoldFile, auxDirs []string) {
+func printGuidance(out io.Writer, name, target string, files []scaffoldFile, auxDirs []string, typ string) {
 	fmt.Fprintf(out, "Scaffolded crate %q at %s:\n", name, target)
 	for _, f := range files {
 		fmt.Fprintf(out, "  %s\n", filepath.Join(name, f.rel))
@@ -171,6 +193,12 @@ func printGuidance(out io.Writer, name, target string, files []scaffoldFile, aux
 		fmt.Fprintf(out, "  %s/ (empty, see README.md)\n", filepath.Join(name, d))
 	}
 	fmt.Fprintf(out, "\nNext steps:\n")
+	if typ == pkgcrate.TypeDefKit {
+		fmt.Fprintf(out, "  1. Run go mod tidy in %s, then edit the TODO markers in _crate.cue and v1/%s.go.\n", target, name)
+		fmt.Fprintf(out, "  2. Test it with: vela def test %s (compiles the Go lines on this machine)\n", target)
+		fmt.Fprintf(out, "  3. Publish it (vela crate publish compiles the Go to CUE) and install with: vela crate deploy %s\n", name)
+		return
+	}
 	fmt.Fprintf(out, "  1. Edit the TODO markers in _crate.cue (version, description, owners), and rename v1/definitions/example.cue to your capability.\n")
 	fmt.Fprintf(out, "  2. If your crate needs infrastructure, add it under auxiliary/ and v1/auxiliary/ (see README.md).\n")
 	fmt.Fprintf(out, "  3. Publish it, then install with: vela crate deploy %s\n", name)
@@ -237,14 +265,40 @@ File format:
 - A .cue file is a single plain object at its root.
 - Every file in a scope is installed.
 
+Where it installs:
+
+- An auxiliary object goes where the installer places the crate: every
+  cluster, the hub included, unless they name clusters.
+- A file in auxiliary/hub/ or v1/auxiliary/hub/ stays on the hub only. So
+  does every object when _crate.cue or v1/_version.cue sets placement: "hub".
+- Definitions always stay on the hub.
+
+When a tier is ready:
+
+- The line's definitions install once its auxiliary objects, and the
+  crate's, are ready on every cluster they go to, not just applied.
+  Readiness is kstatus's, the rules kubectl and Flux use.
+- kstatus calls a kind it has no rules for ready as soon as it exists, even
+  before its controller has reported anything. Set kstatus: strict: true in
+  _crate.cue or v1/_version.cue to wait for Ready=True, Established=True
+  or a caught-up observedGeneration instead, or kstatus: enabled: false to
+  install the definitions as soon as the objects are applied.
+- Mark an object that never reports readiness to leave it out, with a
+  comment at the top of its YAML document or CUE file:
+
+    # +kstatus=exclude
+    apiVersion: apiextensions.crossplane.io/v1
+    kind: Composition
+
 ## What goes in v1/definitions/
 
 Each file here is a capability this API line offers to consumers, as a
 KubeVela ComponentDefinition. The definition's name comes from its own
 content, not the filename: the crate installs it as
 __CRATE__-v1-<capability>, where <capability> is the top-level key inside
-the file. Add one file per capability; a line with no files here is not valid,
-every line must offer at least one capability.
+the file. Add one file per capability; a line with no files here is not valid
+unless it names a definition module (below), since every line must offer at
+least one capability.
 
 A ComponentDefinition CUE file needs two things:
 
@@ -257,6 +311,23 @@ The scaffolded example.cue has the smallest shape that satisfies both; fill
 in the output and parameter to match what your capability actually
 provisions.
 
+## A line from a definition module
+
+A line can install a published definition module as its own definitions,
+instead of, or as well as, files under definitions/. Name it in the line's
+_version.cue:
+
+  apiVersion: "v2"
+  source: {
+    name:      "kit-defs" // published with: vela def publish-module ./defs
+    version:   "2.3.0"    // a version, or a range such as "~2.3.0" resolved when the crate installs
+    registry?: "catalog"  // default: the registry the crate is fetched from
+  }
+
+The module is fetched when the crate installs and its definitions install as
+the line's, as __CRATE__-v2-<name>. Two lines can name two versions of one
+module. A name the line's files and its module both define is refused.
+
 ## Next steps
 
 1. Fill in the TODOs in _crate.cue (version, description, owners).
@@ -265,4 +336,51 @@ provisions.
 3. If your crate needs infrastructure, add the objects under auxiliary/
    and v1/auxiliary/ as described above.
 4. Publish it, then install with: vela crate deploy __CRATE__
+`
+
+// defkitScaffoldFiles returns a DefKit crate skeleton: a Go module whose line
+// v1 is a defkit package declaring one component named after the crate.
+func defkitScaffoldFiles(name, goModule string) []scaffoldFile {
+	sub := func(s string) string {
+		return strings.NewReplacer(crateNamePlaceholder, name, "__FUNC__", toCamelCase(name)).Replace(s)
+	}
+	return []scaffoldFile{
+		{rel: "_crate.cue", content: sub(defkitCrateCUETemplate)},
+		{rel: "go.mod", content: generateGoMod(initModuleOptions{goModule: goModule})},
+		{rel: filepath.Join("v1", "_version.cue"), content: versionCUETemplate},
+		{rel: filepath.Join("v1", name+".go"), content: sub(defkitComponentTemplate)},
+	}
+}
+
+const defkitCrateCUETemplate = `crate:       "__CRATE__"
+version:     "0.1.0"                                  // TODO: your crate's semver (major.minor.patch)
+type:        "defkit"                                 // each v<N>/ is a defkit Go package
+description: "TODO: one-line description of __CRATE__"
+owners: ["TODO-your-team"]                            // TODO: the team(s) that own this crate
+`
+
+const defkitComponentTemplate = `// Package v1 is line v1 of the __CRATE__ crate. Each function returning a
+// defkit definition is one definition of the line; the crate installs it as
+// __CRATE__-v1-<name>.
+package v1
+
+import (
+	"github.com/oam-dev/kubevela/pkg/definition/defkit"
+)
+
+// __FUNC__ is the __CRATE__ component.
+func __FUNC__() *defkit.ComponentDefinition {
+	image := defkit.String("image").Description("TODO: the container image")
+	return defkit.NewComponent("__CRATE__").
+		Description("TODO: describe the __CRATE__ component").
+		Workload("apps/v1", "Deployment").
+		Params(image).
+		Template(func(tpl *defkit.Template) {
+			tpl.Output(defkit.NewResource("apps/v1", "Deployment").
+				Set("spec.selector.matchLabels.app", defkit.VelaCtx().Name()).
+				Set("spec.template.metadata.labels.app", defkit.VelaCtx().Name()).
+				Set("spec.template.spec.containers[0].name", defkit.VelaCtx().Name()).
+				Set("spec.template.spec.containers[0].image", image))
+		})
+}
 `

@@ -125,7 +125,10 @@ type ComponentDefinitionStatus struct {
 // +kubebuilder:storageversion
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="WORKLOAD-KIND",type=string,JSONPath=".spec.workload.definition.kind"
+// +kubebuilder:printcolumn:name="CRATE",type=string,JSONPath=".spec.crate"
+// +kubebuilder:printcolumn:name="LINE",type=string,JSONPath=".spec.apiVersion"
 // +kubebuilder:printcolumn:name="DESCRIPTION",type=string,JSONPath=".metadata.annotations.definition\\.oam\\.dev/description"
+// +kubebuilder:printcolumn:name="AGE",type=date,JSONPath=".metadata.creationTimestamp"
 // +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 type ComponentDefinition struct {
@@ -151,6 +154,10 @@ func (cd *ComponentDefinition) GetCondition(conditionType condition.ConditionTyp
 // caller that only needs the crate identity (e.g. Form 1 resolution) does
 // not need a type switch over every kind that carries one.
 func (cd *ComponentDefinition) GetCrate() string { return cd.Spec.Crate }
+
+// GetCrateAPIVersion returns the API line this definition belongs to, or ""
+// for a legacy, non-crate definition.
+func (cd *ComponentDefinition) GetCrateAPIVersion() string { return cd.Spec.APIVersion }
 
 // +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

@@ -79,3 +79,35 @@ func TestSourceExecReadsConfigs(t *testing.T) {
 		require.Empty(t, o.Failures, s.Cases[i].Name)
 	}
 }
+
+// A source authored for a crate line is tested like any other source.
+func TestSourceExecRunsACrateSource(t *testing.T) {
+	testCluster(t)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "lookup.cue"), []byte(`lookup: {
+	type: "source"
+	attributes: {crate: "kit", apiVersion: "v1"}
+}
+template: {
+	schema: value: string
+	storage: storageTTL: "5m"
+	parameter: name: string
+	output: value: parameter.name
+}
+`), 0o600))
+	file := filepath.Join(dir, "lookup_test.cue")
+	require.NoError(t, os.WriteFile(file, []byte(`import "vela/test"
+
+"echoes its parameter": test.#SourceExec & {
+	definition: "lookup"
+	parameter: name: "gold"
+	expect: output: value: "gold"
+}
+`), 0o600))
+	suites, err := Load(file)
+	require.NoError(t, err)
+	require.NoError(t, suites[0].Err)
+	for _, o := range suites[0].Evaluate(suites[0].Cases, RunOptions{}) {
+		require.Empty(t, o.Failures)
+	}
+}

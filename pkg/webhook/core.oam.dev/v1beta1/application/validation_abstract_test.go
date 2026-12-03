@@ -211,6 +211,8 @@ func crateDef(namespace, crate, apiVersion, name string, abstract bool) *v1beta1
 		velatypes.LabelDefinitionCrateAPIVersion: apiVersion,
 		velatypes.LabelDefinitionName:            name,
 	}
+	cd.Annotations = map[string]string{velatypes.AnnoDefinitionCrateFullName: crate + "-" + apiVersion + "-" + name}
+	cd.Spec.Crate, cd.Spec.APIVersion = crate, apiVersion
 	cd.Spec.Abstract = abstract
 	return cd
 }
@@ -255,12 +257,12 @@ func TestAnAmbiguousCrateScopedTypeIsNotAdmitted(t *testing.T) {
 	)
 	errs := h.ValidateAbstractTypes(context.Background(), appNaming("team-a", "bucket"))
 	require.Len(t, errs, 1, "one of the candidates is abstract, so the answer is not known")
-	require.Contains(t, errs[0].Error(), "is ambiguous")
+	require.Contains(t, errs[0].Error(), "crate-backed definitions of that name: gcs/v1/bucket, s3/v1/bucket")
 }
 
 func TestAnUnparsableCrateScopedTypeIsNotAdmitted(t *testing.T) {
 	h := handlerWith()
 	errs := h.ValidateAbstractTypes(context.Background(), appNaming("team-a", "s3/latest/base"))
 	require.Len(t, errs, 1)
-	require.Contains(t, errs[0].Error(), "is not a valid API version")
+	require.Contains(t, errs[0].Error(), "is not a line")
 }

@@ -79,6 +79,9 @@ func TestValidateDefinitionNamespacesThroughIndirection(t *testing.T) {
 
 	t.Run("a crate type, named by crate, version and name", func(t *testing.T) {
 		installed := restrictedCompDef(naming.DefinitionName("storage", "v1", "bucket"), oam.SystemDefinitionNamespace, "platform")
+		installed.Labels = naming.IdentityLabels("storage", "v1", "bucket")
+		installed.Annotations = map[string]string{naming.AnnoFullNameKey: naming.FullName("storage", "v1", "bucket")}
+		installed.Spec.Crate, installed.Spec.APIVersion = "storage", "v1"
 		h := nsRestrictHandler(t, installed)
 		errs := restrictionErrs(h, appUsing("tenant-a", "storage/v1/bucket"))
 		require.Len(t, errs, 1)

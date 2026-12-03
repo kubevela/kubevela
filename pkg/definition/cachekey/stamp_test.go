@@ -380,3 +380,30 @@ output: {
 		t.Fatalf("error should name what is missing; got: %v", err)
 	}
 }
+
+// Rekey moves a stamped template to another definition name, as installing a
+// crate's source under its derived name does.
+func TestRekey(t *testing.T) {
+	const tmpl = "output: v: context.appName\n"
+	stamped, _, err := Stamp("lookup", tmpl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rekeyed, rules, err := Rekey("kit-v1-lookup", stamped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify("kit-v1-lookup", rekeyed, rules.Hash); err != nil {
+		t.Fatalf("rekeyed template does not verify under the new name: %v", err)
+	}
+	if strings.Contains(rekeyed, `"lookup-`) {
+		t.Fatalf("the old key survived rekeying:\n%s", rekeyed)
+	}
+	again, _, err := Rekey("kit-v1-lookup", rekeyed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != rekeyed {
+		t.Fatalf("rekeying for the same name changed the template:\n%s\nthen\n%s", rekeyed, again)
+	}
+}

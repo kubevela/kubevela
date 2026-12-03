@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: toolkit-settings
+  annotations:
+    resource.oam.dev/placement: runtime
+data:
+  tier: standard

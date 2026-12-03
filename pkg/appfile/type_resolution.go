@@ -18,8 +18,11 @@ package appfile
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -33,6 +36,26 @@ import (
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 )
 
+// TypeReferenceError is a type reference that names no usable definition, as
+// opposed to a definition that could not be read.
+type TypeReferenceError struct {
+	err error
+}
+
+func (e *TypeReferenceError) Error() string { return e.err.Error() }
+
+func (e *TypeReferenceError) Unwrap() error { return e.err }
+
+// IsTypeReferenceError reports whether err is, or wraps, a TypeReferenceError.
+func IsTypeReferenceError(err error) bool {
+	var ref *TypeReferenceError
+	return errors.As(err, &ref)
+}
+
+func refusef(format string, args ...any) error {
+	return &TypeReferenceError{err: fmt.Errorf(format, args...)}
+}
+
 // parseTypeRef parses a component type string into its KEP-2.20 shape (1 or 3)
 // and identity fields. Two-segment strings are always invalid.
 //
@@ -44,227 +67,296 @@ func parseTypeRef(typeName string) (form int, crate, apiVersion, name string, er
 	case 1:
 		return 1, "", "", parts[0], nil
 	case 2:
-		return 0, "", "", "", fmt.Errorf(
-			"invalid type reference %q: two-segment references are not supported; "+
-				"expected either 1 segment (name, Form 1) or 3 segments (crate/v<N>/name, Form 3)",
-			typeName)
+		return 0, "", "", "", refusef("type %q has two segments; write a definition name, or <crate>/<line>/<name>", typeName)
 	case 3:
 		if !naming.IsValidAPIVersion(parts[1]) {
-			return 0, "", "", "", fmt.Errorf(
-				"invalid type reference %q: %q is not a valid API version; "+
-					"expected v<N>, v<N>alpha<N>, or v<N>beta<N> (e.g. v1, v1alpha1, v2beta2)",
+			return 0, "", "", "", refusef(
+				"type %q: %q is not a line; a line is v<N>, v<N>alpha<N> or v<N>beta<N>, as v1, v1alpha1, v2beta2",
 				typeName, parts[1])
+		}
+		if parts[0] == "" || parts[2] == "" {
+			return 0, "", "", "", refusef("type %q: the crate and name must not be empty; write <crate>/<line>/<name>", typeName)
 		}
 		return 3, parts[0], parts[1], parts[2], nil
 	default:
-		return 0, "", "", "", fmt.Errorf(
-			"invalid type reference %q: expected either 1 segment (name, Form 1) "+
-				"or 3 segments (crate/v<N>/name, Form 3)",
-			typeName)
+		return 0, "", "", "", refusef("type %q has %d segments; write a definition name, or <crate>/<line>/<name>", typeName, len(parts))
 	}
 }
 
 // ResolveCrateType translates a KEP-2.20 Form 1/3 type string to the
-// installed Kubernetes definition name. Form 1 names that already exist as
-// legacy definitions are returned unchanged so the existing
-// GetCapabilityDefinition path handles them as before.
+// installed Kubernetes definition name; see ResolveType.
 func ResolveCrateType(ctx context.Context, cli client.Reader, typeName string, capType types.CapType) (string, error) {
+	r, err := ResolveType(ctx, cli, typeName, capType)
+	return r.Name, err
+}
+
+// Resolution is the definition a type an Application names resolves to.
+type Resolution struct {
+	// Name is the definition's installed name.
+	Name string
+	// ReplacedBy is set when an unpinned type is resolved to a definition
+	// that declares it replaces it, whether or not a definition of the type's
+	// name is installed: the replacing definition as Applications name it, its
+	// name or <crate>/<line>/<name>.
+	ReplacedBy string
+}
+
+// ResolveType translates a KEP-2.20 Form 1/3 type string to the installed
+// Kubernetes definition name. A type not pinned to a revision resolves to the
+// one definition of the same kind that replaces it, if any, even while a
+// definition of its own name is installed (see resolveReplaced). A name that
+// matches nothing is returned as is, for the caller's own lookup to report.
+func ResolveType(ctx context.Context, cli client.Reader, typeName string, capType types.CapType) (Resolution, error) {
 	form, crateName, apiVersion, name, err := parseTypeRef(typeName)
 	if err != nil {
-		return "", err
+		return Resolution{}, err
 	}
 	switch form {
 	case 3:
-		return resolveForm3(crateName, apiVersion, name), nil
+		return resolveForm3(ctx, cli, typeName, crateName, apiVersion, name, capType)
 	default:
 		return resolveForm1(ctx, cli, typeName, name, capType)
 	}
 }
 
-// resolveForm3 derives the installed name from the three segments. The
-// derivation is shared with the render service through pkg/crate/naming, so
-// this requires no cluster call and cannot drift from what was installed.
-func resolveForm3(crate, apiVersion, name string) string {
-	return naming.DefinitionName(crate, apiVersion, name)
+// resolveForm3 derives the installed name from the three segments and, when a
+// definition exists under it, checks that its whole identity agrees: spec.crate,
+// spec.apiVersion, the full-name annotation and the identity labels. The object
+// name alone cannot tell a/v1/b-v1-c from a-v1-b/v1/c.
+func resolveForm3(ctx context.Context, cli client.Reader, typeName, crateName, apiVersion, name string, capType types.CapType) (Resolution, error) {
+	derived := naming.DefinitionName(crateName, apiVersion, name)
+	if r, ok, err := resolveReplaced(ctx, cli, typeName, capType); err != nil || ok {
+		return r, err
+	}
+	// A component type also loads a WorkloadDefinition of the derived name, so
+	// each kind it can load is held to the identity.
+	for _, ct := range claimTypes(capType) {
+		obj := definitionObjectFor(ct)
+		err := oamutil.GetDefinition(ctx, cli, obj, derived)
+		if err == nil {
+			r, err := form3Identity(obj, typeName, derived, crateName, apiVersion, name)
+			if err != nil {
+				return r, err
+			}
+			return r, appliedByCrateApplication(ctx, cli, obj, typeName, derived, crateName, apiVersion)
+		}
+		if !apierrors.IsNotFound(err) {
+			return Resolution{}, err
+		}
+	}
+	if err := refuseUnlabelledClaim(ctx, cli, typeName, capType); err != nil {
+		return Resolution{}, err
+	}
+	return Resolution{Name: derived}, nil
 }
 
-// resolveForm1 first tries a plain GET (legacy path). On not-found it falls
-// back to a label-selector search across the app namespace and vela-system.
-// Design 01 never infers the crate from a bare name, so every match this
-// function finds, by the exact GET or by the label fallback, is rejected
-// toward Form 3 -- a bare name is only ever accepted for a legacy, non-crate
-// definition.
-func resolveForm1(ctx context.Context, cli client.Reader, typeName, name string, capType types.CapType) (string, error) {
+// form3Identity accepts obj, found under the name derived from a Form 3
+// reference, only when its crate identity is the one the reference names.
+func form3Identity(obj client.Object, typeName, derived, crateName, apiVersion, name string) (Resolution, error) {
+	gotCrate, gotAPIVersion := definitionIdentity(obj)
+	if gotCrate == "" {
+		return Resolution{}, refusef("type %q: definition %q is not in a crate (no spec.crate)", typeName, derived)
+	}
+	short, err := naming.CheckStamp(naming.StampFrom(gotCrate, gotAPIVersion, obj.GetName(), obj.GetLabels(), obj.GetAnnotations()))
+	if err != nil {
+		return Resolution{}, refusef("type %q: definition %q has an inconsistent crate identity: %w", typeName, derived, err)
+	}
+	if gotCrate != crateName || gotAPIVersion != apiVersion || short != name {
+		return Resolution{}, refusef("type %q names definition %q, which is %s/%s/%s", typeName, derived, gotCrate, gotAPIVersion, short)
+	}
+	return Resolution{Name: derived}, nil
+}
+
+// appliedByCrateApplication accepts obj, a definition stamped with crateName,
+// when the crate has no crate Application, or when that Application applied
+// it in a line it records: the stamp alone is anyone's to write. A crate
+// Application that records no lines is checked for who applied it only. A crate's
+// definitions are counted by the same rule in crate list and describe.
+func appliedByCrateApplication(ctx context.Context, cli client.Reader, obj client.Object, typeName, derived, crateName, apiVersion string) error {
+	owner := naming.OwnedApplicationName(crateName)
+	app := &v1beta1.Application{}
+	if err := cli.Get(ctx, client.ObjectKey{Namespace: types.DefaultKubeVelaNS, Name: owner}, app); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	labels := obj.GetLabels()
+	recorded := true
+	// Deprecated: a crate Application written by 1.12.0-alpha.3 records no
+	// lines, so only who applied the definition is checked; removed in v1.13.
+	if raw, ok := app.Annotations[types.AnnoCrateLines]; ok {
+		var lines map[string]bool
+		_ = json.Unmarshal([]byte(raw), &lines)
+		_, recorded = lines[apiVersion]
+	}
+	if labels[oam.LabelAppName] != owner || labels[oam.LabelAppNamespace] != types.DefaultKubeVelaNS || !recorded {
+		return refusef("type %q: definition %q is stamped with crate %q, but its crate Application %q did not apply it", typeName, derived, crateName, owner)
+	}
+	return nil
+}
+
+// resolveForm1 resolves a bare name to the definition replacing it, if one
+// does and the name is not pinned, even while a definition of that name is
+// installed. Otherwise it resolves by exact name only, and only to a
+// definition outside any crate; when nothing has that name, crate-backed
+// definitions with that short name are listed in the error as Form 3
+// references, never resolved to.
+func resolveForm1(ctx context.Context, cli client.Reader, typeName, name string, capType types.CapType) (Resolution, error) {
+	if r, ok, err := resolveReplaced(ctx, cli, typeName, capType); err != nil || ok {
+		return r, err
+	}
 	obj := definitionObjectFor(capType)
 	if err := oamutil.GetDefinition(ctx, cli, obj, name); err == nil {
 		if crateName := definitionCrate(obj); crateName != "" {
-			return "", fmt.Errorf(
-				"type %q resolves to crate-backed definition %q (spec.crate=%q); use {crate}/{apiVersion}/{name} (Form 3)",
+			return Resolution{}, refusef(
+				"type %q resolves to crate-backed definition %q (spec.crate=%q); write <crate>/<line>/<name>",
 				typeName, name, crateName)
 		}
-		// Found as a legacy definition; return unchanged so the caller's
-		// GetCapabilityDefinition path (which handles revisions etc.) runs normally.
-		return typeName, nil
+		return Resolution{Name: typeName}, nil
 	} else if !apierrors.IsNotFound(err) {
-		return "", err
+		return Resolution{}, err
+	}
+	if err := refuseUnlabelledClaim(ctx, cli, typeName, capType); err != nil {
+		return Resolution{}, err
 	}
 
-	// Not a legacy definition; try the crate label fallback. The search is
-	// best-effort: a bare name resolved fine before crates existed, so a failed
-	// search must not turn a plain "definition not found" into a different error.
-	// Return the name unchanged and let the caller's own lookup report the
-	// authoritative result, exactly as the no-matches case below does.
-	matches, err := listCrateDefinitions(ctx, cli, capType, map[string]string{
-		types.LabelDefinitionName: name,
-	})
+	refs, err := crateReferencesNamed(ctx, cli, capType, name)
 	if err != nil {
-		klog.V(4).InfoS("crate label search failed, falling back to the plain definition lookup",
-			"type", typeName, "err", err)
-		return typeName, nil
+		// The search only adds a hint; without it the caller reports the
+		// not-found as it would for any missing definition.
+		klog.V(4).InfoS("crate label search failed", "type", typeName, "err", err)
+		return Resolution{Name: typeName}, nil
 	}
-	switch len(matches) {
-	case 0:
-		// Surface the original not-found via the normal GetCapabilityDefinition path.
-		return typeName, nil
-	case 1:
-		// The search only filters on LabelDefinitionName, not
-		// LabelDefinitionCrate, so a hit is not automatically crate-backed:
-		// nothing stops a legacy definition from carrying the name label
-		// without the crate label (hand-labeled, or copied from elsewhere).
-		// Only reject when the crate label is actually present; otherwise
-		// this is a legacy definition the fallback search happened to find,
-		// and it resolves like any other unique match.
-		crateName := matches[0].GetLabels()[types.LabelDefinitionCrate]
-		if crateName == "" {
-			return matches[0].GetName(), nil
-		}
-		return "", fmt.Errorf(
-			"type %q resolves to crate-backed definition %q (crate=%q); use {crate}/{apiVersion}/{name} (Form 3)",
-			typeName, matches[0].GetName(), crateName)
-	default:
-		return resolveUnique(typeName, matches, "use {crate}/{apiVersion}/{name} (Form 3) to disambiguate")
+	if len(refs) == 0 {
+		return Resolution{Name: typeName}, nil
 	}
+	return Resolution{}, CrateNameRefusal(typeName, refs)
 }
 
-// listCrateDefinitions lists definitions matching the label selector across the
-// app namespace and vela-system, deduplicating when the two are the same.
-func listCrateDefinitions(ctx context.Context, cli client.Reader, capType types.CapType, matchLabels map[string]string) ([]client.Object, error) {
-	appNs := oamutil.GetDefinitionNamespaceWithCtx(ctx)
-	systemNs := oam.SystemDefinitionNamespace
-	namespaces := []string{appNs}
-	if appNs != systemNs {
-		namespaces = append(namespaces, systemNs)
-	}
+// CrateNameRefusal is the refusal of a bare name that names no definition but
+// is the short name of the crate-backed definitions refs lists, as Form 3
+// references.
+func CrateNameRefusal(name string, refs []string) error {
+	return refusef(
+		"no definition named %q; crate-backed definitions of that name: %s; write <crate>/<line>/<name>",
+		name, strings.Join(refs, ", "))
+}
 
-	listWithOpts := func(opts ...client.ListOption) ([]client.Object, error) {
-		var all []client.Object
-		switch capType {
-		case types.TypeComponentDefinition:
-			l := &v1beta1.ComponentDefinitionList{}
-			if err := cli.List(ctx, l, opts...); err != nil {
-				return nil, err
-			}
-			for i := range l.Items {
-				all = append(all, &l.Items[i])
-			}
-		case types.TypeWorkload:
-			l := &v1beta1.WorkloadDefinitionList{}
-			if err := cli.List(ctx, l, opts...); err != nil {
-				return nil, err
-			}
-			for i := range l.Items {
-				all = append(all, &l.Items[i])
-			}
-		case types.TypeTrait:
-			l := &v1beta1.TraitDefinitionList{}
-			if err := cli.List(ctx, l, opts...); err != nil {
-				return nil, err
-			}
-			for i := range l.Items {
-				all = append(all, &l.Items[i])
-			}
-		case types.TypePolicy:
-			l := &v1beta1.PolicyDefinitionList{}
-			if err := cli.List(ctx, l, opts...); err != nil {
-				return nil, err
-			}
-			for i := range l.Items {
-				all = append(all, &l.Items[i])
-			}
-		case types.TypeWorkflowStep:
-			l := &v1beta1.WorkflowStepDefinitionList{}
-			if err := cli.List(ctx, l, opts...); err != nil {
-				return nil, err
-			}
-			for i := range l.Items {
-				all = append(all, &l.Items[i])
-			}
-		case types.TypeSource:
-			l := &v1beta1.SourceDefinitionList{}
-			if err := cli.List(ctx, l, opts...); err != nil {
-				return nil, err
-			}
-			for i := range l.Items {
-				all = append(all, &l.Items[i])
-			}
-		default:
-			return nil, fmt.Errorf("unsupported capType %q for crate type resolution", capType)
-		}
-		return all, nil
+// CrateNameHint is CrateNameRefusal for a bare name that matches no
+// definition, listing the crate-backed definitions of capTypes with that short
+// name. It is nil when there are none or the search fails. It searches the
+// namespace in ctx and vela-system.
+func CrateNameHint(ctx context.Context, cli client.Reader, name string, capTypes ...types.CapType) error {
+	if strings.Contains(name, "/") {
+		return nil
 	}
-
-	var all []client.Object
-	for _, ns := range namespaces {
-		inNS, err := listWithOpts(client.InNamespace(ns), client.MatchingLabels(matchLabels))
+	var all []string
+	for _, capType := range capTypes {
+		refs, err := crateReferencesNamed(ctx, cli, capType, name)
 		if err != nil {
-			return nil, err
+			return nil //nolint:nilerr // the search only adds a hint to the caller's own not-found
 		}
-		all = append(all, inNS...)
+		for _, ref := range refs {
+			if !slices.Contains(all, ref) {
+				all = append(all, ref)
+			}
+		}
 	}
 	if len(all) == 0 {
-		// Crate definitions can be installed into an operator-chosen namespace
-		// that differs from both the app namespace and vela-system.
-		clusterWide, err := listWithOpts(client.MatchingLabels(matchLabels))
+		return nil
+	}
+	sort.Strings(all)
+	return CrateNameRefusal(name, all)
+}
+
+// crateReferencesNamed lists, as sorted Form 3 references, the crate-backed
+// definitions with short name name in the app namespace and vela-system.
+func crateReferencesNamed(ctx context.Context, cli client.Reader, capType types.CapType, name string) ([]string, error) {
+	appNs := oamutil.GetDefinitionNamespaceWithCtx(ctx)
+	namespaces := []string{appNs}
+	if appNs != oam.SystemDefinitionNamespace {
+		namespaces = append(namespaces, oam.SystemDefinitionNamespace)
+	}
+	seen := map[string]bool{}
+	var refs []string
+	for _, ns := range namespaces {
+		objs, err := listDefinitions(ctx, cli, capType,
+			client.InNamespace(ns),
+			client.MatchingLabels{types.LabelDefinitionName: naming.TruncateWithHash(name, naming.MaxLabelValueLen)},
+			client.HasLabels{types.LabelDefinitionCrate})
 		if err != nil {
 			return nil, err
 		}
-		all = append(all, clusterWide...)
-	}
-	return all, nil
-}
-
-// ErrNoDefinition is wrapped by the error ResolveCrateType returns when no
-// definition matches. It lets a caller tell a confirmed absence apart from a
-// failed lookup: the webhook's abstract check may wave the first through,
-// since a type that does not exist is not abstract, but must not take the
-// second as permission.
-var ErrNoDefinition = errors.New("no definition found")
-
-// resolveUnique returns the single match's Kubernetes name, or an appropriate error
-// for zero or more-than-one matches.
-func resolveUnique(typeName string, matches []client.Object, disambiguateHint string) (string, error) {
-	switch len(matches) {
-	case 1:
-		return matches[0].GetName(), nil
-	case 0:
-		return "", fmt.Errorf("%w for type %q", ErrNoDefinition, typeName)
-	default:
-		crateNames := make([]string, 0, len(matches))
-		seen := map[string]bool{}
-		for _, m := range matches {
-			crateName := m.GetLabels()[types.LabelDefinitionCrate]
-			if crateName == "" {
-				crateName = m.GetName()
-			}
-			if !seen[crateName] {
-				crateNames = append(crateNames, crateName)
-				seen[crateName] = true
+		for _, o := range objs {
+			l := o.GetLabels()
+			ref := l[types.LabelDefinitionCrate] + "/" + l[types.LabelDefinitionCrateAPIVersion] + "/" + name
+			if !seen[ref] {
+				seen[ref] = true
+				refs = append(refs, ref)
 			}
 		}
-		return "", fmt.Errorf(
-			"type %q is ambiguous: definitions from crates [%s] all match; %s",
-			typeName, strings.Join(crateNames, ", "), disambiguateHint)
 	}
+	sort.Strings(refs)
+	return refs, nil
+}
+
+// listDefinitions lists the definitions of capType matching opts.
+func listDefinitions(ctx context.Context, cli client.Reader, capType types.CapType, opts ...client.ListOption) ([]client.Object, error) {
+	var all []client.Object
+	switch capType {
+	case types.TypeComponentDefinition:
+		l := &v1beta1.ComponentDefinitionList{}
+		if err := cli.List(ctx, l, opts...); err != nil {
+			return nil, err
+		}
+		for i := range l.Items {
+			all = append(all, &l.Items[i])
+		}
+	case types.TypeWorkload:
+		l := &v1beta1.WorkloadDefinitionList{}
+		if err := cli.List(ctx, l, opts...); err != nil {
+			return nil, err
+		}
+		for i := range l.Items {
+			all = append(all, &l.Items[i])
+		}
+	case types.TypeTrait:
+		l := &v1beta1.TraitDefinitionList{}
+		if err := cli.List(ctx, l, opts...); err != nil {
+			return nil, err
+		}
+		for i := range l.Items {
+			all = append(all, &l.Items[i])
+		}
+	case types.TypePolicy:
+		l := &v1beta1.PolicyDefinitionList{}
+		if err := cli.List(ctx, l, opts...); err != nil {
+			return nil, err
+		}
+		for i := range l.Items {
+			all = append(all, &l.Items[i])
+		}
+	case types.TypeWorkflowStep:
+		l := &v1beta1.WorkflowStepDefinitionList{}
+		if err := cli.List(ctx, l, opts...); err != nil {
+			return nil, err
+		}
+		for i := range l.Items {
+			all = append(all, &l.Items[i])
+		}
+	case types.TypeSource:
+		l := &v1beta1.SourceDefinitionList{}
+		if err := cli.List(ctx, l, opts...); err != nil {
+			return nil, err
+		}
+		for i := range l.Items {
+			all = append(all, &l.Items[i])
+		}
+	default:
+		return nil, fmt.Errorf("unsupported capType %q for crate type resolution", capType)
+	}
+	return all, nil
 }
 
 // definitionObjectFor returns a zero-value typed object for the given capType,
@@ -300,6 +392,40 @@ func definitionCrate(obj client.Object) string {
 	return ""
 }
 
+// crateIdentityGetter is implemented by every X-Definition kind that carries
+// spec.crate and spec.apiVersion.
+type crateIdentityGetter interface {
+	crateGetter
+	GetCrateAPIVersion() string
+}
+
+// definitionIdentity returns obj's spec.crate and spec.apiVersion, empty for
+// a kind or definition outside any crate.
+func definitionIdentity(obj client.Object) (string, string) {
+	if m, ok := obj.(crateIdentityGetter); ok {
+		return m.GetCrate(), m.GetCrateAPIVersion()
+	}
+	return "", ""
+}
+
+// GetTypeDefinition reads into obj the definition an Application type names,
+// resolving a crate reference and reporting a missing Form 3 one in its terms.
+func GetTypeDefinition(ctx context.Context, cli client.Reader, obj client.Object, typeName string, capType types.CapType, annotations map[string]string) error {
+	resolved, err := ResolveCrateType(ctx, cli, typeName, capType)
+	if err != nil {
+		return err
+	}
+	if err := oamutil.GetCapabilityDefinition(ctx, cli, obj, resolved, annotations); err != nil {
+		if apierrors.IsNotFound(err) {
+			if missing := missingCrateDefinition(ctx, cli, typeName, capType); missing != nil {
+				return missing
+			}
+		}
+		return err
+	}
+	return nil
+}
+
 // DefinitionExists verifies that the resolved definition name exists in the app
 // namespace or vela-system. Used by the webhook to catch Form 3 references
 // where resolution is pure string math and does not touch the cluster.
@@ -312,4 +438,78 @@ func DefinitionExists(ctx context.Context, cli client.Reader, name string, capTy
 		return err
 	}
 	return nil
+}
+
+// crateKinds are the capability types whose definitions a crate can install.
+var crateKinds = []types.CapType{
+	types.TypeComponentDefinition, types.TypeTrait, types.TypePolicy, types.TypeWorkflowStep, types.TypeSource,
+}
+
+// missingCrateDefinition explains, in Form 3 terms, why the definition a Form 3
+// reference names is not installed: the crate is not, the line is not, or the
+// line has no definition of that kind and name. It is nil for any other
+// reference, for one whose definition is installed, and when the crate's
+// definitions cannot be listed.
+func missingCrateDefinition(ctx context.Context, cli client.Reader, typeName string, capType types.CapType) error {
+	form, crateName, apiVersion, name, err := parseTypeRef(typeName)
+	if err != nil || form != 3 {
+		return nil //nolint:nilerr // a reference that does not parse is refused by ResolveCrateType
+	}
+	name, _, _ = strings.Cut(name, "@")
+	if capType == types.TypeWorkload {
+		capType = types.TypeComponentDefinition
+	}
+	appNs := oamutil.GetDefinitionNamespaceWithCtx(ctx)
+	namespaces := []string{appNs}
+	if appNs != oam.SystemDefinitionNamespace {
+		namespaces = append(namespaces, oam.SystemDefinitionNamespace)
+	}
+	lines := map[string]bool{}
+	for _, kind := range crateKinds {
+		for _, ns := range namespaces {
+			objs, err := listDefinitions(ctx, cli, kind, client.InNamespace(ns),
+				client.MatchingLabels{types.LabelDefinitionCrate: crateName})
+			if err != nil {
+				return nil //nolint:nilerr // without the listing the caller's own not-found stands
+			}
+			for _, o := range objs {
+				lines[o.GetLabels()[types.LabelDefinitionCrateAPIVersion]] = true
+				if kind == capType && o.GetLabels()[types.LabelDefinitionCrateAPIVersion] == apiVersion &&
+					o.GetAnnotations()[types.AnnoDefinitionCrateFullName] == naming.FullName(crateName, apiVersion, name) {
+					return nil
+				}
+			}
+		}
+	}
+	switch {
+	case len(lines) == 0:
+		return refusef("no definition %s: crate %s is not installed", typeName, crateName)
+	case !lines[apiVersion]:
+		installed := make([]string, 0, len(lines))
+		for l := range lines {
+			installed = append(installed, l)
+		}
+		sort.Strings(installed)
+		return refusef("no definition %s: crate %s has no line %s installed (installed: %s)",
+			typeName, crateName, apiVersion, strings.Join(installed, ", "))
+	default:
+		return refusef("no definition %s: line %s of crate %s has no %s %s",
+			typeName, apiVersion, crateName, capabilityWord(capType), name)
+	}
+}
+
+// capabilityWord is how a message names a definition of capType.
+func capabilityWord(capType types.CapType) string {
+	switch capType {
+	case types.TypeTrait:
+		return "trait"
+	case types.TypePolicy:
+		return "policy"
+	case types.TypeWorkflowStep:
+		return "workflow step"
+	case types.TypeSource:
+		return "source"
+	default:
+		return "component"
+	}
 }

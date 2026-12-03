@@ -1,0 +1,8 @@
+# Becomes the dk-suite-resources component; both crates wait for it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dk-suite-config
+  namespace: vela-system
+data:
+  suiteVersion: "1.0.0"

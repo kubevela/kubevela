@@ -21,12 +21,15 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	pkgcrate "github.com/oam-dev/kubevela/pkg/crate"
+	"github.com/oam-dev/kubevela/pkg/crate/defkitcrate"
+	pkgcomponent "github.com/oam-dev/kubevela/pkg/registry/component"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	cmdutil "github.com/oam-dev/kubevela/pkg/utils/util"
 )
@@ -69,20 +72,41 @@ type cratePublishOptions struct {
 	// tagExists reports whether a tag is already published. Wired to
 	// pkgaddon.OCIChartTagExists in production.
 	tagExists func(ctx context.Context, reg pkgaddon.Registry, name, tag string) (bool, error)
+	// pushChart uploads the archive to a Helm chart repository. Wired to
+	// pkgaddon.PushChartRepository in production.
+	pushChart func(ctx context.Context, reg pkgaddon.Registry, name, version string, archive []byte, force bool) error
+	// chartExists reports whether a chart repository's index lists a
+	// version. Wired to pkgcomponent.ChartRepositoryVersionExists in
+	// production.
+	chartExists func(ctx context.Context, reg pkgaddon.Registry, name, version string) (bool, error)
+}
+
+// newCratePublishOptions wires the publish seams to pkg/addon.
+func newCratePublishOptions() cratePublishOptions {
+	return cratePublishOptions{
+		push:        pkgaddon.PushOCIChart,
+		tagExists:   pkgaddon.OCIChartTagExists,
+		pushChart:   pkgaddon.PushChartRepository,
+		chartExists: pkgcomponent.ChartRepositoryVersionExists,
+	}
 }
 
 // NewCratePublishCommand returns the vela crate publish command.
 func NewCratePublishCommand(c common.Args, ioStreams cmdutil.IOStreams) *cobra.Command {
-	o := &cratePublishOptions{push: pkgaddon.PushOCIChart, tagExists: pkgaddon.OCIChartTagExists}
+	o := new(cratePublishOptions)
+	*o = newCratePublishOptions()
 	cmd := &cobra.Command{
 		Use:   "publish <dir> [oci-ref]",
-		Short: "Publish a crate to an OCI or ECR registry.",
-		Long:  "Validate a crate source tree and publish it as an OCI artifact tagged from its own version. A published version is immutable: change the crate, bump version in _crate.cue, publish again.",
+		Short: "Publish a crate to an OCI registry or a Helm chart repository.",
+		Long:  "Validate a crate source tree and publish it as a Helm chart versioned from its own version, to an OCI registry or a ChartMuseum Helm chart repository. A git registry is published to by tagging the repository, and an OSS bucket by uploading the crate. A published version is immutable: change the crate, bump version in _crate.cue, publish again. Test files (*_test.cue, and the crate's top-level tests/ folder) stay with the source. A DefKit crate (type: \"defkit\" in _crate.cue) has each line's Go compiled to CUE on this machine and is published as an ordinary CUE crate, without its Go.",
 		Example: `  Publish to the configured default registry:
 	vela crate publish ./crates/s3
 
   Publish to a named registry:
 	vela crate publish ./crates/s3 --registry ecr
+
+  Publish to a ChartMuseum chart repository added as a crate or addon registry:
+	vela crate publish ./crates/s3 --registry museum
 
   Publish straight to an ECR repository prefix:
 	vela crate publish ./crates/s3 123456789012.dkr.ecr.us-west-2.amazonaws.com/crates
@@ -159,13 +183,22 @@ func setCratePublishPasswordFromStdin(cmd *cobra.Command) error {
 
 // run validates the tree, resolves the target registry, and publishes.
 // Nothing reaches a registry until the crate parses and the target is known
-// to be OCI.
+// to be one publish can push to.
 func (o *cratePublishOptions) run(ctx context.Context, cli client.Client, out io.Writer) error {
 	if o.registry != "" && o.ociRef != "" {
 		return fmt.Errorf("--%s cannot be combined with a positional OCI reference; pass one or the other", cratePublishRegistryFlag)
 	}
 
-	artifact, err := pkgcrate.PackageCrate(o.dir, o.version)
+	// vela-core builds no Go, so a DefKit crate is compiled here.
+	dir, compiled, cleanup, err := defkitcrate.BuildTemp(ctx, o.dir)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	if len(compiled) > 0 {
+		fmt.Fprintf(out, "Compiled %d DefKit definitions: %s\n", len(compiled), strings.Join(compiled, ", "))
+	}
+	artifact, err := pkgcrate.PackageCrate(dir, o.version)
 	if err != nil {
 		return err
 	}
@@ -177,46 +210,85 @@ func (o *cratePublishOptions) run(ctx context.Context, cli client.Client, out io
 		fmt.Fprintf(out, "Warning: %s\n", w)
 	}
 
+	return o.publish(ctx, cli, out, artifact.Crate.Name, artifact.Tag, artifact.Annotations, artifact.Archive,
+		fmt.Sprintf("bump version in %s/_crate.cue and publish again", o.dir))
+}
+
+// publish pushes an archive packaged as name at tag to the target registry,
+// refusing to overwrite a published tag unless forced. bump says how to
+// publish a new version instead.
+func (o *cratePublishOptions) publish(ctx context.Context, cli client.Client, out io.Writer, name, tag string, annotations map[string]string, archive []byte, bump string) error {
 	reg, err := o.resolveTarget(ctx, cli)
 	if err != nil {
 		return err
 	}
 
-	ref, err := pkgaddon.OCIChartRef(reg, artifact.Crate.Name, artifact.Tag)
+	if reg.ChartRepositorySource() != nil {
+		return o.publishChart(ctx, out, reg, name, tag, annotations, archive, bump)
+	}
+	ref, err := pkgaddon.OCIChartRef(reg, name, tag)
 	if err != nil {
 		return err
 	}
-
 	if o.dryRun {
-		fmt.Fprintf(out, "Would publish %s\n", ref)
-		for _, key := range sortedAnnotationKeys(artifact.Annotations) {
-			fmt.Fprintf(out, "  %s: %s\n", key, artifact.Annotations[key])
-		}
+		printWouldPublish(out, ref, annotations)
 		return nil
 	}
 
 	if !o.force {
-		exists, err := o.tagExists(ctx, reg, artifact.Crate.Name, artifact.Tag)
+		exists, err := o.tagExists(ctx, reg, name, tag)
 		if err != nil {
 			return err
 		}
 		if exists {
-			return fmt.Errorf("%s is already published; bump version in %s/_crate.cue and publish again, or pass --%s to overwrite",
-				ref, o.dir, cratePublishForceFlag)
+			return fmt.Errorf("%s is already published; %s, or pass --%s to overwrite",
+				ref, bump, cratePublishForceFlag)
 		}
 	}
 
-	if err := o.push(ctx, reg, artifact.Crate.Name, artifact.Tag, artifact.Archive); err != nil {
-		return publishError(ref, err)
+	if err := o.push(ctx, reg, name, tag, archive); err != nil {
+		return publishError(ref, bump, err)
 	}
 	fmt.Fprintf(out, "Published %s\n", ref)
 	return nil
 }
 
+// publishChart uploads an archive to a ChartMuseum Helm chart repository, the
+// way vela addon push does.
+func (o *cratePublishOptions) publishChart(ctx context.Context, out io.Writer, reg pkgaddon.Registry, name, tag string, annotations map[string]string, archive []byte, bump string) error {
+	ref := strings.TrimSuffix(reg.Helm.URL, "/") + "/charts/" + name + "-" + tag + ".tgz"
+	if o.dryRun {
+		printWouldPublish(out, ref, annotations)
+		return nil
+	}
+	if !o.force {
+		exists, err := o.chartExists(ctx, reg, name, tag)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return fmt.Errorf("%s is already published; %s, or pass --%s to overwrite",
+				ref, bump, cratePublishForceFlag)
+		}
+	}
+	if err := o.pushChart(ctx, reg, name, tag, archive, o.force); err != nil {
+		return fmt.Errorf("failed to publish %s: %w", ref, err)
+	}
+	fmt.Fprintf(out, "Published %s\n", ref)
+	return nil
+}
+
+func printWouldPublish(out io.Writer, ref string, annotations map[string]string) {
+	fmt.Fprintf(out, "Would publish %s\n", ref)
+	for _, key := range sortedAnnotationKeys(annotations) {
+		fmt.Fprintf(out, "  %s: %s\n", key, annotations[key])
+	}
+}
+
 // resolveTarget returns the registry to publish to: the positional OCI
 // reference when given, otherwise the named or default configured registry,
-// which requires a cluster. A non-OCI registry is rejected here, before any
-// network call.
+// which requires a cluster. A registry publish cannot push to is rejected
+// here, before any network call.
 func (o *cratePublishOptions) resolveTarget(ctx context.Context, cli client.Client) (pkgaddon.Registry, error) {
 	if o.ociRef != "" {
 		if (o.username == "") != (o.password == "") {
@@ -238,9 +310,21 @@ func (o *cratePublishOptions) resolveTarget(ctx context.Context, cli client.Clie
 	if err != nil {
 		return pkgaddon.Registry{}, err
 	}
+	if err := refuseUnwritable(reg); err != nil {
+		return pkgaddon.Registry{}, err
+	}
+	if reg.ChartRepositorySource() != nil {
+		if o.username != "" {
+			reg.Helm.Username = o.username
+		}
+		if o.password != "" {
+			reg.Helm.Password = o.password
+		}
+		return reg, nil
+	}
 	oci := reg.OCIChartSource()
 	if oci == nil {
-		return pkgaddon.Registry{}, fmt.Errorf("crate registry %q is a %s source; vela crate publish supports OCI/ECR only",
+		return pkgaddon.Registry{}, fmt.Errorf("crate registry %q is a %s source; vela crate publish supports OCI registries and Helm chart repositories only",
 			reg.Name, pkgcrate.SourceTypeName(reg))
 	}
 	if o.username != "" {
@@ -252,15 +336,55 @@ func (o *cratePublishOptions) resolveTarget(ctx context.Context, cli client.Clie
 	return reg, nil
 }
 
+// refuseUnwritable refuses a registry publish cannot push to, naming how a
+// package is published there instead.
+func refuseUnwritable(reg pkgaddon.Registry) error {
+	if kind := pkgcomponent.GitFamilySource(reg); kind != "" {
+		dir := "<name>"
+		if path := gitFamilyPath(reg); path != "" {
+			dir = path + "/<name>"
+		}
+		tagFormat := ""
+		if reg.Git != nil {
+			tagFormat = reg.Git.TagFormat
+		}
+		return fmt.Errorf("registry %q is a %s repository; publish to it by tagging the repository "+
+			"at the commit holding %s as %s, vela crate publish pushes to OCI registries and Helm chart repositories only",
+			reg.Name, kind, dir, pkgcomponent.PackageTag(tagFormat, "<name>", "<version>"))
+	}
+	if reg.OSS != nil {
+		dir := "<name>"
+		if reg.OSS.Path != "" {
+			dir = strings.TrimSuffix(reg.OSS.Path, "/") + "/<name>"
+		}
+		return fmt.Errorf("registry %q is an OSS bucket; upload the crate to %s in it, vela crate publish pushes to OCI registries and Helm chart repositories only",
+			reg.Name, dir)
+	}
+	return nil
+}
+
+// gitFamilyPath is the directory a git-family registry keeps packages under.
+func gitFamilyPath(reg pkgaddon.Registry) string {
+	switch {
+	case reg.Git != nil:
+		return reg.Git.Path
+	case reg.Gitee != nil:
+		return reg.Gitee.Path
+	case reg.Gitlab != nil:
+		return reg.Gitlab.Path
+	}
+	return ""
+}
+
 // publishError turns a registry rejection into a message naming the fix. ECR
 // creates no repository on push, and an IMMUTABLE repository refuses a tag
 // move no matter what the client asks for.
-func publishError(ref string, err error) error {
+func publishError(ref, bump string, err error) error {
 	switch {
 	case pkgaddon.IsOCIRepositoryNotFound(err):
 		return fmt.Errorf("the repository for %s does not exist; create it in the registry first (ECR does not create repositories on push): %w", ref, err)
 	case pkgaddon.IsOCITagImmutable(err):
-		return fmt.Errorf("%s cannot be overwritten because the repository rejects tag changes; bump version in _crate.cue and publish a new version: %w", ref, err)
+		return fmt.Errorf("%s cannot be overwritten because the repository rejects tag changes; %s: %w", ref, bump, err)
 	default:
 		return fmt.Errorf("failed to publish %s: %w", ref, err)
 	}

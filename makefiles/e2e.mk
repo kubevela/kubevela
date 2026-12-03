@@ -169,12 +169,24 @@ e2e-crate-test:
 	# Run the crate-as-a-component e2e suite (KUBEVELA_E2E_AUTH=1 enables
 	# the zot auth-test registry, used by one credentialed-registry test).
 	# Kept as its own package/target so a failure elsewhere in e2e-api-test
-	# or e2e-test cannot prevent this from running.
+	# or e2e-test cannot prevent this from running. Its git registry specs
+	# need the git server image in the cluster: make e2e-git-server-image.
 	mkdir -p "$(E2E_REPORT_DIR)"
 	set -eu; workers=$$(bash hack/e2e/ginkgo_workers.sh "$(E2E_PROCS)"); \
 	echo "Ginkgo workers: $$workers"; \
 	KUBEVELA_E2E_AUTH=1 ginkgo -v --procs="$$workers" --timeout=$(E2E_TIMEOUT) --json-report="$(E2E_REPORT_DIR)/e2e-crate-test.json" --junit-report="$(E2E_REPORT_DIR)/e2e-crate-test.xml" ./test/e2e-crate-test
 	@$(OK) tests pass
+
+# The git server test/e2e-crate-test deploys as a git crate registry: git's
+# own git-http-backend behind lighttpd (test/e2e-crate-test/testdata/git-server).
+# It is built from Alpine's own git and lighttpd packages rather than taken
+# from a third-party image, and its Deployment never pulls it.
+E2E_GIT_SERVER_IMAGE ?= kubevela-e2e/git-server:1
+
+.PHONY: e2e-git-server-image
+e2e-git-server-image:
+	docker build -t $(E2E_GIT_SERVER_IMAGE) test/e2e-crate-test/testdata/git-server
+	kind load docker-image --name $(KIND_CLUSTER_NAME) $(E2E_GIT_SERVER_IMAGE)
 
 .PHONY: e2e-source-test
 e2e-source-test:
@@ -321,6 +333,13 @@ e2e-local-cluster:
 	    k3d image import $$tar -c kubevela-debug ; \
 	    rm -f $$tar ; \
 	done
+	# The crate suite's git server is built here, and saved for this platform
+	# for the same reason.
+	docker build -t $(E2E_GIT_SERVER_IMAGE) test/e2e-crate-test/testdata/git-server
+	@set -e ; tar=$$(mktemp "$${TMPDIR:-/tmp}/k3d-preload.XXXXXX") ; \
+	docker save --platform linux/$(HOSTARCH) -o $$tar $(E2E_GIT_SERVER_IMAGE) || docker save -o $$tar $(E2E_GIT_SERVER_IMAGE) ; \
+	k3d image import $$tar -c kubevela-debug ; \
+	rm -f $$tar
 	# Deploy with Helm
 	kubectl delete validatingwebhookconfiguration kubevela-vela-core-admission 2>/dev/null || true
 	helm upgrade --install kubevela ./charts/vela-core \
@@ -333,6 +352,8 @@ e2e-local-cluster:
 		--set featureGates.validateResourcesExist=true \
 		--set featureGates.enableAddonComponent=true \
 		--set featureGates.enableCrateComponent=true \
+		--set featureGates.enableApplicationScopedPolicies=true \
+		--set featureGates.enableCelExpressions=true \
 		--set definitionRestrictions.overrides.addon=null \
 		--set applicationRevisionLimit=5 \
 		--set controllerArgs.reSyncPeriod=1m \

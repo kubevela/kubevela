@@ -30,7 +30,10 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/pkg/utils/util"
@@ -758,4 +761,100 @@ func TestInjectSchedulingArgs(t *testing.T) {
 		require.False(t, ok)
 		require.Equal(t, 1, args["replicas"])
 	})
+}
+
+func TestFormatDeprecatedDefinitions(t *testing.T) {
+	assert.Empty(t, formatDeprecatedDefinitions(nil))
+	got := formatDeprecatedDefinitions([]pkgaddon.DeprecatedDefinition{
+		{DefinitionRef: pkgaddon.DefinitionRef{Kind: "ComponentDefinition", Name: "xbucket-v1"}, By: "addon:crossplane@2.0.0",
+			UsedBy: []k8stypes.NamespacedName{{Namespace: "team-a", Name: "shop"}, {Namespace: "team-b", Name: "tea"}}},
+		{DefinitionRef: pkgaddon.DefinitionRef{Kind: "TraitDefinition", Name: "metrics-v1"}, By: "addon:crossplane@2.0.0"},
+	})
+	assert.Contains(t, got, "Deprecated definitions")
+	assert.Contains(t, got, "  ComponentDefinition xbucket-v1: left out by addon crossplane@2.0.0, used by team-a/shop, team-b/tea\n")
+	assert.Contains(t, got, "  TraitDefinition metrics-v1: left out by addon crossplane@2.0.0, unused\n")
+}
+
+func TestFormatDeprecatedDefinitionsNamesCrateDefinitionsAsApplicationsWriteThem(t *testing.T) {
+	got := formatDeprecatedDefinitions([]pkgaddon.DeprecatedDefinition{
+		{DefinitionRef: pkgaddon.DefinitionRef{Kind: "ComponentDefinition", Name: "aws-s3-v1-bucket"}, Type: "aws-s3/v1/bucket", By: "addon:storage@2.0.0",
+			UsedBy: []k8stypes.NamespacedName{{Namespace: "team-a", Name: "shop"}}},
+	})
+	assert.Equal(t, "Deprecated crate definitions (kept while in use; the next upgrade removes them once unused):\n"+
+		"  ComponentDefinition aws-s3/v1/bucket: left out by addon storage@2.0.0, used by team-a/shop\n", got)
+	assert.NotContains(t, got, "Deprecated definitions")
+}
+
+func TestDescribeRenderTrigger(t *testing.T) {
+	platform := &pkgaddon.ApplicationRef{Namespace: "default", Name: "platform"}
+	for trigger, want := range map[pkgaddon.RenderTrigger]string{
+		{Kind: pkgaddon.TriggerAddonUpgrade}:                              "the next `vela addon upgrade kit`",
+		{Kind: pkgaddon.TriggerAddonEnableChangedParameters}:              "the next `vela addon enable kit` with changed parameters",
+		{Kind: pkgaddon.TriggerComponentChange, Application: platform}:    "the next change to the addon component of Application default/platform, such as a version upgrade or a parameter change",
+		{Kind: pkgaddon.TriggerApplicationRestart, Application: platform}: "a restart of Application default/platform (`vela workflow restart platform -n default`)",
+		{Kind: pkgaddon.TriggerDefinitionChange, Application: platform}:   "the next change to a definition Application default/platform uses, since it has app.oam.dev/autoUpdate, such as a vela-core upgrade that ships a new addon ComponentDefinition",
+	} {
+		assert.Equal(t, want, describeRenderTrigger("kit", trigger))
+	}
+}
+
+func TestFormatRenderDrift(t *testing.T) {
+	assert.Empty(t, formatRenderDrift("kit", pkgaddon.Status{}), "nothing without drift")
+
+	got := formatRenderDrift("kit", pkgaddon.Status{RenderDrift: &pkgaddon.RenderDrift{
+		Changes: []pkgaddon.FactChange{
+			{Fact: "kubernetes", From: "v1.31.2", To: "v1.32.0"},
+			{Fact: "featureGates.EnableGlobalPolicies", From: "false", To: "true"},
+		},
+		AppliesAt: []pkgaddon.RenderTrigger{{Kind: pkgaddon.TriggerAddonUpgrade}, {Kind: pkgaddon.TriggerAddonEnableChangedParameters}},
+	}})
+	assert.Equal(t, "==> Rendered against an older cluster\n"+
+		"  kubernetes v1.31.2 -> v1.32.0\n"+
+		"  featureGates.EnableGlobalPolicies false -> true\n"+
+		"The plan is unaffected: applying the cluster as it is now only re-renders the templates.\n"+
+		"It applies at:\n"+
+		"  - the next `vela addon upgrade kit`\n"+
+		"  - the next `vela addon enable kit` with changed parameters\n", got)
+
+	got = formatRenderDrift("kit", pkgaddon.Status{RenderDrift: &pkgaddon.RenderDrift{
+		Changes:   []pkgaddon.FactChange{{Fact: "kubernetes", From: "v1.31.2", To: "v1.30.4"}},
+		Unmet:     "addon system requirement not met: addon crossplane needs Kubernetes >=1.31.0; the cluster is v1.30.4 (requirements[0])",
+		AppliesAt: []pkgaddon.RenderTrigger{{Kind: pkgaddon.TriggerApplicationRestart, Application: &pkgaddon.ApplicationRef{Namespace: "default", Name: "platform"}}},
+	}})
+	assert.Equal(t, "==> Rendered against an older cluster\n"+
+		"  kubernetes v1.31.2 -> v1.30.4\n"+
+		"The plan is unaffected: applying the cluster as it is now only re-renders the templates.\n"+
+		"The next render fails: addon system requirement not met: addon crossplane needs Kubernetes >=1.31.0; the cluster is v1.30.4 (requirements[0])\n"+
+		"It applies at:\n"+
+		"  - a restart of Application default/platform (`vela workflow restart platform -n default`)\n", got)
+
+	assert.Equal(t, "Could not compare the cluster with the one addon kit rendered against: boom\n",
+		formatRenderDrift("kit", pkgaddon.Status{RenderDriftError: "boom"}))
+}
+
+func TestFormatRecordedPlan(t *testing.T) {
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "addon-kit"}}
+	got, err := formatRecordedPlan(app)
+	require.NoError(t, err)
+	assert.Empty(t, got, "an addon without metadata.cue records no plan")
+
+	require.NoError(t, pkgaddon.RecordPlan(app, &pkgaddon.Plan{Addon: "kit", Version: "1.0.0", Scenarios: map[string]bool{"flux": true, "argo": false},
+		Dependencies: []pkgaddon.PlannedDependency{{Name: "fluxcd", Version: ">=2.3.0", Scenarios: []string{"flux"}}}}))
+	got, err = formatRecordedPlan(app)
+	require.NoError(t, err)
+	assert.Equal(t, "==> Plan\n"+
+		"  Scenarios     flux; not: argo\n"+
+		"  Dependencies  fluxcd >=2.3.0 (flux)\n", got)
+
+	app.Annotations[pkgaddon.AnnotationAddonPlan] = "{"
+	_, err = formatRecordedPlan(app)
+	require.Error(t, err)
+}
+
+func TestFormatPendingDefinitions(t *testing.T) {
+	assert.Empty(t, formatPendingDefinitions("kit", nil))
+	got := formatPendingDefinitions("kit", []pkgaddon.DefinitionRef{{Kind: "TraitDefinition", Name: "kit-route"}, {Kind: "ComponentDefinition", Name: "kit-db"}})
+	assert.Equal(t, "Definitions held until addon kit's workflow succeeds (other Applications cannot use them yet; "+
+		"\"vela def list\" shows them PENDING, with the reason in addons.oam.dev/pending-reason):\n"+
+		"  TraitDefinition kit-route\n  ComponentDefinition kit-db\n", got)
 }

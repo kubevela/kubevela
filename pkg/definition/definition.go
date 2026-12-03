@@ -47,6 +47,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	velacue "github.com/oam-dev/kubevela/pkg/cue"
 	"github.com/oam-dev/kubevela/pkg/definition/cachekey"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -154,6 +155,14 @@ func (def *Definition) SetType(t string) error {
 	return nil
 }
 
+// lifecycleLabels are the labels outside UserPrefix that a definition's CUE
+// carries, because they are set by its author.
+var lifecycleLabels = map[string]bool{
+	oam.LabelDefinitionDeprecated:            true,
+	oam.LabelDefinitionPermitDeprecatedUsage: true,
+	oam.LabelDefinitionRetired:               true,
+}
+
 // ToCUE converts Definition to CUE value (with predefined Definition's cue format)
 // nolint:staticcheck
 func (def *Definition) ToCUE() (*cue.Value, string, error) {
@@ -167,8 +176,11 @@ func (def *Definition) ToCUE() (*cue.Value, string, error) {
 	desc := def.GetAnnotations()[DescriptionKey]
 	labels := map[string]string{}
 	for key, val := range def.GetLabels() {
-		if strings.HasPrefix(key, UserPrefix) {
+		switch {
+		case strings.HasPrefix(key, UserPrefix):
 			labels[strings.TrimPrefix(key, UserPrefix)] = val
+		case lifecycleLabels[key]:
+			labels[key] = val
 		}
 	}
 	spec := map[string]interface{}{}
@@ -177,16 +189,18 @@ func (def *Definition) ToCUE() (*cue.Value, string, error) {
 			spec[key] = val
 		}
 	}
-	obj := map[string]interface{}{
-		def.GetName(): map[string]interface{}{
-			"type":        def.GetType(),
-			"alias":       alias,
-			"description": desc,
-			"annotations": annotations,
-			"labels":      labels,
-			"attributes":  spec,
-		},
+	header := map[string]interface{}{
+		"type":        def.GetType(),
+		"alias":       alias,
+		"description": desc,
+		"annotations": annotations,
+		"labels":      labels,
+		"attributes":  spec,
 	}
+	if replaced := def.GetAnnotations()[naming.AnnoReplacesKey]; replaced != "" {
+		header["replaces"] = strings.Split(replaced, ",")
+	}
+	obj := map[string]interface{}{def.cueKey(): header}
 	codec := gocodec.New((*cue.Runtime)(cuecontext.New()), &gocodec.Config{})
 	val, err := codec.Decode(obj)
 	if err != nil {
@@ -214,7 +228,7 @@ func (def *Definition) ToCUEString() (string, error) {
 	var metadataString string
 	syntax := val.Syntax()
 	if sl, ok := syntax.(*ast.StructLit); ok {
-		field, err := findAndDecodeFieldByLabel(sl, def.GetName())
+		field, err := findAndDecodeFieldByLabel(sl, def.cueKey())
 		if err != nil {
 			return "", err
 		}
@@ -298,6 +312,8 @@ func (def *Definition) FromCUE(val *cue.Value, templateString string) error {
 	if !ok {
 		spec = map[string]interface{}{}
 	}
+	authoredLabels, authoredAnnotations := map[string]string{}, map[string]string{}
+	var replaces []string
 	codec := gocodec.New(&cue.Runtime{}, &gocodec.Config{})
 	nameFlag := false
 	fields, err := val.Fields()
@@ -361,6 +377,10 @@ func (def *Definition) FromCUE(val *cue.Value, templateString string) error {
 					return fmt.Errorf("abstract must be true or false: %w", err)
 				}
 				spec["abstract"] = abstract
+			case "replaces":
+				if err := codec.Encode(_value, &replaces); err != nil {
+					return fmt.Errorf("replaces must be a list of definition names, such as [\"old-name\"] or [\"<crate>/<line>/<name>\"]: %w", err)
+				}
 			case "alias":
 				alias, err := _value.String()
 				if err != nil {
@@ -379,6 +399,7 @@ func (def *Definition) FromCUE(val *cue.Value, templateString string) error {
 					return err
 				}
 				for _k, _v := range _annotations {
+					authoredAnnotations[_k] = _v
 					if strings.Contains(_k, "oam.dev") {
 						annotations[_k] = _v
 					} else {
@@ -391,6 +412,7 @@ func (def *Definition) FromCUE(val *cue.Value, templateString string) error {
 					return err
 				}
 				for _k, _v := range _labels {
+					authoredLabels[_k] = _v
 					if strings.Contains(_k, "oam.dev") {
 						labels[_k] = _v
 					} else {
@@ -403,6 +425,14 @@ func (def *Definition) FromCUE(val *cue.Value, templateString string) error {
 				}
 			}
 		}
+	}
+	if err := checkAuthoredIdentity(def.GetName(), spec, authoredLabels, authoredAnnotations); err != nil {
+		return err
+	}
+	key := def.GetName()
+	stampCrateIdentity(def, spec, labels, annotations)
+	if err := stampReplaces(key, spec, replaces, labels, annotations, authoredLabels, authoredAnnotations); err != nil {
+		return err
 	}
 	// A SourceDefinition's cache key is generated, not authored: infer it from the
 	// context the template reads and write it into storage.key, recording which
@@ -594,13 +624,15 @@ func SearchDefinition(c client.Client, definitionType, namespace string, additio
 }
 
 // SearchDefinitionRevisions finds DefinitionRevisions.
-// Use defName to filter DefinitionRevisions using the name of the underlying Definition.
+// Use defName to filter DefinitionRevisions using the name of the underlying Definition,
+// or its Form 3 reference for a crate-backed one.
 // Empty defName will keep everything.
 // Use defType to only keep DefinitionRevisions of the specified DefinitionType.
 // Empty defType will search every possible type.
 // Use rev to only keep the revision you want. rev=0 will keep every revision.
 func SearchDefinitionRevisions(ctx context.Context, c client.Client, namespace string,
 	defName string, defType common.DefinitionType, rev int64) ([]v1beta1.DefinitionRevision, error) {
+	defName = naming.DefinitionNameOf(defName)
 	var nameLabels []string
 
 	if defName == "" {

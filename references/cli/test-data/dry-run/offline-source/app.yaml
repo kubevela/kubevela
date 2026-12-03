@@ -1,0 +1,18 @@
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: offline-source
+  namespace: default
+  annotations:
+    app.oam.dev/cel-expressions: "true"
+spec:
+  sources:
+    - name: cfg
+      type: cfg-reader
+      properties:
+        name: input
+  components:
+    - name: web
+      type: tiered
+      properties:
+        tier: $(source.cfg.data.tier)

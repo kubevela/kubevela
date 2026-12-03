@@ -32,6 +32,7 @@ import (
 	"cuelang.org/go/cue/cuecontext"
 	cueErrors "cuelang.org/go/cue/errors"
 	"github.com/pkg/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -40,6 +41,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/controller/core.oam.dev/v1beta1/core"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/logging"
 )
 
@@ -285,28 +287,45 @@ func ValidateMultipleDefVersionsNotPresent(version, revisionName, objectType str
 	return nil
 }
 
-// ValidateDefinitionIdentity validates that a Definition's spec.crate and
-// spec.apiVersion are set together or both left empty. The apiVersion format is
-// enforced by the CRD schema, not here.
-func ValidateDefinitionIdentity(crate, apiVersion string) error {
+// ValidateDefinitionIdentity validates a definition's crate identity.
+// spec.crate and spec.apiVersion are set together or both left empty; when
+// set, the object name, the identity labels and the full-name annotation must
+// all agree with them, and when empty, the crate and crate-api-version labels
+// and the full-name annotation may not be set, while the name label may, as on
+// a legacy definition. The
+// apiVersion format is enforced by the CRD schema, not here.
+func ValidateDefinitionIdentity(obj metav1.Object, crate, apiVersion string) error {
 	switch {
 	case crate != "" && apiVersion == "":
 		return errors.New("spec.crate is set but spec.apiVersion is empty: set both or neither")
 	case crate == "" && apiVersion != "":
 		return errors.New("spec.apiVersion is set but spec.crate is empty: set both or neither")
 	}
-	if crate != "" {
-		if errs := validation.IsDNS1123Label(crate); len(errs) != 0 {
-			return errors.Errorf("spec.crate %q is not a valid DNS-1123 label: %s", crate, strings.Join(errs, ","))
+	if crate == "" {
+		if _, ok := obj.GetLabels()[naming.LabelCrateKey]; ok {
+			return errors.Errorf("label %s is set but spec.crate is empty", naming.LabelCrateKey)
 		}
+		if _, ok := obj.GetLabels()[naming.LabelAPIVersionKey]; ok {
+			return errors.Errorf("label %s is set but spec.crate is empty", naming.LabelAPIVersionKey)
+		}
+		if _, ok := obj.GetAnnotations()[naming.AnnoFullNameKey]; ok {
+			return errors.Errorf("annotation %s is set but spec.crate is empty", naming.AnnoFullNameKey)
+		}
+		return nil
+	}
+	if errs := validation.IsDNS1123Label(crate); len(errs) != 0 {
+		return errors.Errorf("spec.crate %q is not a valid DNS-1123 label: %s", crate, strings.Join(errs, ","))
+	}
+	if _, err := naming.CheckStamp(naming.StampFrom(crate, apiVersion, obj.GetName(), obj.GetLabels(), obj.GetAnnotations())); err != nil {
+		return err
 	}
 	return nil
 }
 
 // DenyOnInvalidIdentity runs ValidateDefinitionIdentity and, on failure, logs
 // it and builds the admission.Denied response every definition webhook uses
-// for it, so the four definition handlers (ComponentDefinition,
-// TraitDefinition, PolicyDefinition, WorkflowStepDefinition) share one call
+// for it, so the definition handlers (ComponentDefinition, TraitDefinition,
+// PolicyDefinition, WorkflowStepDefinition, SourceDefinition) share one call
 // instead of each copying the block with only the kind name changed.
 //
 // kind names the definition type in the log line (e.g. "ComponentDefinition").
@@ -318,8 +337,8 @@ func ValidateDefinitionIdentity(crate, apiVersion string) error {
 // requester's bad input, not a server-side fault, and WithError already
 // attaches the error to the structured log fields, so passing err again to
 // Error would log it twice for no extra signal.
-func DenyOnInvalidIdentity(logger logging.Logger, kind, crate, apiVersion string, requestUID types.UID) (admission.Response, bool) {
-	if err := ValidateDefinitionIdentity(crate, apiVersion); err != nil {
+func DenyOnInvalidIdentity(logger logging.Logger, kind string, obj metav1.Object, crate, apiVersion string, requestUID types.UID) (admission.Response, bool) {
+	if err := ValidateDefinitionIdentity(obj, crate, apiVersion); err != nil {
 		logger.WithStep("validate-identity").WithError(err).Info(
 			kind+" identity fields are inconsistent", "crate", crate, "apiVersion", apiVersion)
 		return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), requestUID)), true

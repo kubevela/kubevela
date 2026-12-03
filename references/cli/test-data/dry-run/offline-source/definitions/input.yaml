@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: input
+  namespace: default
+data:
+  tier: gold

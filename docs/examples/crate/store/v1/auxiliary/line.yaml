@@ -1,4 +1,4 @@
-# No annotation, so this follows the v1 line default: runtime.
+# No annotation, so this follows the v1 line default: hub.
 apiVersion: v1
 kind: ConfigMap
 metadata:

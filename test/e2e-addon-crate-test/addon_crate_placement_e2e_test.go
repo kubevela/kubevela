@@ -41,6 +41,57 @@ func policyProperties(app *v1beta1.Application, name string) map[string]interfac
 	return nil
 }
 
+// hubPlacement is the placement of a crate whose addon has no topology
+// policy: the hub, where the addon is.
+var hubPlacement = map[string]interface{}{"clusters": []interface{}{"local"}}
+
+// crateStep is one deploy step of a crate's owned Application: the topology
+// it binds, the tiers its override selects and the steps it waits for.
+type crateStep struct {
+	Topology string
+	Tiers    []interface{}
+	After    []string
+}
+
+func crateSteps(app *v1beta1.Application) map[string]crateStep {
+	Expect(app.Spec.Workflow).ShouldNot(BeNil(), "Application %s has no workflow", app.Name)
+	Expect(app.Spec.Workflow.Mode).ShouldNot(BeNil(), "Application %s has no workflow mode", app.Name)
+	Expect(string(app.Spec.Workflow.Mode.Steps)).Should(Equal("DAG"))
+	out := map[string]crateStep{}
+	for _, step := range app.Spec.Workflow.Steps {
+		policies, _ := propertiesOf(step.Properties)["policies"].([]interface{})
+		Expect(policies).Should(HaveLen(2), "step %s binds one topology and one override", step.Name)
+		tiers, _ := policyProperties(app, policies[1].(string))["selector"].([]interface{})
+		out[step.Name] = crateStep{Topology: policies[0].(string), Tiers: tiers, After: step.DependsOn}
+	}
+	return out
+}
+
+// widgetKitSteps are the deploy steps of widget-kit, or a copy of it named
+// kit: crate-level and two lines' runtime objects, then each line's
+// definitions.
+func widgetKitSteps(kit string) map[string]crateStep {
+	return map[string]crateStep{
+		"deploy-crate-runtime":    {Topology: "crate-runtime", Tiers: []interface{}{kit + "-aux"}},
+		"deploy-crate-v1-runtime": {Topology: "crate-runtime", Tiers: []interface{}{kit + "-v1-aux"}, After: []string{"deploy-crate-runtime"}},
+		"deploy-crate-v1-definitions": {Topology: "crate-hub", Tiers: []interface{}{kit + "-v1-defs"},
+			After: []string{"deploy-crate-runtime", "deploy-crate-v1-runtime"}},
+		"deploy-crate-v2-runtime": {Topology: "crate-runtime", Tiers: []interface{}{kit + "-v2-aux"}, After: []string{"deploy-crate-runtime"}},
+		"deploy-crate-v2-definitions": {Topology: "crate-hub", Tiers: []interface{}{kit + "-v2-defs"},
+			After: []string{"deploy-crate-runtime", "deploy-crate-v2-runtime"}},
+	}
+}
+
+// gadgetKitSteps are the deploy steps of gadget-kit, or a copy of it named kit.
+func gadgetKitSteps(kit string) map[string]crateStep {
+	return map[string]crateStep{
+		"deploy-crate-runtime":    {Topology: "crate-runtime", Tiers: []interface{}{kit + "-aux"}},
+		"deploy-crate-v1-runtime": {Topology: "crate-runtime", Tiers: []interface{}{kit + "-v1-aux"}, After: []string{"deploy-crate-runtime"}},
+		"deploy-crate-v1-definitions": {Topology: "crate-hub", Tiers: []interface{}{kit + "-v1-defs"},
+			After: []string{"deploy-crate-runtime", "deploy-crate-v1-runtime"}},
+	}
+}
+
 func workflowSteps(app *v1beta1.Application) map[string][]interface{} {
 	Expect(app.Spec.Workflow).ShouldNot(BeNil(), "Application %s has no workflow", app.Name)
 	steps := map[string][]interface{}{}
@@ -70,14 +121,14 @@ var _ = Describe("Addons that place an imported crate", func() {
 	// topology policy, there is no workflow, and the import points at that
 	// policy. CI runs a single cluster, so the addon asks for the local one;
 	// the assertions are about the wiring.
-	Context("an addon with a topology policy and placement.fromPolicy (scenario 20)", Ordered, Label("addon-crate-scenario-20"), func() {
+	Context("an addon with a topology policy and runtimeClusters.fromPolicy (scenario 20)", Ordered, Label("addon-crate-scenario-20"), func() {
 		scope := scenarioScopes["20"]
 		var addonApp, crateApp, crateComponent string
 
 		BeforeAll(func() {
 			addonApp = scope.Text("addon-placement-import")
 			crateApp = scope.Text(fixtureCrateWidgetKit)
-			crateComponent = scope.Text("widget-kit")
+			crateComponent = crateApp
 			scope.prepare(ctx)
 
 			Expect(k8sClient.Create(ctx, scope.addonApplication(scope.Text("placement-import"), scope.Text("placement-import"), "1.0.0",
@@ -90,10 +141,10 @@ var _ = Describe("Addons that place an imported crate", func() {
 			})
 		})
 
-		It("forwards the named topology policy's clusters as the crate's placement", func() {
+		It("forwards the named topology policy's clusters as the crate's runtimeClusters", func() {
 			found := findComponent(mustGetApp(ctx, systemNS, addonApp), crateComponent)
 			Expect(found.Type).Should(Equal("crate"))
-			Expect(propertiesOf(found.Properties)["placement"]).Should(Equal(map[string]interface{}{"clusters": []interface{}{"local"}}))
+			Expect(propertiesOf(found.Properties)["runtimeClusters"]).Should(Equal(map[string]interface{}{"clusters": []interface{}{"local"}}))
 		})
 
 		It("keeps the crate component on the hub with its own deploy step", func() {
@@ -134,7 +185,7 @@ var _ = Describe("Addons that place an imported crate", func() {
 		BeforeAll(func() {
 			addonApp = scope.Text("addon-placement-plain")
 			crateApp = scope.Text(fixtureCrateWidgetKit)
-			crateComponent = scope.Text("widget-kit")
+			crateComponent = crateApp
 			scope.prepare(ctx)
 
 			Expect(k8sClient.Create(ctx, withPlacement(scope.addonApplication(scope.Text("placement-plain"), scope.Text("placement-plain"), "1.0.0", nil),
@@ -162,7 +213,7 @@ var _ = Describe("Addons that place an imported crate", func() {
 
 		It("gives the import with no placement of its own the addon's placement", func() {
 			found := findComponent(mustGetApp(ctx, systemNS, addonApp), crateComponent)
-			Expect(propertiesOf(found.Properties)["placement"]).Should(Equal(map[string]interface{}{"clusters": []interface{}{"local"}}))
+			Expect(propertiesOf(found.Properties)["runtimeClusters"]).Should(Equal(map[string]interface{}{"clusters": []interface{}{"local"}}))
 			Expect(policyProperties(mustGetApp(ctx, systemNS, crateApp), "crate-runtime")).Should(Equal(map[string]interface{}{"clusters": []interface{}{"local"}}))
 		})
 
@@ -216,7 +267,7 @@ var _ = Describe("Addons that place an inline crate", func() {
 		It("places the addon with a topology built from the placement and keeps the inline crate on the hub", func() {
 			app := mustGetApp(ctx, systemNS, addonApp)
 			Expect(policyProperties(app, "addon-placement")).Should(Equal(local))
-			Expect(findComponent(app, scope.Text("placed-kit")).Type).Should(Equal("k8s-objects"))
+			Expect(findComponent(app, crateApp).Type).Should(Equal("k8s-objects"))
 			Expect(workflowSteps(app)).Should(HaveKeyWithValue("deploy-addon-crates", []interface{}{"addon-crates-hub", "addon-crates"}),
 				"the inline crate component stays on the hub")
 		})
@@ -229,8 +280,13 @@ var _ = Describe("Addons that place an inline crate", func() {
 			for _, step := range owned.Status.Workflow.Steps {
 				steps[step.Name] = string(step.Phase)
 			}
-			Expect(steps).Should(HaveKeyWithValue("deploy-crate-hub", "succeeded"))
-			Expect(steps).Should(HaveKeyWithValue("deploy-crate-runtime", "succeeded"))
+			Expect(steps).Should(Equal(map[string]string{
+				"deploy-crate-hub":            "succeeded",
+				"deploy-crate-runtime":        "succeeded",
+				"deploy-crate-v1-definitions": "succeeded",
+			}))
+			Expect(crateSteps(owned)["deploy-crate-v1-definitions"].After).Should(Equal([]string{"deploy-crate-hub", "deploy-crate-runtime"}),
+				"the definitions install after the objects of both classes")
 		})
 
 		It("deploys both the runtime object and the hub object", func() {
@@ -265,23 +321,23 @@ var _ = Describe("Addons that place an inline crate", func() {
 				}
 				owned := &v1beta1.Application{}
 				g.Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: systemNS, Name: crateApp}, owned)).Should(Succeed())
-				g.Expect(policyNames(owned)).ShouldNot(ContainElement("crate-runtime"))
+				g.Expect(policyProperties(owned, "crate-runtime")).Should(Equal(local), "the addon is on the hub now, and so is its crate")
 			}, reconcileWait, pollInterval).Should(Succeed())
 			waitAppRunning(ctx, scope.Namespace, appName, reconcileWait)
 			waitAppRunning(ctx, systemNS, addonApp, reconcileWait)
 			waitAppRunning(ctx, systemNS, crateApp, reconcileWait)
 		})
 
-		It("keeps the inline crate on the hub when the addon is installed with no placement", func() {
+		It("keeps the inline crate's runtime objects on the hub with the addon when it is installed with no placement", func() {
 			scope.uninstall(ctx, appName, addonApp, crateApp)
 			Expect(k8sClient.Create(ctx, scope.addonApplication(appName, scope.Text("placement-inline"), "1.0.0", nil))).Should(Succeed())
 			waitAppRunning(ctx, scope.Namespace, appName, installWait)
 			waitAppRunning(ctx, systemNS, crateApp, shortWait)
 			owned := mustGetApp(ctx, systemNS, crateApp)
-			Expect(policyNames(owned)).ShouldNot(ContainElement("crate-runtime"))
+			Expect(policyProperties(owned, "crate-runtime")).Should(Equal(local))
 			Expect(policyNames(mustGetApp(ctx, systemNS, addonApp))).ShouldNot(ContainElement("addon-placement"))
 			_, err := getConfigMap(ctx, scope.Namespace, scope.Text("placed-kit-defaults"))
-			Expect(err).ShouldNot(HaveOccurred(), "the runtime object installs on the hub")
+			Expect(err).ShouldNot(HaveOccurred())
 		})
 	})
 })

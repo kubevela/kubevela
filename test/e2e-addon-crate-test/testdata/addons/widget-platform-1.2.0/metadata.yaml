@@ -9,3 +9,7 @@ tags:
   - crate-import
 # No dependencies and no system requirements: nothing outside this repo.
 dependencies: []
+# Imported crates install as type: crate components, which need this gate.
+system:
+  featureGates:
+    - EnableCrateComponent

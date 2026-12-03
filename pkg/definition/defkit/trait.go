@@ -278,8 +278,15 @@ func (t *TraitDefinition) Labels(labels map[string]string) *TraitDefinition {
 	return t
 }
 
-// GetLabels returns the trait's metadata labels.
-func (t *TraitDefinition) GetLabels() map[string]string { return t.labels }
+// GetLabels returns the trait's metadata labels, lifecycle marks included.
+func (t *TraitDefinition) GetLabels() map[string]string { return t.withLifecycleLabels(t.labels) }
+
+// Deprecated marks the trait deprecated: a new use is refused unless the
+// Application opts in.
+func (t *TraitDefinition) Deprecated() *TraitDefinition {
+	t.markDeprecated()
+	return t
+}
 
 // RunOn adds placement conditions specifying which clusters this trait should run on.
 // Use the placement package's fluent API to build conditions.
@@ -594,11 +601,11 @@ func (g *TraitCUEGenerator) GenerateFullDefinition(t *TraitDefinition) string {
 		sb.WriteString(fmt.Sprintf("%sannotations: {}\n", g.indent))
 	}
 
-	if len(t.labels) > 0 {
-		labelKeys := sortedKeys(t.labels)
+	if labels := t.GetLabels(); len(labels) > 0 {
+		labelKeys := sortedKeys(labels)
 		sb.WriteString(fmt.Sprintf("%slabels: {\n", g.indent))
 		for _, k := range labelKeys {
-			sb.WriteString(fmt.Sprintf("%s\t%q: %q\n", g.indent, k, t.labels[k]))
+			sb.WriteString(fmt.Sprintf("%s\t%q: %q\n", g.indent, k, labels[k]))
 		}
 		sb.WriteString(fmt.Sprintf("%s}\n", g.indent))
 	} else {
@@ -1730,11 +1737,11 @@ func (g *TraitCUEGenerator) GenerateDefinitionWithRawTemplate(t *TraitDefinition
 		sb.WriteString(fmt.Sprintf("%sannotations: {}\n", g.indent))
 	}
 
-	if len(t.labels) > 0 {
-		labelKeys := sortedKeys(t.labels)
+	if labels := t.GetLabels(); len(labels) > 0 {
+		labelKeys := sortedKeys(labels)
 		sb.WriteString(fmt.Sprintf("%slabels: {\n", g.indent))
 		for _, k := range labelKeys {
-			sb.WriteString(fmt.Sprintf("%s\t%q: %q\n", g.indent, k, t.labels[k]))
+			sb.WriteString(fmt.Sprintf("%s\t%q: %q\n", g.indent, k, labels[k]))
 		}
 		sb.WriteString(fmt.Sprintf("%s}\n", g.indent))
 	} else {

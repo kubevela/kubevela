@@ -27,6 +27,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/types"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/references/docgen"
 )
@@ -71,7 +72,7 @@ func ComponentDef(ctx context.Context, c common.Args, opt Options) {
 			if capability.Type != types.TypeComponentDefinition || capability.Category != types.CUECategory {
 				return false
 			}
-			if capability.Labels != nil && (capability.Labels[types.LabelDefinitionHidden] == "true" || capability.Labels[types.LabelDefinitionDeprecated] == "true") {
+			if capability.Labels != nil && (capability.Labels[types.LabelDefinitionHidden] == "true" || oam.LifecycleOf(capability.Labels, nil).Deprecated) {
 				return false
 			}
 			// only print capability which contained in cue def

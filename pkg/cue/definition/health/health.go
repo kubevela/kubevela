@@ -82,6 +82,11 @@ func checkHealthWith(runtimeContextBuff, healthPolicyTemplate string) (bool, err
 		return false, errors.WithMessage(val.Err(), "compile health template")
 	}
 
+	return isHealthOf(val)
+}
+
+// isHealthOf reads a compiled policy's isHealth.
+func isHealthOf(val cue.Value) (bool, error) {
 	healthy, err := val.LookupPath(value.FieldPath(IsHealthPolicy)).Bool()
 	if err != nil {
 		klog.Errorf("Health evaluation error: %v", err)
@@ -96,12 +101,23 @@ func GetStatus(templateContext map[string]interface{}, request *StatusRequest) (
 		templateContext["status"] = make(map[string]interface{})
 	}
 
+	// kstatus is read first, so customStatus and details can read its results.
+	verdicts, kstatusErr := kstatusChain(templateContext, request.chain(), request.Parameter)
+	if kstatusErr != nil {
+		klog.Warningf("failed to check kstatus: %v", kstatusErr)
+	}
+	if exposed := kstatusExposed(verdicts); exposed != nil {
+		if statusMap, ok := templateContext["status"].(map[string]interface{}); ok {
+			statusMap[KStatusField] = exposed
+		}
+	}
+
 	templateContext, statusMap, mapErr := getStatusMap(templateContext, detailsChain(request.chain()), request.Parameter)
 	if mapErr != nil {
 		klog.Warningf("failed to get status map: %v", mapErr)
 	}
 
-	healthy, healthErr := checkHealthChain(templateContext, request.chain(), request.Parameter)
+	healthy, healthErr := checkHealthChain(templateContext, request.chain(), request.Parameter, verdicts...)
 	if healthErr != nil {
 		klog.Warningf("failed to check health: %v", healthErr)
 	}
@@ -116,12 +132,15 @@ func GetStatus(templateContext map[string]interface{}, request *StatusRequest) (
 	if msgErr != nil {
 		klog.Warningf("failed to get status message: %v", msgErr)
 	}
+	if message == "" && !healthy && len(verdicts) > 0 {
+		message = kstatusMessage(request.chain(), verdicts)
+	}
 
 	return &StatusResult{
 		Healthy: healthy,
 		Message: message,
 		Details: statusMap,
-	}, goerrors.Join(mapErr, healthErr, msgErr)
+	}, goerrors.Join(kstatusErr, mapErr, healthErr, msgErr)
 }
 
 func getStatusMessage(templateContext map[string]interface{}, customStatusTemplate string, parameter interface{}) (string, error) {

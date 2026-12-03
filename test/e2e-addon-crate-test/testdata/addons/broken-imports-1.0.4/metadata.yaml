@@ -1,7 +1,11 @@
 name: broken-imports
 version: 1.0.4
-description: "Deliberately broken _imports.cue: semver range instead of an exact version."
+description: "Deliberately broken _imports.cue: semver range that no published version matches."
 tags:
   - test
   - crate-import
 dependencies: []
+# Imported crates install as type: crate components, which need this gate.
+system:
+  featureGates:
+    - EnableCrateComponent

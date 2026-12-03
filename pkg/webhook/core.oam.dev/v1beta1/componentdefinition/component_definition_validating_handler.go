@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/oam-dev/kubevela/pkg/cue/nesting"
@@ -34,6 +35,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velatypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
 	"github.com/oam-dev/kubevela/pkg/definition/inherit"
@@ -133,6 +135,11 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 			return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
 		}
 
+		if err := webhookutils.ValidateKStatus(obj.Spec.Status); err != nil {
+			logger.WithStep("validate-kstatus").WithError(err).Error(err, "ComponentDefinition health policy has a malformed kstatus block")
+			return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+		}
+
 		// Validate CUE template
 		if obj.Spec.Schematic != nil && obj.Spec.Schematic.CUE != nil {
 			logger.WithStep("validate-cue").Debug("Validating CUE template syntax and semantics for ComponentDefinition schematic")
@@ -198,7 +205,10 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 		}
 
 		// Validate identity fields: crate and apiVersion are set together or not at all.
-		if resp, denied := webhookutils.DenyOnInvalidIdentity(logger, "ComponentDefinition", obj.Spec.Crate, obj.Spec.APIVersion, req.UID); denied {
+		if resp, denied := webhookutils.DenyOnInvalidIdentity(logger, "ComponentDefinition", obj, obj.Spec.Crate, obj.Spec.APIVersion, req.UID); denied {
+			return resp
+		}
+		if resp, denied := webhookutils.DenyOnInvalidReplaces(ctx, logger, h.Client, obj, velatypes.TypeComponentDefinition, req.UID); denied {
 			return resp
 		}
 
@@ -272,9 +282,20 @@ func ValidateWorkload(mapper meta.RESTMapper, cd *v1beta1.ComponentDefinition) e
 		return fmt.Errorf("neither the type nor the definition of the workload field in the ComponentDefinition %s can be empty", cd.Name)
 	}
 
-	// if Type and Definitiondon‘t point to the same workloaddefinition, it will be rejected.
+	// An addon's definition may name a kind its own chart has yet to
+	// install: one pending, or one its Application's workflow applies. The
+	// controller checks the kind once that workflow succeeds.
+	if cd.Labels[oam.LabelAddonPending] != "" || appliedByAddonWorkflow(cd.Labels) {
+		return nil
+	}
+
+	// If Type and Definition don't point to the same workload, it is refused.
+	// A kind the hub does not serve is left to the spokes that serve it.
 	if cd.Spec.Workload.Type != "" && cd.Spec.Workload.Definition != (common.WorkloadGVK{}) {
 		defRef, err := util.ConvertWorkloadGVK2Definition(mapper, cd.Spec.Workload.Definition)
+		if meta.IsNoMatchError(err) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -283,4 +304,10 @@ func ValidateWorkload(mapper meta.RESTMapper, cd *v1beta1.ComponentDefinition) e
 		}
 	}
 	return nil
+}
+
+// appliedByAddonWorkflow reports a definition an addon's own Application, in
+// the system namespace, applies.
+func appliedByAddonWorkflow(labels map[string]string) bool {
+	return labels[oam.LabelAppNamespace] == oam.SystemDefinitionNamespace && strings.HasPrefix(labels[oam.LabelAppName], "addon-")
 }

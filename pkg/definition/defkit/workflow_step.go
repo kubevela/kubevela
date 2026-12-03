@@ -128,8 +128,17 @@ func (w *WorkflowStepDefinition) Labels(labels map[string]string) *WorkflowStepD
 	return w
 }
 
-// GetLabels returns the workflow step's metadata labels.
-func (w *WorkflowStepDefinition) GetLabels() map[string]string { return w.labels }
+// GetLabels returns the workflow step's metadata labels, lifecycle marks included.
+func (w *WorkflowStepDefinition) GetLabels() map[string]string {
+	return w.withLifecycleLabels(w.labels)
+}
+
+// Deprecated marks the workflow step deprecated: a new use is refused unless the
+// Application opts in.
+func (w *WorkflowStepDefinition) Deprecated() *WorkflowStepDefinition {
+	w.markDeprecated()
+	return w
+}
 
 // Alias sets an optional alias for the workflow step definition.
 // This maps to metadata annotation `definition.oam.dev/alias` in generated YAML.

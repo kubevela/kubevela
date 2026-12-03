@@ -149,3 +149,47 @@ func TestJoinURL(t *testing.T) {
 		assert.Equal(t, tc.err, err)
 	}
 }
+
+func TestRedactURLUserinfo(t *testing.T) {
+	for in, want := range map[string]string{
+		"list tags of https://git:s3cret@git.example.com/team.git: authentication required": "list tags of https://git.example.com/team.git: authentication required",
+		"get https://tok3n@charts.example.com/index.yaml: 401":                              "get https://charts.example.com/index.yaml: 401",
+		`Get "http://u:p@a.example.com/x" and cm://v:w@b.example.com`:                       `Get "http://a.example.com/x" and cm://b.example.com`,
+		"https://git.example.com/team.git":                                                  "https://git.example.com/team.git",
+		"clone https://user:p@ss@git.example.com/team.git failed":                           "clone https://git.example.com/team.git failed",
+		"mail ops@example.com about git@github.com:org/repo.git":                            "mail ops@example.com about git@github.com:org/repo.git",
+		"fetch https://bot:ab/cd@git.example.com/org/repo.git: 403":                         "fetch https://git.example.com/org/repo.git: 403",
+		"fetch https://bot:a?b#c@git.example.com/org/repo.git":                              "fetch https://git.example.com/org/repo.git",
+		"pull oci://bot:p/w@ghcr.io/org/kit@sha256:abc failed":                              "pull oci://ghcr.io/org/kit@sha256:abc failed",
+		"https://host.example.com:8443/org/repo@v1":                                         "https://host.example.com:8443/org/repo@v1",
+		"oci://ghcr.io/org/kit@sha256:abc":                                                  "oci://ghcr.io/org/kit@sha256:abc",
+		"fetch https://bot:123/x@git.example.com/org/repo.git":                              "fetch https://git.example.com/org/repo.git",
+		"https://[2001:db8::1]/repo@v1":                                                     "https://[2001:db8::1]/repo@v1",
+		"https://a.example.com/x?next=https://u:p@b.example.com/y":                          "https://a.example.com/x?next=https://b.example.com/y",
+		"https://u:p@a.example.com/x?next=https://v:q@b.example.com/y":                      "https://a.example.com/x?next=https://b.example.com/y",
+		"https://a.example.com:8443/x?next=https://u:p@b.example.com/y":                     "https://a.example.com:8443/x?next=https://b.example.com/y",
+		"https://user:pa/ss://x@evil.example.com/repo":                                      "https://evil.example.com/repo",
+		"fetch https://bot:123/x@registry:5000/repo":                                        "fetch https://registry:5000/repo",
+		"https://registry:5000/org/repo@v1":                                                 "https://registry:5000/org/repo@v1",
+	} {
+		assert.Equal(t, want, RedactURLUserinfo(in), in)
+	}
+}
+
+func TestRedactRegistryURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"kituser:s3cret@oci.example.com/crates":            "oci.example.com/crates",
+		"tok3n@oci.example.com/crates":                     "oci.example.com/crates",
+		"oci://kituser:s3cret@oci.example.com/crates":      "oci://oci.example.com/crates",
+		"https://git:tok3n@github.com/org/team":            "https://github.com/org/team",
+		"oci.example.com/crates":                           "oci.example.com/crates",
+		"oci.example.com/crates/kit@sha256:abc":            "oci.example.com/crates/kit@sha256:abc",
+		"oci://kituser:s3cret/pass@oci.example.com/crates": "oci://oci.example.com/crates",
+		"kituser:s3cret/pass@oci.example.com/crates":       "oci.example.com/crates",
+		"kituser:pa://ss@oci.example.com/crates":           "oci.example.com/crates",
+		"oci://oci.example.com/crates/kit@sha256:abc":      "oci://oci.example.com/crates/kit@sha256:abc",
+		"": "",
+	} {
+		assert.Equal(t, want, RedactRegistryURL(in), in)
+	}
+}

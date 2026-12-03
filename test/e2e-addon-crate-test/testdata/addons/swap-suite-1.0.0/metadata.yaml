@@ -1,0 +1,6 @@
+name: swap-suite
+version: 1.0.0
+description: "Test addon whose 1.1.0 ships swap-new, replacing 1.0.0's swap-old."
+tags:
+  - test
+dependencies: []

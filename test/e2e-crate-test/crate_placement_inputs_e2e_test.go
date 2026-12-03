@@ -37,26 +37,26 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
-// The unmarked fixture at testdata/crate/placement-flat has no placement
-// field and no annotations, so every object in it is hub.
+// The unmarked fixture at testdata/crate/placement-unmarked has no placement
+// field and no annotations, so every object in it is runtime.
 const (
-	flatCrateName      = "placement-flat"
-	flatCrateVersion   = "1.0.0"
-	flatFixtureRelPath = "test/e2e-crate-test/testdata/crate/placement-flat"
-	flatInstallAppName = "crate-" + flatCrateName + "-install"
-	flatOwnedAppName   = "crate-" + flatCrateName
-	flatCMConfig       = "placement-flat-config"
+	unmarkedCrateName      = "placement-unmarked"
+	unmarkedCrateVersion   = "1.0.0"
+	unmarkedFixtureRelPath = "test/e2e-crate-test/testdata/crate/placement-unmarked"
+	unmarkedInstallAppName = "crate-" + unmarkedCrateName + "-install"
+	unmarkedOwnedAppName   = "crate-" + unmarkedCrateName
+	unmarkedCMConfig       = "placement-unmarked-config"
 
 	// noMatchLabel is a cluster label no cluster in the suite carries.
 	noMatchLabel = "e2e-placement=none"
 )
 
 // crateApplication builds a type: crate Application. place is the
-// placement property; nil leaves it off.
+// runtimeClusters property; nil leaves it off.
 func crateApplication(name, namespace, crate, registry, version string, place map[string]any) *v1beta1.Application {
 	props := map[string]any{"crate": crate, "registry": registry, "version": version}
 	if place != nil {
-		props["placement"] = place
+		props["runtimeClusters"] = place
 	}
 	raw, err := json.Marshal(props)
 	Expect(err).NotTo(HaveOccurred())
@@ -86,6 +86,17 @@ func topologyPolicyNames(app v1beta1.Application) []string {
 		}
 	}
 	return names
+}
+
+// policyJSON is the properties of app's policy named name, as JSON.
+func policyJSON(app v1beta1.Application, name string) string {
+	for _, policy := range app.Spec.Policies {
+		if policy.Name == name {
+			return string(rawExtensionBytes(policy.Properties))
+		}
+	}
+	Fail("policy " + name + " not found")
+	return ""
 }
 
 func stepPhase(app v1beta1.Application, name string) string {
@@ -121,7 +132,7 @@ var _ = Describe("Crate placement inputs", Serial, func() {
 		Entry("allow-empty alone", []string{"--allow-empty"},
 			"--allow-empty needs --clusters or --cluster-selector"),
 		Entry("a blank cluster name", []string{"--clusters", pkgmulticluster.Local + ","},
-			"placement clusters must not contain an empty name"),
+			"runtimeClusters must not list an empty cluster name"),
 	)
 
 	// The crate provider checks placement before its validation-only return,
@@ -137,11 +148,11 @@ var _ = Describe("Crate placement inputs", Serial, func() {
 			Expect(err.Error()).To(ContainSubstring(want))
 		},
 		Entry("clusters and a selector", map[string]any{"clusters": []string{"spoke"}, "clusterLabelSelector": map[string]string{"tier": "runtime"}},
-			"placement must set clusters or clusterLabelSelector, not both"),
+			"runtimeClusters must set clusters or clusterLabelSelector, not both"),
 		Entry("an empty placement", map[string]any{},
-			"placement must set clusters or clusterLabelSelector"),
+			"runtimeClusters must set clusters or clusterLabelSelector"),
 		Entry("an empty cluster list", map[string]any{"clusters": []string{}},
-			"placement clusters must name at least one cluster"),
+			"runtimeClusters must list at least one cluster in clusters"),
 	)
 
 	Context("with the fixtures published", Ordered, func() {
@@ -158,16 +169,16 @@ var _ = Describe("Crate placement inputs", Serial, func() {
 
 			By("Removing leftover owned Applications from an earlier run")
 			deletePlacementApp(ctx, placementOwnedAppName, veltypes.DefaultKubeVelaNS)
-			deletePlacementApp(ctx, flatOwnedAppName, veltypes.DefaultKubeVelaNS)
+			deletePlacementApp(ctx, unmarkedOwnedAppName, veltypes.DefaultKubeVelaNS)
 
 			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace}}
 			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 			DeferCleanup(func() {
 				for _, key := range []k8stypes.NamespacedName{
 					{Name: placementInstallAppName, Namespace: testNamespace},
-					{Name: flatInstallAppName, Namespace: testNamespace},
+					{Name: unmarkedInstallAppName, Namespace: testNamespace},
 					{Name: placementOwnedAppName, Namespace: veltypes.DefaultKubeVelaNS},
-					{Name: flatOwnedAppName, Namespace: veltypes.DefaultKubeVelaNS},
+					{Name: unmarkedOwnedAppName, Namespace: veltypes.DefaultKubeVelaNS},
 				} {
 					_ = k8sClient.Delete(ctx, &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}})
 				}
@@ -184,7 +195,7 @@ var _ = Describe("Crate placement inputs", Serial, func() {
 
 			By("Publishing both fixtures and registering the registry")
 			runVelaCommandSucceed(repoRoot, "crate", "publish", placementFixtureRelPath, registryURL)
-			runVelaCommandSucceed(repoRoot, "crate", "publish", flatFixtureRelPath, registryURL)
+			runVelaCommandSucceed(repoRoot, "crate", "publish", unmarkedFixtureRelPath, registryURL)
 			runVelaCommandSucceed(repoRoot, "crate", "registry", "add", registryName, registryURL, "--type", "oci")
 			DeferCleanup(func() {
 				_, _ = runVelaCommand(repoRoot, "crate", "registry", "delete", registryName)
@@ -200,10 +211,10 @@ var _ = Describe("Crate placement inputs", Serial, func() {
 		}
 		runtimeCMs := []string{placementCMDefaults, placementCMKeepRuntime, placementCMV1Line}
 
-		It("prints the placement property on deploy --dry-run", func() {
+		It("prints the runtimeClusters property on deploy --dry-run", func() {
 			out := runVelaCommandSucceed(repoRoot, "crate", "deploy", placementCrateName, "--registry", registryName,
 				"--version", placementCrateVersion, "--clusters", "spoke-a,spoke-b", "--dry-run")
-			Expect(out).To(ContainSubstring("placement:"))
+			Expect(out).To(ContainSubstring("runtimeClusters:"))
 			Expect(out).To(ContainSubstring("- spoke-a"))
 			Expect(out).To(ContainSubstring("- spoke-b"))
 
@@ -215,7 +226,7 @@ var _ = Describe("Crate placement inputs", Serial, func() {
 
 			out = runVelaCommandSucceed(repoRoot, "crate", "deploy", placementCrateName, "--registry", registryName,
 				"--version", placementCrateVersion, "--dry-run")
-			Expect(out).NotTo(ContainSubstring("placement:"), "no flags leaves the property off")
+			Expect(out).NotTo(ContainSubstring("runtimeClusters:"), "no flags leaves the property off")
 		})
 
 		It("reports the failed runtime step when the selector matches no cluster", func() {
@@ -263,31 +274,35 @@ var _ = Describe("Crate placement inputs", Serial, func() {
 			}, time.Minute, 2*time.Second).Should(Succeed())
 		})
 
-		It("installs an unmarked crate flat, and splits it once placement is set", func() {
+		It("sends an unmarked crate's objects to every cluster, and to the named ones once placement is set", func() {
 			By("Installing with no placement")
-			app := crateApplication(flatInstallAppName, testNamespace, flatCrateName, registryName, flatCrateVersion, nil)
+			app := crateApplication(unmarkedInstallAppName, testNamespace, unmarkedCrateName, registryName, unmarkedCrateVersion, nil)
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
 			var owned v1beta1.Application
 			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: flatOwnedAppName, Namespace: veltypes.DefaultKubeVelaNS}, &owned)).To(Succeed())
+				g.Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: unmarkedOwnedAppName, Namespace: veltypes.DefaultKubeVelaNS}, &owned)).To(Succeed())
 				g.Expect(owned.Status.Phase).To(Equal(common.ApplicationRunning))
 			}, 5*time.Minute, 2*time.Second).Should(Succeed())
-			Expect(topologyPolicyNames(owned)).To(BeEmpty(), "an unmarked crate with no placement has no topology policies")
-			Expect(owned.Spec.Workflow).To(BeNil(), "and no workflow")
-			expectPlacementConfigMap(ctx, testNamespace, flatCMConfig, "")
+			Expect(topologyPolicyNames(owned)).To(ConsistOf("crate-hub", "crate-runtime"))
+			Expect(policyJSON(owned, "crate-runtime")).To(MatchJSON(`{"clusterLabelSelector":{}}`), "an empty selector: every cluster, the hub included")
+			Expect(placementPolicy(owned, "crate-runtime-override").Selector).To(ConsistOf(unmarkedCrateName + "-aux"))
+			Expect(crateSteps(owned)).To(HaveKeyWithValue("deploy-crate-v1-definitions", crateStep{
+				Topology: "crate-hub", Tiers: []string{unmarkedCrateName + "-v1-defs"}, After: []string{"deploy-crate-runtime"},
+			}), "the definitions wait for the runtime objects on every cluster")
+			expectPlacementConfigMap(ctx, testNamespace, unmarkedCMConfig, "")
 
 			By("Setting placement.clusters on the same install")
-			Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: flatInstallAppName, Namespace: testNamespace}, app)).To(Succeed())
-			app.Spec.Components[0].Properties = crateApplication("", "", flatCrateName, registryName, flatCrateVersion,
+			Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: unmarkedInstallAppName, Namespace: testNamespace}, app)).To(Succeed())
+			app.Spec.Components[0].Properties = crateApplication("", "", unmarkedCrateName, registryName, unmarkedCrateVersion,
 				map[string]any{"clusters": []string{pkgmulticluster.Local}}).Spec.Components[0].Properties
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
 			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: flatOwnedAppName, Namespace: veltypes.DefaultKubeVelaNS}, &owned)).To(Succeed())
-				g.Expect(topologyPolicyNames(owned)).To(ConsistOf("crate-hub", "crate-runtime"))
+				g.Expect(k8sClient.Get(ctx, k8stypes.NamespacedName{Name: unmarkedOwnedAppName, Namespace: veltypes.DefaultKubeVelaNS}, &owned)).To(Succeed())
+				g.Expect(placementPolicy(owned, "crate-runtime").Clusters).To(Equal([]string{pkgmulticluster.Local}))
 				g.Expect(owned.Status.Phase).To(Equal(common.ApplicationRunning))
 			}, 5*time.Minute, 2*time.Second).Should(Succeed())
-			Expect(placementPolicy(owned, "crate-runtime-override").Selector).To(BeEmpty(), "nothing in the crate is runtime")
-			expectPlacementConfigMap(ctx, testNamespace, flatCMConfig, "")
+			Expect(placementPolicy(owned, "crate-runtime-override").Selector).To(ConsistOf(unmarkedCrateName + "-aux"))
+			expectPlacementConfigMap(ctx, testNamespace, unmarkedCMConfig, "")
 		})
 	})
 })
