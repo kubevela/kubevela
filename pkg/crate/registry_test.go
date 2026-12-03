@@ -153,21 +153,22 @@ func TestResolveRegistry(t *testing.T) {
 	})
 
 	t.Run("a stored URL carrying credentials is refused without them", func(t *testing.T) {
-		for name, url := range map[string]string{
-			"bare oci":                       "kituser:s3cret-pass@oci.example.com/crates",
-			"oci":                            "oci://kituser:s3cret-pass@oci.example.com/crates",
-			"helm repo":                      "https://kituser:s3cret-pass@charts.example.com",
-			"slash in an unescaped password": "oci://kituser:s3cret/pass@oci.example.com/crates",
-			"bad escape in the password":     "oci://kituser:s3cret%zz-pass@oci.example.com/crates",
+		for name, c := range map[string]struct{ url, password string }{
+			"bare oci":                       {"kituser:s3cret-pass@oci.example.com/crates", "s3cret-pass"},
+			"oci":                            {"oci://kituser:s3cret-pass@oci.example.com/crates", "s3cret-pass"},
+			"helm repo":                      {"https://kituser:s3cret-pass@charts.example.com", "s3cret-pass"},
+			"slash in an unescaped password": {"oci://kituser:s3cret/pass@oci.example.com/crates", "s3cret/pass"},
+			"bad escape in the password":     {"oci://kituser:s3cret%zz-pass@oci.example.com/crates", "s3cret%zz-pass"},
 		} {
 			t.Run(name, func(t *testing.T) {
 				reg := ociRegistry("leaky")
-				reg.Helm.URL = url
+				reg.Helm.URL = c.url
 				_, err := ResolveRegistry(ctx, crateStoreWith(t, reg), "leaky")
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), `crate registry "leaky"`)
 				assert.Contains(t, err.Error(), "vela crate registry update")
-				assert.NotContains(t, err.Error(), "s3cret-pass")
+				assert.NotContains(t, err.Error(), c.password)
+				assert.NotContains(t, err.Error(), "s3cret")
 				assert.NotContains(t, err.Error(), "kituser")
 			})
 		}
@@ -183,6 +184,8 @@ func TestResolveRegistry(t *testing.T) {
 		multi.Git = &component.GitAddonSource{URL: "https://gituser:tok3n@github.com/org/team"}
 		_, err = ResolveRegistry(ctx, crateStoreWith(t, multi), "leaky-multi")
 		require.Error(t, err, "every source is checked, not only the first")
+		assert.NotContains(t, err.Error(), "tok3n")
+		assert.NotContains(t, err.Error(), "gituser")
 	})
 
 	t.Run("empty store reports none configured", func(t *testing.T) {
