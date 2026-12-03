@@ -113,6 +113,9 @@ type Style struct {
 	// OptionsFrom names where the parameter's choices are read when the form
 	// opens: configs:<template>, clusters or envs.
 	OptionsFrom string `json:"optionsFrom,omitempty"`
+	// RequiresAddon names the addon the parameter only works with; the
+	// parameter is disabled until that addon is enabled.
+	RequiresAddon string `json:"requiresAddon,omitempty"`
 	// Expression is `never` for a parameter that must be written as a
 	// literal rather than a $( ) expression.
 	Expression string `json:"expression,omitempty"`

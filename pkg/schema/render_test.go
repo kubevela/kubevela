@@ -422,6 +422,24 @@ func TestGenerateErrorSectionOptionsFrom(t *testing.T) {
 	assert.Equal(t, "never", uiParam(t, ps.UI, "literal").Style.Expression)
 }
 
+func TestGenerateRequiresAddon(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +usage=Scale on queue length
+	// +ui:requiresAddon=keda
+	queueScaling?: bool
+	// +ui:requiresAddon= external-secrets
+	// +ui:section=Secrets
+	secretSource?: *"secret" | "external"
+	plain?: string
+}`)
+	assert.Equal(t, &uischema.Style{RequiresAddon: "keda"}, uiParam(t, ps.UI, "queueScaling").Style)
+	assert.Equal(t, "Scale on queue length", uiParam(t, ps.UI, "queueScaling").Description)
+	assert.Equal(t, &uischema.Style{Section: "Secrets", RequiresAddon: "external-secrets"}, uiParam(t, ps.UI, "secretSource").Style)
+	assert.Nil(t, uiParam(t, ps.UI, "plain").Style)
+	ext := ps.OpenAPI.Properties["queueScaling"].Value.Extensions[ExtensionUI]
+	assert.Equal(t, UIHints{RequiresAddon: "keda"}, ext)
+}
+
 func TestGenerateSourceSchemas(t *testing.T) {
 	ss, err := GenerateSourceSchemas(context.Background(), `
 import "vela/kube"

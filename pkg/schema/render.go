@@ -666,15 +666,16 @@ func (h UIHints) applyTo(p *uischema.UIParameter) {
 		p.Validate.Message = h.Error
 	}
 	style := uischema.Style{
-		ColSpan:     h.ColSpan,
-		Format:      h.Format,
-		RowKey:      h.RowKey,
-		ItemLabel:   h.ItemLabel,
-		Placeholder: h.Placeholder,
-		Advanced:    h.Advanced,
-		Section:     h.Section,
-		OptionsFrom: h.OptionsFrom,
-		Expression:  h.Expression,
+		ColSpan:       h.ColSpan,
+		Format:        h.Format,
+		RowKey:        h.RowKey,
+		ItemLabel:     h.ItemLabel,
+		Placeholder:   h.Placeholder,
+		Advanced:      h.Advanced,
+		Section:       h.Section,
+		OptionsFrom:   h.OptionsFrom,
+		RequiresAddon: h.RequiresAddon,
+		Expression:    h.Expression,
 	}
 	if style != (uischema.Style{}) {
 		p.Style = &style

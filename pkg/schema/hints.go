@@ -55,6 +55,9 @@ type UIHints struct {
 	// OptionsFrom names where the parameter's choices are read when the form
 	// opens: configs:<template>, clusters or envs.
 	OptionsFrom string `json:"optionsFrom,omitempty"`
+	// RequiresAddon names the addon the parameter only works with: VelaUX
+	// shows it disabled, with a link to the addon, until that is enabled.
+	RequiresAddon string `json:"requiresAddon,omitempty"`
 	// Expression is `never` for a parameter that must be written as a
 	// literal, even in an Application that reads $( ) expressions.
 	Expression string   `json:"expression,omitempty"`
@@ -70,7 +73,8 @@ type UIHints struct {
 
 func (h UIHints) empty() bool {
 	return h.Type == "" && h.Format == "" && h.RowKey == "" && h.ItemLabel == "" && h.Label == "" &&
-		h.Placeholder == "" && h.Error == "" && h.Section == "" && h.OptionsFrom == "" && h.Expression == "" &&
+		h.Placeholder == "" && h.Error == "" && h.Section == "" && h.OptionsFrom == "" && h.RequiresAddon == "" &&
+		h.Expression == "" &&
 		len(h.Suggest) == 0 && h.ColSpan == 0 && h.Order == nil && !h.Advanced && !h.Hidden
 }
 
@@ -142,6 +146,8 @@ func (h *UIHints) set(hint string) {
 		h.Section = value
 	case "optionsFrom":
 		h.OptionsFrom = value
+	case "requiresAddon":
+		h.RequiresAddon = value
 	case "expression":
 		h.Expression = value
 	case "suggest":
