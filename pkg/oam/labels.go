@@ -291,7 +291,10 @@ const (
 	// - RFC3339 timestamp (e.g., "2025-01-15T14:30:00Z"): One-time restart at specified time.
 	//   Annotation is automatically removed after being processed.
 	// - Duration (e.g., "5m", "1h", "30s"): Recurring restart with minimum interval after each completion.
-	//   Annotation persists; automatically reschedules after each workflow completion.
+	//   Annotation persists; automatically reschedules after each workflow completion. The interval
+	//   must be at least MinWorkflowRestartInterval (10s): a shorter one is refused at admission when
+	//   new or changed, and a stored one is treated as 10s by the controller, with a Warning Event.
+	// Any other value is admitted with a warning when new or changed and ignored by the controller (see ParseWorkflowRestart).
 	// All modes are GitOps-safe: the schedule is stored in status.workflowRestartScheduledAt.
 	AnnotationWorkflowRestart = "app.oam.dev/restart-workflow"
 
