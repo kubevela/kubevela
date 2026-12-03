@@ -451,6 +451,20 @@ func (h *ValidatingHandler) ValidateAnnotations(_ context.Context, app, oldApp *
 			"global platform policies are mandatory; applications cannot opt out of them"))
 	}
 
+	// app.oam.dev/restart-workflow: a new or changed recurring interval below
+	// oam.MinWorkflowRestartInterval is refused here, where the author sees why. A value already
+	// stored is carried forward, so an Application admitted before this check stays updatable
+	// (by the controller as well); the controller treats it as the minimum. A malformed value is
+	// admitted with a warning (workflowRestartWarnings); the controller ignores it.
+	if v, changed := workflowRestartChanged(app, oldApp); changed {
+		if restart, err := oam.ParseWorkflowRestart(v); err == nil {
+			if err := restart.CheckMinimum(); err != nil {
+				annotationsErrs = append(annotationsErrs, field.Invalid(
+					field.NewPath("metadata", "annotations").Key(oam.AnnotationWorkflowRestart), v, err.Error()))
+			}
+		}
+	}
+
 	hasPublishVersion := app.Annotations[oam.AnnotationPublishVersion]
 	hasAutoUpdate := app.Annotations[oam.AnnotationAutoUpdate]
 	if hasAutoUpdate == "true" && hasPublishVersion != "" {
@@ -582,6 +596,34 @@ func (h *ValidatingHandler) ValidateCreate(ctx context.Context, app *v1beta1.App
 		return errs
 	}
 	return h.validateSoundness(ctx, app, nil, req)
+}
+
+// workflowRestartChanged returns app's app.oam.dev/restart-workflow value and whether it is set and
+// new on create, or added or changed on update.
+func workflowRestartChanged(app, oldApp *v1beta1.Application) (string, bool) {
+	v, ok := app.Annotations[oam.AnnotationWorkflowRestart]
+	if !ok {
+		return "", false
+	}
+	if oldApp == nil {
+		return v, true
+	}
+	oldV, hadOld := oldApp.Annotations[oam.AnnotationWorkflowRestart]
+	return v, !hadOld || oldV != v
+}
+
+// workflowRestartWarnings warns about a new or changed app.oam.dev/restart-workflow value the
+// controller cannot parse and so ignores. It is a warning, not a refusal, so a typo does not
+// block an otherwise valid write.
+func workflowRestartWarnings(app, oldApp *v1beta1.Application) []string {
+	v, changed := workflowRestartChanged(app, oldApp)
+	if !changed {
+		return nil
+	}
+	if _, err := oam.ParseWorkflowRestart(v); err != nil {
+		return []string{fmt.Sprintf("metadata.annotations[%s]: %v; the controller will ignore it", oam.AnnotationWorkflowRestart, err)}
+	}
+	return nil
 }
 
 // validateSoundness runs the checks shared by create and update; oldApp is nil on create.

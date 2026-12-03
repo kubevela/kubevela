@@ -120,3 +120,109 @@ func TestValidateSkipGlobalAnnotationCarriedForward(t *testing.T) {
 		t.Fatalf("adding skip-global on update should be refused once, got %v", errs)
 	}
 }
+
+// app.oam.dev/restart-workflow: a new or changed recurring interval below
+// oam.MinWorkflowRestartInterval (zero and negative included) is refused; a stored one is carried
+// forward (the controller clamps it). A malformed value is admitted (see
+// TestWorkflowRestartAnnotationWarnings); the controller ignores it.
+func TestValidateRestartWorkflowAnnotation(t *testing.T) {
+	handler := &ValidatingHandler{}
+	app := func(value *string) *v1beta1.Application {
+		a := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "tenant"}}
+		if value != nil {
+			a.Annotations = map[string]string{oam.AnnotationWorkflowRestart: *value}
+		}
+		return a
+	}
+	s := func(v string) *string { return &v }
+	cases := []struct {
+		name     string
+		old, new *string
+		create   bool
+		wantErr  string
+	}{
+		{name: "true", new: s("true"), create: true},
+		{name: "a timestamp", new: s("2025-01-15T14:30:00Z"), create: true},
+		{name: "the minimum interval", new: s("10s"), create: true},
+		{name: "a longer interval", new: s("1h"), create: true},
+		{name: "an interval below the minimum", new: s("5s"), create: true, wantErr: "at least 10s"},
+		{name: "an interval just below the minimum", new: s("9.999s"), create: true, wantErr: "at least 10s"},
+		{name: "a zero interval", new: s("0s"), create: true, wantErr: "at least 10s"},
+		{name: "a negative interval", new: s("-30s"), create: true, wantErr: "at least 10s"},
+		{name: "a malformed value", new: s("soon"), create: true},
+		{name: "an empty value", new: s(""), create: true},
+		{name: "a capitalised True", new: s("True"), create: true},
+		{name: "changing to a malformed value", old: s("1h"), new: s("soon")},
+		{name: "changing to a short interval", old: s("1h"), new: s("1s"), wantErr: "at least 10s"},
+		{name: "adding a short interval", new: s("1s"), wantErr: "at least 10s"},
+		{name: "a stored short interval carried forward", old: s("1s"), new: s("1s")},
+		{name: "a stored 5s interval carried forward", old: s("5s"), new: s("5s")},
+		{name: "removing the annotation", old: s("1s")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var old *v1beta1.Application
+			if !tc.create {
+				old = app(tc.old)
+			}
+			errs := handler.ValidateAnnotations(context.Background(), app(tc.new), old)
+			if tc.wantErr == "" {
+				if len(errs) != 0 {
+					t.Fatalf("got errors %v, want none", errs)
+				}
+				return
+			}
+			if len(errs) != 1 || !strings.Contains(errs[0].Error(), tc.wantErr) || !strings.Contains(errs[0].Error(), oam.AnnotationWorkflowRestart) {
+				t.Fatalf("got errors %v, want one naming %s and saying %q", errs, oam.AnnotationWorkflowRestart, tc.wantErr)
+			}
+		})
+	}
+}
+
+// A malformed app.oam.dev/restart-workflow value is admitted with a warning, when it is new or
+// changed, since the controller ignores it; a valid or carried-forward value warns nothing.
+func TestWorkflowRestartAnnotationWarnings(t *testing.T) {
+	app := func(value *string) *v1beta1.Application {
+		a := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "tenant"}}
+		if value != nil {
+			a.Annotations = map[string]string{oam.AnnotationWorkflowRestart: *value}
+		}
+		return a
+	}
+	s := func(v string) *string { return &v }
+	cases := []struct {
+		name     string
+		old, new *string
+		create   bool
+		warn     bool
+	}{
+		{name: "empty on create", new: s(""), create: true, warn: true},
+		{name: "True on create", new: s("True"), create: true, warn: true},
+		{name: "a non-RFC3339 timestamp on create", new: s("2025-01-15 14:30:00"), create: true, warn: true},
+		{name: "unparsable on create", new: s("soon"), create: true, warn: true},
+		{name: "changed to malformed", old: s("1h"), new: s("soon"), warn: true},
+		{name: "a malformed value carried forward", old: s("soon"), new: s("soon")},
+		{name: "a valid interval", new: s("10s"), create: true},
+		{name: "a short interval (refused, not warned)", new: s("5s"), create: true},
+		{name: "true", new: s("true"), create: true},
+		{name: "no annotation", create: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var old *v1beta1.Application
+			if !tc.create {
+				old = app(tc.old)
+			}
+			warnings := workflowRestartWarnings(app(tc.new), old)
+			if !tc.warn {
+				if len(warnings) != 0 {
+					t.Fatalf("got warnings %v, want none", warnings)
+				}
+				return
+			}
+			if len(warnings) != 1 || !strings.Contains(warnings[0], oam.AnnotationWorkflowRestart) || !strings.Contains(warnings[0], "ignore") {
+				t.Fatalf("got warnings %v, want one naming %s and saying it is ignored", warnings, oam.AnnotationWorkflowRestart)
+			}
+		})
+	}
+}
