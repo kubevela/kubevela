@@ -31,7 +31,9 @@ import (
 // GetAppNextRevision will generate the next revision name and revision number for application.
 //
 // Deprecated: latest+1 can name a revision that already exists when the app
-// points back at an older revision. Use NextAppRevision.
+// points back at an older revision. Use NextAppRevision, which also takes the
+// names of the app's existing revisions (for example from
+// application.GetAppRevisions) to number the next one after all of them.
 func GetAppNextRevision(app *v1beta1.Application) (string, int64) {
 	if app == nil {
 		// should never happen

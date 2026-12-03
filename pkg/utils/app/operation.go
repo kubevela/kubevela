@@ -154,6 +154,10 @@ func RollbackApplicationWithRevision(ctx context.Context, cli client.Client, app
 			if getErr := cli.Get(ctx, appKey, app); getErr != nil {
 				return getErr
 			}
+			// Only undo our own write: a newer status from someone else stays.
+			if app.Status.LatestRevision == nil || app.Status.LatestRevision.Name != revName {
+				return nil
+			}
 			app.Status = *originalStatus
 			return cli.Status().Update(ctx, app)
 		}); restoreErr != nil {

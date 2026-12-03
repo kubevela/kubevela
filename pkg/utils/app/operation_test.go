@@ -100,7 +100,7 @@ var _ = Describe("RollbackApplicationWithRevision", func() {
 			WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
 				a, ok := obj.(*v1beta1.Application)
 				if ok && a.Status.LatestRevision != nil && a.Status.LatestRevision.Name == "myapp-v4" {
-					_ = c.SubResource(sub).Update(ctx, obj)
+					Expect(c.SubResource(sub).Update(ctx, obj)).To(Succeed())
 					return errors.New("timed out after it applied")
 				}
 				return c.SubResource(sub).Update(ctx, obj)
@@ -110,6 +110,25 @@ var _ = Describe("RollbackApplicationWithRevision", func() {
 		got := &v1beta1.Application{}
 		Expect(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp"}, got)).To(Succeed())
 		Expect(got.Status.LatestRevision.Name).To(Equal("myapp-v1"), "not left pointing at the deleted revision")
+	})
+
+	It("keeps a newer status written by someone else while it recovers", func() {
+		cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(objects()...).WithStatusSubresource(&v1beta1.Application{}).
+			WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				a, ok := obj.(*v1beta1.Application)
+				if ok && a.Status.LatestRevision != nil && a.Status.LatestRevision.Name == "myapp-v4" {
+					// The controller moved the app on meanwhile.
+					a.Status.LatestRevision = &apicommon.Revision{Name: "myapp-v9", Revision: 9}
+					Expect(c.SubResource(sub).Update(ctx, a)).To(Succeed())
+					return errors.New("conflict after it applied")
+				}
+				return c.SubResource(sub).Update(ctx, obj)
+			}}).Build()
+		_, _, err := apputil.RollbackApplicationWithRevision(ctx, cli, "myapp", ns, "myapp-v2", "rollback-1")
+		Expect(err).To(HaveOccurred())
+		got := &v1beta1.Application{}
+		Expect(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp"}, got)).To(Succeed())
+		Expect(got.Status.LatestRevision.Name).To(Equal("myapp-v9"), "the newer status is kept")
 	})
 
 	It("leaves the app as it was when the new revision cannot be created", func() {
