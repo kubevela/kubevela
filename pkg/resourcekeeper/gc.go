@@ -260,6 +260,10 @@ func (h *gcHandler) Mark(ctx context.Context) error {
 				if !kerrors.IsNotFound(err) {
 					return err
 				}
+			} else if err := _rt.Spec.DecodeError(); err != nil {
+				// Read as is, it would look like a tracker that manages nothing, and its finalizer
+				// would be removed without recycling what it manages.
+				return errors.WithMessagef(err, "resourcetracker %s", _rt.Name)
 			} else {
 				_rt.DeepCopyInto(rt)
 			}

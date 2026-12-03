@@ -170,6 +170,9 @@ func (p *Parser) isLatestPublishVersion(ctx context.Context, app *v1beta1.Applic
 		}
 		return false, nil, errors.Wrapf(err, "failed to load latest application revision")
 	}
+	if err := appRev.Spec.DecodeError(); err != nil {
+		return false, nil, errors.Wrapf(err, "latest application revision %s", appRev.Name)
+	}
 	if !metav1.HasAnnotation(appRev.ObjectMeta, oam.AnnotationPublishVersion) {
 		return false, nil, nil
 	}
@@ -206,6 +209,11 @@ func inheritLabelAndAnnotationFromAppRev(appRev *v1beta1.ApplicationRevision) {
 
 // GenerateAppFileFromRevision converts an application revision to an Appfile
 func (p *Parser) GenerateAppFileFromRevision(appRev *v1beta1.ApplicationRevision) (*Appfile, error) {
+	// Read as is, a revision whose compressed spec could not be decoded has no components and
+	// would render as an Application that runs nothing.
+	if err := appRev.Spec.DecodeError(); err != nil {
+		return nil, errors.Wrapf(err, "application revision %s", appRev.Name)
+	}
 
 	inheritLabelAndAnnotationFromAppRev(appRev)
 

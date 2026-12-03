@@ -253,6 +253,10 @@ func (wo appWorkflowOperator) Rollback(ctx context.Context) error {
 		if err := wo.cli.Get(ctx, types.NamespacedName{Name: app.Status.LatestRevision.Name, Namespace: app.Namespace}, revision); err != nil {
 			return fmt.Errorf("failed to get the latest revision: %w", err)
 		}
+		// Its empty decoded spec would otherwise replace the Application's.
+		if err := revision.Spec.DecodeError(); err != nil {
+			return fmt.Errorf("the latest revision %s: %w", revision.Name, err)
+		}
 
 		app.Spec = revision.Spec.Application.Spec
 		if err := wo.cli.Update(ctx, app); err != nil {
@@ -283,6 +287,11 @@ func (wo appWorkflowOperator) Rollback(ctx context.Context) error {
 	}
 	if rev == nil {
 		return errors.Errorf("failed to find previous succeeded revision for application %s/%s", app.Namespace, app.Name)
+	}
+	// Its empty decoded spec would otherwise replace the Application's. Refuse rather than pick an
+	// older revision, which would roll back further than asked.
+	if err := rev.Spec.DecodeError(); err != nil {
+		return errors.Wrapf(err, "cannot roll back to revision %s", rev.Name)
 	}
 	publishVersion := oam.GetPublishVersion(rev)
 	revisionNumber, err := utils.ExtractRevision(rev.Name)
