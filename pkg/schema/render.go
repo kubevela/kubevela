@@ -462,6 +462,13 @@ func (f *Field) uiParameter() *uischema.UIParameter {
 			p.UIType = "KV"
 		}
 		p.SubParameters = f.UIParameters()
+		if f.Values != nil && len(f.Fields) > 0 {
+			// Names beside the ones the struct lists, such as later feature
+			// gates, are set as its pattern says.
+			additional := true
+			p.Additional = &additional
+			p.AdditionalParameter = f.Values.uiParameter()
+		}
 	case KindOneOf:
 		// No widget chooses between shapes, so show the union, as VelaUX
 		// does for the OpenAPI it derives from.

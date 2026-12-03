@@ -597,3 +597,26 @@ func TestGenerateDocsHint(t *testing.T) {
 	ext := ps.OpenAPI.Properties["adminAccount"].Value.Extensions[ExtensionUI]
 	assert.Equal(t, UIHints{Label: "Admin Account", Docs: "https://docs.kargo.io/operator-guide/basics"}, ext)
 }
+
+func TestGenerateStructWithMoreNames(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +ui:type=SwitchMap
+	featureGates?: {
+		// +ui:label=CEL Omit Function
+		CELOmitFunction?: bool
+		DeletionPolicy?:  bool
+		[string]: bool
+	}
+	plain?: {name?: string}
+}`)
+	gates := uiParam(t, ps.UI, "featureGates")
+	assert.Equal(t, "SwitchMap", gates.UIType)
+	require.Len(t, gates.SubParameters, 2)
+	assert.Equal(t, "CEL Omit Function", gates.SubParameters[0].Label)
+	require.NotNil(t, gates.Additional, "a name the struct does not list can be set too")
+	assert.True(t, *gates.Additional)
+	assert.Equal(t, "Switch", gates.AdditionalParameter.UIType)
+	plain := uiParam(t, ps.UI, "plain")
+	assert.Nil(t, plain.Additional)
+	assert.Nil(t, plain.AdditionalParameter)
+}
