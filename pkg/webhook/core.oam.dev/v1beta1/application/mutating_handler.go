@@ -119,6 +119,12 @@ func keepIdentity(oldApp, app *v1beta1.Application) bool {
 }
 
 func (h *MutatingHandler) handleWorkflow(_ context.Context, _ admission.Request, _ *v1beta1.Application, app *v1beta1.Application) (modified bool, err error) {
+	return nameWorkflowSteps(app), nil
+}
+
+// nameWorkflowSteps names app's unnamed workflow steps and sub-steps after their position, and
+// reports whether it named any.
+func nameWorkflowSteps(app *v1beta1.Application) (modified bool) {
 	if app.Spec.Workflow != nil {
 		for i, step := range app.Spec.Workflow.Steps {
 			if step.Name == "" {
@@ -133,7 +139,7 @@ func (h *MutatingHandler) handleWorkflow(_ context.Context, _ admission.Request,
 			}
 		}
 	}
-	return modified, nil
+	return modified
 }
 
 func (h *MutatingHandler) handleSharding(_ context.Context, _ admission.Request, oldApp *v1beta1.Application, newApp *v1beta1.Application) (bool, error) {
