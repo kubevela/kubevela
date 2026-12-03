@@ -354,15 +354,19 @@ parameter: level: int & >=1 & <=5
 		params   map[string]any
 	}
 	appfileWith := func(component string, traits []trait) *Appfile {
-		names := []string{"my-trait", "next-trait"}
 		var parsed []*Trait
 		for i, tr := range traits {
+			// The refused cases expect their error to name "my-trait".
+			name := "my-trait"
+			if i > 0 {
+				name = fmt.Sprintf("next-trait-%d", i)
+			}
 			parsed = append(parsed, &Trait{
-				Name:               names[i],
+				Name:               name,
 				CapabilityCategory: types.CUECategory,
 				Template:           tr.template,
 				Params:             tr.params,
-				engine:             definition.NewTraitAbstractEngine(names[i]),
+				engine:             definition.NewTraitAbstractEngine(name),
 			})
 		}
 		return &Appfile{
