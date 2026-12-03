@@ -48,6 +48,7 @@ func TestLoad(t *testing.T) {
 			*o = *def
 			return nil
 		},
+		MockList: test.NewMockListFn(nil),
 	}
 	loader := NewWorkflowStepTemplateLoader(cli, make(map[string]string))
 
