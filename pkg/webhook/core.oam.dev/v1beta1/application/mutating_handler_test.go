@@ -30,8 +30,10 @@ import (
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
@@ -123,5 +125,119 @@ var _ = Describe("Test Application Mutator", func() {
 			Path:      "/spec/workflow/steps/0/name",
 			Value:     "step-0",
 		}))
+	})
+})
+
+var _ = Describe("The identity an Application runs as", func() {
+	const (
+		creator          = "alice"
+		creatorGroups    = "kubevela:team-a"
+		garbageCollector = "system:serviceaccount:kube-system:generic-garbage-collector"
+	)
+
+	var handler *MutatingHandler
+
+	BeforeEach(func() {
+		handler = &MutatingHandler{skipUsers: []string{types.VelaCoreName}, Decoder: decoder}
+		Expect(utilfeature.DefaultMutableFeatureGate.Set(fmt.Sprintf("%s=true", features.AuthenticateApplication))).To(Succeed())
+		withUser := auth.AuthenticationWithUser
+		auth.AuthenticationWithUser = true
+		DeferCleanup(func() { auth.AuthenticationWithUser = withUser })
+	})
+
+	// stamped is an Application alice wrote: one component, her identity stamped.
+	stamped := func() *v1beta1.Application {
+		return &v1beta1.Application{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "example", Namespace: "team-a",
+				Labels: map[string]string{"team": "a"},
+				Annotations: map[string]string{
+					oam.AnnotationApplicationUsername: creator,
+					oam.AnnotationApplicationGroup:    creatorGroups,
+					"note":                            "first",
+				},
+			},
+			Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{{Name: "web", Type: "webservice"}}},
+		}
+	}
+
+	update := func(username string, groups ...string) admission.Request {
+		return admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			Operation: admissionv1.Update,
+			UserInfo:  authv1.UserInfo{Username: username, Groups: groups},
+		}}
+	}
+
+	DescribeTable("stays as stamped when the update leaves what the Application runs alone",
+		func(username string, change func(app *v1beta1.Application)) {
+			oldApp, app := stamped(), stamped()
+			change(app)
+
+			_, err := handler.handleIdentity(ctx, update(username, "system:serviceaccounts", "kubevela:other"), oldApp, app)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationUsername, creator))
+			Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationGroup, creatorGroups))
+		},
+		Entry("the garbage collector drops an owner reference", garbageCollector, func(app *v1beta1.Application) {
+			app.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "owner", UID: "1"}}
+		}),
+		Entry("a controller adds a finalizer", "system:serviceaccount:backup:agent", func(app *v1beta1.Application) {
+			app.Finalizers = append(app.Finalizers, "backup.example/hold")
+		}),
+		Entry("the requester writes the identity annotations themselves", "mallory", func(app *v1beta1.Application) {
+			app.Annotations[oam.AnnotationApplicationUsername] = "system:admin"
+			app.Annotations[oam.AnnotationApplicationGroup] = "system:masters"
+		}),
+		Entry("the requester removes the identity annotations", "mallory", func(app *v1beta1.Application) {
+			delete(app.Annotations, oam.AnnotationApplicationUsername)
+			delete(app.Annotations, oam.AnnotationApplicationGroup)
+		}),
+		Entry("nothing changes", "bob", func(*v1beta1.Application) {}),
+	)
+
+	DescribeTable("becomes the requester's when the update changes what the Application runs",
+		func(change func(app *v1beta1.Application)) {
+			oldApp, app := stamped(), stamped()
+			change(app)
+
+			modified, err := handler.handleIdentity(ctx, update("bob", "kubevela:team-b", "system:authenticated"), oldApp, app)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(modified).To(BeTrue())
+			Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationUsername, "bob"))
+			Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationGroup, "kubevela:team-b"))
+		},
+		Entry("the spec", func(app *v1beta1.Application) { app.Spec.Components[0].Type = "worker" }),
+		Entry("a label", func(app *v1beta1.Application) { app.Labels["team"] = "b" }),
+		Entry("an annotation, such as a publish version", func(app *v1beta1.Application) {
+			app.Annotations[oam.AnnotationPublishVersion] = "v2"
+		}),
+		Entry("the spec together with a forged identity", func(app *v1beta1.Application) {
+			app.Spec.Components[0].Type = "worker"
+			app.Annotations[oam.AnnotationApplicationUsername] = "system:admin"
+		}),
+	)
+
+	It("leaves an Application stamped before authentication was on without an identity", func() {
+		oldApp, app := stamped(), stamped()
+		oldApp.Annotations = map[string]string{"note": "first"}
+		app.Annotations = map[string]string{"note": "first", oam.AnnotationApplicationUsername: "system:admin"}
+		app.Finalizers = []string{"backup.example/hold"}
+
+		modified, err := handler.handleIdentity(ctx, update(garbageCollector), oldApp, app)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(modified).To(BeTrue())
+		Expect(app.Annotations).To(Equal(map[string]string{"note": "first"}))
+	})
+
+	It("is the requester's on create", func() {
+		app := stamped()
+		app.Annotations = nil
+		req := update("carol", "kubevela:team-c")
+		req.Operation = admissionv1.Create
+
+		_, err := handler.handleIdentity(ctx, req, &v1beta1.Application{}, app)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationUsername, "carol"))
+		Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationGroup, "kubevela:team-c"))
 	})
 })
