@@ -141,10 +141,14 @@ func (c *admittingKubeClient) admit(resources kube.ResourceList) error {
 	return resourcekeeper.CheckAdmission(c.ctx, c.namespace, manifests)
 }
 
+// refused is what a write that was not admitted returns. Helm reads the result of a failed
+// update, so it is never nil.
+func refused(err error) (*kube.Result, error) { return &kube.Result{}, err }
+
 // Create implements kube.Interface.
 func (c *admittingKubeClient) Create(resources kube.ResourceList) (*kube.Result, error) {
 	if err := c.admit(resources); err != nil {
-		return nil, err
+		return refused(err)
 	}
 	return c.Interface.Create(resources)
 }
@@ -152,7 +156,7 @@ func (c *admittingKubeClient) Create(resources kube.ResourceList) (*kube.Result,
 // Update implements kube.Interface.
 func (c *admittingKubeClient) Update(original, target kube.ResourceList, force bool) (*kube.Result, error) {
 	if err := c.admit(target); err != nil {
-		return nil, err
+		return refused(err)
 	}
 	return c.Interface.Update(original, target, force)
 }
@@ -160,7 +164,7 @@ func (c *admittingKubeClient) Update(original, target kube.ResourceList, force b
 // UpdateThreeWayMerge implements kube.InterfaceThreeWayMerge.
 func (c *admittingKubeClient) UpdateThreeWayMerge(original, target kube.ResourceList, force bool) (*kube.Result, error) {
 	if err := c.admit(target); err != nil {
-		return nil, err
+		return refused(err)
 	}
 	if inner, ok := c.Interface.(kube.InterfaceThreeWayMerge); ok {
 		return inner.UpdateThreeWayMerge(original, target, force)
