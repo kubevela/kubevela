@@ -24,10 +24,13 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/oam-dev/kubevela/pkg/utils/registries/registriestest"
 )
 
 func TestImageRegistry(t *testing.T) {
 	ctx := context.Background()
+	host := registriestest.NewServer(t, "guest", "guest")
 	testCases := []struct {
 		name             string
 		validationParams *ImageRegistryParams
@@ -37,7 +40,7 @@ func TestImageRegistry(t *testing.T) {
 			name: "Should authenticate with correct credential",
 			validationParams: &ImageRegistryParams{
 				Params: ImageRegistryVars{
-					Registry: "dockerhub.qingcloud.com",
+					Registry: host,
 					Auth: struct {
 						Username string `json:"username"`
 						Password string `json:"password"`
@@ -45,7 +48,7 @@ func TestImageRegistry(t *testing.T) {
 					}{
 						Username: "guest", Password: "guest",
 					},
-					Insecure: false,
+					Insecure: true,
 					UseHTTP:  false,
 				},
 			},
@@ -55,7 +58,7 @@ func TestImageRegistry(t *testing.T) {
 			name: "Shouldn't authenticate with incorrect credentials",
 			validationParams: &ImageRegistryParams{
 				Params: ImageRegistryVars{
-					Registry: "index.docker.io",
+					Registry: host,
 					Auth: struct {
 						Username string `json:"username"`
 						Password string `json:"password"`
@@ -63,7 +66,7 @@ func TestImageRegistry(t *testing.T) {
 					}{
 						Username: "foo", Password: "bar",
 					},
-					Insecure: false,
+					Insecure: true,
 					UseHTTP:  false,
 				},
 			},
