@@ -91,6 +91,16 @@ var _ = Describe("credentials from a Helm registry", func() {
 		Expect(opt.Password).To(Equal("s3cret"))
 	})
 
+	It("still uses a registry's credentials when another entry is not valid JSON", func() {
+		cm := registryConfigMap(jfrog)
+		cm.Data["broken"] = "{"
+		withObjects(cm, basicSecret(types.DefaultKubeVelaNS, "helm-registry-jfrog", "ci", "s3cret"))
+		opt, _, err := resolveHTTPOptions(ctx, &ChartSourceParams{Source: "oci://acme.jfrog.io/helm/podinfo"}, "team-a", "team-a", sourceTypeOCI)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(opt).NotTo(BeNil())
+		Expect(opt.Username).To(Equal("ci"))
+	})
+
 	It("matches a repo source on its repoURL", func() {
 		withObjects(registryConfigMap(cmRepo), basicSecret(types.DefaultKubeVelaNS, "helm-registry-cm", "u", "p"))
 		opt, _, err := resolveHTTPOptions(ctx, &ChartSourceParams{Source: "podinfo", RepoURL: "https://charts.example.com"}, "any-ns", "any-ns", sourceTypeRepo)

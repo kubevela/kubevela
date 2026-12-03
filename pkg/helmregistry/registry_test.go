@@ -18,6 +18,7 @@ package helmregistry
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -176,6 +177,21 @@ var _ = Describe("the store", func() {
 		})).To(Succeed())
 		_, err := List(ctx, cli)
 		Expect(err).To(MatchError(ContainSubstring(`helm registry "broken"`)))
+	})
+
+	It("still returns the valid registries next to an entry that is not valid JSON", func() {
+		good, err := json.Marshal(Registry{URL: "oci://zot.local:5000/charts", Secret: SecretPrefix + "zot", Namespaces: []string{AllNamespaces}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cli.Create(ctx, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: ConfigMapName},
+			Data:       map[string]string{"broken": "{", "zot": string(good)},
+		})).To(Succeed())
+		registries, err := List(ctx, cli)
+		var invalid *InvalidEntriesError
+		Expect(errors.As(err, &invalid)).To(BeTrue())
+		Expect(invalid.Names).To(Equal([]string{"broken"}))
+		Expect(registries).To(HaveLen(1))
+		Expect(registries[0].Name).To(Equal("zot"))
 	})
 })
 

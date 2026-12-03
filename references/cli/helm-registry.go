@@ -209,7 +209,13 @@ func addHelmRegistry(ctx context.Context, k8sClient client.Client, name, url str
 	// and its Secret as they are. Only a registry that does not exist yet has
 	// none.
 	previous, err := helmregistry.Get(ctx, k8sClient, name)
-	if err != nil && !stderrors.Is(err, helmregistry.ErrNotFound) {
+	var invalid *helmregistry.InvalidEntriesError
+	switch {
+	case stderrors.As(err, &invalid) && invalid.Has(name):
+		// Adding it again is how an unreadable entry is fixed. What it held is
+		// unknown, so there is no previous Secret to clean up.
+		previous = nil
+	case err != nil && !stderrors.Is(err, helmregistry.ErrNotFound):
 		return err
 	}
 
@@ -295,7 +301,8 @@ func NewListHelmRegistryCommand(c common.Args, _ cmdutil.IOStreams) *cobra.Comma
 
 func listHelmRegistries(ctx context.Context, k8sClient client.Client, out io.Writer) error {
 	registries, err := helmregistry.List(ctx, k8sClient)
-	if err != nil {
+	var invalid *helmregistry.InvalidEntriesError
+	if err != nil && !stderrors.As(err, &invalid) {
 		return err
 	}
 	table := uitable.New()
@@ -304,7 +311,9 @@ func listHelmRegistries(ctx context.Context, k8sClient client.Client, out io.Wri
 		table.AddRow(r.Name, r.URL, strings.Join(r.Namespaces, ","), r.Secret)
 	}
 	fmt.Fprintln(out, table.String())
-	return nil
+	// The readable registries are listed; the error names the others, which
+	// vela helm registry add or delete fixes.
+	return err
 }
 
 // NewDeleteHelmRegistryCommand returns the vela helm registry delete command.
@@ -329,7 +338,13 @@ func NewDeleteHelmRegistryCommand(c common.Args, _ cmdutil.IOStreams) *cobra.Com
 
 func deleteHelmRegistry(ctx context.Context, k8sClient client.Client, name string, out io.Writer) error {
 	r, err := helmregistry.Get(ctx, k8sClient, name)
-	if err != nil {
+	var invalid *helmregistry.InvalidEntriesError
+	switch {
+	case stderrors.As(err, &invalid) && invalid.Has(name):
+		// An unreadable entry does not say which Secret it uses; the one this
+		// CLI would have created is removed if this registry owns it.
+		r = &helmregistry.Registry{Name: name, Secret: helmregistry.SecretPrefix + name}
+	case err != nil:
 		return err
 	}
 	// Clean up the Secret first: if that fails, the registry is still there
@@ -350,6 +365,16 @@ func deleteHelmRegistry(ctx context.Context, k8sClient client.Client, name strin
 // deleted.
 func cleanupOwnedSecret(ctx context.Context, k8sClient client.Client, registry, secretName, ignore string) error {
 	registries, err := helmregistry.List(ctx, k8sClient)
+	var invalid *helmregistry.InvalidEntriesError
+	if stderrors.As(err, &invalid) {
+		// An entry that cannot be read may reference the Secret, so keep it.
+		for _, n := range invalid.Names {
+			if n != ignore {
+				return nil
+			}
+		}
+		err = nil
+	}
 	if err != nil {
 		return err
 	}

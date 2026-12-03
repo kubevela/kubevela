@@ -70,6 +70,60 @@ var _ = Describe("vela helm registry", func() {
 		args.SetClient(cli)
 	})
 
+	Context("with an entry that cannot be read", func() {
+		BeforeEach(func() {
+			_, err := run("", "registry", "add", "zot", "oci://zot.local:5000/charts", "--username", "u", "--password", "p", "--all-namespaces")
+			Expect(err).NotTo(HaveOccurred())
+			cm := &corev1.ConfigMap{}
+			Expect(cli.Get(ctx, client.ObjectKey{Namespace: types.DefaultKubeVelaNS, Name: helmregistry.ConfigMapName}, cm)).To(Succeed())
+			cm.Data["broken"] = "{"
+			Expect(cli.Update(ctx, cm)).To(Succeed())
+		})
+
+		It("lists the other registries and names the broken one", func() {
+			out, err := run("", "registry", "list")
+			Expect(err).To(MatchError(ContainSubstring(`helm registry "broken"`)))
+			Expect(out).To(ContainSubstring("oci://zot.local:5000/charts"))
+		})
+
+		It("still adds and deletes other registries", func() {
+			_, err := run("", "registry", "add", "jfrog", "oci://acme.jfrog.io/helm", "--username", "u", "--password", "p", "--namespaces", "team-a")
+			Expect(err).NotTo(HaveOccurred())
+			_, err = run("", "registry", "delete", "zot")
+			Expect(err).NotTo(HaveOccurred())
+			_, err = helmregistry.Get(ctx, cli, "zot")
+			Expect(err).To(MatchError(ContainSubstring(`helm registry "zot" not found`)))
+			_, err = secret("helm-registry-zot")
+			Expect(err).NotTo(HaveOccurred(), "kept while the unreadable entry might reference it")
+		})
+
+		It("deletes the broken entry", func() {
+			out, err := run("", "registry", "delete", "broken")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(out).To(ContainSubstring("Helm registry broken deleted"))
+			registries, err := helmregistry.List(ctx, cli)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(registries).To(HaveLen(1))
+		})
+
+		It("replaces the broken entry when it is added again", func() {
+			_, err := run("", "registry", "add", "broken", "oci://fixed.example.com/charts", "--username", "u", "--password", "p", "--all-namespaces")
+			Expect(err).NotTo(HaveOccurred())
+			r, err := helmregistry.Get(ctx, cli, "broken")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(r.URL).To(Equal("oci://fixed.example.com/charts"))
+		})
+
+		It("keeps a Secret that the broken entry might still use", func() {
+			Expect(cli.Create(ctx, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: "helm-registry-other", Labels: map[string]string{helmRegistryOwnerLabel: "other"}},
+			})).To(Succeed())
+			Expect(cleanupOwnedSecret(ctx, cli, "other", "helm-registry-other", "other")).To(Succeed())
+			_, err := secret("helm-registry-other")
+			Expect(err).NotTo(HaveOccurred(), "the unreadable entry could reference it")
+		})
+	})
+
 	It("adds a registry with a password from stdin, creating an owned Secret", func() {
 		out, err := run("s3cret\n", "registry", "add", "jfrog", "oci://acme.jfrog.io/helm",
 			"--username", "ci", "--password-stdin", "--namespaces", "team-a,team-b")

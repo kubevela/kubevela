@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -200,22 +201,57 @@ func List(ctx context.Context, c client.Reader) ([]Registry, error) {
 		}
 		return nil, fmt.Errorf("reading Helm registries from %s: %w", configMapKey(), err)
 	}
+	return Parse(cm)
+}
+
+// Parse reads the registries stored in cm, sorted by name, like List. It does not
+// change cm, so it can read a watch's cached copy.
+func Parse(cm *corev1.ConfigMap) ([]Registry, error) {
 	registries := make([]Registry, 0, len(cm.Data))
+	invalid := &InvalidEntriesError{}
 	for name, raw := range cm.Data {
 		r := Registry{}
 		if err := json.Unmarshal([]byte(raw), &r); err != nil {
-			return nil, fmt.Errorf("helm registry %q in %s is not valid JSON: %w", name, configMapKey(), err)
+			invalid.Names = append(invalid.Names, name)
+			invalid.errs = append(invalid.errs, fmt.Errorf("helm registry %q in %s is not valid JSON: %w", name, configMapKey(), err))
+			continue
 		}
 		r.Name = name
 		registries = append(registries, r)
 	}
 	sort.Slice(registries, func(i, j int) bool { return registries[i].Name < registries[j].Name })
+	if len(invalid.Names) > 0 {
+		sort.Strings(invalid.Names)
+		return registries, invalid
+	}
 	return registries, nil
 }
 
-// Get returns the named registry, or an error when it does not exist.
+// InvalidEntriesError reports registries that could not be read. List returns it
+// together with the registries that could, so one broken entry does not hide the
+// others from a caller that can work with those.
+type InvalidEntriesError struct {
+	// Names are the unreadable registries, sorted.
+	Names []string
+	errs  []error
+}
+
+func (e *InvalidEntriesError) Error() string { return errors.Join(e.errs...).Error() }
+
+// Has reports whether the registry called name is one that could not be read.
+func (e *InvalidEntriesError) Has(name string) bool {
+	return slices.Contains(e.Names, name)
+}
+
+// Get returns the named registry, or an error when it does not exist. Another
+// registry that cannot be read does not stop it; this one being unreadable returns
+// an InvalidEntriesError.
 func Get(ctx context.Context, c client.Reader, name string) (*Registry, error) {
 	registries, err := List(ctx, c)
+	var invalid *InvalidEntriesError
+	if errors.As(err, &invalid) && !invalid.Has(name) {
+		err = nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -277,9 +313,11 @@ func Delete(ctx context.Context, c client.Client, name string) (*Registry, error
 		if !ok {
 			return fmt.Errorf("helm registry %q not found: %w", name, ErrNotFound)
 		}
+		// An entry that cannot be read is removed too, so it can be cleaned up;
+		// what it held is unknown, so the returned registry has only its name.
 		r := Registry{}
 		if err := json.Unmarshal([]byte(raw), &r); err != nil {
-			return fmt.Errorf("helm registry %q in %s is not valid JSON: %w", name, configMapKey(), err)
+			r = Registry{}
 		}
 		r.Name = name
 		delete(cm.Data, name)

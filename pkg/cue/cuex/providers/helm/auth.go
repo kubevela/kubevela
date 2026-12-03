@@ -24,6 +24,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	neturl "net/url"
 	"os"
@@ -75,7 +76,13 @@ func chartAuthSecret(ctx context.Context, k8s client.Reader, params *ChartSource
 	if chartURL == "" {
 		return nil
 	}
-	registries, err := helmregistry.List(ctx, k8s)
+	registries, err := listRegistries(ctx, k8s)
+	var invalid *helmregistry.InvalidEntriesError
+	if errors.As(err, &invalid) {
+		// One broken entry must not turn every private chart into an anonymous pull.
+		klog.Warningf("Helm provider: skipping unreadable Helm registries %v: %v", invalid.Names, err)
+		err = nil
+	}
 	if err != nil {
 		// Pull anonymously, as before Helm registries existed, rather than
 		// failing every public chart while the API server is unreachable. No
