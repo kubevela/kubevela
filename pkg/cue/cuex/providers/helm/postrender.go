@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/ast"
@@ -235,6 +236,12 @@ func (r *kustomizePostRenderer) Run(renderedManifests *bytes.Buffer) (*bytes.Buf
 	if renderedManifests.Len() == 0 {
 		return renderedManifests, nil
 	}
+	if err := checkPatchEntries("patches", r.params.Patches); err != nil {
+		return nil, err
+	}
+	if err := checkPatchEntries("patchesJson6902", r.params.PatchesJson6902); err != nil {
+		return nil, err
+	}
 
 	fs := filesys.MakeFsInMemory()
 	if err := fs.WriteFile("all.yaml", renderedManifests.Bytes()); err != nil {
@@ -307,6 +314,32 @@ func (r *kustomizePostRenderer) Run(renderedManifests *bytes.Buffer) (*bytes.Buf
 	return bytes.NewBuffer(output), nil
 }
 
+// patchEntryFields are the fields a patches or patchesJson6902 entry may set. Kustomize
+// also reads a patch from a path, and loads a path that is an http(s) URL, so any other
+// field could make vela-core fetch an address the Application's author chose.
+var patchEntryFields = map[string]bool{"patch": true, "target": true, "options": true}
+
+// checkPatchEntries refuses entries that are not an inline patch. It runs in the
+// provider rather than the definition, so custom definitions calling vela/helm are
+// covered too.
+func checkPatchEntries(field string, entries []interface{}) error {
+	for i, entry := range entries {
+		m, ok := entry.(map[string]interface{})
+		if !ok {
+			return errors.Errorf("kustomize post-renderer: %s[%d]: must be an object with an inline patch", field, i)
+		}
+		for key := range m {
+			if !patchEntryFields[key] {
+				return errors.Errorf("kustomize post-renderer: %s[%d]: %q is not allowed, only patch, target and options", field, i, key)
+			}
+		}
+		if patch, _ := m["patch"].(string); strings.TrimSpace(patch) == "" {
+			return errors.Errorf("kustomize post-renderer: %s[%d]: %q must be a non-empty string", field, i, "patch")
+		}
+	}
+	return nil
+}
+
 // cuePatchFieldName is the field a post-render template must produce. It mirrors
 // the trait authoring model, where a trait patches its workload via `patch: {...}`.
 const cuePatchFieldName = "patch"
@@ -332,6 +365,69 @@ func (r *cuePostRenderer) Run(renderedManifests *bytes.Buffer) (*bytes.Buffer, e
 	if r.params == nil || strings.TrimSpace(r.params.Template) == "" || renderedManifests.Len() == 0 {
 		return renderedManifests, nil
 	}
+	ctx, cancel := context.WithTimeout(r.ctx, cueEvalTimeout)
+	defer cancel()
+	return r.evaluateWithin(ctx, renderedManifests, func(ctx context.Context, manifests *bytes.Buffer) (*bytes.Buffer, error) {
+		bounded := *r
+		bounded.ctx = ctx
+		return bounded.evaluate(manifests)
+	})
+}
+
+// cueEvalTimeout bounds one post-render of a release, all of its resources included.
+// The template comes from whoever writes the Application and runs in the controller
+// and in admission, so a template that never finishes must not hold either.
+var cueEvalTimeout = 5 * time.Second
+
+// cueEvalSlots bounds how many post-renders evaluate at once. CUE cannot be stopped
+// partway through an evaluation, so one past its deadline runs on until it finishes,
+// at most to the end of the resource it is on. The slot it holds until then keeps a
+// template that never finishes from starting another evaluation on every retry.
+var cueEvalSlots = make(chan struct{}, 4)
+
+type cueEvalResult struct {
+	out *bytes.Buffer
+	err error
+}
+
+// evaluateWithin runs eval in a slot, and gives up on it when ctx ends.
+func (r *cuePostRenderer) evaluateWithin(ctx context.Context, manifests *bytes.Buffer, eval func(context.Context, *bytes.Buffer) (*bytes.Buffer, error)) (*bytes.Buffer, error) {
+	slots := cueEvalSlots
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, r.stopped(fmt.Sprintf("no CUE post-render slot was free within %s, other templates are still running", cueEvalTimeout))
+	}
+	done := make(chan cueEvalResult, 1)
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				done <- cueEvalResult{err: errors.Errorf("cue post-renderer: evaluation panicked: %v", p)}
+			}
+			<-slots
+		}()
+		out, err := eval(ctx, manifests)
+		done <- cueEvalResult{out: out, err: err}
+	}()
+	select {
+	case res := <-done:
+		return res.out, res.err
+	case <-ctx.Done():
+		return nil, r.stopped(fmt.Sprintf("the template did not finish within %s", cueEvalTimeout))
+	}
+}
+
+// stopped is the error for an evaluation given up on: cancelled when the render
+// itself was, and otherwise the reason it ran out of time.
+func (r *cuePostRenderer) stopped(reason string) error {
+	if err := r.ctx.Err(); err != nil {
+		return errors.Wrap(err, "cue post-renderer: cancelled")
+	}
+	return errors.New("cue post-renderer: " + reason)
+}
+
+// evaluate applies the template to every resource in renderedManifests.
+func (r *cuePostRenderer) evaluate(renderedManifests *bytes.Buffer) (*bytes.Buffer, error) {
 
 	// Checked before compiling, not just per resource below: compilation is the
 	// most expensive single step here, and a webhook request that has already

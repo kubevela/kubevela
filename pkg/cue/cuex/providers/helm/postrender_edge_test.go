@@ -48,7 +48,7 @@ var _ = Describe("post-render edge cases", func() {
 	})
 
 	It("reports settings that cannot be written to kustomization.yaml", func() {
-		r := &kustomizePostRenderer{params: &KustomizeParams{Patches: []interface{}{math.Inf(1)}}}
+		r := &kustomizePostRenderer{params: &KustomizeParams{Images: []interface{}{math.Inf(1)}}}
 		_, err := r.Run(bytes.NewBufferString(edgeDeployment))
 		Expect(err).To(MatchError(ContainSubstring("marshal kustomization.yaml")))
 	})

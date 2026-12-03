@@ -344,12 +344,12 @@ metadata:
 spec:
   replicas: 1
 `
-			// Reference a patch file that does not exist in the in-memory fs
-			// so krusty fails trying to load it.
+			// A JSON patch with an operation krusty does not know makes the run fail.
 			params := &KustomizeParams{
 				Patches: []interface{}{
 					map[string]interface{}{
-						"path": "nonexistent-patch.yaml",
+						"patch":  "- op: bogus\n  path: /spec/replicas\n  value: 2\n",
+						"target": map[string]interface{}{"kind": "Deployment"},
 					},
 				},
 			}

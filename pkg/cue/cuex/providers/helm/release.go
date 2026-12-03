@@ -408,7 +408,8 @@ func (p *Provider) holdPinnedRelease(ctx context.Context, actionConfig *action.C
 		velaContextStr(velaCtx), rel.Name, velaCtx.PublishVersion)
 	// The fetched chart, not rel.Chart: Helm does not store a chart's subcharts
 	// in the release, so rel.Chart would render without them and prune their
-	// resources. The pin guarantees the fetched chart has the same version.
+	// resources. The pin keeps the fetched chart at the same version, though not the
+	// same content: a chart published again under that version brings its changes.
 	return p.performUpgrade(ctx, actionConfig, ch, rel.Name, rel.Namespace, rel.Config, options, postRenderer, upgradeLabels, velaCtx)
 }
 
