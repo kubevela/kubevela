@@ -94,9 +94,10 @@ func ResolveCrateType(ctx context.Context, cli client.Reader, typeName string, c
 type Resolution struct {
 	// Name is the definition's installed name.
 	Name string
-	// ReplacedBy is set when no definition has the type's name and one
-	// declares that it replaces it: the replacing definition as Applications
-	// name it, its name or <crate>/<line>/<name>.
+	// ReplacedBy is set when an unpinned type is resolved to a definition
+	// that declares it replaces it, whether or not a definition of the type's
+	// name is installed: the replacing definition as Applications name it, its
+	// name or <crate>/<line>/<name>.
 	ReplacedBy string
 }
 
@@ -195,11 +196,12 @@ func appliedByCrateApplication(ctx context.Context, cli client.Reader, obj clien
 	return nil
 }
 
-// resolveForm1 resolves a bare name by exact name only, and only to a
-// definition outside any crate. When nothing has that name, it resolves to
-// the definition replacing it, if one does; failing that, crate-backed
+// resolveForm1 resolves a bare name to the definition replacing it, if one
+// does and the name is not pinned, even while a definition of that name is
+// installed. Otherwise it resolves by exact name only, and only to a
+// definition outside any crate; when nothing has that name, crate-backed
 // definitions with that short name are listed in the error as Form 3
-// references; they are never resolved to.
+// references, never resolved to.
 func resolveForm1(ctx context.Context, cli client.Reader, typeName, name string, capType types.CapType) (Resolution, error) {
 	if r, ok, err := resolveReplaced(ctx, cli, typeName, capType); err != nil || ok {
 		return r, err

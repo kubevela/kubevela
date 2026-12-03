@@ -215,7 +215,7 @@ func TestResolveTypeRedirectsAnInstalledWorkloadDefinition(t *testing.T) {
 	)
 	got, err := ResolveType(appCtx(), cli, "worker", types.TypeComponentDefinition)
 	require.NoError(t, err)
-	assert.Equal(t, "worker-next", got.Name)
+	assert.Equal(t, Resolution{Name: "worker-next", ReplacedBy: "worker-next"}, got)
 }
 
 func TestResolveTypeRefusesAClaimerOfEachComponentKind(t *testing.T) {

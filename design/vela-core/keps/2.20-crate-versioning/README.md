@@ -286,6 +286,9 @@ API version that matches `^v\d+(alpha\d+|beta\d+)?$` in the middle segment). The
 4. Not found: reject as the definition lookup does for any missing definition.
 
 **Form 1** (`{definition-name}`):
+0. Unless the type is pinned (`name@v1`), a definition of the same kind that declares it
+   replaces `name` (see [Replacing an older name](#replacing-an-older-name)) is used, even
+   while a definition named `name` is still installed.
 1. Exact-name read (`metadata.name = name`):
    - Found, `spec.crate` absent → legacy path: accept.
    - Found, `spec.crate` present → **reject**: this is a versioned definition; use Form 3.
@@ -293,13 +296,13 @@ API version that matches `^v\d+(alpha\d+|beta\d+)?$` in the middle segment). The
 
 Form 1 is the unchanged pre-crate resolution path. It has no knowledge of crates or API lines.
 
-> **Legacy priority is unconditional.** Because legacy authors have no syntax available to
-> disambiguate (`type: bucket` is already maximally specific for a non-crate definition),
-> the exact-name read resolves before any other check. Installing a crate definition
-> with label `definition.oam.dev/name=bucket` does **not** shadow an existing non-crate
-> definition named `bucket`. Platform teams introducing crate definitions for a name that
-> was previously served by a legacy definition must be aware that the legacy definition
-> continues to win for Form 1 references until it is removed.
+> **Legacy priority yields only to a declared replacement.** Because legacy authors have no
+> syntax available to disambiguate (`type: bucket` is already maximally specific for a
+> non-crate definition), the exact-name read resolves before any crate lookup. Installing a
+> crate definition with label `definition.oam.dev/name=bucket` does **not** shadow an
+> existing non-crate definition named `bucket`. Only a definition whose `replaces` names
+> `bucket` takes over its unpinned Form 1 references, with a warning and a `Redirected`
+> condition; `bucket@v1` still renders the legacy definition.
 
 **API version stability ordering:** Stability class takes absolute precedence over version
 number. This ordering is relevant for the deprecation lifecycle; it is never used to
@@ -1134,8 +1137,9 @@ new crate structure and performs the following:
    the admission webhook blocks only **new** Applications from referencing them by the
    deprecated name directly.
 3. Existing Applications continue to resolve to the legacy definition via Form 1
-   exact-name GET (legacy priority is unconditional; see Resolution Rules). No existing
-   Application is broken by the transition.
+   exact-name GET, unless a crate definition declares it replaces it, in which case
+   unpinned references are redirected to that definition (see Resolution Rules). No
+   existing Application is broken by the transition.
 
 **`definitions/` and `crates/` can coexist.** Adding `crates/` to an addon that still
 has `definitions/` is supported; the install applies legacy semantics to `definitions/`
