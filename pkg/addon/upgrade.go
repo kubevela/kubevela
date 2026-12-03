@@ -33,6 +33,7 @@ import (
 	velatypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	velacache "github.com/oam-dev/kubevela/pkg/cache"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/workflow/step"
@@ -114,10 +115,9 @@ func planUpgrade(ctx context.Context, cli client.Client, appName string, plan *P
 		return users, nil
 	}
 	// A definition left out is kept, deprecated, while an Application uses
-	// it, and collected by the first upgrade after none does. That holds for
-	// one a rendered definition replaces too: an Application naming it
-	// resolves to it while it exists, and one pinned to it renders its
-	// revisions, which go with it.
+	// it, and collected by the first upgrade after none does. For one a
+	// rendered definition replaces, only an Application pinned to it uses it:
+	// one naming it follows the replacement.
 	leaveOut := func(ref DefinitionRef, current *unstructured.Unstructured) error {
 		if _, err := readUsers(); err != nil {
 			return err
@@ -412,7 +412,14 @@ func (r *definitionResolver) name(ctx context.Context, namespace string, ref def
 	if name, ok := r.resolved[key]; ok {
 		return name, nil
 	}
-	name, err := appfile.ResolveCrateType(oamutil.SetNamespaceInCtx(ctx, namespace), r.cli, velacache.BaseTypeName(ref.typ), ref.capType)
+	if strings.Contains(ref.typ, "@") {
+		// A pin is never redirected: it uses the definition it names, which
+		// is what keeps a replaced definition installed.
+		name := naming.DefinitionNameOf(velacache.BaseTypeName(ref.typ))
+		r.resolved[key] = name
+		return name, nil
+	}
+	name, err := appfile.ResolveCrateType(oamutil.SetNamespaceInCtx(ctx, namespace), r.cli, ref.typ, ref.capType)
 	switch {
 	case appfile.IsTypeReferenceError(err) || apierrors.IsNotFound(err):
 		name = ""

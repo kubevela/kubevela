@@ -306,11 +306,12 @@ var _ = Describe("Conditional addons", func() {
 	// --- Scenario 35 ---
 	// swap-suite 1.0.0 ships swap-old; 1.1.0 ships swap-new, which declares
 	// replaces: ["swap-old"]. An Application naming swap-old renders through
-	// swap-new on a fresh install of 1.1.0. Across the upgrade swap-old is
-	// kept while an Application uses it, and that Application keeps rendering it.
+	// swap-new on a fresh install of 1.1.0. Across the upgrade an Application
+	// naming swap-old moves to swap-new, while one pinned to swap-old@v1 keeps
+	// swap-old installed and keeps rendering it.
 	Context("a definition replacing an older name (scenario 35)", Ordered, Label("addon-crate-scenario-35"), func() {
 		scope := scenarioScopes["35"]
-		const appName, consumer = "swap-app", "swap-consumer"
+		const appName, consumer, pinnedConsumer = "swap-app", "swap-consumer", "swap-pinned"
 		var addon, addonApp, oldName, newName string
 		BeforeAll(func() {
 			addon, addonApp = scope.Text("swap-suite"), scope.Text("addon-swap-suite")
@@ -318,30 +319,34 @@ var _ = Describe("Conditional addons", func() {
 			scope.prepare(ctx)
 		})
 		AfterAll(func() {
-			deleteApp(ctx, scope.Namespace, consumer)
-			waitAppGone(ctx, scope.Namespace, consumer, reconcileWait)
+			for _, name := range []string{consumer, pinnedConsumer} {
+				deleteApp(ctx, scope.Namespace, name)
+				waitAppGone(ctx, scope.Namespace, name, reconcileWait)
+			}
 			scope.uninstall(ctx, appName, addonApp)
 		})
 
-		createConsumer := func() {
-			app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: consumer, Namespace: scope.Namespace}}
+		createConsumerOf := func(name, traitType string) {
+			app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: scope.Namespace}}
 			app.Spec.Components = []common.ApplicationComponent{{
-				Name: consumer, Type: "k8s-objects",
+				Name: name, Type: "k8s-objects",
 				Properties: rawExtension(map[string]interface{}{"objects": []interface{}{map[string]interface{}{
-					"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": consumer}, "data": map[string]interface{}{"k": "v"},
+					"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": name}, "data": map[string]interface{}{"k": "v"},
 				}}}),
-				Traits: []common.ApplicationTrait{{Type: oldName}},
+				Traits: []common.ApplicationTrait{{Type: traitType}},
 			}}
 			Expect(k8sClient.Create(ctx, app)).Should(Succeed())
-			waitAppRunning(ctx, scope.Namespace, consumer, reconcileWait)
+			waitAppRunning(ctx, scope.Namespace, name, reconcileWait)
 		}
-		rendersWith := func(value string) {
+		createConsumer := func() { createConsumerOf(consumer, oldName) }
+		rendersWithFor := func(name, value string) {
 			Eventually(func(g Gomega) {
-				cm, err := getConfigMap(ctx, scope.Namespace, consumer)
+				cm, err := getConfigMap(ctx, scope.Namespace, name)
 				g.Expect(err).ShouldNot(HaveOccurred())
 				g.Expect(cm.Labels).Should(HaveKeyWithValue("swap", value))
 			}, reconcileWait, pollInterval).Should(Succeed())
 		}
+		rendersWith := func(value string) { rendersWithFor(consumer, value) }
 		recordsTheReplacement := func() {
 			want := fmt.Sprintf("type %q is redirected to %q", oldName, newName)
 			// Events outlive an Application, so only the current one's count.
@@ -397,9 +402,11 @@ var _ = Describe("Conditional addons", func() {
 			waitAppRunning(ctx, systemNS, addonApp, reconcileWait)
 			createConsumer()
 			rendersWith("old")
+			createConsumerOf(pinnedConsumer, oldName+"@v1")
+			rendersWithFor(pinnedConsumer, "old")
 		})
 
-		It("the upgrade to 1.1.0 keeps swap-old while it is used, and the Application still renders it", func() {
+		It("the upgrade to 1.1.0 moves the Application naming swap-old to swap-new, and keeps swap-old for the pinned one", func() {
 			scope.setAddonVersion(ctx, appName, "1.1.0")
 			Eventually(func(g Gomega) {
 				g.Expect(getAppG(g, ctx, systemNS, addonApp).Labels).Should(HaveKeyWithValue(oam.LabelAddonVersion, "1.1.0"))
@@ -409,11 +416,16 @@ var _ = Describe("Conditional addons", func() {
 			_, err := getTraitDefinition(ctx, systemNS, newName)
 			Expect(err).ShouldNot(HaveOccurred())
 			_, err = getTraitDefinition(ctx, systemNS, oldName)
-			Expect(err).ShouldNot(HaveOccurred(), "swap-old is kept while the consumer uses it")
+			Expect(err).ShouldNot(HaveOccurred(), "swap-old is kept while an Application pins it")
 
 			bumpPublishVersion(ctx, scope.Namespace, consumer, "after-1.1.0")
 			waitAppRunning(ctx, scope.Namespace, consumer, reconcileWait)
-			rendersWith("old")
+			rendersWith("new")
+			recordsTheReplacement()
+
+			bumpPublishVersion(ctx, scope.Namespace, pinnedConsumer, "after-1.1.0")
+			waitAppRunning(ctx, scope.Namespace, pinnedConsumer, reconcileWait)
+			rendersWithFor(pinnedConsumer, "old")
 		})
 	})
 })

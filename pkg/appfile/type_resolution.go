@@ -101,10 +101,10 @@ type Resolution struct {
 }
 
 // ResolveType translates a KEP-2.20 Form 1/3 type string to the installed
-// Kubernetes definition name. Only when no definition has that name, and the
-// type is not pinned to a revision, it resolves to the one definition of the
-// same kind that replaces the type (see resolveReplaced). A name that matches
-// nothing is returned as is, for the caller's own lookup to report.
+// Kubernetes definition name. A type not pinned to a revision resolves to the
+// one definition of the same kind that replaces it, if any, even while a
+// definition of its own name is installed (see resolveReplaced). A name that
+// matches nothing is returned as is, for the caller's own lookup to report.
 func ResolveType(ctx context.Context, cli client.Reader, typeName string, capType types.CapType) (Resolution, error) {
 	form, crateName, apiVersion, name, err := parseTypeRef(typeName)
 	if err != nil {
@@ -124,6 +124,9 @@ func ResolveType(ctx context.Context, cli client.Reader, typeName string, capTyp
 // name alone cannot tell a/v1/b-v1-c from a-v1-b/v1/c.
 func resolveForm3(ctx context.Context, cli client.Reader, typeName, crateName, apiVersion, name string, capType types.CapType) (Resolution, error) {
 	derived := naming.DefinitionName(crateName, apiVersion, name)
+	if r, ok, err := resolveReplaced(ctx, cli, typeName, capType); err != nil || ok {
+		return r, err
+	}
 	// A component type also loads a WorkloadDefinition of the derived name, so
 	// each kind it can load is held to the identity.
 	for _, ct := range claimTypes(capType) {
@@ -140,8 +143,8 @@ func resolveForm3(ctx context.Context, cli client.Reader, typeName, crateName, a
 			return Resolution{}, err
 		}
 	}
-	if r, ok, err := resolveReplaced(ctx, cli, typeName, capType); err != nil || ok {
-		return r, err
+	if err := refuseUnlabelledClaim(ctx, cli, typeName, capType); err != nil {
+		return Resolution{}, err
 	}
 	return Resolution{Name: derived}, nil
 }
@@ -198,6 +201,9 @@ func appliedByCrateApplication(ctx context.Context, cli client.Reader, obj clien
 // definitions with that short name are listed in the error as Form 3
 // references; they are never resolved to.
 func resolveForm1(ctx context.Context, cli client.Reader, typeName, name string, capType types.CapType) (Resolution, error) {
+	if r, ok, err := resolveReplaced(ctx, cli, typeName, capType); err != nil || ok {
+		return r, err
+	}
 	obj := definitionObjectFor(capType)
 	if err := oamutil.GetDefinition(ctx, cli, obj, name); err == nil {
 		if crateName := definitionCrate(obj); crateName != "" {
@@ -209,8 +215,8 @@ func resolveForm1(ctx context.Context, cli client.Reader, typeName, name string,
 	} else if !apierrors.IsNotFound(err) {
 		return Resolution{}, err
 	}
-	if r, ok, err := resolveReplaced(ctx, cli, typeName, capType); err != nil || ok {
-		return r, err
+	if err := refuseUnlabelledClaim(ctx, cli, typeName, capType); err != nil {
+		return Resolution{}, err
 	}
 
 	refs, err := crateReferencesNamed(ctx, cli, capType, name)

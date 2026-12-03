@@ -69,6 +69,20 @@ func TestLoadTemplateFromRevisionFollowsTheReplacement(t *testing.T) {
 	require.Error(t, err, "a pinned type is never redirected")
 }
 
+// A revision holding the replaced definition beside its replacement, for a
+// pinned use, renders the replacement for an unpinned one, as the cluster
+// resolves it.
+func TestLoadTemplateFromRevisionRedirectsBesideTheReplacedDefinition(t *testing.T) {
+	old := &v1beta1.TraitDefinition{ObjectMeta: metav1.ObjectMeta{Name: "scaler", Namespace: oam.SystemDefinitionNamespace}}
+	old.Spec.Schematic = &common.Schematic{CUE: &common.CUE{Template: sizedTraitCUE}}
+	rev := &v1beta1.ApplicationRevision{ObjectMeta: metav1.ObjectMeta{Name: "app-v2"}}
+	rev.Spec.TraitDefinitions = map[string]*v1beta1.TraitDefinition{"scaler": old, "scaler-next": replacingTrait(t, "scaler-next", "scaler")}
+
+	tmpl, err := LoadTemplateFromRevision("scaler", types.TypeTrait, rev, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "scaler-next", tmpl.TraitDefinition.Name)
+}
+
 // A replaced trait labels what it emits with the definition it rendered, the
 // key the Appfile and the revision hold it under.
 func TestTraitTypeLabelOfAReplacedTrait(t *testing.T) {
@@ -175,7 +189,7 @@ func TestLoadTemplateFromRevisionRefusesTwoClaimers(t *testing.T) {
 	_, err := LoadTemplateFromRevision("scaler", types.TypeTrait, rev, nil)
 	require.Error(t, err)
 	assert.True(t, IsTypeReferenceError(err))
-	assert.Contains(t, err.Error(), `no definition named "scaler"; more than one definition replaces it: a-scaler, b-scaler`)
+	assert.Contains(t, err.Error(), `more than one definition replaces "scaler": a-scaler, b-scaler`)
 }
 
 func TestRevisionReplacingFindsAWorkloadDefinition(t *testing.T) {

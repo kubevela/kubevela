@@ -27,7 +27,6 @@ import (
 	"strconv"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -38,36 +37,30 @@ import (
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 )
 
-// resolveReplaced resolves a type no definition is named for to the
-// definition of capType that declares it replaces the type: in the app
-// namespace, the X-definition namespace, then vela-system, as exact names are
-// searched, the first namespace holding one deciding. A component type is
-// claimed by a ComponentDefinition or a WorkloadDefinition, and a
-// WorkloadDefinition of the exact name wins as a ComponentDefinition does. ok
-// is false when none claims it, and for a type pinned to a revision, which
-// always renders that revision. Two in one namespace are refused, as is one
-// whose replaces labels and annotation disagree, including an annotation
-// claiming the type without its label. A search that fails is a miss. One
-// hop only: what the replacing definition itself replaces plays no part.
+// resolveReplaced resolves a type to the definition of capType that declares
+// it replaces the type, whether or not a definition of the type's own name is
+// still installed: an Application writing the old name follows the
+// replacement, and only one pinned to a revision of it keeps rendering the
+// old definition. The claim is searched in the app namespace, the
+// X-definition namespace, then vela-system, as exact names are, the first
+// namespace holding one deciding; a component type is claimed by a
+// ComponentDefinition or a WorkloadDefinition. ok is false when none claims
+// it, and for a pinned type. Two in one namespace are refused, as is one
+// whose replaces labels and annotation disagree. A search that fails is a
+// miss. One hop only: what the replacing definition itself replaces plays no
+// part.
 func resolveReplaced(ctx context.Context, cli client.Reader, typeName string, capType types.CapType) (Resolution, bool, error) {
 	if strings.Contains(typeName, "@") {
 		return Resolution{}, false, nil
 	}
-	if exact, err := exactComponentExists(ctx, cli, typeName, capType); err != nil || exact {
-		if err != nil {
-			klog.V(4).InfoS("search for a definition of a component type failed", "type", typeName, "err", err)
-		}
-		return Resolution{}, false, nil
-	}
-	namespaces := definitionNamespaces(ctx)
-	for _, ns := range namespaces {
+	for _, ns := range definitionNamespaces(ctx) {
 		claimers, err := DefinitionsReplacing(ctx, cli, capType, typeName, client.InNamespace(ns))
 		if err != nil {
 			if IsTypeReferenceError(err) {
 				return Resolution{}, false, err
 			}
 			// As with the crate name hint, a failed search does not block
-			// the lookup: the caller reports the type as not found.
+			// the lookup: the type resolves as written.
 			klog.V(4).InfoS("search for a replacing definition failed", "type", typeName, "err", err)
 			return Resolution{}, false, nil
 		}
@@ -80,10 +73,18 @@ func resolveReplaced(ctx context.Context, cli client.Reader, typeName string, ca
 			return Resolution{}, false, claimedByMany(typeName, claimers)
 		}
 	}
-	if err := unlabelledClaim(ctx, cli, capType, typeName, namespaces); err != nil {
-		return Resolution{}, false, err
-	}
 	return Resolution{}, false, nil
+}
+
+// refuseUnlabelledClaim refuses a type no definition is named for that a
+// definition claims in its replaces annotation without the label a claim is
+// found by. It reads every definition of the claiming kinds, so it runs only
+// once nothing has resolved the type.
+func refuseUnlabelledClaim(ctx context.Context, cli client.Reader, typeName string, capType types.CapType) error {
+	if strings.Contains(typeName, "@") {
+		return nil
+	}
+	return unlabelledClaim(ctx, cli, capType, typeName, definitionNamespaces(ctx))
 }
 
 // definitionNamespaces are the namespaces a type is looked up in, in order:
@@ -108,25 +109,6 @@ func claimTypes(capType types.CapType) []types.CapType {
 	return []types.CapType{capType}
 }
 
-// exactComponentExists reports whether a component type names a definition
-// of either component kind exactly; the caller has looked up only one.
-func exactComponentExists(ctx context.Context, cli client.Reader, typeName string, capType types.CapType) (bool, error) {
-	if len(claimTypes(capType)) == 1 {
-		return false, nil
-	}
-	name := naming.DefinitionNameOf(typeName)
-	for _, ct := range claimTypes(capType) {
-		err := oamutil.GetDefinition(ctx, cli, definitionObjectFor(ct), name)
-		if err == nil {
-			return true, nil
-		}
-		if !apierrors.IsNotFound(err) {
-			return false, err
-		}
-	}
-	return false, nil
-}
-
 // claimedByMany is the refusal of a type more than one definition replaces.
 func claimedByMany(typeName string, claimers []client.Object) error {
 	names := make([]string, 0, len(claimers))
@@ -134,7 +116,7 @@ func claimedByMany(typeName string, claimers []client.Object) error {
 		names = append(names, DefinitionReference(c))
 	}
 	sort.Strings(names)
-	return refusef("no definition named %q; more than one definition replaces it: %s; name the one to use",
+	return refusef("more than one definition replaces %q: %s; name the one to use",
 		typeName, strings.Join(names, ", "))
 }
 

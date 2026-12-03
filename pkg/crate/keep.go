@@ -57,9 +57,9 @@ type InstalledReader func(ctx context.Context, crateName string) ([]Installed, e
 // version deprecated it. What no Application uses is left out, so the crate
 // Application collects it. A definition an enabled line's definition of the
 // same kind replaces is kept the same way, while used, as an addon keeps one
-// it replaces: an Application pinned to it is never redirected. Unused, it is
-// never kept, even in a line kept whole, and its Applications resolve to the
-// replacing one.
+// it replaces; only an Application pinned to it uses it, since one naming it
+// follows the replacement. Unused, it is never kept, even in a line kept
+// whole.
 func KeepInstalled(decided *Crate, installed []Installed, by string) *Crate {
 	c := *decided
 	c.Lines = make(map[string]Line, len(decided.Lines))

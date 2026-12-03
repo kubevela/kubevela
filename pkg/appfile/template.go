@@ -310,6 +310,11 @@ func loadTemplateFromRevision(capName string, capType types.CapType, apprev *v1b
 
 func resolveRevisionCapabilityName(capName string, capType types.CapType, apprev *v1beta1.ApplicationRevision) (string, error) {
 	capName = verifyRevisionName(capName, capType, apprev)
+	// The revision records what rendered: an unpinned type that a recorded
+	// definition replaces rendered that one, as it resolves on the cluster.
+	if key, ok, err := revisionReplacing(capName, capType, apprev); err != nil || ok {
+		return key, err
+	}
 	if revisionCapabilityExists(capName, capType, apprev) {
 		return capName, nil
 	}
@@ -322,9 +327,6 @@ func resolveRevisionCapabilityName(capName string, capType types.CapType, apprev
 		if revisionCapabilityExists(resolved, capType, apprev) {
 			return resolved, nil
 		}
-	}
-	if key, ok, err := revisionReplacing(capName, capType, apprev); err != nil || ok {
-		return key, err
 	}
 	return capName, nil
 }

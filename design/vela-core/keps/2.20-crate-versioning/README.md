@@ -1186,11 +1186,11 @@ of 63 characters or fewer, otherwise a stable digest of it), and the annotation
 `definition.oam.dev/replaces` holding the names exactly, sorted and comma separated.
 The definition webhook refuses labels and annotation that disagree.
 
-Resolution follows a claim only on an exact miss:
+A type not pinned to a revision follows a claim, whether or not a definition of its own name is still installed:
 
 | Rule | Behaviour |
 |---|---|
-| Exact name | Always wins, while it exists |
+| Exact name | Used when nothing claims the type, and for a pinned type |
 | Search order | Where exact names are searched: the Application's namespace, the X-definition namespace, then `vela-system`; the first namespace holding a claim decides |
 | Kind | The same kind only; a component type is claimed by a ComponentDefinition or a WorkloadDefinition |
 | Two claimers | Refused, naming both |
@@ -1202,8 +1202,9 @@ Resolution follows a claim only on an exact miss:
 The definition webhook keeps one name to one definition of a kind: it refuses a
 definition named what a visible definition replaces, and a claim on a name a visible
 definition has, unless one Application installed both, as an addon or crate upgrade and
-its rollback do. An addon or crate upgrade collects a dropped definition the new version
-replaces, in use or not, instead of keeping it deprecated. An Application whose
+its rollback do; while both exist, an unpinned type follows the claim. An addon or crate
+upgrade keeps a dropped definition the new version replaces, deprecated, only while an
+Application pinned to it exists, and collects it after. An Application whose
 type resolves through a claim is said to be redirected: admission warns `type "X" is
 redirected to "Y"`, the controller records a `TypeRedirected` event with the same
 message and sets a `Redirected` condition (reason `TypeRedirected`) listing each redirect

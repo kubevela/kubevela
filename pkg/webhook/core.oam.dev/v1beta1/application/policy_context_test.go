@@ -34,6 +34,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	common2 "github.com/oam-dev/kubevela/pkg/controller/common"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
@@ -273,12 +274,23 @@ func policyRevision(namespace, name string, revision int64, template string) *v1
 }
 
 // listFailingClient fails every List, as a transient API error would.
+// listFailingClient fails and counts every List but the search for a
+// definition replacing a type, which every type lookup makes.
 type listFailingClient struct {
 	client.Client
 	lists int
 }
 
-func (c *listFailingClient) List(context.Context, client.ObjectList, ...client.ListOption) error {
+func (c *listFailingClient) List(_ context.Context, _ client.ObjectList, opts ...client.ListOption) error {
+	for _, o := range opts {
+		if labels, ok := o.(client.MatchingLabels); ok {
+			for key := range labels {
+				if strings.HasPrefix(key, naming.LabelReplacesPrefix) {
+					return nil
+				}
+			}
+		}
+	}
 	c.lists++
 	return apierrors.NewServiceUnavailable("apiserver is having a moment")
 }

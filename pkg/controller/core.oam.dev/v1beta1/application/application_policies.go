@@ -1940,13 +1940,15 @@ func substituteScopedPolicyExpressions(pCtx wfprocess.Context, params map[string
 }
 
 // policyTypeName is the name of the PolicyDefinition a policy type names in
-// namespace, any pinned revision dropped: the definition that replaces the
-// type when none has its own name, as the parser resolves it. A type refused
-// as written, or naming no definition, keeps its own name; a read that fails
-// is an error, so a replaced policy is never dropped for it.
+// namespace, as the parser resolves it: the definition that replaces the
+// type, if any, and for a type pinned to a revision the one it names. A type
+// refused as written, or naming no definition, keeps its own name; a read
+// that fails is an error, so a replaced policy is never dropped for it.
 func (h *AppHandler) policyTypeName(ctx context.Context, namespace, policyType string) (string, error) {
-	base, _, _ := strings.Cut(policyType, "@")
-	resolved, err := appfile.ResolveCrateType(oamutil.SetNamespaceInCtx(ctx, namespace), h.Client, base, types.TypePolicy)
+	if strings.Contains(policyType, "@") {
+		return policyDefinitionName(policyType), nil
+	}
+	resolved, err := appfile.ResolveCrateType(oamutil.SetNamespaceInCtx(ctx, namespace), h.Client, policyType, types.TypePolicy)
 	switch {
 	case appfile.IsTypeReferenceError(err) || kerrors.IsNotFound(err):
 		return policyDefinitionName(policyType), nil

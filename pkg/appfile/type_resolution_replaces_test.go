@@ -87,17 +87,23 @@ func TestResolveTypeRefusesTwoClaimers(t *testing.T) {
 	_, err := ResolveType(appCtx(), cli, "scaler", types.TypeTrait)
 	require.Error(t, err)
 	assert.True(t, IsTypeReferenceError(err))
-	assert.Contains(t, err.Error(), `no definition named "scaler"; more than one definition replaces it: a-scaler, b-scaler`)
+	assert.Contains(t, err.Error(), `more than one definition replaces "scaler": a-scaler, b-scaler`)
 }
 
-func TestResolveTypeExactDefinitionWins(t *testing.T) {
+// A type a definition replaces follows the replacement while the old
+// definition is still installed: only a pin keeps rendering the old one.
+func TestResolveTypeRedirectsWhileTheReplacedDefinitionIsInstalled(t *testing.T) {
 	cli := resolutionClient(t,
 		definitionOf(types.TypeTrait, oam.SystemDefinitionNamespace, "scaler", nil),
 		claiming(t, definitionOf(types.TypeTrait, oam.SystemDefinitionNamespace, "scaler-next", nil), "scaler"),
 	)
 	got, err := ResolveType(appCtx(), cli, "scaler", types.TypeTrait)
 	require.NoError(t, err)
-	assert.Equal(t, Resolution{Name: "scaler"}, got)
+	assert.Equal(t, Resolution{Name: "scaler-next", ReplacedBy: "scaler-next"}, got)
+
+	got, err = ResolveType(appCtx(), cli, "scaler@v1", types.TypeTrait)
+	require.NoError(t, err)
+	assert.Equal(t, "scaler@v1", got.Name, "a pin is never redirected")
 }
 
 // One hop: a claimer that is itself claimed is not followed further.
@@ -200,14 +206,16 @@ func TestResolveTypeFollowsAWorkloadDefinitionClaim(t *testing.T) {
 
 // A component type names a ComponentDefinition or a WorkloadDefinition, and
 // either, by its exact name, wins over a claim.
-func TestResolveTypeExactWorkloadDefinitionWins(t *testing.T) {
+// A WorkloadDefinition still installed under a replaced component type is
+// redirected as a ComponentDefinition is.
+func TestResolveTypeRedirectsAnInstalledWorkloadDefinition(t *testing.T) {
 	cli := resolutionClient(t,
 		definitionOf(types.TypeWorkload, oam.SystemDefinitionNamespace, "worker", nil),
 		claiming(t, definitionOf(types.TypeComponentDefinition, oam.SystemDefinitionNamespace, "worker-next", nil), "worker"),
 	)
 	got, err := ResolveType(appCtx(), cli, "worker", types.TypeComponentDefinition)
 	require.NoError(t, err)
-	assert.Equal(t, Resolution{Name: "worker"}, got)
+	assert.Equal(t, "worker-next", got.Name)
 }
 
 func TestResolveTypeRefusesAClaimerOfEachComponentKind(t *testing.T) {
@@ -217,7 +225,7 @@ func TestResolveTypeRefusesAClaimerOfEachComponentKind(t *testing.T) {
 	)
 	_, err := ResolveType(appCtx(), cli, "worker", types.TypeComponentDefinition)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "more than one definition replaces it: worker-a, worker-b")
+	assert.Contains(t, err.Error(), "more than one definition replaces \"worker\": worker-a, worker-b")
 }
 
 // Claims are searched where exact names are: the app namespace, the

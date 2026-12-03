@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -30,6 +31,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velatypes "github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -143,4 +146,20 @@ func TestDefinitionUsersFailsWhenATypeCannotBeResolved(t *testing.T) {
 	users, err := definitionUsers(ctx, urClient(interceptor.Funcs{}, appUsing("shop", "kit/v1/box")))
 	require.NoError(t, err)
 	assert.Equal(t, map[string][]types.NamespacedName{"ComponentDefinition/kit-v1-box": shopUser()}, users)
+}
+
+// An Application writing a replaced type uses the replacing definition; only
+// one pinned to a revision of the replaced definition uses it, which is what
+// keeps it installed.
+func TestDefinitionUsersCountsOnlyPinsAsUsersOfAReplacedDefinition(t *testing.T) {
+	labels, replaces, err := naming.ReplacesStamp([]string{"box"})
+	require.NoError(t, err)
+	old := &v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{Name: "box", Namespace: velatypes.DefaultKubeVelaNS}}
+	next := &v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{Name: "box-v2", Namespace: velatypes.DefaultKubeVelaNS,
+		Labels: labels, Annotations: map[string]string{naming.AnnoReplacesKey: replaces}}}
+	pinned := appUsing("cart", "box@v1")
+	users, err := definitionUsers(context.Background(), urClient(interceptor.Funcs{}, old, next, appUsing("shop", "box"), pinned))
+	require.NoError(t, err)
+	assert.Equal(t, shopUser(), users["ComponentDefinition/box-v2"])
+	assert.Equal(t, []types.NamespacedName{{Namespace: pinned.Namespace, Name: "cart"}}, users["ComponentDefinition/box"])
 }
