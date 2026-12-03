@@ -61,6 +61,17 @@ var _ = Describe("NewWithCurrent", func() {
 		Expect(err).To(Succeed())
 		Expect(keeper.GetAppliedResources()).To(HaveLen(1))
 		Expect(keeper.GetAppliedResources()[0].Name).To(Equal("cfg"))
+
+		By("The stale copy is not left in history, where GC would delete it")
+		older := tracker("app-v1-ns", 1, "old")
+		cli = fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithObjects(stale.DeepCopy(), older).Build()
+		owner := &withCurrentTracker{applicationTracked: NewAppResourceTracker(app).(*applicationTracked), current: moved}
+		trackers, err := owner.LoadTrackers(ctx, cli)
+		Expect(err).To(Succeed())
+		Expect(trackers.Current.Name).To(Equal("app-v2-ns"))
+		Expect(trackers.Current.Spec.ApplicationGeneration).To(BeEquivalentTo(4))
+		Expect(trackers.History).To(HaveLen(1))
+		Expect(trackers.History[0].Name).To(Equal("app-v1-ns"))
 	})
 
 	It("refuses when another tracker reads as current", func() {
