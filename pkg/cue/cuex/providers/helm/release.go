@@ -23,6 +23,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"regexp"
+	"sort"
+	"time"
 
 	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	"github.com/kubevela/pkg/util/singleton"
@@ -69,8 +73,10 @@ func computeReleaseFingerprint(ch *chart.Chart, values map[string]interface{}) s
 //
 // Dedup: a SHA-256 fingerprint of (chartVersion, values) is checked against an
 // in-memory cache and the live release in the cluster. If the release is already
-// deployed with an identical fingerprint the call is a no-op and the cached
-// manifest is returned, preventing spurious revision bumps on every reconcile.
+// deployed with an identical fingerprint, and its app.oam.dev/postRenderHash
+// label matches the hash of the active post-render config, the call is a no-op
+// and the cached manifest is returned, preventing spurious revision bumps on
+// every reconcile.
 //
 // KubeVela labels are also set on the Helm action (install.Labels / upgrade.Labels)
 // so they are embedded in the Kubernetes release Secret by the Helm SDK. This allows
@@ -90,15 +96,16 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 		return "", "", 0, err
 	}
 
-	postRenderer := &velaLabelPostRenderer{
-		context:          velaCtx,
-		releaseName:      releaseName,
-		releaseNamespace: releaseNamespace,
+	var postRender *PostRenderParams
+	if options != nil {
+		postRender = options.PostRender
 	}
+	postRenderer := newPostRenderer(ctx, postRender, velaCtx, releaseName, releaseNamespace)
 
 	// Build labels to embed in the release Secret so KubeVela can track and
 	// delete it via the ResourceTracker when the Application is deleted.
-	releaseLabels := velaOwnerLabels(velaCtx)
+	postRenderHash := postRenderFingerprint(postRender)
+	releaseLabels, upgradeLabels := releaseLabelsFor(velaCtx, postRenderHash)
 
 	// Always check the live release in the cluster before using cached data.
 	// This prevents stale cache entries from masking externally-deleted releases
@@ -179,18 +186,36 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 			existingRelease.Chart != nil && existingRelease.Chart.Metadata != nil &&
 			existingRelease.Chart.Metadata.Version == ch.Metadata.Version &&
 			existingRelease.Labels["app.oam.dev/publishVersion"] == velaCtx.PublishVersion {
-			klog.V(2).Infof("Helm provider [%s]: Release %s held by publishVersion pin %q, skipping upgrade",
-				velaContextStr(velaCtx), releaseName, velaCtx.PublishVersion)
+			rel, err := p.holdPinnedRelease(ctx, actionConfig, ch, existingRelease, options, postRenderer, upgradeLabels, postRenderHash, velaCtx)
+			if err != nil {
+				return "", "", 0, err
+			}
 			p.releaseFingerprints[cacheKey] = fingerprint
-			p.releaseManifests[cacheKey] = existingRelease.Manifest
-			p.releaseVersions[cacheKey] = existingRelease.Version
-			return existingRelease.Manifest, existingRelease.Info.Notes, existingRelease.Version, nil
+			p.releaseManifests[cacheKey] = rel.Manifest
+			p.releaseVersions[cacheKey] = rel.Version
+			return rel.Manifest, rel.Info.Notes, rel.Version, nil
+		}
+
+		// A failed revision with the same inputs fails the same way when retried
+		// right away, and every attempt is another failed revision, so wait,
+		// longer after each failure. A change to the inputs retries at once.
+		if !needsAdoption {
+			if err := failedUpgradeBackoff(actionConfig, ch, existingRelease, fingerprint, postRenderHash); err != nil {
+				return "", "", 0, err
+			}
 		}
 
 		// Release exists — check if it is already deployed with the same fingerprint
 		if !needsAdoption && existingRelease.Info != nil && existingRelease.Info.Status == release.StatusDeployed {
 			clusterFingerprint := computeReleaseFingerprint(existingRelease.Chart, existingRelease.Config)
-			if clusterFingerprint == fingerprint {
+			// With a post-render, the latest revision must also be one KubeVela
+			// rendered: a helm upgrade or rollback from the CLI keeps the chart,
+			// values and hash label but drops the post-render patches.
+			postRenderApplied := postRenderHash == "" || renderedByVela(existingRelease)
+			if !postRenderApplied {
+				klog.Infof("Helm provider [%s]: Release %s was last changed outside KubeVela, upgrading to re-apply the post-render", velaContextStr(velaCtx), releaseName)
+			}
+			if clusterFingerprint == fingerprint && existingRelease.Labels[postRenderHashLabel] == postRenderHash && postRenderApplied {
 				klog.V(3).Infof("Helm provider [%s]: Release %s already deployed and unchanged (cluster fingerprint match), skipping upgrade", velaContextStr(velaCtx), releaseName)
 				p.releaseFingerprints[cacheKey] = fingerprint
 				p.releaseManifests[cacheKey] = existingRelease.Manifest
@@ -203,7 +228,7 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 		}
 
 		// Fingerprint differs, needs adoption, or release is not in a clean deployed state — upgrade
-		rel, err := p.performUpgrade(ctx, actionConfig, ch, releaseName, releaseNamespace, values, options, postRenderer, releaseLabels, velaCtx)
+		rel, err := p.performUpgrade(ctx, actionConfig, ch, releaseName, releaseNamespace, values, options, postRenderer, upgradeLabels, velaCtx)
 		if err != nil {
 			return "", "", 0, err
 		}
@@ -283,4 +308,134 @@ func hubAppExists(ctx context.Context, namespace, name string) (bool, error) {
 	default:
 		return false, err
 	}
+}
+
+// Backoff for retrying a release whose latest revision failed with the inputs
+// it is asked for again: failedUpgradeRetryBase after the first failure,
+// doubling after each one, up to failedUpgradeRetryMax.
+const (
+	failedUpgradeRetryBase = 15 * time.Second
+	failedUpgradeRetryMax  = 5 * time.Minute
+)
+
+// failedUpgradeRetryWait reports how much longer to wait before retrying rel,
+// or false when it may be retried now: it did not fail, its inputs differ from
+// the requested ones, or the backoff has passed.
+func failedUpgradeRetryWait(history []*release.Release, rel *release.Release, name, fingerprint, postRenderHash string, now time.Time) (time.Duration, bool) {
+	sameFailure := func(r *release.Release) bool {
+		return r != nil && r.Info != nil && r.Info.Status == release.StatusFailed &&
+			chartName(r.Chart) == name &&
+			computeReleaseFingerprint(r.Chart, r.Config) == fingerprint &&
+			r.Labels[postRenderHashLabel] == postRenderHash
+	}
+	if !sameFailure(rel) {
+		return 0, false
+	}
+	sort.Slice(history, func(i, j int) bool { return history[i].Version > history[j].Version })
+	failures := 0
+	for _, r := range history {
+		if !sameFailure(r) {
+			break
+		}
+		failures++
+	}
+	wait := failedUpgradeRetryMax
+	if failures > 0 && failures < 16 {
+		if w := failedUpgradeRetryBase << (failures - 1); w < wait {
+			wait = w
+		}
+	}
+	remaining := wait - now.Sub(rel.Info.LastDeployed.Time)
+	if remaining <= 0 {
+		return 0, false
+	}
+	return remaining, true
+}
+
+// releaseLabelsFor returns the labels for a release install and for an upgrade.
+// Both carry the KubeVela ownership labels and, with a post-render, its hash.
+// Upgrades carry the previous release's labels forward, so when there is no
+// post-render the upgrade labels delete a stale hash explicitly; otherwise the
+// dedup check would see a mismatch and upgrade on every reconcile.
+func releaseLabelsFor(velaCtx *ContextParams, postRenderHash string) (install, upgrade map[string]string) {
+	install = velaOwnerLabels(velaCtx)
+	if postRenderHash != "" {
+		if install == nil {
+			install = map[string]string{}
+		}
+		install[postRenderHashLabel] = postRenderHash
+		return install, install
+	}
+	upgrade = make(map[string]string, len(install)+1)
+	for k, v := range install {
+		upgrade[k] = v
+	}
+	upgrade[postRenderHashLabel] = helmLabelDelete
+	return install, upgrade
+}
+
+// failedUpgradeBackoff returns an error while rel failed with the same inputs
+// and its retry backoff has not passed. It reads the release history only when
+// the latest revision failed.
+func failedUpgradeBackoff(actionConfig *action.Configuration, ch *chart.Chart, rel *release.Release, fingerprint, postRenderHash string) error {
+	if rel == nil || rel.Info == nil || rel.Info.Status != release.StatusFailed {
+		return nil
+	}
+	history, err := actionConfig.Releases.History(rel.Name)
+	if err != nil {
+		history = []*release.Release{rel}
+	}
+	wait, ok := failedUpgradeRetryWait(history, rel, chartName(ch), fingerprint, postRenderHash, time.Now())
+	if !ok {
+		return nil
+	}
+	return fmt.Errorf("helm release %s failed with the same chart, values and post-render, retrying in %s: %s",
+		rel.Name, wait.Round(time.Second), redactCredentials(rel.Info.Description))
+}
+
+// holdPinnedRelease returns the release a publishVersion pin holds. With a
+// post-render, a latest revision KubeVela did not render (a helm upgrade or
+// rollback from the CLI) has lost the patches, so it is upgraded again with the
+// chart and values it already has: the post-render comes back and the pin still
+// keeps out any change to the values.
+func (p *Provider) holdPinnedRelease(ctx context.Context, actionConfig *action.Configuration, ch *chart.Chart, rel *release.Release, options *RenderOptionsParams, postRenderer helmPostRenderer, upgradeLabels map[string]string, postRenderHash string, velaCtx *ContextParams) (*release.Release, error) {
+	if postRenderHash == "" || renderedByVela(rel) {
+		klog.V(2).Infof("Helm provider [%s]: Release %s held by publishVersion pin %q, skipping upgrade",
+			velaContextStr(velaCtx), rel.Name, velaCtx.PublishVersion)
+		return rel, nil
+	}
+	klog.Infof("Helm provider [%s]: Release %s held by publishVersion pin %q was changed outside KubeVela, re-applying the post-render with its pinned values",
+		velaContextStr(velaCtx), rel.Name, velaCtx.PublishVersion)
+	// The fetched chart, not rel.Chart: Helm does not store a chart's subcharts
+	// in the release, so rel.Chart would render without them and prune their
+	// resources. The pin keeps the fetched chart at the same version, though not the
+	// same content: a chart published again under that version brings its changes.
+	return p.performUpgrade(ctx, actionConfig, ch, rel.Name, rel.Namespace, rel.Config, options, postRenderer, upgradeLabels, velaCtx)
+}
+
+// chartName is the chart's name, or "" when it has no metadata.
+func chartName(ch *chart.Chart) string {
+	if ch == nil || ch.Metadata == nil {
+		return ""
+	}
+	return ch.Metadata.Name
+}
+
+// credentialPatterns match credentials that can appear in error text: the
+// userinfo of a URL, and token-like query parameters.
+var credentialPatterns = []struct {
+	re   *regexp.Regexp
+	repl string
+}{
+	{regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@"']+@`), "${1}***@"},
+	{regexp.MustCompile(`(?i)([?&](?:access_token|token|password|passwd|secret|sig|signature|x-amz-signature|x-amz-credential)=)[^&\s"']+`), "${1}***"},
+}
+
+// redactCredentials removes credentials from free text before it is returned or
+// logged.
+func redactCredentials(s string) string {
+	for _, p := range credentialPatterns {
+		s = p.re.ReplaceAllString(s, p.repl)
+	}
+	return s
 }

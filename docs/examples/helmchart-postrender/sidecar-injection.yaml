@@ -1,0 +1,54 @@
+# helmchart + postRender.kustomize example: inject a sidecar container
+#
+# Adds a second container to the podinfo Deployment. The chart has no value
+# for extra containers, so this is only possible with a post-render patch.
+# The patch is a strategic-merge patch inside `patches` with no `target`:
+# the patch itself names the Deployment. Containers merge by name, so the
+# chart's own container is kept.
+#
+# A strategic-merge patch must use the namespace the chart renders. podinfo
+# sets metadata.namespace to the release namespace (demo here).
+#
+# Apply with:
+#   kubectl apply -f sidecar-injection.yaml
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: podinfo-sidecar
+spec:
+  components:
+    - name: podinfo
+      type: helmchart
+      properties:
+        chart:
+          source: podinfo
+          repoURL: https://stefanprodan.github.io/podinfo
+          version: "6.11.1"
+        release:
+          name: podinfo
+          namespace: demo
+        options:
+          createNamespace: true
+          postRender:
+            kustomize:
+              patches:
+                - patch: |
+                    apiVersion: apps/v1
+                    kind: Deployment
+                    metadata:
+                      name: podinfo
+                      namespace: demo
+                    spec:
+                      template:
+                        spec:
+                          containers:
+                            - name: echo-sidecar
+                              image: ghcr.io/stefanprodan/podinfo:6.11.1
+                              command:
+                                - ./podinfo
+                                - --port=8080
+                                - --port-metrics=0
+                                - --grpc-port=0
+                              ports:
+                                - name: sidecar-http
+                                  containerPort: 8080

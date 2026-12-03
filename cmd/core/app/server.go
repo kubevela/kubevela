@@ -40,6 +40,7 @@ import (
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/apimachinery/pkg/util/wait"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 	"k8s.io/klog/v2/textlogger"
@@ -66,6 +67,7 @@ import (
 	oamv1beta1 "github.com/oam-dev/kubevela/pkg/controller/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/controller/core.oam.dev/v1beta1/application"
 	crateservice "github.com/oam-dev/kubevela/pkg/crate/service"
+	helmprovider "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/logging"
 	"github.com/oam-dev/kubevela/pkg/monitor/watcher"
@@ -150,6 +152,14 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 		klog.ErrorS(err, "Failed to configure Kubernetes client")
 		return fmt.Errorf("failed to configure Kubernetes client: %w", err)
 	}
+
+	// helmchart renders look up the Helm registries; a watch keeps them in memory
+	// instead of a read per render.
+	registryClient, err := kubernetes.NewForConfig(kubeConfig)
+	if err != nil {
+		return fmt.Errorf("failed to create the Helm registry watch client: %w", err)
+	}
+	helmprovider.WatchRegistries(ctx, registryClient)
 
 	// The vela/addon CueX provider is registered on the compilers unconditionally
 	// (the addon ComponentDefinition imports it and could not compile otherwise), but

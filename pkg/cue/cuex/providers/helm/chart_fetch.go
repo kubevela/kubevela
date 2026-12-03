@@ -148,6 +148,7 @@ func (p *Provider) fetchChart(ctx context.Context, params *ChartSourceParams, op
 	// bytes pulled by an earlier authorized request would be served to a
 	// subsequent request whose Secret no longer authenticates against the
 	// registry — a real auth bypass for the cache TTL window.
+	ctx = withResolvedAuth(ctx, authSecretFor(ctx, params, appNamespace))
 	authTag, err := computeAuthCacheTag(ctx, params, appNamespace, releaseNamespace)
 	if err != nil {
 		return nil, err
@@ -213,7 +214,9 @@ func (p *Provider) fetchChart(ctx context.Context, params *ChartSourceParams, op
 		// confusing cache-hit chart for a misconfigured request.
 		if cached, found := p.cache.Get(cacheKey); found && cached != nil {
 			if ch, err := loader.LoadArchive(bytes.NewReader(cached)); err == nil {
-				if params.Auth != nil && params.Auth.SecretRef != nil {
+				// authTag is set whenever credentials apply, from chart.auth or
+				// from a Helm registry, so an anonymous chart skips the re-check.
+				if authTag != "" {
 					if _, _, err := resolveHTTPOptions(ctx, params, appNamespace, releaseNamespace, sourceType); err != nil {
 						return nil, err
 					}
@@ -464,7 +467,14 @@ func (p *Provider) fetchRepoChart(ctx context.Context, params *ChartSourceParams
 		return nil, fmt.Errorf("no download URL found for chart %s", params.Source)
 	}
 
-	chartBytes, err := common.HTTPGetWithOption(ctx, downloadURL, httpOpts)
+	// Credentials are for the repository, so an absolute chart URL in the
+	// index that points at another host gets the request without them, as
+	// Helm does without --pass-credentials.
+	downloadOpts := httpOpts
+	if !sameOrigin(downloadURL, params.RepoURL) {
+		downloadOpts = withoutIdentity(httpOpts)
+	}
+	chartBytes, err := common.HTTPGetWithOption(ctx, downloadURL, downloadOpts)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to download chart from %s", downloadURL)
 	}

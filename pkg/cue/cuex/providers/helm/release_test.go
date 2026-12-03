@@ -18,8 +18,10 @@ package helm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"time"
 
 	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 
@@ -212,6 +214,94 @@ var _ = Describe("release", func() {
 			Expect(v2).To(Equal(1), "fingerprint dedup should keep revision at 1")
 		})
 
+		It("upgrades when only the post-render template changes, then settles", func() {
+			cfg := fakeActionConfig()
+			p := installProviderWithFake(cfg)
+			ch := minimalChart("c", "1.0.0")
+			values := map[string]interface{}{"replicas": 2}
+			velaCtx := &ContextParams{AppName: "app", AppNamespace: relNS, Name: "comp"}
+
+			withTemplate := func(tmpl string) *RenderOptionsParams {
+				return &RenderOptionsParams{PostRender: &PostRenderParams{CUE: &CUEParams{Template: tmpl}}}
+			}
+
+			_, _, v1, err := p.installOrUpgradeChart(
+				context.Background(), ch, relName, relNS, values,
+				withTemplate(`patch: metadata: labels: a: "1"`), velaCtx)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(v1).To(Equal(1))
+
+			// Chart and values are untouched, so the digest is the only signal.
+			_, _, v2, err := p.installOrUpgradeChart(
+				context.Background(), ch, relName, relNS, values,
+				withTemplate(`patch: metadata: labels: a: "2"`), velaCtx)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(v2).To(Equal(2), "a template edit should trigger an upgrade")
+
+			// And an unchanged template must not keep upgrading.
+			_, _, v3, err := p.installOrUpgradeChart(
+				context.Background(), ch, relName, relNS, values,
+				withTemplate(`patch: metadata: labels: a: "2"`), velaCtx)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(v3).To(Equal(2), "an unchanged template should not bump the revision")
+		})
+
+		It("settles after post-rendering is removed instead of upgrading forever", func() {
+			// Helm merges release labels on upgrade, so dropping the digest from
+			// the label map would carry the stale one forward and every later
+			// reconcile would see a mismatch and upgrade again. The upgrade path
+			// asks Helm to delete the label instead.
+			cfg := fakeActionConfig()
+			p := installProviderWithFake(cfg)
+			ch := minimalChart("c", "1.0.0")
+			values := map[string]interface{}{"replicas": 2}
+			velaCtx := &ContextParams{AppName: "app", AppNamespace: relNS, Name: "comp"}
+
+			_, _, v1, err := p.installOrUpgradeChart(
+				context.Background(), ch, relName, relNS, values,
+				&RenderOptionsParams{PostRender: &PostRenderParams{
+					CUE: &CUEParams{Template: `patch: metadata: labels: a: "1"`},
+				}}, velaCtx)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(v1).To(Equal(1))
+
+			// Post-rendering removed: one upgrade is correct and expected.
+			_, _, v2, err := p.installOrUpgradeChart(
+				context.Background(), ch, relName, relNS, values, nil, velaCtx)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(v2).To(Equal(2), "removing post-rendering should trigger one upgrade")
+
+			// Every reconcile after that must be a no-op.
+			for i := 0; i < 3; i++ {
+				_, _, vn, err := p.installOrUpgradeChart(
+					context.Background(), ch, relName, relNS, values, nil, velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(vn).To(Equal(2), "reconcile %d upgraded again; the stale digest was not removed", i+1)
+			}
+		})
+
+		It("does not upgrade for post-render settings that reach no renderer", func() {
+			cfg := fakeActionConfig()
+			p := installProviderWithFake(cfg)
+			ch := minimalChart("c", "1.0.0")
+			values := map[string]interface{}{"replicas": 2}
+			velaCtx := &ContextParams{AppName: "app", AppNamespace: relNS, Name: "comp"}
+
+			_, _, v1, err := p.installOrUpgradeChart(
+				context.Background(), ch, relName, relNS, values, nil, velaCtx)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(v1).To(Equal(1))
+
+			// A blank template renders nothing, so it must not count as a change.
+			_, _, v2, err := p.installOrUpgradeChart(
+				context.Background(), ch, relName, relNS, values,
+				&RenderOptionsParams{PostRender: &PostRenderParams{
+					CUE: &CUEParams{Template: "   \n"},
+				}}, velaCtx)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(v2).To(Equal(1), "a blank template should not bump the revision")
+		})
+
 		It("upgrades when the chart version changes", func() {
 			cfg := fakeActionConfig()
 			p := installProviderWithFake(cfg)
@@ -363,6 +453,271 @@ var _ = Describe("release", func() {
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(version).To(Equal(1), "pin must suppress the upgrade")
 			Expect(manifest).To(Equal("pinned-manifest"))
+		})
+
+		Context("with a kustomize post-render", func() {
+			cmLabel := func(value string) *RenderOptionsParams {
+				return &RenderOptionsParams{PostRender: &PostRenderParams{Kustomize: &KustomizeParams{
+					PatchesStrategicMerge: []interface{}{map[string]interface{}{
+						"apiVersion": "v1",
+						"kind":       "ConfigMap",
+						"metadata": map[string]interface{}{
+							"name":      relName + "-cm",
+							"namespace": relNS,
+							"labels":    map[string]interface{}{"patched": value},
+						},
+					}},
+				}}}
+			}
+			velaCtx := &ContextParams{AppName: "app", AppNamespace: relNS, Name: "comp"}
+			ch := minimalChart("c", "1.0.0")
+			values := map[string]interface{}{}
+
+			It("re-applies the post-render after a helm upgrade from outside KubeVela", func() {
+				cfg := fakeActionConfig()
+				p := installProviderWithFake(cfg)
+				manifest, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(manifest).To(ContainSubstring("patched: a"))
+
+				By("Upgrading with the same values and no post-renderer, as `helm upgrade` from the CLI does")
+				external := action.NewUpgrade(cfg)
+				external.Namespace = relNS
+				rel, err := external.Run(relName, ch, values)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(rel.Manifest).NotTo(ContainSubstring("patched:"))
+				Expect(rel.Labels).To(HaveKey(postRenderHashLabel), "Helm carries the hash label forward")
+
+				manifest, _, v3, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v3).To(Equal(3), "the release KubeVela did not render must be upgraded")
+				Expect(manifest).To(ContainSubstring("patched: a"))
+
+				_, _, v4, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v4).To(Equal(3), "and then it settles")
+			})
+
+			It("re-applies the post-render for a pinned release with its pinned values", func() {
+				cfg := fakeActionConfig()
+				p := installProviderWithFake(cfg)
+				pinned := &ContextParams{AppName: "app", AppNamespace: relNS, Name: "comp", PublishVersion: "v1"}
+				pinnedValues := map[string]interface{}{"pinned": "yes"}
+				_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, pinnedValues, cmLabel("a"), pinned)
+				Expect(err).ShouldNot(HaveOccurred())
+
+				external := action.NewUpgrade(cfg)
+				external.Namespace = relNS
+				external.ReuseValues = true
+				_, err = external.Run(relName, ch, nil)
+				Expect(err).ShouldNot(HaveOccurred())
+
+				By("Reconciling with values that drifted, which the pin must keep out")
+				manifest, _, v, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, map[string]interface{}{"pinned": "no"}, cmLabel("a"), pinned)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v).To(Equal(3))
+				Expect(manifest).To(ContainSubstring("patched: a"))
+				rel, err := cfg.Releases.Last(relName)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(rel.Config).To(HaveKeyWithValue("pinned", "yes"), "the pinned values are kept")
+			})
+
+			It("keeps subchart resources when it re-applies the post-render for a pinned release", func() {
+				cfg := fakeActionConfig()
+				p := installProviderWithFake(cfg)
+				parent := minimalChart("c", "1.0.0")
+				sub := minimalChart("sub", "0.1.0")
+				sub.Templates = []*chart.File{{Name: "templates/sub.yaml", Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: from-subchart\n")}}
+				parent.AddDependency(sub)
+				pinned := &ContextParams{AppName: "app", AppNamespace: relNS, Name: "comp", PublishVersion: "v1"}
+
+				manifest, _, _, err := p.installOrUpgradeChart(context.Background(), parent, relName, relNS, values, cmLabel("a"), pinned)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(manifest).To(ContainSubstring("name: from-subchart"))
+
+				external := action.NewUpgrade(cfg)
+				external.Namespace = relNS
+				_, err = external.Run(relName, parent, values)
+				Expect(err).ShouldNot(HaveOccurred())
+
+				By("Storing the release as JSON, as the Secret driver does, which drops subcharts")
+				last, err := cfg.Releases.Last(relName)
+				Expect(err).ShouldNot(HaveOccurred())
+				raw, err := json.Marshal(last)
+				Expect(err).ShouldNot(HaveOccurred())
+				stored := &release.Release{}
+				Expect(json.Unmarshal(raw, stored)).To(Succeed())
+				// The Secret driver keeps labels in the Secret's metadata, not in the JSON.
+				stored.Labels = last.Labels
+				Expect(stored.Chart.Dependencies()).To(BeEmpty())
+				Expect(cfg.Releases.Update(stored)).To(Succeed())
+
+				manifest, _, _, err = p.installOrUpgradeChart(context.Background(), parent, relName, relNS, values, cmLabel("a"), pinned)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(manifest).To(ContainSubstring("patched: a"))
+				Expect(manifest).To(ContainSubstring("name: from-subchart"), "the subchart's resources are not pruned")
+			})
+
+			It("leaves a release without post-render alone after an outside helm upgrade", func() {
+				cfg := fakeActionConfig()
+				p := installProviderWithFake(cfg)
+				_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, nil, velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				external := action.NewUpgrade(cfg)
+				external.Namespace = relNS
+				_, err = external.Run(relName, ch, values)
+				Expect(err).ShouldNot(HaveOccurred())
+				_, _, v, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, nil, velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v).To(Equal(2), "same chart and values render the same, so there is nothing to restore")
+			})
+
+			It("records the post-render hash without a KubeVela context", func() {
+				cfg := fakeActionConfig()
+				p := installProviderWithFake(cfg)
+				_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), nil)
+				Expect(err).ShouldNot(HaveOccurred())
+				rel, err := cfg.Releases.Get(relName, 1)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(rel.Labels).To(HaveKey(postRenderHashLabel))
+			})
+
+			It("upgrades when only the post-render changes", func() {
+				p := installProviderWithFake(fakeActionConfig())
+				_, _, v1, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v1).To(Equal(1))
+
+				manifest, _, v2, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("b"), velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v2).To(Equal(2), "a post-render change must trigger an upgrade")
+				Expect(manifest).To(ContainSubstring("patched: b"))
+			})
+
+			It("does not upgrade when the post-render is unchanged", func() {
+				p := installProviderWithFake(fakeActionConfig())
+				_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+
+				_, _, v2, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v2).To(Equal(1))
+			})
+
+			It("upgrades and clears the hash label when the post-render is removed", func() {
+				cfg := fakeActionConfig()
+				p := installProviderWithFake(cfg)
+				_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				first, err := cfg.Releases.Get(relName, 1)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(first.Labels).To(HaveKey(postRenderHashLabel))
+
+				manifest, _, v2, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, nil, velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v2).To(Equal(2))
+				Expect(manifest).NotTo(ContainSubstring("patched:"))
+				second, err := cfg.Releases.Get(relName, 2)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(second.Labels).NotTo(HaveKey(postRenderHashLabel))
+
+				// And it settles: the next reconcile is a no-op.
+				_, _, v3, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, nil, velaCtx)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(v3).To(Equal(2))
+			})
+		})
+	})
+
+	Describe("installOrUpgradeChart after a failed upgrade", func() {
+		const (
+			relName = "rel"
+			relNS   = "ns"
+		)
+		velaCtx := &ContextParams{AppName: "app", AppNamespace: relNS, Name: "comp"}
+		ch := minimalChart("c", "1.0.0")
+		bad := map[string]interface{}{"replicas": 99}
+
+		// failingUpgrade installs a release, then makes every update fail and
+		// attempts one upgrade with bad values, leaving revision 2 failed.
+		failingUpgrade := func() (*action.Configuration, *Provider) {
+			cfg := fakeActionConfig()
+			p := installProviderWithFake(cfg)
+			_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, map[string]interface{}{}, nil, velaCtx)
+			Expect(err).ShouldNot(HaveOccurred())
+			cfg.KubeClient = &kubefake.FailingKubeClient{
+				PrintingKubeClient: kubefake.PrintingKubeClient{Out: io.Discard},
+				UpdateError:        errors.New("the API server rejected it"),
+			}
+			_, _, _, err = p.installOrUpgradeChart(context.Background(), ch, relName, relNS, bad, nil, velaCtx)
+			Expect(err).Should(HaveOccurred())
+			last, err := cfg.Releases.Last(relName)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(last.Version).To(Equal(2))
+			Expect(last.Info.Status).To(Equal(release.StatusFailed))
+			return cfg, p
+		}
+		ageLast := func(cfg *action.Configuration, by time.Duration) {
+			last, err := cfg.Releases.Last(relName)
+			Expect(err).ShouldNot(HaveOccurred())
+			last.Info.LastDeployed = last.Info.LastDeployed.Add(-by)
+			Expect(cfg.Releases.Update(last)).To(Succeed())
+		}
+		lastVersion := func(cfg *action.Configuration) int {
+			last, err := cfg.Releases.Last(relName)
+			Expect(err).ShouldNot(HaveOccurred())
+			return last.Version
+		}
+
+		It("does not retry the same inputs right away, and says why", func() {
+			cfg, p := failingUpgrade()
+			for i := 0; i < 3; i++ {
+				_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, bad, nil, velaCtx)
+				Expect(err).To(MatchError(And(ContainSubstring("the API server rejected it"), ContainSubstring("retrying in"))))
+			}
+			Expect(lastVersion(cfg)).To(Equal(2), "no new failed revision per reconcile")
+		})
+
+		It("retries once the backoff has passed, and backs off longer after each failure", func() {
+			cfg, p := failingUpgrade()
+			ageLast(cfg, failedUpgradeRetryBase+time.Second)
+			_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, bad, nil, velaCtx)
+			Expect(err).To(MatchError(ContainSubstring("the API server rejected it")))
+			Expect(lastVersion(cfg)).To(Equal(3), "retried")
+
+			By("The second failure doubles the wait")
+			ageLast(cfg, failedUpgradeRetryBase+time.Second)
+			_, _, _, err = p.installOrUpgradeChart(context.Background(), ch, relName, relNS, bad, nil, velaCtx)
+			Expect(err).To(MatchError(ContainSubstring("retrying in 14s")), "30s after the second failure, 16s of it gone")
+			Expect(lastVersion(cfg)).To(Equal(3))
+		})
+
+		It("retries right away for a different chart with the same version", func() {
+			cfg, p := failingUpgrade()
+			cfg.KubeClient = &kubefake.PrintingKubeClient{Out: io.Discard}
+			_, _, v, err := p.installOrUpgradeChart(context.Background(), minimalChart("other", "1.0.0"), relName, relNS, bad, nil, velaCtx)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(v).To(Equal(3))
+		})
+
+		It("keeps credentials out of the retry error", func() {
+			cfg, p := failingUpgrade()
+			last, err := cfg.Releases.Last(relName)
+			Expect(err).ShouldNot(HaveOccurred())
+			last.Info.Description = `Upgrade "rel" failed: Get "https://ci:s3cret@charts.example.com/x?token=abc123": refused`
+			Expect(cfg.Releases.Update(last)).To(Succeed())
+			_, _, _, err = p.installOrUpgradeChart(context.Background(), ch, relName, relNS, bad, nil, velaCtx)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).NotTo(ContainSubstring("s3cret"))
+			Expect(err.Error()).NotTo(ContainSubstring("abc123"))
+		})
+
+		It("retries right away when the inputs change", func() {
+			cfg, p := failingUpgrade()
+			cfg.KubeClient = &kubefake.PrintingKubeClient{Out: io.Discard}
+			_, _, v, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, map[string]interface{}{"replicas": 2}, nil, velaCtx)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(v).To(Equal(3))
 		})
 	})
 
