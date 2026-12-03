@@ -156,3 +156,108 @@ func TestGitlabReaderListsOnePackage(t *testing.T) {
 	_, err = r.ListPackage("absent")
 	assert.ErrorIs(t, err, component.ErrPackageNotExist)
 }
+
+func TestGiteeReaderListsOnePackage(t *testing.T) {
+	client, mux, teardown := giteeSetup()
+	defer teardown()
+	mux.HandleFunc("/repos/o/r/contents/", func(rw http.ResponseWriter, req *http.Request) {
+		var res []byte
+		switch req.URL.Path {
+		case "/repos/o/r/contents/crates/widget":
+			assert.Equal(t, "widget-1.0.0", req.URL.Query().Get("ref"))
+			res, _ = json.Marshal([]*github.RepositoryContent{
+				{Type: String("file"), Name: String("_crate.cue"), Path: String("crates/widget/_crate.cue")},
+				{Type: String("dir"), Name: String("v1"), Path: String("crates/widget/v1")},
+			})
+		case "/repos/o/r/contents/crates/widget/v1":
+			res, _ = json.Marshal([]*github.RepositoryContent{
+				{Type: String("file"), Name: String("_version.cue"), Path: String("crates/widget/v1/_version.cue")},
+			})
+		default:
+			rw.WriteHeader(http.StatusNotFound)
+			_, _ = rw.Write([]byte(`{"message":"Not Found"}`))
+			return
+		}
+		_, _ = rw.Write(res)
+	})
+	r := &giteeReader{h: &giteeHelper{Client: client, Meta: &utils.Content{GiteeContent: utils.GiteeContent{Owner: "o", Repo: "r", Path: "crates", Ref: "widget-1.0.0"}}}}
+
+	var lister component.PackageLister = r
+	meta, err := lister.ListPackage("widget")
+	require.NoError(t, err)
+	assert.Equal(t, "widget", meta.Name)
+	require.Len(t, meta.Items, 2)
+	assert.Equal(t, "widget/v1/_version.cue", r.RelativePath(meta.Items[1]))
+
+	_, err = lister.ListPackage("absent")
+	assert.Error(t, err)
+}
+
+// A tag page of 100 asks for the next page.
+func TestGiteeReaderListsTagsAcrossPages(t *testing.T) {
+	client, mux, teardown := giteeSetup()
+	defer teardown()
+	mux.HandleFunc("/repos/o/r/tags", func(rw http.ResponseWriter, req *http.Request) {
+		var list []map[string]interface{}
+		if req.URL.Query().Get("page") == "1" {
+			for i := 0; i < 100; i++ {
+				list = append(list, map[string]interface{}{"name": fmt.Sprintf("widget-1.0.%d", i), "commit": map[string]string{"sha": "c"}})
+			}
+		} else {
+			list = append(list, map[string]interface{}{"name": "widget-2.0.0", "commit": map[string]string{"sha": "c2"}})
+		}
+		res, _ := json.Marshal(list)
+		_, _ = rw.Write(res)
+	})
+	r := &giteeReader{h: &giteeHelper{Client: client, Meta: &utils.Content{GiteeContent: utils.GiteeContent{Owner: "o", Repo: "r"}}}}
+
+	tags, err := r.ListTags(context.Background())
+	require.NoError(t, err)
+	assert.Len(t, tags, 101)
+	assert.Equal(t, "c2", tags["widget-2.0.0"])
+}
+
+// A tag listing the host refuses fails, with the host's answer.
+func TestReadersReportARefusedTagListing(t *testing.T) {
+	refuse := func(rw http.ResponseWriter, _ *http.Request) {
+		rw.WriteHeader(http.StatusBadRequest)
+		_, _ = rw.Write([]byte(`{"message":"tags are down"}`))
+	}
+	t.Run("github", func(t *testing.T) {
+		client, mux, teardown := setup()
+		defer teardown()
+		mux.HandleFunc("/repos/o/r/tags", refuse)
+		r := &gitReader{h: &gitHelper{Client: client, Meta: &utils.Content{GithubContent: utils.GithubContent{Owner: "o", Repo: "r"}}}}
+		_, err := r.ListTags(context.Background())
+		require.ErrorContains(t, err, "tags are down")
+	})
+	t.Run("gitee", func(t *testing.T) {
+		client, mux, teardown := giteeSetup()
+		defer teardown()
+		mux.HandleFunc("/repos/o/r/tags", refuse)
+		r := &giteeReader{h: &giteeHelper{Client: client, Meta: &utils.Content{GiteeContent: utils.GiteeContent{Owner: "o", Repo: "r"}}}}
+		_, err := r.ListTags(context.Background())
+		require.ErrorContains(t, err, "unexpected status 400")
+		assert.ErrorContains(t, err, "tags are down")
+	})
+	t.Run("gitlab", func(t *testing.T) {
+		client, mux, teardown := gitlabSetup(t)
+		defer teardown()
+		mux.HandleFunc("/projects/7/repository/tags", refuse)
+		r := &gitlabReader{h: &gitlabHelper{Client: client, Meta: &utils.Content{GitlabContent: utils.GitlabContent{PId: 7}}}}
+		_, err := r.ListTags(context.Background())
+		require.ErrorContains(t, err, "tags are down")
+	})
+}
+
+// An empty package directory is no package.
+func TestGitlabReaderRefusesAnEmptyPackage(t *testing.T) {
+	client, mux, teardown := gitlabSetup(t)
+	defer teardown()
+	mux.HandleFunc("/projects/7/repository/tree", func(rw http.ResponseWriter, _ *http.Request) {
+		_, _ = rw.Write([]byte(`[]`))
+	})
+	r := &gitlabReader{h: &gitlabHelper{Client: client, Meta: &utils.Content{GitlabContent: utils.GitlabContent{PId: 7, Path: "crates"}}}}
+	_, err := r.ListPackage("widget")
+	assert.ErrorIs(t, err, component.ErrPackageNotExist)
+}
