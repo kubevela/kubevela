@@ -41,6 +41,7 @@ import (
 	// config) and is initialized lazily (no init-time kubeconfig dependency).
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
+	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
 	"github.com/oam-dev/kubevela/pkg/features"
 
@@ -79,6 +80,11 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 		// Set dry-run mode so provider functions (e.g., helm.#Render) perform
 		// client-only rendering instead of real cluster installs during validation.
 		ctxData.Ctx = helm.WithDryRun(renderContext(ctx, ctxData.Ctx))
+		// Covers every render this validation performs: the component's and
+		// each of its traits'. Admission runs before any policy fills
+		// context.custom, so a component output reading it is not concrete,
+		// and the trait it is handed to as JSON could not marshal it.
+		ctxData.Ctx = definition.WithValidationRender(ctxData.Ctx)
 
 		if utilfeature.DefaultMutableFeatureGate.Enabled(features.EnableCueValidation) {
 			err := p.ValidateComponentParams(ctxData, wl, a)
