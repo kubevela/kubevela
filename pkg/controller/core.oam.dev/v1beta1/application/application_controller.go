@@ -193,8 +193,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		return r.endWithNegativeCondition(logCtx, app, condition.ReconcileError(err), common.ApplicationStarting)
 	}
 
-	// Handle workflow restart requests - converts annotation to status field
-	r.handleWorkflowRestartAnnotation(ctx, app)
+	// Handle workflow restart requests - converts annotation to status field. A terminating
+	// Application has no workflow left to restart, and the admission webhook refuses the update.
+	if app.GetDeletionTimestamp() == nil {
+		r.handleWorkflowRestartAnnotation(ctx, app)
+	}
 
 	endReconcile, result, err := r.handleFinalizers(logCtx, app, handler)
 	if err != nil {
@@ -963,6 +966,10 @@ func (r *Reconciler) handleFinalizers(ctx monitorContext.Context, app *v1beta1.A
 			}
 			return true, result, err
 		}
+		// Terminating without the controller's finalizer: its cleanup is done, or its author
+		// removed the finalizer. Either way nothing is rendered or run for it again, and there is
+		// nothing to come back for: a change to its finalizers queues it again.
+		return true, ctrl.Result{}, nil
 	}
 	return r.result(nil).end(false)
 }
