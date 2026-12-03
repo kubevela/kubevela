@@ -305,6 +305,9 @@ func (h *AppHandler) getLatestAppRevision(ctx context.Context) error {
 		klog.ErrorS(err, "Failed to get latest app revision", "appRevisionName", latestRevName)
 		return errors.Wrapf(err, "fail to get latest app revision %s", latestRevName)
 	}
+	if err := latestAppRev.Spec.DecodeError(); err != nil {
+		return errors.Wrapf(err, "latest app revision %s", latestRevName)
+	}
 	h.latestAppRev = latestAppRev
 	return nil
 }

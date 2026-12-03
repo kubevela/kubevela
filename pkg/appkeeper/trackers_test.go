@@ -230,3 +230,40 @@ func TestKeeperOverPrismTrackersWritesNothing(t *testing.T) {
 	r.NoError(err)
 	r.Zero(counting.updates, "a read-only view of trackers is never written back")
 }
+
+// A tracker whose compressed resources cannot be decoded stops the listing with an error that
+// names the tracker and says how to recover: repair it or remove it.
+func TestListApplicationResourceTrackersNamesTheRemedyForAnUndecodableTracker(t *testing.T) {
+	r := require.New(t)
+	app := &v1beta1.Application{ObjectMeta: v1.ObjectMeta{Name: "app", Namespace: "namespace", UID: types.UID("uid")}}
+	base := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+	rt, err := CreateRootResourceTracker(context.Background(), base, app)
+	r.NoError(err)
+	cli := &undecodableTrackerClient{Client: base, name: rt.Name}
+	_, _, _, _, err = ListApplicationResourceTrackers(context.Background(), cli, app)
+	r.Error(err)
+	r.Contains(err.Error(), rt.Name)
+	r.Contains(err.Error(), "expands to more than")
+	r.Contains(err.Error(), "repair")
+	r.Contains(err.Error(), "kubectl delete resourcetracker "+rt.Name)
+}
+
+// undecodableTrackerClient lists the named tracker as one whose compressed spec failed to decode.
+type undecodableTrackerClient struct {
+	client.Client
+	name string
+}
+
+func (c *undecodableTrackerClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := c.Client.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	if rts, ok := list.(*v1beta1.ResourceTrackerList); ok {
+		for i := range rts.Items {
+			if rts.Items[i].Name == c.name {
+				rts.Items[i].Spec.UndecodedReason = "the zstd compressed data expands to more than 67108864 bytes, the most a spec may hold"
+			}
+		}
+	}
+	return nil
+}

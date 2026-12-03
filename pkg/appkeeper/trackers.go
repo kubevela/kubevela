@@ -136,6 +136,11 @@ func ListApplicationResourceTrackers(ctx context.Context, cli client.Client, app
 		if uid := rt.GetLabels()[oam.LabelAppUID]; uid != "" && uid != string(app.UID) {
 			return nil, nil, nil, nil, foreignTrackerError(rt.Name, uid, app)
 		}
+		// Taken as is, a tracker whose compressed resources could not be decoded would look like
+		// one that manages nothing, and garbage collection would act on that.
+		if err := rt.Spec.DecodeError(); err != nil {
+			return nil, nil, nil, nil, undecodableTrackerError(rt.Name, err)
+		}
 		switch rt.Spec.Type {
 		case v1beta1.ResourceTrackerTypeRoot:
 			rootRT = rt
@@ -162,6 +167,16 @@ func ListApplicationResourceTrackers(ctx context.Context, cli client.Client, app
 		return nil, nil, nil, nil, fmt.Errorf("current publish version %s(gen-%d) is in-use and outdated, found newer gen-%d", getPublishVersion(app), currentRT.Spec.ApplicationGeneration, historyRTs[len(historyRTs)-1].Spec.ApplicationGeneration)
 	}
 	return rootRT, currentRT, historyRTs, crRT, nil
+}
+
+// undecodableTrackerError is the refusal of a ResourceTracker whose compressed resources cannot be
+// decoded. The Application stops here until the tracker is dealt with, so the error says how.
+func undecodableTrackerError(rtName string, err error) error {
+	return fmt.Errorf("ResourceTracker %s: %w. The Application is not reconciled until it is dealt with: repair it "+
+		"(restore its spec.compression from a backup), or remove it, leaving the resources it recorded in place: "+
+		`kubectl patch resourcetracker %s --type merge -p '{"metadata":{"finalizers":null}}' && kubectl delete resourcetracker %s `+
+		"(the next reconcile records the resources the Application renders now; any only that tracker recorded must then be deleted by hand)",
+		rtName, err, rtName, rtName)
 }
 
 // foreignTrackerError is the refusal of a ResourceTracker recorded for another Application of
