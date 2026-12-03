@@ -64,6 +64,9 @@ type UIHints struct {
 	// OptionsRequireAddon names, per choice of the parameter, the addon that
 	// choice only works with: VelaUX offers it disabled until that is enabled.
 	OptionsRequireAddon map[string]string `json:"optionsRequireAddon,omitempty"`
+	// Generate names what VelaUX's Generate button makes for the parameter, in
+	// the browser: password, hex32 or bcrypt.
+	Generate string `json:"generate,omitempty"`
 	// ShowWhen are the conditions, one per line and all holding, under which
 	// VelaUX shows the parameter; see parseShowWhen for the grammar.
 	ShowWhen []string `json:"showWhen,omitempty"`
@@ -83,7 +86,7 @@ type UIHints struct {
 func (h UIHints) empty() bool {
 	return h.Type == "" && h.Format == "" && h.RowKey == "" && h.ItemLabel == "" && h.Label == "" &&
 		h.Placeholder == "" && h.Error == "" && h.Section == "" && h.OptionsFrom == "" && h.RequiresAddon == "" &&
-		len(h.OptionsRequireAddon) == 0 && len(h.ShowWhen) == 0 && h.Expression == "" &&
+		len(h.OptionsRequireAddon) == 0 && len(h.ShowWhen) == 0 && h.Generate == "" && h.Expression == "" &&
 		len(h.Suggest) == 0 && h.ColSpan == 0 && h.Order == nil && !h.Advanced && !h.Hidden
 }
 
@@ -167,6 +170,8 @@ func (h *UIHints) set(hint string) {
 			h.OptionsRequireAddon = map[string]string{}
 		}
 		h.OptionsRequireAddon[strings.TrimSpace(value[:i])] = strings.TrimSpace(value[i+1:])
+	case "generate":
+		h.Generate = value
 	case "showWhen":
 		h.ShowWhen = append(h.ShowWhen, value)
 	case "expression":

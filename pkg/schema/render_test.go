@@ -567,3 +567,19 @@ func TestGenerateRequiresOnlyUnderFullConjunction(t *testing.T) {
 	require.Len(t, ps.OpenAPI.OneOf, 2)
 	assert.Equal(t, []string{"mode"}, ps.OpenAPI.OneOf[0].Value.Required, "y is required only when mode is on as well")
 }
+
+func TestGenerateGenerateHint(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +ui:generate=bcrypt
+	// +ui:type=Password
+	passwordHash?: string
+	// +ui:generate=hex32
+	signingKey?: string
+}`)
+	hash := uiParam(t, ps.UI, "passwordHash")
+	assert.Equal(t, "Password", hash.UIType)
+	assert.Equal(t, &uischema.Style{Generate: "bcrypt"}, hash.Style)
+	assert.Equal(t, &uischema.Style{Generate: "hex32"}, uiParam(t, ps.UI, "signingKey").Style)
+	ext := ps.OpenAPI.Properties["signingKey"].Value.Extensions[ExtensionUI]
+	assert.Equal(t, UIHints{Generate: "hex32"}, ext)
+}

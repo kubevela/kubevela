@@ -119,6 +119,9 @@ type Style struct {
 	// OptionsRequireAddon names, per choice, the addon that choice only works
 	// with; the choice is disabled until that addon is enabled.
 	OptionsRequireAddon map[string]string `json:"optionsRequireAddon,omitempty"`
+	// Generate names what the Generate button beside the field makes, in the
+	// browser: password, hex32 or bcrypt.
+	Generate string `json:"generate,omitempty"`
 	// Expression is `never` for a parameter that must be written as a
 	// literal rather than a $( ) expression.
 	Expression string `json:"expression,omitempty"`
