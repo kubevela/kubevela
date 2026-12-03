@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kubevela/pkg/util/slices"
@@ -58,6 +59,8 @@ func CollectServiceEndpoints(ctx context.Context, params *ListParams) (*ListRetu
 	if err != nil {
 		return nil, err
 	}
+	// Read each Gateway once per collection, however many routes name it.
+	cli = withGatewayReadCache(cli)
 	for i, resource := range resources {
 		cluster := resources[i].Cluster
 		cachedSelectorNodeIP := func() string {
@@ -149,6 +152,61 @@ func getServiceEndpoints(ctx context.Context, cli client.Client, gvk schema.Grou
 		serviceEndpoints = append(serviceEndpoints, generatorFromHTTPRoute(ctx, cli, route, cluster, component)...)
 	}
 	return serviceEndpoints
+}
+
+// gatewayReadCache is a client that reads each Gateway at most once and serves later reads of it
+// from memory. Endpoint collection reads the Gateways of every HTTPRoute it finds, and routes,
+// and the parentRefs within a route, commonly name the same Gateway; without it the number of
+// reads grows with how often a Gateway is named rather than with how many Gateways there are.
+// A failed read is remembered too, so an unresolvable parentRef is not retried. It lives for one
+// collection, so it never serves a Gateway older than the collection.
+// A transient read error is therefore also cached for the rest of the collection, by design: the
+// affected routes fall back to the default port and protocol, as a failed read did on the base,
+// and the next collection reads again.
+type gatewayReadCache struct {
+	client.Client
+	mu    sync.Mutex
+	reads map[gatewayReadKey]gatewayRead
+}
+
+type gatewayReadKey struct {
+	cluster string
+	key     client.ObjectKey
+}
+
+type gatewayRead struct {
+	gateway *gatewayv1beta1.Gateway
+	err     error
+}
+
+// withGatewayReadCache wraps cli in a gatewayReadCache, unless it already is one.
+func withGatewayReadCache(cli client.Client) client.Client {
+	if _, ok := cli.(*gatewayReadCache); ok {
+		return cli
+	}
+	return &gatewayReadCache{Client: cli, reads: make(map[gatewayReadKey]gatewayRead)}
+}
+
+// Get reads a Gateway once per cluster and key; every other kind goes straight to the client.
+func (c *gatewayReadCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	gateway, ok := obj.(*gatewayv1beta1.Gateway)
+	if !ok {
+		return c.Client.Get(ctx, key, obj, opts...)
+	}
+	k := gatewayReadKey{cluster: multicluster.ClusterNameInContext(ctx), key: key}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	read, ok := c.reads[k]
+	if !ok {
+		read.err = c.Client.Get(ctx, key, gateway, opts...)
+		read.gateway = gateway.DeepCopy()
+		c.reads[k] = read
+	}
+	if read.err != nil {
+		return read.err
+	}
+	read.gateway.DeepCopyInto(gateway)
+	return nil
 }
 
 func findResource(ctx context.Context, cli client.Client, obj client.Object, name, namespace, cluster string) error {
@@ -340,9 +398,16 @@ func getGatewayPortAndProtocol(ctx context.Context, cli client.Client, defaultNa
 func generatorFromHTTPRoute(ctx context.Context, cli client.Client, route gatewayv1beta1.HTTPRoute, cluster, component string) []querytypes.ServiceEndpoint {
 	existPath := make(map[string]bool)
 	var serviceEndpoints []querytypes.ServiceEndpoint
+	if len(route.Spec.Rules) == 0 || len(route.Spec.Hostnames) == 0 {
+		// Endpoints are made per rule and hostname, so such a route has none and no Gateway
+		// needs reading.
+		return nil
+	}
+	// The route's Gateways decide its port and protocol for every rule and hostname alike,
+	// so they are read once per route, and each distinct Gateway at most once.
+	appProtocol, appPort := getGatewayPortAndProtocol(ctx, withGatewayReadCache(cli), route.Namespace, cluster, route.Spec.ParentRefs)
 	for _, rule := range route.Spec.Rules {
 		for _, host := range route.Spec.Hostnames {
-			appProtocol, appPort := getGatewayPortAndProtocol(ctx, cli, route.Namespace, cluster, route.Spec.ParentRefs)
 			for _, match := range rule.Matches {
 				path := ""
 				if match.Path != nil && (match.Path.Type == nil || string(*match.Path.Type) == string(gatewayv1beta1.PathMatchPathPrefix)) {
