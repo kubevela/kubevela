@@ -554,6 +554,12 @@ func scanApplications(ctx context.Context, k8sClient client.Client, opts scanApp
 				app.Namespace, app.Name, app.Status.LatestRevision.Name, err)
 			continue
 		}
+		// An undecodable revision has no components, so scanning it would report no issues.
+		if err := rev.Spec.DecodeError(); err != nil {
+			klog.Warningf("def compat: skipping application %s/%s: revision %s: %v",
+				app.Namespace, app.Name, app.Status.LatestRevision.Name, err)
+			continue
+		}
 		appIssues := scanAppRevision(rev, typeSet)
 		if len(appIssues) == 0 {
 			continue

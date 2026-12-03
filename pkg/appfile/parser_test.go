@@ -18,6 +18,7 @@ package appfile
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/pkg/test"
 	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	errors2 "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -1038,4 +1040,16 @@ func TestParseComponentFromRevisionAndClient(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A revision whose compressed spec could not be decoded reads with no components. Rendering it
+// would produce an Application that runs nothing (for vela live-diff, a diff that removes
+// everything), so the revision path refuses it.
+func TestGenerateAppFileFromRevisionRefusesAnUndecodedRevision(t *testing.T) {
+	appRev := &v1beta1.ApplicationRevision{}
+	require.NoError(t, json.Unmarshal([]byte(`{"metadata":{"name":"web-v1","namespace":"default"},"spec":{"compression":{"type":"gzip","data":"eHh4"}}}`), appRev))
+	require.Error(t, appRev.Spec.DecodeError())
+
+	_, err := NewApplicationParser(nil).GenerateAppFileFromRevision(appRev)
+	require.ErrorContains(t, err, "compressed spec of this ApplicationRevision cannot be used")
 }

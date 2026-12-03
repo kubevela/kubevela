@@ -195,6 +195,11 @@ func ListApplicationResourceTrackers(ctx context.Context, cli client.Client, app
 		if rt.GetLabels() != nil && rt.GetLabels()[oam.LabelAppUID] != "" && rt.GetLabels()[oam.LabelAppUID] != string(app.UID) {
 			return nil, nil, nil, nil, fmt.Errorf("resourcetracker %s exists but controlled by another application (uid: %s), this could probably be cased by some mistakes while garbage collecting outdated resource. Please check this resourcetrakcer and delete it manually", rt.Name, rt.GetLabels()[oam.LabelAppUID])
 		}
+		// Taken as is, a tracker whose compressed resources could not be decoded would look like
+		// one that manages nothing, and garbage collection would act on that.
+		if err := rt.Spec.DecodeError(); err != nil {
+			return nil, nil, nil, nil, undecodableTrackerError(rt.Name, err)
+		}
 		switch rt.Spec.Type {
 		case v1beta1.ResourceTrackerTypeRoot:
 			rootRT = rt
@@ -242,6 +247,16 @@ func RecordManifestsInResourceTracker(
 		}
 	}
 	return nil
+}
+
+// undecodableTrackerError is the refusal of a ResourceTracker whose compressed resources cannot be
+// decoded. The Application stops here until the tracker is dealt with, so the error says how.
+func undecodableTrackerError(rtName string, err error) error {
+	return fmt.Errorf("ResourceTracker %s: %w. The Application is not reconciled until it is dealt with: repair it "+
+		"(restore its spec.compression from a backup), or remove it, leaving the resources it recorded in place: "+
+		`kubectl patch resourcetracker %s --type merge -p '{"metadata":{"finalizers":null}}' && kubectl delete resourcetracker %s `+
+		"(the next reconcile records the resources the Application renders now; any only that tracker recorded must then be deleted by hand)",
+		rtName, err, rtName, rtName)
 }
 
 // DeletedManifestInResourceTracker marks resources as deleted in resourcetracker, if remove is true, resources will be removed from resourcetracker

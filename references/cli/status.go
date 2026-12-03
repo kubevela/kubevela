@@ -358,7 +358,8 @@ func loopCheckStatus(c client.Client, ioStreams cmdutil.IOStreams, appName strin
 		if err := c.Get(context.Background(), client.ObjectKey{
 			Name:      remoteApp.Status.LatestRevision.Name,
 			Namespace: namespace,
-		}, appRev); err == nil {
+		}, appRev); err == nil && appRev.Spec.DecodeError() == nil {
+			// An undecodable revision has no components; the live spec is used instead.
 			specApp = appRev.Spec.Application.DeepCopy()
 		}
 	}

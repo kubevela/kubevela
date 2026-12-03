@@ -74,6 +74,8 @@ const globalPoliciesCondition = "GlobalPolicies"
 // Application before it is parsed into an AppFile. Global policies are applied first,
 // then explicit spec.policies, in priority order. Results are cached (see ApplicationPolicyCache)
 // and recorded in the app's policy ConfigMap, which `vela policy view` reads.
+//
+//nolint:gocyclo // one step per transform kind, in order
 func (h *AppHandler) ApplyApplicationScopeTransforms(ctx monitorContext.Context, app *v1beta1.Application) (monitorContext.Context, error) {
 	appliedBefore := app.Status.AppliedApplicationPolicies
 	app.Status.AppliedApplicationPolicies = nil
@@ -97,6 +99,9 @@ func (h *AppHandler) ApplyApplicationScopeTransforms(ctx monitorContext.Context,
 			Name:      app.Status.LatestRevision.Name,
 			Namespace: app.Namespace,
 		}, previousAppRev)
+		if err == nil {
+			err = previousAppRev.Spec.DecodeError()
+		}
 		if err != nil {
 			ctx.Info("Failed to fetch previous ApplicationRevision, will treat as new Application",
 				"revisionName", app.Status.LatestRevision.Name,
@@ -189,6 +194,9 @@ func (h *AppHandler) ApplyApplicationScopeTransforms(ctx monitorContext.Context,
 				Name:      revName,
 				Namespace: app.Namespace,
 			}, latestRev)
+			if err == nil {
+				err = latestRev.Spec.DecodeError()
+			}
 
 			if err == nil && latestRev.Spec.Application.Spec.Components != nil {
 				app.Spec.Components = latestRev.Spec.Application.Spec.Components

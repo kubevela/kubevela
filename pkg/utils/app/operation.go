@@ -68,6 +68,11 @@ func RollbackApplicationWithRevision(ctx context.Context, cli client.Client, app
 	if matchedRev == nil {
 		return nil, nil, ErrNotMatchRevision
 	}
+	// Read as is, a revision whose compressed spec could not be decoded has no components, and
+	// rolling back to it would empty the Application and delete everything it runs.
+	if err := matchedRev.Spec.DecodeError(); err != nil {
+		return nil, nil, errors.Wrapf(err, "cannot roll back to revision %s", revisionName)
+	}
 
 	app := &v1beta1.Application{}
 	if err := cli.Get(ctx, k8stypes.NamespacedName{Name: appName, Namespace: appNamespace}, app); err != nil {

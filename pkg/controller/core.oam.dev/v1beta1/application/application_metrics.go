@@ -45,7 +45,9 @@ func (r *Reconciler) updateMetricsAndLog(ctx context.Context, app *v1beta1.Appli
 	specApp := app
 	if app.Status.LatestRevision != nil && app.Status.LatestRevision.Name != "" {
 		appRev := &v1beta1.ApplicationRevision{}
-		if err := r.Get(ctx, client.ObjectKey{Name: app.Status.LatestRevision.Name, Namespace: app.Namespace}, appRev); err == nil {
+		// A revision whose compressed spec could not be decoded has no components; the live
+		// spec describes the services better than nothing.
+		if err := r.Get(ctx, client.ObjectKey{Name: app.Status.LatestRevision.Name, Namespace: app.Namespace}, appRev); err == nil && appRev.Spec.DecodeError() == nil {
 			specApp = appRev.Spec.Application.DeepCopy()
 		}
 	}

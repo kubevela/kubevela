@@ -148,7 +148,8 @@ func buildApplicationListTable(ctx context.Context, c client.Reader, namespace s
 			if err := c.Get(ctx, client.ObjectKey{
 				Name:      a.Status.LatestRevision.Name,
 				Namespace: a.Namespace,
-			}, appRev); err == nil {
+			}, appRev); err == nil && appRev.Spec.DecodeError() == nil {
+				// An undecodable revision has no components; the live spec is listed instead.
 				specComponents = appRev.Spec.Application.Spec.Components
 			}
 		}

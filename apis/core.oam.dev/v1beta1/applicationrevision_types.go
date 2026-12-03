@@ -36,6 +36,23 @@ type ApplicationRevisionSpec struct {
 
 	// Compression represents the compressed components in apprev in base64 (if compression is enabled).
 	Compression ApplicationRevisionCompression `json:"compression,omitempty"`
+
+	// UndecodedReason records why Compression could not be decoded on read, or is empty; see
+	// DecodeError. It is set only by UnmarshalJSON and never serialized (json:"-", so it is in
+	// no CRD schema either). It is exported because apiequality.Semantic.DeepEqual, which
+	// compares specs in the controller and in controller-runtime, panics on an unexported field;
+	// an undecodable spec therefore compares unequal to a decoded one. The "-" tag also keeps
+	// client-go's jsonpath from taking it for the inline field (it reads the last untagged field
+	// as the inline one), which would hide every field kubectl-style paths read.
+	UndecodedReason string `json:"-"`
+}
+
+// DecodeError reports why the compressed fields of this revision could not be decoded when it
+// was read, or nil when they were decoded or the revision is not compressed. Such a revision
+// reads with its compressed form kept and its compressible fields empty, rather than failing the
+// whole list or watch it arrived in, so whoever uses it must check this first.
+func (apprev *ApplicationRevisionSpec) DecodeError() error {
+	return undecodedCompressionError("ApplicationRevision", apprev.UndecodedReason)
 }
 
 // ApplicationRevisionCompressibleFields represents all the fields that can be compressed.
@@ -87,7 +104,9 @@ func (apprev *ApplicationRevisionSpec) MarshalJSON() ([]byte, error) {
 		*Alias
 	}{}
 
-	if apprev.Compression.Type == compression.Uncompressed {
+	// A revision whose compressed form could not be decoded is written back as it was read, so
+	// an update does not replace its payload with the empty fields it decoded to.
+	if apprev.Compression.Type == compression.Uncompressed || apprev.UndecodedReason != "" {
 		tmp.Alias = (*Alias)(apprev)
 	} else {
 		cpy := apprev.DeepCopy()
@@ -116,12 +135,17 @@ func (apprev *ApplicationRevisionSpec) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
+	// The decode is bounded by MaxDecompressedSpecBytes. A failure does not fail the read: one
+	// bad revision would otherwise fail every list and watch of revisions that includes it. The
+	// revision keeps its compressed form instead, and DecodeError reports the failure.
+	tmp.UndecodedReason = ""
 	if tmp.Compression.Type != compression.Uncompressed {
-		err := tmp.Compression.DecodeTo(&tmp.ApplicationRevisionCompressibleFields)
-		if err != nil {
-			return err
+		if err := decodeCompressedText(tmp.Compression.CompressedText, &tmp.ApplicationRevisionCompressibleFields); err != nil {
+			tmp.ApplicationRevisionCompressibleFields = ApplicationRevisionCompressibleFields{}
+			tmp.UndecodedReason = err.Error()
+		} else {
+			tmp.Compression.Clean()
 		}
-		tmp.Compression.Clean()
 	}
 
 	(*ApplicationRevisionSpec)(tmp.Alias).DeepCopyInto(apprev)
