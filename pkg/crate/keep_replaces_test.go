@@ -49,7 +49,7 @@ func TestKeepInstalledKeepsWhatTheCrateReplacesWhileUsed(t *testing.T) {
 	decided := &Crate{Name: "kit", Version: "2.0.0", Lines: map[string]Line{
 		"v1": {APIVersion: "v1", Enabled: false, Definitions: []map[string]interface{}{keepDef("a")}},
 		"v2": {APIVersion: "v2", Enabled: true, Definitions: []map[string]interface{}{
-			keepDefReplacing(t, "a", "kit/v1/a", "kit/v0/a", "kit/v2/gone", "kit/v3/a"),
+			keepDefReplacing(t, "a", "kit/v1/a", "kit/v0/a", "kit/v0/c", "kit/v2/gone", "kit/v3/a"),
 		}},
 	}}
 	installed := []Installed{
@@ -57,14 +57,15 @@ func TestKeepInstalledKeepsWhatTheCrateReplacesWhileUsed(t *testing.T) {
 		{Line: "v0", Member: "a", Used: true, Object: installedDef("kit", "v0", "a", nil)},
 		{Line: "v2", Member: "gone", Used: true, Object: installedDef("kit", "v2", "gone", nil)},
 		{Line: "v0", Member: "b", Used: true, Object: installedDef("kit", "v0", "b", nil)},
+		{Line: "v0", Member: "c", Object: installedDef("kit", "v0", "c", nil)},
 		{Line: "v3", Member: "a", Object: installedDef("kit", "v3", "a", nil)},
 	}
 	kept := KeepInstalled(decided, installed, "kit@2.0.0")
 	assert.True(t, kept.Lines["v1"].Enabled, "a turned-off line whose replaced definition is used installs again")
 	assert.Equal(t, []string{"a"}, members(kept.Lines["v1"]))
 	assert.Equal(t, []string{"a", "gone"}, members(kept.Lines["v2"]), "a dropped member that is replaced is kept while used")
-	assert.Equal(t, []string{"a", "b"}, members(kept.Lines["v0"]), "a dropped line keeps what is used, replaced or not")
-	assert.NotContains(t, kept.Lines, "v3", "a replaced definition no Application uses is collected")
+	assert.Equal(t, []string{"a", "b"}, members(kept.Lines["v0"]), "a dropped line kept whole leaves out a replaced member no Application uses")
+	assert.NotContains(t, kept.Lines, "v3")
 
 	installed[0].Used = false
 	kept = KeepInstalled(decided, installed, "kit@2.0.0")
