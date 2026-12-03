@@ -18,6 +18,7 @@ package schema
 
 import (
 	"encoding/json"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -72,10 +73,10 @@ type UIHints struct {
 	// "more" where that field is marked advanced.
 	OneOf bool `json:"oneOf,omitempty"`
 	// Docs is a page about the parameter, linked from the form as "Learn
-	// more". Only an http or https URL is kept.
+	// more". Only an http or https URL naming a host is kept.
 	Docs string `json:"docs,omitempty"`
 	// Generate names what VelaUX's Generate button makes for the parameter, in
-	// the browser: password, hex32 or bcrypt.
+	// the browser: password, hex32 or bcrypt. Any other value is dropped.
 	Generate string `json:"generate,omitempty"`
 	// ShowWhen are the conditions, one per line and all holding, under which
 	// VelaUX shows the parameter; see parseShowWhen for the grammar.
@@ -92,6 +93,9 @@ type UIHints struct {
 	Advanced bool `json:"advanced,omitempty"`
 	Hidden   bool `json:"hidden,omitempty"`
 }
+
+// generators are the values VelaUX's Generate button can make.
+var generators = map[string]bool{"password": true, "hex32": true, "bcrypt": true}
 
 func (h UIHints) empty() bool {
 	return h.Type == "" && h.Format == "" && h.RowKey == "" && h.ItemLabel == "" && h.Label == "" &&
@@ -194,11 +198,13 @@ func (h *UIHints) set(hint string) {
 	case "oneOf":
 		h.OneOf = value == "" || value == "true"
 	case "docs":
-		if strings.HasPrefix(value, "https://") || strings.HasPrefix(value, "http://") {
+		if u, err := url.Parse(value); err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
 			h.Docs = value
 		}
 	case "generate":
-		h.Generate = value
+		if generators[value] {
+			h.Generate = value
+		}
 	case "showWhen":
 		h.ShowWhen = append(h.ShowWhen, value)
 	case "expression":

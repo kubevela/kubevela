@@ -591,6 +591,8 @@ func TestGenerateGenerateHint(t *testing.T) {
 	passwordHash?: string
 	// +ui:generate=hex32
 	signingKey?: string
+	// +ui:generate=uuid
+	unknown?: string
 }`)
 	hash := uiParam(t, ps.UI, "passwordHash")
 	assert.Equal(t, "Password", hash.UIType)
@@ -598,6 +600,7 @@ func TestGenerateGenerateHint(t *testing.T) {
 	assert.Equal(t, &uischema.Style{Generate: "hex32"}, uiParam(t, ps.UI, "signingKey").Style)
 	ext := ps.OpenAPI.Properties["signingKey"].Value.Extensions[ExtensionUI]
 	assert.Equal(t, UIHints{Generate: "hex32"}, ext)
+	assert.Nil(t, uiParam(t, ps.UI, "unknown").Style, "only what VelaUX can make is kept")
 }
 
 func TestGenerateDocsHint(t *testing.T) {
@@ -607,9 +610,12 @@ func TestGenerateDocsHint(t *testing.T) {
 	adminAccount: *true | bool
 	// +ui:docs=javascript:alert(1)
 	unsafe?: string
+	// +ui:docs=https://
+	noHost?: string
 }`)
 	assert.Equal(t, &uischema.Style{Docs: "https://docs.kargo.io/operator-guide/basics"}, uiParam(t, ps.UI, "adminAccount").Style)
 	assert.Nil(t, uiParam(t, ps.UI, "unsafe").Style, "only an http or https link is kept")
+	assert.Nil(t, uiParam(t, ps.UI, "noHost").Style, "a link names a host")
 	ext := ps.OpenAPI.Properties["adminAccount"].Value.Extensions[ExtensionUI]
 	assert.Equal(t, UIHints{Label: "Admin Account", Docs: "https://docs.kargo.io/operator-guide/basics"}, ext)
 }
