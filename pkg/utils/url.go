@@ -97,18 +97,20 @@ func RedactURLUserinfo(s string) string {
 }
 
 // RedactRegistryURL removes the userinfo from one registry URL, including an
-// OCI reference written with no scheme, such as user:pass@host/repo.
+// OCI reference written with no scheme, such as user:pass@host/repo. The
+// userinfo runs to the last "@" that does not start a digest, since a
+// password written unescaped can hold "/", "?" or "#".
 func RedactRegistryURL(raw string) string {
-	if strings.Contains(raw, "://") {
-		return RedactURLUserinfo(raw)
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		scheme, rest = "", raw
+	} else {
+		scheme += "://"
 	}
-	authority, rest, _ := strings.Cut(raw, "/")
-	if i := strings.LastIndex(authority, "@"); i >= 0 {
-		authority = authority[i+1:]
-		if rest == "" && !strings.HasSuffix(raw, "/") {
-			return authority
+	for i := len(rest) - 1; i >= 0; i-- {
+		if rest[i] == '@' && !strings.HasPrefix(rest[i+1:], "sha256:") && !strings.HasPrefix(rest[i+1:], "sha512:") {
+			return scheme + rest[i+1:]
 		}
-		return authority + "/" + rest
 	}
 	return raw
 }

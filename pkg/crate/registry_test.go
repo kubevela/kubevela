@@ -154,9 +154,11 @@ func TestResolveRegistry(t *testing.T) {
 
 	t.Run("a stored URL carrying credentials is refused without them", func(t *testing.T) {
 		for name, url := range map[string]string{
-			"bare oci":  "kituser:s3cret-pass@oci.example.com/crates",
-			"oci":       "oci://kituser:s3cret-pass@oci.example.com/crates",
-			"helm repo": "https://kituser:s3cret-pass@charts.example.com",
+			"bare oci":                       "kituser:s3cret-pass@oci.example.com/crates",
+			"oci":                            "oci://kituser:s3cret-pass@oci.example.com/crates",
+			"helm repo":                      "https://kituser:s3cret-pass@charts.example.com",
+			"slash in an unescaped password": "oci://kituser:s3cret/pass@oci.example.com/crates",
+			"bad escape in the password":     "oci://kituser:s3cret%zz-pass@oci.example.com/crates",
 		} {
 			t.Run(name, func(t *testing.T) {
 				reg := ociRegistry("leaky")

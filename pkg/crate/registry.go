@@ -128,7 +128,10 @@ func registryURLCarriesUserinfo(reg component.Registry) bool {
 		if !strings.Contains(raw, "://") {
 			raw = "oci://" + raw
 		}
-		if u, err := url.Parse(raw); err == nil && u.User != nil {
+		u, err := url.Parse(raw)
+		// An unescaped "/", "?" or "#" in a password stops the URL parsing,
+		// so a URL that does not parse counts by its "@".
+		if err != nil && strings.Contains(raw, "@") || err == nil && u.User != nil {
 			return true
 		}
 	}
