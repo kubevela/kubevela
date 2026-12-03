@@ -664,25 +664,60 @@ func (h *ValidatingHandler) ValidateTraitConflicts(ctx context.Context, app *v1b
 		return def, nil
 	}
 
+	// Resolve each distinct type string and definition once: a component may repeat one trait
+	// type many times, and every copy resolves to the same definition.
+	type resolvedType struct {
+		name string
+		err  error
+	}
+	resolveCache := make(map[string]resolvedType)
+	inheritedCache := make(map[string]*v1beta1.TraitDefinition)
+
 	for compIdx, comp := range app.Spec.Components {
 		if len(comp.Traits) < 2 {
 			continue
 		}
 
-		type attachedTrait struct {
-			traitIdx int
-			def      *v1beta1.TraitDefinition
+		// Group the component's traits by resolved definition, in order of first appearance.
+		// Conflicts are a property of definitions, so comparing each distinct pair of
+		// definitions once (and each definition with itself when it appears twice) finds
+		// every conflict the trait pairs would, in time linear in the trait count.
+		type traitGroup struct {
+			def    *v1beta1.TraitDefinition
+			first  int // index of the group's first trait
+			second int // index of its second trait, or -1
 		}
-		var attached []attachedTrait
+		var groups []*traitGroup
+		groupOf := make(map[string]*traitGroup)
 		for i, trait := range comp.Traits {
+			if err := ctx.Err(); err != nil {
+				return append(errs, field.InternalError(
+					field.NewPath("spec", "components").Index(compIdx).Child("traits"),
+					fmt.Errorf("trait conflict validation stopped: %w", err)))
+			}
 			// Resolve Form 1/2/3 type strings to the installed Kubernetes name before
 			// looking up the TraitDefinition. On resolution error (invalid syntax,
 			// ambiguous) we skip this trait: type existence is validated elsewhere and
 			// we must not block admission solely because conflict detection can't run.
-			resolved, err := appfile.ResolveCrateType(defCtx, h.Client, trait.Type, types.TypeTrait)
-			if err != nil {
+			r, ok := resolveCache[trait.Type]
+			if !ok {
+				r.name, r.err = appfile.ResolveCrateType(defCtx, h.Client, trait.Type, types.TypeTrait)
+				resolveCache[trait.Type] = r
+			}
+			if r.err != nil {
 				continue
 			}
+			resolved := r.name
+			if g, ok := groupOf[resolved]; ok {
+				if g.second < 0 {
+					g.second = i
+				}
+				continue
+			}
+			// Later copies of this definition join its group; one that fails to resolve
+			// or is missing is reported (or skipped) once, by its first copy.
+			g := &traitGroup{first: i, second: -1}
+			groupOf[resolved] = g
 			def, err := getTraitDefinition(resolved)
 			if err != nil {
 				// Fail closed so unresolved definitions cannot bypass conflict checks, but
@@ -693,24 +728,41 @@ func (h *ValidatingHandler) ValidateTraitConflicts(ctx context.Context, app *v1b
 					err))
 				continue
 			}
-			if def != nil {
-				def, err = withInheritedConflicts(def, getTraitDefinition)
+			if def == nil {
+				continue
+			}
+			inherited, ok := inheritedCache[resolved]
+			if !ok {
+				inherited, err = withInheritedConflicts(def, getTraitDefinition)
 				if err != nil {
 					errs = append(errs, field.InternalError(
 						field.NewPath("spec", "components").Index(compIdx).Child("traits").Index(i).Child("type"), err))
 					continue
 				}
-				attached = append(attached, attachedTrait{traitIdx: i, def: def})
+				inheritedCache[resolved] = inherited
 			}
+			g.def = inherited
+			groups = append(groups, g)
 		}
 
-		for i := 0; i < len(attached); i++ {
-			for j := i + 1; j < len(attached); j++ {
-				first, second := attached[i], attached[j]
+		for i, first := range groups {
+			if err := ctx.Err(); err != nil {
+				return append(errs, field.InternalError(
+					field.NewPath("spec", "components").Index(compIdx).Child("traits"),
+					fmt.Errorf("trait conflict validation stopped: %w", err)))
+			}
+			// A definition that matches its own rules conflicts with a second copy of itself.
+			if first.second >= 0 && traitConflictsWith(first.def, first.def) {
+				errs = append(errs, field.Invalid(
+					field.NewPath("spec", "components").Index(compIdx).Child("traits").Index(first.second).Child("type"),
+					first.def.Name,
+					fmt.Sprintf("trait %q conflicts with trait %q on component %q", first.def.Name, first.def.Name, comp.Name)))
+			}
+			for _, second := range groups[i+1:] {
 				// Matching is unidirectional: either side declaring the other is enough.
 				if traitConflictsWith(first.def, second.def) || traitConflictsWith(second.def, first.def) {
 					errs = append(errs, field.Invalid(
-						field.NewPath("spec", "components").Index(compIdx).Child("traits").Index(second.traitIdx).Child("type"),
+						field.NewPath("spec", "components").Index(compIdx).Child("traits").Index(second.first).Child("type"),
 						second.def.Name,
 						fmt.Sprintf("trait %q conflicts with trait %q on component %q", first.def.Name, second.def.Name, comp.Name)))
 				}
