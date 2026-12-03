@@ -666,6 +666,11 @@ func (h UIHints) applyTo(p *uischema.UIParameter) {
 	if h.Error != "" && p.Validate != nil {
 		p.Validate.Message = h.Error
 	}
+	for _, expr := range h.ShowWhen {
+		if c, ok := parseShowWhen(expr); ok {
+			p.Conditions = append(p.Conditions, c)
+		}
+	}
 	style := uischema.Style{
 		ColSpan:             h.ColSpan,
 		Format:              h.Format,

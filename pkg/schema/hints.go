@@ -17,6 +17,8 @@ limitations under the License.
 package schema
 
 import (
+	"encoding/json"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -24,6 +26,7 @@ import (
 
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	cueutils "github.com/oam-dev/kubevela/pkg/cue"
+	uischema "github.com/oam-dev/kubevela/pkg/utils/schema"
 )
 
 // UIHintPrefix starts a doc comment line that tells VelaUX how to render a
@@ -61,6 +64,9 @@ type UIHints struct {
 	// OptionsRequireAddon names, per choice of the parameter, the addon that
 	// choice only works with: VelaUX offers it disabled until that is enabled.
 	OptionsRequireAddon map[string]string `json:"optionsRequireAddon,omitempty"`
+	// ShowWhen are the conditions, one per line and all holding, under which
+	// VelaUX shows the parameter; see parseShowWhen for the grammar.
+	ShowWhen []string `json:"showWhen,omitempty"`
 	// Expression is `never` for a parameter that must be written as a
 	// literal, even in an Application that reads $( ) expressions.
 	Expression string   `json:"expression,omitempty"`
@@ -77,7 +83,7 @@ type UIHints struct {
 func (h UIHints) empty() bool {
 	return h.Type == "" && h.Format == "" && h.RowKey == "" && h.ItemLabel == "" && h.Label == "" &&
 		h.Placeholder == "" && h.Error == "" && h.Section == "" && h.OptionsFrom == "" && h.RequiresAddon == "" &&
-		len(h.OptionsRequireAddon) == 0 && h.Expression == "" &&
+		len(h.OptionsRequireAddon) == 0 && len(h.ShowWhen) == 0 && h.Expression == "" &&
 		len(h.Suggest) == 0 && h.ColSpan == 0 && h.Order == nil && !h.Advanced && !h.Hidden
 }
 
@@ -161,6 +167,8 @@ func (h *UIHints) set(hint string) {
 			h.OptionsRequireAddon = map[string]string{}
 		}
 		h.OptionsRequireAddon[strings.TrimSpace(value[:i])] = strings.TrimSpace(value[i+1:])
+	case "showWhen":
+		h.ShowWhen = append(h.ShowWhen, value)
 	case "expression":
 		h.Expression = value
 	case "suggest":
@@ -182,6 +190,50 @@ func (h *UIHints) set(hint string) {
 	case "hidden":
 		h.Hidden = value == "" || value == "true"
 	}
+}
+
+// showWhenPath is a field a showWhen condition reads: a sibling, a child
+// (`tls.enabled`) or a field of an enclosing form (`../mode`).
+var showWhenPath = regexp.MustCompile(`^(\.\./)*[A-Za-z_$][A-Za-z0-9_$-]*(\.[A-Za-z_$][A-Za-z0-9_$-]*)*$`)
+
+// showWhenIn is `<path> in [<value>, ...]`.
+var showWhenIn = regexp.MustCompile(`^(\S+)\s+in\s+(\[.*\])$`)
+
+// parseShowWhen reads one showWhen expression as the condition VelaUX
+// evaluates: `<path>` (the field is true), `!<path>` (it is not),
+// `<path> == <value>`, `<path> != <value>` or `<path> in [<value>, ...]`,
+// each value a JSON literal such as "vela", 2 or true. Anything else reports
+// false, and the field is shown.
+func parseShowWhen(expr string) (uischema.Condition, bool) {
+	expr = strings.TrimSpace(expr)
+	if m := showWhenIn.FindStringSubmatch(expr); m != nil {
+		var values []any
+		if !showWhenPath.MatchString(m[1]) || json.Unmarshal([]byte(m[2]), &values) != nil {
+			return uischema.Condition{}, false
+		}
+		return uischema.Condition{JSONKey: m[1], Op: "in", Value: values}, true
+	}
+	// The first operator splits the expression, since a path holds no `=`.
+	eq, ne := strings.Index(expr, "=="), strings.Index(expr, "!=")
+	i, op := eq, ""
+	if ne >= 0 && (eq < 0 || ne < eq) {
+		i, op = ne, "!="
+	}
+	if i >= 0 {
+		path := strings.TrimSpace(expr[:i])
+		var value any
+		if !showWhenPath.MatchString(path) || json.Unmarshal([]byte(strings.TrimSpace(expr[i+2:])), &value) != nil {
+			return uischema.Condition{}, false
+		}
+		return uischema.Condition{JSONKey: path, Op: op, Value: value}, true
+	}
+	if path := strings.TrimSpace(strings.TrimPrefix(expr, "!")); path != expr && showWhenPath.MatchString(path) {
+		return uischema.Condition{JSONKey: path, Op: "!=", Value: true}, true
+	}
+	if showWhenPath.MatchString(expr) {
+		return uischema.Condition{JSONKey: expr, Value: true}, true
+	}
+	return uischema.Condition{}, false
 }
 
 // apply sets the field's description, immutability and hints from a doc
