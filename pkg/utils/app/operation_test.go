@@ -19,6 +19,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"strconv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -44,8 +45,8 @@ var _ = Describe("RollbackApplicationWithRevision", func() {
 	}
 	revision := func(num int, s v1beta1.ApplicationSpec) *v1beta1.ApplicationRevision {
 		rev := &v1beta1.ApplicationRevision{TypeMeta: metav1.TypeMeta{APIVersion: v1beta1.SchemeGroupVersion.String(), Kind: v1beta1.ApplicationRevisionKind}, ObjectMeta: metav1.ObjectMeta{
-			Name: "myapp-v" + string(rune('0'+num)), Namespace: ns,
-			Labels: map[string]string{oam.LabelAppName: "myapp", oam.LabelAppRevisionHash: "hash" + string(rune('0'+num))},
+			Name: "myapp-v" + strconv.Itoa(num), Namespace: ns,
+			Labels: map[string]string{oam.LabelAppName: "myapp", oam.LabelAppRevisionHash: "hash" + strconv.Itoa(num)},
 		}}
 		rev.Spec.Application.Spec = s
 		return rev
@@ -78,7 +79,7 @@ var _ = Describe("RollbackApplicationWithRevision", func() {
 		Expect(v3.Spec.Application.Spec).To(Equal(spec("c")), "an existing revision is never overwritten")
 	})
 
-	It("removes the new revision and restores the app when its status cannot be updated", func() {
+	It("removes the new revision and keeps the rollback spec when its status cannot be updated", func() {
 		cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(objects()...).WithStatusSubresource(&v1beta1.Application{}).
 			WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
 				return errors.New("status boom")
@@ -90,9 +91,30 @@ var _ = Describe("RollbackApplicationWithRevision", func() {
 		Expect(apierrors.IsNotFound(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp-v4"}, rev))).To(BeTrue(), "the new revision is removed")
 		got := &v1beta1.Application{}
 		Expect(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp"}, got)).To(Succeed())
-		Expect(got.Spec).To(Equal(spec("a")))
-		Expect(got.Annotations).NotTo(HaveKey(oam.AnnotationPublishVersion))
+		// Putting the spec back would bump the generation again, which deletes the
+		// app's resources on controllers without the fix for #7816.
+		Expect(got.Spec).To(Equal(spec("b")), "the rollback spec stays")
+		Expect(oam.GetPublishVersion(got)).To(Equal("rollback-1"))
+		Expect(oam.GetControllerRequirement(got)).To(BeEmpty(), "the app is unfrozen")
 		Expect(got.Status.LatestRevision.Name).To(Equal("myapp-v1"), "the status still points at the revision that exists")
+	})
+
+	It("removes the new revision when the app cannot be frozen", func() {
+		cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(objects()...).WithStatusSubresource(&v1beta1.Application{}).
+			WithInterceptorFuncs(interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				if _, ok := obj.(*v1beta1.Application); ok {
+					return errors.New("update boom")
+				}
+				return c.Update(ctx, obj, opts...)
+			}}).Build()
+		_, _, err := apputil.RollbackApplicationWithRevision(ctx, cli, "myapp", ns, "myapp-v2", "rollback-1")
+		Expect(err).To(MatchError(ContainSubstring("update boom")))
+
+		rev := &v1beta1.ApplicationRevision{}
+		Expect(apierrors.IsNotFound(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp-v4"}, rev))).To(BeTrue(), "the new revision is removed")
+		got := &v1beta1.Application{}
+		Expect(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp"}, got)).To(Succeed())
+		Expect(got.Spec).To(Equal(spec("a")))
 	})
 
 	It("restores the status when the update reports an error after it applied", func() {
@@ -106,7 +128,7 @@ var _ = Describe("RollbackApplicationWithRevision", func() {
 				return c.SubResource(sub).Update(ctx, obj)
 			}}).Build()
 		_, _, err := apputil.RollbackApplicationWithRevision(ctx, cli, "myapp", ns, "myapp-v2", "rollback-1")
-		Expect(err).To(HaveOccurred())
+		Expect(err).To(MatchError(ContainSubstring("timed out after it applied")))
 		got := &v1beta1.Application{}
 		Expect(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp"}, got)).To(Succeed())
 		Expect(got.Status.LatestRevision.Name).To(Equal("myapp-v1"), "not left pointing at the deleted revision")
@@ -131,17 +153,20 @@ var _ = Describe("RollbackApplicationWithRevision", func() {
 		Expect(got.Status.LatestRevision.Name).To(Equal("myapp-v9"), "the newer status is kept")
 	})
 
-	It("leaves the app as it was when the new revision cannot be created", func() {
+	It("never touches the app when the new revision cannot be created", func() {
 		cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(objects()...).WithStatusSubresource(&v1beta1.Application{}).
 			WithInterceptorFuncs(interceptor.Funcs{Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
 				return errors.New("boom")
 			}}).Build()
+		before := &v1beta1.Application{}
+		Expect(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp"}, before)).To(Succeed())
 		_, _, err := apputil.RollbackApplicationWithRevision(ctx, cli, "myapp", ns, "myapp-v2", "rollback-1")
 		Expect(err).To(MatchError(ContainSubstring("boom")))
 
 		got := &v1beta1.Application{}
 		Expect(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp"}, got)).To(Succeed())
-		Expect(got.Spec).To(Equal(spec("a")), "the spec is restored")
+		Expect(got.ResourceVersion).To(Equal(before.ResourceVersion), "the app is not written at all")
+		Expect(got.Spec).To(Equal(spec("a")))
 		Expect(got.Annotations).NotTo(HaveKey(oam.AnnotationPublishVersion), "no publishVersion is left behind")
 		Expect(oam.GetControllerRequirement(got)).To(BeEmpty(), "the app is unfrozen")
 	})
