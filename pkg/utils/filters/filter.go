@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/definition/appliesto"
 	"github.com/oam-dev/kubevela/pkg/definition/nsrestrict"
 	"github.com/oam-dev/kubevela/pkg/utils/addon"
 )
@@ -142,20 +143,18 @@ func ByAppliedWorkload(workload string) Filter {
 	}
 
 	return func(obj unstructured.Unstructured) bool {
+		if len(obj.Object) == 0 {
+			return false
+		}
+		if kind := obj.GetKind(); kind != "" && kind != v1beta1.TraitDefinitionKind {
+			return false
+		}
 		traitDef := &v1beta1.TraitDefinition{}
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, traitDef); err != nil {
 			return false
 		}
 
-		// Search for provided workload
-		// If the trait definitions applies to the given workload, then it is kept.
-		for _, w := range traitDef.Spec.AppliesToWorkloads {
-			if w == workload || w == "*" {
-				return true
-			}
-		}
-
-		return false
+		return appliesto.Matches(traitDef.Spec.AppliesToWorkloads, workload)
 	}
 }
 

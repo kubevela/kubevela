@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/apis/types"
 	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
 )
 
@@ -138,6 +139,52 @@ func TestByAppliedWorkload(t *testing.T) {
 
 	// Test not a definition
 	assert.Equal(t, false, f(unstructured.Unstructured{}))
+
+	// Test non-TraitDefinition object with omitted appliesToWorkloads
+	comp := unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "core.oam.dev/v1beta1",
+		"kind":       v1beta1.ComponentDefinitionKind,
+		"metadata":   map[string]interface{}{"name": "webservice"},
+	}}
+	assert.Equal(t, false, f(comp))
+
+	// Test omitted AppliesToWorkloads applies to all workloads
+	trait = v1beta1.TraitDefinition{}
+	u, err = runtime.DefaultUnstructuredConverter.ToUnstructured(&trait)
+	assert.NoError(t, err)
+	assert.Equal(t, true, f(unstructured.Unstructured{Object: u}))
+
+	// Test group wildcards, /version suffixes, and autodetect workloads
+	makeTrait := func(name string, applies []string) unstructured.Unstructured {
+		spec := map[string]interface{}{}
+		if applies != nil {
+			list := make([]interface{}, 0, len(applies))
+			for _, a := range applies {
+				list = append(list, a)
+			}
+			spec["appliesToWorkloads"] = list
+		}
+		return unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": "core.oam.dev/v1beta1",
+			"kind":       v1beta1.TraitDefinitionKind,
+			"metadata":   map[string]interface{}{"name": name},
+			"spec":       spec,
+		}}
+	}
+
+	deployFilter := ByAppliedWorkload("deployments.apps")
+	assert.Equal(t, true, deployFilter(makeTrait("no-list", nil)))
+	assert.Equal(t, true, deployFilter(makeTrait("any", []string{"*"})))
+	assert.Equal(t, true, deployFilter(makeTrait("apps-group", []string{"*.apps"})))
+	assert.Equal(t, true, deployFilter(makeTrait("deploy", []string{"deployments.apps"})))
+	assert.Equal(t, true, deployFilter(makeTrait("deploy-v1", []string{"deployments.apps/v1"})))
+	assert.Equal(t, false, deployFilter(makeTrait("sts", []string{"statefulsets.apps"})))
+	assert.Equal(t, false, deployFilter(makeTrait("batch-group", []string{"*.batch"})))
+
+	autodetectFilter := ByAppliedWorkload(types.AutoDetectWorkloadDefinition)
+	assert.Equal(t, true, autodetectFilter(makeTrait("no-list", nil)))
+	assert.Equal(t, true, autodetectFilter(makeTrait("sts", []string{"statefulsets.apps"})))
+	assert.Equal(t, false, autodetectFilter(unstructured.Unstructured{}))
 }
 
 func TestByUsableFrom(t *testing.T) {
