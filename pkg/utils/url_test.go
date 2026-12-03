@@ -162,3 +162,17 @@ func TestRedactURLUserinfo(t *testing.T) {
 		assert.Equal(t, want, RedactURLUserinfo(in), in)
 	}
 }
+
+func TestRedactRegistryURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"kituser:s3cret@oci.example.com/crates":       "oci.example.com/crates",
+		"tok3n@oci.example.com/crates":                "oci.example.com/crates",
+		"oci://kituser:s3cret@oci.example.com/crates": "oci://oci.example.com/crates",
+		"https://git:tok3n@github.com/org/team":       "https://github.com/org/team",
+		"oci.example.com/crates":                      "oci.example.com/crates",
+		"oci.example.com/crates/kit@sha256:abc":       "oci.example.com/crates/kit@sha256:abc",
+		"":                                            "",
+	} {
+		assert.Equal(t, want, RedactRegistryURL(in), in)
+	}
+}

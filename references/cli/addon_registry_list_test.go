@@ -64,6 +64,17 @@ func TestListAddonRegistryShowsEveryRegistry(t *testing.T) {
 	assert.Contains(t, out.String(), "https://git.example.com/private.git")
 	assert.NotContains(t, out.String(), "s3cret")
 
+	// An OCI reference written with no scheme.
+	require.NoError(t, crates.AddRegistry(ctx, pkgaddon.Registry{Name: "bare", Helm: &pkgaddon.HelmSource{URL: "kituser:s3cret@oci.example.com/crates"}}))
+	out.Reset()
+	require.NoError(t, getCrateRegistry(ctx, c, "bare", &out))
+	assert.Contains(t, out.String(), "oci.example.com/crates")
+	assert.NotContains(t, out.String(), "s3cret")
+	assert.NotContains(t, out.String(), "kituser")
+	out.Reset()
+	require.NoError(t, listCrateRegistry(ctx, c, &out))
+	assert.NotContains(t, out.String(), "s3cret")
+
 	err = addAddonRegistry(ctx, c, pkgaddon.Registry{Name: "team", Helm: &pkgaddon.HelmSource{URL: "https://x.example.com"}})
 	require.Error(t, err)
 	assert.Equal(t, `registry "team" is already a crate registry`, err.Error())

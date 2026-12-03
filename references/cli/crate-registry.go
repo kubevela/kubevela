@@ -269,7 +269,7 @@ func crateRegistryFromArgs(cmd *cobra.Command, args []string) (*pkgaddon.Registr
 // does not parse is left to the registry's own validation.
 func refuseURLCredentials(rawURL, flags string) error {
 	if u, err := url.Parse(rawURL); err == nil && u.User != nil {
-		return fmt.Errorf("the registry URL %q carries credentials; pass them with %s instead", utils.RedactURLUserinfo(rawURL), flags)
+		return fmt.Errorf("the registry URL %q carries credentials; pass them with %s instead", utils.RedactRegistryURL(rawURL), flags)
 	}
 	return nil
 }
@@ -665,7 +665,7 @@ func listCrateRegistry(ctx context.Context, c common.Args, out io.Writer) error 
 	table.AddRow("NAME", "TYPE", "URL", "PATH", "ADDED AS")
 	for _, registry := range registries {
 		table.AddRow(registry.Name, pkgcrate.SourceTypeName(registry),
-			utils.RedactURLUserinfo(crateRegistrySourceURL(registry)), crateRegistrySourcePath(registry), registry.AddedAs())
+			utils.RedactRegistryURL(crateRegistrySourceURL(registry)), crateRegistrySourcePath(registry), registry.AddedAs())
 	}
 	fmt.Fprintln(out, table.String())
 	return nil
@@ -710,7 +710,8 @@ func crateRegistrySourcePath(registry pkgaddon.Registry) string {
 
 // getCrateRegistry prints one registry. It is selected by ResolveRegistry's
 // name rules, so an unknown name produces the same error, listing what is
-// configured, as the other verbs; an entry those verbs refuse is still shown.
+// configured, as the other verbs; an entry those verbs refuse is still shown,
+// with every URL's userinfo redacted.
 func getCrateRegistry(ctx context.Context, c common.Args, name string, out io.Writer) error {
 	k8sClient, err := c.GetClient()
 	if err != nil {
@@ -728,13 +729,13 @@ func getCrateRegistry(ctx context.Context, c common.Args, name string, out io.Wr
 			format = pkgcomponent.GitTagNameVersion
 		}
 		table.AddRow("NAME", "TYPE", "URL", "PATH", "TAGS", "ADDED AS")
-		table.AddRow(registry.Name, crateGitType, utils.RedactURLUserinfo(registry.Git.URL), registry.Git.Path, format, registry.AddedAs())
+		table.AddRow(registry.Name, crateGitType, utils.RedactRegistryURL(registry.Git.URL), registry.Git.Path, format, registry.AddedAs())
 	case registry.Helm != nil:
 		table.AddRow("NAME", "TYPE", "URL", "USERNAME", "ADDED AS")
-		table.AddRow(registry.Name, pkgcrate.SourceTypeName(registry), utils.RedactURLUserinfo(registry.Helm.URL), registry.Helm.Username, registry.AddedAs())
+		table.AddRow(registry.Name, pkgcrate.SourceTypeName(registry), utils.RedactRegistryURL(registry.Helm.URL), registry.Helm.Username, registry.AddedAs())
 	default:
 		table.AddRow("NAME", "TYPE", "URL", "PATH", "ADDED AS")
-		table.AddRow(registry.Name, pkgcrate.SourceTypeName(registry), utils.RedactURLUserinfo(crateRegistrySourceURL(registry)),
+		table.AddRow(registry.Name, pkgcrate.SourceTypeName(registry), utils.RedactRegistryURL(crateRegistrySourceURL(registry)),
 			crateRegistrySourcePath(registry), registry.AddedAs())
 	}
 	fmt.Fprintln(out, table.String())

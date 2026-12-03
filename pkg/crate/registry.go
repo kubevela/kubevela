@@ -99,32 +99,40 @@ func ResolveRegistry(ctx context.Context, store component.RegistryDataStore, nam
 	return reg, nil
 }
 
-// registryURLCarriesUserinfo reports whether the registry's URL holds a
-// username or password. The registry record is a ConfigMap and its URL reaches
+// registryURLCarriesUserinfo reports whether any of the registry's source URLs
+// holds a username or password, since a record written by hand can hold more
+// than one source. The registry record is a ConfigMap and its URL reaches
 // error messages and Application status, so a credential belongs in a Secret.
 // A URL with no scheme is an OCI reference, read as oci://.
 func registryURLCarriesUserinfo(reg component.Registry) bool {
-	var raw string
-	switch {
-	case reg.Helm != nil:
-		raw = reg.Helm.URL
-	case reg.Git != nil:
-		raw = reg.Git.URL
-	case reg.Gitee != nil:
-		raw = reg.Gitee.URL
-	case reg.Gitlab != nil:
-		raw = reg.Gitlab.URL
-	case reg.OSS != nil:
-		raw = reg.OSS.Endpoint
+	var urls []string
+	if reg.Helm != nil {
+		urls = append(urls, reg.Helm.URL)
 	}
-	if raw == "" {
-		return false
+	if reg.Git != nil {
+		urls = append(urls, reg.Git.URL)
 	}
-	if !strings.Contains(raw, "://") {
-		raw = "oci://" + raw
+	if reg.Gitee != nil {
+		urls = append(urls, reg.Gitee.URL)
 	}
-	u, err := url.Parse(raw)
-	return err == nil && u.User != nil
+	if reg.Gitlab != nil {
+		urls = append(urls, reg.Gitlab.URL)
+	}
+	if reg.OSS != nil {
+		urls = append(urls, reg.OSS.Endpoint)
+	}
+	for _, raw := range urls {
+		if raw == "" {
+			continue
+		}
+		if !strings.Contains(raw, "://") {
+			raw = "oci://" + raw
+		}
+		if u, err := url.Parse(raw); err == nil && u.User != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // FindRegistry selects a registry by ResolveRegistry's name rules, without

@@ -170,10 +170,17 @@ func TestResolveRegistry(t *testing.T) {
 			})
 		}
 		reg := gitRegistry("leaky-git")
-		reg.Git.URL = "https://git:tok3n@github.com/org/team"
+		reg.Git.URL = "https://gituser:tok3n@github.com/org/team"
 		_, err := ResolveRegistry(ctx, crateStoreWith(t, reg), "leaky-git")
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "tok3n")
+		assert.NotContains(t, err.Error(), "gituser")
+
+		// A record written by hand can hold more than one source.
+		multi := ociRegistry("leaky-multi")
+		multi.Git = &component.GitAddonSource{URL: "https://gituser:tok3n@github.com/org/team"}
+		_, err = ResolveRegistry(ctx, crateStoreWith(t, multi), "leaky-multi")
+		require.Error(t, err, "every source is checked, not only the first")
 	})
 
 	t.Run("empty store reports none configured", func(t *testing.T) {

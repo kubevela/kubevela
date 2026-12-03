@@ -197,12 +197,13 @@ func TestFetchCrateRedactsURLCredentialsFromErrors(t *testing.T) {
 	reg := component.Registry{Name: "local", Helm: &component.HelmSource{URL: "http://127.0.0.1:30500/crates"}}
 	s := NewService(fakeStore{regs: []component.Registry{reg}})
 	s.pullChart = func(context.Context, *component.Registry, string, string) ([]*loader.BufferedFile, error) {
-		return nil, errors.New("GET http://user:pass@127.0.0.1:30500/crates/s3: connection refused")
+		return nil, errors.New("GET http://kituser:s3cret@127.0.0.1:30500/crates/s3: connection refused")
 	}
 
 	_, err := s.FetchCrate(context.Background(), "local", "s3", "1.0.0")
 	require.Error(t, err)
-	assert.NotContains(t, err.Error(), "user:pass")
+	assert.NotContains(t, err.Error(), "s3cret")
+	assert.NotContains(t, err.Error(), "kituser")
 	assert.Contains(t, err.Error(), "http://127.0.0.1:30500/crates")
 }
 

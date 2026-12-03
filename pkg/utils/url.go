@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"strings"
 )
 
 // ParseAPIServerEndpoint automatically construct the full url of APIServer
@@ -93,4 +94,21 @@ var urlUserinfo = regexp.MustCompile(`\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#\s"'<>]
 // from every URL in s, so that s can be printed or logged.
 func RedactURLUserinfo(s string) string {
 	return urlUserinfo.ReplaceAllString(s, "${1}")
+}
+
+// RedactRegistryURL removes the userinfo from one registry URL, including an
+// OCI reference written with no scheme, such as user:pass@host/repo.
+func RedactRegistryURL(raw string) string {
+	if strings.Contains(raw, "://") {
+		return RedactURLUserinfo(raw)
+	}
+	authority, rest, _ := strings.Cut(raw, "/")
+	if i := strings.LastIndex(authority, "@"); i >= 0 {
+		authority = authority[i+1:]
+		if rest == "" && !strings.HasSuffix(raw, "/") {
+			return authority
+		}
+		return authority + "/" + rest
+	}
+	return raw
 }
