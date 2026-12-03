@@ -891,6 +891,9 @@ func TestVersionNotFoundErrorNamesNamespaceOnce(t *testing.T) {
 		versionNotFoundError("semver-demo", "4", "vela-system").Error())
 	assert.Equal(t, "no semver-demo with version 4 found in namespace default or vela-system",
 		versionNotFoundError("semver-demo", "4", "default").Error())
+	// vela-system is not searched for any other namespace, so it is not named.
+	assert.Equal(t, "no semver-demo with version 4 found in namespace my-team",
+		versionNotFoundError("semver-demo", "4", "my-team").Error())
 }
 
 func TestVersionsMarkdown(t *testing.T) {

@@ -371,4 +371,5 @@ func TestAppendVersionsSection(t *testing.T) {
 	// A definition without spec.version keeps its page as it is, even when the page does not exist.
 	plain := &docgen.VersionDocs{Name: "plain-demo", Type: types.TypeComponentDefinition}
 	assert.NoError(t, appendVersionsSection(dir, plain))
+	assert.NoFileExists(t, filepath.Join(dir, string(types.TypeComponentDefinition), "plain-demo.md"))
 }

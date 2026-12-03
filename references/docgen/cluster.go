@@ -717,9 +717,10 @@ type versionNotFound struct{ msg string }
 func (e *versionNotFound) Error() string { return e.msg }
 
 func versionNotFoundError(defName, version, ns string) error {
-	// vela-system is always searched; do not name it twice when it is the requested namespace.
+	// findDefinitionRevision searches vela-system as well only when ns is default, so name it
+	// only then (and never twice).
 	where := ns
-	if ns != types.DefaultKubeVelaNS {
+	if ns == "default" {
 		where = ns + " or " + types.DefaultKubeVelaNS
 	}
 	return &versionNotFound{msg: fmt.Sprintf("no %s with version %s found in namespace %s", defName, version, where)}

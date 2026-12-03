@@ -245,13 +245,26 @@ func startReferenceDocsSite(ctx context.Context, ns string, c common.Args, ioStr
 	// Pages for each spec.version of every definition, plus the page --revision selects of the named one.
 	var versionDocs []*docgen.VersionDocs
 	var requested *docgen.VersionDocs
+	// The same definition can be listed twice (in the requested namespace and in vela-system); handle it once.
+	seen := map[string]bool{}
 	for _, cp := range capabilities {
+		key := string(cp.Type) + "/" + cp.Name
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		isRequested := capabilityName != "" && cp.Name == capabilityName && cp.Type == capabilityType
 		r, v := int64(0), ""
 		if isRequested {
 			r, v = rev, version
 		}
-		docs, err := ref.CreateVersionMarkdown(ctx, c, ns, cp.Name, cp.Type, docsPath, r, v)
+		// Look in the namespace the definition was listed from: the capabilities include those of
+		// vela-system, which a custom namespace would not find.
+		lookupNS := ns
+		if cp.Namespace != "" {
+			lookupNS = cp.Namespace
+		}
+		docs, err := ref.CreateVersionMarkdown(ctx, c, lookupNS, cp.Name, cp.Type, docsPath, r, v)
 		if err != nil {
 			if isRequested {
 				return err
