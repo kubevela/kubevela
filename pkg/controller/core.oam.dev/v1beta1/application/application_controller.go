@@ -461,6 +461,10 @@ func (r *Reconciler) handleFinalizers(ctx monitorContext.Context, app *v1beta1.A
 			}
 			return true, result, err
 		}
+		// Terminating without the controller's finalizer: its cleanup is done, or its author
+		// removed the finalizer. Either way nothing is rendered or run for it again, and there is
+		// nothing to come back for: a change to its finalizers queues it again.
+		return true, ctrl.Result{}, nil
 	}
 	return r.result(nil).end(false)
 }
