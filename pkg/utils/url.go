@@ -90,16 +90,21 @@ func JoinURL(baseURL, subPath string) (string, error) {
 var urlInText = regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+`)
 
 // RedactURLUserinfo removes the userinfo, which can hold a password or a token,
-// from every URL in s, so that s can be printed or logged.
+// from every URL in s, a URL inside another's query included, so that s can be
+// printed or logged.
 func RedactURLUserinfo(s string) string {
-	return urlInText.ReplaceAllStringFunc(s, redactUserinfo)
+	return urlInText.ReplaceAllStringFunc(s, func(raw string) string {
+		redacted := redactUserinfo(raw)
+		scheme := URLScheme(redacted)
+		return scheme + RedactURLUserinfo(redacted[len(scheme):])
+	})
 }
 
 // redactUserinfo removes the userinfo from one URL with a scheme: up to the
 // authority's last "@", since a password written unescaped can hold one. A
 // user:password whose password holds an unescaped "/", "?" or "#" runs past
-// where the authority seems to end, so it is cut at the URL's last "@" that
-// does not start a digest; a host:port is not taken for one.
+// where the authority seems to end, so it is cut at the first later "@"
+// followed by a host. A bracketed IPv6 host has no such password.
 func redactUserinfo(raw string) string {
 	scheme := URLScheme(raw)
 	rest := raw[len(scheme):]
@@ -110,27 +115,29 @@ func redactUserinfo(raw string) string {
 	if i := strings.LastIndex(authority, "@"); i >= 0 {
 		return scheme + rest[i+1:]
 	}
-	user, password, ok := strings.Cut(authority, ":")
-	if !ok || user == "" || len(authority) == len(rest) || isPort(password) {
+	user, _, ok := strings.Cut(authority, ":")
+	if !ok || user == "" || strings.HasPrefix(authority, "[") || len(authority) == len(rest) {
 		return raw
 	}
-	if _, host, ok := CutRegistryUserinfo(rest); ok {
-		return scheme + host
+	for i := len(authority); i < len(rest); i++ {
+		if rest[i] == '@' && hostLike(rest[i+1:]) {
+			return scheme + rest[i+1:]
+		}
 	}
 	return raw
 }
 
-// isPort reports whether s, the text after a host's ":", is a port number.
-func isPort(s string) bool {
-	if s == "" {
-		return true
+// hostLike reports whether s starts with what reads as a host: a name with a
+// dot, IPv6 brackets, or localhost. A digest such as sha256:abc, or a version
+// such as v1, does not.
+func hostLike(s string) bool {
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s = s[:i]
 	}
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return false
-		}
+	if strings.HasPrefix(s, "sha256:") || strings.HasPrefix(s, "sha512:") {
+		return false
 	}
-	return true
+	return s == "localhost" || strings.HasPrefix(s, "localhost:") || strings.HasPrefix(s, "[") || strings.Contains(s, ".")
 }
 
 // urlScheme matches a URL's scheme and its "://" at the start of a string.
