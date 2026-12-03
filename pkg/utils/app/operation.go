@@ -82,26 +82,21 @@ func RollbackApplicationWithRevision(ctx context.Context, cli client.Client, app
 		return nil, nil, ErrRevisionNotChange
 	}
 
-	// freeze the application
+	// Create the new revision before the app is touched, so a refused or failed
+	// create (admission, quota, a name taken meanwhile) leaves the app as it was.
+	// It is copied from the matched revision and numbered after every existing
+	// revision, so it never collides with one.
 	appKey := client.ObjectKeyFromObject(app)
-	controllerRequirement, err := FreezeApplication(ctx, cli, app, func() {
-		app.Spec = matchedRev.Spec.Application.Spec
-		oam.SetPublishVersion(app, publishVersion)
-	})
-	if err != nil {
-		return nil, nil, errors.Wrapf(err, "failed to freeze application %s before update", appKey)
+	originalStatus := app.Status.DeepCopy()
+	names := make([]string, 0, len(revs))
+	for _, rev := range revs {
+		names = append(names, rev.Name)
 	}
-
-	defer func() {
-		// unfreeze application
-		if err = UnfreezeApplication(ctx, cli, app, nil, controllerRequirement); err != nil {
-			klog.Errorf("failed to unfreeze application %s after update:%s", appKey, err.Error())
-		}
-	}()
-
-	// create new revision based on the matched revision
-	revName, revisionNum := utils.GetAppNextRevision(app)
+	revName, revisionNum := utils.NextAppRevision(app, names)
 	matchedRev.Name = revName
+	// A listed object can come back without apiVersion and kind, which the
+	// unstructured copy below needs.
+	matchedRev.SetGroupVersionKind(v1beta1.ApplicationRevisionGroupVersionKind)
 	oam.SetPublishVersion(matchedRev, publishVersion)
 	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(matchedRev)
 	if err != nil {
@@ -110,8 +105,31 @@ func RollbackApplicationWithRevision(ctx context.Context, cli client.Client, app
 	un := &unstructured.Unstructured{Object: obj}
 	component.ClearRefObjectForDispatch(un)
 	if err = cli.Create(revisionCtx, un); err != nil {
-		return nil, nil, errors.Wrapf(err, "failed to update application %s to create new revision %s", appKey, revName)
+		return nil, nil, errors.Wrapf(err, "failed to create new revision %s for application %s", revName, appKey)
 	}
+	clearRevision := func() {
+		if delErr := cli.Delete(revisionCtx, un); delErr != nil {
+			klog.Warningf("failed to clear the new revision after failed to rollback application:%s:%s", appName, delErr.Error())
+		}
+	}
+
+	// freeze the application and switch it to the matched revision's spec
+	controllerRequirement, err := FreezeApplication(ctx, cli, app, func() {
+		app.Spec = matchedRev.Spec.Application.Spec
+		oam.SetPublishVersion(app, publishVersion)
+	})
+	if err != nil {
+		clearRevision()
+		return nil, nil, errors.Wrapf(err, "failed to freeze application %s before update", appKey)
+	}
+	// The spec is not put back if a later step fails. Changing it back bumps the
+	// generation again, and controllers before the fix for #7816 then delete the
+	// resources of an app without a publishVersion.
+	defer func() {
+		if unfreezeErr := UnfreezeApplication(ctx, cli, app, nil, controllerRequirement); unfreezeErr != nil {
+			klog.Errorf("failed to unfreeze application %s after update:%s", appKey, unfreezeErr.Error())
+		}
+	}()
 
 	// update application status to point to the new revision
 	if err = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
@@ -123,8 +141,21 @@ func RollbackApplicationWithRevision(ctx context.Context, cli client.Client, app
 		}
 		return cli.Status().Update(ctx, app)
 	}); err != nil {
-		if delErr := cli.Delete(revisionCtx, un); delErr != nil {
-			klog.Warningf("failed to clear the new revision after failed to rollback application:%s:%s", appName, delErr.Error())
+		clearRevision()
+		// The update can report an error after it applied, so put the original
+		// status back rather than leave it pointing at the deleted revision.
+		if restoreErr := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+			if getErr := cli.Get(ctx, appKey, app); getErr != nil {
+				return getErr
+			}
+			// Only undo our own write: a newer status from someone else stays.
+			if app.Status.LatestRevision == nil || app.Status.LatestRevision.Name != revName {
+				return nil
+			}
+			app.Status = *originalStatus
+			return cli.Status().Update(ctx, app)
+		}); restoreErr != nil {
+			klog.Warningf("failed to restore the status of application %s after a failed rollback: %s", appKey, restoreErr.Error())
 		}
 		return nil, nil, errors.Wrapf(err, "failed to update application %s to use new revision %s", appKey, revName)
 	}

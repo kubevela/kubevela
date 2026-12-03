@@ -47,6 +47,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/appfile"
+	"github.com/oam-dev/kubevela/pkg/appkeeper"
 	"github.com/oam-dev/kubevela/pkg/cache"
 	"github.com/oam-dev/kubevela/pkg/component"
 	common2 "github.com/oam-dev/kubevela/pkg/controller/common"
@@ -114,12 +115,20 @@ func (h *AppHandler) PrepareCurrentAppRevision(ctx context.Context, af *appfile.
 	}
 
 	var needGenerateRevision bool
+	h.listedRevisionNames = nil
 	h.isNewRevision, needGenerateRevision, err = h.currentAppRevIsNew(ctx)
 	if err != nil {
 		return err
 	}
 	if h.isNewRevision && needGenerateRevision {
-		h.currentAppRev.Name, _ = utils.GetAppNextRevision(h.app)
+		// Name it after every existing revision, not just the latest: an app
+		// edited back to an older spec points its latest revision at that older
+		// one, and latest+1 would overwrite a revision that is already there.
+		names, err := h.revisionNames(ctx)
+		if err != nil {
+			return err
+		}
+		h.currentAppRev.Name, _ = utils.NextAppRevision(h.app, names)
 	}
 
 	// MUST pass app revision name to appfile
@@ -127,6 +136,24 @@ func (h *AppHandler) PrepareCurrentAppRevision(ctx context.Context, af *appfile.
 	af.AppRevisionName = h.currentAppRev.Name
 	af.AppRevisionHash = h.currentRevHash
 	return nil
+}
+
+// revisionNames returns the names of the app's revisions, reusing the list
+// currentAppRevIsNew made. With revisions disabled none are kept, so there is
+// nothing to list.
+func (h *AppHandler) revisionNames(ctx context.Context) ([]string, error) {
+	if h.listedRevisionNames != nil || DisableAllApplicationRevision {
+		return h.listedRevisionNames, nil
+	}
+	revs, err := GetAppRevisions(ctx, h.Client, h.app.Name, h.app.Namespace)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to list app revisions")
+	}
+	names := make([]string, 0, len(revs))
+	for _, rev := range revs {
+		names = append(names, rev.Name)
+	}
+	return names, nil
 }
 
 // gatherRevisionSpec will gather all revision spec without metadata and rendered result.
@@ -419,6 +446,10 @@ func (h *AppHandler) currentAppRevIsNew(ctx context.Context) (bool, bool, error)
 		klog.ErrorS(err, "Failed to list app revision", "appName", h.app.Name)
 		return false, false, errors.Wrap(err, "failed to list app revision")
 	}
+	h.listedRevisionNames = make([]string, 0, len(revs))
+	for _, rev := range revs {
+		h.listedRevisionNames = append(h.listedRevisionNames, rev.Name)
+	}
 
 	for _, _rev := range revs {
 		rev := _rev.DeepCopy()
@@ -645,6 +676,45 @@ func (h *AppHandler) UpdateAppLatestRevisionStatus(ctx context.Context, patchSta
 	klog.V(common2.LogDebug).InfoS("Successfully update application latest revision status", "application", klog.KObj(h.app),
 		"latest revision", revName)
 
+	return nil
+}
+
+// KeepRevisionTracker moves the current revision's ResourceTracker to the app's generation
+// when the spec changed and was put back before a reconcile. Without a publishVersion the
+// current tracker is the one recorded at the app's generation. The revision did not change,
+// so the workflow does not run again and nothing records the resources at the new generation:
+// the revision's tracker would read as outdated, and GC would delete everything it records.
+// vela workflow rollback moves a tracker to the app's generation the same way.
+func (h *AppHandler) KeepRevisionTracker(ctx context.Context) error {
+	if DisableAllApplicationRevision || h.heldByGlobalPolicy != nil || h.currentAppRev == nil ||
+		oam.GetPublishVersion(h.app) != "" || len(h.resourceKeeper.GetAppliedResources()) > 0 {
+		return nil
+	}
+	_, current, history, _, err := appkeeper.ListApplicationResourceTrackers(ctx, h.Client, h.app)
+	if err != nil || current != nil || len(history) == 0 {
+		return err
+	}
+	// Only the newest tracker, and only when it is this revision's: an older one, or one
+	// a publishVersion named, belongs to a revision the app has moved on from.
+	newest := history[len(history)-1]
+	if newest.GetDeletionTimestamp() != nil || oam.GetPublishVersion(newest) != "" ||
+		newest.GetLabels()[oam.LabelAppRevision] != h.currentAppRev.Name ||
+		newest.Spec.ApplicationGeneration > h.app.Generation {
+		return nil
+	}
+	patch := client.MergeFrom(newest.DeepCopy())
+	newest.Spec.ApplicationGeneration = h.app.Generation
+	if err := h.Client.Patch(ctx, newest, patch); err != nil {
+		return errors.Wrapf(err, "failed to move resource tracker %s to generation %d", newest.Name, h.app.Generation)
+	}
+	// The keeper's list can come from a cache that has not seen the patch yet.
+	keeper, err := appkeeper.NewWithCurrent(ctx, h.Client, h.app, newest)
+	if err != nil {
+		return errors.Wrapf(err, "failed to create resourceKeeper")
+	}
+	h.resourceKeeper = keeper
+	klog.InfoS("Moved the revision's resource tracker to the application's generation", "application", klog.KObj(h.app),
+		"resourcetracker", newest.Name, "revision", h.currentAppRev.Name, "generation", h.app.Generation)
 	return nil
 }
 

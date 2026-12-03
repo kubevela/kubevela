@@ -57,6 +57,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	velatypes "github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/appkeeper"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/testutil"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
@@ -4088,6 +4089,70 @@ var _ = Describe("Test Application Controller", func() {
 
 		By("Re-reconciling to detect the change and ensure healthy state is restored")
 		reconcileAppAndExpectPhase(app, common.ApplicationRunning)
+	})
+
+	It("keeps the resources of an app whose spec changes and changes back before a reconcile", func() {
+		ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "app-back-and-forth"}}
+		Expect(k8sClient.Create(ctx, &ns)).Should(Succeed())
+		cmValue := func(v string) *runtime.RawExtension {
+			return &runtime.RawExtension{Raw: []byte(`{"objects":[{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"back-and-forth-cfg"},"data":{"value":"` + v + `"}}]}`)}
+		}
+		app := &v1beta1.Application{
+			TypeMeta:   metav1.TypeMeta{Kind: v1beta1.ApplicationKind, APIVersion: v1beta1.SchemeGroupVersion.String()},
+			ObjectMeta: metav1.ObjectMeta{Name: "back-and-forth", Namespace: ns.Name},
+			Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{
+				{Name: "cfg", Type: "k8s-objects", Properties: cmValue("a")},
+			}},
+		}
+		appKey := client.ObjectKeyFromObject(app)
+		cmKey := types.NamespacedName{Namespace: ns.Name, Name: "back-and-forth-cfg"}
+		setValue := func(v string) {
+			cur := &v1beta1.Application{}
+			Expect(k8sClient.Get(ctx, appKey, cur)).Should(Succeed())
+			cur.Spec.Components[0].Properties = cmValue(v)
+			Expect(k8sClient.Update(ctx, cur)).Should(Succeed())
+		}
+		reconcileUntilRunning := func(v string) {
+			Eventually(func(g Gomega) {
+				testutil.ReconcileOnce(reconciler, reconcile.Request{NamespacedName: appKey})
+				cur := &v1beta1.Application{}
+				g.Expect(k8sClient.Get(ctx, appKey, cur)).Should(Succeed())
+				g.Expect(cur.Status.Phase).Should(Equal(common.ApplicationRunning))
+				g.Expect(cur.Status.ObservedGeneration).Should(Equal(cur.Generation))
+				cm := &corev1.ConfigMap{}
+				g.Expect(k8sClient.Get(ctx, cmKey, cm)).Should(Succeed())
+				g.Expect(cm.Data["value"]).Should(Equal(v))
+			}, 30*time.Second, 300*time.Millisecond).Should(Succeed())
+		}
+
+		Expect(k8sClient.Create(ctx, app)).Should(Succeed())
+		reconcileUntilRunning("a")
+		setValue("b")
+		reconcileUntilRunning("b")
+
+		By("Changing the spec and changing it back with no reconcile in between")
+		setValue("a")
+		setValue("b")
+		cur := &v1beta1.Application{}
+		Expect(k8sClient.Get(ctx, appKey, cur)).Should(Succeed())
+		Expect(cur.Generation).Should(BeEquivalentTo(4))
+		Expect(cur.Status.LatestRevision.Name).Should(Equal("back-and-forth-v2"))
+
+		By("The ConfigMap survives the reconciles that follow")
+		for i := 0; i < 3; i++ {
+			testutil.ReconcileOnce(reconciler, reconcile.Request{NamespacedName: appKey})
+		}
+		reconcileUntilRunning("b")
+		Consistently(func() error {
+			testutil.ReconcileOnce(reconciler, reconcile.Request{NamespacedName: appKey})
+			return k8sClient.Get(ctx, cmKey, &corev1.ConfigMap{})
+		}, 3*time.Second, 500*time.Millisecond).Should(Succeed())
+
+		By("The revision's tracker is the current one for the new generation")
+		_, current, _, _, err := appkeeper.ListApplicationResourceTrackers(ctx, k8sClient, cur)
+		Expect(err).Should(Succeed())
+		Expect(current).ShouldNot(BeNil())
+		Expect(current.GetLabels()[oam.LabelAppRevision]).Should(Equal("back-and-forth-v2"))
 	})
 })
 
