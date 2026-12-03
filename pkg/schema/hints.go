@@ -58,6 +58,9 @@ type UIHints struct {
 	// RequiresAddon names the addon the parameter only works with: VelaUX
 	// shows it disabled, with a link to the addon, until that is enabled.
 	RequiresAddon string `json:"requiresAddon,omitempty"`
+	// OptionsRequireAddon names, per choice of the parameter, the addon that
+	// choice only works with: VelaUX offers it disabled until that is enabled.
+	OptionsRequireAddon map[string]string `json:"optionsRequireAddon,omitempty"`
 	// Expression is `never` for a parameter that must be written as a
 	// literal, even in an Application that reads $( ) expressions.
 	Expression string   `json:"expression,omitempty"`
@@ -74,7 +77,7 @@ type UIHints struct {
 func (h UIHints) empty() bool {
 	return h.Type == "" && h.Format == "" && h.RowKey == "" && h.ItemLabel == "" && h.Label == "" &&
 		h.Placeholder == "" && h.Error == "" && h.Section == "" && h.OptionsFrom == "" && h.RequiresAddon == "" &&
-		h.Expression == "" &&
+		len(h.OptionsRequireAddon) == 0 && h.Expression == "" &&
 		len(h.Suggest) == 0 && h.ColSpan == 0 && h.Order == nil && !h.Advanced && !h.Hidden
 }
 
@@ -147,7 +150,17 @@ func (h *UIHints) set(hint string) {
 	case "optionsFrom":
 		h.OptionsFrom = value
 	case "requiresAddon":
-		h.RequiresAddon = value
+		// <addon> holds back the field; <choice>:<addon> holds back one choice.
+		// An addon name has no colon, so the last one splits them.
+		i := strings.LastIndex(value, ":")
+		if i < 0 {
+			h.RequiresAddon = value
+			break
+		}
+		if h.OptionsRequireAddon == nil {
+			h.OptionsRequireAddon = map[string]string{}
+		}
+		h.OptionsRequireAddon[strings.TrimSpace(value[:i])] = strings.TrimSpace(value[i+1:])
 	case "expression":
 		h.Expression = value
 	case "suggest":

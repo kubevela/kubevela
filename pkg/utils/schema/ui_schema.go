@@ -116,6 +116,9 @@ type Style struct {
 	// RequiresAddon names the addon the parameter only works with; the
 	// parameter is disabled until that addon is enabled.
 	RequiresAddon string `json:"requiresAddon,omitempty"`
+	// OptionsRequireAddon names, per choice, the addon that choice only works
+	// with; the choice is disabled until that addon is enabled.
+	OptionsRequireAddon map[string]string `json:"optionsRequireAddon,omitempty"`
 	// Expression is `never` for a parameter that must be written as a
 	// literal rather than a $( ) expression.
 	Expression string `json:"expression,omitempty"`

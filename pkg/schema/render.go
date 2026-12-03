@@ -19,6 +19,7 @@ package schema
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"sort"
 
 	"cuelang.org/go/cue"
@@ -666,18 +667,19 @@ func (h UIHints) applyTo(p *uischema.UIParameter) {
 		p.Validate.Message = h.Error
 	}
 	style := uischema.Style{
-		ColSpan:       h.ColSpan,
-		Format:        h.Format,
-		RowKey:        h.RowKey,
-		ItemLabel:     h.ItemLabel,
-		Placeholder:   h.Placeholder,
-		Advanced:      h.Advanced,
-		Section:       h.Section,
-		OptionsFrom:   h.OptionsFrom,
-		RequiresAddon: h.RequiresAddon,
-		Expression:    h.Expression,
+		ColSpan:             h.ColSpan,
+		Format:              h.Format,
+		RowKey:              h.RowKey,
+		ItemLabel:           h.ItemLabel,
+		Placeholder:         h.Placeholder,
+		Advanced:            h.Advanced,
+		Section:             h.Section,
+		OptionsFrom:         h.OptionsFrom,
+		RequiresAddon:       h.RequiresAddon,
+		OptionsRequireAddon: h.OptionsRequireAddon,
+		Expression:          h.Expression,
 	}
-	if style != (uischema.Style{}) {
+	if !reflect.ValueOf(style).IsZero() {
 		p.Style = &style
 	}
 }

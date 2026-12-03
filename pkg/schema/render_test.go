@@ -440,6 +440,27 @@ func TestGenerateRequiresAddon(t *testing.T) {
 	assert.Equal(t, UIHints{RequiresAddon: "keda"}, ext)
 }
 
+func TestGenerateRequiresAddonForOneChoice(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +ui:requiresAddon=external-secret:external-secrets
+	secretSource: *"config" | "external-secret"
+	// +ui:requiresAddon=gateway:envoy-gateway
+	// +ui:requiresAddon=ingress:ingress-nginx
+	expose: *"node-port" | "ingress" | "gateway"
+	// +ui:requiresAddon=keda
+	// +ui:requiresAddon=true:prometheus
+	scaling: *false | bool
+}`)
+	assert.Equal(t, &uischema.Style{OptionsRequireAddon: map[string]string{"external-secret": "external-secrets"}},
+		uiParam(t, ps.UI, "secretSource").Style, "the choice is held back, not the field")
+	assert.Equal(t, &uischema.Style{OptionsRequireAddon: map[string]string{"gateway": "envoy-gateway", "ingress": "ingress-nginx"}},
+		uiParam(t, ps.UI, "expose").Style, "one line per choice")
+	assert.Equal(t, &uischema.Style{RequiresAddon: "keda", OptionsRequireAddon: map[string]string{"true": "prometheus"}},
+		uiParam(t, ps.UI, "scaling").Style, "both forms on one field")
+	ext := ps.OpenAPI.Properties["secretSource"].Value.Extensions[ExtensionUI]
+	assert.Equal(t, UIHints{OptionsRequireAddon: map[string]string{"external-secret": "external-secrets"}}, ext)
+}
+
 func TestGenerateSourceSchemas(t *testing.T) {
 	ss, err := GenerateSourceSchemas(context.Background(), `
 import "vela/kube"
