@@ -242,47 +242,9 @@ func startReferenceDocsSite(ctx context.Context, ns string, c common.Args, ioStr
 		return err
 	}
 
-	// Pages for each spec.version of every definition, plus the page --revision selects of the named one.
-	var versionDocs []*docgen.VersionDocs
-	var requested *docgen.VersionDocs
-	// The same definition can be listed twice (in the requested namespace and in vela-system); handle it once.
-	seen := map[string]bool{}
-	for _, cp := range capabilities {
-		key := string(cp.Type) + "/" + cp.Name
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		isRequested := capabilityName != "" && cp.Name == capabilityName && cp.Type == capabilityType
-		r, v := int64(0), ""
-		if isRequested {
-			r, v = rev, version
-		}
-		// Look in the namespace the definition was listed from: the capabilities include those of
-		// vela-system, which a custom namespace would not find.
-		lookupNS := ns
-		if cp.Namespace != "" {
-			lookupNS = cp.Namespace
-		}
-		docs, err := ref.CreateVersionMarkdown(ctx, c, lookupNS, cp.Name, cp.Type, docsPath, r, v)
-		if err != nil {
-			if isRequested {
-				return err
-			}
-			// One definition with broken revisions must not stop the docs of all the others.
-			ioStreams.Infof("skipping the version pages of %s %s: %v\n", cp.Type, cp.Name, err)
-			continue
-		}
-		if isRequested {
-			requested = docs
-		}
-		if len(docs.Versions) == 0 && docs.Page == "" {
-			continue
-		}
-		if err := appendVersionsSection(docsPath, docs); err != nil {
-			return err
-		}
-		versionDocs = append(versionDocs, docs)
+	versionDocs, requested, err := createVersionDocs(ctx, ref, c, ioStreams, ns, capabilities, docsPath, capabilityName, capabilityType, rev, version)
+	if err != nil {
+		return err
 	}
 
 	if err = generateWebsiteDocs(capabilities, docsPath, versionDocs); err != nil {
@@ -334,6 +296,56 @@ func startReferenceDocsSite(ctx context.Context, ns string, c common.Args, ioStr
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	return server.Shutdown(ctx)
+}
+
+// createVersionDocs writes the pages for each spec.version of every definition, plus the page --revision
+// selects of the named one, and appends the "## Versions" list to the main page of each versioned definition.
+// It returns the version pages of the definitions that have any, and those of the named definition.
+func createVersionDocs(ctx context.Context, ref *docgen.MarkdownReference, c common.Args, ioStreams cmdutil.IOStreams,
+	ns string, capabilities []types.Capability, docsPath, capabilityName string, capabilityType types.CapType,
+	rev int64, version string) ([]*docgen.VersionDocs, *docgen.VersionDocs, error) {
+	var versionDocs []*docgen.VersionDocs
+	var requested *docgen.VersionDocs
+	// The same definition can be listed twice (in the requested namespace and in vela-system); handle it once.
+	seen := map[string]bool{}
+	for _, cp := range capabilities {
+		key := string(cp.Type) + "/" + cp.Name
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		isRequested := capabilityName != "" && cp.Name == capabilityName && cp.Type == capabilityType
+		r, v := int64(0), ""
+		if isRequested {
+			r, v = rev, version
+		}
+		// Look in the namespace the definition was listed from: the capabilities include those of
+		// vela-system, which a custom namespace would not find.
+		lookupNS := ns
+		if cp.Namespace != "" {
+			lookupNS = cp.Namespace
+		}
+		docs, err := ref.CreateVersionMarkdown(ctx, c, lookupNS, cp.Name, cp.Type, docsPath, r, v)
+		if err != nil {
+			if isRequested {
+				return nil, nil, err
+			}
+			// One definition with broken revisions must not stop the docs of all the others.
+			ioStreams.Infof("skipping the version pages of %s %s: %v\n", cp.Type, cp.Name, err)
+			continue
+		}
+		if isRequested {
+			requested = docs
+		}
+		if len(docs.Versions) == 0 && docs.Page == "" {
+			continue
+		}
+		if err := appendVersionsSection(docsPath, docs); err != nil {
+			return nil, nil, err
+		}
+		versionDocs = append(versionDocs, docs)
+	}
+	return versionDocs, requested, nil
 }
 
 func launch(server *http.Server, errChan chan<- error) {
