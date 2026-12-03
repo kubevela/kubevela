@@ -86,6 +86,13 @@ func FuzzAcceptedSourceStaysWithinTheLimit(f *testing.F) {
 			// Check accepts any source no longer than the limit without reading it.
 			t.Fatalf("%q measures depth %d, chain %d, bound %d: more than its %d bytes", src, depth, longest, m.bound, len(src))
 		}
+		whole, joined := PathBound{}.Join(src), PathBound{}
+		for _, segment := range strings.Split(src, ".") {
+			joined = joined.Join(segment)
+		}
+		if whole != joined || depth > whole.depth || longest > whole.chain {
+			t.Fatalf("%q measures depth %d, chain %d, beyond its path bound %+v (joined %+v)", src, depth, longest, whole, joined)
+		}
 		if Check(src, fuzzLimit) != nil {
 			return
 		}

@@ -320,6 +320,27 @@ func TestInterpolatedStructsAndComprehensionsCannotHideNesting(t *testing.T) {
 	}
 }
 
+// A path's bound covers what Check measures for it, and stays within the limit for any ordinary
+// key however many segments share its prefix.
+func TestAPathBoundCoversWhatCheckMeasures(t *testing.T) {
+	b := PathBound{}
+	for _, segment := range []string{"labels", "app.kubernetes.io/name", "a-b", "quota"} {
+		b = b.Join(segment)
+	}
+	require.True(t, b.Within(MaxDepth))
+	require.True(t, PathBound{}.Join("env").Join(strings.Repeat("[", MaxDepth)).Within(MaxDepth))
+	deep := PathBound{}.Join("env").Join(strings.Repeat("[", MaxDepth+1))
+	require.False(t, deep.Within(MaxDepth))
+	require.Error(t, Check("env."+strings.Repeat("[", MaxDepth+1), MaxDepth))
+	long := PathBound{}
+	for i := 0; i <= MaxDepth*chainFactor; i++ {
+		long = long.Join("a")
+	}
+	require.True(t, long.Within(MaxDepth), "a chain of exactly the budget")
+	require.NoError(t, Check("a"+strings.Repeat(".a", MaxDepth*chainFactor), MaxDepth))
+	require.False(t, long.Join("a").Within(MaxDepth))
+}
+
 // Past a distrusted interpolation, text the meter reads as string content may be read by the
 // parser as code: its label colons count as nesting and its operators as a chain.
 func TestStringContentAfterADistrustedInterpolationCannotHideChains(t *testing.T) {
