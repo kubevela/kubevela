@@ -1708,3 +1708,224 @@ replicaCount: 2
 		})
 	})
 })
+
+// ============================================================================
+// Kustomize Post-Render Scenarios
+// ============================================================================
+
+// setPostRender replaces options.postRender on the component, or removes it
+// when postRender is nil, and waits for the Application to run again.
+func setPostRender(h *helmTestContext, postRender map[string]interface{}) {
+	Eventually(func(g Gomega) {
+		g.Expect(k8sClient.Get(h.Ctx, h.AppKey, h.App)).Should(Succeed())
+		var props map[string]interface{}
+		g.Expect(json.Unmarshal(h.App.Spec.Components[0].Properties.Raw, &props)).Should(Succeed())
+		options, _ := props["options"].(map[string]interface{})
+		if postRender == nil {
+			delete(options, "postRender")
+		} else {
+			options["postRender"] = postRender
+		}
+		raw, err := json.Marshal(props)
+		g.Expect(err).ShouldNot(HaveOccurred())
+		h.App.Spec.Components[0].Properties = &runtime.RawExtension{Raw: raw}
+		g.Expect(k8sClient.Update(h.Ctx, h.App)).Should(Succeed())
+	}, 30*time.Second, time.Second).Should(Succeed())
+	h.WaitForAppRunning()
+}
+
+var _ = Describe("Helmchart Kustomize Post-Render", Label("core-helm"), Ordered, func() {
+	h := newHelmTestContext()
+	BeforeAll(func() { h.CreateNamespace() })
+	AfterAll(func() { h.Cleanup() })
+
+	getDeploy := func(g Gomega) *appsv1.Deployment {
+		deploy := &appsv1.Deployment{}
+		g.Expect(k8sClient.Get(h.Ctx, types.NamespacedName{Namespace: h.Namespace, Name: "podinfo"}, deploy)).Should(Succeed())
+		return deploy
+	}
+
+	It("applies patches, patchesStrategicMerge, patchesJson6902, images and replicas", func() {
+		h.DeployAppFrom(testDataPath("helm/app_helmchart_podinfo_postrender.yaml"))
+		h.WaitForDeploymentReady()
+
+		Eventually(func(g Gomega) {
+			deploy := getDeploy(g)
+			g.Expect(deploy.Spec.Template.Spec.Tolerations).Should(ContainElement(HaveField("Key", "dedicated")), "patches")
+			g.Expect(deploy.Labels).Should(HaveKeyWithValue("team", "platform"), "patchesStrategicMerge")
+			g.Expect(deploy.Spec.Template.Spec.Containers[0].Image).Should(Equal("ghcr.io/stefanprodan/podinfo:6.11.0"), "images")
+			g.Expect(*deploy.Spec.Replicas).Should(Equal(int32(2)), "replicas")
+			g.Expect(deploy.Labels).Should(HaveKeyWithValue("app.oam.dev/name", h.App.Name), "KubeVela labels still applied")
+
+			svc := &corev1.Service{}
+			g.Expect(k8sClient.Get(h.Ctx, types.NamespacedName{Namespace: h.Namespace, Name: "podinfo"}, svc)).Should(Succeed())
+			g.Expect(svc.Labels).Should(HaveKeyWithValue("patched-by", "json6902"), "patchesJson6902")
+		}, 60*time.Second, 3*time.Second).Should(Succeed())
+
+		By("Verifying Helm itself stored the patched manifest")
+		manifest := runCommandSucceed("helm", "get", "manifest", "podinfo", "-n", h.Namespace)
+		Expect(manifest).Should(ContainSubstring("team: platform"))
+		Expect(manifest).Should(ContainSubstring("ghcr.io/stefanprodan/podinfo:6.11.0"))
+
+		By("Verifying ownership labels are stamped after the user patch in the stored manifest")
+		Expect(manifest).Should(ContainSubstring("app.oam.dev/name: " + h.App.Name))
+		Expect(manifest).Should(ContainSubstring("app.oam.dev/component: podinfo"))
+		Expect(manifest).Should(ContainSubstring("owner.oam.dev/kind: Application"))
+		Expect(manifest).ShouldNot(ContainSubstring("hijack"))
+	})
+
+	It("upgrades the release when only the post-render changes", func() {
+		before := len(h.GetHelmSecrets().Items)
+		setPostRender(h, map[string]interface{}{"kustomize": map[string]interface{}{
+			"images":   []interface{}{map[string]interface{}{"name": "ghcr.io/stefanprodan/podinfo", "newTag": "6.10.0"}},
+			"replicas": []interface{}{map[string]interface{}{"name": "podinfo", "count": 2}},
+		}})
+		Eventually(func(g Gomega) {
+			g.Expect(len(h.GetHelmSecrets().Items)).Should(BeNumerically(">", before))
+			deploy := getDeploy(g)
+			g.Expect(deploy.Spec.Template.Spec.Containers[0].Image).Should(Equal("ghcr.io/stefanprodan/podinfo:6.10.0"))
+			g.Expect(deploy.Labels).ShouldNot(HaveKey("team"))
+		}, 120*time.Second, 3*time.Second).Should(Succeed())
+	})
+
+	It("reverts the patches when the post-render is removed", func() {
+		setPostRender(h, nil)
+		Eventually(func(g Gomega) {
+			deploy := getDeploy(g)
+			g.Expect(deploy.Spec.Template.Spec.Containers[0].Image).Should(Equal("ghcr.io/stefanprodan/podinfo:6.11.1"))
+			g.Expect(*deploy.Spec.Replicas).Should(Equal(int32(1)))
+			g.Expect(deploy.Spec.Template.Spec.Tolerations).Should(BeEmpty())
+
+			secret := &corev1.Secret{}
+			g.Expect(k8sClient.Get(h.Ctx, types.NamespacedName{Namespace: h.Namespace, Name: h.LatestHelmSecretName()}, secret)).Should(Succeed())
+			g.Expect(secret.Labels).ShouldNot(HaveKey("app.oam.dev/postRenderHash"))
+		}, 120*time.Second, 3*time.Second).Should(Succeed())
+
+		By("Verifying the release settles instead of upgrading on every reconcile")
+		settled := len(h.GetHelmSecrets().Items)
+		Consistently(func() int { return len(h.GetHelmSecrets().Items) }, 30*time.Second, 5*time.Second).Should(Equal(settled))
+	})
+})
+
+var _ = Describe("Helmchart Kustomize Post-Render Variants", Label("core-helm"), func() {
+
+	Context("Sidecar Injected by a Strategic-Merge Patch Without a Target", Ordered, func() {
+		h := newHelmTestContext()
+		BeforeAll(func() { h.CreateNamespace() })
+		AfterAll(func() { h.Cleanup() })
+
+		It("adds the sidecar and keeps the chart's own container", func() {
+			h.DeployAppFrom(testDataPath("helm/app_helmchart_podinfo_postrender_sidecar.yaml"))
+			h.WaitForDeploymentReady()
+
+			deploy := &appsv1.Deployment{}
+			Expect(k8sClient.Get(h.Ctx, types.NamespacedName{Namespace: h.Namespace, Name: "podinfo"}, deploy)).Should(Succeed())
+			var names []string
+			for _, c := range deploy.Spec.Template.Spec.Containers {
+				names = append(names, c.Name)
+			}
+			Expect(names).Should(ConsistOf("podinfo", "echo-sidecar"))
+		})
+	})
+
+	Context("Kustomize and CUE Together", Ordered, func() {
+		h := newHelmTestContext()
+		BeforeAll(func() { h.CreateNamespace() })
+		AfterAll(func() { h.Cleanup() })
+
+		envOf := func(deploy *appsv1.Deployment) string {
+			for _, c := range deploy.Spec.Template.Spec.Containers {
+				if c.Name != "podinfo" {
+					continue
+				}
+				for _, e := range c.Env {
+					if e.Name == "DEPLOY_ENV" {
+						return e.Value
+					}
+				}
+			}
+			return ""
+		}
+
+		It("runs kustomize, then CUE, then the ownership labels", func() {
+			h.DeployAppFrom(testDataPath("helm/app_helmchart_podinfo_postrender_combined.yaml"))
+			h.WaitForDeploymentReady()
+
+			deploy := &appsv1.Deployment{}
+			Expect(k8sClient.Get(h.Ctx, types.NamespacedName{Namespace: h.Namespace, Name: "podinfo"}, deploy)).Should(Succeed())
+			Expect(deploy.Labels).Should(HaveKeyWithValue("tier", "kustomize"))
+			Expect(deploy.Labels).Should(HaveKeyWithValue("seen-tier", "kustomize"), "CUE sees the kustomize patch")
+			Expect(envOf(deploy)).Should(Equal("prod"))
+			Expect(deploy.Labels).Should(HaveKeyWithValue("app.oam.dev/name", h.App.Name))
+
+			By("Verifying the release hash label fits in a label value")
+			secret := &corev1.Secret{}
+			Expect(k8sClient.Get(h.Ctx, types.NamespacedName{Namespace: h.Namespace, Name: h.LatestHelmSecretName()}, secret)).Should(Succeed())
+			Expect(secret.Labels["app.oam.dev/postRenderHash"]).Should(HaveLen(16))
+		})
+
+		It("upgrades the release when only the CUE template changes", func() {
+			before := len(h.GetHelmSecrets().Items)
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(h.Ctx, h.AppKey, h.App)).Should(Succeed())
+				raw := strings.Replace(string(h.App.Spec.Components[0].Properties.Raw), `value: \"prod\"`, `value: \"staging\"`, 1)
+				g.Expect(raw).Should(ContainSubstring("staging"))
+				h.App.Spec.Components[0].Properties = &runtime.RawExtension{Raw: []byte(raw)}
+				g.Expect(k8sClient.Update(h.Ctx, h.App)).Should(Succeed())
+			}, 30*time.Second, time.Second).Should(Succeed())
+			h.WaitForAppRunning()
+
+			Eventually(func(g Gomega) {
+				g.Expect(len(h.GetHelmSecrets().Items)).Should(BeNumerically(">", before))
+				deploy := &appsv1.Deployment{}
+				g.Expect(k8sClient.Get(h.Ctx, types.NamespacedName{Namespace: h.Namespace, Name: "podinfo"}, deploy)).Should(Succeed())
+				g.Expect(envOf(deploy)).Should(Equal("staging"))
+				g.Expect(deploy.Labels).Should(HaveKeyWithValue("tier", "kustomize"))
+			}, 120*time.Second, 3*time.Second).Should(Succeed())
+		})
+	})
+
+	Context("Invalid Post-Render Settings", func() {
+		// createWithPostRender submits the post-render fixture with its
+		// kustomize settings replaced, and returns the API server's answer.
+		createWithPostRender := func(kustomize map[string]interface{}) error {
+			raw, err := os.ReadFile(testDataPath("helm/app_helmchart_podinfo_postrender.yaml"))
+			Expect(err).ShouldNot(HaveOccurred())
+			raw = bytes.ReplaceAll(raw, []byte("placeholder_ns"), []byte("default"))
+			app := &v1beta1.Application{}
+			Expect(yaml.Unmarshal(raw, app)).Should(Succeed())
+			var props map[string]interface{}
+			Expect(json.Unmarshal(app.Spec.Components[0].Properties.Raw, &props)).Should(Succeed())
+			props["options"].(map[string]interface{})["postRender"] = map[string]interface{}{"kustomize": kustomize}
+			newRaw, err := json.Marshal(props)
+			Expect(err).ShouldNot(HaveOccurred())
+			app.Spec.Components[0].Properties = &runtime.RawExtension{Raw: newRaw}
+			app.SetNamespace("default")
+			app.SetName("podinfo-invalid-" + helmTestSuffix())
+			err = k8sClient.Create(context.Background(), app)
+			if err == nil {
+				_ = k8sClient.Delete(context.Background(), app)
+			}
+			return err
+		}
+
+		It("rejects a patch that does not apply, with the kustomize error", func() {
+			err := createWithPostRender(map[string]interface{}{
+				"patches": []interface{}{map[string]interface{}{
+					"target": map[string]interface{}{"kind": "Deployment", "name": "podinfo"},
+					"patch":  "- op: test\n  path: /spec/replicas\n  value: 99\n",
+				}},
+			})
+			Expect(err).Should(HaveOccurred())
+			Expect(err.Error()).Should(ContainSubstring("kustomize post-renderer"))
+		})
+
+		It("rejects a negative replica count", func() {
+			err := createWithPostRender(map[string]interface{}{
+				"replicas": []interface{}{map[string]interface{}{"name": "podinfo", "count": -1}},
+			})
+			Expect(err).Should(HaveOccurred())
+			Expect(err.Error()).Should(ContainSubstring("out of bound >=0"))
+		})
+	})
+})

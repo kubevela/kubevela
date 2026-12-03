@@ -1,0 +1,45 @@
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: podinfo-helm-test
+spec:
+  components:
+    - name: podinfo
+      type: helmchart
+      properties:
+        chart:
+          source: podinfo
+          repoURL: https://stefanprodan.github.io/podinfo
+          version: "6.11.1"
+        release:
+          name: podinfo
+          namespace: placeholder_ns
+        values:
+          replicaCount: 2
+        options:
+          createNamespace: true
+          skipTests: true
+          postRender:
+            kustomize:
+              patches:
+                - target:
+                    kind: Deployment
+                    name: podinfo
+                  patch: |
+                    - op: add
+                      path: /metadata/labels/tier
+                      value: kustomize
+            cue:
+              template: |
+                // Runs after kustomize, so it sees the tier label.
+                if context.resource.kind == "Deployment" {
+                	patch: metadata: labels: "seen-tier": context.resource.metadata.labels.tier
+                	patch: spec: template: spec: {
+                		// +patchKey=name
+                		containers: [{
+                			name: "podinfo"
+                			// +patchKey=name
+                			env: [{name: "DEPLOY_ENV", value: "prod"}]
+                		}]
+                	}
+                }

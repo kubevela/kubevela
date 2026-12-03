@@ -24,19 +24,24 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	neturl "net/url"
 	"os"
 	"sort"
 	"strings"
+	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kubevela/pkg/util/singleton"
 
+	velatypes "github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/helmregistry"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 )
 
@@ -50,6 +55,157 @@ const (
 type secretRef struct {
 	Name      string
 	Namespace string // empty -> the Application namespace
+	// Registry names the Helm registry the reference came from, or is empty for
+	// the chart's own chart.auth.secretRef. A registry Secret lives in the
+	// KubeVela system namespace, which the operator chose when adding the
+	// registry, so the Application namespace rule does not apply to it.
+	Registry string
+}
+
+// chartAuthSecret returns the Secret holding the chart's credentials, or nil
+// for an anonymous pull. The chart's own chart.auth.secretRef wins. Without
+// one, the Helm registry that serves the chart URL and allows the
+// Application's namespace supplies it (see pkg/helmregistry).
+func chartAuthSecret(ctx context.Context, k8s client.Reader, params *ChartSourceParams, appNamespace string) *secretRef {
+	if params == nil {
+		return nil
+	}
+	if params.Auth != nil && params.Auth.SecretRef != nil {
+		return &secretRef{Name: params.Auth.SecretRef.Name, Namespace: params.Auth.SecretRef.Namespace}
+	}
+	chartURL := registryMatchURL(params)
+	if chartURL == "" {
+		return nil
+	}
+	registries, err := listRegistries(ctx, k8s)
+	var invalid *helmregistry.InvalidEntriesError
+	if errors.As(err, &invalid) {
+		// One broken entry must not turn every private chart into an anonymous pull.
+		if invalidRegistriesChanged(invalid.Names) {
+			klog.Warningf("Helm provider: skipping unreadable Helm registries %v: %v", invalid.Names, err)
+		} else {
+			klog.V(4).Infof("Helm provider: still skipping unreadable Helm registries %v", invalid.Names)
+		}
+		err = nil
+	}
+	if invalid == nil {
+		invalidRegistriesChanged(nil)
+	}
+	if err != nil {
+		// Pull anonymously, as before Helm registries existed, rather than
+		// failing every public chart while the API server is unreachable. No
+		// credentials are sent, and the chart cache stays separate: entries
+		// pulled with credentials are keyed by them.
+		klog.Warningf("Helm provider: cannot read Helm registries, pulling chart %s without registry credentials: %v", redactURL(chartURL), err)
+		return nil
+	}
+	r := helmregistry.Match(registries, chartURL, appNamespace)
+	if r == nil {
+		return nil
+	}
+	klog.V(2).Infof("Helm provider: using credentials of Helm registry %q for chart %s", r.Name, redactURL(chartURL))
+	return &secretRef{Name: r.Secret, Namespace: velatypes.DefaultKubeVelaNS, Registry: r.Name}
+}
+
+// lastInvalidRegistries are the unreadable registries last warned about. Every
+// helmchart render looks the registries up, so the warning is given once for each
+// set of unreadable entries rather than on every render.
+var lastInvalidRegistries struct {
+	sync.Mutex
+	names string
+}
+
+// invalidRegistriesChanged records names as the unreadable registries, and reports
+// whether they differ from the last ones recorded.
+func invalidRegistriesChanged(names []string) bool {
+	key := strings.Join(names, ",")
+	lastInvalidRegistries.Lock()
+	defer lastInvalidRegistries.Unlock()
+	if key == lastInvalidRegistries.names {
+		return false
+	}
+	lastInvalidRegistries.names = key
+	return true
+}
+
+// redactURL returns u without userinfo, query or fragment, for logs.
+func redactURL(u string) string {
+	parsed, err := neturl.Parse(u)
+	if err != nil {
+		return "<unparsable URL>"
+	}
+	parsed.User, parsed.RawQuery, parsed.Fragment = nil, "", ""
+	return parsed.String()
+}
+
+// resolvedAuthKey carries the credentials a chart fetch resolved once, so the
+// cache key and the download use the same answer. Looking a Helm registry up
+// twice could fail for one and succeed for the other, and then a chart pulled
+// with credentials would be cached under the key for an anonymous pull.
+type resolvedAuthKey struct{}
+
+// withResolvedAuth records ref (nil for an anonymous pull) for the fetch.
+func withResolvedAuth(ctx context.Context, ref *secretRef) context.Context {
+	return context.WithValue(ctx, resolvedAuthKey{}, ref)
+}
+
+// authSecretFor returns the credentials the fetch resolved, or resolves them
+// when the caller did not.
+func authSecretFor(ctx context.Context, params *ChartSourceParams, appNamespace string) *secretRef {
+	if ref, ok := ctx.Value(resolvedAuthKey{}).(*secretRef); ok {
+		return ref
+	}
+	return chartAuthSecret(ctx, singleton.KubeClient.Get(), params, appNamespace)
+}
+
+// sameOrigin reports whether a and b have the same scheme, host and port, with
+// the scheme's default port filled in.
+func sameOrigin(a, b string) bool {
+	ua, errA := neturl.Parse(a)
+	ub, errB := neturl.Parse(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	port := func(u *neturl.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if strings.EqualFold(u.Scheme, "http") {
+			return "80"
+		}
+		return "443"
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Hostname(), ub.Hostname()) && port(ua) == port(ub)
+}
+
+// withoutIdentity returns opts without the credentials that identify the
+// client, for a request to another origin. Trust settings stay.
+func withoutIdentity(opts *common.HTTPOption) *common.HTTPOption {
+	if opts == nil {
+		return nil
+	}
+	c := *opts
+	c.Username, c.Password, c.BearerToken, c.CertFile, c.KeyFile = "", "", "", "", ""
+	return &c
+}
+
+// registryMatchURL is the URL a Helm registry is matched against: the source
+// when it is a URL (oci:// or a direct chart download), otherwise the repoURL
+// of a repository source.
+func registryMatchURL(params *ChartSourceParams) string {
+	if strings.Contains(params.Source, "://") {
+		return params.Source
+	}
+	return params.RepoURL
+}
+
+// secretNotFound describes a missing credentials Secret, naming where it had
+// to be.
+func secretNotFound(ref secretRef, ns, appNamespace string) error {
+	if ref.Registry != "" {
+		return fmt.Errorf(`helm registry %q: credentials secret "%s/%s" not found`, ref.Registry, ns, ref.Name)
+	}
+	return fmt.Errorf(`auth secret "%s/%s" not found: it MUST exist in the Application namespace %q`, ns, ref.Name, appNamespace)
 }
 
 // authResolveOptions controls cross-namespace policy and host matching.
@@ -94,6 +250,9 @@ func extractRegistryHost(source, repoURL string) string {
 // Application's, the default for a reference that names none. Any other is refused, the release
 // namespace included, as for valuesFrom (resolveValuesFromNamespace).
 func resolveAuthSecretNamespace(ref secretRef, opts authResolveOptions) (string, error) {
+	if ref.Registry != "" {
+		return ref.Namespace, nil
+	}
 	if opts.AppNamespace == "" {
 		return "", fmt.Errorf(`auth secret reference %q rejected: no Application namespace to read it from`, ref.Name)
 	}
@@ -120,25 +279,21 @@ func resolveAuthSecretNamespace(ref secretRef, opts authResolveOptions) (string,
 // cross-namespace Secret reference produces the same RFC-grounded error
 // the resolver would have emitted on the wire fetch path.
 func computeAuthCacheTag(ctx context.Context, params *ChartSourceParams, appNamespace, releaseNamespace string) (string, error) {
-	if params == nil || params.Auth == nil || params.Auth.SecretRef == nil {
+	ref := authSecretFor(ctx, params, appNamespace)
+	if ref == nil {
 		return "", nil
 	}
 	opts := authResolveOptions{AppNamespace: appNamespace, ReleaseNamespace: releaseNamespace}
-	ns, err := resolveAuthSecretNamespace(secretRef{
-		Name:      params.Auth.SecretRef.Name,
-		Namespace: params.Auth.SecretRef.Namespace,
-	}, opts)
+	ns, err := resolveAuthSecretNamespace(*ref, opts)
 	if err != nil {
 		return "", err
 	}
 	s := &corev1.Secret{}
-	if err := singleton.KubeClient.Get().Get(ctx, types.NamespacedName{Namespace: ns, Name: params.Auth.SecretRef.Name}, s); err != nil {
+	if err := singleton.KubeClient.Get().Get(ctx, types.NamespacedName{Namespace: ns, Name: ref.Name}, s); err != nil {
 		if apierrors.IsNotFound(err) {
-			return "", fmt.Errorf(
-				`auth secret "%s/%s" not found: it MUST exist in the Application namespace %q`,
-				ns, params.Auth.SecretRef.Name, appNamespace)
+			return "", secretNotFound(*ref, ns, appNamespace)
 		}
-		return "", fmt.Errorf(`reading auth secret "%s/%s": %w`, ns, params.Auth.SecretRef.Name, err)
+		return "", fmt.Errorf(`reading auth secret "%s/%s": %w`, ns, ref.Name, err)
 	}
 	// Sort keys so the hash is stable across map-iteration orderings, and
 	// include the Secret type so a type change (basic-auth ↔ Opaque ↔
@@ -424,9 +579,7 @@ func resolveAuthOptions(ctx context.Context, k8s client.Client, ref *secretRef, 
 	s := &corev1.Secret{}
 	if err := k8s.Get(ctx, types.NamespacedName{Namespace: ns, Name: ref.Name}, s); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, nil, fmt.Errorf(
-				`auth secret "%s/%s" not found: it MUST exist in the Application namespace %q`,
-				ns, ref.Name, opts.AppNamespace)
+			return nil, nil, secretNotFound(*ref, ns, opts.AppNamespace)
 		}
 		return nil, nil, fmt.Errorf(`reading auth secret "%s/%s": %w`, ns, ref.Name, err)
 	}
@@ -611,7 +764,8 @@ func normalizeDockerHubAliases(cfgJSON []byte, host string) []byte {
 // Builds authResolveOptions from ChartSourceParams + namespace context, calls
 // resolveAuthOptions, and wraps errors with chart-source context.
 func resolveHTTPOptions(ctx context.Context, params *ChartSourceParams, appNamespace, releaseNamespace, sourceType string) (*common.HTTPOption, []byte, error) {
-	if params == nil || params.Auth == nil || params.Auth.SecretRef == nil {
+	ref := authSecretFor(ctx, params, appNamespace)
+	if ref == nil {
 		return nil, nil, nil
 	}
 	opts := authResolveOptions{
@@ -621,7 +775,6 @@ func resolveHTTPOptions(ctx context.Context, params *ChartSourceParams, appNames
 		SourceScheme:     detectSourceScheme(params.Source, params.RepoURL),
 		SourceType:       sourceType,
 	}
-	ref := &secretRef{Name: params.Auth.SecretRef.Name, Namespace: params.Auth.SecretRef.Namespace}
 	httpOpt, raw, err := resolveAuthOptions(ctx, singleton.KubeClient.Get(), ref, opts)
 	if err != nil {
 		return nil, nil, fmt.Errorf("chart source %q: %w", chartSourceLabel(params), err)

@@ -1,0 +1,47 @@
+# helmchart + postRender.kustomize example: labels and annotations
+#
+# Adds a cost-center label to every Deployment and Service the chart renders,
+# and an owner-team annotation to the pod template. A `target` that only
+# sets `kind` matches every resource of that kind in any namespace.
+#
+# JSON 6902 `add` on /metadata/labels/<key> needs the labels map to exist,
+# which is true for podinfo. Escape a `/` in a key as `~1`.
+#
+# Apply with:
+#   kubectl apply -f labels-and-annotations.yaml
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: podinfo-labels
+spec:
+  components:
+    - name: podinfo
+      type: helmchart
+      properties:
+        chart:
+          source: podinfo
+          repoURL: https://stefanprodan.github.io/podinfo
+          version: "6.11.1"
+        release:
+          name: podinfo
+          namespace: demo
+        options:
+          createNamespace: true
+          postRender:
+            kustomize:
+              patches:
+                - target:
+                    kind: Deployment
+                  patch: |
+                    - op: add
+                      path: /metadata/labels/example.com~1cost-center
+                      value: platform
+                    - op: add
+                      path: /spec/template/metadata/annotations/example.com~1owner-team
+                      value: payments
+                - target:
+                    kind: Service
+                  patch: |
+                    - op: add
+                      path: /metadata/labels/example.com~1cost-center
+                      value: platform

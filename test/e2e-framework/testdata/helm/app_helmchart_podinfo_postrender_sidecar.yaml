@@ -1,0 +1,43 @@
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: podinfo-helm-test
+spec:
+  components:
+    - name: podinfo
+      type: helmchart
+      properties:
+        chart:
+          source: podinfo
+          repoURL: https://stefanprodan.github.io/podinfo
+          version: "6.11.1"
+        release:
+          name: podinfo
+          namespace: placeholder_ns
+        values:
+          replicaCount: 2
+        options:
+          createNamespace: true
+          postRender:
+            kustomize:
+              patches:
+                - patch: |
+                    apiVersion: apps/v1
+                    kind: Deployment
+                    metadata:
+                      name: podinfo
+                      namespace: placeholder_ns
+                    spec:
+                      template:
+                        spec:
+                          containers:
+                            - name: echo-sidecar
+                              image: ghcr.io/stefanprodan/podinfo:6.11.1
+                              command:
+                                - ./podinfo
+                                - --port=8080
+                                - --port-metrics=0
+                                - --grpc-port=0
+                              ports:
+                                - name: sidecar-http
+                                  containerPort: 8080

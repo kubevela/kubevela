@@ -128,6 +128,8 @@ func NewCommandWithIOStreams(ioStream util.IOStreams) *cobra.Command {
 		DefinitionCommandGroup(commandArgs, "5", ioStream),
 		// Crates
 		NewCrateCommand(commandArgs, "6", ioStream),
+		// Helm chart registries
+		NewHelmCommand(commandArgs, "7", ioStream),
 
 		// System
 		NewInstallCommand(commandArgs, "1", ioStream),
