@@ -168,6 +168,7 @@ func TestRedactURLUserinfo(t *testing.T) {
 		"https://a.example.com/x?next=https://u:p@b.example.com/y":                          "https://a.example.com/x?next=https://b.example.com/y",
 		"https://u:p@a.example.com/x?next=https://v:q@b.example.com/y":                      "https://a.example.com/x?next=https://b.example.com/y",
 		"https://a.example.com:8443/x?next=https://u:p@b.example.com/y":                     "https://a.example.com:8443/x?next=https://b.example.com/y",
+		"https://user:pa/ss://x@evil.example.com/repo":                                      "https://evil.example.com/repo",
 		"fetch https://bot:123/x@registry:5000/repo":                                        "fetch https://registry:5000/repo",
 		"https://registry:5000/org/repo@v1":                                                 "https://registry:5000/org/repo@v1",
 	} {

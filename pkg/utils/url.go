@@ -104,8 +104,10 @@ func RedactURLUserinfo(s string) string {
 // authority's last "@", since a password written unescaped can hold one. A
 // user:password whose password holds an unescaped "/", "?" or "#" runs past
 // where the authority seems to end, so it is cut at the first later "@"
-// followed by a host, before any nested URL. A bracketed IPv6 host has no
-// such password.
+// followed by a host. An authority that reads as host:port holds no
+// password, so its scan stops at a nested URL; one that does not is
+// credentials, scanned past a "://" the password may hold. A bracketed IPv6
+// host has no such password.
 func redactUserinfo(raw string) string {
 	scheme := URLScheme(raw)
 	rest := raw[len(scheme):]
@@ -116,12 +118,13 @@ func redactUserinfo(raw string) string {
 	if i := strings.LastIndex(authority, "@"); i >= 0 {
 		return scheme + rest[i+1:]
 	}
-	user, _, ok := strings.Cut(authority, ":")
+	user, port, ok := strings.Cut(authority, ":")
 	if !ok || user == "" || strings.HasPrefix(authority, "[") || len(authority) == len(rest) {
 		return raw
 	}
+	numericPort := strings.Trim(port, "0123456789") == ""
 	for i := len(authority); i < len(rest); i++ {
-		if strings.HasPrefix(rest[i:], "://") {
+		if numericPort && strings.HasPrefix(rest[i:], "://") {
 			break
 		}
 		if rest[i] == '@' && hostLike(rest[i+1:]) {
