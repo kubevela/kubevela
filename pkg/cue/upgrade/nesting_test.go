@@ -127,3 +127,9 @@ func BenchmarkNestingCheck(b *testing.B) {
 		_ = nesting.Check(src, nesting.MaxDepth)
 	}
 }
+
+func BenchmarkNestingCheckShortField(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		_ = nesting.CheckField("parameter key", "spec.template.metadata.labels")
+	}
+}
