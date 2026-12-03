@@ -96,3 +96,9 @@ func TestGenerateManyDiscriminators(t *testing.T) {
 	assert.Equal(t, []uischema.Condition{{JSONKey: "flag19", Value: true}}, uiParam(t, ps.UI, "extra19").Conditions)
 	assert.Len(t, ps.OpenAPI.AllOf, 20)
 }
+
+func TestGenerateListInsideADisjunctionBesideAnIf(t *testing.T) {
+	ps := generate(t, `parameter: {mode: "a" | "b", cfg: *{x: string} | {items: [...{n: string}]}, if mode == "a" {y: string}}`)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "mode", Value: "a"}}, uiParam(t, ps.UI, "y").Conditions)
+	assert.Empty(t, uiParam(t, ps.UI, "cfg").Conditions, "the disjunction is there for every mode")
+}

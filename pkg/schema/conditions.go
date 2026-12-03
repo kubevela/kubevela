@@ -309,6 +309,9 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 	variants := map[string]*variant{}
 	for _, combo := range outcomes {
 		sub := lookupShape(w.evaluate(ds, combo), path)
+		if !sub.Exists() {
+			continue
+		}
 		it, err := sub.Fields(cue.Optional(true))
 		if err != nil {
 			continue
