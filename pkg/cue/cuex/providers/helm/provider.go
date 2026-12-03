@@ -183,6 +183,14 @@ const (
 	// DefaultMutableVersionTTL is the default cache TTL for mutable chart tags
 	// (latest, dev, main, etc.).
 	DefaultMutableVersionTTL = 5 * time.Minute
+	// DefaultChartMaxBytes is the default cap on one chart archive or repository index.yaml
+	// downloaded over HTTP(S), and on each manifest and layer of an OCI chart pull. Chart
+	// archives are compressed and rarely pass a few MiB, but the index.yaml of a large public
+	// repository can run to tens of MiB, so the cap is well above the workflow HTTP response
+	// cap. Parsing an index keeps about 13 times its size live, some 420 MiB at this cap, so
+	// indexes are parsed one at a time (repoIndexConcurrency), which with the default chart
+	// cache stays inside the controller's default 1Gi memory limit.
+	DefaultChartMaxBytes int64 = 32 << 20 // 32 MiB
 )
 
 var (
@@ -202,6 +210,9 @@ var (
 	// when a component does not pin an explicit TTL via options.cache.
 	cacheTTLImmutableVersion = DefaultImmutableVersionTTL
 	cacheTTLMutableVersion   = DefaultMutableVersionTTL
+	// chartMaxBytes is the effective cap on one chart or index download over HTTP(S). It is
+	// DefaultChartMaxBytes; a variable only so tests can shorten it.
+	chartMaxBytes = DefaultChartMaxBytes
 )
 
 // InitChartCache configures the chart cache before the provider singleton is

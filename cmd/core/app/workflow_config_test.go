@@ -53,3 +53,13 @@ func TestWorkflowConfigHTTPBounds(t *testing.T) {
 	require.Equal(t, 10*time.Second, httpguard.MaxRequestTimeout)
 	require.Equal(t, int64(2048), httpguard.MaxResponseBytes)
 }
+
+// A non-positive timeout falls back to the default, so no request runs without a deadline.
+func TestWorkflowConfigHTTPTimeoutFallsBackToTheDefault(t *testing.T) {
+	timeout, bytes := httpguard.MaxRequestTimeout, httpguard.MaxResponseBytes
+	t.Cleanup(func() { httpguard.MaxRequestTimeout, httpguard.MaxResponseBytes = timeout, bytes })
+	for _, flag := range []string{"--max-workflow-http-timeout=0s", "--max-workflow-http-timeout=-5s"} {
+		parsedWorkflowConfig(t, flag).SyncToWorkflowGlobals()
+		require.Equal(t, config.DefaultMaxHTTPTimeout, httpguard.MaxRequestTimeout, flag)
+	}
+}

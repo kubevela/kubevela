@@ -23,12 +23,19 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/kubevela/pkg/cache"
 	"github.com/pkg/errors"
+	"golang.org/x/sync/singleflight"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/registry"
@@ -197,11 +204,13 @@ func (p *Provider) fetchChart(ctx context.Context, params *ChartSourceParams, op
 		return chart, nil
 	}
 	// The fetch is shared by every render of this chart and key, so it runs on a context with the
-	// first caller's values but not its cancellation, bounded by the fetch's own timeouts; each
-	// caller stops waiting on its own context.
-	flightCtx := context.WithoutCancel(ctx)
+	// first caller's values but not its cancellation; each caller stops waiting on its own
+	// context. Detached from every caller, the flight gets a deadline of its own, so no flight
+	// outlives chartFlightTimeout even when no caller is waiting for it any more.
+	flightParent := context.WithoutCancel(ctx)
 	flight := p.chartFlight.DoChan(cacheKey, func() (interface{}, error) {
-		ctx := flightCtx
+		ctx, cancel := context.WithTimeout(flightParent, chartFlightTimeout)
+		defer cancel()
 		missReason := missReasonAbsent
 
 		// Check if we have a cached chart. The auth-bound cache key above is
@@ -364,6 +373,24 @@ func awaitPull(ctx context.Context, pull func() (*registry.PullResult, error)) (
 	}
 }
 
+// chartHTTPFetchTimeout bounds one chart archive or index.yaml download over HTTP(S), from the
+// dial to the last byte. It matches ociPullTimeout, so every chart source has the same bound.
+const chartHTTPFetchTimeout = ociPullTimeout
+
+// chartFlightTimeout bounds one shared chart fetch, which runs detached from its callers'
+// cancellation. A repository fetch is an index download plus a chart download, so it is twice
+// the bound on one download. A variable only so tests can shorten it.
+var chartFlightTimeout = 2 * chartHTTPFetchTimeout
+
+// chartHTTPGetLimits are the bounds on one chart or index download over HTTP(S).
+func chartHTTPGetLimits() common.HTTPGetLimits {
+	return common.HTTPGetLimits{Timeout: chartHTTPFetchTimeout, MaxBytes: chartMaxBytes, MaxBytesHint: chartMaxBytesHint}
+}
+
+// chartMaxBytesHint follows the limit in an over-cap error. This release has no setting that
+// changes chartMaxBytes, so it says the limit is fixed rather than naming one.
+const chartMaxBytesHint = "fixed in this release"
+
 // contextTransport makes every request with ctx, for a client whose caller passes none.
 type contextTransport struct {
 	base http.RoundTripper
@@ -384,6 +411,132 @@ func boundToContext(c *http.Client, ctx context.Context) *http.Client {
 	return c
 }
 
+// ociPullMetadataBytes is what one OCI chart pull may read on top of the chart cap: the
+// manifest, the chart's config, an optional provenance file and the registry's token responses.
+// For a Helm chart these are a few KiB together; 1 MiB is generous while keeping the whole pull
+// near the chart cap.
+const ociPullMetadataBytes int64 = 1 << 20
+
+// ociPullHTTPClient is the HTTP client one OCI chart pull uses: every request is made with ctx,
+// and the responses are held to maxBytes (see ociPullBudget).
+func ociPullHTTPClient(ctx context.Context, maxBytes int64) *http.Client {
+	c := boundToContext(common.GuardedHTTPClient(), ctx)
+	c.Transport = &ociPullBudget{base: c.Transport, maxBytes: maxBytes, budget: maxBytes + ociPullMetadataBytes}
+	return c
+}
+
+// ociPullBudget bounds what one OCI chart pull reads. Helm's registry client copies the
+// manifest's whole graph into memory and trusts each descriptor's declared size, so the bounds
+// are enforced on the client's transport:
+//   - a response whose Content-Length is over maxBytes is refused unread;
+//   - a manifest or index naming a config, layer or child manifest declared over maxBytes is
+//     refused before that descriptor is fetched;
+//   - the declared lengths, and every body as it streams, are counted against one budget for
+//     the whole pull (maxBytes plus ociPullMetadataBytes), so neither a body longer than its
+//     declaration nor an index fanning out to many charts can read more.
+type ociPullBudget struct {
+	base     http.RoundTripper
+	maxBytes int64
+	budget   int64
+	declared atomic.Int64 // sum of the Content-Length of the responses so far
+	read     atomic.Int64 // bytes read from all bodies so far
+}
+
+func (b *ociPullBudget) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := b.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.ContentLength > b.maxBytes {
+		_ = resp.Body.Close()
+		return nil, b.declaredTooLarge(req.URL.Path, resp.ContentLength)
+	}
+	// Declared lengths are summed too, so a pull that would go over the budget fails here, with
+	// this error, rather than part-way through a body, where the registry client may report it
+	// as a malformed blob.
+	if resp.ContentLength > 0 && req.Method != http.MethodHead && b.declared.Add(resp.ContentLength) > b.budget {
+		_ = resp.Body.Close()
+		return nil, b.overBudget()
+	}
+	resp.Body = &ociPullBody{ReadCloser: resp.Body, b: b}
+	if req.Method != http.MethodGet || !strings.Contains(req.URL.Path, "/manifests/") || resp.StatusCode != http.StatusOK {
+		return resp, nil
+	}
+	// A manifest is small (oras reads at most 4 MiB of one) and counted against the budget.
+	m, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	if err := b.checkDeclaredSizes(req.URL.Path, m); err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(m))
+	return resp, nil
+}
+
+// checkDeclaredSizes refuses a manifest or index that names a descriptor over maxBytes. A body
+// that is not a manifest is left for the registry client to reject.
+func (b *ociPullBudget) checkDeclaredSizes(path string, manifest []byte) error {
+	type descriptor struct {
+		Digest string `json:"digest"`
+		Size   int64  `json:"size"`
+	}
+	var m struct {
+		Config    *descriptor  `json:"config"`
+		Layers    []descriptor `json:"layers"`
+		Manifests []descriptor `json:"manifests"`
+	}
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		return nil //nolint:nilerr // not a manifest: left for the registry client to reject
+	}
+	descs := append(append([]descriptor{}, m.Layers...), m.Manifests...)
+	if m.Config != nil {
+		descs = append(descs, *m.Config)
+	}
+	for _, d := range descs {
+		if d.Size > b.maxBytes {
+			return b.declaredTooLarge(path+" names "+d.Digest+", which", d.Size)
+		}
+	}
+	return nil
+}
+
+func (b *ociPullBudget) declaredTooLarge(what string, size int64) error {
+	return fmt.Errorf("OCI chart pull: %s declares %d bytes, more than the %d-byte limit on one chart", what, size, b.maxBytes)
+}
+
+// ociPullBody counts what is read from one response against the pull's budget and fails once
+// the pull goes past it.
+type ociPullBody struct {
+	io.ReadCloser
+	b *ociPullBudget
+}
+
+func (r *ociPullBody) Read(p []byte) (int, error) {
+	room := r.b.budget - r.b.read.Load()
+	if room < 0 {
+		return 0, r.b.overBudget()
+	}
+	// Read at most one byte past the budget: enough to tell a pull of exactly the budget from a
+	// longer one.
+	if int64(len(p)) > room+1 {
+		p = p[:room+1]
+	}
+	n, err := r.ReadCloser.Read(p)
+	if r.b.read.Add(int64(n)) > r.b.budget {
+		// The bytes are dropped with the error: a reader that is handed both may keep the bytes
+		// and ignore the error (io.ReadFull does once its buffer is full).
+		return 0, r.b.overBudget()
+	}
+	return n, err
+}
+
+func (b *ociPullBudget) overBudget() error {
+	return fmt.Errorf("the OCI chart pull read more than %d bytes, the limit on one chart (%d bytes) plus %d bytes of manifests and metadata",
+		b.budget, b.maxBytes, ociPullMetadataBytes)
+}
+
 // fetchOCIChart fetches a chart from an OCI registry.
 func (p *Provider) fetchOCIChart(ctx context.Context, params *ChartSourceParams, appNamespace, releaseNamespace string) ([]byte, error) {
 	httpOpts, rawDockerCfg, err := resolveHTTPOptions(ctx, params, appNamespace, releaseNamespace, sourceTypeOCI)
@@ -396,7 +549,7 @@ func (p *Provider) fetchOCIChart(ctx context.Context, params *ChartSourceParams,
 	// ociPullTimeout, and with the render when that is cancelled.
 	pullCtx, cancel := context.WithTimeout(ctx, ociPullTimeout)
 	defer cancel()
-	httpClient := boundToContext(common.GuardedHTTPClient(), pullCtx)
+	httpClient := ociPullHTTPClient(pullCtx, chartMaxBytes)
 	clientOpts := []registry.ClientOption{registry.ClientOptHTTPClient(httpClient)}
 	if httpOpts != nil || rawDockerCfg != nil {
 		host := extractRegistryHost(params.Source, params.RepoURL)
@@ -438,7 +591,7 @@ func (p *Provider) fetchURLChart(ctx context.Context, params *ChartSourceParams,
 		httpOpts = &common.HTTPOption{}
 	}
 
-	chartBytes, err := common.HTTPGetWithOption(ctx, params.Source, httpOpts)
+	chartBytes, err := common.HTTPGetWithLimits(ctx, params.Source, httpOpts, chartHTTPGetLimits())
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to download chart from %s", redactURL(params.Source))
 	}
@@ -459,17 +612,16 @@ func (p *Provider) fetchRepoChart(ctx context.Context, params *ChartSourceParams
 		httpOpts = &common.HTTPOption{}
 	}
 
-	indexURL := fmt.Sprintf("%s/index.yaml", params.RepoURL)
-	indexBytes, err := common.HTTPGetWithOption(ctx, indexURL, httpOpts)
+	versions, err := repoIndexes.chartVersions(ctx, params.RepoURL, httpOpts, params.Source)
 	if err != nil {
-		return nil, errors.Wrapf(err, "failed to fetch repository index from %s", redactURL(indexURL))
+		return nil, err
 	}
-
-	var index repo.IndexFile
-	if err := yaml.Unmarshal(indexBytes, &index); err != nil {
-		return nil, errors.Wrap(err, "failed to parse repository index")
+	// Only this chart's entries were kept, already sorted (and shared with other callers, so not
+	// sorted here); Get resolves the version among them as it would in the whole index.
+	index := repo.IndexFile{Entries: map[string]repo.ChartVersions{}}
+	if versions != nil {
+		index.Entries[params.Source] = versions
 	}
-	index.SortEntries()
 
 	chartVersion, err := index.Get(params.Source, params.Version)
 	if err != nil {
@@ -501,9 +653,203 @@ func (p *Provider) fetchRepoChart(ctx context.Context, params *ChartSourceParams
 	if !common.SameOrigin(downloadURL, params.RepoURL) {
 		downloadOpts = withoutIdentity(httpOpts)
 	}
-	chartBytes, err := common.HTTPGetWithOption(ctx, downloadURL, downloadOpts)
+	chartBytes, err := common.HTTPGetWithLimits(ctx, downloadURL, downloadOpts, chartHTTPGetLimits())
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to download chart from %s", redactURL(downloadURL))
 	}
 	return chartBytes, nil
+}
+
+const (
+	// repoIndexConcurrency is how many repository index.yaml files are downloaded and parsed at
+	// once. An index can be as large as chartMaxBytes, and parsing one keeps about 13 times its
+	// size live (some 420 MiB for a 32 MiB index), so they are parsed one at a time: two would
+	// hold about 840 MiB, which with the chart cache is over the controller's default 1Gi limit.
+	// The entries are cached per chart (repoIndexTTL), so serialising costs little.
+	repoIndexConcurrency = 1
+	// repoIndexTTL is how long one chart's entries from an index are reused. Short: a repository
+	// publishes new versions, and a mutable version (latest) must see them soon.
+	repoIndexTTL = 60 * time.Second
+	// repoIndexVersionOverhead is the estimated retained size of one cached chart version on top
+	// of its strings: the structs, slice and map headers and pointers.
+	repoIndexVersionOverhead = 512
+)
+
+// repoIndexCacheMaxBytes bounds the estimated retained size of all cached chart entries. The key
+// (repository, credentials and chart) is chosen by tenants, so the cache is bounded in bytes, not
+// only in entries; one chart's entries estimated above a quarter of it are not cached. A variable
+// only for tests.
+var repoIndexCacheMaxBytes int64 = 32 << 20
+
+// repoIndexes is the process-wide cache of the chart entries read from repository indexes.
+var repoIndexes = newRepoIndexCache(context.Background())
+
+// repoIndexCache keeps, for a short while, the entries of one chart read from a repository's
+// index.yaml, keyed by the repository, the credentials used and the chart name, so the charts of a
+// busy repository do not each download and parse its whole index. Only the requested chart's
+// entries are kept, not the index, in a byte-bounded LRU (repoIndexCacheMaxBytes). Concurrent
+// misses for one key share a download, and at most repoIndexConcurrency downloads run at once.
+type repoIndexCache struct {
+	entries *cache.LRUStore[string, repoIndexEntry]
+	flight  singleflight.Group
+	sem     chan struct{}
+	now     func() time.Time
+}
+
+type repoIndexEntry struct {
+	versions repo.ChartVersions
+	expires  time.Time
+}
+
+// newRepoIndexCache returns an empty cache whose sweeper stops with ctx.
+func newRepoIndexCache(ctx context.Context) *repoIndexCache {
+	entries, err := cache.NewLRUStore[string, repoIndexEntry](ctx, cache.Options[string, repoIndexEntry]{
+		MaxBytes: repoIndexCacheMaxBytes,
+		SizeOf: func(key string, e repoIndexEntry) int64 {
+			return int64(len(key)) + chartVersionsSize(e.versions)
+		},
+		SweepInterval: repoIndexTTL,
+	})
+	if err != nil {
+		klog.Fatalf("Failed to create the helm repository index cache: %v", err)
+	}
+	return &repoIndexCache{
+		entries: entries,
+		sem:     make(chan struct{}, repoIndexConcurrency),
+		now:     time.Now,
+	}
+}
+
+// chartVersionsSize estimates the memory one chart's cached entries retain: the strings they
+// hold plus repoIndexVersionOverhead per version.
+func chartVersionsSize(versions repo.ChartVersions) int64 {
+	strs := func(ss []string) int64 {
+		var n int64
+		for _, s := range ss {
+			n += int64(len(s)) + 16
+		}
+		return n
+	}
+	var n int64
+	for _, v := range versions {
+		if v == nil {
+			continue
+		}
+		n += repoIndexVersionOverhead + strs(v.URLs) + int64(len(v.Digest)+len(v.ChecksumDeprecated)+len(v.EngineDeprecated))
+		m := v.Metadata
+		if m == nil {
+			continue
+		}
+		n += int64(len(m.Name) + len(m.Home) + len(m.Version) + len(m.Description) + len(m.Icon) + len(m.APIVersion) +
+			len(m.Condition) + len(m.Tags) + len(m.AppVersion) + len(m.KubeVersion) + len(m.Type))
+		n += strs(m.Sources) + strs(m.Keywords)
+		for k, a := range m.Annotations {
+			n += int64(len(k)+len(a)) + 32
+		}
+		for _, mt := range m.Maintainers {
+			if mt != nil {
+				n += int64(len(mt.Name)+len(mt.Email)+len(mt.URL)) + 64
+			}
+		}
+		for _, d := range m.Dependencies {
+			if d != nil {
+				n += int64(len(d.Name)+len(d.Version)+len(d.Repository)+len(d.Condition)+len(d.Alias)) + strs(d.Tags) +
+					int64(len(d.ImportValues))*64 + 128
+			}
+		}
+	}
+	return n
+}
+
+// repoIndexKey identifies an index read: the repository, a digest of the credentials (an entry
+// read with one tenant's credentials must not serve another's, and the key must not hold them in
+// the clear) and the chart.
+func repoIndexKey(repoURL string, opts *common.HTTPOption, chart string) string {
+	h := sha256.New()
+	for _, part := range []string{strings.TrimRight(repoURL, "/"), chart, opts.Username, opts.Password, opts.BearerToken,
+		opts.CaFile, opts.CertFile, opts.KeyFile, strconv.FormatBool(opts.InsecureSkipTLS)} {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// chartVersions returns the entries of chart in the index of repoURL, from the cache or by
+// downloading the index. Concurrent callers for one key share a download, which runs on a context
+// of its own (detached from every caller and bounded by chartHTTPFetchTimeout), so one caller
+// giving up does not fail the others; each caller stops waiting when its own ctx ends.
+func (c *repoIndexCache) chartVersions(ctx context.Context, repoURL string, opts *common.HTTPOption, chart string) (repo.ChartVersions, error) {
+	key := repoIndexKey(repoURL, opts, chart)
+	if versions, ok := c.get(key); ok {
+		return versions, nil
+	}
+	flightParent := context.WithoutCancel(ctx)
+	flight := c.flight.DoChan(key, func() (interface{}, error) {
+		if versions, ok := c.get(key); ok {
+			return versions, nil
+		}
+		fctx, cancel := context.WithTimeout(flightParent, chartHTTPFetchTimeout)
+		defer cancel()
+		select {
+		case c.sem <- struct{}{}:
+		case <-fctx.Done():
+			return nil, fctx.Err()
+		}
+		versions, err := fetchChartVersions(fctx, repoURL, opts, chart)
+		<-c.sem
+		if err != nil {
+			return nil, err
+		}
+		c.put(key, versions)
+		return versions, nil
+	})
+	select {
+	case r := <-flight:
+		if r.Err != nil {
+			return nil, r.Err
+		}
+		return r.Val.(repo.ChartVersions), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *repoIndexCache) get(key string) (repo.ChartVersions, bool) {
+	e, ok := c.entries.Get(key)
+	if !ok {
+		return nil, false
+	}
+	if !c.now().Before(e.expires) {
+		c.entries.Delete(key)
+		return nil, false
+	}
+	return e.versions, true
+}
+
+func (c *repoIndexCache) put(key string, versions repo.ChartVersions) {
+	e := repoIndexEntry{versions: versions, expires: c.now().Add(repoIndexTTL)}
+	// One chart's entries large enough to crowd out most others are not cached: each lookup
+	// downloads the index again, within the fetch bounds.
+	if int64(len(key))+chartVersionsSize(versions) > repoIndexCacheMaxBytes/4 {
+		return
+	}
+	c.entries.Put(key, e, repoIndexTTL)
+}
+
+// fetchChartVersions downloads and parses the index of repoURL and returns chart's entries. The
+// parsed index is dropped on return.
+func fetchChartVersions(ctx context.Context, repoURL string, opts *common.HTTPOption, chart string) (repo.ChartVersions, error) {
+	indexURL := fmt.Sprintf("%s/index.yaml", repoURL)
+	indexBytes, err := common.HTTPGetWithLimits(ctx, indexURL, opts, chartHTTPGetLimits())
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to fetch repository index from %s", redactURL(indexURL))
+	}
+	var index repo.IndexFile
+	if err := yaml.Unmarshal(indexBytes, &index); err != nil {
+		return nil, errors.Wrap(err, "failed to parse repository index")
+	}
+	versions := index.Entries[chart]
+	// As IndexFile.SortEntries does, for this chart only: newest first, which Get relies on.
+	sort.Sort(sort.Reverse(versions))
+	return versions, nil
 }

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/spf13/pflag"
+	"k8s.io/klog/v2"
 
 	wfTypes "github.com/kubevela/workflow/pkg/types"
 	"github.com/kubevela/workflow/pkg/utils/httpguard"
@@ -35,6 +36,11 @@ type WorkflowConfig struct {
 	MaxHTTPResponseBytes       int64
 }
 
+// DefaultMaxHTTPTimeout is --max-workflow-http-timeout's default, and what a non-positive value
+// falls back to: zero would leave the requests it bounds (vela/http, ref-objects URLs) with no
+// deadline at all.
+const DefaultMaxHTTPTimeout = 60 * time.Second
+
 // VelaCoreHTTPDenyConfigTemplate is the vela-core chart ConfigTemplate name and
 // discovery label (config.oam.dev/type). Distinct from workflow's
 // httpguard.WorkflowHTTPDenyConfigTemplate so dual install owns separate templates.
@@ -47,7 +53,7 @@ func NewWorkflowConfig() *WorkflowConfig {
 		MaxFailedBackoffTime:       300,
 		MaxStepErrorRetryTimes:     10,
 		HTTPDenyConfigTemplateName: VelaCoreHTTPDenyConfigTemplate,
-		MaxHTTPTimeout:             httpguard.MaxRequestTimeout,
+		MaxHTTPTimeout:             DefaultMaxHTTPTimeout,
 		MaxHTTPResponseBytes:       httpguard.MaxResponseBytes,
 	}
 }
@@ -92,6 +98,10 @@ func (c *WorkflowConfig) SyncToWorkflowGlobals() {
 	wfTypes.MaxWorkflowWaitBackoffTime = c.MaxWaitBackoffTime
 	wfTypes.MaxWorkflowFailedBackoffTime = c.MaxFailedBackoffTime
 	wfTypes.MaxWorkflowStepErrorRetryTimes = c.MaxStepErrorRetryTimes
+	if c.MaxHTTPTimeout <= 0 {
+		klog.Warningf("max-workflow-http-timeout %s is invalid (must be > 0); using default %s", c.MaxHTTPTimeout, DefaultMaxHTTPTimeout)
+		c.MaxHTTPTimeout = DefaultMaxHTTPTimeout
+	}
 	httpguard.MaxRequestTimeout = c.MaxHTTPTimeout
 	httpguard.MaxResponseBytes = c.MaxHTTPResponseBytes
 }
