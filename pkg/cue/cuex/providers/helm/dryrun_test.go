@@ -100,6 +100,21 @@ data:
 			Expect(manifest).To(ContainSubstring("app.oam.dev/name"))
 		})
 
+		It("should apply the kustomize post-render, then the ownership labels", func() {
+			velaCtx := &ContextParams{AppName: "my-app", AppNamespace: "my-ns", Name: "my-comp"}
+			options := &RenderOptionsParams{PostRender: &PostRenderParams{Kustomize: &KustomizeParams{
+				Patches: []interface{}{map[string]interface{}{
+					"target": map[string]interface{}{"kind": "ConfigMap", "name": "my-rel-config"},
+					"patch":  "- op: replace\n  path: /data/key\n  value: patched\n",
+				}},
+			}}}
+			manifest, _, err := p.dryRunRender(context.Background(), ch, "my-rel", "test-ns",
+				map[string]interface{}{}, options, velaCtx)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(manifest).To(ContainSubstring("key: patched"))
+			Expect(manifest).To(ContainSubstring("app.oam.dev/name: my-app"))
+		})
+
 		It("should apply skipHooks option", func() {
 			skipHooks := true
 			manifest, _, err := p.dryRunRender(context.Background(), ch, "my-rel", "test-ns",

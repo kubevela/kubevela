@@ -1,0 +1,32 @@
+# helmchart + postRender.kustomize example: pin the image by digest
+#
+# Pins the podinfo container to an immutable image digest, so a re-pushed tag
+# can never change what runs. `digest` replaces the tag; set it without
+# `newTag`.
+#
+# Apply with:
+#   kubectl apply -f image-digest-pin.yaml
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: podinfo-digest
+spec:
+  components:
+    - name: podinfo
+      type: helmchart
+      properties:
+        chart:
+          source: podinfo
+          repoURL: https://stefanprodan.github.io/podinfo
+          version: "6.11.1"
+        release:
+          name: podinfo
+          namespace: demo
+        options:
+          createNamespace: true
+          postRender:
+            kustomize:
+              images:
+                - name: ghcr.io/stefanprodan/podinfo
+                  # podinfo 6.11.1 (multi-arch index)
+                  digest: sha256:8fa56908408de98f24aed2a162b1bb42c0b98df7abfcc5a76a14a8be510457c5

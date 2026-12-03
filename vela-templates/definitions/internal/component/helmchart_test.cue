@@ -169,6 +169,24 @@ _chart: {
 	}}]
 }
 
+// The provider runs the kustomize post-render, so the definition only passes it through.
+"a kustomize post-render passes through to the provider": test.#ComponentRender & _chart & {
+	parameter: options: postRender: kustomize: {
+		patches: [{target: {kind: "StatefulSet", name: "redis"}, patch: "- op: add\n  path: /metadata/labels/team\n  value: platform\n"}]
+		patchesStrategicMerge: [{apiVersion: "v1", kind: "Service", metadata: {name: "redis", labels: team: "platform"}}]
+		patchesJson6902: [{target: {version: "v1", kind: "Service", name: "redis"}, patch: "- op: add\n  path: /metadata/labels/tier\n  value: cache\n"}]
+		images: [{name: "redis", newTag: "7.2"}]
+		replicas: [{name: "redis", count: 3}]
+	}
+	expect: calls: "vela/helm": "#Render": [{$params: options: postRender: kustomize: {
+		patches: [{target: {kind: "StatefulSet", name: "redis"}, patch: "- op: add\n  path: /metadata/labels/team\n  value: platform\n"}]
+		patchesStrategicMerge: [{apiVersion: "v1", kind: "Service", metadata: {name: "redis", labels: team: "platform"}}]
+		patchesJson6902: [{target: {version: "v1", kind: "Service", name: "redis"}, patch: "- op: add\n  path: /metadata/labels/tier\n  value: cache\n"}]
+		images: [{name: "redis", newTag: "7.2"}]
+		replicas: [{name: "redis", count: 3}]
+	}}]
+}
+
 // Credentials and values sources are read from the Application's namespace, wherever the release
 // is installed.
 "chart credentials, a release namespace and values sources pass through": test.#ComponentRender & _chart & {
@@ -191,4 +209,36 @@ _chart: {
 			]
 		}}]
 	}
+}
+
+// Post-rendering is handed to the provider as configuration, not applied here:
+// the renderer runs inside vela/helm, after Helm has produced the manifests.
+// What this definition owes is passing the template through unchanged.
+"a post-render CUE template passes through to the provider": test.#ComponentRender & _chart & {
+	parameter: options: postRender: cue: template: """
+		patch: {
+			if context.resource.kind == "StatefulSet" {
+				spec: template: spec: {
+					// +patchKey=name
+					containers: [{name: "redis", env: [{name: "DEPLOY_ENV", value: "prod"}]}]
+				}
+			}
+		}
+		"""
+	expect: calls: "vela/helm": "#Render": [{$params: options: postRender: cue: template: """
+		patch: {
+			if context.resource.kind == "StatefulSet" {
+				spec: template: spec: {
+					// +patchKey=name
+					containers: [{name: "redis", env: [{name: "DEPLOY_ENV", value: "prod"}]}]
+				}
+			}
+		}
+		"""}]
+}
+
+// Absent is absent: a chart with no postRender must not grow an empty block in
+// the provider call, since that is what tells the provider nothing is configured.
+"no post-render configuration reaches the provider when none is set": test.#ComponentRender & _chart & {
+	expect: calls: "vela/helm": "#Render": [{$params: options: postRender?: _|_}]
 }

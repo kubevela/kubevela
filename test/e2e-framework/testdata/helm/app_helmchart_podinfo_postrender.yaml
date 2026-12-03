@@ -1,0 +1,60 @@
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: podinfo-helm-test
+spec:
+  components:
+    - name: podinfo
+      type: helmchart
+      properties:
+        chart:
+          source: podinfo
+          repoURL: https://stefanprodan.github.io/podinfo
+          version: "6.11.1"
+        release:
+          name: podinfo
+          namespace: placeholder_ns
+        values:
+          replicaCount: 1
+        options:
+          createNamespace: true
+          skipTests: true
+          postRender:
+            kustomize:
+              patches:
+                - target:
+                    kind: Deployment
+                    name: podinfo
+                  patch: |
+                    - op: add
+                      path: /spec/template/spec/tolerations
+                      value:
+                        - key: dedicated
+                          operator: Equal
+                          value: infra
+                          effect: NoSchedule
+              patchesStrategicMerge:
+                - apiVersion: apps/v1
+                  kind: Deployment
+                  metadata:
+                    name: podinfo
+                    namespace: placeholder_ns
+                    labels:
+                      team: platform
+                      # KubeVela must still win over a patch that sets an ownership label.
+                      app.oam.dev/name: hijack
+              patchesJson6902:
+                - target:
+                    version: v1
+                    kind: Service
+                    name: podinfo
+                  patch: |
+                    - op: add
+                      path: /metadata/labels/patched-by
+                      value: json6902
+              images:
+                - name: ghcr.io/stefanprodan/podinfo
+                  newTag: "6.11.0"
+              replicas:
+                - name: podinfo
+                  count: 2
