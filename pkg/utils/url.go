@@ -96,21 +96,37 @@ func RedactURLUserinfo(s string) string {
 	return urlUserinfo.ReplaceAllString(s, "${1}")
 }
 
+// urlScheme matches a URL's scheme and its "://" at the start of a string.
+var urlScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://`)
+
+// URLScheme returns the scheme of raw with its "://", or "" when raw starts
+// with none, as an OCI reference written bare does. A "://" later in raw,
+// such as in a password, is not a scheme.
+func URLScheme(raw string) string {
+	return urlScheme.FindString(raw)
+}
+
 // RedactRegistryURL removes the userinfo from one registry URL, including an
 // OCI reference written with no scheme, such as user:pass@host/repo. The
 // userinfo runs to the last "@" that does not start a digest, since a
 // password written unescaped can hold "/", "?" or "#".
 func RedactRegistryURL(raw string) string {
-	scheme, rest, ok := strings.Cut(raw, "://")
-	if !ok {
-		scheme, rest = "", raw
-	} else {
-		scheme += "://"
-	}
-	for i := len(rest) - 1; i >= 0; i-- {
-		if rest[i] == '@' && !strings.HasPrefix(rest[i+1:], "sha256:") && !strings.HasPrefix(rest[i+1:], "sha512:") {
-			return scheme + rest[i+1:]
-		}
+	scheme := URLScheme(raw)
+	rest := raw[len(scheme):]
+	if _, host, ok := CutRegistryUserinfo(rest); ok {
+		return scheme + host
 	}
 	return raw
+}
+
+// CutRegistryUserinfo splits a registry URL with its scheme removed at the
+// last "@" that does not start a digest, returning the userinfo before it and
+// the rest after it; ok is false when there is no such "@".
+func CutRegistryUserinfo(rest string) (userinfo, host string, ok bool) {
+	for i := len(rest) - 1; i >= 0; i-- {
+		if rest[i] == '@' && !strings.HasPrefix(rest[i+1:], "sha256:") && !strings.HasPrefix(rest[i+1:], "sha512:") {
+			return rest[:i], rest[i+1:], true
+		}
+	}
+	return "", rest, false
 }

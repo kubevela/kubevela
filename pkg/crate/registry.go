@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/pkg/registry/component"
+	"github.com/oam-dev/kubevela/pkg/utils"
 )
 
 const (
@@ -129,29 +130,26 @@ func registryURLCarriesUserinfo(reg component.Registry) bool {
 }
 
 // URLCarriesUserinfo reports whether a registry URL holds a username or
-// password. A URL with no scheme is an OCI reference, read as oci://, and
-// counts only with a password: git@host:path is SSH syntax, naming no
-// secret. An unescaped "/", "?" or "#" in a password stops the URL parsing,
-// so a URL that does not parse counts by its "@".
+// password. A URL with no scheme is an OCI reference, whose userinfo runs to
+// the last "@" that does not start a digest; it counts only with a password,
+// since git@host:path is SSH syntax, naming no secret. A URL with a scheme
+// counts by its userinfo, or, when an unescaped "/", "?" or "#" in a password
+// stops the parsing, by its "@".
 func URLCarriesUserinfo(raw string) bool {
 	if raw == "" {
 		return false
 	}
-	bare := !strings.Contains(raw, "://")
-	if bare {
-		raw = "oci://" + raw
+	scheme := utils.URLScheme(raw)
+	if scheme == "" {
+		userinfo, _, ok := utils.CutRegistryUserinfo(raw)
+		return ok && strings.Contains(userinfo, ":")
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		_, rest, _ := strings.Cut(raw, "://")
-		at := strings.LastIndex(rest, "@")
-		return at >= 0 && (!bare || strings.Contains(rest[:at], ":"))
+		_, _, ok := utils.CutRegistryUserinfo(raw[len(scheme):])
+		return ok
 	}
-	if u.User == nil {
-		return false
-	}
-	_, hasPassword := u.User.Password()
-	return !bare || hasPassword
+	return u.User != nil
 }
 
 // FindRegistry selects a registry by ResolveRegistry's name rules, without

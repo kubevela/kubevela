@@ -173,6 +173,7 @@ func TestRedactRegistryURL(t *testing.T) {
 		"oci.example.com/crates/kit@sha256:abc":            "oci.example.com/crates/kit@sha256:abc",
 		"oci://kituser:s3cret/pass@oci.example.com/crates": "oci://oci.example.com/crates",
 		"kituser:s3cret/pass@oci.example.com/crates":       "oci.example.com/crates",
+		"kituser:pa://ss@oci.example.com/crates":           "oci.example.com/crates",
 		"oci://oci.example.com/crates/kit@sha256:abc":      "oci://oci.example.com/crates/kit@sha256:abc",
 		"": "",
 	} {

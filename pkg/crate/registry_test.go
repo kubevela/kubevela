@@ -285,6 +285,7 @@ func TestURLCarriesUserinfo(t *testing.T) {
 		"oci://kituser:s3cret/pass@ghcr.io/org/crates": true,
 		"https://gituser:tok3n@github.com:x/org/team":  true,
 		"https://tok3n@charts.example.com":             true,
+		"kituser:pa://ss@ghcr.io/org/crates":           true,
 		"git@github.com:org/catalog.git":               false,
 		"ghcr.io/org/crates":                           false,
 		"ghcr.io/org/crates/kit@sha256:abc":            false,
