@@ -50,10 +50,13 @@ import (
 type AppHandler struct {
 	client.Client
 
-	app            *v1beta1.Application
-	currentAppRev  *v1beta1.ApplicationRevision
-	latestAppRev   *v1beta1.ApplicationRevision
-	resourceKeeper resourcekeeper.ResourceKeeper
+	app           *v1beta1.Application
+	currentAppRev *v1beta1.ApplicationRevision
+	// listedRevisionNames are the app's revisions currentAppRevIsNew listed,
+	// reused to name a new revision; nil when it did not list them.
+	listedRevisionNames []string
+	latestAppRev        *v1beta1.ApplicationRevision
+	resourceKeeper      resourcekeeper.ResourceKeeper
 
 	isNewRevision  bool
 	currentRevHash string
