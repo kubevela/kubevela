@@ -64,6 +64,15 @@ func calculateHealthStatus(services []common.ApplicationComponentStatus) HealthS
 	return status
 }
 
+// deleteApplicationMetrics removes the per-application status series of a deleted Application.
+// Their labels are the Application's name and namespace, which its author chooses, so series
+// left behind by deleted Applications would grow the registry and /metrics without bound.
+func deleteApplicationMetrics(name, namespace string) {
+	metrics.ApplicationHealthStatus.DeleteLabelValues(name, namespace)
+	metrics.ApplicationPhase.DeleteLabelValues(name, namespace)
+	metrics.WorkflowPhase.DeleteLabelValues(name, namespace)
+}
+
 // updateHealthMetric updates the application health status metric
 func updateHealthMetric(app *v1beta1.Application, healthy bool) {
 	healthValue := float64(1)

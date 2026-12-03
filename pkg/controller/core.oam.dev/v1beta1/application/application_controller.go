@@ -124,8 +124,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}, app); err != nil {
 		if !kerrors.IsNotFound(err) {
 			logCtx.Error(err, "get application")
-		} else if r.ownWrites != nil {
-			r.ownWrites.Delete(req.NamespacedName)
+		} else {
+			deleteApplicationMetrics(req.Name, req.Namespace)
+			if r.ownWrites != nil {
+				r.ownWrites.Delete(req.NamespacedName)
+			}
 		}
 		return r.result(client.IgnoreNotFound(err)).ret()
 	}
@@ -133,6 +136,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		if !kerrors.IsNotFound(err) {
 			logCtx.Error(err, "get application")
+		} else {
+			deleteApplicationMetrics(req.Name, req.Namespace)
 		}
 		return r.result(client.IgnoreNotFound(err)).ret()
 	}
@@ -145,6 +150,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	if !r.matchControllerRequirement(app) {
 		logCtx.Info("skip app: not match the controller requirement of app")
+		// Another controller owns it now; the series this one exported for it would otherwise
+		// stay until this controller restarts.
+		deleteApplicationMetrics(app.Name, app.Namespace)
 		return ctrl.Result{}, nil
 	}
 
@@ -465,7 +473,13 @@ func (r *Reconciler) handleFinalizers(ctx monitorContext.Context, app *v1beta1.A
 				}
 				meta.RemoveFinalizer(app, oam.FinalizerResourceTracker)
 				meta.RemoveFinalizer(app, oam.FinalizerOrphanResource)
-				return r.result(errors.Wrap(r.Client.Update(ctx, app), errUpdateApplicationFinalizer)).end(true)
+				if err := r.Client.Update(ctx, app); err != nil {
+					return r.result(errors.Wrap(err, errUpdateApplicationFinalizer)).end(true)
+				}
+				// The Deleting status written above set the series again; with the finalizer
+				// gone this reconcile is the Application's last.
+				deleteApplicationMetrics(app.Name, app.Namespace)
+				return r.result(nil).end(true)
 			}
 			if wfContext.EnableInMemoryContext {
 				wfContext.MemStore.DeleteInMemoryContext(app.Name)
@@ -474,7 +488,9 @@ func (r *Reconciler) handleFinalizers(ctx monitorContext.Context, app *v1beta1.A
 		}
 		// Terminating without the controller's finalizer: its cleanup is done, or its author
 		// removed the finalizer. Either way nothing is rendered or run for it again, and there is
-		// nothing to come back for: a change to its finalizers queues it again.
+		// nothing to come back for: a change to its finalizers queues it again. Its status series
+		// are removed here, as nothing will set them again.
+		deleteApplicationMetrics(app.Name, app.Namespace)
 		return true, ctrl.Result{}, nil
 	}
 	return r.result(nil).end(false)
