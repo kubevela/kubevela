@@ -41,13 +41,15 @@ func keepDefReplacing(t *testing.T, name string, olds ...string) map[string]inte
 	return d
 }
 
-// What a definition the crate installs replaces is not kept while in use: it
-// is collected, and its Applications resolve to the replacing definition.
-func TestKeepInstalledCollectsWhatTheCrateReplaces(t *testing.T) {
+// What a definition the crate installs replaces is kept, deprecated, while
+// an Application uses it, as an addon keeps a definition it replaces: one
+// pinned to it is never redirected. Once unused it is collected, and its
+// Applications resolve to the replacing definition.
+func TestKeepInstalledKeepsWhatTheCrateReplacesWhileUsed(t *testing.T) {
 	decided := &Crate{Name: "kit", Version: "2.0.0", Lines: map[string]Line{
 		"v1": {APIVersion: "v1", Enabled: false, Definitions: []map[string]interface{}{keepDef("a")}},
 		"v2": {APIVersion: "v2", Enabled: true, Definitions: []map[string]interface{}{
-			keepDefReplacing(t, "a", "kit/v1/a", "kit/v0/a", "kit/v2/gone"),
+			keepDefReplacing(t, "a", "kit/v1/a", "kit/v0/a", "kit/v2/gone", "kit/v3/a"),
 		}},
 	}}
 	installed := []Installed{
@@ -55,12 +57,18 @@ func TestKeepInstalledCollectsWhatTheCrateReplaces(t *testing.T) {
 		{Line: "v0", Member: "a", Used: true, Object: installedDef("kit", "v0", "a", nil)},
 		{Line: "v2", Member: "gone", Used: true, Object: installedDef("kit", "v2", "gone", nil)},
 		{Line: "v0", Member: "b", Used: true, Object: installedDef("kit", "v0", "b", nil)},
+		{Line: "v3", Member: "a", Object: installedDef("kit", "v3", "a", nil)},
 	}
 	kept := KeepInstalled(decided, installed, "kit@2.0.0")
-	require.Contains(t, kept.Lines, "v1")
-	assert.False(t, kept.Lines["v1"].Enabled, "a turned-off line whose every used definition is replaced stays off")
-	assert.Equal(t, []string{"a"}, members(kept.Lines["v2"]), "a dropped member that is replaced is not kept")
-	assert.Equal(t, []string{"b"}, members(kept.Lines["v0"]), "a dropped line keeps only what is not replaced")
+	assert.True(t, kept.Lines["v1"].Enabled, "a turned-off line whose replaced definition is used installs again")
+	assert.Equal(t, []string{"a"}, members(kept.Lines["v1"]))
+	assert.Equal(t, []string{"a", "gone"}, members(kept.Lines["v2"]), "a dropped member that is replaced is kept while used")
+	assert.Equal(t, []string{"a", "b"}, members(kept.Lines["v0"]), "a dropped line keeps what is used, replaced or not")
+	assert.NotContains(t, kept.Lines, "v3", "a replaced definition no Application uses is collected")
+
+	installed[0].Used = false
+	kept = KeepInstalled(decided, installed, "kit@2.0.0")
+	assert.False(t, kept.Lines["v1"].Enabled, "unused, the turned-off line stays off")
 }
 
 // A replacement of another kind does not stand in for it.
