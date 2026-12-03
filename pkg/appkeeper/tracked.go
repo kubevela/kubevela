@@ -154,3 +154,30 @@ func (a *applicationTracked) LoadTrackers(ctx context.Context, cli client.Client
 	root, current, history, cr, err := ListApplicationResourceTrackers(ctx, cli, a.app)
 	return resourcetracker.Trackers{Root: root, Current: current, History: history, ComponentRevision: cr}, err
 }
+
+// withCurrentTracker is an Application whose current tracker is known, for NewWithCurrent.
+type withCurrentTracker struct {
+	*applicationTracked
+	current *v1beta1.ResourceTracker
+}
+
+// LoadTrackers lists the trackers and puts the known current one in place of its listed copy.
+func (w *withCurrentTracker) LoadTrackers(ctx context.Context, cli client.Client) (resourcetracker.Trackers, error) {
+	trackers, err := w.applicationTracked.LoadTrackers(ctx, cli)
+	if err != nil {
+		return trackers, err
+	}
+	// Another tracker reading as current means the app moved on meanwhile. Making either one
+	// history would have GC delete what it records, so leave the decision to a later reconcile.
+	if trackers.Current != nil && trackers.Current.Name != w.current.Name {
+		return resourcetracker.Trackers{}, errors.Errorf("resourcetracker %s is current, not %s", trackers.Current.Name, w.current.Name)
+	}
+	var history []*v1beta1.ResourceTracker
+	for _, rt := range trackers.History {
+		if rt.Name != w.current.Name {
+			history = append(history, rt)
+		}
+	}
+	trackers.Current, trackers.History = w.current.DeepCopy(), resourcetracker.SortResourceTrackersByVersion(history, false)
+	return trackers, nil
+}
