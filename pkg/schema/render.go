@@ -683,6 +683,7 @@ func (h UIHints) applyTo(p *uischema.UIParameter) {
 		RequiresAddon:       h.RequiresAddon,
 		OptionsRequireAddon: h.OptionsRequireAddon,
 		Generate:            h.Generate,
+		Docs:                h.Docs,
 		Expression:          h.Expression,
 	}
 	if !reflect.ValueOf(style).IsZero() {

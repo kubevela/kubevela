@@ -583,3 +583,17 @@ func TestGenerateGenerateHint(t *testing.T) {
 	ext := ps.OpenAPI.Properties["signingKey"].Value.Extensions[ExtensionUI]
 	assert.Equal(t, UIHints{Generate: "hex32"}, ext)
 }
+
+func TestGenerateDocsHint(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +ui:docs=https://docs.kargo.io/operator-guide/basics
+	// +ui:label=Admin Account
+	adminAccount: *true | bool
+	// +ui:docs=javascript:alert(1)
+	unsafe?: string
+}`)
+	assert.Equal(t, &uischema.Style{Docs: "https://docs.kargo.io/operator-guide/basics"}, uiParam(t, ps.UI, "adminAccount").Style)
+	assert.Nil(t, uiParam(t, ps.UI, "unsafe").Style, "only an http or https link is kept")
+	ext := ps.OpenAPI.Properties["adminAccount"].Value.Extensions[ExtensionUI]
+	assert.Equal(t, UIHints{Label: "Admin Account", Docs: "https://docs.kargo.io/operator-guide/basics"}, ext)
+}
