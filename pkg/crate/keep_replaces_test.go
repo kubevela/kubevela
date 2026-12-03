@@ -68,6 +68,7 @@ func TestKeepInstalledKeepsWhatTheCrateReplacesWhileUsed(t *testing.T) {
 
 	installed[0].Used = false
 	kept = KeepInstalled(decided, installed, "kit@2.0.0")
+	require.Contains(t, kept.Lines, "v1")
 	assert.False(t, kept.Lines["v1"].Enabled, "unused, the turned-off line stays off")
 }
 
