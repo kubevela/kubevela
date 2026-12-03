@@ -97,6 +97,12 @@ type UIHints struct {
 // generators are the values VelaUX's Generate button can make.
 var generators = map[string]bool{"password": true, "hex32": true, "bcrypt": true}
 
+// isDocsLink says whether value is an http or https URL naming a host.
+func isDocsLink(value string) bool {
+	u, err := url.Parse(value)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
+}
+
 func (h UIHints) empty() bool {
 	return h.Type == "" && h.Format == "" && h.RowKey == "" && h.ItemLabel == "" && h.Label == "" &&
 		h.Placeholder == "" && h.Error == "" && h.Section == "" && h.OptionsFrom == "" && h.RequiresAddon == "" &&
@@ -198,7 +204,7 @@ func (h *UIHints) set(hint string) {
 	case "oneOf":
 		h.OneOf = value == "" || value == "true"
 	case "docs":
-		if u, err := url.Parse(value); err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
+		if isDocsLink(value) {
 			h.Docs = value
 		}
 	case "generate":
