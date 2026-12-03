@@ -19,6 +19,8 @@ package helm
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -26,9 +28,11 @@ import (
 )
 
 var _ = Describe("CUE post-render budget", func() {
-	// slowTemplate takes about 3s, far longer than the shortened limit below, and then finishes.
+	// slowTemplate takes about 3s for each resource, far longer than the shortened
+	// limit below, and then finishes. It reads context.resource, so CUE does the work
+	// for each resource rather than once when the template is built.
 	const slowTemplate = `import "list"
-_n: len([for i in list.Range(0, 50000, 1) if i > 0 {i}])
+_n: len([for i in list.Range(0, 50000+len(context.resource.metadata.name), 1) if i > 0 {i}])
 patch: metadata: labels: n: "\(_n)"`
 	const fastTemplate = `patch: metadata: labels: fast: "yes"`
 
@@ -49,7 +53,7 @@ patch: metadata: labels: n: "\(_n)"`
 	It("stops waiting for a template that runs past the limit", func() {
 		start := time.Now()
 		_, err := render(slowTemplate)
-		Expect(err).To(MatchError(ContainSubstring("did not finish within 100ms")))
+		Expect(err).To(MatchError(ContainSubstring("did not finish within 100ms for Deployment web")))
 		Expect(time.Since(start)).To(BeNumerically("<", time.Second))
 	})
 
@@ -70,10 +74,50 @@ patch: metadata: labels: n: "\(_n)"`
 
 	It("reports a template that panics instead of crashing", func() {
 		r := &cuePostRenderer{ctx: context.Background(), params: &CUEParams{Template: fastTemplate}}
-		_, err := r.evaluateWithin(context.Background(), bytes.NewBufferString(edgeDeployment), func(context.Context, *bytes.Buffer) (*bytes.Buffer, error) {
+		_, err := bounded(r, "a resource", func() (*bytes.Buffer, error) {
 			panic("boom")
 		})
 		Expect(err).To(MatchError(ContainSubstring("cue post-renderer: evaluation panicked: boom")))
+	})
+
+	It("gives each resource its own limit, so a large chart is not cut short", func() {
+		tmpl := `import "list"
+_n: len([for i in list.Range(0, 20000+len(context.resource.metadata.name), 1) if i > 0 {i}])
+patch: metadata: labels: n: "\(_n)"`
+		run := func(manifests *bytes.Buffer) (string, error) {
+			out, err := (&cuePostRenderer{ctx: context.Background(), params: &CUEParams{Template: tmpl}}).Run(manifests)
+			if err != nil {
+				return "", err
+			}
+			return out.String(), nil
+		}
+
+		By("Timing one resource, so the limit fits this machine")
+		cueEvalTimeout = time.Minute
+		start := time.Now()
+		_, err := run(bytes.NewBufferString(edgeDeployment))
+		Expect(err).NotTo(HaveOccurred())
+		one := time.Since(start)
+
+		By("Each resource takes a third of the limit, and six of them take twice as long as it")
+		cueEvalTimeout = 3 * one
+		var manifests bytes.Buffer
+		for i := 0; i < 6; i++ {
+			manifests.WriteString("---\n" + strings.Replace(edgeDeployment, "name: web", fmt.Sprintf("name: web-%d", i), 1))
+		}
+		start = time.Now()
+		out, err := run(&manifests)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.Count(out, `"n": "20004"`)).To(Equal(6))
+		Expect(time.Since(start)).To(BeNumerically(">", cueEvalTimeout), "the release took longer than one limit")
+	})
+
+	It("bounds work the template does when it is built", func() {
+		// Nothing here reads context, so CUE does the work once, when it builds the template.
+		_, err := render(`import "list"
+_n: len([for i in list.Range(0, 50000, 1) if i > 0 {i}])
+patch: metadata: labels: n: "\(_n)"`)
+		Expect(err).To(MatchError(ContainSubstring("did not finish within 100ms for the template")))
 	})
 
 	It("still runs a normal template", func() {

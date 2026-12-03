@@ -236,7 +236,12 @@ type InvalidEntriesError struct {
 	errs  []error
 }
 
-func (e *InvalidEntriesError) Error() string { return errors.Join(e.errs...).Error() }
+func (e *InvalidEntriesError) Error() string {
+	if len(e.errs) == 0 {
+		return fmt.Sprintf("helm registries %v in %s cannot be read", e.Names, configMapKey())
+	}
+	return errors.Join(e.errs...).Error()
+}
 
 // Has reports whether the registry called name is one that could not be read.
 func (e *InvalidEntriesError) Has(name string) bool {

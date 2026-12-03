@@ -179,6 +179,11 @@ var _ = Describe("the store", func() {
 		Expect(err).To(MatchError(ContainSubstring(`helm registry "broken"`)))
 	})
 
+	It("formats an unreadable-entries error that carries no causes", func() {
+		Expect((&InvalidEntriesError{Names: []string{"x"}}).Error()).To(ContainSubstring("[x]"))
+		Expect((&InvalidEntriesError{}).Error()).NotTo(BeEmpty())
+	})
+
 	It("still returns the valid registries next to an entry that is not valid JSON", func() {
 		good, err := json.Marshal(Registry{URL: "oci://zot.local:5000/charts", Secret: SecretPrefix + "zot", Namespaces: []string{AllNamespaces}})
 		Expect(err).NotTo(HaveOccurred())

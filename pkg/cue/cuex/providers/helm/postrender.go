@@ -365,56 +365,61 @@ func (r *cuePostRenderer) Run(renderedManifests *bytes.Buffer) (*bytes.Buffer, e
 	if r.params == nil || strings.TrimSpace(r.params.Template) == "" || renderedManifests.Len() == 0 {
 		return renderedManifests, nil
 	}
-	ctx, cancel := context.WithTimeout(r.ctx, cueEvalTimeout)
-	defer cancel()
-	return r.evaluateWithin(ctx, renderedManifests, func(ctx context.Context, manifests *bytes.Buffer) (*bytes.Buffer, error) {
-		bounded := *r
-		bounded.ctx = ctx
-		return bounded.evaluate(manifests)
-	})
+	return r.evaluate(renderedManifests)
 }
 
-// cueEvalTimeout bounds one post-render of a release, all of its resources included.
-// The template comes from whoever writes the Application and runs in the controller
-// and in admission, so a template that never finishes must not hold either.
+// cueEvalTimeout bounds each step of a post-render: compiling the template, and
+// applying it to each resource. Bounding each step rather than the whole release
+// keeps a large chart with a valid template from running out of time. The template
+// comes from whoever writes the Application and runs in the controller and in
+// admission, so a template that never finishes must not hold either.
 var cueEvalTimeout = 5 * time.Second
 
-// cueEvalSlots bounds how many post-renders evaluate at once. CUE cannot be stopped
-// partway through an evaluation, so one past its deadline runs on until it finishes,
-// at most to the end of the resource it is on. The slot it holds until then keeps a
-// template that never finishes from starting another evaluation on every retry.
+// cueEvalSlots bounds how many steps evaluate at once. CUE cannot be stopped partway
+// through an evaluation, so one past its deadline runs on until it finishes. The slot
+// it holds until then keeps a template that never finishes from starting another
+// evaluation on every retry.
 var cueEvalSlots = make(chan struct{}, 4)
 
-type cueEvalResult struct {
-	out *bytes.Buffer
+type cueEvalResult[T any] struct {
+	out T
 	err error
 }
 
-// evaluateWithin runs eval in a slot, and gives up on it when ctx ends.
-func (r *cuePostRenderer) evaluateWithin(ctx context.Context, manifests *bytes.Buffer, eval func(context.Context, *bytes.Buffer) (*bytes.Buffer, error)) (*bytes.Buffer, error) {
+// evaluateWithin runs eval in a slot, and gives up on it when ctx ends. what names
+// the step in the error.
+func evaluateWithin[T any](r *cuePostRenderer, ctx context.Context, what string, eval func() (T, error)) (T, error) {
+	var zero T
 	slots := cueEvalSlots
 	select {
 	case slots <- struct{}{}:
 	case <-ctx.Done():
-		return nil, r.stopped(fmt.Sprintf("no CUE post-render slot was free within %s, other templates are still running", cueEvalTimeout))
+		return zero, r.stopped(fmt.Sprintf("no CUE post-render slot was free within %s for %s, other templates are still running", cueEvalTimeout, what))
 	}
-	done := make(chan cueEvalResult, 1)
+	done := make(chan cueEvalResult[T], 1)
 	go func() {
 		defer func() {
 			if p := recover(); p != nil {
-				done <- cueEvalResult{err: errors.Errorf("cue post-renderer: evaluation panicked: %v", p)}
+				done <- cueEvalResult[T]{err: errors.Errorf("cue post-renderer: evaluation panicked: %v", p)}
 			}
 			<-slots
 		}()
-		out, err := eval(ctx, manifests)
-		done <- cueEvalResult{out: out, err: err}
+		out, err := eval()
+		done <- cueEvalResult[T]{out: out, err: err}
 	}()
 	select {
 	case res := <-done:
 		return res.out, res.err
 	case <-ctx.Done():
-		return nil, r.stopped(fmt.Sprintf("the template did not finish within %s", cueEvalTimeout))
+		return zero, r.stopped(fmt.Sprintf("the template did not finish within %s for %s", cueEvalTimeout, what))
 	}
+}
+
+// bounded runs one step of the post-render within cueEvalTimeout.
+func bounded[T any](r *cuePostRenderer, what string, eval func() (T, error)) (T, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, cueEvalTimeout)
+	defer cancel()
+	return evaluateWithin(r, ctx, what, eval)
 }
 
 // stopped is the error for an evaluation given up on: cancelled when the render
@@ -428,7 +433,6 @@ func (r *cuePostRenderer) stopped(reason string) error {
 
 // evaluate applies the template to every resource in renderedManifests.
 func (r *cuePostRenderer) evaluate(renderedManifests *bytes.Buffer) (*bytes.Buffer, error) {
-
 	// Checked before compiling, not just per resource below: compilation is the
 	// most expensive single step here, and a webhook request that has already
 	// been cancelled should not pay for it.
@@ -458,8 +462,18 @@ func (r *cuePostRenderer) evaluate(renderedManifests *bytes.Buffer) (*bytes.Buff
 	if err != nil {
 		return nil, errors.Wrap(err, "cue post-renderer: invalid template")
 	}
-	cctx := cuecontext.New()
-	tmpl := cctx.BuildFile(f)
+	type compiled struct {
+		cctx *cue.Context
+		tmpl cue.Value
+	}
+	c, err := bounded(r, "the template", func() (compiled, error) {
+		cctx := cuecontext.New()
+		return compiled{cctx: cctx, tmpl: cctx.BuildFile(f)}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	cctx, tmpl := c.cctx, c.tmpl
 
 	out := &bytes.Buffer{}
 	decoder := kyaml.NewYAMLOrJSONDecoder(bytes.NewReader(renderedManifests.Bytes()), 4096)
@@ -476,7 +490,11 @@ func (r *cuePostRenderer) evaluate(renderedManifests *bytes.Buffer) (*bytes.Buff
 			continue
 		}
 
-		patched, err := r.patchResource(cctx, tmpl, obj.Object)
+		// A step given up on leaves its goroutine using cctx, so the loop stops at
+		// the first error and never touches cctx again.
+		patched, err := bounded(r, obj.GetKind()+" "+obj.GetName(), func() (map[string]interface{}, error) {
+			return r.patchResource(cctx, tmpl, obj.Object)
+		})
 		if err != nil {
 			return nil, err
 		}

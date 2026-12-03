@@ -30,6 +30,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -80,8 +81,15 @@ func chartAuthSecret(ctx context.Context, k8s client.Reader, params *ChartSource
 	var invalid *helmregistry.InvalidEntriesError
 	if errors.As(err, &invalid) {
 		// One broken entry must not turn every private chart into an anonymous pull.
-		klog.Warningf("Helm provider: skipping unreadable Helm registries %v: %v", invalid.Names, err)
+		if invalidRegistriesChanged(invalid.Names) {
+			klog.Warningf("Helm provider: skipping unreadable Helm registries %v: %v", invalid.Names, err)
+		} else {
+			klog.V(4).Infof("Helm provider: still skipping unreadable Helm registries %v", invalid.Names)
+		}
 		err = nil
+	}
+	if invalid == nil {
+		invalidRegistriesChanged(nil)
 	}
 	if err != nil {
 		// Pull anonymously, as before Helm registries existed, rather than
@@ -97,6 +105,27 @@ func chartAuthSecret(ctx context.Context, k8s client.Reader, params *ChartSource
 	}
 	klog.V(2).Infof("Helm provider: using credentials of Helm registry %q for chart %s", r.Name, redactURL(chartURL))
 	return &secretRef{Name: r.Secret, Namespace: velatypes.DefaultKubeVelaNS, Registry: r.Name}
+}
+
+// lastInvalidRegistries are the unreadable registries last warned about. Every
+// helmchart render looks the registries up, so the warning is given once for each
+// set of unreadable entries rather than on every render.
+var lastInvalidRegistries struct {
+	sync.Mutex
+	names string
+}
+
+// invalidRegistriesChanged records names as the unreadable registries, and reports
+// whether they differ from the last ones recorded.
+func invalidRegistriesChanged(names []string) bool {
+	key := strings.Join(names, ",")
+	lastInvalidRegistries.Lock()
+	defer lastInvalidRegistries.Unlock()
+	if key == lastInvalidRegistries.names {
+		return false
+	}
+	lastInvalidRegistries.names = key
+	return true
 }
 
 // redactURL returns u without userinfo, query or fragment, for logs.

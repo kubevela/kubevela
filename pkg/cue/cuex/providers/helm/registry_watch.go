@@ -42,6 +42,8 @@ var registryWatch struct {
 	lister corev1listers.ConfigMapNamespaceLister
 	synced cache.InformerSynced
 	stop   context.CancelFunc
+	// generation tells the watch that is published from one that replaced it.
+	generation uint64
 }
 
 // WatchRegistries starts watching the Helm registry ConfigMap until ctx ends.
@@ -62,11 +64,24 @@ func WatchRegistries(ctx context.Context, cs kubernetes.Interface) {
 	factory.Start(ctx.Done())
 
 	registryWatch.Lock()
-	defer registryWatch.Unlock()
 	if registryWatch.stop != nil {
 		registryWatch.stop()
 	}
+	registryWatch.generation++
+	generation := registryWatch.generation
 	registryWatch.lister, registryWatch.synced, registryWatch.stop = lister, synced, stop
+	registryWatch.Unlock()
+
+	// A watch that has ended no longer follows changes, so renders read directly
+	// again, unless a newer watch has taken its place.
+	go func() {
+		<-ctx.Done()
+		registryWatch.Lock()
+		defer registryWatch.Unlock()
+		if registryWatch.generation == generation {
+			registryWatch.lister, registryWatch.synced, registryWatch.stop = nil, nil, nil
+		}
+	}()
 }
 
 // stopRegistryWatch stops a watch WatchRegistries started, so renders read directly again.
