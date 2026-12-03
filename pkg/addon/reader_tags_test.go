@@ -190,7 +190,7 @@ func TestGiteeReaderListsOnePackage(t *testing.T) {
 	assert.Equal(t, "widget/v1/_version.cue", r.RelativePath(meta.Items[1]))
 
 	_, err = lister.ListPackage("absent")
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, component.ErrPackageNotExist)
 }
 
 // A tag page of 100 asks for the next page.
@@ -199,12 +199,15 @@ func TestGiteeReaderListsTagsAcrossPages(t *testing.T) {
 	defer teardown()
 	mux.HandleFunc("/repos/o/r/tags", func(rw http.ResponseWriter, req *http.Request) {
 		var list []map[string]interface{}
-		if req.URL.Query().Get("page") == "1" {
+		switch req.URL.Query().Get("page") {
+		case "1":
 			for i := 0; i < 100; i++ {
 				list = append(list, map[string]interface{}{"name": fmt.Sprintf("widget-1.0.%d", i), "commit": map[string]string{"sha": "c"}})
 			}
-		} else {
+		case "2":
 			list = append(list, map[string]interface{}{"name": "widget-2.0.0", "commit": map[string]string{"sha": "c2"}})
+		default:
+			t.Errorf("unexpected page %q", req.URL.Query().Get("page"))
 		}
 		res, _ := json.Marshal(list)
 		_, _ = rw.Write(res)

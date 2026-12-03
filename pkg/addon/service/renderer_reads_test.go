@@ -67,21 +67,25 @@ func TestInstalledCrateMemoKeepsOnlySuccessfulReads(t *testing.T) {
 }
 
 // A render that cannot read the cluster fails, rather than rendering as if
-// nothing were installed.
+// nothing were installed, naming the read that failed.
 func TestARenderFailsWhenTheClusterCannotBeRead(t *testing.T) {
-	for name, funcs := range map[string]interceptor.Funcs{
-		"get": {Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+	for name, c := range map[string]struct {
+		funcs interceptor.Funcs
+		read  string
+	}{
+		"the addon registries": {funcs: interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
 			return errReadBoom
-		}},
-		"list": {List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+		}}, read: "read the addon registries"},
+		"the installed definitions": {funcs: interceptor.Funcs{List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
 			return errReadBoom
-		}},
+		}}, read: "list ComponentDefinitions"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := plannedRenderer(t)
-			r.cli = fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithInterceptorFuncs(funcs).Build()
+			r.cli = fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithInterceptorFuncs(c.funcs).Build()
 			_, err := r.resolveAndRender(context.Background(), api.AddonRequest{Name: "example", SkipVersionValidate: true})
 			require.ErrorIs(t, err, errReadBoom)
+			assert.Contains(t, err.Error(), c.read)
 		})
 	}
 }
