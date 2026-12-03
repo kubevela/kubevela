@@ -40,6 +40,7 @@ require (
 	github.com/hinshun/vt10x v0.0.0-20180616224451-1954e6464174
 	github.com/imdario/mergo v0.3.16
 	github.com/jeremywohl/flatten/v2 v2.0.0-20211013061545-07e4a09fb8e4
+	github.com/klauspost/compress v1.20.5
 	github.com/kubevela/pkg v1.11.1-0.20261126171820-6b8007f3ec60
 	github.com/kubevela/workflow v0.8.0-alpha.1.0.20261201111329-0800eb52324f
 	github.com/kyokomi/emoji v2.2.4+incompatible
@@ -211,7 +212,6 @@ require (
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/kballard/go-shellquote v0.0.0-20180428030007-95032a82bc51 // indirect
 	github.com/kevinburke/ssh_config v1.2.0 // indirect
-	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/kr/pty v1.1.8 // indirect
 	github.com/kylelemons/godebug v1.1.0 // indirect
 	github.com/lann/builder v0.0.0-20180802200727-47ae307949d0 // indirect
