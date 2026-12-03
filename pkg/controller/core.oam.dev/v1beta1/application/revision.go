@@ -47,6 +47,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/appfile"
+	"github.com/oam-dev/kubevela/pkg/appkeeper"
 	"github.com/oam-dev/kubevela/pkg/cache"
 	"github.com/oam-dev/kubevela/pkg/component"
 	common2 "github.com/oam-dev/kubevela/pkg/controller/common"
@@ -675,6 +676,45 @@ func (h *AppHandler) UpdateAppLatestRevisionStatus(ctx context.Context, patchSta
 	klog.V(common2.LogDebug).InfoS("Successfully update application latest revision status", "application", klog.KObj(h.app),
 		"latest revision", revName)
 
+	return nil
+}
+
+// KeepRevisionTracker moves the current revision's ResourceTracker to the app's generation
+// when the spec changed and was put back before a reconcile. Without a publishVersion the
+// current tracker is the one recorded at the app's generation. The revision did not change,
+// so the workflow does not run again and nothing records the resources at the new generation:
+// the revision's tracker would read as outdated, and GC would delete everything it records.
+// vela workflow rollback moves a tracker to the app's generation the same way.
+func (h *AppHandler) KeepRevisionTracker(ctx context.Context) error {
+	if DisableAllApplicationRevision || h.heldByGlobalPolicy != nil || h.currentAppRev == nil ||
+		oam.GetPublishVersion(h.app) != "" || len(h.resourceKeeper.GetAppliedResources()) > 0 {
+		return nil
+	}
+	_, current, history, _, err := appkeeper.ListApplicationResourceTrackers(ctx, h.Client, h.app)
+	if err != nil || current != nil || len(history) == 0 {
+		return err
+	}
+	// Only the newest tracker, and only when it is this revision's: an older one, or one
+	// a publishVersion named, belongs to a revision the app has moved on from.
+	newest := history[len(history)-1]
+	if newest.GetDeletionTimestamp() != nil || oam.GetPublishVersion(newest) != "" ||
+		newest.GetLabels()[oam.LabelAppRevision] != h.currentAppRev.Name ||
+		newest.Spec.ApplicationGeneration > h.app.Generation {
+		return nil
+	}
+	patch := client.MergeFrom(newest.DeepCopy())
+	newest.Spec.ApplicationGeneration = h.app.Generation
+	if err := h.Client.Patch(ctx, newest, patch); err != nil {
+		return errors.Wrapf(err, "failed to move resource tracker %s to generation %d", newest.Name, h.app.Generation)
+	}
+	// The keeper's list can come from a cache that has not seen the patch yet.
+	keeper, err := appkeeper.NewWithCurrent(ctx, h.Client, h.app, newest)
+	if err != nil {
+		return errors.Wrapf(err, "failed to create resourceKeeper")
+	}
+	h.resourceKeeper = keeper
+	klog.InfoS("Moved the revision's resource tracker to the application's generation", "application", klog.KObj(h.app),
+		"resourcetracker", newest.Name, "revision", h.currentAppRev.Name, "generation", h.app.Generation)
 	return nil
 }
 

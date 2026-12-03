@@ -50,6 +50,18 @@ func New(ctx context.Context, cli client.Client, app *v1beta1.Application) (reso
 	return resourcekeeper.New(ctx, cli, NewAppResourceTracker(app), policies, KeeperOptions(cli, app))
 }
 
+// NewWithCurrent is New for an app whose current ResourceTracker was just written. A cached
+// client can still list the copy from before that write, which may not read as current, so
+// current takes the place of whatever copy of it the list returns.
+func NewWithCurrent(ctx context.Context, cli client.Client, app *v1beta1.Application, current *v1beta1.ResourceTracker) (resourcekeeper.ResourceKeeper, error) {
+	policies, err := Policies(app)
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to parse resource policy")
+	}
+	owner := &withCurrentTracker{applicationTracked: NewAppResourceTracker(app).(*applicationTracked), current: current}
+	return resourcekeeper.New(ctx, cli, owner, policies, KeeperOptions(cli, app))
+}
+
 // KeeperOptions backs the keeper's switches with KubeVela's feature gates (read on each
 // use), acts as the user recorded on app, records GC stage timings in the reconcile stage
 // histogram, and supplies the pre-v1.2 tracker clean-up.
