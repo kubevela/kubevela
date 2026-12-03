@@ -140,10 +140,11 @@ func addLastAppliedConfigAnnotation(obj runtime.Object) error {
 }
 
 // lastAppliedRecord is the AnnotationLastAppliedConfig value for config among
-// annots: config itself, or the opt-out sentinel when the record would take
-// the object's annotations past the API server's 256 KiB limit, which would
-// refuse the whole object.
+// annots: config without the fields the server owns, or the opt-out sentinel
+// when the record would take the object's annotations past the API server's
+// 256 KiB limit, which would refuse the whole object.
 func lastAppliedRecord(annots map[string]string, config []byte) string {
+	config = withoutServerFields(config)
 	// The last-applied time is stamped alongside the record.
 	size := len(oam.AnnotationLastAppliedConfig) + len(config) + len(oam.AnnotationLastAppliedTime) + len(time.RFC3339)
 	for k, v := range annots {
@@ -157,9 +158,44 @@ func lastAppliedRecord(annots map[string]string, config []byte) string {
 	return string(config)
 }
 
-// getModifiedConfiguration serializes the object into byte stream.
-// If `updateAnnotation` is true, it embeds the result as an annotation in the
-// modified configuration.
+// serverFields are the metadata fields the API server sets. An object read
+// back from the server (a workflow step's kube.#Patch) carries them, but they
+// are never configuration: neither the record nor the patch holds them, so a
+// patch never writes back what it read (another manager's managedFields) and
+// a record never reads as their removal (resourceVersion: null, refused).
+var serverFields = []string{"resourceVersion", "uid", "generation", "creationTimestamp", "managedFields",
+	"selfLink", "deletionTimestamp", "deletionGracePeriodSeconds"}
+
+// withoutServerFields is the object config with its serverFields removed.
+// A config that is not a JSON object is returned as it is, for the merge to
+// report.
+func withoutServerFields(config []byte) []byte {
+	content := map[string]interface{}{}
+	decoder := json.NewDecoder(bytes.NewReader(config))
+	decoder.UseNumber() // keep large integers exact
+	if err := decoder.Decode(&content); err != nil {
+		return config
+	}
+	metadata, _ := content["metadata"].(map[string]interface{})
+	found := false
+	for _, f := range serverFields {
+		if _, ok := metadata[f]; ok {
+			delete(metadata, f)
+			found = true
+		}
+	}
+	if !found {
+		return config
+	}
+	if out, err := json.Marshal(content); err == nil {
+		return out
+	}
+	return config
+}
+
+// getModifiedConfiguration serializes the object into byte stream, without
+// its serverFields. If `updateAnnotation` is true, it embeds the result as an
+// annotation in the modified configuration.
 func getModifiedConfiguration(obj runtime.Object, updateAnnotation bool) ([]byte, error) {
 	annots, err := metadataAccessor.Annotations(obj)
 	if err != nil {
@@ -196,6 +232,8 @@ func getModifiedConfiguration(obj runtime.Object, updateAnnotation bool) ([]byte
 		}
 	}
 
+	modified = withoutServerFields(modified)
+
 	// restore original annotations back to the object
 	annots[oam.AnnotationLastAppliedConfig] = original
 	annots[oam.AnnotationLastAppliedTime] = time.Now().Format(time.RFC3339)
@@ -219,12 +257,12 @@ func getOriginalConfiguration(obj runtime.Object) ([]byte, error) {
 		if oam.IsSkipLastAppliedConfig(oamOriginal) {
 			return nil, nil
 		}
-		return []byte(oamOriginal), nil
+		return withoutServerFields([]byte(oamOriginal)), nil
 	}
 
 	kubectlOriginal, kubectlOK := annots[corev1.LastAppliedConfigAnnotation]
 	if kubectlOK {
-		return []byte(kubectlOriginal), nil
+		return withoutServerFields([]byte(kubectlOriginal)), nil
 	}
 	return nil, nil
 }
