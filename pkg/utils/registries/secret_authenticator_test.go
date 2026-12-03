@@ -22,6 +22,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-containerregistry/pkg/authn"
+
+	"github.com/oam-dev/kubevela/pkg/utils/registries/registriestest"
 )
 
 func buildImageRegistry(registry, username, password string, insecure bool, useHTTP bool) *ImageRegistry {
@@ -36,7 +38,7 @@ func buildImageRegistry(registry, username, password string, insecure bool, useH
 }
 
 func TestSecretAuthenticator(t *testing.T) {
-	imageRegistry := buildImageRegistry("dockerhub.qingcloud.com", "guest", "guest", false, false)
+	imageRegistry := buildImageRegistry("registry.example.com", "guest", "guest", false, false)
 
 	secretAuthenticator, err := NewSecretAuthenticator(imageRegistry)
 	if err != nil {
@@ -60,6 +62,7 @@ func TestSecretAuthenticator(t *testing.T) {
 }
 
 func TestAuthn(t *testing.T) {
+	host := registriestest.NewServer(t, "guest", "guest")
 	testCases := []struct {
 		name          string
 		imageRegistry *ImageRegistry
@@ -68,13 +71,13 @@ func TestAuthn(t *testing.T) {
 	}{
 		{
 			name:          "Should authenticate with correct credential",
-			imageRegistry: buildImageRegistry("dockerhub.qingcloud.com", "guest", "guest", false, false),
+			imageRegistry: buildImageRegistry(host, "guest", "guest", true, true),
 			auth:          true,
 			expectErr:     false,
 		},
 		{
 			name:          "Shouldn't authenticate with incorrect credentials",
-			imageRegistry: buildImageRegistry("index.docker.io", "foo", "bar", false, false),
+			imageRegistry: buildImageRegistry(host, "foo", "bar", true, true),
 			auth:          false,
 			expectErr:     true,
 		},
