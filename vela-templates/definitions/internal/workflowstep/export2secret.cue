@@ -60,10 +60,12 @@ template: {
 		// +usage=Specify the namespace of the secret
 		namespace?: string
 		// +usage=Specify the type of the secret
+		// +ui:advanced
 		type?: string
 		// +usage=Specify the data of secret
 		data: {}
 		// +usage=Specify the cluster of the secret
+		// +ui:advanced
 		cluster: *"" | string
 		// +usage=Specify the kind of the secret
 		kind: *"generic" | "docker-registry"
