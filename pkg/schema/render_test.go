@@ -620,3 +620,48 @@ func TestGenerateStructWithMoreNames(t *testing.T) {
 	assert.Nil(t, plain.Additional)
 	assert.Nil(t, plain.AdditionalParameter)
 }
+
+func TestGenerateOneOf(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +ui:oneOf
+	promotion?: {
+		// +ui:label=GitOps
+		gitops: {repoURL: string, branch: *"main" | string}
+		note?: string
+	} | {
+		steps: [...{uses: string}]
+		note?: string
+	} | {
+		// +ui:advanced
+		// +ui:label=Argo CD Task
+		task: {name: string}
+	}
+	// +ui:oneOf
+	subscriptions: [...{
+		git: {repoURL: string}
+	} | {
+		image: {repoURL: string}
+	}]
+	plain?: {a: string} | {b: string}
+}`)
+	promotion := uiParam(t, ps.UI, "promotion")
+	assert.Equal(t, "Group", promotion.UIType)
+	assert.Equal(t, []uischema.GroupOption{
+		{Label: "GitOps", Keys: []string{"gitops", "note"}},
+		{Label: "Steps", Keys: []string{"steps", "note"}},
+		{Label: "Argo CD Task", Keys: []string{"task"}, Advanced: true},
+	}, promotion.SubParameterGroupOption)
+	task := uiParam(t, promotion.SubParameters, "task")
+	assert.Nil(t, task.Style, "the branch's advanced marks the option, not the field inside it")
+
+	subs := uiParam(t, ps.UI, "subscriptions")
+	assert.Equal(t, "Structs", subs.UIType)
+	assert.Equal(t, []uischema.GroupOption{
+		{Label: "Git", Keys: []string{"git"}},
+		{Label: "Image", Keys: []string{"image"}},
+	}, subs.SubParameterGroupOption)
+
+	assert.Nil(t, uiParam(t, ps.UI, "plain").SubParameterGroupOption, "a choice without the hint keeps the union alone")
+	ext := ps.OpenAPI.Properties["promotion"].Value.Extensions[ExtensionUI]
+	assert.Equal(t, UIHints{OneOf: true}, ext)
+}

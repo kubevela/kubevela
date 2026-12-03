@@ -64,6 +64,10 @@ type UIHints struct {
 	// OptionsRequireAddon names, per choice of the parameter, the addon that
 	// choice only works with: VelaUX offers it disabled until that is enabled.
 	OptionsRequireAddon map[string]string `json:"optionsRequireAddon,omitempty"`
+	// OneOf draws a choice between structs as a choice of sub-form: one
+	// option per branch, named by the field only that branch has, and behind
+	// "more" where that field is marked advanced.
+	OneOf bool `json:"oneOf,omitempty"`
 	// Docs is a page about the parameter, linked from the form as "Learn
 	// more". Only an http or https URL is kept.
 	Docs string `json:"docs,omitempty"`
@@ -89,7 +93,7 @@ type UIHints struct {
 func (h UIHints) empty() bool {
 	return h.Type == "" && h.Format == "" && h.RowKey == "" && h.ItemLabel == "" && h.Label == "" &&
 		h.Placeholder == "" && h.Error == "" && h.Section == "" && h.OptionsFrom == "" && h.RequiresAddon == "" &&
-		len(h.OptionsRequireAddon) == 0 && len(h.ShowWhen) == 0 && h.Generate == "" && h.Docs == "" && h.Expression == "" &&
+		len(h.OptionsRequireAddon) == 0 && len(h.ShowWhen) == 0 && h.Generate == "" && h.Docs == "" && !h.OneOf && h.Expression == "" &&
 		len(h.Suggest) == 0 && h.ColSpan == 0 && h.Order == nil && !h.Advanced && !h.Hidden
 }
 
@@ -173,6 +177,8 @@ func (h *UIHints) set(hint string) {
 			h.OptionsRequireAddon = map[string]string{}
 		}
 		h.OptionsRequireAddon[strings.TrimSpace(value[:i])] = strings.TrimSpace(value[i+1:])
+	case "oneOf":
+		h.OneOf = value == "" || value == "true"
 	case "docs":
 		if strings.HasPrefix(value, "https://") || strings.HasPrefix(value, "http://") {
 			h.Docs = value

@@ -133,6 +133,8 @@ type Style struct {
 type GroupOption struct {
 	Label string   `json:"label"`
 	Keys  []string `json:"keys"`
+	// Advanced offers the option behind "more", after the common ones.
+	Advanced bool `json:"advanced,omitempty"`
 }
 
 // Validate parameter validate rule

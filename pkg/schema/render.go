@@ -439,6 +439,9 @@ func (f *Field) uiParameter() *uischema.UIParameter {
 			case KindOneOf:
 				if f.Items.allObjects() {
 					p.SubParameters = f.Items.UIParameters()
+					if f.UI.OneOf {
+						p.SubParameterGroupOption = f.Items.groupOptions(p.SubParameters)
+					}
 				}
 			default:
 				// Other kinds need nothing here.
@@ -476,12 +479,59 @@ func (f *Field) uiParameter() *uischema.UIParameter {
 		if sub := f.UIParameters(); len(sub) > 0 {
 			p.UIType = "Group"
 			p.SubParameters = sub
+			if f.UI.OneOf && f.allObjects() {
+				p.SubParameterGroupOption = f.groupOptions(sub)
+			}
 		}
 	default:
 		p.UIType = "Input"
 	}
 	f.UI.applyTo(p)
 	return p
+}
+
+// groupOptions are the branches of a choice between structs as the options
+// of a sub-form, each listing its fields. An option is named by the first
+// field only its branch has, and is advanced when that field is. The field
+// itself is then shown, not folded under Advanced, once its option is chosen.
+func (f *Field) groupOptions(sub []*uischema.UIParameter) []uischema.GroupOption {
+	keys := make([][]string, len(f.Variants))
+	in := map[string]int{}
+	for i, v := range f.Variants {
+		seen := map[string]bool{}
+		for _, c := range v.formFields() {
+			if !seen[c.Name] {
+				seen[c.Name] = true
+				keys[i] = append(keys[i], c.Name)
+				in[c.Name]++
+			}
+		}
+	}
+	var out []uischema.GroupOption
+	for i, v := range f.Variants {
+		option := uischema.GroupOption{Label: fmt.Sprintf("Option %d", i+1), Keys: keys[i]}
+		for _, c := range v.formFields() {
+			if in[c.Name] != 1 {
+				continue
+			}
+			option.Label = stringtools.Capitalize(c.Name)
+			if c.UI.Label != "" {
+				option.Label = c.UI.Label
+			}
+			option.Advanced = c.UI.Advanced
+			for _, p := range sub {
+				if p.JSONKey == c.Name && p.Style != nil {
+					p.Style.Advanced = false
+					if reflect.ValueOf(*p.Style).IsZero() {
+						p.Style = nil
+					}
+				}
+			}
+			break
+		}
+		out = append(out, option)
+	}
+	return out
 }
 
 // optionLabel is the label of an enum choice. An empty string is a real
