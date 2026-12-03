@@ -1399,7 +1399,11 @@ func (h *AppHandler) changedPolicies(ctx monitorContext.Context, app *v1beta1.Ap
 		if strings.Contains(policy.Type, "@") {
 			continue
 		}
-		name := h.policyTypeName(ctx, app.Namespace, policy.Type)
+		name, err := h.policyTypeName(ctx, app.Namespace, policy.Type)
+		if err != nil {
+			// A type that cannot be resolved fails the render; leave that to it.
+			continue
+		}
 		stored, ok := latestRev.Spec.PolicyDefinitions[name]
 		if !ok || stored.Spec.Global || stored.Spec.Scope != v1beta1.ApplicationScope {
 			// Not pinned: a newly referenced policy is a spec change, which cuts a revision anyway.
@@ -1500,7 +1504,11 @@ func (h *AppHandler) renderPoliciesForNewRevision(ctx monitorContext.Context, ap
 
 	for specIdx, policy := range app.Spec.Policies {
 		// Use index to skip non-Application-scoped policies without a full LoadTemplate call.
-		metadata := policyScopeIndex.Get(h.policyTypeName(ctx, app.Namespace, policy.Type), app.Namespace)
+		name, err := h.policyTypeName(ctx, app.Namespace, policy.Type)
+		if err != nil {
+			return nil, err
+		}
+		metadata := policyScopeIndex.Get(name, app.Namespace)
 		if metadata == nil || metadata.Scope != v1beta1.ApplicationScope {
 			continue
 		}
@@ -1577,7 +1585,10 @@ func (h *AppHandler) renderPoliciesFromStoredRevision(ctx monitorContext.Context
 	}
 
 	for _, policy := range app.Spec.Policies {
-		name := h.policyTypeName(ctx, app.Namespace, policy.Type)
+		name, err := h.policyTypeName(ctx, app.Namespace, policy.Type)
+		if err != nil {
+			return nil, err
+		}
 		storedPolicyDef, found := currentAppRev.Spec.PolicyDefinitions[policy.Type]
 		if !found {
 			storedPolicyDef, found = currentAppRev.Spec.PolicyDefinitions[name]
@@ -1930,11 +1941,19 @@ func substituteScopedPolicyExpressions(pCtx wfprocess.Context, params map[string
 
 // policyTypeName is the name of the PolicyDefinition a policy type names in
 // namespace, any pinned revision dropped: the definition that replaces the
-// type when none has its own name, as the parser resolves it.
-func (h *AppHandler) policyTypeName(ctx context.Context, namespace, policyType string) string {
+// type when none has its own name, as the parser resolves it. A type refused
+// as written, or naming no definition, keeps its own name; a read that fails
+// is an error, so a replaced policy is never dropped for it.
+func (h *AppHandler) policyTypeName(ctx context.Context, namespace, policyType string) (string, error) {
 	base, _, _ := strings.Cut(policyType, "@")
-	if resolved, err := appfile.ResolveCrateType(oamutil.SetNamespaceInCtx(ctx, namespace), h.Client, base, types.TypePolicy); err == nil && resolved != "" {
-		return naming.DefinitionNameOf(resolved)
+	resolved, err := appfile.ResolveCrateType(oamutil.SetNamespaceInCtx(ctx, namespace), h.Client, base, types.TypePolicy)
+	switch {
+	case appfile.IsTypeReferenceError(err) || kerrors.IsNotFound(err):
+		return policyDefinitionName(policyType), nil
+	case err != nil:
+		return "", errors.Wrapf(err, "resolve policy type %q", policyType)
+	case resolved == "":
+		return policyDefinitionName(policyType), nil
 	}
-	return policyDefinitionName(policyType)
+	return naming.DefinitionNameOf(resolved), nil
 }

@@ -50,13 +50,18 @@ var _ = Describe("Application-scoped policies named by a replaced type", func() 
 	It("renders the replacing definition once the old one is gone", func() {
 		labels, replaces, err := naming.ReplacesStamp([]string{"team-labels"})
 		Expect(err).ShouldNot(HaveOccurred())
-		createPolicyDefAndIndex(ctx, &v1beta1.PolicyDefinition{
+		replacing := &v1beta1.PolicyDefinition{
 			ObjectMeta: metav1.ObjectMeta{Name: "team-labels-v2", Namespace: namespace, Labels: labels,
 				Annotations: map[string]string{velatypes.AnnoDefinitionReplaces: replaces}},
 			Spec: v1beta1.PolicyDefinitionSpec{Scope: v1beta1.ApplicationScope, Schematic: &common.Schematic{CUE: &common.CUE{Template: `
 parameter: team: string
 output: labels: team: parameter.team
 `}}},
+		}
+		createPolicyDefAndIndex(ctx, replacing)
+		DeferCleanup(func() {
+			Expect(k8sClient.Delete(ctx, replacing)).Should(Succeed())
+			policyScopeIndex.Delete(replacing.Name, namespace)
 		})
 		app := &v1beta1.Application{
 			TypeMeta:   metav1.TypeMeta{APIVersion: v1beta1.SchemeGroupVersion.String(), Kind: v1beta1.ApplicationKind},
@@ -68,6 +73,7 @@ output: labels: team: parameter.team
 			},
 		}
 		Expect(k8sClient.Create(ctx, app)).Should(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, app)).Should(Succeed()) })
 
 		handler := &AppHandler{Client: k8sClient}
 		_, err = handler.ApplyApplicationScopeTransforms(monitorContext.NewTraceContext(ctx, "test"), app)
