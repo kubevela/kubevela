@@ -25,8 +25,8 @@ import (
 	celengine "github.com/kubevela/pkg/cel"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
-	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 )
 
 func (h *ValidatingHandler) validateExpressionTargetTypes(ctx context.Context, app *v1beta1.Application, blobs []blobPlan,
@@ -143,7 +143,7 @@ func (h *ValidatingHandler) policyIsAppScoped(ctx context.Context, app *v1beta1.
 		return false
 	}
 	def := &v1beta1.PolicyDefinition{}
-	if err := oamutil.GetCapabilityDefinition(ctx, h.Client, def, policyType, app.Annotations); err != nil {
+	if err := appfile.GetTypeDefinition(ctx, h.Client, def, policyType, types.TypePolicy, app.Annotations); err != nil {
 		return false
 	}
 	return def.Spec.Scope != v1beta1.DefaultScope

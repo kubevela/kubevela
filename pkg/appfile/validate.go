@@ -107,7 +107,7 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 		if utilfeature.DefaultMutableFeatureGate.Enabled(features.EnableCueValidation) {
 			err := p.ValidateComponentParams(ctxData, wl, a)
 			if err != nil {
-				return err
+				return replacedTypeError(wl.Reference, wl.FullTemplate, err)
 			}
 		}
 

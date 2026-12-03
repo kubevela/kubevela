@@ -1,0 +1,18 @@
+# Installed as param-kit-v2-dial. Renders a plain ConfigMap.
+apiVersion: core.oam.dev/v1beta1
+kind: ComponentDefinition
+metadata:
+  name: dial
+spec:
+  workload:
+    type: autodetects.core.oam.dev
+  schematic:
+    cue:
+      template: |
+        output: {
+        	apiVersion: "v1"
+        	kind:       "ConfigMap"
+        	metadata: name: context.name
+        	data: line: "v2"
+        }
+        parameter: {}

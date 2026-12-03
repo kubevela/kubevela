@@ -26,6 +26,7 @@ import (
 	"github.com/kubevela/pkg/util/singleton"
 
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/references/docgen"
 )
@@ -70,7 +71,7 @@ func PolicyDef(ctx context.Context, c common.Args, opt Options) {
 			if capability.Type != types.TypePolicy || capability.Category != types.CUECategory {
 				return false
 			}
-			if capability.Labels != nil && (capability.Labels[types.LabelDefinitionHidden] == "true" || capability.Labels[types.LabelDefinitionDeprecated] == "true") {
+			if capability.Labels != nil && (capability.Labels[types.LabelDefinitionHidden] == "true" || oam.LifecycleOf(capability.Labels, nil).Deprecated) {
 				return false
 			}
 			// only print capability which contained in cue def

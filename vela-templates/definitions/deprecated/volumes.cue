@@ -2,7 +2,8 @@ volumes: {
 	type: "trait"
 	annotations: {}
 	labels: {
-		"deprecated": "true"
+		"definition.oam.dev/deprecated":              "true"
+		"definition.oam.dev/permit-deprecated-usage": "true"
 	}
 	description: "Add volumes on K8s pod for your workload which follows the pod spec in path 'spec.template'. This definition is DEPRECATED, please use 'storage' instead."
 	attributes: {

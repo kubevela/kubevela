@@ -27,6 +27,8 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
+
+	"github.com/oam-dev/kubevela/pkg/utils"
 )
 
 const (
@@ -34,13 +36,14 @@ const (
 	// name, so a registry listing identifies the crate without pulling it.
 	AnnotationCrate = "crates.oam.dev/crate"
 
-	// AnnotationLines is the OCI annotation recording every API line in the
-	// published artifact, comma-separated and sorted.
-	AnnotationLines = "crates.oam.dev/lines"
+	// AnnotationPublishedLines is the OCI annotation recording every line in
+	// the published artifact, comma-separated and sorted.
+	AnnotationPublishedLines = "crates.oam.dev/published-lines"
 
-	// AnnotationEnabledLines is the OCI annotation recording the subset of
-	// lines their author left enabled, which is what the render service
-	// installs. It is absent when no line is enabled.
+	// AnnotationEnabledLines is the OCI annotation recording the lines not
+	// switched off by a literal enabled: false. A line whose enabled is a
+	// condition is listed, since only an install can decide it. It is absent
+	// when every line is switched off.
 	AnnotationEnabledLines = "crates.oam.dev/enabled-lines"
 
 	// chartTypeLibrary marks the artifact a Helm library chart so nobody can
@@ -77,6 +80,9 @@ func PackageCrate(dir, versionOverride string) (*Artifact, error) {
 	if err != nil {
 		return nil, err
 	}
+	if parsed.FromPolicy != "" {
+		return nil, fmt.Errorf("crate %q: runtimeClusters.fromPolicy names a topology policy of the addon that bundles the crate; a published crate has none, so its installer places it", parsed.Name)
+	}
 
 	tag := parsed.Version
 	if versionOverride != "" {
@@ -109,28 +115,37 @@ func PackageCrate(dir, versionOverride string) (*Artifact, error) {
 		Description: fmt.Sprintf("KubeVela crate %s", parsed.Name),
 		Annotations: annotations,
 	}
-	if err := chartutil.SaveChartfile(filepath.Join(treeDir, chartutil.ChartfileName), meta); err != nil {
-		return nil, fmt.Errorf("package crate %q: write %s: %w", parsed.Name, chartutil.ChartfileName, err)
-	}
-
-	ch, err := loader.LoadDir(treeDir)
+	archive, err := packageChart(workdir, treeDir, meta)
 	if err != nil {
-		return nil, fmt.Errorf("package crate %q: load chart: %w", parsed.Name, err)
-	}
-	outDir := filepath.Join(workdir, "out")
-	if err := os.Mkdir(outDir, 0o750); err != nil {
-		return nil, fmt.Errorf("package crate %q: create output directory: %w", parsed.Name, err)
-	}
-	archivePath, err := chartutil.Save(ch, outDir)
-	if err != nil {
-		return nil, fmt.Errorf("package crate %q: package chart: %w", parsed.Name, err)
-	}
-	archive, err := os.ReadFile(filepath.Clean(archivePath))
-	if err != nil {
-		return nil, fmt.Errorf("package crate %q: read archive: %w", parsed.Name, err)
+		return nil, fmt.Errorf("package crate %q: %w", parsed.Name, err)
 	}
 
 	return &Artifact{Crate: parsed, Tag: tag, Annotations: annotations, Archive: archive}, nil
+}
+
+// packageChart writes meta as treeDir's Chart.yaml and returns the gzipped
+// chart archive of treeDir, built under workdir.
+func packageChart(workdir, treeDir string, meta *chart.Metadata) ([]byte, error) {
+	if err := chartutil.SaveChartfile(filepath.Join(treeDir, chartutil.ChartfileName), meta); err != nil {
+		return nil, fmt.Errorf("write %s: %w", chartutil.ChartfileName, err)
+	}
+	ch, err := loader.LoadDir(treeDir)
+	if err != nil {
+		return nil, fmt.Errorf("load chart: %w", err)
+	}
+	outDir := filepath.Join(workdir, "out")
+	if err := os.Mkdir(outDir, 0o750); err != nil {
+		return nil, fmt.Errorf("create output directory: %w", err)
+	}
+	archivePath, err := chartutil.Save(ch, outDir)
+	if err != nil {
+		return nil, fmt.Errorf("package chart: %w", err)
+	}
+	archive, err := os.ReadFile(filepath.Clean(archivePath))
+	if err != nil {
+		return nil, fmt.Errorf("read archive: %w", err)
+	}
+	return archive, nil
 }
 
 // crateAnnotations builds the crate, lines, and enabled-lines annotations,
@@ -148,8 +163,8 @@ func crateAnnotations(parsed *Crate) map[string]string {
 	sort.Strings(enabled)
 
 	annotations := map[string]string{
-		AnnotationCrate: parsed.Name,
-		AnnotationLines: strings.Join(lines, ","),
+		AnnotationCrate:          parsed.Name,
+		AnnotationPublishedLines: strings.Join(lines, ","),
 	}
 	if len(enabled) > 0 {
 		annotations[AnnotationEnabledLines] = strings.Join(enabled, ",")
@@ -158,6 +173,9 @@ func crateAnnotations(parsed *Crate) map[string]string {
 }
 
 // copyCrateTree copies the crate tree at src into dst.
+//
+// Tests stay with the source: *_test.cue files at any depth and the
+// top-level tests/ folder are what vela def test runs, not crate content.
 //
 // Three entries are deliberately dropped. A root .helmignore would make
 // Helm's directory loader skip the author's own files (loader applies
@@ -182,12 +200,12 @@ func copyCrateTree(src, dst string) error {
 			return os.MkdirAll(dst, 0o750)
 		}
 		if d.IsDir() {
-			if d.Name() == ".git" {
+			if d.Name() == ".git" || utils.IsCUETestPath(rel, true) {
 				return filepath.SkipDir
 			}
 			return os.MkdirAll(filepath.Join(dst, rel), 0o750)
 		}
-		if rel == ".helmignore" || rel == chartutil.ChartfileName {
+		if rel == ".helmignore" || rel == chartutil.ChartfileName || utils.IsCUETestPath(rel, false) {
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {

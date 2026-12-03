@@ -157,8 +157,15 @@ func (p *PolicyDefinition) Labels(labels map[string]string) *PolicyDefinition {
 	return p
 }
 
-// GetLabels returns the policy's metadata labels.
-func (p *PolicyDefinition) GetLabels() map[string]string { return p.labels }
+// GetLabels returns the policy's metadata labels, lifecycle marks included.
+func (p *PolicyDefinition) GetLabels() map[string]string { return p.withLifecycleLabels(p.labels) }
+
+// Deprecated marks the policy deprecated: a new use is refused unless the
+// Application opts in.
+func (p *PolicyDefinition) Deprecated() *PolicyDefinition {
+	p.markDeprecated()
+	return p
+}
 
 // ManageHealthCheck marks this policy as managing health checks.
 func (p *PolicyDefinition) ManageHealthCheck() *PolicyDefinition {
@@ -380,15 +387,15 @@ func (g *PolicyCUEGenerator) GenerateFullDefinition(p *PolicyDefinition) string 
 		sb.WriteString(fmt.Sprintf("%sannotations: {}\n", g.indent))
 	}
 	sb.WriteString(fmt.Sprintf("%sdescription: %q\n", g.indent, p.GetDescription()))
-	if len(p.labels) > 0 {
-		keys := make([]string, 0, len(p.labels))
-		for k := range p.labels {
+	if labels := p.GetLabels(); len(labels) > 0 {
+		keys := make([]string, 0, len(labels))
+		for k := range labels {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
 		sb.WriteString(fmt.Sprintf("%slabels: {\n", g.indent))
 		for _, k := range keys {
-			sb.WriteString(fmt.Sprintf("%s\t%q: %q\n", g.indent, k, p.labels[k]))
+			sb.WriteString(fmt.Sprintf("%s\t%q: %q\n", g.indent, k, labels[k]))
 		}
 		sb.WriteString(fmt.Sprintf("%s}\n", g.indent))
 	} else {

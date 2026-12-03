@@ -1,0 +1,18 @@
+# Installed as param-kit-v1-meter. Renders a plain ConfigMap.
+apiVersion: core.oam.dev/v1beta1
+kind: ComponentDefinition
+metadata:
+  name: meter
+spec:
+  workload:
+    type: autodetects.core.oam.dev
+  schematic:
+    cue:
+      template: |
+        output: {
+        	apiVersion: "v1"
+        	kind:       "ConfigMap"
+        	metadata: name: context.name
+        	data: line: "v1"
+        }
+        parameter: {}

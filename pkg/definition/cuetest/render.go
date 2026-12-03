@@ -51,6 +51,8 @@ const (
 	KindTrait Kind = "trait"
 	// KindAddon is an addon, rendered as enabling it would install it.
 	KindAddon Kind = "addon"
+	// KindCrate is a crate, rendered as installing it would install it.
+	KindCrate Kind = "crate"
 	// KindWorkflowStep is a workflow step.
 	KindWorkflowStep Kind = "workflow-step"
 	// KindSource is a source, resolved into a value Applications read.

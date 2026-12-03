@@ -18,6 +18,7 @@ package template
 
 import (
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/references/docgen"
 )
@@ -39,6 +40,7 @@ func Load(namespace string, c common.Args) (Manager, error) {
 		t := &Template{}
 		t.Captype = cap.Type
 		t.Raw = cap.CueTemplate
+		t.Labels = cap.Labels
 		m.Templates[cap.Name] = t
 	}
 	return m, nil
@@ -48,6 +50,19 @@ func Load(namespace string, c common.Args) (Manager, error) {
 type Template struct {
 	Captype types.CapType
 	Raw     string
+	// Labels are the definition's labels, which carry a crate-backed
+	// definition's identity.
+	Labels map[string]string
+}
+
+// isCrate reports whether t is the crate-backed definition crate/apiVersion/name.
+func (t *Template) isCrate(crate, apiVersion, name string) bool {
+	for k, v := range naming.IdentityLabels(crate, apiVersion, name) {
+		if t.Labels[k] != v {
+			return false
+		}
+	}
+	return true
 }
 
 type manager struct {
@@ -60,8 +75,23 @@ func newManager() *manager {
 	}
 }
 
+// lookup finds the template key names: a crate-backed definition by its Form 3
+// reference (crate/v<N>/name), any other by its definition name.
+func (m *manager) lookup(key string) (*Template, bool) {
+	crate, apiVersion, name, isRef := naming.ParseReference(key)
+	if !isRef {
+		t, ok := m.Templates[key]
+		return t, ok
+	}
+	t, ok := m.Templates[naming.DefinitionName(crate, apiVersion, name)]
+	if !ok || !t.isCrate(crate, apiVersion, name) {
+		return nil, false
+	}
+	return t, true
+}
+
 func (m *manager) IsTrait(key string) bool {
-	t, ok := m.Templates[key]
+	t, ok := m.lookup(key)
 	if !ok {
 		return false
 	}
@@ -69,7 +99,7 @@ func (m *manager) IsTrait(key string) bool {
 }
 
 func (m *manager) LoadTemplate(key string) string {
-	t, ok := m.Templates[key]
+	t, ok := m.lookup(key)
 	if !ok {
 		return ""
 	}

@@ -1,0 +1,4 @@
+details: {}
+healthy: false
+message: 'objects-1 (Bucket/photos): no readiness signal yet'
+traits: {}

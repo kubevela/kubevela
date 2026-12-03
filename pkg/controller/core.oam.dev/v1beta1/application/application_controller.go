@@ -187,7 +187,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	setVelaVersion(app)
 	logCtx.AddTag("publish_version", app.GetAnnotations()[oam.AnnotationPublishVersion])
 
-	appParser := appfile.NewApplicationParser(r.Client)
+	appParser := appfile.NewApplicationParser(appfile.WithCarriedDefinitions(r.Client, app))
 	handler, err := NewAppHandler(logCtx, r, app)
 	if err != nil {
 		return r.endWithNegativeCondition(logCtx, app, condition.ReconcileError(err), common.ApplicationStarting)
@@ -205,6 +205,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	}
 	if endReconcile {
 		return result, nil
+	}
+
+	// A retired definition stops the whole Application before anything
+	// renders, so nothing is dispatched or collected and what it deployed
+	// keeps running. Deletion is handled above and still goes ahead.
+	retired, err := retiredDefinitionsIn(logCtx, r.Client, app)
+	if err != nil {
+		return r.endWithNegativeCondition(logCtx, app, condition.ReconcileError(err), common.ApplicationStarting)
+	}
+	if len(retired) > 0 {
+		err := fmt.Errorf("uses retired definitions: %s; it is not reconciled until they are removed, and what it deployed keeps running", strings.Join(retired, ", "))
+		r.Recorder.Event(app, event.Warning("DefinitionRetired", err))
+		cond := condition.ErrorCondition(definitionsActiveCondition, err)
+		cond.Reason = "DefinitionRetired"
+		return r.endWithNegativeCondition(logCtx, app, cond, common.ApplicationUnhealthy)
+	}
+	// The condition appears once a retired definition stops the
+	// Application, and turns True once none does.
+	if app.Status.GetCondition(definitionsActiveCondition).Status == corev1.ConditionFalse {
+		app.Status.SetConditions(condition.ReadyCondition(definitionsActiveCondition))
 	}
 
 	// Apply Application-scoped policy transforms
@@ -231,6 +251,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 
 	appFile, err := r.generateAppFile(logCtx, appParser, app, handler)
 	if err != nil {
+		r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedParse, err))
+		return r.endWithNegativeCondition(logCtx, app, condition.ErrorCondition("Parsed", err), common.ApplicationRendering)
+	}
+	if err := r.permitAndRecordRedirects(logCtx, app, appFile.ReplacedTypes()); err != nil {
 		r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedParse, err))
 		return r.endWithNegativeCondition(logCtx, app, condition.ErrorCondition("Parsed", err), common.ApplicationRendering)
 	}
@@ -333,6 +357,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	app.Status.Workflow.Ref = resolvedWorkflowRef(appFile)
 	logDebug(logCtx, fmt.Sprintf("Workflow return state=%s", workflowState))
 	postDispatchApplied := false
+	// releaseErr ends an otherwise successful reconcile with an error, so the
+	// release is retried with the work queue's backoff rather than at the resync.
+	var releaseErr error
 	applyPostDispatchTraits := func() error {
 		if postDispatchApplied || !feature.DefaultMutableFeatureGate.Enabled(features.MultiStageComponentApply) {
 			return nil
@@ -378,6 +405,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	case workflowv1alpha1.WorkflowStateSucceeded:
 		if workflowInstance.Status.EndTime.IsZero() {
 			r.doWorkflowFinish(logCtx, app, handler, workflowState)
+		}
+		if err := releasePendingDefinitions(logCtx, r.Client, app); err != nil {
+			logCtx.Error(err, "cannot release the addon's pending definitions")
+			releaseErr = err
+		}
+		if err := recordInstalledVersion(logCtx, r.Client, app); err != nil {
+			logCtx.Error(err, "cannot record the addon's installed version")
 		}
 	case workflowv1alpha1.WorkflowStateSkipped:
 		if err := applyPostDispatchTraits(); err != nil {
@@ -440,15 +474,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		return r.endWithNegativeCondition(logCtx, app, condition.ReconcileError(err), phase)
 	}
 	logDebug(logCtx, "Successfully garbage collect")
-	app.Status.SetConditions(condition.Condition{
-		Type:               condition.ConditionType(common.ReadyCondition.String()),
-		Status:             corev1.ConditionTrue,
-		LastTransitionTime: metav1.Now(),
-		Reason:             condition.ReasonReconcileSuccess,
-	})
 	r.Recorder.Event(app, event.Normal(velatypes.ReasonDeployed, velatypes.MessageDeployed))
 	// Use Update instead of Patch when components were removed to properly clear status arrays
-	return r.gcResourceTrackers(logCtx, handler, phase, true, componentsRemoved)
+	result, gcErr := r.gcResourceTrackers(logCtx, handler, phase, true, componentsRemoved)
+	if gcErr == nil && releaseErr != nil {
+		return ctrl.Result{}, releaseErr
+	}
+	return result, gcErr
 }
 
 // refreshSourceDrivenComponents re-resolves source values and re-dispatches
@@ -790,6 +822,9 @@ func (r *Reconciler) gcResourceTrackers(logCtx monitorContext.Context, handler *
 	if isUpdate {
 		statusUpdater = r.updateStatus
 	}
+	// Every reconcile that settles on a phase writes it here, so this is where
+	// Ready follows the phase. A deletion still in progress overrides it below.
+	handler.app.Status.SetConditions(readyCondition(&handler.app.Status, phase))
 
 	options := []resourcekeeper.GCOption{
 		resourcekeeper.RevisionLimitGCOption(r.appRevisionLimit),
@@ -924,7 +959,7 @@ func (r *Reconciler) handleFinalizers(ctx monitorContext.Context, app *v1beta1.A
 				return r.result(errors.Wrap(r.Client.Update(ctx, app), errUpdateApplicationFinalizer)).end(true)
 			}
 			if wfContext.EnableInMemoryContext {
-				wfContext.MemStore.DeleteInMemoryContext(app.Name)
+				wfContext.MemStore.DeleteInMemoryContext(app.Name, app.Namespace)
 			}
 			return true, result, err
 		}
@@ -933,19 +968,76 @@ func (r *Reconciler) handleFinalizers(ctx monitorContext.Context, app *v1beta1.A
 }
 
 func (r *Reconciler) endWithNegativeCondition(ctx context.Context, app *v1beta1.Application, cond condition.Condition, phase common.ApplicationPhase) (ctrl.Result, error) {
-	// Flip the rollup Ready condition alongside the failing sub-condition so health checkers
-	// polling Ready see the failure instead of the last successful reconcile (#7164).
+	// Ready flips False alongside the failing sub-condition, with its reason and
+	// message, so health checkers polling Ready see why (#7164).
+	reason := cond.Reason
+	if reason == "" {
+		reason = condition.ReasonReconcileError
+	}
 	app.SetConditions(cond, condition.Condition{
 		Type:               condition.ConditionType(common.ReadyCondition.String()),
 		Status:             corev1.ConditionFalse,
 		LastTransitionTime: metav1.Now(),
-		Reason:             condition.ReasonReconcileError,
+		Reason:             reason,
 		Message:            cond.Message,
 	})
 	if err := r.patchStatus(ctx, app, phase); err != nil {
 		return r.result(errors.WithMessage(err, "cannot update application status")).ret()
 	}
 	return r.result(fmt.Errorf("object level reconcile error, type: %q, msg: %q", string(cond.Type), cond.Message)).ret()
+}
+
+// readyCondition is the Application's Ready condition for a reconcile that
+// settles on phase: True only when it is running and every component is
+// healthy, so readers that go by Ready (kstatus, Flux, kubectl wait) see the
+// Application's health. Otherwise False, with the phase as the reason and the
+// first unhealthy component as the message.
+func readyCondition(status *common.AppStatus, phase common.ApplicationPhase) condition.Condition {
+	cond := condition.Condition{
+		Type:               condition.TypeReady,
+		Status:             corev1.ConditionFalse,
+		LastTransitionTime: metav1.Now(),
+		Reason:             condition.ConditionReason(phaseReason(phase)),
+	}
+	for _, svc := range status.Services {
+		if svc.Healthy {
+			continue
+		}
+		msg := svc.Message
+		if msg == "" {
+			msg = "not healthy"
+		}
+		cond.Message = svc.Name + ": " + msg
+		return cond
+	}
+	if phase == common.ApplicationRunning {
+		cond.Status = corev1.ConditionTrue
+		cond.Reason = condition.ReasonReconcileSuccess
+	}
+	return cond
+}
+
+// phaseReason is a phase written as a condition reason: runningWorkflow
+// becomes RunningWorkflow.
+func phaseReason(phase common.ApplicationPhase) string {
+	p := string(phase)
+	if p == "" {
+		return p
+	}
+	return strings.ToUpper(p[:1]) + p[1:]
+}
+
+// syncReadyCondition gives a status write the Ready of its phase when it has
+// none yet, or still has a Ready=True from a running phase it has left. A
+// write between reconciles (the revision bookkeeping while rendering) then
+// never pairs a caught-up observedGeneration with a stale Ready. A Ready=False
+// stands: the step that set it (a reconcile error, a deletion in progress)
+// knows why.
+func syncReadyCondition(status *common.AppStatus, phase common.ApplicationPhase) {
+	cur := status.GetCondition(condition.TypeReady)
+	if cur.Status == corev1.ConditionUnknown || (cur.Status == corev1.ConditionTrue && phase != common.ApplicationRunning) {
+		status.SetConditions(readyCondition(status, phase))
+	}
 }
 
 // Application status can be updated by two methods: patch and update.
@@ -970,6 +1062,7 @@ func (r *Reconciler) writeStatusByMethod(ctx context.Context, method method, app
 	// pre-check if the status is changed
 	app.Status.Phase = phase
 	updateObservedGeneration(app)
+	syncReadyCondition(&app.Status, phase)
 	if oldApp, ok := originalAppFrom(ctx); ok && oldApp != nil {
 		keepConditionTransitionTimes(&app.Status.ConditionedStatus, oldApp.Status.ConditionedStatus)
 		if equality.Semantic.DeepEqual(oldApp.Status, app.Status) {
@@ -1157,6 +1250,78 @@ func (r *Reconciler) emitIgnoredGlobalSkip(app *v1beta1.Application) {
 	}
 	r.Recorder.Event(app, event.Warning("GlobalPolicySkipIgnored", errors.Errorf(
 		"annotation %s is ignored: global platform policies are mandatory", SkipGlobalPoliciesAnnotation)))
+}
+
+// redirectedCondition lists the types an Application names that are
+// redirected to the definition replacing them. It is informational: Ready
+// does not read it.
+const redirectedCondition condition.ConditionType = "Redirected"
+
+// permitRedirects checks, with definition RBAC on and the Application's user
+// recorded, that the user may get each definition a type it names is
+// redirected to, as admission checks the types it names: the controller
+// renders as itself, and an Application admitted before the redirect existed
+// was never checked against it. The redirects come back with the refused ones
+// marked, and the error refuses the render. Otherwise they are returned as
+// they are.
+func (r *Reconciler) permitRedirects(ctx context.Context, app *v1beta1.Application, redirects []appfile.TypeReplacement) ([]appfile.TypeReplacement, error) {
+	if len(redirects) == 0 || !feature.DefaultMutableFeatureGate.Enabled(features.ValidateDefinitionPermissions) {
+		return redirects, nil
+	}
+	user, ok := auth.RecordedUser(&app.ObjectMeta)
+	if !ok {
+		return redirects, nil
+	}
+	return appfile.PermitRedirects(ctx, r.Client, user, app.Namespace, redirects)
+}
+
+// permitAndRecordRedirects checks the Application's user may follow each
+// redirect and records the result on the Redirected condition. A check that
+// could not be made records nothing, so the condition keeps what the last
+// completed check found.
+func (r *Reconciler) permitAndRecordRedirects(ctx context.Context, app *v1beta1.Application, redirects []appfile.TypeReplacement) error {
+	checked, err := r.permitRedirects(ctx, app, redirects)
+	var unchecked *appfile.RedirectCheckError
+	if !errors.As(err, &unchecked) {
+		r.recordRedirectedTypes(app, checked)
+	}
+	return err
+}
+
+// recordRedirectedTypes records an event for each type the Application names
+// that is redirected to the definition replacing it, and lists them on the
+// Redirected condition, which it removes when none is.
+func (r *Reconciler) recordRedirectedTypes(app *v1beta1.Application, redirects []appfile.TypeReplacement) {
+	for _, redirect := range redirects {
+		r.Recorder.Event(app, event.Normal(velatypes.ReasonTypeRedirected, redirect.String()))
+	}
+	if len(redirects) == 0 {
+		kept := app.Status.Conditions[:0]
+		for _, c := range app.Status.Conditions {
+			if c.Type != redirectedCondition {
+				kept = append(kept, c)
+			}
+		}
+		app.Status.Conditions = kept
+		return
+	}
+	app.Status.SetConditions(condition.Condition{
+		Type: redirectedCondition, Status: corev1.ConditionTrue,
+		Reason:             condition.ConditionReason(velatypes.ReasonTypeRedirected),
+		Message:            appfile.RedirectsMessage(redirects),
+		LastTransitionTime: metav1.Now(),
+	})
+}
+
+// keptOnRestart reports whether a workflow restart keeps cond: the conditions
+// of rendering, which it does not redo, and Redirected and DefinitionsActive,
+// which the reconcile set before it.
+func keptOnRestart(cond condition.Condition) bool {
+	if cond.Type == redirectedCondition || cond.Type == definitionsActiveCondition {
+		return true
+	}
+	condType, err := common.ParseApplicationConditionType(string(cond.Type))
+	return err == nil && condType <= common.RenderCondition
 }
 
 // generateAppFile parses app, or the revision a failing mandatory global holds it at.

@@ -254,3 +254,17 @@ func TestCacheEntryMetadataIsOptional(t *testing.T) {
 		}
 	}
 }
+
+// A crate reference is not a label value; the entry is typed by the definition's name.
+func TestCacheEntryForACrateReferenceHasValidLabels(t *testing.T) {
+	secret := &corev1.Secret{}
+	ApplySourceCacheMetadata(secret, "kit/v1/lookup", velaprocess.SourceCacheWriteMeta{SourceDefName: "kit-v1-lookup"})
+	if got := secret.GetLabels()[apitypes.LabelConfigType]; got != "kit-v1-lookup" {
+		t.Errorf("config type %q, want the definition name kit-v1-lookup", got)
+	}
+	for k, v := range secret.GetLabels() {
+		if errs := validation.IsValidLabelValue(v); len(errs) > 0 {
+			t.Errorf("label %s=%q is not a valid label value: %v", k, v, errs)
+		}
+	}
+}

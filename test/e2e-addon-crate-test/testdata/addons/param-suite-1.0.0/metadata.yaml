@@ -1,0 +1,13 @@
+name: param-suite
+version: 1.0.0
+description: "Test addon passing the crate it imports, param-kit, its parameters from metadata.cue."
+tags:
+  - test
+  - crate-import
+dependencies: []
+# Imported crates install as type: crate components, which need this gate;
+# metadata.cue needs KubeVela 1.12.
+system:
+  vela: ">=1.12.0"
+  featureGates:
+    - EnableCrateComponent

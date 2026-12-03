@@ -1,0 +1,6 @@
+# A definition module in its published layout, published to the git registry
+# by tagging git-defs-<version>.
+apiVersion: core.oam.dev/v1beta1
+kind: DefinitionModule
+metadata:
+  name: git-defs

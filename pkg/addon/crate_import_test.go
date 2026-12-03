@@ -32,9 +32,8 @@ func TestParseCrateImportsSingleEnabledImport(t *testing.T) {
     {
         crate:  "aws-s3"
         enabled: true
-        sources: [
-            { registry: "oam-crates", version: "1.0.0" },
-        ]
+        registry: "oam-crates"
+        version: "1.0.0"
     },
 ]`
 	imports, err := parseCrateImports(data)
@@ -52,9 +51,8 @@ func TestParseCrateImportsEnabledDefaultsTrueWhenAbsent(t *testing.T) {
 	data := `imports: [
     {
         crate: "aws-s3"
-        sources: [
-            { registry: "oam-crates", version: "1.0.0" },
-        ]
+        registry: "oam-crates"
+        version: "1.0.0"
     },
 ]`
 	imports, err := parseCrateImports(data)
@@ -68,9 +66,8 @@ func TestParseCrateImportsExplicitlyDisabled(t *testing.T) {
     {
         crate:  "aws-s3"
         enabled: false
-        sources: [
-            { registry: "oam-crates", version: "1.0.0" },
-        ]
+        registry: "oam-crates"
+        version: "1.0.0"
     },
 ]`
 	imports, err := parseCrateImports(data)
@@ -83,9 +80,7 @@ func TestParseCrateImportsRegistryAndVersionOptional(t *testing.T) {
 	data := `imports: [
     {
         crate: "aws-s3"
-        sources: [
-            {},
-        ]
+        
     },
 ]`
 	imports, err := parseCrateImports(data)
@@ -95,44 +90,53 @@ func TestParseCrateImportsRegistryAndVersionOptional(t *testing.T) {
 	assert.Empty(t, imports[0].Version)
 }
 
-func TestParseCrateImportsZeroSourcesIsError(t *testing.T) {
-	data := `imports: [
-    {
-        crate:  "aws-s3"
-        enabled: true
-        sources: []
-    },
-]`
-	_, err := parseCrateImports(data)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), `"aws-s3"`)
-	assert.Contains(t, err.Error(), "exactly one sources")
+// The 1.12.0-alpha.3 shape, a one-entry sources list, is still read.
+func TestParseCrateImportsReadsTheAlpha3Sources(t *testing.T) {
+	imports, err := parseCrateImports(`imports: [{crate: "aws-s3", sources: [{registry: "oam-crates", version: "1.0.0"}]}]`)
+	require.NoError(t, err)
+	assert.Equal(t, []CrateImport{{Crate: "aws-s3", Enabled: true, Registry: "oam-crates", Version: "1.0.0"}}, imports)
 }
 
-func TestParseCrateImportsMultipleSourcesIsError(t *testing.T) {
-	data := `imports: [
-    {
-        crate:  "aws-s3"
-        enabled: true
-        sources: [
-            { registry: "oam-crates", version: "1.0.0" },
-            { registry: "oam-crates", version: "2.0.0" },
-        ]
-    },
-]`
-	_, err := parseCrateImports(data)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), `"aws-s3"`)
-	assert.Contains(t, err.Error(), "exactly one sources")
+// An alpha.3 empty source leaves registry and version to their defaults, as
+// an import that sets neither does.
+func TestParseCrateImportsReadsAnEmptyAlpha3Source(t *testing.T) {
+	imports, err := parseCrateImports(`imports: [{crate: "aws-s3", sources: [{}]}]`)
+	require.NoError(t, err)
+	assert.Equal(t, []CrateImport{{Crate: "aws-s3", Enabled: true}}, imports)
+}
+
+// versions in alpha.3's sources was never enforced; it is still accepted and
+// ignored, so every line the crate enables installs.
+func TestParseCrateImportsIgnoresTheAlpha3Versions(t *testing.T) {
+	imports, err := parseCrateImports(`imports: [{crate: "aws-s3", sources: [{registry: "r", version: "1.0.0", versions: ["v1"]}]}]`)
+	require.NoError(t, err)
+	assert.Equal(t, []CrateImport{{Crate: "aws-s3", Enabled: true, Registry: "r", Version: "1.0.0"}}, imports)
+}
+
+func TestParseCrateImportsRefusesTheAlpha3SourcesWhenTheyDoNotMapOntoOneImport(t *testing.T) {
+	for name, tc := range map[string]struct{ entry, want string }{
+		"no sources":  {`sources: []`, "write registry and version on the import itself (sources holds 0 entries)"},
+		"two sources": {`sources: [{registry: "r", version: "1.0.0"}, {registry: "r", version: "2.0.0"}]`, "(sources holds 2 entries)"},
+		"sources beside registry": {`registry: "r", sources: [{registry: "r"}]`,
+			"sources is the older spelling of registry and version on the import; set those only"},
+		"a module source": {`sources: [{name: "m", version: "1.0.0", apiLine: "v1"}]`,
+			"a module is written modules: {<line>: {name, version, registry}}, not as a source with apiLine"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parseCrateImports(`imports: [{crate: "aws-s3", ` + tc.entry + `}]`)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), `crate "aws-s3"`)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
 }
 
 func TestParseCrateImportsMissingCrateNameIsError(t *testing.T) {
 	data := `imports: [
     {
         enabled: true
-        sources: [
-            { registry: "oam-crates", version: "1.0.0" },
-        ]
+        registry: "oam-crates"
+        version: "1.0.0"
     },
 ]`
 	_, err := parseCrateImports(data)
@@ -146,23 +150,6 @@ func TestParseCrateImportsNoImportsIsEmpty(t *testing.T) {
 	assert.Empty(t, imports)
 }
 
-func TestParseCrateImportsVersionsFieldDoesNotError(t *testing.T) {
-	// versions (the API-line filter) is parsed but not enforced this story
-	// (see the design doc's scope decisions); it must not fail parsing.
-	data := `imports: [
-    {
-        crate: "aws-s3"
-        sources: [
-            { registry: "oam-crates", version: "1.0.0", versions: ["v1"] },
-        ]
-    },
-]`
-	imports, err := parseCrateImports(data)
-	require.NoError(t, err)
-	require.Len(t, imports, 1)
-	assert.Equal(t, "aws-s3", imports[0].Crate)
-}
-
 type fixedFileReader struct {
 	data string
 	err  error
@@ -174,7 +161,7 @@ func (f fixedFileReader) RelativePath(item Item) string                 { return
 
 func TestReadCrateImportsFilePopulatesInstallPackage(t *testing.T) {
 	reader := fixedFileReader{data: `imports: [
-    { crate: "aws-s3", enabled: true, sources: [{ registry: "oam-crates", version: "1.0.0" }] },
+    { crate: "aws-s3", enabled: true, registry: "oam-crates", version: "1.0.0" },
 ]`}
 	pkg := &InstallPackage{}
 	err := readCrateImportsFile(pkg, reader, "crates/_imports.cue")
@@ -196,12 +183,12 @@ func TestRenderCrateComponentsEmitsEnabledImport(t *testing.T) {
 			{Crate: "aws-s3", Enabled: true, Registry: "oam-crates", Version: "1.0.0"},
 		},
 	}
-	comps, err := RenderCrateComponents(addon, nil, []string{"platform-storage-resources"}, nil)
+	comps, err := RenderCrateComponents(addon, nil, []string{"platform-storage-resources"}, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, comps, 1)
 
 	c := comps[0]
-	assert.Equal(t, "aws-s3", c.Name)
+	assert.Equal(t, "crate-aws-s3", c.Name)
 	assert.Equal(t, "crate", c.Type)
 	assert.Equal(t, []string{"platform-storage-resources"}, c.DependsOn)
 
@@ -216,13 +203,14 @@ func TestRenderCrateComponentsOmitsEmptyRegistryAndVersion(t *testing.T) {
 	addon := &InstallPackage{
 		Imports: []CrateImport{{Crate: "aws-s3", Enabled: true}},
 	}
-	comps, err := RenderCrateComponents(addon, nil, nil, nil)
+	comps, err := RenderCrateComponents(addon, nil, nil, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, comps, 1)
 
 	var props map[string]interface{}
 	require.NoError(t, json.Unmarshal(comps[0].Properties.Raw, &props))
-	assert.Equal(t, map[string]interface{}{"crate": "aws-s3"}, props)
+	assert.Equal(t, map[string]interface{}{"crate": "aws-s3", "runtimeClusters": map[string]interface{}{"clusters": []interface{}{"local"}}}, props,
+		"no registry or version, and the hub, where an addon with no topology policy goes")
 	assert.Nil(t, comps[0].DependsOn)
 }
 
@@ -230,13 +218,13 @@ func TestRenderCrateComponentsSkipsDisabledImport(t *testing.T) {
 	addon := &InstallPackage{
 		Imports: []CrateImport{{Crate: "aws-s3", Enabled: false}},
 	}
-	comps, err := RenderCrateComponents(addon, nil, nil, nil)
+	comps, err := RenderCrateComponents(addon, nil, nil, nil, nil)
 	require.NoError(t, err)
 	assert.Empty(t, comps)
 }
 
 func TestRenderCrateComponentsNoImportsIsEmpty(t *testing.T) {
-	comps, err := RenderCrateComponents(&InstallPackage{}, nil, nil, nil)
+	comps, err := RenderCrateComponents(&InstallPackage{}, nil, nil, nil, nil)
 	require.NoError(t, err)
 	assert.Empty(t, comps)
 }
@@ -255,7 +243,7 @@ func TestRenderCrateComponentsErrorsWhenCrateAlreadyDeclaredByProperties(t *test
 			Properties: &runtime.RawExtension{Raw: []byte(`{"crate":"aws-s3"}`)},
 		},
 	}
-	_, err := RenderCrateComponents(addon, existing, nil, nil)
+	_, err := RenderCrateComponents(addon, existing, nil, nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `"aws-s3"`)
 	assert.Contains(t, err.Error(), "author-declared-aws-s3")
@@ -272,7 +260,7 @@ func TestRenderCrateComponentsErrorsWhenCrateAlreadyDeclaredByComponentName(t *t
 	existing := []common2.ApplicationComponent{
 		{Name: "aws-s3", Type: "crate"},
 	}
-	_, err := RenderCrateComponents(addon, existing, nil, nil)
+	_, err := RenderCrateComponents(addon, existing, nil, nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `"aws-s3"`)
 }
@@ -284,7 +272,7 @@ func TestRenderCrateComponentsDoesNotSkipOnNonCrateComponentNameCollision(t *tes
 	existing := []common2.ApplicationComponent{
 		{Name: "aws-s3", Type: "k8s-objects"},
 	}
-	comps, err := RenderCrateComponents(addon, existing, nil, nil)
+	comps, err := RenderCrateComponents(addon, existing, nil, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, comps, 1)
 }
@@ -298,7 +286,49 @@ func TestRenderCrateComponentsErrorsOnRepeatedCrateName(t *testing.T) {
 			{Crate: "aws-s3", Enabled: true, Registry: "oam-crates", Version: "2.0.0"},
 		},
 	}
-	_, err := RenderCrateComponents(addon, nil, nil, nil)
+	_, err := RenderCrateComponents(addon, nil, nil, nil, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `"aws-s3"`)
+}
+
+func TestRenderCrateComponentsPassesPlannedLines(t *testing.T) {
+	addon := &InstallPackage{
+		Meta:    Meta{Name: "platform-storage"},
+		Imports: []CrateImport{{Crate: "aws-s3", Enabled: true}},
+		Plan:    &Plan{Crates: map[string]CratePlan{"aws-s3": {Lines: map[string]bool{"v1": false, "v2": true}}}},
+	}
+	comps, err := RenderCrateComponents(addon, nil, nil, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, comps, 1)
+	var props map[string]interface{}
+	require.NoError(t, json.Unmarshal(comps[0].Properties.Raw, &props))
+	assert.Equal(t, []interface{}{"v1"}, props["skipLines"])
+	assert.NotContains(t, props, "lines")
+}
+
+func TestRenderCrateComponentsRefusesPlannedMembersOfImport(t *testing.T) {
+	// type: crate installs whole lines, so a selection of members cannot be
+	// carried to it.
+	addon := &InstallPackage{
+		Meta:    Meta{Name: "platform-storage"},
+		Imports: []CrateImport{{Crate: "aws-s3", Enabled: true}},
+		Plan:    &Plan{Definitions: map[string]bool{"aws-s3/v1/bucket": false}},
+	}
+	_, err := RenderCrateComponents(addon, nil, nil, nil, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "aws-s3/v1/bucket")
+	assert.Contains(t, err.Error(), "imported")
+}
+
+func TestParseCrateImportsRefusesUnknownFields(t *testing.T) {
+	for field, src := range map[string]string{
+		"runtimeCluster": `imports: [{crate: "aws-s3", runtimeCluster: {clusters: ["prod"]}}]`,
+		"cluster":        `imports: [{crate: "aws-s3", runtimeClusters: {cluster: ["prod"]}}]`,
+		"verison":        `imports: [{crate: "aws-s3", modules: v1: {name: "m", verison: "1.0.0"}}]`,
+	} {
+		_, err := parseCrateImports(src)
+		require.Error(t, err, field)
+		assert.Contains(t, err.Error(), `unknown field "`+field+`"`, field)
+		assert.Contains(t, err.Error(), "crates/_imports.cue", field)
+	}
 }

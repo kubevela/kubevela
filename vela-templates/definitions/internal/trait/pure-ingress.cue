@@ -29,8 +29,9 @@
 	}
 	description: "Enable public web traffic for the component without creating a Service."
 	labels: {
-		"ui-hidden":  "true"
-		"deprecated": "true"
+		"ui-hidden":                                  "true"
+		"definition.oam.dev/deprecated":              "true"
+		"definition.oam.dev/permit-deprecated-usage": "true"
 	}
 	type: "trait"
 }

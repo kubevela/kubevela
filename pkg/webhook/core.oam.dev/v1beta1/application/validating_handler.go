@@ -70,6 +70,9 @@ type ValidatingHandler struct {
 	// not be resolved, in which case nobody is trusted and the annotation is
 	// always refused.
 	controllerUsername string
+
+	// carried is set on the copy withCarriedDefinitions returns.
+	carried bool
 }
 
 func simplifyError(err error) error {

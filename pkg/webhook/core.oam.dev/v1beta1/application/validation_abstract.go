@@ -18,7 +18,6 @@ package application
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -46,6 +45,8 @@ func (h *ValidatingHandler) ValidateAbstractTypes(ctx context.Context, app *v1be
 	judge := func(path *field.Path, typ string, component bool) {
 		abstract, err := h.isAbstract(ctx, app, typ, component)
 		switch {
+		case appfile.IsTypeReferenceError(err):
+			errs = append(errs, field.Invalid(path, typ, err.Error()))
 		case err != nil:
 			// The definition could not be read for a reason other than its
 			// absence, so whether it is abstract is unknown. Admitting on an
@@ -102,17 +103,12 @@ func (h *ValidatingHandler) isAbstract(ctx context.Context, app *v1beta1.Applica
 	// and so reads here as "could not be read".
 	resolved, err := appfile.ResolveCrateType(ctx, h.Client, typ, capType)
 	if err != nil {
-		// Only a confirmed absence is waved through: a missing type
-		// fails elsewhere with a message that says so. Everything else -- a failed
-		// label listing, an ambiguous match, a spelling that will not parse --
-		// leaves the question open, and admitting on an open question is how a
-		// transient error becomes a way past the check. The type-resolution check
-		// that would otherwise report these runs only behind the
-		// ValidateDefinitionPermissions gate, and component rendering is skipped
-		// under sharding, so nothing downstream can be relied on to catch them.
-		if errors.Is(err, appfile.ErrNoDefinition) {
-			return false, nil
-		}
+		// A type that names no definition resolves without error and fails
+		// elsewhere with a message that says so. An error here is a failed read,
+		// or a wrong crate reference or a spelling that will not parse, reported
+		// as it stands. Admitting on it is how a transient error becomes a way
+		// past the check, and the type-resolution check that would otherwise
+		// report these runs only behind the ValidateDefinitionPermissions gate.
 		return false, err
 	}
 

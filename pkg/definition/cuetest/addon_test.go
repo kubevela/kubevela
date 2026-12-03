@@ -107,3 +107,117 @@ func TestAddonCaseRefusesMocks(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorContains(t, suites[0].Err, "addon templates compile without providers, so there is nothing to mock")
 }
+
+// What the cluster serves is an addon parameter, so a case sets that instead.
+func TestAddonCaseRefusesAPIs(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.CopyFS(filepath.Join(dir, "shop"), os.DirFS("testdata/addons/shop")))
+	file := filepath.Join(dir, "shop_test.cue")
+	require.NoError(t, os.WriteFile(file, []byte(`import "vela/test"
+
+"renders": test.#AddonRender & {
+	addon: "shop"
+	apis: gateway: true
+}
+`), 0o600))
+	suites, err := Load(file)
+	require.NoError(t, err)
+	require.ErrorContains(t, suites[0].Err, "apis: a scenario cannot read the cluster's APIs; set the addon's parameter instead")
+}
+
+func TestConditionalAddonCases(t *testing.T) {
+	suites, err := Load("testdata/addons/kit/kit_test.cue")
+	require.NoError(t, err)
+	require.NoError(t, suites[0].Err)
+	require.Len(t, suites[0].Cases, 28)
+	for _, c := range suites[0].Cases {
+		require.Empty(t, c.Run(), c.Name)
+	}
+}
+
+func TestConditionalAddonLeavesOutWhatThePlanSkips(t *testing.T) {
+	rendered, err := RenderAddon("testdata/addons/kit", nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{"kit-base"}, sortedKeys(rendered.Definitions["TraitDefinition"]))
+}
+
+func TestEveryScenarioIsCheckedUnderItsExample(t *testing.T) {
+	suites, err := Load("testdata/addons/kit")
+	require.NoError(t, err)
+	var scenario *Suite
+	for _, s := range suites {
+		require.NoError(t, s.Err, s.File)
+		if filepath.Base(s.File) == "metadata.cue" {
+			scenario = s
+		}
+	}
+	require.NotNil(t, scenario, "the addon's scenarios are a suite of their own")
+	var names []string
+	for _, c := range scenario.Cases {
+		names = append(names, c.Name)
+		require.Contains(t, c.Labels, "scenario")
+		require.Empty(t, c.Run(), c.Name)
+	}
+	require.Equal(t, []string{
+		"scenario extras holds under its example",
+		"scenario gadgets holds under its example",
+		"scenario own-gateway holds under its example",
+	}, names)
+}
+
+func TestAScenarioThatFailsItsExample(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "metadata.yaml", "name: odd\nversion: 1.0.0\n")
+	write(t, dir, "parameter.cue", "parameter: {extras: *false | bool, mode: *\"a\" | \"b\"}\n")
+	write(t, dir, "metadata.cue", `scenarios: {
+	wrong: {when: parameter.extras, example: parameter: extras: false}
+	bare: {when: parameter.mode == "b"}
+	fine: {when: parameter.mode == "b", example: parameter: mode: "b"}
+}
+`)
+	suites, err := Load(dir)
+	require.NoError(t, err, "an addon with no test files is still checked")
+	require.Len(t, suites, 1)
+	require.NoError(t, suites[0].Err)
+	got := map[string][]string{}
+	for _, c := range suites[0].Cases {
+		got[c.Name] = c.Run()
+	}
+	require.Empty(t, got["scenario fine holds under its example"])
+	require.Len(t, got["scenario wrong holds under its example"], 1)
+	require.Contains(t, got["scenario wrong holds under its example"][0], "plan.scenarios.wrong")
+	require.Equal(t, []string{"scenarios.bare: example is required: a parameter set under which the scenario holds"}, got["scenario bare holds under its example"])
+}
+
+func TestAddonNamedByACaseOutsideThePathIsChecked(t *testing.T) {
+	dir := t.TempDir()
+	abs, err := filepath.Abs("testdata/addons/kit")
+	require.NoError(t, err)
+	rel, err := filepath.Rel(dir, abs)
+	require.NoError(t, err)
+	write(t, dir, "a_test.cue", "import \"vela/test\"\nx: test.#AddonRender & {addon: \""+filepath.ToSlash(rel)+"\", expect: {}}")
+	suites, err := Load(dir)
+	require.NoError(t, err)
+	require.Len(t, suites, 3, "the test file, the addon's scenarios and its inline crate's lines")
+	require.Len(t, suites[1].Cases, 3)
+	require.Len(t, suites[2].Cases, 2)
+}
+
+func TestScenarioCasesPointAtTheirScenario(t *testing.T) {
+	suites, err := Load("testdata/addons/kit")
+	require.NoError(t, err)
+	lines := map[string]int{}
+	for _, s := range suites {
+		for _, c := range s.Cases {
+			if strings.HasPrefix(c.Name, "scenario ") {
+				require.Equal(t, filepath.Join("testdata", "addons", "kit", "metadata.cue"), c.File)
+				lines[c.Name] = c.Line
+			}
+		}
+	}
+	require.Equal(t, map[string]int{
+		"scenario extras holds under its example":      2,
+		"scenario gadgets holds under its example":     3,
+		"scenario own-gateway holds under its example": 4,
+	}, lines)
+}

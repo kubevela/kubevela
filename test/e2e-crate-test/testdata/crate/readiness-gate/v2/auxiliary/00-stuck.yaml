@@ -1,0 +1,20 @@
+# A Deployment whose image never pulls, so it never becomes available.
+# +kstatus=exclude
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: readiness-gate-v2-stuck
+spec:
+  replicas: 1
+  progressDeadlineSeconds: 30
+  selector:
+    matchLabels:
+      app: readiness-gate-v2-stuck
+  template:
+    metadata:
+      labels:
+        app: readiness-gate-v2-stuck
+    spec:
+      containers:
+        - name: stuck
+          image: registry.invalid/readiness-gate/never:0

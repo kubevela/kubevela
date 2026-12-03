@@ -42,6 +42,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
@@ -249,6 +250,27 @@ var _ = Describe("Test workflowstepdefinition validating handler", func() {
 			Expect(resp.Allowed).Should(BeFalse())
 		})
 
+		It("refuses a malformed restrict-namespaces annotation added by a metadata-only update", func() {
+			stored := brokenDefinition()
+			stored.Spec.Schematic.CUE.Template = validCueTemplate
+			updated := stored
+			updated.SetAnnotations(map[string]string{oam.AnnotationRestrictNamespaces: "tenant-["})
+			resp := handler.Handle(context.TODO(), updateRequest(stored, updated))
+			Expect(resp.Allowed).Should(BeFalse())
+			Expect(string(resp.Result.Message)).Should(ContainSubstring(oam.AnnotationRestrictNamespaces))
+		})
+
+		It("admits a label change to a stored definition whose restrict-namespaces annotation is malformed, with a warning", func() {
+			stored := brokenDefinition()
+			stored.Spec.Schematic.CUE.Template = validCueTemplate
+			stored.SetAnnotations(map[string]string{oam.AnnotationRestrictNamespaces: "tenant-["})
+			updated := *stored.DeepCopy()
+			updated.SetLabels(map[string]string{"team": "platform"})
+			resp := handler.Handle(context.TODO(), updateRequest(stored, updated))
+			Expect(resp.Allowed).Should(BeTrue(), "%v", resp.Result)
+			Expect(resp.Warnings).ShouldNot(BeEmpty())
+		})
+
 		It("refuses a revision annotation that conflicts with spec.version, whatever the spec", func() {
 			stored := brokenDefinition()
 			stored.Spec.Schematic.CUE.Template = validCueTemplate
@@ -432,6 +454,12 @@ func TestHandleValidatesIdentityFields(t *testing.T) {
 			TypeMeta:   metav1.TypeMeta{Kind: "WorkflowStepDefinition", APIVersion: "core.oam.dev/v1beta1"},
 			ObjectMeta: metav1.ObjectMeta{Name: "identity-step", Namespace: "vela-system"},
 			Spec:       v1beta1.WorkflowStepDefinitionSpec{Crate: crate, APIVersion: apiVersion},
+		}
+		if def.Spec.Crate != "" && def.Spec.APIVersion != "" {
+			short := def.Name
+			def.Name = naming.DefinitionName(def.Spec.Crate, def.Spec.APIVersion, short)
+			def.Labels = naming.IdentityLabels(def.Spec.Crate, def.Spec.APIVersion, short)
+			def.Annotations = map[string]string{naming.AnnoFullNameKey: naming.FullName(def.Spec.Crate, def.Spec.APIVersion, short)}
 		}
 		raw, err := json.Marshal(def)
 		require.NoError(t, err)

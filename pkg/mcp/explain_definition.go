@@ -173,7 +173,7 @@ func (d *deps) explainDefinition(ctx context.Context, _ *sdk.CallToolRequest, in
 	out.DefinitionSummary = facts.summary
 	out.Default = defaultIn(out.DefaultFor, in.Namespace)
 	out.Alias = text(facts.annotations[types.AnnoDefinitionAlias])
-	out.Deprecated = facts.labels[types.LabelDefinitionDeprecated] == "true"
+	out.Deprecated = oam.LifecycleOf(facts.labels, facts.annotations).Deprecated
 	out.Hidden = facts.labels[types.LabelDefinitionHidden] == "true"
 	out.Extends = facts.extends
 	out.Abstract = facts.abstract

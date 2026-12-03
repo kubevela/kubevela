@@ -201,9 +201,14 @@ func runVelaCommandSucceed(repoRoot string, args ...string) string {
 // applied from testdata/crate/registry.yaml to report Available, mirroring
 // waitForAuthDeploymentsReady in auth_registry_helpers_test.go.
 func waitForOCIRegistryDeploymentAvailable(ctx context.Context, namespace string) {
+	waitForDeploymentAvailable(ctx, namespace, "oci-registry")
+}
+
+// waitForDeploymentAvailable waits for Deployment name to report Available.
+func waitForDeploymentAvailable(ctx context.Context, namespace, name string) {
 	Eventually(func() bool {
 		d := &appsv1.Deployment{}
-		if err := k8sClient.Get(ctx, k8stypes.NamespacedName{Namespace: namespace, Name: "oci-registry"}, d); err != nil {
+		if err := k8sClient.Get(ctx, k8stypes.NamespacedName{Namespace: namespace, Name: name}, d); err != nil {
 			return false
 		}
 		for _, c := range d.Status.Conditions {
@@ -212,7 +217,7 @@ func waitForOCIRegistryDeploymentAvailable(ctx context.Context, namespace string
 			}
 		}
 		return false
-	}, 120*time.Second, 2*time.Second).Should(BeTrue(), "oci-registry Deployment did not become Available")
+	}, 120*time.Second, 2*time.Second).Should(BeTrue(), "%s/%s Deployment did not become Available", namespace, name)
 }
 
 // crateE2ERegistryURL returns the one registry URL used for both the
@@ -234,26 +239,38 @@ func crateE2ERegistryURL(ctx context.Context, namespace string) string {
 	}
 	port, err := registryNodePort(ctx, k8sClient, namespace)
 	Expect(err).ShouldNot(HaveOccurred())
+	return fmt.Sprintf("http://%s:%d/crates", nodeInternalIP(ctx, crateE2ERegistryURLEnv), port)
+}
+
+// nodeInternalIP is the InternalIP of the cluster's first node, which both
+// this test process and every pod can reach. env names the variable that
+// overrides the URL built from it, for the failure message.
+func nodeInternalIP(ctx context.Context, env string) string {
 	var nodes corev1.NodeList
 	Expect(k8sClient.List(ctx, &nodes)).Should(Succeed())
-	Expect(nodes.Items).ShouldNot(BeEmpty(), "no nodes found to derive the registry URL from")
+	Expect(nodes.Items).ShouldNot(BeEmpty(), "no nodes found to derive a server URL from")
 	for _, addr := range nodes.Items[0].Status.Addresses {
 		if addr.Type == corev1.NodeInternalIP {
-			return fmt.Sprintf("http://%s:%d/crates", addr.Address, port)
+			return addr.Address
 		}
 	}
 	Fail(fmt.Sprintf("node %q has no status.addresses entry of type InternalIP; "+
-		"set %s to work around this", nodes.Items[0].Name, crateE2ERegistryURLEnv))
+		"set %s to work around this", nodes.Items[0].Name, env))
 	return ""
 }
 
 func registryNodePort(ctx context.Context, cli client.Client, namespace string) (int32, error) {
+	return serviceNodePort(ctx, cli, namespace, "oci-registry")
+}
+
+// serviceNodePort is the NodePort allocated to the one port of Service name.
+func serviceNodePort(ctx context.Context, cli client.Client, namespace, name string) (int32, error) {
 	var service corev1.Service
-	if err := cli.Get(ctx, client.ObjectKey{Name: "oci-registry", Namespace: namespace}, &service); err != nil {
+	if err := cli.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, &service); err != nil {
 		return 0, err
 	}
 	if len(service.Spec.Ports) != 1 || service.Spec.Ports[0].NodePort == 0 {
-		return 0, fmt.Errorf("registry Service %s/oci-registry has no allocated NodePort", namespace)
+		return 0, fmt.Errorf("service %s/%s has no allocated NodePort", namespace, name)
 	}
 	return service.Spec.Ports[0].NodePort, nil
 }
@@ -342,5 +359,5 @@ func verifyPublishedArtifact(base string) {
 	Expect(err).ShouldNot(HaveOccurred(), "manifest body:\n%s", manifestBody)
 	annotations, _ := manifestResp["annotations"].(map[string]interface{})
 	Expect(annotations).Should(HaveKeyWithValue(pkgcrate.AnnotationCrate, cratePublishCrateName), "manifest body:\n%s", manifestBody)
-	Expect(annotations).Should(HaveKeyWithValue(pkgcrate.AnnotationLines, "v1"), "manifest body:\n%s", manifestBody)
+	Expect(annotations).Should(HaveKeyWithValue(pkgcrate.AnnotationPublishedLines, "v1"), "manifest body:\n%s", manifestBody)
 }

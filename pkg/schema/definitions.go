@@ -33,6 +33,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
 	"github.com/oam-dev/kubevela/pkg/definition/inherit"
@@ -48,7 +49,7 @@ import (
 func SourceDefinitionFor(ctx context.Context, cli client.Reader, namespace, sourceType string,
 	annotations map[string]string) (*v1beta1.SourceDefinition, error) {
 	def := &v1beta1.SourceDefinition{}
-	if err := oamutil.GetCapabilityDefinition(oamutil.SetNamespaceInCtx(ctx, namespace), cli, def, sourceType, annotations); err != nil {
+	if err := appfile.GetTypeDefinition(oamutil.SetNamespaceInCtx(ctx, namespace), cli, def, sourceType, types.TypeSource, annotations); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, apierrors.NewNotFound(k8sschema.GroupResource{Group: v1beta1.Group, Resource: "sourcedefinitions"}, sourceType)
 		}
@@ -111,7 +112,7 @@ func ProducedFor(ctx context.Context, cli client.Client, namespace string, compo
 	lookupCtx := oamutil.SetNamespaceInCtx(ctx, namespace)
 	for _, comp := range components {
 		cd := &v1beta1.ComponentDefinition{}
-		if err := oamutil.GetCapabilityDefinition(lookupCtx, cli, cd, comp.Type, annotations); err != nil {
+		if err := appfile.GetTypeDefinition(lookupCtx, cli, cd, comp.Type, types.TypeComponentDefinition, annotations); err != nil {
 			continue
 		}
 		own := definitionOutputs(ctx, cd.Name, upgrade.ComponentKind, cueTemplate(cd.Spec.Schematic), func() ([]inherit.Level, error) {
@@ -155,7 +156,7 @@ func ProducedFor(ctx context.Context, cli client.Client, namespace string, compo
 func traitEffect(lookupCtx, ctx context.Context, cli client.Client, tr common.ApplicationTrait,
 	annotations map[string]string) (added map[string]*openapi3.Schema, output, outputs bool) {
 	td := &v1beta1.TraitDefinition{}
-	if err := oamutil.GetCapabilityDefinition(lookupCtx, cli, td, tr.Type, annotations); err != nil {
+	if err := appfile.GetTypeDefinition(lookupCtx, cli, td, tr.Type, types.TypeTrait, annotations); err != nil {
 		return nil, true, true
 	}
 	tmpl := cueTemplate(td.Spec.Schematic)

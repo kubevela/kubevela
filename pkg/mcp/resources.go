@@ -62,15 +62,15 @@ type ResourceHealth struct {
 }
 
 // deriveFromPods corrects a managed object whose own health check reports
-// Healthy while pods under it are failing. KubeVela's resource tree has no
-// rule for most workload kinds and defaults them to Healthy, so without
-// this a crash-looping Deployment reads as healthy at the top line. All
-// pods failing is UnHealthy; some failing is Progressing. The original
-// verdict is kept in the message. Jobs and CronJobs are judged only by
-// pods that failed outright: their pods run to completion, so a running pod
-// reads as Progressing and a retried one as failed while the Job is fine.
-// A Job whose every pod failed is UnHealthy; the tree does not read Job
-// conditions, so this is the only signal that its retries ran out.
+// Healthy while pods under it are failing. The resource tree reads most
+// workload kinds with kstatus, which judges a Deployment by its replica
+// counts and conditions, so a rolled-out Deployment whose pods crash-loop
+// still reads as healthy at the top line. All pods failing is UnHealthy;
+// some failing is Progressing. The original verdict is kept in the message.
+// Jobs and CronJobs are judged only by pods that failed outright: their pods
+// run to completion, so a running pod reads as Progressing and a retried one
+// as failed while the Job is fine. A started Job without a Failed condition
+// reads as healthy, so one whose every pod failed is UnHealthy here.
 func deriveFromPods(nodes []ResourceNode) []ResourceNode {
 	if len(nodes) == 0 || nodes[0].Health.Status != string(querytypes.HealthStatusHealthy) {
 		return nodes

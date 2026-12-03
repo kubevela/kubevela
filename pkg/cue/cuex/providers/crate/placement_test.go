@@ -47,19 +47,25 @@ var _ = Describe("Render placement check", func() {
 
 	DescribeTable("rejects a bad placement",
 		func(ctx context.Context, place *v1alpha1.Placement, want string) {
-			_, err := Render(ctx, &RenderParams{Params: RenderVars{Crate: "store", Registry: "crates", Placement: place}})
+			_, err := Render(ctx, &RenderParams{Params: RenderVars{Crate: "store", Registry: "crates", RuntimeClusters: place}})
 			Expect(err).To(MatchError(want))
 			Expect(fake.req).To(Equal(api.CrateRequest{}), "the renderer must not be reached")
 		},
 		Entry("neither field, at render", context.Background(), &v1alpha1.Placement{},
-			"placement must set clusters or clusterLabelSelector"),
+			"runtimeClusters must set clusters or clusterLabelSelector"),
 		Entry("neither field, at admission", validation.WithValidationOnly(context.Background()), &v1alpha1.Placement{},
-			"placement must set clusters or clusterLabelSelector"),
+			"runtimeClusters must set clusters or clusterLabelSelector"),
 		Entry("both fields, at render", context.Background(),
 			&v1alpha1.Placement{Clusters: []string{"spoke"}, ClusterLabelSelector: map[string]string{"tier": "runtime"}},
-			"placement must set clusters or clusterLabelSelector, not both"),
+			"runtimeClusters must set clusters or clusterLabelSelector, not both"),
 		Entry("both fields, at admission", validation.WithValidationOnly(context.Background()),
 			&v1alpha1.Placement{Clusters: []string{"spoke"}, ClusterLabelSelector: map[string]string{"tier": "runtime"}},
-			"placement must set clusters or clusterLabelSelector, not both"),
+			"runtimeClusters must set clusters or clusterLabelSelector, not both"),
 	)
+
+	It("names the alpha.3 placement field when only that is set", func(ctx context.Context) {
+		_, err := Render(ctx, &RenderParams{Params: RenderVars{Crate: "store", Registry: "crates", Placement: &v1alpha1.Placement{}}})
+		Expect(err).To(MatchError("placement must set clusters or clusterLabelSelector"))
+		Expect(fake.req).To(Equal(api.CrateRequest{}), "the renderer must not be reached")
+	})
 })

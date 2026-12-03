@@ -40,18 +40,42 @@ spec:
         	_namespace: "namespace is no longer accepted: a crate's definitions install into the namespace of the Application that installs it"
         }
 
-        // The crate provider checks placement: a set placement names clusters or
-        // a clusterLabelSelector, not both. It runs during admission too, so the
-        // check is not repeated here, where CUE can only report it as a type
-        // conflict.
+        // The crate provider checks runtimeClusters: it names clusters or a
+        // clusterLabelSelector, not both, and is not set beside the older
+        // placement. It runs during admission too, so the check is not repeated
+        // here, where CUE can only report it as a type conflict.
         _render: crate.#Render & {
         	$params: {
         		crate:     parameter.crate
         		registry:  parameter.registry
         		namespace: _namespace
         		version:   parameter.version
+        		if parameter.runtimeClusters != _|_ {
+        			runtimeClusters: parameter.runtimeClusters
+        		}
         		if parameter.placement != _|_ {
         			placement: parameter.placement
+        		}
+        		if parameter.parameters != _|_ {
+        			parameters: parameter.parameters
+        		}
+        		if parameter.onlyLines != _|_ {
+        			onlyLines: parameter.onlyLines
+        		}
+        		if parameter.skipLines != _|_ {
+        			skipLines: parameter.skipLines
+        		}
+
+        		// lines is not a property; the provider refuses it, naming
+        		// onlyLines and skipLines.
+        		if parameter.lines != _|_ {
+        			lines: parameter.lines
+        		}
+        		if parameter.deprecatedLines != _|_ {
+        			deprecatedLines: parameter.deprecatedLines
+        		}
+        		if parameter.auxiliary != _|_ {
+        			auxiliary: parameter.auxiliary
         		}
         	}
         }
@@ -63,15 +87,35 @@ spec:
         	crate: *context.name | string
         	// +usage=Name of a crate registry added with `vela crate registry add`. Empty selects the only configured registry, or the one named `catalog` when several exist.
         	registry: *"" | string
-        	// +usage=Package version, which is the OCI tag that `vela crate publish` writes from the `version` field of `_crate.cue`. Empty selects the highest published semver tag when the workflow of the Application runs. This is not the API line (`v1`, `v2`).
+        	// +usage=Package version, which is the tag that `vela crate publish` writes from the `version` field of `_crate.cue`, or a semver range such as `~1.2.0` that selects the highest matching published version, checked again at most every 10 minutes. Empty selects the highest published version when the workflow of the Application runs. This is not the API line (`v1`, `v2`).
         	version: *"" | string
-        	// +usage=Clusters that receive the objects that the crate marks `runtime`. Objects with no mark and definitions stay on the hub. Without `placement`, all objects install on the hub.
-        	placement?: {
+        	// +usage=Values for the parameters the crate declares in `_crate.cue`. The crate's `enabled` conditions read them.
+        	parameters?: {...}
+        	// +usage=The only API lines to install, by apiVersion, such as `["v2"]`. A line named here still installs only if the crate enables it. Do not set it together with `skipLines`.
+        	onlyLines?: [...string]
+        	// +usage=API lines to leave out, by apiVersion. Every other line is left to the crate. Do not set it together with `onlyLines`.
+        	skipLines?: [...string]
+        	// +ignore
+        	// +ui:hidden
+        	// +usage=Lines kept for the Applications that use them although the selection leaves them out, each with what first left it out, `addon:<addon>@<version>`. Their definitions are marked deprecated. An addon upgrade sets it.
+        	deprecatedLines?: [string]: string
+        	// +usage=If false, the crate's auxiliary resources are not installed, only its definitions. Leaving it unset installs them.
+        	auxiliary?: bool
+        	// +usage=Clusters that receive the crate's runtime objects: those it marks `runtime`, and those with no mark unless it defaults them to `hub`. Hub objects and definitions stay on the hub. Without `runtimeClusters`, runtime objects go to every cluster, the hub included.
+        	runtimeClusters?: {
         		// +usage=Names of the clusters, as `vela cluster list` shows them. `local` is the hub. Do not set it together with `clusterLabelSelector`.
         		clusters?: [...string]
         		// +usage=Cluster labels to match. All labels must match. Do not set it together with `clusters`.
         		clusterLabelSelector?: [string]: string
         		// +usage=If true, the install succeeds when `clusterLabelSelector` matches no cluster. A name in `clusters` that is not a cluster always fails.
+        		allowEmpty?: bool
+        	}
+        	// +ignore
+        	// +ui:hidden
+        	// +usage=The 1.12.0-alpha.3 spelling of `runtimeClusters`, still read until v1.13. Do not set both.
+        	placement?: {
+        		clusters?: [...string]
+        		clusterLabelSelector?: [string]: string
         		allowEmpty?: bool
         	}
         }

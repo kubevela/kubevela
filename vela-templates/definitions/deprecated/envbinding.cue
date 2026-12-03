@@ -2,7 +2,8 @@
 	annotations: {}
 	description: "Determining the destination where components should be deployed to, and support override configuration"
 	labels: {
-		"deprecated": "true"
+		"definition.oam.dev/deprecated":              "true"
+		"definition.oam.dev/permit-deprecated-usage": "true"
 	}
 	attributes: {}
 	type: "policy"

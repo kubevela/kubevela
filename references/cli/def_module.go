@@ -209,7 +209,7 @@ including name, version, description, and minimum KubeVela version requirements.
 	cmd.Flags().BoolP(FlagDryRun, "", false, "Preview what would be applied without making changes")
 	cmd.Flags().StringP(Namespace, "n", types.DefaultKubeVelaNS, "Namespace to apply definitions to")
 	cmd.Flags().StringP(FlagModuleVersion, "v", "", "Version of the module to apply (for remote modules)")
-	cmd.Flags().StringP(FlagModuleTypes, "t", "", "Comma-separated list of definition types to apply (component,trait,policy,workflow-step)")
+	cmd.Flags().StringP(FlagModuleTypes, "t", "", "Comma-separated list of definition types to apply (component,trait,policy,workflow-step,source)")
 	cmd.Flags().StringP(FlagModulePrefix, "p", "", "Prefix to add to all definition names")
 	cmd.Flags().StringP(FlagConflictStrategy, "c", string(ConflictStrategyFail), "Conflict resolution strategy: skip, overwrite, fail, rename")
 	cmd.Flags().BoolP(FlagIgnorePlacement, "", false, "Ignore placement constraints and apply all definitions")
@@ -255,6 +255,7 @@ type ApplyStats struct {
 	Traits        int
 	Policies      int
 	WorkflowSteps int
+	Sources       int
 
 	// Definition counts by action
 	Created int
@@ -598,6 +599,8 @@ func trackDefinitionType(stats *ApplyStats, defType string) {
 		stats.Policies++
 	case "workflow-step":
 		stats.WorkflowSteps++
+	case "source":
+		stats.Sources++
 	}
 }
 
@@ -658,7 +661,7 @@ func printDetailedStats(streams util.IOStreams, stats *ApplyStats) {
 	streams.Infof("─────────────────────────────────────────\n")
 
 	// Definition counts by type
-	hasTypes := stats.Components > 0 || stats.Traits > 0 || stats.Policies > 0 || stats.WorkflowSteps > 0
+	hasTypes := stats.Components > 0 || stats.Traits > 0 || stats.Policies > 0 || stats.WorkflowSteps > 0 || stats.Sources > 0
 	if hasTypes {
 		streams.Infof("\nDefinitions by type:\n")
 		if stats.Components > 0 {
@@ -672,6 +675,9 @@ func printDetailedStats(streams util.IOStreams, stats *ApplyStats) {
 		}
 		if stats.WorkflowSteps > 0 {
 			streams.Infof("  Workflow Steps:    %d\n", stats.WorkflowSteps)
+		}
+		if stats.Sources > 0 {
+			streams.Infof("  Sources:           %d\n", stats.Sources)
 		}
 	}
 
@@ -2040,7 +2046,7 @@ Output structure:` + "\n\n```\n" +
 
 	cmd.Flags().StringP(FlagOutputDir, "o", "cue-generated", "Output directory for generated CUE files")
 	cmd.Flags().StringP(FlagModuleVersion, "v", "", "Version of the module (for remote modules)")
-	cmd.Flags().StringP(FlagModuleTypes, "t", "", "Comma-separated list of definition types to generate (component,trait,policy,workflow-step)")
+	cmd.Flags().StringP(FlagModuleTypes, "t", "", "Comma-separated list of definition types to generate (component,trait,policy,workflow-step,source)")
 
 	return cmd
 }
@@ -2050,6 +2056,26 @@ type genModuleOptions struct {
 	outputDir string
 	version   string
 	types     []string
+}
+
+// moduleTypeDirs are the folders gen-module and publish-module write each
+// definition type's CUE to.
+var moduleTypeDirs = map[string]string{
+	"component":     "components",
+	"trait":         "traits",
+	"policy":        "policies",
+	"workflow-step": "workflowsteps",
+	"source":        "sources",
+}
+
+// moduleCUEPath is where a generated definition's CUE is written, relative to
+// the output directory, slash-separated.
+func moduleCUEPath(def goloader.DefinitionInfo) string {
+	typeDir, ok := moduleTypeDirs[def.Type]
+	if !ok {
+		typeDir = def.Type + "s"
+	}
+	return typeDir + "/" + def.Name + ".cue"
 }
 
 // genModule loads a module and generates CUE files for all definitions
@@ -2088,14 +2114,7 @@ func genModule(ctx context.Context, streams util.IOStreams, moduleRef string, op
 	}
 
 	// Create output directory structure
-	typeDirs := map[string]string{
-		"component":     "components",
-		"trait":         "traits",
-		"policy":        "policies",
-		"workflow-step": "workflowsteps",
-	}
-
-	for _, dir := range typeDirs {
+	for _, dir := range moduleTypeDirs {
 		dirPath := filepath.Join(absOutputDir, dir)
 		if err := os.MkdirAll(dirPath, 0755); err != nil { //nolint:gosec // G301: Standard permissions for module subdirectories
 			return errors.Wrapf(err, "failed to create directory %s", dirPath)
@@ -2116,15 +2135,11 @@ func genModule(ctx context.Context, streams util.IOStreams, moduleRef string, op
 			continue
 		}
 
-		// Determine output directory based on definition type
-		typeDir, ok := typeDirs[result.Definition.Type]
-		if !ok {
-			typeDir = result.Definition.Type + "s" // fallback
+		rel := moduleCUEPath(result.Definition)
+		outputPath := filepath.Join(absOutputDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil { //nolint:gosec // G301: Standard permissions for module subdirectories
+			return errors.Wrapf(err, "failed to create directory %s", filepath.Dir(outputPath))
 		}
-
-		// Generate filename from definition name
-		filename := result.Definition.Name + ".cue"
-		outputPath := filepath.Join(absOutputDir, typeDir, filename)
 
 		// Write CUE content
 		if err := os.WriteFile(outputPath, []byte(result.CUE), 0644); err != nil { //nolint:gosec // G306: Standard permissions for source files
@@ -2133,7 +2148,7 @@ func genModule(ctx context.Context, streams util.IOStreams, moduleRef string, op
 			continue
 		}
 
-		streams.Infof("  Generated %s/%s\n", typeDir, filename)
+		streams.Infof("  Generated %s\n", rel)
 		generated++
 	}
 

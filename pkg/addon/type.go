@@ -86,6 +86,38 @@ type InstallPackage struct {
 	// bundled files -- no registry, no fetch.
 	// Empty when the addon has no inline crates.
 	InlineCrates []*crate.Crate `json:"inlineCrates,omitempty"`
+
+	// Plan is what this enable installs, set once the arguments are planned.
+	Plan *Plan `json:"-"`
+
+	// PreviousVersion is the version the addon's most recent version change
+	// came from, read from the installed addon Application; empty on a fresh
+	// install.
+	PreviousVersion string `json:"-"`
+
+	// Namespace is the namespace the addon installs into; empty is
+	// types.DefaultKubeVelaNS.
+	Namespace string `json:"-"`
+
+	// Hub is the hub the addon renders against; nil when it is not read or
+	// could not be.
+	Hub *HubContext `json:"-"`
+
+	// PreviousParameters and PreviousScenarios are the parameters and
+	// scenarios the addon's most recent parameter change came from; nil on a
+	// fresh install.
+	PreviousParameters map[string]any  `json:"-"`
+	PreviousScenarios  map[string]bool `json:"-"`
+}
+
+// HubContext is the hub as an addon's templates see it: the cluster's and
+// vela-core's versions as context.cluster.kubernetesVersion and velaVersion,
+// and vela-core's feature gates as context.system.featureGates. Each is
+// empty when unknown.
+type HubContext struct {
+	KubernetesVersion string          `json:"kubernetesVersion,omitempty"`
+	VelaVersion       string          `json:"velaVersion,omitempty"`
+	FeatureGates      map[string]bool `json:"featureGates,omitempty"`
 }
 
 // WholeAddonPackage contains all infos of an addon
@@ -120,6 +152,8 @@ type Meta struct {
 	SystemRequirements *SystemRequirements `json:"system,omitempty"`
 	// Annotations used for addon maintainers to add their own description or extensions to metadata.
 	Annotations map[string]string `json:"annotations,omitempty"`
+	// Conditions are read from metadata.cue, never from metadata.yaml.
+	Conditions *Conditions `json:"conditions,omitempty"`
 }
 
 // DeployTo defines where the addon to deploy to
@@ -146,6 +180,8 @@ type ElementFile struct {
 type SystemRequirements struct {
 	VelaVersion       string `json:"vela,omitempty"`
 	KubernetesVersion string `json:"kubernetes,omitempty"`
+	// FeatureGates are the vela-core feature gates the addon needs on.
+	FeatureGates []string `json:"featureGates,omitempty"`
 }
 
 // GoDefModule contains information about a Go-based definition module in an addon

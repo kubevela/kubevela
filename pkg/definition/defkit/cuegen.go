@@ -23,6 +23,9 @@ import (
 	"strconv"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 )
 
@@ -3868,22 +3871,16 @@ func (g *CUEGenerator) writeWorkload(sb *strings.Builder, c *ComponentDefinition
 	sb.WriteString(fmt.Sprintf("%s}\n", indent))
 }
 
-// inferWorkloadType infers the workload type from API version and kind.
+// inferWorkloadType is the workload's group resource, the name admission
+// derives from the workload definition. Without a cluster to ask, the plural
+// is the one Kubernetes guesses from the kind.
 func (g *CUEGenerator) inferWorkloadType(w WorkloadType) string {
-	switch {
-	case w.APIVersion() == "apps/v1" && w.Kind() == "Deployment":
-		return "deployments.apps"
-	case w.APIVersion() == "apps/v1" && w.Kind() == "StatefulSet":
-		return "statefulsets.apps"
-	case w.APIVersion() == "apps/v1" && w.Kind() == "DaemonSet":
-		return "daemonsets.apps"
-	case w.APIVersion() == "batch/v1" && w.Kind() == "Job":
-		return "jobs.batch"
-	case w.APIVersion() == "batch/v1" && w.Kind() == "CronJob":
-		return "cronjobs.batch"
-	default:
-		return strings.ToLower(w.Kind()) + "s." + strings.Split(w.APIVersion(), "/")[0]
+	gv, err := schema.ParseGroupVersion(w.APIVersion())
+	if err != nil {
+		gv = schema.GroupVersion{Version: w.APIVersion()}
 	}
+	plural, _ := meta.UnsafeGuessKindToResource(gv.WithKind(w.Kind()))
+	return plural.GroupResource().String()
 }
 
 // writeStatus writes the status configuration.

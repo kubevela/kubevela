@@ -75,6 +75,8 @@ func TestSourceTypeName(t *testing.T) {
 	assert.Equal(t, "oci", SourceTypeName(ociRegistry("ecr")))
 	assert.Equal(t, "oci", SourceTypeName(component.Registry{Helm: &component.HelmSource{URL: "http://127.0.0.1:30500/crates"}}), "a plain-HTTP registry is still an OCI one")
 	assert.Equal(t, "helm", SourceTypeName(helmRegistry("museum")))
+	assert.Equal(t, "helm", SourceTypeName(component.Registry{Helm: &component.HelmSource{URL: "http://127.0.0.1:30501"}}.AddedTo(component.AddonRegistries)),
+		"http:// in the addon list is a chart repository")
 	assert.Equal(t, "oss", SourceTypeName(component.Registry{OSS: &component.OSSAddonSource{Endpoint: "oss.example.com", Bucket: "b"}}))
 	assert.Equal(t, "unknown", SourceTypeName(component.Registry{Name: "blank"}))
 }

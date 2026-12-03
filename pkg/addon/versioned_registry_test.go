@@ -166,6 +166,9 @@ func TestLoadSystemRequirements(t *testing.T) {
 
 	req = LoadSystemRequirements(map[string]string{velaSystemRequirement: ">=1.4.0"})
 	assert.Equal(t, req.VelaVersion, ">=1.4.0")
+
+	req = LoadSystemRequirements(map[string]string{featureGatesSystemRequirement: "EnableCrateComponent, EnableGlobalPolicies,"})
+	assert.Equal(t, []string{"EnableCrateComponent", "EnableGlobalPolicies"}, req.FeatureGates, "a chart index edited by hand may space its gates")
 }
 
 func TestLoadAddonVersions(t *testing.T) {

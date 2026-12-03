@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velatypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/definition/cachekey"
 	"github.com/oam-dev/kubevela/pkg/definition/nsrestrict"
 	"github.com/oam-dev/kubevela/pkg/logging"
@@ -100,6 +101,15 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 	if err := nsrestrict.ValidateObject(obj); err != nil {
 		logger.WithStep("validate-namespace-restrictions").WithError(err).Error(err, "SourceDefinition namespace restriction is not a valid list of namespace names or globs")
 		return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+	}
+
+	// The crate identity lives in labels and annotations as well as the spec, so
+	// a metadata-only update can break it too.
+	if resp, denied := webhookutils.DenyOnInvalidIdentity(logger, "SourceDefinition", obj, obj.Spec.Crate, obj.Spec.APIVersion, req.UID); denied {
+		return resp
+	}
+	if resp, denied := webhookutils.DenyOnInvalidReplaces(ctx, logger, h.Client, obj, velatypes.TypeSource, req.UID); denied {
+		return resp
 	}
 
 	if req.Operation == admissionv1.Update && len(req.OldObject.Raw) > 0 {

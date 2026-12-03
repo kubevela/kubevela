@@ -1,4 +1,4 @@
-# Runtime by the crate default, so it follows the addon's placement.
+# No mark of its own, so it is runtime and follows the addon's placement.
 apiVersion: v1
 kind: ConfigMap
 metadata:

@@ -180,11 +180,8 @@ func (r *Reconciler) checkWorkflowRestart(ctx monitorContext.Context, app *v1bet
 		app.Status.AppliedResources = nil
 		var reservedConditions []condition.Condition
 		for i, cond := range app.Status.Conditions {
-			condTpy, err := common.ParseApplicationConditionType(string(cond.Type))
-			if err == nil {
-				if condTpy <= common.RenderCondition {
-					reservedConditions = append(reservedConditions, app.Status.Conditions[i])
-				}
+			if keptOnRestart(cond) {
+				reservedConditions = append(reservedConditions, app.Status.Conditions[i])
 			}
 		}
 		app.Status.Conditions = reservedConditions
@@ -259,11 +256,8 @@ func (r *Reconciler) checkWorkflowRestart(ctx monitorContext.Context, app *v1bet
 	app.Status.AppliedResources = nil
 	var reservedConditions []condition.Condition
 	for i, cond := range app.Status.Conditions {
-		condTpy, err := common.ParseApplicationConditionType(string(cond.Type))
-		if err == nil {
-			if condTpy <= common.RenderCondition {
-				reservedConditions = append(reservedConditions, app.Status.Conditions[i])
-			}
+		if keptOnRestart(cond) {
+			reservedConditions = append(reservedConditions, app.Status.Conditions[i])
 		}
 	}
 	app.Status.Conditions = reservedConditions

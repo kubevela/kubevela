@@ -522,6 +522,28 @@ func TestHelmRepoResourceStatus(t *testing.T) {
 	}
 }
 
+func TestUncheckedKindHealthFromKStatus(t *testing.T) {
+	deploy := unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "apps/v1",
+		"kind":       "Deployment",
+		"metadata":   map[string]interface{}{"name": "web", "namespace": "default", "generation": int64(2)},
+		"status":     map[string]interface{}{"observedGeneration": int64(1)},
+	}}
+	res, err := CheckResourceStatus(deploy)
+	assert.NoError(t, err)
+	assert.Equal(t, types.HealthStatusProgressing, res.Status)
+	assert.Equal(t, "kstatus", res.Source)
+
+	cm := unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"metadata":   map[string]interface{}{"name": "cfg", "namespace": "default"},
+	}}
+	res, err = CheckResourceStatus(cm)
+	assert.NoError(t, err)
+	assert.Equal(t, types.HealthStatusHealthy, res.Status)
+}
+
 func TestGenListOption(t *testing.T) {
 	resLabel, err := metav1.LabelSelectorAsSelector(&metav1.LabelSelector{MatchLabels: map[string]string{"testKey": "testVal"}})
 	assert.NoError(t, err)

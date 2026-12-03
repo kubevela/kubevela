@@ -20,6 +20,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -30,6 +31,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
+	pkgcrate "github.com/oam-dev/kubevela/pkg/crate"
 )
 
 func (s *scenarioScope) prepare(ctx context.Context) {
@@ -94,13 +97,43 @@ func (s *scenarioScope) publishCrateFixture(dir string, extra ...string) string 
 	return runVelaSucceed(args...)
 }
 
+// pushCrateToChartMuseum publishes testdata/crates/<dir> to the ChartMuseum
+// the addons are pushed to. The suite registers that registry after every
+// fixture is published, so this uploads to the endpoint this process reaches
+// rather than through vela crate publish --registry. The registry is marked as
+// an addon registry, as a stored one is: an http:// URL outside the addon list
+// is a plain-HTTP OCI registry, not a chart repository.
+func (s *scenarioScope) pushCrateToChartMuseum(dir string) {
+	artifact, err := pkgcrate.PackageCrate(s.Path("crates", dir), "")
+	Expect(err).NotTo(HaveOccurred())
+	museum := pkgaddon.Registry{Name: addonRegistryName, Helm: &pkgaddon.HelmSource{URL: addonRegistry.host}}.AddedTo(pkgaddon.AddonRegistries)
+	Expect(pkgaddon.PushChartRepository(context.Background(), museum, artifact.Crate.Name, artifact.Tag, artifact.Archive, true)).To(Succeed())
+}
+
+// publishModuleFixture publishes testdata/modules/<dir> as a definition module
+// at version, to the crate registry its crate lines read it from.
+func (s *scenarioScope) publishModuleFixture(dir, version string) string {
+	return runVelaSucceed("def", "publish-module", s.Path("modules", dir), crateRegistry.host, "--version", version, "--force")
+}
+
 func (s *scenarioScope) pushAddonFixture(dir string) string {
 	tmp, err := os.MkdirTemp("", "addon-push-")
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(func() { _ = os.RemoveAll(tmp) })
 	target := filepath.Join(tmp, dir)
 	Expect(copyDir(s.Path("addons", dir), target)).To(Succeed())
-	return runVelaSucceed("addon", "push", target, addonRegistry.host, "-f")
+	args := []string{"addon", "push", target, addonRegistry.host, "-f"}
+	switch {
+	case strings.HasPrefix(dir, "broken-imports"):
+		// Refusing an unparsable _imports.cue is the controller's part under test.
+		args = append(args, "--skip-lint")
+	case strings.HasPrefix(dir, "mod-suite"):
+		// The lint fetches the modules through the stored registry record,
+		// which the test process may not reach; vela-core fetching them is
+		// what the scenario checks.
+		args = append(args, "--skip-lint")
+	}
+	return runVelaSucceed(args...)
 }
 
 func (s *scenarioScope) uninstall(ctx context.Context, appName, addonAppName string, crateApps ...string) {
@@ -135,7 +168,7 @@ func (s *scenarioScope) publishInitialFixtures() {
 	case "01":
 		crates = append(crates, "gadget-kit-1.0.0", "probe-kit-1.0.0-a")
 		addons = []string{"widget-platform-1.0.0", "widget-platform-1.1.0", "widget-platform-1.2.0", "kit-suite-1.0.0", "kit-suite-2.0.0", "widget-latest-1.0.0", "import-options-1.0.0", "cache-probe-1.0.0-a"}
-		for _, version := range []string{"1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6", "1.0.7"} {
+		for _, version := range []string{"1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6", "1.0.7", "1.0.8"} {
 			addons = append(addons, "broken-imports-"+version)
 		}
 	case "03", "10":
@@ -162,6 +195,31 @@ func (s *scenarioScope) publishInitialFixtures() {
 		addons = []string{"broken-imports-inline-1.0.1", "broken-imports-inline-1.0.2", "broken-imports-inline-1.0.3"}
 	case "19":
 		addons = []string{"inline-mixed-1.0.0"}
+	case "23":
+		crates, addons = nil, []string{"cond-addon-1.0.0"}
+	case "24":
+		crates, addons = nil, []string{"flow-suite-1.0.0"}
+	case "34":
+		crates, addons = nil, []string{"drop-suite-1.0.0", "drop-suite-2.0.0"}
+	case "35":
+		crates, addons = nil, []string{"swap-suite-1.0.0", "swap-suite-1.1.0"}
+	case "25":
+		s.publishModuleFixture("mod-defs-1.0.0", "1.0.0")
+		s.publishModuleFixture("mod-defs-2.0.0", "2.0.0")
+		crates, addons = []string{"mod-kit-1.0.0"}, []string{"mod-suite-1.0.0"}
+	case "26":
+		crates, addons = []string{"widget-kit-1.0.0", "widget-kit-1.1.0", "widget-kit-1.2.0"}, []string{"range-suite-1.0.0"}
+	case "30":
+		crates, addons = []string{"dk-kit-1.0.0"}, []string{"dk-suite-1.0.0"}
+	case "33":
+		crates, addons = []string{"param-kit-1.0.0", "param-kit-2.0.0"}, []string{"param-suite-1.0.0", "param-suite-2.0.0"}
+	case "31":
+		for _, dir := range []string{"widget-kit-1.0.0", "widget-kit-1.1.0", "widget-kit-1.2.0"} {
+			s.pushCrateToChartMuseum(dir)
+		}
+		crates, addons = nil, []string{"museum-suite-1.0.0"}
+	case "32":
+		addons = nil
 	case "08":
 		addons = []string{"widget-latest-1.0.0", "widget-platform-1.0.0", "widget-platform-1.1.0", "widget-platform-1.2.0"}
 	case "09":
@@ -174,7 +232,7 @@ func (s *scenarioScope) publishInitialFixtures() {
 			addons = append(addons, "widget-platform-inline-1.0.0")
 		}
 	case "14":
-		for _, version := range []string{"1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6", "1.0.7"} {
+		for _, version := range []string{"1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6", "1.0.7", "1.0.8"} {
 			addons = append(addons, "broken-imports-"+version)
 		}
 	}

@@ -92,8 +92,8 @@ spec:
 		}, nil)
 
 		steps := workflowSteps(app)
-		Expect(stepNames(steps)).To(Equal([]string{"addon-definitions", "apply"}))
-		Expect(appliedComponent(steps[0])).To(Equal("addon-definitions"))
+		Expect(stepNames(steps)).To(Equal([]string{"addon-step-definitions", "apply"}))
+		Expect(appliedComponent(steps[0])).To(Equal("addon-step-definitions"))
 	})
 
 	It("applies the crates it imports after its own steps", func() {
@@ -118,21 +118,21 @@ spec:
 
 	It("names its steps apart from the addon's own", func() {
 		own := applyMarker
-		own.Name = "addon-definitions"
+		own.Name = "addon-step-definitions"
 		app := renderAddon(pkgaddon.InstallPackage{
 			AppTemplate: withWorkflow(&v1beta1.Workflow{Steps: []wfv1alpha1.WorkflowStep{own}}),
 			Definitions: []pkgaddon.ElementFile{definition},
 		}, nil)
 
 		steps := workflowSteps(app)
-		Expect(stepNames(steps)).To(Equal([]string{"addon-definitions-2", "addon-definitions"}))
-		Expect(appliedComponent(steps[0])).To(Equal("addon-definitions"))
+		Expect(stepNames(steps)).To(Equal([]string{"addon-step-definitions-2", "addon-step-definitions"}))
+		Expect(appliedComponent(steps[0])).To(Equal("addon-step-definitions"))
 		Expect(appliedComponent(steps[1])).To(Equal("marker"))
 	})
 
 	It("names its steps apart from the sub-steps of the addon's step groups", func() {
 		sub := applyMarker.WorkflowStepBase
-		sub.Name = "addon-definitions"
+		sub.Name = "addon-step-definitions"
 		group := wfv1alpha1.WorkflowStep{
 			WorkflowStepBase: wfv1alpha1.WorkflowStepBase{Name: "group", Type: "step-group"},
 			SubSteps:         []wfv1alpha1.WorkflowStepBase{sub},
@@ -143,8 +143,8 @@ spec:
 		}, nil)
 
 		steps := workflowSteps(app)
-		Expect(stepNames(steps)).To(Equal([]string{"addon-definitions-2", "group"}))
-		Expect(appliedComponent(steps[0])).To(Equal("addon-definitions"))
+		Expect(stepNames(steps)).To(Equal([]string{"addon-step-definitions-2", "group"}))
+		Expect(appliedComponent(steps[0])).To(Equal("addon-step-definitions"))
 	})
 
 	It("makes its own steps wait for its definitions when they run as a DAG", func() {
@@ -157,8 +157,8 @@ spec:
 		}, nil)
 
 		steps := workflowSteps(app)
-		Expect(stepNames(steps)).To(Equal([]string{"addon-definitions", "apply"}))
-		Expect(steps[1]["dependsOn"]).To(ConsistOf("addon-definitions"))
+		Expect(stepNames(steps)).To(Equal([]string{"addon-step-definitions", "apply"}))
+		Expect(steps[1]["dependsOn"]).To(ConsistOf("addon-step-definitions"))
 	})
 
 	It("adds no steps to the workflow written for an addon that places itself", func() {
@@ -205,14 +205,14 @@ spec:
 			AppTemplate: withWorkflow(&v1beta1.Workflow{Ref: "my-wf"}),
 			Definitions: []pkgaddon.ElementFile{definition},
 		}
-		r := &rendererImpl{
+		r := &rendererImpl{clusterFn: icHub,
 			cli: fake.NewClientBuilder().Build(),
 			findPackagesFn: func(_ context.Context, _ client.Client, _, _ []string) ([]*pkgaddon.WholeAddonPackage, error) {
 				return []*pkgaddon.WholeAddonPackage{{InstallPackage: pkg, RegistryName: "fixture"}}, nil
 			},
 		}
 		_, err := r.resolveAndRender(context.Background(), api.AddonRequest{Name: "ref-addon", SkipVersionValidate: true})
-		Expect(err).To(MatchError(ContainSubstring("addon-definitions")))
+		Expect(err).To(MatchError(ContainSubstring("addon-step-definitions")))
 	})
 
 	It("leaves a workflow ref alone when it adds nothing to apply", func() {

@@ -249,14 +249,13 @@ func TestApplyComponentsIO(t *testing.T) {
 		}
 	})
 
-	t.Run("apply components with io failed", func(t *testing.T) {
-		resetStore()
-		components := []apicommon.ApplicationComponent{
+	ioComponents := func(valueFrom string) []apicommon.ApplicationComponent {
+		return []apicommon.ApplicationComponent{
 			{
 				Name: "comp-0",
 				Outputs: wfTypesv1alpha1.StepOutputs{
 					{
-						ValueFrom: "output.spec.error_path",
+						ValueFrom: valueFrom,
 						Name:      "var1",
 					},
 				},
@@ -271,6 +270,32 @@ func TestApplyComponentsIO(t *testing.T) {
 				},
 			},
 		}
+	}
+
+	// An output the healthy producer does not have is an error naming it, so
+	// the workflow retries the step with backoff and fails it once its
+	// retries run out, rather than waiting on it for ever.
+	t.Run("apply components with io fails on an output a healthy component does not have", func(t *testing.T) {
+		resetStore()
+		components := ioComponents("output.spec.error_path")
+		placements := []v1alpha1.PlacementDecision{
+			{Cluster: "cluster-0"},
+		}
+		healthy, _, err := applyComponents(ctx, apply, healthCheck, components, placements, parallelism)
+		r.NoError(err)
+		r.False(healthy)
+		for i := 0; i < 2; i++ {
+			healthy, _, err := applyComponents(ctx, apply, healthCheck, components, placements, parallelism)
+			r.ErrorContains(err, "the component is healthy, but its output output.spec.error_path is not there")
+			r.False(healthy)
+		}
+		_, applied := applyMap.Load("cluster-0/comp-1")
+		r.False(applied)
+	})
+
+	t.Run("apply components with io failed on a malformed output", func(t *testing.T) {
+		resetStore()
+		components := ioComponents("output.spec[")
 		placements := []v1alpha1.PlacementDecision{
 			{Cluster: "cluster-0"},
 		}
@@ -278,7 +303,7 @@ func TestApplyComponentsIO(t *testing.T) {
 		r.NoError(err)
 		r.False(healthy)
 		healthy, _, err = applyComponents(ctx, apply, healthCheck, components, placements, parallelism)
-		r.ErrorContains(err, "failed to lookup value")
+		r.ErrorContains(err, `invalid output path "output.spec["`)
 		r.False(healthy)
 	})
 

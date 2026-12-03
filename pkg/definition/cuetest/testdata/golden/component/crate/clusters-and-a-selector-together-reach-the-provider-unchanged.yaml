@@ -4,12 +4,12 @@ calls:
     - $params:
         crate: widget
         namespace: team-a
-        placement:
+        registry: ""
+        runtimeClusters:
           clusterLabelSelector:
             tier: runtime
           clusters:
           - spoke
-        registry: ""
         version: ""
       $returns:
         application:

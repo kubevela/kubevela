@@ -140,9 +140,9 @@ func TestPackageCrateAnnotations(t *testing.T) {
 	art, err := PackageCrate(dir, "")
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{
-		AnnotationCrate:        "two",
-		AnnotationLines:        "v1,v2",
-		AnnotationEnabledLines: "v1",
+		AnnotationCrate:          "two",
+		AnnotationPublishedLines: "v1,v2",
+		AnnotationEnabledLines:   "v1",
 	}, art.Annotations)
 }
 

@@ -1,0 +1,51 @@
+# git's own git-http-backend behind lighttpd (testdata/git-server), serving
+# the bare repositories named in GIT_REPOS at http://<host>/git/<name>.git
+# without authentication, pushes included. The image is built and loaded into
+# the cluster by "make e2e-git-server-image", never pulled.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: git-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: git-server
+  template:
+    metadata:
+      labels:
+        app: git-server
+    spec:
+      containers:
+        - name: git-server
+          image: kubevela-e2e/git-server:1
+          imagePullPolicy: Never
+          env:
+            - name: GIT_REPOS
+              value: "crates solo"
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /git/crates.git/info/refs?service=git-upload-pack
+              port: 8080
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: git-server
+spec:
+  type: NodePort
+  selector:
+    app: git-server
+  ports:
+    - port: 8080
+      targetPort: 8080

@@ -6,9 +6,10 @@ import (
 	type: "workflow-step"
 	annotations: {}
 	labels: {
-		"ui-hidden":  "true"
-		"deprecated": "true"
-		"scope":      "Application"
+		"ui-hidden":                                  "true"
+		"definition.oam.dev/deprecated":              "true"
+		"definition.oam.dev/permit-deprecated-usage": "true"
+		"scope":                                      "Application"
 	}
 	description: "Deploy env binding component to target env"
 }

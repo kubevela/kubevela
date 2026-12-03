@@ -31,13 +31,8 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
-const hubSuffix = "-hub"
-
-// Component is one already-named tier and the class it belongs to.
-type Component struct {
-	Name  string
-	Class string
-}
+// HubSuffix ends the name of the hub group SplitAux splits from a tier.
+const HubSuffix = "-hub"
 
 // Group is the objects of one class split out of a single tier.
 type Group struct {
@@ -46,15 +41,21 @@ type Group struct {
 	Objects []map[string]interface{}
 }
 
-// Names are the policy and step names the caller wants on the Application.
-// Empty fields are omitted from the result rather than invented.
-type Names struct {
-	HubPolicy       string
-	RuntimePolicy   string
-	HubOverride     string
-	RuntimeOverride string
-	HubStep         string
-	RuntimeStep     string
+// Topologies are the names of the topology policies the hub and runtime
+// classes bind to.
+type Topologies struct {
+	Hub     string
+	Runtime string
+}
+
+// Stage is one deploy step: the components it installs, all of one class,
+// the override policy that selects them, and the steps it waits for.
+type Stage struct {
+	Step       string
+	Override   string
+	Class      string
+	Components []string
+	After      []string
 }
 
 // Validate checks an installer's placement request. A nil request is valid and
@@ -63,27 +64,33 @@ type Names struct {
 // cluster. An empty cluster list is not, because TopologyProperties would drop it
 // and the runtime class would land on the local cluster without saying so.
 func Validate(p *v1alpha1.Placement) error {
+	return ValidateField("placement", p)
+}
+
+// ValidateField is Validate for a request written under field, which is the
+// subject of each error: a field name or a phrase such as "the policy".
+func ValidateField(field string, p *v1alpha1.Placement) error {
 	if p == nil {
 		return nil
 	}
 	hasClusters, hasSelector := p.Clusters != nil, p.ClusterLabelSelector != nil
 	switch {
 	case hasClusters && hasSelector:
-		return fmt.Errorf("placement must set clusters or clusterLabelSelector, not both")
+		return fmt.Errorf("%s must set clusters or clusterLabelSelector, not both", field)
 	case !hasClusters && !hasSelector:
-		return fmt.Errorf("placement must set clusters or clusterLabelSelector")
+		return fmt.Errorf("%s must set clusters or clusterLabelSelector", field)
 	case hasClusters && len(p.Clusters) == 0:
-		return fmt.Errorf("placement clusters must name at least one cluster")
+		return fmt.Errorf("%s must list at least one cluster in clusters", field)
 	}
 	if slices.ContainsFunc(p.Clusters, func(c string) bool { return strings.TrimSpace(c) == "" }) {
-		return fmt.Errorf("placement clusters must not contain an empty name")
+		return fmt.Errorf("%s must not list an empty cluster name", field)
 	}
 	return nil
 }
 
 // Class reads oam.AnnotationPlacement on obj, then the first non-empty inherited default.
 // The caller passes defaults in precedence order (line, then crate). An
-// absent marker with no default is hub. Any other value is an error.
+// absent marker with no default is runtime. Any other value is an error.
 func Class(obj map[string]interface{}, inherited ...string) (string, error) {
 	v, ok, err := annotation(obj)
 	if err != nil {
@@ -98,7 +105,7 @@ func Class(obj map[string]interface{}, inherited ...string) (string, error) {
 		}
 		return parseClass(d, obj)
 	}
-	return oam.PlacementHub, nil
+	return oam.PlacementRuntime, nil
 }
 
 // Marked reports whether obj carries an explicit placement annotation.
@@ -135,69 +142,74 @@ func SplitAux(base string, objects []map[string]interface{}, inherited ...string
 		groups = append(groups, Group{Name: base, Class: oam.PlacementRuntime, Objects: runtime})
 	}
 	if len(hub) > 0 {
-		groups = append(groups, Group{Name: base + hubSuffix, Class: oam.PlacementHub, Objects: hub})
+		groups = append(groups, Group{Name: base + HubSuffix, Class: oam.PlacementHub, Objects: hub})
 	}
 	return groups, nil
 }
 
-// Assemble builds the policies and deploy steps for components.
-// Hub components always bind to the hub topology, which selects the local
-// cluster. Runtime components bind to the runtime topology when req is
-// non-nil, and to the hub topology otherwise. A policy or step whose name
-// is empty is left out. When every name is set, both steps are returned.
-// req's namespace is not copied: placement here chooses clusters, not a
+// AllClusters is the placement of an installer who asked for none: an empty
+// clusterLabelSelector, which matches every cluster, the hub included, and
+// each cluster that joins later. On a single cluster it is the hub alone.
+func AllClusters() *v1alpha1.Placement {
+	return &v1alpha1.Placement{ClusterLabelSelector: map[string]string{}}
+}
+
+// Assemble builds the topology policies, one override policy per stage, and
+// one deploy step per stage, in stage order. The hub topology selects the
+// local cluster. The runtime topology is built from req, or from AllClusters
+// when req is nil. A stage with no components is left out, and so is every
+// mention of it in a later stage's After, so the caller lists every step a
+// stage must follow, not only the nearest. A topology no stage uses is left
+// out. req's namespace is not copied: placement here chooses clusters, not a
 // namespace.
-func Assemble(components []Component, req *v1alpha1.Placement, names Names) ([]map[string]interface{}, []map[string]interface{}) {
-	var hubNames, runtimeNames []string
-	for _, c := range components {
-		if c.Class == oam.PlacementHub {
-			hubNames = append(hubNames, c.Name)
+func Assemble(stages []Stage, req *v1alpha1.Placement, topologies Topologies) ([]map[string]interface{}, []map[string]interface{}) {
+	emitted := map[string]bool{}
+	usesHub, usesRuntime := false, false
+	for _, st := range stages {
+		if len(st.Components) == 0 {
 			continue
 		}
-		runtimeNames = append(runtimeNames, c.Name)
+		emitted[st.Step] = true
+		if st.Class == oam.PlacementHub {
+			usesHub = true
+		} else {
+			usesRuntime = true
+		}
 	}
 
 	var policies []map[string]interface{}
-	hubPlace := v1alpha1.Placement{Clusters: []string{pkgmulticluster.Local}}
-	if names.HubPolicy != "" {
-		policies = append(policies, policy(names.HubPolicy, v1alpha1.TopologyPolicyType, TopologyProperties(hubPlace)))
+	if usesHub {
+		hubPlace := v1alpha1.Placement{Clusters: []string{pkgmulticluster.Local}}
+		policies = append(policies, policy(topologies.Hub, v1alpha1.TopologyPolicyType, TopologyProperties(hubPlace)))
 	}
-	if names.HubOverride != "" {
-		policies = append(policies, policy(names.HubOverride, v1alpha1.OverridePolicyType, map[string]interface{}{
-			"selector": stringList(hubNames),
-		}))
-	}
-	runtimeTopology := names.HubPolicy
-	if req != nil {
-		runtimeTopology = names.RuntimePolicy
-		if names.RuntimePolicy != "" {
-			policies = append(policies, policy(names.RuntimePolicy, v1alpha1.TopologyPolicyType, TopologyProperties(*req)))
+	if usesRuntime {
+		if req == nil {
+			req = AllClusters()
 		}
-	}
-	if names.RuntimeOverride != "" {
-		policies = append(policies, policy(names.RuntimeOverride, v1alpha1.OverridePolicyType, map[string]interface{}{
-			"selector": stringList(runtimeNames),
-		}))
+		policies = append(policies, policy(topologies.Runtime, v1alpha1.TopologyPolicyType, TopologyProperties(*req)))
 	}
 
 	var steps []map[string]interface{}
-	if names.HubStep != "" {
-		steps = append(steps, deployStep(names.HubStep, named(names.HubPolicy, names.HubOverride)))
-	}
-	if names.RuntimeStep != "" {
-		steps = append(steps, deployStep(names.RuntimeStep, named(runtimeTopology, names.RuntimeOverride)))
+	for _, st := range stages {
+		if len(st.Components) == 0 {
+			continue
+		}
+		policies = append(policies, policy(st.Override, v1alpha1.OverridePolicyType, map[string]interface{}{
+			"selector": stringList(st.Components),
+		}))
+		topology := topologies.Runtime
+		if st.Class == oam.PlacementHub {
+			topology = topologies.Hub
+		}
+		var after []string
+		for _, dep := range st.After {
+			if emitted[dep] {
+				after = append(after, dep)
+			}
+		}
+		steps = append(steps, deployStep(st.Step, []string{topology, st.Override}, after))
 	}
 	return policies, steps
-}
-
-func named(values ...string) []string {
-	out := make([]string, 0, len(values))
-	for _, v := range values {
-		if v != "" {
-			out = append(out, v)
-		}
-	}
-	return out
 }
 
 func policy(name, typ string, properties map[string]interface{}) map[string]interface{} {
@@ -208,14 +220,18 @@ func policy(name, typ string, properties map[string]interface{}) map[string]inte
 	}
 }
 
-func deployStep(name string, policies []string) map[string]interface{} {
-	return map[string]interface{}{
+func deployStep(name string, policies, after []string) map[string]interface{} {
+	s := map[string]interface{}{
 		"name": name,
 		"type": "deploy",
 		"properties": map[string]interface{}{
 			"policies": stringList(policies),
 		},
 	}
+	if len(after) > 0 {
+		s["dependsOn"] = stringList(after)
+	}
+	return s
 }
 
 // TopologyProperties is p as topology policy properties. An empty

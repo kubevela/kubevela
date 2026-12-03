@@ -1,0 +1,11 @@
+name: broken-imports
+version: 1.0.8
+description: "Deliberately broken _imports.cue: a raw oci address in place of a registry name."
+tags:
+  - test
+  - crate-import
+dependencies: []
+# Imported crates install as type: crate components, which need this gate.
+system:
+  featureGates:
+    - EnableCrateComponent

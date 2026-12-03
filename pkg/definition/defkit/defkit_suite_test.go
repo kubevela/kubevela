@@ -20,11 +20,14 @@ import (
 	"testing"
 
 	"cuelang.org/go/cue/parser"
+	"github.com/kubevela/pkg/cue/cuex"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
 func TestDefkit(t *testing.T) {
+	// the round trip runs shipped definition tests, which render offline
+	cuex.EnableExternalPackageForDefaultCompiler = false
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Defkit Suite")
 }

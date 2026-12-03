@@ -127,3 +127,33 @@ func TestIsOCITagImmutable(t *testing.T) {
 	require.True(t, IsOCITagImmutable(errors.New("ImageTagAlreadyExistsException: Tag 1.0.0 is immutable")))
 	require.False(t, IsOCITagImmutable(errors.New("unauthorized: authentication required")))
 }
+
+func TestListOCIChartTags(t *testing.T) {
+	var gotRepo string
+	var gotPlain bool
+	restore := ociTagListerForTest(func(_ context.Context, repoRef, _, _, _ string, plainHTTP bool) ([]string, error) {
+		gotRepo, gotPlain = repoRef, plainHTTP
+		return []string{"1.2.0", "1.1.0"}, nil
+	})
+	defer restore()
+
+	tags, err := ListOCIChartTags(context.Background(), Registry{Name: "local", Helm: &HelmSource{URL: "http://127.0.0.1:30500/crates"}}, "s3")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1.2.0", "1.1.0"}, tags)
+	assert.Equal(t, "127.0.0.1:30500/crates/s3", gotRepo)
+	assert.True(t, gotPlain)
+
+	_, err = ListOCIChartTags(context.Background(), Registry{Name: "gh", Git: &GitAddonSource{URL: "https://github.com/o/r"}}, "s3")
+	assert.ErrorContains(t, err, "not an OCI registry")
+}
+
+// A crate never published is a repository the registry does not have: it lists no versions, as OCIChartTagExists finds no tag.
+func TestListOCIChartTagsOfARepositoryNotThereIsEmpty(t *testing.T) {
+	restore := ociTagListerForTest(func(context.Context, string, string, string, string, bool) ([]string, error) {
+		return nil, errors.New("unexpected status: 404 Not Found: NAME_UNKNOWN")
+	})
+	defer restore()
+	tags, err := ListOCIChartTags(context.Background(), Registry{Name: "local", Helm: &HelmSource{URL: "oci://127.0.0.1:30500/crates"}}, "s3")
+	require.NoError(t, err)
+	assert.Empty(t, tags)
+}

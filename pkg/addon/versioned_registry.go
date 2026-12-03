@@ -18,6 +18,7 @@ package addon
 
 import (
 	"context"
+	"strings"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/pkg/errors"
@@ -36,6 +37,9 @@ const (
 	velaSystemRequirement = `system.vela`
 	// kubernetesSystemRequirement is the kubernetes requirement annotation key
 	kubernetesSystemRequirement = `system.kubernetes`
+	// featureGatesSystemRequirement is the annotation key for the feature
+	// gates an addon needs, comma separated
+	featureGatesSystemRequirement = `system.featureGates`
 	// addonSystemRequirement is the annotation key to identity an addon from helm chart structure
 	addonSystemRequirement = `addon.name`
 )
@@ -337,6 +341,13 @@ func LoadSystemRequirements(anno map[string]string) *SystemRequirements {
 	}
 	if _, ok := anno[kubernetesSystemRequirement]; ok {
 		req.KubernetesVersion = anno[kubernetesSystemRequirement]
+	}
+	if gates := anno[featureGatesSystemRequirement]; gates != "" {
+		for _, gate := range strings.Split(gates, ",") {
+			if gate = strings.TrimSpace(gate); gate != "" {
+				req.FeatureGates = append(req.FeatureGates, gate)
+			}
+		}
 	}
 	return req
 }

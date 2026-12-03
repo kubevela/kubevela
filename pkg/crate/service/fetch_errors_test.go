@@ -103,11 +103,11 @@ func TestReaderFSReportsReadFailuresAndEmptyCrates(t *testing.T) {
 	assert.Contains(t, err.Error(), `crate "s3" is empty`)
 }
 
-func TestSourceFSNeedsAnOCISource(t *testing.T) {
+func TestSourceForNeedsASource(t *testing.T) {
 	s := NewService(fakeStore{})
-	_, err := s.sourceFS(context.Background(), &component.Registry{Name: "gh", Git: &component.GitAddonSource{URL: "https://github.com/o/r"}}, "s3", "")
+	_, err := s.sourceFor(&component.Registry{Name: "blank"})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `registry "gh" has no supported crate source`)
+	assert.Contains(t, err.Error(), `registry "blank" has no supported source`)
 }
 
 func TestPullCrateChartWrapsTheTransportError(t *testing.T) {
@@ -126,7 +126,7 @@ func TestOCIChartFSNamesTheRegistryOnAnEmptyChart(t *testing.T) {
 		return nil, nil
 	}
 	reg := ociRegistry("ecr")
-	_, err := s.ociChartFS(context.Background(), &reg, "s3", "")
+	_, err := ociSource{s: s, reg: &reg}.read(context.Background(), kindCrate, "s3", "", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `registry "ecr": crate "s3" is empty`)
 }
@@ -178,5 +178,54 @@ func TestCrateCacheKeyTellsSourcesAndCredentialsApart(t *testing.T) {
 	assert.NotEqual(t, k1, crateCacheKey(&ecr, "s3", "1.1.0"))
 	assert.NotEqual(t, k1, crateCacheKey(&ecr, "gcs", "1.0.0"))
 	assert.NotContains(t, k1, "t1", "the secret itself never reaches the key")
-	assert.Contains(t, crateCacheKey(&git, "s3", ""), "|unknown|", "a source the fetcher cannot read is keyed as such")
+	gitToken := component.Registry{Name: "gh", Git: &component.GitAddonSource{URL: "https://github.com/o/r", Token: "t1"}}
+	gitPath := component.Registry{Name: "gh", Git: &component.GitAddonSource{URL: "https://github.com/o/r", Path: "crates"}}
+	assert.Contains(t, crateCacheKey(&git, "s3", ""), "|git|https://github.com/o/r|")
+	assert.NotEqual(t, crateCacheKey(&git, "s3", "1.0.0"), crateCacheKey(&gitToken, "s3", "1.0.0"))
+	assert.NotEqual(t, crateCacheKey(&git, "s3", "1.0.0"), crateCacheKey(&gitPath, "s3", "1.0.0"))
+	lab := component.Registry{Name: "lab", Gitlab: &component.GitlabAddonSource{URL: "https://gitlab.com", Repo: "o/r"}}
+	assert.Contains(t, crateCacheKey(&lab, "s3", ""), "|gitlab|https://gitlab.com|o/r|")
+	viaAPI := git.AddedTo(component.AddonRegistries)
+	assert.NotEqual(t, crateCacheKey(&git, "s3", "1.0.0"), crateCacheKey(&viaAPI, "s3", "1.0.0"),
+		"a git registry read with git and one read through the GitHub API are different sources")
+	blank := component.Registry{Name: "blank"}
+	assert.Contains(t, crateCacheKey(&blank, "s3", ""), "|unknown|", "a registry with no source is keyed as such")
+}
+
+func TestFetchCrateRedactsURLCredentialsFromErrors(t *testing.T) {
+	t.Cleanup(ResetCrateCache)
+	reg := component.Registry{Name: "local", Helm: &component.HelmSource{URL: "http://127.0.0.1:30500/crates"}}
+	s := NewService(fakeStore{regs: []component.Registry{reg}})
+	s.pullChart = func(context.Context, *component.Registry, string, string) ([]*loader.BufferedFile, error) {
+		return nil, errors.New("GET http://kituser:s3cret@127.0.0.1:30500/crates/s3: connection refused")
+	}
+
+	_, err := s.FetchCrate(context.Background(), "local", "s3", "1.0.0")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "s3cret")
+	assert.NotContains(t, err.Error(), "kituser")
+	assert.Contains(t, err.Error(), "http://127.0.0.1:30500/crates")
+}
+
+func TestFetchCrateRefusesACrateThatIsNotTheOneRequested(t *testing.T) {
+	for name, cue := range map[string]string{
+		"another name":    "crate: \"widget-kit\"\nversion: \"1.0.0\"\n",
+		"another version": "crate: \"foo-kit\"\nversion: \"2.0.0\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(ResetCrateCache)
+			reg := component.Registry{Name: "local", Helm: &component.HelmSource{URL: "http://127.0.0.1:30500/crates"}}
+			s := NewService(fakeStore{regs: []component.Registry{reg}})
+			s.pullChart = func(context.Context, *component.Registry, string, string) ([]*loader.BufferedFile, error) {
+				return []*loader.BufferedFile{
+					{Name: "foo-kit/_crate.cue", Data: []byte(cue)},
+					{Name: "foo-kit/v1/_version.cue", Data: []byte("apiVersion: \"v1\"\n")},
+					{Name: "foo-kit/v1/definitions/bucket.yaml", Data: []byte("apiVersion: core.oam.dev/v1beta1\nkind: ComponentDefinition\nmetadata:\n  name: bucket\n")},
+				}, nil
+			}
+			_, err := s.FetchCrate(context.Background(), "local", "foo-kit", "1.0.0")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), `crate "foo-kit" at 1.0.0`)
+		})
+	}
 }

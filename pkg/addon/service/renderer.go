@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,16 +47,21 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	"github.com/oam-dev/kubevela/pkg/addon/service/api"
+	pkgappfile "github.com/oam-dev/kubevela/pkg/appfile"
+	"github.com/oam-dev/kubevela/pkg/crate"
+	crateservice "github.com/oam-dev/kubevela/pkg/crate/service"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/registry/component"
+	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
 )
 
 type rendererImpl struct {
 	cli    client.Client
 	config *rest.Config
 
-	// cache maps explicitly versioned requests to their rendered
-	// *api.AddonResult, so repeat requests skip registry I/O and CUE rendering.
+	// cache maps explicitly versioned requests to their renders, so repeat
+	// requests skip registry I/O, and CUE rendering while what the render read
+	// from the cluster is unchanged.
 	// Unpinned requests are deliberately not cached: their empty version means
 	// "latest", whose resolution can change without any request input changing.
 	cache renderCache
@@ -76,6 +82,23 @@ type rendererImpl struct {
 	// only overridden by unit tests that count invocations. Production always
 	// uses the default.
 	resolveFn func(ctx context.Context, req api.AddonRequest) (*api.AddonResult, error)
+
+	// chartVersionsFn lets unit tests list a chart's versions without a
+	// chart repository. Nil reads the repository's index.
+	chartVersionsFn func(ctx context.Context, repo, chart string) ([]string, error)
+
+	// clusterFn is a seam for tests; production reads the hub's version.
+	clusterFn func() (crate.Cluster, error)
+
+	// hub is the hub's versions as last read, kept for hubFactsTTL.
+	hub hubClusterCache
+
+	// now is a seam for tests; nil is time.Now.
+	now func() time.Time
+
+	// fetchFn lets unit tests supply a pinned package without registry I/O.
+	// Production uses r.fetchPackage.
+	fetchFn func(ctx context.Context, req api.AddonRequest) (*pkgaddon.InstallPackage, string, error)
 
 	// findPackagesFn lets unit tests supply a package without registry I/O.
 	// Production uses pkgaddon.FindAddonPackagesDetailFromRegistry.
@@ -189,7 +212,7 @@ type renderCache struct {
 	lru *lru.Cache
 }
 
-func (c *renderCache) load(key string) (*api.AddonResult, bool) {
+func (c *renderCache) load(key string) (*cachedRender, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.lru == nil {
@@ -199,17 +222,27 @@ func (c *renderCache) load(key string) (*api.AddonResult, bool) {
 	if !ok {
 		return nil, false
 	}
-	res, ok := value.(*api.AddonResult)
-	return res, ok
+	e, ok := value.(*cachedRender)
+	return e, ok
 }
 
-func (c *renderCache) store(key string, res *api.AddonResult) {
+func (c *renderCache) store(key string, e *cachedRender) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.lru == nil {
 		c.lru = lru.New(renderCacheSize)
 	}
-	c.lru.Add(key, res)
+	c.lru.Add(key, e)
+}
+
+// cachedRender is a render with what it was made from: the package, so a
+// render can be redone without registry I/O, and facts, a digest of what the
+// render read from the cluster. Empty facts mean it read nothing.
+type cachedRender struct {
+	res      *api.AddonResult
+	pkg      *pkgaddon.InstallPackage
+	registry string
+	facts    string
 }
 
 // NewRenderer builds a render-only addon service. It reads the Kubernetes
@@ -226,6 +259,103 @@ func NewRenderer() api.Renderer {
 // flags, so an init() could not be gated on the EnableAddonComponent feature
 // gate. cmd/core calls this from run(), once the gates are known.
 func Register() { api.SetDefaultRenderer(NewRenderer()) }
+
+// crateDecider decides an inline crate against the hub vela-core runs on.
+func (r *rendererImpl) crateDecider(ctx context.Context, namespace string, plan *pkgaddon.Plan) pkgaddon.CrateDecider {
+	return pkgaddon.NewCrateDecider(ctx, namespace, plan, r.hubReader(), r.installedCrate(ctx))
+}
+
+// installedMemoKey holds, in a request's context, what the cluster holds of
+// each crate as first read.
+type installedMemoKey struct{}
+
+type installedMemo struct {
+	mu    sync.Mutex
+	reads map[string][]crate.Installed
+}
+
+// withInstalledMemo gives one request a single reading of each crate's
+// installed state, shared by its cache check and its render, so both judge
+// the same cluster and neither lists the definitions and their users again.
+func withInstalledMemo(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(installedMemoKey{}).(*installedMemo); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, installedMemoKey{}, &installedMemo{reads: map[string][]crate.Installed{}})
+}
+
+// installedCrate reads what the cluster holds of a crate, once per request
+// when ctx carries a memo. A failed read is not kept.
+func (r *rendererImpl) installedCrate(ctx context.Context) crate.InstalledReader {
+	read := pkgaddon.ClusterInstalledCrate(r.client())
+	memo, ok := ctx.Value(installedMemoKey{}).(*installedMemo)
+	if !ok {
+		return read
+	}
+	return func(ctx context.Context, crateName string) ([]crate.Installed, error) {
+		memo.mu.Lock()
+		defer memo.mu.Unlock()
+		if got, ok := memo.reads[crateName]; ok {
+			return got, nil
+		}
+		got, err := read(ctx, crateName)
+		if err != nil {
+			return nil, err
+		}
+		memo.reads[crateName] = got
+		return got, nil
+	}
+}
+
+// hubReader reads the hub vela-core runs on: the cluster's version, and
+// vela-core's own version and feature gates.
+func (r *rendererImpl) hubReader() pkgaddon.HubReader {
+	return func() (crate.Cluster, crate.Facts, error) {
+		cluster, err := r.hubCluster()
+		if err != nil {
+			return crate.Cluster{}, crate.Facts{}, err
+		}
+		return cluster, crateservice.HubFacts(cluster), nil
+	}
+}
+
+// hubFactsTTL is how long the hub's versions are kept between reads.
+const hubFactsTTL = time.Minute
+
+// hubClusterCache is the hub's versions and when they were read.
+type hubClusterCache struct {
+	mu      sync.Mutex
+	cluster crate.Cluster
+	read    time.Time
+}
+
+// hubCluster returns the hub's versions, read again once hubFactsTTL has
+// passed since the last successful read.
+func (r *rendererImpl) hubCluster() (crate.Cluster, error) {
+	now := time.Now
+	if r.now != nil {
+		now = r.now
+	}
+	r.hub.mu.Lock()
+	defer r.hub.mu.Unlock()
+	if !r.hub.read.IsZero() && now().Sub(r.hub.read) < hubFactsTTL {
+		return r.hub.cluster, nil
+	}
+	cluster, err := r.readHubCluster()
+	if err != nil {
+		return crate.Cluster{}, err
+	}
+	r.hub.cluster, r.hub.read = cluster, now()
+	return cluster, nil
+}
+
+// readHubCluster returns the injected cluster (tests) or reads the hub's.
+func (r *rendererImpl) readHubCluster() (crate.Cluster, error) {
+	if r.clusterFn != nil {
+		return r.clusterFn()
+	}
+	return crateservice.ClusterInfo(r.restConfig())
+}
 
 // client returns the injected client (tests) or the shared singleton (production).
 func (r *rendererImpl) client() client.Client {
@@ -247,7 +377,9 @@ func (r *rendererImpl) restConfig() *rest.Config {
 // the rendered output, including SkipVersionValidate so a validated request and
 // a skipped request never alias to the same cached result, Namespace, which
 // the render records on the owned Application, and Placement, which adds a
-// topology to it and is copied onto its imported crates.
+// topology to it and is copied onto its imported crates. The acknowledged
+// upgrade boundaries are in it too, since waiters on one render share the
+// leader's upgrade check.
 //
 // It reports false when the properties cannot be hashed, in which case the
 // request must not participate in the cache at all: any placeholder key would be
@@ -261,7 +393,9 @@ func cacheKey(req api.AddonRequest) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return fmt.Sprintf("%s|%s|%s|%t|%s|%s|%s", req.Name, req.Version, req.Registry, req.SkipVersionValidate, req.Namespace, hash, place), true
+	ack := slices.Clone(req.Acknowledge)
+	slices.Sort(ack)
+	return fmt.Sprintf("%s|%s|%s|%t|%s|%s|%s|%s", req.Name, req.Version, req.Registry, req.SkipVersionValidate, req.Namespace, hash, place, strings.Join(ack, ",")), true
 }
 
 // hashProperties returns a stable SHA-256 hex digest of the properties map.
@@ -278,24 +412,21 @@ func hashProperties(properties map[string]interface{}) (string, bool) {
 	return hex.EncodeToString(sum[:]), true
 }
 
-// RenderAddon resolves and renders an addon. Explicit versions are immutable
-// cache keys; an empty version is resolved every time so a newly published
-// registry version is not hidden by a stale in-process result.
+// RenderAddon resolves and renders an addon. Explicit versions are cache
+// keys, and a cached render that read the cluster is checked against it on
+// every request; an empty version is resolved every time so a newly
+// published registry version is not hidden by a stale in-process result.
 func (r *rendererImpl) RenderAddon(ctx context.Context, req api.AddonRequest) (*api.AddonResult, error) {
-	resolve := r.resolveFn
-	if resolve == nil {
-		resolve = r.resolveAndRender
-	}
 	if req.Version == "" {
-		return resolve(ctx, req)
+		return r.resolve(ctx, req)
 	}
 
 	key, cacheable := cacheKey(req)
 	if !cacheable {
-		return resolve(ctx, req)
+		return r.resolve(ctx, req)
 	}
 	if cached, ok := r.cache.load(key); ok {
-		return cached, nil
+		return r.current(ctx, req, key, cached)
 	}
 
 	// singleflight collapses concurrent misses on the same key into one
@@ -314,23 +445,166 @@ func (r *rendererImpl) RenderAddon(ctx context.Context, req api.AddonRequest) (*
 		// later request for this key would queue behind it indefinitely.
 		renderCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), renderTimeout)
 		defer cancel()
-		res, err := resolve(renderCtx, req)
+		e, err := r.resolveEntry(renderCtx, req)
 		if err != nil {
 			return nil, err
 		}
-		r.cache.store(key, res)
-		return res, nil
+		r.cache.store(key, e)
+		return e, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return v.(*api.AddonResult), nil
+	return v.(*cachedRender).res, nil
+}
+
+// current returns a cached render, redone from its package when what it read
+// from the cluster has changed since. The upgrade rules are checked on every
+// request, since the installed version moves on.
+func (r *rendererImpl) current(ctx context.Context, req api.AddonRequest, key string, e *cachedRender) (*api.AddonResult, error) {
+	ctx = withInstalledMemo(ctx)
+	if e.pkg != nil {
+		if _, err := r.checkUpgrade(ctx, req, e.pkg, e.registry); err != nil {
+			return nil, err
+		}
+	}
+	if e.facts == "" {
+		return e.res, nil
+	}
+	facts, err := r.clusterFacts(ctx, req, e.pkg)
+	if err == nil && facts == e.facts {
+		return e.res, nil
+	}
+	fresh, err := r.renderEntry(ctx, req, e.pkg, e.registry)
+	if err != nil {
+		return nil, err
+	}
+	r.cache.store(key, fresh)
+	return fresh.res, nil
+}
+
+func (r *rendererImpl) resolve(ctx context.Context, req api.AddonRequest) (*api.AddonResult, error) {
+	e, err := r.resolveEntry(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return e.res, nil
+}
+
+func (r *rendererImpl) resolveEntry(ctx context.Context, req api.AddonRequest) (*cachedRender, error) {
+	if r.resolveFn != nil {
+		res, err := r.resolveFn(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		return &cachedRender{res: res}, nil
+	}
+	fetch := r.fetchFn
+	if fetch == nil {
+		fetch = r.fetchPackage
+	}
+	pkg, registry, err := fetch(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return r.renderEntry(ctx, req, pkg, registry)
+}
+
+func (r *rendererImpl) renderEntry(ctx context.Context, req api.AddonRequest, pkg *pkgaddon.InstallPackage, registry string) (*cachedRender, error) {
+	ctx = withInstalledMemo(ctx)
+	facts, err := r.clusterFacts(ctx, req, pkg)
+	if err != nil {
+		return nil, err
+	}
+	res, err := r.renderPackage(ctx, req, pkg, registry)
+	if err != nil {
+		return nil, err
+	}
+	return &cachedRender{res: res, pkg: pkg, registry: registry, facts: facts}, nil
+}
+
+// clusterFacts digests what a render of pkg reads from the cluster: the
+// version the addon's most recent version change came from, the parameters
+// and scenarios its most recent parameter change came from, the hub's
+// versions and feature gates, the plan, which records the crate lines and
+// members kept while in use, each inline crate as decided, with what
+// Applications use of it kept, and the definitions kept deprecated while in
+// use.
+func (r *rendererImpl) clusterFacts(ctx context.Context, req api.AddonRequest, pkg *pkgaddon.InstallPackage) (string, error) {
+	var facts struct {
+		Previous           string               `json:"previous,omitempty"`
+		PreviousParameters map[string]any       `json:"previousParameters,omitempty"`
+		PreviousScenarios  map[string]bool      `json:"previousScenarios,omitempty"`
+		Hub                *pkgaddon.HubContext `json:"hub,omitempty"`
+		Plan               *pkgaddon.Plan       `json:"plan,omitempty"`
+		Crates             []*crate.Crate       `json:"crates,omitempty"`
+		Kept               []string             `json:"kept,omitempty"`
+	}
+	previous, err := pkgaddon.PreviousAddonVersion(ctx, r.client(), pkg.Name, pkg.Version)
+	if err != nil {
+		return "", err
+	}
+	facts.Previous = previous
+	// A copy: pkg is the cached registry package.
+	read := *pkg
+	read.Plan = nil
+	if err := pkgaddon.ReadPreviousParameters(ctx, r.client(), &read, req.Properties); err != nil {
+		return "", err
+	}
+	facts.PreviousParameters, facts.PreviousScenarios = read.PreviousParameters, read.PreviousScenarios
+	planned, err := pkgaddon.PlanFor(ctx, pkg, req.Properties)
+	if err != nil {
+		return "", err
+	}
+	if err := pkgaddon.KeepCrateLinesInUse(ctx, r.client(), planned); err != nil {
+		return "", err
+	}
+	facts.Plan = planned.Plan
+	rendered, err := pkgaddon.RenderDefinitions(planned, r.restConfig())
+	if err != nil {
+		return "", err
+	}
+	kept, err := r.deprecatedInUse(ctx, planned, rendered)
+	if err != nil {
+		return "", err
+	}
+	for _, d := range kept {
+		facts.Kept = append(facts.Kept, d.GetKind()+"/"+d.GetName())
+	}
+	// Every inline crate is decided: what Applications use of it keeps lines
+	// and members it would leave out, its own switched-off lines included.
+	decide := r.crateDecider(ctx, req.Namespace, facts.Plan)
+	for _, c := range pkg.InlineCrates {
+		decided, err := decide(c)
+		if err != nil {
+			return "", err
+		}
+		facts.Crates = append(facts.Crates, decided)
+	}
+	if facts.Hub, err = pkgaddon.NewHubContext(r.hubReader()); err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(facts) //nolint:musttag // hashed into the cache key, never decoded
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func (r *rendererImpl) resolveAndRender(ctx context.Context, req api.AddonRequest) (*api.AddonResult, error) {
-	regs, excludedGit, err := r.candidateRegistries(ctx, req.Registry)
+	pkg, registry, err := r.fetchPackage(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+	return r.renderPackage(ctx, req, pkg, registry)
+}
+
+// fetchPackage resolves the requested addon version from the registries.
+func (r *rendererImpl) fetchPackage(ctx context.Context, req api.AddonRequest) (*pkgaddon.InstallPackage, string, error) {
+	regs, excludedGit, err := r.candidateRegistries(ctx, req.Registry)
+	if err != nil {
+		return nil, "", err
 	}
 	findPackages := r.findPackagesFn
 	if findPackages == nil {
@@ -346,33 +620,74 @@ func (r *rendererImpl) resolveAndRender(ctx context.Context, req api.AddonReques
 		// pinned version.
 		pkg, reg, err := r.resolvePinnedVersion(ctx, req.Name, req.Version, regs, excludedGit)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		installPkg, registryName = pkg, reg
 	} else {
 		pkgs, err := findPackages(ctx, r.client(), []string{req.Name}, regs)
 		if err != nil {
-			return nil, fmt.Errorf("addon %q not found in registries %v%s: %w",
+			return nil, "", fmt.Errorf("addon %q not found in registries %v%s: %w",
 				req.Name, regs, skippedGitNote(excludedGit), err)
 		}
 		if len(pkgs) == 0 {
-			return nil, fmt.Errorf("addon %q not found in registries %v%s",
+			return nil, "", fmt.Errorf("addon %q not found in registries %v%s",
 				req.Name, regs, skippedGitNote(excludedGit))
 		}
 		installPkg = &pkgs[0].InstallPackage
 		registryName = pkgs[0].RegistryName
 	}
+	return installPkg, registryName, nil
+}
+
+// renderPackage renders a fetched addon package for req.
+func (r *rendererImpl) renderPackage(ctx context.Context, req api.AddonRequest, installPkg *pkgaddon.InstallPackage, registryName string) (*api.AddonResult, error) {
+	var err error
 	resolved := installPkg.Version
 
+	// Planned before anything else, so bad arguments are refused first; the
+	// planned copy leaves the registry's package as it was.
+	installPkg, err = pkgaddon.PlanFor(ctx, installPkg, req.Properties)
+	if err != nil {
+		return nil, err
+	}
+	if err := pkgaddon.KeepCrateLinesInUse(ctx, r.client(), installPkg); err != nil {
+		return nil, err
+	}
 	if !req.SkipVersionValidate {
 		if err := r.validateSystemRequirements(ctx, req.Name, installPkg); err != nil {
 			return nil, err
 		}
 	}
+	if err := pkgaddon.CheckDependenciesInstalled(ctx, r.client(), installPkg); err != nil {
+		return nil, err
+	}
+	compared, err := r.checkUpgrade(ctx, req, installPkg, registryName)
+	if err != nil {
+		return nil, err
+	}
+	installPkg.Plan.UpgradeVersion = compared
+	if installPkg.PreviousVersion, err = pkgaddon.PreviousAddonVersion(ctx, r.client(), installPkg.Name, installPkg.Version); err != nil {
+		return nil, err
+	}
+	if installPkg.Hub, err = pkgaddon.NewHubContext(r.hubReader()); err != nil {
+		return nil, err
+	}
+	if err := pkgaddon.ReadPreviousParameters(ctx, r.client(), installPkg, req.Properties); err != nil {
+		return nil, err
+	}
 
 	app, aux, err := pkgaddon.RenderApp(ctx, installPkg, r.client(), req.Properties)
 	if err != nil {
 		return nil, fmt.Errorf("render addon %q: %w", req.Name, err)
+	}
+	if installPkg.Conditions != nil {
+		if err := pkgaddon.RecordPlan(app, installPkg.Plan); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := applyAddonPlacement(app, req.Name, req.Placement); err != nil {
+		return nil, err
 	}
 
 	resourceComps, err := pkgaddon.RenderResources(installPkg, req.Properties)
@@ -380,23 +695,21 @@ func (r *rendererImpl) resolveAndRender(ctx context.Context, req api.AddonReques
 		return nil, fmt.Errorf("render resources for addon %q: %w", req.Name, err)
 	}
 	dependsOn := componentNames(resourceComps)
-	crateComps, err := pkgaddon.RenderCrateComponents(installPkg, app.Spec.Components, dependsOn, app.Spec.Policies)
+	installed, err := pkgaddon.InstalledCrateComponents(ctx, r.client(), addonutil.Addon2AppName(req.Name))
+	if err != nil {
+		return nil, err
+	}
+	// An addon's crates go where the addon goes, read from its topology
+	// policies, the placement's among them.
+	crateComps, err := pkgaddon.RenderCrateComponents(installPkg, app.Spec.Components, dependsOn, app.Spec.Policies, installed)
 	if err != nil {
 		return nil, fmt.Errorf("render crate components for addon %q: %w", req.Name, err)
 	}
-	if err := applyAddonPlacement(app, req.Name, req.Placement, crateComps); err != nil {
-		return nil, err
-	}
-	// Seed inline naming with crateComps' names too, not just
-	// app.Spec.Components: RenderCrateComponents may have already claimed a
-	// collision-avoiding name (e.g. "foo-2") that RenderInlineCrateComponents
-	// would otherwise pick again independently, since each only sees
-	// app.Spec.Components on its own. The reserved entries carry no Type, so
-	// crateDeclaredBy's hand-written-component check (which only looks at
-	// Type == "crate") skips them -- crateComps are already accounted for
-	// there via addon.Imports directly, and re-adding them as type: crate
-	// would double-count the same import as a second, independent
-	// declaration of the same crate.
+	// Inline naming sees crateComps' names too, so no two crate components
+	// share a name. The reserved entries carry no Type, so crateDeclaredBy's
+	// hand-written-component check (which only looks at Type == "crate")
+	// skips them: crateComps are accounted for there via addon.Imports, and
+	// adding them as type: crate would count the same import twice.
 	existingForInline := append([]common2.ApplicationComponent{}, app.Spec.Components...)
 	for _, c := range crateComps {
 		existingForInline = append(existingForInline, common2.ApplicationComponent{Name: c.Name})
@@ -406,7 +719,10 @@ func (r *rendererImpl) resolveAndRender(ctx context.Context, req api.AddonReques
 	// CueX render runs later), an inline crate renders eagerly, right here,
 	// so req.Namespace -- the addon's own installing namespace -- is already
 	// in hand and can be passed straight through with no annotation needed.
-	inlineCrateComps, err := pkgaddon.RenderInlineCrateComponents(installPkg, existingForInline, dependsOn, req.Namespace, req.Placement)
+	inlineCrateComps, err := pkgaddon.RenderInlineCrateComponents(installPkg, existingForInline, dependsOn, req.Namespace, app.Spec.Policies, r.crateDecider(ctx, req.Namespace, installPkg.Plan), installed,
+		// vela-core builds no Go: an inline DefKit crate installs what the
+		// vela CLI compiled into it when the addon was packaged.
+		pkgaddon.NewCrateResolver(ctx, crateservice.ModuleFetcher(crate.NewStore(r.client()), ""), nil))
 	if err != nil {
 		return nil, fmt.Errorf("render inline crate components for addon %q: %w", req.Name, err)
 	}
@@ -418,8 +734,8 @@ func (r *rendererImpl) resolveAndRender(ctx context.Context, req api.AddonReques
 		// has to be predicted here, before appendAuxComponents actually creates
 		// it: reserve the same name that call will end up choosing, against
 		// every component already in app.Spec.Components plus every crate
-		// component actually emitted (which already excludes skipped imports and
-		// may include collision-avoiding suffixes). Inline crate components
+		// component actually emitted (which already excludes skipped imports).
+		// Inline crate components
 		// need the exact same wait, for the exact same reason.
 		used := make(map[string]bool, len(app.Spec.Components)+len(crateComps)+len(inlineCrateComps))
 		for _, c := range app.Spec.Components {
@@ -453,6 +769,17 @@ func (r *rendererImpl) resolveAndRender(ctx context.Context, req api.AddonReques
 	// The addon template's own outputs (RenderApp's aux) have no fixed category,
 	// so they go into a catch-all component.
 	groups = append(groups, auxComponent{name: addonAuxiliariesComponentName, objects: aux})
+	if app.Spec.Workflow == nil {
+		// A definition may name a kind the addon's own resources or outputs
+		// serve, and the definition webhook refuses a kind the cluster does
+		// not serve yet. An addon's own workflow places them behind its steps
+		// instead.
+		for i := range groups {
+			if groups[i].name == addonDefinitionsComponentName {
+				groups[i].after = append(slices.Clone(dependsOn), addonAuxiliariesComponentName)
+			}
+		}
+	}
 
 	setAddonRegistryLabel(app, registryName)
 	setCrateInstallNamespace(app, req.Namespace)
@@ -463,19 +790,21 @@ func (r *rendererImpl) resolveAndRender(ctx context.Context, req api.AddonReques
 	}
 	appMap["apiVersion"] = "core.oam.dev/v1beta1"
 	appMap["kind"] = "Application"
-	dropEmptyWorkflow(appMap)
+	pkgaddon.DropEmptyWorkflow(appMap)
 
-	auxNames := appendAuxComponents(appMap, groups)
+	auxNames, groupNames := appendAuxComponents(appMap, groups)
 	ensureAddonComponentStateKeepPolicy(appMap)
-	crateNames := append(componentNames(crateComps), componentNames(inlineCrateComps)...)
-	// Only a workflow the addon wrote needs steps for the components the
-	// render adds; the one pinCrateComponentsToHub writes deploys them all.
-	addedBefore, addedAfter := auxNames, crateNames
-	if !hasWorkflow(appMap) {
-		addedBefore, addedAfter = nil, nil
+	var before, after []string
+	for _, name := range auxNames {
+		if name == groupNames[addonDefinitionsComponentName] {
+			after = append(after, name)
+		} else {
+			before = append(before, name)
+		}
 	}
-	pinCrateComponentsToHub(appMap, crateNames)
-	if err := writeExplicitWorkflow(appMap, addedBefore, addedAfter); err != nil {
+	after = append(after, componentNames(crateComps)...)
+	after = append(after, componentNames(inlineCrateComps)...)
+	if err := pkgaddon.PlaceAddedComponents(appMap, before, after); err != nil {
 		return nil, fmt.Errorf("render addon %q: %w", req.Name, err)
 	}
 	sanitizeManifest(appMap)
@@ -568,6 +897,11 @@ const addonComponentStateKeepPolicyName = "addon-component-state-keep"
 // so the two never drift apart.
 const addonAuxiliariesComponentName = "addon-auxiliaries"
 
+// addonDefinitionsComponentName holds the definitions an addon ships other
+// than its workflow step definitions, which go in
+// appfile.CarriedDefinitionsComponent.
+const addonDefinitionsComponentName = "addon-definitions"
+
 // ensureAddonComponentStateKeepPolicy disables the legacy implicit apply-once
 // behavior for component-installed addons unless the addon declares its own.
 func ensureAddonComponentStateKeepPolicy(m map[string]interface{}) {
@@ -605,8 +939,8 @@ func ensureAddonComponentStateKeepPolicy(m map[string]interface{}) {
 	})
 }
 
-// validateSystemRequirements checks the addon's SystemRequirements against the
-// running environment. When the rest config is nil (e.g. in unit tests) the
+// validateSystemRequirements checks the addon's SystemRequirements, then
+// the requirements its plan applies, against the running environment. When the rest config is nil (e.g. in unit tests) the
 // check is skipped with a logged note, since a discovery client cannot be built.
 func (r *rendererImpl) validateSystemRequirements(ctx context.Context, name string, installPkg *pkgaddon.InstallPackage) error {
 	cfg := r.restConfig()
@@ -620,6 +954,9 @@ func (r *rendererImpl) validateSystemRequirements(ctx context.Context, name stri
 	}
 	if err := pkgaddon.ValidateSystemRequirements(ctx, installPkg.SystemRequirements, r.client(), dc); err != nil {
 		return fmt.Errorf("addon %q does not meet system requirements: %w", name, err)
+	}
+	if installPkg.Plan != nil {
+		return pkgaddon.CheckConditionalRequirements(ctx, r.client(), dc, installPkg, installPkg.Plan)
 	}
 	return nil
 }
@@ -638,16 +975,25 @@ func (r *rendererImpl) fetchExactVersion(ctx context.Context, registryName, addo
 type auxComponent struct {
 	name    string
 	objects []*unstructured.Unstructured
+	// after names the components this one waits for, by component name or
+	// by the name of another group; a group that renders nothing is skipped.
+	after []string
 }
 
 // auxComponents renders the addon's definition, config-template, schema, view
 // and args-secret objects and returns them grouped by category, in a
 // deterministic order.
 func (r *rendererImpl) auxComponents(ctx context.Context, installPkg *pkgaddon.InstallPackage, properties map[string]interface{}) ([]auxComponent, error) {
-	defs, err := pkgaddon.RenderDefinitions(installPkg, r.restConfig())
+	rendered, err := pkgaddon.RenderDefinitions(installPkg, r.restConfig())
 	if err != nil {
 		return nil, err
 	}
+	defs := pkgaddon.ApplyingDefinitions(installPkg.Plan, rendered)
+	kept, err := r.deprecatedInUse(ctx, installPkg, rendered)
+	if err != nil {
+		return nil, err
+	}
+	defs = append(defs, kept...)
 	configTemplates, err := pkgaddon.RenderConfigTemplates(ctx, installPkg, r.client())
 	if err != nil {
 		return nil, err
@@ -656,22 +1002,39 @@ func (r *rendererImpl) auxComponents(ctx context.Context, installPkg *pkgaddon.I
 	if err != nil {
 		return nil, err
 	}
+	schemas = pkgaddon.ApplyingSchemas(installPkg.Plan, rendered, schemas)
+	if len(kept) > 0 {
+		schemas, err = r.keptSchemas(ctx, installPkg, kept, schemas)
+		if err != nil {
+			return nil, err
+		}
+	}
 	views, err := pkgaddon.RenderViews(ctx, installPkg)
 	if err != nil {
 		return nil, err
 	}
-	// Only render the args Secret when there are arguments to remember, matching
-	// the install path, which applies the Secret for a parameterized addon and
-	// deletes it for an unparameterized one. Rendering it unconditionally would
-	// leave every addon component carrying a Secret holding the literal "{}".
+	// Only render the args Secret when there are arguments, or previous ones,
+	// to remember, matching the install path, which applies the Secret for a
+	// parameterized addon and deletes it otherwise. Rendering it
+	// unconditionally would leave every addon component carrying a Secret
+	// holding the literal "{}".
 	var secretObjs []*unstructured.Unstructured
-	if len(properties) > 0 {
+	if len(properties) > 0 || installPkg.PreviousParameters != nil {
 		if secret := pkgaddon.RenderArgsSecret(installPkg, properties); secret != nil {
 			secretObjs = []*unstructured.Unstructured{secret}
 		}
 	}
+	var stepDefs, otherDefs []*unstructured.Unstructured
+	for _, d := range defs {
+		if d.GetKind() == "WorkflowStepDefinition" {
+			stepDefs = append(stepDefs, d)
+		} else {
+			otherDefs = append(otherDefs, d)
+		}
+	}
 	return []auxComponent{
-		{name: "addon-definitions", objects: defs},
+		{name: pkgappfile.CarriedDefinitionsComponent, objects: stepDefs},
+		{name: addonDefinitionsComponentName, objects: otherDefs},
 		{name: "addon-config-templates", objects: configTemplates},
 		{name: "addon-schemas", objects: schemas},
 		{name: "addon-views", objects: views},
@@ -681,9 +1044,9 @@ func (r *rendererImpl) auxComponents(ctx context.Context, installPkg *pkgaddon.I
 
 // appendAuxComponents wraps each non-empty group as a k8s-objects component,
 // appends it to the Application's spec.components and returns the names it
-// gave them. Each auxiliary object is sanitized (status + creationTimestamp)
+// gave them, in order and by group name. Each auxiliary object is sanitized (status + creationTimestamp)
 // before nesting so the manifest completes cleanly as CUE.
-func appendAuxComponents(appMap map[string]interface{}, groups []auxComponent) []string {
+func appendAuxComponents(appMap map[string]interface{}, groups []auxComponent) ([]string, map[string]string) {
 	var names []string
 	spec, ok := appMap["spec"].(map[string]interface{})
 	if !ok {
@@ -707,6 +1070,13 @@ func appendAuxComponents(appMap map[string]interface{}, groups []auxComponent) [
 		}
 	}
 
+	type rendered struct {
+		name  string
+		objs  []interface{}
+		after []string
+	}
+	groupName := map[string]string{}
+	var out []rendered
 	for _, g := range groups {
 		objs := make([]interface{}, 0, len(g.objects))
 		for _, o := range g.objects {
@@ -721,15 +1091,36 @@ func appendAuxComponents(appMap map[string]interface{}, groups []auxComponent) [
 		}
 		name := uniqueComponentName(g.name, used)
 		used[name] = true
-		names = append(names, name)
-		comps = append(comps, map[string]interface{}{
-			"name":       name,
+		groupName[g.name] = name
+		out = append(out, rendered{name: name, objs: objs, after: g.after})
+	}
+	isGroup := map[string]bool{}
+	for _, g := range groups {
+		isGroup[g.name] = true
+	}
+	for _, r := range out {
+		names = append(names, r.name)
+		comp := map[string]interface{}{
+			"name":       r.name,
 			"type":       "k8s-objects",
-			"properties": map[string]interface{}{"objects": objs},
-		})
+			"properties": map[string]interface{}{"objects": r.objs},
+		}
+		var dependsOn []interface{}
+		for _, a := range r.after {
+			switch {
+			case groupName[a] != "":
+				dependsOn = append(dependsOn, groupName[a])
+			case !isGroup[a]:
+				dependsOn = append(dependsOn, a)
+			}
+		}
+		if len(dependsOn) > 0 {
+			comp["dependsOn"] = dependsOn
+		}
+		comps = append(comps, comp)
 	}
 	spec["components"] = comps
-	return names
+	return names, groupName
 }
 
 // componentNames returns the Name of each component, in order. Used to turn
@@ -800,27 +1191,50 @@ func (r *rendererImpl) resolvePinnedVersion(ctx context.Context, addonName, vers
 		addonName, version, candidates, skippedGitNote(excludedGit), errors.Join(errs...))
 }
 
-// hasWorkflow reports whether the addon Application has a workflow.
-func hasWorkflow(app map[string]interface{}) bool {
-	spec, _ := app["spec"].(map[string]interface{})
-	_, ok := spec["workflow"]
-	return ok
+// deprecatedInUse is each definition the plan leaves out that Applications
+// still use, kept in addon-definitions, marked deprecated.
+func (r *rendererImpl) deprecatedInUse(ctx context.Context, pkg *pkgaddon.InstallPackage, rendered []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
+	return pkgaddon.DeprecatedInUse(ctx, r.client(), addonutil.Addon2AppName(pkg.Name), oam.DeprecatedByAddon(pkg.Name, pkg.Version), pkg.Plan, rendered)
 }
 
-// dropEmptyWorkflow removes a workflow with no steps and no ref, so the render
-// treats it as no workflow: crates are kept on the hub and the steps it writes
-// apply the components it adds in order. The controller generates every step
-// for such a workflow anyway. A mode goes with it, since the only steps left to
-// order are the ones the render writes.
-func dropEmptyWorkflow(app map[string]interface{}) {
-	spec, _ := app["spec"].(map[string]interface{})
-	wf, ok := spec["workflow"].(map[string]interface{})
-	if !ok {
-		return
+// keptSchemas adds back the UI schemas of the definitions kept deprecated:
+// the addon's own, or, for a definition the addon no longer ships a schema
+// for, the one the addon Application applied.
+func (r *rendererImpl) keptSchemas(ctx context.Context, pkg *pkgaddon.InstallPackage, kept, schemas []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
+	all, err := pkgaddon.RenderDefinitionSchema(pkg)
+	if err != nil {
+		return nil, err
 	}
-	steps, _ := wf["steps"].([]interface{})
-	ref, _ := wf["ref"].(string)
-	if len(steps) == 0 && ref == "" {
-		delete(spec, "workflow")
+	var unshipped []*unstructured.Unstructured
+	for _, d := range kept {
+		shipped := false
+		for _, s := range all {
+			if strings.HasSuffix(s.GetName(), "-uischema-"+d.GetName()) {
+				schemas = append(schemas, s)
+				shipped = true
+			}
+		}
+		if !shipped {
+			unshipped = append(unshipped, d)
+		}
 	}
+	installed, err := pkgaddon.InstalledSchemas(ctx, r.client(), addonutil.Addon2AppName(pkg.Name), unshipped)
+	if err != nil {
+		return nil, err
+	}
+	return append(schemas, installed...), nil
+}
+
+// checkUpgrade applies the addon's upgrade rules to the move from the
+// installed addon, and returns the version compared.
+func (r *rendererImpl) checkUpgrade(ctx context.Context, req api.AddonRequest, pkg *pkgaddon.InstallPackage, registry string) (string, error) {
+	compared, note, err := pkgaddon.CheckUpgrade(ctx, r.client(), pkg, req.Properties, pkgaddon.UpgradeInputs{
+		Acknowledged:  req.Acknowledge,
+		ChartVersions: r.chartVersionsFn,
+		AddonVersions: func() []string { return pkgaddon.AddonVersionsIn(ctx, r.client(), registry, pkg.Name) },
+	})
+	if note != "" {
+		klog.Warningf("addon %s: %s", pkg.Name, note)
+	}
+	return compared, err
 }

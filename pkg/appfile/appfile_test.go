@@ -2507,3 +2507,22 @@ func TestGenerateContextDataKeepsAppNamespaceUnderPlacement(t *testing.T) {
 	ctxData.Namespace = "team-a-prod"
 	assert.Equal(t, "team-a", ctxData.AppNamespace)
 }
+
+// A rendered Application, such as an addon's crate Application, keeps its own
+// publishVersion; anything else still inherits the installing Application's.
+func TestFilterAndSetAnnotationsLeavesAnApplicationItsOwnPublishVersion(t *testing.T) {
+	af := &Appfile{AppAnnotations: map[string]string{oam.AnnotationPublishVersion: "addon-2"}}
+
+	app := &unstructured.Unstructured{}
+	app.SetAPIVersion("core.oam.dev/v1beta1")
+	app.SetKind("Application")
+	app.SetAnnotations(map[string]string{oam.AnnotationPublishVersion: "crate-s3-1.0.0-0a1b2c3d"})
+	af.filterAndSetAnnotations(app)
+	assert.Equal(t, "crate-s3-1.0.0-0a1b2c3d", app.GetAnnotations()[oam.AnnotationPublishVersion])
+
+	cm := &unstructured.Unstructured{}
+	cm.SetAPIVersion("v1")
+	cm.SetKind("ConfigMap")
+	af.filterAndSetAnnotations(cm)
+	assert.Equal(t, "addon-2", cm.GetAnnotations()[oam.AnnotationPublishVersion])
+}

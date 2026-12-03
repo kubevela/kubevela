@@ -28,7 +28,9 @@ import (
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 // ExtractResourceInfo extracts apiVersion and kind from CUE template without evaluation
@@ -218,8 +220,10 @@ func ValidateOutputResourcesExist(cueTemplate string, mapper meta.RESTMapper, ob
 	return nil
 }
 
-// IsAddonDefinition checks if the object is part of an addon installation
-// This is a generic solution that works for ALL addons by checking owner references
+// IsAddonDefinition reports a definition installed by an addon or a crate,
+// either of which may name kinds that only its own resources or the spokes
+// serve: one owned by an addon's Application, marked pending or managed by
+// one, or applied by a crate's Application.
 func IsAddonDefinition(obj client.Object) bool {
 	if obj == nil {
 		return false
@@ -237,6 +241,16 @@ func IsAddonDefinition(obj client.Object) bool {
 
 	// Fallback checks for edge cases where owner references might not be set yet
 	labels := obj.GetLabels()
+	if labels[oam.LabelAddonPending] != "" {
+		return true
+	}
+	// A crate's definitions, like an addon's, may name kinds only its
+	// auxiliary tiers or the spokes serve: those its crate Application
+	// applies, since the crate stamp alone is anyone's to write.
+	if crate := labels[types.LabelDefinitionCrate]; crate != "" &&
+		labels[oam.LabelAppName] == "crate-"+crate && labels[oam.LabelAppNamespace] == types.DefaultKubeVelaNS {
+		return true
+	}
 	if labels != nil {
 		// Check if this is managed by an addon application
 		appName, hasApp := labels["app.oam.dev/name"]

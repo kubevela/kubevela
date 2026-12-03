@@ -73,6 +73,18 @@ _rendered: $returns: {
 	}]
 }
 
+"acknowledged boundaries pass through to the render": test.#ComponentRender & {
+	definition: "addon"
+	context: {
+		name:      "crossplane"
+		namespace: "team-a"
+	}
+	parameter: acknowledge: ["crossplane-2"]
+	mocks: "vela/addon": "#Render": _rendered
+	expect: calls: "vela/addon": "#Render": [{$params: acknowledge: ["crossplane-2"], ...
+	}]
+}
+
 "no placement leaves the render call unchanged": test.#ComponentRender & {
 	definition: "addon"
 	context: {

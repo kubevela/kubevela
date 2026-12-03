@@ -44,7 +44,7 @@ const GoExtension = ".go"
 type DefinitionInfo struct {
 	// Name is the definition name (e.g., "webservice", "daemon")
 	Name string
-	// Type is the definition type (e.g., "component", "trait", "policy", "workflow-step")
+	// Type is the definition type (e.g., "component", "trait", "policy", "workflow-step", "source")
 	Type string
 	// FunctionName is the Go function that returns the definition
 	FunctionName string
@@ -500,6 +500,8 @@ func getDefinitionType(expr ast.Expr) string {
 		return "policy"
 	case "WorkflowStepDefinition":
 		return "workflow-step"
+	case "SourceDefinition":
+		return "source"
 	default:
 		return ""
 	}
@@ -514,6 +516,7 @@ func extractDefinitionName(funcName, defType string) string {
 		"trait":         "Trait",
 		"policy":        "Policy",
 		"workflow-step": "WorkflowStep",
+		"source":        "Source",
 	}
 
 	name := funcName
@@ -526,7 +529,7 @@ func extractDefinitionName(funcName, defType string) string {
 	}
 
 	// Fallback: try common suffixes
-	suffixes := []string{"Component", "Trait", "Policy", "WorkflowStep", "Definition"}
+	suffixes := []string{"Component", "Trait", "Policy", "WorkflowStep", "Source", "Definition"}
 	for _, suffix := range suffixes {
 		if strings.HasSuffix(name, suffix) {
 			name = strings.TrimSuffix(name, suffix)
