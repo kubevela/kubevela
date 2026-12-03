@@ -25,6 +25,7 @@ import (
 
 	"github.com/pkg/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/jsonmergepatch"
@@ -134,8 +135,26 @@ func addLastAppliedConfigAnnotation(obj runtime.Object) error {
 	if annots == nil {
 		annots = make(map[string]string)
 	}
-	annots[oam.AnnotationLastAppliedConfig] = string(config)
+	annots[oam.AnnotationLastAppliedConfig] = lastAppliedRecord(annots, config)
 	return metadataAccessor.SetAnnotations(obj, annots)
+}
+
+// lastAppliedRecord is the AnnotationLastAppliedConfig value for config among
+// annots: config itself, or the opt-out sentinel when the record would take
+// the object's annotations past the API server's 256 KiB limit, which would
+// refuse the whole object.
+func lastAppliedRecord(annots map[string]string, config []byte) string {
+	// The last-applied time is stamped alongside the record.
+	size := len(oam.AnnotationLastAppliedConfig) + len(config) + len(oam.AnnotationLastAppliedTime) + len(time.RFC3339)
+	for k, v := range annots {
+		if k != oam.AnnotationLastAppliedConfig && k != oam.AnnotationLastAppliedTime {
+			size += len(k) + len(v)
+		}
+	}
+	if size > apivalidation.TotalAnnotationSizeLimitB {
+		return oam.SkipLastAppliedConfigDash
+	}
+	return string(config)
 }
 
 // getModifiedConfiguration serializes the object into byte stream.
@@ -166,7 +185,7 @@ func getModifiedConfiguration(obj runtime.Object, updateAnnotation bool) ([]byte
 	}
 
 	if updateAnnotation {
-		annots[oam.AnnotationLastAppliedConfig] = string(modified)
+		annots[oam.AnnotationLastAppliedConfig] = lastAppliedRecord(annots, modified)
 		err = metadataAccessor.SetAnnotations(obj, annots)
 		if err != nil {
 			return nil, err

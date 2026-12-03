@@ -18,6 +18,7 @@ package apply
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -142,4 +143,46 @@ func TestWithResourceVersionKeepsLargeIntegers(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(data), `"n":9007199254740993`)
 	require.Contains(t, string(data), `"resourceVersion":"42"`)
+}
+
+func TestLastAppliedRecordStaysUnderTheAnnotationLimit(t *testing.T) {
+	object := func(size int) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("core.oam.dev/v1beta1")
+		u.SetKind("Application")
+		u.SetName("crate-big")
+		u.SetAnnotations(map[string]string{"note": "kept"})
+		u.Object["spec"] = map[string]interface{}{"payload": strings.Repeat("x", size)}
+		return u
+	}
+	recorded := func(t *testing.T, modified []byte) string {
+		t.Helper()
+		u := &unstructured.Unstructured{}
+		require.NoError(t, u.UnmarshalJSON(modified))
+		return u.GetAnnotations()[oam.AnnotationLastAppliedConfig]
+	}
+	cases := map[string]struct {
+		size int
+		skip bool
+	}{
+		"a small object is recorded":      {size: 1024},
+		"one past the limit is not":       {size: 300 * 1024, skip: true},
+		"one just under the limit is not": {size: 256*1024 - 200, skip: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			created := object(tc.size)
+			require.NoError(t, addLastAppliedConfigAnnotation(created))
+			modified, err := getModifiedConfiguration(object(tc.size), true)
+			require.NoError(t, err)
+			for path, got := range map[string]string{"create": created.GetAnnotations()[oam.AnnotationLastAppliedConfig], "update": recorded(t, modified)} {
+				if tc.skip {
+					require.True(t, got == oam.SkipLastAppliedConfigDash, "%s recorded %d bytes", path, len(got))
+				} else {
+					require.Contains(t, got, `"payload"`, path)
+				}
+			}
+			require.Equal(t, "kept", created.GetAnnotations()["note"])
+		})
+	}
 }

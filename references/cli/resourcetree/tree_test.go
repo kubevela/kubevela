@@ -365,3 +365,24 @@ func TestTableRoundTripper(t *testing.T) {
 	expectedAccept := "application/json;as=Table;v=v1;g=meta.k8s.io,application/json"
 	r.Equal(expectedAccept, capturedReq.Header.Get("Accept"))
 }
+
+func TestRawDetailsReadsTheLastAppliedRecord(t *testing.T) {
+	live := []byte(`{"kind":"ConfigMap","metadata":{"name":"live"}}`)
+	for name, tc := range map[string]struct {
+		record string
+		want   string
+	}{
+		"no record":      {want: string(live)},
+		"a record":       {record: `{"kind":"ConfigMap","metadata":{"name":"applied"}}`, want: `{"kind":"ConfigMap","metadata":{"name":"applied"}}`},
+		"the - sentinel": {record: "-", want: string(live)},
+		"skip":           {record: "skip", want: string(live)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var annotations map[string]string
+			if tc.record != "" {
+				annotations = map[string]string{"app.oam.dev/last-applied-configuration": tc.record}
+			}
+			require.Equal(t, tc.want, string(rawDetails(live, annotations)))
+		})
+	}
+}
