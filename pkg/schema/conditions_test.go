@@ -17,11 +17,13 @@ limitations under the License.
 package schema
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	uischema "github.com/oam-dev/kubevela/pkg/utils/schema"
 )
@@ -108,4 +110,19 @@ func TestGenerateFieldsInsideAConditionalStructCarryNoConditionOfTheirOwn(t *tes
 	aws := uiParam(t, ps.UI, "aws")
 	assert.Equal(t, []uischema.Condition{{JSONKey: "provider", Value: "aws"}}, aws.Conditions)
 	assert.Empty(t, uiParam(t, aws.SubParameters, "region").Conditions, "region shows wherever aws does")
+}
+
+func TestGenerateAtAClosedBranchCarriesNoConditionOfItsOwn(t *testing.T) {
+	src := `template: {
+	output: {if parameter.promotion.vars != _|_ {vars: parameter.promotion.vars}}
+	parameter: {
+		promotion?: close({gitops: {repoURL: string}, vars?: [...string]}) | close({task: {name: string}})
+	}
+}`
+	ps, err := GenerateParameterSchemasAt(context.Background(), src, "template")
+	require.NoError(t, err)
+	promotion := uiParam(t, ps.UI, "promotion")
+	gitops := uiParam(t, promotion.SubParameters, "gitops")
+	assert.Empty(t, gitops.Conditions, "an unpruned template reads output's if as well")
+	assert.Empty(t, uiParam(t, gitops.SubParameters, "repoURL").Conditions)
 }
