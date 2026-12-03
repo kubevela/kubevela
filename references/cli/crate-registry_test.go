@@ -100,11 +100,14 @@ func TestCrateRegistryFromArgs(t *testing.T) {
 			{"r", "http://user:pass@registry.internal:5000/crates"},
 			{"r", "oci://user:pass@ghcr.io/org/crates"},
 			{"r", "https://user:pass@charts.example.com", "--type=helm"},
+			{"r", "kituser:s3cret@registry.internal:5000/crates"},
+			{"r", "oci://kituser:s3cret/pass@ghcr.io/org/crates"},
 		} {
 			_, err := parseCrateRegistry(args[:2], args[2:]...)
 			require.Error(t, err, args[1])
 			assert.Contains(t, err.Error(), "--username", args[1])
 			assert.NotContains(t, err.Error(), "pass@", args[1])
+			assert.NotContains(t, err.Error(), "s3cret", args[1])
 		}
 		_, err := parseCrateRegistry([]string{"r"}, "--git=https://user:tok@github.com/org/crates.git")
 		require.Error(t, err)

@@ -274,3 +274,19 @@ func TestNotFoundError(t *testing.T) {
 		assert.Contains(t, err.Error(), "no crate registry is configured")
 	})
 }
+
+func TestURLCarriesUserinfo(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"oci://kituser:s3cret@ghcr.io/org/crates":      true,
+		"kituser:s3cret@ghcr.io/org/crates":            true,
+		"oci://kituser:s3cret/pass@ghcr.io/org/crates": true,
+		"https://gituser:tok3n@github.com:x/org/team":  true,
+		"https://tok3n@charts.example.com":             true,
+		"git@github.com:org/catalog.git":               false,
+		"ghcr.io/org/crates":                           false,
+		"ghcr.io/org/crates/kit@sha256:abc":            false,
+		"":                                             false,
+	} {
+		assert.Equal(t, want, URLCarriesUserinfo(raw), raw)
+	}
+}

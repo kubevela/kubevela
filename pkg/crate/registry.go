@@ -103,7 +103,6 @@ func ResolveRegistry(ctx context.Context, store component.RegistryDataStore, nam
 // holds a username or password, since a record written by hand can hold more
 // than one source. The registry record is a ConfigMap and its URL reaches
 // error messages and Application status, so a credential belongs in a Secret.
-// A URL with no scheme is an OCI reference, read as oci://.
 func registryURLCarriesUserinfo(reg component.Registry) bool {
 	var urls []string
 	if reg.Helm != nil {
@@ -122,20 +121,37 @@ func registryURLCarriesUserinfo(reg component.Registry) bool {
 		urls = append(urls, reg.OSS.Endpoint)
 	}
 	for _, raw := range urls {
-		if raw == "" {
-			continue
-		}
-		if !strings.Contains(raw, "://") {
-			raw = "oci://" + raw
-		}
-		u, err := url.Parse(raw)
-		// An unescaped "/", "?" or "#" in a password stops the URL parsing,
-		// so a URL that does not parse counts by its "@".
-		if err != nil && strings.Contains(raw, "@") || err == nil && u.User != nil {
+		if URLCarriesUserinfo(raw) {
 			return true
 		}
 	}
 	return false
+}
+
+// URLCarriesUserinfo reports whether a registry URL holds a username or
+// password. A URL with no scheme is an OCI reference, read as oci://, and
+// counts only with a password: git@host:path is SSH syntax, naming no
+// secret. An unescaped "/", "?" or "#" in a password stops the URL parsing,
+// so a URL that does not parse counts by its "@".
+func URLCarriesUserinfo(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	bare := !strings.Contains(raw, "://")
+	if bare {
+		raw = "oci://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		_, rest, _ := strings.Cut(raw, "://")
+		at := strings.LastIndex(rest, "@")
+		return at >= 0 && (!bare || strings.Contains(rest[:at], ":"))
+	}
+	if u.User == nil {
+		return false
+	}
+	_, hasPassword := u.User.Password()
+	return !bare || hasPassword
 }
 
 // FindRegistry selects a registry by ResolveRegistry's name rules, without

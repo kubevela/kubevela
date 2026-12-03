@@ -265,10 +265,9 @@ func crateRegistryFromArgs(cmd *cobra.Command, args []string) (*pkgaddon.Registr
 
 // refuseURLCredentials refuses a URL carrying userinfo: the registry record is
 // a ConfigMap, so credentials go in through the flags, which store them in a
-// Secret. The error names the URL with its userinfo redacted. A URL that
-// does not parse is left to the registry's own validation.
+// Secret. The error names the URL with its userinfo redacted.
 func refuseURLCredentials(rawURL, flags string) error {
-	if u, err := url.Parse(rawURL); err == nil && u.User != nil {
+	if pkgcrate.URLCarriesUserinfo(rawURL) {
 		return fmt.Errorf("the registry URL %q carries credentials; pass them with %s instead", utils.RedactRegistryURL(rawURL), flags)
 	}
 	return nil
