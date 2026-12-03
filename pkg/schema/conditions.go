@@ -307,6 +307,7 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 	}
 	var order []string
 	variants := map[string]*variant{}
+	evaluated := 0
 	for _, combo := range outcomes {
 		sub := lookupShape(w.evaluate(ds, combo), path)
 		if !sub.Exists() {
@@ -316,6 +317,7 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 		if err != nil {
 			continue
 		}
+		evaluated++
 		prev := ""
 		for it.Next() {
 			sel := it.Selector()
@@ -344,7 +346,7 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 	var found []*discriminator
 	for _, key := range order {
 		vr := variants[key]
-		if len(vr.in) == len(outcomes) && shapes[vr.name] == 1 {
+		if len(vr.in) == evaluated && shapes[vr.name] == 1 {
 			continue
 		}
 		var conds []Condition

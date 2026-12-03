@@ -102,3 +102,10 @@ func TestGenerateListInsideADisjunctionBesideAnIf(t *testing.T) {
 	assert.Equal(t, []uischema.Condition{{JSONKey: "mode", Value: "a"}}, uiParam(t, ps.UI, "y").Conditions)
 	assert.Empty(t, uiParam(t, ps.UI, "cfg").Conditions, "the disjunction is there for every mode")
 }
+
+func TestGenerateFieldsInsideAConditionalStructCarryNoConditionOfTheirOwn(t *testing.T) {
+	ps := generate(t, `parameter: {provider: *"aws" | "gcp" | "other", if provider == "aws" {aws: {region?: string}}}`)
+	aws := uiParam(t, ps.UI, "aws")
+	assert.Equal(t, []uischema.Condition{{JSONKey: "provider", Value: "aws"}}, aws.Conditions)
+	assert.Empty(t, uiParam(t, aws.SubParameters, "region").Conditions, "region shows wherever aws does")
+}
