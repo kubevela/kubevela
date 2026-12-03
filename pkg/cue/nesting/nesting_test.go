@@ -174,3 +174,166 @@ func TestLongChainsOfOperationsAreRefused(t *testing.T) {
 	require.NoError(t, Check("a: "+strings.Join(enum, " | "), MaxDepth), "an enum of a thousand values is not deep")
 	require.NoError(t, Check("a: context.output.status.conditions[0].reason", MaxDepth))
 }
+
+// The parser resumes a string interpolation as soon as the interpolated expression ends, whatever
+// token follows it. When the expression is malformed, a quote the parser reads as the end of the
+// string can be the start of a string to a meter that waits for the closing parenthesis, and the
+// nesting after it would be skipped as string content. Such source is measured conservatively.
+func TestAMalformedInterpolationCannotHideNesting(t *testing.T) {
+	deep := strings.Repeat("[", 200_000)
+	for name, src := range map[string]string{
+		"two operands":             `x: "\(a b"` + deep,
+		"a stray token":            `x: "\(a ]"` + deep,
+		"an early end in a group":  `x: "\((a b) + "` + deep + `")"`,
+		"an early end in a call":   `x: "\(f(a, b c) + "` + deep + `")"`,
+		"an early end in an index": `x: "\(a[b c] + "` + deep + `")"`,
+		"no expression":            `x: "\()" "` + deep + `"`,
+		"a missing operand":        `x: "\(a+)" '` + deep + `'`,
+		"a newline":                `x: "\(a b` + "\n" + `) ` + deep,
+		"a multi-line string":      `x: """` + "\n" + `\(a b` + "\n" + `) "` + deep,
+		"an unterminated string":   `x: "\(a b "` + deep,
+		"a nested interpolation":   `x: "\("\(a b"` + deep + `")"`,
+		"a raw string":             `x: #"\#(a b)"# "` + deep + `"#`,
+		"an unsupported body":      `x: "\({a: 1}.a ")"` + deep,
+	} {
+		require.ErrorContains(t, Check(src, MaxDepth), "nested deeper than 1000 levels", name)
+	}
+}
+
+// Interpolations that real templates use are read exactly, so they cost no more than the nesting
+// the parser gives them.
+func TestWellFormedInterpolationsAreMeasuredExactly(t *testing.T) {
+	for src, want := range map[string]int{
+		`a: "\(b)"`:                                   1,
+		`a: "\(b.c[0].d)-\(e)"`:                       2,
+		`a: "\(strings.Join(b.c, ", "))"`:             2,
+		`a: "\(f(b, "x", [1, 2,],)) \(-g + h quo 2)"`: 3,
+		`a: "\(b + "\(c + "\(d)")")"`:                 3,
+		`a: #"\#(b + "x")"#`:                          1,
+		`a: "\(b)": "\(c)": 1`:                        2,
+		`a: "\(!b && c != d || e =~ "x")"`:            2,
+		`a: "\(b) " + "\(c)"`:                         1,
+		`a: "\(b[1] * (c / 2))"`:                      2,
+	} {
+		require.Equal(t, want, Depth(src), "%q", src)
+	}
+	// A well-formed interpolation leaves the nesting after it measured as before.
+	require.NoError(t, Check(`a: "\(strings.Join(b, ", "))", c: `+strings.Repeat("[", MaxDepth-1)+strings.Repeat("]", MaxDepth-1), MaxDepth))
+}
+
+// A closing bracket of the wrong kind does not end the level the parser is in, so it does not end
+// the level the meter counts either.
+func TestAMismatchedClosingBracketDoesNotEndALevel(t *testing.T) {
+	require.Equal(t, 3, Depth(`a: [(}{]`))
+	require.ErrorContains(t, Check("a: "+strings.Repeat("[)", MaxDepth+1), MaxDepth), "nested deeper than 1000 levels")
+}
+
+// Every kind of label chains: keywords, strings, interpolations, parenthesised and pattern labels
+// nest a struct per label as identifiers do.
+func TestEveryLabelKindChains(t *testing.T) {
+	n := MaxDepth + 2
+	for name, label := range map[string]string{
+		"identifier":    "a: ",
+		"keyword":       "if: ",
+		"string":        `"a": `,
+		"interpolation": `"\(a)": `,
+		"parenthesised": "(a): ",
+		"pattern":       "[string]: ",
+		"literal":       "true: ",
+	} {
+		require.ErrorContains(t, Check(strings.Repeat(label, n)+"1", MaxDepth), "nested deeper than 1000 levels", name)
+	}
+}
+
+// An operation chain builds an expression as deep as it is long, and an operand nested at the
+// bottom of one chain adds its own chain beneath it, so the budget bounds the total.
+func TestNestedOperationChainsAddUp(t *testing.T) {
+	chain := strings.Repeat("+1", MaxDepth*chainFactor/10)
+	src := "a: " + strings.Repeat("(", 20) + "1" + strings.Repeat(")"+chain, 20)
+	require.ErrorContains(t, Check(src, MaxDepth), "nested deeper than 1000 levels")
+	require.NoError(t, Check("a: (1"+chain+")"+chain, MaxDepth))
+}
+
+// A ! after an operand marks a required field only when a colon follows it: otherwise the parser
+// reads it as a prefix operator and recurses through it.
+func TestANotAfterAnOperandIsAPrefixUnlessAColonFollows(t *testing.T) {
+	require.Equal(t, 0, Depth(`a!: 1`))
+	require.Equal(t, 1, Depth(`a: [b!: 1]`))
+	require.Equal(t, 4, Depth(`a: [1 !!!x]`))
+	require.ErrorContains(t, Check("a: [1 "+strings.Repeat("!", MaxDepth+1)+"x]", MaxDepth), "nested deeper than 1000 levels")
+}
+
+// bulk is ordinary CUE, shallow but full of the bytes a distrusted source counts as levels: a
+// template after one interpolation the meter cannot read would be refused for it.
+var bulk = strings.Repeat("x: [1, {y: (2 + -3) * 4}]\n", 100)
+
+// Struct literals, list comprehensions, open lists and quoted selectors in an interpolation are
+// read as the parser reads them, so the source after them is measured, not distrusted.
+func TestInterpolatedStructsComprehensionsAndQuotedSelectorsAreRead(t *testing.T) {
+	for src, want := range map[string]int{
+		`a: "\({b: 1}.b)"`:                                        2,
+		`a: "\({b: 1, "c": 2, d?: 3, e!: 4,}.b)"`:                 2,
+		`a: "\({}) \({b: {c: [1]}}.b)"`:                           4,
+		`a: "\({"\(k)": v}[k])"`:                                  3,
+		`a: "\({b, "\(c)", {d: 1}})"`:                             3,
+		`a: "\({_leftPadHour & {hour: x}}.result):00"`:            3,
+		`a: "\([for p in x {"\(p)"}])"`:                           4,
+		`a: "\([for k, v in x if v > 0 let w = v {w}])"`:          3,
+		`a: "\([for p in x for q in p {q}, 1, for r in y {r},])"`: 3,
+		`a: "\([...int]) \([1, ...]) \([..., ]) \([...{b: 1}])"`:  3,
+		`a: "\(b."c-d"."e".f)"`:                                   1,
+	} {
+		require.Equal(t, want, Depth(src), "%q", src)
+		require.NoError(t, Check(src+"\n"+bulk, MaxDepth), "%q", src)
+		_, err := parser.ParseFile("ok.cue", src)
+		require.NoError(t, err, "%q", src)
+	}
+	// The interpolation used by the oam-library's postgres and redshift definitions.
+	redshift := `t: "\({_leftPadHour & {hour: parameter.backupHour}}.result):00-\({_leftPadHour & {hour: parameter.backupHour + 1}}.result):00"`
+	m := newMeter(redshift, MaxDepth, MaxDepth*chainFactor)
+	m.run()
+	require.Negative(t, m.distrustedAt)
+}
+
+// Reading these constructs keeps the meter sound: nesting inside them still counts, and a
+// malformed one is still distrusted.
+func TestInterpolatedStructsAndComprehensionsCannotHideNesting(t *testing.T) {
+	deep := strings.Repeat("[", 200_000)
+	require.ErrorContains(t, Check(`a: "\({b: `+strings.Repeat("[", MaxDepth)+strings.Repeat("]", MaxDepth)+`}.b)"`, MaxDepth), "nested deeper than 1000 levels")
+	require.ErrorContains(t, Check(`a: "\([for p in x {b: `+strings.Repeat("(", MaxDepth)+"1"+strings.Repeat(")", MaxDepth)+`}])"`, MaxDepth), "nested deeper than 1000 levels")
+	for name, src := range map[string]string{
+		"a field without a comma":        `x: "\({a: 1 "` + deep,
+		"an embedding followed by junk":  `x: "\({a b})" "` + deep + `"`,
+		"a chained label":                `x: "\({a: b: 1})" "` + deep + `"`,
+		"an early end in a field":        `x: "\({a: (b c]}) "` + deep + `"`,
+		"a non-label before a colon":     `x: "\({a + b: 1}) "` + deep + `"`,
+		"a double marker":                `x: "\({a?!: 1}) "` + deep + `"`,
+		"a comprehension without a body": `x: "\([for p in x]) "` + deep + `"`,
+		"a comma between clauses":        `x: "\([for p in x, if p {p}]) "` + deep + `"`,
+		"an element after an open list":  `x: "\([..., 1]) "` + deep + `"`,
+		"a comprehension after ...":      `x: "\([... for p in x {p}]) "` + deep + `"`,
+		"a multi-line string selector":   `x: "\(a."""` + "\n" + `b""") "` + deep + `"`,
+		"a newline after a body":         `x: """` + "\n" + `\([for p in x {p}` + "\n" + `]) "` + deep + `"`,
+		"a struct in operator position":  `x: "\(a {b: 1}) "` + deep + `"`,
+	} {
+		require.ErrorContains(t, Check(src, MaxDepth), "nested deeper than 1000 levels", name)
+	}
+}
+
+// Past a distrusted interpolation, text the meter reads as string content may be read by the
+// parser as code: its label colons count as nesting and its operators as a chain.
+func TestStringContentAfterADistrustedInterpolationCannotHideChains(t *testing.T) {
+	wrap := func(body string) string { return `x: "\(a b'''` + "\n" + body + "\n" + `''')"` }
+	for name, body := range map[string]string{
+		"label chain":    strings.Repeat("a: ", 300) + "1",
+		"selector chain": strings.Repeat("a.", 300) + "a",
+		"unify chain":    strings.Repeat("a & ", 300) + "a",
+		"div chain":      strings.Repeat("a div ", 300) + "a",
+	} {
+		require.ErrorContains(t, Check(wrap(body), 8), "could be nested deeper than 8 levels", name)
+	}
+	require.ErrorContains(t, Check(wrap(strings.Repeat("a: ", 2000)+"1"), MaxDepth), "could be nested deeper", "label chain at the limit")
+	require.ErrorContains(t, Check(wrap(strings.Repeat("a & ", 20000)+"a"), MaxDepth), "could be nested deeper", "unify chain at the limit")
+	// Content after a well-formed interpolation is not distrusted, so ordinary text costs nothing.
+	require.NoError(t, Check(`x: "\(a) '''`+strings.Repeat("a: b. c & ", 2000)+`'''"`, MaxDepth))
+}
