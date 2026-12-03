@@ -257,13 +257,13 @@ func LoadModule(ctx context.Context, moduleRef string, opts ModuleLoadOptions) (
 	return loadModuleFromGoMod(ctx, moduleRef, opts)
 }
 
-// isLocalPath checks if a reference is a local filesystem path
 // IsLocalModule reports whether a module reference is a path on this machine rather than a Go
 // module to download.
 func IsLocalModule(ref string) bool {
 	return isLocalPath(ref)
 }
 
+// isLocalPath checks if a reference is a local filesystem path
 func isLocalPath(ref string) bool {
 	// Check for absolute path, relative path indicators, or path separators
 	if strings.HasPrefix(ref, "/") ||
