@@ -272,9 +272,10 @@ func TestApplyComponentsIO(t *testing.T) {
 		}
 	}
 
-	// An output the healthy producer does not have yet is waited for, not failed:
-	// the step is not ready and the workflow retries it.
-	t.Run("apply components with io waits for an output not there yet", func(t *testing.T) {
+	// An output the healthy producer does not have is an error naming it, so
+	// the workflow retries the step with backoff and fails it once its
+	// retries run out, rather than waiting on it for ever.
+	t.Run("apply components with io fails on an output a healthy component does not have", func(t *testing.T) {
 		resetStore()
 		components := ioComponents("output.spec.error_path")
 		placements := []v1alpha1.PlacementDecision{
@@ -284,11 +285,9 @@ func TestApplyComponentsIO(t *testing.T) {
 		r.NoError(err)
 		r.False(healthy)
 		for i := 0; i < 2; i++ {
-			healthy, reason, err := applyComponents(ctx, apply, healthCheck, components, placements, parallelism)
-			r.NoError(err)
+			healthy, _, err := applyComponents(ctx, apply, healthCheck, components, placements, parallelism)
+			r.ErrorContains(err, "the component is healthy, but its output output.spec.error_path is not there")
 			r.False(healthy)
-			r.Contains(reason, "cluster-0///comp-0 outputs not ready")
-			r.Contains(reason, "cluster-0///comp-1 is waiting dependents")
 		}
 		_, applied := applyMap.Load("cluster-0/comp-1")
 		r.False(applied)
