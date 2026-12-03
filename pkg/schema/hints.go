@@ -64,6 +64,9 @@ type UIHints struct {
 	// OptionsRequireAddon names, per choice of the parameter, the addon that
 	// choice only works with: VelaUX offers it disabled until that is enabled.
 	OptionsRequireAddon map[string]string `json:"optionsRequireAddon,omitempty"`
+	// OptionLabels names, per choice of the parameter, the label VelaUX shows
+	// for it in place of the value.
+	OptionLabels map[string]string `json:"optionLabels,omitempty"`
 	// OneOf draws a choice between structs as a choice of sub-form: one
 	// option per branch, named by the field only that branch has, and behind
 	// "more" where that field is marked advanced.
@@ -93,7 +96,7 @@ type UIHints struct {
 func (h UIHints) empty() bool {
 	return h.Type == "" && h.Format == "" && h.RowKey == "" && h.ItemLabel == "" && h.Label == "" &&
 		h.Placeholder == "" && h.Error == "" && h.Section == "" && h.OptionsFrom == "" && h.RequiresAddon == "" &&
-		len(h.OptionsRequireAddon) == 0 && len(h.ShowWhen) == 0 && h.Generate == "" && h.Docs == "" && !h.OneOf && h.Expression == "" &&
+		len(h.OptionsRequireAddon) == 0 && len(h.OptionLabels) == 0 && len(h.ShowWhen) == 0 && h.Generate == "" && h.Docs == "" && !h.OneOf && h.Expression == "" &&
 		len(h.Suggest) == 0 && h.ColSpan == 0 && h.Order == nil && !h.Advanced && !h.Hidden
 }
 
@@ -177,6 +180,17 @@ func (h *UIHints) set(hint string) {
 			h.OptionsRequireAddon = map[string]string{}
 		}
 		h.OptionsRequireAddon[strings.TrimSpace(value[:i])] = strings.TrimSpace(value[i+1:])
+	case "optionLabel":
+		// <choice>:<label>, one line per choice. A choice rarely has a colon and
+		// a label may, so the first one splits them.
+		i := strings.Index(value, ":")
+		if i < 0 {
+			break
+		}
+		if h.OptionLabels == nil {
+			h.OptionLabels = map[string]string{}
+		}
+		h.OptionLabels[strings.TrimSpace(value[:i])] = strings.TrimSpace(value[i+1:])
 	case "oneOf":
 		h.OneOf = value == "" || value == "true"
 	case "docs":

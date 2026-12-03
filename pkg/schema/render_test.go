@@ -461,6 +461,22 @@ func TestGenerateRequiresAddonForOneChoice(t *testing.T) {
 	assert.Equal(t, UIHints{OptionsRequireAddon: map[string]string{"external-secret": "external-secrets"}}, ext)
 }
 
+func TestGenerateOptionLabels(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +ui:optionLabel=initialOnlyNoReset:Set once, never reset
+	// +ui:optionLabel=always:Reset on every upgrade
+	adminPasswordMode: *"initialOnlyNoReset" | "always"
+	// +ui:optionLabel=node-port:Node port: open on every node
+	expose: *"node-port" | "ingress"
+}`)
+	assert.Equal(t, &uischema.Style{OptionLabels: map[string]string{"initialOnlyNoReset": "Set once, never reset", "always": "Reset on every upgrade"}},
+		uiParam(t, ps.UI, "adminPasswordMode").Style, "one line per choice")
+	assert.Equal(t, &uischema.Style{OptionLabels: map[string]string{"node-port": "Node port: open on every node"}},
+		uiParam(t, ps.UI, "expose").Style, "the first colon ends the value, so a label may have one")
+	ext := ps.OpenAPI.Properties["expose"].Value.Extensions[ExtensionUI]
+	assert.Equal(t, UIHints{OptionLabels: map[string]string{"node-port": "Node port: open on every node"}}, ext)
+}
+
 func TestGenerateSourceSchemas(t *testing.T) {
 	ss, err := GenerateSourceSchemas(context.Background(), `
 import "vela/kube"

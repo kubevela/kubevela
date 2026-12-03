@@ -739,6 +739,7 @@ func (h UIHints) applyTo(p *uischema.UIParameter) {
 		OptionsFrom:         h.OptionsFrom,
 		RequiresAddon:       h.RequiresAddon,
 		OptionsRequireAddon: h.OptionsRequireAddon,
+		OptionLabels:        h.OptionLabels,
 		Generate:            h.Generate,
 		Docs:                h.Docs,
 		Expression:          h.Expression,
