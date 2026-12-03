@@ -169,7 +169,10 @@ func checkAddonHasBeenUsed(ctx context.Context, k8sClient client.Client, name st
 			continue
 		}
 		for _, ref := range definitionReferences(app) {
-			installed := resolver.name(ctx, app.Namespace, ref)
+			installed, err := resolver.name(ctx, app.Namespace, ref)
+			if err != nil {
+				return nil, err
+			}
 			if installed == "" {
 				installed = velacache.BaseTypeName(ref.typ)
 			}

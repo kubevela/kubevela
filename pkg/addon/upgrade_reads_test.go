@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -122,4 +123,24 @@ func TestInstalledSchemasFailsWhenTheSchemasCannotBeListed(t *testing.T) {
 	_, err := InstalledSchemas(context.Background(), urClient(failCMs), "addon-x", []*unstructured.Unstructured{renderedDef("TraitDefinition", "t")})
 	require.ErrorIs(t, err, errURBoom)
 	assert.Contains(t, err.Error(), "list UI schemas")
+}
+
+// A type that cannot be resolved for a failed read fails the read of the
+// definitions' users, so an upgrade never prunes a definition in use. A
+// crate type not installed counts its user under the name it derives.
+func TestDefinitionUsersFailsWhenATypeCannotBeResolved(t *testing.T) {
+	ctx := context.Background()
+	failDefinitionGet := interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*v1beta1.Application); !ok {
+			return errURBoom
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}}
+	_, err := definitionUsers(ctx, urClient(failDefinitionGet, appUsing("shop", "kit/v1/box")))
+	require.ErrorIs(t, err, errURBoom)
+	assert.Contains(t, err.Error(), `"kit/v1/box"`)
+
+	users, err := definitionUsers(ctx, urClient(interceptor.Funcs{}, appUsing("shop", "kit/v1/box")))
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]types.NamespacedName{"ComponentDefinition/kit-v1-box": shopUser()}, users)
 }

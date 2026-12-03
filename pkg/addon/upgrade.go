@@ -404,18 +404,23 @@ func newDefinitionResolver(cli client.Client) *definitionResolver {
 }
 
 // name is the installed name of the definition ref names in namespace, with
-// any pinned revision dropped; empty when the type does not resolve.
-func (r *definitionResolver) name(ctx context.Context, namespace string, ref definitionReference) string {
+// any pinned revision dropped; empty when the type names no definition. A
+// read that fails is an error, never kept, so a definition in use is never
+// taken for unused.
+func (r *definitionResolver) name(ctx context.Context, namespace string, ref definitionReference) (string, error) {
 	key := namespace + "|" + ref.kind + "|" + ref.typ
-	name, ok := r.resolved[key]
-	if !ok {
-		resolved, err := appfile.ResolveCrateType(oamutil.SetNamespaceInCtx(ctx, namespace), r.cli, velacache.BaseTypeName(ref.typ), ref.capType)
-		if err == nil {
-			name = resolved
-		}
-		r.resolved[key] = name
+	if name, ok := r.resolved[key]; ok {
+		return name, nil
 	}
-	return name
+	name, err := appfile.ResolveCrateType(oamutil.SetNamespaceInCtx(ctx, namespace), r.cli, velacache.BaseTypeName(ref.typ), ref.capType)
+	switch {
+	case appfile.IsTypeReferenceError(err) || apierrors.IsNotFound(err):
+		name = ""
+	case err != nil:
+		return "", fmt.Errorf("resolve the %s type %q in namespace %s: %w", ref.kind, ref.typ, namespace, err)
+	}
+	r.resolved[key] = name
+	return name, nil
 }
 
 // definitionUsers maps each definition, as <Kind>/<name>, to the
@@ -431,7 +436,10 @@ func definitionUsers(ctx context.Context, cli client.Client) (map[string][]types
 		app := &apps.Items[i]
 		seen := map[string]bool{}
 		for _, ref := range definitionReferences(app) {
-			name := resolver.name(ctx, app.Namespace, ref)
+			name, err := resolver.name(ctx, app.Namespace, ref)
+			if err != nil {
+				return nil, err
+			}
 			key := ref.kind + "/" + name
 			if name == "" || seen[key] {
 				continue
