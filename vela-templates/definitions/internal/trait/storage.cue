@@ -266,11 +266,15 @@ template: {
 	parameter: {
 		// +usage=Declare pvc type storage
 		pvc?: [...{
-			name:        string
-			mountOnly:   *false | bool
-			mountPath:   string
-			subPath?:    string
-			volumeMode:  *"Filesystem" | string
+			name: string
+			// +ui:advanced
+			mountOnly: *false | bool
+			mountPath: string
+			// +ui:advanced
+			subPath?: string
+			// +ui:advanced
+			volumeMode: *"Filesystem" | string
+			// +ui:advanced
 			volumeName?: string
 			accessModes: *["ReadWriteOnce"] | [...string]
 			storageClassName?: string
@@ -278,16 +282,19 @@ template: {
 				requests: storage: =~"^([1-9][0-9]{0,63})(E|P|T|G|M|K|Ei|Pi|Ti|Gi|Mi|Ki)$"
 				limits?: storage:  =~"^([1-9][0-9]{0,63})(E|P|T|G|M|K|Ei|Pi|Ti|Gi|Mi|Ki)$"
 			}
+			// +ui:advanced
 			dataSourceRef?: {
 				name:     string
 				kind:     string
 				apiGroup: string
 			}
+			// +ui:advanced
 			dataSource?: {
 				name:     string
 				kind:     string
 				apiGroup: string
 			}
+			// +ui:advanced
 			selector?: {
 				matchLabels?: [string]: string
 				matchExpressions?: [...{
@@ -300,7 +307,8 @@ template: {
 
 		// +usage=Declare config map type storage
 		configMap?: [...{
-			name:      string
+			name: string
+			// +ui:advanced
 			mountOnly: *false | bool
 			mountToEnv?: {
 				envName:      string
@@ -310,11 +318,15 @@ template: {
 				envName:      string
 				configMapKey: string
 			}]
-			mountPath?:  string
-			subPath?:    string
+			mountPath?: string
+			// +ui:advanced
+			subPath?: string
+			// +ui:advanced
 			defaultMode: *420 | int
-			readOnly:    *false | bool
+			// +ui:advanced
+			readOnly: *false | bool
 			data?: {...}
+			// +ui:advanced
 			items?: [...{
 				key:  string
 				path: string
@@ -324,7 +336,8 @@ template: {
 
 		// +usage=Declare secret type storage
 		secret?: [...{
-			name:      string
+			name: string
+			// +ui:advanced
 			mountOnly: *false | bool
 			mountToEnv?: {
 				envName:   string
@@ -334,12 +347,16 @@ template: {
 				envName:   string
 				secretKey: string
 			}]
-			mountPath:   string
-			subPath?:    string
+			mountPath: string
+			// +ui:advanced
+			subPath?: string
+			// +ui:advanced
 			defaultMode: *420 | int
-			readOnly:    *false | bool
+			// +ui:advanced
+			readOnly: *false | bool
 			stringData?: {...}
 			data?: {...}
+			// +ui:advanced
 			items?: [...{
 				key:  string
 				path: string
