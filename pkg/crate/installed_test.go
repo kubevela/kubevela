@@ -206,3 +206,24 @@ func TestListInstalledReadsTheAlpha3VersionKey(t *testing.T) {
 	require.Len(t, crates, 1)
 	assert.Equal(t, "1.0.0", crates[0].Version)
 }
+
+// A crate Application written by 1.12.0-alpha.3 records no lines: its
+// definitions count by who applied them alone.
+func TestListInstalledCountsAnAlpha3CratesDefinitions(t *testing.T) {
+	applied := map[string]string{oam.LabelAppName: OwnedApplicationName("s3"), oam.LabelAppNamespace: velatypes.DefaultKubeVelaNS}
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(
+		ownedApp("s3", nil, map[string]string{velatypes.AnnoDefinitionCrateVersion: "1.0.0"}),
+		crateDef("s3", "v1", "bucket", velatypes.DefaultKubeVelaNS, applied, nil),
+		crateDef("s3", "v9", "planted", velatypes.DefaultKubeVelaNS, nil, nil),
+	).Build()
+	crates, err := ListInstalled(context.Background(), cli)
+	require.NoError(t, err)
+	require.Len(t, crates, 1)
+	var names []string
+	for _, l := range crates[0].Lines {
+		for _, d := range l.Definitions {
+			names = append(names, d.Name)
+		}
+	}
+	assert.Equal(t, []string{"s3/v1/bucket"}, names, "a definition it did not apply is not counted")
+}

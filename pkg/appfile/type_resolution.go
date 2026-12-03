@@ -165,7 +165,8 @@ func form3Identity(obj client.Object, typeName, derived, crateName, apiVersion, 
 
 // appliedByCrateApplication accepts obj, a definition stamped with crateName,
 // when the crate has no crate Application, or when that Application applied
-// it in a line it records: the stamp alone is anyone's to write. A crate's
+// it in a line it records: the stamp alone is anyone's to write. A crate
+// Application that records no lines is checked for who applied it only. A crate's
 // definitions are counted by the same rule in crate list and describe.
 func appliedByCrateApplication(ctx context.Context, cli client.Reader, obj client.Object, typeName, derived, crateName, apiVersion string) error {
 	owner := naming.OwnedApplicationName(crateName)
@@ -177,9 +178,14 @@ func appliedByCrateApplication(ctx context.Context, cli client.Reader, obj clien
 		return err
 	}
 	labels := obj.GetLabels()
-	var lines map[string]bool
-	_ = json.Unmarshal([]byte(app.Annotations[types.AnnoCrateLines]), &lines)
-	_, recorded := lines[apiVersion]
+	recorded := true
+	// Deprecated: a crate Application written by 1.12.0-alpha.3 records no
+	// lines, so only who applied the definition is checked; removed in v1.13.
+	if raw, ok := app.Annotations[types.AnnoCrateLines]; ok {
+		var lines map[string]bool
+		_ = json.Unmarshal([]byte(raw), &lines)
+		_, recorded = lines[apiVersion]
+	}
 	if labels[oam.LabelAppName] != owner || labels[oam.LabelAppNamespace] != types.DefaultKubeVelaNS || !recorded {
 		return refusef("type %q: definition %q is stamped with crate %q, but its crate Application %q did not apply it", typeName, derived, crateName, owner)
 	}

@@ -246,6 +246,8 @@ type installedCrate struct {
 	lines map[string]*installedLine
 	// owned is whether the crate has an owned Application.
 	owned bool
+	// recordsLines is whether its owned Application records its lines.
+	recordsLines bool
 }
 
 type installedLine struct {
@@ -263,6 +265,11 @@ func (c *installedCrate) applied(d *unstructured.Unstructured, line string) bool
 	labels := d.GetLabels()
 	if labels[oam.LabelAppName] != OwnedApplicationName(c.Name) || labels[oam.LabelAppNamespace] != velatypes.DefaultKubeVelaNS {
 		return false
+	}
+	// Deprecated: a crate Application written by 1.12.0-alpha.3 records no
+	// lines, so only who applied the definition is checked; removed in v1.13.
+	if !c.recordsLines {
+		return true
 	}
 	l := c.lines[line]
 	return l != nil && l.recorded != nil
@@ -292,6 +299,7 @@ func (c *installedCrate) readOwnedApp(app *v1beta1.Application) {
 	if json.Unmarshal([]byte(annotations[velatypes.AnnoCrateOrigin]), &origin) == nil {
 		c.Registry, c.Range, c.Revision = origin.Registry, origin.Range, origin.Revision
 	}
+	_, c.recordsLines = annotations[velatypes.AnnoCrateLines]
 	var lines map[string]bool
 	if json.Unmarshal([]byte(annotations[velatypes.AnnoCrateLines]), &lines) == nil {
 		for v, on := range lines {

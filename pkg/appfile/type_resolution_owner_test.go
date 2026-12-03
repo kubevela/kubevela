@@ -81,6 +81,19 @@ func TestResolveCrateTypeForm3TrustsAStampOnlyFromTheCrateApplication(t *testing
 		assert.Contains(t, err.Error(), "did not apply it")
 	})
 
+	t.Run("a crate Application from 1.12.0-alpha.3, which records no lines", func(t *testing.T) {
+		alpha3 := crateApplication("demo-store", "")
+		delete(alpha3.Annotations, types.AnnoCrateLines)
+		cli := resolutionClient(t, alpha3, appliedBy(crateDefinitionOf(comp, appNS, "demo-store", "v1", "bucket"), "crate-demo-store"))
+		got, err := ResolveCrateType(appCtx(), cli, "demo-store/v1/bucket", comp)
+		require.NoError(t, err)
+		assert.Equal(t, derived, got)
+
+		cli = resolutionClient(t, alpha3, crateDefinitionOf(comp, appNS, "demo-store", "v9", "bucket"))
+		_, err = ResolveCrateType(appCtx(), cli, "demo-store/v9/bucket", comp)
+		require.Error(t, err, "it still has to have applied the definition")
+	})
+
 	t.Run("a crate with no crate Application keeps its stamp", func(t *testing.T) {
 		cli := resolutionClient(t, crateDefinitionOf(comp, appNS, "demo-store", "v1", "bucket"))
 		got, err := ResolveCrateType(appCtx(), cli, "demo-store/v1/bucket", comp)
