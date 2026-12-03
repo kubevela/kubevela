@@ -18,6 +18,7 @@ package helm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"time"
@@ -521,23 +522,40 @@ var _ = Describe("release", func() {
 				Expect(rel.Config).To(HaveKeyWithValue("pinned", "yes"), "the pinned values are kept")
 			})
 
-			It("re-applies the post-render with the pinned chart, not new contents under its version", func() {
+			It("keeps subchart resources when it re-applies the post-render for a pinned release", func() {
 				cfg := fakeActionConfig()
 				p := installProviderWithFake(cfg)
+				parent := minimalChart("c", "1.0.0")
+				sub := minimalChart("sub", "0.1.0")
+				sub.Templates = []*chart.File{{Name: "templates/sub.yaml", Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: from-subchart\n")}}
+				parent.AddDependency(sub)
 				pinned := &ContextParams{AppName: "app", AppNamespace: relNS, Name: "comp", PublishVersion: "v1"}
-				_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), pinned)
+
+				manifest, _, _, err := p.installOrUpgradeChart(context.Background(), parent, relName, relNS, values, cmLabel("a"), pinned)
 				Expect(err).ShouldNot(HaveOccurred())
+				Expect(manifest).To(ContainSubstring("name: from-subchart"))
+
 				external := action.NewUpgrade(cfg)
 				external.Namespace = relNS
-				_, err = external.Run(relName, ch, values)
+				_, err = external.Run(relName, parent, values)
 				Expect(err).ShouldNot(HaveOccurred())
 
-				republished := minimalChart("c", "1.0.0")
-				republished.Templates = append(republished.Templates, &chart.File{Name: "templates/extra.yaml", Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: extra\n")})
-				manifest, _, _, err := p.installOrUpgradeChart(context.Background(), republished, relName, relNS, values, cmLabel("a"), pinned)
+				By("Storing the release as JSON, as the Secret driver does, which drops subcharts")
+				last, err := cfg.Releases.Last(relName)
+				Expect(err).ShouldNot(HaveOccurred())
+				raw, err := json.Marshal(last)
+				Expect(err).ShouldNot(HaveOccurred())
+				stored := &release.Release{}
+				Expect(json.Unmarshal(raw, stored)).To(Succeed())
+				// The Secret driver keeps labels in the Secret's metadata, not in the JSON.
+				stored.Labels = last.Labels
+				Expect(stored.Chart.Dependencies()).To(BeEmpty())
+				Expect(cfg.Releases.Update(stored)).To(Succeed())
+
+				manifest, _, _, err = p.installOrUpgradeChart(context.Background(), parent, relName, relNS, values, cmLabel("a"), pinned)
 				Expect(err).ShouldNot(HaveOccurred())
 				Expect(manifest).To(ContainSubstring("patched: a"))
-				Expect(manifest).NotTo(ContainSubstring("name: extra"), "the pin keeps the chart it was installed with")
+				Expect(manifest).To(ContainSubstring("name: from-subchart"), "the subchart's resources are not pruned")
 			})
 
 			It("leaves a release without post-render alone after an outside helm upgrade", func() {

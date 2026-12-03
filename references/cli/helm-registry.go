@@ -204,6 +204,15 @@ func addHelmRegistry(ctx context.Context, k8sClient client.Client, name, url str
 		return err
 	}
 
+	// Read the previous registry before changing anything: it tells which
+	// Secret may need cleaning up, and a failed read must leave the registry
+	// and its Secret as they are. Only a registry that does not exist yet has
+	// none.
+	previous, err := helmregistry.Get(ctx, k8sClient, name)
+	if err != nil && !stderrors.Is(err, helmregistry.ErrNotFound) {
+		return err
+	}
+
 	if o.secret == "" {
 		data := map[string]string{"username": o.username, "password": o.password}
 		if o.insecureSkipTLS {
@@ -227,12 +236,6 @@ func addHelmRegistry(ctx context.Context, k8sClient client.Client, name, url str
 		}
 	}
 
-	// The previous registry tells which Secret may need cleaning up; only a
-	// registry that does not exist yet has none.
-	previous, err := helmregistry.Get(ctx, k8sClient, name)
-	if err != nil && !stderrors.Is(err, helmregistry.ErrNotFound) {
-		return err
-	}
 	if err := helmregistry.Put(ctx, k8sClient, r); err != nil {
 		return err
 	}

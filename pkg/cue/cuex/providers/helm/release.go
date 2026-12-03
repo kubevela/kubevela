@@ -186,7 +186,7 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 			existingRelease.Chart != nil && existingRelease.Chart.Metadata != nil &&
 			existingRelease.Chart.Metadata.Version == ch.Metadata.Version &&
 			existingRelease.Labels["app.oam.dev/publishVersion"] == velaCtx.PublishVersion {
-			rel, err := p.holdPinnedRelease(ctx, actionConfig, existingRelease, options, postRenderer, upgradeLabels, postRenderHash, velaCtx)
+			rel, err := p.holdPinnedRelease(ctx, actionConfig, ch, existingRelease, options, postRenderer, upgradeLabels, postRenderHash, velaCtx)
 			if err != nil {
 				return "", "", 0, err
 			}
@@ -398,7 +398,7 @@ func failedUpgradeBackoff(actionConfig *action.Configuration, ch *chart.Chart, r
 // rollback from the CLI) has lost the patches, so it is upgraded again with the
 // chart and values it already has: the post-render comes back and the pin still
 // keeps out any change to the values.
-func (p *Provider) holdPinnedRelease(ctx context.Context, actionConfig *action.Configuration, rel *release.Release, options *RenderOptionsParams, postRenderer helmPostRenderer, upgradeLabels map[string]string, postRenderHash string, velaCtx *ContextParams) (*release.Release, error) {
+func (p *Provider) holdPinnedRelease(ctx context.Context, actionConfig *action.Configuration, ch *chart.Chart, rel *release.Release, options *RenderOptionsParams, postRenderer helmPostRenderer, upgradeLabels map[string]string, postRenderHash string, velaCtx *ContextParams) (*release.Release, error) {
 	if postRenderHash == "" || renderedByVela(rel) {
 		klog.V(2).Infof("Helm provider [%s]: Release %s held by publishVersion pin %q, skipping upgrade",
 			velaContextStr(velaCtx), rel.Name, velaCtx.PublishVersion)
@@ -406,9 +406,10 @@ func (p *Provider) holdPinnedRelease(ctx context.Context, actionConfig *action.C
 	}
 	klog.Infof("Helm provider [%s]: Release %s held by publishVersion pin %q was changed outside KubeVela, re-applying the post-render with its pinned values",
 		velaContextStr(velaCtx), rel.Name, velaCtx.PublishVersion)
-	// rel.Chart, not the chart just fetched: contents republished under the
-	// pinned version must not reach the release either.
-	return p.performUpgrade(ctx, actionConfig, rel.Chart, rel.Name, rel.Namespace, rel.Config, options, postRenderer, upgradeLabels, velaCtx)
+	// The fetched chart, not rel.Chart: Helm does not store a chart's subcharts
+	// in the release, so rel.Chart would render without them and prune their
+	// resources. The pin guarantees the fetched chart has the same version.
+	return p.performUpgrade(ctx, actionConfig, ch, rel.Name, rel.Namespace, rel.Config, options, postRenderer, upgradeLabels, velaCtx)
 }
 
 // chartName is the chart's name, or "" when it has no metadata.

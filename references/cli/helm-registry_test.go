@@ -340,6 +340,24 @@ var _ = Describe("vela helm registry", func() {
 		Expect(r.Secret).To(Equal("helm-registry-a"), "nothing was replaced")
 	})
 
+	It("does not rotate the Secret when the previous registry cannot be read", func() {
+		_, err := run("", "registry", "add", "a", "oci://a.example.com", "--username", "u", "--password", "old", "--all-namespaces")
+		Expect(err).NotTo(HaveOccurred())
+		wrapped := interceptor.NewClient(cli.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok {
+				return errors.New("transient")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		}})
+		args = common.Args{}
+		args.SetClient(wrapped)
+		_, err = run("", "registry", "add", "a", "oci://a.example.com", "--username", "u", "--password", "new", "--all-namespaces")
+		Expect(err).To(MatchError(ContainSubstring("transient")))
+		s, err := secret("helm-registry-a")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(s.StringData).To(HaveKeyWithValue("password", "old"), "the Secret the registry uses is unchanged")
+	})
+
 	It("keeps a Secret the registry references again after a concurrent re-add", func() {
 		Expect(cli.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 			Namespace: types.DefaultKubeVelaNS, Name: "helm-registry-a", Labels: map[string]string{helmRegistryOwnerLabel: "a"},
