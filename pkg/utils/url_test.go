@@ -158,6 +158,11 @@ func TestRedactURLUserinfo(t *testing.T) {
 		"https://git.example.com/team.git":                                                  "https://git.example.com/team.git",
 		"clone https://user:p@ss@git.example.com/team.git failed":                           "clone https://git.example.com/team.git failed",
 		"mail ops@example.com about git@github.com:org/repo.git":                            "mail ops@example.com about git@github.com:org/repo.git",
+		"fetch https://bot:ab/cd@git.example.com/org/repo.git: 403":                         "fetch https://git.example.com/org/repo.git: 403",
+		"fetch https://bot:a?b#c@git.example.com/org/repo.git":                              "fetch https://git.example.com/org/repo.git",
+		"pull oci://bot:p/w@ghcr.io/org/kit@sha256:abc failed":                              "pull oci://ghcr.io/org/kit@sha256:abc failed",
+		"https://host.example.com:8443/org/repo@v1":                                         "https://host.example.com:8443/org/repo@v1",
+		"oci://ghcr.io/org/kit@sha256:abc":                                                  "oci://ghcr.io/org/kit@sha256:abc",
 	} {
 		assert.Equal(t, want, RedactURLUserinfo(in), in)
 	}

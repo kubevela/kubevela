@@ -85,15 +85,52 @@ func JoinURL(baseURL, subPath string) (string, error) {
 	return URL, nil
 }
 
-// urlUserinfo matches the userinfo of a URL with a scheme, such as the
-// "git:token@" of https://git:token@host/repo.git, up to the authority's last
-// "@", since a password written unescaped can hold one.
-var urlUserinfo = regexp.MustCompile(`\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#\s"'<>]+@`)
+// urlInText matches a URL with a scheme in free text, up to the next space or
+// quote.
+var urlInText = regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+`)
 
 // RedactURLUserinfo removes the userinfo, which can hold a password or a token,
 // from every URL in s, so that s can be printed or logged.
 func RedactURLUserinfo(s string) string {
-	return urlUserinfo.ReplaceAllString(s, "${1}")
+	return urlInText.ReplaceAllStringFunc(s, redactUserinfo)
+}
+
+// redactUserinfo removes the userinfo from one URL with a scheme: up to the
+// authority's last "@", since a password written unescaped can hold one. A
+// user:password whose password holds an unescaped "/", "?" or "#" runs past
+// where the authority seems to end, so it is cut at the URL's last "@" that
+// does not start a digest; a host:port is not taken for one.
+func redactUserinfo(raw string) string {
+	scheme := URLScheme(raw)
+	rest := raw[len(scheme):]
+	authority := rest
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		authority = rest[:i]
+	}
+	if i := strings.LastIndex(authority, "@"); i >= 0 {
+		return scheme + rest[i+1:]
+	}
+	user, password, ok := strings.Cut(authority, ":")
+	if !ok || user == "" || len(authority) == len(rest) || isPort(password) {
+		return raw
+	}
+	if _, host, ok := CutRegistryUserinfo(rest); ok {
+		return scheme + host
+	}
+	return raw
+}
+
+// isPort reports whether s, the text after a host's ":", is a port number.
+func isPort(s string) bool {
+	if s == "" {
+		return true
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // urlScheme matches a URL's scheme and its "://" at the start of a string.
