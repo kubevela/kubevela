@@ -104,7 +104,8 @@ func RedactURLUserinfo(s string) string {
 // authority's last "@", since a password written unescaped can hold one. A
 // user:password whose password holds an unescaped "/", "?" or "#" runs past
 // where the authority seems to end, so it is cut at the first later "@"
-// followed by a host. A bracketed IPv6 host has no such password.
+// followed by a host, before any nested URL. A bracketed IPv6 host has no
+// such password.
 func redactUserinfo(raw string) string {
 	scheme := URLScheme(raw)
 	rest := raw[len(scheme):]
@@ -120,6 +121,9 @@ func redactUserinfo(raw string) string {
 		return raw
 	}
 	for i := len(authority); i < len(rest); i++ {
+		if strings.HasPrefix(rest[i:], "://") {
+			break
+		}
 		if rest[i] == '@' && hostLike(rest[i+1:]) {
 			return scheme + rest[i+1:]
 		}
@@ -128,8 +132,8 @@ func redactUserinfo(raw string) string {
 }
 
 // hostLike reports whether s starts with what reads as a host: a name with a
-// dot, IPv6 brackets, or localhost. A digest such as sha256:abc, or a version
-// such as v1, does not.
+// dot, IPv6 brackets, localhost, or a name with a numeric port. A digest such
+// as sha256:abc, or a version such as v1, does not.
 func hostLike(s string) bool {
 	if i := strings.IndexAny(s, "/?#"); i >= 0 {
 		s = s[:i]
@@ -137,8 +141,12 @@ func hostLike(s string) bool {
 	if strings.HasPrefix(s, "sha256:") || strings.HasPrefix(s, "sha512:") {
 		return false
 	}
-	return s == "localhost" || strings.HasPrefix(s, "localhost:") || strings.HasPrefix(s, "[") || strings.Contains(s, ".")
+	return s == "localhost" || strings.HasPrefix(s, "[") || strings.Contains(s, ".") || hostPort.MatchString(s)
 }
+
+// hostPort matches a host without a dot that carries a numeric port, such as
+// registry:5000.
+var hostPort = regexp.MustCompile(`^[a-zA-Z0-9-]+:[0-9]+$`)
 
 // urlScheme matches a URL's scheme and its "://" at the start of a string.
 var urlScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://`)
