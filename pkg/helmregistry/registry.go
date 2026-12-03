@@ -26,6 +26,7 @@ package helmregistry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
@@ -53,6 +54,9 @@ const (
 	// registry.
 	AllNamespaces = "*"
 )
+
+// ErrNotFound is returned, wrapped, for a registry that does not exist.
+var ErrNotFound = errors.New("helm registry not found")
 
 // Registry is one Helm chart registry.
 type Registry struct {
@@ -220,7 +224,7 @@ func Get(ctx context.Context, c client.Reader, name string) (*Registry, error) {
 			return &registries[i], nil
 		}
 	}
-	return nil, fmt.Errorf("helm registry %q not found", name)
+	return nil, fmt.Errorf("helm registry %q not found: %w", name, ErrNotFound)
 }
 
 // Put adds or replaces a registry after validating it. Registries share one
@@ -265,13 +269,13 @@ func Delete(ctx context.Context, c client.Client, name string) (*Registry, error
 		cm := &corev1.ConfigMap{}
 		if err := c.Get(ctx, configMapKey(), cm); err != nil {
 			if apierrors.IsNotFound(err) {
-				return fmt.Errorf("helm registry %q not found", name)
+				return fmt.Errorf("helm registry %q not found: %w", name, ErrNotFound)
 			}
 			return err
 		}
 		raw, ok := cm.Data[name]
 		if !ok {
-			return fmt.Errorf("helm registry %q not found", name)
+			return fmt.Errorf("helm registry %q not found: %w", name, ErrNotFound)
 		}
 		r := Registry{}
 		if err := json.Unmarshal([]byte(raw), &r); err != nil {

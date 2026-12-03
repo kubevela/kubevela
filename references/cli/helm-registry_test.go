@@ -317,6 +317,41 @@ var _ = Describe("vela helm registry", func() {
 		Expect(out.String()).To(ContainSubstring("Helm registry a added"))
 	})
 
+	It("stops when the previous registry cannot be read, instead of losing track of its Secret", func() {
+		_, err := run("", "registry", "add", "a", "oci://a.example.com", "--username", "u", "--password", "p", "--all-namespaces")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cli.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: "mine"}})).To(Succeed())
+		reads := 0
+		wrapped := interceptor.NewClient(cli.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok {
+				reads++
+				if reads == 1 {
+					return errors.New("transient")
+				}
+			}
+			return c.Get(ctx, key, obj, opts...)
+		}})
+		args = common.Args{}
+		args.SetClient(wrapped)
+		_, err = run("", "registry", "add", "a", "oci://a.example.com", "--secret", "mine", "--all-namespaces")
+		Expect(err).To(MatchError(ContainSubstring("transient")))
+		r, err := helmregistry.Get(ctx, cli, "a")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(r.Secret).To(Equal("helm-registry-a"), "nothing was replaced")
+	})
+
+	It("keeps a Secret the registry references again after a concurrent re-add", func() {
+		Expect(cli.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Namespace: types.DefaultKubeVelaNS, Name: "helm-registry-a", Labels: map[string]string{helmRegistryOwnerLabel: "a"},
+		}})).To(Succeed())
+		// The current registry a references its owned Secret: a slower add that
+		// saw an older value must not delete it.
+		Expect(helmregistry.Put(ctx, cli, helmregistry.Registry{Name: "a", URL: "oci://a.example.com", Secret: "helm-registry-a", Namespaces: []string{"*"}})).To(Succeed())
+		Expect(cleanupOwnedSecret(ctx, cli, "a", "helm-registry-a", "")).To(Succeed())
+		_, err := secret("helm-registry-a")
+		Expect(err).NotTo(HaveOccurred())
+	})
+
 	It("reports a registry that does not exist on delete", func() {
 		_, err := run("", "registry", "delete", "nope")
 		Expect(err).To(MatchError(ContainSubstring(`helm registry "nope" not found`)))

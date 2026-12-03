@@ -521,6 +521,25 @@ var _ = Describe("release", func() {
 				Expect(rel.Config).To(HaveKeyWithValue("pinned", "yes"), "the pinned values are kept")
 			})
 
+			It("re-applies the post-render with the pinned chart, not new contents under its version", func() {
+				cfg := fakeActionConfig()
+				p := installProviderWithFake(cfg)
+				pinned := &ContextParams{AppName: "app", AppNamespace: relNS, Name: "comp", PublishVersion: "v1"}
+				_, _, _, err := p.installOrUpgradeChart(context.Background(), ch, relName, relNS, values, cmLabel("a"), pinned)
+				Expect(err).ShouldNot(HaveOccurred())
+				external := action.NewUpgrade(cfg)
+				external.Namespace = relNS
+				_, err = external.Run(relName, ch, values)
+				Expect(err).ShouldNot(HaveOccurred())
+
+				republished := minimalChart("c", "1.0.0")
+				republished.Templates = append(republished.Templates, &chart.File{Name: "templates/extra.yaml", Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: extra\n")})
+				manifest, _, _, err := p.installOrUpgradeChart(context.Background(), republished, relName, relNS, values, cmLabel("a"), pinned)
+				Expect(err).ShouldNot(HaveOccurred())
+				Expect(manifest).To(ContainSubstring("patched: a"))
+				Expect(manifest).NotTo(ContainSubstring("name: extra"), "the pin keeps the chart it was installed with")
+			})
+
 			It("leaves a release without post-render alone after an outside helm upgrade", func() {
 				cfg := fakeActionConfig()
 				p := installProviderWithFake(cfg)

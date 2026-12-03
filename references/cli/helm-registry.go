@@ -18,6 +18,7 @@ package cli
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"strings"
@@ -226,12 +227,19 @@ func addHelmRegistry(ctx context.Context, k8sClient client.Client, name, url str
 		}
 	}
 
-	previous, _ := helmregistry.Get(ctx, k8sClient, name)
+	// The previous registry tells which Secret may need cleaning up; only a
+	// registry that does not exist yet has none.
+	previous, err := helmregistry.Get(ctx, k8sClient, name)
+	if err != nil && !stderrors.Is(err, helmregistry.ErrNotFound) {
+		return err
+	}
 	if err := helmregistry.Put(ctx, k8sClient, r); err != nil {
 		return err
 	}
 	if previous != nil && previous.Secret != r.Secret {
-		if err := cleanupOwnedSecret(ctx, k8sClient, name, previous.Secret); err != nil {
+		// Every current reference counts here, this registry's too: a
+		// concurrent add may have pointed it back at the old Secret.
+		if err := cleanupOwnedSecret(ctx, k8sClient, name, previous.Secret, ""); err != nil {
 			return err
 		}
 	}
@@ -323,7 +331,7 @@ func deleteHelmRegistry(ctx context.Context, k8sClient client.Client, name strin
 	}
 	// Clean up the Secret first: if that fails, the registry is still there
 	// and the delete can be run again.
-	if err := cleanupOwnedSecret(ctx, k8sClient, name, r.Secret); err != nil {
+	if err := cleanupOwnedSecret(ctx, k8sClient, name, r.Secret, name); err != nil {
 		return err
 	}
 	if _, err := helmregistry.Delete(ctx, k8sClient, name); err != nil {
@@ -334,15 +342,16 @@ func deleteHelmRegistry(ctx context.Context, k8sClient client.Client, name strin
 }
 
 // cleanupOwnedSecret deletes secretName when the CLI created it for registry
-// and no other registry references it. A Secret the user created is never
+// and no registry still references it, apart from ignore (the registry being
+// deleted, or "" to count every reference). A Secret the user created is never
 // deleted.
-func cleanupOwnedSecret(ctx context.Context, k8sClient client.Client, registry, secretName string) error {
+func cleanupOwnedSecret(ctx context.Context, k8sClient client.Client, registry, secretName, ignore string) error {
 	registries, err := helmregistry.List(ctx, k8sClient)
 	if err != nil {
 		return err
 	}
-	for _, other := range registries {
-		if other.Name != registry && other.Secret == secretName {
+	for _, r := range registries {
+		if r.Name != ignore && r.Secret == secretName {
 			return nil
 		}
 	}
