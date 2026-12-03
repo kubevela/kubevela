@@ -51,7 +51,7 @@ func TestGenerateSideBar(t *testing.T) {
 	cases := map[string]struct {
 		reason       string
 		capabilities []types.Capability
-		versions     *docgen.VersionDocs
+		versions     []*docgen.VersionDocs
 		wantEntries  []string
 		want         error
 	}{
@@ -75,10 +75,28 @@ func TestGenerateSideBar(t *testing.T) {
 				{Name: workloadName, Type: types.TypeComponentDefinition},
 				{Name: traitName, Type: types.TypeTrait},
 			},
-			versions: &docgen.VersionDocs{Name: traitName, Type: types.TypeTrait, Versions: []string{"3.1.2", "3.1.0"}},
+			versions: []*docgen.VersionDocs{{Name: traitName, Type: types.TypeTrait, Versions: []string{"3.1.2", "3.1.0"}}},
 			wantEntries: []string{
 				"  - [trait1](trait/trait1.md)\n    - [3.1.2](trait/trait1-v3.1.2.md)\n    - [3.1.0](trait/trait1-v3.1.0.md)\n",
 				"  - [component1](componentDefinition/component1.md)\n- Traits\n",
+			},
+		},
+		"VersionPagesOfEveryDefinition": {
+			reason: "every definition with spec.version lists its versions, newest first; one without stays flat",
+			capabilities: []types.Capability{
+				{Name: workloadName, Type: types.TypeComponentDefinition},
+				{Name: traitName, Type: types.TypeTrait},
+				{Name: "plain1", Type: types.TypeTrait},
+			},
+			versions: []*docgen.VersionDocs{
+				{Name: workloadName, Type: types.TypeComponentDefinition, Versions: []string{"2.0.0", "1.0.0"}},
+				{Name: traitName, Type: types.TypeTrait, Versions: []string{"3.1.2", "3.1.0"}},
+				{Name: "plain1", Type: types.TypeTrait},
+			},
+			wantEntries: []string{
+				"  - [component1](componentDefinition/component1.md)\n    - [2.0.0](componentDefinition/component1-v2.0.0.md)\n    - [1.0.0](componentDefinition/component1-v1.0.0.md)\n- Traits\n",
+				"  - [trait1](trait/trait1.md)\n    - [3.1.2](trait/trait1-v3.1.2.md)\n    - [3.1.0](trait/trait1-v3.1.0.md)\n",
+				"  - [plain1](trait/plain1.md)\n",
 			},
 		},
 		"CrossTypeRevisionPage": {
@@ -87,8 +105,8 @@ func TestGenerateSideBar(t *testing.T) {
 				{Name: traitName, Type: types.TypeTrait},
 				{Name: traitName, Type: types.TypePolicy},
 			},
-			versions: &docgen.VersionDocs{Name: traitName, Type: types.TypeTrait, Versions: []string{"3.1.0"},
-				Page: "trait1-v2.0.0", PageType: types.TypePolicy},
+			versions: []*docgen.VersionDocs{{Name: traitName, Type: types.TypeTrait, Versions: []string{"3.1.0"},
+				Page: "trait1-v2.0.0", PageType: types.TypePolicy}},
 			wantEntries: []string{
 				"  - [trait1](trait/trait1.md)\n    - [3.1.0](trait/trait1-v3.1.0.md)\n- Workflow Steps\n",
 				"  - [trait1](policy/trait1.md)\n    - [2.0.0](policy/trait1-v2.0.0.md)\n",
@@ -99,8 +117,8 @@ func TestGenerateSideBar(t *testing.T) {
 			capabilities: []types.Capability{
 				{Name: traitName, Type: types.TypeTrait},
 			},
-			versions: &docgen.VersionDocs{Name: traitName, Type: types.TypeTrait, Versions: []string{"3.1.0"},
-				Page: "trait1-v2", PageType: types.TypeTrait},
+			versions: []*docgen.VersionDocs{{Name: traitName, Type: types.TypeTrait, Versions: []string{"3.1.0"},
+				Page: "trait1-v2", PageType: types.TypeTrait}},
 			wantEntries: []string{
 				"  - [trait1](trait/trait1.md)\n    - [3.1.0](trait/trait1-v3.1.0.md)\n    - [2](trait/trait1-v2.md)\n- Workflow Steps\n",
 			},
@@ -110,8 +128,8 @@ func TestGenerateSideBar(t *testing.T) {
 			capabilities: []types.Capability{
 				{Name: traitName, Type: types.TypeTrait},
 			},
-			versions: &docgen.VersionDocs{Name: traitName, Type: types.TypeTrait, Versions: []string{"3.1.2", "3.1.0"},
-				Page: "trait1-v3.1.0", PageType: types.TypeTrait},
+			versions: []*docgen.VersionDocs{{Name: traitName, Type: types.TypeTrait, Versions: []string{"3.1.2", "3.1.0"},
+				Page: "trait1-v3.1.0", PageType: types.TypeTrait}},
 			wantEntries: []string{
 				"  - [trait1](trait/trait1.md)\n    - [3.1.2](trait/trait1-v3.1.2.md)\n    - [3.1.0](trait/trait1-v3.1.0.md)\n- Workflow Steps\n",
 			},
@@ -331,4 +349,26 @@ func TestShowWithDefinitionNameParsesRevision(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), `invalid revision "abc"`)
 	assert.NotContains(t, err.Error(), "needs a definition name")
+}
+
+func TestAppendVersionsSection(t *testing.T) {
+	dir := t.TempDir()
+	mainPage := filepath.Join(dir, string(types.TypeComponentDefinition), "semver-demo.md")
+	assert.NoError(t, os.MkdirAll(filepath.Dir(mainPage), 0750))
+	assert.NoError(t, os.WriteFile(mainPage, []byte("# semver-demo\n"), 0600))
+
+	docs := &docgen.VersionDocs{Name: "semver-demo", Type: types.TypeComponentDefinition,
+		Versions: []string{"3.1.3", "3.1.2", "1.0.0"}}
+	assert.NoError(t, appendVersionsSection(dir, docs))
+
+	data, err := os.ReadFile(filepath.Clean(mainPage))
+	assert.NoError(t, err)
+	assert.Equal(t, "# semver-demo\n\n## Versions\n\n"+
+		"- [3.1.3](componentDefinition/semver-demo-v3.1.3.md)\n"+
+		"- [3.1.2](componentDefinition/semver-demo-v3.1.2.md)\n"+
+		"- [1.0.0](componentDefinition/semver-demo-v1.0.0.md)\n", string(data))
+
+	// A definition without spec.version keeps its page as it is, even when the page does not exist.
+	plain := &docgen.VersionDocs{Name: "plain-demo", Type: types.TypeComponentDefinition}
+	assert.NoError(t, appendVersionsSection(dir, plain))
 }

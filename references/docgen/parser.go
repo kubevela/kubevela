@@ -109,6 +109,11 @@ func (ref *ParseReference) getCapabilities(ctx context.Context, c common.Args) (
 				// the revision number of one that does not, decided per type of this name.
 				rcap, err = GetCapabilityFromRevisionNumber(ctx, c, ref.Remote.Namespace, ref.DefinitionName, ref.Remote.Rev)
 				if err != nil {
+					// For a definition with spec.version the number is a major version, say so.
+					var notFound *versionNotFound
+					if errors.As(err, &notFound) {
+						return nil, fmt.Errorf("failed to get version %v of capability %s: %w", ref.Remote.Rev, ref.DefinitionName, err)
+					}
 					return nil, fmt.Errorf("failed to get revision %v of capability %s: %w", ref.Remote.Rev, ref.DefinitionName, err)
 				}
 			}

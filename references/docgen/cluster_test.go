@@ -658,7 +658,7 @@ func TestDefinitionVersionMatching(t *testing.T) {
 
 		_, err = show("vtrait", 4)
 		require.Error(t, err)
-		assert.Equal(t, "failed to get revision 4 of capability vtrait: no vtrait with version 4 found in namespace default or vela-system", err.Error())
+		assert.Equal(t, "failed to get version 4 of capability vtrait: no vtrait with version 4 found in namespace default or vela-system", err.Error())
 	})
 
 	t.Run("bare number on an unversioned definition is the revision number", func(t *testing.T) {
@@ -884,4 +884,17 @@ func TestVersionPagesRejectUnsafeVersions(t *testing.T) {
 	for v, safe := range map[string]bool{"1.2.3": true, "1.2.3-beta.1+build.5": true, "12": true, "../x": false, "a/b": false, `a\b`: false, "": false} {
 		assert.Equal(t, safe, isSafePageVersion(v), v)
 	}
+}
+
+func TestVersionNotFoundErrorNamesNamespaceOnce(t *testing.T) {
+	assert.Equal(t, "no semver-demo with version 4 found in namespace vela-system",
+		versionNotFoundError("semver-demo", "4", "vela-system").Error())
+	assert.Equal(t, "no semver-demo with version 4 found in namespace default or vela-system",
+		versionNotFoundError("semver-demo", "4", "default").Error())
+}
+
+func TestVersionsMarkdown(t *testing.T) {
+	docs := &VersionDocs{Name: "semver-demo", Type: types.TypeComponentDefinition, Versions: []string{"2.0.0", "1.0.0"}}
+	assert.Equal(t, "\n## Versions\n\n- [2.0.0](componentDefinition/semver-demo-v2.0.0.md)\n- [1.0.0](componentDefinition/semver-demo-v1.0.0.md)\n", docs.VersionsMarkdown())
+	assert.Empty(t, (&VersionDocs{Name: "plain-demo"}).VersionsMarkdown())
 }

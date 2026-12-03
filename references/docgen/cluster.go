@@ -710,8 +710,34 @@ func capTypeOf(defType commontypes.DefinitionType) (types.CapType, bool) {
 	return "", false
 }
 
+// versionNotFound is the error for a version that no revision of a definition with spec.version
+// has. It is its own type so callers can word their message in terms of "version", not "revision".
+type versionNotFound struct{ msg string }
+
+func (e *versionNotFound) Error() string { return e.msg }
+
 func versionNotFoundError(defName, version, ns string) error {
-	return fmt.Errorf("no %s with version %s found in namespace %s or %s", defName, version, ns, types.DefaultKubeVelaNS)
+	// vela-system is always searched; do not name it twice when it is the requested namespace.
+	where := ns
+	if ns != types.DefaultKubeVelaNS {
+		where = ns + " or " + types.DefaultKubeVelaNS
+	}
+	return &versionNotFound{msg: fmt.Sprintf("no %s with version %s found in namespace %s", defName, version, where)}
+}
+
+// VersionsMarkdown returns the "## Versions" section for the main page of the definition: a link
+// to each version page, newest first. It is empty for a definition without spec.version.
+func (d *VersionDocs) VersionsMarkdown() string {
+	if d == nil || len(d.Versions) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n## Versions\n\n")
+	for _, v := range d.Versions {
+		// The docs site resolves links from its root (as the sidebar's do), so include the type folder.
+		fmt.Fprintf(&b, "- [%s](%s/%s.md)\n", v, d.Type, VersionPageName(d.Name, v))
+	}
+	return b.String()
 }
 
 // listDefinitionRevisions lists all DefinitionRevisions of defName in ns, or in vela-system
