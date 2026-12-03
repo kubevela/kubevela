@@ -116,6 +116,7 @@ template: {
 		// the SDK generator produces valid code.
 		properties: {...}
 		// +usage=If true, skip the check of the KubeVela and Kubernetes versions that the addon requires.
+		// +ui:advanced
 		skipVersionValidation: *false | bool
 		// +usage=Clusters that the addon installs on. Its inline crates, and its imported crates that set no placement of their own, follow it and keep their hub objects on the hub. Refused for an addon that defines its own topology policy or workflow.
 		placement?: {
@@ -127,6 +128,7 @@ template: {
 			allowEmpty?: bool
 		}
 		// +usage=Breaking upgrade boundaries, named in the addon's upgrade rules, that this upgrade may cross.
+		// +ui:advanced
 		acknowledge?: [...string]
 	}
 }
