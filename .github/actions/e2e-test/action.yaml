@@ -119,6 +119,13 @@ runs:
       shell: bash
       run: make image-load-archive E2E_IMAGE_ARCHIVE=_artifacts/image/vela-core-test.tar
 
+    # test/e2e-crate-test deploys this git server as a git crate registry; it
+    # is built from the repository, not pulled.
+    - name: Load the crate suite's git server image
+      if: ${{ inputs.suite == 'all' || inputs.suite == 'crate' }}
+      shell: bash
+      run: make e2e-git-server-image
+
     - name: Load vela-core image into the serial cluster
       if: ${{ inputs.suite == 'addon-crate' }}
       shell: bash

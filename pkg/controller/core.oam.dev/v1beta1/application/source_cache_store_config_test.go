@@ -432,6 +432,13 @@ func TestSourceTemplateRefsByType(t *testing.T) {
 			"an empty name would look to Write like no template at all")
 	})
 
+	t.Run("a crate reference reads its installed definition", func(t *testing.T) {
+		cli := fake.NewClientBuilder().WithScheme(sourceTestScheme(t)).
+			WithObjects(def(oam.SystemDefinitionNamespace, "kit-v1-lookup", "tmpl-kit")).Build()
+		require.Equal(t, map[string]string{"kit/v1/lookup": "tmpl-kit"},
+			sourceTemplateRefsByType(ctx, cli, af("kit/v1/lookup")))
+	})
+
 	t.Run("a type with no definition anywhere is skipped", func(t *testing.T) {
 		cli := fake.NewClientBuilder().WithScheme(sourceTestScheme(t)).Build()
 		require.Empty(t, sourceTemplateRefsByType(ctx, cli, af("http-get")))

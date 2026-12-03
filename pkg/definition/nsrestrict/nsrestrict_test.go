@@ -29,6 +29,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -246,6 +247,16 @@ func TestCheck(t *testing.T) {
 
 	t.Run("an unrestricted definition passes", func(t *testing.T) {
 		require.NoError(t, Check(compDef(nil, nil), "anywhere", nil))
+	})
+
+	t.Run("a crate-backed definition is named by its Form 3 reference", func(t *testing.T) {
+		def := compDef(names("vela-system"), map[string]string{naming.AnnoFullNameKey: naming.FullName("kit", "v1alpha1", "web")})
+		def.Name = naming.DefinitionName("kit", "v1alpha1", "web")
+		def.Labels = naming.IdentityLabels("kit", "v1alpha1", "web")
+		def.Spec.Crate, def.Spec.APIVersion = "kit", "v1alpha1"
+		err := Check(def, "default", nil)
+		require.Error(t, err)
+		assert.Equal(t, `ComponentDefinition "kit/v1alpha1/web" is restricted and cannot be used from namespace "default"`, err.Error())
 	})
 
 	t.Run("a denied namespace names the kind, the definition and the namespace", func(t *testing.T) {

@@ -75,6 +75,10 @@ const (
 	EOFError = component.EOFError
 	// MetadataFileName is the package metadata.yaml file name.
 	MetadataFileName = component.MetadataFileName
+	// AddonRegistries is the list vela addon registry writes.
+	AddonRegistries = component.AddonRegistries
+	// CrateRegistries is the list vela crate registry writes.
+	CrateRegistries = component.CrateRegistries
 )
 
 // Reader types, kept in the addon package's original spelling.
@@ -88,8 +92,10 @@ const (
 var (
 	// NewRegistryDataStore builds the addon registry store.
 	NewRegistryDataStore = component.NewRegistryDataStore
-	// NewRegistryDataStoreFor builds a registry store over the given ConfigMap.
-	NewRegistryDataStoreFor = component.NewRegistryDataStoreFor
+	// NewCrateRegistryDataStore builds the crate registry store.
+	NewCrateRegistryDataStore = component.NewCrateRegistryDataStore
+	// ListEveryRegistry lists the addon and crate registries.
+	ListEveryRegistry = component.ListEveryRegistry
 	// NewAsyncReader builds a reader for a source.
 	NewAsyncReader = component.NewAsyncReader
 	// WithRef reads at a specific branch, tag or commit.

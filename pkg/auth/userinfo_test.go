@@ -82,3 +82,28 @@ func TestContextWithUserInfo(t *testing.T) {
 		})
 	}
 }
+
+func TestRecordedUser(t *testing.T) {
+	stamped := &metav1.ObjectMeta{Annotations: map[string]string{
+		oam.AnnotationApplicationUsername: "bob", oam.AnnotationApplicationGroup: "team-a,team-b"}}
+	withUser := AuthenticationWithUser
+	defer func() { AuthenticationWithUser = withUser }()
+
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.AuthenticateApplication, true)
+	AuthenticationWithUser = true
+	got, ok := RecordedUser(stamped)
+	require.True(t, ok)
+	require.Equal(t, authv1.UserInfo{Username: "bob", Groups: []string{"team-a", "team-b"}}, got)
+
+	_, ok = RecordedUser(&metav1.ObjectMeta{Annotations: map[string]string{oam.AnnotationApplicationGroup: "team-a"}})
+	require.False(t, ok, "no username is recorded")
+
+	AuthenticationWithUser = false
+	_, ok = RecordedUser(stamped)
+	require.False(t, ok, "the webhook does not stamp the username")
+
+	AuthenticationWithUser = true
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.AuthenticateApplication, false)
+	_, ok = RecordedUser(stamped)
+	require.False(t, ok, "the annotations are the author's own claim")
+}

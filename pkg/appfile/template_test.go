@@ -665,17 +665,17 @@ func TestLoadTemplateFromRevisionCrateReferences(t *testing.T) {
 		tmpl, err := LoadTemplateFromRevision("v1/scaler", types.TypeTrait, rev, mapper)
 		assert.Error(t, err)
 		assert.Nil(t, tmpl)
-		assert.Contains(t, err.Error(), "two-segment references are not supported")
+		assert.Contains(t, err.Error(), "has two segments; write a definition name, or <crate>/<line>/<name>")
 
 		tmpl, err = LoadTemplateFromRevision("v1/pol", types.TypePolicy, rev, mapper)
 		assert.Error(t, err)
 		assert.Nil(t, tmpl)
-		assert.Contains(t, err.Error(), "two-segment references are not supported")
+		assert.Contains(t, err.Error(), "has two segments; write a definition name, or <crate>/<line>/<name>")
 
 		tmpl, err = LoadTemplateFromRevision("v1/step", types.TypeWorkflowStep, rev, mapper)
 		assert.Error(t, err)
 		assert.Nil(t, tmpl)
-		assert.Contains(t, err.Error(), "two-segment references are not supported")
+		assert.Contains(t, err.Error(), "has two segments; write a definition name, or <crate>/<line>/<name>")
 	})
 
 	t.Run("two-segment reference is rejected before matching crate labels", func(t *testing.T) {
@@ -686,7 +686,7 @@ func TestLoadTemplateFromRevisionCrateReferences(t *testing.T) {
 		tmpl, err := LoadTemplateFromRevision("v1/scaler", types.TypeTrait, rev, mapper)
 		assert.Error(t, err)
 		assert.Nil(t, tmpl)
-		assert.Contains(t, err.Error(), "two-segment references are not supported")
+		assert.Contains(t, err.Error(), "has two segments; write a definition name, or <crate>/<line>/<name>")
 	})
 
 	t.Run("two-segment reference is rejected even if it would have been ambiguous", func(t *testing.T) {
@@ -696,7 +696,7 @@ func TestLoadTemplateFromRevisionCrateReferences(t *testing.T) {
 		})
 		_, err := LoadTemplateFromRevision("v1/scaler", types.TypeTrait, rev, mapper)
 		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "two-segment references are not supported")
+		assert.Contains(t, err.Error(), "has two segments; write a definition name, or <crate>/<line>/<name>")
 	})
 
 	t.Run("form 3 still picks the named crate", func(t *testing.T) {

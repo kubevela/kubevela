@@ -24,14 +24,19 @@ import (
 	"github.com/pkg/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
-
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/apis/types"
 )
 
-// ParseOverridePolicyRelatedDefinitions get definitions inside override policy
-func ParseOverridePolicyRelatedDefinitions(ctx context.Context, cli client.Client, _ *v1beta1.Application, policy v1beta1.AppPolicy) (compDefs []*v1beta1.ComponentDefinition, traitDefs []*v1beta1.TraitDefinition, err error) {
+// TypeDefinitionGetter reads into obj the definition an Application type
+// names, as pkg/appfile's GetTypeDefinition does. It is passed in because
+// pkg/appfile imports this package.
+type TypeDefinitionGetter func(ctx context.Context, cli client.Reader, obj client.Object, typeName string, capType types.CapType, annotations map[string]string) error
+
+// ParseOverridePolicyRelatedDefinitions get definitions inside override policy,
+// resolving each type with getDef and the Application's annotations.
+func ParseOverridePolicyRelatedDefinitions(ctx context.Context, cli client.Client, getDef TypeDefinitionGetter, policy v1beta1.AppPolicy, annotations map[string]string) (compDefs []*v1beta1.ComponentDefinition, traitDefs []*v1beta1.TraitDefinition, err error) {
 	if policy.Properties == nil {
 		return compDefs, traitDefs, fmt.Errorf("override policy %s must not have empty properties", policy.Name)
 	}
@@ -54,14 +59,14 @@ func ParseOverridePolicyRelatedDefinitions(ctx context.Context, cli client.Clien
 
 	for compDefName := range componentTypes {
 		def := &v1beta1.ComponentDefinition{}
-		if err = oamutil.GetDefinition(ctx, cli, def, compDefName); err != nil {
+		if err = getDef(ctx, cli, def, compDefName, types.TypeComponentDefinition, annotations); err != nil {
 			return nil, nil, errors.WithMessagef(err, "failed to get %s definition %s for override policy %s", "component", compDefName, policy.Name)
 		}
 		compDefs = append(compDefs, def)
 	}
 	for traitDefName := range traitTypes {
 		def := &v1beta1.TraitDefinition{}
-		if err = oamutil.GetDefinition(ctx, cli, def, traitDefName); err != nil {
+		if err = getDef(ctx, cli, def, traitDefName, types.TypeTrait, annotations); err != nil {
 			return nil, nil, errors.WithMessagef(err, "failed to get %s definition %s for override policy %s", "trait", traitDefName, policy.Name)
 		}
 		traitDefs = append(traitDefs, def)

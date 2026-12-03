@@ -437,3 +437,24 @@ func TestDefinitionTestCommandRenderNeedsNoCluster(t *testing.T) {
 	require.NoError(t, err, "a run with no workflow step cases never starts a cluster")
 	require.Equal(t, "2 passed, 0 failed, 1 skipped\n", out)
 }
+
+func TestDefinitionTestCommandCrate(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"_crate.cue":             "crate: \"mini\"\nversion: \"1.0.0\"\n",
+		"v1/_version.cue":        "apiVersion: \"v1\"\n",
+		"v1/definitions/tag.cue": "tag: {type: \"trait\", attributes: appliesToWorkloads: [\"*\"]}\ntemplate: {patch: {}, parameter: {}}\n",
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600))
+	}
+	cmd := NewDefinitionTestCommand()
+	initCommand(cmd)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{dir, "-v"})
+	require.NoError(t, cmd.Execute(), "a crate with no test files gets its generated cases")
+	got := strings.ReplaceAll(out.String(), dir+string(filepath.Separator), "")
+	require.Equal(t, "ok   v1/_version.cue:1 mini / line v1 installs under default parameters\n"+
+		"1 passed, 0 failed (1 generated)\n", got)
+}

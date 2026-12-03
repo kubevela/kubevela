@@ -31,6 +31,7 @@ import (
 
 	v1alpha1 "github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/crate/service/api"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/validation"
 	"github.com/oam-dev/kubevela/pkg/features"
@@ -48,12 +49,31 @@ type RenderVars struct {
 	Crate     string `json:"crate"`
 	Registry  string `json:"registry"`
 	Namespace string `json:"namespace"`
-	// Version selects the crate package version (the OCI/ECR tag); empty means
-	// latest. Not the API line.
+	// Version selects the crate package version (the published tag), or is a
+	// semver range resolved to the highest matching one; empty means latest.
+	// Not the API line.
 	Version string `json:"version"`
-	// Placement is the installer's cluster request. Nil means they did not ask.
-	// Objects marked runtime follow it. Unmarked objects stay on the hub.
+	// RuntimeClusters is the installer's cluster request. Nil means they did
+	// not ask. Objects marked runtime follow it; hub objects stay on the hub.
+	RuntimeClusters *v1alpha1.Placement `json:"runtimeClusters,omitempty"`
+	// Placement is 1.12.0-alpha.3's spelling of RuntimeClusters, still read
+	// from stored Applications. Deprecated: removed in v1.13.
 	Placement *v1alpha1.Placement `json:"placement,omitempty"`
+	// Parameters are values for the crate's own parameters.
+	Parameters map[string]interface{} `json:"parameters,omitempty"`
+	// OnlyLines installs these lines and no other, each only if the crate
+	// enables it.
+	OnlyLines []string `json:"onlyLines,omitempty"`
+	// SkipLines leaves these lines out.
+	SkipLines []string `json:"skipLines,omitempty"`
+	// Lines is refused, naming OnlyLines and SkipLines.
+	Lines map[string]bool `json:"lines,omitempty"`
+	// DeprecatedLines are lines kept deprecated, each with the addon version
+	// that first left it out.
+	DeprecatedLines map[string]string `json:"deprecatedLines,omitempty"`
+	// Auxiliary set false installs only the crate's definitions. Nil installs
+	// its auxiliary objects too.
+	Auxiliary *bool `json:"auxiliary,omitempty"`
 }
 
 // ResultVars is the $returns shape.
@@ -79,9 +99,21 @@ func Render(ctx context.Context, params *RenderParams) (*RenderReturns, error) {
 		return nil, fmt.Errorf("crate-as-component is disabled; enable the EnableCrateComponent feature gate to use type: crate components")
 	}
 	p := params.Params
-	// Checked before the validation-only return, so admission rejects a bad
-	// placement with the same message a render would give.
-	if err := placement.Validate(p.Placement); err != nil {
+	clusters, err := runtimeClusters(p)
+	if err != nil {
+		return nil, err
+	}
+	if p.Lines != nil {
+		return nil, fmt.Errorf("lines is not a crate component property; list the lines to install in onlyLines, or the lines to leave out in skipLines")
+	}
+	lines, err := naming.SelectLines(p.OnlyLines, p.SkipLines)
+	if err != nil {
+		return nil, err
+	}
+	if err := naming.CheckRegistryRef(p.Registry, "the crate component"); err != nil {
+		return nil, err
+	}
+	if err := naming.CheckVersion(p.Version, "the crate component"); err != nil {
 		return nil, err
 	}
 	if validation.IsValidationOnly(ctx) {
@@ -92,11 +124,15 @@ func Render(ctx context.Context, params *RenderParams) (*RenderReturns, error) {
 		return nil, fmt.Errorf("crate renderer not initialized")
 	}
 	res, err := r.RenderCrate(ctx, api.CrateRequest{
-		Crate:     p.Crate,
-		Registry:  p.Registry,
-		Namespace: p.Namespace,
-		Version:   p.Version,
-		Placement: p.Placement,
+		Crate:         p.Crate,
+		Registry:      p.Registry,
+		Namespace:     p.Namespace,
+		Version:       p.Version,
+		Placement:     clusters,
+		Parameters:    p.Parameters,
+		Lines:         lines,
+		Deprecated:    p.DeprecatedLines,
+		SkipAuxiliary: p.Auxiliary != nil && !*p.Auxiliary,
 	})
 	if err != nil {
 		return nil, err
@@ -105,6 +141,25 @@ func Render(ctx context.Context, params *RenderParams) (*RenderReturns, error) {
 		return nil, fmt.Errorf("crate renderer returned no result")
 	}
 	return &RenderReturns{Returns: ResultVars{Application: res.Application}}, nil
+}
+
+// runtimeClusters is the installer's cluster request, read from the alpha.3
+// placement property when only that is set, and named in an error by the
+// field the author wrote. It is checked before the validation-only return,
+// so admission rejects a bad request with the same message a render would
+// give.
+func runtimeClusters(p RenderVars) (*v1alpha1.Placement, error) {
+	clusters, field := p.RuntimeClusters, "runtimeClusters"
+	if p.Placement != nil {
+		if clusters != nil {
+			return nil, fmt.Errorf("placement is the older spelling of runtimeClusters; set runtimeClusters only")
+		}
+		clusters, field = p.Placement, "placement"
+	}
+	if err := placement.ValidateField(field, clusters); err != nil {
+		return nil, err
+	}
+	return clusters, nil
 }
 
 // placeholderReturns is what Render yields under a validation-only context: an
@@ -116,9 +171,10 @@ func Render(ctx context.Context, params *RenderParams) (*RenderReturns, error) {
 //
 // The name, namespace and crate label match RenderApplication in
 // pkg/crate/service, so anything reading those during admission sees the real
-// values. Two fields deliberately diverge: spec.components is empty, and the
-// crate-version annotation is absent because the real value is read from the
-// fetched crate's own _crate.cue and cannot be known without fetching it.
+// values. Two things deliberately diverge: spec.components is empty, and it
+// carries no annotations, since the real ones (crates.oam.dev/version,
+// app.oam.dev/publishVersion and the other crates.oam.dev records) come from
+// the fetched crate and cannot be known without fetching it.
 // Traits on a type: crate component would evaluate against this placeholder,
 // so ValidateCUESchematicAppfile skips them during admission.
 func placeholderReturns(p RenderVars) *RenderReturns {

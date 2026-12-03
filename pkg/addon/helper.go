@@ -70,15 +70,30 @@ func EnableAddon(ctx context.Context, name string, version string, cli client.Cl
 	return h.enableAddon(ctx, pkg)
 }
 
-// DisableAddon will disable addon from cluster.
+// DisableAddon will disable addon from cluster. Unless force, it refuses
+// while another addon's recorded plan depends on it, or an Application uses
+// a definition it installed.
 func DisableAddon(ctx context.Context, cli client.Client, name string, config *rest.Config, force bool) error {
 	app, err := FetchAddonRelatedApp(ctx, cli, name)
-	// if app not exist, report error
+	if apierrors.IsNotFound(err) {
+		// An enable refused before its Application was created can leave
+		// pending definitions behind; disabling removes them.
+		if removed, cleanErr := removeUnownedPending(ctx, cli, addonutil.Addon2AppName(name)); cleanErr != nil || removed > 0 {
+			return cleanErr
+		}
+	}
 	if err != nil {
 		return err
 	}
 
 	if !force {
+		dependents, err := addonDependents(ctx, cli, name)
+		if err != nil {
+			return err
+		}
+		if len(dependents) != 0 {
+			return errors.New(addonDependentsErrInfo(name, dependents))
+		}
 		var usingAddonApp []v1beta1.Application
 		usingAddonApp, err = checkAddonHasBeenUsed(ctx, cli, name, *app, config)
 		if err != nil {
@@ -153,15 +168,19 @@ func EnableAddonByLocalDir(ctx context.Context, name string, dir string, cli cli
 	if err != nil {
 		return "", err
 	}
-	h := NewAddonInstaller(ctx, cli, dc, applicator, config, &Registry{Name: LocalAddonRegistryName}, args, nil, nil, opts...)
-	needEnableAddonNames, err := h.checkDependency(pkg)
-	if err != nil {
-		return "", err
+	// Dependencies resolve from the configured registries, as for an addon enabled from a registry.
+	var registries []Registry
+	if len(pkg.Dependencies) > 0 {
+		if registries, err = NewRegistryDataStore(cli).ListRegistries(ctx); err != nil {
+			return "", errors.Wrap(err, "failed to list addon registries for dependencies")
+		}
 	}
-	if len(needEnableAddonNames) > 0 {
-		return "", fmt.Errorf("you must first enable dependencies: %v", needEnableAddonNames)
+	h := NewAddonInstaller(ctx, cli, dc, applicator, config, &Registry{Name: LocalAddonRegistryName}, args, nil, registries, opts...)
+	info, err := h.enableAddon(ctx, pkg)
+	if problem := metadataCUEFloor(pkg); problem != "" && err == nil {
+		info = fmt.Sprintf("Warning: addon %s: %s\n", pkg.Name, problem) + info
 	}
-	return h.enableAddon(ctx, pkg)
+	return info, err
 }
 
 // removeConflictingDefinitions removes definitions from the list that match the conflicting names
@@ -187,11 +206,42 @@ func removeConflictingDefinitions(definitions []ElementFile, conflicts []string)
 }
 
 // GetAddonStatus is general func for cli and apiServer get addon status
-func GetAddonStatus(ctx context.Context, cli client.Client, name string) (Status, error) {
+func GetAddonStatus(ctx context.Context, cli client.Client, name string, opts ...StatusOption) (Status, error) {
+	var o statusOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	status, app, err := addonStatus(ctx, cli, name)
+	if err != nil || app == nil || o.drift == nil {
+		return status, err
+	}
+	status.RenderDrift, err = CheckRenderDrift(ctx, cli, app, *o.drift)
+	if err != nil {
+		status.RenderDriftError = err.Error()
+	}
+	return status, nil
+}
+
+// StatusOption adds to what GetAddonStatus reports.
+type StatusOption func(*statusOptions)
+
+type statusOptions struct {
+	drift *DriftInputs
+}
+
+// WithRenderDrift has GetAddonStatus compare the facts the addon rendered
+// with against in, into Status.RenderDrift.
+func WithRenderDrift(in DriftInputs) StatusOption {
+	return func(o *statusOptions) { o.drift = &in }
+}
+
+// addonStatus is the addon's status, and its Application unless it is
+// disabled.
+func addonStatus(ctx context.Context, cli client.Client, name string) (Status, *v1beta1.Application, error) {
 	var addonStatus Status
 	joinedClusters, err := multicluster.NewClusterClient(cli).List(ctx)
 	if err != nil {
-		return addonStatus, errors.Wrap(err, "failed to list registered clusters")
+		return addonStatus, nil, errors.Wrap(err, "failed to list registered clusters")
 	}
 	var joinedClusterMap = make(map[string]bool)
 	for _, joinedCluster := range joinedClusters.Items {
@@ -202,9 +252,9 @@ func GetAddonStatus(ctx context.Context, cli client.Client, name string) (Status
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			addonStatus.AddonPhase = disabled
-			return addonStatus, nil
+			return addonStatus, nil, nil
 		}
-		return addonStatus, err
+		return addonStatus, nil, err
 	}
 	labels := app.GetLabels()
 	addonStatus.AppStatus = &app.Status
@@ -227,7 +277,7 @@ func GetAddonStatus(ctx context.Context, cli client.Client, name string) (Status
 
 	if app.Status.Workflow != nil && app.Status.Workflow.Suspend {
 		addonStatus.AddonPhase = suspend
-		return addonStatus, nil
+		return addonStatus, app, nil
 	}
 
 	// Get addon parameters
@@ -236,13 +286,13 @@ func GetAddonStatus(ctx context.Context, cli client.Client, name string) (Status
 	if err != nil {
 		// Not found error can be ignored. Others can't.
 		if !apierrors.IsNotFound(err) {
-			return addonStatus, err
+			return addonStatus, nil, err
 		}
 	} else {
 		// Although normally `else` is not preferred, we must use `else` here.
 		args, err := FetchArgsFromSecret(&sec)
 		if err != nil {
-			return addonStatus, err
+			return addonStatus, nil, err
 		}
 		addonStatus.Parameters = args
 	}
@@ -250,13 +300,13 @@ func GetAddonStatus(ctx context.Context, cli client.Client, name string) (Status
 	switch app.Status.Phase {
 	case commontypes.ApplicationRunning:
 		addonStatus.AddonPhase = enabled
-		return addonStatus, nil
+		return addonStatus, app, nil
 	case commontypes.ApplicationDeleting:
 		addonStatus.AddonPhase = disabling
-		return addonStatus, nil
+		return addonStatus, app, nil
 	default:
 		addonStatus.AddonPhase = enabling
-		return addonStatus, nil
+		return addonStatus, app, nil
 	}
 }
 
@@ -464,6 +514,12 @@ type Status struct {
 	Parameters       map[string]interface{}
 	// Where the addon is from. Can be empty if not installed.
 	InstalledRegistry string
+	// RenderDrift is how the hub has changed since the addon last rendered,
+	// and what rendering it again would change; nil when nothing has, or
+	// when WithRenderDrift was not given.
+	RenderDrift *RenderDrift `json:"renderDrift,omitempty"`
+	// RenderDriftError says why the drift could not be checked.
+	RenderDriftError string `json:"renderDriftError,omitempty"`
 }
 
 // checkVersionPinSupported rejects a version pin that a non-versioned registry

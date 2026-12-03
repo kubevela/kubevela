@@ -212,8 +212,15 @@ func (c *ComponentDefinition) Labels(labels map[string]string) *ComponentDefinit
 	return c
 }
 
-// GetLabels returns the component's metadata labels.
-func (c *ComponentDefinition) GetLabels() map[string]string { return c.labels }
+// GetLabels returns the component's metadata labels, lifecycle marks included.
+func (c *ComponentDefinition) GetLabels() map[string]string { return c.withLifecycleLabels(c.labels) }
+
+// Deprecated marks the component deprecated: a new use is refused unless the
+// Application opts in.
+func (c *ComponentDefinition) Deprecated() *ComponentDefinition {
+	c.markDeprecated()
+	return c
+}
 
 // ChildResourceKind adds a child resource kind entry to the component definition.
 // Multiple calls accumulate entries.

@@ -95,6 +95,26 @@ func TestCrateRegistryFromArgs(t *testing.T) {
 		}
 	})
 
+	t.Run("credentials in the URL are refused, naming the flags", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"r", "http://user:pass@registry.internal:5000/crates"},
+			{"r", "oci://user:pass@ghcr.io/org/crates"},
+			{"r", "https://user:pass@charts.example.com", "--type=helm"},
+			{"r", "kituser:s3cret@registry.internal:5000/crates"},
+			{"r", "oci://kituser:s3cret/pass@ghcr.io/org/crates"},
+		} {
+			_, err := parseCrateRegistry(args[:2], args[2:]...)
+			require.Error(t, err, args[1])
+			assert.Contains(t, err.Error(), "--username", args[1])
+			assert.NotContains(t, err.Error(), "pass@", args[1])
+			assert.NotContains(t, err.Error(), "s3cret", args[1])
+		}
+		_, err := parseCrateRegistry([]string{"r"}, "--git=https://user:tok@github.com/org/crates.git")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--token")
+		assert.NotContains(t, err.Error(), "tok@")
+	})
+
 	t.Run("a schemeless URL asks for a scheme", func(t *testing.T) {
 		_, err := parseCrateRegistry(
 			[]string{"catalog", "123456789012.dkr.ecr.us-west-2.amazonaws.com/crates"})
@@ -102,10 +122,10 @@ func TestCrateRegistryFromArgs(t *testing.T) {
 		assert.Contains(t, err.Error(), "oci://")
 	})
 
-	t.Run("a git or helm URL is named as unsupported", func(t *testing.T) {
+	t.Run("a git or helm URL is named with how to add it", func(t *testing.T) {
 		for url, want := range map[string]string{
-			"git@github.com:org/catalog.git": "git",
-			"https://charts.example.com":     "Helm",
+			"git@github.com:org/catalog.git": "--git",
+			"https://charts.example.com":     "--type helm",
 		} {
 			_, err := parseCrateRegistry([]string{"catalog", url})
 			require.Error(t, err, url)
@@ -123,9 +143,25 @@ func TestCrateRegistryFromArgs(t *testing.T) {
 
 	t.Run("unknown type is rejected", func(t *testing.T) {
 		_, err := parseCrateRegistry(
-			[]string{"catalog", "oci://ghcr.io/org/crates"}, "--type=helm")
+			[]string{"catalog", "oci://ghcr.io/org/crates"}, "--type=oss")
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "helm")
+		assert.Equal(t, `unsupported registry type "oss", must be "oci", "helm" or "git"`, err.Error())
+	})
+
+	t.Run("a Helm chart repository is added over https", func(t *testing.T) {
+		reg, err := parseCrateRegistry(
+			[]string{"museum", "https://charts.example.com/crates"}, "--type=helm", "--username=robot", "--password=secret")
+		require.NoError(t, err)
+		require.NotNil(t, reg.ChartRepositorySource())
+		assert.Equal(t, "robot", reg.Helm.Username)
+		assert.Equal(t, "secret", reg.Helm.Password)
+		assert.Empty(t, reg.Helm.Token, "a chart repository authenticates with its password")
+	})
+
+	t.Run("a Helm chart repository over http is refused", func(t *testing.T) {
+		_, err := parseCrateRegistry([]string{"museum", "http://charts.example.com"}, "--type=helm")
+		require.Error(t, err)
+		assert.Equal(t, `a crate registry at http:// is an OCI registry; add an http:// chart repository with "vela addon registry add --type helm"`, err.Error())
 	})
 
 	t.Run("wrong argument count is rejected", func(t *testing.T) {
@@ -363,9 +399,7 @@ func TestListCrateRegistry(t *testing.T) {
 	})
 
 	t.Run("prints git and oci rows sorted by name", func(t *testing.T) {
-		// The git row is deliberate: crates cannot resolve a git registry any
-		// more, but list still has to render one, with its type and path, so an
-		// operator can recognise the entry they need to remove.
+		// A git row renders its type and path beside the OCI one.
 		c := crateArgs(t)
 		var discard bytes.Buffer
 		require.NoError(t, addCrateRegistry(ctx, c, pkgaddon.Registry{
@@ -389,11 +423,7 @@ func TestListCrateRegistry(t *testing.T) {
 			"rows must be sorted by name")
 	})
 
-	t.Run("shows an unsupported entry with its type named", func(t *testing.T) {
-		// The crate ConfigMap shares its format with the addon one, so a
-		// helm entry can be present -- hand-edited, or written by
-		// `vela addon registry` if pointed at this ConfigMap. An operator
-		// has to be able to see it in order to remove it.
+	t.Run("shows a chart repository with its type named", func(t *testing.T) {
 		c := crateArgs(t)
 		var discard bytes.Buffer
 		require.NoError(t, addCrateRegistry(ctx, c, pkgaddon.Registry{
@@ -408,6 +438,32 @@ func TestListCrateRegistry(t *testing.T) {
 		assert.Contains(t, printed, "helm")
 		assert.Contains(t, printed, "https://charts.example.com/legacy")
 	})
+
+	t.Run("lists the addon registries too, saying what each was added as", func(t *testing.T) {
+		c := crateArgs(t)
+		cli, err := c.GetClient()
+		require.NoError(t, err)
+		require.NoError(t, pkgaddon.NewRegistryDataStore(cli).AddRegistry(ctx, pkgaddon.Registry{
+			Name: "KubeVela", Helm: &pkgaddon.HelmSource{URL: "https://kubevela.github.io/catalog/official"},
+		}))
+		var discard bytes.Buffer
+		require.NoError(t, addCrateRegistry(ctx, c, pkgaddon.Registry{
+			Name: "catalog", Helm: &pkgaddon.HelmSource{URL: "oci://ghcr.io/kubevela/crates"},
+		}, &discard))
+
+		var out bytes.Buffer
+		require.NoError(t, listCrateRegistry(ctx, c, &out))
+		assert.Equal(t, []string{
+			"NAME    \tTYPE\tURL                                        \tPATH\tADDED AS",
+			"catalog \toci \toci://ghcr.io/kubevela/crates              \t    \tcrate   ",
+			"KubeVela\thelm\thttps://kubevela.github.io/catalog/official\t    \taddon   ",
+		}, tableRows(out.String()))
+	})
+}
+
+// tableRows splits a uitable print into rows.
+func tableRows(printed string) []string {
+	return strings.Split(strings.TrimRight(printed, "\n"), "\n")
 }
 
 func TestGetCrateRegistry(t *testing.T) {
@@ -434,20 +490,52 @@ func TestGetCrateRegistry(t *testing.T) {
 		assert.Contains(t, err.Error(), "nope")
 	})
 
-	t.Run("an unsupported entry errors clearly", func(t *testing.T) {
+	t.Run("a chart repository prints its type", func(t *testing.T) {
 		c := crateArgs(t)
 		var discard bytes.Buffer
 		require.NoError(t, addCrateRegistry(ctx, c, pkgaddon.Registry{
 			Name: "legacy",
-			Helm: &pkgaddon.HelmSource{URL: "https://charts.example.com/legacy"},
+			Helm: &pkgaddon.HelmSource{URL: "https://charts.example.com/legacy", Username: "robot"},
 		}, &discard))
 
 		var out bytes.Buffer
-		err := getCrateRegistry(ctx, c, "legacy", &out)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "legacy")
-		assert.Contains(t, err.Error(), "helm")
+		require.NoError(t, getCrateRegistry(ctx, c, "legacy", &out))
+		assert.Contains(t, out.String(), "helm")
+		assert.Contains(t, out.String(), "https://charts.example.com/legacy")
 	})
+
+	t.Run("an addon registry prints as added", func(t *testing.T) {
+		c := crateArgs(t)
+		cli, err := c.GetClient()
+		require.NoError(t, err)
+		require.NoError(t, pkgaddon.NewRegistryDataStore(cli).AddRegistry(ctx, pkgaddon.Registry{
+			Name: "team", Gitlab: &pkgaddon.GitlabAddonSource{URL: "https://gitlab.com", Repo: "o/r", Path: "crates"},
+		}))
+
+		var out bytes.Buffer
+		require.NoError(t, getCrateRegistry(ctx, c, "team", &out))
+		assert.Contains(t, out.String(), "gitlab")
+		assert.Contains(t, out.String(), "addon")
+	})
+}
+
+func TestCrateRegistryNamesAreSharedWithAddonRegistries(t *testing.T) {
+	ctx := context.Background()
+	c := crateArgs(t)
+	cli, err := c.GetClient()
+	require.NoError(t, err)
+	require.NoError(t, pkgaddon.NewRegistryDataStore(cli).AddRegistry(ctx, pkgaddon.Registry{
+		Name: "KubeVela", Helm: &pkgaddon.HelmSource{URL: "https://kubevela.github.io/catalog/official"},
+	}))
+
+	var out bytes.Buffer
+	err = addCrateRegistry(ctx, c, pkgaddon.Registry{Name: "KubeVela", Helm: &pkgaddon.HelmSource{URL: "oci://ghcr.io/x"}}, &out)
+	require.Error(t, err)
+	assert.Equal(t, `registry "KubeVela" is already an addon registry`, err.Error())
+
+	err = deleteCrateRegistry(ctx, c, "KubeVela", &out)
+	require.Error(t, err)
+	assert.Equal(t, `registry "KubeVela" is an addon registry; change it with "vela addon registry"`, err.Error())
 }
 
 func TestDeleteCrateRegistry(t *testing.T) {
@@ -519,4 +607,71 @@ func TestDeleteCrateRegistry(t *testing.T) {
 		_, err = pkgcrate.NewStore(k8sClient).GetRegistry(ctx, "legacy")
 		assert.True(t, apierrors.IsNotFound(err))
 	})
+}
+
+func TestCrateRegistryFromArgsGit(t *testing.T) {
+	t.Run("a git repository with a path, token and the default tag format", func(t *testing.T) {
+		reg, err := parseCrateRegistry([]string{"team"}, "--git=https://github.com/org/crates.git", "--path=crates", "--token=t0ken")
+		require.NoError(t, err)
+		require.NotNil(t, reg.Git)
+		assert.Nil(t, reg.Helm)
+		assert.Equal(t, pkgaddon.GitAddonSource{URL: "https://github.com/org/crates.git", Path: "crates", Token: "t0ken"}, *reg.Git)
+	})
+
+	t.Run("a one-crate repository tags v<version>", func(t *testing.T) {
+		reg, err := parseCrateRegistry([]string{"kit"}, "--git=https://github.com/org/kit", "--tag-format=v{version}")
+		require.NoError(t, err)
+		assert.Equal(t, "v{version}", reg.Git.TagFormat)
+	})
+
+	t.Run("--type git takes the positional URL", func(t *testing.T) {
+		reg, err := parseCrateRegistry([]string{"team", "https://github.com/org/crates"}, "--type=git")
+		require.NoError(t, err)
+		assert.Equal(t, "https://github.com/org/crates", reg.Git.URL)
+	})
+
+	for name, tc := range map[string]struct {
+		args  []string
+		flags []string
+		want  string
+	}{
+		"ssh":                {[]string{"team"}, []string{"--git=git@github.com:org/crates.git"}, "https"},
+		"a token over http":  {[]string{"team"}, []string{"--git=http://git.internal/crates.git", "--token=t"}, "https"},
+		"an unknown format":  {[]string{"team"}, []string{"--git=https://github.com/org/crates", "--tag-format=release-{version}"}, "{name}-{version}"},
+		"a path outside":     {[]string{"team"}, []string{"--git=https://github.com/org/crates", "--path=../x"}, "path"},
+		"a URL twice":        {[]string{"team", "https://github.com/org/crates"}, []string{"--git=https://github.com/org/crates"}, "--git"},
+		"an OCI username":    {[]string{"team"}, []string{"--git=https://github.com/org/crates", "--username=robot", "--password=p"}, "--token"},
+		"git flags for oci":  {[]string{"team", "oci://ghcr.io/org/crates"}, []string{"--path=crates"}, "--git"},
+		"a .git URL for oci": {[]string{"team", "git@github.com:org/crates.git"}, nil, "--git"},
+		"https is not git":   {[]string{"team", "https://github.com/org/crates"}, nil, "--git"},
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			_, err := parseCrateRegistry(tc.args, tc.flags...)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}
+
+func TestAddCrateRegistryKeepsAGitToken(t *testing.T) {
+	ctx := context.Background()
+	c := crateArgs(t)
+	var out bytes.Buffer
+	require.NoError(t, addCrateRegistry(ctx, c, pkgaddon.Registry{Name: "team",
+		Git: &pkgaddon.GitAddonSource{URL: "https://github.com/org/crates", Token: "t0ken"}}, &out))
+	require.NoError(t, addCrateRegistry(ctx, c, pkgaddon.Registry{Name: "team",
+		Git: &pkgaddon.GitAddonSource{URL: "https://github.com/org/crates", Path: "crates"}}, &out))
+
+	k8sClient, err := c.GetClient()
+	require.NoError(t, err)
+	got, err := pkgcrate.ResolveRegistry(ctx, pkgcrate.NewStore(k8sClient), "team")
+	require.NoError(t, err)
+	assert.Equal(t, "t0ken", got.Git.Token, "re-adding the same repository without a token keeps the stored one")
+	assert.Equal(t, "crates", got.Git.Path)
+
+	out.Reset()
+	require.NoError(t, getCrateRegistry(ctx, c, "team", &out))
+	assert.Contains(t, out.String(), "git")
+	assert.Contains(t, out.String(), "https://github.com/org/crates")
+	assert.NotContains(t, out.String(), "t0ken")
 }

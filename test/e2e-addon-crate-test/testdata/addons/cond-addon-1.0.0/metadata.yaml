@@ -1,0 +1,10 @@
+# A conditional addon: metadata.cue decides which definitions install.
+name: cond-addon
+version: 1.0.0
+description: Test addon whose metadata.cue installs a trait only in one scenario, ships a workflow step its own workflow uses, and a component type naming a CRD it installs.
+tags:
+  - test
+  - conditional
+dependencies: []
+system:
+  vela: ">=1.12.0"

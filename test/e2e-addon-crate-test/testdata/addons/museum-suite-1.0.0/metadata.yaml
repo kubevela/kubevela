@@ -1,0 +1,11 @@
+name: museum-suite
+version: 1.0.0
+description: "Test addon importing widget-kit by a semver range from the ChartMuseum addon registry."
+tags:
+  - test
+  - crate-import
+dependencies: []
+# Imported crates install as type: crate components, which need this gate.
+system:
+  featureGates:
+    - EnableCrateComponent

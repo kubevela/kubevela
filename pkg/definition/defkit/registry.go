@@ -37,6 +37,8 @@ const (
 	DefinitionTypePolicy DefinitionType = "policy"
 	// DefinitionTypeWorkflowStep is a WorkflowStepDefinition
 	DefinitionTypeWorkflowStep DefinitionType = "workflow-step"
+	// DefinitionTypeSource is a SourceDefinition
+	DefinitionTypeSource DefinitionType = "source"
 )
 
 // Definition is the interface that all KubeVela X-Definitions implement.
@@ -44,7 +46,7 @@ const (
 type Definition interface {
 	// DefName returns the definition's name (e.g., "webservice", "scaler").
 	DefName() string
-	// DefType returns the definition type (component, trait, policy, workflow-step).
+	// DefType returns the definition type (component, trait, policy, workflow-step, source).
 	DefType() DefinitionType
 	// ToCue generates the complete CUE template for this definition.
 	ToCue() string
@@ -161,6 +163,19 @@ func WorkflowSteps() []*WorkflowStepDefinition {
 	for _, def := range registry {
 		if step, ok := def.(*WorkflowStepDefinition); ok {
 			result = append(result, step)
+		}
+	}
+	return result
+}
+
+// Sources returns all registered SourceDefinitions.
+func Sources() []*SourceDefinition {
+	registryLock.Lock()
+	defer registryLock.Unlock()
+	var result []*SourceDefinition
+	for _, def := range registry {
+		if source, ok := def.(*SourceDefinition); ok {
+			result = append(result, source)
 		}
 	}
 	return result

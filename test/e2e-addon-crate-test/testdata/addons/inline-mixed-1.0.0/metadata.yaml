@@ -5,3 +5,7 @@ tags:
   - test
   - crate-inline
 dependencies: []
+# Imported crates install as type: crate components, which need this gate.
+system:
+  featureGates:
+    - EnableCrateComponent

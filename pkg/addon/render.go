@@ -67,6 +67,20 @@ type addonCueTemplateRender struct {
 	contextInfo map[string]interface{}
 }
 
+// formatContext is the CUE an addon's templates, resources, workflow and
+// outputs render with: parameter, and context with metadata (metadata.yaml),
+// addon (namespace, targetVersion, and previousVersion, previousParameters
+// and previousScenarios after a change), cluster (kubernetesVersion and
+// velaVersion) and system (featureGates). A semantic version is {semver,
+// major, minor, patch}; any other version is {semver} alone. Each part that can be unknown is absent then, so a
+// template guards it before reading inside it, in a nested if, since CUE's
+// && does not short-circuit:
+//
+//	if context.addon.previousVersion != _|_ {
+//		if context.addon.previousVersion.major < 2 {...}
+//	}
+//
+// metadata.cue's scenarios read none of it.
 func (a addonCueTemplateRender) formatContext() (string, error) {
 	args := a.inputArgs
 	if args == nil {
@@ -87,8 +101,17 @@ func (a addonCueTemplateRender) formatContext() (string, error) {
 	// in case the user defined data has packages
 	contextFile.WriteString(a.addon.Parameters + "\n")
 
-	// add metadata of addon into context
-	contextInfo["metadata"] = a.addon.Meta
+	// add metadata of addon into context; metadata.cue is planned, not read by the template
+	meta := a.addon.Meta
+	meta.Conditions = nil
+	contextInfo["metadata"] = meta
+	contextInfo["addon"] = addonContext(a.addon)
+	if a.addon.Hub != nil && a.addon.Hub.FeatureGates != nil {
+		contextInfo["system"] = map[string]interface{}{"featureGates": a.addon.Hub.FeatureGates}
+	}
+	if cluster := a.addon.Hub.clusterContext(); len(cluster) > 0 {
+		contextInfo["cluster"] = cluster
+	}
 	contextJSON, err := json.Marshal(contextInfo)
 	if err != nil {
 		return "", err
@@ -247,7 +270,8 @@ func generateAppFramework(addon *InstallPackage, parameters map[string]interface
 			return nil, nil, err
 		}
 	} else {
-		app = addon.AppTemplate
+		// A copy: the package is cached and rendered again.
+		app = addon.AppTemplate.DeepCopy()
 		if app == nil {
 			app = &v1beta1.Application{
 				TypeMeta: metav1.TypeMeta{APIVersion: v1beta1.SchemeGroupVersion.String(), Kind: v1beta1.ApplicationKind},
@@ -263,17 +287,24 @@ func generateAppFramework(addon *InstallPackage, parameters map[string]interface
 	}
 	app.SetName(addonutil.Addon2AppName(addon.Name))
 
-	if app.Namespace != "" && app.Namespace != types.DefaultKubeVelaNS {
-		klog.Warningf("Namespace %s will be overwritten with %s. Consider removing metadata.namespace in template.", app.Namespace, types.DefaultKubeVelaNS)
+	namespace := addon.installNamespace()
+	if app.Namespace != "" && app.Namespace != namespace {
+		klog.Warningf("Namespace %s will be overwritten with %s. Consider removing metadata.namespace in template.", app.Namespace, namespace)
 	}
-	// force override the namespace defined vela with DefaultVelaNS. This value can be modified by env
-	app.SetNamespace(types.DefaultKubeVelaNS)
+	// The addon Application always lives in the namespace the addon installs into.
+	app.SetNamespace(namespace)
 
 	if app.Labels == nil {
 		app.Labels = make(map[string]string)
 	}
 	app.Labels[oam.LabelAddonName] = addon.Name
 	app.Labels[oam.LabelAddonVersion] = addon.Version
+	if addon.PreviousVersion != "" {
+		app.SetAnnotations(util.MergeMapOverrideWithDst(app.GetAnnotations(), map[string]string{oam.AnnotationAddonPreviousVersion: addon.PreviousVersion}))
+	}
+	if err := recordRenderedFacts(app, addon); err != nil {
+		return nil, nil, err
+	}
 
 	for _, aux := range auxiliaryObjects {
 		aux.SetLabels(util.MergeMapOverrideWithDst(aux.GetLabels(), map[string]string{oam.LabelAddonName: addon.Name, oam.LabelAddonVersion: addon.Version}))

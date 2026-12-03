@@ -1,7 +1,11 @@
 name: placement-import
 version: 1.0.0
-description: "Test addon in the catalog's multi-cluster shape: a clusters parameter, one topology policy and no workflow, importing widget-kit with placement.fromPolicy."
+description: "Test addon in the catalog's multi-cluster shape: a clusters parameter, one topology policy and no workflow, importing widget-kit with runtimeClusters.fromPolicy."
 tags:
   - test
   - crate-import
 dependencies: []
+# Imported crates install as type: crate components, which need this gate.
+system:
+  featureGates:
+    - EnableCrateComponent

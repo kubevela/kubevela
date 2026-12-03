@@ -31,6 +31,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
+	corev1 "k8s.io/api/core/v1"
 	pkgtypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -42,6 +43,7 @@ import (
 	"github.com/kubevela/workflow/pkg/utils"
 
 	commontypes "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/condition"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
@@ -219,6 +221,9 @@ func printAppStatus(_ context.Context, c client.Client, ioStreams cmdutil.IOStre
 	table.AddRow("  Created at:", app.CreationTimestamp.String())
 	table.AddRow("  Healthy:", healthStatusEmoji)
 	table.AddRow("  Details:", getAppPhaseColor(app.Status.Phase).Sprint(app.Status.Phase))
+	if ready := readyConditionText(app); ready != "" {
+		table.AddRow("  Ready:", ready)
+	}
 	cmd.Printf("%s\n\n", table.String())
 	if err := printWorkflowStatus(c, ioStreams, appName, namespace, detail); err != nil {
 		return err
@@ -276,6 +281,33 @@ func loadRemoteApplication(c client.Client, ns string, name string) (*v1beta1.Ap
 		Name:      name,
 	}, app)
 	return app, err
+}
+
+// redirectedTypes are the types app names that are redirected to the
+// definition replacing them, by kind and type, as its Redirected condition
+// lists them: where each is redirected, and whether the redirect is not
+// permitted.
+func redirectedTypes(app *v1beta1.Application) map[string]string {
+	cond := app.Status.GetCondition("Redirected")
+	if cond.Status != corev1.ConditionTrue {
+		return nil
+	}
+	out := map[string]string{}
+	for _, r := range pkgappfile.ParseRedirects(cond.Message) {
+		out[r.Kind+"/"+r.Type] = r.ReplacedBy
+		if r.Denied {
+			out[r.Kind+"/"+r.Type] += ", not permitted"
+		}
+	}
+	return out
+}
+
+// withRedirect is typ, with where it is redirected when it is.
+func withRedirect(redirects map[string]string, kind, typ string) string {
+	if to, ok := redirects[kind+"/"+typ]; ok {
+		return fmt.Sprintf("%s (redirected to %s)", typ, to)
+	}
+	return typ
 }
 
 func getComponentType(app *v1beta1.Application, name string) string {
@@ -386,6 +418,7 @@ func loopCheckStatus(c client.Client, ioStreams cmdutil.IOStreams, appName strin
 		}
 	}
 
+	redirects := redirectedTypes(remoteApp)
 	if len(remoteApp.Status.Services) > 0 {
 		ioStreams.Infof("Services:\n\n")
 	}
@@ -403,7 +436,7 @@ func loopCheckStatus(c client.Client, ioStreams cmdutil.IOStreams, appName strin
 		if comp.Namespace != "" {
 			ioStreams.Infof("%s", fmt.Sprintf("    Namespace: %s\n", comp.Namespace))
 		}
-		ioStreams.Infof("    Type: %s\n", getComponentType(specApp, compName))
+		ioStreams.Infof("    Type: %s\n", withRedirect(redirects, "ComponentDefinition", getComponentType(specApp, compName)))
 
 		var healthEmoji = emojiSucceed
 		if !comp.Healthy {
@@ -427,7 +460,7 @@ func loopCheckStatus(c client.Client, ioStreams cmdutil.IOStreams, appName strin
 			ioStreams.Infof("    No trait applied\n")
 		}
 		for _, tr := range comp.Traits {
-			ioStreams.Infof("      %s: %s\n", "Type", tr.Type)
+			ioStreams.Infof("      %s: %s\n", "Type", withRedirect(redirects, "TraitDefinition", tr.Type))
 			var trHealthEmoji = emojiSucceed
 			if !tr.Healthy {
 				trHealthEmoji = emojiFail
@@ -513,6 +546,32 @@ func getAppPhaseColor(appPhase commontypes.ApplicationPhase) *color.Color {
 	default:
 		return yellow
 	}
+}
+
+// readyConditionText is the Application's Ready condition as one line: its
+// status alone when True, otherwise followed by the reason and message. It is
+// empty when the controller set no Ready condition (before KubeVela 1.12).
+func readyConditionText(app *v1beta1.Application) string {
+	var cond *condition.Condition
+	for i := range app.Status.Conditions {
+		if app.Status.Conditions[i].Type == condition.TypeReady {
+			cond = &app.Status.Conditions[i]
+		}
+	}
+	if cond == nil {
+		return ""
+	}
+	if cond.Status == corev1.ConditionTrue {
+		return string(cond.Status)
+	}
+	text := string(cond.Status)
+	if cond.Reason != "" {
+		text += " (" + string(cond.Reason) + ")"
+	}
+	if cond.Message != "" {
+		text += ": " + cond.Message
+	}
+	return text
 }
 
 func getAppHealth(app *v1beta1.Application) bool {

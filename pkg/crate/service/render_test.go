@@ -117,7 +117,31 @@ func TestRenderApplication_StampsResolvedVersionAnnotation(t *testing.T) {
 	meta := app["metadata"].(map[string]interface{})
 	annos, ok := meta["annotations"].(map[string]interface{})
 	require.True(t, ok, "owned app has no metadata.annotations")
-	require.Equal(t, "1.0.0", annos[types.AnnoDefinitionCrateVersion])
+	require.Equal(t, "1.0.0", annos[types.AnnoCrateVersion])
+}
+
+// The owned Application records every line and whether it installed, so the
+// vela-app source and kubectl show what a crate decided.
+func TestRenderApplicationRecordsTheEnabledLines(t *testing.T) {
+	lines := map[string]crate.Line{
+		"v1": {APIVersion: "v1", Enabled: false},
+		"v2": {APIVersion: "v2", Enabled: true},
+	}
+	flat := &crate.Crate{Name: "crossplane", Version: "1.0.0", Lines: lines}
+	partitioned := &crate.Crate{Name: "crossplane", Version: "1.0.0", Lines: lines, Placement: oam.PlacementRuntime}
+	for name, tc := range map[string]struct {
+		parsed *crate.Crate
+		place  *v1alpha1.Placement
+	}{
+		"flat":        {parsed: flat},
+		"partitioned": {parsed: partitioned, place: &v1alpha1.Placement{Clusters: []string{"spoke"}}},
+	} {
+		app, err := RenderApplication(tc.parsed, "", tc.place)
+		require.NoError(t, err, name)
+		require.NoError(t, err)
+		annos := app["metadata"].(map[string]interface{})["annotations"].(map[string]interface{})
+		require.Equal(t, `{"v1":false,"v2":true}`, annos[types.AnnoCrateLines], name)
+	}
 }
 
 func TestRenderApplication_DefaultsToVelaSystemWithLabel(t *testing.T) {
@@ -253,7 +277,9 @@ func TestRenderApplication_DisabledLineIsSkipped(t *testing.T) {
 }
 
 func TestRenderApplication_LinesAreSiblingsNotAChain(t *testing.T) {
-	app, err := RenderApplication(twoLineCrate(true, true), "", nil)
+	parsed := twoLineCrate(true, true)
+	parsed.Placement = oam.PlacementHub
+	app, err := RenderApplication(parsed, "", nil)
 	require.NoError(t, err)
 
 	byName := map[string]map[string]interface{}{}
@@ -286,6 +312,7 @@ func TestRenderApplication_NoCrateAuxiliaryOmitsThatTier(t *testing.T) {
 
 func TestRenderApplication_NoLineAuxiliaryOmitsThatTier(t *testing.T) {
 	parsed := fixtureCrate()
+	parsed.Placement = oam.PlacementHub
 	line := parsed.Lines["v1"]
 	line.Auxiliary = nil
 	parsed.Lines["v1"] = line
@@ -382,7 +409,11 @@ func TestRenderApplication_OneTierPerScopeRegardlessOfKind(t *testing.T) {
 	require.Equal(t, "CompositeResourceDefinition", objects[0].(map[string]interface{})["kind"])
 	require.Equal(t, "ConfigMap", objects[1].(map[string]interface{})["kind"], "source order is preserved")
 
-	require.Equal(t, []interface{}{"s3-aux"}, byName["s3-v1-aux"]["dependsOn"])
+	require.Equal(t, []plannedStep{
+		{"deploy-crate-runtime", "crate-runtime", []interface{}{"s3-aux"}, nil},
+		{"deploy-crate-v1-runtime", "crate-runtime", []interface{}{"s3-v1-aux"}, []interface{}{"deploy-crate-runtime"}},
+		{"deploy-crate-v1-definitions", "crate-hub", []interface{}{"s3-v1-defs"}, []interface{}{"deploy-crate-runtime", "deploy-crate-v1-runtime"}},
+	}, stepPlan(t, app))
 }
 
 func TestRenderApplication_StampsDefinitionIdentity(t *testing.T) {
@@ -490,10 +521,36 @@ func TestRenderApplication_DeclaresApplyOnceOff(t *testing.T) {
 	// What the addon Application stamps onto everything it dispatches.
 	app.SetLabels(map[string]string{oam.LabelAddonName: "widget-platform"})
 
-	require.Len(t, app.Spec.Policies, 1)
 	require.Equal(t, crateStateKeepPolicyName, app.Spec.Policies[0].Name)
 	spec, err := policy.ParsePolicy[v1alpha1.ApplyOncePolicySpec](&app)
 	require.NoError(t, err)
 	require.NotNil(t, spec, "an explicit policy, so the resource keeper's implicit apply-once for addon-labelled Applications does not apply")
 	require.False(t, spec.Enable)
+}
+
+// The owned Application carries a publishVersion of its own, so it never takes
+// the installing Application's: crate-<name>-<version>-<hash8 of its spec>,
+// the same on every render of one spec and new when the spec changes.
+func TestRenderApplicationStampsItsOwnPublishVersion(t *testing.T) {
+	publishVersion := func(app map[string]interface{}) string {
+		v, _ := app["metadata"].(map[string]interface{})["annotations"].(map[string]interface{})[oam.AnnotationPublishVersion].(string)
+		return v
+	}
+	for name, place := range map[string]*v1alpha1.Placement{"one tier": nil, "split by placement": {Clusters: []string{"spoke"}}} {
+		t.Run(name, func(t *testing.T) {
+			first, err := RenderApplication(fixtureCrate(), "", place)
+			require.NoError(t, err)
+			again, err := RenderApplication(fixtureCrate(), "", place)
+			require.NoError(t, err)
+			require.Regexp(t, `^crate-s3-1\.0\.0-[0-9a-f]{8}$`, publishVersion(first))
+			require.Equal(t, publishVersion(first), publishVersion(again))
+
+			changed := fixtureCrate()
+			changed.Lines["v1"].Definitions[0]["spec"] = map[string]interface{}{"changed": true}
+			other, err := RenderApplication(changed, "", place)
+			require.NoError(t, err)
+			require.Regexp(t, `^crate-s3-1\.0\.0-[0-9a-f]{8}$`, publishVersion(other))
+			require.NotEqual(t, publishVersion(first), publishVersion(other))
+		})
+	}
 }

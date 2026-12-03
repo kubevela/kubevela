@@ -95,3 +95,18 @@ func validateLines(lines map[string]Line) error {
 	}
 	return nil
 }
+
+// ValidateSource rejects a source without a valid name, or whose version is
+// neither an exact semver version nor a range, naming where it was read from.
+func ValidateSource(src Source, path string) error {
+	if src.Name == "" {
+		return fmt.Errorf("source.name in %s must not be empty", path)
+	}
+	if errs := validation.IsDNS1123Label(src.Name); len(errs) > 0 {
+		return fmt.Errorf("source.name %q in %s is invalid: %s", src.Name, path, strings.Join(errs, "; "))
+	}
+	if src.Version == "" {
+		return fmt.Errorf("source.version in %s must not be empty; a module is named at an exact version or a range", path)
+	}
+	return naming.CheckVersion(src.Version, path+" source")
+}

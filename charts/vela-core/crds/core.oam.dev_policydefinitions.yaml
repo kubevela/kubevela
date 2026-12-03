@@ -18,7 +18,17 @@ spec:
     singular: policydefinition
   scope: Namespaced
   versions:
-  - name: v1beta1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.crate
+      name: CRATE
+      type: string
+    - jsonPath: .spec.apiVersion
+      name: LINE
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: AGE
+      type: date
+    name: v1beta1
     schema:
       openAPIV3Schema:
         description: PolicyDefinition is the Schema for the policydefinitions API

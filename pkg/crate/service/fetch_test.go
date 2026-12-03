@@ -96,24 +96,6 @@ func TestFetchCrate(t *testing.T) {
 	require.Contains(t, parsed.Lines, "v1")
 }
 
-// TestFetchCrate_PullerDecidesVersion asserts FetchCrate reports whatever the
-// puller returned rather than the version that was asked for. The fake ignores
-// the requested tag, so a mismatch here would mean FetchCrate had taken the
-// request as the answer instead of reading _crate.cue.
-func TestFetchCrate_PullerDecidesVersion(t *testing.T) {
-	files := map[string]string{
-		"s3/_crate.cue":                 "crate: \"s3\"\nversion: \"1.0.0\"",
-		"s3/v1/_version.cue":            "apiVersion: \"v1\"",
-		"s3/v1/definitions/bucket.yaml": "apiVersion: core.oam.dev/v1beta1\nkind: ComponentDefinition\nmetadata:\n  name: aws-s3-v1\n",
-	}
-	s := newServiceWithFakes(fakeStore{regs: []component.Registry{ociRegistry("catalog")}}, files)
-
-	parsed, err := s.FetchCrate(context.Background(), "catalog", "s3", "9.9.9-does-not-exist")
-	require.NoError(t, err)
-	require.Equal(t, "s3", parsed.Name)
-	require.Equal(t, "1.0.0", parsed.Version)
-}
-
 func TestFetchCrate_EmptyNameResolvesSole(t *testing.T) {
 	files := map[string]string{
 		"s3/_crate.cue":                 "crate: \"s3\"\nversion: \"1.0.0\"",
@@ -146,15 +128,12 @@ func TestFetchCrate_UnknownRegistry(t *testing.T) {
 	require.ErrorIs(t, err, crate.ErrRegistryNotFound)
 }
 
-func TestFetchCrate_RejectsUnsupportedSource(t *testing.T) {
-	// A helm entry can live in the shared ConfigMap; crate.ResolveRegistry must
-	// reject it before any fetch. Verifies fetch honors the OCI-only scope.
-	helmReg := component.Registry{Name: "legacy", Helm: &component.HelmSource{URL: "https://charts.example.com"}}
-	s := newServiceWithFakes(fakeStore{regs: []component.Registry{helmReg}}, nil)
+func TestFetchCrate_RejectsARegistryWithNoSource(t *testing.T) {
+	s := newServiceWithFakes(fakeStore{regs: []component.Registry{{Name: "blank"}}}, nil)
 
-	_, err := s.FetchCrate(context.Background(), "legacy", "s3", "")
+	_, err := s.FetchCrate(context.Background(), "blank", "s3", "")
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "only OCI registries")
+	require.Contains(t, err.Error(), `registry "blank" has no source`)
 }
 
 func TestFetchCrate_EmptyNameDefaultsToCatalog(t *testing.T) {

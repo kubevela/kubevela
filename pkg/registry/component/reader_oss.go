@@ -52,6 +52,9 @@ type ossReader struct {
 	bucketEndPoint string
 	path           string
 	client         *resty.Client
+	// packageFile marks a package directory: MetadataFileName for an addon,
+	// or what WithPackageFile set.
+	packageFile string
 }
 
 // OSSItem is Item implement for OSS
@@ -139,7 +142,7 @@ func (o *ossReader) convertOSSFiles2Addons(files []File) map[string]SourceMeta {
 		fPaths[f.Name] = fPath
 		actualFiles = append(actualFiles, f)
 		var addonName = fPath[0]
-		if len(fPath) == 2 && fPath[1] == MetadataFileName {
+		if len(fPath) == 2 && fPath[1] == o.marker() {
 			addonMetas[addonName] = SourceMeta{Name: addonName}
 			pathBuckets[addonName] = make([]Item, 0)
 		}
@@ -170,6 +173,13 @@ func (o *ossReader) convertOSSFiles2Addons(files []File) map[string]SourceMeta {
 		addonList[k] = v
 	}
 	return addonList
+}
+
+func (o *ossReader) marker() string {
+	if o.packageFile != "" {
+		return o.packageFile
+	}
+	return MetadataFileName
 }
 
 func trimAndSplitPath(absPath string, path2Bucket string) []string {

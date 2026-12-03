@@ -1,0 +1,11 @@
+name: mod-suite
+version: 1.0.0
+description: "Test addon importing mod-kit, whose lines are modules, and mod-defs as the lines of mod-import."
+tags:
+  - test
+  - crate-import
+dependencies: []
+# mod-kit installs as a type: crate component, which needs this gate.
+system:
+  featureGates:
+    - EnableCrateComponent

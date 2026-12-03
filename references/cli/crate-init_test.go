@@ -18,12 +18,16 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	pkgcrate "github.com/oam-dev/kubevela/pkg/crate"
+	"github.com/oam-dev/kubevela/pkg/crate/defkitcrate"
 )
 
 // TestCrateInitScaffoldsExpectedFiles verifies the command writes the full
@@ -64,6 +68,7 @@ func TestCrateInitScaffoldsExpectedFiles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(readme), "s3", "the crate name is substituted into the README")
 	assert.Contains(t, string(readme), "auxiliary/", "the README explains the auxiliary folders")
+	assert.Contains(t, string(readme), "+kstatus=exclude", "the README explains how a tier waits for its objects")
 }
 
 // TestCrateInitNonEmptyDirFails refuses to write into an existing non-empty
@@ -92,4 +97,49 @@ func TestCrateInitInvalidName(t *testing.T) {
 	err := o.run(&bytes.Buffer{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid crate name")
+}
+
+func TestCrateInitScaffoldsADefKitCrate(t *testing.T) {
+	tmp := t.TempDir()
+	o := &crateInitOptions{name: "web-kit", path: tmp, typ: pkgcrate.TypeDefKit}
+	var out bytes.Buffer
+	require.NoError(t, o.run(&out))
+	assert.Contains(t, out.String(), "vela def test")
+
+	root := filepath.Join(tmp, "web-kit")
+	var files []string
+	require.NoError(t, filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(root, p)
+			files = append(files, filepath.ToSlash(rel))
+		}
+		return err
+	}))
+	assert.ElementsMatch(t, []string{"_crate.cue", "go.mod", "v1/_version.cue", "v1/web-kit.go"}, files)
+	goMod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	require.NoError(t, err)
+	assert.Contains(t, string(goMod), "module example.com/web-kit\n")
+
+	parsed, err := pkgcrate.ParseCrateDir(root)
+	require.NoError(t, err)
+	assert.Equal(t, pkgcrate.TypeDefKit, parsed.Type)
+	assert.Equal(t, "v1", parsed.Lines["v1"].GoPackage)
+
+	assert.ErrorContains(t, (&crateInitOptions{name: "x", path: tmp, typ: "helm"}).run(&bytes.Buffer{}), "--type must be cue or defkit")
+}
+
+// TestCrateInitDefKitScaffoldCompiles compiles the scaffold's Go line, so it
+// needs the Go toolchain and this checkout's module.
+func TestCrateInitDefKitScaffoldCompiles(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles a defkit Go module")
+	}
+	tmp := t.TempDir()
+	require.NoError(t, (&crateInitOptions{name: "web-kit", path: tmp, typ: pkgcrate.TypeDefKit}).run(&bytes.Buffer{}))
+	parsed, err := pkgcrate.ParseCrateDir(filepath.Join(tmp, "web-kit"))
+	require.NoError(t, err)
+	resolved, err := pkgcrate.ResolveDefKit(context.Background(), parsed, defkitcrate.Local())
+	require.NoError(t, err)
+	require.Len(t, resolved.Lines["v1"].Definitions, 1)
+	assert.Equal(t, "web-kit", resolved.Lines["v1"].Definitions[0]["metadata"].(map[string]interface{})["name"])
 }

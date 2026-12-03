@@ -1,11 +1,7 @@
-# Expected to be REJECTED. The bare Form 1 reference "bucket" matches both
-# demo-store-v1-bucket and demo-store-v2-bucket, because the capability name is
-# the same in both lines and the API line is what distinguishes the installed
-# objects.
-#
-# Resolution finds no legacy definition named "bucket", falls back to a label
-# search, gets two hits, and refuses rather than guessing. The error names the
-# crates involved and tells the author to qualify the reference.
+# Expected to be REJECTED. The bare Form 1 reference "bucket" names no
+# definition; it is the short name of demo-store/v1/bucket and
+# demo-store/v2/bucket. A bare name never resolves to a crate-backed
+# definition, so admission refuses it and lists both as Form 3 references.
 apiVersion: core.oam.dev/v1beta1
 kind: Application
 metadata:

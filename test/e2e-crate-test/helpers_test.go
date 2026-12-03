@@ -50,17 +50,29 @@ func applyManifestFile(ctx context.Context, k8sClient client.Client, path string
 // test scenario. It never adopts an existing registry: doing so would let one
 // scenario tear down a Service still used by another.
 func createOCIRegistry(ctx context.Context, k8sClient client.Client, namespace string) error {
+	return createServerFixture(ctx, k8sClient, namespace, "testdata/crate/registry.yaml")
+}
+
+// createGitServer installs the git server fixture in a namespace owned by one
+// test scenario, never adopting an existing one, as createOCIRegistry does.
+func createGitServer(ctx context.Context, k8sClient client.Client, namespace string) error {
+	return createServerFixture(ctx, k8sClient, namespace, "testdata/crate/git-server.yaml")
+}
+
+// createServerFixture creates the Deployment and Service of a server fixture
+// in namespace.
+func createServerFixture(ctx context.Context, k8sClient client.Client, namespace, path string) error {
 	if namespace == "" {
-		return fmt.Errorf("registry namespace must not be empty")
+		return fmt.Errorf("server fixture namespace must not be empty")
 	}
-	return eachFixtureObject("testdata/crate/registry.yaml", func(obj client.Object) error {
+	return eachFixtureObject(path, func(obj client.Object) error {
 		switch obj.(type) {
 		case *appsv1.Deployment, *corev1.Service:
 		default:
-			return fmt.Errorf("registry fixture contains unexpected %T", obj)
+			return fmt.Errorf("server fixture %s contains unexpected %T", path, obj)
 		}
 		if obj.GetNamespace() != "" {
-			return fmt.Errorf("registry fixture must not hardcode namespace %q", obj.GetNamespace())
+			return fmt.Errorf("server fixture %s must not hardcode namespace %q", path, obj.GetNamespace())
 		}
 		obj.SetNamespace(namespace)
 		return k8sClient.Create(ctx, obj)

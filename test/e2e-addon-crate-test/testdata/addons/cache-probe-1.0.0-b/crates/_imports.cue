@@ -1,4 +1,5 @@
 imports: [{
-	crate: "probe-kit"
-	sources: [{registry: "e2e-crates", version: "1.0.0"}]
+	crate:    "probe-kit"
+	registry: "e2e-crates"
+	version:  "1.0.0"
 }]

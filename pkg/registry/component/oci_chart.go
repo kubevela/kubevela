@@ -115,6 +115,24 @@ func OCIChartTagExists(ctx context.Context, reg Registry, name, tag string) (boo
 	return false, nil
 }
 
+// ListOCIChartTags lists the semver tags name is published under in reg. A
+// repository that does not exist yet lists none.
+func ListOCIChartTags(ctx context.Context, reg Registry, name string) ([]string, error) {
+	oci := reg.OCIChartSource()
+	if oci == nil {
+		return nil, errors.Errorf("registry %q is not an OCI registry", reg.Name)
+	}
+	repoRef, host := OCIRepoRef(oci.URL, name)
+	tags, err := chartTagLister(ctx, repoRef, host, oci.Username, oci.Token, ociURLIsPlainHTTP(oci.URL))
+	if err != nil {
+		if IsOCIRepositoryNotFound(err) {
+			return nil, nil
+		}
+		return nil, errors.Wrapf(err, "failed to list tags for %s", repoRef)
+	}
+	return tags, nil
+}
+
 // IsOCIRepositoryNotFound reports whether err is a registry's "this repository
 // does not exist" answer. ECR reports RepositoryNotFoundException; the
 // distribution API reports NAME_UNKNOWN. On a push, ECR answers the blob upload

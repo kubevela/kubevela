@@ -3,6 +3,7 @@
 // crate-gadget-kit and everything it installed (definitions, WidgetClass-like
 // line objects, the Gadget CRD and therefore every Gadget in the cluster).
 imports: [{
-	crate: "widget-kit"
-	sources: [{registry: "e2e-crates", version: "1.0.0"}]
+	crate:    "widget-kit"
+	registry: "e2e-crates"
+	version:  "1.0.0"
 }]

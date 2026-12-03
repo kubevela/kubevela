@@ -55,6 +55,9 @@ type RenderVars struct {
 	// Placement is the installer's cluster request for the addon. Nil means
 	// they did not ask.
 	Placement *v1alpha1.Placement `json:"placement,omitempty"`
+	// Acknowledge names the breaking upgrade boundaries the installer
+	// accepts crossing.
+	Acknowledge []string `json:"acknowledge,omitempty"`
 }
 
 // ResultVars is the $returns shape.
@@ -101,6 +104,7 @@ func Render(ctx context.Context, params *RenderParams) (*RenderReturns, error) {
 		SkipVersionValidate: p.SkipVersionValidate,
 		Namespace:           p.Namespace,
 		Placement:           p.Placement,
+		Acknowledge:         p.Acknowledge,
 	})
 	if err != nil {
 		return nil, err

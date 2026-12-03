@@ -22,9 +22,18 @@ spec:
     - jsonPath: .spec.appliesToWorkloads
       name: APPLIES-TO
       type: string
+    - jsonPath: .spec.crate
+      name: CRATE
+      type: string
+    - jsonPath: .spec.apiVersion
+      name: LINE
+      type: string
     - jsonPath: .metadata.annotations.definition\.oam\.dev/description
       name: DESCRIPTION
       type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: AGE
+      type: date
     name: v1beta1
     schema:
       openAPIV3Schema:

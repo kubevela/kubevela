@@ -236,10 +236,24 @@ type ModuleLoadOptions struct {
 	ResolveDependencies bool
 }
 
+// conventionalDirs are the module directories scanned for definitions, with
+// the types each holds; the root is scanned for any type.
+var conventionalDirs = []struct {
+	dir      string
+	defTypes []string
+}{
+	{"components", []string{"component"}},
+	{"traits", []string{"trait"}},
+	{"policies", []string{"policy"}},
+	{"workflows", []string{"workflow-step"}},
+	{"sources", []string{"source"}},
+	{".", nil},
+}
+
 // DefaultModuleLoadOptions returns default options
 func DefaultModuleLoadOptions() ModuleLoadOptions {
 	return ModuleLoadOptions{
-		Types:               []string{"component", "trait", "policy", "workflow-step"},
+		Types:               []string{"component", "trait", "policy", "workflow-step", "source"},
 		ResolveDependencies: true,
 	}
 }
@@ -506,18 +520,6 @@ func discoverAndLoadDefinitions(ctx context.Context, modulePath string, opts Mod
 	}
 	defer func() { _ = env.Close() }()
 
-	// Define conventional directories to scan
-	conventionalDirs := []struct {
-		dir      string
-		defTypes []string
-	}{
-		{"components", []string{"component"}},
-		{"traits", []string{"trait"}},
-		{"policies", []string{"policy"}},
-		{"workflows", []string{"workflow-step"}},
-		{".", nil}, // Also scan root for mixed definitions
-	}
-
 	// First pass: discover all definitions to load
 	var allDefinitions []DefinitionInfo
 	seenFiles := make(map[string]bool) // Track files to avoid duplicates from overlapping scans
@@ -605,17 +607,6 @@ func discoverAndLoadDefinitions(ctx context.Context, modulePath string, opts Mod
 func discoverAndLoadDefinitionsFallback(ctx context.Context, modulePath string, opts ModuleLoadOptions) ([]LoadResult, error) {
 	var allResults []LoadResult
 	seenFiles := make(map[string]bool) // Track files to avoid duplicates from overlapping scans
-
-	conventionalDirs := []struct {
-		dir      string
-		defTypes []string
-	}{
-		{"components", []string{"component"}},
-		{"traits", []string{"trait"}},
-		{"policies", []string{"policy"}},
-		{"workflows", []string{"workflow-step"}},
-		{".", nil},
-	}
 
 	for _, conv := range conventionalDirs {
 		// Check for context cancellation
@@ -869,12 +860,18 @@ func (m *LoadedModule) GetWorkflowSteps() []LoadResult {
 	return m.GetDefinitionsByType("workflow-step")
 }
 
+// GetSources returns all source definitions
+func (m *LoadedModule) GetSources() []LoadResult {
+	return m.GetDefinitionsByType("source")
+}
+
 // Summary returns a summary of the module contents
 func (m *LoadedModule) Summary() string {
 	components := len(m.GetComponents())
 	traits := len(m.GetTraits())
 	policies := len(m.GetPolicies())
 	workflows := len(m.GetWorkflowSteps())
+	sources := len(m.GetSources())
 
 	var errors int
 	for _, d := range m.Definitions {
@@ -895,6 +892,7 @@ func (m *LoadedModule) Summary() string {
 	summary += fmt.Sprintf("  Traits:         %d\n", traits)
 	summary += fmt.Sprintf("  Policies:       %d\n", policies)
 	summary += fmt.Sprintf("  Workflow Steps: %d\n", workflows)
+	summary += fmt.Sprintf("  Sources:        %d\n", sources)
 	if errors > 0 {
 		summary += fmt.Sprintf("  Errors:         %d\n", errors)
 	}

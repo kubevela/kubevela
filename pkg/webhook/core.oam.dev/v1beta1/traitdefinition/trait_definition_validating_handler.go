@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velatypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	controller "github.com/oam-dev/kubevela/pkg/controller/core.oam.dev"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
@@ -147,6 +148,11 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 			return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
 		}
 
+		if err := webhookutils.ValidateKStatus(obj.Spec.Status); err != nil {
+			logger.WithStep("validate-kstatus").WithError(err).Error(err, "TraitDefinition health policy has a malformed kstatus block")
+			return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+		}
+
 		// validate cueTemplate
 		if obj.Spec.Schematic != nil && obj.Spec.Schematic.CUE != nil {
 			logger.WithStep("validate-cue").Debug("Validating CUE template syntax and semantics for TraitDefinition schematic")
@@ -208,7 +214,10 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 		}
 
 		// Validate identity fields: crate and apiVersion are set together or not at all.
-		if resp, denied := webhookutils.DenyOnInvalidIdentity(logger, "TraitDefinition", obj.Spec.Crate, obj.Spec.APIVersion, req.UID); denied {
+		if resp, denied := webhookutils.DenyOnInvalidIdentity(logger, "TraitDefinition", obj, obj.Spec.Crate, obj.Spec.APIVersion, req.UID); denied {
+			return resp
+		}
+		if resp, denied := webhookutils.DenyOnInvalidReplaces(ctx, logger, h.Client, obj, velatypes.TypeTrait, req.UID); denied {
 			return resp
 		}
 

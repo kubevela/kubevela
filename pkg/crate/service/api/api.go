@@ -46,6 +46,20 @@ type CrateRequest struct {
 	// objects land. Nil means the installer did not ask. A runtime marker on the
 	// crate can still partition the render on its own.
 	Placement *v1alpha1.Placement
+	// Parameters are values for the crate's own parameters, read by its
+	// enabled conditions.
+	Parameters map[string]interface{}
+	// Lines narrows which API lines install: false switches a line off, true
+	// leaves it to the crate. A line not named takes the value of "*", or is
+	// left to the crate without one.
+	Lines map[string]bool
+	// Deprecated are lines kept for the Applications that use them although
+	// Lines leaves them out, each with the addon:<addon>@<version> that first left
+	// it out; their definitions are marked deprecated.
+	Deprecated map[string]string
+	// SkipAuxiliary leaves out the crate's auxiliary objects, its own and its
+	// lines', so only the definitions install.
+	SkipAuxiliary bool
 }
 
 // CrateResult is the rendered output: the crate's owned Application as a

@@ -295,10 +295,9 @@ func (p *Parser) parseWorkflowStepsForLegacyRevision(ctx context.Context, af *Ap
 		if _, found := af.RelatedWorkflowStepDefinitions[workflowStep.Type]; found {
 			continue
 		}
-		def := &v1beta1.WorkflowStepDefinition{}
-
-		if err := util.GetCapabilityDefinition(ctx, p.client, def, workflowStep.Type, af.app.Annotations); err != nil {
-			return errors.Wrapf(err, "failed to get workflow step definition %s", workflowStep.Type)
+		def, err := p.getWorkflowStepDefinition(ctx, workflowStep.Type, af.app.Annotations)
+		if err != nil {
+			return err
 		}
 		af.RelatedWorkflowStepDefinitions[workflowStep.Type] = def
 	}
@@ -376,7 +375,7 @@ func (p *Parser) parsePoliciesFromRevision(ctx context.Context, af *Appfile) (er
 	}
 	for _, policy := range af.Policies {
 		if af.AppRevision != nil && af.AppRevision.Spec.PolicyDefinitions != nil {
-			if policyDef, ok := af.AppRevision.Spec.PolicyDefinitions[policy.Type]; ok {
+			if policyDef, ok := revisionPolicyDefinition(af.AppRevision, policy.Type); ok {
 				// Skip non-default policies - processed elsewhere
 				if policyDef.Spec.Scope != v1beta1.DefaultScope {
 					continue
@@ -442,7 +441,7 @@ func (p *Parser) parsePolicies(ctx context.Context, af *Appfile) (err error) {
 		case v1alpha1.DebugPolicyType:
 			af.Debug = true
 		case v1alpha1.OverridePolicyType:
-			compDefs, traitDefs, err := policypkg.ParseOverridePolicyRelatedDefinitions(ctx, p.client, af.app, policy)
+			compDefs, traitDefs, err := policypkg.ParseOverridePolicyRelatedDefinitions(ctx, p.client, GetTypeDefinition, policy, af.app.Annotations)
 			if err != nil {
 				return err
 			}
@@ -470,7 +469,7 @@ func (p *Parser) parsePolicies(ctx context.Context, af *Appfile) (err error) {
 func (p *Parser) isApplicationScopedPolicy(ctx context.Context, policyType string, annotations map[string]string) bool {
 	policyDef := &v1beta1.PolicyDefinition{}
 
-	err := util.GetCapabilityDefinition(ctx, p.client, policyDef, policyType, annotations)
+	err := GetTypeDefinition(ctx, p.client, policyDef, policyType, types.TypePolicy, annotations)
 	if err != nil {
 		// If not found or error, assume DefaultScope (safe default - include the policy)
 		return false
@@ -536,7 +535,7 @@ func (p *Parser) parseSources(ctx context.Context, af *Appfile) error {
 			continue
 		}
 		def := &v1beta1.SourceDefinition{}
-		if err := util.GetCapabilityDefinition(ctx, p.client, def, source.Type, af.app.Annotations); err != nil {
+		if err := GetTypeDefinition(ctx, p.client, def, source.Type, types.TypeSource, af.app.Annotations); err != nil {
 			return errors.Wrapf(err, "failed to get source definition %s", source.Type)
 		}
 		sd := def.DeepCopy()
@@ -586,12 +585,22 @@ func (p *Parser) fetchAndSetWorkflowStepDefinition(ctx context.Context, af *Appf
 	if _, found := af.RelatedWorkflowStepDefinitions[workflowStepType]; found {
 		return nil
 	}
-	def := &v1beta1.WorkflowStepDefinition{}
-	if err := util.GetCapabilityDefinition(ctx, p.client, def, workflowStepType, af.AppAnnotations); err != nil {
-		return errors.Wrapf(err, "failed to get workflow step definition %s", workflowStepType)
+	def, err := p.getWorkflowStepDefinition(ctx, workflowStepType, af.AppAnnotations)
+	if err != nil {
+		return err
 	}
 	af.RelatedWorkflowStepDefinitions[workflowStepType] = def
 	return nil
+}
+
+// getWorkflowStepDefinition reads the step definition a step type names,
+// resolving a crate reference as LoadTemplate does for other definitions.
+func (p *Parser) getWorkflowStepDefinition(ctx context.Context, stepType string, annotations map[string]string) (*v1beta1.WorkflowStepDefinition, error) {
+	def := &v1beta1.WorkflowStepDefinition{}
+	if err := GetTypeDefinition(ctx, p.client, def, stepType, types.TypeWorkflowStep, annotations); err != nil {
+		return nil, errors.Wrapf(err, "failed to get workflow step definition %s", stepType)
+	}
+	return def, nil
 }
 
 func (p *Parser) makeComponent(ctx context.Context, name, typ string, capType types.CapType, props *runtime.RawExtension, annotations map[string]string) (*Component, error) {
@@ -856,15 +865,16 @@ func (p *Parser) convertTemplate2Trait(name string, properties map[string]interf
 }
 
 // traitTypeLabel returns the trait.oam.dev/type value for a trait's outputs.
-// A crate trait is labelled with its installed name whichever form it was
-// referenced by, so that the label is valid and matches the key the revision
-// stores the definition under. Every other trait keeps its name, so legacy and
+// A crate trait, and a trait resolved to the definition replacing its type,
+// is labelled with its installed name whichever form it was referenced by, so
+// that the label is valid and matches the key the revision stores the
+// definition under. Every other trait keeps its name, so legacy and
 // revisioned traits ("scaler", "scaler-v1") are labelled as before.
 func traitTypeLabel(traitName string, templ *Template) string {
 	if templ == nil || templ.TraitDefinition == nil || templ.TraitDefinition.Name == "" {
 		return traitName
 	}
-	if templ.TraitDefinition.Labels[types.LabelDefinitionCrate] == "" {
+	if templ.TraitDefinition.Labels[types.LabelDefinitionCrate] == "" && templ.ReplacedBy == "" {
 		return traitName
 	}
 	return templ.TraitDefinition.Name

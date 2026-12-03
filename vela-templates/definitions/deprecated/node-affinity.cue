@@ -2,8 +2,9 @@
 	type: "trait"
 	annotations: {}
 	labels: {
-		"ui-hidden":  "true"
-		"deprecated": "true"
+		"ui-hidden":                                  "true"
+		"definition.oam.dev/deprecated":              "true"
+		"definition.oam.dev/permit-deprecated-usage": "true"
 	}
 	description: "affinity specify node affinity and toleration on K8s pod for your workload which follows the pod spec in path 'spec.template'."
 	attributes: {

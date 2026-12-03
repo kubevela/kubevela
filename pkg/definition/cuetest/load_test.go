@@ -336,3 +336,18 @@ func TestAttachedTraitErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadSkipsDefinitionFields(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "d.cue", "d: type: \"component\"\ntemplate: {output: {kind: \"X\"}, parameter: {}}")
+	write(t, dir, "a_test.cue", `import "vela/test"
+#Crate: {kind: "X"}
+_#Hidden: {kind: "X"}
+x: test.#ComponentRender & {definition: "d", expect: output: #Crate}
+`)
+	suites, err := Load(filepath.Join(dir, "a_test.cue"))
+	require.NoError(t, err)
+	require.Len(t, suites[0].Cases, 1, "definitions are not cases")
+	require.Equal(t, "x", suites[0].Cases[0].Name)
+	require.Empty(t, suites[0].Cases[0].Run())
+}

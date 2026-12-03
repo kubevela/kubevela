@@ -26,6 +26,7 @@ import (
 	"github.com/kubevela/pkg/util/singleton"
 
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/pkg/workflow/providers"
 	"github.com/oam-dev/kubevela/references/docgen"
@@ -73,7 +74,7 @@ func WorkflowDef(ctx context.Context, c common.Args, opt Options) {
 				return false
 			}
 
-			if capability.Labels != nil && capability.Labels[types.LabelDefinitionDeprecated] == "true" {
+			if capability.Labels != nil && oam.LifecycleOf(capability.Labels, nil).Deprecated {
 				return false
 			}
 			// only print capability which contained in cue def

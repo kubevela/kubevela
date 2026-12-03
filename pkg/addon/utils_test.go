@@ -17,6 +17,7 @@ limitations under the License.
 package addon
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,11 +27,14 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chartutil"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
@@ -70,6 +74,9 @@ var _ = Describe("Test definition check", func() {
 		w := v1beta1.WorkflowStepDefinition{TypeMeta: metav1.TypeMeta{APIVersion: "core.oam.dev/v1beta1", Kind: "WorkflowStepDefinition"}}
 		w.SetName("my-wfstep")
 
+		src := v1beta1.SourceDefinition{TypeMeta: metav1.TypeMeta{APIVersion: "core.oam.dev/v1beta1", Kind: "SourceDefinition"}}
+		src.SetName("my-source")
+
 		var defs []*unstructured.Unstructured
 		cDef, err := util.Object2Unstructured(c)
 		Expect(err).Should(BeNil())
@@ -80,16 +87,20 @@ var _ = Describe("Test definition check", func() {
 		wDef, err := util.Object2Unstructured(w)
 		Expect(err).Should(BeNil())
 		defs = append(defs, wDef)
+		sDef, err := util.Object2Unstructured(src)
+		Expect(err).Should(BeNil())
+		defs = append(defs, sDef)
 
 		addonApp := v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "addon-app", Namespace: velatypes.DefaultKubeVelaNS}}
 		err = passDefInAppAnnotation(defs, &addonApp)
 		Expect(err).Should(BeNil())
 
 		anno := addonApp.GetAnnotations()
-		Expect(len(anno)).Should(BeEquivalentTo(3))
+		Expect(len(anno)).Should(BeEquivalentTo(4))
 		Expect(anno[compDefAnnotation]).Should(BeEquivalentTo("my-comp"))
 		Expect(anno[traitDefAnnotation]).Should(BeEquivalentTo("my-trait"))
 		Expect(anno[workflowStepDefAnnotation]).Should(BeEquivalentTo("my-wfstep"))
+		Expect(anno[sourceDefAnnotation]).Should(BeEquivalentTo("my-source"))
 	})
 
 	It("Test checkAddonHasBeenUsed func", func() {
@@ -113,9 +124,14 @@ var _ = Describe("Test definition check", func() {
 		Expect(yaml.Unmarshal([]byte(testApp4Yaml), &app4)).Should(BeNil())
 		Expect(k8sClient.Create(ctx, &app4)).Should(BeNil())
 
+		app5 := v1beta1.Application{}
+		Expect(yaml.Unmarshal([]byte(testApp5Yaml), &app5)).Should(BeNil())
+		Expect(k8sClient.Create(ctx, &app5)).Should(BeNil())
+
 		usedApps, err := checkAddonHasBeenUsed(ctx, k8sClient, "my-addon", addonApp, cfg)
 		Expect(err).Should(BeNil())
-		Expect(len(usedApps)).Should(BeEquivalentTo(4))
+		Expect(len(usedApps)).Should(BeEquivalentTo(5))
+		Expect(usedApps).Should(ContainElement(HaveField("Name", "app-5")))
 	})
 
 	It("Test checkConflictDefs", func() {
@@ -204,7 +220,95 @@ func TestMerge2Map(t *testing.T) {
 	merge2DefMap(compDefAnnotation, "my-comp1,my-comp2", res)
 	merge2DefMap(traitDefAnnotation, "my-trait1,my-trait2", res)
 	merge2DefMap(workflowStepDefAnnotation, "my-wfStep1,my-wfStep2", res)
-	assert.Equal(t, 6, len(res))
+	merge2DefMap(policyDefAnnotation, "my-policy1", res)
+	merge2DefMap(sourceDefAnnotation, "my-source1,my-source2", res)
+	assert.Equal(t, 9, len(res))
+	assert.True(t, res["addon-source-my-source1"])
+	assert.True(t, res["addon-source-my-source2"])
+}
+
+// An Application binding a source the addon installed keeps the addon in use.
+func TestCheckAddonHasBeenUsedBySource(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1beta1.AddToScheme(scheme))
+	user := &v1beta1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "reader", Namespace: "default"},
+		Spec:       v1beta1.ApplicationSpec{Sources: []v1beta1.ApplicationSource{{Name: "cfg", Type: "my-source"}}},
+	}
+	other := &v1beta1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "default"},
+		Spec:       v1beta1.ApplicationSpec{Sources: []v1beta1.ApplicationSource{{Name: "cfg", Type: "elsewhere"}}},
+	}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(user, other).Build()
+	addonApp := v1beta1.Application{ObjectMeta: metav1.ObjectMeta{
+		Name: "addon-my-addon", Namespace: velatypes.DefaultKubeVelaNS,
+		Annotations: map[string]string{sourceDefAnnotation: "my-source"},
+	}}
+	used, err := checkAddonHasBeenUsed(context.Background(), cli, "my-addon", addonApp, nil)
+	require.NoError(t, err)
+	require.Len(t, used, 1)
+	assert.Equal(t, "reader", used[0].Name)
+}
+
+func TestPassDefInAppAnnotationRecordsEveryKind(t *testing.T) {
+	kinds := map[string]string{
+		v1beta1.ComponentDefinitionKind:    compDefAnnotation,
+		v1beta1.TraitDefinitionKind:        traitDefAnnotation,
+		v1beta1.WorkflowStepDefinitionKind: workflowStepDefAnnotation,
+		v1beta1.PolicyDefinitionKind:       policyDefAnnotation,
+		v1beta1.SourceDefinitionKind:       sourceDefAnnotation,
+	}
+	var defs []*unstructured.Unstructured
+	for kind := range kinds {
+		for _, name := range []string{"a", "b"} {
+			u := &unstructured.Unstructured{}
+			u.SetAPIVersion(v1beta1.SchemeGroupVersion.String())
+			u.SetKind(kind)
+			u.SetName(kind + "-" + name)
+			defs = append(defs, u)
+		}
+	}
+	app := &v1beta1.Application{}
+	assert.NoError(t, passDefInAppAnnotation(defs, app))
+	for kind, annotation := range kinds {
+		assert.Equal(t, kind+"-a,"+kind+"-b", app.GetAnnotations()[annotation], kind)
+	}
+}
+
+func TestPassDefInAppAnnotationRefusesUnknownKind(t *testing.T) {
+	u := &unstructured.Unstructured{}
+	u.SetAPIVersion(v1beta1.SchemeGroupVersion.String())
+	u.SetKind(v1beta1.WorkloadDefinitionKind)
+	u.SetName("my-workload")
+	err := passDefInAppAnnotation([]*unstructured.Unstructured{u}, &v1beta1.Application{})
+	assert.ErrorContains(t, err, "cannot handle definition types WorkloadDefinition, name my-workload")
+}
+
+func TestAddonDefsFromObjects(t *testing.T) {
+	var objs []*unstructured.Unstructured
+	for kind, name := range map[string]string{
+		v1beta1.ComponentDefinitionKind:    "my-comp",
+		v1beta1.TraitDefinitionKind:        "my-trait",
+		v1beta1.WorkflowStepDefinitionKind: "my-step",
+		v1beta1.PolicyDefinitionKind:       "my-policy",
+		v1beta1.SourceDefinitionKind:       "my-source",
+		v1beta1.WorkloadDefinitionKind:     "my-workload",
+	} {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion(v1beta1.SchemeGroupVersion.String())
+		u.SetKind(kind)
+		u.SetName(name)
+		objs = append(objs, u)
+	}
+	defs := map[string]bool{}
+	addonDefsFromObjects(objs, defs)
+	assert.Equal(t, map[string]bool{
+		"addon-comp-my-comp":     true,
+		"addon-trait-my-trait":   true,
+		"addon-wfStep-my-step":   true,
+		"addon-policy-my-policy": true,
+		"addon-source-my-source": true,
+	}, defs)
 }
 
 func TestUsingAddonInfo(t *testing.T) {
@@ -604,6 +708,7 @@ metadata:
     addon.oam.dev/traitDefinitions: "my-trait"
     addon.oam.dev/workflowStepDefinitions: "my-wfstep"
     addon.oam.dev/policyDefinitions: "my-policy"
+    addon.oam.dev/sourceDefinitions: "my-source"
   name: addon-myaddon
   namespace: vela-system
 spec:
@@ -666,6 +771,21 @@ spec:
   policies:
     - type: my-policy
       name: topology
+`
+	testApp5Yaml = `
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: app-5
+  namespace: test-ns
+spec:
+  components:
+    - name: podinfo
+      type: webservice
+
+  sources:
+    - name: settings
+      type: my-source
 `
 
 	registryCmYaml = `

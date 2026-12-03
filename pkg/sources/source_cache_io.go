@@ -17,8 +17,10 @@ limitations under the License.
 package sources
 
 import (
+	"strings"
 	"time"
 
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 
 	"k8s.io/klog/v2"
@@ -37,17 +39,25 @@ func (r *sourceResolver) writeSourceCache(cacheKey, sourceType string, data map[
 		return nil
 	}
 	namespace, _ := r.ctxValues[velaprocess.ContextNamespace].(string)
+	defName := sourceDefinitionName(sourceType)
 	meta := velaprocess.SourceCacheWriteMeta{
 		TTL:                ttl,
-		SourceDefName:      sourceType,
+		SourceDefName:      defName,
 		SourceDefNamespace: namespace,
-		TemplateName:       sourceCacheTemplateName(sourceType, r.sourceSchemas[sourceType]),
+		TemplateName:       sourceCacheTemplateName(defName, r.sourceSchemas[sourceType]),
 		KeyInputs:          keyInputs,
 		Context:            identity.Context,
 		Properties:         identity.Properties,
 		TemplateHash:       identity.Template,
 	}
 	return r.cacheStore.Write(r.goCtx, cacheKey, sourceType, data, meta)
+}
+
+// sourceDefinitionName is the object name of the SourceDefinition a binding's
+// type names, without a pinned revision and with a crate reference resolved.
+func sourceDefinitionName(sourceType string) string {
+	base, _, _ := strings.Cut(sourceType, "@")
+	return naming.DefinitionNameOf(base)
 }
 
 // touchSourceCache advances the last-accessed marker for a stale entry that is

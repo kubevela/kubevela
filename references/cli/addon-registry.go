@@ -19,6 +19,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/url"
 
 	"github.com/gosuri/uitable"
@@ -26,6 +27,7 @@ import (
 	"github.com/spf13/cobra"
 
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
+	"github.com/oam-dev/kubevela/pkg/utils"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	cmdutil "github.com/oam-dev/kubevela/pkg/utils/util"
 )
@@ -152,10 +154,10 @@ func NewListAddonRegistryCommand(c common.Args, _ cmdutil.IOStreams) *cobra.Comm
 	return &cobra.Command{
 		Use:     "list",
 		Short:   "List addon registries.",
-		Long:    "List addon registries.",
+		Long:    "List addon registries, then crate registries. Addons install from crate registries of the kinds addons read: OCI (oci://), Helm, OSS, Gitee and GitLab.",
 		Example: "vela addon registry list",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return listAddonRegistry(context.Background(), c)
+			return listAddonRegistry(context.Background(), c, cmd.OutOrStdout())
 		},
 	}
 }
@@ -207,57 +209,59 @@ func NewDeleteAddonRegistryCommand(c common.Args, _ cmdutil.IOStreams) *cobra.Co
 	}
 }
 
-func listAddonRegistry(ctx context.Context, c common.Args) error {
+func listAddonRegistry(ctx context.Context, c common.Args, out io.Writer) error {
 	client, err := c.GetClient()
 	if err != nil {
 		return err
 	}
-	ds := pkgaddon.NewRegistryDataStore(client)
-	registries, err := ds.ListRegistries(ctx)
+	registries, err := pkgaddon.ListEveryRegistry(ctx, client, pkgaddon.AddonRegistries)
 	if err != nil {
 		return err
 	}
 	table := uitable.New()
-	table.AddRow("Name", "Type", "URL")
+	table.AddRow("Name", "Type", "URL", "Added As")
 	for _, registry := range registries {
-		var repoType, repoURL string
-		switch {
-		case registry.OSS != nil:
-			repoType = "OSS"
-			u, err := url.Parse(registry.OSS.Endpoint)
-			if err != nil {
-				continue
-			}
-			if registry.OSS.Bucket == "" {
-				repoURL = u.String()
-			} else {
-				if u.Scheme == "" {
-					u.Scheme = "https"
-				}
-				repoURL = fmt.Sprintf("%s://%s.%s", u.Scheme, registry.OSS.Bucket, u.Host)
-			}
-
-		case registry.Git != nil:
-			repoType = "git"
-			repoURL = fmt.Sprintf("%s/tree/master/%s", registry.Git.URL, registry.Git.Path)
-		case registry.Gitee != nil:
-			repoType = "gitee"
-			repoURL = fmt.Sprintf("%s/tree/master/%s", registry.Gitee.URL, registry.Gitee.Path)
-		case registry.Helm != nil:
-			repoType = "helm"
-			if pkgaddon.IsOCIURL(registry.Helm.URL) {
-				repoType = "oci"
-			}
-			repoURL = registry.Helm.URL
-		case registry.Gitlab != nil:
-			repoType = "gitlab"
-			repoURL = registry.Gitlab.URL
+		repoType, repoURL, ok := addonRegistryTypeAndURL(registry)
+		if !ok {
+			continue
 		}
-
-		table.AddRow(registry.Name, repoType, repoURL)
+		table.AddRow(registry.Name, repoType, utils.RedactURLUserinfo(repoURL), registry.AddedAs())
 	}
-	fmt.Println(table.String())
+	fmt.Fprintln(out, table.String())
 	return nil
+}
+
+// addonRegistryTypeAndURL is how the list shows a registry's kind and URL;
+// false skips an OSS endpoint that does not parse.
+func addonRegistryTypeAndURL(registry pkgaddon.Registry) (string, string, bool) {
+	switch {
+	case registry.OSS != nil:
+		u, err := url.Parse(registry.OSS.Endpoint)
+		if err != nil {
+			return "", "", false
+		}
+		if registry.OSS.Bucket == "" {
+			return "OSS", u.String(), true
+		}
+		if u.Scheme == "" {
+			u.Scheme = "https"
+		}
+		return "OSS", fmt.Sprintf("%s://%s.%s", u.Scheme, registry.OSS.Bucket, u.Host), true
+	case registry.Git != nil && registry.AddedAs() == pkgaddon.CrateRegistries:
+		return "git", registry.Git.URL, true
+	case registry.Git != nil:
+		return "git", fmt.Sprintf("%s/tree/master/%s", registry.Git.URL, registry.Git.Path), true
+	case registry.Gitee != nil:
+		return "gitee", fmt.Sprintf("%s/tree/master/%s", registry.Gitee.URL, registry.Gitee.Path), true
+	case registry.Helm != nil:
+		if registry.OCIChartSource() != nil {
+			return "oci", registry.Helm.URL, true
+		}
+		return "helm", registry.Helm.URL, true
+	case registry.Gitlab != nil:
+		return "gitlab", registry.Gitlab.URL, true
+	}
+	return "", "", true
 }
 
 func getAddonRegistry(ctx context.Context, c common.Args, name string) error {
@@ -274,23 +278,23 @@ func getAddonRegistry(ctx context.Context, c common.Args, name string) error {
 	switch {
 	case registry.OSS != nil:
 		table.AddRow("NAME", "Type", "ENDPOINT", "BUCKET", "PATH")
-		table.AddRow(registry.Name, "OSS", registry.OSS.Endpoint, registry.OSS.Bucket, registry.OSS.Path)
+		table.AddRow(registry.Name, "OSS", utils.RedactURLUserinfo(registry.OSS.Endpoint), registry.OSS.Bucket, registry.OSS.Path)
 	case registry.Helm != nil:
 		registryType := "Helm"
 		if pkgaddon.IsOCIURL(registry.Helm.URL) {
 			registryType = "OCI"
 		}
 		table.AddRow("NAME", "Type", "ENDPOINT")
-		table.AddRow(registry.Name, registryType, registry.Helm.URL)
+		table.AddRow(registry.Name, registryType, utils.RedactURLUserinfo(registry.Helm.URL))
 	case registry.Gitee != nil:
 		table.AddRow("NAME", "Type", "ENDPOINT", "PATH")
-		table.AddRow(registry.Name, "Gitee", registry.Gitee.URL, registry.Gitee.Path)
+		table.AddRow(registry.Name, "Gitee", utils.RedactURLUserinfo(registry.Gitee.URL), registry.Gitee.Path)
 	case registry.Gitlab != nil:
 		table.AddRow("NAME", "Type", "ENDPOINT", "REPOSITORY", "PATH")
-		table.AddRow(registry.Name, "Gitlab", registry.Gitlab.URL, registry.Gitlab.Repo, registry.Gitlab.Path)
+		table.AddRow(registry.Name, "Gitlab", utils.RedactURLUserinfo(registry.Gitlab.URL), registry.Gitlab.Repo, registry.Gitlab.Path)
 	case registry.Git != nil:
 		table.AddRow("NAME", "Type", "ENDPOINT", "PATH")
-		table.AddRow(registry.Name, "Git", registry.Git.URL, registry.Git.Path)
+		table.AddRow(registry.Name, "Git", utils.RedactURLUserinfo(registry.Git.URL), registry.Git.Path)
 	default:
 		table.AddRow("Name")
 		table.AddRow(registry.Name)

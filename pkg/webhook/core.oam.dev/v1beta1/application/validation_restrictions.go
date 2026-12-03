@@ -632,6 +632,8 @@ func capTypeOf(def client.Object) types.CapType {
 		return types.TypePolicy
 	case *v1beta1.WorkflowStepDefinition:
 		return types.TypeWorkflowStep
+	case *v1beta1.SourceDefinition:
+		return types.TypeSource
 	default:
 		return types.TypeComponentDefinition
 	}

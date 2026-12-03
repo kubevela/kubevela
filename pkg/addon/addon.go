@@ -35,7 +35,6 @@ import (
 	"github.com/imdario/mergo"
 	"github.com/pkg/errors"
 	"go.uber.org/multierr"
-	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
@@ -176,7 +175,7 @@ var Patterns = []Pattern{
 	// config-templates pattern
 	{IsDir: true, Value: ConfigTemplateDirName},
 	// single file reader pattern
-	{Value: ReadmeFileName}, {Value: MetadataFileName}, {Value: TemplateFileName},
+	{Value: ReadmeFileName}, {Value: MetadataFileName}, {Value: MetadataCUEFileName}, {Value: TemplateFileName},
 	// parameter in resource directory
 	{Value: ParameterFileName},
 	// external crate imports -- exact-path, so it must be checked before the
@@ -293,6 +292,10 @@ func GetUIDataFromReader(r AsyncReader, meta *SourceMeta, opt ListOptions) (*UID
 				return nil, fmt.Errorf("fail to read addon %s file %s: %w", meta.Name, r.RelativePath(it), err)
 			}
 		}
+	}
+
+	if err := readConditions(addon, r, ptItems); err != nil {
+		return nil, err
 	}
 
 	if opt.GetParameter && (len(addon.Parameters) != 0 || len(addon.GlobalParameters) != 0) {
@@ -501,6 +504,9 @@ func readMetadata(a *UIData, reader AsyncReader, readPath string) error {
 	err = yaml.Unmarshal([]byte(b), &a.Meta)
 	if err != nil {
 		return err
+	}
+	if a.Meta.Conditions != nil {
+		return fmt.Errorf("conditions belong in %s, not %s", MetadataCUEFileName, MetadataFileName)
 	}
 	return nil
 }
@@ -763,8 +769,13 @@ func renderCUEView(ctx context.Context, elem ElementFile) (*unstructured.Unstruc
 	return util.Object2Unstructured(*cm)
 }
 
-// RenderArgsSecret render addon enable argument to secret to remember when restart or upgrade
+// RenderArgsSecret renders the Secret that remembers an addon's arguments
+// for a restart or upgrade, and the parameters its most recent parameter
+// change came from.
 func RenderArgsSecret(addon *InstallPackage, args map[string]interface{}) *unstructured.Unstructured {
+	if args == nil {
+		args = map[string]interface{}{}
+	}
 	argsByte, err := json.Marshal(args)
 	if err != nil {
 		return nil
@@ -779,6 +790,13 @@ func RenderArgsSecret(addon *InstallPackage, args map[string]interface{}) *unstr
 			AddonParameterDataKey: argsByte,
 		},
 		Type: v1.SecretTypeOpaque,
+	}
+	if addon.PreviousParameters != nil {
+		previous, err := json.Marshal(addon.PreviousParameters)
+		if err != nil {
+			return nil
+		}
+		sec.Data[AddonPreviousParameterDataKey] = previous
 	}
 	u, err := util.Object2Unstructured(sec)
 	if err != nil {
@@ -820,27 +838,42 @@ func FetchArgsFromSecret(sec *v1.Secret) (map[string]interface{}, error) {
 
 // Installer helps addon enable, dependency-check, dispatch resources
 type Installer struct {
-	ctx                 context.Context
-	config              *rest.Config
-	addon               *InstallPackage
-	cli                 client.Client
-	apply               apply.Applicator
-	r                   *Registry
-	registryMeta        map[string]SourceMeta
-	args                map[string]interface{}
-	cache               *Cache
-	dc                  *discovery.DiscoveryClient
+	ctx    context.Context
+	config *rest.Config
+	addon  *InstallPackage
+	cli    client.Client
+	apply  apply.Applicator
+	// upgrade is what the last dispatch did to definitions the plan leaves
+	// out, for the caller to report.
+	upgrade      *UpgradePlan
+	r            *Registry
+	registryMeta map[string]SourceMeta
+	args         map[string]interface{}
+	cache        *Cache
+	dc           *discovery.DiscoveryClient
+	// hubReader is a seam for tests; nil reads the hub from the CLI.
+	hubReader HubReader
+	// crateFetcher is a seam for tests; nil fetches through the registries
+	// cli reads.
+	crateFetcher        CrateFetcher
 	skipVersionValidate bool
-	overrideDefs        bool
+	// skipSystemVersion skips only metadata.yaml's system requirements.
+	skipSystemVersion bool
+	overrideDefs      bool
 
 	dryRun     bool
 	dryRunBuff *bytes.Buffer
+	// leftBehind words each enabled dependency this enable no longer needs.
+	leftBehind []string
 
 	installerRuntime map[string]interface{}
 	scheduling       SchedulingProperties
 	schedulingErr    error
 
 	registries []Registry
+
+	// acknowledged are the breaking upgrade boundaries the user accepts.
+	acknowledged []string
 }
 
 // NewAddonInstaller will create an installer for addon
@@ -891,11 +924,47 @@ func (h *Installer) enableAddon(ctx context.Context, addon *InstallPackage) (str
 	if h.schedulingErr != nil {
 		return "", errors.Wrap(h.schedulingErr, "invalid addon scheduling args")
 	}
-	if !h.skipVersionValidate {
-		err = checkAddonVersionMeetRequired(h.ctx, addon.SystemRequirements, h.cli, h.dc)
+	addon, err = PlanFor(ctx, addon, h.args)
+	if err != nil {
+		return "", err
+	}
+	var upgradeNote string
+	if h.cli != nil {
+		if _, err = CheckImportedCrateParameters(ctx, addon, h.fetchCrate()); err != nil {
+			return "", err
+		}
+		compared, note, err := CheckUpgrade(ctx, h.cli, addon, h.args, UpgradeInputs{Acknowledged: h.acknowledged, AddonVersions: func() []string { return h.addonVersions(addon.Name) }})
 		if err != nil {
-			version := h.getAddonVersionMeetSystemRequirement(addon.Name)
-			return "", VersionUnMatchError{addonName: addon.Name, err: err, userSelectedAddonVersion: addon.Version, availableVersion: version}
+			return "", err
+		}
+		addon.Plan.UpgradeVersion = compared
+		if note != "" {
+			upgradeNote = "Note: " + note + "\n"
+		}
+		if addon.PreviousVersion, err = PreviousAddonVersion(ctx, h.cli, addon.Name, addon.Version); err != nil {
+			return "", err
+		}
+		if addon.Hub, err = NewHubContext(h.hub(ctx)); err != nil {
+			upgradeNote += fmt.Sprintf("Warning: rendering addon %s without the cluster's versions and feature gates: %v\n", addon.Name, err)
+		}
+		if err = ReadPreviousParameters(ctx, h.cli, addon, h.args); err != nil {
+			return "", err
+		}
+		if h.leftBehind, err = DependenciesLeftBehind(ctx, h.cli, addon); err != nil {
+			return "", err
+		}
+		for _, l := range h.leftBehind {
+			upgradeNote += "Note: " + l + "\n"
+		}
+	}
+	plan := addon.Plan
+	h.addon = addon
+	if err = h.checkRequirements(addon, plan); err != nil {
+		return "", err
+	}
+	if h.dryRun {
+		if err = h.writePlan(ctx, addon); err != nil {
+			return "", err
 		}
 	}
 
@@ -914,9 +983,33 @@ func (h *Installer) enableAddon(ctx context.Context, addon *InstallPackage) (str
 	if err != nil {
 		klog.Warningf("fail to render notes for addon %s: %v\n", addon.Name, err)
 		// notes don't affect the installation, so just print warn logs instead of abort with errors
-		return "", nil
+		return upgradeNote, nil
 	}
-	return additionalInfo, nil
+	return upgradeNote + additionalInfo, nil
+}
+
+// checkRequirements checks the addon's system requirements, unless skipped,
+// then the requirements metadata.cue makes, which only skipVersionValidate
+// skips.
+func (h *Installer) checkRequirements(addon *InstallPackage, plan *Plan) error {
+	if h.skipVersionValidate {
+		return nil
+	}
+	if !h.skipSystemVersion {
+		if err := checkAddonVersionMeetRequired(h.ctx, addon.SystemRequirements, h.cli, h.dc); err != nil {
+			version := h.getAddonVersionMeetSystemRequirement(addon.Name)
+			return VersionUnMatchError{addonName: addon.Name, err: err, userSelectedAddonVersion: addon.Version, availableVersion: version}
+		}
+	}
+	return h.checkConditionalRequirements(addon, plan)
+}
+
+// fetchCrate is the injected crate fetcher (tests) or the registries'.
+func (h *Installer) fetchCrate() CrateFetcher {
+	if h.crateFetcher != nil {
+		return h.crateFetcher
+	}
+	return RegistryCrateFetcher(h.cli)
 }
 
 func (h *Installer) loadInstallPackage(name, version string) (*InstallPackage, error) {
@@ -1017,51 +1110,38 @@ func (h *Installer) installDependency(ctx context.Context, addon *InstallPackage
 
 		depHandler.args = depArgs
 
-		var depAddon *InstallPackage
 		depVersion, err := calculateDependencyVersionToInstall(*dep, installedAddons, availableAddons)
 		if err != nil {
 			return err
 		}
 		// try to install the dependent addon from the same registry with the current addon
-		depAddon, err = h.loadInstallPackage(dep.Name, depVersion)
-		if err == nil {
-			additionalInfo, err := depHandler.enableAddon(ctx, depAddon)
-			if err != nil {
-				return errors.Wrap(err, "fail to dispatch dependent addon resource")
+		depAddon, err := h.loadInstallPackage(dep.Name, depVersion)
+		if isSkippableRegistryError(err) {
+			for _, registry := range h.registries {
+				// try to install dependent addon from other registries
+				depHandler.r = &Registry{
+					Name: registry.Name, Helm: registry.Helm, OSS: registry.OSS, Git: registry.Git, Gitee: registry.Gitee, Gitlab: registry.Gitlab,
+				}
+				depHandler.registryMeta = nil
+				depAddon, err = depHandler.loadInstallPackage(dep.Name, depVersion)
+				if err == nil || !isSkippableRegistryError(err) {
+					break
+				}
 			}
-			if len(additionalInfo) > 0 {
-				klog.Infof("addon %s installed with additional info: %s\n", addon.Name, additionalInfo)
-			}
-			return nil
 		}
-		if !isSkippableRegistryError(err) {
-			return err
-		}
-		for _, registry := range h.registries {
-			// try to install dependent addon from other registries
-			depHandler.r = &Registry{
-				Name: registry.Name, Helm: registry.Helm, OSS: registry.OSS, Git: registry.Git, Gitee: registry.Gitee, Gitlab: registry.Gitlab,
-			}
-			depAddon, err = depHandler.loadInstallPackage(dep.Name, depVersion)
-			if err == nil {
-				break
-			}
+		if err != nil {
 			if isSkippableRegistryError(err) {
-				continue
+				return fmt.Errorf("dependency addon: %s with version: %s cannot be found from all registries", dep.Name, depVersion)
 			}
 			return err
 		}
-		if err == nil {
-			additionalInfo, err := depHandler.enableAddon(ctx, depAddon)
-			if err != nil {
-				return errors.Wrap(err, "fail to dispatch dependent addon resource")
-			}
-			if len(additionalInfo) > 0 {
-				klog.Infof("addon %s installed with additional info: %s\n", addon.Name, additionalInfo)
-			}
-			return nil
+		additionalInfo, err := depHandler.enableAddon(ctx, depAddon)
+		if err != nil {
+			return errors.Wrap(err, "fail to dispatch dependent addon resource")
 		}
-		return fmt.Errorf("dependency addon: %s with version: %s cannot be found from all registries", dep.Name, depVersion)
+		if len(additionalInfo) > 0 {
+			klog.Infof("addon %s installed with additional info: %s\n", addon.Name, additionalInfo)
+		}
 	}
 	if h.dryRun && len(dependencies) > 0 {
 		klog.Warningf("dry run addon won't install dependencies, please make sure your system has already installed these addons: %v", strings.Join(dependencies, ", "))
@@ -1428,24 +1508,32 @@ func hasNotCoveredClusters(clusterArgValue interface{}, addonClusters []string) 
 	return needInstallAddonDep, depClusters
 }
 
-// checkDependency checks if addon's dependency
-func (h *Installer) checkDependency(addon *InstallPackage) ([]string, error) {
-	var app v1beta1.Application
-	var needEnable []string
-	for _, dep := range addon.Dependencies {
-		err := h.cli.Get(h.ctx, client.ObjectKey{
-			Namespace: types.DefaultKubeVelaNS,
-			Name:      addonutil.Addon2AppName(dep.Name),
-		}, &app)
-		if err == nil {
-			continue
-		}
-		if !apierrors.IsNotFound(err) {
-			return nil, err
-		}
-		needEnable = append(needEnable, dep.Name)
+// writeRenderChange writes to the dry-run output, as YAML comments, what app
+// changes from the installed addon Application it replaces.
+func (h *Installer) writeRenderChange(app *v1beta1.Application) error {
+	installed := &v1beta1.Application{}
+	err := h.cli.Get(h.ctx, client.ObjectKey{Namespace: app.Namespace, Name: app.Name}, installed)
+	if apierrors.IsNotFound(err) {
+		return nil
 	}
-	return needEnable, nil
+	if err != nil {
+		return fmt.Errorf("read the installed addon application %s: %w", app.Name, err)
+	}
+	change, err := DescribeRenderChange(installed, app)
+	if err != nil || change == nil {
+		return err
+	}
+	header := fmt.Sprintf("# Compared with the installed addon %s %s:", h.addon.Name, installed.GetLabels()[oam.LabelAddonVersion])
+	lines := change.Lines()
+	if len(lines) == 0 {
+		h.dryRunBuff.WriteString(header + " the facts and the plan are unchanged\n")
+		return nil
+	}
+	h.dryRunBuff.WriteString(header + "\n")
+	for _, l := range lines {
+		h.dryRunBuff.WriteString("#   " + l + "\n")
+	}
+	return nil
 }
 
 // createOrUpdate will return true if updated
@@ -1462,6 +1550,16 @@ func (h *Installer) createOrUpdate(app *v1beta1.Application) (bool, error) {
 	}
 	existApp.Spec = app.Spec
 	existApp.Labels = app.Labels
+	// The installed version is the controller's record of the last workflow
+	// that succeeded; only the next success replaces it.
+	if v, ok := existApp.Annotations[oam.AnnotationAddonInstalledVersion]; ok {
+		if app.Annotations == nil {
+			app.Annotations = map[string]string{}
+		}
+		if _, set := app.Annotations[oam.AnnotationAddonInstalledVersion]; !set {
+			app.Annotations[oam.AnnotationAddonInstalledVersion] = v
+		}
+	}
 	existApp.Annotations = app.Annotations
 	err = h.cli.Update(h.ctx, &existApp)
 	if err != nil {
@@ -1485,6 +1583,12 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 		return err
 	}
 	app.Name = appName
+	if err := KeepCrateLinesInUse(h.ctx, h.cli, addon); err != nil {
+		return err
+	}
+	if app, err = h.withCrateComponents(ctx, app, addon); err != nil {
+		return err
+	}
 
 	app.SetLabels(util.MergeMapOverrideWithDst(app.GetLabels(), map[string]string{oam.LabelAddonRegistry: h.r.Name}))
 
@@ -1493,6 +1597,8 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 	if err != nil {
 		return errors.Wrap(err, "render addon definitions fail")
 	}
+	renderedDefs := defs
+	defs = ApplyingDefinitions(addon.Plan, defs)
 
 	if !h.overrideDefs {
 		existDefs, err := checkConflictDefs(h.ctx, h.cli, defs, app.Name)
@@ -1515,6 +1621,12 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 	if err != nil {
 		return errors.Wrap(err, "render addon definitions' schema fail")
 	}
+	schemas = ApplyingSchemas(addon.Plan, renderedDefs, schemas)
+	if addon.Plan != nil && addon.Conditions != nil {
+		if err := RecordPlan(app, addon.Plan); err != nil {
+			return err
+		}
+	}
 
 	// Step4: Render the velaQL views
 	views, err := RenderViews(ctx, addon)
@@ -1526,7 +1638,16 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 		return errors.Wrapf(err, "cannot pass definition to addon app's annotation")
 	}
 
+	if !h.dryRun {
+		if err := h.applyNewDefinitionsAhead(app, defs); err != nil {
+			return err
+		}
+	}
+
 	if h.dryRun {
+		if err := h.writeRenderChange(app); err != nil {
+			return err
+		}
 		result, err := yaml.Marshal(app)
 		if err != nil {
 			return errors.Wrapf(err, "dry-run marshal app into yaml %s", app.Name)
@@ -1536,10 +1657,20 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 	} else {
 		updated, err := h.createOrUpdate(app)
 		if err != nil {
+			if _, cleanErr := removeUnownedPending(h.ctx, h.cli, app.Name); cleanErr != nil {
+				return fmt.Errorf("%w; and removing the definitions applied ahead of it: %w", err, cleanErr)
+			}
 			return err
 		}
 		if updated {
 			h.installerRuntime["upgrade"] = true
+		}
+	}
+
+	var upgrade *UpgradePlan
+	if !h.dryRun {
+		if upgrade, err = PlanUpgrade(h.ctx, h.cli, app.Name, addon.Plan, renderedDefs); err != nil {
+			return err
 		}
 	}
 
@@ -1548,7 +1679,31 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 	auxiliaryOutputs = append(auxiliaryOutputs, schemas...)
 	auxiliaryOutputs = append(auxiliaryOutputs, views...)
 
-	for _, o := range auxiliaryOutputs {
+	if err := h.applyAuxiliaryOutputs(app, auxiliaryOutputs); err != nil {
+		return err
+	}
+
+	if h.dryRun {
+		fmt.Print(h.dryRunBuff.String())
+		return nil
+	}
+
+	if upgrade != nil {
+		if err := applyUpgrade(h.ctx, h.cli, oam.DeprecatedByAddon(addon.Name, addon.Version), upgrade); err != nil {
+			return err
+		}
+		h.upgrade = upgrade
+	}
+
+	return h.applyArgsSecret(addon, app)
+}
+
+// applyAuxiliaryOutputs applies what an addon renders beside its Application,
+// owned by it, or writes it to the dry-run output. Objects bound to a
+// component the Application does not have are left out, and definitions
+// applied ahead of the Application are only given their owner.
+func (h *Installer) applyAuxiliaryOutputs(app *v1beta1.Application, outputs []*unstructured.Unstructured) error {
+	for _, o := range outputs {
 		// bind-component means the content is related with the component
 		// if component not exists, the resources shouldn't be applied
 		if !checkBondComponentExist(*o, *app) {
@@ -1564,34 +1719,30 @@ func (h *Installer) dispatchAddonResource(ctx context.Context, addon *InstallPac
 			h.dryRunBuff.WriteString("\n")
 			continue
 		}
+		if appliedAhead(o) {
+			if err := ownDefinitionAppliedAhead(h.ctx, h.cli, o, app); err != nil {
+				return err
+			}
+			continue
+		}
 		addOwner(o, app)
-		err = h.apply.Apply(h.ctx, o, apply.DisableUpdateAnnotation())
-		if err != nil {
+		if err := h.apply.Apply(h.ctx, o, apply.DisableUpdateAnnotation()); err != nil {
 			return err
-		}
-	}
-
-	if h.dryRun {
-		fmt.Print(h.dryRunBuff.String())
-		return nil
-	}
-
-	InjectSchedulingIntoArgs(h.args, h.scheduling)
-	if len(h.args) > 0 {
-		sec := RenderArgsSecret(addon, h.args)
-		addOwner(sec, app)
-		err = h.apply.Apply(h.ctx, sec, apply.DisableUpdateAnnotation())
-		if err != nil {
-			return err
-		}
-	} else {
-		// delete addon args secret file
-		deleteErr := deleteArgsSecret(h.ctx, h.cli, addon.Name)
-		if deleteErr != nil {
-			return deleteErr
 		}
 	}
 	return nil
+}
+
+// applyArgsSecret records the parameters an addon was enabled with, or
+// deletes the record when there are none.
+func (h *Installer) applyArgsSecret(addon *InstallPackage, app *v1beta1.Application) error {
+	InjectSchedulingIntoArgs(h.args, h.scheduling)
+	if len(h.args) == 0 && addon.PreviousParameters == nil {
+		return deleteArgsSecret(h.ctx, h.cli, addon.Name)
+	}
+	sec := RenderArgsSecret(addon, h.args)
+	addOwner(sec, app)
+	return h.apply.Apply(h.ctx, sec, apply.DisableUpdateAnnotation())
 }
 
 func (h *Installer) renderNotes(addon *InstallPackage) (string, error) {
@@ -1675,6 +1826,27 @@ type versionRequirementAware interface {
 }
 
 // getAddonVersionMeetSystemRequirement return the addon's latest version which meet the system requirements
+// addonVersions are the addon's versions in the installer's registry, or
+// nil when it has none to list.
+func (h *Installer) addonVersions(addonName string) []string {
+	if h.r == nil || !IsVersionRegistry(*h.r) {
+		return nil
+	}
+	versionedRegistry, err := ToVersionedRegistry(*h.r)
+	if err != nil {
+		return nil
+	}
+	versions, err := versionedRegistry.GetAddonAvailableVersion(addonName)
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(versions))
+	for _, v := range versions {
+		out = append(out, v.Version)
+	}
+	return out
+}
+
 func (h *Installer) getAddonVersionMeetSystemRequirement(addonName string) string {
 	if h.r == nil || !IsVersionRegistry(*h.r) {
 		return ""
@@ -1748,6 +1920,9 @@ func FetchAddonRelatedApp(ctx context.Context, cli client.Client, addonName stri
 func checkAddonVersionMeetRequired(ctx context.Context, require *SystemRequirements, k8sClient client.Client, dc *discovery.DiscoveryClient) error {
 	if require == nil {
 		return nil
+	}
+	if err := checkFeatureGates(ctx, k8sClient, require.FeatureGates); err != nil {
+		return err
 	}
 
 	// if not semver version, bypass check cli/ux. eg: {branch name/git commit id/UNKNOWN}
@@ -1823,9 +1998,11 @@ func checkSemVer(actual string, require string) (bool, error) {
 	}
 	if strings.Contains(actual, "-") && !strings.Contains(require, "-") {
 		semVer := strings.TrimPrefix(actual[:strings.Index(actual, "-")], "v") // nolint
-		if strings.Contains(require, ">=") && require[strings.Index(require, "=")+1:] == semVer {
-			// for case: `actual` is 1.5.0-beta.1 require is >=`1.5.0`
-			return false, nil
+		if strings.Contains(require, ">=") && strings.TrimPrefix(strings.TrimSpace(require[strings.Index(require, "=")+1:]), "v") == semVer {
+			// for case: `actual` is 1.5.0-beta.1 require is >=`1.5.0`. 1.12.0's
+			// pre-releases from the first that reads metadata.cue meet it,
+			// since >=1.12.0 is the floor the addon lint asks for.
+			return semVer == "1.12.0" && !v.LessThan(firstMetadataCUEPrerelease), nil
 		}
 		v, err := semver.NewVersion(semVer)
 		if err != nil {
@@ -1871,15 +2048,9 @@ func fetchVelaCoreImageTag(ctx context.Context, k8sClient client.Client) (string
 	return tag, nil
 }
 
-// PackageAddon package vela addon directory into a helm chart compatible archive and return its absolute path
+// PackageAddon packages an addon directory into a Helm chart archive in the working directory and returns its path; the directory is left as it is.
 func PackageAddon(addonDictPath string) (string, error) {
-	// save the Chart.yaml file in order to be compatible with helm chart
-	err := MakeChartCompatible(addonDictPath, true)
-	if err != nil {
-		return "", err
-	}
-
-	ch, err := loader.LoadDir(addonDictPath)
+	ch, err := addonChart(addonDictPath, false)
 	if err != nil {
 		return "", err
 	}

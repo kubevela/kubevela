@@ -104,6 +104,19 @@ func SetUserInfoInAnnotation(obj *metav1.ObjectMeta, userInfo authv1.UserInfo) {
 	metav1.SetMetaDataAnnotation(obj, oam.AnnotationApplicationGroup, strings.Join(groups, groupSeparator))
 }
 
+// RecordedUser is the author obj records, as a SubjectAccessReview asks about them: its username
+// and groups. ok is true when AuthenticateApplication is on, the username is stamped
+// (authentication.withUser) and obj records one. The mutating webhook then stamps it from the
+// request for every writer but KubeVela's own, whose Applications keep the annotations it wrote.
+func RecordedUser(obj *metav1.ObjectMeta) (authv1.UserInfo, bool) {
+	if !utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) || !AuthenticationWithUser ||
+		obj.GetAnnotations()[oam.AnnotationApplicationUsername] == "" {
+		return authv1.UserInfo{}, false
+	}
+	author := GetUserInfoInAnnotation(obj)
+	return authv1.UserInfo{Username: author.GetName(), Groups: author.GetGroups()}, true
+}
+
 // GetUserInfoInAnnotation is the identity an Application runs as, from its annotations: the
 // username, else the service account named, else, with AuthenticateApplication on, the default
 // user. With AuthenticateApplication on and authentication.withUser off, it is always the default

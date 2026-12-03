@@ -31,6 +31,7 @@ import (
 	core "github.com/oam-dev/kubevela/apis/core.oam.dev"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	common2 "github.com/oam-dev/kubevela/pkg/utils/common"
 	cmdutil "github.com/oam-dev/kubevela/pkg/utils/util"
 	"github.com/oam-dev/kubevela/references/common"
@@ -241,6 +242,8 @@ func PrintInstalledCompDef(c common2.Args, io cmdutil.IOStreams, filter filterFu
 		if !usable[i] {
 			continue
 		}
+		// A typed list's items carry no kind, which parsing needs.
+		cd.Kind = v1beta1.ComponentDefinitionKind
 		data, err := json.Marshal(cd)
 		if err != nil {
 			io.Infof("error encoding definition: %s\n", cd.Name)
@@ -253,6 +256,9 @@ func PrintInstalledCompDef(c common2.Args, io cmdutil.IOStreams, filter filterFu
 		}
 		if filter != nil && !filter(capa) {
 			continue
+		}
+		if ref, ok := naming.ReferenceOf(naming.StampFrom(cd.Spec.Crate, cd.Spec.APIVersion, cd.Name, cd.Labels, cd.Annotations)); ok {
+			capa.Name = ref
 		}
 		table.AddRow(capa.Name, capa.CrdName, capa.Description)
 	}

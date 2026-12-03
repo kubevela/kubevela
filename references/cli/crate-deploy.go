@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gosuri/uitable"
@@ -31,6 +33,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -38,7 +42,9 @@ import (
 	v1alpha1 "github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	velatypes "github.com/oam-dev/kubevela/apis/types"
+	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	pkgcrate "github.com/oam-dev/kubevela/pkg/crate"
+	"github.com/oam-dev/kubevela/pkg/crate/defkitcrate"
 	cratesvc "github.com/oam-dev/kubevela/pkg/crate/service"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/policy/placement"
@@ -52,6 +58,11 @@ import (
 // crate and renders the owned Application holding the install tiers.
 const crateComponentType = "crate"
 
+// localCrateComponentType holds a crate rendered from a directory: the owned
+// Application is already rendered, so it is applied as it is, as an addon's
+// inline crate is. It is a built-in type, so no feature gate is needed.
+const localCrateComponentType = "k8s-objects"
+
 // crateComponentProperties are the parameters of the type: crate component.
 // It is a struct rather than a map so the rendered manifest has a stable field
 // order.
@@ -59,9 +70,14 @@ type crateComponentProperties struct {
 	Crate    string `json:"crate"`
 	Registry string `json:"registry"`
 	Version  string `json:"version"`
-	// Placement is omitted when the installer passed no placement flags, so
-	// the printed manifest stays what it was before the flags existed.
-	Placement *v1alpha1.Placement `json:"placement,omitempty"`
+	// RuntimeClusters is omitted when the installer passed no cluster flags.
+	RuntimeClusters *v1alpha1.Placement `json:"runtimeClusters,omitempty"`
+	// Parameters are the crate's own parameters, from --set.
+	Parameters map[string]interface{} `json:"parameters,omitempty"`
+	// OnlyLines narrows the lines that install, from --line.
+	OnlyLines []string `json:"onlyLines,omitempty"`
+	// Auxiliary is false with --no-auxiliary and omitted otherwise.
+	Auxiliary *bool `json:"auxiliary,omitempty"`
 }
 
 // crateDeployAppName is the name of the Application the deploy command
@@ -81,20 +97,30 @@ func ownedCrateAppName(crateName string) string {
 }
 
 // buildCrateApplication builds the one-component Application that installs a
-// crate. The registry name is the resolved one, not the raw flag, so the
-// applied manifest records which registry was chosen. version selects the
-// crate package version; empty installs latest. place is the installer's
-// cluster request; nil leaves the placement property off.
-func buildCrateApplication(crateName, registryName, namespace, version string, place *v1alpha1.Placement) (*v1beta1.Application, error) {
-	props, err := json.Marshal(crateComponentProperties{
-		Crate:     crateName,
-		Registry:  registryName,
-		Version:   version,
-		Placement: place,
-	})
+// crate from a registry. props.Registry is the resolved registry, not the raw
+// flag, so the applied manifest records which registry was chosen.
+func buildCrateApplication(namespace string, props crateComponentProperties) (*v1beta1.Application, error) {
+	raw, err := json.Marshal(props)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode the crate component properties: %w", err)
 	}
+	return deployApplication(props.Crate, namespace, crateComponentType, raw), nil
+}
+
+// buildLocalCrateApplication builds the one-component Application that
+// installs a crate rendered from a directory, holding its owned Application.
+// It has the name and component name a registry deploy gives the crate, so
+// a registry deploy later updates this Application in place, and the reverse.
+func buildLocalCrateApplication(crateName, namespace string, owned map[string]interface{}) (*v1beta1.Application, error) {
+	raw, err := json.Marshal(map[string]interface{}{"objects": []interface{}{owned}})
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode the crate Application: %w", err)
+	}
+	return deployApplication(crateName, namespace, localCrateComponentType, raw), nil
+}
+
+// deployApplication is the deploy Application with its one crate component.
+func deployApplication(crateName, namespace, componentType string, props []byte) *v1beta1.Application {
 	return &v1beta1.Application{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: v1beta1.SchemeGroupVersion.String(),
@@ -107,11 +133,11 @@ func buildCrateApplication(crateName, registryName, namespace, version string, p
 		Spec: v1beta1.ApplicationSpec{
 			Components: []oamcommon.ApplicationComponent{{
 				Name:       crateName,
-				Type:       crateComponentType,
+				Type:       componentType,
 				Properties: &runtime.RawExtension{Raw: props},
 			}},
 		},
-	}, nil
+	}
 }
 
 // crateTierNames returns the install tier names the render service gave the
@@ -130,6 +156,9 @@ const (
 	crateDeployDryRunFlag   = "dry-run"
 	crateDeployTimeoutFlag  = "timeout"
 	crateDeployVersionFlag  = "version"
+	crateDeploySetFlag      = "set"
+	crateDeployLineFlag     = "line"
+	crateDeployNoAuxFlag    = "no-auxiliary"
 
 	crateDeployClustersFlag        = "clusters"
 	crateDeployClusterSelectorFlag = "cluster-selector"
@@ -143,26 +172,46 @@ const (
 	defaultCrateDeployPollInterval = 2 * time.Second
 )
 
-// crateDeployOptions holds one run of the deploy command. fetch and
-// pollInterval are seams: production wires the registry-backed fetch and the
-// default interval, tests inject a stub and a millisecond interval.
+// crateDeployOptions holds one run of the deploy command. fetch, hub, held
+// and pollInterval are seams: production wires the registry-backed fetch,
+// the cluster and the default interval, tests inject stubs and a millisecond
+// interval.
 type crateDeployOptions struct {
-	crate     string
+	// crate is the crate's name, read from dir when dir is set.
+	crate string
+	// dir is a crate directory to render on this machine instead of fetching
+	// the crate from a registry.
+	dir       string
 	registry  string
 	namespace string
 	dryRun    bool
 	// version selects the crate package version to install; empty installs
 	// the latest published version.
 	version string
-	// clusters, clusterSelector and allowEmpty become the placement property
-	// on the crate component. Runtime objects follow it; hub objects and
+	// clusters, clusterSelector and allowEmpty become the runtimeClusters
+	// property on the crate component. Runtime objects follow it; hub objects and
 	// definitions stay on the local cluster.
 	clusters        []string
 	clusterSelector map[string]string
 	allowEmpty      bool
-	timeout         time.Duration
-	pollInterval    time.Duration
-	fetch           func(ctx context.Context, registry, crateName, version string) (*pkgcrate.Crate, error)
+	// set are the crate's parameters, as key=value.
+	set []string
+	// line installs only this API line when set.
+	line string
+	// noAuxiliary installs the crate's definitions without its auxiliary
+	// objects.
+	noAuxiliary  bool
+	timeout      time.Duration
+	pollInterval time.Duration
+	fetch        func(ctx context.Context, registry, crateName, version string) (*pkgcrate.Crate, error)
+	// config is the hub's, read for its version when a local crate's
+	// conditions or requirements need it.
+	config *rest.Config
+	// hub reads the cluster and facts a local crate is decided against.
+	hub pkgaddon.HubReader
+	// held reads what the cluster holds of a local crate, so its render keeps
+	// what Applications use, as the registry render does.
+	held pkgcrate.InstalledReader
 }
 
 // NewCrateDeployCommand returns the vela crate deploy command. It builds and
@@ -171,11 +220,20 @@ type crateDeployOptions struct {
 func NewCrateDeployCommand(c common.Args, ioStreams cmdutil.IOStreams) *cobra.Command {
 	o := &crateDeployOptions{}
 	cmd := &cobra.Command{
-		Use:   "deploy <crate>",
+		Use:   "deploy <crate | dir>",
 		Short: "Deploy a crate.",
-		Long:  "Build and apply an Application that installs a crate's enabled API lines, then report the install tiers as they become healthy.",
+		Long:  "Build and apply an Application that installs a crate's enabled API lines, then report the install tiers as they become healthy. Given a crate directory, render the crate on this machine instead of fetching it from a registry.",
 		Example: `  Deploy a crate from the default registry:
 	vela crate deploy s3
+
+  Deploy a crate from its directory, to try it before publishing it:
+	vela crate deploy ./crates/s3
+
+  Set the parameters the crate's enabled conditions read:
+	vela crate deploy s3 --set major=2
+
+  Deploy only the v1 line, without the crate's auxiliary resources:
+	vela crate deploy s3 --line v1 --no-auxiliary
 
   Deploy from a named registry, into a namespace:
 	vela crate deploy s3 --registry catalog -n platform
@@ -190,11 +248,23 @@ func NewCrateDeployCommand(c common.Args, ioStreams cmdutil.IOStreams) *cobra.Co
 	vela crate deploy s3 --cluster-selector tier=runtime --allow-empty`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			switch {
+			case isCrateDir(args[0]):
+				o.dir = args[0]
+			case looksLikePath(args[0]):
+				return fmt.Errorf("%s is not a crate directory: it has no _crate.cue", args[0])
+			default:
+				o.crate = args[0]
+			}
 			cli, err := c.GetClient()
 			if err != nil {
 				return err
 			}
-			o.crate = args[0]
+			if o.dir != "" {
+				if o.config, err = c.GetConfig(); err != nil {
+					return err
+				}
+			}
 			o.namespace, err = cmd.Flags().GetString("namespace")
 			if err != nil {
 				return err
@@ -205,8 +275,11 @@ func NewCrateDeployCommand(c common.Args, ioStreams cmdutil.IOStreams) *cobra.Co
 			return o.run(cmd.Context(), cli, cmd.OutOrStdout())
 		},
 	}
-	cmd.Flags().StringVar(&o.registry, crateDeployRegistryFlag, "", "The crate registry to deploy from. Empty means the configured default.")
-	cmd.Flags().StringVar(&o.version, crateDeployVersionFlag, "", "The crate package version (OCI/ECR tag) to install. Empty resolves to the highest published tag when the installer runs; a newer tag does not upgrade the install, so set it on each install and upgrade.")
+	cmd.Flags().StringVar(&o.registry, crateDeployRegistryFlag, "", "The crate registry to deploy from. Empty means the configured default. For a crate directory, the registry its lines' modules are fetched from.")
+	cmd.Flags().StringVar(&o.version, crateDeployVersionFlag, "", "The crate version to install: an exact version, or a semver range (~1.2.0) that resolves to the highest matching published version. Empty resolves to the highest published version when the installer runs; a newer version does not upgrade the install, so set it on each install and upgrade. Not used with a crate directory.")
+	cmd.Flags().StringArrayVar(&o.set, crateDeploySetFlag, nil, "Set a crate parameter, as key=value. The crate's enabled conditions read them. Repeat for more than one.")
+	cmd.Flags().StringVar(&o.line, crateDeployLineFlag, "", "Install only this API line, such as v1. The crate can still leave it out.")
+	cmd.Flags().BoolVar(&o.noAuxiliary, crateDeployNoAuxFlag, false, "Install the crate's definitions without its auxiliary resources. Refused while the crate has auxiliary resources installed.")
 	cmd.Flags().BoolVar(&o.dryRun, crateDeployDryRunFlag, false, "Print the Application without applying it.")
 	cmd.Flags().StringSliceVar(&o.clusters, crateDeployClustersFlag, nil, "The clusters to put the crate's runtime objects on. Hub objects and definitions stay on the local cluster.")
 	cmd.Flags().StringToStringVar(&o.clusterSelector, crateDeployClusterSelectorFlag, nil, "Put the crate's runtime objects on the clusters with these labels, as k=v[,k=v]. Cannot be used with --clusters.")
@@ -217,12 +290,9 @@ func NewCrateDeployCommand(c common.Args, ioStreams cmdutil.IOStreams) *cobra.Co
 	return cmd
 }
 
-// run validates the registry and the crate, builds the Application, and either
-// prints it or applies it and waits.
+// run builds the Application, from a registry or a crate directory, and
+// either prints it or applies it and waits.
 func (o *crateDeployOptions) run(ctx context.Context, cli client.Client, out io.Writer) error {
-	if errs := validation.IsDNS1123Label(o.crate); len(errs) > 0 {
-		return fmt.Errorf("invalid crate name %q: %s", o.crate, errs[0])
-	}
 	if o.namespace == "" {
 		o.namespace = velatypes.DefaultKubeVelaNS
 	}
@@ -236,24 +306,24 @@ func (o *crateDeployOptions) run(ctx context.Context, cli client.Client, out io.
 	if err != nil {
 		return err
 	}
-
-	store := pkgcrate.NewStore(cli)
-	reg, err := pkgcrate.ResolveRegistry(ctx, store, o.registry)
+	params, err := o.parameters()
 	if err != nil {
 		return err
 	}
 
-	fetch := o.fetch
-	if fetch == nil {
-		fetch = cratesvc.NewService(store).FetchCrate
+	var app *v1beta1.Application
+	if o.dir != "" {
+		app, err = o.localApplication(ctx, cli, place, params)
+	} else {
+		app, err = o.registryApplication(ctx, cli, place, params)
 	}
-	if _, err := fetch(ctx, reg.Name, o.crate, o.version); err != nil {
-		return err
-	}
-
-	app, err := buildCrateApplication(o.crate, reg.Name, o.namespace, o.version, place)
 	if err != nil {
 		return err
+	}
+	if o.noAuxiliary {
+		if err := checkNoInstalledAuxiliary(ctx, cli, o.crate); err != nil {
+			return err
+		}
 	}
 	if o.dryRun {
 		manifest, err := yaml.Marshal(app)
@@ -272,8 +342,153 @@ func (o *crateDeployOptions) run(ctx context.Context, cli client.Client, out io.
 	return o.waitForCrate(ctx, cli, out)
 }
 
-// placement builds the placement property from the flags. It returns nil when
-// no placement flag is set. It reports flag misuse by flag name, then applies
+// registryApplication checks the crate is in the registry and builds the
+// Application with a type: crate component that fetches and renders it.
+func (o *crateDeployOptions) registryApplication(ctx context.Context, cli client.Client, place *v1alpha1.Placement, params map[string]interface{}) (*v1beta1.Application, error) {
+	if errs := validation.IsDNS1123Label(o.crate); len(errs) > 0 {
+		return nil, fmt.Errorf("invalid crate name %q: %s", o.crate, errs[0])
+	}
+	store := pkgcrate.NewStore(cli)
+	reg, err := pkgcrate.ResolveRegistry(ctx, store, o.registry)
+	if err != nil {
+		return nil, err
+	}
+
+	fetch := o.fetch
+	if fetch == nil {
+		fetch = cratesvc.NewService(store).FetchCrate
+	}
+	fetched, err := fetch(ctx, reg.Name, o.crate, o.version)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := fetched.Lines[o.line]; o.line != "" && !ok {
+		return nil, fmt.Errorf("crate %s has no line %s; it has %v", o.crate, o.line, sortedLines(fetched.Lines))
+	}
+
+	props := crateComponentProperties{
+		Crate:           o.crate,
+		Registry:        reg.Name,
+		Version:         o.version,
+		RuntimeClusters: place,
+		Parameters:      params,
+		OnlyLines:       o.onlyLines(),
+	}
+	if o.noAuxiliary {
+		props.Auxiliary = ptr.To(false)
+	}
+	return buildCrateApplication(o.namespace, props)
+}
+
+// localApplication renders the crate in o.dir on this machine, compiling its
+// DefKit lines and fetching the modules its lines name as an addon's inline
+// crate does, decides it as the registry render does, and builds the
+// Application that applies its owned Application. The crate records the
+// local registry as where it was read.
+func (o *crateDeployOptions) localApplication(ctx context.Context, cli client.Client, place *v1alpha1.Placement, params map[string]interface{}) (*v1beta1.Application, error) {
+	if o.version != "" {
+		return nil, fmt.Errorf("--%s cannot be used with a crate directory: the version is the one in its _crate.cue", crateDeployVersionFlag)
+	}
+	parsed, err := pkgcrate.ParseCrateDir(o.dir)
+	if err != nil {
+		return nil, err
+	}
+	modules := cratesvc.ModuleFetcher(pkgcrate.NewStore(cli), o.registry)
+	if parsed, err = pkgaddon.NewCrateResolver(ctx, modules, defkitcrate.Local())(parsed); err != nil {
+		return nil, err
+	}
+	parsed.Origin = &pkgcrate.Source{Name: parsed.Name, Version: parsed.Version, Registry: pkgaddon.LocalAddonRegistryName}
+	if o.noAuxiliary {
+		parsed = pkgcrate.WithoutAuxiliary(parsed)
+	}
+
+	var cluster pkgcrate.Cluster
+	var facts pkgcrate.Facts
+	if parsed.NeedsDecide() || parsed.HasRequirements() {
+		hub := o.hub
+		if hub == nil {
+			hub = pkgaddon.NewCLIHubReader(ctx, cli, o.config)
+		}
+		if cluster, facts, err = hub(); err != nil {
+			return nil, err
+		}
+	}
+	held := o.held
+	if held == nil {
+		held = pkgaddon.ClusterInstalledCrate(cli)
+	}
+	installed, err := held(ctx, parsed.Name)
+	if err != nil {
+		return nil, err
+	}
+	in := pkgcrate.Install{Parameters: params, Lines: o.lineSelection(), Namespace: o.namespace, Cluster: cluster}
+	owned, err := cratesvc.RenderInstall(ctx, parsed, installed, in, place, func() pkgcrate.Facts { return facts })
+	if err != nil {
+		return nil, err
+	}
+	o.crate = parsed.Name
+	return buildLocalCrateApplication(parsed.Name, o.namespace, owned)
+}
+
+// parameters parses --set, nil when it is not given.
+func (o *crateDeployOptions) parameters() (map[string]interface{}, error) {
+	if len(o.set) == 0 {
+		return nil, nil
+	}
+	params, err := parseAddonArgsToMap(o.set)
+	if err != nil {
+		return nil, fmt.Errorf("invalid --%s: %w", crateDeploySetFlag, err)
+	}
+	return params, nil
+}
+
+// onlyLines is --line as the crate component's onlyLines, nil when it is not
+// given. The crate still decides whether that line installs.
+func (o *crateDeployOptions) onlyLines() []string {
+	if o.line == "" {
+		return nil
+	}
+	return []string{o.line}
+}
+
+// lineSelection switches every line off but --line, nil when it is not given.
+// The crate still decides whether that line installs.
+func (o *crateDeployOptions) lineSelection() map[string]bool {
+	if o.line == "" {
+		return nil
+	}
+	return map[string]bool{pkgcrate.AllLines: false, o.line: true}
+}
+
+// checkNoInstalledAuxiliary refuses --no-auxiliary while the crate's owned
+// Application installs auxiliary objects: leaving their tiers out would
+// delete them, and with a CRD every object of its kind.
+func checkNoInstalledAuxiliary(ctx context.Context, cli client.Client, crateName string) error {
+	var owned v1beta1.Application
+	name := ownedCrateAppName(crateName)
+	err := cli.Get(ctx, types.NamespacedName{Name: name, Namespace: velatypes.DefaultKubeVelaNS}, &owned)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		return fmt.Errorf("failed to read Application %s/%s: %w", velatypes.DefaultKubeVelaNS, name, err)
+	}
+	for _, c := range owned.Spec.Components {
+		if !strings.HasSuffix(c.Name, "-defs") {
+			return fmt.Errorf("crate %s has auxiliary resources installed (tier %s); --%s would delete them", crateName, c.Name, crateDeployNoAuxFlag)
+		}
+	}
+	return nil
+}
+
+// looksLikePath reports whether arg is written as a path rather than a crate
+// name, which never holds a separator or starts with a dot.
+func looksLikePath(arg string) bool {
+	return strings.ContainsRune(arg, '/') || strings.ContainsRune(arg, filepath.Separator) || strings.HasPrefix(arg, ".")
+}
+
+// placement builds the runtimeClusters property from the flags. It returns
+// nil when no cluster flag is set. It reports flag misuse by flag name, then applies
 // the same check the crate provider applies to a component property.
 func (o *crateDeployOptions) placement() (*v1alpha1.Placement, error) {
 	hasClusters, hasSelector := len(o.clusters) > 0, len(o.clusterSelector) > 0
@@ -292,7 +507,7 @@ func (o *crateDeployOptions) placement() (*v1alpha1.Placement, error) {
 	} else {
 		place.ClusterLabelSelector = o.clusterSelector
 	}
-	if err := placement.Validate(place); err != nil {
+	if err := placement.ValidateField("runtimeClusters", place); err != nil {
 		return nil, err
 	}
 	return place, nil
@@ -365,7 +580,7 @@ func (o *crateDeployOptions) waitForCrate(ctx context.Context, cli client.Client
 
 		tier, message := firstUnhealthyTier(tiers, services, ownedSettled)
 		if tier == "" && len(tiers) > 0 && appSettled(&deployApp) && ownedSettled {
-			if resolved := ownedApp.Annotations[velatypes.AnnoDefinitionCrateVersion]; resolved != "" {
+			if resolved := pkgcrate.RecordedVersion(ownedApp.Annotations); resolved != "" {
 				fmt.Fprintf(out, "Crate %q (version %s) is installed in namespace %q\n", o.crate, resolved, o.namespace)
 			} else {
 				fmt.Fprintf(out, "Crate %q is installed in namespace %q\n", o.crate, o.namespace)
