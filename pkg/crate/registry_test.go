@@ -152,6 +152,30 @@ func TestResolveRegistry(t *testing.T) {
 		assert.Contains(t, err.Error(), "other")
 	})
 
+	t.Run("a stored URL carrying credentials is refused without them", func(t *testing.T) {
+		for name, url := range map[string]string{
+			"bare oci":  "kituser:s3cret-pass@oci.example.com/crates",
+			"oci":       "oci://kituser:s3cret-pass@oci.example.com/crates",
+			"helm repo": "https://kituser:s3cret-pass@charts.example.com",
+		} {
+			t.Run(name, func(t *testing.T) {
+				reg := ociRegistry("leaky")
+				reg.Helm.URL = url
+				_, err := ResolveRegistry(ctx, crateStoreWith(t, reg), "leaky")
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), `crate registry "leaky"`)
+				assert.Contains(t, err.Error(), "vela crate registry update")
+				assert.NotContains(t, err.Error(), "s3cret-pass")
+				assert.NotContains(t, err.Error(), "kituser")
+			})
+		}
+		reg := gitRegistry("leaky-git")
+		reg.Git.URL = "https://git:tok3n@github.com/org/team"
+		_, err := ResolveRegistry(ctx, crateStoreWith(t, reg), "leaky-git")
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "tok3n")
+	})
+
 	t.Run("empty store reports none configured", func(t *testing.T) {
 		_, err := ResolveRegistry(ctx, crateStoreWith(t), "")
 		require.Error(t, err)

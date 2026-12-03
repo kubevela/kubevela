@@ -19,6 +19,7 @@ package crate
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -66,6 +67,15 @@ func ResolveRegistry(ctx context.Context, store component.RegistryDataStore, nam
 	if err != nil {
 		return component.Registry{}, err
 	}
+	if registryURLCarriesUserinfo(reg) {
+		update := "vela crate registry update"
+		if reg.AddedAs() == component.AddonRegistries {
+			update = "vela addon registry update"
+		}
+		return component.Registry{}, fmt.Errorf(
+			"crate registry %q carries credentials in its URL; set the URL without them with %q and pass them with --username and --password, or --token",
+			reg.Name, update)
+	}
 	if reg.Git != nil && reg.AddedAs() != component.AddonRegistries {
 		if err := component.CheckGitRegistryURL(reg.Git.URL, reg.Git.Token != "" || reg.Git.TokenSecretRef != ""); err != nil {
 			return component.Registry{}, fmt.Errorf("crate registry %q: %w", reg.Name, err)
@@ -87,6 +97,40 @@ func ResolveRegistry(ctx context.Context, store component.RegistryDataStore, nam
 		return component.Registry{}, fmt.Errorf("registry %q has no source", reg.Name)
 	}
 	return reg, nil
+}
+
+// registryURLCarriesUserinfo reports whether the registry's URL holds a
+// username or password. The registry record is a ConfigMap and its URL reaches
+// error messages and Application status, so a credential belongs in a Secret.
+// A URL with no scheme is an OCI reference, read as oci://.
+func registryURLCarriesUserinfo(reg component.Registry) bool {
+	var raw string
+	switch {
+	case reg.Helm != nil:
+		raw = reg.Helm.URL
+	case reg.Git != nil:
+		raw = reg.Git.URL
+	case reg.Gitee != nil:
+		raw = reg.Gitee.URL
+	case reg.Gitlab != nil:
+		raw = reg.Gitlab.URL
+	case reg.OSS != nil:
+		raw = reg.OSS.Endpoint
+	}
+	if raw == "" {
+		return false
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "oci://" + raw
+	}
+	u, err := url.Parse(raw)
+	return err == nil && u.User != nil
+}
+
+// FindRegistry selects a registry by ResolveRegistry's name rules, without
+// its checks on the entry, for a caller that only shows it.
+func FindRegistry(ctx context.Context, store component.RegistryDataStore, name string) (component.Registry, error) {
+	return resolveRegistryByName(ctx, store, name)
 }
 
 // resolveRegistryByName implements ResolveRegistry's name-selection rules,

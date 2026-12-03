@@ -708,15 +708,15 @@ func crateRegistrySourcePath(registry pkgaddon.Registry) string {
 	}
 }
 
-// getCrateRegistry prints one registry. Resolution goes through ResolveRegistry so
-// an unknown name produces the same error, listing what is configured, as the
-// other verbs.
+// getCrateRegistry prints one registry. It is selected by ResolveRegistry's
+// name rules, so an unknown name produces the same error, listing what is
+// configured, as the other verbs; an entry those verbs refuse is still shown.
 func getCrateRegistry(ctx context.Context, c common.Args, name string, out io.Writer) error {
 	k8sClient, err := c.GetClient()
 	if err != nil {
 		return err
 	}
-	registry, err := pkgcrate.ResolveRegistry(ctx, pkgcrate.NewStore(k8sClient), name)
+	registry, err := pkgcrate.FindRegistry(ctx, pkgcrate.NewStore(k8sClient), name)
 	if err != nil {
 		return err
 	}
