@@ -689,7 +689,9 @@ func TestARenderReadsEachInlineCrateOnce(t *testing.T) {
 	reads := 0
 	r.cli = interceptor.NewClient(r.cli.(client.WithWatch), interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if key.Name == "crate-kit" {
+			// Type resolution reads it typed, to check who applied a
+			// definition; the render reads it unstructured.
+			if _, ok := obj.(*unstructured.Unstructured); ok && key.Name == "crate-kit" {
 				reads++
 			}
 			return c.Get(ctx, key, obj, opts...)

@@ -63,6 +63,10 @@ func installedLine(t *testing.T, c *crate.Crate, line string, annotations map[st
 		}
 		for _, o := range comp["properties"].(map[string]interface{})["objects"].([]interface{}) {
 			u := &unstructured.Unstructured{Object: o.(map[string]interface{})}
+			// Applied by the crate Application, which stamps its own name.
+			labels := u.GetLabels()
+			labels[oam.LabelAppName], labels[oam.LabelAppNamespace] = "crate-"+c.Name, velatypes.DefaultKubeVelaNS
+			u.SetLabels(labels)
 			if len(annotations) > 0 {
 				all := u.GetAnnotations()
 				for k, v := range annotations {

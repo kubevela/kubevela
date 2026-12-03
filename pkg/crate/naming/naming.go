@@ -117,3 +117,9 @@ func TruncateWithHash(s string, max int) string {
 	}
 	return prefix + suffix
 }
+
+// OwnedApplicationName is the name of the Application the render service
+// writes for a crate, in the system namespace.
+func OwnedApplicationName(crate string) string {
+	return "crate-" + crate
+}

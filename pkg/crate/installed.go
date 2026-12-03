@@ -28,6 +28,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	velatypes "github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	pkgdef "github.com/oam-dev/kubevela/pkg/definition"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
@@ -64,7 +65,7 @@ const runtimePolicyName = "crate-runtime"
 // OwnedApplicationName is the name of the Application the render service
 // writes for a crate, in the system namespace.
 func OwnedApplicationName(crateName string) string {
-	return "crate-" + crateName
+	return naming.OwnedApplicationName(crateName)
 }
 
 // InstalledCrate is a crate on a hub, read from its owned Application and the

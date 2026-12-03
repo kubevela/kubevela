@@ -18,6 +18,7 @@ package appfile
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -129,7 +130,11 @@ func resolveForm3(ctx context.Context, cli client.Reader, typeName, crateName, a
 		obj := definitionObjectFor(ct)
 		err := oamutil.GetDefinition(ctx, cli, obj, derived)
 		if err == nil {
-			return form3Identity(obj, typeName, derived, crateName, apiVersion, name)
+			r, err := form3Identity(obj, typeName, derived, crateName, apiVersion, name)
+			if err != nil {
+				return r, err
+			}
+			return r, appliedByCrateApplication(ctx, cli, obj, typeName, derived, crateName, apiVersion)
 		}
 		if !apierrors.IsNotFound(err) {
 			return Resolution{}, err
@@ -156,6 +161,29 @@ func form3Identity(obj client.Object, typeName, derived, crateName, apiVersion, 
 		return Resolution{}, refusef("type %q names definition %q, which is %s/%s/%s", typeName, derived, gotCrate, gotAPIVersion, short)
 	}
 	return Resolution{Name: derived}, nil
+}
+
+// appliedByCrateApplication accepts obj, a definition stamped with crateName,
+// when the crate has no crate Application, or when that Application applied
+// it in a line it records: the stamp alone is anyone's to write. A crate's
+// definitions are counted by the same rule in crate list and describe.
+func appliedByCrateApplication(ctx context.Context, cli client.Reader, obj client.Object, typeName, derived, crateName, apiVersion string) error {
+	owner := naming.OwnedApplicationName(crateName)
+	app := &v1beta1.Application{}
+	if err := cli.Get(ctx, client.ObjectKey{Namespace: types.DefaultKubeVelaNS, Name: owner}, app); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	labels := obj.GetLabels()
+	var lines map[string]bool
+	_ = json.Unmarshal([]byte(app.Annotations[types.AnnoCrateLines]), &lines)
+	_, recorded := lines[apiVersion]
+	if labels[oam.LabelAppName] != owner || labels[oam.LabelAppNamespace] != types.DefaultKubeVelaNS || !recorded {
+		return refusef("type %q: definition %q is stamped with crate %q, but its crate Application %q did not apply it", typeName, derived, crateName, owner)
+	}
+	return nil
 }
 
 // resolveForm1 resolves a bare name by exact name only, and only to a
