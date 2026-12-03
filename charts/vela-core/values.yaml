@@ -107,6 +107,10 @@ helmCache:
   immutableTTL: "24h"
   mutableTTL: "5m"
 
+## @param helmChart.maxBytes Largest chart archive or repository index.yaml, in bytes, the controller downloads over HTTP(S) or pulls from an OCI registry for a helmchart component; a larger download fails the render. Raise it for a repository whose index.yaml is larger. A positive whole number (33554432, not 32Mi).
+helmChart:
+  maxBytes: 33554432
+
 
 ## @section KubeVela controller parameters
 

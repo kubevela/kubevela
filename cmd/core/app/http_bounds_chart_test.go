@@ -54,3 +54,17 @@ func TestChartRefusesHTTPBoundsTheControllerRejects(t *testing.T) {
 		require.ErrorContains(t, err, "workflow.http.maxResponseBytes must be a positive whole number", "maxResponseBytes %v", size)
 	}
 }
+
+// A release whose values predate helmChart upgrades with --reuse-values and passes 0, which the
+// controller reads as the built-in default.
+func TestChartHelmChartMaxBytesDefaultsWhenValuesPredateIt(t *testing.T) {
+	chart, err := loader.Load("../../../charts/vela-core")
+	require.NoError(t, err)
+	delete(chart.Values, "helmChart")
+	vals, err := chartutil.ToRenderValues(chart, nil,
+		chartutil.ReleaseOptions{Name: "kubevela", Namespace: "vela-system", IsUpgrade: true}, chartutil.DefaultCapabilities)
+	require.NoError(t, err)
+	out, err := engine.Render(chart, vals)
+	require.NoError(t, err)
+	require.Contains(t, out["vela-core/templates/kubevela-controller.yaml"], `"--helm-chart-max-bytes=0"`)
+}

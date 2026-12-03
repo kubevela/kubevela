@@ -202,6 +202,17 @@ const (
 	// DefaultMutableVersionTTL is the default cache TTL for mutable chart tags
 	// (latest, dev, main, etc.).
 	DefaultMutableVersionTTL = 5 * time.Minute
+	// DefaultChartMaxBytes is the default cap on one chart archive or repository index.yaml
+	// downloaded over HTTP(S), and on each manifest and layer of an OCI chart pull. Chart archives are compressed and rarely pass a few MiB, but the
+	// index.yaml of a large public repository can run to tens of MiB, so the cap is well above
+	// the workflow HTTP response cap. Parsing an index keeps about 13 times its size live, some
+	// 420 MiB at this cap, so indexes are parsed one at a time (repoIndexConcurrency), which with
+	// the default chart cache stays inside the controller's default 1Gi memory limit.
+	// --helm-chart-max-bytes overrides it.
+	DefaultChartMaxBytes int64 = 32 << 20 // 32 MiB
+	// MaxChartMaxBytes is the largest --helm-chart-max-bytes honoured; a larger value is capped
+	// to it, which keeps the sums built on the cap (the OCI pull budget) from overflowing.
+	MaxChartMaxBytes int64 = 1 << 30 // 1 GiB
 )
 
 var (
@@ -221,7 +232,29 @@ var (
 	// when a component does not pin an explicit TTL via options.cache.
 	cacheTTLImmutableVersion = DefaultImmutableVersionTTL
 	cacheTTLMutableVersion   = DefaultMutableVersionTTL
+	// chartMaxBytes is the effective cap on one chart or index download over HTTP(S).
+	// InitChartFetch overwrites it from the controller flags.
+	chartMaxBytes = DefaultChartMaxBytes
 )
+
+// InitChartFetch sets the cap on one chart archive or repository index downloaded over HTTP(S).
+// A non-positive value falls back to DefaultChartMaxBytes, so a bad flag cannot remove the cap.
+func InitChartFetch(maxBytes int64) {
+	if maxBytes <= 0 {
+		klog.Warningf("helm chart max bytes %d is invalid (must be > 0); using default %d", maxBytes, DefaultChartMaxBytes)
+		maxBytes = DefaultChartMaxBytes
+	}
+	if maxBytes > MaxChartMaxBytes {
+		klog.Warningf("helm chart max bytes %d is above the largest supported value; using %d", maxBytes, MaxChartMaxBytes)
+		maxBytes = MaxChartMaxBytes
+	}
+	chartMaxBytes = maxBytes
+}
+
+// ChartMaxBytes returns the effective cap on one chart or index download over HTTP(S).
+func ChartMaxBytes() int64 {
+	return chartMaxBytes
+}
 
 // InitChartCache configures the chart cache before the provider singleton is
 // built. ctx SHOULD be the controller's root context so the sweeper goroutine

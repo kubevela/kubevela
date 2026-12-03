@@ -415,6 +415,7 @@ spec:
             - "--cue-upgrade-generic-default-guard-enabled={{ .Values.workflow.cueUpgradeGenericDefaultGuardEnabled }}"
             - "--cue-upgrade-keepvalidators-singleton-enabled={{ .Values.workflow.cueUpgradeKeepValidatorsSingletonEnabled }}"
             - "--cue-upgrade-evalv3-selfref-guard-enabled={{ .Values.workflow.cueUpgradeEvalv3SelfRefGuardEnabled }}"
+            - "--helm-chart-max-bytes={{ dig "helmChart" "maxBytes" 0 .Values.AsMap | int64 }}"
             - "--helm-cache-max-bytes={{ .Values.helmCache.maxBytes | int64 }}"
             - "--helm-cache-sweep-interval={{ .Values.helmCache.sweepInterval }}"
             - "--helm-cache-immutable-ttl={{ .Values.helmCache.immutableTTL }}"
