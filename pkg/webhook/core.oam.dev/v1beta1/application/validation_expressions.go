@@ -42,35 +42,41 @@ func (h *ValidatingHandler) validateExpressionTargetTypes(ctx context.Context, a
 		targetParams[key] = pv
 		return pv
 	}
+	var capped faultCap
 	for _, bp := range blobs {
 		// A source's properties are typed against its SourceDefinition's
 		// parameters, in validateSourceInputs.
 		if bp.plan == nil || bp.sourceIndex >= 0 {
 			continue
 		}
-		switch bp.targetKind {
-		case forEachItemsTarget:
-			errs = append(errs, wholeValueTypes(bp, t, reported, forEachItemsList, forEachItemsWording)...)
-			continue
-		case conditionTarget:
-			errs = append(errs, wholeValueTypes(bp, t, reported, conditionBool, conditionWording)...)
+		errs = append(errs, capped.keep(targetTypeFaults(bp, t, reported, loadTarget))...)
+	}
+	return append(errs, capped.closing()...)
+}
+
+// targetTypeFaults checks the type of each expression of one blob against the
+// parameter it feeds.
+func targetTypeFaults(bp blobPlan, t *typing, reported map[string]bool, loadTarget func(kind, defType string) *cueStruct) field.ErrorList {
+	switch bp.targetKind {
+	case forEachItemsTarget:
+		return wholeValueTypes(bp, t, reported, forEachItemsList, forEachItemsWording)
+	case conditionTarget:
+		return wholeValueTypes(bp, t, reported, conditionBool, conditionWording)
+	}
+	faults, err := t.faults(bp, bp.ctxSchema, loadTarget(bp.targetKind, bp.targetType))
+	if err != nil {
+		return field.ErrorList{field.Invalid(bp.base, bp.badValue(), err.Error())}
+	}
+	var errs field.ErrorList
+	w := parameterWording(bp.targetDesc)
+	for _, lf := range bp.leaves {
+		f, faulted := faults[lf.property]
+		// A property the source rules refused is not restated in the type
+		// check's words.
+		if !faulted || lf.path() == "" || reported[lf.fieldPath.String()] {
 			continue
 		}
-		faults, err := t.faults(bp, bp.ctxSchema, loadTarget(bp.targetKind, bp.targetType))
-		if err != nil {
-			errs = append(errs, field.Invalid(bp.base, string(bp.raw), err.Error()))
-			continue
-		}
-		w := parameterWording(bp.targetDesc)
-		for _, lf := range bp.leaves {
-			f, faulted := faults[lf.property]
-			// A property the source rules refused is not restated in the type
-			// check's words.
-			if !faulted || lf.path() == "" || reported[lf.fieldPath.String()] {
-				continue
-			}
-			errs = append(errs, w.fieldError(lf, f))
-		}
+		errs = append(errs, w.fieldError(lf, f))
 	}
 	return errs
 }
@@ -81,7 +87,7 @@ func (h *ValidatingHandler) validateExpressionTargetTypes(ctx context.Context, a
 func wholeValueTypes(bp blobPlan, t *typing, reported map[string]bool, target celengine.Target, w wording) field.ErrorList {
 	faults, err := t.faultsAgainst(bp, bp.ctxSchema, target)
 	if err != nil {
-		return field.ErrorList{field.Invalid(bp.base, string(bp.raw), err.Error())}
+		return field.ErrorList{field.Invalid(bp.base, bp.badValue(), err.Error())}
 	}
 	var errs field.ErrorList
 	for _, lf := range bp.leaves {
