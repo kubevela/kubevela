@@ -17,6 +17,7 @@ limitations under the License.
 package schema
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -104,15 +105,41 @@ type Field struct {
 
 // BuildField reads a value of a compiled template, such as its parameter. src
 // is the template's source, used only to find which fields an `if` reads.
+//
+// Past the walk's budget (see BuildFieldContext) it returns a partial Field:
+// the conditional fields read before the walk stopped, and none after. A
+// caller that needs to know uses BuildFieldContext, whose error says so.
 func BuildField(v cue.Value, src string) *Field {
-	w := &walker{root: v}
-	w.condNames, w.clauses = scanSource(src)
-	f := w.field("", v, cue.Path{}, nil, 0)
-	f.checkHints()
+	f, _ := BuildFieldContext(context.Background(), v, src)
 	return f
 }
 
+// BuildFieldContext is BuildField that stops when ctx is done or the walk runs
+// past its budget (see maxDiscriminatorCombinations and maxSchemaFills),
+// returning the error; the field is then incomplete and is not to be used.
+func BuildFieldContext(ctx context.Context, v cue.Value, src string) (*Field, error) {
+	w := newWalker(ctx, v, src)
+	f := w.field("", v, cue.Path{}, nil, 0)
+	f.checkHints()
+	return f, w.err
+}
+
+func newWalker(ctx context.Context, v cue.Value, src string) *walker {
+	w := &walker{root: v, ctx: ctx, fillCost: 1 + len(src)/fillCostBytes}
+	w.condNames, w.clauses = scanSource(src)
+	w.scopeReach, w.gated = scanScopes(src)
+	return w
+}
+
 type walker struct {
+	// ctx stops the walk; err is why it stopped, and fills counts the
+	// re-evaluations of root the walk has made against maxSchemaFills, each
+	// charged fillCost.
+	ctx      context.Context
+	err      error
+	fills    int
+	fillCost int
+
 	root      cue.Value
 	condNames map[string]bool
 	// clauses are the `if` bodies of the template, keyed by their marker
@@ -121,10 +148,32 @@ type walker struct {
 	// scopes are the discriminators of the objects enclosing the one being
 	// walked, innermost last.
 	scopes []scope
+	// scopeReach is where the comprehensions of each marked struct write
+	// (see scanScopes); gated is set when every comprehension is in one, so
+	// an object without a marker holds none.
+	scopeReach map[string]reach
+	gated      bool
+}
+
+// cancelled reports whether ctx is done, recording why as the walk's error.
+func (w *walker) cancelled() bool {
+	if w.ctx == nil {
+		return false
+	}
+	if err := w.ctx.Err(); err != nil {
+		if w.err == nil {
+			w.err = err
+		}
+		return true
+	}
+	return false
 }
 
 func (w *walker) field(name string, v cue.Value, path cue.Path, refs []string, depth int) *Field {
 	f := &Field{Name: name}
+	if w.cancelled() {
+		return f
+	}
 	if depth > maxDepth {
 		f.Kind, f.Recursive = KindObject, true
 		return f

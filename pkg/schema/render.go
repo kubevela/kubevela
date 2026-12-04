@@ -73,16 +73,31 @@ context: {
 type ParameterSchemas struct {
 	OpenAPI *openapi3.Schema
 	UI      uischema.UISchema
+	// Flattened is why the schemas were read from the template with its
+	// conditions flattened (see withFlatFallback), an ErrSchemaBudget; nil
+	// when they were read in full.
+	Flattened error `json:"-"`
+}
+
+func (ps *ParameterSchemas) markFlattened(err error) {
+	if ps != nil {
+		ps.Flattened = err
+	}
 }
 
 // GenerateParameterSchemas reads a template's `parameter` into both its
 // OpenAPI schema and the default UI schema VelaUX renders a form from.
+//
+// When the template's conditional fields take more evaluations to read than
+// the generator spends, they are listed unconditionally (see withFlatFallback).
 func GenerateParameterSchemas(ctx context.Context, template string) (*ParameterSchemas, error) {
-	val, src, err := compilePruned(ctx, template, process.ParameterFieldName)
-	if err != nil {
-		return nil, err
-	}
-	return GenerateParameterSchemasFromValue(val, src)
+	return withFlatFallback(template, func(template string) (*ParameterSchemas, error) {
+		val, src, err := compilePruned(ctx, template, process.ParameterFieldName)
+		if err != nil {
+			return nil, err
+		}
+		return GenerateParameterSchemasFromValueContext(ctx, val, src)
+	})
 }
 
 // SourceFieldName is the block of a SourceDefinition declaring the value it
@@ -98,13 +113,25 @@ type SourceSchemas struct {
 }
 
 // GenerateSourceSchemas reads a SourceDefinition template's `parameter` and
-// `schema` from one compile.
+// `schema` from one compile, falling back as GenerateParameterSchemas does.
 func GenerateSourceSchemas(ctx context.Context, template string) (*SourceSchemas, error) {
+	return withFlatFallback(template, func(template string) (*SourceSchemas, error) {
+		return generateSourceSchemas(ctx, template)
+	})
+}
+
+func (ss *SourceSchemas) markFlattened(err error) {
+	if ss != nil {
+		ss.Parameter.markFlattened(err)
+	}
+}
+
+func generateSourceSchemas(ctx context.Context, template string) (*SourceSchemas, error) {
 	val, src, err := compilePruned(ctx, template, process.ParameterFieldName, SourceFieldName)
 	if err != nil {
 		return nil, err
 	}
-	param, err := GenerateParameterSchemasFromValue(val, src)
+	param, err := GenerateParameterSchemasFromValueContext(ctx, val, src)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +143,11 @@ func GenerateSourceSchemas(ctx context.Context, template string) (*SourceSchemas
 	if err := out.Validate(); err != nil {
 		return nil, err
 	}
-	ss.Output = BuildField(out, src).OpenAPI()
+	model, err := BuildFieldContext(ctx, out, src)
+	if err != nil {
+		return nil, err
+	}
+	ss.Output = model.OpenAPI()
 	return ss, nil
 }
 
@@ -144,8 +175,14 @@ func compilePruned(ctx context.Context, template string, fields ...string) (cue.
 
 // GenerateParameterSchemasAt is GenerateParameterSchemas for a template whose
 // parameter sits under path rather than at the top, such as a config
-// template's `template.parameter`.
+// template's `template.parameter`. It falls back as GenerateParameterSchemas does.
 func GenerateParameterSchemasAt(ctx context.Context, template, path string) (*ParameterSchemas, error) {
+	return withFlatFallback(template, func(template string) (*ParameterSchemas, error) {
+		return generateParameterSchemasAt(ctx, template, path)
+	})
+}
+
+func generateParameterSchemasAt(ctx context.Context, template, path string) (*ParameterSchemas, error) {
 	src := InstrumentClauses(template)
 	full := src + "\n" + schemaContext
 	val := cuecontext.New().CompileString(full)
@@ -162,12 +199,19 @@ func GenerateParameterSchemasAt(ctx context.Context, template, path string) (*Pa
 	if !at.Exists() {
 		return nil, fmt.Errorf("template has no %q", path)
 	}
-	return GenerateParameterSchemasFromValue(at, src)
+	return GenerateParameterSchemasFromValueContext(ctx, at, src)
 }
 
 // GenerateParameterSchemasFromValue is GenerateParameterSchemas for a template
 // already compiled, such as one that extends another.
 func GenerateParameterSchemasFromValue(val cue.Value, src string) (*ParameterSchemas, error) {
+	return GenerateParameterSchemasFromValueContext(context.Background(), val, src)
+}
+
+// GenerateParameterSchemasFromValueContext is GenerateParameterSchemasFromValue
+// that stops when ctx is done, or with ErrSchemaBudget when the template's
+// conditions take more evaluations than the generator spends.
+func GenerateParameterSchemasFromValueContext(ctx context.Context, val cue.Value, src string) (*ParameterSchemas, error) {
 	param := val.LookupPath(cue.ParsePath(process.ParameterFieldName))
 	model := &Field{Kind: KindObject}
 	if param.Exists() {
@@ -176,7 +220,10 @@ func GenerateParameterSchemasFromValue(val cue.Value, src string) (*ParameterSch
 		if err := param.Validate(); err != nil {
 			return nil, err
 		}
-		model = BuildField(param, src)
+		var err error
+		if model, err = BuildFieldContext(ctx, param, src); err != nil {
+			return nil, err
+		}
 	}
 	return &ParameterSchemas{OpenAPI: model.OpenAPI(), UI: model.UIParameters()}, nil
 }

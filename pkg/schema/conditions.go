@@ -17,6 +17,7 @@ limitations under the License.
 package schema
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -77,6 +78,8 @@ func (d *discriminator) key() string {
 type scope struct {
 	path  cue.Path
 	discs []*discriminator
+	// markers are the object's scope markers (see InstrumentClauses).
+	markers []string
 }
 
 // outcome is one evaluation of a discriminator.
@@ -90,6 +93,11 @@ type outcome struct {
 func (w *walker) object(f *Field, v cue.Value, path cue.Path, refs []string, depth int) {
 	f.Kind = KindObject
 	own := w.scopeFor(v, path)
+	var markErr error
+	if w.gated {
+		own.markers, markErr = scopeMarkersOf(v)
+	}
+	reachable := w.reachable(path, own.markers, markErr)
 	w.scopes = append(w.scopes, own)
 	base := w.fields(v, path, refs, depth)
 	w.scopes = w.scopes[:len(w.scopes)-1]
@@ -112,7 +120,7 @@ func (w *walker) object(f *Field, v cue.Value, path cue.Path, refs []string, dep
 	}
 
 	singles := append([]*discriminator(nil), own.discs...)
-	for i := len(w.scopes) - 1; i >= 0; i-- {
+	for i := len(w.scopes) - 1; i >= 0 && reachable; i-- {
 		up := strings.Repeat("../", len(w.scopes)-i)
 		for _, d := range w.scopes[i].discs {
 			singles = append(singles, &discriminator{ref: up + d.ref, path: d.path, values: d.values, conds: d.conds})
@@ -280,6 +288,9 @@ func (w *walker) childDiscriminators(fields []*Field, path cue.Path, prefix stri
 // are returned as further discriminators, carrying the conditions that bring
 // them.
 func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, refs []string, depth int) ([]*Field, []*discriminator, bool) {
+	if !w.budget(ds) {
+		return fields, nil, false
+	}
 	outcomes := [][]outcome{nil}
 	for _, d := range ds {
 		var next [][]outcome
@@ -309,6 +320,11 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 	variants := map[string]*variant{}
 	evaluated := 0
 	for _, combo := range outcomes {
+		if w.ctx != nil && w.ctx.Err() != nil {
+			// One discriminator may have many values; stop between them.
+			w.err = w.ctx.Err()
+			return fields, nil, false
+		}
 		sub := lookupShape(w.evaluate(ds, combo), path)
 		if !sub.Exists() {
 			continue
@@ -382,6 +398,72 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 		conditional = true
 	}
 	return fields, found, conditional
+}
+
+// ErrSchemaBudget marks a template whose conditional fields take more
+// evaluations to read than the generator spends on one; a caller falls back to
+// the CUE encoder's schema, which does not read conditions.
+var ErrSchemaBudget = errors.New("parameter schema generation exceeded its budget")
+
+// maxDiscriminatorCombinations bounds the outcomes of two or more
+// discriminators one `if` reads together, each evaluated by re-filling the
+// whole template: eight bools, or an enum of 16 values beside another of 16.
+// Real templates join two or three; the evaluations double with every bool
+// added, and twelve already take seconds.
+const maxDiscriminatorCombinations = 256
+
+// maxSchemaFills bounds the re-evaluations of the template one walk makes,
+// across every discriminator, each weighed by the template's size (see
+// fillCostBytes): a template of a hundred conditional enums of a few values
+// each uses well under a tenth of it, and the limit keeps a walk to about a
+// second however the template's conditions are arranged.
+const maxSchemaFills = 16384
+
+// fillCostBytes is the template size one fill is charged for: a fill
+// re-evaluates the whole template, so a fill of a template of n times this
+// size costs n+1. Counted one each, the fills of an enum of 3000 values read
+// alone took 26s; charged by size, the walk stops at under a thousand. The
+// shipped templates weigh under 16 a fill and use a few fills each.
+const fillCostBytes = 512
+
+// budget reports whether the walk may evaluate every combination of ds,
+// charging them, and records why not in w.err otherwise. Once it has failed,
+// or ctx is done, nothing more is evaluated.
+func (w *walker) budget(ds []*discriminator) bool {
+	if w.err != nil {
+		return false
+	}
+	if w.cancelled() {
+		return false
+	}
+	combos, fills := 1, 0
+	for _, d := range ds {
+		combos *= d.outcomeCount()
+		fills += len(d.conds) + 1
+		// The cap is on joining: a single discriminator costs one
+		// evaluation per value, which only the fills budget bounds, so a
+		// large enum keeps its branches.
+		if len(ds) > 1 && combos > maxDiscriminatorCombinations {
+			w.err = fmt.Errorf("%w: an if reads %d fields together, more than the %d combinations of their values "+
+				"the generator evaluates", ErrSchemaBudget, len(ds), maxDiscriminatorCombinations)
+			return false
+		}
+	}
+	w.fills += combos * fills * max(w.fillCost, 1)
+	if w.fills > maxSchemaFills {
+		w.err = fmt.Errorf("%w: reading the template's conditional fields takes more than %d evaluations",
+			ErrSchemaBudget, maxSchemaFills)
+		return false
+	}
+	return true
+}
+
+// outcomeCount is len(d.outcomes()), without building them.
+func (d *discriminator) outcomeCount() int {
+	if d.values == nil {
+		return 2
+	}
+	return len(d.values)
 }
 
 // outcomes are the evaluations of a discriminator: each of its values, or
@@ -670,18 +752,50 @@ func offsetKey(off int) string {
 	return fmt.Sprintf("@%d", off)
 }
 
+// scopeMarker prefixes the definition InstrumentClauses puts, unconditionally,
+// in each struct holding a comprehension. Its presence in an evaluated struct
+// says a comprehension of the template writes into it, so the discriminators
+// of the enclosing objects can change its fields.
+const scopeMarker = "#velaScope"
+
 // InstrumentClauses marks every body of a comprehension made only of `if`
 // clauses. A name several bodies declare has one position and one doc comment
 // for all of them, so only the markers say which body a field came from.
 // Bodies with a `for` clause are left alone: they can embed a scalar, which a
-// definition field would conflict with.
+// definition field would conflict with. Every struct holding a comprehension
+// gets a scope marker too (see scopeMarker).
 func InstrumentClauses(src string) string {
 	f, err := parser.ParseFile("template", src, parser.ParseComments)
 	if err != nil {
 		return src
 	}
-	n := 0
+	n, scopes := 0, 0
+	scopeOf := func() ast.Decl {
+		m := &ast.Field{Label: ast.NewIdent(fmt.Sprintf("%s%d", scopeMarker, scopes)), Value: ast.NewIdent("_")}
+		scopes++
+		return m
+	}
 	ast.Walk(f, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.File:
+			if hasComprehension(node.Decls) {
+				// After the package clause and imports, which must come first.
+				at := 0
+				for i, d := range node.Decls {
+					switch d.(type) {
+					case *ast.Package, *ast.ImportDecl:
+						at = i + 1
+					}
+				}
+				node.Decls = append(append(append([]ast.Decl(nil), node.Decls[:at]...), scopeOf()), node.Decls[at:]...)
+			}
+			return true
+		case *ast.StructLit:
+			if hasComprehension(node.Elts) {
+				node.Elts = append([]ast.Decl{scopeOf()}, node.Elts...)
+			}
+			return true
+		}
 		c, ok := node.(*ast.Comprehension)
 		if !ok {
 			return true
@@ -705,6 +819,138 @@ func InstrumentClauses(src string) string {
 		return src
 	}
 	return string(out)
+}
+
+func hasComprehension(decls []ast.Decl) bool {
+	for _, d := range decls {
+		if _, ok := d.(*ast.Comprehension); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// reach is where the comprehensions of one struct write besides the struct
+// itself: the labels of its fields they declare, or anywhere beneath it when
+// one declares what has no plain label (a pattern, a dynamic label, an
+// embedding).
+type reach struct {
+	labels map[string]bool
+	wild   bool
+}
+
+// scanScopes reads the scope markers InstrumentClauses put in src, with the
+// reach of each struct's comprehensions. gated is set only when every
+// comprehension sits in a marked struct, so that an object without a marker
+// is known to hold none; otherwise every object is treated as holding one.
+func scanScopes(src string) (map[string]reach, bool) {
+	scopes := map[string]reach{}
+	f, err := parser.ParseFile("template", src, parser.ParseComments)
+	if err != nil {
+		return scopes, false
+	}
+	total, marked := 0, 0
+	mark := func(decls []ast.Decl) {
+		key := ""
+		for _, d := range decls {
+			if name, ok := declName(d); ok && strings.HasPrefix(name, scopeMarker) {
+				key = name
+			}
+		}
+		if key == "" {
+			return
+		}
+		r := reach{labels: map[string]bool{}}
+		for _, d := range decls {
+			if c, ok := d.(*ast.Comprehension); ok {
+				marked++
+				r.add(c)
+			}
+		}
+		scopes[key] = r
+	}
+	ast.Walk(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.File:
+			mark(n.Decls)
+		case *ast.StructLit:
+			mark(n.Elts)
+		case *ast.Comprehension:
+			total++
+		}
+		return true
+	}, nil)
+	return scopes, total == marked
+}
+
+// add records where a comprehension's body writes, the bodies of the
+// comprehensions it holds included.
+func (r *reach) add(c *ast.Comprehension) {
+	body, ok := c.Value.(*ast.StructLit)
+	if !ok {
+		r.wild = true
+		return
+	}
+	for _, el := range body.Elts {
+		switch el := el.(type) {
+		case *ast.Field:
+			name, ok := declName(el)
+			if !ok {
+				r.wild = true
+				continue
+			}
+			if !strings.HasPrefix(name, clauseMarker) && !strings.HasPrefix(name, scopeMarker) {
+				r.labels[name] = true
+			}
+		case *ast.Comprehension:
+			r.add(el)
+		case *ast.LetClause, *ast.Ellipsis, *ast.Attribute, *ast.CommentGroup:
+			// Nothing written beneath the struct.
+		default:
+			r.wild = true
+		}
+	}
+}
+
+// scopeMarkersOf lists the scope markers of an evaluated struct.
+func scopeMarkersOf(v cue.Value) ([]string, error) {
+	it, err := v.Fields(cue.Definitions(true))
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for it.Next() {
+		if name := it.Selector().String(); strings.HasPrefix(name, scopeMarker) {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
+// reachable reports whether the discriminators of the enclosing objects can
+// change the fields of the object at path, whose own scope markers are
+// markers: a comprehension writes into it, its own or one of an enclosing
+// object that declares the label leading to it. Re-evaluating the others
+// cannot find anything and costs a fill of the whole template per outcome.
+func (w *walker) reachable(path cue.Path, markers []string, markErr error) bool {
+	if !w.gated || markErr != nil || len(markers) > 0 {
+		return true
+	}
+	sels := path.Selectors()
+	for _, s := range w.scopes {
+		up := len(s.path.Selectors())
+		if len(s.markers) == 0 || up >= len(sels) {
+			continue
+		}
+		next := sels[up]
+		for _, m := range s.markers {
+			r := w.scopeReach[m]
+			if r.wild || next.LabelType() != cue.StringLabel && len(r.labels) > 0 || r.labels[labelName(next)] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // clauseOf finds the active `if` body of the struct v that declares name.
@@ -816,6 +1062,9 @@ func scanSource(src string) (map[string]bool, map[string]clause) {
 				}
 				if strings.HasPrefix(name, clauseMarker) {
 					key = name
+					continue
+				}
+				if strings.HasPrefix(name, scopeMarker) {
 					continue
 				}
 				var doc []string
