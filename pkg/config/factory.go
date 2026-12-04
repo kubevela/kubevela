@@ -1265,9 +1265,10 @@ func (k *kubeConfigFactory) ListDistributions(ctx context.Context, ns string) ([
 	return list, nil
 }
 
-// DeleteDistribution recalls a distribution: it deletes the Application, then the copies it made
-// in its targets (see recallCopy). Deleting the Application any other way releases the copies
-// instead, since removing one is a manual action and this is it.
+// DeleteDistribution recalls a distribution: it deletes the copies it made in its targets (see
+// recallCopy), then the Application. If any target fails, the Application stays, so a retry can
+// finish. Deleting the Application any other way releases the copies instead, since removing one
+// is a manual action and this is it.
 func (k *kubeConfigFactory) DeleteDistribution(ctx context.Context, ns, name string) error {
 	app := &v1beta1.Application{}
 	if err := k.cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, app); err != nil {
@@ -1276,31 +1277,33 @@ func (k *kubeConfigFactory) DeleteDistribution(ctx context.Context, ns, name str
 		}
 		return err
 	}
+	if app.Labels[types.LabelConfigCatalog] == types.CatalogConfigDistribution {
+		var spec CreateDistributionSpec
+		if err := json.Unmarshal([]byte(app.Annotations[types.AnnotationConfigDistributionSpec]), &spec); err != nil {
+			return fmt.Errorf("cannot read the targets of distribution %s/%s to recall its copies: %w", ns, name, err)
+		}
+		var errs []error
+		for _, target := range spec.Targets {
+			for _, cfg := range spec.Configs {
+				if target == nil || cfg == nil {
+					continue
+				}
+				if err := recallCopy(ctx, k.cli, app, target, cfg.Name); err != nil {
+					errs = append(errs, err)
+				}
+			}
+		}
+		if err := errors.Join(errs...); err != nil {
+			return fmt.Errorf("kept distribution %s/%s: %w", ns, name, err)
+		}
+	}
 	if err := k.cli.Delete(ctx, app); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ErrNotFoundDistribution
 		}
 		return err
 	}
-	if app.Labels[types.LabelConfigCatalog] != types.CatalogConfigDistribution {
-		return nil
-	}
-	var spec CreateDistributionSpec
-	if err := json.Unmarshal([]byte(app.Annotations[types.AnnotationConfigDistributionSpec]), &spec); err != nil {
-		return fmt.Errorf("deleted distribution %s/%s, but cannot read its targets to recall its copies: %w", ns, name, err)
-	}
-	var errs []error
-	for _, target := range spec.Targets {
-		for _, cfg := range spec.Configs {
-			if target == nil || cfg == nil {
-				continue
-			}
-			if err := recallCopy(ctx, k.cli, app, target, cfg.Name); err != nil {
-				errs = append(errs, err)
-			}
-		}
-	}
-	return errors.Join(errs...)
+	return nil
 }
 
 func convertTarget2TopologyPolicy(targets []*ClusterTarget) (policies []v1beta1.AppPolicy) {
