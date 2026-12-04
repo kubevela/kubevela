@@ -17,6 +17,7 @@ limitations under the License.
 package appfile
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"testing"
@@ -27,7 +28,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
@@ -103,7 +106,7 @@ func TestDistributionRevisionReadsReferredSecretLive(t *testing.T) {
 	}}
 	af := refObjectsRevisionAppfile(t, map[string]string{types.LabelConfigCatalog: types.CatalogConfigDistribution}, stub)
 	p := liveSecretParser(t, "current")
-	require.NoError(t, p.parseReferredObjectsFromRevision(af))
+	require.NoError(t, p.parseReferredObjectsFromRevision(context.Background(), af))
 	require.Equal(t, "current", secretData(t, af.ReferredObjects))
 }
 
@@ -112,6 +115,31 @@ func TestDistributionRevisionReadsReferredSecretLive(t *testing.T) {
 func TestOrdinaryRevisionReplaysRecordedReferredObjects(t *testing.T) {
 	af := refObjectsRevisionAppfile(t, nil, referredSecret(t, "as-recorded"))
 	p := liveSecretParser(t, "current")
-	require.NoError(t, p.parseReferredObjectsFromRevision(af))
+	require.NoError(t, p.parseReferredObjectsFromRevision(context.Background(), af))
 	require.Equal(t, "as-recorded", secretData(t, af.ReferredObjects))
+}
+
+// The live read of a distribution's referred objects runs under the caller's context, so a
+// cancelled reconcile stops it.
+func TestDistributionRevisionReadsUnderCallersContext(t *testing.T) {
+	stub := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"metadata":   map[string]interface{}{"name": "db-config", "namespace": "vela-system"},
+	}}
+	af := refObjectsRevisionAppfile(t, map[string]string{types.LabelConfigCatalog: types.CatalogConfigDistribution}, stub)
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)
+	cli := fake.NewClientBuilder().WithScheme(common2.Scheme).WithRESTMapper(mapper).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}).Build()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := NewApplicationParser(cli).parseReferredObjectsFromRevision(ctx, af)
+	require.ErrorIs(t, err, context.Canceled)
 }

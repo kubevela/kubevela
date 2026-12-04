@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -94,15 +95,38 @@ func TestDistributionTrackerHoldsNoSecretData(t *testing.T) {
 	r.NotContains(string(raw), value)
 }
 
-// The distribution records the version of each Config it copied, so the Config controller
-// publishes it again only when the Config changes after that.
+// The distribution records the version of the Secret of each config it copied, so the Config
+// controller publishes it again only when that Secret is written after that.
 func TestDistributionRecordsConfigVersions(t *testing.T) {
 	r := require.New(t)
 	cfg := &configv1alpha1.Config{ObjectMeta: metav1.ObjectMeta{Name: "db-config", Namespace: "default", Generation: 3}}
-	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(cfg).Build()
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "db-config", Namespace: "default"}}
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(cfg, secret).Build()
+	r.NoError(cli.Get(context.Background(), client.ObjectKeyFromObject(secret), secret))
 	app := distributeConfig(t, cli)
 
 	versions := map[string]string{}
 	r.NoError(json.Unmarshal([]byte(app.Annotations["config.oam.dev/distributed-versions"]), &versions))
-	r.Equal(map[string]string{"default/db-config": "3"}, versions)
+	r.Equal(map[string]string{"default/db-config": secret.ResourceVersion}, versions)
+}
+
+// Distributing again replaces the record, so a version the Config controller wrote for a
+// Secret that is gone does not outlive it.
+func TestDistributionReplacesRecordedVersions(t *testing.T) {
+	r := require.New(t)
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+	app := distributeConfig(t, cli)
+	app.Annotations["config.oam.dev/distributed-versions"] = `{"default/db-config":"stale"}`
+	r.NoError(cli.Update(context.Background(), app))
+
+	app = distributeConfig(t, cli)
+	r.NotContains(app.Annotations["config.oam.dev/distributed-versions"], "stale")
+}
+
+// A record that is JSON null reads as empty, and can be written to.
+func TestDistributedVersionsOfNullRecord(t *testing.T) {
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"config.oam.dev/distributed-versions": "null"}}}
+	versions := DistributedVersions(app)
+	require.NotNil(t, versions)
+	versions["default/db-config"] = "1"
 }
