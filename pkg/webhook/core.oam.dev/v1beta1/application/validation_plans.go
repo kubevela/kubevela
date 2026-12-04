@@ -484,11 +484,19 @@ type typing struct {
 	envs         map[string]*cel.Env
 	loadProduced func() map[string]schema.Produced
 	produced     map[string]schema.Produced
+	// loops are the forEach items read so far, by their text; loopNodes totals the literal
+	// nodes their schemas were inferred from, against schema.MaxLoopItemNodesPerRequest.
+	loops     map[string]schema.LoopItems
+	loopNodes int
+	// ctx is the admission request's. The engine's type-check callbacks carry
+	// no context, so the typing holds it to stop inferring loop items once the
+	// request is done.
+	ctx context.Context
 }
 
-func newTyping(schemas map[string]string, loadProduced func() map[string]schema.Produced) *typing {
+func newTyping(ctx context.Context, schemas map[string]string, loadProduced func() map[string]schema.Produced) *typing {
 	compiled := propexpr.CompileSchemas(schemas)
-	return &typing{schemas: schemas, compiled: compiled, envs: map[string]*cel.Env{}, loadProduced: loadProduced}
+	return &typing{schemas: schemas, compiled: compiled, envs: map[string]*cel.Env{}, loadProduced: loadProduced, ctx: ctx}
 }
 
 func (t *typing) env(ctxSchema propexpr.ContextSchema) (*cel.Env, error) {
