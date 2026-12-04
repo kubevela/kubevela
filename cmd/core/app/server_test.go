@@ -491,6 +491,7 @@ var _ = Describe("Server Tests", func() {
 
 				// Verify webhook server is configured
 				Expect(managerOpts.WebhookServer).NotTo(BeNil())
+				Expect(fmt.Sprintf("%T", managerOpts.WebhookServer)).To(ContainSubstring("apiServerTimeoutServer"))
 
 				// Verify timing configurations
 				Expect(managerOpts.LeaseDuration).NotTo(BeNil())

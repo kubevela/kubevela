@@ -25,6 +25,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/nesting"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -52,6 +53,8 @@ type ValidatingHandler struct {
 var _ admission.Handler = &ValidatingHandler{}
 
 // Handle validate ComponentDefinition Spec here
+//
+//nolint:gocyclo // a flat sequence of independent admission checks
 func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) admission.Response {
 	// CUE's parser recurses once per level of nesting, and a deep enough template overflows the
 	// stack, which no recover catches: refuse one before anything parses it.
@@ -83,6 +86,21 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 			logger.WithStep("decode").WithError(err).Error(err, "Unable to decode admission request payload into ComponentDefinition object - malformed request")
 			return admission.Errored(http.StatusBadRequest, fmt.Errorf("%s (requestUID=%s)", err.Error(), req.UID))
 		}
+		// A metadata-only update (keep.sh and GitOps relabel every built-in
+		// definition) leaves the template as it was evaluated when it was
+		// admitted, so the template is not evaluated again: not in the child,
+		// which would cost a spawn each, and not in-process, where a template
+		// stored without the guard (before it existed, or with it off) would
+		// run unbounded. The checks that read metadata still run.
+		specUnchanged := false
+		var old *v1beta1.ComponentDefinition
+		if req.Operation == admissionv1.Update {
+			stored := &v1beta1.ComponentDefinition{}
+			if err := h.Decoder.DecodeRaw(req.OldObject, stored); err == nil {
+				old = stored
+				specUnchanged = apiequality.Semantic.DeepEqual(old.Spec, obj.Spec)
+			}
+		}
 
 		// Add definition-specific fields to logger
 		if obj.Spec.Version != "" {
@@ -100,9 +118,17 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 			return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
 		}
 		logger.WithStep("validate-workload").Info("ComponentDefinition workload configuration validated successfully", "workloadType", obj.Spec.Workload.Type)
+		// Removing the addon marker takes away the exemption from the output-resource
+		// check, so that metadata change runs it; it only parses the template.
+		if specUnchanged && obj.Spec.Schematic != nil && obj.Spec.Schematic.CUE != nil {
+			if err := webhookutils.CheckOutputResourcesOnAddonMarkerRemoval(old, obj, obj.Spec.Schematic.CUE.Template, upgrade.ComponentKind, h.Client.RESTMapper()); err != nil {
+				logger.WithStep("validate-output-resources").WithError(err).Error(err, "CUE template references output resources that don't exist in cluster - unknown resource types detected")
+				return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+			}
+		}
 
 		// Validate CUE template
-		if obj.Spec.Schematic != nil && obj.Spec.Schematic.CUE != nil {
+		if obj.Spec.Schematic != nil && obj.Spec.Schematic.CUE != nil && !specUnchanged {
 			logger.WithStep("validate-cue").Info("Validating CUE template syntax and semantics for ComponentDefinition schematic")
 
 			// Validate against the effective template; if auto-upgrade is enabled, rewrite legacy
@@ -116,7 +142,10 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 				}
 			}
 
-			if err := webhookutils.ValidateCuexTemplate(ctx, cueTemplate); err != nil {
+			if err := webhookutils.GuardCuexTemplate(ctx, cueTemplate); err != nil {
+				logger.WithStep("validate-cue").WithError(err).Error(err, "CUE template refused by the admission guard")
+				return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+			} else if err := webhookutils.ValidateCuexTemplate(ctx, cueTemplate); err != nil {
 				logger.WithStep("validate-cue").WithError(err).Error(err, "CUE template contains syntax errors or invalid constructs - template compilation failed")
 				return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
 			}

@@ -768,7 +768,9 @@ func (p *Parser) augmentComponentParamsForValidation(wl *Component, workflowPara
 		baseCtx,
 	}, "\n")
 
-	val, err := velacuex.WorkloadCompiler.Get().CompileString(ctx.GetCtx(), cueSrc)
+	// Without provider functions under the bounded admission child's marker
+	// (definition.WithoutProviderFunctions), which must make no requests.
+	val, err := definition.CompileWorkload(ctx.GetCtx(), cueSrc)
 	if err != nil {
 		return false, wl.Params // Can't compile, proceed normally
 	}

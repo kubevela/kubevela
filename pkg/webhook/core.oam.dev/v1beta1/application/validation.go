@@ -18,6 +18,7 @@ package application
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -41,6 +42,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
+	webhookutils "github.com/oam-dev/kubevela/pkg/webhook/utils"
 )
 
 // ValidateWorkflow validates the Application workflow
@@ -114,6 +116,25 @@ func (h *ValidatingHandler) ValidateComponents(ctx context.Context, app *v1beta1
 	if i, err := appParser.ValidateComponentNames(app); err != nil {
 		componentErrs = append(componentErrs, field.Invalid(field.NewPath(fmt.Sprintf("components[%d].name", i)), app, err.Error()))
 	}
+	// An Application with large parameters is rendered first in the bounded
+	// evaluator; the render below then runs as before.
+	if err := webhookutils.GuardApplication(ctx, app, af); err != nil {
+		msg := "rendering the components with their properties: " + err.Error()
+		// A budget refusal says what was rendered itself.
+		var budget *webhookutils.ApplicationBudgetError
+		if stderrors.As(err, &budget) {
+			msg = err.Error()
+		}
+		return append(componentErrs, field.Invalid(field.NewPath("spec"), app.Name, msg))
+	}
+	// The render takes memory in proportion to the parameters, so how many run
+	// at once is bounded too. Only the components it renders count.
+	release, err := webhookutils.AcquireApplicationRender(ctx, app, af)
+	if err != nil {
+		return append(componentErrs, field.Invalid(field.NewPath("spec"), app.Name,
+			"rendering the components with their properties: "+err.Error()))
+	}
+	defer release()
 	if err := appParser.ValidateCUESchematicAppfile(ctx, af); err != nil {
 		componentErrs = append(componentErrs, field.Invalid(field.NewPath("schematic"), app, err.Error()))
 	}
