@@ -268,12 +268,15 @@ func updateAppsWithTopologyPolicy(ctx context.Context, cmd *cobra.Command, k8sCl
 		for i := range applicationList.Items { // index-based to avoid copies
 			app := &applicationList.Items[i]
 
+			// An Application being deleted can no longer change, and admission refuses the update.
+			if app.DeletionTimestamp != nil {
+				continue
+			}
 			matched, err := hasClusterLabelSelector(app.Spec.Policies)
 			if err != nil {
 				return fmt.Errorf("failed to check clusterlabelselector for application %s in namespace %s: %w", app.Name, app.Namespace, err)
 			}
-			// An Application being deleted can no longer change, and admission refuses the update.
-			if !matched || app.DeletionTimestamp != nil {
+			if !matched {
 				continue
 			}
 
@@ -298,6 +301,10 @@ func updateAppsWithTopologyPolicy(ctx context.Context, cmd *cobra.Command, k8sCl
 				oam.SetPublishVersion(app, util.GenerateVersion("clusterjoin"))
 
 				if err := k8sClient.Update(ctx, app); err != nil {
+					// Deleted since it was listed: gone, or terminating and refused by admission.
+					if apierrors.IsNotFound(err) || deletedSince(ctx, k8sClient, app) {
+						break
+					}
 					if apierrors.IsConflict(err) {
 						// Retry if there's a conflict
 						if attempt == maxRetries-1 {
@@ -306,10 +313,6 @@ func updateAppsWithTopologyPolicy(ctx context.Context, cmd *cobra.Command, k8sCl
 						cmd.Printf("Conflict updating app %s in namespace %s, retrying (%d/%d)...\n", app.Name, app.Namespace, attempt+1, maxRetries)
 						time.Sleep(500 * time.Millisecond)
 						continue
-					}
-					// Deleted since it was listed: gone, or terminating and refused by admission.
-					if deletedSince(ctx, k8sClient, app) {
-						break
 					}
 					// Non-conflict error, return it
 					return fmt.Errorf("error updating app %s in namespace %s: %w", app.Name, app.Namespace, err)
