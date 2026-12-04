@@ -21,14 +21,15 @@ package helm
 //
 // Helm creates a chart's objects itself, while the component is rendered, so the resource
 // keeper's admission check at dispatch comes after them. The rules are applied here instead, at
-// the two places everything Helm does passes through: its kube client, which creates and updates
-// every object (templates, hooks, crds/ and the release namespace), and the REST config its
-// template engine reads the cluster with (lookup).
+// the two places everything Helm does passes through: its kube client, which creates, updates and
+// deletes every object (templates, hooks, crds/ and the release namespace), and the REST config
+// its template engine reads the cluster with (lookup).
 
 import (
 	"context"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,6 +40,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 
 	"github.com/oam-dev/kubevela/pkg/component"
@@ -58,10 +60,10 @@ func writesConfined() bool {
 	return !resourcekeeper.AllowCrossNamespaceResource || resourcekeeper.AllowResourceTypes != ""
 }
 
-// readsConfined is true when a flag keeps an Application to its own namespace.
+// readsConfined is true when --ref-objects-available-scope keeps what an Application reads to its
+// namespace. --allow-cross-namespace-resource is about what it writes.
 func readsConfined() bool {
-	return !resourcekeeper.AllowCrossNamespaceResource ||
-		component.RefObjectsAvailableScope == component.RefObjectsAvailableScopeNamespace
+	return component.RefObjectsAvailableScope == component.RefObjectsAvailableScopeNamespace
 }
 
 // checkReleaseNamespace refuses a release outside its Application's namespace when
@@ -75,7 +77,6 @@ func checkReleaseNamespace(velaCtx *ContextParams, releaseNamespace string) erro
 }
 
 // mayCreateNamespace reports whether the release's namespace is one the Application may create.
-// Where it may not, the install does not try: the namespace is the Application's own and exists.
 func mayCreateNamespace(ctx context.Context, velaCtx *ContextParams, releaseNamespace string) bool {
 	appNamespace := applicationNamespace(velaCtx)
 	if appNamespace == "" || !writesConfined() {
@@ -85,6 +86,16 @@ func mayCreateNamespace(ctx context.Context, velaCtx *ContextParams, releaseName
 	ns.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Namespace"))
 	ns.SetName(releaseNamespace)
 	return resourcekeeper.CheckAdmission(ctx, appNamespace, []*unstructured.Unstructured{ns}) == nil
+}
+
+// withoutForbiddenNamespace stops an install creating a namespace its Application may not create.
+// The install then needs the namespace to exist: the Application's own does, and under
+// --allow-resource-types without Namespace.v1 any other has to be created beforehand.
+func withoutForbiddenNamespace(ctx context.Context, install *action.Install, velaCtx *ContextParams, releaseNamespace string) *action.Install {
+	if install.CreateNamespace && !mayCreateNamespace(ctx, velaCtx, releaseNamespace) {
+		install.CreateNamespace = false
+	}
+	return install
 }
 
 // confine holds everything the action configuration does to the Application's rules. A render for
@@ -101,13 +112,15 @@ func confine(ctx context.Context, actionConfig *action.Configuration, velaCtx *C
 		actionConfig.KubeClient = &admittingKubeClient{Interface: actionConfig.KubeClient, ctx: ctx, namespace: appNamespace}
 	}
 	if readsConfined() && actionConfig.RESTClientGetter != nil {
-		actionConfig.RESTClientGetter = &namespaceReadsGetter{RESTClientGetter: actionConfig.RESTClientGetter, namespace: appNamespace}
+		// the release namespace was admitted above, so it counts as the Application's
+		actionConfig.RESTClientGetter = &namespaceReadsGetter{RESTClientGetter: actionConfig.RESTClientGetter, namespaces: []string{appNamespace, releaseNamespace}}
 	}
 	return nil
 }
 
-// admittingKubeClient is Helm's kube client, refusing to create or update what the Application's
-// rules forbid. The optional interfaces Helm looks for are passed through to the client it wraps.
+// admittingKubeClient is Helm's kube client, refusing to create, update or delete what the
+// Application's rules forbid. Helm deletes a hook's object before it creates it, so a delete
+// reaches objects a create would be refused for. The optional interfaces Helm looks for are passed through to the client it wraps.
 type admittingKubeClient struct {
 	kube.Interface
 	ctx       context.Context
@@ -122,7 +135,7 @@ var (
 	_ kube.InterfaceResources           = (*admittingKubeClient)(nil)
 )
 
-// admit applies the rules to the objects Helm is about to write.
+// admit applies the rules to the objects Helm is about to write or delete.
 func (c *admittingKubeClient) admit(resources kube.ResourceList) error {
 	manifests := make([]*unstructured.Unstructured, 0, len(resources))
 	for _, info := range resources {
@@ -172,6 +185,14 @@ func (c *admittingKubeClient) UpdateThreeWayMerge(original, target kube.Resource
 	return c.Interface.Update(original, target, force)
 }
 
+// Delete implements kube.Interface.
+func (c *admittingKubeClient) Delete(resources kube.ResourceList) (*kube.Result, []error) {
+	if err := c.admit(resources); err != nil {
+		return &kube.Result{}, []error{err}
+	}
+	return c.Interface.Delete(resources)
+}
+
 // WaitForDelete implements kube.InterfaceExt.
 func (c *admittingKubeClient) WaitForDelete(resources kube.ResourceList, timeout time.Duration) error {
 	if inner, ok := c.Interface.(kube.InterfaceExt); ok {
@@ -182,6 +203,9 @@ func (c *admittingKubeClient) WaitForDelete(resources kube.ResourceList, timeout
 
 // DeleteWithPropagationPolicy implements kube.InterfaceDeletionPropagation.
 func (c *admittingKubeClient) DeleteWithPropagationPolicy(resources kube.ResourceList, policy metav1.DeletionPropagation) (*kube.Result, []error) {
+	if err := c.admit(resources); err != nil {
+		return &kube.Result{}, []error{err}
+	}
 	if inner, ok := c.Interface.(kube.InterfaceDeletionPropagation); ok {
 		return inner.DeleteWithPropagationPolicy(resources, policy)
 	}
@@ -221,10 +245,11 @@ func (c *admittingKubeClient) BuildTable(reader io.Reader, validate bool) (kube.
 }
 
 // namespaceReadsGetter is the getter Helm's template engine reads the cluster through (lookup),
-// keeping those reads to one namespace.
+// keeping those reads to what --ref-objects-available-scope=namespace lets a ref-objects component
+// read: the namespaces given and cluster-scoped objects.
 type namespaceReadsGetter struct {
 	action.RESTClientGetter
-	namespace string
+	namespaces []string
 }
 
 // ToRESTConfig implements action.RESTClientGetter.
@@ -233,42 +258,87 @@ func (g *namespaceReadsGetter) ToRESTConfig() (*rest.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The API server may sit under a path, behind a proxy for one: requests carry it in front.
+	server, _, err := rest.DefaultServerURL(cfg.Host, cfg.APIPath, schema.GroupVersion{}, true)
+	if err != nil {
+		return nil, err
+	}
 	cfg = rest.CopyConfig(cfg)
 	cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper {
-		return &namespaceReads{rt: rt, namespace: g.namespace}
+		return &namespaceReads{rt: rt, basePath: strings.TrimSuffix(server.Path, "/"), namespaces: g.namespaces, namespaced: g.namespaced}
 	})
 	return cfg, nil
 }
 
-// namespaceReads refuses a read of anything outside one namespace: an object in another
-// namespace, a cluster-scoped object, or a list across namespaces.
+// namespaced reports whether a resource lives in namespaces, as the API server's discovery says.
+func (g *namespaceReadsGetter) namespaced(group, version, resource string) (bool, error) {
+	dc, err := g.RESTClientGetter.ToDiscoveryClient()
+	if err != nil {
+		return false, err
+	}
+	list, err := dc.ServerResourcesForGroupVersion(schema.GroupVersion{Group: group, Version: version}.String())
+	if err != nil {
+		return false, err
+	}
+	for _, r := range list.APIResources {
+		if r.Name == resource {
+			return r.Namespaced, nil
+		}
+	}
+	return false, errors.Errorf("the API server serves no resource %s in %s/%s", resource, group, version)
+}
+
+// namespaceReads refuses a read of a namespaced object outside its namespaces: one in another
+// namespace, or a list across namespaces.
 type namespaceReads struct {
-	rt        http.RoundTripper
-	namespace string
+	rt         http.RoundTripper
+	basePath   string
+	namespaces []string
+	namespaced func(group, version, resource string) (bool, error)
 }
 
 // RoundTrip implements http.RoundTripper.
 func (t *namespaceReads) RoundTrip(req *http.Request) (*http.Response, error) {
-	if (req.Method == http.MethodGet || req.Method == http.MethodHead) && !readWithin(req.URL.Path, t.namespace) {
-		return nil, errors.Errorf("forbidden read: %s is outside the namespace of the Application (%s)", req.URL.Path, t.namespace)
+	if (req.Method == http.MethodGet || req.Method == http.MethodHead) && !t.allows(req.URL.Path) {
+		return nil, errors.Errorf("forbidden read: %s is outside the namespace of the Application (%s)", req.URL.Path, strings.Join(t.namespaces, ", "))
 	}
 	return t.rt.RoundTrip(req)
 }
 
-// readWithin reports whether an API server path reads only inside namespace. Paths that name no
-// resource (discovery, version, OpenAPI) read no object and are within any.
-func readWithin(path, namespace string) bool {
+// nonResourcePaths read no object.
+var nonResourcePaths = []string{"version", "openapi"}
+
+// allows reports whether an API server path reads only what the namespaces may. A path it cannot
+// place is refused.
+func (t *namespaceReads) allows(path string) bool {
+	if t.basePath != "" {
+		if path != t.basePath && !strings.HasPrefix(path, t.basePath+"/") {
+			return false
+		}
+		path = strings.TrimPrefix(path, t.basePath)
+	}
 	segments := strings.Split(strings.Trim(path, "/"), "/")
+	var group, version string
 	var resource []string
 	switch {
-	case segments[0] == "api" && len(segments) > 2: // /api/v1/...
-		resource = segments[2:]
-	case segments[0] == "apis" && len(segments) > 3: // /apis/<group>/<version>/...
-		resource = segments[3:]
+	case segments[0] == "api": // /api/v1/...
+		if len(segments) <= 2 {
+			return true // discovery
+		}
+		version, resource = segments[1], segments[2:]
+	case segments[0] == "apis": // /apis/<group>/<version>/...
+		if len(segments) <= 3 {
+			return true // discovery
+		}
+		group, version, resource = segments[1], segments[2], segments[3:]
 	default:
-		return true
+		return slices.Contains(nonResourcePaths, segments[0])
 	}
-	// /namespaces/<namespace>/<resource>[/<name>]; /namespaces/<namespace> alone is the
-	// cluster-scoped Namespace object.
-	return len(resource) >= 3 && resource[0] == "namespaces" && resource[1] == namespace
+	// /namespaces/<namespace>/<resource>[/<name>]; /namespaces[/<namespace>] alone is the
+	// cluster-scoped Namespace.
+	if resource[0] == "namespaces" && len(resource) >= 3 {
+		return slices.Contains(t.namespaces, resource[1])
+	}
+	namespaced, err := t.namespaced(group, version, resource[0])
+	return err == nil && !namespaced
 }

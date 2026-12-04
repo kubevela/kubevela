@@ -19,6 +19,7 @@ package helm
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -38,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
+	"github.com/oam-dev/kubevela/pkg/component"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 )
 
@@ -94,8 +96,10 @@ var _ = Describe("A release held to its Application's rules, in an API server", 
 	})
 
 	BeforeEach(func() {
-		crossNamespace := resourcekeeper.AllowCrossNamespaceResource
-		DeferCleanup(func() { resourcekeeper.AllowCrossNamespaceResource = crossNamespace })
+		crossNamespace, scope := resourcekeeper.AllowCrossNamespaceResource, component.RefObjectsAvailableScope
+		DeferCleanup(func() {
+			resourcekeeper.AllowCrossNamespaceResource, component.RefObjectsAvailableScope = crossNamespace, scope
+		})
 	})
 
 	install := func(release string, ch *chart.Chart, releaseNamespace string) error {
@@ -189,17 +193,22 @@ data:
 			absent(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-new"}})
 		})
 
-		It("does not let a template read a Secret in another namespace", func() {
-			err := install("peeking", chartOf(map[string]string{"cm.yaml": fmt.Sprintf(lookupTemplate, "peeked", otherNamespace)}, ""), appNamespace)
-			Expect(err).To(MatchError(ContainSubstring("forbidden read")))
-			absent(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "peeked", Namespace: appNamespace}})
+		It("does not delete a cluster-scoped object a hook names", func() {
+			kept := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "kept"}}
+			Expect(cluster.Create(ctx, kept)).To(Succeed())
+			DeferCleanup(func() { Expect(cluster.Delete(ctx, kept)).To(Succeed()) })
+
+			hook := strings.Replace(hookRole, "name: hooked", "name: kept", 1)
+			err := install("unhooking", chartOf(map[string]string{"cm.yaml": configMap("beside-kept"), "hook.yaml": hook}, ""), appNamespace)
+			Expect(err).To(MatchError(ContainSubstring("forbidden resource")))
+			Expect(cluster.Get(ctx, client.ObjectKeyFromObject(kept), &rbacv1.ClusterRole{})).To(Succeed())
 		})
 
-		It("lets a template read a Secret in the Application's namespace", func() {
-			Expect(install("reading", chartOf(map[string]string{"cm.yaml": fmt.Sprintf(lookupTemplate, "read", appNamespace)}, ""), appNamespace)).To(Succeed())
+		It("leaves what a template reads to --ref-objects-available-scope", func() {
+			Expect(install("reading-across", chartOf(map[string]string{"cm.yaml": fmt.Sprintf(lookupTemplate, "read-across", otherNamespace)}, ""), appNamespace)).To(Succeed())
 			copied := &corev1.ConfigMap{}
-			Expect(cluster.Get(ctx, client.ObjectKey{Namespace: appNamespace, Name: "read"}, copied)).To(Succeed())
-			Expect(copied.Data).To(HaveKeyWithValue("owner", appNamespace))
+			Expect(cluster.Get(ctx, client.ObjectKey{Namespace: appNamespace, Name: "read-across"}, copied)).To(Succeed())
+			Expect(copied.Data).To(HaveKeyWithValue("owner", otherNamespace))
 		})
 
 		It("refuses an upgrade that adds a cluster-scoped object, and keeps what was installed", func() {
@@ -211,6 +220,45 @@ data:
 			Expect(install("growing", next, appNamespace)).To(MatchError(ContainSubstring("forbidden resource")))
 			absent(&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "from-upgrade"}})
 			Expect(cluster.Get(ctx, client.ObjectKey{Namespace: appNamespace, Name: "grown"}, &corev1.ConfigMap{})).To(Succeed())
+		})
+	})
+
+	Context("with --ref-objects-available-scope=namespace", func() {
+		BeforeEach(func() { component.RefObjectsAvailableScope = component.RefObjectsAvailableScopeNamespace })
+
+		It("does not let a template read a Secret in another namespace", func() {
+			err := install("peeking", chartOf(map[string]string{"cm.yaml": fmt.Sprintf(lookupTemplate, "peeked", otherNamespace)}, ""), appNamespace)
+			Expect(err).To(MatchError(ContainSubstring("forbidden read")))
+			absent(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "peeked", Namespace: appNamespace}})
+		})
+
+		It("does not let a template list Secrets across namespaces", func() {
+			across := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: listed\ndata:\n  count: {{ len (lookup \"v1\" \"Secret\" \"\" \"\").items | quote }}\n"
+			err := install("listing", chartOf(map[string]string{"cm.yaml": across}, ""), appNamespace)
+			Expect(err).To(MatchError(ContainSubstring("forbidden read")))
+			absent(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "listed", Namespace: appNamespace}})
+		})
+
+		It("lets a template read a Secret in the Application's namespace", func() {
+			Expect(install("reading", chartOf(map[string]string{"cm.yaml": fmt.Sprintf(lookupTemplate, "read", appNamespace)}, ""), appNamespace)).To(Succeed())
+			copied := &corev1.ConfigMap{}
+			Expect(cluster.Get(ctx, client.ObjectKey{Namespace: appNamespace, Name: "read"}, copied)).To(Succeed())
+			Expect(copied.Data).To(HaveKeyWithValue("owner", appNamespace))
+		})
+
+		It("lets a template read cluster-scoped objects, such as a Namespace", func() {
+			exists := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: checked\ndata:\n  found: {{ (lookup \"v1\" \"Namespace\" \"\" \"" + otherNamespace + "\").metadata.name | quote }}\n"
+			Expect(install("checking", chartOf(map[string]string{"cm.yaml": exists}, ""), appNamespace)).To(Succeed())
+			copied := &corev1.ConfigMap{}
+			Expect(cluster.Get(ctx, client.ObjectKey{Namespace: appNamespace, Name: "checked"}, copied)).To(Succeed())
+			Expect(copied.Data).To(HaveKeyWithValue("found", otherNamespace))
+		})
+
+		It("lets a release in another namespace read that namespace", func() {
+			Expect(install("abroad-reading", chartOf(map[string]string{"cm.yaml": fmt.Sprintf(lookupTemplate, "read-abroad", otherNamespace)}, ""), otherNamespace)).To(Succeed())
+			copied := &corev1.ConfigMap{}
+			Expect(cluster.Get(ctx, client.ObjectKey{Namespace: otherNamespace, Name: "read-abroad"}, copied)).To(Succeed())
+			Expect(copied.Data).To(HaveKeyWithValue("owner", otherNamespace))
 		})
 	})
 

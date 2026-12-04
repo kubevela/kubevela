@@ -26,6 +26,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/pkg/errors"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/kube"
@@ -48,6 +49,7 @@ type recordingKubeClient struct {
 	*kubefake.PrintingKubeClient
 	namespace string
 	written   []string
+	deleted   []string
 }
 
 // nothingExists is a REST client for a cluster that holds no object.
@@ -121,8 +123,11 @@ func (c *recordingKubeClient) Update(_, target kube.ResourceList, _ bool) (*kube
 func (c *recordingKubeClient) Wait(kube.ResourceList, time.Duration) error            { return nil }
 func (c *recordingKubeClient) WaitWithJobs(kube.ResourceList, time.Duration) error    { return nil }
 func (c *recordingKubeClient) WatchUntilReady(kube.ResourceList, time.Duration) error { return nil }
-func (c *recordingKubeClient) Delete(kube.ResourceList) (*kube.Result, []error) {
-	return &kube.Result{}, nil
+func (c *recordingKubeClient) Delete(resources kube.ResourceList) (*kube.Result, []error) {
+	for _, info := range resources {
+		c.deleted = append(c.deleted, info.Mapping.GroupVersionKind.Kind+"/"+info.Name)
+	}
+	return &kube.Result{Deleted: resources}, nil
 }
 
 // chartOf is a chart of the given template files, with an optional crds/ file.
@@ -240,10 +245,16 @@ var _ = Describe("A release held to its Application's rules", func() {
 			Expect(client.written).To(ConsistOf("ConfigMap/settings"))
 		})
 
-		It("keeps the template engine's reads to the Application's namespace", func() {
-			cfg := &action.Configuration{RESTClientGetter: stubGetter{}}
+		It("deletes nothing it would not create: a hook's object is deleted before it is created", func() {
+			Expect(install(chartOf(map[string]string{"cm.yaml": ownConfigMap, "hook.yaml": hookClusterRole}, ""), appNamespace, app)).NotTo(Succeed())
+			Expect(client.deleted).NotTo(ContainElement("ClusterRole/hooked"))
+		})
+
+		It("leaves the template engine's reads alone: the flag is about writes", func() {
+			getter := stubGetter{}
+			cfg := &action.Configuration{RESTClientGetter: getter}
 			Expect(confine(ctx, cfg, app, appNamespace)).To(Succeed())
-			Expect(cfg.RESTClientGetter).To(BeAssignableToTypeOf(&namespaceReadsGetter{}))
+			Expect(cfg.RESTClientGetter).To(Equal(getter))
 		})
 	})
 
@@ -278,8 +289,8 @@ var _ = Describe("A release held to its Application's rules", func() {
 		It("keeps the template engine's reads to the namespace under --ref-objects-available-scope=namespace", func() {
 			component.RefObjectsAvailableScope = component.RefObjectsAvailableScopeNamespace
 			cfg := &action.Configuration{RESTClientGetter: stubGetter{}}
-			Expect(confine(ctx, cfg, app, appNamespace)).To(Succeed())
-			Expect(cfg.RESTClientGetter).To(BeAssignableToTypeOf(&namespaceReadsGetter{}))
+			Expect(confine(ctx, cfg, app, "elsewhere")).To(Succeed())
+			Expect(cfg.RESTClientGetter).To(Equal(&namespaceReadsGetter{RESTClientGetter: stubGetter{}, namespaces: []string{appNamespace, "elsewhere"}}))
 		})
 	})
 
@@ -293,49 +304,75 @@ var _ = Describe("A release held to its Application's rules", func() {
 // stubGetter is a getter whose REST config reaches nothing.
 type stubGetter struct{ action.RESTClientGetter }
 
-var _ = Describe("Reads kept to one namespace", func() {
-	DescribeTable("readWithin",
-		func(path string, within bool) {
-			Expect(readWithin(path, "team-a")).To(Equal(within))
+var _ = Describe("Reads kept to an Application's namespaces", func() {
+	// what the API server's discovery would say of the resources the paths below name
+	namespaced := func(_, _, resource string) (bool, error) {
+		switch resource {
+		case "secrets", "deployments":
+			return true, nil
+		case "namespaces", "clusterroles", "customresourcedefinitions":
+			return false, nil
+		}
+		return false, errors.New("no such resource")
+	}
+
+	DescribeTable("a path on the API server",
+		func(basePath, path string, allowed bool) {
+			reads := &namespaceReads{basePath: basePath, namespaces: []string{"team-a", "team-release"}, namespaced: namespaced}
+			Expect(reads.allows(path)).To(Equal(allowed))
 		},
-		Entry("a Secret in the namespace", "/api/v1/namespaces/team-a/secrets/db", true),
-		Entry("a list in the namespace", "/api/v1/namespaces/team-a/secrets", true),
-		Entry("a grouped resource in the namespace", "/apis/apps/v1/namespaces/team-a/deployments/web", true),
-		Entry("a Secret in another namespace", "/api/v1/namespaces/vela-system/secrets/cluster", false),
-		Entry("a list across namespaces", "/api/v1/secrets", false),
-		Entry("a grouped list across namespaces", "/apis/apps/v1/deployments", false),
-		Entry("a cluster-scoped object", "/apis/rbac.authorization.k8s.io/v1/clusterroles/admin", false),
-		Entry("the Namespace object itself", "/api/v1/namespaces/team-a", false),
-		Entry("another Namespace object", "/api/v1/namespaces/kube-system", false),
-		Entry("core discovery", "/api/v1", true),
-		Entry("group discovery", "/apis/apps/v1", true),
-		Entry("the group list", "/apis", true),
-		Entry("the version", "/version", true),
+		Entry("a Secret in the Application's namespace", "", "/api/v1/namespaces/team-a/secrets/db", true),
+		Entry("a Secret in the release namespace", "", "/api/v1/namespaces/team-release/secrets/db", true),
+		Entry("a list in the namespace", "", "/api/v1/namespaces/team-a/secrets", true),
+		Entry("a grouped resource in the namespace", "", "/apis/apps/v1/namespaces/team-a/deployments/web", true),
+		Entry("a Secret in another namespace", "", "/api/v1/namespaces/vela-system/secrets/cluster", false),
+		Entry("a list across namespaces", "", "/api/v1/secrets", false),
+		Entry("a grouped list across namespaces", "", "/apis/apps/v1/deployments", false),
+		Entry("a cluster-scoped object", "", "/apis/rbac.authorization.k8s.io/v1/clusterroles/admin", true),
+		Entry("a CustomResourceDefinition", "", "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/things.example.test", true),
+		Entry("a Namespace", "", "/api/v1/namespaces/kube-system", true),
+		Entry("the list of Namespaces", "", "/api/v1/namespaces", true),
+		Entry("a resource discovery does not know", "", "/api/v1/widgets", false),
+		Entry("core discovery", "", "/api/v1", true),
+		Entry("group discovery", "", "/apis/apps/v1", true),
+		Entry("the group list", "", "/apis", true),
+		Entry("the version", "", "/version", true),
+		Entry("a path that is none of these", "", "/k8s/clusters/c-x/api/v1/namespaces/vela-system/secrets/cluster", false),
+		Entry("under the server's path, a Secret in the namespace", "/k8s/clusters/c-x", "/k8s/clusters/c-x/api/v1/namespaces/team-a/secrets/db", true),
+		Entry("under the server's path, a Secret in another namespace", "/k8s/clusters/c-x", "/k8s/clusters/c-x/api/v1/namespaces/vela-system/secrets/cluster", false),
+		Entry("under the server's path, a list across namespaces", "/k8s/clusters/c-x", "/k8s/clusters/c-x/api/v1/secrets", false),
+		Entry("under the server's path, discovery", "/k8s/clusters/c-x", "/k8s/clusters/c-x/api/v1", true),
+		Entry("outside the server's path", "/k8s/clusters/c-x", "/api/v1/namespaces/team-a/secrets/db", false),
+		Entry("a path that only starts like the server's", "/k8s/clusters/c-x", "/k8s/clusters/c-xy/api/v1/namespaces/team-a/secrets/db", false),
 	)
 
-	It("refuses the request before it is sent", func() {
-		served := 0
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			served++
-			w.WriteHeader(http.StatusOK)
-		}))
-		DeferCleanup(server.Close)
+	DescribeTable("refuses the request before it is sent",
+		func(basePath string) {
+			var served []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				served = append(served, r.URL.Path)
+				w.WriteHeader(http.StatusOK)
+			}))
+			DeferCleanup(server.Close)
 
-		getter := &namespaceReadsGetter{RESTClientGetter: hostGetter{host: server.URL}, namespace: "team-a"}
-		cfg, err := getter.ToRESTConfig()
-		Expect(err).NotTo(HaveOccurred())
-		httpClient, err := rest.HTTPClientFor(cfg)
-		Expect(err).NotTo(HaveOccurred())
+			getter := &namespaceReadsGetter{RESTClientGetter: hostGetter{host: server.URL + basePath}, namespaces: []string{"team-a"}}
+			cfg, err := getter.ToRESTConfig()
+			Expect(err).NotTo(HaveOccurred())
+			httpClient, err := rest.HTTPClientFor(cfg)
+			Expect(err).NotTo(HaveOccurred())
 
-		_, err = httpClient.Get(server.URL + "/api/v1/namespaces/vela-system/secrets/cluster")
-		Expect(err).To(MatchError(ContainSubstring("forbidden read")))
-		Expect(served).To(BeZero())
+			_, err = httpClient.Get(server.URL + basePath + "/api/v1/namespaces/vela-system/secrets/cluster")
+			Expect(err).To(MatchError(ContainSubstring("forbidden read")))
+			Expect(served).To(BeEmpty())
 
-		resp, err := httpClient.Get(server.URL + "/api/v1/namespaces/team-a/secrets/db")
-		Expect(err).NotTo(HaveOccurred())
-		Expect(resp.Body.Close()).To(Succeed())
-		Expect(served).To(Equal(1))
-	})
+			resp, err := httpClient.Get(server.URL + basePath + "/api/v1/namespaces/team-a/secrets/db")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resp.Body.Close()).To(Succeed())
+			Expect(served).To(ConsistOf(basePath + "/api/v1/namespaces/team-a/secrets/db"))
+		},
+		Entry("an API server at the root of its host", ""),
+		Entry("an API server under a path, as behind a proxy", "/k8s/clusters/c-x"),
+	)
 })
 
 // hostGetter is a getter whose REST config reaches one host.
