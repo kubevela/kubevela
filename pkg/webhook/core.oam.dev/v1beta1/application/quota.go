@@ -75,8 +75,8 @@ func countUsage(ctx context.Context, c client.Reader, indexed bool, namespace, k
 
 // usageInApp counts a definition's occurrences in one Application, so two
 // components of the same type, or one trait on two components, count twice. A type
-// an override policy sets is one more occurrence: which environments it applies to
-// is not known here, so the inline type it may replace still counts too.
+// an override or env-binding policy sets is one more occurrence: which environments
+// it applies to is not known here, so the inline type it may replace still counts too.
 func usageInApp(app *v1beta1.Application, kind, name string) int {
 	n := 0
 	count := func(types ...string) {

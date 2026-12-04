@@ -77,6 +77,43 @@ func TestValidateDefinitionNamespacesThroughIndirection(t *testing.T) {
 		assert.Equal(t, "spec.policies[0].properties.components[0].traits[0].type", errs[0].Field)
 	})
 
+	t.Run("a component type an env-binding policy patches in", func(t *testing.T) {
+		h := nsRestrictHandler(t, restrictedCompDef("admin-only", oam.SystemDefinitionNamespace, "platform"))
+		app := appUsing("tenant-a", "webservice")
+		app.Spec.Policies = []v1beta1.AppPolicy{envBindingPolicy(t, v1alpha1.EnvComponentPatch{Name: "web", Type: "admin-only"})}
+		errs := restrictionErrs(h, app)
+		require.Len(t, errs, 1)
+		assert.Equal(t, "spec.policies[0].properties.envs[1].patch.components[0].type", errs[0].Field)
+	})
+
+	t.Run("a trait an env-binding policy patches in", func(t *testing.T) {
+		h := nsRestrictHandler(t, restrictedTrait)
+		app := appUsing("tenant-a", "webservice")
+		app.Spec.Policies = []v1beta1.AppPolicy{envBindingPolicy(t, v1alpha1.EnvComponentPatch{Name: "web", Traits: []v1alpha1.EnvTraitPatch{{Type: "privileged"}}})}
+		errs := restrictionErrs(h, app)
+		require.Len(t, errs, 1)
+		assert.Equal(t, "spec.policies[0].properties.envs[1].patch.components[0].traits[0].type", errs[0].Field)
+	})
+
+	t.Run("a trait an env-binding patch disables is not used", func(t *testing.T) {
+		h := nsRestrictHandler(t, restrictedTrait)
+		app := appUsing("tenant-a", "webservice")
+		app.Spec.Policies = []v1beta1.AppPolicy{envBindingPolicy(t, v1alpha1.EnvComponentPatch{Name: "web", Traits: []v1alpha1.EnvTraitPatch{{Type: "privileged", Disable: true}}})}
+		assert.Empty(t, restrictionErrs(h, app))
+	})
+
+	t.Run("an env-binding Policy object a deploy step loads", func(t *testing.T) {
+		props := envBindingPolicy(t, v1alpha1.EnvComponentPatch{Name: "web", Type: "admin-only"}).Properties
+		h := nsRestrictHandlerWithPolicies(t, restrictedCompDef("admin-only", oam.SystemDefinitionNamespace, "platform"),
+			&v1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "envs", Namespace: "tenant-a"}, Type: v1alpha1.EnvBindingPolicyType, Properties: props})
+		app := appUsing("tenant-a", "webservice")
+		app.Spec.Workflow = &v1beta1.Workflow{Steps: []wfv1alpha1.WorkflowStep{{WorkflowStepBase: wfv1alpha1.WorkflowStepBase{
+			Name: "deploy", Type: "deploy", Properties: &runtime.RawExtension{Raw: []byte(`{"policies":["envs"]}`)}}}}}
+		errs := restrictionErrs(h, app)
+		require.Len(t, errs, 1)
+		assert.Equal(t, "spec.workflow.steps[0].properties.policies[0]", errs[0].Field)
+	})
+
 	t.Run("a crate type, named by crate, version and name", func(t *testing.T) {
 		installed := restrictedCompDef(naming.DefinitionName("storage", "v1", "bucket"), oam.SystemDefinitionNamespace, "platform")
 		installed.Labels = naming.IdentityLabels("storage", "v1", "bucket")
@@ -120,6 +157,27 @@ func TestValidateTraitConflictsInheritsThroughExtends(t *testing.T) {
 	errs := h.ValidateTraitConflicts(context.Background(), app)
 	require.Len(t, errs, 1)
 	assert.Contains(t, errs[0].Detail, `"expose-internal" conflicts with trait "gateway"`)
+}
+
+// envBindingPolicy is an env-binding policy with two envs: one that patches nothing, and one that
+// applies patch, so a patch is reported at the env it is in.
+func envBindingPolicy(t *testing.T, patch v1alpha1.EnvComponentPatch) v1beta1.AppPolicy {
+	raw, err := json.Marshal(v1alpha1.EnvBindingSpec{Envs: []v1alpha1.EnvConfig{
+		{Name: "staging"},
+		{Name: "prod", Patch: v1alpha1.EnvPatch{Components: []v1alpha1.EnvComponentPatch{patch}}},
+	}})
+	require.NoError(t, err)
+	return v1beta1.AppPolicy{Name: "envs", Type: v1alpha1.EnvBindingPolicyType, Properties: &runtime.RawExtension{Raw: raw}}
+}
+
+// nsRestrictHandlerWithPolicies is nsRestrictHandler with the Policy kind registered.
+func nsRestrictHandlerWithPolicies(t *testing.T, objs ...client.Object) *ValidatingHandler {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1beta1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	return &ValidatingHandler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()}
 }
 
 // nsRestrictHandlerWithWorkflows is nsRestrictHandler with the Workflow kind registered.

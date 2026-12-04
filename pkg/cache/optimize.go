@@ -152,7 +152,7 @@ func indexDefinitionUsage() bool {
 }
 
 // DefinitionUsageOf lists the distinct definitions an Application uses, inline or through its
-// override policies, as kind prefixed keys. It backs DefinitionUsageIndex.
+// override and env-binding policies, as kind prefixed keys. It backs DefinitionUsageIndex.
 func DefinitionUsageOf(app *v1beta1.Application) []string {
 	seen := map[string]struct{}{}
 	keys := make([]string, 0, len(app.Spec.Components))
@@ -224,25 +224,37 @@ func DefinitionPinsOf(app *v1beta1.Application) []string {
 	return keys
 }
 
-// overrideComponents is each component patch of the Application's override policies. A policy
-// whose properties do not parse is left out; its own validation reports it.
+// overrideComponents is each component patch of the Application's override policies, and of
+// its env-binding policies' envs, which the deploy2env step applies the same way. A policy whose
+// properties do not parse is left out; its own validation reports it.
 func overrideComponents(app *v1beta1.Application) []v1alpha1.EnvComponentPatch {
 	var comps []v1alpha1.EnvComponentPatch
 	for _, policy := range app.Spec.Policies {
-		if policy.Type != v1alpha1.OverridePolicyType || policy.Properties == nil {
+		if policy.Properties == nil {
 			continue
 		}
-		spec := &v1alpha1.OverridePolicySpec{}
-		if err := json.Unmarshal(policy.Properties.Raw, spec); err != nil {
-			continue
+		switch policy.Type {
+		case v1alpha1.OverridePolicyType:
+			spec := &v1alpha1.OverridePolicySpec{}
+			if err := json.Unmarshal(policy.Properties.Raw, spec); err != nil {
+				continue
+			}
+			comps = append(comps, spec.Components...)
+		case v1alpha1.EnvBindingPolicyType:
+			spec := &v1alpha1.EnvBindingSpec{}
+			if err := json.Unmarshal(policy.Properties.Raw, spec); err != nil {
+				continue
+			}
+			for _, env := range spec.Envs {
+				comps = append(comps, env.Patch.Components...)
+			}
 		}
-		comps = append(comps, spec.Components...)
 	}
 	return comps
 }
 
 // OverrideComponentTypes lists, once per occurrence, the component types the Application's
-// override policies set.
+// override and env-binding policies set.
 func OverrideComponentTypes(app *v1beta1.Application) []string {
 	var types []string
 	for _, comp := range overrideComponents(app) {
@@ -253,13 +265,14 @@ func OverrideComponentTypes(app *v1beta1.Application) []string {
 	return types
 }
 
-// OverrideTraitTypes lists, once per occurrence, the trait types the Application's override
-// policies set.
+// OverrideTraitTypes lists, once per occurrence, the trait types the Application's override and
+// env-binding policies set.
 func OverrideTraitTypes(app *v1beta1.Application) []string {
 	var types []string
 	for _, comp := range overrideComponents(app) {
 		for _, tr := range comp.Traits {
-			if tr.Type != "" {
+			// A disabled trait patch removes the trait, or adds nothing.
+			if tr.Type != "" && !tr.Disable {
 				types = append(types, tr.Type)
 			}
 		}

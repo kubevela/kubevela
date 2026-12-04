@@ -154,18 +154,16 @@ type reach struct {
 }
 
 // indirectReach lists the definitions the renderer will use that the spec does not name inline,
-// each at the field that brings it in: component types and traits an override policy sets, the
-// steps of the Workflow spec.workflow.ref names, and the Policy objects a deploy step loads by
-// name, with what those set if they are overrides. It reads the referenced objects as the
-// controller does, and lists them, so a caller can check the requester may read them too.
+// each at the field that brings it in: component types and traits an override or env-binding
+// policy sets, the steps of the Workflow spec.workflow.ref names, and the Policy objects a deploy
+// step loads by name, with what those set. It reads the referenced objects as the controller
+// does, and lists them, so a caller can check the requester may read them too.
 func indirectReach(ctx context.Context, cli client.Client, app *v1beta1.Application) reach {
 	var r reach
 	inline := map[string]bool{}
 	for i, policy := range app.Spec.Policies {
 		inline[policy.Name] = true
-		if policy.Type == v1alpha1.OverridePolicyType {
-			r.addOverride(policy.Properties, field.NewPath("spec", "policies").Index(i).Child("properties", "components"))
-		}
+		r.addPolicy(policy.Type, policy.Properties, field.NewPath("spec", "policies").Index(i).Child("properties"))
 	}
 	if wf := app.Spec.Workflow; wf != nil {
 		steps := field.NewPath("spec", "workflow", "steps")
@@ -196,6 +194,17 @@ func indirectReach(ctx context.Context, cli client.Client, app *v1beta1.Applicat
 	return r
 }
 
+// addPolicy adds the component types and traits a policy of type policyType sets, if it is one
+// that patches components: an override, or an env-binding through each env's patch.
+func (r *reach) addPolicy(policyType string, properties *runtime.RawExtension, path *field.Path) {
+	switch policyType {
+	case v1alpha1.OverridePolicyType:
+		r.addOverride(properties, path.Child("components"))
+	case v1alpha1.EnvBindingPolicyType:
+		r.addEnvBinding(properties, path.Child("envs"))
+	}
+}
+
 // addOverride adds the component types and traits an override policy's properties set.
 func (r *reach) addOverride(properties *runtime.RawExtension, components *field.Path) {
 	if properties == nil {
@@ -205,11 +214,34 @@ func (r *reach) addOverride(properties *runtime.RawExtension, components *field.
 	if err := json.Unmarshal(properties.Raw, spec); err != nil {
 		return // the policy's own validation reports it
 	}
-	for j, comp := range spec.Components {
+	r.addPatches(spec.Components, components)
+}
+
+// addEnvBinding adds the component types and traits an env-binding policy's envs patch in. The
+// deploy2env step swaps them in as an override does.
+func (r *reach) addEnvBinding(properties *runtime.RawExtension, envs *field.Path) {
+	if properties == nil {
+		return
+	}
+	spec := &v1alpha1.EnvBindingSpec{}
+	if err := json.Unmarshal(properties.Raw, spec); err != nil {
+		return // the policy's own validation reports it
+	}
+	for i, env := range spec.Envs {
+		r.addPatches(env.Patch.Components, envs.Index(i).Child("patch", "components"))
+	}
+}
+
+// addPatches adds the component types and traits a list of component patches sets.
+func (r *reach) addPatches(patches []v1alpha1.EnvComponentPatch, components *field.Path) {
+	for j, comp := range patches {
 		if comp.Type != "" {
 			r.uses = append(r.uses, indirectUse{comp.Type, newComponentDefinition, components.Index(j).Child("type"), velacache.UsageComponent})
 		}
 		for k, tr := range comp.Traits {
+			if tr.Disable {
+				continue // removes the trait, or adds nothing: the render never uses its type
+			}
 			r.uses = append(r.uses, indirectUse{tr.Type, newTraitDefinition, components.Index(j).Child("traits").Index(k).Child("type"), velacache.UsageTrait})
 		}
 	}
@@ -247,13 +279,11 @@ func (r *reach) addDeployPolicies(ctx context.Context, cli client.Client, namesp
 			}
 			r.objects = append(r.objects, referencedObject{"Policy", "policies", namespace, name, path})
 			r.uses = append(r.uses, indirectUse{po.Type, newPolicyDefinition, path, ""})
-			if po.Type == v1alpha1.OverridePolicyType {
-				before := len(r.uses)
-				r.addOverride(po.Properties, path)
-				// An external override's fields are reported at the reference that loads it.
-				for k := before; k < len(r.uses); k++ {
-					r.uses[k].path = path
-				}
+			before := len(r.uses)
+			r.addPolicy(po.Type, po.Properties, path)
+			// An external policy's fields are reported at the reference that loads it.
+			for k := before; k < len(r.uses); k++ {
+				r.uses[k].path = path
 			}
 		}
 	}

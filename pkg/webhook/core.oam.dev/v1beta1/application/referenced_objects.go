@@ -87,11 +87,9 @@ func (h *ReferencedObjectHandler) Handle(ctx context.Context, req admission.Requ
 		}
 		obj = po
 		uses = append(uses, indirectUse{po.Type, newPolicyDefinition, field.NewPath("type"), ""})
-		if po.Type == v1alpha1.OverridePolicyType {
-			var r reach
-			r.addOverride(po.Properties, field.NewPath("properties", "components"))
-			uses = append(uses, r.uses...)
-		}
+		var r reach
+		r.addPolicy(po.Type, po.Properties, field.NewPath("properties"))
+		uses = append(uses, r.uses...)
 	default:
 		return admission.Allowed("")
 	}

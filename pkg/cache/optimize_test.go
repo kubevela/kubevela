@@ -97,6 +97,18 @@ func TestDefinitionUsageOf(t *testing.T) {
 				Raw: []byte(`{"components":[{"name":"web","type":"worker","traits":[{"type":"gateway@v1"}]}]}`)}}}
 			return app
 		}(), []string{"component/webservice", "component/worker", "trait/gateway"}},
+		"an env-binding policy's patched types and traits count as uses": {func() *v1beta1.Application {
+			app := appWith(comp("webservice"))
+			app.Spec.Policies = []v1beta1.AppPolicy{{Name: "e", Type: v1alpha1.EnvBindingPolicyType, Properties: &runtime.RawExtension{
+				Raw: []byte(`{"envs":[{"name":"prod","patch":{"components":[{"name":"web","type":"worker","traits":[{"type":"gateway"}]}]}}]}`)}}}
+			return app
+		}(), []string{"component/webservice", "component/worker", "trait/gateway"}},
+		"a trait a policy disables is not a use": {func() *v1beta1.Application {
+			app := appWith(comp("webservice"))
+			app.Spec.Policies = []v1beta1.AppPolicy{{Name: "o", Type: v1alpha1.OverridePolicyType, Properties: &runtime.RawExtension{
+				Raw: []byte(`{"components":[{"name":"web","traits":[{"type":"gateway","disable":true}]}]}`)}}}
+			return app
+		}(), []string{"component/webservice"}},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {

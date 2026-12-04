@@ -124,6 +124,19 @@ func TestReferencedObjectsAreCheckedWhenWritten(t *testing.T) {
 	require.False(t, resp.Allowed, "a definition restricted to other namespaces")
 	require.Contains(t, resp.Result.Message, "platform-trait")
 
+	// An env-binding policy patches components in as an override does.
+	envBinding := func(patch v1alpha1.EnvComponentPatch) *v1alpha1.Policy {
+		p := envBindingPolicy(t, patch)
+		return &v1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "po", Namespace: "team-a"}, Type: p.Type, Properties: p.Properties}
+	}
+	resp = write("tenant", envBinding(v1alpha1.EnvComponentPatch{Name: "c", Type: "priv-comp"}), "Policy")
+	require.False(t, resp.Allowed, "a component type an env-binding patches in")
+	require.Contains(t, resp.Result.Message, "properties.envs[1].patch.components[0].type")
+
+	resp = write("tenant", envBinding(v1alpha1.EnvComponentPatch{Name: "c", Traits: []v1alpha1.EnvTraitPatch{{Type: "platform-trait"}}}), "Policy")
+	require.False(t, resp.Allowed, "a trait an env-binding patches in, restricted to other namespaces")
+	require.Contains(t, resp.Result.Message, "platform-trait")
+
 	// The controller writes for every tenant: what it writes is checked for the Application that
 	// dispatched it, recorded in the labels it stamps.
 	controller := "system:serviceaccount:vela-system:kubevela"

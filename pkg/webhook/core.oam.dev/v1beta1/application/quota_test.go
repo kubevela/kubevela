@@ -886,3 +886,27 @@ func TestQuotaCountsUsesThroughOverridePolicies(t *testing.T) {
 		assert.Contains(t, errs[0].Detail, `quota for trait type "gateway"`)
 	})
 }
+
+// An env-binding policy's patches are applied as an override's are, so what they set counts too.
+func TestQuotaCountsUsesThroughEnvBindingPolicies(t *testing.T) {
+	throughEnvBinding := func(name string) *v1beta1.Application {
+		app := appWithTraits("tenant-a", name, "webservice")
+		app.Spec.Policies = []v1beta1.AppPolicy{envBindingPolicy(t,
+			v1alpha1.EnvComponentPatch{Name: "web", Traits: []v1alpha1.EnvTraitPatch{{Type: "gateway"}}})}
+		return app
+	}
+
+	t.Run("the Application's own env-binding use is checked", func(t *testing.T) {
+		h := nsRestrictHandler(t, quotaTraitDef("gateway", common.NamespaceQuota{Limit: i32(0)}))
+		errs, _ := h.ValidateDefinitionRestrictions(context.Background(), throughEnvBinding("app-1"), nil)
+		require.Len(t, errs, 1)
+		assert.Equal(t, "spec.policies[0].properties.envs[1].patch.components[0].traits[0].type", errs[0].Field)
+	})
+
+	t.Run("another Application's env-binding use counts against the budget", func(t *testing.T) {
+		h := nsRestrictHandler(t, quotaTraitDef("gateway", common.NamespaceQuota{Limit: i32(1)}), throughEnvBinding("app-1"))
+		errs, _ := h.ValidateDefinitionRestrictions(context.Background(), appWithTraits("tenant-a", "app-2", "webservice", "gateway"), nil)
+		require.Len(t, errs, 1)
+		assert.Contains(t, errs[0].Detail, `quota for trait type "gateway"`)
+	})
+}
