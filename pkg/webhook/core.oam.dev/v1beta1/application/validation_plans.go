@@ -80,7 +80,7 @@ func planApplication(app *v1beta1.Application, appScoped func(string) bool) []bl
 		if raw == nil || len(raw.Raw) == 0 {
 			return
 		}
-		bp.leafPlan = planLeaves(raw.Raw, bp.base)
+		bp.leafPlan = planLeaves(raw.Raw, bp.base, bp.sourceIndex >= 0)
 		bp.raw = raw.Raw
 		out = append(out, bp)
 	}
@@ -373,11 +373,11 @@ func (bp blobPlan) target(param *cueStruct) celengine.Target {
 		if !ok {
 			return cue.Value{}, false, false
 		}
-		v, ok := param.valueAt(lf.segments)
+		v, ok := param.valueAt(lf.segments())
 		if !ok {
 			return cue.Value{}, false, false
 		}
-		return v, param.requiredAt(lf.segments), true
+		return v, param.requiredAt(lf.segments()), true
 	})
 }
 
@@ -498,9 +498,9 @@ func (w wording) fieldError(lf inputLeaf, f celengine.CheckError) *field.Error {
 	var absent *celengine.MayBeAbsent
 	switch {
 	case errors.As(f.Err, &mismatch):
-		return field.Invalid(lf.fieldPath, lf.path, w.mismatch(lf, mismatch))
+		return field.Invalid(lf.fieldPath, lf.path(), w.mismatch(lf, mismatch))
 	case errors.As(f.Err, &absent):
-		return field.Invalid(lf.fieldPath, lf.path, w.absent(lf, absent.Read.String()))
+		return field.Invalid(lf.fieldPath, lf.path(), w.absent(lf, absent.Read.String()))
 	default:
 		return field.Invalid(lf.fieldPath, lf.literal, f.Err.Error())
 	}
@@ -523,11 +523,11 @@ func sourceParameterWording(sourceType string) wording {
 	return wording{
 		mismatch: func(lf inputLeaf, m *celengine.TypeMismatch) string {
 			return fmt.Sprintf("type mismatch for parameter %q of SourceDefinition %q: expected %s, got %s",
-				lf.path, sourceType, m.Want, m.Got)
+				lf.path(), sourceType, m.Want, m.Got)
 		},
 		absent: func(lf inputLeaf, read string) string {
 			return fmt.Sprintf("%s may be absent and feeds required parameter %q of SourceDefinition %q; %s",
-				read, lf.path, sourceType, defaultHint(read))
+				read, lf.path(), sourceType, defaultHint(read))
 		},
 	}
 }

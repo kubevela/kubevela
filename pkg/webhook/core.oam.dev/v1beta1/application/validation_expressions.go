@@ -66,7 +66,7 @@ func (h *ValidatingHandler) validateExpressionTargetTypes(ctx context.Context, a
 			f, faulted := faults[lf.property]
 			// A property the source rules refused is not restated in the type
 			// check's words.
-			if !faulted || lf.path == "" || reported[lf.fieldPath.String()] {
+			if !faulted || lf.path() == "" || reported[lf.fieldPath.String()] {
 				continue
 			}
 			errs = append(errs, w.fieldError(lf, f))
@@ -89,7 +89,7 @@ func wholeValueTypes(bp blobPlan, t *typing, reported map[string]bool, target ce
 			err := w.fieldError(lf, f)
 			// The value is the expression itself, which names it better than its
 			// empty path within the value.
-			if lf.path == "" {
+			if lf.path() == "" {
 				err.BadValue = lf.literal
 			}
 			errs = append(errs, err)
