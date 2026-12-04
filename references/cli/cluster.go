@@ -272,7 +272,8 @@ func updateAppsWithTopologyPolicy(ctx context.Context, cmd *cobra.Command, k8sCl
 			if err != nil {
 				return fmt.Errorf("failed to check clusterlabelselector for application %s in namespace %s: %w", app.Name, app.Namespace, err)
 			}
-			if !matched {
+			// An Application being deleted can no longer change, and admission refuses the update.
+			if !matched || app.DeletionTimestamp != nil {
 				continue
 			}
 
@@ -283,7 +284,13 @@ func updateAppsWithTopologyPolicy(ctx context.Context, cmd *cobra.Command, k8sCl
 				if attempt > 0 {
 					key := apitypes.NamespacedName{Namespace: app.Namespace, Name: app.Name}
 					if err := k8sClient.Get(ctx, key, app); err != nil {
+						if apierrors.IsNotFound(err) {
+							break
+						}
 						return fmt.Errorf("failed to refetch app %s in namespace %s: %w", app.Name, app.Namespace, err)
+					}
+					if app.DeletionTimestamp != nil {
+						break
 					}
 				}
 
@@ -299,6 +306,10 @@ func updateAppsWithTopologyPolicy(ctx context.Context, cmd *cobra.Command, k8sCl
 						cmd.Printf("Conflict updating app %s in namespace %s, retrying (%d/%d)...\n", app.Name, app.Namespace, attempt+1, maxRetries)
 						time.Sleep(500 * time.Millisecond)
 						continue
+					}
+					// Deleted since it was listed: gone, or terminating and refused by admission.
+					if deletedSince(ctx, k8sClient, app) {
+						break
 					}
 					// Non-conflict error, return it
 					return fmt.Errorf("error updating app %s in namespace %s: %w", app.Name, app.Namespace, err)
@@ -317,6 +328,16 @@ func updateAppsWithTopologyPolicy(ctx context.Context, cmd *cobra.Command, k8sCl
 		}
 	}
 	return nil
+}
+
+// deletedSince reports whether app is gone or being deleted, read live.
+func deletedSince(ctx context.Context, k8sClient client.Client, app *v1beta1.Application) bool {
+	live := &v1beta1.Application{}
+	err := k8sClient.Get(ctx, apitypes.NamespacedName{Namespace: app.Namespace, Name: app.Name}, live)
+	if apierrors.IsNotFound(err) {
+		return true
+	}
+	return err == nil && live.DeletionTimestamp != nil
 }
 
 // hasClusterLabelSelector returns true when at least one topology policy
