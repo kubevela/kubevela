@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -132,11 +133,9 @@ func recalls(app *v1beta1.Application, copied *corev1.Secret) bool {
 		return false
 	}
 	self := app.Namespace + "/" + app.Name
-	if sharers := copied.Annotations[oam.AnnotationAppSharedBy]; sharers != "" {
-		for _, sharer := range strings.Split(sharers, ",") {
-			if s := strings.TrimSpace(sharer); s != "" && s != self {
-				return false
-			}
+	for _, sharer := range strings.Split(copied.Annotations[oam.AnnotationAppSharedBy], ",") {
+		if s := strings.TrimSpace(sharer); s != "" && applicationKey(s) != self {
+			return false
 		}
 	}
 	labels := copied.Labels
@@ -146,4 +145,21 @@ func recalls(app *v1beta1.Application, copied *corev1.Secret) bool {
 		return owned || legacy
 	}
 	return copied.Annotations[types.AnnotationConfigDistributedBy] == self
+}
+
+// applicationKey is a shared-by entry as <namespace>/<name> if it names an Application, in any
+// form the sharer helpers in pkg/utils/apply accept (<namespace>/<name>,
+// Application/<namespace>/<name>, or a bare name in default), and "" otherwise.
+func applicationKey(sharer string) string {
+	switch parts := strings.Split(sharer, "/"); len(parts) {
+	case 1:
+		return metav1.NamespaceDefault + "/" + sharer
+	case 2:
+		return sharer
+	case 3:
+		if parts[0] == v1beta1.ApplicationKind {
+			return parts[1] + "/" + parts[2]
+		}
+	}
+	return ""
 }
