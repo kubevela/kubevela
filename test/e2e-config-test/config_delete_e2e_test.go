@@ -32,6 +32,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	apitypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/config"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 const configE2EOutputsTemplate = `
@@ -78,7 +79,7 @@ var _ = Describe("Deleting a Config", Label("core-config"), func() {
 		}
 	})
 
-	It("removes its output Secret, its outputs and its distribution, and recalls the distributed copy", func() {
+	It("removes its output Secret, its outputs and its distribution, and leaves the distributed copy released", func() {
 		ct := &configv1alpha1.ConfigTemplate{
 			ObjectMeta: metav1.ObjectMeta{Name: "ct-outputs", Namespace: namespace},
 			Spec:       configv1alpha1.ConfigTemplateSpec{Template: configE2EOutputsTemplate},
@@ -130,6 +131,10 @@ var _ = Describe("Deleting a Config", Label("core-config"), func() {
 		Eventually(gone(secretKey, &corev1.Secret{}), 2*time.Minute, configE2EPollInterval).Should(BeTrue(), "the output Secret")
 		Eventually(gone(outputKey, &corev1.ConfigMap{}), 2*time.Minute, configE2EPollInterval).Should(BeTrue(), "the outputs object")
 		Eventually(gone(appKey, &v1beta1.Application{}), 2*time.Minute, configE2EPollInterval).Should(BeTrue(), "the distribution Application")
-		Eventually(gone(copyKey, &corev1.Secret{}), 2*time.Minute, configE2EPollInterval).Should(BeTrue(), "the distributed copy")
+		// A distribution never deletes its copies: removing one is left to whoever manages the
+		// target. Collecting the distribution releases the copy, taking its owner labels.
+		copied := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, copyKey, copied)).Should(Succeed(), "the distributed copy")
+		Expect(copied.Labels).ShouldNot(HaveKey(oam.LabelOwnerName), "the distributed copy is released")
 	})
 })
