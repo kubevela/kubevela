@@ -2252,3 +2252,56 @@ output: {meta: {region: "eu-west-1", zone: "a"}}
 	assert.Contains(t, err.Error(), "missing parameters: image")
 	assert.NotContains(t, err.Error(), "optional", "nothing to explain, so nothing is explained")
 }
+
+func TestValidateCUESchematicAppfile_ContextComponentsPreservedWhenRead(t *testing.T) {
+	af := &Appfile{
+		Name:      "myapp",
+		Namespace: "default",
+		Components: []common.ApplicationComponent{
+			{Name: "crd-comp", Type: "k8s-objects", Properties: &runtime.RawExtension{Raw: []byte(`{"objects":[{"apiVersion":"v1","kind":"ConfigMap"}]}`)}},
+			{Name: "web", Type: "worker"},
+		},
+		ParsedComponents: []*Component{
+			{
+				Name:               "crd-comp",
+				Type:               "k8s-objects",
+				CapabilityCategory: types.CUECategory,
+				FullTemplate: &Template{
+					TemplateStr: `
+						parameter: objects: [...{}]
+						output: parameter.objects[0]
+					`,
+				},
+				Params: map[string]any{"objects": []any{map[string]any{"apiVersion": "v1", "kind": "ConfigMap"}}},
+				engine: definition.NewWorkloadAbstractEngine("crd-comp"),
+			},
+			{
+				Name:               "web",
+				Type:               "worker",
+				CapabilityCategory: types.CUECategory,
+				FullTemplate: &Template{
+					TemplateStr: `
+						output: {
+							apiVersion: "v1"
+							kind: "ConfigMap"
+							metadata: name: context.name
+						}
+					`,
+				},
+				Traits: []*Trait{
+					{
+						Name:               "read-comps",
+						CapabilityCategory: types.CUECategory,
+						Template: `
+							patch: metadata: annotations: firstComp: context.components[0].name
+						`,
+						engine: definition.NewTraitAbstractEngine("read-comps"),
+					},
+				},
+				engine: definition.NewWorkloadAbstractEngine("web"),
+			},
+		},
+	}
+
+	assert.NoError(t, (&Parser{}).ValidateCUESchematicAppfile(context.Background(), af))
+}

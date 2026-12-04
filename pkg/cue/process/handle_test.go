@@ -19,6 +19,7 @@ package process
 import (
 	"testing"
 
+	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/cuecontext"
 	"github.com/stretchr/testify/assert"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/kubevela/workflow/pkg/cue/model/value"
 	"github.com/kubevela/workflow/pkg/cue/process"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/types"
 )
 
@@ -269,4 +271,58 @@ func TestNewContextAppNamespace(t *testing.T) {
 	// A topology policy moves the component; context.namespace follows it, appNamespace does not.
 	assert.Equal(t, "team-a", read(ContextData{AppName: "shop", CompName: "redis", Namespace: "team-a-prod", AppNamespace: "team-a"}))
 	assert.Equal(t, "team-a", read(ContextData{AppName: "shop", CompName: "redis", Namespace: "team-a"}))
+}
+
+func TestUsesContextComponents(t *testing.T) {
+	cases := map[string]struct {
+		templates []string
+		want      bool
+	}{
+		"empty":                    {templates: []string{""}, want: false},
+		"other context fields":     {templates: []string{`output: {name: context.name, app: context.appName, image: context.output.spec.image}`}, want: false},
+		"index other context key":  {templates: []string{`output: name: context["appName"]`}, want: false},
+		"context field decl only":  {templates: []string{"context: _\noutput: kind: \"ConfigMap\""}, want: false},
+		"shadowed selector":        {templates: []string{`output: x: foo.context.components`}, want: false},
+		"comment and string":       {templates: []string{"// context.components\noutput: note: \"context.components\""}, want: false},
+		"let shadows context":      {templates: []string{"let context = {components: 1}\noutput: x: context.appName"}, want: false},
+		"for shadows context":      {templates: []string{"output: [for context in [\"a\"] {context.name}]"}, want: false},
+		"direct selector":          {templates: []string{`output: items: context.components`}, want: true},
+		"string selector":          {templates: []string{`output: items: context."components"`}, want: true},
+		"string index":             {templates: []string{`output: items: context["components"]`}, want: true},
+		"interpolation":            {templates: []string{`output: msg: "\(len(context.components))"`}, want: true},
+		"dynamic index":            {templates: []string{"parameter: k: string\noutput: v: context[parameter.k]"}, want: true},
+		"alias clause":             {templates: []string{"c=context\noutput: items: c.components"}, want: true},
+		"wholesale alias":          {templates: []string{"_c: context\noutput: items: _c.components"}, want: true},
+		"wholesale arg":            {templates: []string{`output: raw: context`}, want: true},
+		"ancestor uses components": {templates: []string{`output: name: context.name`, `extra: context.components`}, want: true},
+		"parse error conservative": {templates: []string{`output: {{{`}, want: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, UsesContextComponents(tc.templates...))
+		})
+	}
+}
+
+func TestBaseContextFileFor(t *testing.T) {
+	ctx := NewContext(ContextData{
+		AppName:    "app",
+		CompName:   "web",
+		Namespace:  "default",
+		Components: []common.ApplicationComponent{{Name: "crd-comp", Type: "k8s-objects"}},
+	})
+
+	without, err := BaseContextFileFor(ctx, `output: name: context.name`)
+	assert.NoError(t, err)
+	vWithout := cuecontext.New().CompileString(without)
+	assert.False(t, vWithout.LookupPath(value.FieldPath("context", ContextComponents)).Exists())
+	assert.NotNil(t, ctx.GetData(ContextComponents), "GetData must preserve Components after BaseContextFileFor")
+
+	with, err := BaseContextFileFor(ctx, `output: comps: context.components`)
+	assert.NoError(t, err)
+	vWith := cuecontext.New().CompileString(with)
+	assert.True(t, vWith.LookupPath(value.FieldPath("context", ContextComponents)).Exists())
+	compName, err := vWith.LookupPath(cue.ParsePath("context.components[0].name")).String()
+	assert.NoError(t, err)
+	assert.Equal(t, "crd-comp", compName)
 }

@@ -22,6 +22,10 @@ import (
 	"strings"
 	"time"
 
+	"cuelang.org/go/cue/ast"
+	"cuelang.org/go/cue/literal"
+	"cuelang.org/go/cue/parser"
+	"cuelang.org/go/cue/token"
 	"github.com/kubevela/workflow/pkg/cue/process"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
@@ -201,6 +205,102 @@ func NewContext(data ContextData) process.Context {
 		ctx.PushData(OutputFieldName, data.Output)
 	}
 	return ctx
+}
+
+// BaseContextFileFor returns the CUE context file for templates, omitting
+// context.components unless one of them references it.
+func BaseContextFileFor(ctx process.Context, templates ...string) (string, error) {
+	components := ctx.GetData(ContextComponents)
+	if components == nil || UsesContextComponents(templates...) {
+		return ctx.BaseContextFile()
+	}
+	ctx.RemoveData(ContextComponents)
+	defer ctx.PushData(ContextComponents, components)
+	return ctx.BaseContextFile()
+}
+
+// UsesContextComponents reports whether any CUE template may read context.components.
+// Parse failures, dynamic indexing on context, or un-scoped context references return
+// true conservatively so compilation and validation semantics remain unchanged.
+func UsesContextComponents(templates ...string) bool {
+	for _, tmpl := range templates {
+		if templateUsesContextComponents(tmpl) {
+			return true
+		}
+	}
+	return false
+}
+
+func templateUsesContextComponents(tmpl string) bool {
+	if tmpl == "" {
+		return false
+	}
+	file, err := parser.ParseFile("-", tmpl)
+	if err != nil {
+		return true
+	}
+	var stack []ast.Node
+	used := false
+	ast.Walk(file, func(n ast.Node) bool {
+		if used {
+			return false
+		}
+		if id, ok := n.(*ast.Ident); ok && id.Name == "context" && len(stack) > 0 && isContextReference(id, stack[len(stack)-1]) {
+			if field, ok := contextMember(stack[len(stack)-1], id); !ok || field == ContextComponents {
+				used = true
+				return false
+			}
+		}
+		stack = append(stack, n)
+		return true
+	}, func(ast.Node) { stack = stack[:len(stack)-1] })
+	return used
+}
+
+func isContextReference(id *ast.Ident, parent ast.Node) bool {
+	switch p := parent.(type) {
+	case *ast.SelectorExpr:
+		return p.Sel != id
+	case *ast.Field:
+		return p.Label != id
+	case *ast.LetClause:
+		return p.Ident != id
+	case *ast.Alias:
+		return p.Ident != id
+	case *ast.ForClause:
+		return p.Key != id && p.Value != id
+	case *ast.ImportSpec:
+		return p.Name != id
+	}
+	return true
+}
+
+func contextMember(outer ast.Node, x ast.Expr) (string, bool) {
+	switch e := outer.(type) {
+	case *ast.SelectorExpr:
+		if e.X != x {
+			return "", false
+		}
+		switch sel := e.Sel.(type) {
+		case *ast.Ident:
+			return sel.Name, true
+		case *ast.BasicLit:
+			if s, err := literal.Unquote(sel.Value); err == nil {
+				return s, true
+			}
+			return "", false
+		}
+	case *ast.IndexExpr:
+		if e.X != x {
+			return "", false
+		}
+		if lit, ok := e.Index.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			if s, err := literal.Unquote(lit.Value); err == nil {
+				return s, true
+			}
+		}
+	}
+	return "", false
 }
 
 func parseClusterVersion(cv types.ClusterVersion) map[string]interface{} {

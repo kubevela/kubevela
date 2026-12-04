@@ -205,7 +205,7 @@ func (p *ctxPass) checkReads(pCtx process.Context, stage int) error {
 	}
 	// Evaluation passed, so a failure to rebuild the file here is this check's
 	// own: it cannot tell, and the render still refuses what it cannot read.
-	contextFile, err := pCtx.BaseContextFile()
+	contextFile, err := velaprocess.BaseContextFileFor(pCtx, templates...)
 	if err != nil {
 		klog.V(4).Infof("%s: skipping the context.custom read check: %v", owner, err)
 		return nil //nolint:nilerr // the check cannot tell; see above
