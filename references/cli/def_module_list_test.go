@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -118,8 +119,16 @@ var _ = Describe("Running a module's code", func() {
 		DeferCleanup(func() { assumeYes = yes })
 	})
 
-	DescribeTable("is refused for a remote module nobody agreed to",
+	// atTerminal makes the command take its input for a terminal, or not.
+	atTerminal := func(is bool) {
+		was := isTerminal
+		isTerminal = func(io.Reader) bool { return is }
+		DeferCleanup(func() { isTerminal = was })
+	}
+
+	DescribeTable("is refused for a remote module nobody agreed to at the prompt",
 		func(answer string) {
+			atTerminal(true)
 			err := confirmModuleCodeRuns(streamsAnswering(answer), remote, "v1.2.0")
 			Expect(err).To(MatchError(ContainSubstring("was not run")))
 			Expect(err).To(MatchError(ContainSubstring(remote + " (version v1.2.0)")))
@@ -127,19 +136,36 @@ var _ = Describe("Running a module's code", func() {
 		},
 		Entry("the answer is no", "n\n"),
 		Entry("the answer is something else", "maybe\n"),
-		Entry("there is nobody to ask, as in a script", ""),
+		Entry("nothing is typed", ""),
+	)
+
+	DescribeTable("is refused without a prompt when the input is not a terminal",
+		func(in func() io.Reader) {
+			err := confirmModuleCodeRuns(util.IOStreams{In: in(), Out: out, ErrOut: out}, remote, "")
+			Expect(err).To(MatchError(ContainSubstring("no terminal to ask at, pass --yes")))
+			Expect(out.String()).NotTo(ContainSubstring("(y/n)"))
+		},
+		Entry("a pipe that says yes", func() io.Reader { return strings.NewReader("y\n") }),
+		Entry("a pipe that never writes: nothing is read from it", func() io.Reader {
+			read, write, err := os.Pipe()
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(func() { _ = read.Close(); _ = write.Close() })
+			return read
+		}),
+		Entry("no input at all", func() io.Reader { return nil }),
 	)
 
 	DescribeTable("goes ahead for a remote module once agreed to",
-		func(answer string, yes bool) {
+		func(answer string, terminal, yes bool) {
+			atTerminal(terminal)
 			assumeYes = yes
 			Expect(confirmModuleCodeRuns(streamsAnswering(answer), remote, "")).To(Succeed())
 			Expect(out.String()).To(ContainSubstring(remote))
 			Expect(out.String()).To(ContainSubstring("vela def list-module"))
 		},
-		Entry("y at the prompt", "y\n", false),
-		Entry("yes at the prompt", "YES\n", false),
-		Entry("--yes, with nobody to ask", "", true),
+		Entry("y at the prompt", "y\n", true, false),
+		Entry("yes at the prompt", "YES\n", true, false),
+		Entry("--yes, with no terminal", "", false, true),
 	)
 
 	It("says so and does not ask for a module on this machine", func() {

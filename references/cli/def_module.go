@@ -20,6 +20,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 	errors2 "k8s.io/apimachinery/pkg/api/errors"
 	types2 "k8s.io/apimachinery/pkg/types"
 
@@ -94,8 +96,8 @@ func NewDefinitionApplyModuleCommand(c common.Args, streams util.IOStreams) *cob
 		Long: `Apply all definitions from a Go module to kubernetes cluster.
 
 This builds and runs the module's Go code on this machine, as you. For a
-module downloaded from elsewhere the command asks first; pass --yes to
-answer in advance, as a script or CI job must.
+module downloaded from elsewhere the command asks first, at a terminal;
+pass --yes to answer in advance, as a script, a pipe or a CI job must.
 
 Supports both local paths and remote Go modules:
   - Local path: ./my-definitions, /path/to/definitions
@@ -822,8 +824,8 @@ Supports both local paths and remote Go modules:
 
 // confirmModuleCodeRuns is called before a command loads a module, which builds and runs the
 // module's Go code as the caller. It says so, naming the module. For a module downloaded from
-// elsewhere it also asks first: the answer is the prompt's, or --yes; with neither (a script, a
-// CI job) the command stops before anything is run.
+// elsewhere it also asks first: the answer is --yes, or the prompt's when the input is a
+// terminal; with neither (a script, a pipe, a CI job) the command stops before anything is run.
 func confirmModuleCodeRuns(streams util.IOStreams, moduleRef, version string) error {
 	shown := moduleRef
 	if version != "" {
@@ -838,8 +840,12 @@ func confirmModuleCodeRuns(streams util.IOStreams, moduleRef, version string) er
 	if assumeYes {
 		return nil
 	}
-	// Not UserInput.AskBool: it exits the process when there is nothing to read, and with
-	// nobody to ask the answer here is no.
+	// Only a person at a terminal is asked. Input that is not one (a pipe, a file, none) is a
+	// script: it gets no prompt to hang on and cannot answer for anyone, so it needs --yes.
+	if !isTerminal(streams.In) {
+		return errors.Errorf("the code of remote module %s was not run: there is no terminal to ask at, pass --yes to run it", shown)
+	}
+	// Not UserInput.AskBool: it exits the process when there is nothing to read.
 	streams.Infof("Run this module's code? (y/n) ")
 	line, _ := bufio.NewReader(streams.In).ReadString('\n')
 	streams.Infof("\n")
@@ -847,6 +853,13 @@ func confirmModuleCodeRuns(streams util.IOStreams, moduleRef, version string) er
 		return errors.Errorf("the code of remote module %s was not run: answer y at the prompt, or pass --yes", shown)
 	}
 	return nil
+}
+
+// isTerminal reports whether in is a terminal someone can answer at. A variable so that tests
+// can stand in for one.
+var isTerminal = func(in io.Reader) bool {
+	file, ok := in.(*os.File)
+	return ok && file != nil && term.IsTerminal(int(file.Fd()))
 }
 
 // listModuleOptions contains options for listing module contents
@@ -902,8 +915,8 @@ func NewDefinitionValidateModuleCommand(c common.Args, streams util.IOStreams) *
 		Long: `Validate all definitions in a Go module without applying them.
 
 This builds and runs the module's Go code on this machine, as you. For a
-module downloaded from elsewhere the command asks first; pass --yes to
-answer in advance, as a script or CI job must.
+module downloaded from elsewhere the command asks first, at a terminal;
+pass --yes to answer in advance, as a script, a pipe or a CI job must.
 
 Checks:
   - All Go definition files can be parsed
@@ -2017,8 +2030,8 @@ func NewDefinitionGenModuleCommand(_ common.Args, streams util.IOStreams) *cobra
 		Long: `Generate CUE code from all Go definitions in a module.
 
 This builds and runs the module's Go code on this machine, as you. For a
-module downloaded from elsewhere the command asks first; pass --yes to
-answer in advance, as a script or CI job must.
+module downloaded from elsewhere the command asks first, at a terminal;
+pass --yes to answer in advance, as a script, a pipe or a CI job must.
 
 This command loads a Go definition module, compiles all definitions to CUE,
 and writes the generated CUE files to an output directory organized by type.

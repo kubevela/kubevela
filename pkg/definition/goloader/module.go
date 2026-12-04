@@ -747,10 +747,17 @@ func ListModule(ctx context.Context, moduleRef string, opts ModuleLoadOptions) (
 			return nil, err
 		}
 	}
+	// WalkDir does not follow a root that is a symlink, and would find nothing in it.
+	if resolved, err := filepath.EvalSymlinks(modulePath); err == nil {
+		modulePath = resolved
+	}
 
 	var allDefs []DefinitionInfo
 	err := filepath.WalkDir(modulePath, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		name := d.Name()

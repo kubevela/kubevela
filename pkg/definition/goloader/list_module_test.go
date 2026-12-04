@@ -131,6 +131,23 @@ var _ = Describe("ListModuleDefinitions", func() {
 		Entry("a type the module has none of", []string{"policy"}, []string{}),
 	)
 
+	It("lists a module reached through a symlink", func() {
+		link := filepath.Join(GinkgoT().TempDir(), "module")
+		Expect(os.Symlink(root, link)).To(Succeed())
+
+		defs, err := goloader.ListModuleDefinitions(context.Background(), link, goloader.DefaultModuleLoadOptions())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(summary(defs)).To(ConsistOf(summary(list())))
+		Expect(defs).NotTo(BeEmpty())
+	})
+
+	It("stops when its context is cancelled", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := goloader.ListModuleDefinitions(ctx, root, goloader.DefaultModuleLoadOptions())
+		Expect(err).To(MatchError(context.Canceled))
+	})
+
 	It("fails on a module that is not there", func() {
 		_, err := goloader.ListModuleDefinitions(context.Background(), filepath.Join(root, "missing"), goloader.DefaultModuleLoadOptions())
 		Expect(err).To(HaveOccurred())
@@ -156,5 +173,23 @@ var _ = Describe("AnalyzeGoFile declared names", func() {
 		Entry("a workflow step", `func A() *defkit.WorkflowStepDefinition { return defkit.NewWorkflowStep("suspend") }`, "suspend"),
 		Entry("a name computed at run time", `func A() *defkit.ComponentDefinition { return defkit.NewComponent(name) }`, ""),
 		Entry("no constructor call", `func A() *defkit.ComponentDefinition { return nil }`, ""),
+		Entry("a variable built from one constructor",
+			`func A() *defkit.ComponentDefinition { c := defkit.NewComponent("web"); c = c.Description("d"); return c }`, "web"),
+		Entry("a variable declared with var",
+			`func A() *defkit.ComponentDefinition { var c = defkit.NewComponent("web"); return c.Description("d") }`, "web"),
+		Entry("another definition built first, and the returned one after",
+			`func A() *defkit.ComponentDefinition { _ = defkit.NewTrait("other"); return defkit.NewComponent("web") }`, "web"),
+		Entry("a computed name, with another definition's literal after it",
+			`func A() *defkit.ComponentDefinition { c := defkit.NewComponent(name); _ = defkit.NewTrait("sidecar"); return c }`, ""),
+		Entry("a constructor of another type than the function returns",
+			`func A() *defkit.ComponentDefinition { return wrap(defkit.NewTrait("sidecar")) }`, ""),
+		Entry("returns that name different definitions",
+			`func A() *defkit.ComponentDefinition { if name == "x" { return defkit.NewComponent("one") }; return defkit.NewComponent("two") }`, ""),
+		Entry("returns that agree",
+			`func A() *defkit.ComponentDefinition { if name == "x" { return defkit.NewComponent("one").Description("d") }; return defkit.NewComponent("one") }`, "one"),
+		Entry("a variable assigned from two constructors",
+			`func A() *defkit.ComponentDefinition { c := defkit.NewComponent("one"); if name == "x" { c = defkit.NewComponent("two") }; return c }`, ""),
+		Entry("a literal only inside a nested function",
+			`func A() *defkit.ComponentDefinition { f := func() *defkit.ComponentDefinition { return defkit.NewComponent("inner") }; return f() }`, ""),
 	)
 })
