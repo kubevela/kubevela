@@ -34,7 +34,8 @@ var copyMarks = []string{oam.LabelAppComponent, types.LabelConfigCatalog, types.
 // by applying manifest, one of its copies: existing must be a Secret of the copy's name that
 // nobody owns and that carries the same copy marks, with the component being this
 // distribution's. A deleted distribution leaves exactly that behind once its copies are
-// released, since they are never collected. It returns nil for any other Application.
+// released, since garbage collection releases them rather than deleting them. It returns nil
+// for any other Application.
 func takesOverReleasedCopy(app *v1beta1.Application) func(manifest *unstructured.Unstructured, existing client.Object) bool {
 	if app.GetLabels()[types.LabelConfigCatalog] != types.CatalogConfigDistribution {
 		return nil

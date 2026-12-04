@@ -1147,12 +1147,17 @@ func (k *kubeConfigFactory) CreateOrUpdateDistribution(ctx context.Context, ns, 
 		Properties: &runtime.RawExtension{Raw: applyOnce},
 	})
 
-	// Never collected: removing a copy from a target is left to whoever manages it, so
-	// dropping a target or deleting the distribution leaves the copies where they are.
+	// Released, never deleted: removing a copy from a target is left to whoever manages it,
+	// so dropping a target or deleting the distribution leaves the copy in place without its
+	// owner labels. The copies stay in each version's own tracker: one recorded where the
+	// next version finds it (strategy never puts it in the root tracker) reads as deployed,
+	// and its deploy step would never write the Config's current value.
+	orphan := v1alpha1.GarbageCollectPropagation(v1alpha1.GarbageCollectPropagationOrphan)
 	keep, err := json.Marshal(v1alpha1.GarbageCollectPolicySpec{
 		Rules: []v1alpha1.GarbageCollectPolicyRule{{
-			Selector: v1alpha1.ResourcePolicyRuleSelector{CompNames: []string{name}},
-			Strategy: v1alpha1.GarbageCollectStrategyNever,
+			Selector:    v1alpha1.ResourcePolicyRuleSelector{CompNames: []string{name}},
+			Strategy:    v1alpha1.GarbageCollectStrategyOnAppUpdate,
+			Propagation: &orphan,
 		}},
 	})
 	if err != nil {
