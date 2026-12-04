@@ -47,6 +47,7 @@ func TestPolicyContextUnderChartCUEExperiment(t *testing.T) {
 // under chartCUEExperiment, and only from here.
 var chartEvaluatorTests = []string{
 	"TestVolumeDedupKeepsValidationSmall",
+	"TestManyComponentsAreBoundedUnderChartEvaluator",
 }
 
 func TestCostsUnderChartCUEExperiment(t *testing.T) {
