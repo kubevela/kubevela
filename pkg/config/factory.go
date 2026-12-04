@@ -1193,6 +1193,7 @@ func (k *kubeConfigFactory) CreateOrUpdateDistribution(ctx context.Context, ns, 
 	annotations := map[string]string{
 		types.AnnotationConfigDistributionSpec: string(reqByte),
 		oam.AnnotationPublishVersion:           util.GenerateVersion("config"),
+		types.AnnotationConfigDistributedBy:    ns + "/" + name,
 	}
 	// Written even when empty: the apply merges annotations, so leaving it out would keep
 	// whatever record the Config controller wrote for an earlier distribution.

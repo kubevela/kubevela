@@ -32,16 +32,20 @@ var copyMarks = []string{oam.LabelAppComponent, types.LabelConfigCatalog, types.
 
 // takesOverReleasedCopy returns, for a config distribution, whether it may take over existing
 // by applying manifest, one of its copies: existing must be a Secret of the copy's name that
-// nobody owns and that carries the same copy marks, with the component being this
-// distribution's. A deleted distribution leaves exactly that behind once its copies are
-// released, since garbage collection releases them rather than deleting them. It returns nil
-// for any other Application.
+// nobody owns, with no owner reference, named as made by this distribution (namespace/name)
+// and carrying the same copy marks, with the component being this distribution's. A deleted
+// distribution leaves exactly that behind, since garbage collection releases its copies rather
+// than deleting them. A copy made before copies named their distribution is refused. It
+// returns nil for any other Application.
 func takesOverReleasedCopy(app *v1beta1.Application) func(manifest *unstructured.Unstructured, existing client.Object) bool {
 	if app.GetLabels()[types.LabelConfigCatalog] != types.CatalogConfigDistribution {
 		return nil
 	}
 	return func(manifest *unstructured.Unstructured, existing client.Object) bool {
 		if manifest.GetAPIVersion() != "v1" || manifest.GetKind() != "Secret" || existing.GetName() != manifest.GetName() {
+			return false
+		}
+		if len(existing.GetOwnerReferences()) != 0 || existing.GetAnnotations()[types.AnnotationConfigDistributedBy] != app.Namespace+"/"+app.Name {
 			return false
 		}
 		labels, want := existing.GetLabels(), manifest.GetLabels()
