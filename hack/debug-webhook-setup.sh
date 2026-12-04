@@ -414,7 +414,7 @@ webhooks:
     resources: ["componentdefinitions"]
     operations: ["CREATE", "UPDATE"]
   admissionReviewVersions: ["v1", "v1beta1"]
-  sideEffects: None
+  sideEffects: NoneOnDryRun
   failurePolicy: Fail
 EOF
 
