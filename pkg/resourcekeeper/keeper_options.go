@@ -20,7 +20,9 @@ import (
 	"context"
 	"time"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apiserver/pkg/endpoints/request"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/pkg/resourcetracker"
 )
@@ -54,6 +56,10 @@ type Options struct {
 	// garbage collection deletes dependents first. Default: none, so dependency order is
 	// plain order (KubeVela: from the Application's dependsOn, inputs and outputs).
 	Dependents func(component string) []string
+	// TakeOver reports whether the keeper may claim existing, an object nobody controls, by
+	// applying manifest over it. Default: never (KubeVela: the copy a deleted config
+	// distribution left behind, taken by the next distribution of the same Config).
+	TakeOver func(manifest *unstructured.Unstructured, existing client.Object) bool
 }
 
 // CollectState is what the keeper knows at the end of a garbage-collection pass, for
