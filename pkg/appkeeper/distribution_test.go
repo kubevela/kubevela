@@ -39,7 +39,8 @@ func TestTakesOverReleasedCopy(t *testing.T) {
 	}
 	distribution := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{
 		Name: "distribute-db", Namespace: "default",
-		Labels: map[string]string{types.LabelConfigCatalog: types.CatalogConfigDistribution},
+		Labels:      map[string]string{types.LabelConfigCatalog: types.CatalogConfigDistribution},
+		Annotations: map[string]string{"config.oam.dev/distributed-by": "default/distribute-db"},
 	}}
 	manifest := &unstructured.Unstructured{}
 	manifest.SetAPIVersion("v1")
@@ -53,20 +54,34 @@ func TestTakesOverReleasedCopy(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		edit func(labels map[string]string)
+		meta func(existing *corev1.Secret)
 		want bool
 	}{
-		"a released copy":              {func(map[string]string) {}, true},
-		"owned":                        {func(l map[string]string) { l[oam.LabelOwnerName] = "distribute-db" }, false},
-		"owned the old way":            {func(l map[string]string) { l[oam.LabelAppName] = "distribute-db" }, false},
-		"another component":            {func(l map[string]string) { l[oam.LabelAppComponent] = "web" }, false},
-		"no component":                 {func(l map[string]string) { delete(l, oam.LabelAppComponent) }, false},
-		"another config type":          {func(l map[string]string) { l[types.LabelConfigType] = "cache" }, false},
-		"not a distribution's catalog": {func(l map[string]string) { l[types.LabelConfigCatalog] = types.VelaCoreConfig }, false},
+		"an owner reference": {func(map[string]string) {}, func(s *corev1.Secret) {
+			s.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "holder", UID: "holder-uid"}}
+		}, false},
+		"another namespace's distribution": {func(map[string]string) {}, func(s *corev1.Secret) {
+			s.Annotations["config.oam.dev/distributed-by"] = "team/distribute-db"
+		}, false},
+		"made before copies named their distribution": {func(map[string]string) {}, func(s *corev1.Secret) {
+			delete(s.Annotations, "config.oam.dev/distributed-by")
+		}, false},
+		"a released copy":              {func(map[string]string) {}, nil, true},
+		"owned":                        {func(l map[string]string) { l[oam.LabelOwnerName] = "distribute-db" }, nil, false},
+		"owned the old way":            {func(l map[string]string) { l[oam.LabelAppName] = "distribute-db" }, nil, false},
+		"another component":            {func(l map[string]string) { l[oam.LabelAppComponent] = "web" }, nil, false},
+		"no component":                 {func(l map[string]string) { delete(l, oam.LabelAppComponent) }, nil, false},
+		"another config type":          {func(l map[string]string) { l[types.LabelConfigType] = "cache" }, nil, false},
+		"not a distribution's catalog": {func(l map[string]string) { l[types.LabelConfigCatalog] = types.VelaCoreConfig }, nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			labels := marks()
 			tc.edit(labels)
-			existing := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "db", Labels: labels}}
+			existing := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "db", Labels: labels,
+				Annotations: map[string]string{"config.oam.dev/distributed-by": "default/distribute-db"}}}
+			if tc.meta != nil {
+				tc.meta(existing)
+			}
 			require.Equal(t, tc.want, takeOver(manifest, existing))
 		})
 	}

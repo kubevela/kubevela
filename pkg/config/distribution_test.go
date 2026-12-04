@@ -196,13 +196,15 @@ func TestDistributionReappliesItsCopiesOnEachVersion(t *testing.T) {
 	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
 
 	first := distributionAt(t, cli, "distribute-db-config", "uid-1", 1, "config-1")
-	r.NoError(dispatchCopy(ctx, first, cli, copyOf(first.Name, "before")))
+	r.NoError(dispatchCopy(ctx, first, cli, copyOf(first, "before")))
 
 	next := distributionAt(t, cli, "distribute-db-config", "uid-1", 2, "config-2")
 	keeper, err := appkeeper.New(ctx, cli, next)
 	r.NoError(err)
-	r.False(keeper.ContainsResources([]*unstructured.Unstructured{copyOf(next.Name, "after")}),
+	r.False(keeper.ContainsResources([]*unstructured.Unstructured{copyOf(next, "after")}),
 		"the next version reads its copy as deployed, so its deploy step skips it")
+	r.NoError(keeper.Dispatch(ctx, []*unstructured.Unstructured{copyOf(next, "after")}, nil))
+	r.Equal("after", string(targetCopy(t, cli).Data["password"]))
 }
 
 // A copy is recorded as metadata only, whichever tracker holds it.
@@ -298,24 +300,37 @@ func TestDistributionDeletedKeepsItsCopies(t *testing.T) {
 // at a generation under a publish version.
 func distributionAt(t *testing.T, cli client.Client, name string, uid types2.UID, generation int64, version string) *v1beta1.Application {
 	t.Helper()
+	return distributionIn(t, cli, "default", name, uid, generation, version)
+}
+
+// distributionIn is distributionAt for a distribution, and the db-config it copies, in namespace ns.
+func distributionIn(t *testing.T, cli client.Client, ns, name string, uid types2.UID, generation int64, version string) *v1beta1.Application {
+	t.Helper()
 	r := require.New(t)
-	r.NoError(NewConfigFactory(cli).CreateOrUpdateDistribution(context.Background(), "default", name, &CreateDistributionSpec{
-		Configs: []*NamespacedName{{Name: "db-config", Namespace: "default"}},
+	r.NoError(NewConfigFactory(cli).CreateOrUpdateDistribution(context.Background(), ns, name, &CreateDistributionSpec{
+		Configs: []*NamespacedName{{Name: "db-config", Namespace: ns}},
 		Targets: []*ClusterTarget{{ClusterName: "local", Namespace: "target"}},
 	}))
 	app := &v1beta1.Application{}
-	r.NoError(cli.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: name}, app))
+	r.NoError(cli.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, app))
 	app.UID, app.Generation = uid, generation
 	app.Annotations[oam.AnnotationPublishVersion] = version
 	return app
 }
 
-// copyOf is the copy a distribution named name renders into target.
-func copyOf(name, value string) *unstructured.Unstructured {
+// distributedByAnnotation names the distribution that made a copy; the copy inherits it from
+// the distribution's annotations.
+const distributedByAnnotation = "config.oam.dev/distributed-by"
+
+// copyOf is the copy distribution app renders into target, carrying what it inherits from app.
+func copyOf(app *v1beta1.Application, value string) *unstructured.Unstructured {
 	u := distributedCopy("target", value)
 	labels := u.GetLabels()
-	labels[oam.LabelAppComponent] = name
+	labels[oam.LabelAppComponent] = app.Name
 	u.SetLabels(labels)
+	if by, ok := app.Annotations[distributedByAnnotation]; ok {
+		u.SetAnnotations(map[string]string{distributedByAnnotation: by})
+	}
 	return u
 }
 
@@ -364,13 +379,19 @@ func TestDistributionAdoptsTheCopyOfADeletedOne(t *testing.T) {
 			cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
 
 			first := distributionAt(t, cli, "distribute-db-config", "uid-1", 1, "config-1")
-			r.NoError(dispatchCopy(ctx, first, cli, copyOf(first.Name, "before")))
+			r.NoError(dispatchCopy(ctx, first, cli, copyOf(first, "before")))
+			// The fake client assigns no UID; with one seeded, a copy deleted and created again
+			// reads as a different object.
+			seeded := targetCopy(t, cli)
+			seeded.UID = "copy-uid-1"
+			r.NoError(cli.Update(ctx, seeded))
 			deleteDistribution(ctx, t, cli, first, orphan)
 			left := targetCopy(t, cli)
+			r.Equal(types2.UID("copy-uid-1"), left.UID)
 			r.Empty(left.Labels[oam.LabelOwnerName], "the copy was not released")
 
 			second := distributionAt(t, cli, "distribute-db-config", "uid-2", 1, "config-2")
-			r.NoError(dispatchCopy(ctx, second, cli, copyOf(second.Name, "after")))
+			r.NoError(dispatchCopy(ctx, second, cli, copyOf(second, "after")))
 
 			got := targetCopy(t, cli)
 			r.Equal(left.UID, got.UID, "the copy was replaced, not updated in place")
@@ -392,7 +413,7 @@ func TestDistributionRefusesAnUnrelatedSecret(t *testing.T) {
 	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(unrelated).Build()
 
 	app := distributionAt(t, cli, "distribute-db-config", "uid-1", 1, "config-1")
-	err := dispatchCopy(ctx, app, cli, copyOf(app.Name, "ours"))
+	err := dispatchCopy(ctx, app, cli, copyOf(app, "ours"))
 	r.ErrorContains(err, "exists but not managed by any application")
 	r.Equal("theirs", string(targetCopy(t, cli).Data["password"]))
 }
@@ -405,12 +426,55 @@ func TestDistributionDoesNotTakeAnotherDistributionsCopy(t *testing.T) {
 	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
 
 	owner := distributionAt(t, cli, "distribute-db-config", "uid-1", 1, "config-1")
-	r.NoError(dispatchCopy(ctx, owner, cli, copyOf(owner.Name, "owner")))
+	r.NoError(dispatchCopy(ctx, owner, cli, copyOf(owner, "owner")))
 	other := distributionAt(t, cli, "distribute-db-config-again", "uid-2", 1, "config-2")
-	r.NoError(dispatchCopy(ctx, other, cli, copyOf(other.Name, "other")))
+	r.NoError(dispatchCopy(ctx, other, cli, copyOf(other, "other")))
 
 	got := targetCopy(t, cli)
 	r.Equal(owner.Name, got.Labels[oam.LabelOwnerName])
 	r.Equal("owner", string(got.Data["password"]))
 	r.Equal("default/distribute-db-config,default/distribute-db-config-again", got.Annotations[oam.AnnotationAppSharedBy])
+}
+
+// A distribution names itself on its copies, as namespace/name, so a released copy can be told
+// apart from one a same-named distribution in another namespace made.
+func TestDistributionNamesItselfOnItsCopies(t *testing.T) {
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+	app := distributeConfig(t, cli)
+	require.Equal(t, "default/distribute-db-config", app.Annotations[distributedByAnnotation])
+}
+
+// A same-named distribution in another namespace does not take over a copy another one released.
+func TestDistributionRefusesACopyFromAnotherNamespace(t *testing.T) {
+	r := require.New(t)
+	ctx := context.Background()
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+
+	first := distributionIn(t, cli, "default", "distribute-db-config", "uid-1", 1, "config-1")
+	r.NoError(dispatchCopy(ctx, first, cli, copyOf(first, "default's")))
+	deleteDistribution(ctx, t, cli, first, false)
+
+	other := distributionIn(t, cli, "team", "distribute-db-config", "uid-2", 1, "config-2")
+	err := dispatchCopy(ctx, other, cli, copyOf(other, "team's"))
+	r.ErrorContains(err, "exists but not managed by any application")
+	r.Equal("default's", string(targetCopy(t, cli).Data["password"]))
+}
+
+// A copy that a Kubernetes owner reference ties to something else is never taken over.
+func TestDistributionRefusesAnOwnerReferencedCopy(t *testing.T) {
+	r := require.New(t)
+	ctx := context.Background()
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+
+	first := distributionAt(t, cli, "distribute-db-config", "uid-1", 1, "config-1")
+	r.NoError(dispatchCopy(ctx, first, cli, copyOf(first, "before")))
+	deleteDistribution(ctx, t, cli, first, false)
+	left := targetCopy(t, cli)
+	left.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "holder", UID: "holder-uid"}}
+	r.NoError(cli.Update(ctx, left))
+
+	second := distributionAt(t, cli, "distribute-db-config", "uid-2", 1, "config-2")
+	err := dispatchCopy(ctx, second, cli, copyOf(second, "after"))
+	r.ErrorContains(err, "exists but not managed by any application")
+	r.Equal("before", string(targetCopy(t, cli).Data["password"]))
 }
