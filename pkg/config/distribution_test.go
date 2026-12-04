@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -31,6 +32,7 @@ import (
 	types2 "k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
@@ -545,4 +547,67 @@ func TestRecallLeavesACopyAnotherDistributionUses(t *testing.T) {
 	r.True(copyExists(t, cli, "target"), "the sharer's recall deleted the owner's copy")
 	r.NoError(recallOf(t, cli, owner))
 	r.True(copyExists(t, cli, "target"), "the owner's recall deleted a copy the sharer still listed")
+}
+
+// A recall that cannot read its targets leaves the distribution in place, for a retry.
+func TestRecallKeepsADistributionWhoseTargetsCannotBeRead(t *testing.T) {
+	r := require.New(t)
+	ctx := context.Background()
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+	app := distributionAt(t, cli, "distribute-db-config", "uid-1", 1, "config-1")
+	r.NoError(dispatchCopy(ctx, app, cli, copyOf(app, "v")))
+	stored := &v1beta1.Application{}
+	r.NoError(cli.Get(ctx, client.ObjectKeyFromObject(app), stored))
+	stored.Annotations[types.AnnotationConfigDistributionSpec] = "{"
+	r.NoError(cli.Update(ctx, stored))
+
+	r.Error(recallOf(t, cli, app))
+	r.NoError(cli.Get(ctx, client.ObjectKeyFromObject(app), &v1beta1.Application{}), "the distribution was deleted")
+	r.True(copyExists(t, cli, "target"))
+}
+
+// A recall that fails on a target leaves the distribution in place, so its copies are not stranded.
+func TestRecallKeepsTheDistributionWhenATargetFails(t *testing.T) {
+	r := require.New(t)
+	ctx := context.Background()
+	unreachable := errors.New("cluster unreachable")
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, ok := obj.(*corev1.Secret); ok {
+				return unreachable
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+	}).Build()
+	app := distributionAt(t, cli, "distribute-db-config", "uid-1", 1, "config-1")
+	r.NoError(dispatchCopy(ctx, app, cli, copyOf(app, "v")))
+
+	r.ErrorIs(recallOf(t, cli, app), unreachable)
+	r.NoError(cli.Get(ctx, client.ObjectKeyFromObject(app), &v1beta1.Application{}), "the distribution was deleted")
+	r.True(copyExists(t, cli, "target"))
+}
+
+// Recall knows its own entry in shared-by however it is written; any other owner's keeps the copy.
+func TestRecallReadsItsOwnSharerEntry(t *testing.T) {
+	for sharedBy, deleted := range map[string]bool{
+		"default/distribute-db-config":             true,
+		"Application/default/distribute-db-config": true,
+		"distribute-db-config":                     true,
+		"Component/default/distribute-db-config":   false,
+		"Application/default/someone-else":         false,
+	} {
+		t.Run(sharedBy, func(t *testing.T) {
+			r := require.New(t)
+			ctx := context.Background()
+			cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+			app := distributionAt(t, cli, "distribute-db-config", "uid-1", 1, "config-1")
+			r.NoError(dispatchCopy(ctx, app, cli, copyOf(app, "v")))
+			copied := targetCopy(t, cli)
+			copied.Annotations[oam.AnnotationAppSharedBy] = sharedBy
+			r.NoError(cli.Update(ctx, copied))
+
+			r.NoError(recallOf(t, cli, app))
+			r.Equal(!deleted, copyExists(t, cli, "target"))
+		})
+	}
 }
