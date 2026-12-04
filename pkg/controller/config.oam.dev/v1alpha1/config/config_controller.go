@@ -171,6 +171,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	cfg.Status.SecretRef = &corev1.LocalObjectReference{Name: secret.Name}
 	cfg.Status.SetConditions(condition.ReconcileSuccess())
 
+	// The Secret holds this spec's content now, so a distribution that copied an older one
+	// is published again. Like Nacos below, a failure leaves the phase Available and retries.
+	if err := r.publishDistributions(ctx, &cfg); err != nil {
+		if uerr := r.UpdateStatus(ctx, &cfg); uerr != nil {
+			return ctrl.Result{}, uerr
+		}
+		return ctrl.Result{}, err
+	}
+
 	// The Secret and the outputs are in place, so the phase is Available whatever Nacos
 	// says; a Nacos failure lives on the NacosSynced condition and is retried with the
 	// controller's backoff.

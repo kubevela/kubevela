@@ -1168,6 +1168,17 @@ func (k *kubeConfigFactory) CreateOrUpdateDistribution(ctx context.Context, ns, 
 	if err != nil {
 		return err
 	}
+	annotations := map[string]string{
+		types.AnnotationConfigDistributionSpec: string(reqByte),
+		oam.AnnotationPublishVersion:           util.GenerateVersion("config"),
+	}
+	if versions := distributionVersions(ctx, k.cli, ns, ads); len(versions) > 0 {
+		versionsByte, err := json.Marshal(versions)
+		if err != nil {
+			return err
+		}
+		annotations[types.AnnotationConfigDistributedVersions] = string(versionsByte)
+	}
 
 	distribution := &v1beta1.Application{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1178,10 +1189,7 @@ func (k *kubeConfigFactory) CreateOrUpdateDistribution(ctx context.Context, ns, 
 				// This label will override the secret label, then change the catalog of the distributed secrets.
 				types.LabelConfigCatalog: types.CatalogConfigDistribution,
 			},
-			Annotations: map[string]string{
-				types.AnnotationConfigDistributionSpec: string(reqByte),
-				oam.AnnotationPublishVersion:           util.GenerateVersion("config"),
-			},
+			Annotations: annotations,
 		},
 		Spec: v1beta1.ApplicationSpec{
 			Components: []common.ApplicationComponent{
