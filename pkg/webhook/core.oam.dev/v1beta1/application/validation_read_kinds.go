@@ -44,7 +44,7 @@ func (t *typing) readKinds(bp blobPlan) func(celengine.Read) (cue.Kind, bool) {
 		case propexpr.ComponentIdent:
 			return schema.ComponentReadKind(t.producedSchemas(), ref)
 		case propexpr.EachIdent:
-			return schema.EachReadKind(schema.LoopItemKind(bp.loopItems, ofRef), ref)
+			return schema.EachReadKind(t.loopItems(bp.loopItems).Kind(ofRef), ref)
 		}
 		return t.compiled.Kind(ref)
 	}
@@ -59,7 +59,7 @@ func (t *typing) mayBeAbsent(bp blobPlan) func(celengine.Read) bool {
 	var ofRef func(template.Reference) bool
 	ofRef = func(ref template.Reference) bool {
 		if ref.Root == propexpr.EachIdent {
-			return schema.EachMayBeAbsent(schema.LoopItemMayBeAbsent(bp.loopItems, ofRef), ref)
+			return schema.EachMayBeAbsent(t.loopItems(bp.loopItems).MayBeAbsent(ofRef), ref)
 		}
 		may, err := t.compiled.CanBeAbsent(ref)
 		return err == nil && may
@@ -77,4 +77,37 @@ func (t *typing) producedSchemas() map[string]schema.Produced {
 		}
 	}
 	return t.produced
+}
+
+// parseLoopItems reads a loop's items; a variable so a test can count calls.
+var parseLoopItems = schema.ParseLoopItemsContext
+
+// loopItems is a loop's items read once per admission, however many each.*
+// reads and blobs the loop has: every read used to decode the items and infer
+// their schema again. Once the request is done, nothing more is read: the items
+// are untyped, and the outcome of a cancelled request is not used. The schemas
+// kept for one admission share schema.MaxLoopItemNodesPerRequest: past it, a
+// loop's items are untyped, as an oversized list is, and the engine checks them
+// once it has the values.
+func (t *typing) loopItems(raw []byte) schema.LoopItems {
+	if li, ok := t.loops[string(raw)]; ok {
+		return li
+	}
+	ctx := t.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return schema.LoopItems{}
+	}
+	if t.loops == nil {
+		t.loops = map[string]schema.LoopItems{}
+	}
+	var li schema.LoopItems
+	if t.loopNodes < schema.MaxLoopItemNodesPerRequest {
+		li = parseLoopItems(ctx, raw)
+		t.loopNodes += li.Nodes()
+	}
+	t.loops[string(raw)] = li
+	return li
 }
