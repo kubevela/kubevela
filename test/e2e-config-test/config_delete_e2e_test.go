@@ -156,6 +156,8 @@ var _ = Describe("Deleting a Config", Label("core-config"), func() {
 		expectRemoved(cfg)
 		copied := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: target, Name: cfg.Name}, copied)).Should(Succeed(), "the distributed copy")
-		Expect(copied.Labels).ShouldNot(HaveKey(oam.LabelOwnerName), "the distributed copy is released")
+		for _, owner := range []string{oam.LabelOwnerKind, oam.LabelOwnerNamespace, oam.LabelOwnerName} {
+			Expect(copied.Labels).ShouldNot(HaveKey(owner), "the distributed copy is released")
+		}
 	})
 })
