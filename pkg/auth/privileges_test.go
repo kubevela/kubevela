@@ -19,6 +19,7 @@ package auth
 import (
 	"bytes"
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -135,6 +136,24 @@ func TestPrivilegeDescription(t *testing.T) {
 
 		binding := p.GetRoleBinding(nil).(*rbacv1.ClusterRoleBinding)
 		r.Equal(KubeVelaWriterAppRoleName, binding.RoleRef.Name)
+	})
+
+	t.Run("ApplicationPrivilege covers the Configs an application reads", func(t *testing.T) {
+		for _, readOnly := range []bool{false, true} {
+			role := (&ApplicationPrivilege{ReadOnly: readOnly}).GetRoles()[0].(*rbacv1.ClusterRole)
+			var verbs []string
+			for _, rule := range role.Rules {
+				if slices.Contains(rule.APIGroups, "config.oam.dev") && slices.Contains(rule.Resources, "configs") {
+					verbs = rule.Verbs
+				}
+			}
+			if readOnly {
+				r.Equal([]string{"get", "list", "watch"}, verbs)
+			} else {
+				r.Contains(verbs, "create")
+				r.Contains(verbs, "update")
+			}
+		}
 	})
 }
 
