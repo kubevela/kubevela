@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -27,12 +28,14 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	types2 "k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appkeeper"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
@@ -140,7 +143,11 @@ func distributedCopy(ns, value string) *unstructured.Unstructured {
 		"kind":       "Secret",
 		"metadata": map[string]interface{}{
 			"name": "db-config", "namespace": ns,
-			"labels": map[string]interface{}{oam.LabelAppComponent: "distribute-db-config"},
+			"labels": map[string]interface{}{
+				oam.LabelAppComponent:    "distribute-db-config",
+				types.LabelConfigCatalog: types.CatalogConfigDistribution,
+				types.LabelConfigType:    "db",
+			},
 		},
 		"data": map[string]interface{}{"password": base64.StdEncoding.EncodeToString([]byte(value))},
 	}}
@@ -265,4 +272,125 @@ func TestDistributionDeletedKeepsItsCopies(t *testing.T) {
 	r.True(finished, "the distribution's trackers were never released")
 
 	r.True(copyExists(t, cli, "target"), "deleting the distribution collected its copy")
+}
+
+// distributionAt is the distribution of db-config to namespace target, as its controller sees it
+// at a generation under a publish version.
+func distributionAt(t *testing.T, cli client.Client, name string, uid types2.UID, generation int64, version string) *v1beta1.Application {
+	t.Helper()
+	r := require.New(t)
+	r.NoError(NewConfigFactory(cli).CreateOrUpdateDistribution(context.Background(), "default", name, &CreateDistributionSpec{
+		Configs: []*NamespacedName{{Name: "db-config", Namespace: "default"}},
+		Targets: []*ClusterTarget{{ClusterName: "local", Namespace: "target"}},
+	}))
+	app := &v1beta1.Application{}
+	r.NoError(cli.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: name}, app))
+	app.UID, app.Generation = uid, generation
+	app.Annotations[oam.AnnotationPublishVersion] = version
+	return app
+}
+
+// copyOf is the copy a distribution named name renders into target.
+func copyOf(name, value string) *unstructured.Unstructured {
+	u := distributedCopy("target", value)
+	labels := u.GetLabels()
+	labels[oam.LabelAppComponent] = name
+	u.SetLabels(labels)
+	return u
+}
+
+func dispatchCopy(ctx context.Context, app *v1beta1.Application, cli client.Client, copy *unstructured.Unstructured) error {
+	keeper, err := appkeeper.New(ctx, cli, app)
+	if err != nil {
+		return err
+	}
+	return keeper.Dispatch(ctx, []*unstructured.Unstructured{copy}, nil)
+}
+
+// deleteDistribution collects a deleted distribution until its trackers are gone, as the
+// controller does, with the orphan finalizer VelaUX adds when orphan is true.
+func deleteDistribution(ctx context.Context, t *testing.T, cli client.Client, app *v1beta1.Application, orphan bool) {
+	t.Helper()
+	now := metav1.Now()
+	app.DeletionTimestamp = &now
+	if orphan {
+		app.Finalizers = append(app.Finalizers, oam.FinalizerOrphanResource)
+	}
+	var finished bool
+	for pass := 0; pass < 3 && !finished; pass++ {
+		keeper, err := appkeeper.New(ctx, cli, app)
+		require.NoError(t, err)
+		finished, _, err = keeper.GarbageCollect(ctx)
+		require.NoError(t, err)
+	}
+	require.True(t, finished, "the distribution's trackers were never released")
+	require.NoError(t, cli.Delete(ctx, app))
+}
+
+func targetCopy(t *testing.T, cli client.Client) *corev1.Secret {
+	t.Helper()
+	got := &corev1.Secret{}
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Namespace: "target", Name: "db-config"}, got))
+	return got
+}
+
+// A copy a deleted distribution left behind is taken over by the next distribution of the same
+// Config to the same target: updated in place, and owned by the new one.
+func TestDistributionAdoptsTheCopyOfADeletedOne(t *testing.T) {
+	for _, orphan := range []bool{false, true} {
+		t.Run(fmt.Sprintf("orphan finalizer %v", orphan), func(t *testing.T) {
+			r := require.New(t)
+			ctx := context.Background()
+			cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+
+			first := distributionAt(t, cli, "distribute-db-config", "uid-1", 1, "config-1")
+			r.NoError(dispatchCopy(ctx, first, cli, copyOf(first.Name, "before")))
+			deleteDistribution(ctx, t, cli, first, orphan)
+			left := targetCopy(t, cli)
+			r.Empty(left.Labels[oam.LabelOwnerName], "the copy was not released")
+
+			second := distributionAt(t, cli, "distribute-db-config", "uid-2", 1, "config-2")
+			r.NoError(dispatchCopy(ctx, second, cli, copyOf(second.Name, "after")))
+
+			got := targetCopy(t, cli)
+			r.Equal(left.UID, got.UID, "the copy was replaced, not updated in place")
+			r.Equal("after", string(got.Data["password"]))
+			r.Equal(second.Name, got.Labels[oam.LabelOwnerName])
+			r.Equal(second.Namespace, got.Labels[oam.LabelOwnerNamespace])
+		})
+	}
+}
+
+// A Secret of the copy's name that no distribution made is still refused.
+func TestDistributionRefusesAnUnrelatedSecret(t *testing.T) {
+	r := require.New(t)
+	ctx := context.Background()
+	unrelated := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "db-config", Namespace: "target", Labels: map[string]string{"team": "payments"}},
+		Data:       map[string][]byte{"password": []byte("theirs")},
+	}
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(unrelated).Build()
+
+	app := distributionAt(t, cli, "distribute-db-config", "uid-1", 1, "config-1")
+	err := dispatchCopy(ctx, app, cli, copyOf(app.Name, "ours"))
+	r.ErrorContains(err, "exists but not managed by any application")
+	r.Equal("theirs", string(targetCopy(t, cli).Data["password"]))
+}
+
+// A copy that another live distribution owns stays that distribution's: a second distribution of
+// the same Config to the same target only joins it as a sharer.
+func TestDistributionDoesNotTakeAnotherDistributionsCopy(t *testing.T) {
+	r := require.New(t)
+	ctx := context.Background()
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+
+	owner := distributionAt(t, cli, "distribute-db-config", "uid-1", 1, "config-1")
+	r.NoError(dispatchCopy(ctx, owner, cli, copyOf(owner.Name, "owner")))
+	other := distributionAt(t, cli, "distribute-db-config-again", "uid-2", 1, "config-2")
+	r.NoError(dispatchCopy(ctx, other, cli, copyOf(other.Name, "other")))
+
+	got := targetCopy(t, cli)
+	r.Equal(owner.Name, got.Labels[oam.LabelOwnerName])
+	r.Equal("owner", string(got.Data["password"]))
+	r.Equal("default/distribute-db-config,default/distribute-db-config-again", got.Annotations[oam.AnnotationAppSharedBy])
 }
