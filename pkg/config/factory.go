@@ -1135,6 +1135,17 @@ func (k *kubeConfigFactory) CreateOrUpdateDistribution(ctx context.Context, ns, 
 			},
 		})
 	}
+	// Apply-once with no rules makes the ResourceTracker record the copies' metadata only:
+	// it is cluster scoped, and a full record would hold the Secret's data.
+	applyOnce, err := json.Marshal(v1alpha1.ApplyOncePolicySpec{Enable: true})
+	if err != nil {
+		return err
+	}
+	policies = append(policies, v1beta1.AppPolicy{
+		Type:       v1alpha1.ApplyOncePolicyType,
+		Name:       "apply-once",
+		Properties: &runtime.RawExtension{Raw: applyOnce},
+	})
 
 	var objects []map[string]string
 	for _, s := range ads.Configs {
