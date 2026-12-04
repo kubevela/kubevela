@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	ctrlrec "github.com/kubevela/pkg/controller/reconciler"
@@ -90,11 +91,11 @@ func simplifyError(err error) error {
 }
 
 func mergeErrors(errs field.ErrorList) error {
-	s := ""
+	var s strings.Builder
 	for i, err := range errs {
-		s += fmt.Sprintf("\n  %d) %q: %s.", i+1, err.Field, err.Detail)
+		fmt.Fprintf(&s, "\n  %d) %q: %s.", i+1, err.Field, err.Detail)
 	}
-	return errors.New(s)
+	return errors.New(s.String())
 }
 
 // Handle validate Application Spec here

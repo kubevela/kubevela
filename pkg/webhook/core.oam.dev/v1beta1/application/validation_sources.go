@@ -74,10 +74,17 @@ func (h *ValidatingHandler) ValidateSources(ctx context.Context, app *v1beta1.Ap
 	// Expression syntax and roots first: they need no definition lookups, so a
 	// typo is reported even when the rest of validation cannot run.
 	compiled := true
+	var syntax faultCap
 	for _, bp := range blobs {
-		errs = append(errs, bp.syntaxAndRoots()...)
 		compiled = compiled && bp.malformed == nil && len(bp.faults) == 0
+		if bp.malformed != nil {
+			errs = append(errs, syntax.keep(bp.syntaxAndRoots())...)
+			continue
+		}
+		faults := bp.syntaxAndRootFaults()
+		errs = append(errs, bp.fieldErrors(faults, nil, &syntax)...)
 	}
+	errs = append(errs, syntax.closing()...)
 	// The component-read rules read every expression again, so an expression
 	// that does not compile would be reported twice.
 	if compiled {
@@ -119,14 +126,16 @@ func (h *ValidatingHandler) ValidateSources(ctx context.Context, app *v1beta1.Ap
 	// reaches the same properties and must not restate an undeclared source, an
 	// unknown schema path or an unavailable context field in its own words.
 	reported := map[string]bool{}
+	var ruleFaults faultCap
 	for _, bp := range blobs {
 		if bp.plan == nil {
 			continue
 		}
 		// Which roots a surface offers was judged above.
 		faults := bp.plan.Check(everyRoot, map[string]celengine.Checker{propexpr.SourceIdent: rules.checker(bp)})
-		errs = append(errs, bp.fieldErrors(faults, reported)...)
+		errs = append(errs, bp.fieldErrors(faults, reported, &ruleFaults)...)
 	}
+	errs = append(errs, ruleFaults.closing()...)
 
 	// A source's properties are evaluated in the *consumer's* context, so a
 	// context read there must exist on every surface that consumes the binding.
@@ -147,52 +156,64 @@ func (h *ValidatingHandler) ValidateSources(ctx context.Context, app *v1beta1.Ap
 func (h *ValidatingHandler) validateSourceInputs(ctx context.Context, app *v1beta1.Application, blobs []blobPlan,
 	t *typing, effective map[string][]string, reported map[string]bool) field.ErrorList {
 	var errs field.ErrorList
+	var capped faultCap
 	paramValidators := map[string]*cueStruct{}
 	for _, bp := range blobs {
 		if bp.sourceIndex < 0 || bp.targetType == "" {
 			continue
 		}
-		pv, cached := paramValidators[bp.targetType]
-		if !cached {
-			var err error
-			pv, err = h.loadSourceParameter(ctx, app.Namespace, bp.targetType, app.GetAnnotations())
-			if err != nil {
-				errs = append(errs, field.Invalid(bp.base, bp.targetType, fmt.Sprintf("failed to load SourceDefinition %q parameter schema: %v", bp.targetType, err)))
-				paramValidators[bp.targetType] = nil
+		errs = append(errs, capped.keep(h.sourceInputFaults(ctx, app, bp, t, effective, reported, paramValidators))...)
+	}
+	return append(errs, capped.closing()...)
+}
+
+// sourceInputFaults checks one source's properties against its SourceDefinition's parameters.
+func (h *ValidatingHandler) sourceInputFaults(ctx context.Context, app *v1beta1.Application, bp blobPlan,
+	t *typing, effective map[string][]string, reported map[string]bool, paramValidators map[string]*cueStruct) field.ErrorList {
+	var errs field.ErrorList
+	pv, cached := paramValidators[bp.targetType]
+	if !cached {
+		var err error
+		pv, err = h.loadSourceParameter(ctx, app.Namespace, bp.targetType, app.GetAnnotations())
+		if err != nil {
+			paramValidators[bp.targetType] = nil
+			return field.ErrorList{field.Invalid(bp.base, bp.targetType, fmt.Sprintf("failed to load SourceDefinition %q parameter schema: %v", bp.targetType, err))}
+		}
+		paramValidators[bp.targetType] = pv
+	}
+	if pv == nil {
+		// Definition declares no parameter block; any provided property is
+		// undeclared. Only flag when properties are actually supplied: empty
+		// properties are the root's empty leaf, which supplies none.
+		for _, lf := range bp.leaves {
+			if m, ok := lf.literal.(map[string]interface{}); ok && lf.at == nil && len(m) == 0 {
 				continue
 			}
-			paramValidators[bp.targetType] = pv
+			errs = append(errs, field.Invalid(lf.fieldPath, lf.path(),
+				fmt.Sprintf("SourceDefinition %q declares no parameters, but property %q was supplied", bp.targetType, lf.path())))
 		}
-		if pv == nil {
-			// Definition declares no parameter block; any provided property is
-			// undeclared. Only flag when properties are actually supplied.
-			for _, lf := range bp.leaves {
-				errs = append(errs, field.Invalid(lf.fieldPath, lf.path(),
-					fmt.Sprintf("SourceDefinition %q declares no parameters, but property %q was supplied", bp.targetType, lf.path())))
-			}
-			continue
+		return errs
+	}
+	// A chained value's type comes from the source it reads, without
+	// resolving it, and in the context of every surface consuming the
+	// binding.
+	faults := map[string]celengine.CheckError{}
+	var envErr error
+	for _, ctxSchema := range consumerContexts(effective[bp.binding]) {
+		fs, err := t.faults(bp, ctxSchema, pv)
+		if err != nil {
+			envErr = err
+			break
 		}
-		// A chained value's type comes from the source it reads, without
-		// resolving it, and in the context of every surface consuming the
-		// binding.
-		faults := map[string]celengine.CheckError{}
-		var envErr error
-		for _, ctxSchema := range consumerContexts(effective[bp.binding]) {
-			fs, err := t.faults(bp, ctxSchema, pv)
-			if err != nil {
-				envErr = err
-				break
-			}
-			for prop, f := range fs {
-				if _, seen := faults[prop]; !seen {
-					faults[prop] = f
-				}
+		for prop, f := range fs {
+			if _, seen := faults[prop]; !seen {
+				faults[prop] = f
 			}
 		}
-		w := sourceParameterWording(bp.targetType)
-		for _, lf := range bp.leaves {
-			errs = append(errs, checkInputLeaf(lf, pv, bp.targetType, faults, envErr, w, reported)...)
-		}
+	}
+	w := sourceParameterWording(bp.targetType)
+	for _, lf := range bp.leaves {
+		errs = append(errs, checkInputLeaf(lf, pv, bp.targetType, faults, envErr, w, reported)...)
 	}
 	return errs
 }

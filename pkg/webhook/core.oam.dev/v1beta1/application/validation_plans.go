@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/cuecontext"
@@ -183,21 +184,108 @@ type refusal struct {
 
 func (r *refusal) Error() string { return r.msg }
 
+// maxFaultsPerBlob and maxFaultsPerApplication cap the expression faults
+// admission reports: past them the rest are counted in one closing error. Each
+// fault costs its author a few bytes, so without a cap a blob of S bytes yields
+// S/8 errors. 20 per blob and 100 per Application are more than anyone fixes
+// in one pass and keep the admission response a few tens of KiB.
+const (
+	maxFaultsPerBlob        = 20
+	maxFaultsPerApplication = 100
+)
+
+// maxBadValueBytes caps the value shown beside an admission error: a fault names
+// the expression or leaf at fault, never the whole blob, and a long one is cut
+// to this many bytes, enough to recognise any expression a person writes.
+const maxBadValueBytes = 256
+
+// truncatedSuffix marks a value cut to maxBadValueBytes.
+const truncatedSuffix = "...(truncated)"
+
+// boundedValue is v for an error beside it, a string cut to maxBadValueBytes.
+func boundedValue(v interface{}) interface{} {
+	s, ok := v.(string)
+	if !ok || len(s) <= maxBadValueBytes {
+		return v
+	}
+	cut := maxBadValueBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + truncatedSuffix
+}
+
+// badValue is the blob as the value beside an error about all of it, bounded
+// without copying more of it than is shown.
+func (bp blobPlan) badValue() interface{} {
+	return boundedValue(string(bp.raw[:min(len(bp.raw), maxBadValueBytes+1)]))
+}
+
+// moreFaults is the closing error counting the faults past a cap.
+func moreFaults(at *field.Path, n, shown int) *field.Error {
+	return &field.Error{Type: field.ErrorTypeInvalid, Field: at.String(), BadValue: field.OmitValueType{},
+		Detail: fmt.Sprintf("and %d more expression faults; only the first %d are reported", n, shown)}
+}
+
+// faultCap counts the faults one pass over an Application reports: at most
+// maxFaultsPerBlob of each blob's and maxFaultsPerApplication in all, the rest
+// counted in one closing error.
+type faultCap struct{ shown, hidden int }
+
+// take is how many of a blob's n faults are reported, counting the rest.
+func (c *faultCap) take(n int) int {
+	shown := min(n, maxFaultsPerBlob, maxFaultsPerApplication-c.shown)
+	c.shown += shown
+	c.hidden += n - shown
+	return shown
+}
+
+// keep is the part of a blob's errors that is reported.
+func (c *faultCap) keep(errs field.ErrorList) field.ErrorList {
+	return errs[:c.take(len(errs))]
+}
+
+// closing is the error counting the faults past the caps, if there are any.
+func (c *faultCap) closing() field.ErrorList {
+	if c.hidden == 0 {
+		return nil
+	}
+	return field.ErrorList{moreFaults(field.NewPath("spec"), c.hidden, c.shown)}
+}
+
 // fieldErrors turns a plan's faults into admission errors at their leaves,
-// recording settled refusals in reported when it is given.
-func (bp blobPlan) fieldErrors(faults []celengine.CheckError, reported map[string]bool) field.ErrorList {
+// recording settled refusals in reported when it is given, past the cap too, so
+// a later pass does not restate them. capped is the pass's Application-wide
+// cap; without one, at most maxFaultsPerBlob are reported and the rest counted
+// in a closing error of the blob's. Each is reported beside the expression at
+// fault.
+func (bp blobPlan) fieldErrors(faults []celengine.CheckError, reported map[string]bool, capped *faultCap) field.ErrorList {
+	shown := min(len(faults), maxFaultsPerBlob)
+	if capped != nil {
+		shown = capped.take(len(faults))
+	}
 	var errs field.ErrorList
-	for _, f := range faults {
-		fp := bp.fieldPath(f.Property, bp.base)
+	for i, f := range faults {
 		var r *refusal
-		if errors.As(f.Err, &r) {
-			errs = append(errs, field.Invalid(fp, r.value, r.msg))
-			if r.settled && reported != nil {
-				reported[fp.String()] = true
-			}
+		isRefusal := errors.As(f.Err, &r)
+		if i >= shown && (!isRefusal || !r.settled || reported == nil) {
 			continue
 		}
-		errs = append(errs, field.Invalid(fp, string(bp.raw), f.Err.Error()))
+		fp := bp.fieldPath(f.Property, bp.base)
+		if isRefusal && r.settled && reported != nil {
+			reported[fp.String()] = true
+		}
+		if i >= shown {
+			continue
+		}
+		if isRefusal {
+			errs = append(errs, field.Invalid(fp, boundedValue(r.value), r.msg))
+			continue
+		}
+		errs = append(errs, field.Invalid(fp, boundedValue(bp.leafText(f.Property)), f.Err.Error()))
+	}
+	if capped == nil && shown < len(faults) {
+		errs = append(errs, moreFaults(bp.base, len(faults)-shown, maxFaultsPerBlob))
 	}
 	return errs
 }
@@ -207,13 +295,19 @@ func (bp blobPlan) fieldErrors(faults []celengine.CheckError, reported map[strin
 // so a typo is reported even when the rest of admission cannot run.
 func (bp blobPlan) syntaxAndRoots() field.ErrorList {
 	if bp.malformed != nil {
-		return field.ErrorList{field.Invalid(bp.base, string(bp.raw), fmt.Sprintf("invalid properties: %v", bp.malformed))}
+		return field.ErrorList{field.Invalid(bp.base, bp.badValue(), fmt.Sprintf("invalid properties: %v", bp.malformed))}
 	}
-	errs := bp.fieldErrors(bp.faults, nil)
-	if bp.plan != nil {
-		errs = append(errs, bp.fieldErrors(bp.plan.Check(sources.RootsFor(bp.surface), nil), nil)...)
+	return bp.fieldErrors(bp.syntaxAndRootFaults(), nil, nil)
+}
+
+// syntaxAndRootFaults is the faults syntaxAndRoots reports, before they are
+// worded: the expressions that do not compile, then the reads of a root the
+// surface does not offer.
+func (bp blobPlan) syntaxAndRootFaults() []celengine.CheckError {
+	if bp.plan == nil {
+		return bp.faults
 	}
-	return errs
+	return append(append([]celengine.CheckError(nil), bp.faults...), bp.plan.Check(sources.RootsFor(bp.surface), nil)...)
 }
 
 // refFor is a source read as the reference records effectiveSurfaces works on.
