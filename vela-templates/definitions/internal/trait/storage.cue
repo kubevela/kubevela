@@ -266,8 +266,7 @@ template: {
 	parameter: {
 		// +usage=Declare pvc type storage
 		pvc?: [...{
-			name: string
-			// +ui:advanced
+			name:      string
 			mountOnly: *false | bool
 			mountPath: string
 			// +ui:advanced
@@ -307,8 +306,7 @@ template: {
 
 		// +usage=Declare config map type storage
 		configMap?: [...{
-			name: string
-			// +ui:advanced
+			name:      string
 			mountOnly: *false | bool
 			mountToEnv?: {
 				envName:      string
@@ -336,8 +334,7 @@ template: {
 
 		// +usage=Declare secret type storage
 		secret?: [...{
-			name: string
-			// +ui:advanced
+			name:      string
 			mountOnly: *false | bool
 			mountToEnv?: {
 				envName:   string

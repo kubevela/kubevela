@@ -378,7 +378,8 @@ template: {
 			pvc?: [...{
 				name:      string
 				mountPath: string
-				subPath?:  string
+				// +ui:advanced
+				subPath?: string
 				// +usage=The name of the PVC
 				claimName: string
 			}]
@@ -418,15 +419,17 @@ template: {
 			emptyDir?: [...{
 				name:      string
 				mountPath: string
-				subPath?:  string
-				medium:    *"" | "Memory"
+				// +ui:advanced
+				subPath?: string
+				medium:   *"" | "Memory"
 			}]
 			// +usage=Mount HostPath type volume
 			hostPath?: [...{
 				name:      string
 				mountPath: string
-				subPath?:  string
-				path:      string
+				// +ui:advanced
+				subPath?: string
+				path:     string
 			}]
 		}
 

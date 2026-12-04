@@ -83,7 +83,6 @@ template: {
 		// +ui:advanced
 		targetAPIVersion: *"apps/v1" | string
 		// +usage=Specify the kind of scale target
-		// +ui:advanced
 		targetKind: *"Deployment" | string
 		cpu: {
 			// +usage=Specify resource metrics in terms of percentage("Utilization") or direct value("AverageValue")
