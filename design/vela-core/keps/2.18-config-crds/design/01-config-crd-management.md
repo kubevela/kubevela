@@ -225,8 +225,8 @@ and creates nothing, the Secret included:
 | Template | `outputs` may hold |
 |---|---|
 | namespace-scoped, a legacy ConfigMap outside `vela-system` included | ConfigMaps and Secrets, and no Secret of type `kubernetes.io/service-account-token` (nor may `output` be one) |
-| `system`, in `vela-system` | any namespaced kind |
-| any | no cluster-scoped object, and no object setting `app.oam.dev/username`, `app.oam.dev/group` or the `app.oam.dev/namespace` label, which admission trusts on the controller's own writes |
+| `system`, in `vela-system` | any kind, cluster-scoped included; a cluster-scoped object is not removed with the Config, since a namespaced owner cannot hold it |
+| any | no object setting `app.oam.dev/username`, `app.oam.dev/group`, `app.oam.dev/service-account-name` or the `app.oam.dev/namespace` label, which admission trusts on the controller's own writes, and no ConfigMap named `config-template-*`, which would read as a legacy template |
 
 **Watches.** A change to any input re-renders at once:
 

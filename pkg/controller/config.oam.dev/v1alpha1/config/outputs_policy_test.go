@@ -28,7 +28,6 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
@@ -102,6 +101,22 @@ const (
 				name: "\(context.name)-extra"
 				labels: "app.oam.dev/namespace": "kube-system"
 			}
+		}`
+	serviceAccountIdentityConfigMapOutput = `
+		"extra": {
+			apiVersion: "v1"
+			kind:       "ConfigMap"
+			metadata: {
+				name: "\(context.name)-extra"
+				annotations: "app.oam.dev/service-account-name": "deployer"
+			}
+		}`
+	templateConfigMapOutput = `
+		"extra": {
+			apiVersion: "v1"
+			kind:       "ConfigMap"
+			metadata: name: "config-template-\(context.name)"
+			data: template: "metadata: name: \"minted\""
 		}`
 	tokenSecretOutput = `
 		"token": {
@@ -204,10 +219,18 @@ var _ = Describe("What a template's outputs may create", func() {
 			"out-sys-moved", apitypes.DefaultKubeVelaNS, configv1alpha1.ConfigTemplateScopeSystem, false,
 			movedConfigMapOutput, "must not set the label app.oam.dev/namespace",
 			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "out-sys-moved-extra", Namespace: "default"}}),
-		Entry("a cluster-scoped object from a system template",
-			"out-sys-clusterrole", apitypes.DefaultKubeVelaNS, configv1alpha1.ConfigTemplateScopeSystem, false,
-			clusterRoleOutput, "is cluster-scoped",
-			&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "out-sys-clusterrole-role"}}),
+		Entry("an object naming the service account an Application runs as, even from a system template",
+			"out-sys-sa-identity", apitypes.DefaultKubeVelaNS, configv1alpha1.ConfigTemplateScopeSystem, false,
+			serviceAccountIdentityConfigMapOutput, "must not set the annotation app.oam.dev/service-account-name",
+			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "out-sys-sa-identity-extra", Namespace: "default"}}),
+		Entry("a legacy config template ConfigMap from a namespace-scoped template",
+			"out-ns-minted", "default", configv1alpha1.ConfigTemplateScopeNamespace, false,
+			templateConfigMapOutput, "must not be named config-template-",
+			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "config-template-out-ns-minted", Namespace: "default"}}),
+		Entry("a legacy config template ConfigMap, even from a system template",
+			"out-sys-minted", apitypes.DefaultKubeVelaNS, configv1alpha1.ConfigTemplateScopeSystem, false,
+			templateConfigMapOutput, "must not be named config-template-",
+			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "config-template-out-sys-minted", Namespace: "default"}}),
 	)
 
 	DescribeTable("applies the render",
@@ -219,6 +242,8 @@ var _ = Describe("What a template's outputs may create", func() {
 			eventuallyConfigPhase(ctx, client.ObjectKeyFromObject(cfg), configv1alpha1.ConfigPhaseAvailable, &got)
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(created), created)).To(Succeed())
 			Expect(metav1.IsControlledBy(created, &got)).To(BeTrue())
+			// a cluster-scoped output outlives its Config, so the spec removes it
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, created) })
 		},
 		Entry("a ConfigMap from a namespace-scoped template",
 			"out-ns-configmap", "default", configv1alpha1.ConfigTemplateScopeNamespace, false, configMapOutput,
@@ -229,6 +254,9 @@ var _ = Describe("What a template's outputs may create", func() {
 		Entry("another namespaced kind from a system template",
 			"out-sys-account", apitypes.DefaultKubeVelaNS, configv1alpha1.ConfigTemplateScopeSystem, false, serviceAccountOutput,
 			&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "out-sys-account-account", Namespace: "default"}}),
+		Entry("a cluster-scoped object from a system template",
+			"out-sys-clusterrole", apitypes.DefaultKubeVelaNS, configv1alpha1.ConfigTemplateScopeSystem, false, clusterRoleOutput,
+			&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "out-sys-clusterrole-role"}}),
 		Entry("another namespaced kind from a legacy ConfigMap template in vela-system",
 			"out-sys-legacy-account", apitypes.DefaultKubeVelaNS, configv1alpha1.ConfigTemplateScopeNamespace, true, serviceAccountOutput,
 			&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "out-sys-legacy-account-account", Namespace: "default"}}),
@@ -237,23 +265,14 @@ var _ = Describe("What a template's outputs may create", func() {
 	It("refuses a service account token as a namespace-scoped template's own Secret", func() {
 		tmpl := &legacyconfig.ResolvedTemplate{Name: "t", Namespace: "default"}
 		token := &corev1.Secret{Type: corev1.SecretTypeServiceAccountToken}
-		Expect(checkOutputs(k8sClient.RESTMapper(), tmpl, token, nil)).
+		Expect(checkOutputs(tmpl, token, nil)).
 			To(MatchError(ContainSubstring("template.output must not be a Secret of type kubernetes.io/service-account-token")))
 
 		system := &legacyconfig.ResolvedTemplate{Name: "t", Namespace: apitypes.DefaultKubeVelaNS, Scope: string(configv1alpha1.ConfigTemplateScopeSystem)}
-		Expect(checkOutputs(k8sClient.RESTMapper(), system, token, nil)).To(Succeed())
-	})
-
-	It("refuses a kind the cluster does not serve, from a system template", func() {
-		system := &legacyconfig.ResolvedTemplate{Name: "t", Namespace: apitypes.DefaultKubeVelaNS, Scope: string(configv1alpha1.ConfigTemplateScopeSystem)}
-		unknown := &unstructured.Unstructured{Object: map[string]interface{}{
-			"apiVersion": "example.test/v1", "kind": "Nothing", "metadata": map[string]interface{}{"name": "x"},
-		}}
-		Expect(checkOutputs(k8sClient.RESTMapper(), system, &corev1.Secret{}, []*unstructured.Unstructured{unknown})).
-			To(MatchError(ContainSubstring("template.outputs object Nothing x")))
+		Expect(checkOutputs(system, token, nil)).To(Succeed())
 	})
 
 	It("checks nothing for a Config with no template", func() {
-		Expect(checkOutputs(k8sClient.RESTMapper(), nil, &corev1.Secret{}, nil)).To(Succeed())
+		Expect(checkOutputs(nil, &corev1.Secret{}, nil)).To(Succeed())
 	})
 })
