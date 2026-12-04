@@ -20,12 +20,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/multicluster"
+	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/resourcetracker"
 )
 
 // DistributionVersion is what a distribution records of a config it copies: the
@@ -96,4 +101,49 @@ func distributionVersions(ctx context.Context, cli client.Client, ns string, ads
 		versions[DistributionKey(namespace, c.Name)] = DistributionVersion(secret)
 	}
 	return versions
+}
+
+// recallCopy deletes the copy of config name that distribution app made in target, if it is still
+// app's own: owned by app, or released and marked as made by app, and shared with no other
+// distribution, with no owner reference. Any other Secret of that name is left alone.
+func recallCopy(ctx context.Context, cli client.Client, app *v1beta1.Application, target *ClusterTarget, name string) error {
+	ctx = multicluster.ContextWithClusterName(ctx, target.ClusterName)
+	// Garbage collection may release the copy while it is recalled, so a conflict reads it again.
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		copied := &corev1.Secret{}
+		if err := cli.Get(ctx, client.ObjectKey{Namespace: target.Namespace, Name: name}, copied); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if !recalls(app, copied) {
+			return nil
+		}
+		uid, rv := copied.UID, copied.ResourceVersion
+		return client.IgnoreNotFound(cli.Delete(ctx, copied, client.Preconditions{UID: &uid, ResourceVersion: &rv}))
+	})
+	if err != nil {
+		return fmt.Errorf("failed to recall %s/%s from cluster %s: %w", target.Namespace, name, target.ClusterName, err)
+	}
+	return nil
+}
+
+// recalls reports whether copied is distribution app's own copy, for its recall to delete.
+func recalls(app *v1beta1.Application, copied *corev1.Secret) bool {
+	if len(copied.OwnerReferences) != 0 {
+		return false
+	}
+	self := app.Namespace + "/" + app.Name
+	if sharers := copied.Annotations[oam.AnnotationAppSharedBy]; sharers != "" {
+		for _, sharer := range strings.Split(sharers, ",") {
+			if s := strings.TrimSpace(sharer); s != "" && s != self {
+				return false
+			}
+		}
+	}
+	labels := copied.Labels
+	if resourcetracker.HasAnyOwnerLabel(labels) || labels[oam.LabelAppName] != "" {
+		owned := labels[oam.LabelOwnerKind] == v1beta1.ApplicationKind && labels[oam.LabelOwnerNamespace] == app.Namespace && labels[oam.LabelOwnerName] == app.Name
+		legacy := labels[oam.LabelOwnerName] == "" && labels[oam.LabelAppNamespace] == app.Namespace && labels[oam.LabelAppName] == app.Name
+		return owned || legacy
+	}
+	return copied.Annotations[types.AnnotationConfigDistributedBy] == self
 }
