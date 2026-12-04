@@ -23,10 +23,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/appkeeper"
@@ -90,4 +92,17 @@ func TestDistributionTrackerHoldsNoSecretData(t *testing.T) {
 	r.NoError(err)
 	r.NotContains(string(raw), base64.StdEncoding.EncodeToString([]byte(value)))
 	r.NotContains(string(raw), value)
+}
+
+// The distribution records the version of each Config it copied, so the Config controller
+// publishes it again only when the Config changes after that.
+func TestDistributionRecordsConfigVersions(t *testing.T) {
+	r := require.New(t)
+	cfg := &configv1alpha1.Config{ObjectMeta: metav1.ObjectMeta{Name: "db-config", Namespace: "default", Generation: 3}}
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(cfg).Build()
+	app := distributeConfig(t, cli)
+
+	versions := map[string]string{}
+	r.NoError(json.Unmarshal([]byte(app.Annotations["config.oam.dev/distributed-versions"]), &versions))
+	r.Equal(map[string]string{"default/db-config": "3"}, versions)
 }
