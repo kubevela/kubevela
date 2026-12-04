@@ -85,6 +85,7 @@ import (
 	webhookcerts "github.com/oam-dev/kubevela/pkg/webhook/certs"
 	configwebhook "github.com/oam-dev/kubevela/pkg/webhook/config.oam.dev/v1alpha1"
 	oamwebhook "github.com/oam-dev/kubevela/pkg/webhook/core.oam.dev"
+	webhookutils "github.com/oam-dev/kubevela/pkg/webhook/utils"
 	"github.com/oam-dev/kubevela/version"
 )
 
@@ -358,6 +359,10 @@ func syncConfigurations(ctx context.Context, coreOptions *options.CoreOptions) {
 	if coreOptions.OAM != nil {
 		klog.V(3).InfoS("Syncing OAM configuration")
 		coreOptions.OAM.SyncToOAMGlobals()
+	}
+	if coreOptions.Webhook != nil {
+		klog.V(3).InfoS("Syncing admission evaluation configuration")
+		coreOptions.Webhook.SyncToAdmissionEvalGlobals()
 	}
 }
 
@@ -805,10 +810,10 @@ func buildManagerOptions(ctx context.Context, coreOptions *options.CoreOptions) 
 		LeaderElection:          coreOptions.Server.EnableLeaderElection,
 		LeaderElectionNamespace: coreOptions.Server.LeaderElectionNamespace,
 		LeaderElectionID:        leaderElectionID,
-		WebhookServer: ctrlwebhook.NewServer(ctrlwebhook.Options{
+		WebhookServer: webhookutils.ServerWithAPIServerTimeout(ctrlwebhook.NewServer(ctrlwebhook.Options{
 			Port:    coreOptions.Webhook.WebhookPort,
 			CertDir: coreOptions.Webhook.CertDir,
-		}),
+		})),
 		HealthProbeBindAddress: coreOptions.Server.HealthAddr,
 		LeaseDuration:          &coreOptions.Server.LeaseDuration,
 		RenewDeadline:          &coreOptions.Server.RenewDeadline,

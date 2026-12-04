@@ -19,6 +19,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -56,6 +57,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/sources"
+	webhookutils "github.com/oam-dev/kubevela/pkg/webhook/utils"
 	"github.com/oam-dev/kubevela/pkg/workflow/step"
 )
 
@@ -179,6 +181,25 @@ func (h *ValidatingHandler) ValidateComponents(ctx context.Context, app *v1beta1
 		return componentErrs
 	}
 	af.PolicyContext = h.policyContextView(ctx, rendered, af)
+	// An Application with large parameters is rendered first in the bounded
+	// evaluator; the render below then runs as before.
+	if err := webhookutils.GuardApplication(ctx, rendered, af); err != nil {
+		msg := "rendering the components with their properties: " + err.Error()
+		// A budget refusal says what was rendered itself.
+		var budget *webhookutils.ApplicationBudgetError
+		if stderrors.As(err, &budget) {
+			msg = err.Error()
+		}
+		return append(componentErrs, field.Invalid(field.NewPath("spec"), app.Name, msg))
+	}
+	// The render takes memory in proportion to the parameters, so how many run
+	// at once is bounded too. Only the components it renders count.
+	release, err := webhookutils.AcquireApplicationRender(ctx, rendered, af)
+	if err != nil {
+		return append(componentErrs, field.Invalid(field.NewPath("spec"), app.Name,
+			"rendering the components with their properties: "+err.Error()))
+	}
+	defer release()
 	if err := appParser.ValidateCUESchematicAppfile(ctx, af); err != nil {
 		componentErrs = append(componentErrs, field.Invalid(field.NewPath("schematic"), app, conciseSchematicError(err)))
 	}
@@ -1013,6 +1034,12 @@ func (h *ValidatingHandler) ValidateUpdate(ctx context.Context, newApp, oldApp *
 	warnings = append(warnings, stored...)
 	if len(errs) > 0 {
 		return errs, warnings
+	}
+	if specUnchanged {
+		// The stored Application below has the same spec, so the bounded
+		// child's answer for the new one serves for it too when it renders
+		// the same payload (its labels and annotations are the same).
+		ctx = webhookutils.WithApplicationGuardMemo(ctx)
 	}
 	renderErrs, stored := withoutStoredProblems(h.validateRendering(ctx, newApp), specUnchanged, func() field.ErrorList {
 		return h.validateRendering(ctx, oldApp)

@@ -490,6 +490,38 @@ admissionWebhooks:
   certManager:
     enabled: false
     revisionHistoryLimit: 3
+  # The definition and ConfigTemplate webhooks evaluate the CUE submitted to
+  # them, and the Application webhook evaluates an Application whose parameters
+  # exceed applicationThreshold, in a child process first, under these budgets,
+  # and refuse a request that exceeds them, so one request cannot exhaust
+  # vela-core's memory or CPU.
+  # One child runs at a time for Applications and one for definitions and
+  # ConfigTemplates; each counts against the vela-core container's own memory
+  # limit (resources.limits.memory), so keep twice memory well below it.
+  # timeout is shortened to fit each request's deadline, which vela-core reads
+  # from the API server's call (the webhook's timeoutSeconds, set from
+  # admissionWebhookTimeout), so a request is refused with the budget message
+  # before the API server gives up on it.
+  # applicationThreshold is the cost of an Application's render, in bytes of
+  # parameters (component, trait, policy, workflow step and source properties;
+  # with several components or traits, plus a tenth of the size of the
+  # components, labels and annotations for each component and trait past the
+  # first) above which it is rendered in the child first. Below it the render runs in-process only, at
+  # about 60MiB of memory at the default 64Ki. Lower it to bound smaller
+  # Applications too, at the cost of a child process per such write, one at a
+  # time; 0 sends every Application with parameters to the child.
+  # renderBudget is how many bytes of Application parameters are rendered
+  # in-process at once (each holds about 1KiB of memory while it renders); a
+  # request waits up to 3s for room and is then refused with a retry message.
+  # 0 derives it from resources.limits: a quarter of the memory the children
+  # leaves and 4 renders of 64Ki per CPU core, whichever is
+  # less, never below 256Ki (the budget at the default 1Gi and 500m).
+  evalIsolation:
+    enabled: true
+    memory: 256Mi
+    timeout: 5s
+    applicationThreshold: 64Ki
+    renderBudget: 0
 
 ## @param kubeClient.qps The qps for reconcile clients
 ## @param kubeClient.burst The burst for reconcile clients

@@ -508,8 +508,10 @@ var _ = Describe("Server Tests", func() {
 				// Verify scheme is set
 				Expect(managerOpts.Scheme).NotTo(BeNil())
 
-				// Verify webhook server is configured
+				// Verify webhook server is configured, with each request given the API
+				// server's deadline (?timeout=) so admission answers before it gives up
 				Expect(managerOpts.WebhookServer).NotTo(BeNil())
+				Expect(fmt.Sprintf("%T", managerOpts.WebhookServer)).To(ContainSubstring("apiServerTimeoutServer"))
 
 				// Verify timing configurations
 				Expect(managerOpts.LeaseDuration).NotTo(BeNil())
