@@ -150,8 +150,7 @@ func TestPrivilegeDescription(t *testing.T) {
 			if readOnly {
 				r.Equal([]string{"get", "list", "watch"}, verbs)
 			} else {
-				r.Contains(verbs, "create")
-				r.Contains(verbs, "update")
+				r.Equal([]string{"get", "list", "watch", "create", "update", "patch", "delete"}, verbs)
 			}
 		}
 	})
