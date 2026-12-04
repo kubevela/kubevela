@@ -27,9 +27,9 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/mattn/go-isatty"
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 	errors2 "k8s.io/apimachinery/pkg/api/errors"
 	types2 "k8s.io/apimachinery/pkg/types"
 
@@ -859,7 +859,12 @@ func confirmModuleCodeRuns(streams util.IOStreams, moduleRef, version string) er
 // can stand in for one.
 var isTerminal = func(in io.Reader) bool {
 	file, ok := in.(*os.File)
-	return ok && file != nil && term.IsTerminal(int(file.Fd()))
+	if !ok || file == nil {
+		return false
+	}
+	// IsCygwinTerminal covers Git Bash, MSYS2 and Cygwin on Windows, whose terminals are pipes
+	// to the console API.
+	return isatty.IsTerminal(file.Fd()) || isatty.IsCygwinTerminal(file.Fd())
 }
 
 // listModuleOptions contains options for listing module contents

@@ -141,6 +141,14 @@ var _ = Describe("ListModuleDefinitions", func() {
 		Expect(defs).NotTo(BeEmpty())
 	})
 
+	It("fails on a module root that is a broken symlink, and does not call it empty", func() {
+		link := filepath.Join(GinkgoT().TempDir(), "module")
+		Expect(os.Symlink(filepath.Join(root, "gone"), link)).To(Succeed())
+
+		_, err := goloader.ListModuleDefinitions(context.Background(), link, goloader.DefaultModuleLoadOptions())
+		Expect(err).To(MatchError(ContainSubstring("failed to resolve the root of module")))
+	})
+
 	It("stops when its context is cancelled", func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()

@@ -748,12 +748,14 @@ func ListModule(ctx context.Context, moduleRef string, opts ModuleLoadOptions) (
 		}
 	}
 	// WalkDir does not follow a root that is a symlink, and would find nothing in it.
-	if resolved, err := filepath.EvalSymlinks(modulePath); err == nil {
-		modulePath = resolved
+	resolved, err := filepath.EvalSymlinks(modulePath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve the root of module %s: %w", moduleRef, err)
 	}
+	modulePath = resolved
 
 	var allDefs []DefinitionInfo
-	err := filepath.WalkDir(modulePath, func(path string, d os.DirEntry, err error) error {
+	err = filepath.WalkDir(modulePath, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
