@@ -374,7 +374,7 @@ func TestAnApplicationScopedForm3PolicyIsNotParsed(t *testing.T) {
 				PolicyDefinitions: map[string]v1beta1.PolicyDefinition{"kit-v1-quota": *appScopedQuota()},
 			}},
 		}
-		af, err := NewApplicationParser(crateStepClient(t)).GenerateAppFileFromRevision(apprev)
+		af, err := NewApplicationParser(crateStepClient(t)).GenerateAppFileFromRevision(context.Background(), apprev)
 		require.NoError(t, err)
 		assert.Empty(t, af.ParsedPolicies)
 	})

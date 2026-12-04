@@ -103,7 +103,7 @@ func (p *Parser) GenerateAppFile(ctx context.Context, app *v1beta1.Application) 
 		return nil, err
 	} else if isLatest {
 		app.Spec = appRev.Spec.Application.Spec
-		return p.GenerateAppFileFromRevision(appRev)
+		return p.GenerateAppFileFromRevision(ctx, appRev)
 	}
 	return p.GenerateAppFileFromApp(ctx, app)
 }
@@ -237,7 +237,7 @@ func inheritLabelAndAnnotationFromAppRev(appRev *v1beta1.ApplicationRevision) {
 }
 
 // GenerateAppFileFromRevision converts an application revision to an Appfile
-func (p *Parser) GenerateAppFileFromRevision(appRev *v1beta1.ApplicationRevision) (*Appfile, error) {
+func (p *Parser) GenerateAppFileFromRevision(ctx context.Context, appRev *v1beta1.ApplicationRevision) (*Appfile, error) {
 	// The revision's spec is what this path parses, so it is judged here as
 	// GenerateAppFileFromApp judges a live one: a pinned Application takes this
 	// path on every reconcile and would otherwise reach the workflow and wait
@@ -248,7 +248,6 @@ func (p *Parser) GenerateAppFileFromRevision(appRev *v1beta1.ApplicationRevision
 
 	inheritLabelAndAnnotationFromAppRev(appRev)
 
-	ctx := context.Background()
 	appfile := newAppFile(appRev.Spec.Application.DeepCopy())
 	appfile.KubeClient = p.client
 	appfile.AppRevision = appRev
@@ -272,7 +271,7 @@ func (p *Parser) GenerateAppFileFromRevision(appRev *v1beta1.ApplicationRevision
 	if err := p.parseSourcesFromRevision(appfile); err != nil {
 		return nil, errors.Wrap(err, "failed to parseSourcesFromRevision")
 	}
-	if err := p.parseReferredObjectsFromRevision(appfile); err != nil {
+	if err := p.parseReferredObjectsFromRevision(ctx, appfile); err != nil {
 		return nil, errors.Wrap(err, "failed to parseReferredObjects")
 	}
 
@@ -309,10 +308,10 @@ func (p *Parser) parseWorkflowStepsForLegacyRevision(ctx context.Context, af *Ap
 	return nil
 }
 
-func (p *Parser) parseReferredObjectsFromRevision(af *Appfile) error {
+func (p *Parser) parseReferredObjectsFromRevision(ctx context.Context, af *Appfile) error {
 	if ReadsReferredObjectsLive(af.app) {
 		af.ReferredObjects = nil
-		return p.parseReferredObjects(context.Background(), af)
+		return p.parseReferredObjects(ctx, af)
 	}
 	af.ReferredObjects = []*unstructured.Unstructured{}
 	for _, obj := range af.AppRevision.Spec.ReferredObjects {

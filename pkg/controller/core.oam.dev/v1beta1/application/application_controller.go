@@ -1333,7 +1333,7 @@ func (r *Reconciler) generateAppFile(logCtx monitorContext.Context, parser *appf
 	r.Recorder.Event(app, event.Warning("GlobalPolicyHeld", errors.Errorf("held at revision %s: %s",
 		rev.Name, app.Status.GetCondition(globalPoliciesCondition).Message)))
 	app.Spec = rev.Spec.Application.Spec
-	af, err := parser.GenerateAppFileFromRevision(rev)
+	af, err := parser.GenerateAppFileFromRevision(logCtx, rev)
 	if err != nil {
 		return nil, err
 	}
