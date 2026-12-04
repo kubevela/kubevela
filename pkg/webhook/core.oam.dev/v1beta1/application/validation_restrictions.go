@@ -99,6 +99,7 @@ func (h *ValidatingHandler) checkDefinitionRestrictions(ctx context.Context, app
 			sourceTypePaths(indices))
 	}
 	r := indirectReach(ctx, h.Client, app)
+	c.external = r.external
 	for _, u := range r.unreadable {
 		c.unevaluable([]*field.Path{u.path}, u.err)
 	}
@@ -162,6 +163,12 @@ type reach struct {
 	// expressions are the types a policy patch gives as an expression. They name no definition
 	// until the render substitutes them, so no check could judge them; they are refused instead.
 	expressions field.ErrorList
+	// external are the component and trait uses set by Policy objects a deploy step loads, once
+	// per Policy however many steps load it, as the render loads it once. The Application's spec
+	// does not show them, so a quota count has to add them.
+	external []indirectUse
+	// loaded are the Policy objects whose uses are in external.
+	loaded map[string]bool
 }
 
 // indirectReach lists the definitions the renderer will use that the spec does not name inline,
@@ -169,7 +176,7 @@ type reach struct {
 // policy sets, the steps of the Workflow spec.workflow.ref names, and the Policy objects a deploy
 // step loads by name, with what those set. It reads the referenced objects as the controller
 // does, and lists them, so a caller can check the requester may read them too.
-func indirectReach(ctx context.Context, cli client.Client, app *v1beta1.Application) reach {
+func indirectReach(ctx context.Context, cli client.Reader, app *v1beta1.Application) reach {
 	var r reach
 	inline := map[string]bool{}
 	for i, policy := range app.Spec.Policies {
@@ -337,7 +344,7 @@ func (r *reach) addType(use indirectUse) {
 // addDeployPolicies adds the Policy objects a deploy step, or its sub-steps, loads by name: the
 // names not declared inline, read from the Application's namespace as the controller reads them.
 // pathOf gives the field the name at index j of sub-step sub (-1 for the step itself) is reported at.
-func (r *reach) addDeployPolicies(ctx context.Context, cli client.Client, namespace string, inline map[string]bool,
+func (r *reach) addDeployPolicies(ctx context.Context, cli client.Reader, namespace string, inline map[string]bool,
 	s wfv1alpha1.WorkflowStep, pathOf func(sub, j int) *field.Path) {
 	steps := append([]wfv1alpha1.WorkflowStepBase{s.WorkflowStepBase}, s.SubSteps...)
 	for k, st := range steps {
@@ -371,6 +378,13 @@ func (r *reach) addDeployPolicies(ctx context.Context, cli client.Client, namesp
 			// An external policy's fields are reported at the reference that loads it.
 			for k := before; k < len(r.uses); k++ {
 				r.uses[k].path = path
+			}
+			if !r.loaded[name] {
+				if r.loaded == nil {
+					r.loaded = map[string]bool{}
+				}
+				r.loaded[name] = true
+				r.external = append(r.external, r.uses[before:]...)
 			}
 			for k := beforeExpressions; k < len(r.expressions); k++ {
 				r.expressions[k].Field = path.String()
@@ -414,6 +428,13 @@ type restrictionCheck struct {
 	oldApp *v1beta1.Application
 	// quotas says whether quotas are checked as well as restrictions.
 	quotas bool
+	// external are app's uses through Policy objects, which a quota counts as well.
+	external []indirectUse
+	// policySet is what the namespace's Policy objects set, read at most once per request
+	// however many quotas apply.
+	policySet    map[string]bool
+	policySetErr error
+	policyRead   bool
 
 	errs     field.ErrorList
 	warnings []string
@@ -569,8 +590,17 @@ func (c *restrictionCheck) checkQuota(def client.Object, kind, name string, path
 	}
 
 	reader, indexed := c.h.quotaReader()
-	existing, countErr := countUsage(c.ctx, reader, indexed, c.app.Namespace, kind, name,
-		c.app.Name) // excluding itself, or an edit fails its own quota
+	if !c.policyRead {
+		// From the cache, which holds every Policy object: they are not sharded.
+		c.policySet, c.policySetErr = setByPolicies(c.ctx, c.h.Client, c.app.Namespace)
+		c.policyRead = true
+	}
+	countErr := c.policySetErr
+	var existing int
+	if countErr == nil {
+		existing, countErr = countUsageWith(c.ctx, reader, c.h.Client, indexed, c.policySet[velacache.UsageKey(kind, name)],
+			c.app.Namespace, kind, name, c.app.Name) // excluding itself, or an edit fails its own quota
+	}
 	if countErr != nil {
 		klog.Errorf("Failed to count uses of %q in namespace %q for its quota: %v", name, c.app.Namespace, countErr)
 		c.unevaluable(paths, fmt.Errorf(
@@ -578,7 +608,7 @@ func (c *restrictionCheck) checkQuota(def client.Object, kind, name string, path
 			nsrestrict.KindOf(def), name, c.app.Namespace, countErr))
 		return
 	}
-	incoming := usageInApp(c.app, kind, name)
+	incoming := usageInApp(c.app, kind, name) + externalUsage(c.external, kind, name)
 	total := existing + incoming
 
 	// No transaction, so concurrent creates can each pass a limit they jointly
@@ -589,7 +619,7 @@ func (c *restrictionCheck) checkQuota(def client.Object, kind, name string, path
 	// still has to be drainable. An edit that does not add to this Application's
 	// own use is admitted and flagged, or the only way back under a new limit
 	// would be deleting whole Applications.
-	if refuse && c.oldApp != nil && incoming <= usageInApp(c.oldApp, kind, name) {
+	if refuse && c.oldApp != nil && incoming <= c.usageInStoredApp(c.oldApp, kind, name) {
 		// The operator hears about it either way: a namespace being drained is
 		// worth seeing. The author only does if the quota asked for warnings at
 		// all, since a limit on its own means silence until something is refused.
@@ -613,6 +643,12 @@ func (c *restrictionCheck) checkQuota(def client.Object, kind, name string, path
 	case warn:
 		c.warnings = append(c.warnings, quotaWarning(kind, name, c.app.Namespace, total, quota))
 	}
+}
+
+// usageInStoredApp counts a definition's occurrences in app as it is stored, through the Policy
+// objects it loads as well as its spec.
+func (c *restrictionCheck) usageInStoredApp(app *v1beta1.Application, kind, name string) int {
+	return usageInApp(app, kind, name) + externalUsage(indirectReach(c.ctx, c.h.Client, app).external, kind, name)
 }
 
 // namespaceLabels reads the Application's namespace, once per request. A
