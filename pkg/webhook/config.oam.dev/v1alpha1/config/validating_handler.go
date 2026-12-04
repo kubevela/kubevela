@@ -26,6 +26,7 @@ import (
 
 	"cuelang.org/go/cue"
 	admissionv1 "k8s.io/api/admission/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -44,14 +45,10 @@ import (
 
 var configGVR = configv1alpha1.ConfigGVR
 
-const defaultPropertiesSecretKey = "properties"
-
 // ValidatingHandler validates Config resources.
 type ValidatingHandler struct {
 	Decoder admission.Decoder
 	Client  client.Client
-	// APIReader avoids stale Secret reads immediately after properties are created or updated.
-	APIReader client.Reader
 	// ControllerUser is the controller's own identity. Its writes (an Application's, with the
 	// AuthenticateApplication gate off; migration's) have no user behind them to review.
 	ControllerUser string
@@ -76,8 +73,9 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 	// delete and recreate to move a config to a different template. Compares the whole
 	// reference (not just .Name) so a namespace change, or adding/removing the field
 	// entirely, is caught too - all three change which template is in effect.
+	var oldObj *configv1alpha1.Config
 	if req.Operation == admissionv1.Update {
-		oldObj := &configv1alpha1.Config{}
+		oldObj = &configv1alpha1.Config{}
 		if err := h.Decoder.DecodeRaw(req.OldObject, oldObj); err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
 		}
@@ -92,6 +90,11 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 		return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", legacyconfig.ErrMutuallyExclusiveProperties, req.UID))
 	}
 
+	asController := h.ControllerUser != "" && req.UserInfo.Username == h.ControllerUser
+	if resp := h.checkPropertiesSecretAccess(ctx, req, obj, oldObj, asController); resp != nil {
+		return *resp
+	}
+
 	if obj.Spec.TemplateRef == nil {
 		return admission.ValidationResponse(true, "")
 	}
@@ -100,7 +103,6 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 	templateNS := legacyconfig.TemplateRefNamespace(obj.Spec.TemplateRef)
 	// Who the Config is used from: its own namespace, or for the controller writing on behalf
 	// of an Application, that Application's namespace, which a step or component cannot move.
-	asController := h.ControllerUser != "" && req.UserInfo.Username == h.ControllerUser
 	from := obj.Namespace
 	if appNS := obj.Labels[oam.LabelAppNamespace]; asController && appNS != "" {
 		from = appNS
@@ -146,37 +148,82 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 			tmpl.Namespace, tmpl.Name, req.UID))
 	}
 
-	props, err := h.resolveProperties(ctx, obj)
-	if err != nil {
+	// Properties from a Secret are the controller's to check. The request names the Secret and
+	// its namespace, and nothing proves who sent it, so admission must not read it: anything
+	// derived from it (a schema mismatch, a render error, the template's own validation
+	// message, or what its provider calls do with the values) would reach the caller. The
+	// controller checks them once the Config is stored.
+	if obj.Spec.PropertiesFrom != nil {
+		return admission.ValidationResponse(true, "")
+	}
+
+	if err := checkInlineProperties(ctx, tmpl, obj); err != nil {
 		return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
 	}
+	return admission.ValidationResponse(true, "")
+}
 
-	if err := tmpl.CUE.ValidatePropertiesWithCueX(ctx, props); err != nil {
-		return admission.Denied(fmt.Sprintf("properties do not match template schema: %s (requestUID=%s)", err.Error(), req.UID))
+// checkPropertiesSecretAccess refuses a Config whose properties come from a Secret its author
+// may not get. The controller reads that Secret as itself, and what it derives from the values
+// (a schema mismatch, a render error, the template's validation message) is written to the
+// Config's status, so naming a Secret must need the same access as reading it. Asked when the
+// reference is set: on create, or on an update that adds it or names another Secret. The
+// controller's own writes name only Secrets it wrote, and have no user to ask.
+func (h *ValidatingHandler) checkPropertiesSecretAccess(ctx context.Context, req admission.Request, obj, oldObj *configv1alpha1.Config, asController bool) *admission.Response {
+	ref := obj.Spec.PropertiesFrom
+	if ref == nil || asController {
+		return nil
 	}
+	if oldObj != nil && oldObj.Spec.PropertiesFrom != nil && oldObj.Spec.PropertiesFrom.SecretRef.Name == ref.SecretRef.Name {
+		return nil
+	}
+	allowed, err := auth.UserCan(ctx, h.Client, req.UserInfo, authorizationv1.ResourceAttributes{
+		Verb: "get", Group: "", Version: "v1", Resource: "secrets", Namespace: obj.Namespace, Name: ref.SecretRef.Name,
+	})
+	var resp admission.Response
+	switch {
+	case err != nil:
+		resp = admission.Errored(http.StatusInternalServerError, err)
+	case !allowed:
+		resp = admission.Denied(fmt.Sprintf("spec.propertiesFrom names secret %s/%s, which %s may not get (requestUID=%s)",
+			obj.Namespace, ref.SecretRef.Name, req.UserInfo.Username, req.UID))
+	default:
+		return nil
+	}
+	return &resp
+}
 
+// checkInlineProperties renders the template on the Config's inline properties, as the
+// controller will: they must match its schema, pass its validation and render a Secret.
+func checkInlineProperties(ctx context.Context, tmpl *legacyconfig.ResolvedTemplate, obj *configv1alpha1.Config) error {
+	props, err := resolveProperties(obj)
+	if err != nil {
+		return err
+	}
+	if err := tmpl.CUE.ValidatePropertiesWithCueX(ctx, props); err != nil {
+		return fmt.Errorf("properties do not match template schema: %w", err)
+	}
 	contextValue := icontext.ConfigRenderContext{Name: obj.Name, Namespace: obj.Namespace}
 	val, err := tmpl.CUE.RunAndOutputWithCueX(ctx, contextValue, props)
 	if err != nil && !velacue.IsFieldNotExist(err) {
-		return admission.Denied(fmt.Sprintf("failed to render config template: %s (requestUID=%s)", err.Error(), req.UID))
+		return fmt.Errorf("failed to render config template: %w", err)
 	}
 	if validReturns := val.LookupPath(cue.ParsePath(legacyconfig.TemplateValidationReturns)); validReturns.Exists() {
 		var validation legacyconfig.Validation
 		if err := validReturns.Decode(&validation); err != nil {
-			return admission.Denied(fmt.Sprintf("template.validation.$returns format must be a validation object: %s (requestUID=%s)", err.Error(), req.UID))
+			return fmt.Errorf("template.validation.$returns format must be a validation object: %w", err)
 		}
 		if len(validation.Message) > 0 {
-			return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", validation.Message, req.UID))
+			return errors.New(validation.Message)
 		}
 	}
 	if output := val.LookupPath(cue.ParsePath(legacyconfig.TemplateOutput)); output.Exists() {
 		var secret corev1.Secret
 		if err := output.Decode(&secret); err != nil {
-			return admission.Denied(fmt.Sprintf("template.output format must be a secret: %s (requestUID=%s)", err.Error(), req.UID))
+			return fmt.Errorf("template.output format must be a secret: %w", err)
 		}
 	}
-
-	return admission.ValidationResponse(true, "")
+	return nil
 }
 
 // resolveTemplate mirrors the Config controller's CRD-first, ConfigMap-fallback lookup.
@@ -200,37 +247,12 @@ func (h *ValidatingHandler) resolveTemplate(ctx context.Context, ref *configv1al
 	}
 }
 
-// resolveProperties mirrors the Config controller's inline/Secret property resolution.
-func (h *ValidatingHandler) resolveProperties(ctx context.Context, cfg *configv1alpha1.Config) (map[string]interface{}, error) {
+// resolveProperties decodes the Config's inline properties.
+func resolveProperties(cfg *configv1alpha1.Config) (map[string]interface{}, error) {
 	props := map[string]interface{}{}
-	switch {
-	case cfg.Spec.Properties != nil:
-		if len(cfg.Spec.Properties.Raw) > 0 {
-			if err := json.Unmarshal(cfg.Spec.Properties.Raw, &props); err != nil {
-				return nil, fmt.Errorf("failed to decode spec.properties: %w", err)
-			}
-		}
-	case cfg.Spec.PropertiesFrom != nil:
-		key := cfg.Spec.PropertiesFrom.SecretRef.Key
-		if key == "" {
-			key = defaultPropertiesSecretKey
-		}
-		var secret corev1.Secret
-		reader := h.APIReader
-		if reader == nil {
-			reader = h.Client
-		}
-		if err := reader.Get(ctx, client.ObjectKey{Namespace: cfg.Namespace, Name: cfg.Spec.PropertiesFrom.SecretRef.Name}, &secret); err != nil {
-			return nil, fmt.Errorf("failed to load spec.propertiesFrom secret: %w", err)
-		}
-		raw, ok := secret.Data[key]
-		if !ok {
-			return nil, fmt.Errorf("secret %s/%s has no key %q", secret.Namespace, secret.Name, key)
-		}
-		if len(raw) > 0 {
-			if err := json.Unmarshal(raw, &props); err != nil {
-				return nil, fmt.Errorf("failed to decode properties from secret key %s: %w", key, err)
-			}
+	if cfg.Spec.Properties != nil && len(cfg.Spec.Properties.Raw) > 0 {
+		if err := json.Unmarshal(cfg.Spec.Properties.Raw, &props); err != nil {
+			return nil, fmt.Errorf("failed to decode spec.properties: %w", err)
 		}
 	}
 	return props, nil
@@ -240,9 +262,8 @@ func (h *ValidatingHandler) resolveProperties(ctx context.Context, cfg *configv1
 func RegisterValidatingHandler(mgr manager.Manager) {
 	server := mgr.GetWebhookServer()
 	handler := &ValidatingHandler{
-		Client:    mgr.GetClient(),
-		APIReader: mgr.GetAPIReader(),
-		Decoder:   admission.NewDecoder(mgr.GetScheme()),
+		Client:  mgr.GetClient(),
+		Decoder: admission.NewDecoder(mgr.GetScheme()),
 	}
 	if userInfo := utils.GetUserInfoFromConfig(mgr.GetConfig()); userInfo != nil {
 		handler.ControllerUser = userInfo.Username

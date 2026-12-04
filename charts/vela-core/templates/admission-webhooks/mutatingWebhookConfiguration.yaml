@@ -42,7 +42,8 @@ webhooks:
         path: /mutating-core-oam-dev-v1beta1-componentdefinitions
     {{- include "kubevela.webhookFailurePolicy" (dict "root" $ "hooks" $hooks "name" "mutating.core.oam-dev.v1beta1.componentdefinitions" "policy" "Fail") | nindent 4 }}
     name: mutating.core.oam-dev.v1beta1.componentdefinitions
-    sideEffects: None
+    # It creates the WorkloadDefinition a ComponentDefinition names, except on a dry-run.
+    sideEffects: NoneOnDryRun
     admissionReviewVersions:
       - v1beta1
       - v1
