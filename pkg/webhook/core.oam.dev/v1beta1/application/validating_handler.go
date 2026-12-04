@@ -23,7 +23,11 @@ import (
 	"net/http"
 	"time"
 
+	ctrlrec "github.com/kubevela/pkg/controller/reconciler"
+	"github.com/kubevela/pkg/controller/sharding"
 	admissionv1 "k8s.io/api/admission/v1"
+	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -33,7 +37,9 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	controller "github.com/oam-dev/kubevela/pkg/controller/core.oam.dev"
 	"github.com/oam-dev/kubevela/pkg/logging"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
+	"github.com/oam-dev/kubevela/pkg/utils"
 )
 
 var _ admission.Handler = &ValidatingHandler{}
@@ -43,6 +49,10 @@ type ValidatingHandler struct {
 	Client client.Client
 	// Decoder decodes objects
 	Decoder admission.Decoder
+
+	// controllerUsername is vela-core's own identity, resolved from the manager's kubeconfig.
+	// Empty when it could not be resolved.
+	controllerUsername string
 }
 
 func simplifyError(err error) error {
@@ -117,14 +127,21 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 
 		logger = logger.WithValues("oldGeneration", oldApp.Generation)
 
-		if app.ObjectMeta.DeletionTimestamp.IsZero() {
+		switch {
+		case app.ObjectMeta.DeletionTimestamp.IsZero():
 			if allErrs := h.ValidateUpdate(ctx, app, oldApp, req); len(allErrs) > 0 {
 				mergedErr := mergeErrors(allErrs)
 				logger.WithStep("validate-update").WithError(mergedErr).Error(mergedErr, "Application update validation failed - new configuration contains invalid changes", "errorCount", len(allErrs), "applicationName", app.Name, "oldGeneration", oldApp.Generation, "newGeneration", app.Generation)
 				return admission.Errored(http.StatusBadRequest, fmt.Errorf("%w (requestUID=%s)", mergedErr, req.UID))
 			}
 			logger.WithStep("validate-update").WithSuccess(true).Info("Application update validation completed successfully - configuration changes are valid", "applicationName", app.Name, "generationChange", fmt.Sprintf("%d->%d", oldApp.Generation, app.Generation))
-		} else {
+		case h.changesTerminatingApp(oldApp, app, req):
+			// Not validated, so nothing it runs may change: the content would skip every check
+			// above. Its finalizers and owner references still change, so deletion can finish.
+			logger.WithStep("validate-update").Info("Refusing a change to a terminating Application", "applicationName", app.Name, "deletionTimestamp", app.DeletionTimestamp)
+			return admission.Denied(fmt.Sprintf("application %s/%s is being deleted: its spec, labels and annotations can no longer change; "+
+				"to remove a finalizer, patch only metadata.finalizers (requestUID=%s)", app.Namespace, app.Name, req.UID))
+		default:
 			logger.WithStep("skip-validation").Info("Skipping Application validation - resource is being deleted and validation is not required", "reason", "deletion-in-progress", "deletionTimestamp", app.DeletionTimestamp)
 		}
 
@@ -139,12 +156,47 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 	return admission.ValidationResponse(true, "")
 }
 
+// changesTerminatingApp reports whether an update of a terminating Application changes what
+// it runs. Which controller handles it is not part of that: the scheduled shard (the mutating
+// webhook schedules an unscheduled Application on any update, the one removing its last finalizer
+// included), the pause label and the controller-version requirement, either of which a paused or
+// pinned Application needs changed before any controller cleans it up. Nor is kubectl's record
+// of the last applied object, which `kubectl replace` rewrites, nor the KubeVela version vela-core
+// records on it. Nor are the names the mutating webhook gives unnamed workflow steps on every
+// update: an Application stored without them would otherwise refuse every update. Nor is
+// vela-core's own write while the spec stays the same: removing its finalizer, it updates the
+// whole object, which may carry metadata it set during the reconcile.
+func (h *ValidatingHandler) changesTerminatingApp(oldApp, app *v1beta1.Application, req admission.Request) bool {
+	if h.controllerUsername != "" && req.UserInfo.Username == h.controllerUsername &&
+		apiequality.Semantic.DeepEqual(oldApp.Spec, app.Spec) {
+		return false
+	}
+	return changesWhatRuns(withoutRouting(oldApp), withoutRouting(app))
+}
+
+// withoutRouting returns app without the metadata that picks which controller reconciles it,
+// kubectl's last-applied record and vela-core's version record, and with its workflow steps
+// named as the mutating webhook names them.
+func withoutRouting(app *v1beta1.Application) *v1beta1.Application {
+	app = app.DeepCopy()
+	delete(app.Labels, sharding.LabelKubeVelaScheduledShardID)
+	delete(app.Labels, ctrlrec.LabelPause)
+	delete(app.Annotations, oam.AnnotationControllerRequirement)
+	delete(app.Annotations, corev1.LastAppliedConfigAnnotation)
+	delete(app.Annotations, oam.AnnotationKubeVelaVersion)
+	nameWorkflowSteps(app)
+	return app
+}
+
 // RegisterValidatingHandler will register application validate handler to the webhook
 func RegisterValidatingHandler(mgr manager.Manager, _ controller.Args) {
 	server := mgr.GetWebhookServer()
 	handler := &ValidatingHandler{
 		Client:  mgr.GetClient(),
 		Decoder: admission.NewDecoder(mgr.GetScheme()),
+	}
+	if userInfo := utils.GetUserInfoFromConfig(mgr.GetConfig()); userInfo != nil {
+		handler.controllerUsername = userInfo.Username
 	}
 	server.Register("/validating-core-oam-dev-v1beta1-applications", &webhook.Admission{Handler: handler})
 	referenced := &webhook.Admission{Handler: &ReferencedObjectHandler{app: handler, Decoder: handler.Decoder}}
