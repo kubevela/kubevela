@@ -478,3 +478,71 @@ func TestDistributionRefusesAnOwnerReferencedCopy(t *testing.T) {
 	r.ErrorContains(err, "exists but not managed by any application")
 	r.Equal("before", string(targetCopy(t, cli).Data["password"]))
 }
+
+// recallOf recalls app the way vela config distribute --recall does.
+func recallOf(t *testing.T, cli client.Client, app *v1beta1.Application) error {
+	t.Helper()
+	return NewConfigFactory(cli).DeleteDistribution(context.Background(), app.Namespace, app.Name)
+}
+
+// Recalling a distribution deletes the copies it still owns: it is the manual removal.
+func TestRecallDeletesTheCopiesItOwns(t *testing.T) {
+	r := require.New(t)
+	ctx := context.Background()
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+	app := distributionAt(t, cli, "distribute-db-config", "uid-1", 1, "config-1")
+	r.NoError(dispatchCopy(ctx, app, cli, copyOf(app, "v")))
+
+	r.NoError(recallOf(t, cli, app))
+	r.False(copyExists(t, cli, "target"), "recall left the copy")
+	r.True(apierrors.IsNotFound(cli.Get(ctx, client.ObjectKeyFromObject(app), &v1beta1.Application{})))
+}
+
+// A copy already released, but still marked as this distribution's, is deleted by its recall too:
+// garbage collection can release it before the recall reaches it.
+func TestRecallDeletesItsReleasedCopy(t *testing.T) {
+	r := require.New(t)
+	ctx := context.Background()
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+	app := distributionAt(t, cli, "distribute-db-config", "uid-1", 1, "config-1")
+	r.NoError(dispatchCopy(ctx, app, cli, copyOf(app, "v")))
+	released := targetCopy(t, cli)
+	for _, key := range []string{oam.LabelOwnerKind, oam.LabelOwnerName, oam.LabelOwnerNamespace} {
+		delete(released.Labels, key)
+	}
+	delete(released.Annotations, oam.AnnotationAppSharedBy)
+	r.NoError(cli.Update(ctx, released))
+
+	r.NoError(recallOf(t, cli, app))
+	r.False(copyExists(t, cli, "target"), "recall left the released copy")
+}
+
+// Recall never deletes a Secret of the copy's name that this distribution did not make.
+func TestRecallLeavesAnUnrelatedSecret(t *testing.T) {
+	r := require.New(t)
+	unrelated := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "db-config", Namespace: "target", Labels: map[string]string{"team": "payments"}},
+		Data:       map[string][]byte{"password": []byte("theirs")},
+	}
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(unrelated).Build()
+	app := distributionAt(t, cli, "distribute-db-config", "uid-1", 1, "config-1")
+
+	r.NoError(recallOf(t, cli, app))
+	r.Equal("theirs", string(targetCopy(t, cli).Data["password"]))
+}
+
+// Recall leaves a copy another distribution owns, or shares with this one.
+func TestRecallLeavesACopyAnotherDistributionUses(t *testing.T) {
+	r := require.New(t)
+	ctx := context.Background()
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+	owner := distributionAt(t, cli, "distribute-db-config", "uid-1", 1, "config-1")
+	r.NoError(dispatchCopy(ctx, owner, cli, copyOf(owner, "owner")))
+	sharer := distributionAt(t, cli, "distribute-db-config-again", "uid-2", 1, "config-2")
+	r.NoError(dispatchCopy(ctx, sharer, cli, copyOf(sharer, "sharer")))
+
+	r.NoError(recallOf(t, cli, sharer))
+	r.True(copyExists(t, cli, "target"), "the sharer's recall deleted the owner's copy")
+	r.NoError(recallOf(t, cli, owner))
+	r.True(copyExists(t, cli, "target"), "the owner's recall deleted a copy the sharer still listed")
+}
