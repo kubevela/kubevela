@@ -1172,13 +1172,13 @@ func (k *kubeConfigFactory) CreateOrUpdateDistribution(ctx context.Context, ns, 
 		types.AnnotationConfigDistributionSpec: string(reqByte),
 		oam.AnnotationPublishVersion:           util.GenerateVersion("config"),
 	}
-	if versions := distributionVersions(ctx, k.cli, ns, ads); len(versions) > 0 {
-		versionsByte, err := json.Marshal(versions)
-		if err != nil {
-			return err
-		}
-		annotations[types.AnnotationConfigDistributedVersions] = string(versionsByte)
+	// Written even when empty: the apply merges annotations, so leaving it out would keep
+	// whatever record the Config controller wrote for an earlier distribution.
+	versionsByte, err := json.Marshal(distributionVersions(ctx, k.cli, ns, ads))
+	if err != nil {
+		return err
 	}
+	annotations[types.AnnotationConfigDistributedVersions] = string(versionsByte)
 
 	distribution := &v1beta1.Application{
 		ObjectMeta: metav1.ObjectMeta{

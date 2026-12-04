@@ -35,15 +35,11 @@ import (
 )
 
 // publishDistributions publishes again every distribution of cfg whose recorded version of it
-// is not cfg's current one, so the copies take the content the Secret now holds. It runs once
-// the Secret is written. The new publishVersion and the recorded version go in one write, and
-// the comparison is against the record, not against an event, so a reconcile after a restart
-// publishes whatever an earlier one did not.
-func (r *Reconciler) publishDistributions(ctx context.Context, cfg *configv1alpha1.Config) error {
-	version, err := legacyconfig.DistributionVersion(ctx, r.Client, cfg)
-	if err != nil {
-		return err
-	}
+// is not version, the version of the Secret cfg has just written, so the copies take the
+// content that Secret holds. The new publishVersion and the recorded version go in one write,
+// and the comparison is against the record, not against an event, so a reconcile after a
+// restart publishes whatever an earlier one did not.
+func (r *Reconciler) publishDistributions(ctx context.Context, cfg *configv1alpha1.Config, version string) error {
 	key := legacyconfig.DistributionKey(cfg.Namespace, cfg.Name)
 	apps := &v1beta1.ApplicationList{}
 	if err := r.List(ctx, apps, client.MatchingLabels{apitypes.LabelConfigCatalog: apitypes.CatalogConfigDistribution}); err != nil {

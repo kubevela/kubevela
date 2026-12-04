@@ -158,7 +158,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.markError(ctx, &cfg, err)
 	}
 
-	legacyOutputs, err := r.applySecret(ctx, &cfg, secret)
+	written, legacyOutputs, err := r.applySecret(ctx, &cfg, secret)
 	if err != nil {
 		return r.markError(ctx, &cfg, err)
 	}
@@ -173,7 +173,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	// The Secret holds this spec's content now, so a distribution that copied an older one
 	// is published again. Like Nacos below, a failure leaves the phase Available and retries.
-	if err := r.publishDistributions(ctx, &cfg); err != nil {
+	if err := r.publishDistributions(ctx, &cfg, legacyconfig.DistributionVersion(written)); err != nil {
 		if uerr := r.UpdateStatus(ctx, &cfg); uerr != nil {
 			return ctrl.Result{}, uerr
 		}
@@ -442,7 +442,8 @@ func renderOutputs(val cue.Value, namespace string) ([]*unstructured.Unstructure
 // unrelated Secret via a name collision. The one exception is a legacy config Secret
 // a migration-created Config stands for (adoptableLegacySecret). For such a Config the
 // output objects that Secret recorded are returned, so applyOutputs may adopt them too.
-func (r *Reconciler) applySecret(ctx context.Context, cfg *configv1alpha1.Config, secret *corev1.Secret) ([]corev1.ObjectReference, error) {
+// It returns the Secret as written, or as found when it needed no write.
+func (r *Reconciler) applySecret(ctx context.Context, cfg *configv1alpha1.Config, secret *corev1.Secret) (*corev1.Secret, []corev1.ObjectReference, error) {
 	existing := &corev1.Secret{ObjectMeta: secret.ObjectMeta}
 	var legacyOutputs []corev1.ObjectReference
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, existing, func() error {
@@ -492,7 +493,7 @@ func (r *Reconciler) applySecret(ctx context.Context, cfg *configv1alpha1.Config
 		existing.OwnerReferences = secret.OwnerReferences
 		return nil
 	})
-	return legacyOutputs, err
+	return existing, legacyOutputs, err
 }
 
 // adoptableLegacySecret reports a legacy config Secret this Config may take: one the

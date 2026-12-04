@@ -20,30 +20,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 )
 
-// DistributionVersion is what a distribution records of a Config it copies: the Config's
-// generation, and for a Config reading its properties from a Secret, that Secret's
-// resourceVersion too, since editing it changes the content without touching the Config.
-// It names a version of the content without recording any of it.
-func DistributionVersion(ctx context.Context, cli client.Client, cfg *configv1alpha1.Config) (string, error) {
-	version := strconv.FormatInt(cfg.Generation, 10)
-	if cfg.Spec.PropertiesFrom == nil {
-		return version, nil
-	}
-	props := &corev1.Secret{}
-	if err := cli.Get(ctx, client.ObjectKey{Namespace: cfg.Namespace, Name: cfg.Spec.PropertiesFrom.SecretRef.Name}, props); err != nil {
-		return "", fmt.Errorf("failed to read the properties Secret of config %s/%s: %w", cfg.Namespace, cfg.Name, err)
-	}
-	return version + "/" + props.ResourceVersion, nil
+// DistributionVersion is what a distribution records of a config it copies: the
+// resourceVersion of the config's Secret. Every write of that Secret moves it, whatever
+// caused it (properties, template or propertiesFrom edits, the Config replaced), and a
+// reconcile that writes nothing leaves it where it was. It names a version of the content
+// without recording any of it.
+func DistributionVersion(secret *corev1.Secret) string {
+	return secret.ResourceVersion
 }
 
 // DistributionKey is how a distribution names a Config in its spec and its recorded versions.
@@ -52,11 +43,13 @@ func DistributionKey(namespace, name string) string {
 }
 
 // DistributedVersions reads the versions a distribution recorded, keyed by DistributionKey.
-// One that recorded none, or a record that does not parse, reads as empty.
+// One that recorded none, or a record that does not parse to an object, reads as empty.
 func DistributedVersions(app *v1beta1.Application) map[string]string {
 	versions := map[string]string{}
 	if raw := app.GetAnnotations()[types.AnnotationConfigDistributedVersions]; raw != "" {
-		_ = json.Unmarshal([]byte(raw), &versions)
+		if err := json.Unmarshal([]byte(raw), &versions); err != nil || versions == nil {
+			return map[string]string{}
+		}
 	}
 	return versions
 }
@@ -82,11 +75,10 @@ func DistributedConfigs(app *v1beta1.Application) ([]string, error) {
 	return keys, nil
 }
 
-// distributionVersions reads the version of each Config CR listed by the spec of a
-// distribution in namespace ns. A config with no Config CR (a legacy Secret, or a cluster
-// without the CRD) has no version, and neither has one that cannot be read now: the Config
-// controller publishes a distribution that has no version for a Config the next time that
-// Config reconciles.
+// distributionVersions reads the version of the Secret of each config listed by the spec of
+// a distribution in namespace ns. A config whose Secret cannot be read now has no version;
+// the Config controller publishes a distribution with no version for a Config the next time
+// that Config reconciles.
 func distributionVersions(ctx context.Context, cli client.Client, ns string, ads *CreateDistributionSpec) map[string]string {
 	versions := map[string]string{}
 	for _, c := range ads.Configs {
@@ -97,13 +89,11 @@ func distributionVersions(ctx context.Context, cli client.Client, ns string, ads
 		if namespace == "" {
 			namespace = ns
 		}
-		cfg := &configv1alpha1.Config{}
-		if err := cli.Get(ctx, client.ObjectKey{Namespace: namespace, Name: c.Name}, cfg); err != nil {
+		secret := &corev1.Secret{}
+		if err := cli.Get(ctx, client.ObjectKey{Namespace: namespace, Name: c.Name}, secret); err != nil {
 			continue
 		}
-		if version, err := DistributionVersion(ctx, cli, cfg); err == nil {
-			versions[DistributionKey(namespace, c.Name)] = version
-		}
+		versions[DistributionKey(namespace, c.Name)] = DistributionVersion(secret)
 	}
 	return versions
 }
