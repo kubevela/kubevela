@@ -90,6 +90,9 @@ template: {
 	][0]
 
 	_traits: *_svc.traits | []
+	// Each type's traits in order, keyed by type and then position, so the first of
+	// each type is found without comparing every pair of traits.
+	_traitsByType: {for i, t in _traits {"\(t.type)": "\(i)": t}}
 
 	output: {
 		name:            parameter.component
@@ -102,10 +105,11 @@ template: {
 		// Keyed by type, so a component carrying two traits of one type - which
 		// an Application may declare - would unify two different statuses at one
 		// key and fail the source. The first wins instead, and deterministically:
-		// the guard emits an entry only at the first index of its type.
+		// each type takes the trait at its first index.
 		traits: {
-			for i, t in _traits if [for j, u in _traits if u.type == t.type {j}][0] == i {
-				"\(t.type)": {
+			for typ, byPosition in _traitsByType {
+				let t = [for _, u in byPosition {u}][0]
+				"\(typ)": {
 					healthy: t.healthy
 					pending: *t.pending | false
 					message: *t.message | ""

@@ -40,16 +40,41 @@ var policyContextTests = []string{
 }
 
 func TestPolicyContextUnderChartCUEExperiment(t *testing.T) {
+	runTestsUnderChartCUEExperiment(t, policyContextTests)
+}
+
+// chartEvaluatorTests measure what the evaluator the chart selects costs, so they run only
+// under chartCUEExperiment, and only from here.
+var chartEvaluatorTests = []string{
+	"TestVolumeDedupKeepsValidationSmall",
+}
+
+func TestCostsUnderChartCUEExperiment(t *testing.T) {
+	runTestsUnderChartCUEExperiment(t, chartEvaluatorTests)
+}
+
+// underChartCUEExperiment skips a test unless this process runs chartCUEExperiment.
+func underChartCUEExperiment(t *testing.T) {
+	t.Helper()
+	if os.Getenv("CUE_EXPERIMENT") != chartCUEExperiment {
+		t.Skip("measures the evaluator the chart selects; run by TestCostsUnderChartCUEExperiment")
+	}
+}
+
+// runTestsUnderChartCUEExperiment runs the named tests again, in a process of their own with
+// chartCUEExperiment set. Each must report a pass there.
+func runTestsUnderChartCUEExperiment(t *testing.T, names []string) {
+	t.Helper()
 	if os.Getenv("CUE_EXPERIMENT") != "" {
 		t.Skip("already running under CUE_EXPERIMENT=" + os.Getenv("CUE_EXPERIMENT"))
 	}
-	cmd := exec.Command(os.Args[0], "-test.run", "^("+strings.Join(policyContextTests, "|")+")$", "-test.count=1", "-test.v") //nolint:gosec // re-runs this test binary
+	cmd := exec.Command(os.Args[0], "-test.run", "^("+strings.Join(names, "|")+")$", "-test.count=1", "-test.v") //nolint:gosec // re-runs this test binary
 	cmd.Env = append(os.Environ(), "CUE_EXPERIMENT="+chartCUEExperiment)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("policy context tests fail under CUE_EXPERIMENT=%s: %v\n%s", chartCUEExperiment, err, out)
+		t.Fatalf("tests fail under CUE_EXPERIMENT=%s: %v\n%s", chartCUEExperiment, err, out)
 	}
-	for _, name := range policyContextTests {
+	for _, name := range names {
 		if !regexp.MustCompile(`(?m)^--- PASS: ` + regexp.QuoteMeta(name) + ` `).Match(out) {
 			t.Fatalf("%s did not run under CUE_EXPERIMENT=%s:\n%s", name, chartCUEExperiment, out)
 		}
