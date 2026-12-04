@@ -19,6 +19,7 @@ package cache
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"strings"
 
 	"github.com/kubevela/pkg/controller/sharding"
@@ -224,33 +225,114 @@ func DefinitionPinsOf(app *v1beta1.Application) []string {
 	return keys
 }
 
+// patchedComponent is a component patch's types and its traits' types. A patch normally sets
+// one type; with keys that differ only in case it may set more.
+type patchedComponent struct {
+	types  []string
+	traits []string
+}
+
 // overrideComponents is each component patch of the Application's override policies, and of
-// its env-binding policies' envs, which the deploy2env step applies the same way. A policy whose
+// its env-binding policies' envs, which the deploy2env step applies the same way. The properties
+// are read as plain JSON, so one field holding an expression does not hide the types beside it,
+// and keys match in any case, as the render's typed decode matches them. A policy whose
 // properties do not parse is left out; its own validation reports it.
-func overrideComponents(app *v1beta1.Application) []v1alpha1.EnvComponentPatch {
-	var comps []v1alpha1.EnvComponentPatch
+func overrideComponents(app *v1beta1.Application) []patchedComponent {
+	var comps []patchedComponent
 	for _, policy := range app.Spec.Policies {
 		if policy.Properties == nil {
 			continue
 		}
+		var spec map[string]interface{}
+		if err := json.Unmarshal(policy.Properties.Raw, &spec); err != nil {
+			continue
+		}
 		switch policy.Type {
 		case v1alpha1.OverridePolicyType:
-			spec := &v1alpha1.OverridePolicySpec{}
-			if err := json.Unmarshal(policy.Properties.Raw, spec); err != nil {
-				continue
+			for _, c := range FieldsNamed(spec, "components") {
+				comps = append(comps, patchedComponents(c.Value)...)
 			}
-			comps = append(comps, spec.Components...)
 		case v1alpha1.EnvBindingPolicyType:
-			spec := &v1alpha1.EnvBindingSpec{}
-			if err := json.Unmarshal(policy.Properties.Raw, spec); err != nil {
-				continue
-			}
-			for _, env := range spec.Envs {
-				comps = append(comps, env.Patch.Components...)
+			for _, envs := range FieldsNamed(spec, "envs") {
+				list, _ := envs.Value.([]interface{})
+				for _, e := range list {
+					env, _ := e.(map[string]interface{})
+					for _, p := range FieldsNamed(env, "patch") {
+						patch, _ := p.Value.(map[string]interface{})
+						for _, c := range FieldsNamed(patch, "components") {
+							comps = append(comps, patchedComponents(c.Value)...)
+						}
+					}
+				}
 			}
 		}
 	}
 	return comps
+}
+
+// patchedComponents reads a list of component patches. A trait patch that is disabled removes
+// the trait, or adds nothing, so it is not a use.
+func patchedComponents(v interface{}) []patchedComponent {
+	list, _ := v.([]interface{})
+	comps := make([]patchedComponent, 0, len(list))
+	for _, c := range list {
+		comp, _ := c.(map[string]interface{})
+		pc := patchedComponent{}
+		for _, t := range FieldsNamed(comp, "type") {
+			if typ, _ := t.Value.(string); typ != "" {
+				pc.types = append(pc.types, typ)
+			}
+		}
+		for _, traits := range FieldsNamed(comp, "traits") {
+			list, _ := traits.Value.([]interface{})
+			for _, t := range list {
+				tr, _ := t.(map[string]interface{})
+				if Disabled(tr) {
+					continue
+				}
+				for _, tt := range FieldsNamed(tr, "type") {
+					if typ, _ := tt.Value.(string); typ != "" {
+						pc.traits = append(pc.traits, typ)
+					}
+				}
+			}
+		}
+		comps = append(comps, pc)
+	}
+	return comps
+}
+
+// NamedField is one field of a JSON object.
+type NamedField struct {
+	Key   string
+	Value interface{}
+}
+
+// FieldsNamed is every field of obj whose key is name in any case. The render decodes policy
+// properties into their types, which matches a key to a field ignoring case, so "Type" sets a
+// type as "type" does. Given both, which one the render takes depends on their order, so each
+// is returned, sorted by key.
+func FieldsNamed(obj map[string]interface{}, name string) []NamedField {
+	var fields []NamedField
+	for k, v := range obj {
+		if strings.EqualFold(k, name) {
+			fields = append(fields, NamedField{k, v})
+		}
+	}
+	sort.Slice(fields, func(i, j int) bool { return fields[i].Key < fields[j].Key })
+	return fields
+}
+
+// Disabled reports whether a trait patch is disabled: the render then removes the trait, or adds
+// nothing. Only a literal true counts; an expression is not known yet.
+func Disabled(trait map[string]interface{}) bool {
+	fields := FieldsNamed(trait, "disable")
+	for _, f := range fields {
+		if on, ok := f.Value.(bool); !ok || !on {
+			return false
+		}
+	}
+	return len(fields) > 0
 }
 
 // OverrideComponentTypes lists, once per occurrence, the component types the Application's
@@ -258,9 +340,7 @@ func overrideComponents(app *v1beta1.Application) []v1alpha1.EnvComponentPatch {
 func OverrideComponentTypes(app *v1beta1.Application) []string {
 	var types []string
 	for _, comp := range overrideComponents(app) {
-		if comp.Type != "" {
-			types = append(types, comp.Type)
-		}
+		types = append(types, comp.types...)
 	}
 	return types
 }
@@ -270,12 +350,7 @@ func OverrideComponentTypes(app *v1beta1.Application) []string {
 func OverrideTraitTypes(app *v1beta1.Application) []string {
 	var types []string
 	for _, comp := range overrideComponents(app) {
-		for _, tr := range comp.Traits {
-			// A disabled trait patch removes the trait, or adds nothing.
-			if tr.Type != "" && !tr.Disable {
-				types = append(types, tr.Type)
-			}
-		}
+		types = append(types, comp.traits...)
 	}
 	return types
 }

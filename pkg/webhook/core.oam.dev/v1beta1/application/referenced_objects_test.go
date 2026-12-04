@@ -137,6 +137,25 @@ func TestReferencedObjectsAreCheckedWhenWritten(t *testing.T) {
 	require.False(t, resp.Allowed, "a trait an env-binding patches in, restricted to other namespaces")
 	require.Contains(t, resp.Result.Message, "platform-trait")
 
+	// A type given as an expression names no definition until the render substitutes it.
+	resp = write("tenant", override(v1alpha1.EnvComponentPatch{Name: "c", Type: "$(context.appAnnotations.t)"}), "Policy")
+	require.False(t, resp.Allowed, "a type given as an expression")
+	require.Contains(t, resp.Result.Message, "cannot be an expression")
+	resp = write("tenant", envBinding(v1alpha1.EnvComponentPatch{Name: "c", Type: "$(context.appAnnotations.t)"}), "Policy")
+	require.False(t, resp.Allowed, "a type given as an expression, in an env-binding")
+	require.Contains(t, resp.Result.Message, "properties.envs[1].patch.components[0].type")
+
+	// One stored before that was refused is refused where a Workflow loads it.
+	require.NoError(t, cli.Create(context.Background(), &v1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "expr-override", Namespace: "team-a"},
+		Type: v1alpha1.OverridePolicyType, Properties: rawProps(t, v1alpha1.OverridePolicySpec{
+			Components: []v1alpha1.EnvComponentPatch{{Name: "c", Type: "$(context.appAnnotations.t)"}}})}))
+	loadingExpr := workflow("deploy")
+	loadingExpr.Steps[0].Properties = rawProps(t, map[string]interface{}{"policies": []string{"expr-override"}})
+	resp = write("tenant", loadingExpr, "Workflow")
+	require.False(t, resp.Allowed, "a Workflow loading a Policy whose type is an expression")
+	require.Contains(t, resp.Result.Message, "steps[0].properties.policies[0]")
+	require.Contains(t, resp.Result.Message, "cannot be an expression")
+
 	// The controller writes for every tenant: what it writes is checked for the Application that
 	// dispatched it, recorded in the labels it stamps.
 	controller := "system:serviceaccount:vela-system:kubevela"

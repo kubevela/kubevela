@@ -97,10 +97,22 @@ func TestDefinitionUsageOf(t *testing.T) {
 				Raw: []byte(`{"components":[{"name":"web","type":"worker","traits":[{"type":"gateway@v1"}]}]}`)}}}
 			return app
 		}(), []string{"component/webservice", "component/worker", "trait/gateway"}},
+		"a field given as an expression does not hide the types beside it": {func() *v1beta1.Application {
+			app := appWith(comp("webservice"))
+			app.Spec.Policies = []v1beta1.AppPolicy{{Name: "o", Type: v1alpha1.OverridePolicyType, Properties: &runtime.RawExtension{
+				Raw: []byte(`{"components":[{"name":"web","type":"worker","traits":[{"type":"gateway","disable":"$(false)"}]}]}`)}}}
+			return app
+		}(), []string{"component/webservice", "component/worker", "trait/gateway"}},
 		"an env-binding policy's patched types and traits count as uses": {func() *v1beta1.Application {
 			app := appWith(comp("webservice"))
 			app.Spec.Policies = []v1beta1.AppPolicy{{Name: "e", Type: v1alpha1.EnvBindingPolicyType, Properties: &runtime.RawExtension{
 				Raw: []byte(`{"envs":[{"name":"prod","patch":{"components":[{"name":"web","type":"worker","traits":[{"type":"gateway"}]}]}}]}`)}}}
+			return app
+		}(), []string{"component/webservice", "component/worker", "trait/gateway"}},
+		"keys in another case, as the render reads them": {func() *v1beta1.Application {
+			app := appWith(comp("webservice"))
+			app.Spec.Policies = []v1beta1.AppPolicy{{Name: "o", Type: v1alpha1.OverridePolicyType, Properties: &runtime.RawExtension{
+				Raw: []byte(`{"Components":[{"name":"web","Type":"worker","Traits":[{"Type":"gateway"}]}]}`)}}}
 			return app
 		}(), []string{"component/webservice", "component/worker", "trait/gateway"}},
 		"a trait a policy disables is not a use": {func() *v1beta1.Application {
@@ -113,6 +125,31 @@ func TestDefinitionUsageOf(t *testing.T) {
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
 			assert.ElementsMatch(t, tc.expected, DefinitionUsageOf(tc.app))
+		})
+	}
+}
+
+func TestFieldsNamed(t *testing.T) {
+	obj := map[string]interface{}{"type": "a", "TYPE": "b", "Type": "c", "traits": nil}
+	assert.Equal(t, []NamedField{{"TYPE", "b"}, {"Type", "c"}, {"type", "a"}}, FieldsNamed(obj, "type"))
+	assert.Empty(t, FieldsNamed(obj, "name"))
+	assert.Empty(t, FieldsNamed(nil, "type"))
+}
+
+func TestDisabled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		trait    map[string]interface{}
+		expected bool
+	}{
+		"no disable":                         {map[string]interface{}{"type": "scaler"}, false},
+		"disable true":                       {map[string]interface{}{"disable": true}, true},
+		"disable false":                      {map[string]interface{}{"disable": false}, false},
+		"disable as an expression":           {map[string]interface{}{"disable": "$(true)"}, false},
+		"true in one case, false in another": {map[string]interface{}{"disable": true, "Disable": false}, false},
+		"true in every case":                 {map[string]interface{}{"disable": true, "DISABLE": true}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, Disabled(tc.trait))
 		})
 	}
 }

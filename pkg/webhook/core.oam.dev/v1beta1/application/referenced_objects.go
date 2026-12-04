@@ -89,6 +89,9 @@ func (h *ReferencedObjectHandler) Handle(ctx context.Context, req admission.Requ
 		uses = append(uses, indirectUse{po.Type, newPolicyDefinition, field.NewPath("type"), ""})
 		var r reach
 		r.addPolicy(po.Type, po.Properties, field.NewPath("properties"))
+		if len(r.expressions) > 0 {
+			return admission.Denied(r.expressions.ToAggregate().Error())
+		}
 		uses = append(uses, r.uses...)
 	default:
 		return admission.Allowed("")
@@ -116,6 +119,7 @@ func (h *ReferencedObjectHandler) Handle(ctx context.Context, req admission.Requ
 			r.addDeployPolicies(ctx, h.app.Client, namespace, nil, s, stepPolicyPath(steps.Index(i)))
 		}
 		uses = append(uses, r.uses...)
+		errs = append(errs, r.expressions...)
 		for _, u := range r.unreadable {
 			errs = append(errs, field.InternalError(u.path, u.err))
 		}
