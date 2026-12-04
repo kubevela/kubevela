@@ -331,7 +331,8 @@ func TestHandle_PropertiesFromMissingSecretIsLeftToTheController(t *testing.T) {
 		Spec:       configv1alpha1.ConfigTemplateSpec{Template: templateWithRequiredUsername},
 		Status:     configv1alpha1.ConfigTemplateStatus{Phase: configv1alpha1.ConfigTemplatePhaseAvailable},
 	}
-	h := newHandler(ct)
+	var reviews []authorizationv1.ResourceAttributes
+	h := newInterceptedHandler(reviewing(true, &reviews), ct)
 	cfg := &configv1alpha1.Config{
 		ObjectMeta: metav1.ObjectMeta{Name: "cfg", Namespace: "default"},
 		Spec: configv1alpha1.ConfigSpec{
@@ -339,7 +340,7 @@ func TestHandle_PropertiesFromMissingSecretIsLeftToTheController(t *testing.T) {
 			PropertiesFrom: &configv1alpha1.PropertiesReference{SecretRef: configv1alpha1.SecretKeySelector{Name: "missing-secret"}},
 		},
 	}
-	req := newRequest(t, admissionv1.Create, metav1.GroupVersionResource(configGVR), cfg)
+	req := createdBy(newRequest(t, admissionv1.Create, metav1.GroupVersionResource(configGVR), cfg), "alice")
 	resp := h.Handle(context.TODO(), req)
 	assert.True(t, resp.Allowed)
 }
@@ -375,7 +376,8 @@ func TestHandle_SensitiveTemplateWithPropertiesFromIsAllowed(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "leaky-properties", Namespace: "default"},
 		Data:       map[string][]byte{"properties": []byte(`{"username":"PLACEHOLDER-TOKEN"}`)},
 	}
-	h := newHandler(ct, secret)
+	var reviews []authorizationv1.ResourceAttributes
+	h := newInterceptedHandler(reviewing(true, &reviews), ct, secret)
 	cfg := &configv1alpha1.Config{
 		ObjectMeta: metav1.ObjectMeta{Name: "leaky", Namespace: "default"},
 		Spec: configv1alpha1.ConfigSpec{
@@ -383,7 +385,7 @@ func TestHandle_SensitiveTemplateWithPropertiesFromIsAllowed(t *testing.T) {
 			PropertiesFrom: &configv1alpha1.PropertiesReference{SecretRef: configv1alpha1.SecretKeySelector{Name: "leaky-properties"}},
 		},
 	}
-	req := newRequest(t, admissionv1.Create, metav1.GroupVersionResource(configGVR), cfg)
+	req := createdBy(newRequest(t, admissionv1.Create, metav1.GroupVersionResource(configGVR), cfg), "alice")
 	resp := h.Handle(context.TODO(), req)
 	assert.True(t, resp.Allowed)
 }

@@ -26,6 +26,7 @@ import (
 
 	"cuelang.org/go/cue"
 	admissionv1 "k8s.io/api/admission/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -72,8 +73,9 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 	// delete and recreate to move a config to a different template. Compares the whole
 	// reference (not just .Name) so a namespace change, or adding/removing the field
 	// entirely, is caught too - all three change which template is in effect.
+	var oldObj *configv1alpha1.Config
 	if req.Operation == admissionv1.Update {
-		oldObj := &configv1alpha1.Config{}
+		oldObj = &configv1alpha1.Config{}
 		if err := h.Decoder.DecodeRaw(req.OldObject, oldObj); err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
 		}
@@ -88,6 +90,11 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 		return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", legacyconfig.ErrMutuallyExclusiveProperties, req.UID))
 	}
 
+	asController := h.ControllerUser != "" && req.UserInfo.Username == h.ControllerUser
+	if resp := h.checkPropertiesSecretAccess(ctx, req, obj, oldObj, asController); resp != nil {
+		return *resp
+	}
+
 	if obj.Spec.TemplateRef == nil {
 		return admission.ValidationResponse(true, "")
 	}
@@ -96,7 +103,6 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 	templateNS := legacyconfig.TemplateRefNamespace(obj.Spec.TemplateRef)
 	// Who the Config is used from: its own namespace, or for the controller writing on behalf
 	// of an Application, that Application's namespace, which a step or component cannot move.
-	asController := h.ControllerUser != "" && req.UserInfo.Username == h.ControllerUser
 	from := obj.Namespace
 	if appNS := obj.Labels[oam.LabelAppNamespace]; asController && appNS != "" {
 		from = appNS
@@ -155,6 +161,36 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 		return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
 	}
 	return admission.ValidationResponse(true, "")
+}
+
+// checkPropertiesSecretAccess refuses a Config whose properties come from a Secret its author
+// may not get. The controller reads that Secret as itself, and what it derives from the values
+// (a schema mismatch, a render error, the template's validation message) is written to the
+// Config's status, so naming a Secret must need the same access as reading it. Asked when the
+// reference is set: on create, or on an update that adds it or names another Secret. The
+// controller's own writes name only Secrets it wrote, and have no user to ask.
+func (h *ValidatingHandler) checkPropertiesSecretAccess(ctx context.Context, req admission.Request, obj, oldObj *configv1alpha1.Config, asController bool) *admission.Response {
+	ref := obj.Spec.PropertiesFrom
+	if ref == nil || asController {
+		return nil
+	}
+	if oldObj != nil && oldObj.Spec.PropertiesFrom != nil && oldObj.Spec.PropertiesFrom.SecretRef.Name == ref.SecretRef.Name {
+		return nil
+	}
+	allowed, err := auth.UserCan(ctx, h.Client, req.UserInfo, authorizationv1.ResourceAttributes{
+		Verb: "get", Group: "", Version: "v1", Resource: "secrets", Namespace: obj.Namespace, Name: ref.SecretRef.Name,
+	})
+	var resp admission.Response
+	switch {
+	case err != nil:
+		resp = admission.Errored(http.StatusInternalServerError, err)
+	case !allowed:
+		resp = admission.Denied(fmt.Sprintf("spec.propertiesFrom names secret %s/%s, which %s may not get (requestUID=%s)",
+			obj.Namespace, ref.SecretRef.Name, req.UserInfo.Username, req.UID))
+	default:
+		return nil
+	}
+	return &resp
 }
 
 // checkInlineProperties renders the template on the Config's inline properties, as the

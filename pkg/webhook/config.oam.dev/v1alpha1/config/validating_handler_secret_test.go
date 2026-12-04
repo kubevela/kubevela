@@ -23,10 +23,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
 )
@@ -98,4 +100,89 @@ template: {
 			assert.Zero(t, secretReads, "admission reads no Secret")
 		})
 	}
+}
+
+func propertiesFromConfig(secret string) *configv1alpha1.Config {
+	return &configv1alpha1.Config{
+		ObjectMeta: metav1.ObjectMeta{Name: "c", Namespace: "wf-a"},
+		Spec: configv1alpha1.ConfigSpec{
+			TemplateRef:    &configv1alpha1.ConfigTemplateReference{Name: "t", Namespace: "wf-a"},
+			PropertiesFrom: &configv1alpha1.PropertiesReference{SecretRef: configv1alpha1.SecretKeySelector{Name: secret}},
+		},
+	}
+}
+
+// The controller reads a propertiesFrom Secret as itself and writes what it derives from the
+// values to the Config's status. Naming a Secret therefore needs the same access as reading it.
+func TestHandle_PropertiesFromSecretAccessReview(t *testing.T) {
+	const controller = "system:serviceaccount:vela-system:kubevela-vela-core"
+	gvr := metav1.GroupVersionResource(configGVR)
+	tmpl := availableTemplate("t", "wf-a", configv1alpha1.ConfigTemplateScopeNamespace)
+	secretGet := authorizationv1.ResourceAttributes{Verb: "get", Version: "v1", Resource: "secrets", Namespace: "wf-a", Name: "db"}
+	handle := func(allowed bool, req admission.Request) (admission.Response, []authorizationv1.ResourceAttributes) {
+		var reviews []authorizationv1.ResourceAttributes
+		h := newInterceptedHandler(reviewing(allowed, &reviews), tmpl)
+		h.ControllerUser = controller
+		return h.Handle(context.TODO(), req), reviews
+	}
+	update := func(t *testing.T, oldCfg, cfg *configv1alpha1.Config) admission.Request {
+		req := newRequest(t, admissionv1.Update, gvr, cfg)
+		old := newRequest(t, admissionv1.Update, gvr, oldCfg)
+		req.OldObject = old.Object
+		return createdBy(req, "alice")
+	}
+
+	t.Run("create: a user who may not get the Secret is refused", func(t *testing.T) {
+		resp, reviews := handle(false, createdBy(newRequest(t, admissionv1.Create, gvr, propertiesFromConfig("db")), "alice"))
+		assert.False(t, resp.Allowed)
+		assert.Contains(t, string(resp.Result.Message), "spec.propertiesFrom names secret wf-a/db, which alice may not get")
+		assert.Equal(t, []authorizationv1.ResourceAttributes{secretGet}, reviews)
+	})
+	t.Run("create: a user who may get the Secret is admitted", func(t *testing.T) {
+		resp, reviews := handle(true, createdBy(newRequest(t, admissionv1.Create, gvr, propertiesFromConfig("db")), "alice"))
+		assert.True(t, resp.Allowed)
+		assert.Equal(t, []authorizationv1.ResourceAttributes{secretGet}, reviews)
+	})
+	t.Run("create without a template: still reviewed", func(t *testing.T) {
+		cfg := propertiesFromConfig("db")
+		cfg.Spec.TemplateRef = nil
+		resp, _ := handle(false, createdBy(newRequest(t, admissionv1.Create, gvr, cfg), "alice"))
+		assert.False(t, resp.Allowed)
+	})
+	t.Run("the controller's own write is not reviewed", func(t *testing.T) {
+		resp, reviews := handle(false, createdBy(newRequest(t, admissionv1.Create, gvr, propertiesFromConfig("db")), controller))
+		assert.True(t, resp.Allowed)
+		assert.Empty(t, reviews)
+	})
+	t.Run("update naming another Secret is reviewed", func(t *testing.T) {
+		resp, reviews := handle(false, update(t, propertiesFromConfig("mine"), propertiesFromConfig("db")))
+		assert.False(t, resp.Allowed)
+		assert.Equal(t, []authorizationv1.ResourceAttributes{secretGet}, reviews)
+	})
+	t.Run("update moving inline properties to a Secret is reviewed", func(t *testing.T) {
+		old := propertiesFromConfig("db")
+		old.Spec.PropertiesFrom = nil
+		old.Spec.Properties = rawExtension(map[string]string{"username": "alice"})
+		resp, reviews := handle(false, update(t, old, propertiesFromConfig("db")))
+		assert.False(t, resp.Allowed)
+		assert.Len(t, reviews, 1)
+	})
+	t.Run("update keeping the same Secret is not reviewed again", func(t *testing.T) {
+		cfg := propertiesFromConfig("db")
+		cfg.Spec.Description = "changed"
+		cfg.Spec.PropertiesFrom.SecretRef.Key = "other"
+		resp, reviews := handle(false, update(t, propertiesFromConfig("db"), cfg))
+		assert.True(t, resp.Allowed)
+		assert.Empty(t, reviews)
+	})
+	t.Run("the review could not run: an error, not an admission", func(t *testing.T) {
+		h := newInterceptedHandler(interceptor.Funcs{
+			Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+				return assert.AnError
+			},
+		}, tmpl)
+		resp := h.Handle(context.TODO(), createdBy(newRequest(t, admissionv1.Create, gvr, propertiesFromConfig("db")), "alice"))
+		assert.False(t, resp.Allowed)
+		assert.Equal(t, int32(500), resp.Result.Code)
+	})
 }
