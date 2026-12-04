@@ -163,8 +163,9 @@ func copyExists(t *testing.T, cli client.Client, ns string) bool {
 	return true
 }
 
-// Removing a copy is left to whoever made the distribution: its copies are never collected.
-func TestDistributionNeverCollectsItsCopies(t *testing.T) {
+// Removing a copy is left to whoever made the distribution: garbage collection releases its
+// copies rather than deleting them.
+func TestDistributionReleasesItsCopies(t *testing.T) {
 	r := require.New(t)
 	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
 	app := distributeConfig(t, cli)
@@ -179,13 +180,33 @@ func TestDistributionNeverCollectsItsCopies(t *testing.T) {
 		r.NoError(json.Unmarshal(p.Properties.Raw, &spec))
 		r.Len(spec.Rules, 1)
 		r.Equal([]string{"distribute-db-config"}, spec.Rules[0].Selector.CompNames)
-		r.Equal(v1alpha1.GarbageCollectStrategyNever, spec.Rules[0].Strategy)
+		r.NotNil(spec.Rules[0].Propagation)
+		r.Equal(v1alpha1.GarbageCollectPropagation(v1alpha1.GarbageCollectPropagationOrphan), *spec.Rules[0].Propagation)
+		r.NotEqual(v1alpha1.GarbageCollectStrategyNever, spec.Rules[0].Strategy,
+			"never records the copies in the root tracker, where every later version finds them already deployed")
 	}
 	r.True(found, "the distribution carries no garbage-collect policy")
 }
 
-// A copy kept from collection is recorded in the root tracker, as metadata only.
-func TestDistributionRootTrackerHoldsNoSecretData(t *testing.T) {
+// Each version of a distribution applies its copies again: a copy recorded where the next
+// version finds it already deployed is never rewritten with the Config's current value.
+func TestDistributionReappliesItsCopiesOnEachVersion(t *testing.T) {
+	r := require.New(t)
+	ctx := context.Background()
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+
+	first := distributionAt(t, cli, "distribute-db-config", "uid-1", 1, "config-1")
+	r.NoError(dispatchCopy(ctx, first, cli, copyOf(first.Name, "before")))
+
+	next := distributionAt(t, cli, "distribute-db-config", "uid-1", 2, "config-2")
+	keeper, err := appkeeper.New(ctx, cli, next)
+	r.NoError(err)
+	r.False(keeper.ContainsResources([]*unstructured.Unstructured{copyOf(next.Name, "after")}),
+		"the next version reads its copy as deployed, so its deploy step skips it")
+}
+
+// A copy is recorded as metadata only, whichever tracker holds it.
+func TestDistributionTrackersHoldNoDataOfItsCopies(t *testing.T) {
 	r := require.New(t)
 	ctx := context.Background()
 	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
@@ -198,22 +219,18 @@ func TestDistributionRootTrackerHoldsNoSecretData(t *testing.T) {
 
 	rts := &v1beta1.ResourceTrackerList{}
 	r.NoError(cli.List(ctx, rts))
-	var root *v1beta1.ResourceTracker
-	for i := range rts.Items {
-		if rts.Items[i].Spec.Type == v1beta1.ResourceTrackerTypeRoot {
-			root = &rts.Items[i]
-		}
+	var recorded int
+	for _, rt := range rts.Items {
+		recorded += len(rt.Spec.ManagedResources)
 	}
-	r.NotNil(root, "the copy is not recorded in the root tracker")
-	r.Len(root.Spec.ManagedResources, 1)
-	r.True(root.Spec.ManagedResources[0].SkipGC)
+	r.Equal(1, recorded)
 	raw, err := json.Marshal(rts)
 	r.NoError(err)
 	r.NotContains(string(raw), base64.StdEncoding.EncodeToString([]byte(value)))
 	r.NotContains(string(raw), value)
 }
 
-// A target dropped from the distribution keeps its copy.
+// A target dropped from the distribution keeps its copy, released.
 func TestDistributionKeepsTheCopyOfADroppedTarget(t *testing.T) {
 	r := require.New(t)
 	ctx := context.Background()
@@ -245,6 +262,9 @@ func TestDistributionKeepsTheCopyOfADroppedTarget(t *testing.T) {
 
 	r.True(copyExists(t, cli, "kept"))
 	r.True(copyExists(t, cli, "dropped"), "the dropped target's copy was collected")
+	dropped := &corev1.Secret{}
+	r.NoError(cli.Get(ctx, client.ObjectKey{Namespace: "dropped", Name: "db-config"}, dropped))
+	r.Empty(dropped.Labels[oam.LabelOwnerName], "the dropped target's copy was not released")
 }
 
 // Deleting the distribution keeps every copy it made.
