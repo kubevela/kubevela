@@ -310,6 +310,10 @@ func (p *Parser) parseWorkflowStepsForLegacyRevision(ctx context.Context, af *Ap
 }
 
 func (p *Parser) parseReferredObjectsFromRevision(af *Appfile) error {
+	if ReadsReferredObjectsLive(af.app) {
+		af.ReferredObjects = nil
+		return p.parseReferredObjects(context.Background(), af)
+	}
 	af.ReferredObjects = []*unstructured.Unstructured{}
 	for _, obj := range af.AppRevision.Spec.ReferredObjects {
 		un := &unstructured.Unstructured{}
