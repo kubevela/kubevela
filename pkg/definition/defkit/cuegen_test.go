@@ -2227,12 +2227,11 @@ var _ = Describe("CUEGenerator", func() {
 
 			cue := ws.ToCue()
 
-			// Should generate the full dedup pattern, not simple [for v in ...]
-			Expect(cue).To(ContainSubstring("for val in ["))
-			Expect(cue).To(ContainSubstring("for i, vi in volumesList"))
-			Expect(cue).To(ContainSubstring("for j, vj in volumesList if j < i && vi.name == vj.name"))
-			Expect(cue).To(ContainSubstring("_ignore: true"))
-			Expect(cue).To(ContainSubstring("if val._ignore == _|_"))
+			// Should generate the keyed dedup pattern, not simple [for v in ...],
+			// and never the all-pairs comparison.
+			Expect(cue).To(ContainSubstring(`for i, vi in volumesList {"\([if (vi.name & string) != _|_ {"s"}, "v"][0]):\(vi.name)": "\(i)": vi}`))
+			Expect(cue).To(ContainSubstring("[for _, v in byPosition {v}][0]"))
+			Expect(cue).NotTo(ContainSubstring("vj in"))
 			Expect(cue).NotTo(ContainSubstring("[for v in volumesList { v }]"))
 		})
 
@@ -2245,8 +2244,7 @@ var _ = Describe("CUEGenerator", func() {
 
 			cue := ws.ToCue()
 
-			Expect(cue).To(ContainSubstring("vi.id == vj.id"))
-			Expect(cue).To(ContainSubstring("for i, vi in items"))
+			Expect(cue).To(ContainSubstring(`for i, vi in items {"\([if (vi.id & string) != _|_ {"s"}, "v"][0]):\(vi.id)": "\(i)": vi}`))
 		})
 	})
 
@@ -3415,20 +3413,18 @@ var _ = Describe("CUEGenerator", func() {
 
 			cue := c.ToCue()
 
-			// Filter must reach the dedupe inner loops, on both vi and vj,
-			// or duplicate detection compares across the filter boundary.
-			Expect(cue).To(ContainSubstring("for i, vi in parameter.env if vi.required == true"))
-			Expect(cue).To(ContainSubstring("vj.required == true && vi.name == vj.name"))
+			// Filter must apply before the items are keyed, or duplicate
+			// detection compares across the filter boundary.
+			Expect(cue).To(ContainSubstring(`for i, vi in parameter.env if vi.required == true {"\([if (vi.name & string) != _|_ {"s"}, "v"][0]):\(vi.name)": "\(i)": vi}`))
 
-			// Map output must replace the bare `vi` body that the buggy
+			// Map output must replace the bare `val` body that the buggy
 			// renderer used to emit; the mapped field reads off "val".
-			Expect(cue).To(ContainSubstring("if val._ignore == _|_"))
 			Expect(cue).To(ContainSubstring("secretName: val.name"))
 
 			// Negative: the previous output that silently dropped Filter+Map
 			// must not regress. A plain `val,` line in the body would mean
 			// the map was not applied.
-			Expect(cue).NotTo(MatchRegexp(`if val\._ignore == _\|_ \{\s*val,`))
+			Expect(cue).NotTo(MatchRegexp(`\[0\]\}\] \{\s*val,`))
 		})
 
 		It("Filter+Dedupe without Map keeps the deduped element", func() {
@@ -3450,8 +3446,7 @@ var _ = Describe("CUEGenerator", func() {
 				})
 
 			cue := c.ToCue()
-			Expect(cue).To(ContainSubstring("for i, vi in parameter.env if vi.required == true"))
-			Expect(cue).To(ContainSubstring("vj.required == true && vi.name == vj.name"))
+			Expect(cue).To(ContainSubstring(`for i, vi in parameter.env if vi.required == true {"\([if (vi.name & string) != _|_ {"s"}, "v"][0]):\(vi.name)": "\(i)": vi}`))
 			// Without a Map, the deduped body is the bare element.
 			Expect(cue).To(ContainSubstring("val,"))
 		})
@@ -3703,11 +3698,11 @@ var _ = Describe("CUEGenerator", func() {
 
 	// ------------------------------------------------------------------
 	// predicateToCUE FieldIsSet branch — exercised when Filter() takes a
-	// FieldExists predicate. The dedupe path threads it through the inner
-	// loops, so the rendered CUE must contain "v.field != _|_".
+	// FieldExists predicate. The dedupe path threads it through the keying
+	// loop, so the rendered CUE must contain "v.field != _|_".
 	// ------------------------------------------------------------------
 	Describe("Filter with FieldExists predicate", func() {
-		It("renders v.field != _|_ inside the dedupe loops", func() {
+		It("renders v.field != _|_ inside the dedupe keying loop", func() {
 			env := defkit.Array("env").WithFields(
 				defkit.String("name"),
 				defkit.String("optional").Optional(),
@@ -3726,17 +3721,16 @@ var _ = Describe("CUEGenerator", func() {
 				})
 
 			cue := c.ToCue()
-			Expect(cue).To(ContainSubstring("vi.optional != _|_"))
-			Expect(cue).To(ContainSubstring("vj.optional != _|_"))
+			Expect(cue).To(ContainSubstring("for i, vi in parameter.env if vi.optional != _|_ {"))
 		})
 	})
 
 	// ------------------------------------------------------------------
 	// collectFilterCondition AND-composes multiple Filter() stages into
-	// one CUE expression on each side of the dedupe inner loops.
+	// one CUE expression in the dedupe keying loop.
 	// ------------------------------------------------------------------
 	Describe("Multiple Filter stages compose via && in dedupe loops", func() {
-		It("ANDs two Filter predicates inside the dedupe i/j loops", func() {
+		It("ANDs two Filter predicates inside the dedupe keying loop", func() {
 			env := defkit.Array("env").WithFields(
 				defkit.String("name"),
 				defkit.Bool("required").Default(false),
@@ -3757,10 +3751,8 @@ var _ = Describe("CUEGenerator", func() {
 				})
 
 			cue := c.ToCue()
-			// Both filters reach the i-loop via " && ".
-			Expect(cue).To(ContainSubstring("vi.required == true && vi.active == true"))
-			// And the j-loop precedes the dedupe key compare.
-			Expect(cue).To(ContainSubstring("vj.required == true && vj.active == true && vi.name == vj.name"))
+			// Both filters reach the keying loop via " && ".
+			Expect(cue).To(ContainSubstring(`for i, vi in parameter.env if vi.required == true && vi.active == true {"\([if (vi.name & string) != _|_ {"s"}, "v"][0]):\(vi.name)"`))
 		})
 	})
 
