@@ -18,7 +18,6 @@ package application
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -168,8 +167,8 @@ func (h *ValidatingHandler) validateSourceInputs(ctx context.Context, app *v1bet
 			// Definition declares no parameter block; any provided property is
 			// undeclared. Only flag when properties are actually supplied.
 			for _, lf := range bp.leaves {
-				errs = append(errs, field.Invalid(lf.fieldPath, lf.path,
-					fmt.Sprintf("SourceDefinition %q declares no parameters, but property %q was supplied", bp.targetType, lf.path)))
+				errs = append(errs, field.Invalid(lf.fieldPath, lf.path(),
+					fmt.Sprintf("SourceDefinition %q declares no parameters, but property %q was supplied", bp.targetType, lf.path())))
 			}
 			continue
 		}
@@ -215,10 +214,11 @@ func (h *ValidatingHandler) refusedSurface(ctx context.Context, app *v1beta1.App
 }
 
 // inputLeaf is a single scalar value within a properties blob, addressed by its
-// dotted path relative to the parameter block.
+// path relative to the parameter block.
 type inputLeaf struct {
-	path      string      // dotted path into the parameter block, e.g. "region"
-	segments  []string    // the same path unsplit, since a key may contain a dot
+	// at is the leaf's path segments, sharing its ancestors with its siblings so
+	// a blob's paths cost its size rather than path length times leaf count.
+	at        *leafSegment
 	fieldPath *field.Path // full field path for error reporting
 	literal   interface{} // the value at this path
 	// property is the path as the expression engine names it, "env[0].value",
@@ -226,51 +226,74 @@ type inputLeaf struct {
 	property string
 }
 
-// flattenLeafPaths walks a properties JSON blob and returns one inputLeaf per
+// leafSegment is one segment of a leaf's path and the segments above it.
+type leafSegment struct {
+	parent *leafSegment
+	seg    string
+	depth  int
+}
+
+// segments is the leaf's path unsplit, since a key may contain a dot.
+func (lf inputLeaf) segments() []string {
+	if lf.at == nil {
+		return nil
+	}
+	out := make([]string, lf.at.depth)
+	for s := lf.at; s != nil; s = s.parent {
+		out[s.depth-1] = s.seg
+	}
+	return out
+}
+
+// path is the dotted path into the parameter block, e.g. "region".
+func (lf inputLeaf) path() string { return strings.Join(lf.segments(), ".") }
+
+// flattenLeafPaths walks a decoded properties blob and returns one inputLeaf per
 // scalar node, addressed by its path segments. Array elements are addressed by
-// index. Returns nothing on unparseable input, which syntaxAndRoots reports.
+// index. keepLiterals keeps every leaf; otherwise only the string leaves that
+// may hold an expression are returned.
 //
 // An empty object or list is a leaf too. It has nothing under it to recurse
 // into, so emitting nothing would mean `{"nope": {}}` was never checked against
 // the parameter block at all and an undeclared field passed.
-func flattenLeafPaths(raw []byte, basePath *field.Path) []inputLeaf {
-	var decoded interface{}
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return nil
-	}
+func flattenLeafPaths(decoded interface{}, basePath *field.Path, keepLiterals bool) []inputLeaf {
 	var out []inputLeaf
-	emit := func(segs []string, fp *field.Path, prop string, node interface{}) {
-		out = append(out, inputLeaf{
-			path:      strings.Join(segs, "."),
-			segments:  segs,
-			fieldPath: fp,
-			literal:   node,
-			property:  prop,
-		})
+	emit := func(at *leafSegment, fp *field.Path, prop string, node interface{}) {
+		if !keepLiterals {
+			if raw, ok := node.(string); !ok || !template.MayContainExpr(raw) {
+				return
+			}
+		}
+		out = append(out, inputLeaf{at: at, fieldPath: fp, literal: node, property: prop})
 	}
-	var walk func(node interface{}, segs []string, fp *field.Path, prop string)
-	walk = func(node interface{}, segs []string, fp *field.Path, prop string) {
+	child := func(at *leafSegment, seg string) *leafSegment {
+		depth := 1
+		if at != nil {
+			depth = at.depth + 1
+		}
+		return &leafSegment{parent: at, seg: seg, depth: depth}
+	}
+	var walk func(node interface{}, at *leafSegment, fp *field.Path, prop string)
+	walk = func(node interface{}, at *leafSegment, fp *field.Path, prop string) {
 		switch v := node.(type) {
 		case map[string]interface{}:
 			if len(v) == 0 {
-				emit(segs, fp, prop, node)
+				emit(at, fp, prop, node)
 				return
 			}
-			for k, child := range v {
-				// A fresh slice per child: appending into segs would share the
-				// backing array between siblings.
-				walk(child, append(append([]string{}, segs...), k), fp.Child(k), template.JoinPath(prop, k))
+			for k, c := range v {
+				walk(c, child(at, k), fp.Child(k), template.JoinPath(prop, k))
 			}
 		case []interface{}:
 			if len(v) == 0 {
-				emit(segs, fp, prop, node)
+				emit(at, fp, prop, node)
 				return
 			}
-			for idx, child := range v {
-				walk(child, append(append([]string{}, segs...), strconv.Itoa(idx)), fp.Index(idx), template.IndexPath(prop, idx))
+			for idx, c := range v {
+				walk(c, child(at, strconv.Itoa(idx)), fp.Index(idx), template.IndexPath(prop, idx))
 			}
 		default:
-			emit(segs, fp, prop, node)
+			emit(at, fp, prop, node)
 		}
 	}
 	walk(decoded, nil, basePath, "")
@@ -304,13 +327,13 @@ func jsonKind(v interface{}) cue.Kind {
 func checkInputLeaf(lf inputLeaf, param *cueStruct, sourceType string, faults map[string]celengine.CheckError,
 	envErr error, w wording, reported map[string]bool) field.ErrorList {
 	var errs field.ErrorList
-	if lf.path == "" {
+	if lf.path() == "" {
 		return errs
 	}
-	dstKind, declared := param.kindAt(lf.segments)
+	dstKind, declared := param.kindAt(lf.segments())
 	if !declared {
-		errs = append(errs, field.Invalid(lf.fieldPath, lf.path,
-			fmt.Sprintf("property %q is not declared in the parameter schema of SourceDefinition %q", lf.path, sourceType)))
+		errs = append(errs, field.Invalid(lf.fieldPath, lf.path(),
+			fmt.Sprintf("property %q is not declared in the parameter schema of SourceDefinition %q", lf.path(), sourceType)))
 		return errs
 	}
 	if raw, isString := lf.literal.(string); isString && holdsExpression(raw) {
@@ -328,9 +351,9 @@ func checkInputLeaf(lf inputLeaf, param *cueStruct, sourceType string, faults ma
 		return errs
 	}
 	if srcKind := jsonKind(lf.literal); !celengine.KindFits(srcKind, dstKind) {
-		errs = append(errs, field.Invalid(lf.fieldPath, lf.path,
+		errs = append(errs, field.Invalid(lf.fieldPath, lf.path(),
 			fmt.Sprintf("type mismatch for parameter %q of SourceDefinition %q: expected %s, got %s",
-				lf.path, sourceType, kindName(dstKind), kindName(srcKind))))
+				lf.path(), sourceType, kindName(dstKind), kindName(srcKind))))
 	}
 	return errs
 }
