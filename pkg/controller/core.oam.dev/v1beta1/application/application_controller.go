@@ -193,8 +193,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		return r.endWithNegativeCondition(logCtx, app, condition.ReconcileError(err), common.ApplicationStarting)
 	}
 
-	// Handle workflow restart requests - converts annotation to status field
-	r.handleWorkflowRestartAnnotation(ctx, app)
+	// Handle workflow restart requests - converts annotation to status field. A terminating
+	// Application has no workflow left to restart, and the admission webhook refuses the update.
+	if app.GetDeletionTimestamp() == nil {
+		r.handleWorkflowRestartAnnotation(ctx, app)
+	}
 
 	endReconcile, result, err := r.handleFinalizers(logCtx, app, handler)
 	if err != nil {
@@ -227,6 +230,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		app.Status.SetConditions(condition.ReadyCondition(definitionsActiveCondition))
 	}
 
+	// Workflow CUE the webhook refuses as too deep to compile is refused here too, before
+	// anything reads it, for an Application stored without admission.
+	if errs := appvalidation.ValidateCUEDepth(app); len(errs) > 0 {
+		return r.endWithCUEDepthErrors(logCtx, app, errs)
+	}
+
 	// Apply Application-scoped policy transforms
 	logCtx, err = handler.ApplyApplicationScopeTransforms(logCtx, app)
 	if err != nil {
@@ -253,6 +262,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	if err != nil {
 		r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedParse, err))
 		return r.endWithNegativeCondition(logCtx, app, condition.ErrorCondition("Parsed", err), common.ApplicationRendering)
+	}
+	if errs := renderedCUEDepth(app, appFile); len(errs) > 0 {
+		return r.endWithCUEDepthErrors(logCtx, app, errs)
 	}
 	if err := r.permitAndRecordRedirects(logCtx, app, appFile.ReplacedTypes()); err != nil {
 		r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedParse, err))
@@ -963,6 +975,10 @@ func (r *Reconciler) handleFinalizers(ctx monitorContext.Context, app *v1beta1.A
 			}
 			return true, result, err
 		}
+		// Terminating without the controller's finalizer: its cleanup is done, or its author
+		// removed the finalizer. Either way nothing is rendered or run for it again, and there is
+		// nothing to come back for: a change to its finalizers queues it again.
+		return true, ctrl.Result{}, nil
 	}
 	return r.result(nil).end(false)
 }
@@ -1165,6 +1181,24 @@ func (r *Reconciler) readOwnWrites(ctx context.Context, app *v1beta1.Application
 
 // restrictionViolationCondition reports restricted definitions an Application uses.
 const restrictionViolationCondition condition.ConditionType = "RestrictionViolation"
+
+// renderedCUEDepth checks what is about to render for CUE nested too deeply to compile: the spec
+// as the parser left it, which policy transforms may have changed and a publishVersion pin or a
+// held global policy replaces with a revision's, and the steps of a referenced Workflow as the
+// parser loaded them. The Application's own spec is checked earlier, before anything reads it.
+func renderedCUEDepth(app *v1beta1.Application, appFile *appfile.Appfile) field.ErrorList {
+	errs := appvalidation.ValidateCUEDepth(app)
+	if app.Spec.Workflow == nil || app.Spec.Workflow.Ref == "" {
+		return errs
+	}
+	return append(errs, appvalidation.StepsCUEDepth(field.NewPath("workflow", app.Spec.Workflow.Ref, "steps"), appFile.WorkflowSteps)...)
+}
+
+func (r *Reconciler) endWithCUEDepthErrors(ctx monitorContext.Context, app *v1beta1.Application, errs field.ErrorList) (ctrl.Result, error) {
+	err := errs.ToAggregate()
+	r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedParse, err))
+	return r.endWithNegativeCondition(ctx, app, condition.ErrorCondition("Parsed", err), common.ApplicationRendering)
+}
 
 // recordRestrictionViolations reports the restricted definitions app uses, as a condition and,
 // when they change, a Warning event. Admission refuses new uses; these are ones it let through,
