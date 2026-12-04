@@ -690,13 +690,19 @@ func (r *Reconciler) findConfigsForLegacyTemplateConfigMap(ctx context.Context, 
 	return requests
 }
 
-// sourceCacheConfig reports a Config that declares a SourceDefinition's cache entry. It
-// reads its properties from the cache Secret of its own name, under a template with no
-// output, and the source cache store writes that Secret, its owner reference and its marks
-// itself, so there is nothing here to render. Its deletion takes the Secret through that
-// owner reference, and the cache's own GC collects both.
+// sourceCacheConfig reports a Config that declares a SourceDefinition's cache entry: the
+// SourceDefinition label together with spec.propertiesFrom naming the Secret of the
+// Config's own name, which is the shape the source cache store writes. The store writes
+// that Secret, its owner reference and its marks itself, so there is nothing here to
+// render. Its deletion takes the Secret through that owner reference, and the cache's own
+// GC collects both. An ordinary Config writes the Secret of its own name, so it never
+// reads its properties from it.
 func sourceCacheConfig(obj client.Object) bool {
-	return obj.GetLabels()[apitypes.LabelSourceDefinitionName] != ""
+	cfg, ok := obj.(*configv1alpha1.Config)
+	if !ok || cfg.Labels[apitypes.LabelSourceDefinitionName] == "" {
+		return false
+	}
+	return cfg.Spec.PropertiesFrom != nil && cfg.Spec.PropertiesFrom.SecretRef.Name == cfg.Name
 }
 
 // SetupWithManager will setup with event recorder
