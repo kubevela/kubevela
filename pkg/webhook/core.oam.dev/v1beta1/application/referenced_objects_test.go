@@ -69,6 +69,7 @@ func TestReferencedObjectsAreCheckedWhenWritten(t *testing.T) {
 			&v1beta1.PolicyDefinition{ObjectMeta: metav1.ObjectMeta{Name: "priv-policy", Namespace: sys}},
 			&v1beta1.PolicyDefinition{ObjectMeta: metav1.ObjectMeta{Name: "override", Namespace: sys}},
 			&v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{Name: "priv-comp", Namespace: sys}},
+			&v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{Name: "abstract-comp", Namespace: sys}, Spec: v1beta1.ComponentDefinitionSpec{Abstract: true}},
 			platformOnly,
 		).Build(),
 		denied: map[string]bool{"workflowstepdefinitions/priv-step": true, "policydefinitions/priv-policy": true, "componentdefinitions/priv-comp": true},
@@ -136,6 +137,14 @@ func TestReferencedObjectsAreCheckedWhenWritten(t *testing.T) {
 	resp = write("tenant", envBinding(v1alpha1.EnvComponentPatch{Name: "c", Traits: []v1alpha1.EnvTraitPatch{{Type: "platform-trait"}}}), "Policy")
 	require.False(t, resp.Allowed, "a trait an env-binding patches in, restricted to other namespaces")
 	require.Contains(t, resp.Result.Message, "platform-trait")
+
+	// What an override or env-binding sets is named directly by every Application that loads it.
+	resp = write("tenant", override(v1alpha1.EnvComponentPatch{Name: "c", Type: "abstract-comp"}), "Policy")
+	require.False(t, resp.Allowed, "an abstract component type")
+	require.Contains(t, resp.Result.Message, "abstract and cannot be used directly")
+	resp = write("tenant", envBinding(v1alpha1.EnvComponentPatch{Name: "c", Type: "abstract-comp"}), "Policy")
+	require.False(t, resp.Allowed, "an abstract component type, in an env-binding")
+	require.Contains(t, resp.Result.Message, "properties.envs[1].patch.components[0].type")
 
 	// A type given as an expression names no definition until the render substitutes it.
 	resp = write("tenant", override(v1alpha1.EnvComponentPatch{Name: "c", Type: "$(context.appAnnotations.t)"}), "Policy")

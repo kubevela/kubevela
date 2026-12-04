@@ -30,6 +30,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velacache "github.com/oam-dev/kubevela/pkg/cache"
 	"github.com/oam-dev/kubevela/pkg/features"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/workflow/step"
@@ -141,6 +142,17 @@ func (h *ReferencedObjectHandler) Handle(ctx context.Context, req admission.Requ
 			c.checkDefinition(use.defType, use.newDef, []*field.Path{use.path})
 		}
 		errs = append(errs, c.errs...)
+	}
+	// What an override or env-binding sets is named directly by every Application that loads it,
+	// so it may not be abstract either.
+	inNamespace := &v1beta1.Application{}
+	inNamespace.Namespace = namespace
+	for _, use := range uses {
+		if use.usage == velacache.UsageComponent || use.usage == velacache.UsageTrait {
+			if err := h.app.judgeAbstract(ctx, inNamespace, use.path, use.defType, use.usage == velacache.UsageComponent); err != nil {
+				errs = append(errs, err)
+			}
+		}
 	}
 	if len(errs) > 0 {
 		return admission.Denied(errs.ToAggregate().Error())
