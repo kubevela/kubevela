@@ -240,12 +240,21 @@ func templateUsesContextComponents(tmpl string) bool {
 		return true
 	}
 	var stack []ast.Node
+	shadowed := map[ast.Node]bool{}
 	used := false
 	ast.Walk(file, func(n ast.Node) bool {
 		if used {
 			return false
 		}
-		if id, ok := n.(*ast.Ident); ok && id.Name == "context" && len(stack) > 0 && isContextReference(id, stack[len(stack)-1]) {
+		if fc, ok := n.(*ast.ForClause); ok {
+			if fc.Key != nil {
+				shadowed[fc.Key] = true
+			}
+			if fc.Value != nil {
+				shadowed[fc.Value] = true
+			}
+		}
+		if id, ok := n.(*ast.Ident); ok && id.Name == "context" && len(stack) > 0 && isContextReference(id, stack[len(stack)-1], shadowed) {
 			if field, ok := contextMember(stack[len(stack)-1], id); !ok || field == ContextComponents {
 				used = true
 				return false
@@ -257,7 +266,14 @@ func templateUsesContextComponents(tmpl string) bool {
 	return used
 }
 
-func isContextReference(id *ast.Ident, parent ast.Node) bool {
+func isContextReference(id *ast.Ident, parent ast.Node, shadowed map[ast.Node]bool) bool {
+	switch id.Node.(type) {
+	case *ast.LetClause, *ast.Alias:
+		return false
+	}
+	if shadowed[id.Node] {
+		return false
+	}
 	switch p := parent.(type) {
 	case *ast.SelectorExpr:
 		return p.Sel != id

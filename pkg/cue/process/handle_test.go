@@ -284,8 +284,9 @@ func TestUsesContextComponents(t *testing.T) {
 		"context field decl only":  {templates: []string{"context: _\noutput: kind: \"ConfigMap\""}, want: false},
 		"shadowed selector":        {templates: []string{`output: x: foo.context.components`}, want: false},
 		"comment and string":       {templates: []string{"// context.components\noutput: note: \"context.components\""}, want: false},
-		"let shadows context":      {templates: []string{"let context = {components: 1}\noutput: x: context.appName"}, want: false},
-		"for shadows context":      {templates: []string{"output: [for context in [\"a\"] {context.name}]"}, want: false},
+		"let shadows context":      {templates: []string{"let context = {components: 1}\noutput: x: context.components"}, want: false},
+		"for shadows context":      {templates: []string{"output: [for context in [{components: 1}] {context.components}]"}, want: false},
+		"top-level context decl":   {templates: []string{"context: _\noutput: items: context.components"}, want: true},
 		"direct selector":          {templates: []string{`output: items: context.components`}, want: true},
 		"string selector":          {templates: []string{`output: items: context."components"`}, want: true},
 		"string index":             {templates: []string{`output: items: context["components"]`}, want: true},
@@ -315,12 +316,14 @@ func TestBaseContextFileFor(t *testing.T) {
 	without, err := BaseContextFileFor(ctx, `output: name: context.name`)
 	assert.NoError(t, err)
 	vWithout := cuecontext.New().CompileString(without)
+	assert.NoError(t, vWithout.Err())
 	assert.False(t, vWithout.LookupPath(value.FieldPath("context", ContextComponents)).Exists())
 	assert.NotNil(t, ctx.GetData(ContextComponents), "GetData must preserve Components after BaseContextFileFor")
 
 	with, err := BaseContextFileFor(ctx, `output: comps: context.components`)
 	assert.NoError(t, err)
 	vWith := cuecontext.New().CompileString(with)
+	assert.NoError(t, vWith.Err())
 	assert.True(t, vWith.LookupPath(value.FieldPath("context", ContextComponents)).Exists())
 	compName, err := vWith.LookupPath(cue.ParsePath("context.components[0].name")).String()
 	assert.NoError(t, err)
