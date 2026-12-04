@@ -92,7 +92,9 @@ var _ = Describe("The identity an Application runs as, through the API server", 
 	}
 
 	BeforeAll(func() {
+		gate := map[string]bool{string(features.AuthenticateApplication): utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication)}
 		Expect(utilfeature.DefaultMutableFeatureGate.Set(fmt.Sprintf("%s=true", features.AuthenticateApplication))).To(Succeed())
+		DeferCleanup(func() { Expect(utilfeature.DefaultMutableFeatureGate.SetFromMap(gate)).To(Succeed()) })
 		withUser := auth.AuthenticationWithUser
 		auth.AuthenticationWithUser = true
 		DeferCleanup(func() { auth.AuthenticationWithUser = withUser })
@@ -196,7 +198,9 @@ var _ = Describe("The identity an Application runs as, through the API server", 
 		Expect(groups).To(Equal(creatorGroup))
 	})
 
-	It("stays the creator's when the status is written", func() {
+	// The chart's rule names applications, not applications/status, so the API server does not
+	// call the handler for a status write: the identity is out of its reach there.
+	It("stays the creator's when the status is written, which the handler is not asked about", func() {
 		app := created("reported")
 		stored := &v1beta1.Application{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), stored)).To(Succeed())
