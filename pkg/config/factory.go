@@ -1147,6 +1147,23 @@ func (k *kubeConfigFactory) CreateOrUpdateDistribution(ctx context.Context, ns, 
 		Properties: &runtime.RawExtension{Raw: applyOnce},
 	})
 
+	// Never collected: removing a copy from a target is left to whoever manages it, so
+	// dropping a target or deleting the distribution leaves the copies where they are.
+	keep, err := json.Marshal(v1alpha1.GarbageCollectPolicySpec{
+		Rules: []v1alpha1.GarbageCollectPolicyRule{{
+			Selector: v1alpha1.ResourcePolicyRuleSelector{CompNames: []string{name}},
+			Strategy: v1alpha1.GarbageCollectStrategyNever,
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	policies = append(policies, v1beta1.AppPolicy{
+		Type:       v1alpha1.GarbageCollectPolicyType,
+		Name:       "keep-copies",
+		Properties: &runtime.RawExtension{Raw: keep},
+	})
+
 	var objects []map[string]string
 	for _, s := range ads.Configs {
 		objects = append(objects, map[string]string{
