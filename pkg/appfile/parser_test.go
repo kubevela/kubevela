@@ -1567,7 +1567,7 @@ func TestGenerateAppFileFromRevisionRefusesADeclaredCycle(t *testing.T) {
 		}},
 	}
 
-	_, err := NewApplicationParser(nil).GenerateAppFileFromRevision(appRev)
+	_, err := NewApplicationParser(nil).GenerateAppFileFromRevision(context.TODO(), appRev)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "components wait on each other in a cycle")
 }

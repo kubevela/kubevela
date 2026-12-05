@@ -23,9 +23,10 @@ import (
 	"cuelang.org/go/pkg/strings"
 )
 
-// GenerateVersion Generate version numbers by time
+// GenerateVersion generates a version from the current time in UTC, so versions written in
+// different time zones (the CLI and a controller) sort by when they were written.
 func GenerateVersion(pre string) string {
-	timeStr := time.Now().Format("20060102150405.000")
+	timeStr := time.Now().UTC().Format("20060102150405.000")
 	timeStr = strings.Replace(timeStr, ".", "", 1)
 	if pre != "" {
 		return fmt.Sprintf("%s-%s", pre, timeStr)

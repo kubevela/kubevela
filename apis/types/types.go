@@ -171,6 +171,10 @@ const (
 	AnnotationConfigMigrate = "config.oam.dev/migrate"
 	// AnnotationConfigDistributionSpec is the annotation key of the application that distributes the configs
 	AnnotationConfigDistributionSpec = "config.oam.dev/distribution-spec"
+	// AnnotationConfigDistributedVersions records, on a distribution Application, the version of each
+	// Config it last copied (pkg/config.DistributionVersion), keyed <namespace>/<name>. The Config
+	// controller publishes the distribution again when a Config's version moves past it.
+	AnnotationConfigDistributedVersions = "config.oam.dev/distributed-versions"
 	// AnnotationConfigLastSyncAt is the annotation recording when a source cache entry was last refreshed (RFC3339).
 	AnnotationConfigLastSyncAt = "config.oam.dev/last-sync-at"
 	// AnnotationConfigLastAccessed is the annotation recording when a stale source cache entry was last served (RFC3339).

@@ -32,6 +32,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	apitypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/config"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 const configE2EOutputsTemplate = `
@@ -57,8 +58,9 @@ template: {
 }
 `
 
-// What kubectl delete config and GitOps pruning remove: garbage collection through the Config's
-// owner references, which envtest does not run. vela config delete removes the same objects.
+// What deleting a Config removes. Deleting only the Config (kubectl delete config, GitOps pruning)
+// relies on garbage collection through its owner references, which envtest does not run.
+// vela config delete --not-recall is the one delete that keeps the distributed copies.
 var _ = Describe("Deleting a Config", Label("core-config"), func() {
 	ctx := context.Background()
 
@@ -78,7 +80,13 @@ var _ = Describe("Deleting a Config", Label("core-config"), func() {
 		}
 	})
 
-	It("removes its output Secret, its outputs and its distribution, and recalls the distributed copy", func() {
+	gone := func(key client.ObjectKey, obj client.Object) func() bool {
+		return func() bool { return apierrors.IsNotFound(k8sClient.Get(ctx, key, obj)) }
+	}
+
+	// distributedConfig creates a Config with an output Secret and an outputs object, and
+	// distributes it to target the way vela config distribute does.
+	distributedConfig := func() *configv1alpha1.Config {
 		ct := &configv1alpha1.ConfigTemplate{
 			ObjectMeta: metav1.ObjectMeta{Name: "ct-outputs", Namespace: namespace},
 			Spec:       configv1alpha1.ConfigTemplateSpec{Template: configE2EOutputsTemplate},
@@ -109,27 +117,57 @@ var _ = Describe("Deleting a Config", Label("core-config"), func() {
 			Targets: []*config.ClusterTarget{{ClusterName: apitypes.ClusterLocalName, Namespace: target}},
 		})).Should(Succeed())
 		Expect(config.SetDistributionOwner(ctx, k8sClient, namespace, cfg.Name, distribution)).Should(Succeed())
-		copyKey := client.ObjectKey{Namespace: target, Name: cfg.Name}
 		Eventually(func() error {
-			return k8sClient.Get(ctx, copyKey, &corev1.Secret{})
+			return k8sClient.Get(ctx, client.ObjectKey{Namespace: target, Name: cfg.Name}, &corev1.Secret{})
 		}, 2*time.Minute, configE2EPollInterval).Should(Succeed(), "the distribution copies the Secret to its target")
 
-		secretKey := client.ObjectKey{Namespace: namespace, Name: cfg.Name}
-		outputKey := client.ObjectKey{Namespace: namespace, Name: cfg.Name + "-extra"}
-		appKey := client.ObjectKey{Namespace: namespace, Name: distribution}
-		Expect(k8sClient.Get(ctx, secretKey, &corev1.Secret{})).Should(Succeed())
-		Expect(k8sClient.Get(ctx, outputKey, &corev1.ConfigMap{})).Should(Succeed())
-		Expect(k8sClient.Get(ctx, appKey, &v1beta1.Application{})).Should(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: cfg.Name}, &corev1.Secret{})).Should(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: cfg.Name + "-extra"}, &corev1.ConfigMap{})).Should(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: distribution}, &v1beta1.Application{})).Should(Succeed())
+		return cfg
+	}
 
-		By("deleting only the Config")
+	// expectRemoved waits for the Config's own objects and its distribution to go.
+	expectRemoved := func(cfg *configv1alpha1.Config) {
+		Eventually(gone(client.ObjectKey{Namespace: namespace, Name: cfg.Name}, &corev1.Secret{}), 2*time.Minute, configE2EPollInterval).Should(BeTrue(), "the output Secret")
+		Eventually(gone(client.ObjectKey{Namespace: namespace, Name: cfg.Name + "-extra"}, &corev1.ConfigMap{}), 2*time.Minute, configE2EPollInterval).Should(BeTrue(), "the outputs object")
+		Eventually(gone(client.ObjectKey{Namespace: namespace, Name: config.DefaultDistributionName(cfg.Name)}, &v1beta1.Application{}), 2*time.Minute, configE2EPollInterval).Should(BeTrue(), "the distribution Application")
+	}
+
+	It("removes its output Secret, its outputs and its distribution, and recalls the distributed copy", func() {
+		cfg := distributedConfig()
+
+		By("deleting it the way vela config delete does: recall, then the Config")
+		factory := config.NewConfigFactory(k8sClient)
+		Expect(factory.DeleteDistribution(ctx, namespace, config.DefaultDistributionName(cfg.Name))).Should(Succeed())
+		Expect(factory.DeleteConfig(ctx, namespace, cfg.Name)).Should(Succeed())
+
+		expectRemoved(cfg)
+		Eventually(gone(client.ObjectKey{Namespace: target, Name: cfg.Name}, &corev1.Secret{}), 2*time.Minute, configE2EPollInterval).Should(BeTrue(), "the distributed copy")
+	})
+
+	It("deleted alone, removes its output Secret, its outputs, its distribution and the distributed copy", func() {
+		cfg := distributedConfig()
+
+		By("deleting only the Config, as kubectl delete and GitOps pruning do")
 		Expect(k8sClient.Delete(ctx, cfg, client.PropagationPolicy(metav1.DeletePropagationBackground))).Should(Succeed())
 
-		gone := func(key client.ObjectKey, obj client.Object) func() bool {
-			return func() bool { return apierrors.IsNotFound(k8sClient.Get(ctx, key, obj)) }
+		expectRemoved(cfg)
+		Eventually(gone(client.ObjectKey{Namespace: target, Name: cfg.Name}, &corev1.Secret{}), 2*time.Minute, configE2EPollInterval).Should(BeTrue(), "the distributed copy")
+	})
+
+	It("deleted with --not-recall, removes its output Secret, its outputs and its distribution, and keeps the distributed copy released", func() {
+		cfg := distributedConfig()
+
+		By("deleting it the way vela config delete --not-recall does: the distribution with the orphan finalizer, then the Config")
+		Expect(config.DeleteDistributionKeepingCopies(ctx, k8sClient, namespace, config.DefaultDistributionName(cfg.Name))).Should(Succeed())
+		Expect(config.NewConfigFactory(k8sClient).DeleteConfig(ctx, namespace, cfg.Name)).Should(Succeed())
+
+		expectRemoved(cfg)
+		copied := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: target, Name: cfg.Name}, copied)).Should(Succeed(), "the distributed copy")
+		for _, owner := range []string{oam.LabelOwnerKind, oam.LabelOwnerNamespace, oam.LabelOwnerName} {
+			Expect(copied.Labels).ShouldNot(HaveKey(owner), "the distributed copy is released")
 		}
-		Eventually(gone(secretKey, &corev1.Secret{}), 2*time.Minute, configE2EPollInterval).Should(BeTrue(), "the output Secret")
-		Eventually(gone(outputKey, &corev1.ConfigMap{}), 2*time.Minute, configE2EPollInterval).Should(BeTrue(), "the outputs object")
-		Eventually(gone(appKey, &v1beta1.Application{}), 2*time.Minute, configE2EPollInterval).Should(BeTrue(), "the distribution Application")
-		Eventually(gone(copyKey, &corev1.Secret{}), 2*time.Minute, configE2EPollInterval).Should(BeTrue(), "the distributed copy")
 	})
 })
