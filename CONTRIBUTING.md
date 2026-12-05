@@ -17,8 +17,8 @@ See [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md).
   - Follow the [code conventions](https://kubevela.io/docs/contributor/code-conventions) and [test principles](https://kubevela.io/docs/contributor/principle-of-test).
   - See the [code contribution guide](https://kubevela.io/docs/contributor/code-contribute) for local setup and the pull request process.
 - **Docs**
-  - The docs live in [kubevela/kubevela.io](https://github.com/kubevela/kubevela.io).
-  - See its [developer guide](https://github.com/kubevela/kubevela.io/blob/main/README.md) for how to write and preview them.
+  - The docs live in [kubevela/kubevela.github.io](https://github.com/kubevela/kubevela.github.io).
+  - See its [developer guide](https://github.com/kubevela/kubevela.github.io/blob/main/README.md) for how to write and preview them.
 - **Issue triage**
   - Help reproduce, label, and narrow down reported bugs.
   - See [ISSUE_TRIAGE.md](https://github.com/kubevela/community/blob/main/ISSUE_TRIAGE.md).
@@ -54,9 +54,9 @@ Feat(cli): add polish language
 Docs: changed url to URL in all documentation files
 ```
 
-`<Type>` is one of Feat, Fix, Docs, Build, Style, Refactor, Perf, Test, or
-Chore. Pull requests are squash-merged, so the PR title becomes the commit
-message, use the same format there too. See
+`<Type>` is one of Feat, Fix, Docs, Test, Chore, CI, Perf, Refactor, Revert
+or Style, the list the PR title check accepts. Pull requests are squash-merged,
+so the PR title becomes the commit message, use the same format there too. See
 [Formatting guidelines](https://kubevela.io/docs/contributor/code-contribute#formatting-guidelines)
 for the full convention, including scopes and areas.
 
