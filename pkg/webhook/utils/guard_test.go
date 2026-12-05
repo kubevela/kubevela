@@ -170,9 +170,8 @@ func TestGuardDisabledSpawnsNothing(t *testing.T) {
 	}
 }
 
-// ValidateCuexTemplate resolves provider functions in-process; the child must
-// not, or a guarded template would make its requests twice, the first time
-// from the child.
+// The child must not resolve provider functions: it would make the requests a
+// guarded template names, from vela-core, at admission.
 func TestGuardChildCallsNoProvider(t *testing.T) {
 	enableGuard(t)
 	var hits atomic.Int64
@@ -188,10 +187,11 @@ func TestGuardChildCallsNoProvider(t *testing.T) {
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("the child called the http provider %d times", n)
 	}
-	// The same template does call it in-process, so the check above is meaningful.
-	_ = ValidateCuexTemplate(context.Background(), tmpl)
+	// Compiled as a render would, the template does call it, so the check above is
+	// meaningful.
+	_, _ = upstreamcuex.DefaultCompiler.Get().CompileString(context.Background(), tmpl)
 	if n := hits.Load(); n == 0 {
-		t.Fatalf("in-process validation did not call the http provider; the test proves nothing")
+		t.Fatalf("the template made no call; the test proves nothing")
 	}
 }
 

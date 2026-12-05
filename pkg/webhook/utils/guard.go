@@ -51,11 +51,10 @@ import (
 // A validation error in the child is not the guard's to report: it returns nil
 // and the handler's own call reports it with its usual message.
 //
-// The child never has side effects. ValidateCuexTemplate compiles with the
-// default compiler and resolves provider functions; the child's op compiles
-// the same template with the same packages but with
-// DisableResolveProviderFunctions, so no provider (vela/http, vela/kube) is
-// called from it. ValidateCueTemplate uses plain CUE, which has no providers.
+// The child never has side effects: ValidateCuexTemplate leaves provider
+// functions unresolved (DisableResolveProviderFunctions), so no provider
+// (vela/http, vela/kube) is called, and ValidateCueTemplate uses plain CUE,
+// which has no providers.
 //
 // Until subproc.Enable is called (vela-core's main does), the guards return
 // nil at once, so the CLI and tests that reach a handler spawn nothing.
@@ -110,9 +109,7 @@ func defaultCompiler() *upstreamcuex.Compiler { return upstreamcuex.DefaultCompi
 var guardedOps = map[string]guardedOp{
 	opCuexTemplate: {
 		compiler: defaultCompiler,
-		validate: func(ctx context.Context, p *guardPayload) error {
-			return validateCuexTemplateWithoutProviders(ctx, p.Template)
-		},
+		validate: func(ctx context.Context, p *guardPayload) error { return ValidateCuexTemplate(ctx, p.Template) },
 	},
 	opCueTemplate: {
 		validate: func(_ context.Context, p *guardPayload) error { return ValidateCueTemplate(p.Template) },
@@ -121,19 +118,6 @@ var guardedOps = map[string]guardedOp{
 		compiler: defaultCompiler,
 		validate: func(ctx context.Context, p *guardPayload) error { return renderApplication(ctx, p.App) },
 	},
-}
-
-// validateCuexTemplateWithoutProviders is ValidateCuexTemplate with provider
-// functions left unresolved, which is all the child may do.
-func validateCuexTemplateWithoutProviders(ctx context.Context, cueTemplate string) error {
-	val, err := upstreamcuex.DefaultCompiler.Get().CompileStringWithOptions(ctx, cueTemplate, upstreamcuex.DisableResolveProviderFunctions{})
-	if err != nil {
-		return err
-	}
-	if e := checkError(val.Err()); e != nil {
-		return e
-	}
-	return checkError(val.Validate())
 }
 
 func init() {

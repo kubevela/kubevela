@@ -75,9 +75,16 @@ func ValidateCueTemplate(cueTemplate string) error {
 	return checkError(err)
 }
 
-// ValidateCuexTemplate validate cueTemplate with CueX for types utilising it
+// ValidateCuexTemplate validate cueTemplate with CueX for types utilising it.
+//
+// It compiles with the default compiler, which knows the provider packages
+// (vela/http, vela/kube, ...), but leaves their functions unresolved: a
+// template is validated for what it declares, not by running the calls it
+// names. Running them would make admission send the requests and read the
+// cluster objects a submitted template asks for, from vela-core, before the
+// definition is even stored.
 func ValidateCuexTemplate(ctx context.Context, cueTemplate string) error {
-	val, err := cuex.DefaultCompiler.Get().CompileStringWithOptions(ctx, cueTemplate)
+	val, err := cuex.DefaultCompiler.Get().CompileStringWithOptions(ctx, cueTemplate, cuex.DisableResolveProviderFunctions{})
 	if err != nil {
 		return err
 	}
