@@ -493,7 +493,8 @@ var _ = Describe("Server Tests", func() {
 		Context("when building manager options", func() {
 			It("should construct options with correct values from CoreOptions", func() {
 				// Call the function under test
-				managerOpts := buildManagerOptions(ctx, coreOpts)
+				managerOpts, err := buildManagerOptions(ctx, coreOpts)
+				Expect(err).NotTo(HaveOccurred())
 
 				// Verify metrics configuration
 				Expect(managerOpts.Metrics.BindAddress).To(Equal(":8080"))
@@ -533,7 +534,8 @@ var _ = Describe("Server Tests", func() {
 				coreOpts.Server.RenewDeadline = 8 * time.Second
 				coreOpts.Server.RetryPeriod = 2 * time.Second
 
-				managerOpts := buildManagerOptions(ctx, coreOpts)
+				managerOpts, err := buildManagerOptions(ctx, coreOpts)
+				Expect(err).NotTo(HaveOccurred())
 
 				// Verify leader election is enabled
 				Expect(managerOpts.LeaderElection).To(BeTrue())
@@ -548,7 +550,8 @@ var _ = Describe("Server Tests", func() {
 			It("should construct leader election ID correctly", func() {
 				// Test without controller requirement flag
 				coreOpts.Controller.IgnoreAppWithoutControllerRequirement = false
-				managerOpts := buildManagerOptions(ctx, coreOpts)
+				managerOpts, err := buildManagerOptions(ctx, coreOpts)
+				Expect(err).NotTo(HaveOccurred())
 				leaderElectionID := managerOpts.LeaderElectionID
 
 				Expect(leaderElectionID).To(ContainSubstring("kubevela"))
@@ -556,7 +559,8 @@ var _ = Describe("Server Tests", func() {
 
 				// Test with controller requirement flag
 				coreOpts.Controller.IgnoreAppWithoutControllerRequirement = true
-				managerOpts2 := buildManagerOptions(ctx, coreOpts)
+				managerOpts2, err := buildManagerOptions(ctx, coreOpts)
+				Expect(err).NotTo(HaveOccurred())
 				leaderElectionID2 := managerOpts2.LeaderElectionID
 
 				// Leader election ID should be different when flag changes
@@ -567,7 +571,8 @@ var _ = Describe("Server Tests", func() {
 				coreOpts.Webhook.WebhookPort = 9999
 				coreOpts.Webhook.CertDir = "/custom/cert/dir"
 
-				managerOpts := buildManagerOptions(ctx, coreOpts)
+				managerOpts, err := buildManagerOptions(ctx, coreOpts)
+				Expect(err).NotTo(HaveOccurred())
 
 				// Note: WebhookServer is already constructed, we can't directly inspect
 				// port and certDir after construction, but we verify it's not nil

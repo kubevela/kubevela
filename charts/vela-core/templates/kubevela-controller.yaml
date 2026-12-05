@@ -328,6 +328,15 @@ spec:
             - "--admission-eval-timeout={{ ternary $ei.timeout "5s" (hasKey $ei "timeout") }}"
             - "--admission-eval-application-threshold={{ ternary $ei.applicationThreshold "64Ki" (hasKey $ei "applicationThreshold") }}"
             - "--admission-render-budget={{ ternary $ei.renderBudget 0 (hasKey $ei "renderBudget") }}"
+            {{- if dig "admissionWebhooks" "clientAuth" "enabled" false .Values.AsMap }}
+            {{- if not .Values.admissionWebhooks.clientAuth.caSecretName }}
+            {{- fail "admissionWebhooks.clientAuth.caSecretName must name the Secret that holds the CA of the kube-apiserver's admission client cert" }}
+            {{- end }}
+            {{- if .Values.admissionWebhooks.appConversion.enabled }}
+            {{- fail "admissionWebhooks.clientAuth cannot be used with admissionWebhooks.appConversion: the API server calls conversion webhooks without a client cert" }}
+            {{- end }}
+            - "--webhook-client-ca-file=/etc/k8s-webhook-client-ca/{{ .Values.admissionWebhooks.clientAuth.caSecretKey | default "ca.crt" }}"
+            {{- end }}
             {{ if include "kubevela.webhookRuntimeCerts" . }}
             - "--webhook-tls-secret={{ .Release.Namespace }}/{{ template "kubevela.fullname" . }}-admission"
             - "--webhook-configuration={{ template "kubevela.fullname" . }}-admission"
@@ -505,6 +514,7 @@ spec:
                  mount it. It writes the files into an emptyDir at startup. */}}
           {{- $webhookRuntime := include "kubevela.webhookRuntimeCerts" . }}
           {{- $gatewayRuntime := include "kubevela.clusterGatewayRuntimeCerts" . }}
+          {{- $webhookClientCA := and .Values.admissionWebhooks.enabled (dig "admissionWebhooks" "clientAuth" "enabled" false .Values.AsMap) }}
           {{ if .Values.admissionWebhooks.enabled }}
           ports:
             - containerPort: {{ .Values.webhookService.port }}
@@ -532,7 +542,7 @@ spec:
             failureThreshold: {{ .Values.livenessProbe.failureThreshold }}
             successThreshold: {{ .Values.livenessProbe.successThreshold }}
           {{ end }}
-          {{ if or $needAdmissionTLS $needClusterGatewayTLS }}
+          {{ if or $needAdmissionTLS $needClusterGatewayTLS $webhookClientCA }}
           volumeMounts:
             {{ if $needAdmissionTLS }}
             - mountPath: {{ .Values.admissionWebhooks.certificate.mountPath }}
@@ -548,8 +558,13 @@ spec:
               readOnly: true
               {{- end }}
             {{ end }}
+            {{- if $webhookClientCA }}
+            - mountPath: /etc/k8s-webhook-client-ca
+              name: webhook-client-ca
+              readOnly: true
+            {{- end }}
           {{ end }}
-      {{ if or $needAdmissionTLS $needClusterGatewayTLS }}
+      {{ if or $needAdmissionTLS $needClusterGatewayTLS $webhookClientCA }}
       volumes:
         {{ if $needAdmissionTLS }}
         - name: tls-cert-vol
@@ -571,6 +586,12 @@ spec:
             secretName: {{ template "kubevela.fullname" . }}-cluster-gateway-tls-v2
           {{- end }}
       {{ end }}
+        {{- if $webhookClientCA }}
+        - name: webhook-client-ca
+          secret:
+            defaultMode: 420
+            secretName: {{ .Values.admissionWebhooks.clientAuth.caSecretName }}
+        {{- end }}
       {{ end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

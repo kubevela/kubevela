@@ -18,6 +18,8 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"flag"
 	"fmt"
 	"io"
@@ -711,6 +713,36 @@ func restartForNewCA(stop context.CancelFunc) func() {
 	}
 }
 
+// webhookServerOptions builds the options of the webhook server. With
+// --webhook-client-ca-file it requires and verifies a client cert from every
+// caller, so only a kube-apiserver given such a cert in its AdmissionConfiguration
+// kubeconfig reaches the admission handlers; without it any caller that can reach
+// the port is served, as before.
+func webhookServerOptions(cfg *config.WebhookConfig) (ctrlwebhook.Options, error) {
+	opts := ctrlwebhook.Options{Port: cfg.WebhookPort, CertDir: cfg.CertDir}
+	if cfg.ClientCAFile == "" {
+		return opts, nil
+	}
+	// The API server sends conversion requests without the admission kubeconfig's
+	// client cert, so they would all be refused and the converted CRD unreadable.
+	if len(cfg.ConversionCRDs) > 0 {
+		return opts, fmt.Errorf("--webhook-client-ca-file cannot be used with --webhook-conversion-crds: the API server calls conversion webhooks without a client cert")
+	}
+	caPEM, err := os.ReadFile(cfg.ClientCAFile)
+	if err != nil {
+		return opts, fmt.Errorf("failed to read --webhook-client-ca-file: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return opts, fmt.Errorf("--webhook-client-ca-file %s holds no PEM certificate", cfg.ClientCAFile)
+	}
+	opts.TLSOpts = []func(*tls.Config){func(c *tls.Config) {
+		c.ClientCAs = pool
+		c.ClientAuth = tls.RequireAndVerifyClientCert
+	}}
+	return opts, nil
+}
+
 // webhookTLSOptions checks the webhook TLS flags and converts them into the
 // options for webhookcerts.Ensure.
 func webhookTLSOptions(cfg *config.WebhookConfig) (webhookcerts.Options, error) {
@@ -798,10 +830,14 @@ func parseNamespacedName(flag, ref string) (namespace, name string, err error) {
 // buildManagerOptions constructs ctrl.Options from CoreOptions for creating a controller manager.
 // This function is extracted for testability - it contains the option construction logic
 // without the side effects of creating a manager or starting background processes.
-func buildManagerOptions(ctx context.Context, coreOptions *options.CoreOptions) ctrl.Options {
+func buildManagerOptions(ctx context.Context, coreOptions *options.CoreOptions) (ctrl.Options, error) {
 	leaderElectionID := util.GenerateLeaderElectionID(types.KubeVelaName, coreOptions.Controller.IgnoreAppWithoutControllerRequirement)
 	leaderElectionID += sharding.GetShardIDSuffix()
 
+	webhookOpts, err := webhookServerOptions(coreOptions.Webhook)
+	if err != nil {
+		return ctrl.Options{}, err
+	}
 	return ctrl.Options{
 		Scheme: scheme,
 		Metrics: metricsserver.Options{
@@ -810,15 +846,12 @@ func buildManagerOptions(ctx context.Context, coreOptions *options.CoreOptions) 
 		LeaderElection:          coreOptions.Server.EnableLeaderElection,
 		LeaderElectionNamespace: coreOptions.Server.LeaderElectionNamespace,
 		LeaderElectionID:        leaderElectionID,
-		WebhookServer: webhookutils.ServerWithAPIServerTimeout(ctrlwebhook.NewServer(ctrlwebhook.Options{
-			Port:    coreOptions.Webhook.WebhookPort,
-			CertDir: coreOptions.Webhook.CertDir,
-		})),
-		HealthProbeBindAddress: coreOptions.Server.HealthAddr,
-		LeaseDuration:          &coreOptions.Server.LeaseDuration,
-		RenewDeadline:          &coreOptions.Server.RenewDeadline,
-		RetryPeriod:            &coreOptions.Server.RetryPeriod,
-		NewClient:              velaclient.DefaultNewControllerClient,
+		WebhookServer:           webhookutils.ServerWithAPIServerTimeout(ctrlwebhook.NewServer(webhookOpts)),
+		HealthProbeBindAddress:  coreOptions.Server.HealthAddr,
+		LeaseDuration:           &coreOptions.Server.LeaseDuration,
+		RenewDeadline:           &coreOptions.Server.RenewDeadline,
+		RetryPeriod:             &coreOptions.Server.RetryPeriod,
+		NewClient:               velaclient.DefaultNewControllerClient,
 		NewCache: cache.BuildCache(ctx,
 			ctrlcache.Options{
 				Scheme:     scheme,
@@ -836,7 +869,7 @@ func buildManagerOptions(ctx context.Context, coreOptions *options.CoreOptions) 
 				DisableFor: cache.NewResourcesToDisableCache(),
 			},
 		},
-	}
+	}, nil
 }
 
 // createControllerManager creates and configures the controller-runtime manager
@@ -851,7 +884,10 @@ func createControllerManager(ctx context.Context, kubeConfig *rest.Config, coreO
 		"leaseDuration", coreOptions.Server.LeaseDuration,
 		"renewDeadline", coreOptions.Server.RenewDeadline)
 
-	managerOptions := buildManagerOptions(ctx, coreOptions)
+	managerOptions, err := buildManagerOptions(ctx, coreOptions)
+	if err != nil {
+		return nil, err
+	}
 	manager, err := ctrl.NewManager(kubeConfig, managerOptions)
 
 	if err != nil {

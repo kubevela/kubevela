@@ -167,3 +167,13 @@ func TestAdmissionEvalRejectsBadValues(t *testing.T) {
 		require.Error(t, err, "%v", args)
 	}
 }
+
+// Client cert verification is off unless asked for, so existing installs keep working.
+func TestWebhookClientCAFileFlag(t *testing.T) {
+	c, err := parseWebhookFlags(t)
+	require.NoError(t, err)
+	require.Empty(t, c.ClientCAFile)
+	c, err = parseWebhookFlags(t, "--webhook-client-ca-file=/etc/k8s-webhook-client-ca/ca.crt")
+	require.NoError(t, err)
+	require.Equal(t, "/etc/k8s-webhook-client-ca/ca.crt", c.ClientCAFile)
+}
