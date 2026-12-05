@@ -30,6 +30,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velacache "github.com/oam-dev/kubevela/pkg/cache"
 	"github.com/oam-dev/kubevela/pkg/features"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/workflow/step"
@@ -87,11 +88,12 @@ func (h *ReferencedObjectHandler) Handle(ctx context.Context, req admission.Requ
 		}
 		obj = po
 		uses = append(uses, indirectUse{po.Type, newPolicyDefinition, field.NewPath("type"), ""})
-		if po.Type == v1alpha1.OverridePolicyType {
-			var r reach
-			r.addOverride(po.Properties, field.NewPath("properties", "components"))
-			uses = append(uses, r.uses...)
+		var r reach
+		r.addPolicy(po.Type, po.Properties, field.NewPath("properties"))
+		if len(r.expressions) > 0 {
+			return admission.Denied(r.expressions.ToAggregate().Error())
 		}
+		uses = append(uses, r.uses...)
 	default:
 		return admission.Allowed("")
 	}
@@ -118,6 +120,7 @@ func (h *ReferencedObjectHandler) Handle(ctx context.Context, req admission.Requ
 			r.addDeployPolicies(ctx, h.app.Client, namespace, nil, s, stepPolicyPath(steps.Index(i)))
 		}
 		uses = append(uses, r.uses...)
+		errs = append(errs, r.expressions...)
 		for _, u := range r.unreadable {
 			errs = append(errs, field.InternalError(u.path, u.err))
 		}
@@ -139,6 +142,17 @@ func (h *ReferencedObjectHandler) Handle(ctx context.Context, req admission.Requ
 			c.checkDefinition(use.defType, use.newDef, []*field.Path{use.path})
 		}
 		errs = append(errs, c.errs...)
+	}
+	// What an override or env-binding sets is named directly by every Application that loads it,
+	// so it may not be abstract either.
+	inNamespace := &v1beta1.Application{}
+	inNamespace.Namespace = namespace
+	for _, use := range uses {
+		if use.usage == velacache.UsageComponent || use.usage == velacache.UsageTrait {
+			if err := h.app.judgeAbstract(ctx, inNamespace, use.path, use.defType, use.usage == velacache.UsageComponent); err != nil {
+				errs = append(errs, err)
+			}
+		}
 	}
 	if len(errs) > 0 {
 		return admission.Denied(errs.ToAggregate().Error())

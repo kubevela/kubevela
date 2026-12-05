@@ -72,6 +72,10 @@ func (fn TemplateLoaderFn) LoadTemplate(ctx context.Context, c client.Client, ca
 type Parser struct {
 	client     client.Client
 	tmplLoader TemplateLoaderFn
+	// allowAbstract lets a component or trait name an abstract definition directly. Only a
+	// definition test, which may be testing the base itself, sets it; an Application never may,
+	// and its dry run shows what the controller would do.
+	allowAbstract bool
 }
 
 // NewApplicationParser create appfile parser
@@ -88,6 +92,13 @@ func NewDryRunApplicationParser(cli client.Client, defs []*unstructured.Unstruct
 		client:     cli,
 		tmplLoader: DryRunTemplateLoader(defs),
 	}
+}
+
+// AllowAbstract lets p render an abstract definition named directly as a component or trait
+// type, for a definition test of the base itself.
+func (p *Parser) AllowAbstract() *Parser {
+	p.allowAbstract = true
+	return p
 }
 
 // GenerateAppFile generate appfile for the application to run, if the application is controlled by PublishVersion,
@@ -621,6 +632,9 @@ func (p *Parser) makeComponentFromRevision(name, typ string, capType types.CapTy
 }
 
 func (p *Parser) convertTemplate2Component(name, typ string, capType types.CapType, props *runtime.RawExtension, templ *Template) (*Component, error) {
+	if cd := templ.ComponentDefinition; cd != nil && cd.Spec.Abstract && !p.allowAbstract {
+		return nil, abstractTypeError(typ, "component")
+	}
 	settings, err := util.RawExtension2Map(props)
 	if err != nil {
 		return nil, errors.WithMessagef(err, "fail to parse settings for %s", name)
@@ -846,6 +860,9 @@ func (p *Parser) parseTraitFromRevision(name string, properties map[string]inter
 }
 
 func (p *Parser) convertTemplate2Trait(name string, properties map[string]interface{}, templ *Template) (*Trait, error) {
+	if td := templ.TraitDefinition; td != nil && td.Spec.Abstract && !p.allowAbstract {
+		return nil, abstractTypeError(name, "trait")
+	}
 	traitName, err := util.ConvertDefinitionRevName(name)
 	if err != nil {
 		traitName = name
@@ -862,6 +879,13 @@ func (p *Parser) convertTemplate2Trait(name string, properties map[string]interf
 		FullTemplate:       templ,
 		engine:             definition.NewTraitAbstractEngineWithTypeLabel(traitName, typeLabel, templ.Ancestors...),
 	}, nil
+}
+
+// abstractTypeError refuses an abstract definition named as a component or trait type. Admission
+// refuses it too; this is for one that got past it, through a policy or from before the
+// definition was marked. An abstract definition is still used as what a named type extends.
+func abstractTypeError(typ, kind string) error {
+	return errors.Errorf("%s %s is abstract and cannot be used directly; name a %s that extends it", kind, typ, kind)
 }
 
 // traitTypeLabel returns the trait.oam.dev/type value for a trait's outputs.
