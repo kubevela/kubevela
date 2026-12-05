@@ -427,6 +427,7 @@ spec:
             - "--helm-cache-sweep-interval={{ .Values.helmCache.sweepInterval }}"
             - "--helm-cache-immutable-ttl={{ .Values.helmCache.immutableTTL }}"
             - "--helm-cache-mutable-ttl={{ .Values.helmCache.mutableTTL }}"
+            - "--source-cache-max-bytes={{ dig "sourceCache" "maxBytes" 0 .Values.AsMap | int64 }}"
             - "--feature-gates=EnableSuspendOnFailure={{- .Values.workflow.enableSuspendOnFailure | toString -}}"
             - "--feature-gates=GzipResourceTracker={{- .Values.featureGates.gzipResourceTracker | toString -}}"
             - "--feature-gates=AuthenticateApplication={{- .Values.authentication.enabled | toString -}}"

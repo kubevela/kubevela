@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/pflag"
 
 	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
+	"github.com/oam-dev/kubevela/pkg/sources"
 )
 
 // ApplicationConfig contains application-specific configuration.
@@ -34,6 +35,8 @@ type ApplicationConfig struct {
 	AllowNamespaceGlobalPolicies bool
 	// AllowSkipGlobalPolicies lets an Application opt out of global policies (skip-global).
 	AllowSkipGlobalPolicies bool
+	// SourceCacheMaxBytes is the byte budget of the shared in-memory source cache.
+	SourceCacheMaxBytes int64
 }
 
 // NewApplicationConfig creates a new ApplicationConfig with defaults.
@@ -46,6 +49,7 @@ func NewApplicationConfig() *ApplicationConfig {
 
 		AllowNamespaceGlobalPolicies: commonconfig.AllowNamespaceGlobalPolicies,
 		AllowSkipGlobalPolicies:      commonconfig.AllowSkipGlobalPolicies,
+		SourceCacheMaxBytes:          sources.DefaultSourceCacheMaxBytes,
 	}
 }
 
@@ -85,6 +89,12 @@ func (c *ApplicationConfig) AddFlags(fs *pflag.FlagSet) {
 		c.AllowSkipGlobalPolicies,
 		"Whether an application may opt out of global policies with the policy.oam.dev/skip-global annotation. "+
 			"When false, global policies are mandatory: the webhook rejects the annotation and the controller ignores it.")
+	fs.Int64Var(&c.SourceCacheMaxBytes,
+		"source-cache-max-bytes",
+		c.SourceCacheMaxBytes,
+		"Maximum number of bytes of resolved SourceDefinition values to keep in the in-memory cache shared by all "+
+			"Applications, estimated from the decoded values. A value larger than an eighth of it is cached nowhere and is fetched again on every render; one over 256KiB as JSON (the persistent cache's per-entry limit) is held in memory only, for up to 30s. It also bounds the source values one render may hold; a render reading more fails. Sizes are estimates that err high (a structured value counts about 4 to 7 times its JSON size). "+
+			"Set to 0 to use the default.")
 }
 
 // SyncToApplicationGlobals syncs the parsed configuration values to application package global variables.
@@ -101,4 +111,5 @@ func (c *ApplicationConfig) SyncToApplicationGlobals() {
 	commonconfig.ApplicationDefaultApplyDataChanges = c.DefaultApplyDataChanges
 	commonconfig.AllowNamespaceGlobalPolicies = c.AllowNamespaceGlobalPolicies
 	commonconfig.AllowSkipGlobalPolicies = c.AllowSkipGlobalPolicies
+	sources.SetSharedSourceCacheMaxBytes(c.SourceCacheMaxBytes)
 }

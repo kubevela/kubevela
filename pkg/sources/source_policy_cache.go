@@ -16,13 +16,17 @@ limitations under the License.
 
 package sources
 
-import (
-	"k8s.io/utils/lru"
-)
+import "time"
 
 // policyCacheSize bounds the number of distinct (template, properties, context)
 // combinations kept.
 const policyCacheSize = 512
+
+// policyCacheMaxBytes bounds the bytes those entries hold. An entry is keyed on
+// its full CUE source, which carries the binding's properties and context, so
+// 512 entries of large properties held without bound; 16 MiB keeps hundreds of
+// ordinary ones, and a source larger than an eighth of it is not cached.
+const policyCacheMaxBytes = 16 << 20
 
 // policyCache holds resolved cache policies against the CUE source that produced
 // them.
@@ -36,8 +40,9 @@ const policyCacheSize = 512
 // lookup to another binding's entry, which is a wrong answer rather than a slow
 // one.
 //
-// lru.Cache locks internally, so this needs no mutex.
-var policyCache = lru.New(policyCacheSize)
+// byteLRU locks internally, so this needs no mutex. Entries never expire: a
+// policy is a pure function of its key.
+var policyCache = newByteLRU(policyCacheSize, policyCacheMaxBytes)
 
 // lookupCachedPolicy returns a previously resolved policy for this source.
 //
@@ -60,5 +65,11 @@ func lookupCachedPolicy(src string) (sourceCachePolicy, bool) {
 // error would outlive the condition that caused it.
 func storeCachedPolicy(src string, policy sourceCachePolicy) {
 	policy.KeyInputs = append([]string(nil), policy.KeyInputs...)
-	policyCache.Add(src, policy)
+	policyCache.Add(src, policy, policySize(src, policy), time.Time{})
+}
+
+// policySize estimates the bytes an entry holds: its key and its policy.
+func policySize(src string, policy sourceCachePolicy) int64 {
+	n := estimateSize(src) + estimateSize(policy.Key) + estimateSize(policy.OnStaleFailure) + 8
+	return n + estimateSize(policy.KeyInputs)
 }

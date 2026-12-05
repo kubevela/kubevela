@@ -156,6 +156,11 @@ type sourceResolver struct {
 	compiler        SourceCompiler
 	resolved        map[string]map[string]interface{}
 	resolving       map[string]bool
+	// memoBudget bounds the bytes resolved holds (see chargeResolved).
+	memoBudget resolvedBudget
+	// resolvedSizes holds the sizes the cache reported with the values it served, so charging
+	// them does not walk them again.
+	resolvedSizes map[string]int64
 	// componentReads is the delivered `component` scope.
 	componentReads map[string]interface{}
 }
@@ -441,6 +446,7 @@ func (r *sourceResolver) resolve(sourceName string) (map[string]interface{}, err
 		stored.Data = r.typeToSchema(sourceTemplate, stored.Data)
 		if !stored.Stale {
 			r.resolved[sourceName] = stored.Data
+			r.noteResolvedSize(sourceName, stored.Size)
 			r.setSourceStatus(sourceName, sourceType, PhaseResolved, "", cachePolicy.Key, formatExpiry(stored.ExpiresAt))
 			return stored.Data, nil
 		}
@@ -517,7 +523,12 @@ func (r *sourceResolver) resolve(sourceName string) (map[string]interface{}, err
 	expiresAt := time.Now().Add(cachePolicy.TTL).Format(time.RFC3339)
 	if err := r.writeSourceCache(cachePolicy.Key, sourceType, output, cachePolicy.TTL,
 		cachePolicy.KeyInputs, identity); err != nil {
-		klog.Warningf("write source cache failed for %s: %v", sourceName, err)
+		if errors.Is(err, ErrSourceCacheNotPersisted) {
+			// A limit, not a fault: the in-memory layer still holds the value.
+			klog.V(2).Infof("source cache entry for %s not persisted: %v", sourceName, err)
+		} else {
+			klog.Warningf("write source cache failed for %s: %v", sourceName, err)
+		}
 	}
 	r.setSourceStatus(sourceName, sourceType, PhaseResolved, "", cachePolicy.Key, expiresAt)
 	return output, nil

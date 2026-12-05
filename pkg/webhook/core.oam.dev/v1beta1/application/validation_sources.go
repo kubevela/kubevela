@@ -42,8 +42,21 @@ import (
 	"github.com/oam-dev/kubevela/pkg/webhook/core.oam.dev/v1beta1/sourcedefinition"
 )
 
+// maxSourcesPerApplication bounds spec.sources. A render resolves every binding
+// it reads and holds each value, up to the HTTP response limit (1 MiB by
+// default) and several times that decoded, until it ends, so the bindings an
+// Application declares bound the memory one of its renders holds. Applications
+// read a handful of sources; 32 leaves ample room and caps a render at tens of
+// MiB of source values.
+const maxSourcesPerApplication = 32
+
 // ValidateSources validates source bindings and the source reads expressions make.
 func (h *ValidatingHandler) ValidateSources(ctx context.Context, app *v1beta1.Application) field.ErrorList {
+	return h.validateSources(ctx, app, nil)
+}
+
+// validateSources is ValidateSources for an update from oldApp (nil on create).
+func (h *ValidatingHandler) validateSources(ctx context.Context, app, oldApp *v1beta1.Application) field.ErrorList {
 	var errs field.ErrorList
 
 	// Nothing here runs unless expressions are enabled for this Application. The
@@ -65,6 +78,14 @@ func (h *ValidatingHandler) ValidateSources(ctx context.Context, app *v1beta1.Ap
 			errs = append(errs, field.Invalid(field.NewPath("spec", "components"), "", err.Error()))
 		}
 		return errs
+	}
+
+	// The controller resolves every binding a render reads and holds each value
+	// for the render, so their number is bounded before anything is planned.
+	// Ratcheted: an Application admitted with more before the cap existed may
+	// still be updated, as long as the update adds none.
+	if n := len(app.Spec.Sources); n > maxSourcesPerApplication && (oldApp == nil || n > len(oldApp.Spec.Sources)) {
+		return append(errs, field.TooMany(field.NewPath("spec", "sources"), n, maxSourcesPerApplication))
 	}
 
 	// Every properties blob is planned once, and every pass below reads that plan.
