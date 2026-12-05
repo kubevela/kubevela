@@ -36,11 +36,10 @@ import (
 	pkgtypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/yaml"
 
 	workflowv1alpha1 "github.com/kubevela/workflow/api/v1alpha1"
-
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
@@ -1250,6 +1249,33 @@ func (k *kubeConfigFactory) DeleteDistribution(ctx context.Context, ns, name str
 		},
 	}
 	if err := k.cli.Delete(ctx, app); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ErrNotFoundDistribution
+		}
+		return err
+	}
+	return nil
+}
+
+// DeleteDistributionKeepingCopies deletes the distribution ns/name with KubeVela's orphan
+// finalizer, so its garbage collection releases the copies in its targets instead of deleting
+// them. A released copy keeps its content and loses its owner labels.
+func DeleteDistributionKeepingCopies(ctx context.Context, cli client.Client, ns, name string) error {
+	app := &v1beta1.Application{}
+	if err := cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, app); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ErrNotFoundDistribution
+		}
+		return err
+	}
+	if !controllerutil.ContainsFinalizer(app, oam.FinalizerOrphanResource) {
+		patch := client.MergeFromWithOptions(app.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		controllerutil.AddFinalizer(app, oam.FinalizerOrphanResource)
+		if err := cli.Patch(ctx, app, patch); err != nil {
+			return err
+		}
+	}
+	if err := cli.Delete(ctx, app); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ErrNotFoundDistribution
 		}
