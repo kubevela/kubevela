@@ -51,19 +51,26 @@ func TestChartTemplateReaderMayReadConfigTemplates(t *testing.T) {
 	require.NotNil(t, role, "the chart no longer renders the template-reader Role")
 	require.Equal(t, "vela-system", role.Namespace)
 
-	granted := map[string]bool{}
-	for _, rule := range role.Rules {
-		for _, group := range rule.APIGroups {
-			for _, res := range rule.Resources {
-				if group == "config.oam.dev" && res == "configtemplates" {
-					for _, verb := range rule.Verbs {
-						granted[verb] = true
+	// configmaps stay readable for the legacy config-template-* ConfigMaps that
+	// ListTemplates and LoadTemplate still fall back to.
+	for _, want := range []struct{ group, resource string }{
+		{"config.oam.dev", "configtemplates"},
+		{"", "configmaps"},
+	} {
+		granted := map[string]bool{}
+		for _, rule := range role.Rules {
+			for _, group := range rule.APIGroups {
+				for _, res := range rule.Resources {
+					if group == want.group && res == want.resource {
+						for _, verb := range rule.Verbs {
+							granted[verb] = true
+						}
 					}
 				}
 			}
 		}
-	}
-	for _, verb := range []string{"get", "list", "watch"} {
-		require.True(t, granted[verb], "template-reader-role does not grant %s on configtemplates", verb)
+		for _, verb := range []string{"get", "list", "watch"} {
+			require.True(t, granted[verb], "template-reader-role does not grant %s on %s", verb, want.resource)
+		}
 	}
 }
