@@ -10,7 +10,7 @@ KubeVela follows the CNCF Code of Conduct. See [CODE_OF_CONDUCT.md](./CODE_OF_CO
 
 ## Meetings
 
-Weekly community meetings are open to the public and are the primary place to
+The monthly community call is open to the public and is the primary place to
 discuss pull requests before they merge. See
 [community meetings](https://github.com/kubevela/community#community-meetings)
 for the schedule and joining links.
