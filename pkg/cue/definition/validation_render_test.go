@@ -136,3 +136,61 @@ func TestConcreteForValidationLeavesRoomForATraitPatch(t *testing.T) {
 	_, err = out.MarshalJSON()
 	require.NoError(t, err, "the base must still marshal")
 }
+
+func TestIsValidationRenderWithoutAContext(t *testing.T) {
+	var ctx context.Context
+	require.False(t, isValidationRender(ctx))
+}
+
+// An auxiliary a trait left concrete is kept as it is.
+func TestRepruneAuxiliaryKeepsAConcreteAuxiliary(t *testing.T) {
+	v := cuecontext.New().CompileString(`{apiVersion: "v1", kind: "Service", metadata: name: "svc"}`)
+	require.NoError(t, v.Err())
+	other, err := model.NewOther(v)
+	require.NoError(t, err)
+
+	validation := wfprocess.NewContext(wfprocess.ContextData{Ctx: WithValidationRender(context.Background())})
+	require.NoError(t, validation.AppendAuxiliaries(wfprocess.Auxiliary{Ins: other, Name: "svc"}))
+	_, auxiliaries := validation.Output()
+	require.NoError(t, repruneAuxiliary(validation, auxiliaries, 0))
+
+	_, auxiliaries = validation.Output()
+	require.Same(t, other, auxiliaries[0].Ins)
+}
+
+// The caller marshals whatever comes back, so a value with nothing knowable
+// still has to come back as something JSON can hold.
+func TestConcreteForValidationWithNothingKnowable(t *testing.T) {
+	cases := map[string]struct {
+		src  string
+		want string
+	}{
+		"a scalar": {src: `string`, want: `{}`},
+		"a list":   {src: `[string]`, want: `[]`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			v := cuecontext.New().CompileString(tc.src)
+			require.NoError(t, v.Err())
+
+			out, changed := concreteForValidation(v)
+			require.True(t, changed)
+			got, err := out.MarshalJSON()
+			require.NoError(t, err)
+			require.JSONEq(t, tc.want, string(got))
+		})
+	}
+}
+
+// A list unifies by position, so dropping one element would move the rest
+// under a trait's patch. One unknowable element drops the whole list.
+func TestConcreteForValidationDropsAListWithAnUnknowableElement(t *testing.T) {
+	v := cuecontext.New().CompileString(`{args: ["a", string], name: "web"}`)
+	require.NoError(t, v.Err())
+
+	out, changed := concreteForValidation(v)
+	require.True(t, changed)
+	got, err := out.MarshalJSON()
+	require.NoError(t, err)
+	require.JSONEq(t, `{"name": "web"}`, string(got))
+}
