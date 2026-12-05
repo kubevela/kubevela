@@ -89,6 +89,12 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 | `helmCache.mutableTTL`    | Cluster-wide default cache TTL for mutable chart tags. Used only when a component does not set options.cache.mutableTTL. Set to 0 to use the built-in default (5m).                                                                                                                              | `5m`        |
 | `helmChart.maxBytes`      | Largest chart archive or repository index.yaml, in bytes, the controller downloads over HTTP(S) or pulls from an OCI registry for a helmchart component; a larger download fails the render. Raise it for a repository whose index.yaml is larger. A positive whole number (33554432, not 32Mi). | `33554432`  |
 
+### KubeVela source cache parameters
+
+| Name                   | Description                                                                                                                                                                                                                                                                                                                  | Value      |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `sourceCache.maxBytes` | Maximum number of bytes of resolved SourceDefinition values the controller keeps in its in-memory cache, shared by all Applications and estimated from the decoded values. A value larger than an eighth of it is cached nowhere and is fetched again on every render; one over 256KiB as JSON (the persistent cache's per-entry limit) is held in memory only, for up to 30s. It also bounds the source values one render may hold; a render reading more fails. Sizes are estimates that err high (a structured value counts about 4 to 7 times its JSON size). A positive whole number of bytes (67108864, not 64Mi); 0 uses the built-in default (64MiB). | `67108864` |
+
 ### KubeVela controller parameters
 
 | Name                        | Description                                                                  | Value              |

@@ -28,6 +28,14 @@ import (
 // someone else's service, and several bindings may share a registry.
 const prefetchConcurrency = 8
 
+// Test hooks into the prefetch phase; nil outside tests.
+var (
+	// prefetchResolvedHook is called after a binding resolves, before prefetch keeps it.
+	prefetchResolvedHook func(binding string)
+	// prefetchRetainedHook is called with the bytes prefetch has kept each time it keeps a value.
+	prefetchRetainedHook func(held int64)
+)
+
 // prefetch resolves, concurrently, the bindings this render needs that do not
 // themselves read another binding.
 //
@@ -38,6 +46,16 @@ const prefetchConcurrency = 8
 //
 // Each binding resolves in its own resolver, so nothing mutable is shared while
 // the goroutines run; results merge afterwards.
+//
+// Each value is charged against what is left of the render's byte budget as it
+// arrives, not once all have: a render reads up to maxSourcesPerApplication
+// bindings, and keeping every value until the last arrived would hold all of
+// them at once whatever the budget. A value that does not fit is dropped at
+// once, no binding starts after one did not fit, and prefetch then keeps
+// nothing: the lazy path resolves the bindings and charges them in evaluation
+// order, so which binding fails over the budget does not depend on which call
+// finished first. Prefetch holds at most the budget plus the values still in
+// flight.
 //
 // A binding that fails here is left out, and the ordinary lazy path resolves it
 // again and reports the failure with its proper context. Prefetching must never
@@ -52,14 +70,18 @@ func (r *sourceResolver) prefetch(properties interface{}) {
 	type result struct {
 		name     string
 		values   map[string]interface{}
+		size     int64
 		statuses map[string]SourceResolutionStatus
 	}
 
 	var (
-		wg   sync.WaitGroup
-		mu   sync.Mutex
-		out  = make([]result, 0, len(names))
-		gate = make(chan struct{}, prefetchConcurrency)
+		wg        sync.WaitGroup
+		mu        sync.Mutex
+		out       = make([]result, 0, len(names))
+		gate      = make(chan struct{}, prefetchConcurrency)
+		remaining = resolvedBytesBudget - r.memoBudget.bytes
+		reserved  int64
+		overflow  bool
 	)
 	for _, name := range names {
 		wg.Add(1)
@@ -68,20 +90,50 @@ func (r *sourceResolver) prefetch(properties interface{}) {
 			gate <- struct{}{}
 			defer func() { <-gate }()
 
+			mu.Lock()
+			stop := overflow
+			mu.Unlock()
+			if stop {
+				return
+			}
+
 			sub := newSourceResolver(r.goCtx, r.ctxValues, r.surface, r.inputs())
 			values, err := sub.resolve(binding)
 			if err != nil {
 				return
 			}
+			if prefetchResolvedHook != nil {
+				prefetchResolvedHook(binding)
+			}
+			size := sub.resolvedSizes[binding]
+			if size <= 0 {
+				size = estimateSize(values)
+			}
 			mu.Lock()
-			out = append(out, result{name: binding, values: values, statuses: sub.statuses})
-			mu.Unlock()
+			defer mu.Unlock()
+			if overflow || reserved+size > remaining {
+				overflow = true
+				return
+			}
+			reserved += size
+			out = append(out, result{name: binding, values: values, size: size, statuses: sub.statuses})
+			if prefetchRetainedHook != nil {
+				prefetchRetainedHook(reserved)
+			}
 		}(name)
 	}
 	wg.Wait()
 
+	if overflow {
+		return
+	}
 	for _, res := range out {
+		// Reserved above, so each fits; admitResolved records the charge.
+		if _, ok := r.admitResolved(res.name, res.values, res.size); !ok {
+			continue
+		}
 		r.resolved[res.name] = res.values
+		r.noteResolvedSize(res.name, res.size)
 		r.statuses = mergeStatuses(r.statuses, res.statuses)
 	}
 }

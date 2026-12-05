@@ -129,7 +129,7 @@ func readsIn(raw *runtime.RawExtension, trait int) ([]ComponentRead, error) {
 	if !rawMayHoldExpression(raw.Raw) {
 		return nil, nil
 	}
-	plan, err := celexpr.Vela.PlanJSON(raw.Raw)
+	plan, err := planJSON(raw.Raw)
 	var faults celengine.CheckErrors
 	switch {
 	case errors.As(err, &faults):

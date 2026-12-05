@@ -343,8 +343,13 @@ func (lp leafPlanResult) property(p string) string {
 // compiles. When one does not, each string leaf is planned on its own, so a
 // malformed expression costs only its own property: the rest are still
 // checked, and still prefetched. Properties keep their full paths either way.
+//
+// A blob, or a leaf, with no "$(" holds no expression and is not planned.
 func planEachLeaf(properties interface{}) []leafPlanResult {
-	plan, err := celexpr.Vela.Plan(properties)
+	if !mayHoldExpression(properties) {
+		return nil
+	}
+	plan, err := planTree(properties)
 	if err == nil {
 		return []leafPlanResult{{plan: plan}}
 	}
@@ -355,7 +360,10 @@ func planEachLeaf(properties interface{}) []leafPlanResult {
 	var out []leafPlanResult
 	//nolint:errcheck // the visitor never fails
 	_ = template.Walk(properties, "", func(at, raw string) error {
-		p, perr := celexpr.Vela.Plan(raw)
+		if !template.MayContainExpr(raw) {
+			return nil
+		}
+		p, perr := planTree(raw)
 		out = append(out, leafPlanResult{plan: p, err: perr, at: at})
 		return nil
 	})

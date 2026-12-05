@@ -112,6 +112,12 @@ helmChart:
   maxBytes: 33554432
 
 
+## @section KubeVela source cache parameters
+
+## @param sourceCache.maxBytes Maximum number of bytes of resolved SourceDefinition values the controller keeps in its in-memory cache, shared by all Applications and estimated from the decoded values. A value larger than an eighth of it is cached nowhere and is fetched again on every render; one over 256KiB as JSON (the persistent cache's per-entry limit) is held in memory only, for up to 30s. It also bounds the source values one render may hold; a render reading more fails. Sizes are estimates that err high (a structured value counts about 4 to 7 times its JSON size). A positive whole number of bytes (67108864, not 64Mi); 0 uses the built-in default (64MiB).
+sourceCache:
+  maxBytes: 67108864
+
 ## @section KubeVela controller parameters
 
 ## @param replicaCount KubeVela controller replica count

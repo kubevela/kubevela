@@ -973,7 +973,7 @@ func (h *ValidatingHandler) validateRequester(ctx context.Context, app, oldApp *
 // validateContent runs the soundness checks on what the Application says.
 func (h *ValidatingHandler) validateContent(ctx context.Context, app, oldApp *v1beta1.Application) (field.ErrorList, []string) {
 	errs, warnings := h.ValidateDefinitionRestrictions(ctx, app, oldApp)
-	errs = append(errs, h.ValidateSources(ctx, app)...)
+	errs = append(errs, h.validateSources(ctx, app, oldApp)...)
 	errs = append(errs, h.ValidatePolicyPatchTypes(ctx, app)...)
 	errs = append(errs, h.ValidateAbstractTypes(ctx, app)...)
 	errs = append(errs, h.ValidatePendingDefinitions(ctx, app)...)
