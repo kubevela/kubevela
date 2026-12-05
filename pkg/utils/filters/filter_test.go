@@ -149,11 +149,20 @@ func TestByAppliedWorkload(t *testing.T) {
 		})
 	}
 
-	t.Run("not a trait definition", func(t *testing.T) {
+	t.Run("appliesToWorkloads that does not convert is dropped", func(t *testing.T) {
 		obj := unstructured.Unstructured{Object: map[string]interface{}{
 			"spec": map[string]interface{}{"appliesToWorkloads": "deployments.apps"},
 		}}
 		assert.False(t, ByAppliedWorkload("deployments.apps")(obj))
+	})
+
+	t.Run("a trait with no spec is kept, as admission accepts it", func(t *testing.T) {
+		obj := unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": "core.oam.dev/v1beta1",
+			"kind":       "TraitDefinition",
+			"metadata":   map[string]interface{}{"name": "no-spec"},
+		}}
+		assert.True(t, ByAppliedWorkload("deployments.apps")(obj))
 	})
 }
 
