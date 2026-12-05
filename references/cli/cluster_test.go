@@ -23,7 +23,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/spf13/cobra"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
@@ -163,7 +165,127 @@ var _ = Describe("Test updateAppsWithTopologyPolicy", func() {
 		})
 	})
 
+	// An Application being deleted cannot change: the webhook refuses the update, which
+	// would otherwise fail the whole cluster join.
+	var _ = When("app with clusterLabelSelector is being deleted", func() {
+		It("app should be left alone", func() {
+			app := v1beta1.Application{}
+			Expect(yaml.Unmarshal([]byte(appWithTopologyClusterLabelSelectorYaml), &app)).Should(Succeed())
+			app.Name = "terminating-region-selector"
+			app.Finalizers = []string{"example.com/hold"}
+			Expect(k8sClient.Create(context.Background(), &app)).Should(Succeed())
+			Expect(k8sClient.Delete(context.Background(), &app)).Should(Succeed())
+			DeferCleanup(func() {
+				live := &v1beta1.Application{}
+				if err := k8sClient.Get(context.Background(), types.NamespacedName{Name: app.Name, Namespace: app.Namespace}, live); err == nil {
+					live.Finalizers = nil
+					Expect(k8sClient.Update(context.Background(), live)).Should(Succeed())
+				}
+			})
+
+			cmd := &cobra.Command{}
+			Expect(updateAppsWithTopologyPolicy(context.Background(), cmd, k8sClient)).Should(Succeed())
+
+			matched, err := hasPublishVersionAnnotation(app.Name, app.Namespace)
+			Expect(err).Should(BeNil())
+			Expect(matched).Should(BeFalse())
+		})
+	})
+
+	var _ = When("app with clusterLabelSelector starts deleting after it was listed", func() {
+		It("the refused update is skipped, not returned", func() {
+			app := v1beta1.Application{}
+			Expect(yaml.Unmarshal([]byte(appWithTopologyClusterLabelSelectorYaml), &app)).Should(Succeed())
+			app.Name = "deleted-after-list"
+			app.Finalizers = []string{"example.com/hold"}
+			Expect(k8sClient.Create(context.Background(), &app)).Should(Succeed())
+			DeferCleanup(func() {
+				live := &v1beta1.Application{}
+				if err := k8sClient.Get(context.Background(), types.NamespacedName{Name: app.Name, Namespace: app.Namespace}, live); err == nil {
+					live.Finalizers = nil
+					Expect(k8sClient.Update(context.Background(), live)).Should(Succeed())
+				}
+			})
+			cli := &deletingOnUpdate{Client: k8sClient, name: app.Name, refusal: func() error {
+				return apierrors.NewForbidden(v1beta1.SchemeGroupVersion.WithResource("applications").GroupResource(), app.Name, fmt.Errorf("is being deleted"))
+			}}
+			Expect(updateAppsWithTopologyPolicy(context.Background(), &cobra.Command{}, cli)).Should(Succeed())
+			Expect(cli.updates).Should(Equal(1))
+			Expect(isTerminating(app.Name, app.Namespace)).Should(BeTrue())
+		})
+	})
+
+	var _ = When("app with clusterLabelSelector starts deleting during the last conflict retry", func() {
+		It("the conflict is skipped, not returned", func() {
+			app := v1beta1.Application{}
+			Expect(yaml.Unmarshal([]byte(appWithTopologyClusterLabelSelectorYaml), &app)).Should(Succeed())
+			app.Name = "deleted-on-last-retry"
+			app.Finalizers = []string{"example.com/hold"}
+			Expect(k8sClient.Create(context.Background(), &app)).Should(Succeed())
+			DeferCleanup(releaseApplication, app.Name, app.Namespace)
+			cli := &deletingOnUpdate{Client: k8sClient, name: app.Name, deleteOn: 5, refusal: func() error {
+				return apierrors.NewConflict(v1beta1.SchemeGroupVersion.WithResource("applications").GroupResource(), app.Name, fmt.Errorf("modified"))
+			}}
+			Expect(updateAppsWithTopologyPolicy(context.Background(), &cobra.Command{}, cli)).Should(Succeed())
+			Expect(cli.updates).Should(Equal(5))
+			Expect(isTerminating(app.Name, app.Namespace)).Should(BeTrue())
+		})
+	})
+
+	var _ = When("app being deleted has a topology policy that cannot be read", func() {
+		It("app is skipped before its policies are read", func() {
+			app := v1beta1.Application{}
+			Expect(yaml.Unmarshal([]byte(appWithTopologyClusterLabelSelectorYaml), &app)).Should(Succeed())
+			app.Name = "terminating-bad-policy"
+			app.Finalizers = []string{"example.com/hold"}
+			app.Spec.Policies[0].Properties.Raw = []byte(`{"clusterLabelSelector":"not-a-map"}`)
+			Expect(k8sClient.Create(context.Background(), &app)).Should(Succeed())
+			Expect(k8sClient.Delete(context.Background(), &app)).Should(Succeed())
+			DeferCleanup(releaseApplication, app.Name, app.Namespace)
+
+			Expect(updateAppsWithTopologyPolicy(context.Background(), &cobra.Command{}, k8sClient)).Should(Succeed())
+		})
+	})
+
 })
+
+// deletingOnUpdate answers updates of the named Application with refusal, deleting it on update
+// number deleteOn (the first when zero), as admission refuses an update to one being deleted.
+type deletingOnUpdate struct {
+	client.Client
+	name     string
+	deleteOn int
+	refusal  func() error
+	updates  int
+}
+
+func (c *deletingOnUpdate) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if obj.GetName() != c.name {
+		return c.Client.Update(ctx, obj, opts...)
+	}
+	c.updates++
+	if c.updates == max(c.deleteOn, 1) {
+		if err := c.Client.Delete(ctx, obj.DeepCopyObject().(client.Object)); err != nil {
+			return err
+		}
+	}
+	return c.refusal()
+}
+
+func isTerminating(name, namespace string) bool {
+	app := &v1beta1.Application{}
+	Expect(k8sClient.Get(context.Background(), types.NamespacedName{Name: name, Namespace: namespace}, app)).Should(Succeed())
+	return app.DeletionTimestamp != nil
+}
+
+// releaseApplication removes a test Application's finalizers so its deletion can finish.
+func releaseApplication(name, namespace string) {
+	live := &v1beta1.Application{}
+	if err := k8sClient.Get(context.Background(), types.NamespacedName{Name: name, Namespace: namespace}, live); err == nil {
+		live.Finalizers = nil
+		Expect(k8sClient.Update(context.Background(), live)).Should(Succeed())
+	}
+}
 
 func createApplication(appYaml string) error {
 	app := v1beta1.Application{}
