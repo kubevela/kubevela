@@ -402,3 +402,27 @@ func targetCopy(t *testing.T, cli client.Client) *corev1.Secret {
 	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Namespace: "target", Name: "db-config"}, got))
 	return got
 }
+
+// Deleting a distribution keeping its copies deletes it with the orphan finalizer, so its
+// garbage collection releases them.
+func TestDeleteDistributionKeepingCopies(t *testing.T) {
+	r := require.New(t)
+	ctx := context.Background()
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+	app := distributeTo(t, cli, 1, "config-1", "target")
+
+	r.NoError(DeleteDistributionKeepingCopies(ctx, cli, app.Namespace, app.Name))
+	deleting := &v1beta1.Application{}
+	r.NoError(cli.Get(ctx, client.ObjectKeyFromObject(app), deleting))
+	r.NotNil(deleting.DeletionTimestamp)
+	r.Contains(deleting.Finalizers, oam.FinalizerOrphanResource)
+
+	keeper, err := appkeeper.New(ctx, cli, deleting)
+	r.NoError(err)
+	_, _, err = keeper.GarbageCollect(ctx)
+	r.NoError(err)
+	r.True(copyExists(t, cli, "target"))
+	r.Empty(targetCopy(t, cli).Labels[oam.LabelOwnerName])
+
+	r.ErrorIs(DeleteDistributionKeepingCopies(ctx, cli, "default", "missing"), ErrNotFoundDistribution)
+}
