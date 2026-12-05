@@ -18,6 +18,8 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -32,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlwebhook "sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	"github.com/oam-dev/kubevela/cmd/core/app/options"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
@@ -179,6 +182,36 @@ func restartForNewCA(stop context.CancelFunc) func() {
 			time.AfterFunc(delay, stop)
 		})
 	}
+}
+
+// webhookServerOptions builds the options of the webhook server. With
+// --webhook-client-ca-file it requires and verifies a client cert from every
+// caller, so only a kube-apiserver given such a cert in its AdmissionConfiguration
+// kubeconfig reaches the admission handlers; without it any caller that can reach
+// the port is served, as before.
+func webhookServerOptions(s *options.CoreOptions) (ctrlwebhook.Options, error) {
+	opts := ctrlwebhook.Options{Port: s.WebhookPort, CertDir: s.CertDir}
+	if s.WebhookClientCAFile == "" {
+		return opts, nil
+	}
+	// The API server sends conversion requests without the admission kubeconfig's
+	// client cert, so they would all be refused and the converted CRD unreadable.
+	if len(s.WebhookConversionCRDs) > 0 {
+		return opts, fmt.Errorf("--webhook-client-ca-file cannot be used with --webhook-conversion-crds: the API server calls conversion webhooks without a client cert")
+	}
+	caPEM, err := os.ReadFile(s.WebhookClientCAFile)
+	if err != nil {
+		return opts, fmt.Errorf("failed to read --webhook-client-ca-file: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return opts, fmt.Errorf("--webhook-client-ca-file %s holds no PEM certificate", s.WebhookClientCAFile)
+	}
+	opts.TLSOpts = []func(*tls.Config){func(c *tls.Config) {
+		c.ClientCAs = pool
+		c.ClientAuth = tls.RequireAndVerifyClientCert
+	}}
+	return opts, nil
 }
 
 // webhookTLSOptions checks the webhook TLS flags and converts them into the
