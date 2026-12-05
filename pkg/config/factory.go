@@ -1147,28 +1147,6 @@ func (k *kubeConfigFactory) CreateOrUpdateDistribution(ctx context.Context, ns, 
 		Properties: &runtime.RawExtension{Raw: applyOnce},
 	})
 
-	// Released, never deleted: removing a copy from a target is left to whoever manages it,
-	// so dropping a target or deleting the distribution leaves the copy in place without its
-	// owner labels. The copies stay in each version's own tracker: one recorded where the
-	// next version finds it (strategy never puts it in the root tracker) reads as deployed,
-	// and its deploy step would never write the Config's current value.
-	orphan := v1alpha1.GarbageCollectPropagation(v1alpha1.GarbageCollectPropagationOrphan)
-	keep, err := json.Marshal(v1alpha1.GarbageCollectPolicySpec{
-		Rules: []v1alpha1.GarbageCollectPolicyRule{{
-			Selector:    v1alpha1.ResourcePolicyRuleSelector{CompNames: []string{name}},
-			Strategy:    v1alpha1.GarbageCollectStrategyOnAppUpdate,
-			Propagation: &orphan,
-		}},
-	})
-	if err != nil {
-		return err
-	}
-	policies = append(policies, v1beta1.AppPolicy{
-		Type:       v1alpha1.GarbageCollectPolicyType,
-		Name:       "keep-copies",
-		Properties: &runtime.RawExtension{Raw: keep},
-	})
-
 	var objects []map[string]string
 	for _, s := range ads.Configs {
 		objects = append(objects, map[string]string{
@@ -1193,7 +1171,6 @@ func (k *kubeConfigFactory) CreateOrUpdateDistribution(ctx context.Context, ns, 
 	annotations := map[string]string{
 		types.AnnotationConfigDistributionSpec: string(reqByte),
 		oam.AnnotationPublishVersion:           util.GenerateVersion("config"),
-		types.AnnotationConfigDistributedBy:    ns + "/" + name,
 	}
 	// Written even when empty: the apply merges annotations, so leaving it out would keep
 	// whatever record the Config controller wrote for an earlier distribution.
@@ -1265,37 +1242,12 @@ func (k *kubeConfigFactory) ListDistributions(ctx context.Context, ns string) ([
 	return list, nil
 }
 
-// DeleteDistribution recalls a distribution: it deletes the copies it made in its targets (see
-// recallCopy), then the Application. If any target fails, the Application stays, so a retry can
-// finish. Deleting the Application any other way releases the copies instead, since removing one
-// is a manual action and this is it.
 func (k *kubeConfigFactory) DeleteDistribution(ctx context.Context, ns, name string) error {
-	app := &v1beta1.Application{}
-	if err := k.cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, app); err != nil {
-		if apierrors.IsNotFound(err) {
-			return ErrNotFoundDistribution
-		}
-		return err
-	}
-	if app.Labels[types.LabelConfigCatalog] == types.CatalogConfigDistribution {
-		var spec CreateDistributionSpec
-		if err := json.Unmarshal([]byte(app.Annotations[types.AnnotationConfigDistributionSpec]), &spec); err != nil {
-			return fmt.Errorf("cannot read the targets of distribution %s/%s to recall its copies: %w", ns, name, err)
-		}
-		var errs []error
-		for _, target := range spec.Targets {
-			for _, cfg := range spec.Configs {
-				if target == nil || cfg == nil {
-					continue
-				}
-				if err := recallCopy(ctx, k.cli, app, target, cfg.Name); err != nil {
-					errs = append(errs, err)
-				}
-			}
-		}
-		if err := errors.Join(errs...); err != nil {
-			return fmt.Errorf("kept distribution %s/%s: %w", ns, name, err)
-		}
+	app := &v1beta1.Application{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: ns,
+			Name:      name,
+		},
 	}
 	if err := k.cli.Delete(ctx, app); err != nil {
 		if apierrors.IsNotFound(err) {

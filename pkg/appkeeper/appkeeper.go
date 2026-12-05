@@ -79,7 +79,6 @@ func KeeperOptions(cli client.Client, app *v1beta1.Application) resourcekeeper.O
 			return garbageCollectLegacyResourceTrackers(ctx, cli, app)
 		},
 		Dependents: applicationDependents(app),
-		TakeOver:   takesOverReleasedCopy(app),
 	}
 	opts.Collect = (&appCollector{cli: cli, app: app, tracked: NewAppResourceTracker(app), requester: opts.Requester, observe: opts.ObserveStage}).collect
 	return opts

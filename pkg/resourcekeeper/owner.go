@@ -71,10 +71,6 @@ func (h *resourceKeeper) policyApplyOptions(manifest *unstructured.Unstructured)
 	}
 	if h.canTakeOver(manifest) {
 		opts = append(opts, apply.TakeOver())
-	} else if h.opts.TakeOver != nil {
-		opts = append(opts, apply.TakeOverIf(func(existing client.Object) bool {
-			return h.owner.ControlledBy(existing) == "" && h.opts.TakeOver(manifest, existing)
-		}))
 	}
 	if h.isReadOnly(manifest) {
 		opts = append(opts, apply.ReadOnly())
