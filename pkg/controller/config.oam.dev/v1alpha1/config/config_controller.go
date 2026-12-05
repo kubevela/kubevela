@@ -154,6 +154,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return r.markError(ctx, &cfg, err)
 	}
+	// before anything is applied: a render the template's owner is not trusted with creates nothing
+	if err := checkOutputs(tmpl, secret, outputs); err != nil {
+		return r.markError(ctx, &cfg, err)
+	}
 
 	nacosData, err := renderExpandedWriter(tmpl, rendered)
 	if err != nil {
