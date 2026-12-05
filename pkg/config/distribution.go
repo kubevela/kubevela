@@ -144,6 +144,7 @@ func EnsureApplyOnce(app *v1beta1.Application) error {
 		}
 		policies = append(policies, p)
 	}
-	app.Spec.Policies = append(policies, applyOncePolicy())
+	policies = append(policies, applyOncePolicy())
+	app.Spec.Policies = policies
 	return nil
 }
