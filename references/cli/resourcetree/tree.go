@@ -334,6 +334,15 @@ func (rt tableRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	return rt.rt.RoundTrip(req)
 }
 
+// rawDetails is the object as last applied, from its record, or live when it
+// carries none or opted out of one.
+func rawDetails(live []byte, annotations map[string]string) []byte {
+	if record := annotations[oam.AnnotationLastAppliedConfig]; record != "" && !oam.IsSkipLastAppliedConfig(record) {
+		return []byte(record)
+	}
+	return live
+}
+
 // RetrieveKubeCtlGetMessageGenerator get details like kubectl get
 func RetrieveKubeCtlGetMessageGenerator(cfg *rest.Config) (ResourceDetailRetriever, error) {
 	cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper {
@@ -365,11 +374,7 @@ func RetrieveKubeCtlGetMessageGenerator(cfg *rest.Config) (ResourceDetailRetriev
 
 		switch format {
 		case "raw":
-			raw := table.Rows[0].Object.Raw
-			if annotations := obj.GetAnnotations(); annotations != nil && annotations[oam.AnnotationLastAppliedConfig] != "" {
-				raw = []byte(annotations[oam.AnnotationLastAppliedConfig])
-			}
-			bs, err := yaml.JSONToYAML(raw)
+			bs, err := yaml.JSONToYAML(rawDetails(table.Rows[0].Object.Raw, obj.GetAnnotations()))
 			if err != nil {
 				return err
 			}
