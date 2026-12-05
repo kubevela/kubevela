@@ -164,11 +164,14 @@ template: {
 		storage?: {
 			// +usage=Mount Secret type storage
 			secret?: [...{
-				name:        string
-				mountPath:   string
-				subPath?:    string
+				name:      string
+				mountPath: string
+				// +ui:advanced
+				subPath?: string
+				// +ui:advanced
 				defaultMode: *420 | int
 				secretName:  string
+				// +ui:advanced
 				items?: [...{
 					key:  string
 					path: string

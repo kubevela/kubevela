@@ -76,6 +76,7 @@ template: {
 			path?: string
 		})
 		// +usage=whether to delete resource
+		// +ui:advanced
 		deleteResource: *true | bool
 		// +usage=the variable in the configuration
 		variable: {...}
@@ -92,8 +93,10 @@ template: {
 		// +usage=region is cloud provider's region. It will override the region in the region field of providerRef
 		region?: string
 		// +usage=the envs for job
+		// +ui:advanced
 		jobEnv?: {...}
 		// +usage=forceDelete will force delete Configuration no matter which state it is or whether it has provisioned some resources
+		// +ui:advanced
 		forceDelete: *false | bool
 	}
 }

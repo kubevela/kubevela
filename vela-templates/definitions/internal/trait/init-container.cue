@@ -57,6 +57,7 @@ template: {
 		image: string
 
 		// +usage=Specify image pull policy for your service
+		// +ui:advanced
 		imagePullPolicy: *"IfNotPresent" | "Always" | "Never"
 
 		// +usage=Specify the commands run in the init container
@@ -91,6 +92,7 @@ template: {
 		}]
 
 		// +usage=Specify the mount name of shared volume
+		// +ui:advanced
 		mountName: *"workdir" | string
 
 		// +usage=Specify the mount path of app container
