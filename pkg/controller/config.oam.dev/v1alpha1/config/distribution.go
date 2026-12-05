@@ -36,9 +36,10 @@ import (
 
 // publishDistributions publishes again every distribution of cfg whose recorded version of it
 // is not version, the version of the Secret cfg has just written, so the copies take the
-// content that Secret holds. The new publishVersion and the recorded version go in one write,
-// and the comparison is against the record, not against an event, so a reconcile after a
-// restart publishes whatever an earlier one did not.
+// content that Secret holds. One without the metadata-only apply-once policy is published even
+// at the current version, so its next tracker holds no Secret data. The new publishVersion and
+// the recorded version go in one write, and the comparison is against the record, not against
+// an event, so a reconcile after a restart publishes whatever an earlier one did not.
 func (r *Reconciler) publishDistributions(ctx context.Context, cfg *configv1alpha1.Config, version string) error {
 	key := legacyconfig.DistributionKey(cfg.Namespace, cfg.Name)
 	apps := &v1beta1.ApplicationList{}
@@ -47,7 +48,7 @@ func (r *Reconciler) publishDistributions(ctx context.Context, cfg *configv1alph
 	}
 	for i := range apps.Items {
 		app := &apps.Items[i]
-		if app.DeletionTimestamp != nil || legacyconfig.DistributedVersions(app)[key] == version {
+		if app.DeletionTimestamp != nil || (legacyconfig.DistributedVersions(app)[key] == version && legacyconfig.AppliesOnce(app)) {
 			continue
 		}
 		configs, err := legacyconfig.DistributedConfigs(app)
@@ -66,8 +67,9 @@ func (r *Reconciler) publishDistributions(ctx context.Context, cfg *configv1alph
 }
 
 // publishDistribution sets a new publishVersion on a distribution and records version for key.
-// A distribution made without apply-once (an older CLI or VelaUX) gets it in the same write, so
-// the version it publishes records its copies as metadata only.
+// A distribution without the metadata-only apply-once policy (made by an older CLI or VelaUX, or
+// edited by hand) gets it in the same write, so the version it publishes records its copies as
+// metadata only.
 func (r *Reconciler) publishDistribution(ctx context.Context, appKey client.ObjectKey, key, version string) error {
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		app := &v1beta1.Application{}
@@ -75,7 +77,7 @@ func (r *Reconciler) publishDistribution(ctx context.Context, appKey client.Obje
 			return client.IgnoreNotFound(err)
 		}
 		versions := legacyconfig.DistributedVersions(app)
-		if versions[key] == version {
+		if versions[key] == version && legacyconfig.AppliesOnce(app) {
 			return nil
 		}
 		versions[key] = version

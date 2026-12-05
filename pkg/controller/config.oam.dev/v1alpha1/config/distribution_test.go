@@ -41,6 +41,7 @@ import (
 
 const distributedVersionsAnnotation = "config.oam.dev/distributed-versions"
 
+// distributionOf is a distribution of cfgName as this CLI makes it, recording versions.
 func distributionOf(cfgName string, versions map[string]string) *v1beta1.Application {
 	spec, err := json.Marshal(map[string]interface{}{
 		"configs": []map[string]string{{"name": cfgName, "namespace": "default"}},
@@ -62,7 +63,9 @@ func distributionOf(cfgName string, versions map[string]string) *v1beta1.Applica
 			Labels:      map[string]string{apitypes.LabelConfigCatalog: apitypes.CatalogConfigDistribution},
 			Annotations: annotations,
 		},
-		Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{{
+		Spec: v1beta1.ApplicationSpec{Policies: []v1beta1.AppPolicy{{
+			Name: "apply-once", Type: v1alpha1.ApplyOncePolicyType, Properties: rawExtension(map[string]bool{"enable": true}),
+		}}, Components: []common.ApplicationComponent{{
 			Name: "distribute-" + cfgName, Type: v1alpha1.RefObjectsComponentType,
 			Properties: rawExtension(map[string]interface{}{"objects": []map[string]string{{"name": cfgName, "namespace": "default", "resource": "secret"}}}),
 		}}},
@@ -248,6 +251,7 @@ var _ = Describe("Config distribution", func() {
 	It("adds apply-once to a distribution made without it, in the same publish", func() {
 		cfg := availableConfig(ctx, "dist-old-shape")
 		app := distributionOf(cfg.Name, nil)
+		app.Spec.Policies = nil // as an older CLI or VelaUX made it
 		Expect(k8sClient.Create(ctx, app)).Should(Succeed())
 
 		patch := client.MergeFrom(cfg.DeepCopy())
@@ -273,7 +277,6 @@ var _ = Describe("Config distribution", func() {
 	It("leaves the policies of a distribution that already applies once", func() {
 		cfg := availableConfig(ctx, "dist-new-shape")
 		app := distributionOf(cfg.Name, nil)
-		app.Spec.Policies = []v1beta1.AppPolicy{{Name: "apply-once", Type: v1alpha1.ApplyOncePolicyType, Properties: rawExtension(map[string]bool{"enable": true})}}
 		Expect(k8sClient.Create(ctx, app)).Should(Succeed())
 
 		patch := client.MergeFrom(cfg.DeepCopy())
@@ -291,6 +294,7 @@ var _ = Describe("Config distribution", func() {
 	It("adds apply-once to a distribution at the Config's current version, and publishes it", func() {
 		cfg := availableConfig(ctx, "dist-current-old-shape")
 		app := distributionOf(cfg.Name, map[string]string{"default/" + cfg.Name: secretVersionOf(ctx, cfg.Name)()})
+		app.Spec.Policies = nil // as an older CLI or VelaUX made it
 		Expect(k8sClient.Create(ctx, app)).Should(Succeed())
 
 		patch := client.MergeFrom(cfg.DeepCopy())
@@ -306,7 +310,6 @@ var _ = Describe("Config distribution", func() {
 	It("writes nothing to a distribution at the Config's current version that already applies once", func() {
 		cfg := availableConfig(ctx, "dist-current-new-shape")
 		app := distributionOf(cfg.Name, map[string]string{"default/" + cfg.Name: secretVersionOf(ctx, cfg.Name)()})
-		app.Spec.Policies = []v1beta1.AppPolicy{{Name: "apply-once", Type: v1alpha1.ApplyOncePolicyType, Properties: rawExtension(map[string]bool{"enable": true})}}
 		Expect(k8sClient.Create(ctx, app)).Should(Succeed())
 		written := app.ResourceVersion
 
