@@ -124,8 +124,7 @@ func (l *LiveDiffOption) RenderlessDiff(ctx context.Context, base, comparor Live
 			af, err = l.Parser.GenerateAppFileFromApp(ctx, obj.Application)
 		case obj.ApplicationRevision != nil:
 			app = obj.ApplicationRevision.Spec.Application.DeepCopy()
-			ctx = context.WithValue(ctx, oamutil.AppDefinitionNamespace, app.Namespace)
-			af, err = l.Parser.GenerateAppFileFromRevision(obj.ApplicationRevision)
+			af, err = replayRevision(ctx, l.Parser, obj.ApplicationRevision)
 		default:
 			err = errors.Errorf("either application or application revision should be set for LiveDiffObject")
 		}
@@ -250,7 +249,7 @@ func (l *LiveDiffOption) Diff(ctx context.Context, app *v1beta1.Application, app
 	}
 
 	// old refers to the living app revision
-	oldManifest, err := generateManifestFromAppRevision(l.Parser, appRevision)
+	oldManifest, err := generateManifestFromAppRevision(ctx, l.Parser, appRevision)
 	if err != nil {
 		return nil, errors.WithMessagef(err, "cannot generate diff manifest for AppRevision %q", appRevision.Name)
 	}
@@ -490,9 +489,16 @@ func generateManifest(app *v1beta1.Application, comps []*types.ComponentManifest
 	return r, nil
 }
 
+// replayRevision parses an AppRevision, resolving definitions in the namespace the revision
+// belongs to: an older revision's embedded Application may carry no namespace of its own.
+func replayRevision(ctx context.Context, parser *appfile.Parser, appRevision *v1beta1.ApplicationRevision) (*appfile.Appfile, error) {
+	ctx = context.WithValue(ctx, oamutil.AppDefinitionNamespace, appRevision.Namespace)
+	return parser.GenerateAppFileFromRevision(ctx, appRevision)
+}
+
 // generateManifestFromAppRevision generates manifest from an AppRevision
-func generateManifestFromAppRevision(parser *appfile.Parser, appRevision *v1beta1.ApplicationRevision) (*manifest, error) {
-	af, err := parser.GenerateAppFileFromRevision(appRevision)
+func generateManifestFromAppRevision(ctx context.Context, parser *appfile.Parser, appRevision *v1beta1.ApplicationRevision) (*manifest, error) {
+	af, err := replayRevision(ctx, parser, appRevision)
 	if err != nil {
 		return nil, err
 	}

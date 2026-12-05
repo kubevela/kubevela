@@ -35,10 +35,12 @@ import (
 	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	ctrlHandler "sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
@@ -66,6 +68,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	var cfg configv1alpha1.Config
 	if err := r.Get(ctx, req.NamespacedName, &cfg); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	// Reached through a Secret watch as well, which the predicate on Configs does not see.
+	if sourceCacheConfig(&cfg) {
+		return ctrl.Result{}, nil
 	}
 	// every status write below describes this spec
 	cfg.Status.ObservedGeneration = cfg.Generation
@@ -158,7 +164,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.markError(ctx, &cfg, err)
 	}
 
-	legacyOutputs, err := r.applySecret(ctx, &cfg, secret)
+	written, legacyOutputs, err := r.applySecret(ctx, &cfg, secret)
 	if err != nil {
 		return r.markError(ctx, &cfg, err)
 	}
@@ -170,6 +176,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	cfg.Status.Phase = configv1alpha1.ConfigPhaseAvailable
 	cfg.Status.SecretRef = &corev1.LocalObjectReference{Name: secret.Name}
 	cfg.Status.SetConditions(condition.ReconcileSuccess())
+
+	// The Secret holds this spec's content now, so a distribution that copied an older one
+	// is published again. Like Nacos below, a failure leaves the phase Available and retries.
+	if err := r.publishDistributions(ctx, &cfg, legacyconfig.DistributionVersion(written)); err != nil {
+		if uerr := r.UpdateStatus(ctx, &cfg); uerr != nil {
+			return ctrl.Result{}, uerr
+		}
+		return ctrl.Result{}, err
+	}
 
 	// The Secret and the outputs are in place, so the phase is Available whatever Nacos
 	// says; a Nacos failure lives on the NacosSynced condition and is retried with the
@@ -433,7 +448,8 @@ func renderOutputs(val cue.Value, namespace string) ([]*unstructured.Unstructure
 // unrelated Secret via a name collision. The one exception is a legacy config Secret
 // a migration-created Config stands for (adoptableLegacySecret). For such a Config the
 // output objects that Secret recorded are returned, so applyOutputs may adopt them too.
-func (r *Reconciler) applySecret(ctx context.Context, cfg *configv1alpha1.Config, secret *corev1.Secret) ([]corev1.ObjectReference, error) {
+// It returns the Secret as written, or as found when it needed no write.
+func (r *Reconciler) applySecret(ctx context.Context, cfg *configv1alpha1.Config, secret *corev1.Secret) (*corev1.Secret, []corev1.ObjectReference, error) {
 	existing := &corev1.Secret{ObjectMeta: secret.ObjectMeta}
 	var legacyOutputs []corev1.ObjectReference
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, existing, func() error {
@@ -483,7 +499,7 @@ func (r *Reconciler) applySecret(ctx context.Context, cfg *configv1alpha1.Config
 		existing.OwnerReferences = secret.OwnerReferences
 		return nil
 	})
-	return legacyOutputs, err
+	return existing, legacyOutputs, err
 }
 
 // adoptableLegacySecret reports a legacy config Secret this Config may take: one the
@@ -674,6 +690,21 @@ func (r *Reconciler) findConfigsForLegacyTemplateConfigMap(ctx context.Context, 
 	return requests
 }
 
+// sourceCacheConfig reports a Config that declares a SourceDefinition's cache entry: the
+// SourceDefinition label together with spec.propertiesFrom naming the Secret of the
+// Config's own name, which is the shape the source cache store writes. The store writes
+// that Secret, its owner reference and its marks itself, so there is nothing here to
+// render. Its deletion takes the Secret through that owner reference, and the cache's own
+// GC collects both. An ordinary Config writes the Secret of its own name, so it never
+// reads its properties from it.
+func sourceCacheConfig(obj client.Object) bool {
+	cfg, ok := obj.(*configv1alpha1.Config)
+	if !ok || cfg.Labels[apitypes.LabelSourceDefinitionName] == "" {
+		return false
+	}
+	return cfg.Spec.PropertiesFrom != nil && cfg.Spec.PropertiesFrom.SecretRef.Name == cfg.Name
+}
+
 // SetupWithManager will setup with event recorder
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	r.record = event.NewAPIRecorder(mgr.GetEventRecorderFor("Config")).
@@ -688,7 +719,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		WithOptions(controller.Options{
 			MaxConcurrentReconciles: r.concurrentReconciles,
 		}).
-		For(&configv1alpha1.Config{}).
+		For(&configv1alpha1.Config{}, builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+			return !sourceCacheConfig(obj)
+		}))).
 		Owns(&corev1.Secret{}).
 		Watches(
 			&configv1alpha1.ConfigTemplate{},

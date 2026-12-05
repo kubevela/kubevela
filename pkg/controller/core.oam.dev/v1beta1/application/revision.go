@@ -279,7 +279,7 @@ func (h *AppHandler) gatherRevisionSpec(af *appfile.Appfile) (*v1beta1.Applicati
 	}
 
 	var err error
-	if appRev.Spec.ReferredObjects, err = component.ConvertUnstructuredsToReferredObjects(af.ReferredObjects); err != nil {
+	if appRev.Spec.ReferredObjects, err = component.ConvertUnstructuredsToReferredObjects(appfile.ReferredObjectsForRevision(h.app, af.ReferredObjects)); err != nil {
 		return nil, "", errors.Wrapf(err, "failed to marshal referred object")
 	}
 	appRev.Spec.Workflow = af.ExternalWorkflow
