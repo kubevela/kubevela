@@ -60,6 +60,7 @@ template: {
 
 // What deleting a Config removes. Deleting only the Config (kubectl delete config, GitOps pruning)
 // relies on garbage collection through its owner references, which envtest does not run.
+// vela config delete --not-recall is the one delete that keeps the distributed copies.
 var _ = Describe("Deleting a Config", Label("core-config"), func() {
 	ctx := context.Background()
 
@@ -145,13 +146,22 @@ var _ = Describe("Deleting a Config", Label("core-config"), func() {
 		Eventually(gone(client.ObjectKey{Namespace: target, Name: cfg.Name}, &corev1.Secret{}), 2*time.Minute, configE2EPollInterval).Should(BeTrue(), "the distributed copy")
 	})
 
-	// For a Config with a distribution, vela config delete refuses --not-recall: deleting only the
-	// Config is how its copies are kept.
-	It("deleted alone, removes its output Secret, its outputs and its distribution, and leaves the distributed copy released", func() {
+	It("deleted alone, removes its output Secret, its outputs, its distribution and the distributed copy", func() {
 		cfg := distributedConfig()
 
-		By("deleting only the Config")
+		By("deleting only the Config, as kubectl delete and GitOps pruning do")
 		Expect(k8sClient.Delete(ctx, cfg, client.PropagationPolicy(metav1.DeletePropagationBackground))).Should(Succeed())
+
+		expectRemoved(cfg)
+		Eventually(gone(client.ObjectKey{Namespace: target, Name: cfg.Name}, &corev1.Secret{}), 2*time.Minute, configE2EPollInterval).Should(BeTrue(), "the distributed copy")
+	})
+
+	It("deleted with --not-recall, removes its output Secret, its outputs and its distribution, and keeps the distributed copy released", func() {
+		cfg := distributedConfig()
+
+		By("deleting it the way vela config delete --not-recall does: the distribution with the orphan finalizer, then the Config")
+		Expect(config.DeleteDistributionKeepingCopies(ctx, k8sClient, namespace, config.DefaultDistributionName(cfg.Name))).Should(Succeed())
+		Expect(config.NewConfigFactory(k8sClient).DeleteConfig(ctx, namespace, cfg.Name)).Should(Succeed())
 
 		expectRemoved(cfg)
 		copied := &corev1.Secret{}
