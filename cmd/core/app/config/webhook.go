@@ -47,6 +47,12 @@ type WebhookConfig struct {
 	// ConversionCRDs are CRDs whose conversion webhook vela-core points at its
 	// webhook Service.
 	ConversionCRDs []string
+	// ClientCAFile, if set, is a PEM bundle of CAs. The webhook server then
+	// requires every caller to present a client cert one of them signed, so
+	// only a kube-apiserver configured with an admission kubeconfig holding
+	// such a cert reaches the admission handlers, not any pod that can reach
+	// the webhook Service.
+	ClientCAFile string
 	// AdmissionEvalIsolation runs the ComponentDefinition, TraitDefinition and
 	// PolicyDefinition webhooks' evaluation of submitted CUE, and the
 	// Application webhook's evaluation of an Application whose render cost
@@ -97,6 +103,8 @@ func (c *WebhookConfig) AddFlags(fs *pflag.FlagSet) {
 		"The failurePolicy (Fail or Ignore) that vela-core sets on every webhook when its webhook server serves requests. Use with --webhook-tls-secret. If it is empty, vela-core does not change the failurePolicy.")
 	fs.StringSliceVar(&c.ConversionCRDs, "webhook-conversion-crds", c.ConversionCRDs,
 		"The CRDs whose conversion webhook vela-core points at its webhook Service. Use with --webhook-tls-secret.")
+	fs.StringVar(&c.ClientCAFile, "webhook-client-ca-file", c.ClientCAFile,
+		"A PEM file of CAs. If set, the webhook server requires every caller to present a client cert signed by one of them (mutual TLS), so only a kube-apiserver given such a cert in its AdmissionConfiguration kubeconfig can call the admission webhooks. Read at startup. Cannot be used with --webhook-conversion-crds: the API server calls conversion webhooks without a client cert. If it is empty (the default), any caller that can reach the webhook port is served.")
 	fs.BoolVar(&c.AdmissionEvalIsolation, "admission-eval-isolation", c.AdmissionEvalIsolation,
 		"Evaluate the CUE submitted to the ComponentDefinition, TraitDefinition and PolicyDefinition webhooks, and Applications whose render cost exceeds --admission-eval-application-threshold, in a child process first, under --admission-eval-memory and --admission-eval-timeout, and refuse a request that exceeds them. Turning it off lets one request exhaust vela-core's memory or CPU.")
 	fs.Var(&c.AdmissionEvalMemory, "admission-eval-memory",

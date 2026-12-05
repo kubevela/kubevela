@@ -35,6 +35,15 @@ func parseWebhookFlags(t *testing.T, args ...string) (*WebhookConfig, error) {
 	return c, fs.Parse(args)
 }
 
+func TestWebhookClientCAFileFlag(t *testing.T) {
+	c, err := parseWebhookFlags(t)
+	require.NoError(t, err)
+	require.Empty(t, c.ClientCAFile)
+	c, err = parseWebhookFlags(t, "--webhook-client-ca-file=/etc/k8s-webhook-client-ca/ca.crt")
+	require.NoError(t, err)
+	require.Equal(t, "/etc/k8s-webhook-client-ca/ca.crt", c.ClientCAFile)
+}
+
 func restoreSubproc(t *testing.T) {
 	t.Helper()
 	prevEnabled := subproc.Enabled()

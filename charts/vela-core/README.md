@@ -212,6 +212,83 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 | `core.metrics.serviceMonitor.additionalLabels` | Additional labels for service monitor                                                                                                                              | `{}`                 |
 
 
+## Admission webhook access
+
+By default any client that can reach the webhook Service (any pod in the cluster) can POST
+AdmissionReviews to vela-core directly, bypassing the API server's authentication and RBAC, and
+drive the admission evaluation. Both controls below are off by default; turn on one or both to keep
+callers to the kube-apiserver.
+
+| Name                                          | Description                                                                                                                                                       | Value    |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| `admissionWebhooks.clientAuth.enabled`        | Require every webhook caller to present a client cert signed by the CA in `caSecretName` (mutual TLS); vela-core gets `--webhook-client-ca-file`. Not with `admissionWebhooks.appConversion.enabled`. | `false`  |
+| `admissionWebhooks.clientAuth.caSecretName`   | Secret in the release namespace holding the PEM CA that signs the kube-apiserver's admission client cert. Required with `clientAuth.enabled`.                       | `""`     |
+| `admissionWebhooks.clientAuth.caSecretKey`    | Key of that Secret holding the CA.                                                                                                                                 | `ca.crt` |
+| `admissionWebhooks.networkPolicy.enabled`     | Render a NetworkPolicy that admits only the peers in `from` to the webhook port of vela-core's pods; every other TCP port stays open. Needs `admissionWebhooks.enabled`, Kubernetes 1.25 or later and a CNI that enforces NetworkPolicy. | `false`  |
+| `admissionWebhooks.networkPolicy.from`        | NetworkPolicyPeer list (`ipBlock`, `namespaceSelector`, `podSelector`) allowed to reach the webhook port. Must not be empty when enabled.                           | `[]`     |
+
+**Mutual TLS (`clientAuth`).** The kube-apiserver presents a client cert to admission webhooks only
+when its AdmissionConfiguration tells it to, so this needs control of the API server flags
+(self-managed control planes, kubeadm, kind). Issue a client cert from a CA you keep, store the CA in
+the Secret named by `caSecretName` (create it before installing or enabling `clientAuth`; the pod
+cannot start without it), and start the API server with
+`--admission-control-config-file` pointing at:
+
+```yaml
+apiVersion: apiserver.config.k8s.io/v1
+kind: AdmissionConfiguration
+plugins:
+  - name: ValidatingAdmissionWebhook
+    configuration:
+      apiVersion: apiserver.config.k8s.io/v1
+      kind: WebhookAdmissionConfiguration
+      kubeConfigFile: /etc/kubernetes/admission/webhook-kubeconfig.yaml
+  - name: MutatingAdmissionWebhook
+    configuration:
+      apiVersion: apiserver.config.k8s.io/v1
+      kind: WebhookAdmissionConfiguration
+      kubeConfigFile: /etc/kubernetes/admission/webhook-kubeconfig.yaml
+```
+
+where the kubeconfig has a user entry named after the webhook Service host
+(`vela-core-webhook.vela-system.svc` for a release in `vela-system`; the Service listens on 443,
+so the name carries no port):
+
+```yaml
+apiVersion: v1
+kind: Config
+users:
+  - name: vela-core-webhook.vela-system.svc
+    user:
+      client-certificate: /etc/kubernetes/admission/vela-webhook-client.crt
+      client-key: /etc/kubernetes/admission/vela-webhook-client.key
+```
+
+vela-core reads the CA at startup, so restart it after rotating the CA. The API server calls CRD
+conversion webhooks without this client cert, so `clientAuth` cannot be combined with
+`admissionWebhooks.appConversion.enabled`; the chart and vela-core both refuse the combination.
+
+**NetworkPolicy (`networkPolicy`).** Works where the API server flags are out of reach. The API
+server is usually not a pod, so express it as an `ipBlock`: on most managed clusters the control
+plane reaches the nodes from a fixed private range (for example the GKE control-plane CIDR, or the
+VPC/subnet range on EKS and AKS), and on self-managed clusters the API server endpoints are listed
+by `kubectl get endpoints kubernetes -n default`. With a webhook `failurePolicy` of `Fail`, a `from`
+that leaves the API server out blocks every write the webhooks cover, so verify it on a test
+cluster first. The rule that keeps vela-core's other ports open uses port ranges (`endPort`), which
+need Kubernetes 1.25 or later and a CNI that supports `endPort`; where it is ignored, only the
+first port of each range stays open, which can cut off metrics and health probes. The chart refuses
+to render it below Kubernetes 1.25 (pass `--kube-version` to `helm template`). It is only rendered
+with `admissionWebhooks.enabled`.
+
+```yaml
+admissionWebhooks:
+  networkPolicy:
+    enabled: true
+    from:
+      - ipBlock:
+          cidr: 172.16.0.0/28
+```
+
 ## Uninstallation
 
 ### Vela CLI 
