@@ -109,35 +109,52 @@ func TestByName(t *testing.T) {
 }
 
 func TestByAppliedWorkload(t *testing.T) {
-	// Test with empty workload
-	f := ByAppliedWorkload("")
-	assert.Equal(t, true, f(unstructured.Unstructured{}))
+	trait := func(appliesTo ...string) unstructured.Unstructured {
+		td := v1beta1.TraitDefinition{}
+		td.Spec.AppliesToWorkloads = appliesTo
+		u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&td)
+		assert.NoError(t, err)
+		return unstructured.Unstructured{Object: u}
+	}
+	traits := []struct {
+		name string
+		obj  unstructured.Unstructured
+	}{
+		{"no-list", trait()},
+		{"any", trait("*")},
+		{"apps-group", trait("*.apps")},
+		{"deploy", trait("deployments.apps")},
+		{"deploy-v1", trait("deployments.apps/v1")},
+		{"sts", trait("statefulsets.apps")},
+	}
 
-	f = ByAppliedWorkload("workload")
+	// The lists are what admission accepts for a component of that workload.
+	cases := map[string][]string{
+		"":                         {"no-list", "any", "apps-group", "deploy", "deploy-v1", "sts"},
+		"deployments.apps":         {"no-list", "any", "apps-group", "deploy", "deploy-v1"},
+		"statefulsets.apps":        {"no-list", "any", "apps-group", "sts"},
+		"cronjobs.batch":           {"no-list", "any"},
+		"autodetects.core.oam.dev": {"no-list", "any", "apps-group", "deploy", "deploy-v1", "sts"},
+	}
+	for workload, want := range cases {
+		t.Run(workload, func(t *testing.T) {
+			f := ByAppliedWorkload(workload)
+			var kept []string
+			for _, tr := range traits {
+				if f(tr.obj) {
+					kept = append(kept, tr.name)
+				}
+			}
+			assert.Equal(t, want, kept)
+		})
+	}
 
-	// Test with AppliesToWorkloads=*
-	trait := v1beta1.TraitDefinition{}
-	trait.Spec.AppliesToWorkloads = []string{"*"}
-	u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&trait)
-	assert.NoError(t, err)
-	assert.Equal(t, true, f(unstructured.Unstructured{Object: u}))
-
-	// Test with AppliesToWorkloads=workload
-	trait = v1beta1.TraitDefinition{}
-	trait.Spec.AppliesToWorkloads = []string{"workload"}
-	u, err = runtime.DefaultUnstructuredConverter.ToUnstructured(&trait)
-	assert.NoError(t, err)
-	assert.Equal(t, true, f(unstructured.Unstructured{Object: u}))
-
-	// Test with AppliesToWorkloads=wrong
-	trait = v1beta1.TraitDefinition{}
-	trait.Spec.AppliesToWorkloads = []string{"wrong"}
-	u, err = runtime.DefaultUnstructuredConverter.ToUnstructured(&trait)
-	assert.NoError(t, err)
-	assert.Equal(t, false, f(unstructured.Unstructured{Object: u}))
-
-	// Test not a definition
-	assert.Equal(t, false, f(unstructured.Unstructured{}))
+	t.Run("not a trait definition", func(t *testing.T) {
+		obj := unstructured.Unstructured{Object: map[string]interface{}{
+			"spec": map[string]interface{}{"appliesToWorkloads": "deployments.apps"},
+		}}
+		assert.False(t, ByAppliedWorkload("deployments.apps")(obj))
+	})
 }
 
 func TestByUsableFrom(t *testing.T) {
