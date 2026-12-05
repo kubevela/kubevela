@@ -19,10 +19,12 @@ package application
 import (
 	"context"
 
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kubevela/pkg/controller/sharding"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	velacache "github.com/oam-dev/kubevela/pkg/cache"
 )
@@ -43,40 +45,88 @@ func (h *ValidatingHandler) quotaReader() (client.Reader, bool) {
 	return h.Client, velacache.DefinitionUsageIndexed
 }
 
-// countUsage counts one definition's uses across the namespace, skipping the
+// countUsageWith counts one definition's uses across the namespace, skipping the
 // Application named excluding.
 //
 // Excluding the incoming Application is what lets it be edited at the limit: its
 // stored uses would otherwise be counted alongside the ones replacing them. Names
 // are unique within a namespace, so a name is enough to find it.
-func countUsage(ctx context.Context, c client.Reader, indexed bool, namespace, kind, name, excluding string) (int, error) {
-	apps := &v1beta1.ApplicationList{}
+//
+// An Application can also use the definition through a Policy object a deploy step loads,
+// which neither its spec nor the index shows. throughPolicies says a Policy in the namespace
+// sets the definition (setByPolicies): then every Application is listed and those uses are
+// added; otherwise the count costs what it did.
+//
+// The Applications are listed from apps and the Policy and Workflow objects they load are read
+// from refs. Under sharding apps is a live reader, while refs can stay the cache: neither kind
+// of object is sharded.
+func countUsageWith(ctx context.Context, apps, refs client.Reader, indexed, throughPolicies bool, namespace, kind, name, excluding string) (int, error) {
+	list := &v1beta1.ApplicationList{}
 
 	// Read-only, so the cache need not deep copy what it returns.
 	opts := []client.ListOption{client.InNamespace(namespace), client.UnsafeDisableDeepCopy}
-	if indexed {
+	if indexed && !throughPolicies {
 		// Narrows the list to Applications using this definition.
 		opts = append(opts, client.MatchingFields{velacache.DefinitionUsageIndex: velacache.UsageKey(kind, name)})
 	}
-	if err := c.List(ctx, apps, opts...); err != nil {
+	if err := apps.List(ctx, list, opts...); err != nil {
 		return 0, err
 	}
 
 	total := 0
-	for i := range apps.Items {
-		app := &apps.Items[i]
+	for i := range list.Items {
+		app := &list.Items[i]
 		if app.Name == excluding {
 			continue
 		}
 		total += usageInApp(app, kind, name)
+		if throughPolicies {
+			r := indirectReach(ctx, refs, app)
+			if len(r.unreadable) > 0 {
+				return 0, r.unreadable[0].err
+			}
+			total += externalUsage(r.external, kind, name)
+		}
 	}
 	return total, nil
 }
 
+// setByPolicies lists the namespace's Policy objects and notes, by velacache.UsageKey, each
+// definition they set as an override or env-binding component type or trait.
+func setByPolicies(ctx context.Context, c client.Reader, namespace string) (map[string]bool, error) {
+	policies := &v1alpha1.PolicyList{}
+	if err := c.List(ctx, policies, client.InNamespace(namespace), client.UnsafeDisableDeepCopy); err != nil {
+		return nil, err
+	}
+	set := map[string]bool{}
+	for i := range policies.Items {
+		var r reach
+		r.addPolicy(policies.Items[i].Type, policies.Items[i].Properties, field.NewPath("properties"))
+		for _, use := range r.uses {
+			if use.usage != "" {
+				set[velacache.UsageKey(use.usage, velacache.BaseTypeName(use.defType))] = true
+			}
+		}
+	}
+	return set, nil
+}
+
+// externalUsage counts a definition's occurrences among uses, one per use, as usageInApp
+// counts a type an inline override sets.
+func externalUsage(uses []indirectUse, kind, name string) int {
+	n := 0
+	for _, use := range uses {
+		if use.usage == kind && velacache.BaseTypeName(use.defType) == name {
+			n++
+		}
+	}
+	return n
+}
+
 // usageInApp counts a definition's occurrences in one Application, so two
 // components of the same type, or one trait on two components, count twice. A type
-// an override policy sets is one more occurrence: which environments it applies to
-// is not known here, so the inline type it may replace still counts too.
+// an override or env-binding policy sets is one more occurrence: which environments
+// it applies to is not known here, so the inline type it may replace still counts too.
 func usageInApp(app *v1beta1.Application, kind, name string) int {
 	n := 0
 	count := func(types ...string) {
