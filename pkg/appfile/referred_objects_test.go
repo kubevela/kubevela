@@ -143,3 +143,31 @@ func TestDistributionRevisionReadsUnderCallersContext(t *testing.T) {
 	err := NewApplicationParser(cli).parseReferredObjectsFromRevision(ctx, af)
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+// A distribution's revision records a referred Secret by kind, name and namespace only, and
+// any other referred object in full; another Application's records everything as it is.
+func TestReferredObjectsForRevision(t *testing.T) {
+	r := require.New(t)
+	configMap := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]interface{}{"name": "settings", "namespace": "default"},
+		"data":     map[string]interface{}{"key": "value"},
+	}}
+	objs := []*unstructured.Unstructured{referredSecret(t, "s3cr3t"), configMap}
+	distribution := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{
+		Labels: map[string]string{types.LabelConfigCatalog: types.CatalogConfigDistribution},
+	}}
+
+	recorded := ReferredObjectsForRevision(distribution, objs)
+	r.Len(recorded, 2)
+	r.Equal(objs[0].GroupVersionKind(), recorded[0].GroupVersionKind())
+	r.Equal(objs[0].GetNamespace(), recorded[0].GetNamespace())
+	r.Equal(objs[0].GetName(), recorded[0].GetName())
+	r.NotContains(recorded[0].Object, "data")
+	r.Same(configMap, recorded[1])
+
+	ordinary := &v1beta1.Application{}
+	r.Equal(objs, ReferredObjectsForRevision(ordinary, objs))
+	r.False(ReadsReferredObjectsLive(nil))
+	r.Equal(objs, ReferredObjectsForRevision(nil, objs))
+}

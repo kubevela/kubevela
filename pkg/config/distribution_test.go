@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -31,6 +32,7 @@ import (
 	types2 "k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
@@ -485,4 +487,99 @@ func TestEnsureApplyOnce(t *testing.T) {
 func TestEnsureApplyOnceRefusesANameClash(t *testing.T) {
 	app := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Policies: []v1beta1.AppPolicy{{Name: "apply-once", Type: v1alpha1.TopologyPolicyType}}}}
 	require.Error(t, EnsureApplyOnce(app))
+}
+
+// A distribution's record reads as the versions it holds, and anything that is not a JSON
+// object of strings reads as empty.
+func TestDistributedVersions(t *testing.T) {
+	withRecord := func(raw string) *v1beta1.Application {
+		return &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{types.AnnotationConfigDistributedVersions: raw}}}
+	}
+	r := require.New(t)
+	r.Equal(map[string]string{"default/db": "7"}, DistributedVersions(withRecord(`{"default/db":"7"}`)))
+	r.Empty(DistributedVersions(&v1beta1.Application{}))
+	r.Empty(DistributedVersions(withRecord(`{"default/db":`)))
+	r.Empty(DistributedVersions(withRecord(`["default/db"]`)))
+}
+
+// The Configs a distribution copies are keyed namespace/name, a Config listed without a
+// namespace being in the distribution's own; a spec that does not parse is an error.
+func TestDistributedConfigs(t *testing.T) {
+	r := require.New(t)
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "distribute-db", Annotations: map[string]string{
+		types.AnnotationConfigDistributionSpec: `{"configs":[{"name":"db"},null,{"name":"shared","namespace":"vela-system"}]}`,
+	}}}
+	keys, err := DistributedConfigs(app)
+	r.NoError(err)
+	r.Equal([]string{"team/db", "vela-system/shared"}, keys)
+
+	app.Annotations[types.AnnotationConfigDistributionSpec] = `{"configs":`
+	_, err = DistributedConfigs(app)
+	r.ErrorContains(err, "team/distribute-db")
+}
+
+// A distribution records the version of each Config's Secret it can read now, in the
+// distribution's namespace for a Config listed without one, and none for a Secret that is gone.
+func TestDistributionVersionsReadsEachSecret(t *testing.T) {
+	r := require.New(t)
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "team", ResourceVersion: "42"}}
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(secret).Build()
+	stored := &corev1.Secret{}
+	r.NoError(cli.Get(context.Background(), client.ObjectKeyFromObject(secret), stored))
+
+	versions := distributionVersions(context.Background(), cli, "team", &CreateDistributionSpec{
+		Configs: []*NamespacedName{{Name: "db"}, nil, {Name: "gone", Namespace: "team"}},
+	})
+	r.Equal(map[string]string{"team/db": DistributionVersion(stored)}, versions)
+}
+
+// Deleting a distribution keeping its copies reports what the API server refuses, and a
+// distribution gone by the time it is deleted as not found.
+func TestDeleteDistributionKeepingCopiesErrors(t *testing.T) {
+	denied := errors.New("denied")
+	gone := apierrors.NewNotFound(v1beta1.SchemeGroupVersion.WithResource("applications").GroupResource(), "distribute-db-config")
+	for name, tc := range map[string]struct {
+		funcs interceptor.Funcs
+		want  error
+	}{
+		"read refused": {funcs: interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			return denied
+		}}, want: denied},
+		"finalizer refused": {funcs: interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			return denied
+		}}, want: denied},
+		"delete refused": {funcs: interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			return denied
+		}}, want: denied},
+		"gone before the delete": {funcs: interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			return gone
+		}}, want: ErrNotFoundDistribution},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := require.New(t)
+			base := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+			app := distributeConfig(t, base)
+			cli := interceptor.NewClient(base, tc.funcs)
+			r.ErrorIs(DeleteDistributionKeepingCopies(context.Background(), cli, app.Namespace, app.Name), tc.want)
+		})
+	}
+}
+
+// A distribution that already has the orphan finalizer is deleted without being patched.
+func TestDeleteDistributionKeepingCopiesWithTheFinalizerAlready(t *testing.T) {
+	r := require.New(t)
+	ctx := context.Background()
+	base := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+	app := distributeConfig(t, base)
+	stored := &v1beta1.Application{}
+	r.NoError(base.Get(ctx, client.ObjectKeyFromObject(app), stored))
+	stored.Finalizers = append(stored.Finalizers, oam.FinalizerOrphanResource)
+	r.NoError(base.Update(ctx, stored))
+	cli := interceptor.NewClient(base, interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+		return errors.New("patched")
+	}})
+
+	r.NoError(DeleteDistributionKeepingCopies(ctx, cli, app.Namespace, app.Name))
+	r.NoError(base.Get(ctx, client.ObjectKeyFromObject(app), stored))
+	r.NotNil(stored.DeletionTimestamp)
 }
