@@ -112,16 +112,7 @@ func (h *AppHandler) GenerateApplicationSteps(ctx monitorContext.Context,
 		Compiler:       providers.DefaultCompiler.Get(),
 		ProcessCtx:     pCtx,
 		TemplateLoader: template.NewWorkflowStepTemplateRevisionLoader(appRev, h.Client.RESTMapper()),
-		StepConvertor: map[string]func(step workflowv1alpha1.WorkflowStep) (workflowv1alpha1.WorkflowStep, error){
-			wfTypes.WorkflowStepTypeApplyComponent: func(lstep workflowv1alpha1.WorkflowStep) (workflowv1alpha1.WorkflowStep, error) {
-				copierStep := lstep.DeepCopy()
-				if err := convertStepProperties(copierStep, app); err != nil {
-					return lstep, errors.WithMessage(err, "convert [apply-component]")
-				}
-				copierStep.Type = wfTypes.WorkflowStepTypeBuiltinApplyComponent
-				return *copierStep, nil
-			},
-		},
+		StepConvertor:  workflowStepConvertors(app),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -234,6 +225,25 @@ func generateWorkflowInstance(af *appfile.Appfile, app *v1beta1.Application) *wf
 	return instance
 }
 
+// workflowStepConvertors builds an apply-component step's value from the Application's component
+// it names. A step written as builtin-apply-component, the type apply-component becomes once
+// converted, is built the same way, so the component a step applies is always one the
+// Application declares, never one written into the step.
+func workflowStepConvertors(app *v1beta1.Application) map[string]func(step workflowv1alpha1.WorkflowStep) (workflowv1alpha1.WorkflowStep, error) {
+	convert := func(lstep workflowv1alpha1.WorkflowStep) (workflowv1alpha1.WorkflowStep, error) {
+		copierStep := lstep.DeepCopy()
+		if err := convertStepProperties(copierStep, app); err != nil {
+			return lstep, errors.WithMessagef(err, "convert [%s]", lstep.Type)
+		}
+		copierStep.Type = wfTypes.WorkflowStepTypeBuiltinApplyComponent
+		return *copierStep, nil
+	}
+	return map[string]func(step workflowv1alpha1.WorkflowStep) (workflowv1alpha1.WorkflowStep, error){
+		wfTypes.WorkflowStepTypeApplyComponent:        convert,
+		wfTypes.WorkflowStepTypeBuiltinApplyComponent: convert,
+	}
+}
+
 func convertStepProperties(step *workflowv1alpha1.WorkflowStep, app *v1beta1.Application) error {
 	o := struct {
 		Component string `json:"component"`
@@ -244,8 +254,11 @@ func convertStepProperties(step *workflowv1alpha1.WorkflowStep, app *v1beta1.App
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(js, &o); err != nil {
-		return err
+	// A step with no properties names no component.
+	if len(js) > 0 {
+		if err := json.Unmarshal(js, &o); err != nil {
+			return err
+		}
 	}
 
 	var componentNames []string
