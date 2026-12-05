@@ -71,6 +71,14 @@ func NewAddonRegistryCommand(c common.Args, ioStreams cmdutil.IOStreams) *cobra.
 
 // NewAddAddonRegistryCommand return an addon registry create command
 func NewAddAddonRegistryCommand(c common.Args, ioStreams cmdutil.IOStreams) *cobra.Command {
+	return newAddAddonRegistryCommand(c, ioStreams, func(registry pkgaddon.VersionedRegistry) error {
+		_, err := registry.ListAddon()
+		return err
+	})
+}
+
+func newAddAddonRegistryCommand(c common.Args, ioStreams cmdutil.IOStreams, listAddons func(pkgaddon.VersionedRegistry) error) *cobra.Command {
+	var allowUnverified bool
 	cmd := &cobra.Command{
 		Use:   "add",
 		Short: "Add an addon registry.",
@@ -90,27 +98,43 @@ add a private ECR registry: aws ecr get-login-password --region <region> | vela 
 			if err != nil {
 				return err
 			}
+			var unverified bool
 			if registry.Helm != nil {
 				versionedRegistry, err := pkgaddon.NewVersionedRegistry(registry.Name, registry.Helm)
 				if err != nil {
 					return fmt.Errorf("fail to add registry %s: %w", registry.Name, err)
 				}
 				// A freshly created OCI registry has no catalog to enumerate yet,
-				// which is a valid empty source rather than a broken one. Every
-				// other failure, auth and connectivity included, still rejects the
-				// registry.
-				if _, err = versionedRegistry.ListAddon(); err != nil && !errors.Is(err, pkgaddon.ErrOCICatalogAbsent) {
-					return fmt.Errorf("fail to add registry %s: %w", registry.Name, err)
+				// which is a valid empty source rather than a broken one.
+				if err := listAddons(versionedRegistry); err != nil && !errors.Is(err, pkgaddon.ErrOCICatalogAbsent) {
+					username, secret := registry.Helm.Credential()
+					if !errors.Is(err, pkgaddon.ErrGHCRCatalogUnverified) || username != "" || secret != "" {
+						return fmt.Errorf("fail to add registry %s: %w", registry.Name, err)
+					}
+					if !allowUnverified {
+						return fmt.Errorf("fail to add registry %s: %w. Use --allow-unverified to save this GHCR registry without catalog verification when no credentials are configured", registry.Name, err)
+					}
+					unverified = true
 				}
 			}
 			if err := validateReadableEndpoint(*registry); err != nil {
 				return fmt.Errorf("fail to add registry %s: %w", registry.Name, err)
 			}
-			return addAddonRegistry(context.Background(), c, *registry)
+			if err := addAddonRegistry(context.Background(), c, *registry); err != nil {
+				return err
+			}
+			if unverified {
+				cmd.PrintErrf("Saved registry %q, but GHCR catalog access could not be verified. Listing addons from this registry still requires catalog access.\n", registry.Name)
+			}
+			return nil
 		},
 	}
 	useIOStreamsInput(cmd, ioStreams)
+	if ioStreams.ErrOut != nil {
+		cmd.SetErr(ioStreams.ErrOut)
+	}
 	parseArgsFromFlag(cmd)
+	cmd.Flags().BoolVar(&allowUnverified, "allow-unverified", false, "save a GHCR registry without configured credentials even if addon catalog access cannot be verified")
 	return cmd
 }
 
