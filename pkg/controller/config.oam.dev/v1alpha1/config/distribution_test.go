@@ -241,4 +241,47 @@ var _ = Describe("Config distribution", func() {
 		Eventually(publishVersionOf(ctx, app), 15*time.Second, 500*time.Millisecond).ShouldNot(Equal(published))
 		Eventually(distributedVersionOf(ctx, app, "default/dist-from"), 15*time.Second, 500*time.Millisecond).ShouldNot(Equal(recorded))
 	})
+
+	// A distribution made by an older CLI or VelaUX has no apply-once policy, so its trackers
+	// would record the copies in full.
+	It("adds apply-once to a distribution made without it, in the same publish", func() {
+		cfg := availableConfig(ctx, "dist-old-shape")
+		app := distributionOf(cfg.Name, nil)
+		Expect(k8sClient.Create(ctx, app)).Should(Succeed())
+
+		patch := client.MergeFrom(cfg.DeepCopy())
+		cfg.Labels = map[string]string{"touched": "true"}
+		Expect(k8sClient.Patch(ctx, cfg, patch)).Should(Succeed())
+		Eventually(publishVersionOf(ctx, app), 15*time.Second, 500*time.Millisecond).ShouldNot(Equal("initial"))
+
+		got := &v1beta1.Application{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), got)).Should(Succeed())
+		var applyOnce []v1beta1.AppPolicy
+		for _, p := range got.Spec.Policies {
+			if p.Type == v1alpha1.ApplyOncePolicyType {
+				applyOnce = append(applyOnce, p)
+			}
+		}
+		Expect(applyOnce).Should(HaveLen(1))
+		spec := v1alpha1.ApplyOncePolicySpec{}
+		Expect(json.Unmarshal(applyOnce[0].Properties.Raw, &spec)).Should(Succeed())
+		Expect(spec.Enable).Should(BeTrue())
+		Expect(spec.Rules).Should(BeEmpty(), "rules would record what they select in full")
+	})
+
+	It("leaves the policies of a distribution that already applies once", func() {
+		cfg := availableConfig(ctx, "dist-new-shape")
+		app := distributionOf(cfg.Name, nil)
+		app.Spec.Policies = []v1beta1.AppPolicy{{Name: "apply-once", Type: v1alpha1.ApplyOncePolicyType, Properties: rawExtension(map[string]bool{"enable": true})}}
+		Expect(k8sClient.Create(ctx, app)).Should(Succeed())
+
+		patch := client.MergeFrom(cfg.DeepCopy())
+		cfg.Labels = map[string]string{"touched": "true"}
+		Expect(k8sClient.Patch(ctx, cfg, patch)).Should(Succeed())
+		Eventually(publishVersionOf(ctx, app), 15*time.Second, 500*time.Millisecond).ShouldNot(Equal("initial"))
+
+		got := &v1beta1.Application{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), got)).Should(Succeed())
+		Expect(got.Spec.Policies).Should(Equal(app.Spec.Policies))
+	})
 })
