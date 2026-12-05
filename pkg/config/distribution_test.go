@@ -27,6 +27,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	types2 "k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -425,4 +426,63 @@ func TestDeleteDistributionKeepingCopies(t *testing.T) {
 	r.Empty(targetCopy(t, cli).Labels[oam.LabelOwnerName])
 
 	r.ErrorIs(DeleteDistributionKeepingCopies(ctx, cli, "default", "missing"), ErrNotFoundDistribution)
+}
+
+// The apply-once policy a distribution carries parses as enabled with no rules: what makes the
+// tracker record its copies as metadata only.
+func TestDistributionApplyOncePolicyParses(t *testing.T) {
+	r := require.New(t)
+	p := applyOncePolicy()
+	r.Equal(`{"enable":true}`, string(p.Properties.Raw))
+	spec := v1alpha1.ApplyOncePolicySpec{}
+	r.NoError(json.Unmarshal(p.Properties.Raw, &spec))
+	r.True(spec.Enable)
+	r.Empty(spec.Rules)
+}
+
+// EnsureApplyOnce leaves a distribution with exactly the metadata-only apply-once policy, whatever
+// apply-once policies it had: a disabled, malformed or rule-bearing one would record copies in full.
+func TestEnsureApplyOnce(t *testing.T) {
+	raw := func(s string) *runtime.RawExtension { return &runtime.RawExtension{Raw: []byte(s)} }
+	topology := v1beta1.AppPolicy{Name: "local-target", Type: v1alpha1.TopologyPolicyType, Properties: raw(`{"clusters":["local"]}`)}
+	for name, existing := range map[string][]v1beta1.AppPolicy{
+		"none":          nil,
+		"already set":   {{Name: "apply-once", Type: v1alpha1.ApplyOncePolicyType, Properties: raw(`{"enable":true}`)}},
+		"other name":    {{Name: "once", Type: v1alpha1.ApplyOncePolicyType, Properties: raw(`{"enable":true}`)}},
+		"disabled":      {{Name: "apply-once", Type: v1alpha1.ApplyOncePolicyType, Properties: raw(`{"enable":false}`)}},
+		"no properties": {{Name: "apply-once", Type: v1alpha1.ApplyOncePolicyType}},
+		"malformed":     {{Name: "apply-once", Type: v1alpha1.ApplyOncePolicyType, Properties: raw(`{"enable":`)}},
+		"with rules": {{Name: "apply-once", Type: v1alpha1.ApplyOncePolicyType, Properties: raw(
+			`{"enable":true,"rules":[{"selector":{"resourceTypes":["Secret"]},"strategy":{"path":["data"]}}]}`)}},
+		"two of them": {
+			{Name: "apply-once", Type: v1alpha1.ApplyOncePolicyType, Properties: raw(`{"enable":true}`)},
+			{Name: "more", Type: v1alpha1.ApplyOncePolicyType, Properties: raw(`{"enable":false}`)},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := require.New(t)
+			app := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Policies: append([]v1beta1.AppPolicy{topology}, existing...)}}
+			r.NoError(EnsureApplyOnce(app))
+
+			var applyOnce []v1beta1.AppPolicy
+			for _, p := range app.Spec.Policies {
+				if p.Type == v1alpha1.ApplyOncePolicyType {
+					applyOnce = append(applyOnce, p)
+				}
+			}
+			r.Len(applyOnce, 1)
+			r.NotNil(applyOnce[0].Properties)
+			spec := v1alpha1.ApplyOncePolicySpec{}
+			r.NoError(json.Unmarshal(applyOnce[0].Properties.Raw, &spec))
+			r.True(spec.Enable)
+			r.Empty(spec.Rules)
+			r.Equal(topology, app.Spec.Policies[0], "another policy was changed")
+		})
+	}
+}
+
+// A policy of another type named apply-once is refused, not overwritten.
+func TestEnsureApplyOnceRefusesANameClash(t *testing.T) {
+	app := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Policies: []v1beta1.AppPolicy{{Name: "apply-once", Type: v1alpha1.TopologyPolicyType}}}}
+	require.Error(t, EnsureApplyOnce(app))
 }
