@@ -1026,7 +1026,8 @@ func (h *AppHandler) populateVersionInfo(ctx monitorContext.Context, result *Ren
 		var latestRevision int64
 		for i := range defRevList.Items {
 			defRev := &defRevList.Items[i]
-			if defRev.Spec.DefinitionType == common.PolicyType && strings.HasPrefix(defRev.Name, policyDef.Name+"-v") {
+			// A name prefix would also match the revisions of a definition whose name starts "<name>-v".
+			if defRev.Spec.DefinitionType == common.PolicyType && oamutil.RevisionBelongsTo(defRev, policyDef.Name) {
 				if defRev.Spec.Revision > latestRevision {
 					latestRevision = defRev.Spec.Revision
 					latestDefRev = defRev
