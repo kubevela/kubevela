@@ -173,7 +173,7 @@ func (wd *workloadDef) Complete(ctx process.Context, abstractTemplate string, pa
 
 		return errors.New(strings.TrimRight(result.String(), "\n"))
 	}
-	output := val.LookupPath(value.FieldPath(OutputFieldName))
+	output := concreteForRender(ctx, val.LookupPath(value.FieldPath(OutputFieldName)))
 
 	base, err := model.NewBase(output)
 	if err != nil {
@@ -184,7 +184,12 @@ func (wd *workloadDef) Complete(ctx process.Context, abstractTemplate string, pa
 	}
 
 	// Store template for error context (use workload-specific key to avoid pollution)
-	ctx.PushData(GetWorkloadTemplateKey(wd.name), val)
+	// Skipped during validation: the whole value is marshalled into every later
+	// template's context, which an unresolved context.custom read cannot survive.
+	// The render path falls back to the base when it is absent.
+	if !isValidationRender(ctx.GetCtx()) {
+		ctx.PushData(GetWorkloadTemplateKey(wd.name), val)
+	}
 
 	// we will support outputs for workload composition, and it will become trait in AppConfig.
 	outputs := val.LookupPath(value.FieldPath(OutputsFieldName))
@@ -200,7 +205,7 @@ func (wd *workloadDef) Complete(ctx process.Context, abstractTemplate string, pa
 		if iter.Selector().IsDefinition() || iter.Selector().PkgPath() != "" || iter.IsOptional() {
 			continue
 		}
-		other, err := model.NewOther(iter.Value())
+		other, err := model.NewOther(concreteForRender(ctx, iter.Value()))
 		name := util.GetIteratorLabel(*iter)
 		if err != nil {
 			return errors.WithMessagef(err, "invalid outputs(%s) of workload %s", name, wd.name)
@@ -385,7 +390,7 @@ func (td *traitDef) Complete(ctx process.Context, abstractTemplate string, param
 			if iter.Selector().IsDefinition() || iter.Selector().PkgPath() != "" || iter.IsOptional() {
 				continue
 			}
-			other, err := model.NewOther(iter.Value())
+			other, err := model.NewOther(concreteForRender(ctx, iter.Value()))
 			name := util.GetIteratorLabel(*iter)
 			if err != nil {
 				return errors.WithMessagef(err, "invalid outputs(resource=%s) of trait %s", name, td.name)
@@ -405,15 +410,23 @@ func (td *traitDef) Complete(ctx process.Context, abstractTemplate string, param
 		if err := base.Unify(patcher, sets.CreateUnifyOptionsForPatcher(patcher)...); err != nil {
 			return errors.WithMessagef(err, "invalid patch trait %s into workload", td.name)
 		}
+		// Pruned after the unification rather than before it, because the
+		// patcher's attributes are what drive patch strategy.
+		if err := repruneBase(ctx, base); err != nil {
+			return errors.WithMessagef(err, "invalid patch trait %s into workload", td.name)
+		}
 	}
 	outputsPatcher := val.LookupPath(value.FieldPath(PatchOutputsFieldName))
 	if outputsPatcher.Exists() {
-		for _, auxiliary := range auxiliaries {
+		for i, auxiliary := range auxiliaries {
 			target := outputsPatcher.LookupPath(value.FieldPath(auxiliary.Name))
 			if !target.Exists() {
 				continue
 			}
 			if err = auxiliary.Ins.Unify(target); err != nil {
+				return errors.WithMessagef(err, "trait=%s, to=%s, invalid patch trait into auxiliary workload", td.name, auxiliary.Name)
+			}
+			if err = repruneAuxiliary(ctx, auxiliaries, i); err != nil {
 				return errors.WithMessagef(err, "trait=%s, to=%s, invalid patch trait into auxiliary workload", td.name, auxiliary.Name)
 			}
 		}
