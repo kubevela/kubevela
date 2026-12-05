@@ -20,6 +20,7 @@ import (
 	"context"
 	"testing"
 
+	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	velatypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -265,4 +267,62 @@ func TestAnUnparsableCrateScopedTypeIsNotAdmitted(t *testing.T) {
 	errs := h.ValidateAbstractTypes(context.Background(), appNaming("team-a", "s3/latest/base"))
 	require.Len(t, errs, 1)
 	require.Contains(t, errs[0].Error(), "is not a line")
+}
+
+// A policy patch names its type as surely as the Application does: the render swaps it in. So an
+// abstract type an override or env-binding sets is refused, inline or in a Policy a deploy step
+// loads, and what extends it is still allowed.
+func TestAbstractTypeCannotBeNamedThroughAPolicy(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1beta1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	baseTrait := &v1beta1.TraitDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: "base-gateway", Namespace: "team-a"},
+		Spec:       v1beta1.TraitDefinitionSpec{Abstract: true},
+	}
+	external := &v1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "swap", Namespace: "team-a"}, Type: v1alpha1.OverridePolicyType,
+		Properties: overridePolicy(t, v1alpha1.OverridePolicySpec{Components: []v1alpha1.EnvComponentPatch{{Name: "c", Type: "base"}}}).Properties}
+	h := &ValidatingHandler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		abstractDef("team-a", "base"), componentDef("team-a", "paved", "base"), baseTrait, external).Build()}
+	withPolicy := func(policy v1beta1.AppPolicy) *v1beta1.Application {
+		app := appNaming("team-a", "paved")
+		app.Spec.Policies = []v1beta1.AppPolicy{policy}
+		return app
+	}
+
+	t.Run("an override changing a component to it", func(t *testing.T) {
+		errs := h.ValidateAbstractTypes(context.Background(), withPolicy(overridePolicy(t, v1alpha1.OverridePolicySpec{
+			Components: []v1alpha1.EnvComponentPatch{{Name: "c", Type: "base"}}})))
+		require.Len(t, errs, 1)
+		require.Equal(t, "spec.policies[0].properties.components[0].type", errs[0].Field)
+		require.Contains(t, errs[0].Detail, "name a component that extends it")
+	})
+
+	t.Run("an override adding it as a trait", func(t *testing.T) {
+		errs := h.ValidateAbstractTypes(context.Background(), withPolicy(overridePolicy(t, v1alpha1.OverridePolicySpec{
+			Components: []v1alpha1.EnvComponentPatch{{Name: "c", Traits: []v1alpha1.EnvTraitPatch{{Type: "base-gateway"}}}}})))
+		require.Len(t, errs, 1)
+		require.Equal(t, "spec.policies[0].properties.components[0].traits[0].type", errs[0].Field)
+		require.Contains(t, errs[0].Detail, "name a trait that extends it")
+	})
+
+	t.Run("an env-binding patching it in", func(t *testing.T) {
+		errs := h.ValidateAbstractTypes(context.Background(), withPolicy(envBindingPolicy(t, v1alpha1.EnvComponentPatch{Name: "c", Type: "base"})))
+		require.Len(t, errs, 1)
+		require.Equal(t, "spec.policies[0].properties.envs[1].patch.components[0].type", errs[0].Field)
+	})
+
+	t.Run("an override Policy object a deploy step loads", func(t *testing.T) {
+		app := appNaming("team-a", "paved")
+		app.Spec.Workflow = &v1beta1.Workflow{Steps: []wfTypesv1alpha1.WorkflowStep{{WorkflowStepBase: wfTypesv1alpha1.WorkflowStepBase{
+			Name: "deploy", Type: "deploy", Properties: &runtime.RawExtension{Raw: []byte(`{"policies":["swap"]}`)}}}}}
+		errs := h.ValidateAbstractTypes(context.Background(), app)
+		require.Len(t, errs, 1)
+		require.Equal(t, "spec.workflow.steps[0].properties.policies[0]", errs[0].Field)
+	})
+
+	t.Run("an override changing a component to what extends it", func(t *testing.T) {
+		require.Empty(t, h.ValidateAbstractTypes(context.Background(), withPolicy(overridePolicy(t, v1alpha1.OverridePolicySpec{
+			Components: []v1alpha1.EnvComponentPatch{{Name: "c", Type: "paved"}}}))))
+	})
 }

@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	wfv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 	"github.com/kubevela/pkg/controller/sharding"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
@@ -59,11 +60,21 @@ func appWith(namespace, name string, types ...string) *v1beta1.Application {
 	}
 }
 
+// countUsage counts as an admission does, with one reader for everything.
+func countUsage(ctx context.Context, c client.Reader, indexed bool, namespace, kind, name, excluding string) (int, error) {
+	set, err := setByPolicies(ctx, c, namespace)
+	if err != nil {
+		return 0, err
+	}
+	return countUsageWith(ctx, c, c, indexed, set[velacache.UsageKey(kind, name)], namespace, kind, name, excluding)
+}
+
 // quotaClient registers ComponentTypeIndex, so the indexed path is exercised.
 func quotaClient(t *testing.T, objs ...client.Object) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1beta1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	return fake.NewClientBuilder().WithScheme(scheme).
 		WithIndex(&v1beta1.Application{}, velacache.DefinitionUsageIndex, func(obj client.Object) []string {
 			return velacache.DefinitionUsageOf(obj.(*v1beta1.Application))
@@ -381,6 +392,7 @@ func TestQuotaRefusalNamesEverySpelling(t *testing.T) {
 func TestQuotaReaderUnderSharding(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1beta1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	cached := fake.NewClientBuilder().WithScheme(scheme).Build()
 	live := fake.NewClientBuilder().WithScheme(scheme).Build()
 	h := &ValidatingHandler{Client: cached, APIReader: live}
@@ -408,6 +420,7 @@ func TestQuotaReaderUnderSharding(t *testing.T) {
 func TestQuotaReaderWithoutAPIReader(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1beta1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	cached := fake.NewClientBuilder().WithScheme(scheme).Build()
 	h := &ValidatingHandler{Client: cached}
 
@@ -424,6 +437,7 @@ func TestQuotaReaderWithoutAPIReader(t *testing.T) {
 func TestQuotaFailsClosed(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1beta1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
 	def := quotaCompDef("webservice", common.NamespaceQuota{Limit: i32(3)})
 
@@ -478,6 +492,7 @@ func TestQuotaFailsClosed(t *testing.T) {
 func TestQuotaReadsTheNamespaceOnce(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1beta1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
 	selector := &metav1.LabelSelector{MatchLabels: map[string]string{"tier": "gold"}}
 
@@ -511,6 +526,7 @@ func TestQuotaReadsTheNamespaceOnce(t *testing.T) {
 func TestNoQuotaCostsNoList(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1beta1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
 
 	lists, namespaceGets := 0, 0
@@ -551,6 +567,7 @@ func TestNoQuotaCostsNoList(t *testing.T) {
 func TestOneQuotaCostsOneList(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1beta1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
 
 	lists := 0
 	h := &ValidatingHandler{Client: fake.NewClientBuilder().WithScheme(scheme).
@@ -649,6 +666,7 @@ func TestQuotaKeepsComponentAndTraitApart(t *testing.T) {
 func TestUnreadableDefinitionFailsClosed(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1beta1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
 
 	testCases := map[string]struct {
@@ -750,6 +768,7 @@ func TestQuotaLoweredUnderANamespaceStaysDrainable(t *testing.T) {
 func TestQuotaExemptNamespace(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1beta1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
 
 	exemptNS := func(annotations map[string]string) *corev1.Namespace {
@@ -885,4 +904,143 @@ func TestQuotaCountsUsesThroughOverridePolicies(t *testing.T) {
 		require.Len(t, errs, 1)
 		assert.Contains(t, errs[0].Detail, `quota for trait type "gateway"`)
 	})
+}
+
+// An env-binding policy's patches are applied as an override's are, so what they set counts too.
+func TestQuotaCountsUsesThroughEnvBindingPolicies(t *testing.T) {
+	throughEnvBinding := func(name string) *v1beta1.Application {
+		app := appWithTraits("tenant-a", name, "webservice")
+		app.Spec.Policies = []v1beta1.AppPolicy{envBindingPolicy(t,
+			v1alpha1.EnvComponentPatch{Name: "web", Traits: []v1alpha1.EnvTraitPatch{{Type: "gateway"}}})}
+		return app
+	}
+
+	t.Run("the Application's own env-binding use is checked", func(t *testing.T) {
+		h := nsRestrictHandler(t, quotaTraitDef("gateway", common.NamespaceQuota{Limit: i32(0)}))
+		errs, _ := h.ValidateDefinitionRestrictions(context.Background(), throughEnvBinding("app-1"), nil)
+		require.Len(t, errs, 1)
+		assert.Equal(t, "spec.policies[0].properties.envs[1].patch.components[0].traits[0].type", errs[0].Field)
+	})
+
+	t.Run("another Application's env-binding use counts against the budget", func(t *testing.T) {
+		h := nsRestrictHandler(t, quotaTraitDef("gateway", common.NamespaceQuota{Limit: i32(1)}), throughEnvBinding("app-1"))
+		errs, _ := h.ValidateDefinitionRestrictions(context.Background(), appWithTraits("tenant-a", "app-2", "webservice", "gateway"), nil)
+		require.Len(t, errs, 1)
+		assert.Contains(t, errs[0].Detail, `quota for trait type "gateway"`)
+	})
+}
+
+// A Policy object a deploy step loads sets a type the Application's spec does not show. Each such
+// use counts as an inline override's does, for the Application asking and for those stored.
+func TestQuotaCountsUsesThroughPolicyObjects(t *testing.T) {
+	sneak := &v1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "sneak", Namespace: "tenant-a"}, Type: v1alpha1.OverridePolicyType,
+		Properties: overridePolicy(t, v1alpha1.OverridePolicySpec{Components: []v1alpha1.EnvComponentPatch{{Name: "c0", Type: "capped"}}}).Properties}
+	loading := func(name string) *v1beta1.Application {
+		app := appWith("tenant-a", name, "webservice")
+		app.Spec.Workflow = &v1beta1.Workflow{Steps: []wfv1alpha1.WorkflowStep{{WorkflowStepBase: wfv1alpha1.WorkflowStepBase{
+			Name: "deploy", Type: "deploy", Properties: &runtime.RawExtension{Raw: []byte(`{"policies":["sneak"]}`)}}}}}
+		return app
+	}
+	const atReference = "spec.workflow.steps[0].properties.policies[0]"
+
+	t.Run("a limit of 0 holds against a use only a Policy object sets", func(t *testing.T) {
+		h := nsRestrictHandler(t, quotaCompDef("capped", common.NamespaceQuota{Limit: i32(0)}), sneak)
+		errs, _ := h.ValidateDefinitionRestrictions(context.Background(), loading("app-1"), nil)
+		require.Len(t, errs, 1)
+		assert.Equal(t, atReference, errs[0].Field)
+		assert.Contains(t, errs[0].Detail, `quota for component type "capped"`)
+	})
+
+	t.Run("at the limit, a use only a Policy object sets is refused", func(t *testing.T) {
+		h := nsRestrictHandler(t, quotaCompDef("capped", common.NamespaceQuota{Limit: i32(1)}), sneak,
+			appWith("tenant-a", "inline", "capped"))
+		errs, _ := h.ValidateDefinitionRestrictions(context.Background(), loading("app-1"), nil)
+		require.Len(t, errs, 1)
+		assert.Equal(t, atReference, errs[0].Field)
+	})
+
+	t.Run("a stored Application's use through a Policy object counts", func(t *testing.T) {
+		for _, indexed := range []bool{false, true} {
+			run := func() {
+				h := &ValidatingHandler{Client: quotaClient(t, quotaCompDef("capped", common.NamespaceQuota{Limit: i32(1)}), sneak, loading("app-1"))}
+				errs, _ := h.ValidateDefinitionRestrictions(context.Background(), appWith("tenant-a", "app-2", "capped"), nil)
+				require.Len(t, errs, 1, "indexed: %v", indexed)
+				assert.Equal(t, "spec.components[0].type", errs[0].Field)
+			}
+			if indexed {
+				withIndex(t, run)
+			} else {
+				run()
+			}
+		}
+	})
+
+	t.Run("an edit that adds nothing is still admitted at the limit", func(t *testing.T) {
+		h := nsRestrictHandler(t, quotaCompDef("capped", common.NamespaceQuota{Limit: i32(1)}), sneak,
+			appWith("tenant-a", "inline", "capped"), loading("app-1"))
+		errs, _ := h.ValidateDefinitionRestrictions(context.Background(), loading("app-1"), loading("app-1"))
+		assert.Empty(t, errs)
+	})
+
+	t.Run("a Policy object two steps load counts once, as the render loads it once", func(t *testing.T) {
+		h := nsRestrictHandler(t, quotaCompDef("capped", common.NamespaceQuota{Limit: i32(1)}), sneak)
+		app := loading("app-1")
+		app.Spec.Workflow.Steps = append(app.Spec.Workflow.Steps, wfv1alpha1.WorkflowStep{WorkflowStepBase: wfv1alpha1.WorkflowStepBase{
+			Name: "deploy-again", Type: "deploy", Properties: &runtime.RawExtension{Raw: []byte(`{"policies":["sneak"]}`)}}})
+		errs, _ := h.ValidateDefinitionRestrictions(context.Background(), app, nil)
+		assert.Empty(t, errs)
+	})
+
+	t.Run("a Policy object setting another type changes nothing", func(t *testing.T) {
+		h := nsRestrictHandler(t, quotaCompDef("capped", common.NamespaceQuota{Limit: i32(1)}), sneak,
+			appWith("tenant-a", "inline", "worker"))
+		errs, _ := h.ValidateDefinitionRestrictions(context.Background(), appWith("tenant-a", "app-1", "capped"), nil)
+		assert.Empty(t, errs)
+	})
+}
+
+// The namespace's Policy objects are read once per admission, however many quotas apply, and from
+// the cache even under sharding: Policy and Workflow objects are not sharded, so only the
+// Application list has to be live.
+func TestQuotaReadsPolicyObjectsOnceFromTheCache(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1beta1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	sneak := &v1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "sneak", Namespace: "tenant-a"}, Type: v1alpha1.OverridePolicyType,
+		Properties: overridePolicy(t, v1alpha1.OverridePolicySpec{Components: []v1alpha1.EnvComponentPatch{{Name: "c0", Type: "capped"}}}).Properties}
+	loading := appWith("tenant-a", "loader", "webservice")
+	loading.Spec.Workflow = &v1beta1.Workflow{Steps: []wfv1alpha1.WorkflowStep{{WorkflowStepBase: wfv1alpha1.WorkflowStepBase{
+		Name: "deploy", Type: "deploy", Properties: &runtime.RawExtension{Raw: []byte(`{"policies":["sneak"]}`)}}}}}
+
+	policyLists, livePolicyReads := 0, 0
+	cached := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sneak,
+		quotaCompDef("capped", common.NamespaceQuota{Limit: i32(1)}), quotaCompDef("other", common.NamespaceQuota{Limit: i32(5)})).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*v1alpha1.PolicyList); ok {
+					policyLists++
+				}
+				return c.List(ctx, list, opts...)
+			},
+		}).Build()
+	live := fake.NewClientBuilder().WithScheme(scheme).WithObjects(loading).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*v1alpha1.Policy); ok {
+					livePolicyReads++
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+	h := &ValidatingHandler{Client: cached, APIReader: live}
+	prevSharding := sharding.EnableSharding
+	sharding.EnableSharding = true
+	defer func() { sharding.EnableSharding = prevSharding }()
+
+	errs, _ := h.ValidateDefinitionRestrictions(context.Background(), appWith("tenant-a", "app-1", "capped", "other"), nil)
+	require.Len(t, errs, 1, "the stored use through sneak, read from the cache, fills the quota on capped")
+	assert.Equal(t, "spec.components[0].type", errs[0].Field)
+	assert.Equal(t, 1, policyLists, "one Policy list for two quotas")
+	assert.Zero(t, livePolicyReads, "Policy objects are read from the cache")
 }

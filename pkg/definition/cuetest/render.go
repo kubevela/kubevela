@@ -309,7 +309,8 @@ func renderApplication(app *v1beta1.Application, defs []*unstructured.Unstructur
 		placement = c.Namespace
 	}
 	ctx := oamutil.SetNamespaceInCtx(context.Background(), namespace)
-	parser := appfile.NewDryRunApplicationParser(fake.NewClientBuilder().Build(), defs)
+	// A test may render an abstract base on its own, which an Application may not.
+	parser := appfile.NewDryRunApplicationParser(fake.NewClientBuilder().Build(), defs).AllowAbstract()
 	af, err := parser.GenerateAppFileFromApp(ctx, app)
 	if err != nil {
 		return nil, err

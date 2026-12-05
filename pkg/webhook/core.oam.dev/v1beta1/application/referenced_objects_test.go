@@ -69,6 +69,7 @@ func TestReferencedObjectsAreCheckedWhenWritten(t *testing.T) {
 			&v1beta1.PolicyDefinition{ObjectMeta: metav1.ObjectMeta{Name: "priv-policy", Namespace: sys}},
 			&v1beta1.PolicyDefinition{ObjectMeta: metav1.ObjectMeta{Name: "override", Namespace: sys}},
 			&v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{Name: "priv-comp", Namespace: sys}},
+			&v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{Name: "abstract-comp", Namespace: sys}, Spec: v1beta1.ComponentDefinitionSpec{Abstract: true}},
 			platformOnly,
 		).Build(),
 		denied: map[string]bool{"workflowstepdefinitions/priv-step": true, "policydefinitions/priv-policy": true, "componentdefinitions/priv-comp": true},
@@ -123,6 +124,46 @@ func TestReferencedObjectsAreCheckedWhenWritten(t *testing.T) {
 	resp = write("tenant", override(v1alpha1.EnvComponentPatch{Name: "c", Traits: []v1alpha1.EnvTraitPatch{{Type: "platform-trait"}}}), "Policy")
 	require.False(t, resp.Allowed, "a definition restricted to other namespaces")
 	require.Contains(t, resp.Result.Message, "platform-trait")
+
+	// An env-binding policy patches components in as an override does.
+	envBinding := func(patch v1alpha1.EnvComponentPatch) *v1alpha1.Policy {
+		p := envBindingPolicy(t, patch)
+		return &v1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "po", Namespace: "team-a"}, Type: p.Type, Properties: p.Properties}
+	}
+	resp = write("tenant", envBinding(v1alpha1.EnvComponentPatch{Name: "c", Type: "priv-comp"}), "Policy")
+	require.False(t, resp.Allowed, "a component type an env-binding patches in")
+	require.Contains(t, resp.Result.Message, "properties.envs[1].patch.components[0].type")
+
+	resp = write("tenant", envBinding(v1alpha1.EnvComponentPatch{Name: "c", Traits: []v1alpha1.EnvTraitPatch{{Type: "platform-trait"}}}), "Policy")
+	require.False(t, resp.Allowed, "a trait an env-binding patches in, restricted to other namespaces")
+	require.Contains(t, resp.Result.Message, "platform-trait")
+
+	// What an override or env-binding sets is named directly by every Application that loads it.
+	resp = write("tenant", override(v1alpha1.EnvComponentPatch{Name: "c", Type: "abstract-comp"}), "Policy")
+	require.False(t, resp.Allowed, "an abstract component type")
+	require.Contains(t, resp.Result.Message, "abstract and cannot be used directly")
+	resp = write("tenant", envBinding(v1alpha1.EnvComponentPatch{Name: "c", Type: "abstract-comp"}), "Policy")
+	require.False(t, resp.Allowed, "an abstract component type, in an env-binding")
+	require.Contains(t, resp.Result.Message, "properties.envs[1].patch.components[0].type")
+
+	// A type given as an expression names no definition until the render substitutes it.
+	resp = write("tenant", override(v1alpha1.EnvComponentPatch{Name: "c", Type: "$(context.appAnnotations.t)"}), "Policy")
+	require.False(t, resp.Allowed, "a type given as an expression")
+	require.Contains(t, resp.Result.Message, "cannot be an expression")
+	resp = write("tenant", envBinding(v1alpha1.EnvComponentPatch{Name: "c", Type: "$(context.appAnnotations.t)"}), "Policy")
+	require.False(t, resp.Allowed, "a type given as an expression, in an env-binding")
+	require.Contains(t, resp.Result.Message, "properties.envs[1].patch.components[0].type")
+
+	// One stored before that was refused is refused where a Workflow loads it.
+	require.NoError(t, cli.Create(context.Background(), &v1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "expr-override", Namespace: "team-a"},
+		Type: v1alpha1.OverridePolicyType, Properties: rawProps(t, v1alpha1.OverridePolicySpec{
+			Components: []v1alpha1.EnvComponentPatch{{Name: "c", Type: "$(context.appAnnotations.t)"}}})}))
+	loadingExpr := workflow("deploy")
+	loadingExpr.Steps[0].Properties = rawProps(t, map[string]interface{}{"policies": []string{"expr-override"}})
+	resp = write("tenant", loadingExpr, "Workflow")
+	require.False(t, resp.Allowed, "a Workflow loading a Policy whose type is an expression")
+	require.Contains(t, resp.Result.Message, "steps[0].properties.policies[0]")
+	require.Contains(t, resp.Result.Message, "cannot be an expression")
 
 	// The controller writes for every tenant: what it writes is checked for the Application that
 	// dispatched it, recorded in the labels it stamps.
