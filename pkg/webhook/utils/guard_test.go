@@ -1,0 +1,394 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package utils
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	cuev1alpha1 "github.com/kubevela/pkg/apis/cue/v1alpha1"
+	upstreamcuex "github.com/kubevela/pkg/cue/cuex"
+	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/oam-dev/kubevela/pkg/utils/subproc"
+)
+
+// TestMain serves as the child for the guard tests: subproc re-execs this
+// test binary, and MaybeRunChild runs the guarded op and exits.
+func TestMain(m *testing.M) {
+	subproc.MaybeRunChild()
+	os.Exit(m.Run())
+}
+
+// expensiveTemplates are sub-kilobyte templates whose evaluation grows
+// exponentially. This branch's CUE (v0.9.2) evaluates with
+// evalv2 only (CUE_EXPERIMENT does not select the library's evaluator), under
+// which doubling a string, a list or a struct are all copied.
+var expensiveTemplates = map[string]string{
+	"doubling string": doublingString,
+	"doubling list":   doubling(func(prev string) string { return "[" + prev + ", " + prev + "]" }),
+	"doubling struct": doubling(func(prev string) string { return "{l: " + prev + ", r: " + prev + "}" }),
+	"nested comprehension": `L: [for i, _ in [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0] {i}]
+out: [for a in L for b in L for c in L for d in L for e in L for f in L {a + b + c + d + e + f}]
+`,
+}
+
+var doublingString = doubling(func(prev string) string { return prev + " + " + prev })
+
+func doubling(next func(prev string) string) string {
+	var b strings.Builder
+	b.WriteString("a0: \"x\"\n")
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&b, "a%d: %s\n", i, next(fmt.Sprintf("a%d", i-1)))
+	}
+	return b.String()
+}
+
+// guardBudget is what the guard tests run with: enough for a real template,
+// small and quick enough not to load a shared machine.
+var guardBudget = subproc.Limits{Memory: 128 << 20, Timeout: 2 * time.Second}
+
+// enableGuard turns the guard on for t, with a default compiler that loads no
+// external packages from a cluster.
+func enableGuard(t *testing.T) {
+	t.Helper()
+	upstreamcuex.DefaultCompiler.Set(upstreamcuex.NewCompilerWithDefaultInternalPackages())
+	prev := subproc.SetEnabled(true)
+	prevLimits := subproc.DefaultLimits()
+	subproc.SetDefaultLimits(guardBudget)
+	// A success another test left remembered would let a guard return without
+	// a child, and a test of slots or bursts would then test nothing.
+	subproc.ForgetResultsForTest()
+	t.Cleanup(func() {
+		subproc.SetEnabled(prev)
+		subproc.SetDefaultLimits(prevLimits)
+	})
+}
+
+const okComponent = `
+output: {
+	apiVersion: "apps/v1"
+	kind:       "Deployment"
+	metadata: name: context.name
+	spec: replicas: parameter.replicas
+}
+parameter: replicas: *1 | int
+`
+
+func guards() map[string]func(ctx context.Context, tmpl string) error {
+	return map[string]func(ctx context.Context, tmpl string) error{
+		"component/trait": GuardCuexTemplate,
+		"policy":          GuardCueTemplate,
+	}
+}
+
+func TestGuardsDenyExpensiveTemplates(t *testing.T) {
+	enableGuard(t)
+	for gname, guard := range guards() {
+		for tname, tmpl := range expensiveTemplates {
+			t.Run(gname+"/"+tname, func(t *testing.T) {
+				if len(tmpl) > 1024 {
+					t.Fatalf("template is %d bytes, want sub-kilobyte", len(tmpl))
+				}
+				start := time.Now()
+				err := guard(context.Background(), tmpl)
+				var budget *subproc.ErrBudgetExceeded
+				if !errors.As(err, &budget) {
+					t.Fatalf("want ErrBudgetExceeded, got %v", err)
+				}
+				// Well under the API server's 10s webhook timeout.
+				if d := time.Since(start); d > guardBudget.Timeout+time.Second {
+					t.Fatalf("denial took %s", d)
+				}
+			})
+		}
+	}
+}
+
+func TestGuardsAdmitNormalTemplates(t *testing.T) {
+	enableGuard(t)
+	for gname, guard := range guards() {
+		t.Run(gname, func(t *testing.T) {
+			if err := guard(context.Background(), okComponent); err != nil {
+				t.Fatalf("normal template refused: %v", err)
+			}
+		})
+	}
+}
+
+// A template the op itself rejects is not the guard's to refuse: the handler's
+// in-process validation reports it with its usual message.
+func TestGuardLeavesInvalidTemplatesToTheHandler(t *testing.T) {
+	enableGuard(t)
+	for gname, guard := range guards() {
+		t.Run(gname, func(t *testing.T) {
+			if err := guard(context.Background(), "output: hello: world\n"); err != nil {
+				t.Fatalf("guard refused an invalid template itself: %v", err)
+			}
+		})
+	}
+}
+
+func TestGuardDisabledSpawnsNothing(t *testing.T) {
+	prev := subproc.SetEnabled(false)
+	defer subproc.SetEnabled(prev)
+	start := time.Now()
+	for _, guard := range guards() {
+		if err := guard(context.Background(), doublingString); err != nil {
+			t.Fatalf("disabled guard returned %v", err)
+		}
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("disabled guards took %s", d)
+	}
+}
+
+// ValidateCuexTemplate resolves provider functions in-process; the child must
+// not, or a guarded template would make its requests twice, the first time
+// from the child.
+func TestGuardChildCallsNoProvider(t *testing.T) {
+	enableGuard(t)
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	tmpl := "import \"vela/http\"\nreq: http.#Do & {$params: url: \"" + srv.URL + "\"}\n"
+	if err := GuardCuexTemplate(context.Background(), tmpl); err != nil {
+		t.Fatalf("guard: %v", err)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("the child called the http provider %d times", n)
+	}
+	// The same template does call it in-process, so the check above is meaningful.
+	_ = ValidateCuexTemplate(context.Background(), tmpl)
+	if n := hits.Load(); n == 0 {
+		t.Fatalf("in-process validation did not call the http provider; the test proves nothing")
+	}
+}
+
+// The child must see the external packages the parent's compiler has, or a
+// template importing one fails fast in the child and is then evaluated in full,
+// unbounded, in-process.
+func TestGuardCarriesExternalPackages(t *testing.T) {
+	enableGuard(t)
+	ext, err := cuexruntime.NewExternalPackage(&cuev1alpha1.Package{
+		ObjectMeta: metav1.ObjectMeta{Name: "guard-test-ext", Namespace: "vela-system"},
+		Spec: cuev1alpha1.PackageSpec{
+			Path:      "ext/guardtest",
+			Templates: map[string]string{"seed.cue": "package guardtest\n#Seed: \"x\"\n"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "external://vela-system/guard-test-ext"
+	compiler := upstreamcuex.DefaultCompiler.Get()
+	compiler.Externals.Set(id, ext)
+	t.Cleanup(func() { compiler.Externals.Del(id) })
+
+	cheap := "import \"ext/guardtest\"\nseed: guardtest.#Seed\n"
+	if err := ValidateCuexTemplate(context.Background(), cheap); err != nil {
+		t.Fatalf("in-process validation of the import: %v", err)
+	}
+	if err := GuardCuexTemplate(context.Background(), cheap); err != nil {
+		t.Fatalf("cheap template importing an external package: %v", err)
+	}
+	expensive := strings.Replace(doublingString, `a0: "x"`, "a0: guardtest.#Seed", 1)
+	err = GuardCuexTemplate(context.Background(), "import \"ext/guardtest\"\n"+expensive)
+	var budget *subproc.ErrBudgetExceeded
+	if !errors.As(err, &budget) {
+		t.Fatalf("expensive template importing an external package: want ErrBudgetExceeded, got %v", err)
+	}
+}
+
+// The child payload carries only the external packages the templates import,
+// directly or through another external package, not every package the
+// administrator installed.
+func TestGuardCarriesOnlyImportedExternalPackages(t *testing.T) {
+	enableGuard(t)
+	compiler := upstreamcuex.DefaultCompiler.Get()
+	for name, spec := range map[string]cuev1alpha1.PackageSpec{
+		"guard-test-a": {Path: "ext/guarda", Templates: map[string]string{"a.cue": "package guarda\nimport b \"ext/guardb\"\n#A: b.#B\n"}},
+		"guard-test-b": {Path: "ext/guardb", Templates: map[string]string{"b.cue": "package guardb\n#B: \"x\"\n"}},
+		"guard-test-c": {Path: "ext/guardc", Templates: map[string]string{"c.cue": "package guardc\n#C: \"x\"\n"}},
+	} {
+		ext, err := cuexruntime.NewExternalPackage(&cuev1alpha1.Package{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "vela-system"}, Spec: spec})
+		require.NoError(t, err)
+		id := "external://vela-system/" + name
+		compiler.Externals.Set(id, ext)
+		t.Cleanup(func() { compiler.Externals.Del(id) })
+	}
+	carried := func(template string) []string {
+		raw, err := encodeGuard(opCuexTemplate, guardPayload{Template: template})
+		require.NoError(t, err)
+		var p guardPayload
+		require.NoError(t, json.Unmarshal(raw, &p))
+		var paths []string
+		for _, e := range p.Externals {
+			paths = append(paths, e.Path)
+		}
+		sort.Strings(paths)
+		return paths
+	}
+	require.Empty(t, carried(okComponent), "a template that imports nothing")
+	importsA := "import a \"ext/guarda\"\nseed: a.#A\n"
+	// A package another carried one imports is carried too.
+	require.Equal(t, []string{"ext/guarda", "ext/guardb"}, carried(importsA))
+	require.Equal(t, []string{"ext/guardc"}, carried("import \"ext/guardc:guardc\"\nseed: guardc.#C\n"))
+	importsC := "import \"ext/guardc\"\n"
+	require.Equal(t, []string{"ext/guardc"}, carried(importsC+"seed: guardc.#C\n"))
+	// What it carries is enough for the child.
+	require.NoError(t, GuardCuexTemplate(context.Background(), importsC+"seed: guardc.#C\n"))
+	expensive := strings.Replace(doublingString, `a0: "x"`, "a0: guardc.#C", 1)
+	var budget *subproc.ErrBudgetExceeded
+	require.ErrorAs(t, GuardCuexTemplate(context.Background(), importsC+expensive), &budget)
+}
+
+// One child runs at a time (subproc.MaxConcurrent), so a burst of definition
+// writes queues for it. A burst of cheap ones, each under the API server's
+// default 10s webhook timeout, is all admitted, and in far less than one time
+// budget per validation: a request is refused as busy only if the slot is
+// still taken when its own deadline comes, and waiting for the slot does not
+// eat into the time its evaluation gets.
+func TestGuardBurstOfCheapTemplates(t *testing.T) {
+	enableGuard(t)
+	const (
+		burst          = 50
+		webhookTimeout = 10 * time.Second
+	)
+	errs := make(chan error, burst)
+	var wg sync.WaitGroup
+	start := time.Now()
+	for i := 0; i < burst; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), webhookTimeout)
+			defer cancel()
+			errs <- GuardCuexTemplate(ctx, okComponent)
+		}()
+	}
+	wg.Wait()
+	elapsed := time.Since(start)
+	close(errs)
+	refused := 0
+	for err := range errs {
+		if err != nil {
+			refused++
+			t.Errorf("cheap template refused in a burst: %v", err)
+		}
+	}
+	t.Logf("burst of %d cheap validations took %s (%s each, one at a time); %d refused",
+		burst, elapsed, elapsed/burst, refused)
+	if elapsed > webhookTimeout {
+		t.Fatalf("burst took %s, over one webhook timeout (%s)", elapsed, webhookTimeout)
+	}
+}
+
+// opHoldApplicationSlot sleeps in the Application slot, so a test can hold it
+// for as long as it likes. Registered in init, so the child has it too.
+const opHoldApplicationSlot = "test/hold-application-slot"
+
+func init() {
+	subproc.RegisterInSlot(slotApplication, opHoldApplicationSlot, func([]byte) error {
+		time.Sleep(time.Hour)
+		return nil
+	})
+}
+
+// holdApplicationSlot keeps the Application child slot taken until the test
+// ends.
+func holdApplicationSlot(t *testing.T) {
+	t.Helper()
+	// A deadline of its own: without one, Run assumes the default request
+	// deadline and the hold child is killed after about 10s.
+	ctx, release := context.WithTimeout(context.Background(), time.Hour)
+	before := subproc.Spawns()
+	held := make(chan error, 1)
+	go func() {
+		held <- subproc.Run(ctx, opHoldApplicationSlot, nil, subproc.Limits{Memory: 256 << 20, Timeout: time.Hour})
+	}()
+	require.Eventually(t, func() bool { return subproc.Spawns() > before }, 5*time.Second, 5*time.Millisecond)
+	t.Cleanup(func() {
+		release()
+		// Still held when released, not ended early for some budget.
+		require.ErrorIs(t, <-held, context.Canceled)
+	})
+}
+
+// Application guards and definition guards have a child slot each: a tenant's
+// Application render holding its slot does not keep a definition write, made
+// by an administrator, waiting for it.
+func TestGuardSlotsAreSeparate(t *testing.T) {
+	enableGuard(t)
+	holdApplicationSlot(t)
+	for name, g := range guards() {
+		// A deadline that leaves a second to wait for a slot.
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		before := subproc.Spawns()
+		start := time.Now()
+		err := g(ctx, okComponent)
+		cancel()
+		require.NoError(t, err, "%s waited for the Application slot", name)
+		require.Less(t, time.Since(start), time.Second, name)
+		// It really ran a child in its own slot, not a remembered success.
+		require.Equal(t, before+1, subproc.Spawns(), name)
+		subproc.ForgetResultsForTest()
+	}
+}
+
+// A guard that passed a template passes it again without a child: definitions
+// are re-applied unchanged all the time (GitOps syncs, keep.sh, addon
+// upgrades). One that refused it evaluates it again.
+func TestGuardRemembersPasses(t *testing.T) {
+	enableGuard(t)
+	stamp := "\n// " + t.Name() + " " + time.Now().String() + "\n"
+	for name, g := range guards() {
+		t.Run(name, func(t *testing.T) {
+			// A template each validation accepts: only a success is remembered.
+			unique := okComponent + stamp
+			before := subproc.Spawns()
+			require.NoError(t, g(context.Background(), unique))
+			require.Equal(t, before+1, subproc.Spawns(), "first evaluation")
+			require.NoError(t, g(context.Background(), unique))
+			require.Equal(t, before+1, subproc.Spawns(), "the same template again spawned a child")
+		})
+	}
+	t.Run("a refusal is evaluated again", func(t *testing.T) {
+		for i := 0; i < 2; i++ {
+			before := subproc.Spawns()
+			var budget *subproc.ErrBudgetExceeded
+			require.ErrorAs(t, GuardCuexTemplate(context.Background(), doublingString), &budget)
+			require.Equal(t, before+1, subproc.Spawns())
+		}
+	})
+}

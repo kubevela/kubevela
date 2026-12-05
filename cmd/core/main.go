@@ -20,9 +20,18 @@ import (
 	"os"
 
 	"github.com/oam-dev/kubevela/cmd/core/app"
+	"github.com/oam-dev/kubevela/pkg/utils/subproc"
 )
 
 func main() {
+	// A child started to evaluate an admission template under a budget runs
+	// its op and exits here, before any flag parsing or controller setup.
+	subproc.MaybeRunChild()
+	// This binary is the child, so the webhook handlers may spawn it. The
+	// child self-test starts once the flags are applied
+	// (AdmissionEvalOptions.SyncToAdmissionEvalGlobals).
+	subproc.Enable()
+
 	command := app.NewCoreCommand()
 	if err := command.Execute(); err != nil {
 		os.Exit(1)

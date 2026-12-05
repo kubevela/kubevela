@@ -30,6 +30,7 @@ import (
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	"github.com/oam-dev/kubevela/pkg/cue/nesting"
 	"github.com/oam-dev/kubevela/pkg/features"
 
@@ -592,7 +593,9 @@ func (p *Parser) augmentComponentParamsForValidation(wl *Component, workflowPara
 		baseCtx,
 	}, "\n")
 
-	val, err := cuex.DefaultCompiler.Get().CompileString(ctx.GetCtx(), cueSrc)
+	// Without provider functions under the bounded admission child's marker
+	// (definition.WithoutProviderFunctions), which must make no requests.
+	val, err := definition.CompileTemplate(ctx.GetCtx(), cueSrc)
 	if err != nil {
 		return false, wl.Params // Can't compile, proceed normally
 	}

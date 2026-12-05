@@ -65,6 +65,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/utils/util"
 	webhookcerts "github.com/oam-dev/kubevela/pkg/webhook/certs"
 	oamwebhook "github.com/oam-dev/kubevela/pkg/webhook/core.oam.dev"
+	webhookutils "github.com/oam-dev/kubevela/pkg/webhook/utils"
 	"github.com/oam-dev/kubevela/version"
 )
 
@@ -110,6 +111,7 @@ func run(ctx context.Context, s *options.CoreOptions) error {
 	if err := resourcekeeper.ValidateAllowResourceTypes(); err != nil {
 		return err
 	}
+	s.AdmissionEval.SyncToAdmissionEvalGlobals(s.UseWebhook)
 	// restartForNewCA cancels this context to restart vela-core.
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -207,10 +209,10 @@ func run(ctx context.Context, s *options.CoreOptions) error {
 		LeaderElection:          s.EnableLeaderElection,
 		LeaderElectionNamespace: s.LeaderElectionNamespace,
 		LeaderElectionID:        leaderElectionID,
-		WebhookServer: ctrlwebhook.NewServer(ctrlwebhook.Options{
+		WebhookServer: webhookutils.ServerWithAPIServerTimeout(ctrlwebhook.NewServer(ctrlwebhook.Options{
 			Port:    s.WebhookPort,
 			CertDir: s.CertDir,
-		}),
+		})),
 		HealthProbeBindAddress: s.HealthAddr,
 		LeaseDuration:          &s.LeaseDuration,
 		RenewDeadline:          &s.RenewDeadLine,

@@ -78,6 +78,38 @@ type workloadDef struct {
 	def
 }
 
+type withoutProvidersKey struct{}
+
+// WithoutProviderFunctions marks ctx so that the engines' Complete compiles
+// templates without resolving provider functions: a call is left unresolved
+// instead of being made, and a trait's processing.http request is not made
+// either. The bounded admission evaluator renders
+// an Application's components this way, in a child that must make no requests
+// and has no cluster access.
+func WithoutProviderFunctions(ctx context.Context) context.Context {
+	return context.WithValue(ctx, withoutProvidersKey{}, true)
+}
+
+// withoutProviders reports a ctx marked by WithoutProviderFunctions.
+func withoutProviders(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(withoutProvidersKey{}) == true
+}
+
+// CompileTemplate compiles src with the default compiler, resolving provider
+// functions unless ctx is marked by WithoutProviderFunctions.
+func CompileTemplate(ctx context.Context, src string) (cue.Value, error) {
+	return compileTemplate(ctx, src)
+}
+
+// compileTemplate compiles src with the default compiler, resolving provider
+// functions unless ctx is marked by WithoutProviderFunctions.
+func compileTemplate(ctx context.Context, src string) (cue.Value, error) {
+	if withoutProviders(ctx) {
+		return cuex.DefaultCompiler.Get().CompileStringWithOptions(ctx, src, cuex.DisableResolveProviderFunctions{})
+	}
+	return cuex.DefaultCompiler.Get().CompileString(ctx, src)
+}
+
 // NewWorkloadAbstractEngine create Workload Definition AbstractEngine
 func NewWorkloadAbstractEngine(name string) AbstractEngine {
 	return &workloadDef{
@@ -105,7 +137,7 @@ func (wd *workloadDef) Complete(ctx process.Context, abstractTemplate string, pa
 		return err
 	}
 
-	val, err := cuex.DefaultCompiler.Get().CompileString(ctx.GetCtx(), strings.Join([]string{
+	val, err := compileTemplate(ctx.GetCtx(), strings.Join([]string{
 		renderTemplate(abstractTemplate), paramFile, c,
 	}, "\n"))
 
@@ -245,7 +277,7 @@ func (td *traitDef) Complete(ctx process.Context, abstractTemplate string, param
 	}
 	buff += c
 
-	val, err := cuex.DefaultCompiler.Get().CompileString(ctx.GetCtx(), buff)
+	val, err := compileTemplate(ctx.GetCtx(), buff)
 
 	if err != nil {
 		return errors.WithMessagef(err, "failed to compile trait %s after merge parameter and context", td.name)
@@ -255,8 +287,11 @@ func (td *traitDef) Complete(ctx process.Context, abstractTemplate string, param
 		return errors.WithMessagef(err, "invalid template of trait %s after merge with parameter and context", td.name)
 	}
 
+	// processing.http makes a request, which a render without provider
+	// functions (the bounded admission child) must not: processing.output is
+	// then left unfilled.
 	processing := val.LookupPath(value.FieldPath("processing"))
-	if processing.Exists() {
+	if processing.Exists() && !withoutProviders(ctx.GetCtx()) {
 		if val, err = task.Process(ctx.GetCtx(), val); err != nil {
 			return errors.WithMessagef(err, "invalid process of trait %s", td.name)
 		}

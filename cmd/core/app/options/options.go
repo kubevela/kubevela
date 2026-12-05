@@ -83,6 +83,9 @@ type CoreOptions struct {
 	// WebhookConversionCRDs are the CRDs whose conversion webhook vela-core
 	// points at its webhook Service.
 	WebhookConversionCRDs []string
+	// AdmissionEval bounds the admission webhooks' evaluation of submitted CUE
+	// in a child process (--admission-eval-* and --admission-render-budget).
+	AdmissionEval AdmissionEvalOptions
 	// ClusterGatewayTLSSecret is the <namespace>/<name> of the Secret that holds
 	// the cluster-gateway serving cert. If it is set and EnableClusterGateway is
 	// true, vela-core creates or renews the cert at startup. vela-core writes
@@ -133,6 +136,7 @@ func NewCoreOptions() *CoreOptions {
 		ClusterMetricsInterval: 15 * time.Second,
 
 		WorkflowHTTPDenyConfigTemplateName: VelaCoreHTTPDenyConfigTemplate,
+		AdmissionEval:                      NewAdmissionEvalOptions(),
 	}
 	return s
 }
@@ -153,6 +157,7 @@ func (s *CoreOptions) Flags() cliflag.NamedFlagSets {
 	gfs.StringSliceVar(&s.WebhookConversionCRDs, "webhook-conversion-crds", s.WebhookConversionCRDs,
 		"The CRDs whose conversion webhook vela-core points at its webhook Service. Use with --webhook-tls-secret.")
 	gfs.IntVar(&s.WebhookPort, "webhook-port", s.WebhookPort, "admission webhook listen address")
+	s.AdmissionEval.AddFlags(gfs)
 	gfs.StringVar(&s.MetricsAddr, "metrics-addr", s.MetricsAddr, "The address the metric endpoint binds to.")
 	gfs.BoolVar(&s.EnableLeaderElection, "enable-leader-election", s.EnableLeaderElection,
 		"Enable leader election for controller manager. Enabling this will ensure there is only one active controller manager.")

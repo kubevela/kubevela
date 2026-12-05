@@ -301,6 +301,13 @@ spec:
             - "--use-webhook=true"
             - "--webhook-port={{ .Values.webhookService.port }}"
             - "--webhook-cert-dir={{ .Values.admissionWebhooks.certificate.mountPath }}"
+            {{- /* Values from before evalIsolation existed (helm upgrade --reuse-values) lack it: use the values.yaml defaults. hasKey, not default, so that a set false or 0 is kept. */}}
+            {{- $ei := .Values.admissionWebhooks.evalIsolation | default dict }}
+            - "--admission-eval-isolation={{ ternary $ei.enabled true (hasKey $ei "enabled") }}"
+            - "--admission-eval-memory={{ ternary $ei.memory "256Mi" (hasKey $ei "memory") }}"
+            - "--admission-eval-timeout={{ ternary $ei.timeout "8s" (hasKey $ei "timeout") }}"
+            - "--admission-eval-application-threshold={{ ternary $ei.applicationThreshold "64Ki" (hasKey $ei "applicationThreshold") }}"
+            - "--admission-render-budget={{ ternary $ei.renderBudget 0 (hasKey $ei "renderBudget") }}"
             {{ if include "kubevela.webhookRuntimeCerts" . }}
             - "--webhook-tls-secret={{ .Release.Namespace }}/{{ template "kubevela.fullname" . }}-admission"
             - "--webhook-configuration={{ template "kubevela.fullname" . }}-admission"

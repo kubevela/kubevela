@@ -26,6 +26,7 @@ import (
 
 	"github.com/pkg/errors"
 	admissionv1 "k8s.io/api/admission/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
@@ -102,6 +103,29 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 			logger.WithStep("decode").WithError(err).Error(err, "Unable to decode admission request payload into TraitDefinition object - malformed request")
 			return admission.Errored(http.StatusBadRequest, fmt.Errorf("%s (requestUID=%s)", err.Error(), req.UID))
 		}
+		// A metadata-only update (keep.sh and GitOps relabel every built-in
+		// definition) leaves the template as it was evaluated when it was
+		// admitted, so the template is not evaluated again: not in the child,
+		// which would cost a spawn each, and not in-process, where a template
+		// stored without the guard (before it existed, or with it off) would
+		// run unbounded. The checks that read metadata still run.
+		specUnchanged := false
+		var old *v1beta1.TraitDefinition
+		if req.Operation == admissionv1.Update {
+			stored := &v1beta1.TraitDefinition{}
+			if err := h.Decoder.DecodeRaw(req.OldObject, stored); err == nil {
+				old = stored
+				specUnchanged = apiequality.Semantic.DeepEqual(old.Spec, obj.Spec)
+			}
+		}
+		// Removing the addon marker takes away the exemption from the output-resource
+		// check, so that metadata change runs it; it only parses the template.
+		if specUnchanged && obj.Spec.Schematic != nil && obj.Spec.Schematic.CUE != nil {
+			if err := webhookutils.CheckOutputResourcesOnAddonMarkerRemoval(old, obj, obj.Spec.Schematic.CUE.Template, h.Client.RESTMapper()); err != nil {
+				logger.WithStep("validate-output-resources").WithError(err).Error(err, "CUE template references output resources that don't exist in cluster - unknown resource types detected")
+				return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+			}
+		}
 		if obj.Spec.Version != "" {
 			logger = logger.WithValues("version", obj.Spec.Version)
 		}
@@ -119,8 +143,12 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 		}
 
 		// validate cueTemplate
-		if obj.Spec.Schematic != nil && obj.Spec.Schematic.CUE != nil {
+		if obj.Spec.Schematic != nil && obj.Spec.Schematic.CUE != nil && !specUnchanged {
 			logger.WithStep("validate-cue").Info("Validating CUE template syntax and semantics for TraitDefinition schematic")
+			if err := webhookutils.GuardCuexTemplate(ctx, obj.Spec.Schematic.CUE.Template); err != nil {
+				logger.WithStep("validate-cue").WithError(err).Error(err, "CUE template refused by the admission guard")
+				return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+			}
 			if err := webhookutils.ValidateCuexTemplate(ctx, obj.Spec.Schematic.CUE.Template); err != nil {
 				logger.WithStep("validate-cue").WithError(err).Error(err, "CUE template contains syntax errors or invalid constructs - template compilation failed")
 				return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
