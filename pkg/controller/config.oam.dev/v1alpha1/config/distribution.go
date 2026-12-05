@@ -81,10 +81,7 @@ func (r *Reconciler) publishDistribution(ctx context.Context, appKey client.Obje
 			return nil
 		}
 		versions[key] = version
-		raw, err := json.Marshal(versions)
-		if err != nil {
-			return err
-		}
+		raw, _ := json.Marshal(versions) // a map of strings always marshals
 		patch := client.MergeFromWithOptions(app.DeepCopy(), client.MergeFromWithOptimisticLock{})
 		if app.Annotations == nil {
 			app.Annotations = map[string]string{}

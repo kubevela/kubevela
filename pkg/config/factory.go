@@ -1163,10 +1163,8 @@ func (k *kubeConfigFactory) CreateOrUpdateDistribution(ctx context.Context, ns, 
 	}
 	// Written even when empty: the apply merges annotations, so leaving it out would keep
 	// whatever record the Config controller wrote for an earlier distribution.
-	versionsByte, err := json.Marshal(distributionVersions(ctx, k.cli, ns, ads))
-	if err != nil {
-		return err
-	}
+	// A map of strings always marshals.
+	versionsByte, _ := json.Marshal(distributionVersions(ctx, k.cli, ns, ads))
 	annotations[types.AnnotationConfigDistributedVersions] = string(versionsByte)
 
 	distribution := &v1beta1.Application{
