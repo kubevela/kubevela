@@ -106,6 +106,19 @@ type def struct {
 	// renders exactly as it always did.
 	ancestors []inherit.Level
 }
+
+func (d *def) templateSources(tmpl string) []string {
+	if len(d.ancestors) == 0 {
+		return []string{tmpl}
+	}
+	out := make([]string, 0, 1+len(d.ancestors))
+	out = append(out, tmpl)
+	for _, a := range d.ancestors {
+		out = append(out, a.Template)
+	}
+	return out
+}
+
 type workloadDef struct {
 	def
 	// surface is the call site this definition renders on. A PolicyDefinition
@@ -187,12 +200,12 @@ func (wd *workloadDef) Complete(ctx process.Context, abstractTemplate string, pa
 		}
 	}
 
-	c, err := ctx.BaseContextFile()
+	abstractTemplate, _ = upgrade.EnsureCueVersionCompatibility(abstractTemplate, wd.name, upgrade.ComponentKind, upgrade.TemplateAreaMain)
+
+	c, err := velaprocess.BaseContextFileFor(ctx, wd.templateSources(abstractTemplate)...)
 	if err != nil {
 		return err
 	}
-
-	abstractTemplate, _ = upgrade.EnsureCueVersionCompatibility(abstractTemplate, wd.name, upgrade.ComponentKind, upgrade.TemplateAreaMain)
 
 	var val cue.Value
 	var userErrors []string
@@ -408,7 +421,7 @@ func (td *traitDef) Complete(ctx process.Context, abstractTemplate string, param
 		statusBytes = outputStatusBytes(ctx)
 	}
 
-	c, err := ctx.BaseContextFile()
+	c, err := velaprocess.BaseContextFileFor(ctx, td.templateSources(abstractTemplate)...)
 	if err != nil {
 		return err
 	}
