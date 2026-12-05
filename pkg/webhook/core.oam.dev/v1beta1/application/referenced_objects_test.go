@@ -106,6 +106,18 @@ func TestReferencedObjectsAreCheckedWhenWritten(t *testing.T) {
 	require.False(t, resp.Allowed, "a sub-step's type")
 	require.Contains(t, resp.Result.Message, "steps[0].subSteps[0].type")
 
+	// builtin-apply-component is what apply-component becomes once the controller reads its
+	// component from the Application; the controller never writes a Workflow with it.
+	resp = write("tenant", workflow("builtin-apply-component"), "Workflow")
+	require.False(t, resp.Allowed, "the internal step type")
+	require.Contains(t, resp.Result.Message, "steps[0].type")
+	require.Contains(t, resp.Result.Message, internalStepMessage)
+	internalSub := workflow("step-group")
+	internalSub.Steps[0].SubSteps = []wfTypesv1alpha1.WorkflowStepBase{{Name: "sub", Type: "builtin-apply-component"}}
+	resp = write("system:serviceaccount:vela-system:kubevela", internalSub, "Workflow")
+	require.False(t, resp.Allowed, "the internal step type as a sub-step, written by the controller")
+	require.Contains(t, resp.Result.Message, "steps[0].subSteps[0].type")
+
 	// A deploy step loads Policy objects by name; what they set is used as if the Workflow named it.
 	deploying := workflow("deploy")
 	deploying.Steps[0].Properties = rawProps(t, map[string]interface{}{"policies": []string{"tenant-override"}})

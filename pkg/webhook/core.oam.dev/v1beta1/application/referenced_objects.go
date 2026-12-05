@@ -71,6 +71,9 @@ func (h *ReferencedObjectHandler) Handle(ctx context.Context, req admission.Requ
 		if errs := StepsCUEDepth(steps, wf.Steps); len(errs) > 0 {
 			return admission.Denied(errs.ToAggregate().Error())
 		}
+		if errs := internalStepTypes(steps, wf.Steps); len(errs) > 0 {
+			return admission.Denied(errs.ToAggregate().Error())
+		}
 		for i, s := range wf.Steps {
 			if !step.IsBuiltinWorkflowStepType(s.Type) {
 				uses = append(uses, indirectUse{s.Type, newWorkflowStepDefinition, steps.Index(i).Child("type"), ""})

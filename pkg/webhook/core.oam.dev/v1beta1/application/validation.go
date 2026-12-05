@@ -60,7 +60,7 @@ import (
 )
 
 // ValidateWorkflow validates the Application workflow
-func (h *ValidatingHandler) ValidateWorkflow(_ context.Context, app *v1beta1.Application) field.ErrorList {
+func (h *ValidatingHandler) ValidateWorkflow(ctx context.Context, app *v1beta1.Application) field.ErrorList {
 	var errs field.ErrorList
 	if app.Spec.Workflow != nil {
 		stepName := make(map[string]interface{})
@@ -85,6 +85,8 @@ func (h *ValidatingHandler) ValidateWorkflow(_ context.Context, app *v1beta1.App
 		// forEach.items may be an expression only in an Application that opts in,
 		// where the workflow resolves it when the loop starts.
 		stepsPath := field.NewPath("spec", "workflow", "steps")
+		errs = append(errs, internalStepTypes(stepsPath, app.Spec.Workflow.Steps)...)
+		errs = append(errs, h.referencedInternalSteps(ctx, app)...)
 		enabled := sources.ExpressionsEnabledFor(app.GetAnnotations())
 		errs = append(errs, wfbuiltin.ValidateForEachSteps(stepsPath, app.Spec.Workflow.Steps, enabled)...)
 		errs = append(errs, wfexpressions.MisplacedConditions(stepsPath, app.Spec.Workflow.Steps)...)
