@@ -63,8 +63,10 @@ func (ui *UserInput) AskBool(question string, opts *UserInputOptions) bool {
 	if opts.AssumeYes {
 		return true
 	}
+	// Reaching EOF is not an error: a final answer without a trailing newline (e.g. from
+	// `printf n`) is still used, and empty input at EOF counts as "no".
 	line, err := ui.read()
-	if err != nil {
+	if err != nil && !errors.Is(err, io.EOF) {
 		log.Fatal(err.Error())
 	}
 	if input := strings.TrimSpace(strings.ToLower(line)); input == "y" || input == "yes" {
