@@ -215,6 +215,9 @@ func LoadTemplateFromRevision(capName string, capType types.CapType, apprev *v1b
 	if err != nil {
 		return nil, err
 	}
+	if err := checkPinnedRevisionCopy(written, capName, capType, apprev); err != nil {
+		return nil, err
+	}
 	tmpl, err := loadTemplateFromRevision(capName, capType, apprev, mapper)
 	if err != nil {
 		return nil, err
@@ -225,6 +228,28 @@ func LoadTemplateFromRevision(capName string, capType types.CapType, apprev *v1b
 		}
 	}
 	return tmpl, nil
+}
+
+// checkPinnedRevisionCopy refuses to render a pinned type "<name>@v<version>" from a copy of
+// another definition. The live lookup loads only a revision of <name>; an ApplicationRevision
+// recorded before it checked that may hold another definition's revision under the pin, such as
+// "foo-vault" under "foo@vault-v1". A crate type "<crate>/<line>/<name>@v<version>" names the
+// definition "<crate>-<line>-<name>". A recorded definition may replace the type written; that
+// is kept.
+func checkPinnedRevisionCopy(written, capName string, capType types.CapType, apprev *v1beta1.ApplicationRevision) error {
+	base, _, pinned := strings.Cut(written, "@")
+	if !pinned {
+		return nil
+	}
+	if form, crateName, apiVersion, shortName, err := parseTypeRef(base); err == nil && form == 3 {
+		base = naming.DefinitionName(crateName, apiVersion, shortName)
+	}
+	def := revisionDefinitions(capType, apprev)[capName]
+	if def == nil || def.GetName() == "" || def.GetName() == base || ReplacesType(def, written) {
+		return nil
+	}
+	return errors.Errorf("%s recorded in app revision %s is definition %q, not %q: a pinned type renders only a revision of the definition it names",
+		written, apprev.Name, def.GetName(), base)
 }
 
 // loadTemplateFromRevision loads the template of the definition apprev holds

@@ -286,6 +286,76 @@ var _ = Describe("Test Application workflow generator", func() {
 		Expect(err).NotTo(BeNil())
 	})
 
+	Context("a step written as builtin-apply-component", func() {
+		// builtin-apply-component is the type an apply-component step becomes once its value is
+		// built from the Application's components. Written by hand, it is built the same way.
+		var generateWith func(name string, workflow *oamcore.Workflow) error
+		generate := func(name string, steps []wfTypesv1alpha1.WorkflowStep) error {
+			return generateWith(name, &oamcore.Workflow{Steps: steps})
+		}
+		generateWith = func(name string, workflow *oamcore.Workflow) error {
+			app := &oamcore.Application{
+				TypeMeta:   metav1.TypeMeta{Kind: "Application", APIVersion: "core.oam.dev/v1beta1"},
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespaceName},
+				Spec: oamcore.ApplicationSpec{
+					Components: []common.ApplicationComponent{{
+						Name:       "myweb1",
+						Type:       "worker-with-health",
+						Properties: &runtime.RawExtension{Raw: []byte(`{"cmd":["sleep","1000"],"image":"busybox"}`)},
+					}},
+					Workflow: workflow,
+				},
+			}
+			af, err := appParser.GenerateAppFile(ctx, app)
+			Expect(err).Should(BeNil())
+			handler, err := NewAppHandler(ctx, reconciler, app)
+			Expect(err).Should(Succeed())
+			handler.currentAppRev = &oamcore.ApplicationRevision{}
+			_, _, err = handler.GenerateApplicationSteps(monitorContext.NewTraceContext(ctx, ""), app, appParser, af)
+			return err
+		}
+		// A component the Application does not declare, with a patch, and no component name.
+		free := &runtime.RawExtension{Raw: []byte(`{"value":{"name":"other","type":"raw","properties":{}},"patch":{"metadata":{"labels":{"x":"y"}}}}`)}
+		step := func(name, typ string, props *runtime.RawExtension) wfTypesv1alpha1.WorkflowStep {
+			return wfTypesv1alpha1.WorkflowStep{WorkflowStepBase: wfTypesv1alpha1.WorkflowStepBase{Name: name, Type: typ, Properties: props}}
+		}
+
+		It("is refused without a component the Application declares", func() {
+			err := generate("builtin-free-value", []wfTypesv1alpha1.WorkflowStep{step("s", "builtin-apply-component", free)})
+			Expect(err).Should(HaveOccurred())
+			Expect(err.Error()).Should(ContainSubstring("component  not found"))
+		})
+
+		It("is refused inside a step-group too", func() {
+			group := step("g", "step-group", nil)
+			group.SubSteps = []wfTypesv1alpha1.WorkflowStepBase{step("s", "builtin-apply-component", free).WorkflowStepBase}
+			err := generate("builtin-free-value-substep", []wfTypesv1alpha1.WorkflowStep{group})
+			Expect(err).Should(HaveOccurred())
+			Expect(err.Error()).Should(ContainSubstring("component  not found"))
+		})
+
+		It("is refused in the Workflow that spec.workflow.ref names", func() {
+			wf := &wfTypesv1alpha1.Workflow{ObjectMeta: metav1.ObjectMeta{Name: "builtin-free-value-ref", Namespace: namespaceName},
+				Steps: []wfTypesv1alpha1.WorkflowStep{step("s", "builtin-apply-component", free)}}
+			Expect(k8sClient.Create(ctx, wf)).Should(Succeed())
+			err := generateWith("builtin-free-value-ref", &oamcore.Workflow{Ref: wf.Name})
+			Expect(err).Should(HaveOccurred())
+			Expect(err.Error()).Should(ContainSubstring("component  not found"))
+		})
+
+		It("is built from the component it names", func() {
+			Expect(generate("builtin-named", []wfTypesv1alpha1.WorkflowStep{
+				step("s", "builtin-apply-component", &runtime.RawExtension{Raw: []byte(`{"component":"myweb1"}`)})})).Should(Succeed())
+		})
+
+		It("leaves apply-component as it was", func() {
+			Expect(generate("apply-named", []wfTypesv1alpha1.WorkflowStep{
+				step("s", "apply-component", &runtime.RawExtension{Raw: []byte(`{"component":"myweb1"}`)})})).Should(Succeed())
+			Expect(generate("apply-unknown", []wfTypesv1alpha1.WorkflowStep{
+				step("s", "apply-component", &runtime.RawExtension{Raw: []byte(`{"component":"nope"}`)})})).Should(HaveOccurred())
+		})
+	})
+
 	It("Test workflow context contains app labels and annotations", func() {
 		app := &oamcore.Application{
 			TypeMeta: metav1.TypeMeta{Kind: "Application", APIVersion: "core.oam.dev/v1beta1"},
