@@ -111,18 +111,39 @@ func applyOncePolicy() v1beta1.AppPolicy {
 	}
 }
 
-// EnsureApplyOnce adds the apply-once policy to a distribution that has none.
-func EnsureApplyOnce(app *v1beta1.Application) error {
+// AppliesOnce reports whether a distribution carries exactly one apply-once policy, enabled and
+// with no rules: the shape under which its trackers record the copies as metadata only.
+func AppliesOnce(app *v1beta1.Application) bool {
+	var found int
 	for _, p := range app.Spec.Policies {
-		if p.Type == v1alpha1.ApplyOncePolicyType {
-			return nil
+		if p.Type != v1alpha1.ApplyOncePolicyType {
+			continue
+		}
+		found++
+		spec := v1alpha1.ApplyOncePolicySpec{}
+		if p.Properties == nil || json.Unmarshal(p.Properties.Raw, &spec) != nil || !spec.Enable || len(spec.Rules) != 0 {
+			return false
 		}
 	}
+	return found == 1
+}
+
+// EnsureApplyOnce gives a distribution the apply-once policy AppliesOnce asks for, replacing any
+// apply-once policy it has that is not that.
+func EnsureApplyOnce(app *v1beta1.Application) error {
+	if AppliesOnce(app) {
+		return nil
+	}
+	policies := make([]v1beta1.AppPolicy, 0, len(app.Spec.Policies)+1)
 	for _, p := range app.Spec.Policies {
+		if p.Type == v1alpha1.ApplyOncePolicyType {
+			continue
+		}
 		if p.Name == "apply-once" {
 			return fmt.Errorf("distribution %s/%s has a %s policy named apply-once", app.Namespace, app.Name, p.Type)
 		}
+		policies = append(policies, p)
 	}
-	app.Spec.Policies = append(app.Spec.Policies, applyOncePolicy())
+	app.Spec.Policies = append(policies, applyOncePolicy())
 	return nil
 }
