@@ -20,12 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,6 +31,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
+	"github.com/oam-dev/kubevela/pkg/definition/appliesto"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	webhookutils "github.com/oam-dev/kubevela/pkg/webhook/utils"
@@ -101,7 +99,7 @@ func (h *ValidatingHandler) ValidateTraitAppliesTo(ctx context.Context, app, old
 				}
 				continue
 			}
-			if def == nil || traitAppliesTo(def.Spec.AppliesToWorkloads, *target) {
+			if def == nil || appliesto.Allows(def.Spec.AppliesToWorkloads, target.workload) {
 				continue
 			}
 			msg := fmt.Sprintf(errFmtTraitNotAppliable, def.Name, comp.Name, target.definition, target.workload, def.Spec.AppliesToWorkloads)
@@ -266,30 +264,4 @@ func (h *ValidatingHandler) workloadDefinitionRef(ctx context.Context, name stri
 		return name, nil
 	}
 	return wd.Spec.Reference.Name, nil
-}
-
-// traitAppliesTo reports whether rules allow a trait on target. An empty list
-// allows anything. So does a component with no workload type (autodetect, e.g.
-// k8s-objects, or an unserved kind), since there is no workload to compare.
-func traitAppliesTo(rules []string, target appliesToTarget) bool {
-	return len(rules) == 0 || target.workload == "" || slices.ContainsFunc(rules, func(rule string) bool {
-		return appliesToRuleMatches(rule, target.workload)
-	})
-}
-
-// appliesToRuleMatches checks one appliesToWorkloads entry against a workload.
-func appliesToRuleMatches(rule, workload string) bool {
-	// "deployments.apps/v1" is matched as "deployments.apps".
-	rule, _, _ = strings.Cut(rule, "/")
-	switch {
-	// "*" matches any workload.
-	case rule == "*":
-		return true
-	// "*.apps" matches any workload in the apps group, e.g. deployments.apps.
-	case strings.HasPrefix(rule, "*."):
-		return schema.ParseGroupResource(workload).Group == strings.TrimPrefix(rule, "*.")
-	// "deployments.apps" matches only that workload.
-	default:
-		return rule == workload
-	}
 }
