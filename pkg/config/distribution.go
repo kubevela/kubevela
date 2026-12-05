@@ -22,8 +22,10 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 )
@@ -96,4 +98,31 @@ func distributionVersions(ctx context.Context, cli client.Client, ns string, ads
 		versions[DistributionKey(namespace, c.Name)] = DistributionVersion(secret)
 	}
 	return versions
+}
+
+// applyOncePolicy is the policy every distribution carries. Apply-once with no rules makes the
+// ResourceTracker record the copies' metadata only: it is cluster scoped, and a full record
+// would hold the Secrets' data.
+func applyOncePolicy() v1beta1.AppPolicy {
+	return v1beta1.AppPolicy{
+		Type:       v1alpha1.ApplyOncePolicyType,
+		Name:       "apply-once",
+		Properties: &runtime.RawExtension{Raw: []byte(`{"enable":true}`)},
+	}
+}
+
+// EnsureApplyOnce adds the apply-once policy to a distribution that has none.
+func EnsureApplyOnce(app *v1beta1.Application) error {
+	for _, p := range app.Spec.Policies {
+		if p.Type == v1alpha1.ApplyOncePolicyType {
+			return nil
+		}
+	}
+	for _, p := range app.Spec.Policies {
+		if p.Name == "apply-once" {
+			return fmt.Errorf("distribution %s/%s has a %s policy named apply-once", app.Namespace, app.Name, p.Type)
+		}
+	}
+	app.Spec.Policies = append(app.Spec.Policies, applyOncePolicy())
+	return nil
 }

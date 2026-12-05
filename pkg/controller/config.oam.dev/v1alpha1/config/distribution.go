@@ -66,6 +66,8 @@ func (r *Reconciler) publishDistributions(ctx context.Context, cfg *configv1alph
 }
 
 // publishDistribution sets a new publishVersion on a distribution and records version for key.
+// A distribution made without apply-once (an older CLI or VelaUX) gets it in the same write, so
+// the version it publishes records its copies as metadata only.
 func (r *Reconciler) publishDistribution(ctx context.Context, appKey client.ObjectKey, key, version string) error {
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		app := &v1beta1.Application{}
@@ -87,6 +89,9 @@ func (r *Reconciler) publishDistribution(ctx context.Context, appKey client.Obje
 		}
 		app.Annotations[oam.AnnotationPublishVersion] = util.GenerateVersion("config")
 		app.Annotations[apitypes.AnnotationConfigDistributedVersions] = string(raw)
+		if err := legacyconfig.EnsureApplyOnce(app); err != nil {
+			return err
+		}
 		return r.Patch(ctx, app, patch)
 	})
 	if err != nil {
