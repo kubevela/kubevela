@@ -35,6 +35,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	apitypes "github.com/oam-dev/kubevela/apis/types"
+	legacyconfig "github.com/oam-dev/kubevela/pkg/config"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -283,5 +284,39 @@ var _ = Describe("Config distribution", func() {
 		got := &v1beta1.Application{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), got)).Should(Succeed())
 		Expect(got.Spec.Policies).Should(Equal(app.Spec.Policies))
+	})
+
+	// A distribution made before the upgrade can already record the Config's current version, so
+	// no edit is coming to publish it.
+	It("adds apply-once to a distribution at the Config's current version, and publishes it", func() {
+		cfg := availableConfig(ctx, "dist-current-old-shape")
+		app := distributionOf(cfg.Name, map[string]string{"default/" + cfg.Name: secretVersionOf(ctx, cfg.Name)()})
+		Expect(k8sClient.Create(ctx, app)).Should(Succeed())
+
+		patch := client.MergeFrom(cfg.DeepCopy())
+		cfg.Labels = map[string]string{"touched": "true"}
+		Expect(k8sClient.Patch(ctx, cfg, patch)).Should(Succeed())
+		Eventually(publishVersionOf(ctx, app), 15*time.Second, 500*time.Millisecond).ShouldNot(Equal("initial"))
+
+		got := &v1beta1.Application{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), got)).Should(Succeed())
+		Expect(legacyconfig.AppliesOnce(got)).Should(BeTrue())
+	})
+
+	It("writes nothing to a distribution at the Config's current version that already applies once", func() {
+		cfg := availableConfig(ctx, "dist-current-new-shape")
+		app := distributionOf(cfg.Name, map[string]string{"default/" + cfg.Name: secretVersionOf(ctx, cfg.Name)()})
+		app.Spec.Policies = []v1beta1.AppPolicy{{Name: "apply-once", Type: v1alpha1.ApplyOncePolicyType, Properties: rawExtension(map[string]bool{"enable": true})}}
+		Expect(k8sClient.Create(ctx, app)).Should(Succeed())
+		written := app.ResourceVersion
+
+		patch := client.MergeFrom(cfg.DeepCopy())
+		cfg.Labels = map[string]string{"touched": "true"}
+		Expect(k8sClient.Patch(ctx, cfg, patch)).Should(Succeed())
+		Consistently(func() string {
+			got := &v1beta1.Application{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), got)).Should(Succeed())
+			return got.ResourceVersion
+		}, 5*time.Second, 500*time.Millisecond).Should(Equal(written))
 	})
 })
