@@ -2,75 +2,68 @@
 
 **Authors**: Anoop Gopalakrishnan
 
-**Status**: Draft
+**Status**: Draft (revision 2, after design review)
 
 **Created**: 2026-12-05
 
-**Last Updated**: 2026-12-05
+**Last Updated**: 2026-12-06
 
 > **Status**: Design proposal. Names, config keys and budgets may change during
 > review.
 
 ## Summary
 
-Every KubeVela binary gains OpenTelemetry tracing through one shared
-implementation in `kubevela/pkg`, configured only by the standard OTel
-declarative configuration file (`OTEL_CONFIG_FILE`), off by default, free
-when off. One trace covers one workflow run. A Weaver registry under a
-`kubevela.*` namespace defines the vocabulary; Go constants are generated
-from it. Application teams get telemetry for their workloads through an
-opt-in trait driving the OpenTelemetry Operator, without writing OTel
-configuration. Existing Prometheus metrics, dashboards and log formats are
-untouched.
+KubeVela knows which Application revision, policy, placement decision,
+component, trait and workflow step produced every Kubernetes operation it
+performs. A generic controller trace cannot reconstruct that causality;
+KubeVela can, and preserving it on telemetry is this KEP's central promise.
+One shared implementation in `kubevela/pkg` emits OpenTelemetry traces,
+configured only through the standard declarative configuration file
+(`OTEL_CONFIG_FILE`), off by default and constructing nothing when off. A
+Weaver registry under `kubevela.*` defines the vocabulary with generated Go
+constants. Application teams opt workloads in through a trait driving the
+OpenTelemetry Operator. Existing Prometheus metrics, dashboards, log formats
+and the definition-visible `context.spanID` are untouched.
+
+The flagship question a trace must answer in one lookup: *"revision 12 of
+`claims` deployed `api` to Toronto; which policy selected Birmingham, which
+namespace did it resolve to, and did that copy wait on a dependency, fail
+dispatch, or fail its health check?"*
 
 ## Motivation
 
-Today a stuck Application means grepping vela-core logs; a slow deploy
-means an aggregate histogram naming no application and no stage; a
-transient 03:00 failure leaves no evidence. The user stories, referenced as
-S1–S8 throughout:
-
-- **S1** — find where a run is stuck in one lookup: which step, and whether
-  the time sits in work, suspend or backoff.
-- **S2** — split a slow delivery into stages, per application, and name the
-  stage that regressed.
-- **S3** — tell whether slowness is KubeVela's or a managed cluster's, per
-  destination.
-- **S4** — see each cuex external provider call a render makes, with latency.
-- **S5** — know whether each dispatched resource was created, errored or
-  became ready, and how long the provider (ACK, Crossplane, Config Connector,
-  terraform-controller) took to materialize it.
-- **S6** — keep traces of failed and slow runs for post-incident analysis
-  without paying for the no-change reconciles that dominate volume.
-- **S7** — correlate logs, events, traces and the Application revision into
-  one support timeline.
-- **S8** — application teams get telemetry for their workloads without
-  writing OTel configuration.
-
-KubeVela has 50 ready-made span sites — the `monitor/context` Fork/Commit
-calls — waiting to be connected.
+`vela status --tree --detail` and the MCP diagnostics already answer *what is
+true now*. What is missing is historical timing and causal evidence across
+controllers: which stage of which attempt was slow, what a failed 03:00
+delivery did before self-healing, whether slowness was KubeVela's or a
+managed cluster's, what each dispatched resource's provider did. Condensed
+user stories (S1–S8): find where a run is stuck now (S1); attribute a
+regression to a stage (S2); split time by destination cluster (S3); see cuex
+provider and in-process Helm work (S4); know what happened to each dispatched
+resource — action, observed health, and whether the step required it (S5);
+retain failed/slow attempts within a defined retention window (S6);
+correlate logs, events and status to an attempt (S7); opt workloads into
+telemetry without OTel config (S8).
 
 ### Goals
 
-- One SDK bootstrap in `pkg`, used by vela-core, its webhooks, the vela CLI
-  and the workflow controller; other repos adopt on their own schedule.
-- Off by default; zero overhead when off; bounded, non-blocking export when on.
-- One trace per workflow run, stages and steps as child spans, W3C context
-  propagation end to end (including cuex external providers).
-- A versioned `kubevela.*` vocabulary (Weaver registry in `pkg`), with CI
+- One SDK bootstrap in `pkg`; vela-core, its webhooks, the vela CLI and the
+  workflow controller use it; other repos adopt on their own schedule.
+- Off by default; nothing constructed when off; bounded non-blocking export.
+- An identifiable **delivery attempt** as the unit of tracing, carrying OAM
+  identity (component, trait, placement, target) on every relevant span.
+- A versioned `kubevela.*` vocabulary (Weaver registry in `pkg`) with CI
   validation and generated constants.
-- The same `telemetry` Helm values block in every chart.
-- An opt-in path for user workloads via the refreshed addon and a new
-  trait.
+- The same `telemetry` Helm block in every chart.
+- Opt-in workload instrumentation via the refreshed addon and a new trait.
 
 ### Non-Goals
 
-- Replacing Prometheus metrics or changing any metric name, label or
-  dashboard (additive only).
-- OTel metrics and logs signals from our binaries (vNext dependencies).
-- Tracing every API call or client-go operation.
+- Replacing or renaming any Prometheus metric, label or dashboard.
+- OTel metrics/logs signals from our binaries (vNext dependencies).
+- A span per API call or per idle reconcile.
 - Default modification of user pods (trait-only, per owner decision).
-- KEP-2.12 ObservabilityDefinition (related vNext work, not a dependency).
+- Recording operator identity on actions without a trusted audit source.
 
 ## Proposal
 
@@ -83,365 +76,275 @@ flowchart LR
     R[Weaver registry<br/>pkg/semconv] -->|weaver generate| C[Go constants]
   end
   C --> B
-  B --> VC[vela-core]
-  B --> WH[webhooks]
+  B --> VC[vela-core + webhooks]
   B --> CLI[vela CLI]
   B --> WF[workflow controller]
-  VC & WH & WF -->|OTLP, batched| COL[Collector<br/>tail sampling: keep ERROR + slow]
+  VC & WF -->|OTLP, batched| COL[Collector<br/>tail sampling]
   CLI -.only when user configures.-> COL
   COL --> BE[(any OTLP backend)]
   OP[OTel Operator addon] -->|Instrumentation CRD| UP[user pods<br/>opt-in trait]
   UP -->|app traces, kubevela.app.* attrs| COL
 ```
 
-### One implementation in pkg
+### Three lifecycles, short spans, one logical timeline
 
-`pkg/otel/bootstrap` exposes `Setup(ctx, Options{ServiceName, Version})
-(Shutdown, error)`. With `OTEL_CONFIG_FILE` unset or empty, `Setup` returns
-a no-op shutdown and constructs nothing: no exporter, connection or
-goroutines. Otherwise it parses the file with
-`go.opentelemetry.io/contrib/otelconf` (`ParseYAML` + `NewSDK`), installs the
-tracer provider and the W3C `TraceContext` propagator globally, and returns a
-shutdown that flushes with a deadline. `otelconf` does not read the env var
-itself; our bootstrap does, honoring the spec rule that a set
-`OTEL_CONFIG_FILE` supersedes other SDK env vars. The fragile `init()`-installed provider in
-`pkg/cue/cuex/runtime/tracer.go` is removed (no provider means the API's
-built-in no-op, so off-behavior is unchanged); its klog v1 import is fixed
-in passing.
-
-No other repo configures the OTel SDK; binaries call `Setup` in `main`.
-
-### Trace model: one trace per workflow run
+Review established that a single open root span cannot honestly cover a
+delivery: pre-workflow failures (policy transform, parse, revision
+preparation, policy application) happen before any workflow exists; embedded
+Application workflows and standalone WorkflowRuns have separate paths; and
+post-run work (health evaluation, state-keeping, GC) continues after
+`doWorkflowFinish`. A restored SpanContext is non-recording by the OTel API,
+so an open root also cannot survive a restart. The model is therefore:
 
 ```mermaid
 flowchart TD
-  RT["workflow.run (root)<br/>kubevela.app.name, kubevela.app.namespace,<br/>kubevela.apprev.name, kubevela.workflow.mode"]
-  RT --> P["application.parse"]
-  RT --> PO["policy.render"]
-  RT --> ST1["workflow.step suspend=false<br/>kubevela.step.name, kubevela.step.type"]
-  RT --> ST2["workflow.step"]
-  P --> DEF["definition.render (per X-definition)<br/>kubevela.definition.name, .kind"]
-  ST2 --> D["resource.dispatch<br/>k8s.cluster.name"]
-  D --> RD["resource.readiness (per resource)<br/>created &#8594; ready | error<br/>kubevela.resource.kind, status from conditions"]
-  ST2 --> CX["cuex.provider.call (external HTTP)"]
-  RT --> GC["app.gc.resourcetrackers"]
+  A["delivery.attempt timeline<br/>keyed by kubevela.attempt.id"]
+  A --> PRE["attempt.stage spans<br/>policy transform, parse, revision,<br/>apply-policies — may fail with NO workflow"]
+  A --> WE["workflow.execution span(s)<br/>embedded or standalone; own outcome"]
+  WE --> ST["workflow.step<br/>kubevela.component.name, .placement.policy,<br/>.target.cluster/.namespace, .replica.key"]
+  ST --> AP["resource.apply (action)"]
+  ST --> H["health observation events<br/>ready | unhealthy | unknown |<br/>not_applicable | not_observed"]
+  A --> POST["post-run: health eval, statekeep, GC"]
+  A --> SUM["delivery.summary span<br/>terminal outcome from lifecycle state"]
+  RA["reconcile.action spans (later)<br/>corrective apply, deletion — span-link to attempt"]
 ```
 
-The root span starts when a workflow run instance is generated
-(`workflow/pkg/generator/generator.go:91`) and ends at workflow finish
-(`application_controller.go:1197`). Runs outlive single reconciles, so the
-root's span context is written at run start into the run's ConfigMap-backed
-context store (`workflow/pkg/context/context.go:55`): durable, system-owned,
-restart-safe. In-memory-only values are never used for trace state, and
-nothing is written to the user's Application object (Tekton persists span
-context into user-visible `status` and documents the extra etcd writes; we
-do not). Stage spans attach under the restored run context. Periodic
-reconciles that change nothing never start spans: span creation is gated on
-the executor advancing state. Spans appear only at the existing fork points
-— `monitor/context` Fork/Commit opens and closes OTel spans when a recording
-tracer is installed (31 kubevela and 19 workflow call sites, no rewriting);
-tags become attributes only when `span.IsRecording()`, and while recording
-the bridge stamps `traceID`/`spanID` onto that context's existing klog lines
-— additive fields, formats otherwise unchanged — S7's in-scope mechanism.
+- **A delivery attempt** begins with the first state-changing work of a
+  reconcile, before policy and parse, so a failure with no revision and no
+  workflow still produces a findable attempt with the responsible stage and
+  definition. **`kubevela.attempt.id`** is generated at attempt start,
+  stored in the durable workflow context, rotated when a run restarts on the
+  same revision (restart operations reuse the context ConfigMap, so
+  app UID + revision cannot identify an attempt).
+- **Spans are short and end where the work happens** — no span stays open
+  across reconciles or crashes. Every span carries the attempt id; the
+  backend assembles the timeline by attempt, not by one long root. A
+  `delivery.summary` span is emitted from lifecycle state when the attempt
+  reaches a terminal state, by whichever process observes it.
+- **Workflow execution** is its own span with its own outcome, wired in both
+  the Application controller (embedded) and the WorkflowRun controller
+  (standalone).
+- **Later reconciles that act** (health transition observed, corrective
+  apply, finalizer/GC deletion) emit short `reconcile.action` spans
+  span-linked to the originating attempt and revision. Idle reconciles emit
+  nothing.
+- **Storage modes**: with the in-memory workflow context
+  (`--optimize-enable-in-memory-workflow-context`), a crash loses the
+  attempt correlation along with the workflow state it already loses today;
+  the KEP documents this and the harness tests both modes. Durable mode
+  preserves attempt identity across restart; the second run of the same
+  revision is a distinct attempt.
+- **Stuck-now (S1)** is served by state, not open spans: the attempt id and
+  current blocked condition appear on Application/WorkflowRun status and the
+  existing `vela status` / MCP diagnostic surfaces, so an operator finds a
+  suspended or stuck run during the incident; traces provide the history.
 
-cuex external provider calls reuse the `TraceHeaderPropagator`
-inject/extract pair (`provider.go:348`, `externalserver/server.go:43`):
-provider latency becomes child spans (S4). Webhook spans wrap the admission
-handlers. The CLI, when a user has configured telemetry for it,
-records its own client-side trace of commands like `vela up`; linking that
-trace to the server-side run it causes is an unresolved question (below).
+### Action, observed health, and the gate — separately
 
-### Definitions and managed resources
+"KubeVela already watches everything it dispatched" was too strong: watches
+cover Applications, ResourceTrackers and PolicyDefinitions; health is read
+by KubeVela's definition-specific logic (including the Terraform adapter's
+`status.apply.state`), and transitions between reads are not observed. The
+model records three separate facts per dispatched resource, reusing the same
+health decision that drives the Application:
 
-Two layers below the workflow carry most "what actually happened?"
-questions.
+1. **Action** — `resource.apply`: applied or failed to apply, with OAM
+   identity attributes.
+2. **Observed health** — events with explicit states `ready`, `unhealthy`,
+   `unknown`, `not_applicable` (no readiness concept), `not_observed`;
+   timing is *dispatch to first observed ready*, never presented as provider
+   execution time.
+3. **The gate** — whether the step required health (`waitHealthy`); a
+   non-waiting step with pending health is a success, not an Error.
 
-**X-definitions.** Every ComponentDefinition, TraitDefinition,
-PolicyDefinition and WorkflowStepDefinition evaluation gets a
-`definition.render` span carrying `kubevela.definition.name`, `.kind` and
-`.revision` — a slow or failing render names the definition responsible,
-and cuex fan-out (S4) becomes attributable.
+Outcome and reason are **controlled codes from the registry**; raw condition
+messages, provider errors and authored health text stay off signals (they
+can carry secrets or other tenants' details — R11) and remain reachable
+through the operator's existing, permission-scoped paths (Prism/VelaQL).
 
-**Dispatched resources and their providers.** KubeVela dispatches resources
-that other controllers reconcile asynchronously — cloud-resource CRs
-(Crossplane claims, ACK and Config Connector resources,
-terraform-controller `Configuration`s) as much as Deployments. It cannot
-instrument third-party controllers, but it already watches everything it
-dispatched. Each dispatched resource gets a `resource.readiness` span:
-started at dispatch, span status from the terminal condition, condition
-message as an event. Readiness spans are **bounded** — an unended span is
-never exported — so they end when the enclosing step ends: ready, failed,
-or timeout, and a still-pending resource ends with status Error plus a
-`kubevela.readiness.pending` event carrying its last condition. Attributes:
-`kubevela.resource.kind` (GVK), `kubevela.resource.name`,
-`k8s.cluster.name`. Intermediate transitions (`Creating` → `Available`) are
-events, not spans (budget R14); after the run, steady-state health stays in
-metrics and events, never traces (R6).
+**Definitions.** `definition.render` spans cover all resolved definition
+types — Component, Trait, Policy, WorkflowStep, **Source**, and the legacy
+WorkloadDefinition fallback — identified by deployed definition name and
+revision, independent of authoring language (DefKit or CUE). The native
+`helmchart` path is instrumented in its in-process Go provider,
+distinguishing fetch/validate from install/upgrade, so Helm work is never
+misattributed to CUE. cuex external HTTP calls are timed on the client side
+regardless of whether the far end has an SDK; the existing `X-Vela-*`
+invocation context is preserved on the wire and excluded from telemetry.
 
-**Lifecycle edges.** *Deletion*: a stuck-terminating Application gets the
-delivery treatment — the finalizer path (`handleFinalizers`,
-`application_controller.go:886`) and resource-tracker GC are spans; a
-resource refusing deletion ends its readiness span at the GC retry boundary
-with the blocking condition attached, exported rather than trapped.
-*Operator actions*: suspend, resume, terminate (CLI or UI) are events on
-the root span. *Addons*: `vela addon enable` materializes an Application in
-`vela-system`, so addon installs inherit run tracing for free.
-
-**Joining traces across controllers we own.** When dispatch *creates* a
-resource, that create — a write that happens anyway — carries a
-`telemetry.kubevela.io/traceparent` annotation identifying the creating
-run. It is never rewritten afterwards (a per-run value would mutate
-otherwise-unchanged resources on every deploy); the dispatch diff ignores
-it like other `*.kubevela.io` bookkeeping. Third-party controllers ignore
-it; terraform-controller and cluster-gateway consume it only until the
-resource first reports ready — later reconciles ignore it, so steady-state
-work is never parented to a finished run — and provisioning appears inside
-the delivery trace that created the resource.
+**Provenance and downstream controllers.** Dispatch stamps
+`telemetry.kubevela.io/traceparent` + the attempt id when it *creates* a
+resource. The KEP specifies its exclusion from render hashes,
+ResourceTracker desired state, last-applied comparisons and the replace
+path (the applicator hashes desired objects, so this must be explicit, not
+assumed). Owned controllers (terraform-controller) consume it only during
+provisioning of that generation. For Application-of-Applications, the
+parent's dispatch links to the child's *own* attempt; the annotation is
+filtered from forwarded annotations so grandchildren are not blanket-tagged,
+and an independent child redeploy is a new attempt. cluster-gateway gets
+request-level W3C propagation on the proxy path only — it proxies requests
+and does not own resource lifecycles.
 
 ### Requirements and their proving checks
 
-The harness (`pkg/hack/otel-eval`, `make otel-eval`) implements exactly
-these checks; each must fail before the build starts.
+The harness (`pkg/hack/otel-eval`, `make otel-eval`) implements these; each
+must fail before build. Acceptance scenarios A1–A8 below are the
+integration-level contract.
 
-| # | Requirement | Check that proves it |
+| # | Requirement | Check |
 |---|---|---|
-| R1 | Off by default: no exporter, no goroutines, no measurable overhead | off-switch test (goroutine + connection count); benchstat vs pre-change baseline shows no significant difference |
-| R2 | Configuration only via `OTEL_CONFIG_FILE` | unit test: env unset → no-op; set → SDK built from file; no other config path exists (grep gate: `otel/sdk` imports only in `pkg/otel`) |
-| R3 | Export never blocks reconcile: batch processor, bounded queue (drop on full), export timeout, flush on shutdown | config assertion test + shutdown-flush test with in-memory recorder |
-| R4 | One trace per workflow run; root survives reconcile boundaries **and controller restarts** via the ConfigMap-backed run context, without user-object writes | golden-trace test (S1 scenario) asserts one trace ID across two reconciles and a simulated restart (context reloaded from store); fake client asserts zero extra writes |
-| R5 | Spans only at existing fork sites; no span per API call | golden-trace test asserts the exact span-name set for the reference app (S2) |
-| R6 | No-change periodic reconcile emits zero spans | golden test: reconcile with no state transition → 0 spans |
-| R7 | W3C TraceContext propagation incl. cuex external servers | integration test through `externalserver` |
-| R8 | All span, event and attribute names come from the registry | `weaver registry check` + `weaver registry live-check` (fail on violation) |
-| R9 | No object names on metric labels | label-scan check over registered Prometheus collectors |
-| R10 | Attribute values capped (256 chars) | attribute limits set in config; golden test with oversized value |
-| R11 | No secrets, parameter values or CUE content on any signal | golden test renders a component with a marker secret value; harness greps exported spans |
-| R12 | No extra API-server calls for telemetry | fake-client call counter equal with telemetry on/off |
-| R13 | Overhead ≤ 2% at ratio 0.1, ≤ 5% at ratio 1.0 | `make otel-eval` benchmark + benchstat against `.otel/baseline.md` |
-| R14 | ≤ 200 spans / ≤ 128 KiB for the reference run (3 components, 10 resources); ≤ 3 spans per additional resource; past 500 resources in a step, readiness collapses to aggregate step events (starting budgets) | harness span/byte counters on the reference and a scaled run |
-| R15 | Identical `telemetry` block across charts | chart key-diff check (vela-core vs vela-workflow) |
-| R16 | CLI emits nothing unless the user configured it | CLI test: no config → zero network, zero files |
-| R17 | Every dispatched resource's terminal outcome (ready/error, with condition message) is visible on its ended `resource.readiness` span; transitions are events, not spans | golden test with a fake resource `Creating → Failed`; asserts one ended span, two events, span status Error |
-| R18 | The creation-time traceparent annotation reaches owned downstream controllers; never rewritten on update; ignored after first ready | second unchanged apply performs zero updates (extends R12); terraform-controller test continues the trace during provisioning and emits no run-joined spans after ready |
-| R19 | While recording, the run's log lines carry `traceID`/`spanID`; log output is unchanged when telemetry is off | golden test compares captured log output in both modes |
+| R1 | Off by default: nothing constructed, no goroutines; measured overhead bounded (not "provably free") | off-switch test; benchstat upper bound vs baseline |
+| R2 | One effective configuration path: `otelconf.NewSDK` (which itself reads `OTEL_CONFIG_FILE`); bootstrap adds the unset/empty fast path and fail-safe on malformed files (log, run with telemetry off) | unit tests: unset, valid, malformed |
+| R3 | Export never blocks reconcile; controllers **reject** configurations with a synchronous simple span processor | config validation test; stalled-exporter + full-queue test with reconciliation latency bound |
+| R4 | Attempt identity: stable within an attempt, rotated on restart-of-same-revision, behavior defined in both context storage modes | A2 |
+| R5 | Spans end where work happens; bridge covers the 13 existing `Fork` timer sites; explicit instrumentation at decision points (parser, step-group, for-each, placement) with correct parents and ended spans for grouped, parallel, failed and retried steps | golden-trace asserts parent ids + ended spans |
+| R6 | Idle reconcile emits zero spans | golden test |
+| R7 | W3C propagation incl. cuex; existing cuex library behavior contract stated (lazy default provider retained for library users until a major; `X-Vela-*` context preserved, excluded from telemetry) | integration + existing tracer tests keep passing |
+| R8 | All names from the registry | `weaver registry check` + `live-check` |
+| R9 | No **new** object-name metric labels; compare against the shipped baseline with existing gates enabled (`app_name` labels exist today) | baseline-diff label scan |
+| R10 | Attribute values capped (256 chars); caps are not sanitization — free text stays off signals | golden test |
+| R11 | No secrets, parameters, CUE content, raw condition/provider messages on any signal; outcome codes only | marker tests on failure paths incl. provider errors, not just successful renders |
+| R12 | No extra API-server calls; hub and member API traffic compared on/off | fake-client counters + A6 traffic diff |
+| R13 | Overhead ≤ 2% (ratio 0.1) / ≤ 5% (1.0) as provisional upper bounds | benchmark + benchstat |
+| R14 | Reference-run budget (3 components, 10 resources): ≤ 200 spans / ≤ 128 KiB; ≤ 3 spans per extra resource; above the aggregation threshold, bounded counts with failures still identifiable (resolves the old R14/R17 conflict) | span/byte counters |
+| R15 | Identical `telemetry` block across charts | chart key-diff |
+| R16 | CLI emits nothing unless configured; counted as telemetry-attributable I/O (vela's own I/O excluded) | instrumented CLI test |
+| R17 | Action/health/gate recorded separately; `waitHealthy: false` success is never an Error; Terraform outcome comes from KubeVela's Terraform health logic | A5 |
+| R18 | Creation-time provenance excluded from hashes/diffs/replace and from forwarded annotations; parent→child attempt link for app-of-apps | A8 + second-apply and replace-path tests |
+| R19 | OTel correlation uses `trace_id`/`span_id` log fields; legacy `spanID` (a definition-visible surface) unchanged | log-field test incl. `context.spanID` in a definition |
+| R20 | The trait instruments exactly the opted-in workload in a member cluster with correct app/component/revision/destination identity; missing-operator and unsupported-workload behavior specified | A8 |
+
+### Acceptance scenarios (harness integration tests)
+
+| # | Scenario | Criterion |
+|---|---|---|
+| A1 | Policy/definition fails before workflow creation | the failed attempt is findable with responsible stage + definition; no workflow, no new revision |
+| A2 | Controller dies during approval; same revision restarted; both storage modes | fresh process produces the documented timeline; next attempt distinct; exported roots/parents verified |
+| A3 | Run suspended now, fails hours later | blocked state discoverable pre-resume via status surfaces; real-collector test shows exactly what survives a late decision |
+| A4 | One component fans out to two namespaces with a dependency and a retry | every decision carries component, placement, destination, attempt; waiting time distinguished from work |
+| A5 | Mixed health: `waitHealthy: false`, no-readiness resource, Terraform, custom health, 499/500/501 resources | no false errors; aggregation bounded; failures identifiable |
+| A6 | Collector outage, slow export, malformed config | reconcile/admission latency bounds hold; drops measured via the SDK batch-processor self-observability metrics (explicitly enabled, meter provider wired, operator-visible name documented) |
+| A7 | Legacy surfaces: CUE `spanID`, cuex invocation context, existing Prometheus series, two namespaces with same-named Applications | all unchanged / disambiguated by attempt |
+| A8 | Nested Application + managed-cluster workload opt-in | parent links to child attempt; independent child redeploy distinct; only opted-in workload instrumented in the intended cluster |
 
 ### Semantic conventions
 
-The registry lives at `pkg/semconv/registry/` (`manifest.yaml` depending on
-`https://opentelemetry.io/schemas/1.45.0`), with Go constants generated into
-`pkg/semconv` by `weaver registry generate` and project Jinja templates.
-Attribute keys follow the official naming rules under `kubevela.*`
-(`kubevela.app.name`, `kubevela.step.type`), reusing stable official
-attributes (`k8s.namespace.name`, `k8s.cluster.name`) by `ref`. Span and
-event names are short `domain.action` registry entries (`workflow.run`,
-`resource.dispatch`): the `kubevela.*` rule applies to attribute keys, and
-R8's live-check enforces both kinds. Object names may appear on spans,
-never on metric labels (R9).
+Registry at `pkg/semconv/registry/` (manifest depending on
+`https://opentelemetry.io/schemas/1.45.0`), Go constants via
+`weaver registry generate`. Attribute keys under `kubevela.*` — identity:
+`kubevela.attempt.id`, `.app.name`, `.apprev.name`, `.component.name`,
+`.trait.type`, `.definition.name/.revision`, `.placement.policy`,
+`.target.cluster`, `.target.namespace`, `.replica.key`, `.step.name/.type`,
+`.resource.kind/.name`, plus stable official `k8s.*` by `ref`. Span/event
+names are short `domain.action` registry entries; live-check enforces both.
+Object names may appear on spans, never on new metric labels (R9).
 
 ## Best practices
 
-Followed: otel-go v1.48.0 pinned everywhere (closing the 1.44/1.46/1.47
-drift), spec-default batch processor, `parentbased_traceidratio` sampling,
-semconv v1.45.0, stable k8s attributes only, W3C-only propagation, no
-deprecated items (bridges, `jaeger`/`ottrace` propagators,
-`OTEL_EXPERIMENTAL_CONFIG_FILE`).
+Followed: otel-go v1.48.0 pinned everywhere (closing 1.44/1.46/1.47 drift),
+spec-default batch processor, semconv v1.45.0, stable k8s attributes,
+W3C-only propagation. Deviations: (1) `otelconf` v0.28.0 is pre-1.0 — sole
+implementation of the fixed surface; wrapped in `pkg/otel`. (2) tail
+sampling is beta — addon-only. (3) logs/OTel-metrics deferred (exporters
+experimental). (4) `parentbased_traceidratio` maps to `TraceIdRatioBased`,
+which the OTel spec marks deprecated while the pinned configuration library
+still supports it — documented compatibility choice, revisited with
+composite samplers. The `init()` provider in cuex `tracer.go` becomes lazy
+rather than removed, preserving the library's tested standalone behavior.
 
-Deviations, each with its reason:
+## Performance and cost
 
-1. **`otelconf` is v0.28.0 (pre-1.0).** It is the only implementation of
-   declarative config for Go and declarative config is the fixed surface.
-   Mitigation: wrapped entirely inside `pkg/otel`; a breaking upgrade
-   touches one package.
-2. **Tail sampling processor is beta (collector contrib).** Used only in the
-   addon's collector config, never in our binaries; labeled beta in the
-   addon README.
-3. **Logs and OTel metrics are out of scope** despite the Go Logs SDK being
-   stable: OTLP log exporters and the klog bridge path are still
-   experimental. Declared as vNext dependencies, not silently omitted.
-
-## Performance
-
-Budgets (starting points; phase 3 measures the baseline and this section is
-updated with numbers before build):
-
-- **Off**: no exporter, connection or goroutines; benchstat shows no
-  significant difference from the pre-change baseline (R1).
-- **On**: ≤ 2% added reconcile time at ratio 0.1; ≤ 5% at ratio 1.0 (R13).
-- Export is batched and asynchronous: bounded queue dropping on overflow,
-  export timeout, shutdown flush with a deadline (R3; v1.48 `Shutdown`
-  semantics require one).
-- No additional API-server calls and no writes to user objects (R4, R12).
-- Attributes are built only when the span is recording; spans exist only at
-  existing fork sites (R5).
-
-## Cost
-
-- **Volume**: the no-change periodic reconcile is the volume driver and is
-  never traced (R6). Head and tail sampling conflict — a trace dropped at
-  the SDK never reaches the collector — so two modes are documented. With
-  the addon's tail-sampling tier (its default): head `always_on`; the
-  collector keeps every *exported* failed and slow run (`status_code:
-  [ERROR]` + `latency`) plus 10% of the rest — retention is bounded only by
-  R3's queue, whose drops are surfaced through the SDK's dropped-span
-  counter so operators can size it. Without a tail tier:
-  head `parentbased_traceidratio` 0.1, and S6 is scoped to that subset. The
-  addon documents the snippet and the tail tier's single-replica
-  requirement.
-- **Budget**: R14's reference-run numbers with bounded linear growth;
-  harness-enforced; re-baselined with phase-3 measurements.
-- **Attribute cap**: 256 characters (R10). No duplicate of any existing
-  Prometheus metric is created.
-- **In-cluster**: the addon default is the smallest working topology — a
-  single-replica collector Deployment (memory_limiter on; requests
-  100m/256Mi, limits 500m/512Mi to start). Costlier: DaemonSet agent tier
-  (per-node memory), tail-sampling gateway (`num_traces` in memory,
-  default 50k).
-- **Switches** (every one independent):
-
-| Switch | Where | Default |
-|---|---|---|
-| `telemetry.enabled` (master) | each chart's values | `false` |
-| `telemetry.traces.enabled` | chart → config file | `false` |
-| `telemetry.traces.sampleRatio` | chart → config file | `0.1` (addon's tail-sampling mode sets `1.0`) |
-| `telemetry.otlp.endpoint` / `.protocol` | chart → config file | empty / `grpc` |
-| `telemetry.otlp.tls.{secretName,insecure}` | chart → config file | TLS on, no secret |
-| `telemetry.resourceAttributes` | chart → Downward API env | pod/ns via Downward API |
-| `telemetry.config` (full declarative file, overrides all above) | chart → mounted file | empty |
-| Per-binary: each Deployment mounts its own config | chart | inherits chart block |
-| Feature gate `EnableWorkflowRunTracing` | kubevela + workflow `pkg/features` | `false` (Alpha) |
-| CLI: `OTEL_CONFIG_FILE` only, never set implicitly | user env | unset |
-
-The chart block renders a ConfigMap with the declarative config and sets
-`OTEL_CONFIG_FILE` on the container; `telemetry.enabled=false` renders
-nothing.
+- **Off**: nothing constructed; benchstat establishes an upper bound.
+- **On**: R13 budgets, provisional until the phase-3 baseline on a
+  representative workload.
+- Export batched, bounded queue drops on overflow, flush-with-deadline on
+  shutdown; accepted-config subset enforced (R3). Queue drops are
+  operator-visible through the SDK batch-processor self-observability
+  metrics, explicitly enabled and named in the addon docs (A6).
+- **Volume**: idle reconciles never traced. Two modes: addon tail-sampling
+  tier → head `always_on`, collector keeps exported failed/slow attempts
+  **within its documented decision window** (`decision_wait`, late-arrival
+  and eviction behavior stated; long suspensions tested in A3) plus 10% of
+  the rest. Without the tier: head ratio 0.1, S6 scoped to that subset.
+- **Budgets**: R14; attribute cap 256 chars (R10); no new metric series.
+- **In-cluster**: smallest working topology — single-replica collector
+  Deployment (requests 100m/256Mi, limits 500m/512Mi to start); costlier:
+  DaemonSet agent tier, tail-sampling gateway (`num_traces` memory). The
+  addon supports reusing an existing operator/cert-manager/collector.
+- **Switches**: unchanged from revision 1 — master `telemetry.enabled`,
+  per-signal, per-binary, `sampleRatio` (tail mode forces 1.0), OTLP
+  endpoint/TLS, full `telemetry.config` passthrough, feature gate
+  `EnableWorkflowRunTracing` (Alpha, off), CLI only via user-set env.
 
 ## Rollout
 
-### The four repos
-
 | Repo | Change | Done when |
 |---|---|---|
-| pkg | `pkg/otel` bootstrap; `pkg/semconv` registry + generated constants; `monitor/context` OTel bridge; tracer.go fixes; `hack/otel-eval` harness | `make otel-eval`, `make reviewable`, unit tests pass |
-| kubevela | `Setup` in vela-core main + webhooks + CLI; run-root wiring in app controller; feature gate; chart `telemetry` block + helm-doc-gen | same + golden trace passes (R4–R6) |
-| workflow | `Setup` in controller main; executor/step span gating; feature gate; chart `telemetry` block | same; reuses pkg harness |
-| catalog | rewrite `experimental/addons/opentelemetry-operator` in place: operator chart 0.26.0 → 0.130.0, cert-manager bump, collector + tail-sampling parameters, `Instrumentation` examples, filename typo fix | catalog `make test` + addon semver/marker checks |
+| pkg | bootstrap; registry + constants; `monitor/context` bridge (13 sites) + decision-point spans; cuex lazy provider + klog v2; harness | `make otel-eval`, `make reviewable`, tests |
+| kubevela | `Setup` in vela-core/webhooks/CLI; attempt lifecycle in app controller; status/MCP surfaces expose attempt id + trace ref (S1/S7 land here, ahead of any `vela trace`) | A1–A7 |
+| workflow | `Setup`; executor gating; standalone WorkflowRun wiring; both storage modes | A2, A5 |
+| catalog | rewrite addon in place: operator chart 0.26.0 → 0.130.0, collector + tail-sampling params, trait + `Instrumentation` examples, verified install destination (today's template applies by component name only) | catalog tests + A8 |
 
-### Remaining repos (adopt the pkg bootstrap; order by value)
-
-| Repo | What it needs |
-|---|---|
-| velaux | `Setup` in apiserver main; HTTP middleware spans; chart telemetry block (browser-side OTel out of scope) |
-| kube-trigger | `Setup`; spans at trigger fire/action; chart block |
-| oam-dev/cluster-gateway | `Setup`; spans around proxied cluster calls — completes S3 end to end |
-| terraform-controller | `Setup`; reconcile spans; extract the creation-time traceparent annotation so Terraform provisioning joins the delivery trace (R18) |
-| prism | `Setup`; apiserver handler spans |
-| velad | ship the chart `telemetry` block values passthrough |
-| charts | mirror the `telemetry` block where charts are duplicated |
-| kubevela.github.io | user docs: platform-engineer enablement page + app-team trait page |
-| kubevela-core-api, vela-go-definitions | none (generated/types only) |
-| skills | document telemetry tools for agents |
-| otv | propose archiving (registry lives in pkg; repo is a 2021 placeholder) |
-| vector-controller | dormant since 2023; none, or archive |
-| cloudshell, cloud-emulators, kubevela-devex | active but untriaged; triage during rollout — cloudshell likely gets `Setup` |
-
-## Proposals beyond the ask
-
-1. **`otel-instrumentation` trait** (in scope as the opt-in path): sets the
-   operator `Instrumentation` reference for a component's pods and stamps
-   `kubevela.app.*` resource attributes into their telemetry, so app traces
-   are *correlated with* the delivery trace — same attributes, span links
-   where backends support them — not parented under it: a static
-   `TRACEPARENT` env cannot parent runtime requests (it predates them and
-   outlives the run), so none is injected (S8).
-2. **Exemplars** on `AppReconcileStageDurationHistogram` and step
-   histograms, linking existing dashboards to traces without new metrics.
-3. **`vela trace <app>`**: CLI deep link from an Application to its latest
-   run trace via a backend URL template in the telemetry block.
-4. **Flag unification**: add standard `--metrics-bind-address` /
-   `--profiling-addr` names with deprecation aliases while option structs
-   are open anyway.
-5. **Trace IDs on emitted Kubernetes Events**: stamp the active trace ID
-   into Events KubeVela already emits (same write), extending S7 to
-   `kubectl describe` output.
+Remaining repos as in revision 1 (cluster-gateway = request-level
+propagation only; OCM dispatchers need R18-equivalent treatment;
+terraform-controller consumes provenance during provisioning; velaux,
+kube-trigger, prism, velad, charts, docs site, skills; archive otv;
+triage cloudshell/cloud-emulators/kubevela-devex).
 
 ## Dependencies (vNext)
 
-- **OTel logs**: klog → OTLP bridge once exporters stabilize.
-- **OTel metrics**: optional OTLP metrics alongside Prometheus.
-- **KEP-2.12 ObservabilityDefinition**: related consumer of these signals,
-  not a dependency.
-- **Cluster Infrastructure KEP** (`kep-cluster-infrastructure.md`): no
-  conflict — cluster-gateway stays the instrumented transport. When it
-  lands: `vela-cluster-core` adopts the same bootstrap, the observability
-  plane may install this addon's collector, its health gates can query our
-  traces, `k8s.cluster.name` takes the registered cluster name, and
-  OCM-based dispatchers (KEP-2.4) need R18-equivalent spans.
+OTel logs (klog bridge) and OTel metrics once stable; KEP-2.12
+ObservabilityDefinition as a consumer; Cluster Infrastructure KEP — no
+conflict: cluster-gateway stays the instrumented transport,
+`vela-cluster-core` adopts the same bootstrap, its observability plane and
+health gates consume these signals, `k8s.cluster.name` takes the registered
+cluster name.
 
 ## Alternatives considered
 
-- **Per-binary exporter flags** (`--otlp-address`-style, as several peers
-  do): rejected; declarative config is the fixed surface, and flags would
-  add a second one per binary.
-- **Event-assembled traces with deterministic trace IDs** (Flux): avoids
-  hot paths but breaks standard propagation; rejected as primary.
-- **Per-reconcile traces** (Tekton): loses the run-level story (S1) and
-  tempts status writes; rejected.
-- **Replacing `monitor/context` wholesale**: 50 call sites of churn with no
-  additional signal; bridging it is strictly smaller.
-- **Registry/bootstrap in a separate repo (otv)**: a tiny module without
-  pkg's Kubernetes dependency train, but a new repo and tag-and-bump
-  friction while iterating. Instead `pkg/otel` and `pkg/semconv` import
-  nothing from client-go/controller-runtime (grep-gated) and are carved
-  into a nested Go module — same import paths — when the first repo beyond
-  the core three adopts.
+Flags per binary (peer pattern) — second config surface, rejected. One
+long-lived root span per run — cannot survive restarts honestly
+(non-recording restored contexts), rejected for short spans + attempt id.
+Event-assembled deterministic trace IDs (Flux) — breaks standard
+propagation, rejected. Per-reconcile traces (Tekton) — loses the delivery
+story, tempts status writes, rejected. Separate registry repo (otv) —
+nested Go module in pkg instead, carved out at first outer-ring adoption.
 
 ## Risks
 
-- `otelconf` v0.x breakage → isolated in `pkg/otel` (deviation 1).
-- Run-root coupling to the workflow context store → guarded by the
-  golden-trace test (R4).
-- Budgets (2%/5%, R14) are pre-measurement → phase 3 baselines before
-  build; KEP updated with measured numbers.
-- Addon stays experimental after rewrite (owner decision) → promotion
-  tracked separately per catalog rules; fluxcd dependency required.
+`otelconf` v0.x breakage (isolated in `pkg/otel`); attempt-lifecycle
+coupling to controller internals (guarded by A1/A2); provisional budgets
+(re-baselined in phase 3); addon remains experimental pending promotion;
+trace deep links and workload-supplied `kubevela.app.*` attributes need a
+tenant trust model (Prism-scoped access; traces can expose tenant topology
+even without credentials); operator actions recorded as "observed at time
+T" — actor identity only if a trusted audit source supplies it.
 
 ## Unresolved questions
 
-- Linking a CLI-initiated client trace (`vela up`) to the server-side run;
-  candidate: the root span records a link to a user-submitted traceparent.
-- Whether R13/R14 budgets need per-binary splits after the phase-3 baseline.
+- Linking a CLI-initiated client trace to the server-side attempt (span
+  link from a submitted traceparent).
+- Per-binary budget splits after the phase-3 baseline.
+- Whether `delivery.summary` should also be emitted for attempts that never
+  reach terminal state within a bounded horizon.
 
 ## Verified versus asserted
 
 | Claim | Status | Where |
 |---|---|---|
-| Span sites and call-site counts | Verified | `kubevela/pkg/controller/.../application_controller.go:129,287,778,886,1197`; `workflow/pkg/executor/workflow.go:118,659,933`; `workflow/pkg/generator/generator.go:49,91` |
-| OTel version drift 1.44/1.46/1.47 | Verified | `pkg/go.mod:24-26`, `workflow/go.mod:119-124`, `kubevela/go.mod:271-278` |
-| tracer.go starts spans, init() provider, klog v1 | Verified | `pkg/cue/cuex/runtime/tracer.go:24-32,51,16` |
-| Workflow context store is ConfigMap-backed | Verified | `workflow/pkg/context/context.go:55` (`store *corev1.ConfigMap`) |
-| Addon pins (chart 0.26.0, cert-manager 1.11.1) | Verified | `catalog/experimental/addons/opentelemetry-operator/template.cue:19-39` |
-| Pinned upstream versions and dates | Verified (live fetches 2026-12-05) | GitHub releases / pkg.go.dev pages of each pinned project (References) |
-| `otelconf` does not read `OTEL_CONFIG_FILE` itself | Asserted (pkg.go.dev shows no such API; needs source read) | pkg.go.dev/go.opentelemetry.io/contrib/otelconf |
-| Peer-project go.mod versions | Asserted (summarized fetches) | peer repositories' go.mod, default branches |
-| Trace state carried in the run context without user-object writes | Asserted (design); proven by R4 in phase 3 | `workflow/pkg/context/` |
-| 2%/5% and R14 budgets | Asserted until phase-3 baseline | `.otel/baseline.md` (to be created) |
-| Brief's length reference `keps/2.30-kstatus-health/README.md` | Does not exist in repo; the ~3,500-word cap applied directly | `kubevela/design/vela-core/keps/` |
+| In-memory workflow context mode exists | Verified | `workflow/pkg/context/storage.go:29-44` + controller flag |
+| Production `Fork` sites: 11 + 2 | Verified | grep, tests excluded |
+| `otelconf.NewSDK` reads `OTEL_CONFIG_FILE` itself | Verified | otelconf v0.28.0 `config.go:102-115` |
+| Legacy `spanID` log field, definition-visible | Verified | `pkg/monitor/context/context.go:35` |
+| `app_name` metric labels ship today (gated) | Verified | `kubevela/pkg/monitor/metrics/application.go:74,82,89` |
+| cuex test depends on default provider | Verified | `pkg/cue/cuex/runtime/tracer_test.go:53-59` |
+| `waitHealthy` default-true with false path | Verified | `kubevela/pkg/workflow/providers/oam/apply.go:104-106` |
+| Pre-workflow reconcile order; tail-sampler decision window; applicator hashing; addon annotation forwarding | Asserted from design-review citations; proven by A1/A3/R18 tests | review of 2026-12-06 |
+| Budgets and overhead numbers | Provisional until phase-3 baseline | `.otel/baseline.md` |
 
 ## References
 
-- Declarative configuration and SDK environment variables:
-  <https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/>
-- Go declarative-config package:
-  <https://pkg.go.dev/go.opentelemetry.io/contrib/otelconf>
-- Semantic conventions naming rules:
-  <https://opentelemetry.io/docs/specs/semconv/general/naming/>; Kubernetes
-  attributes:
-  <https://opentelemetry.io/docs/specs/semconv/registry/attributes/k8s/>
-- Weaver (registry check, live-check, codegen):
-  <https://github.com/open-telemetry/weaver>
-- Collector tail sampling processor:
-  <https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/processor/tailsamplingprocessor/README.md>
-- OpenTelemetry Operator (`Instrumentation` CRD, deployment modes):
-  <https://github.com/open-telemetry/opentelemetry-operator>
-- Peers surveyed: Argo CD, Argo Workflows, Tekton, Flux RFC-0011. Format
-  reference: `design/vela-cli/kep-vela-mcp.md`.
+Declarative config & SDK env vars, otelconf, semconv naming & k8s
+attributes, Weaver, tail sampling processor, OTel Operator — as linked in
+revision 1 (all live-fetched 2026-12-05). Peers surveyed: Argo CD, Argo
+Workflows, Tekton, Flux RFC-0011. Format: `design/vela-cli/kep-vela-mcp.md`.
