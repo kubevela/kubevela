@@ -19,6 +19,7 @@ package view
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/bluele/gcache"
@@ -46,6 +47,11 @@ type TopologyView struct {
 	appTopologyInstance      *TopologyTree
 	resourceTopologyInstance *TopologyTree
 	cancelFunc               func() // auto refresh cancel function
+	// run is live while the view is started; generation identifies the
+	// latest load (older results are dropped)
+	run        context.Context
+	generation uint64
+	inFlight   atomic.Bool
 }
 
 type cacheView struct {
@@ -107,8 +113,27 @@ func (v *TopologyView) Init() {
 
 // Start the topology view
 func (v *TopologyView) Start() {
-	v.Update(func() {})
-	v.AutoRefresh(v.Update)
+	if v.cancelFunc != nil {
+		v.cancelFunc() // never run two loops for the (singleton) view
+	}
+	run, cancel := context.WithCancel(context.Background())
+	v.run, v.cancelFunc = run, cancel
+	v.inFlight.Store(false)
+	v.reload()
+	go func() {
+		ticker := time.NewTicker(RefreshDelay * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-run.Done():
+				return
+			case <-ticker.C:
+				if !v.inFlight.Load() {
+					v.app.Application.QueueUpdateDraw(v.reload)
+				}
+			}
+		}
+	}()
 }
 
 // Stop the topology view
@@ -129,49 +154,75 @@ func (v *TopologyView) Name() string {
 	return "Topology"
 }
 
-// Update the topology view
+// Update loads and shows the topology synchronously (used by tests; the
+// view itself loads in the background, see reload)
 func (v *TopologyView) Update(timeoutCancel func()) {
+	ctx, cancel := context.WithTimeout(context.Background(), topologyReqTimeout*time.Second)
+	defer cancel()
+	v.load(ctx)()
+	timeoutCancel()
+}
+
+// reload loads the topology off the UI goroutine and shows it on the UI
+// goroutine. Call it on the UI goroutine.
+func (v *TopologyView) reload() {
+	run := v.run
+	if run == nil || run.Err() != nil {
+		return
+	}
+	v.generation++
+	gen := v.generation
+	v.inFlight.Store(true)
+	go func() {
+		ctx, cancel := context.WithTimeout(run, topologyReqTimeout*time.Second)
+		defer cancel()
+		apply := v.load(ctx)
+		v.app.Application.QueueUpdateDraw(func() {
+			if gen != v.generation || run.Err() != nil {
+				return // superseded, or the view has stopped
+			}
+			v.inFlight.Store(false)
+			apply()
+		})
+	}()
+}
+
+// load fetches the topology and metrics. It only builds new widgets that
+// are not on screen yet, so it may run off the UI goroutine; the returned
+// function puts them on screen and must run on the UI goroutine.
+func (v *TopologyView) load(ctx context.Context) func() {
 	appName := v.ctx.Value(&model.CtxKeyAppName).(string)
 	namespace := v.ctx.Value(&model.CtxKeyNamespace).(string)
 	key := fmt.Sprintf("%s-%s", appName, namespace)
 
-	value, err := v.cache.Get(key)
-
-	generateTopology := func() {
-		v.resourceTopologyInstance = v.NewResourceTopologyView()
-		v.appTopologyInstance = v.NewAppTopologyView()
-		// add new topology view to cache
-		_ = v.cache.Set(key, &cacheView{
-			resourceTopologyInstance: v.resourceTopologyInstance,
-			appTopologyInstance:      v.appTopologyInstance,
-		})
-	}
-
-	if err != nil {
-		generateTopology()
-	} else {
-		view, ok := value.(*cacheView)
-		if ok {
-			v.appTopologyInstance = view.appTopologyInstance
-			v.resourceTopologyInstance = view.resourceTopologyInstance
-		} else {
-			generateTopology()
+	var appTree, resourceTree *TopologyTree
+	if value, err := v.cache.Get(key); err == nil {
+		if view, ok := value.(*cacheView); ok {
+			appTree, resourceTree = view.appTopologyInstance, view.resourceTopologyInstance
 		}
 	}
-	v.updateMetrics(appName, namespace)
-
-	v.Grid.AddItem(v.metricsInstance, 0, 0, 1, 2, 0, 0, false)
-	v.Grid.AddItem(v.appTopologyInstance, 1, 0, 7, 1, 0, 0, true)
-	v.Grid.AddItem(v.resourceTopologyInstance, 1, 1, 7, 1, 0, 0, true)
-
-	// reset focus
-	if v.focusTopology {
-		v.app.SetFocus(v.resourceTopologyInstance)
-	} else {
-		v.app.SetFocus(v.appTopologyInstance)
+	if appTree == nil || resourceTree == nil {
+		resourceTree, appTree = v.NewResourceTopologyView(), v.NewAppTopologyView()
+		_ = v.cache.Set(key, &cacheView{resourceTopologyInstance: resourceTree, appTopologyInstance: appTree})
 	}
-	// ctx done
-	timeoutCancel()
+	metrics := v.fetchMetrics(ctx, appName, namespace)
+
+	return func() {
+		v.appTopologyInstance, v.resourceTopologyInstance = appTree, resourceTree
+		if metrics != nil {
+			v.renderMetrics(metrics)
+		}
+		v.Grid.Clear()
+		v.Grid.AddItem(v.metricsInstance, 0, 0, 1, 2, 0, 0, false)
+		v.Grid.AddItem(v.appTopologyInstance, 1, 0, 7, 1, 0, 0, true)
+		v.Grid.AddItem(v.resourceTopologyInstance, 1, 1, 7, 1, 0, 0, true)
+		// reset focus
+		if v.focusTopology {
+			v.app.SetFocus(v.resourceTopologyInstance)
+		} else {
+			v.app.SetFocus(v.appTopologyInstance)
+		}
+	}
 }
 
 func (v *TopologyView) keyboard(event *tcell.EventKey) *tcell.EventKey {
@@ -194,21 +245,26 @@ func (v *TopologyView) bindKeys() {
 	})
 }
 
-func (v *TopologyView) updateMetrics(appName, namespace string) {
+// fetchMetrics returns the application's metrics, or nil if they cannot be
+// fetched. It runs off the UI goroutine.
+func (v *TopologyView) fetchMetrics(ctx context.Context, appName, namespace string) *clicommon.ApplicationMetrics {
 	app := new(v1beta1.Application)
-	err := v.app.client.Get(context.Background(), client.ObjectKey{
+	err := v.app.client.Get(ctx, client.ObjectKey{
 		Name:      appName,
 		Namespace: namespace,
 	}, app)
 	if err != nil {
-		return
+		return nil
 	}
-
 	metrics, err := clicommon.GetApplicationMetrics(v.app.client, v.app.config.RestConfig, app)
 	if err != nil {
-		return
+		return nil
 	}
+	return metrics
+}
 
+// renderMetrics shows metrics in the metrics table (on the UI goroutine)
+func (v *TopologyView) renderMetrics(metrics *clicommon.ApplicationMetrics) {
 	format := "%10s : %10d"
 	cell := tview.NewTableCell(fmt.Sprintf(format, "Node",
 		metrics.ResourceNum.Node)).SetAlign(tview.AlignLeft).SetExpansion(3)
@@ -371,45 +427,4 @@ func (v *TopologyView) buildTopology(node *types.ResourceTreeNode) *tview.TreeNo
 	}
 
 	return rootNode
-}
-
-// Refresh the topology  view
-func (v *TopologyView) Refresh(clear bool, update func(timeoutCancel func())) {
-	if clear {
-		v.Grid.Clear()
-	}
-
-	updateWithTimeout := func() {
-		ctx, cancelFunc := context.WithTimeout(context.Background(), time.Second*topologyReqTimeout)
-		defer cancelFunc()
-		go update(cancelFunc)
-
-		select {
-		case <-time.After(time.Second * topologyReqTimeout): // timeout
-		case <-ctx.Done(): // success
-		}
-	}
-
-	v.app.QueueUpdateDraw(updateWithTimeout)
-}
-
-// AutoRefresh will refresh the view in every RefreshDelay delay
-func (v *TopologyView) AutoRefresh(update func(timeoutCancel func())) {
-	// never run two loops for the (singleton) view
-	if v.cancelFunc != nil {
-		v.cancelFunc()
-	}
-	var ctx context.Context
-	ctx, v.cancelFunc = context.WithCancel(context.Background())
-	go func() {
-		for {
-			time.Sleep(RefreshDelay * time.Second)
-			select {
-			case <-ctx.Done():
-				return
-			default:
-				v.Refresh(true, update)
-			}
-		}
-	}()
 }

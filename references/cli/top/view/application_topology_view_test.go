@@ -67,7 +67,8 @@ func TestTopologyView(t *testing.T) {
 	})
 
 	t.Run("start", func(t *testing.T) {
-		topologyView.Start()
+		// Start loads in the background; Update loads synchronously
+		topologyView.Update(func() {})
 		assert.Equal(t, topologyView.metricsInstance.HasFocus(), false)
 		assert.Equal(t, topologyView.appTopologyInstance.HasFocus(), true)
 		assert.Equal(t, topologyView.resourceTopologyInstance.HasFocus(), false)
@@ -80,8 +81,10 @@ func TestTopologyView(t *testing.T) {
 		assert.Equal(t, topologyView.resourceTopologyInstance.GetBorderColor(), topologyView.app.config.Theme.Border.Table.Color())
 	})
 
-	t.Run("stop", func(t *testing.T) {
+	t.Run("start and stop", func(t *testing.T) {
+		topologyView.Start()
 		topologyView.Stop()
+		assert.Error(t, topologyView.run.Err(), "Stop must end the view's refresh loop")
 	})
 
 }
