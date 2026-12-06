@@ -321,6 +321,11 @@ func GetApplicationMetrics(ctx context.Context, c client.Client, conf *rest.Conf
 	type componentKey struct{ component, cluster string }
 	visited := make(map[componentKey]struct{})
 	for _, managedResource := range appResList {
+		// resources listed from an old application's status use "" for the
+		// local cluster, which as a query filter would match every cluster
+		if managedResource.Cluster == "" {
+			managedResource.Cluster = multicluster.ClusterLocalName
+		}
 		clusters[managedResource.Cluster] = struct{}{}
 		key := componentKey{managedResource.Component, managedResource.Cluster}
 		if _, done := visited[key]; done {

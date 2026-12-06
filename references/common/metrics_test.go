@@ -34,6 +34,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	appv1beta1 "github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 func TestToPercentageStr(t *testing.T) {
@@ -242,9 +243,10 @@ func TestGetPodOfManagedResource(t *testing.T) {
 
 	t.Run("get existing pod", func(t *testing.T) {
 		pods := GetPodOfManagedResource(context.Background(), k8sClient, app, "test-component")
-		assert.Equal(t, 2, len(pods))
+		// one pod, even though it is both the managed resource and the
+		// root of its resource tree
+		assert.Equal(t, 1, len(pods))
 		assert.Equal(t, "test-pod", pods[0].Name)
-		assert.Equal(t, "test-pod", pods[1].Name)
 	})
 
 	t.Run("get pod for non-existent component", func(t *testing.T) {
@@ -304,13 +306,46 @@ func TestGetApplicationMetrics_CountsPodsPerComponent(t *testing.T) {
 	app, objs, s := componentFixture(t)
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
 
-	want := len(GetPodOfManagedResource(context.Background(), c, app, "web"))
-	assert.NotZero(t, want, "fixture should yield pods for component web")
-
 	m, err := GetApplicationMetrics(context.Background(), c, &rest.Config{Host: "http://127.0.0.1:1"}, app)
 	assert.NoError(t, err)
 	assert.Equal(t, 2, m.ResourceNum.Subresource)
-	assert.Equal(t, want, m.ResourceNum.Pod)
+	assert.Equal(t, 1, m.ResourceNum.Pod, "a directly managed pod is counted once")
+	assert.Len(t, GetPodOfManagedResource(context.Background(), c, app, "web"), 1)
+}
+
+// Applications deployed by older KubeVela versions list their resources
+// from status, where the local cluster is "". That must still mean the
+// local cluster, not "any cluster", when looking up the component's pods.
+func TestGetApplicationMetrics_LegacyLocalClusterStaysLocal(t *testing.T) {
+	app, objs, s := componentFixture(t)
+	app.Annotations = map[string]string{oam.AnnotationKubeVelaVersion: "v1.0.0"}
+	app.Status.AppliedResources = []common.ClusterObjectReference{{
+		ObjectReference: v1.ObjectReference{Kind: "Service", APIVersion: "v1", Name: "web-svc", Namespace: "default"},
+	}}
+	// the same component also has a pod in a managed cluster
+	rt := objs[1].(*appv1beta1.ResourceTracker)
+	rt.Spec.ManagedResources = append(rt.Spec.ManagedResources, appv1beta1.ManagedResource{
+		ClusterObjectReference: common.ClusterObjectReference{
+			Cluster:         "remote",
+			ObjectReference: v1.ObjectReference{Kind: "Pod", APIVersion: "v1", Name: "web-pod-remote", Namespace: "default"},
+		},
+		OAMObjectReference: common.OAMObjectReference{Component: "web"},
+	})
+	svc := objs[3].(*unstructured.Unstructured)
+	svc.SetLabels(map[string]string{oam.LabelAppComponent: "web"})
+	remote := &v1.Pod{
+		TypeMeta:   metav1.TypeMeta{Kind: "Pod", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: "web-pod-remote", Namespace: "default"},
+		Spec:       v1.PodSpec{NodeName: "node-2", Containers: []v1.Container{{Name: "main"}}},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(append(objs, remote)...).WithStatusSubresource(app).Build()
+	assert.NoError(t, c.Status().Update(context.Background(), app))
+
+	m, err := GetApplicationMetrics(context.Background(), c, &rest.Config{Host: "http://127.0.0.1:1"}, app)
+	assert.NoError(t, err)
+	assert.Equal(t, 1, m.ResourceNum.Subresource)
+	assert.Equal(t, 1, m.ResourceNum.Cluster)
+	assert.Equal(t, 1, m.ResourceNum.Pod, "only the local cluster's pod belongs to the local service")
 }
 
 // GetApplicationMetrics runs under the topology view's fetch context (a

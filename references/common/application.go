@@ -33,6 +33,7 @@ import (
 
 	corev1beta1 "github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/utils"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
@@ -281,13 +282,15 @@ func CollectApplicationResource(ctx context.Context, c client.Client, opt query.
 	var resources = make([]*unstructured.Unstructured, 0)
 	for _, res := range appResList {
 		if res.ResourceTree != nil {
+			// the tree's root is res itself, so this covers a matching res too
 			resources = append(resources, sonLeafResource(res.ResourceTree, opt.Filter.Kind, opt.Filter.APIVersion)...)
+			continue
 		}
 		if (opt.Filter.Kind == "" && opt.Filter.APIVersion == "") || (res.Kind == opt.Filter.Kind && res.APIVersion == opt.Filter.APIVersion) {
 			object := &unstructured.Unstructured{}
 			object.SetAPIVersion(opt.Filter.APIVersion)
 			object.SetKind(opt.Filter.Kind)
-			if err := c.Get(ctx, apitypes.NamespacedName{Namespace: res.Namespace, Name: res.Name}, object); err == nil {
+			if err := c.Get(multicluster.ContextWithClusterName(ctx, res.Cluster), apitypes.NamespacedName{Namespace: res.Namespace, Name: res.Name}, object); err == nil {
 				resources = append(resources, object)
 			}
 		}
