@@ -118,9 +118,12 @@ flowchart TD
   app UID + revision cannot identify an attempt).
 - **Spans are short and end where the work happens** — no span stays open
   across reconciles or crashes. Every span carries the attempt id; the
-  backend assembles the timeline by attempt, not by one long root. A
-  `delivery.summary` span is emitted from lifecycle state when the attempt
-  reaches a terminal state, by whichever process observes it.
+  backend assembles the timeline by attempt, not by one long root. Within
+  one reconcile, a `delivery.attempt` span is the root of that reconcile
+  pass alone — it groups the pass's stage and workflow spans and ends with
+  the reconcile, never outliving it. A `delivery.summary` span is emitted
+  from lifecycle state when the attempt reaches a terminal state, by
+  whichever process observes it.
 - **Workflow execution** is its own span with its own outcome, wired in both
   the Application controller (embedded) and the WorkflowRun controller
   (standalone).
@@ -232,10 +235,12 @@ integration-level contract.
 Registry at `pkg/semconv/registry/` (manifest depending on
 `https://opentelemetry.io/schemas/1.45.0`), Go constants via
 `weaver registry generate`. Attribute keys under `kubevela.*` — identity:
-`kubevela.attempt.id`, `.app.name`, `.apprev.name`, `.component.name`,
-`.trait.type`, `.definition.name/.revision`, `.placement.policy`,
-`.target.cluster`, `.target.namespace`, `.replica.key`, `.step.name/.type`,
-`.resource.kind/.name`, plus stable official `k8s.*` by `ref`. Span/event
+`kubevela.attempt.id`, `.app.name`, `.app.namespace` (the Application's own
+namespace; `.target.namespace` is where resources land), `.apprev.name`,
+`.component.name`, `.trait.type`, `.definition.name/.revision`,
+`.placement.policy`, `.target.cluster`, `.target.namespace`, `.replica.key`,
+`.step.name/.type`, `.resource.kind/.name`, plus stable official `k8s.*` by
+`ref`. Span/event
 names are short `domain.action` registry entries; live-check enforces both.
 Object names may appear on spans, never on new metric labels (R9).
 
