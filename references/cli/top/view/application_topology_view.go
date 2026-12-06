@@ -114,7 +114,9 @@ func (v *TopologyView) Start() {
 // Stop the topology view
 func (v *TopologyView) Stop() {
 	v.Grid.Clear()
-	v.cancelFunc()
+	if v.cancelFunc != nil {
+		v.cancelFunc()
+	}
 }
 
 // Hint return the menu hints of topology view
@@ -393,6 +395,10 @@ func (v *TopologyView) Refresh(clear bool, update func(timeoutCancel func())) {
 
 // AutoRefresh will refresh the view in every RefreshDelay delay
 func (v *TopologyView) AutoRefresh(update func(timeoutCancel func())) {
+	// never run two loops for the (singleton) view
+	if v.cancelFunc != nil {
+		v.cancelFunc()
+	}
 	var ctx context.Context
 	ctx, v.cancelFunc = context.WithCancel(context.Background())
 	go func() {

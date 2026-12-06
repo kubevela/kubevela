@@ -137,6 +137,8 @@ func (v *CommonResourceView) Refresh(clear bool, update func(timeoutCancel func(
 
 // AutoRefresh will refresh the view in every RefreshDelay delay
 func (v *CommonResourceView) AutoRefresh(update func(timeoutCancel func())) {
+	// never run two loops for one view (the views are singletons)
+	v.cancelFunc()
 	var ctx context.Context
 	ctx, v.cancelFunc = context.WithCancel(context.Background())
 	go func() {
