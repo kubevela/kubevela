@@ -238,6 +238,8 @@ type ModuleLoadOptions struct {
 
 // conventionalDirs are the module directories scanned for definitions, with
 // the types each holds; the root is scanned for any type.
+// Workflow steps live in "workflowsteps/"; older modules may still keep them in
+// "workflows/", which is scanned only when "workflowsteps/" is absent.
 var conventionalDirs = []struct {
 	dir      string
 	defTypes []string
@@ -245,9 +247,21 @@ var conventionalDirs = []struct {
 	{"components", []string{"component"}},
 	{"traits", []string{"trait"}},
 	{"policies", []string{"policy"}},
+	{"workflowsteps", []string{"workflow-step"}},
 	{"workflows", []string{"workflow-step"}},
 	{"sources", []string{"source"}},
 	{".", nil},
+}
+
+// shouldSkipLegacyWorkflowStep reports whether file belongs to the legacy
+// "workflows/" directory of a module that also has "workflowsteps/".
+func shouldSkipLegacyWorkflowStep(modulePath, file string) bool {
+	legacyDir := filepath.Join(modulePath, "workflows")
+	if !strings.HasPrefix(file, legacyDir+string(os.PathSeparator)) {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(modulePath, "workflowsteps"))
+	return err == nil
 }
 
 // DefaultModuleLoadOptions returns default options
@@ -555,6 +569,11 @@ func discoverAndLoadDefinitions(ctx context.Context, modulePath string, opts Mod
 		}
 
 		for _, file := range files {
+			// Prefer "workflowsteps/" when the module also has a legacy "workflows/"
+			if shouldSkipLegacyWorkflowStep(modulePath, file) {
+				continue
+			}
+
 			// Skip files we've already processed (from overlapping directory scans)
 			if seenFiles[file] {
 				continue
@@ -650,6 +669,11 @@ func discoverAndLoadDefinitionsFallback(ctx context.Context, modulePath string, 
 			default:
 			}
 
+			// Prefer "workflowsteps/" when the module also has a legacy "workflows/"
+			if shouldSkipLegacyWorkflowStep(modulePath, file) {
+				continue
+			}
+
 			// Skip files we've already processed (from overlapping directory scans)
 			if seenFiles[file] {
 				continue
@@ -714,8 +738,9 @@ func ListModuleDefinitions(ctx context.Context, moduleRef string, opts ModuleLoa
 
 	// Find all definition files
 	var allDefs []DefinitionInfo
+	seenFiles := make(map[string]bool) // Track files to avoid duplicates from overlapping scans
 
-	conventionalDirs := []string{"components", "traits", "policies", "workflows", "."}
+	conventionalDirs := []string{"components", "traits", "policies", "sources", "workflowsteps", "workflows", "."}
 	for _, dir := range conventionalDirs {
 		dirPath := filepath.Join(modulePath, dir)
 		if _, err := os.Stat(dirPath); os.IsNotExist(err) {
@@ -728,6 +753,15 @@ func ListModuleDefinitions(ctx context.Context, moduleRef string, opts ModuleLoa
 		}
 
 		for _, file := range files {
+			// Prefer "workflowsteps/" when the module also has a legacy "workflows/"
+			if shouldSkipLegacyWorkflowStep(modulePath, file) {
+				continue
+			}
+			if seenFiles[file] {
+				continue
+			}
+			seenFiles[file] = true
+
 			if strings.HasSuffix(file, "_test.go") {
 				continue
 			}

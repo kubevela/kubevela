@@ -19,6 +19,7 @@ package goloader
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -921,4 +922,142 @@ func TestGetEffectivePlacement_ModuleUsedWhenDefinitionEmpty(t *testing.T) {
 	gcpLabels := map[string]string{"provider": "gcp"}
 	result = placement.Evaluate(effective, gcpLabels)
 	assert.False(t, result.Eligible)
+}
+
+// writeModuleDefinitionFile writes a minimal defkit definition file into a module.
+func writeModuleDefinitionFile(t *testing.T, modulePath, relPath, funcName, defType string) string {
+	t.Helper()
+	path := filepath.Join(modulePath, relPath)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	content := fmt.Sprintf(`package %s
+
+import "github.com/oam-dev/kubevela/pkg/definition/defkit"
+
+func %s() *defkit.%s { return nil }
+`, filepath.Base(filepath.Dir(path)), funcName, defType)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	return path
+}
+
+type moduleDefinitionFile struct {
+	rel      string
+	funcName string
+	defType  string
+}
+
+func TestDiscoverAndLoadDefinitionsWorkflowStepDirs(t *testing.T) {
+	tests := []struct {
+		name      string
+		files     []moduleDefinitionFile
+		wantPaths []string
+	}{
+		{
+			name:      "workflowsteps directory",
+			files:     []moduleDefinitionFile{{"workflowsteps/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"}},
+			wantPaths: []string{"workflowsteps/deploy.go"},
+		},
+		{
+			name:      "legacy workflows directory",
+			files:     []moduleDefinitionFile{{"workflows/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"}},
+			wantPaths: []string{"workflows/deploy.go"},
+		},
+		{
+			name: "workflowsteps wins when both exist",
+			files: []moduleDefinitionFile{
+				{"workflowsteps/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"},
+				{"workflows/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"},
+			},
+			wantPaths: []string{"workflowsteps/deploy.go"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			modulePath := t.TempDir()
+			for _, f := range tt.files {
+				writeModuleDefinitionFile(t, modulePath, f.rel, f.funcName, f.defType)
+			}
+
+			results, err := discoverAndLoadDefinitions(context.Background(), modulePath, DefaultModuleLoadOptions())
+			require.NoError(t, err)
+			require.Len(t, results, len(tt.wantPaths))
+			for i, rel := range tt.wantPaths {
+				assert.Equal(t, filepath.Join(modulePath, rel), results[i].Definition.FilePath)
+				assert.Equal(t, "workflow-step", results[i].Definition.Type)
+			}
+		})
+	}
+}
+
+func TestListModuleDefinitionsWorkflowStepAndSourceDirs(t *testing.T) {
+	tests := []struct {
+		name      string
+		files     []moduleDefinitionFile
+		wantPaths []string
+		wantTypes []string
+	}{
+		{
+			name:      "workflowsteps directory",
+			files:     []moduleDefinitionFile{{"workflowsteps/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"}},
+			wantPaths: []string{"workflowsteps/deploy.go"},
+			wantTypes: []string{"workflow-step"},
+		},
+		{
+			name:      "legacy workflows directory",
+			files:     []moduleDefinitionFile{{"workflows/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"}},
+			wantPaths: []string{"workflows/deploy.go"},
+			wantTypes: []string{"workflow-step"},
+		},
+		{
+			name: "workflowsteps wins when both exist",
+			files: []moduleDefinitionFile{
+				{"workflowsteps/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"},
+				{"workflows/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"},
+			},
+			wantPaths: []string{"workflowsteps/deploy.go"},
+			wantTypes: []string{"workflow-step"},
+		},
+		{
+			name:      "sources directory",
+			files:     []moduleDefinitionFile{{"sources/notify.go", "NotifySource", "SourceDefinition"}},
+			wantPaths: []string{"sources/notify.go"},
+			wantTypes: []string{"source"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			modulePath := t.TempDir()
+			for _, f := range tt.files {
+				writeModuleDefinitionFile(t, modulePath, f.rel, f.funcName, f.defType)
+			}
+
+			defs, err := ListModuleDefinitions(context.Background(), modulePath, DefaultModuleLoadOptions())
+			require.NoError(t, err)
+			require.Len(t, defs, len(tt.wantPaths))
+			for i, rel := range tt.wantPaths {
+				assert.Equal(t, filepath.Join(modulePath, rel), defs[i].FilePath)
+				assert.Equal(t, tt.wantTypes[i], defs[i].Type)
+			}
+		})
+	}
+}
+
+func TestListModuleDefinitionsNoDuplicateFiles(t *testing.T) {
+	modulePath := t.TempDir()
+	writeModuleDefinitionFile(t, modulePath, "components/webservice.go", "WebserviceComponent", "ComponentDefinition")
+
+	defs, err := ListModuleDefinitions(context.Background(), modulePath, DefaultModuleLoadOptions())
+	require.NoError(t, err)
+	assert.Len(t, defs, 1)
+}
+
+func TestConventionalDirsIncludeWorkflowSteps(t *testing.T) {
+	var dirs []string
+	for _, d := range conventionalDirs {
+		dirs = append(dirs, d.dir)
+	}
+	assert.Contains(t, dirs, "workflowsteps")
+	assert.Contains(t, dirs, "workflows")
+	assert.Contains(t, dirs, "sources")
 }
