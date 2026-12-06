@@ -82,7 +82,7 @@ func loadContainerDetail(c v1.ContainerStatus, usageMap map[string]v1.ResourceLi
 		MemR:               clicommon.MetricsNA,
 		MemL:               clicommon.MetricsNA,
 		lastTerminationMsg: "",
-		restartCount:       string(c.RestartCount),
+		restartCount:       strconv.Itoa(int(c.RestartCount)),
 	}
 	if c.Ready {
 		containerInfo.ready = "Yes"
