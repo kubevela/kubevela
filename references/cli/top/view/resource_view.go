@@ -163,11 +163,21 @@ func (v *CommonResourceView) StartTable(ctx context.Context, src tableSource) {
 				return
 			case <-ticker.C:
 				if !v.inFlight.Load() {
-					v.queueUpdate(func() { v.Reload(ctx, src) })
+					v.queueUpdate(func() { v.refresh(run, ctx, src) })
 				}
 			}
 		}
 	}()
+}
+
+// refresh is a refresh tick from the run that queued it. The tick may be
+// handled after that run was stopped and the (singleton) view started
+// again with another context, so it reloads only if its run is current.
+func (v *CommonResourceView) refresh(run, ctx context.Context, src tableSource) {
+	if v.run != run {
+		return
+	}
+	v.Reload(ctx, src)
 }
 
 // Reload fetches src's rows off the UI goroutine and swaps them in on the

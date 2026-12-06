@@ -52,6 +52,9 @@ type TopologyView struct {
 	run        context.Context
 	generation uint64
 	inFlight   atomic.Bool
+	// queueUpdate runs a function on the UI goroutine (tview's
+	// QueueUpdateDraw; tests substitute their own loop)
+	queueUpdate func(func()) *tview.Application
 }
 
 type cacheView struct {
@@ -80,6 +83,7 @@ var (
 func NewTopologyView(ctx context.Context, app *App) model.View {
 	topologyViewInstance.app = app
 	topologyViewInstance.ctx = ctx
+	topologyViewInstance.queueUpdate = app.Application.QueueUpdateDraw
 
 	if topologyViewInstance.Grid == nil {
 		topologyViewInstance.Grid = tview.NewGrid()
@@ -129,11 +133,20 @@ func (v *TopologyView) Start() {
 				return
 			case <-ticker.C:
 				if !v.inFlight.Load() {
-					v.app.Application.QueueUpdateDraw(v.reload)
+					v.queueUpdate(func() { v.refresh(run) })
 				}
 			}
 		}
 	}()
+}
+
+// refresh is a refresh tick from the run that queued it; it reloads only
+// if that run is still the current one (see CommonResourceView.refresh)
+func (v *TopologyView) refresh(run context.Context) {
+	if v.run != run {
+		return
+	}
+	v.reload()
 }
 
 // Stop the topology view
@@ -177,7 +190,7 @@ func (v *TopologyView) reload() {
 		ctx, cancel := context.WithTimeout(run, topologyReqTimeout*time.Second)
 		defer cancel()
 		apply := v.load(ctx)
-		v.app.Application.QueueUpdateDraw(func() {
+		v.queueUpdate(func() {
 			if gen != v.generation || run.Err() != nil {
 				return // superseded, or the view has stopped
 			}

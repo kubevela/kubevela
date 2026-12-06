@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rivo/tview"
 	"github.com/stretchr/testify/assert"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -82,9 +83,40 @@ func TestTopologyView(t *testing.T) {
 	})
 
 	t.Run("start and stop", func(t *testing.T) {
-		topologyView.Start()
-		topologyView.Stop()
-		assert.Error(t, topologyView.run.Err(), "Stop must end the view's refresh loop")
+		// the background load hands its result to the UI loop; without a
+		// running loop it would block forever
+		loop := newUILoop()
+		delivered := make(chan struct{}, 8)
+		topologyView.queueUpdate = func(f func()) *tview.Application {
+			delivered <- struct{}{}
+			return loop.queue(f)
+		}
+		onUI := func(f func()) {
+			done := make(chan struct{})
+			loop.queue(func() { f(); close(done) })
+			<-done
+		}
+
+		var oldRun context.Context
+		onUI(func() { topologyView.Start(); oldRun = topologyView.run })
+		onUI(topologyView.Stop)
+		assert.Error(t, oldRun.Err(), "Stop must end the view's refresh loop")
+		select {
+		case <-delivered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the background load never finished")
+		}
+
+		// a tick queued by the stopped run must not reload the restarted view
+		onUI(topologyView.Start)
+		var before, after uint64
+		onUI(func() {
+			before = topologyView.generation
+			topologyView.refresh(oldRun)
+			after = topologyView.generation
+		})
+		assert.Equal(t, before, after)
+		onUI(topologyView.Stop)
 	})
 
 }

@@ -121,3 +121,27 @@ func TestReload_DropsResultsAfterStop(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	assert.Equal(t, "", src.cell(onUI, 1))
 }
+
+// A refresh tick queued by an earlier run (before the singleton view was
+// stopped and started again, possibly for another application) must not
+// reload with that run's context.
+func TestStartTable_IgnoresTicksFromAnEarlierRun(t *testing.T) {
+	src, onUI := newReloadFixture(t)
+	onUI(func() { src.StartTable(context.Background(), src) })
+	src.next <- fetchReply{rows: [][]string{{"first"}}}
+	var oldRun context.Context
+	onUI(func() { oldRun = src.run })
+
+	onUI(func() { src.StartTable(context.Background(), src) })
+	src.next <- fetchReply{rows: [][]string{{"second"}}}
+	assert.Eventually(t, func() bool { return src.cell(onUI, 1) == "second" }, 2*time.Second, 10*time.Millisecond)
+
+	var before, after uint64
+	onUI(func() {
+		before = src.generation
+		src.refresh(oldRun, context.Background(), src)
+		after = src.generation
+	})
+	assert.Equal(t, before, after, "a tick from a stopped run must not start a fetch")
+	onUI(src.Stop)
+}
