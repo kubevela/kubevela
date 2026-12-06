@@ -41,6 +41,10 @@ func TestWebhookPathsAreRegisteredEverywhere(t *testing.T) {
 	const (
 		chartDir  = "../../../charts/vela-core/templates/admission-webhooks"
 		debugFile = "../../../hack/debug-webhook-setup.sh"
+		// v1beta1/spokecluster is served by vela-cluster-core, not vela-core, so
+		// its paths are registered by the cluster-core templates.
+		clusterCoreDir = "../../../charts/vela-core/templates/cluster-core"
+		clusterCoreSrc = "v1beta1/spokecluster"
 		// Both API groups that register webhooks, not just core.oam.dev:
 		// config.oam.dev arrived with the Config and ConfigTemplate CRDs and was
 		// registered in Go and in the chart but not in the debug script, so every
@@ -96,7 +100,7 @@ func TestWebhookPathsAreRegisteredEverywhere(t *testing.T) {
 	}
 
 	// The Go registrations are spread across the per-resource handler packages.
-	var registered []string
+	var registered, clusterCoreRegistered []string
 	for _, root := range goSources {
 		err := filepath.Walk(root, func(path string, _ os.FileInfo, err error) error {
 			if err != nil {
@@ -109,7 +113,12 @@ func TestWebhookPathsAreRegisteredEverywhere(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			registered = append(registered, re.FindAllString(string(raw), -1)...)
+			found := re.FindAllString(string(raw), -1)
+			if strings.HasPrefix(filepath.ToSlash(path), clusterCoreSrc+"/") {
+				clusterCoreRegistered = append(clusterCoreRegistered, found...)
+				return nil
+			}
+			registered = append(registered, found...)
 			return nil
 		})
 		if err != nil {
@@ -117,18 +126,22 @@ func TestWebhookPathsAreRegisteredEverywhere(t *testing.T) {
 		}
 	}
 	registered = pathsIn(registered)
+	clusterCoreRegistered = pathsIn(clusterCoreRegistered)
 
 	if len(registered) == 0 {
 		t.Fatal("found no registered webhook paths — the scan is broken, not the code")
 	}
 
 	for _, target := range []struct {
-		name  string
-		paths []string
+		name       string
+		paths      []string
+		registered []string
 	}{
-		{"helm chart (" + chartDir + ")", collectDir(chartDir)},
-		{"debug script (" + debugFile + ")", collectFile(debugFile)},
+		{"helm chart (" + chartDir + ")", collectDir(chartDir), registered},
+		{"debug script (" + debugFile + ")", collectFile(debugFile), registered},
+		{"cluster-core chart (" + clusterCoreDir + ")", collectDir(clusterCoreDir), clusterCoreRegistered},
 	} {
+		registered := target.registered
 		missing := difference(registered, target.paths)
 		if len(missing) > 0 {
 			t.Errorf("%s is missing webhook paths that are registered in Go: %v\n"+
