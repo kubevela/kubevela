@@ -219,12 +219,19 @@ func ListApplicationResource(c client.Client, name, namespace string) ([]query.R
 
 // GetPodOfManagedResource get pod of managed resource
 func GetPodOfManagedResource(c client.Client, app *appv1beta1.Application, components string) []*v1.Pod {
+	return getPodsOfComponent(c, app, components, "")
+}
+
+// getPodsOfComponent returns the pods of a component, limited to one
+// cluster when cluster is not empty.
+func getPodsOfComponent(c client.Client, app *appv1beta1.Application, component, cluster string) []*v1.Pod {
 	pods := make([]*v1.Pod, 0)
 	opt := query.Option{
 		Name:      app.Name,
 		Namespace: app.Namespace,
 		Filter: query.FilterOption{
-			Components: []string{components},
+			Cluster:    cluster,
+			Components: []string{component},
 			APIVersion: "v1",
 			Kind:       "Pod",
 		},
@@ -271,9 +278,20 @@ func GetApplicationMetrics(c client.Client, conf *rest.Config, app *appv1beta1.A
 	containerNum := 0
 	podMetricsArray := make([]*PodMetricStatus, 0)
 
+	// Pods are looked up per component (the query filter matches component
+	// names, not resource names), and each component is visited once: a
+	// component usually owns several resources (e.g. a Deployment and a
+	// Service), and visiting it per resource would count its pods repeatedly.
+	type componentKey struct{ component, cluster string }
+	visited := make(map[componentKey]struct{})
 	for _, managedResource := range appResList {
 		clusters[managedResource.Cluster] = struct{}{}
-		pods := GetPodOfManagedResource(c, app, managedResource.Object.GetName())
+		key := componentKey{managedResource.Component, managedResource.Cluster}
+		if _, done := visited[key]; done {
+			continue
+		}
+		visited[key] = struct{}{}
+		pods := getPodsOfComponent(c, app, managedResource.Component, managedResource.Cluster)
 		podNum += len(pods)
 		for _, pod := range pods {
 			nodes[pod.Spec.NodeName] = struct{}{}

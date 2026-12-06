@@ -164,11 +164,13 @@ func (v *ManagedResourceView) podView(event *tcell.EventKey) *tcell.EventKey {
 	if row == 0 {
 		return event
 	}
-	name, namespace, cluster := v.GetCell(row, 0).Text, v.GetCell(row, 1).Text, v.GetCell(row, 4).Text
+	// pods are looked up by component, so pass the Component column rather
+	// than the resource name (they differ for most component types)
+	namespace, cluster, component := v.GetCell(row, 1).Text, v.GetCell(row, 4).Text, v.GetCell(row, 5).Text
 
 	ctx := context.WithValue(v.ctx, &model.CtxKeyCluster, cluster)
 	ctx = context.WithValue(ctx, &model.CtxKeyClusterNamespace, namespace)
-	ctx = context.WithValue(ctx, &model.CtxKeyComponentName, name)
+	ctx = context.WithValue(ctx, &model.CtxKeyComponentName, component)
 	v.app.command.run(ctx, "pod")
 	return nil
 }

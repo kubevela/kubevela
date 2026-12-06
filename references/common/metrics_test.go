@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
 	"k8s.io/metrics/pkg/apis/metrics/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -247,4 +248,58 @@ func TestGetPodOfManagedResource(t *testing.T) {
 		pods := GetPodOfManagedResource(k8sClient, app, "non-existent-component")
 		assert.Equal(t, 0, len(pods))
 	})
+}
+
+// GetApplicationMetrics must look pods up by component name (not by the name
+// of each managed resource), and count each component's pods once even when
+// the component owns several resources.
+func TestGetApplicationMetrics_CountsPodsPerComponent(t *testing.T) {
+	s := runtime.NewScheme()
+	_ = v1.AddToScheme(s)
+	_ = appv1beta1.AddToScheme(s)
+
+	app := &appv1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "test-app", Namespace: "default"}}
+	pod := &v1.Pod{
+		TypeMeta:   metav1.TypeMeta{Kind: "Pod", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: "web-pod-x", Namespace: "default"},
+		Spec:       v1.PodSpec{NodeName: "node-1", Containers: []v1.Container{{Name: "main"}}},
+	}
+	podU, err := runtime.DefaultUnstructuredConverter.ToUnstructured(pod)
+	assert.NoError(t, err)
+	svc := &v1.Service{
+		TypeMeta:   metav1.TypeMeta{Kind: "Service", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: "web-svc", Namespace: "default"},
+	}
+	svcU, err := runtime.DefaultUnstructuredConverter.ToUnstructured(svc)
+	assert.NoError(t, err)
+
+	managed := func(kind, name string) appv1beta1.ManagedResource {
+		return appv1beta1.ManagedResource{
+			ClusterObjectReference: common.ClusterObjectReference{
+				ObjectReference: v1.ObjectReference{Kind: kind, APIVersion: "v1", Name: name, Namespace: "default"},
+			},
+			OAMObjectReference: common.OAMObjectReference{Component: "web"},
+		}
+	}
+	rt := &appv1beta1.ResourceTracker{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-app-v1",
+			Namespace: "default",
+			Labels:    map[string]string{"app.oam.dev/name": "test-app", "app.oam.dev/namespace": "default"},
+		},
+		Spec: appv1beta1.ResourceTrackerSpec{
+			Type:             appv1beta1.ResourceTrackerTypeRoot,
+			ManagedResources: []appv1beta1.ManagedResource{managed("Pod", "web-pod-x"), managed("Service", "web-svc")},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(app, rt, &unstructured.Unstructured{Object: podU}, &unstructured.Unstructured{Object: svcU}).Build()
+
+	want := len(GetPodOfManagedResource(c, app, "web"))
+	assert.NotZero(t, want, "fixture should yield pods for component web")
+
+	m, err := GetApplicationMetrics(c, &rest.Config{Host: "http://127.0.0.1:1"}, app)
+	assert.NoError(t, err)
+	assert.Equal(t, 2, m.ResourceNum.Subresource)
+	assert.Equal(t, want, m.ResourceNum.Pod)
 }
