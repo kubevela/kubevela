@@ -267,21 +267,6 @@ func TestGenerateRejectsNoHosts(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestCovers(t *testing.T) {
-	a, err := Generate([]string{testService}, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
-	require.NoError(t, err)
-	b, err := Generate([]string{testService}, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
-	require.NoError(t, err)
-	both := append(append([]byte{}, a[CAKey]...), b[CAKey]...)
-
-	require.True(t, Covers(a[CAKey], a[CAKey]))
-	require.True(t, Covers(both, a[CAKey]), "a bundle covers each of its CAs")
-	require.True(t, Covers(both, both))
-	require.False(t, Covers(a[CAKey], both), "b is not trusted yet")
-	require.False(t, Covers(a[CAKey], b[CAKey]))
-	require.True(t, Covers(a[CAKey], nil))
-}
-
 func TestWriteFileIfChangedTightensPermissions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tls.key")
 	require.NoError(t, os.WriteFile(path, []byte("key"), 0o644))

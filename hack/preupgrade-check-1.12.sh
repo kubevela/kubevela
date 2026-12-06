@@ -616,10 +616,10 @@ else [
             "the values pin image.tag \(.), so the upgrade keeps that controller image";
             "remove image.tag from your values file, or set it to the 1.12 tag you are installing";
             guide("3-upgrade-the-chart")) ),
-      ( $vals.multicluster.clusterGateway.image.tag // empty | select(startswith("v1.10") | not)
-        | f("error"; "helm-values"; "Release \($ns)/\($rel)";
-            "the values pin multicluster.clusterGateway.image.tag \(.); 1.12 ships v1.10.0-alpha.1";
-            "remove multicluster.clusterGateway.image.tag from your values file";
+      ( $vals.multicluster.clusterGateway.image.tag // empty
+        | f("warn"; "helm-values"; "Release \($ns)/\($rel)";
+            "the values pin multicluster.clusterGateway.image.tag \(.); the 1.12 chart starts the gateway with flags that only a cluster-gateway release managing its own serving certificate accepts";
+            "keep the pin only if \(.) is such a release; the chart default is older and its gateway exits on an unknown flag";
             guide("3-upgrade-the-chart")) )
     else
       f("info"; "helm-values"; "Release \($ns)/\($rel)";

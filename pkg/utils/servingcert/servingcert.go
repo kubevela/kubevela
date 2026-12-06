@@ -15,10 +15,10 @@ limitations under the License.
 */
 
 // Package servingcert keeps a self-signed CA and a serving cert for an
-// in-cluster Service in a Secret, and renews them. vela-core uses it for the
-// cluster-gateway APIService when it runs with --cluster-gateway-tls-secret,
-// and for its admission webhooks when it runs with --webhook-tls-secret. It
-// replaces the kube-webhook-certgen Jobs that the chart ran as Helm hooks.
+// in-cluster Service in a Secret, and renews them. vela-core and
+// vela-cluster-core use it for their admission webhooks when they run with
+// --webhook-tls-secret. It replaces the kube-webhook-certgen Jobs that the
+// chart ran as Helm hooks. cluster-gateway manages its own serving cert.
 //
 // The CA is long-lived, and the Secret keeps its key. When a serving cert
 // expires, EnsureSecret signs a new one with the same CA, so the caBundle that
@@ -310,29 +310,6 @@ func WriteFileIfChanged(path string, data []byte) (bool, error) {
 		return false, errors.Wrapf(err, "failed to set permissions of %s", path)
 	}
 	return true, nil
-}
-
-// Covers reports whether every certificate in bundle is also in trusted.
-func Covers(trusted, bundle []byte) bool {
-	if len(bytes.TrimSpace(bundle)) == 0 {
-		return true
-	}
-	certs, err := cert.ParseCertsPEM(bundle)
-	if err != nil {
-		return false
-	}
-	have := map[string]bool{}
-	if trustedCerts, err := cert.ParseCertsPEM(trusted); err == nil {
-		for _, c := range trustedCerts {
-			have[string(c.Raw)] = true
-		}
-	}
-	for _, c := range certs {
-		if !have[string(c.Raw)] {
-			return false
-		}
-	}
-	return true
 }
 
 // certsIn returns the certificates in a PEM bundle that are not expired at
