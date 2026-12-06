@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/fatih/color"
+	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	"github.com/pkg/errors"
 	"github.com/wercker/stern/stern"
 	"k8s.io/apimachinery/pkg/labels"
@@ -42,6 +43,11 @@ func PrintLogOfPod(ctx context.Context, config *rest.Config, cluster, namespace,
 
 	logC := make(chan string, 1024)
 
+	// the cluster name travels in ctx; the multicluster transport wrapper
+	// routes the request through the cluster gateway (on a copy, so the
+	// shared config is left alone)
+	config = rest.CopyConfig(config)
+	config.Wrap(pkgmulticluster.NewTransportWrapper())
 	clientSet, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		return nil, err

@@ -18,8 +18,10 @@ package common
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strconv"
+	"sync"
 
 	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	v1 "k8s.io/api/core/v1"
@@ -153,11 +155,38 @@ func ToPercentageStr(v1, v2 int64) string {
 	return strconv.Itoa(ToPercentage(v1, v2)) + "%"
 }
 
+// metricsClients caches one multicluster-aware metrics client per caller
+// rest.Config. A config with WrapTransport set bypasses client-go's
+// transport cache, so building a client per call would open a new
+// connection (and TLS handshake) for every pod on every refresh.
+var metricsClients sync.Map // *rest.Config -> metricsclientset.Interface
+
+func metricsClientFor(conf *rest.Config) (metricsclientset.Interface, error) {
+	if c, ok := metricsClients.Load(conf); ok {
+		return c.(metricsclientset.Interface), nil
+	}
+	// work on a copy: the caller's config is shared, and Wrap would
+	// otherwise stack one more transport wrapper on it per call
+	wrapped := rest.CopyConfig(conf)
+	wrapped.Wrap(pkgmulticluster.NewTransportWrapper())
+	c, err := metricsclientset.NewForConfig(wrapped)
+	if err != nil {
+		return nil, err
+	}
+	actual, _ := metricsClients.LoadOrStore(conf, c)
+	return actual.(metricsclientset.Interface), nil
+}
+
 // GetPodMetrics get pod metrics object
 func GetPodMetrics(conf *rest.Config, podName, namespace, cluster string) (*v1beta1.PodMetrics, error) {
+	if conf == nil {
+		return nil, errors.New("no rest.Config available")
+	}
 	ctx := multicluster.ContextWithClusterName(context.Background(), cluster)
-	conf.Wrap(pkgmulticluster.NewTransportWrapper())
-	metricsClient := metricsclientset.NewForConfigOrDie(conf)
+	metricsClient, err := metricsClientFor(conf)
+	if err != nil {
+		return nil, err
+	}
 	m, err := metricsClient.MetricsV1beta1().PodMetricses(namespace).Get(ctx, podName, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
