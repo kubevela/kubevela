@@ -18,6 +18,7 @@ package view
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -29,9 +30,21 @@ import (
 
 const (
 	// RefreshDelay is refresh delay
-	RefreshDelay       = 10
-	resourceReqTimeout = 3
+	RefreshDelay = 10
+	// resourceReqTimeout bounds one fetch of a view's rows (in seconds).
+	// Fetches run off the UI goroutine, so a slow one only delays the
+	// update; it can take as long as the refresh period.
+	resourceReqTimeout = RefreshDelay
 )
+
+// tableSource is a table view that can fetch its rows. rows runs off the UI
+// goroutine and must not touch tview state; BuildHeader and colorize run on
+// the UI goroutine.
+type tableSource interface {
+	BuildHeader()
+	rows(ctx context.Context) ([][]string, error)
+	colorize(rowNum int)
+}
 
 // ResourceView is the interface to abstract resource view
 type ResourceView interface {
@@ -59,6 +72,16 @@ type CommonResourceView struct {
 	*component.Table
 	app        *App
 	cancelFunc func()
+
+	// queueUpdate runs a function on the UI goroutine (tview's
+	// QueueUpdateDraw, replaceable in tests)
+	queueUpdate func(func()) *tview.Application
+	// run is live while the view is started; fetches are tied to it
+	run context.Context
+	// generation identifies the latest fetch; older results are dropped
+	generation uint64
+	// inFlight is set while a fetch is outstanding
+	inFlight atomic.Bool
 }
 
 // NewCommonView return a new common view
@@ -67,6 +90,9 @@ func NewCommonView(app *App) *CommonResourceView {
 		Table:      component.NewTable(app.config.Theme),
 		app:        app,
 		cancelFunc: func() {},
+	}
+	if app.Application != nil {
+		resourceView.queueUpdate = app.Application.QueueUpdateDraw
 	}
 	return resourceView
 }
@@ -114,44 +140,81 @@ func (v *CommonResourceView) BuildBody(body [][]string) {
 func (v *CommonResourceView) Stop() {
 	v.Table.Stop()
 	v.cancelFunc()
+	v.cancelFunc = func() {}
 }
 
-// Refresh the base resource view
-func (v *CommonResourceView) Refresh(clear bool, update func(timeoutCancel func())) {
-	if clear {
-		v.Clear()
-	}
-	updateWithTimeout := func() {
-		ctx, cancelFunc := context.WithTimeout(context.Background(), time.Second*resourceReqTimeout)
-		defer cancelFunc()
-		go update(cancelFunc)
-
-		select {
-		case <-time.After(time.Second * resourceReqTimeout): // timeout
-		case <-ctx.Done(): // success
-		}
-	}
-
-	v.app.QueueUpdateDraw(updateWithTimeout)
-}
-
-// AutoRefresh will refresh the view in every RefreshDelay delay
-func (v *CommonResourceView) AutoRefresh(update func(timeoutCancel func())) {
-	// never run two loops for one view (the views are singletons)
-	v.cancelFunc()
-	var ctx context.Context
-	ctx, v.cancelFunc = context.WithCancel(context.Background())
+// StartTable shows src's header straight away, then loads its rows in the
+// background and keeps them fresh every RefreshDelay until Stop. Call it on
+// the UI goroutine.
+func (v *CommonResourceView) StartTable(ctx context.Context, src tableSource) {
+	v.cancelFunc() // never run two loops for one (singleton) view
+	run, cancel := context.WithCancel(context.Background())
+	v.run, v.cancelFunc = run, cancel
+	v.inFlight.Store(false)
+	v.Clear()
+	src.BuildHeader()
+	v.Reload(ctx, src)
 	go func() {
+		ticker := time.NewTicker(RefreshDelay * time.Second)
+		defer ticker.Stop()
 		for {
-			time.Sleep(RefreshDelay * time.Second)
 			select {
-			case <-ctx.Done():
+			case <-run.Done():
 				return
-			default:
-				v.Refresh(true, update)
+			case <-ticker.C:
+				if !v.inFlight.Load() {
+					v.queueUpdate(func() { v.Reload(ctx, src) })
+				}
 			}
 		}
 	}()
+}
+
+// Reload fetches src's rows off the UI goroutine and swaps them in on the
+// UI goroutine when they arrive. Until then (and if the fetch fails) the
+// table keeps its current rows. Call it on the UI goroutine.
+func (v *CommonResourceView) Reload(ctx context.Context, src tableSource) {
+	run := v.run
+	if run == nil || run.Err() != nil {
+		return
+	}
+	v.generation++
+	gen := v.generation
+	v.inFlight.Store(true)
+	go func() {
+		fetchCtx, cancel := context.WithTimeout(ctx, resourceReqTimeout*time.Second)
+		defer cancel()
+		stop := context.AfterFunc(run, cancel) // Stop abandons the fetch
+		defer stop()
+		rows, err := src.rows(fetchCtx)
+		v.queueUpdate(func() {
+			if gen != v.generation || run.Err() != nil {
+				return // superseded, or the view has stopped
+			}
+			v.inFlight.Store(false)
+			if err != nil {
+				return
+			}
+			v.Clear()
+			src.BuildHeader()
+			v.BuildBody(rows)
+			src.colorize(len(rows))
+		})
+	}()
+}
+
+// LoadNow fetches and renders src's rows synchronously, bounded by the
+// request timeout. It blocks the caller and is meant for tests and
+// non-interactive use; the views use StartTable and Reload.
+func (v *CommonResourceView) LoadNow(ctx context.Context, src tableSource) {
+	fetchCtx, cancel := context.WithTimeout(ctx, resourceReqTimeout*time.Second)
+	defer cancel()
+	rows, err := src.rows(fetchCtx)
+	if err != nil {
+		return
+	}
+	v.BuildBody(rows)
+	src.colorize(len(rows))
 }
 
 func (v *CommonResourceView) bindKeys() {

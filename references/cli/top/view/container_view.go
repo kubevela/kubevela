@@ -48,9 +48,7 @@ func (v *ContainerView) Name() string {
 
 // Start the container view
 func (v *ContainerView) Start() {
-	v.Clear()
-	v.Update(func() {})
-	v.CommonResourceView.AutoRefresh(v.Update)
+	v.StartTable(v.ctx, v)
 }
 
 // Stop the container view
@@ -73,12 +71,13 @@ func (v *ContainerView) InitView(ctx context.Context, app *App) {
 
 // Refresh the view content
 func (v *ContainerView) Refresh(_ *tcell.EventKey) *tcell.EventKey {
-	v.CommonResourceView.Refresh(true, v.Update)
+	v.Reload(v.ctx, v)
 	return nil
 }
 
 // Update refresh the content of body of view
 func (v *ContainerView) Update(timeoutCancel func()) {
+	v.Clear()
 	v.BuildHeader()
 	v.BuildBody()
 	timeoutCancel()
@@ -92,14 +91,20 @@ func (v *ContainerView) BuildHeader() {
 
 // BuildBody render the body of table
 func (v *ContainerView) BuildBody() {
-	containerList, err := model.ListContainerOfPod(v.ctx, v.app.client, v.app.config.RestConfig)
-	if err != nil {
-		return
-	}
-	resourceInfos := containerList.ToTableBody()
-	v.CommonResourceView.BuildBody(resourceInfos)
+	v.LoadNow(v.ctx, v)
+}
 
-	rowNum := len(containerList)
+// rows fetches the table body. It runs off the UI goroutine.
+func (v *ContainerView) rows(ctx context.Context) ([][]string, error) {
+	containerList, err := model.ListContainerOfPod(ctx, v.app.client, v.app.config.RestConfig)
+	if err != nil {
+		return nil, err
+	}
+	return containerList.ToTableBody(), nil
+}
+
+// colorize highlights the status column of the first rowNum rows
+func (v *ContainerView) colorize(rowNum int) {
 	v.ColorizePhaseText(rowNum)
 }
 

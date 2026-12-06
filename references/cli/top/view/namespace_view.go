@@ -47,9 +47,7 @@ func (v *NamespaceView) Name() string {
 
 // Start the managed namespace view
 func (v *NamespaceView) Start() {
-	v.Clear()
-	v.Update(func() {})
-	v.CommonResourceView.AutoRefresh(v.Update)
+	v.StartTable(v.ctx, v)
 }
 
 // Stop the managed namespace view
@@ -72,12 +70,13 @@ func (v *NamespaceView) InitView(ctx context.Context, app *App) {
 
 // Refresh the view content
 func (v *NamespaceView) Refresh(_ *tcell.EventKey) *tcell.EventKey {
-	v.CommonResourceView.Refresh(true, v.Update)
+	v.Reload(v.ctx, v)
 	return nil
 }
 
 // Update refresh the content of body of view
 func (v *NamespaceView) Update(timeoutCancel func()) {
+	v.Clear()
 	v.BuildHeader()
 	v.BuildBody()
 	timeoutCancel()
@@ -91,13 +90,20 @@ func (v *NamespaceView) BuildHeader() {
 
 // BuildBody render the body of table
 func (v *NamespaceView) BuildBody() {
-	nsList, err := model.ListNamespaces(v.ctx, v.app.client)
+	v.LoadNow(v.ctx, v)
+}
+
+// rows fetches the table body. It runs off the UI goroutine.
+func (v *NamespaceView) rows(ctx context.Context) ([][]string, error) {
+	nsList, err := model.ListNamespaces(ctx, v.app.client)
 	if err != nil {
-		return
+		return nil, err
 	}
-	nsInfos := nsList.ToTableBody()
-	v.CommonResourceView.BuildBody(nsInfos)
-	rowNum := len(nsInfos)
+	return nsList.ToTableBody(), nil
+}
+
+// colorize highlights the status column of the first rowNum rows
+func (v *NamespaceView) colorize(rowNum int) {
 	v.ColorizeStatusText(rowNum)
 }
 

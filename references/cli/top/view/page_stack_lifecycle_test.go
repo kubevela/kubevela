@@ -41,10 +41,10 @@ func (v *lifecycleView) record(event string) {
 	defer v.mu.Unlock()
 	*v.log = append(*v.log, event+" "+v.name)
 }
-func (v *lifecycleView) Name() string            { return v.name }
-func (v *lifecycleView) Init()                   {}
-func (v *lifecycleView) Start()                  { v.record("start") }
-func (v *lifecycleView) Stop()                   { v.record("stop") }
+func (v *lifecycleView) Name() string           { return v.name }
+func (v *lifecycleView) Init()                  {}
+func (v *lifecycleView) Start()                 { v.record("start") }
+func (v *lifecycleView) Stop()                  { v.record("stop") }
 func (v *lifecycleView) Hint() []model.MenuHint { return nil }
 
 // Every view that leaves the screen must be stopped (otherwise its

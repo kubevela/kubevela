@@ -40,9 +40,7 @@ func (v *PodView) Name() string {
 
 // Start the pod view
 func (v *PodView) Start() {
-	v.Clear()
-	v.Update(func() {})
-	v.AutoRefresh(v.Update)
+	v.StartTable(v.ctx, v)
 }
 
 // Stop the pod view
@@ -72,12 +70,13 @@ func (v *PodView) InitView(ctx context.Context, app *App) {
 
 // Refresh the view content
 func (v *PodView) Refresh(_ *tcell.EventKey) *tcell.EventKey {
-	v.CommonResourceView.Refresh(true, v.Update)
+	v.Reload(v.ctx, v)
 	return nil
 }
 
 // Update refresh the content of body of view
 func (v *PodView) Update(timeoutCancel func()) {
+	v.Clear()
 	v.BuildHeader()
 	v.BuildBody()
 	timeoutCancel()
@@ -91,13 +90,20 @@ func (v *PodView) BuildHeader() {
 
 // BuildBody render the body of table
 func (v *PodView) BuildBody() {
-	podList, err := model.ListPods(v.ctx, v.app.config.RestConfig, v.app.client)
+	v.LoadNow(v.ctx, v)
+}
+
+// rows fetches the table body. It runs off the UI goroutine.
+func (v *PodView) rows(ctx context.Context) ([][]string, error) {
+	podList, err := model.ListPods(ctx, v.app.config.RestConfig, v.app.client)
 	if err != nil {
-		return
+		return nil, err
 	}
-	podInfos := podList.ToTableBody()
-	v.CommonResourceView.BuildBody(podInfos)
-	rowNum := len(podInfos)
+	return podList.ToTableBody(), nil
+}
+
+// colorize highlights the status column of the first rowNum rows
+func (v *PodView) colorize(rowNum int) {
 	v.ColorizePhaseText(rowNum)
 }
 
