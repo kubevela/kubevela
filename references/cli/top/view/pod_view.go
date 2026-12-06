@@ -139,7 +139,7 @@ func (v *PodView) yamlView(event *tcell.EventKey) *tcell.EventKey {
 	if row == 0 {
 		return event
 	}
-	name, namespace := v.GetCell(row, 0).Text, v.GetCell(row, 1).Text
+	name, namespace, cluster := v.GetCell(row, 0).Text, v.GetCell(row, 1).Text, v.GetCell(row, 2).Text
 
 	gvr := model.GVR{
 		GV: "v1",
@@ -147,6 +147,7 @@ func (v *PodView) yamlView(event *tcell.EventKey) *tcell.EventKey {
 			Kind:      "Pod",
 			Name:      name,
 			Namespace: namespace,
+			Cluster:   cluster,
 		},
 	}
 	ctx := context.WithValue(v.app.ctx, &model.CtxKeyGVR, &gvr)
