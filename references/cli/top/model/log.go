@@ -18,7 +18,6 @@ package model
 
 import (
 	"context"
-	"fmt"
 	"regexp"
 	"text/template"
 	"time"
@@ -38,30 +37,40 @@ func PrintLogOfPod(ctx context.Context, config *rest.Config, cluster, namespace,
 	if cluster != "local" {
 		ctx = multicluster.ContextWithClusterName(ctx, cluster)
 	}
-	pod, err := regexp.Compile(podName + ".*")
-	if err != nil {
-		return nil, fmt.Errorf("fail to compile '%s' for logs query", podName+".*")
-	}
-	container := regexp.MustCompile(".*")
-	if containerName != "" {
-		container = regexp.MustCompile(containerName + ".*")
-	}
+	pod, container := logFilters(podName, containerName)
 	selector := labels.NewSelector()
 
 	logC := make(chan string, 1024)
 
-	go podLog(ctx, config, namespace, pod, container, selector, logC)
+	clientSet, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	go podLog(ctx, clientSet, namespace, pod, container, selector, logC)
 
 	return logC, nil
 }
 
-func podLog(ctx context.Context, config *rest.Config, namespace string, pod, container *regexp.Regexp, selector labels.Selector, logC chan string) {
-	clientSet, err := kubernetes.NewForConfig(config)
-	if err != nil {
-		logC <- err.Error()
-		return
-	}
+const (
+	// logSince is how far back the log view starts
+	logSince = 48 * time.Hour
+	// drainQuietPeriod is how long the log channel must stay quiet before it
+	// is abandoned once the view has closed
+	drainQuietPeriod = time.Second
+)
 
+// logFilters returns the pod and container filters for stern. Names are
+// matched literally and in full, so "web-1" does not also tail "web-10". An
+// empty container name selects every container.
+func logFilters(podName, containerName string) (*regexp.Regexp, *regexp.Regexp) {
+	container := regexp.MustCompile(".*")
+	if containerName != "" {
+		container = regexp.MustCompile("^" + regexp.QuoteMeta(containerName) + "$")
+	}
+	return regexp.MustCompile("^" + regexp.QuoteMeta(podName) + "$"), container
+}
+
+func podLog(ctx context.Context, clientSet kubernetes.Interface, namespace string, pod, container *regexp.Regexp, selector labels.Selector, logC chan string) {
 	added, removed, err := stern.Watch(ctx,
 		clientSet.CoreV1().Pods(namespace),
 		pod,
@@ -74,8 +83,6 @@ func podLog(ctx context.Context, config *rest.Config, namespace string, pod, con
 		logC <- err.Error()
 		return
 	}
-
-	tails := make(map[string]*stern.Tail)
 
 	var t string
 	if color.NoColor {
@@ -91,44 +98,65 @@ func podLog(ctx context.Context, config *rest.Config, namespace string, pod, con
 	}
 	template, err := template.New("log").Funcs(funs).Parse(t)
 	if err != nil {
-		if err != nil {
-			logC <- errors.Wrap(err, "unable to parse template").Error()
-			return
-		}
+		logC <- errors.Wrap(err, "unable to parse template").Error()
+		return
 	}
 
-	go func() {
-		for p := range added {
+	// The tails map is owned by this loop alone. Each tail runs under its
+	// own child context, and a removed pod's tail is stopped by cancelling
+	// that context. Tail.Close must not be used: it closes the same channel
+	// that Tail.Start closes when its context ends (a double close panics),
+	// and it writes to stderr, on top of the TUI.
+	tails := make(map[string]context.CancelFunc)
+	defer func() {
+		for _, cancel := range tails {
+			cancel()
+		}
+		drainLogs(logC)
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case p, ok := <-added:
+			if !ok {
+				return
+			}
 			id := p.GetID()
 			if tails[id] != nil {
 				continue
 			}
-			// 48h
-			dur, _ := time.ParseDuration("48h")
 			tail := stern.NewTail(p.Namespace, p.Pod, p.Container, template, &stern.TailOptions{
 				Timestamps:   true,
-				SinceSeconds: int64(dur.Seconds()),
-				Exclude:      nil,
-				Include:      nil,
+				SinceSeconds: int64(logSince.Seconds()),
 				Namespace:    false,
 				TailLines:    nil, // default for all logs
 			})
-			tails[id] = tail
-
-			tail.Start(ctx, clientSet.CoreV1().Pods(p.Namespace), logC)
-		}
-	}()
-
-	go func() {
-		for p := range removed {
-			id := p.GetID()
-			if tails[id] == nil {
-				continue
+			tailCtx, cancel := context.WithCancel(ctx)
+			tails[id] = cancel
+			tail.Start(tailCtx, clientSet.CoreV1().Pods(p.Namespace), logC)
+		case p, ok := <-removed:
+			if !ok {
+				return
 			}
-			tails[id].Close()
-			delete(tails, id)
+			id := p.GetID()
+			if cancel := tails[id]; cancel != nil {
+				cancel()
+				delete(tails, id)
+			}
 		}
-	}()
+	}
+}
 
-	<-ctx.Done()
+// drainLogs discards lines until the channel has been quiet for a moment.
+// Stern's tail goroutines block on sending to logC; once the reader has gone
+// they would otherwise leak, holding their log streams open.
+func drainLogs(logC chan string) {
+	for {
+		select {
+		case <-logC:
+		case <-time.After(drainQuietPeriod):
+			return
+		}
+	}
 }
