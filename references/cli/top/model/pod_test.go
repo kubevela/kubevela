@@ -88,3 +88,10 @@ var _ = Describe("test pod", func() {
 		Expect(podInfo.NodeName).To(Equal("node-1"))
 	})
 })
+
+// The pod view header is CPU/R, CPU/L, MEM/R, MEM/L; the body must match.
+func TestPodList_ToTableBody_ColumnOrder(t *testing.T) {
+	podList := PodList{{CPU: "cpu", Mem: "mem", CPUR: "cpu-r", CPUL: "cpu-l", MemR: "mem-r", MemL: "mem-l"}}
+	row := podList.ToTableBody()[0]
+	assert.Equal(t, []string{"cpu", "mem", "cpu-r", "cpu-l", "mem-r", "mem-l"}, row[5:11])
+}

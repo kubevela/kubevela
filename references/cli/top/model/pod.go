@@ -133,7 +133,7 @@ func readyContainerNum(pod *v1.Pod) string {
 func (l PodList) ToTableBody() [][]string {
 	data := make([][]string, len(l))
 	for index, pod := range l {
-		data[index] = []string{pod.Name, pod.Namespace, pod.Cluster, pod.Ready, pod.Status, pod.CPU, pod.Mem, pod.CPUR, pod.MemR, pod.CPUL, pod.MemL, pod.IP, pod.NodeName, pod.Age}
+		data[index] = []string{pod.Name, pod.Namespace, pod.Cluster, pod.Ready, pod.Status, pod.CPU, pod.Mem, pod.CPUR, pod.CPUL, pod.MemR, pod.MemL, pod.IP, pod.NodeName, pod.Age}
 	}
 	return data
 }
