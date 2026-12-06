@@ -106,22 +106,36 @@ flowchart TD
   ST --> H["health observation events<br/>ready | unhealthy | unknown |<br/>not_applicable | not_observed"]
   A --> POST["post-run: health eval, statekeep, GC"]
   A --> SUM["delivery.summary span<br/>terminal outcome from lifecycle state"]
-  RA["reconcile.action spans (later)<br/>corrective apply, deletion — span-link to attempt"]
+  A -. span link .-> RA["reconcile.action spans (later)<br/>corrective apply, deletion — span-link to attempt"]
 ```
 
 - **A delivery attempt** begins with the first state-changing work of a
   reconcile, before policy and parse, so a failure with no revision and no
   workflow still produces a findable attempt with the responsible stage and
-  definition. **`kubevela.attempt.id`** is generated at attempt start,
-  stored in the durable workflow context, rotated when a run restarts on the
-  same revision (restart operations reuse the context ConfigMap, so
-  app UID + revision cannot identify an attempt).
+  definition. **`kubevela.attempt.id`** and the attempt's **trace context**
+  are minted in memory at attempt start — before any workflow context
+  exists — and persisted into the workflow context when it is first
+  created; the id rotates when a run restarts on the same revision (restart
+  operations reuse the context ConfigMap, so app UID + revision cannot
+  identify an attempt). An attempt that fails before a workflow context
+  exists is single-reconcile by construction: its exported spans and
+  `delivery.summary` already carry the attempt id and app identity, which
+  is what A1 asserts — findability needs no durable record there, and its
+  retry is correctly a distinct attempt. Persistence exists to keep
+  identity across reconciles and restarts mid-run, which presupposes a
+  workflow context.
 - **Spans are short and end where the work happens** — no span stays open
-  across reconciles or crashes. Every span carries the attempt id; the
-  backend assembles the timeline by attempt, not by one long root. Within
-  one reconcile, a `delivery.attempt` span is the root of that reconcile
-  pass alone — it groups the pass's stage and workflow spans and ends with
-  the reconcile, never outliving it. A `delivery.summary` span is emitted
+  across reconciles or crashes. Every span carries the attempt id, and the
+  whole attempt shares **one trace id**: each reconcile pass's
+  `delivery.attempt` root starts with the persisted attempt trace context
+  as its remote parent (continuing a restored, non-recording context is
+  standard W3C propagation — nothing stays open). Tail sampling decides per
+  trace id, so this is what lets the collector keep or drop an attempt as a
+  unit; an attribute alone is invisible to per-trace samplers. The backend
+  assembles the timeline by that shared trace and the attempt id, not by
+  one long root. Within one reconcile, the `delivery.attempt` span is the
+  root of that reconcile pass alone — it groups the pass's stage and
+  workflow spans and ends with the reconcile, never outliving it. A `delivery.summary` span is emitted
   from lifecycle state when the attempt reaches a terminal state, by
   whichever process observes it.
 - **Workflow execution** is its own span with its own outcome, wired in both
@@ -199,7 +213,7 @@ integration-level contract.
 | R1 | Off by default: nothing constructed, no goroutines; measured overhead bounded (not "provably free") | off-switch test; benchstat upper bound vs baseline |
 | R2 | One effective configuration path: `otelconf.NewSDK` (which itself reads `OTEL_CONFIG_FILE`); bootstrap adds the unset/empty fast path and fail-safe on malformed files (log, run with telemetry off) | unit tests: unset, valid, malformed |
 | R3 | Export never blocks reconcile; controllers **reject** configurations with a synchronous simple span processor | config validation test; stalled-exporter + full-queue test with reconciliation latency bound |
-| R4 | Attempt identity: stable within an attempt, rotated on restart-of-same-revision, behavior defined in both context storage modes | A2 |
+| R4 | Attempt identity and trace context: one attempt id and one trace id per attempt, stable within it, rotated on restart-of-same-revision, behavior defined in both context storage modes | A2 |
 | R5 | Spans end where work happens; bridge covers the 13 existing `Fork` timer sites; explicit instrumentation at decision points (parser, step-group, for-each, placement) with correct parents and ended spans for grouped, parallel, failed and retried steps | golden-trace asserts parent ids + ended spans |
 | R6 | Idle reconcile emits zero spans | golden test |
 | R7 | W3C propagation incl. cuex; existing cuex library behavior contract stated (lazy default provider retained for library users until a major; `X-Vela-*` context preserved, excluded from telemetry) | integration + existing tracer tests keep passing |
@@ -227,7 +241,7 @@ integration-level contract.
 | A4 | One component fans out to two namespaces with a dependency and a retry | every decision carries component, placement, destination, attempt; waiting time distinguished from work |
 | A5 | Mixed health: `waitHealthy: false`, no-readiness resource, Terraform, custom health, 499/500/501 resources | no false errors; aggregation bounded; failures identifiable |
 | A6 | Collector outage, slow export, malformed config | reconcile/admission latency bounds hold; drops measured via the SDK batch-processor self-observability metrics (explicitly enabled, meter provider wired, operator-visible name documented) |
-| A7 | Legacy surfaces: CUE `spanID`, cuex invocation context, existing Prometheus series, two namespaces with same-named Applications | all unchanged / disambiguated by attempt |
+| A7 | Legacy surfaces: CUE `spanID`, cuex invocation context, existing Prometheus series, two namespaces with same-named Applications | all unchanged; same-named Applications disambiguated by `kubevela.app.namespace` + attempt id on their delivery spans |
 | A8 | Nested Application + managed-cluster workload opt-in | parent links to child attempt; independent child redeploy distinct; only opted-in workload instrumented in the intended cluster |
 
 ### Semantic conventions
@@ -240,7 +254,9 @@ namespace; `.target.namespace` is where resources land), `.apprev.name`,
 `.component.name`, `.trait.type`, `.definition.name/.revision`,
 `.placement.policy`, `.target.cluster`, `.target.namespace`, `.replica.key`,
 `.step.name/.type`, `.resource.kind/.name`, plus stable official `k8s.*` by
-`ref`. Span/event
+`ref`. `kubevela.app.name` and `.app.namespace` are **required** on
+`delivery.attempt` and `delivery.summary` spans — the registry marks them
+required, and A7 asserts them end to end. Span/event
 names are short `domain.action` registry entries; live-check enforces both.
 Object names may appear on spans, never on new metric labels (R9).
 
