@@ -450,6 +450,9 @@ spec:
             - "--feature-gates=BlockPrivateHTTPAddresses={{- .Values.featureGates.blockPrivateHTTPAddresses | toString -}}"
             - "--feature-gates=ValidateDefinitionPermissions={{ .Values.authorization.definitionValidationEnabled | toString -}}"
             {{ if .Values.authentication.enabled }}
+            {{- if not .Values.admissionWebhooks.enabled }}
+            {{- fail "authentication.enabled needs admissionWebhooks.enabled: the mutating webhook records who wrote an Application, and without it anyone who can write an Application chooses the identity it runs as" }}
+            {{- end }}
             {{ if .Values.authentication.withUser }}
             - "--authentication-with-user"
             {{ end }}

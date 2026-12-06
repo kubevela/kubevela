@@ -132,6 +132,17 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 	// Sync configurations
 	klog.V(2).InfoS("Syncing configurations to global variables")
 	syncConfigurations(ctx, coreOptions)
+	if utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
+		// A worker shard serves no webhook, whatever --use-webhook says: the master shard does.
+		if err := requireIdentityWebhook(coreOptions.Webhook.UseWebhook, sharding.EnableSharding && !sharding.IsMaster()); err != nil {
+			klog.ErrorS(err, "Refusing to start")
+			return err
+		}
+		if err := auth.CheckGroupPattern(); err != nil {
+			klog.ErrorS(err, "Refusing to start")
+			return err
+		}
+	}
 	if err := httpguard.CheckBounds(); err != nil {
 		return err
 	}
@@ -443,6 +454,20 @@ func configureFeatureGates(coreOptions *options.CoreOptions) {
 			"period", coreOptions.Kubernetes.InformerSyncPeriod)
 		commonconfig.ApplicationReSyncPeriod = coreOptions.Kubernetes.InformerSyncPeriod
 	}
+}
+
+// requireIdentityWebhook refuses to run with AuthenticateApplication on and the webhook off. The
+// controller then acts as the identity an Application's annotations name, and only the mutating
+// webhook makes those annotations the requester's: without it they are whatever the author of
+// the Application wrote. A worker shard is exempt, since it never serves the webhook; the master
+// shard does, for every shard.
+func requireIdentityWebhook(useWebhook, workerShard bool) error {
+	if useWebhook || workerShard {
+		return nil
+	}
+	return errors.New("the AuthenticateApplication feature gate needs --use-webhook: the mutating webhook is what records " +
+		"who wrote an Application, and without it anyone who can write an Application chooses the identity it runs as. " +
+		"Turn the webhook on (admissionWebhooks.enabled in the chart) or the gate off (authentication.enabled)")
 }
 
 // publishFeatureGatesTimeout bounds publishFeatureGates, retries included.
