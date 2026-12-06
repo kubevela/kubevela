@@ -149,10 +149,15 @@ func podLog(ctx context.Context, clientSet kubernetes.Interface, namespace strin
 			if cancel := tails[id]; cancel != nil {
 				cancel()
 				delete(tails, id)
+				tailRemoved(id)
 			}
 		}
 	}
 }
+
+// tailRemoved is called after the tail of a removed pod was stopped (a
+// test hook)
+var tailRemoved = func(string) {}
 
 // drainLogs discards lines until the channel has been quiet for a moment.
 // Stern's tail goroutines block on sending to logC; once the reader has gone

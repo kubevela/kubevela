@@ -19,17 +19,23 @@ package view
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/rivo/tview"
 	"github.com/stretchr/testify/assert"
 	"k8s.io/client-go/rest"
 )
 
-// fakeSource serves rows on demand: each fetch waits for a reply on next
+// fakeSource serves rows on demand: each fetch waits for a reply on next.
+// A stubborn source ignores cancellation, like a call that drops its ctx.
 type fakeSource struct {
 	*CommonResourceView
-	next chan fetchReply
+	next     chan fetchReply
+	stubborn bool
+	// delivered counts results handed to the UI loop
+	delivered atomic.Int32
 }
 
 type fetchReply struct {
@@ -40,6 +46,10 @@ type fetchReply struct {
 func (s *fakeSource) BuildHeader() { s.CommonResourceView.BuildHeader([]string{"Name"}) }
 func (s *fakeSource) colorize(int) {}
 func (s *fakeSource) rows(ctx context.Context) ([][]string, error) {
+	if s.stubborn {
+		r := <-s.next
+		return r.rows, r.err
+	}
 	select {
 	case r := <-s.next:
 		return r.rows, r.err
@@ -55,7 +65,10 @@ func newReloadFixture(t *testing.T) (*fakeSource, func(func())) {
 	app := NewApp(nil, &rest.Config{}, "")
 	loop := newUILoop()
 	src := &fakeSource{CommonResourceView: NewCommonView(app), next: make(chan fetchReply)}
-	src.queueUpdate = loop.queue
+	src.queueUpdate = func(f func()) *tview.Application {
+		src.delivered.Add(1)
+		return loop.queue(f)
+	}
 	onUI := func(f func()) {
 		done := make(chan struct{})
 		loop.queue(func() { f(); close(done) })
@@ -101,7 +114,8 @@ func TestReload_ErrorKeepsRows(t *testing.T) {
 
 	onUI(func() { src.Reload(context.Background(), src) })
 	src.next <- fetchReply{err: errors.New("boom")}
-	time.Sleep(100 * time.Millisecond)
+	assert.Eventually(t, func() bool { return !src.inFlight.Load() }, 2*time.Second, 10*time.Millisecond,
+		"the failed fetch must be handled")
 	assert.Equal(t, "kept", src.cell(onUI, 1))
 	onUI(src.Stop)
 }
@@ -110,15 +124,13 @@ func TestReload_ErrorKeepsRows(t *testing.T) {
 // (the views are singletons and may already show something else).
 func TestReload_DropsResultsAfterStop(t *testing.T) {
 	src, onUI := newReloadFixture(t)
+	src.stubborn = true // the fetch outlives Stop and still returns rows
 	onUI(func() { src.StartTable(context.Background(), src) })
 	onUI(src.Stop)
-	// the fetch was cancelled by Stop; even if it still delivers a result,
-	// that result must not be applied
-	select {
-	case src.next <- fetchReply{rows: [][]string{{"stale"}}}:
-	case <-time.After(200 * time.Millisecond):
-	}
-	time.Sleep(100 * time.Millisecond)
+	src.next <- fetchReply{rows: [][]string{{"stale"}}}
+	assert.Eventually(t, func() bool { return src.delivered.Load() == 1 }, 2*time.Second, 10*time.Millisecond,
+		"the stale result must reach the UI loop")
+	// the UI loop runs in order, so the stale result has been handled by now
 	assert.Equal(t, "", src.cell(onUI, 1))
 }
 

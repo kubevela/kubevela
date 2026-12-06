@@ -65,6 +65,9 @@ func TestPodLog_PodDeletedThenViewClosed(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	logC := make(chan string, 1024)
 	pod, container := logFilters("web-0", "")
+	removed := make(chan string, 1)
+	tailRemoved = func(id string) { removed <- id }
+	defer func() { tailRemoved = func(string) {} }()
 	done := make(chan struct{})
 	go func() {
 		podLog(ctx, cs, "default", pod, container, labels.Everything(), logC)
@@ -79,7 +82,11 @@ func TestPodLog_PodDeletedThenViewClosed(t *testing.T) {
 	waitForLine(t, logC, "web-0")
 
 	require.NoError(t, cs.CoreV1().Pods("default").Delete(ctx, "web-0", metav1.DeleteOptions{}))
-	time.Sleep(200 * time.Millisecond)
+	select {
+	case <-removed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the removed pod's tail was never stopped")
+	}
 
 	cancel()
 	select {
