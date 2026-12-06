@@ -509,7 +509,9 @@ func renderApplication(ctx context.Context, r *appRender) error {
 			if chained(c) {
 				imports, extra = "", pc.Plain
 			}
-			renderComponentAndTraits(newRenderContext(data, c, extra), c, imports, params)
+			open := data
+			open.Ctx = sources.WithOpenValues(ctx)
+			renderComponentAndTraits(newRenderContext(open, c, extra), c, imports, params)
 		}
 	}
 	return nil
