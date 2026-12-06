@@ -156,7 +156,12 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 		}
 
 		if a.PolicyContext != nil {
-			pass := &ctxPass{wl: wl, ctxData: ctxData, view: a.PolicyContext, params: evalParams, traits: traits, chained: isChained(wl, traits)}
+			// The pass renders against the policy context's schema, whose
+			// fields are types rather than values, so its resources are pruned
+			// whatever the properties carry.
+			passData := ctxData
+			passData.Ctx = sources.WithOpenValues(ctxData.Ctx)
+			pass := &ctxPass{wl: wl, ctxData: passData, view: a.PolicyContext, params: evalParams, traits: traits, chained: isChained(wl, traits)}
 			if err := pass.run(); err != nil {
 				return err
 			}

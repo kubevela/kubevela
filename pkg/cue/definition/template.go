@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"k8s.io/apiserver/pkg/util/feature"
@@ -783,7 +784,11 @@ func renderParams(ctx process.Context, params, resolved interface{}) (string, er
 		chosen = resolved
 	}
 	if typed, ok := chosen.(map[string]interface{}); ok && sources.OpenParams(ctx.GetCtx()) {
-		return sources.ParamsAsCUE(typed)
+		text, hasTypes, err := sources.ParamsAsCUEReportingTypes(typed)
+		if hasTypes {
+			sources.MarkTyped(ctx.GetCtx())
+		}
+		return text, err
 	}
 	raw, err := json.Marshal(chosen)
 	if err != nil {
@@ -792,11 +797,42 @@ func renderParams(ctx process.Context, params, resolved interface{}) (string, er
 	return string(raw), nil
 }
 
+// needsPrune reports whether a resource rendered under ctx has to be pruned
+// before it is handed on as JSON. Never in a real render. In a placeholder
+// dry-run, or a validation once something in it was typed, always. In a
+// validation that typed nothing, only when v is not concrete: a template can
+// still read what admission does not have (a context field set at run time),
+// and pruning that is what lets such an Application through. Otherwise the
+// resource is what a real render produces, and the prune, which walks and
+// decodes every leaf, is skipped; a defaulted field keeps its default.
+func needsPrune(ctx process.Context, v cue.Value) bool {
+	if !sources.OpenParams(ctx.GetCtx()) {
+		return false
+	}
+	if forcePrune.Load() || sources.RenderMayBeOpen(ctx.GetCtx()) {
+		return true
+	}
+	return v.Validate(cue.Concrete(true)) != nil
+}
+
+// forcePrune makes needsPrune prune every resource of an open render, as
+// every one was before the gate. Only tests set it (ForcePruneForTest).
+var forcePrune atomic.Bool
+
+// ForcePruneForTest makes every open render prune its resources, gate or no
+// gate, until the returned function is called, so a test can check that the
+// gate changes no admission outcome.
+func ForcePruneForTest() (restore func()) {
+	forcePrune.Store(true)
+	return func() { forcePrune.Store(false) }
+}
+
 // concreteForRender makes an open render's resource marshalable. Every
 // resource here is handed to the next template through the context as JSON,
-// which an unknowable leaf cannot survive. A real render has nothing to prune.
+// which an unknowable leaf cannot survive. A real render, and a validation that
+// typed nothing, have nothing to prune.
 func concreteForRender(ctx process.Context, v cue.Value) cue.Value {
-	if !sources.OpenParams(ctx.GetCtx()) {
+	if !needsPrune(ctx, v) {
 		return v
 	}
 	pruned, _ := sources.ConcreteForOpenRender(ctx.GetCtx(), v)
@@ -806,7 +842,7 @@ func concreteForRender(ctx process.Context, v cue.Value) cue.Value {
 // repruneBase prunes a base that a patch has just made non-concrete again, and
 // puts the result back so the next trait can be handed it as JSON.
 func repruneBase(ctx process.Context, base model.Instance) error {
-	if !sources.OpenParams(ctx.GetCtx()) {
+	if !needsPrune(ctx, base.Value()) {
 		return nil
 	}
 	pruned, changed := sources.ConcreteForOpenRender(ctx.GetCtx(), base.Value())
@@ -824,7 +860,7 @@ func repruneBase(ctx process.Context, base model.Instance) error {
 // pruned self would keep the open leaf, so the instance is replaced; Output
 // hands back the context's own slice, which is what makes the replacement stick.
 func repruneAuxiliary(ctx process.Context, auxiliaries []process.Auxiliary, i int) error {
-	if !sources.OpenParams(ctx.GetCtx()) {
+	if !needsPrune(ctx, auxiliaries[i].Ins.Value()) {
 		return nil
 	}
 	pruned, changed := sources.ConcreteForOpenRender(ctx.GetCtx(), auxiliaries[i].Ins.Value())
@@ -849,7 +885,7 @@ func repruneAuxiliary(ctx process.Context, auxiliaries []process.Auxiliary, i in
 // is left out instead, since comparing against what remains would refuse a value
 // that may well match.
 func marshalablePatch(ctx process.Context, patcher cue.Value, opts []sets.UnifyOption) cue.Value {
-	if !sources.OpenParams(ctx.GetCtx()) {
+	if !needsPrune(ctx, patcher) {
 		return patcher
 	}
 	params := &sets.UnifyParams{}
