@@ -32,8 +32,8 @@ S1–S8 throughout:
 
 - **S1** — find where a run is stuck in one lookup: which step, and whether
   the time sits in work, suspend or backoff.
-- **S2** — split a slow delivery into its stages, per application, and name
-  the stage that regressed.
+- **S2** — split a slow delivery into stages, per application, and name the
+  stage that regressed.
 - **S3** — tell whether slowness is KubeVela's or a managed cluster's, per
   destination.
 - **S4** — see each cuex external provider call a render makes, with latency.
@@ -109,8 +109,7 @@ itself; our bootstrap does, honoring the spec rule that a set
 built-in no-op, so off-behavior is unchanged); its klog v1 import is fixed
 in passing.
 
-No other repo may configure the OTel SDK. Binaries call `Setup` in `main`,
-nothing else.
+No other repo configures the OTel SDK; binaries call `Setup` in `main`.
 
 ### Trace model: one trace per workflow run
 
@@ -179,15 +178,14 @@ or timeout, and a still-pending resource ends with status Error plus a
 events, not spans (budget R14); after the run, steady-state health stays in
 metrics and events, never traces (R6).
 
-**Lifecycle edges.** *Deletion*: an Application stuck terminating gets the
+**Lifecycle edges.** *Deletion*: a stuck-terminating Application gets the
 delivery treatment — the finalizer path (`handleFinalizers`,
 `application_controller.go:886`) and resource-tracker GC are spans; a
 resource refusing deletion ends its readiness span at the GC retry boundary
 with the blocking condition attached, exported rather than trapped.
-*Operator actions*: suspend, resume and terminate (CLI or UI) are events on
-the root span — "who resumed it, when" sits on the step timeline. *Addons*:
-`vela addon enable` materializes an Application in `vela-system`, so addon
-installs inherit run tracing for free.
+*Operator actions*: suspend, resume, terminate (CLI or UI) are events on
+the root span. *Addons*: `vela addon enable` materializes an Application in
+`vela-system`, so addon installs inherit run tracing for free.
 
 **Joining traces across controllers we own.** When dispatch *creates* a
 resource, that create — a write that happens anyway — carries a
@@ -368,20 +366,26 @@ nothing.
 
 ## Dependencies (vNext)
 
-- **OTel logs**: klog → OTLP bridge once exporters leave experimental.
+- **OTel logs**: klog → OTLP bridge once exporters stabilize.
 - **OTel metrics**: optional OTLP metrics alongside Prometheus.
 - **KEP-2.12 ObservabilityDefinition**: related consumer of these signals,
-  not a dependency of this KEP.
+  not a dependency.
+- **Cluster Infrastructure KEP** (`kep-cluster-infrastructure.md`): no
+  conflict — cluster-gateway stays the instrumented transport. When it
+  lands: `vela-cluster-core` adopts the same bootstrap, the observability
+  plane may install this addon's collector, its health gates can query our
+  traces, `k8s.cluster.name` takes the registered cluster name, and
+  OCM-based dispatchers (KEP-2.4) need R18-equivalent spans.
 
 ## Alternatives considered
 
 - **Per-binary exporter flags** (`--otlp-address`-style, as several peers
-  do): rejected; declarative config is fixed by prior decision, and flags
-  would add a second config surface per binary.
-- **Flux's event-assembled traces with deterministic trace IDs**: avoids hot
-  paths but breaks standard propagation and tooling; rejected as primary.
-- **Per-reconcile traces** (Tekton): loses the run-level story users ask
-  about (S1) and tempts status writes; rejected.
+  do): rejected; declarative config is the fixed surface, and flags would
+  add a second one per binary.
+- **Event-assembled traces with deterministic trace IDs** (Flux): avoids
+  hot paths but breaks standard propagation; rejected as primary.
+- **Per-reconcile traces** (Tekton): loses the run-level story (S1) and
+  tempts status writes; rejected.
 - **Replacing `monitor/context` wholesale**: 50 call sites of churn with no
   additional signal; bridging it is strictly smaller.
 - **Registry/bootstrap in a separate repo (otv)**: a tiny module without
@@ -439,5 +443,5 @@ nothing.
   <https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/processor/tailsamplingprocessor/README.md>
 - OpenTelemetry Operator (`Instrumentation` CRD, deployment modes):
   <https://github.com/open-telemetry/opentelemetry-operator>
-- Peers surveyed: Argo CD observability, Argo Workflows tracing, Tekton
-  tracing, Flux RFC-0011. Format reference: `design/vela-cli/kep-vela-mcp.md`.
+- Peers surveyed: Argo CD, Argo Workflows, Tekton, Flux RFC-0011. Format
+  reference: `design/vela-cli/kep-vela-mcp.md`.
