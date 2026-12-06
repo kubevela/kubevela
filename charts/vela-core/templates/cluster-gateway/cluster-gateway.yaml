@@ -25,7 +25,7 @@ spec:
       imagePullSecrets:
       {{- toYaml . | nindent 8 }}
       {{- end }}
-      serviceAccountName: {{ include "kubevela.serviceAccountName" . }}
+      serviceAccountName: kubevela-cluster-gateway
       securityContext:
       {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
@@ -37,9 +37,13 @@ spec:
             - "--secure-port={{ .Values.multicluster.clusterGateway.port }}"
             - "--secret-namespace={{ .Release.Namespace }}"
             - "--enable-priority-and-fairness=false"
-            - "--feature-gates=ClientIdentityPenetration={{ .Values.authentication.enabled }}"
+            - "--feature-gates=ClientIdentityPenetration={{ .Values.authentication.enabled }}{{ if .Values.multicluster.clusterGateway.credentialProviders.enabled }},ClusterCredentialProviders=true{{ end }}"
             - "--cluster-gateway-proxy-config=/etc/proxy-config/config.yaml"
-            {{- if .Values.multicluster.clusterGateway.secureTLS.enabled }}
+            {{- if include "kubevela.clusterGatewayRuntimeCerts" . }}
+            - "--cluster-gateway-tls-secret={{ .Release.Namespace }}/{{ template "kubevela.fullname" . }}-cluster-gateway-tls-v2"
+            - "--cluster-gateway-service={{ .Release.Namespace }}/{{ .Release.Name }}-cluster-gateway-service"
+            - "--cluster-gateway-cert-dir=/var/run/cluster-gateway/serving-cert"
+            {{- else if .Values.multicluster.clusterGateway.secureTLS.enabled }}
             - "--tls-cert-file={{ .Values.multicluster.clusterGateway.secureTLS.certPath }}/tls.crt"
             - "--tls-private-key-file={{ .Values.multicluster.clusterGateway.secureTLS.certPath }}/tls.key"
             {{- end }}
@@ -50,10 +54,20 @@ spec:
           {{- toYaml .Values.multicluster.clusterGateway.resources | nindent 12 }}
           ports:
             - containerPort: {{ .Values.multicluster.clusterGateway.port }}
+          # Not Ready before it serves, so not before its serving cert is prepared.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: {{ .Values.multicluster.clusterGateway.port }}
+              scheme: HTTPS
           volumeMounts:
             - mountPath: /etc/proxy-config
               name: proxy-config
-          {{ if .Values.multicluster.clusterGateway.secureTLS.enabled }}
+          {{- if include "kubevela.clusterGatewayRuntimeCerts" . }}
+            - mountPath: /var/run/cluster-gateway/serving-cert
+              name: serving-cert
+          {{- end }}
+          {{ if and .Values.multicluster.clusterGateway.secureTLS.enabled .Values.multicluster.clusterGateway.secureTLS.certManager.enabled }}
             - mountPath: {{ .Values.multicluster.clusterGateway.secureTLS.certPath }}
               name: tls-cert-vol
               readOnly: true
@@ -63,13 +77,17 @@ spec:
             defaultMode: 420
             name: {{ .Release.Name }}-cluster-gateway-proxy-config
           name: proxy-config
-      {{ if .Values.multicluster.clusterGateway.secureTLS.enabled }}
+      {{- if include "kubevela.clusterGatewayRuntimeCerts" . }}
+        - name: serving-cert
+          emptyDir: {}
+      {{- end }}
+      {{ if and .Values.multicluster.clusterGateway.secureTLS.enabled .Values.multicluster.clusterGateway.secureTLS.certManager.enabled }}
         - name: tls-cert-vol
           secret:
             defaultMode: 420
             secretName: {{ template "kubevela.fullname" . }}-cluster-gateway-tls-v2
             # Mount only the serving cert. The Secret also holds the CA key that
-            # vela-core uses to sign certs, and cluster-gateway does not need it.
+            # is used to sign certs, and cluster-gateway does not need it.
             items:
               - key: tls.crt
                 path: tls.crt
@@ -101,7 +119,7 @@ spec:
     type: RollingUpdate
     rollingUpdate:
       maxSurge: 1
-      maxUnavailable: 1
+      maxUnavailable: 0
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -140,7 +158,6 @@ spec:
 #     cluster because the APIService can be managed by an external controller.
 # 2.c If the APIService exists with valid helm-chart annotations, which means that the APIService
 #     is previously managed by helm commands, hence update the APIService consistently.
-{{ $apiSvc := (lookup "apiregistration.k8s.io/v1" "APIService" "" "v1alpha1.cluster.core.oam.dev") }}
 {{ if include "kubevela.clusterGatewayAPIServiceManaged" . }}
 apiVersion: apiregistration.k8s.io/v1
 kind: APIService
@@ -166,22 +183,20 @@ spec:
   insecureSkipTLSVerify: true
   {{- else }}
   insecureSkipTLSVerify: false
+  {{- if .Values.multicluster.clusterGateway.secureTLS.certManager.enabled }}
   {{- /* Keep a valid caBundle that is already in the cluster, so that an upgrade
-         does not remove it (#7214). $apiSvc is the existing APIService from the
-         lookup above. */}}
+         does not remove it (#7214). cert-manager's cainjector fills it in
+         otherwise. */}}
+  {{- $apiSvc := lookup "apiregistration.k8s.io/v1" "APIService" "" "v1alpha1.cluster.core.oam.dev" }}
   {{- $caBundle := dig "spec" "caBundle" "" $apiSvc }}
-  {{- if eq $caBundle "Cg==" }}{{ $caBundle = "" }}{{ end }}
-  {{- if $caBundle }}
+  {{- if or (not $caBundle) (eq $caBundle "Cg==") }}{{ $caBundle = "Cg==" }}{{ end }}
   caBundle: {{ $caBundle }}
-  {{- else if .Values.multicluster.clusterGateway.secureTLS.certManager.enabled }}
-  {{- /* cert-manager's cainjector fills in the caBundle on its own. */}}
-  caBundle: Cg==
   {{- end }}
-  {{- /* If not, vela-core writes the caBundle at startup
-         (--cluster-gateway-tls-secret). Do not render a placeholder. Since
-         Kubernetes 1.36, the aggregator uses the caBundle to verify TLS
-         (kubernetes/kubernetes#137157). With a placeholder, the APIService stays
-         unavailable, and vela-core, which waits for it, never becomes ready. */}}
+  {{- /* Without cert-manager, cluster-gateway writes the caBundle before it
+         serves (--cluster-gateway-tls-secret). Render none: a placeholder keeps
+         the APIService unavailable since Kubernetes 1.36
+         (kubernetes/kubernetes#137157), and a rendered value would fight the
+         one the gateway writes. */}}
   {{- end }}
 {{ end }}
 

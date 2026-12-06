@@ -79,6 +79,21 @@ systemDefinitionNamespace value defaulter
 {{- end -}}
 
 {{/*
+Credential cache TTL for vela-cluster-core, in seconds, as an integer.
+
+There is no upper limit. The cache only holds kubeconfig credentials, and one is reused
+until the earlier of this value and its own expiry, so a larger value takes effect for a
+credential with a distant expiry, such as a long-lived client certificate. The earlier
+limit of 900 came from the EKS token lifetime, which no longer passes through
+vela-cluster-core.
+
+Zero and below disable caching, which restores per-reconcile materialization.
+*/}}
+{{- define "kubevela.clusterCore.credentialCacheTTLSeconds" -}}
+{{- int .Values.clusterCore.credentialCacheTTLSeconds -}}
+{{- end -}}
+
+{{/*
 definitionRestrictions renders spec.restrictions for one builtin definition.
 
 The chart regenerates these definitions on every upgrade, so a restriction on one
@@ -158,7 +173,7 @@ not touch it.
 {{- end -}}
 
 {{/*
-Returns "true" when vela-core manages the cluster-gateway serving cert itself
+Returns "true" when cluster-gateway manages its serving cert itself
 (--cluster-gateway-tls-secret). The alternative is cert-manager.
 */}}
 {{- define "kubevela.clusterGatewayRuntimeCerts" -}}
@@ -179,15 +194,27 @@ webhook name. Takes a dict of "kind" and "name" (the configuration).
 {{- end -}}
 
 {{/*
+Returns "true" when vela-cluster-core manages the SpokeCluster webhook serving
+cert itself (--webhook-tls-secret), the same way vela-core does for its own
+webhooks. The alternatives are cert-manager and a Secret that the user supplies.
+*/}}
+{{- define "kubevela.clusterCoreWebhookRuntimeCerts" -}}
+{{- if and .Values.featureGates.enableClusterInfrastructure .Values.clusterCore.webhook.enabled .Values.admissionWebhooks.patch.enabled (not .Values.admissionWebhooks.certManager.enabled) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
 Renders the caBundle line of one webhook. Takes a dict of "root", "hooks"
-(from kubevela.existingWebhooks) and "name" (the webhook). It keeps a valid
+(from kubevela.existingWebhooks) and "name" (the webhook), and optionally
+"runtime", which says whether the serving process manages the cert; it
+defaults to kubevela.webhookRuntimeCerts. It keeps a valid
 caBundle that is already in the cluster, so that an upgrade does not break
-admission. When vela-core manages the cert, it renders no placeholder, because
-vela-core sets the caBundle at startup.
+admission. When the serving process manages the cert, it renders no
+placeholder, because that process sets the caBundle at startup.
 */}}
 {{- define "kubevela.webhookCABundle" -}}
 {{- $ca := dig .name "clientConfig" "caBundle" "" .hooks -}}
-{{- if include "kubevela.webhookRuntimeCerts" .root -}}
+{{- $runtime := ternary .runtime (include "kubevela.webhookRuntimeCerts" .root) (hasKey . "runtime") -}}
+{{- if $runtime -}}
 {{- if and $ca (ne $ca "Cg==") }}caBundle: {{ $ca }}{{ end -}}
 {{- else -}}
 caBundle: {{ default "Cg==" $ca }}
@@ -196,16 +223,18 @@ caBundle: {{ default "Cg==" $ca }}
 
 {{/*
 Renders the failurePolicy line of one webhook. Takes a dict of "root", "hooks",
-"name" and "policy". When vela-core manages the cert, webhooks start as Ignore
-until it serves and sets admissionWebhooks.failurePolicy itself, and the chart
-keeps the live policy on upgrade. With cert-manager or a supplied cert nothing
+"name" and "policy", and optionally "runtime" as for kubevela.webhookCABundle.
+When the serving process manages the cert, webhooks start as Ignore until it
+serves and sets admissionWebhooks.failurePolicy itself, and the chart keeps the
+live policy on upgrade. With cert-manager or a supplied cert nothing
 else sets it, so "policy" applies from the start.
 */}}
 {{- define "kubevela.webhookFailurePolicy" -}}
 {{- $live := dig .name "failurePolicy" "" .hooks -}}
-{{- if and (include "kubevela.webhookRuntimeCerts" .root) $live -}}
+{{- $runtime := ternary .runtime (include "kubevela.webhookRuntimeCerts" .root) (hasKey . "runtime") -}}
+{{- if and $runtime $live -}}
 failurePolicy: {{ $live }}
-{{- else if include "kubevela.webhookRuntimeCerts" .root -}}
+{{- else if $runtime -}}
 failurePolicy: Ignore
 {{- else -}}
 failurePolicy: {{ .policy }}

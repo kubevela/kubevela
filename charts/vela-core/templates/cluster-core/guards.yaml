@@ -1,0 +1,14 @@
+{{- /*
+Render guards for the cluster-infrastructure surface. This file renders nothing; it only
+fails the install when the values contradict each other, so the contradiction is reported
+by helm instead of by a pod that never becomes useful.
+*/ -}}
+{{- if and .Values.featureGates.enableClusterInfrastructure (not .Values.multicluster.enabled) -}}
+{{- fail "featureGates.enableClusterInfrastructure is true but multicluster.enabled is false. vela-cluster-core reaches every SpokeCluster through cluster-gateway and exits at startup when cluster-gateway is not available. Set multicluster.enabled=true, or turn featureGates.enableClusterInfrastructure off." -}}
+{{- end -}}
+{{- if and .Values.multicluster.clusterGateway.credentialProviders.enabled (not .Values.multicluster.enabled) -}}
+{{- fail "multicluster.clusterGateway.credentialProviders.enabled is true but multicluster.enabled is false, so there is no cluster-gateway to turn the ClusterCredentialProviders feature gate on for. Set multicluster.enabled=true." -}}
+{{- end -}}
+{{- if dig "aws" "serviceAccountRoleArn" "" .Values.clusterCore -}}
+{{- fail "clusterCore.aws.serviceAccountRoleArn is no longer used: vela-cluster-core holds no AWS identity. The identity belongs to the aws credential provider, which is installed from its own chart. Remove the value and bind the identity to the provider's ServiceAccount." -}}
+{{- end -}}

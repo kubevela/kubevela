@@ -62,3 +62,11 @@ SECURITY RECOMMENDATION: Both authentication and definition validation are disab
    Without these protections, users can leverage KubeVela's permissions to deploy
    resources beyond their intended access level.
 {{- end }}
+{{- if and (include "kubevela.clusterGatewayRuntimeCerts" .) (hasPrefix "v1.10.0-alpha.1" .Values.multicluster.clusterGateway.image.tag) }}
+
+WARNING: multicluster.clusterGateway.image.tag is still {{ regexReplaceAll "@.*" .Values.multicluster.clusterGateway.image.tag "" }}.
+   This chart needs a cluster-gateway release that manages its own serving certificate.
+   With this tag the cluster-gateway exits on an unknown flag (--cluster-gateway-tls-secret)
+   and vela-core does not become ready. Set a tag built with that support:
+      --set multicluster.clusterGateway.image.tag=<tag>
+{{- end }}

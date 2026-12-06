@@ -1,0 +1,76 @@
+{{- if and .Values.featureGates.enableClusterInfrastructure .Values.clusterCore.networkPolicy.enabled }}
+# Restricts who can scrape :{{ .Values.clusterCore.metricsPort }} /metrics and
+# limits cluster-core egress. Health (:{{ .Values.clusterCore.healthCheck.port }})
+# and webhook (:{{ .Values.clusterCore.webhook.port }}) stay open to-source because
+# kubelet and the API server come from node/control-plane IPs that are
+# install-specific. Pin those with clusterCore.networkPolicy.extraIngress if you
+# know the CIDRs.
+#
+# Enforcement needs a CNI that honors NetworkPolicy (Calico/Cilium/EKS).
+# k3d/flannel often does not; the object still applies for production CNIs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "kubevela.fullname" . }}-cluster-core
+  namespace: {{ .Release.Namespace }}
+  labels:
+    controller.oam.dev/name: vela-cluster-core
+    {{- include "kubevela.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      controller.oam.dev/name: vela-cluster-core
+      {{- include "kubevela.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.clusterCore.healthCheck.port }}
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.clusterCore.webhook.port }}
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.clusterCore.networkPolicy.metricsScraperLabels | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.clusterCore.metricsPort }}
+    {{- with .Values.clusterCore.networkPolicy.extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 6443
+    # No cloud identity endpoint is opened here. vela-cluster-core holds no cloud identity:
+    # the Pod Identity agent rule (169.254.170.23:80) moved to the aws credential provider's
+    # NetworkPolicy, with the identity itself.
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "kubevela-cluster-gateway.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.multicluster.clusterGateway.port }}
+    {{- with .Values.clusterCore.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

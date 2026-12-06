@@ -1,0 +1,17 @@
+{{- if include "kubevela.clusterGatewayRuntimeCerts" . }}
+{{- $name := printf "%s-cluster-gateway-tls-v2" (include "kubevela.fullname" .) }}
+{{- if not (lookup "v1" "Secret" .Release.Namespace $name) }}
+# Created empty so that cluster-gateway needs no create permission on Secrets; the gateway fills it.
+# Kept on upgrade and uninstall: it holds the CA the APIService trusts.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubevela.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+{{- end }}
+{{- end }}
