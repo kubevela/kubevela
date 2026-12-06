@@ -25,10 +25,10 @@ untouched.
 
 ## Motivation
 
-Today a stuck Application means grepping vela-core logs; a slow deploy means
-reading an aggregate histogram that names no application and no stage; a
-transient 03:00 failure leaves no evidence. The user stories this KEP serves,
-referenced as S1–S8 throughout:
+Today a stuck Application means grepping vela-core logs; a slow deploy
+means an aggregate histogram naming no application and no stage; a
+transient 03:00 failure leaves no evidence. The user stories, referenced as
+S1–S8 throughout:
 
 - **S1** — find where a run is stuck in one lookup: which step, and whether
   the time sits in work, suspend or backoff.
@@ -40,8 +40,8 @@ referenced as S1–S8 throughout:
 - **S5** — know whether each dispatched resource was created, errored or
   became ready, and how long the provider (ACK, Crossplane, Config Connector,
   terraform-controller) took to materialize it.
-- **S6** — keep full traces of failed and slow runs for post-incident
-  analysis without paying for the no-change reconciles that dominate volume.
+- **S6** — keep traces of failed and slow runs for post-incident analysis
+  without paying for the no-change reconciles that dominate volume.
 - **S7** — correlate logs, events, traces and the Application revision into
   one support timeline.
 - **S8** — application teams get telemetry for their workloads without
@@ -60,8 +60,8 @@ calls — waiting to be connected.
 - A versioned `kubevela.*` vocabulary (Weaver registry in `pkg`), with CI
   validation and generated constants.
 - The same `telemetry` Helm values block in every chart.
-- An opt-in path for user workloads via the refreshed
-  `opentelemetry-operator` addon and a new trait.
+- An opt-in path for user workloads via the refreshed addon and a new
+  trait.
 
 ### Non-Goals
 
@@ -97,17 +97,17 @@ flowchart LR
 ### One implementation in pkg
 
 `pkg/otel/bootstrap` exposes `Setup(ctx, Options{ServiceName, Version})
-(Shutdown, error)`. If `OTEL_CONFIG_FILE` is unset or empty, `Setup` returns
-a no-op shutdown and constructs nothing: no exporter, no connection, no
+(Shutdown, error)`. With `OTEL_CONFIG_FILE` unset or empty, `Setup` returns
+a no-op shutdown and constructs nothing: no exporter, connection or
 goroutines. Otherwise it parses the file with
 `go.opentelemetry.io/contrib/otelconf` (`ParseYAML` + `NewSDK`), installs the
 tracer provider and the W3C `TraceContext` propagator globally, and returns a
 shutdown that flushes with a deadline. `otelconf` does not read the env var
 itself; our bootstrap does, honoring the spec rule that a set
-`OTEL_CONFIG_FILE` supersedes other SDK env vars. The fragile
-`init()`-installed provider in `pkg/cue/cuex/runtime/tracer.go` is removed
-(behavior when off is unchanged: no provider means the API's built-in no-op),
-and its klog v1 import is fixed in passing.
+`OTEL_CONFIG_FILE` supersedes other SDK env vars. The fragile `init()`-installed provider in
+`pkg/cue/cuex/runtime/tracer.go` is removed (no provider means the API's
+built-in no-op, so off-behavior is unchanged); its klog v1 import is fixed
+in passing.
 
 No other repo may configure the OTel SDK. Binaries call `Setup` in `main`,
 nothing else.
@@ -145,17 +145,17 @@ tags become attributes only when `span.IsRecording()`, and while recording
 the bridge stamps `traceID`/`spanID` onto that context's existing klog lines
 — additive fields, formats otherwise unchanged — S7's in-scope mechanism.
 
-cuex external provider calls reuse the existing `TraceHeaderPropagator`
-inject/extract pair (`provider.go:348`, `externalserver/server.go:43`), so
-provider latency appears as child spans (S4). Webhook spans wrap the
-admission handlers. The CLI, when a user has configured telemetry for it,
+cuex external provider calls reuse the `TraceHeaderPropagator`
+inject/extract pair (`provider.go:348`, `externalserver/server.go:43`):
+provider latency becomes child spans (S4). Webhook spans wrap the admission
+handlers. The CLI, when a user has configured telemetry for it,
 records its own client-side trace of commands like `vela up`; linking that
 trace to the server-side run it causes is an unresolved question (below).
 
 ### Definitions and managed resources
 
-Two layers below the workflow need visibility, because that is where most
-"what actually happened?" questions land.
+Two layers below the workflow carry most "what actually happened?"
+questions.
 
 **X-definitions.** Every ComponentDefinition, TraitDefinition,
 PolicyDefinition and WorkflowStepDefinition evaluation gets a
@@ -195,8 +195,10 @@ resource, that create — a write that happens anyway — carries a
 run. It is never rewritten afterwards (a per-run value would mutate
 otherwise-unchanged resources on every deploy); the dispatch diff ignores
 it like other `*.kubevela.io` bookkeeping. Third-party controllers ignore
-it; terraform-controller and cluster-gateway extract it, so provisioning
-appears inside the delivery trace that created the resource.
+it; terraform-controller and cluster-gateway consume it only until the
+resource first reports ready — later reconciles ignore it, so steady-state
+work is never parented to a finished run — and provisioning appears inside
+the delivery trace that created the resource.
 
 ### Requirements and their proving checks
 
@@ -222,7 +224,7 @@ these checks; each must fail before the build starts.
 | R15 | Identical `telemetry` block across charts | chart key-diff check (vela-core vs vela-workflow) |
 | R16 | CLI emits nothing unless the user configured it | CLI test: no config → zero network, zero files |
 | R17 | Every dispatched resource's terminal outcome (ready/error, with condition message) is visible on its ended `resource.readiness` span; transitions are events, not spans | golden test with a fake resource `Creating → Failed`; asserts one ended span, two events, span status Error |
-| R18 | The creation-time traceparent annotation reaches owned downstream controllers; never rewritten on update | second unchanged apply performs zero resource updates (extends R12); terraform-controller integration test continues the trace |
+| R18 | The creation-time traceparent annotation reaches owned downstream controllers; never rewritten on update; ignored after first ready | second unchanged apply performs zero updates (extends R12); terraform-controller test continues the trace during provisioning and emits no run-joined spans after ready |
 | R19 | While recording, the run's log lines carry `traceID`/`spanID`; log output is unchanged when telemetry is off | golden test compares captured log output in both modes |
 
 ### Semantic conventions
@@ -280,8 +282,10 @@ updated with numbers before build):
   never traced (R6). Head and tail sampling conflict — a trace dropped at
   the SDK never reaches the collector — so two modes are documented. With
   the addon's tail-sampling tier (its default): head `always_on`; the
-  collector keeps every failed and slow run (`status_code: [ERROR]` +
-  `latency`) plus 10% of the rest — S6 holds in full. Without a tail tier:
+  collector keeps every *exported* failed and slow run (`status_code:
+  [ERROR]` + `latency`) plus 10% of the rest — retention is bounded only by
+  R3's queue, whose drops are surfaced through the SDK's dropped-span
+  counter so operators can size it. Without a tail tier:
   head `parentbased_traceidratio` 0.1, and S6 is scoped to that subset. The
   addon documents the snippet and the tail tier's single-replica
   requirement.
