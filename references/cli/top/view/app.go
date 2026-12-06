@@ -42,6 +42,8 @@ type App struct {
 	content    *PageStack
 	ctx        context.Context
 	cancelFunc context.CancelFunc
+	// info collects the header's system info
+	info *model.InfoCollector
 }
 
 const (
@@ -59,6 +61,7 @@ func NewApp(c client.Client, restConfig *rest.Config, namespace string) *App {
 		client: c,
 		config: conf,
 		ctx:    context.Background(),
+		info:   model.NewInfoCollector(c, restConfig),
 	}
 	a.command = NewCommand(a)
 	a.content = NewPageStack(a)
@@ -94,7 +97,7 @@ func (a *App) layout() {
 
 func (a *App) buildHeader() tview.Primitive {
 	info := a.InfoBoard()
-	info.Init(a.client, a.config.RestConfig)
+	info.Init()
 	header := tview.NewFlex()
 	header.SetDirection(tview.FlexColumn)
 	header.AddItem(info, 0, 3, false)
@@ -111,25 +114,36 @@ func (a *App) Run() error {
 		})
 	}()
 	a.Refresh()
+	defer a.cancelFunc()
 	return a.Application.Run()
 }
 
-// Refresh will refresh the ui after the delay time
+// Refresh keeps the system info board up to date: it collects right away and
+// then every delay, until the app stops.
 func (a *App) Refresh() {
-	ctx := context.Background()
-	ctx, a.cancelFunc = context.WithCancel(ctx)
-	// system info board component
-	board := a.Components()["info"].(*component.InfoBoard)
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(delay):
-				board.UpdateInfo(a.client, a.config.RestConfig)
-			}
+	var ctx context.Context
+	ctx, a.cancelFunc = context.WithCancel(context.Background())
+	board := a.InfoBoard()
+	go refreshInfo(ctx, delay, a.info.Collect, a.Application.QueueUpdateDraw, board.UpdateInfo)
+}
+
+// refreshInfo collects off the UI goroutine (the calls can be slow) and
+// hands each result to the UI goroutine through queueUpdate, so the board's
+// widgets are only touched there.
+func refreshInfo(ctx context.Context, every time.Duration, collect func(context.Context) model.SystemInfo,
+	queueUpdate func(func()) *tview.Application, apply func(model.SystemInfo)) {
+	for {
+		info := collect(ctx)
+		if ctx.Err() != nil {
+			return
 		}
-	}()
+		queueUpdate(func() { apply(info) })
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+	}
 }
 
 // inject add a new component to the app's main view to refresh the content of the main view

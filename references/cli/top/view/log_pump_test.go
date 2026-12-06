@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -123,4 +124,34 @@ func TestLogView_PassesSelectedContainer(t *testing.T) {
 	v.Start()
 	v.cancelFunc()
 	assert.Equal(t, "", gotContainer)
+}
+
+// The info board is collected off the UI goroutine and applied on it:
+// immediately at start, then on every tick, until the app stops.
+func TestRefreshInfo(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var collected int32
+	applied := make(chan model.SystemInfo, 10)
+	loop := newUILoop()
+	done := make(chan struct{})
+	go func() {
+		refreshInfo(ctx, 20*time.Millisecond, func(context.Context) model.SystemInfo {
+			n := atomic.AddInt32(&collected, 1)
+			return model.SystemInfo{RunningApps: fmt.Sprint(n)}
+		}, loop.queue, func(info model.SystemInfo) { applied <- info })
+		close(done)
+	}()
+	select {
+	case info := <-applied:
+		assert.Equal(t, "1", info.RunningApps, "first collection happens right away")
+	case <-time.After(time.Second):
+		t.Fatal("info was not applied at start")
+	}
+	<-applied // and again after a tick
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("refreshInfo did not stop")
+	}
 }

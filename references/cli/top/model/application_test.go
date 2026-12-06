@@ -33,18 +33,8 @@ var _ = Describe("test Application", func() {
 	ctx := context.Background()
 	ctx = context.WithValue(ctx, &CtxKeyNamespace, "")
 
-	It("application num", func() {
-		num, err := applicationNum(ctx, k8sClient)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(num).To(Equal(1))
-	})
-	It("running application num", func() {
-		num, err := runningApplicationNum(ctx, k8sClient)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(num).To(Equal(1))
-	})
 	It("application running ratio", func() {
-		num := ApplicationRunningNum(cfg)
+		num := ApplicationRunningNum(ctx, k8sClient)
 		Expect(num).To(Equal("1/1"))
 	})
 	It("list applications", func() {
