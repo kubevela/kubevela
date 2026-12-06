@@ -18,7 +18,6 @@ package view
 
 import (
 	"context"
-	"log"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -125,7 +124,6 @@ func (a *App) Refresh() {
 		for {
 			select {
 			case <-ctx.Done():
-				log.Printf("SystemInfo updater canceled!")
 				return
 			case <-time.After(delay):
 				board.UpdateInfo(a.client, a.config.RestConfig)
