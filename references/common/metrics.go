@@ -178,11 +178,11 @@ func metricsClientFor(conf *rest.Config) (metricsclientset.Interface, error) {
 }
 
 // GetPodMetrics get pod metrics object
-func GetPodMetrics(conf *rest.Config, podName, namespace, cluster string) (*v1beta1.PodMetrics, error) {
+func GetPodMetrics(ctx context.Context, conf *rest.Config, podName, namespace, cluster string) (*v1beta1.PodMetrics, error) {
 	if conf == nil {
 		return nil, errors.New("no rest.Config available")
 	}
-	ctx := multicluster.ContextWithClusterName(context.Background(), cluster)
+	ctx = multicluster.ContextWithClusterName(ctx, cluster)
 	metricsClient, err := metricsClientFor(conf)
 	if err != nil {
 		return nil, err
@@ -194,8 +194,22 @@ func GetPodMetrics(conf *rest.Config, podName, namespace, cluster string) (*v1be
 	return m, nil
 }
 
-// GetPodResourceSpecAndUsage return the usage metrics of a pod and specified metric including requests and limits metrics
-func GetPodResourceSpecAndUsage(c client.Client, pod *v1.Pod, metrics *v1beta1.PodMetrics) (MetricsLR, MetricsUsage) {
+// GetPodResourceSpecAndUsage return the usage metrics of a pod and specified metric including requests and limits metrics.
+// The pod's PVCs are read with ctx, which must carry the pod's cluster.
+func GetPodResourceSpecAndUsage(ctx context.Context, c client.Client, pod *v1.Pod, metrics *v1beta1.PodMetrics) (MetricsLR, MetricsUsage) {
+	metricsSpec, metricsUsage := GetPodCPUMemSpecAndUsage(pod, metrics)
+	storage := int64(0)
+	storages := GetPodStorage(ctx, c, pod)
+	for _, s := range storages {
+		storage += s.Status.Capacity.Storage().Value()
+	}
+	metricsUsage.Storage = storage
+	return metricsSpec, metricsUsage
+}
+
+// GetPodCPUMemSpecAndUsage returns a pod's CPU and memory requests, limits
+// and usage. It makes no API calls (storage is left at zero).
+func GetPodCPUMemSpecAndUsage(pod *v1.Pod, metrics *v1beta1.PodMetrics) (MetricsLR, MetricsUsage) {
 	var metricsSpec MetricsLR
 	var metricsUsage MetricsUsage
 	rcpu, rmem := podRequests(pod.Spec)
@@ -206,22 +220,15 @@ func GetPodResourceSpecAndUsage(c client.Client, pod *v1.Pod, metrics *v1beta1.P
 		ccpu, cmem := podUsage(metrics)
 		metricsUsage.CPU, metricsUsage.Mem = ccpu.MilliValue(), cmem.Value()
 	}
-
-	storage := int64(0)
-	storages := GetPodStorage(c, pod)
-	for _, s := range storages {
-		storage += s.Status.Capacity.Storage().Value()
-	}
-	metricsUsage.Storage = storage
 	return metricsSpec, metricsUsage
 }
 
 // GetPodStorage get pod storage
-func GetPodStorage(client client.Client, pod *v1.Pod) (storages []v1.PersistentVolumeClaim) {
+func GetPodStorage(ctx context.Context, client client.Client, pod *v1.Pod) (storages []v1.PersistentVolumeClaim) {
 	for _, v := range pod.Spec.Volumes {
 		if v.PersistentVolumeClaim != nil {
 			storage := v1.PersistentVolumeClaim{}
-			err := client.Get(context.Background(), types.NamespacedName{Name: v.PersistentVolumeClaim.ClaimName, Namespace: pod.Namespace}, &storage)
+			err := client.Get(ctx, types.NamespacedName{Name: v.PersistentVolumeClaim.ClaimName, Namespace: pod.Namespace}, &storage)
 			if err != nil {
 				continue
 			}
@@ -232,14 +239,14 @@ func GetPodStorage(client client.Client, pod *v1.Pod) (storages []v1.PersistentV
 }
 
 // ListApplicationResource list application resource
-func ListApplicationResource(c client.Client, name, namespace string) ([]query.Resource, error) {
+func ListApplicationResource(ctx context.Context, c client.Client, name, namespace string) ([]query.Resource, error) {
 	opt := query.Option{
 		Name:      name,
 		Namespace: namespace,
 		Filter:    query.FilterOption{},
 	}
 	collector := query.NewAppCollector(c, opt)
-	appResList, err := collector.CollectResourceFromApp(context.Background())
+	appResList, err := collector.CollectResourceFromApp(ctx)
 	if err != nil {
 		return []query.Resource{}, err
 	}
@@ -247,13 +254,13 @@ func ListApplicationResource(c client.Client, name, namespace string) ([]query.R
 }
 
 // GetPodOfManagedResource get pod of managed resource
-func GetPodOfManagedResource(c client.Client, app *appv1beta1.Application, components string) []*v1.Pod {
-	return getPodsOfComponent(c, app, components, "")
+func GetPodOfManagedResource(ctx context.Context, c client.Client, app *appv1beta1.Application, components string) []*v1.Pod {
+	return getPodsOfComponent(ctx, c, app, components, "")
 }
 
 // getPodsOfComponent returns the pods of a component, limited to one
 // cluster when cluster is not empty.
-func getPodsOfComponent(c client.Client, app *appv1beta1.Application, component, cluster string) []*v1.Pod {
+func getPodsOfComponent(ctx context.Context, c client.Client, app *appv1beta1.Application, component, cluster string) []*v1.Pod {
 	pods := make([]*v1.Pod, 0)
 	opt := query.Option{
 		Name:      app.Name,
@@ -266,7 +273,7 @@ func getPodsOfComponent(c client.Client, app *appv1beta1.Application, component,
 		},
 		WithTree: true,
 	}
-	objects, err := CollectApplicationResource(context.Background(), c, opt)
+	objects, err := CollectApplicationResource(ctx, c, opt)
 	if err != nil {
 		return pods
 	}
@@ -282,13 +289,13 @@ func getPodsOfComponent(c client.Client, app *appv1beta1.Application, component,
 }
 
 // GetPodMetricsStatus get pod metrics
-func GetPodMetricsStatus(c client.Client, conf *rest.Config, pod *v1.Pod, cluster string) (*PodMetricStatus, error) {
+func GetPodMetricsStatus(ctx context.Context, c client.Client, conf *rest.Config, pod *v1.Pod, cluster string) (*PodMetricStatus, error) {
 	metricsStatus := &PodMetricStatus{}
-	podMetrics, err := GetPodMetrics(conf, pod.Name, pod.Namespace, cluster)
+	podMetrics, err := GetPodMetrics(ctx, conf, pod.Name, pod.Namespace, cluster)
 	if err != nil {
 		return nil, err
 	}
-	spec, usage := GetPodResourceSpecAndUsage(c, pod, podMetrics)
+	spec, usage := GetPodResourceSpecAndUsage(multicluster.ContextWithClusterName(ctx, cluster), c, pod, podMetrics)
 	metricsStatus.Spec = spec
 	metricsStatus.Usage = usage
 
@@ -296,8 +303,8 @@ func GetPodMetricsStatus(c client.Client, conf *rest.Config, pod *v1.Pod, cluste
 }
 
 // GetApplicationMetrics get application metrics
-func GetApplicationMetrics(c client.Client, conf *rest.Config, app *appv1beta1.Application) (*ApplicationMetrics, error) {
-	appResList, err := ListApplicationResource(c, app.Name, app.Namespace)
+func GetApplicationMetrics(ctx context.Context, c client.Client, conf *rest.Config, app *appv1beta1.Application) (*ApplicationMetrics, error) {
+	appResList, err := ListApplicationResource(ctx, c, app.Name, app.Namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -320,12 +327,12 @@ func GetApplicationMetrics(c client.Client, conf *rest.Config, app *appv1beta1.A
 			continue
 		}
 		visited[key] = struct{}{}
-		pods := getPodsOfComponent(c, app, managedResource.Component, managedResource.Cluster)
+		pods := getPodsOfComponent(ctx, c, app, managedResource.Component, managedResource.Cluster)
 		podNum += len(pods)
 		for _, pod := range pods {
 			nodes[pod.Spec.NodeName] = struct{}{}
 			containerNum += len(pod.Spec.Containers)
-			status, err := GetPodMetricsStatus(c, conf, pod, managedResource.Cluster)
+			status, err := GetPodMetricsStatus(ctx, c, conf, pod, managedResource.Cluster)
 			if err != nil {
 				continue
 			}

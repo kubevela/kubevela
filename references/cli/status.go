@@ -658,7 +658,7 @@ func printMetrics(c client.Client, conf *rest.Config, appName, appNamespace stri
 	if err != nil {
 		return err
 	}
-	metrics, err := references.GetApplicationMetrics(c, conf, app)
+	metrics, err := references.GetApplicationMetrics(context.Background(), c, conf, app)
 	if err != nil {
 		return err
 	}

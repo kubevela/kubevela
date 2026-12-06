@@ -270,11 +270,11 @@ func ApplyApplication(app corev1beta1.Application, ioStream cmdutil.IOStreams, c
 func CollectApplicationResource(ctx context.Context, c client.Client, opt query.Option) ([]*unstructured.Unstructured, error) {
 	app := new(corev1beta1.Application)
 	appKey := client.ObjectKey{Name: opt.Name, Namespace: opt.Namespace}
-	if err := c.Get(context.Background(), appKey, app); err != nil {
+	if err := c.Get(ctx, appKey, app); err != nil {
 		return nil, err
 	}
 	collector := query.NewAppCollector(c, opt)
-	appResList, err := collector.ListApplicationResources(context.Background(), app)
+	appResList, err := collector.ListApplicationResources(ctx, app)
 	if err != nil {
 		return nil, err
 	}

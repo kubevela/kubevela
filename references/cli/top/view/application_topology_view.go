@@ -202,7 +202,7 @@ func (v *TopologyView) load(ctx context.Context) func() {
 		}
 	}
 	if appTree == nil || resourceTree == nil {
-		resourceTree, appTree = v.NewResourceTopologyView(), v.NewAppTopologyView()
+		resourceTree, appTree = v.NewResourceTopologyView(ctx), v.NewAppTopologyView(ctx)
 		_ = v.cache.Set(key, &cacheView{resourceTopologyInstance: resourceTree, appTopologyInstance: appTree})
 	}
 	metrics := v.fetchMetrics(ctx, appName, namespace)
@@ -256,7 +256,7 @@ func (v *TopologyView) fetchMetrics(ctx context.Context, appName, namespace stri
 	if err != nil {
 		return nil
 	}
-	metrics, err := clicommon.GetApplicationMetrics(v.app.client, v.app.config.RestConfig, app)
+	metrics, err := clicommon.GetApplicationMetrics(ctx, v.app.client, v.app.config.RestConfig, app)
 	if err != nil {
 		return nil
 	}
@@ -302,7 +302,7 @@ func (v *TopologyView) renderMetrics(metrics *clicommon.ApplicationMetrics) {
 }
 
 // NewResourceTopologyView return a new resource topology view
-func (v *TopologyView) NewResourceTopologyView() *TopologyTree {
+func (v *TopologyView) NewResourceTopologyView(ctx context.Context) *TopologyTree {
 	newTopology := new(TopologyTree)
 	appName := v.ctx.Value(&model.CtxKeyAppName).(string)
 	namespace := v.ctx.Value(&model.CtxKeyNamespace).(string)
@@ -318,7 +318,7 @@ func (v *TopologyView) NewResourceTopologyView() *TopologyTree {
 	root := tview.NewTreeNode(v.formatter.EmojiFormat(fmt.Sprintf("%s (%s)", appName, namespace), "app")).SetSelectable(true)
 	newTopology.SetRoot(root)
 
-	resourceTree, err := model.ApplicationResourceTopology(v.app.client, appName, namespace)
+	resourceTree, err := model.ApplicationResourceTopology(ctx, v.app.client, appName, namespace)
 	if err == nil {
 		for _, resource := range resourceTree {
 			root.AddChild(v.buildTopology(resource.ResourceTree))
@@ -328,7 +328,7 @@ func (v *TopologyView) NewResourceTopologyView() *TopologyTree {
 }
 
 // NewAppTopologyView return a new app topology view
-func (v *TopologyView) NewAppTopologyView() *TopologyTree {
+func (v *TopologyView) NewAppTopologyView(ctx context.Context) *TopologyTree {
 	newTopology := new(TopologyTree)
 	appName := v.ctx.Value(&model.CtxKeyAppName).(string)
 	namespace := v.ctx.Value(&model.CtxKeyNamespace).(string)
@@ -345,7 +345,7 @@ func (v *TopologyView) NewAppTopologyView() *TopologyTree {
 
 	newTopology.SetRoot(root)
 
-	app, err := model.LoadApplication(v.app.client, appName, namespace)
+	app, err := model.LoadApplication(ctx, v.app.client, appName, namespace)
 	if err != nil {
 		return newTopology
 	}

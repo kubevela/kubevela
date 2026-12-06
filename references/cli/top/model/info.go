@@ -181,7 +181,7 @@ func componentRatios(ctx context.Context, c client.Client, m metrics.Interface, 
 			continue
 		}
 		matched++
-		s, u := clicommon.GetPodResourceSpecAndUsage(c, pod, &usages.Items[i])
+		s, u := clicommon.GetPodCPUMemSpecAndUsage(pod, &usages.Items[i])
 		spec.Rcpu, spec.Lcpu, spec.Rmem, spec.Lmem = spec.Rcpu+s.Rcpu, spec.Lcpu+s.Lcpu, spec.Rmem+s.Rmem, spec.Lmem+s.Lmem
 		usage.CPU, usage.Mem = usage.CPU+u.CPU, usage.Mem+u.Mem
 	}

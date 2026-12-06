@@ -43,14 +43,14 @@ var _ = Describe("test Application", func() {
 		Expect(len(applicationsList)).To(Equal(1))
 	})
 	It("load application info", func() {
-		application, err := LoadApplication(k8sClient, "first-vela-app", "default")
+		application, err := LoadApplication(context.Background(), k8sClient, "first-vela-app", "default")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(application.Name).To(Equal("first-vela-app"))
 		Expect(application.Namespace).To(Equal("default"))
 		Expect(len(application.Spec.Components)).To(Equal(1))
 	})
 	It("application resource topology", func() {
-		topology, err := ApplicationResourceTopology(k8sClient, "first-vela-app", "default")
+		topology, err := ApplicationResourceTopology(context.Background(), k8sClient, "first-vela-app", "default")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(len(topology)).To(Equal(4))
 	})

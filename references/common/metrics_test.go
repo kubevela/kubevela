@@ -17,6 +17,7 @@ limitations under the License.
 package common
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -27,7 +28,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	"k8s.io/metrics/pkg/apis/metrics/v1beta1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	appv1beta1 "github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
@@ -94,7 +97,7 @@ func TestGetPodResourceSpecAndUsage(t *testing.T) {
 		},
 	}
 
-	spec, usage := GetPodResourceSpecAndUsage(k8sClient, pod, podMetric)
+	spec, usage := GetPodResourceSpecAndUsage(context.Background(), k8sClient, pod, podMetric)
 	assert.Equal(t, int64(8), usage.CPU)
 	assert.Equal(t, int64(20971520), usage.Mem)
 	assert.Equal(t, int64(10), spec.Lcpu)
@@ -165,18 +168,18 @@ func TestGetPodStorage(t *testing.T) {
 	}
 
 	t.Run("pod with pvc", func(t *testing.T) {
-		storages := GetPodStorage(k8sClient, podWithPVC)
+		storages := GetPodStorage(context.Background(), k8sClient, podWithPVC)
 		assert.Equal(t, 1, len(storages))
 		assert.Equal(t, "test-pvc", storages[0].Name)
 	})
 
 	t.Run("pod without pvc", func(t *testing.T) {
-		storages := GetPodStorage(k8sClient, podWithoutPVC)
+		storages := GetPodStorage(context.Background(), k8sClient, podWithoutPVC)
 		assert.Equal(t, 0, len(storages))
 	})
 
 	t.Run("pod with non-existent pvc", func(t *testing.T) {
-		storages := GetPodStorage(k8sClient, podWithNonExistentPVC)
+		storages := GetPodStorage(context.Background(), k8sClient, podWithNonExistentPVC)
 		assert.Equal(t, 0, len(storages))
 	})
 }
@@ -238,22 +241,21 @@ func TestGetPodOfManagedResource(t *testing.T) {
 	k8sClient := fake.NewClientBuilder().WithScheme(s).WithObjects(app, rt, &unstructured.Unstructured{Object: podUnstructured}).Build()
 
 	t.Run("get existing pod", func(t *testing.T) {
-		pods := GetPodOfManagedResource(k8sClient, app, "test-component")
+		pods := GetPodOfManagedResource(context.Background(), k8sClient, app, "test-component")
 		assert.Equal(t, 2, len(pods))
 		assert.Equal(t, "test-pod", pods[0].Name)
 		assert.Equal(t, "test-pod", pods[1].Name)
 	})
 
 	t.Run("get pod for non-existent component", func(t *testing.T) {
-		pods := GetPodOfManagedResource(k8sClient, app, "non-existent-component")
+		pods := GetPodOfManagedResource(context.Background(), k8sClient, app, "non-existent-component")
 		assert.Equal(t, 0, len(pods))
 	})
 }
 
-// GetApplicationMetrics must look pods up by component name (not by the name
-// of each managed resource), and count each component's pods once even when
-// the component owns several resources.
-func TestGetApplicationMetrics_CountsPodsPerComponent(t *testing.T) {
+// componentFixture is an application whose component "web" owns a Pod
+// (managed directly) and a Service, tracked by a root ResourceTracker.
+func componentFixture(t *testing.T) (*appv1beta1.Application, []client.Object, *runtime.Scheme) {
 	s := runtime.NewScheme()
 	_ = v1.AddToScheme(s)
 	_ = appv1beta1.AddToScheme(s)
@@ -292,14 +294,46 @@ func TestGetApplicationMetrics_CountsPodsPerComponent(t *testing.T) {
 			ManagedResources: []appv1beta1.ManagedResource{managed("Pod", "web-pod-x"), managed("Service", "web-svc")},
 		},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).
-		WithObjects(app, rt, &unstructured.Unstructured{Object: podU}, &unstructured.Unstructured{Object: svcU}).Build()
+	return app, []client.Object{app, rt, &unstructured.Unstructured{Object: podU}, &unstructured.Unstructured{Object: svcU}}, s
+}
 
-	want := len(GetPodOfManagedResource(c, app, "web"))
+// GetApplicationMetrics must look pods up by component name (not by the name
+// of each managed resource), and count each component's pods once even when
+// the component owns several resources.
+func TestGetApplicationMetrics_CountsPodsPerComponent(t *testing.T) {
+	app, objs, s := componentFixture(t)
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
+
+	want := len(GetPodOfManagedResource(context.Background(), c, app, "web"))
 	assert.NotZero(t, want, "fixture should yield pods for component web")
 
-	m, err := GetApplicationMetrics(c, &rest.Config{Host: "http://127.0.0.1:1"}, app)
+	m, err := GetApplicationMetrics(context.Background(), c, &rest.Config{Host: "http://127.0.0.1:1"}, app)
 	assert.NoError(t, err)
 	assert.Equal(t, 2, m.ResourceNum.Subresource)
 	assert.Equal(t, want, m.ResourceNum.Pod)
+}
+
+// GetApplicationMetrics runs under the topology view's fetch context (a
+// timeout, cancelled when the view stops) and must pass it on.
+func TestGetApplicationMetrics_HonoursContext(t *testing.T) {
+	app, objs, s := componentFixture(t)
+	c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build(), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := GetApplicationMetrics(ctx, c, &rest.Config{Host: "http://127.0.0.1:1"}, app)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, GetPodOfManagedResource(ctx, c, app, "web"))
 }

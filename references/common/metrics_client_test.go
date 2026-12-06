@@ -17,6 +17,7 @@ limitations under the License.
 package common
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -48,7 +49,7 @@ func TestGetPodMetrics_ReusesClientAndLeavesConfigAlone(t *testing.T) {
 
 	conf := &rest.Config{Host: srv.URL}
 	for i := 0; i < 5; i++ {
-		m, err := GetPodMetrics(conf, "p", "default", "local")
+		m, err := GetPodMetrics(context.Background(), conf, "p", "default", "local")
 		require.NoError(t, err)
 		assert.Equal(t, "p", m.Name)
 	}

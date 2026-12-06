@@ -71,9 +71,9 @@ func ListApplications(ctx context.Context, c client.Client) (ApplicationList, er
 }
 
 // LoadApplication load the corresponding application according to name and namespace
-func LoadApplication(c client.Client, name, ns string) (*v1beta1.Application, error) {
+func LoadApplication(ctx context.Context, c client.Client, name, ns string) (*v1beta1.Application, error) {
 	app := new(v1beta1.Application)
-	err := c.Get(context.Background(), client.ObjectKey{
+	err := c.Get(ctx, client.ObjectKey{
 		Name:      name,
 		Namespace: ns,
 	}, app)
@@ -84,7 +84,7 @@ func LoadApplication(c client.Client, name, ns string) (*v1beta1.Application, er
 }
 
 // ApplicationResourceTopology return the applied resource of the app in tree form
-func ApplicationResourceTopology(c client.Client, name, ns string) ([]types.AppliedResource, error) {
+func ApplicationResourceTopology(ctx context.Context, c client.Client, name, ns string) ([]types.AppliedResource, error) {
 	opt := query.Option{
 		Name:       name,
 		Namespace:  ns,
@@ -94,10 +94,10 @@ func ApplicationResourceTopology(c client.Client, name, ns string) ([]types.Appl
 	collector := query.NewAppCollector(c, opt)
 	app := new(v1beta1.Application)
 	appKey := client.ObjectKey{Name: opt.Name, Namespace: opt.Namespace}
-	if err := c.Get(context.Background(), appKey, app); err != nil {
+	if err := c.Get(ctx, appKey, app); err != nil {
 		return nil, err
 	}
-	appResList, err := collector.ListApplicationResources(context.Background(), app)
+	appResList, err := collector.ListApplicationResources(ctx, app)
 	if err != nil {
 		return nil, err
 	}
