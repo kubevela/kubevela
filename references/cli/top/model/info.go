@@ -222,6 +222,10 @@ type InfoCollector struct {
 
 	k8sVersion      string
 	velaCoreVersion string
+	// lookupCoreVersion finds the vela-core version (VelaCoreVersion when
+	// nil); coreLookup delivers the result of a lookup still running
+	lookupCoreVersion func() string
+	coreLookup        chan string
 }
 
 // NewInfoCollector returns a collector that uses the given client for
@@ -249,18 +253,14 @@ func (ic *InfoCollector) Collect(ctx context.Context) SystemInfo {
 	if ic.k8sVersion == "" || ic.k8sVersion == Unknown {
 		ic.k8sVersion = K8SVersion(ic.cfg)
 	}
-	if ic.velaCoreVersion == "" || ic.velaCoreVersion == Unknown {
-		ic.velaCoreVersion = VelaCoreVersion()
-	}
 	info := SystemInfo{
-		Context:         Unknown,
-		ClusterNum:      "0",
-		K8SVersion:      ic.k8sVersion,
-		VelaCLIVersion:  VelaCLIVersion(),
-		VelaCoreVersion: ic.velaCoreVersion,
-		RunningApps:     clicommon.MetricsNA,
-		VelaCore:        naRatios,
-		Gateway:         naRatios,
+		Context:        Unknown,
+		ClusterNum:     "0",
+		K8SVersion:     ic.k8sVersion,
+		VelaCLIVersion: VelaCLIVersion(),
+		RunningApps:    clicommon.MetricsNA,
+		VelaCore:       naRatios,
+		Gateway:        naRatios,
 	}
 	if ic.info != nil {
 		info.Context, info.ClusterNum = ic.info.CurrentContext(), ic.info.ClusterNum()
@@ -270,5 +270,33 @@ func (ic *InfoCollector) Collect(ctx context.Context) SystemInfo {
 	}
 	info.VelaCore = componentRatios(ctx, ic.client, ic.metrics, VelaCoreAppName)
 	info.Gateway = componentRatios(ctx, ic.client, ic.metrics, ClusterGatewayAppName)
+	info.VelaCoreVersion = ic.coreVersion(ctx)
 	return info
+}
+
+// coreVersion returns the vela-core version, waiting for it no longer than
+// ctx allows. The Helm lookup takes no context, so it runs in the
+// background; one that is still running when ctx ends is picked up by a
+// later call rather than started again.
+func (ic *InfoCollector) coreVersion(ctx context.Context) string {
+	if ic.velaCoreVersion != "" && ic.velaCoreVersion != Unknown {
+		return ic.velaCoreVersion
+	}
+	if ic.coreLookup == nil {
+		lookup := ic.lookupCoreVersion
+		if lookup == nil {
+			lookup = VelaCoreVersion
+		}
+		result := make(chan string, 1)
+		go func() { result <- lookup() }()
+		ic.coreLookup = result
+	}
+	select {
+	case v := <-ic.coreLookup:
+		ic.coreLookup = nil
+		ic.velaCoreVersion = v
+		return v
+	case <-ctx.Done():
+		return Unknown
+	}
 }

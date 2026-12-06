@@ -18,6 +18,7 @@ package model
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -120,4 +121,32 @@ func TestInfoCollector_Timeout(t *testing.T) {
 	assert.Equal(t, naRatios, info.VelaCore)
 	assert.Equal(t, "1.31", info.K8SVersion, "known versions are cached")
 	assert.Equal(t, "v1.12.0", info.VelaCoreVersion)
+}
+
+// The vela-core version comes from a Helm lookup that takes no context. A
+// hung lookup must not stall the board, and must not be started again on
+// every refresh while it is still running.
+func TestInfoCollector_CoreVersionLookupIsBounded(t *testing.T) {
+	release := make(chan struct{})
+	var calls atomic.Int32
+	c := fake.NewClientBuilder().WithScheme(velacommon.Scheme).Build()
+	ic := &InfoCollector{client: c, metrics: metricsfake.NewSimpleClientset(), timeout: 100 * time.Millisecond,
+		k8sVersion: "1.31", lookupCoreVersion: func() string {
+			calls.Add(1)
+			<-release
+			return "v1.12.0"
+		}}
+
+	start := time.Now()
+	info := ic.Collect(context.Background())
+	assert.Less(t, time.Since(start), 2*time.Second)
+	assert.Equal(t, Unknown, info.VelaCoreVersion)
+	assert.Equal(t, "0/0", info.RunningApps, "the rest of the board is still collected")
+
+	_ = ic.Collect(context.Background())
+	close(release)
+	assert.Eventually(t, func() bool {
+		return ic.Collect(context.Background()).VelaCoreVersion == "v1.12.0"
+	}, 2*time.Second, 10*time.Millisecond)
+	assert.Equal(t, int32(1), calls.Load())
 }
