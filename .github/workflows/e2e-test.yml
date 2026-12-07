@@ -231,9 +231,10 @@ jobs:
           cache-key: 'e2e'
 
       - name: Setup KinD
-        run: |
-          go install sigs.k8s.io/kind@v0.33.0
-          kind create cluster --image=kindest/node:v1.37.0
+        uses: ./.github/actions/setup-kind-cluster
+        with:
+          k8s-version: v1.37.0
+          load-image: 'false'
 
       - name: Install KubeVela CLI
         run: curl -fsSL https://kubevela.io/script/install.sh | bash
