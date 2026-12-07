@@ -74,6 +74,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/monitor/watcher"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/pkg/utils/requiredcrds"
 	"github.com/oam-dev/kubevela/pkg/utils/servingcert"
@@ -133,6 +134,9 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 	klog.V(2).InfoS("Syncing configurations to global variables")
 	syncConfigurations(ctx, coreOptions)
 	if err := httpguard.CheckBounds(); err != nil {
+		return err
+	}
+	if err := resourcekeeper.ValidateAllowResourceTypes(); err != nil {
 		return err
 	}
 	klog.InfoS("Configuration sync completed successfully")
