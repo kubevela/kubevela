@@ -219,6 +219,10 @@ func TestCrateComponentsNeedTheInstallerRight(t *testing.T) {
 		withAddon.Name = "with-addon"
 		withoutAddon := installerApp(installerComponent("web", "webservice", ""))
 		withoutAddon.Name = "without-addon"
+		admitting := installerHandler(t)
+		require.NotEmpty(t, forbiddenAt(requesterErrs(admitting, withAddon, nil, requestBy("tenant"))),
+			"only a user with the right gets the dispatching Application admitted")
+		require.Empty(t, requesterErrs(admitting, withAddon, nil, requestBy("platform-admin")))
 		h := installerHandler(t, withAddon, withoutAddon)
 		addonApp := func(namespace, dispatcher string, components ...common.ApplicationComponent) *v1beta1.Application {
 			app := installerApp(components...)
