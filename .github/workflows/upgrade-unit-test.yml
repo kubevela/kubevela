@@ -31,6 +31,11 @@ permissions:
 # =============================================================================
 # Job Definitions
 # =============================================================================
+# A new push to a pull request cancels the run for its previous push; pushes to branches and tags are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   upgrade-tests:
     name: Upgrade Unit Tests

@@ -25,6 +25,11 @@ env:
   E2E_IMAGE_ARTIFACT: vela-core-e2e-image-${{ github.run_id }}
   E2E_IMAGE_JOB: Build vela-core e2e image
 
+# A new push to a pull request cancels the run for its previous push; pushes to branches and tags are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
 
   detect-noop:

@@ -41,6 +41,11 @@ env:
 # =============================================================================
 # Job Definitions
 # =============================================================================
+# A new push to a pull request cancels the run for its previous push; pushes to branches and tags are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   upgrade-multicluster-tests:
     name: Upgrade Multicluster Tests
