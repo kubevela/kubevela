@@ -364,6 +364,9 @@ jobs:
         run: |
           kubectl get mutatingwebhookconfiguration kubevela-vela-core-admission -o yaml
           kubectl get validatingwebhookconfiguration kubevela-vela-core-admission -o yaml
+          kubectl -n vela-system get pods,jobs -o wide || true
+          kubectl -n vela-system describe pods -l app.kubernetes.io/name=vela-core | tail -40 || true
+          kubectl -n vela-system logs deploy/kubevela-vela-core --all-containers --tail=80 || true
 
       - name: Verify webhook validation remains active
         run: ginkgo -v --focus-file requiredparam_validation_test.go ./test/e2e-definition-test
