@@ -102,6 +102,11 @@ var _ = Describe("ValidateInheritedTemplate and +final", func() {
 				"parameter: {}", "context: name: \"web\"\n", inherit.ComponentSurface, inherit.SameCompiler(compile))
 			Expect(err).To(MatchError(ContainSubstring(
 				"component team-web adds to output.spec.template.spec.securityContext, which secure-web marks +final")))
+
+			_, err = inherit.Render(context.Background(),
+				append([]inherit.Level{{Name: "team-web", Template: child}}, parent...),
+				"parameter: image: \"busybox\"", "context: name: \"web\"\n", inherit.ComponentSurface, inherit.SameCompiler(compile))
+			Expect(err).NotTo(HaveOccurred())
 		})
 	})
 })
