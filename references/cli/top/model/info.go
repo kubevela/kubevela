@@ -18,24 +18,25 @@ package model
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd/api"
-	"k8s.io/metrics/pkg/apis/metrics/v1beta1"
 	metrics "k8s.io/metrics/pkg/client/clientset/versioned"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
-	"github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/pkg/utils/helm"
 	clicommon "github.com/oam-dev/kubevela/references/common"
 	"github.com/oam-dev/kubevela/version"
@@ -125,132 +126,177 @@ func GOLangVersion() string {
 	return runtime.Version()
 }
 
-// ApplicationRunningNum return the num of running application
-func ApplicationRunningNum(cfg *rest.Config) string {
-	ctx := context.Background()
-	c, err := client.New(cfg, client.Options{Scheme: common.Scheme})
-	if err != nil {
+// ApplicationRunningNum returns "<running>/<total>" for the applications
+// visible to the client, or N/A if they cannot be listed
+func ApplicationRunningNum(ctx context.Context, c client.Client) string {
+	apps := v1beta1.ApplicationList{}
+	if err := c.List(ctx, &apps); err != nil {
 		return clicommon.MetricsNA
 	}
-	appNum, err := applicationNum(ctx, c)
-	if err != nil {
-		return clicommon.MetricsNA
+	running := 0
+	for _, app := range apps.Items {
+		if app.Status.Phase == common.ApplicationRunning {
+			running++
+		}
 	}
-	runningAppNum, err := runningApplicationNum(ctx, c)
-	if err != nil {
-		return clicommon.MetricsNA
-	}
-	return fmt.Sprintf("%d/%d", runningAppNum, appNum)
+	return fmt.Sprintf("%d/%d", running, len(apps.Items))
 }
 
-func velaCorePodUsage(cfg *rest.Config) (*v1beta1.PodMetrics, error) {
-	if cfg == nil {
-		return nil, errors.New("no rest.Config available")
-	}
-	ctx := context.Background()
-	c, err := metrics.NewForConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
-	metricsList, err := c.MetricsV1beta1().PodMetricses(VelaSystemNS).List(ctx, metav1.ListOptions{LabelSelector: VelaCoreAppName})
-	if err != nil {
-		return nil, err
-	}
-	if len(metricsList.Items) != 1 {
-		return nil, errors.New("the num of vela core container isn't right")
-	}
-	return &metricsList.Items[0], nil
+// ResourceRatios is the usage of a vela system component relative to its
+// requests and limits, as percentages
+type ResourceRatios struct {
+	CPURequest, CPULimit, MemRequest, MemLimit string
 }
 
-func velaCorePod(cfg *rest.Config) (*v1.Pod, error) {
-	ctx := context.Background()
+var naRatios = ResourceRatios{clicommon.MetricsNA, clicommon.MetricsNA, clicommon.MetricsNA, clicommon.MetricsNA}
+
+// componentRatios sums usage, requests and limits over every pod of a vela
+// system component (all replicas in an HA install) that has metrics.
+func componentRatios(ctx context.Context, c client.Client, m metrics.Interface, selector string) ResourceRatios {
+	if c == nil || m == nil {
+		return naRatios
+	}
+	usages, err := m.MetricsV1beta1().PodMetricses(VelaSystemNS).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil || len(usages.Items) == 0 {
+		return naRatios
+	}
+	sel, err := labels.Parse(selector)
+	if err != nil {
+		return naRatios
+	}
 	pods := v1.PodList{}
-	c, err := client.New(cfg, client.Options{Scheme: common.Scheme})
-	if err != nil {
-		return nil, err
+	if err := c.List(ctx, &pods, client.InNamespace(VelaSystemNS), client.MatchingLabelsSelector{Selector: sel}); err != nil {
+		return naRatios
 	}
-	opts := []client.ListOption{
-		client.InNamespace(VelaSystemNS),
-		client.MatchingLabels{"app.kubernetes.io/name": "vela-core"},
+	podByName := make(map[string]*v1.Pod, len(pods.Items))
+	for i := range pods.Items {
+		podByName[pods.Items[i].Name] = &pods.Items[i]
 	}
-	err = c.List(ctx, &pods, opts...)
-	if err != nil {
-		return nil, err
+	var spec clicommon.MetricsLR
+	var usage clicommon.MetricsUsage
+	matched := 0
+	for i := range usages.Items {
+		pod, ok := podByName[usages.Items[i].Name]
+		if !ok {
+			continue
+		}
+		matched++
+		s, u := clicommon.GetPodCPUMemSpecAndUsage(pod, &usages.Items[i])
+		spec.Rcpu, spec.Lcpu, spec.Rmem, spec.Lmem = spec.Rcpu+s.Rcpu, spec.Lcpu+s.Lcpu, spec.Rmem+s.Rmem, spec.Lmem+s.Lmem
+		usage.CPU, usage.Mem = usage.CPU+u.CPU, usage.Mem+u.Mem
 	}
-	if len(pods.Items) != 1 {
-		return nil, errors.New("the num of vela core container isn't right")
+	if matched == 0 {
+		return naRatios
 	}
-	return &pods.Items[0], nil
+	return ResourceRatios{
+		CPURequest: clicommon.ToPercentageStr(usage.CPU, spec.Rcpu),
+		CPULimit:   clicommon.ToPercentageStr(usage.CPU, spec.Lcpu),
+		MemRequest: clicommon.ToPercentageStr(usage.Mem, spec.Rmem),
+		MemLimit:   clicommon.ToPercentageStr(usage.Mem, spec.Lmem),
+	}
 }
 
-// VelaCoreRatio return the usage condition of vela-core pod
-func VelaCoreRatio(c client.Client, cfg *rest.Config) (string, string, string, string) {
-	mtx, err := velaCorePodUsage(cfg)
-	if err != nil {
-		return clicommon.MetricsNA, clicommon.MetricsNA, clicommon.MetricsNA, clicommon.MetricsNA
-	}
-	pod, err := velaCorePod(cfg)
-	if err != nil {
-		return clicommon.MetricsNA, clicommon.MetricsNA, clicommon.MetricsNA, clicommon.MetricsNA
-	}
-	spec, usage := clicommon.GetPodResourceSpecAndUsage(c, pod, mtx)
-	cpuLRatio, memLRatio := clicommon.ToPercentageStr(usage.CPU, spec.Lcpu), clicommon.ToPercentageStr(usage.Mem, spec.Lmem)
-	cpuRRatio, memRRatio := clicommon.ToPercentageStr(usage.CPU, spec.Rcpu), clicommon.ToPercentageStr(usage.Mem, spec.Rmem)
-	return cpuLRatio, memLRatio, cpuRRatio, memRRatio
+// SystemInfo is everything the info board shows
+type SystemInfo struct {
+	Context         string
+	K8SVersion      string
+	VelaCLIVersion  string
+	VelaCoreVersion string
+	ClusterNum      string
+	RunningApps     string
+	VelaCore        ResourceRatios
+	Gateway         ResourceRatios
 }
 
-func velaCLusterGatewayPodUsage(cfg *rest.Config) (*v1beta1.PodMetrics, error) {
-	if cfg == nil {
-		return nil, errors.New("no rest.Config available")
-	}
-	ctx := context.Background()
-	c, err := metrics.NewForConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
-	metricsList, err := c.MetricsV1beta1().PodMetricses(VelaSystemNS).List(ctx, metav1.ListOptions{LabelSelector: ClusterGatewayAppName})
-	if err != nil {
-		return nil, err
-	}
-	if len(metricsList.Items) != 1 || len(metricsList.Items[0].Containers) != 1 {
-		return nil, errors.New("the num of vela core cluster gateway container isn't right")
-	}
-	return &metricsList.Items[0], nil
+// DefaultInfoTimeout bounds one collection of the info board's data
+const DefaultInfoTimeout = 5 * time.Second
+
+// InfoCollector gathers SystemInfo. It builds its clients once and caches
+// the versions once they are known, so a refresh costs a few list calls.
+type InfoCollector struct {
+	client  client.Client
+	cfg     *rest.Config
+	metrics metrics.Interface
+	info    *Info
+	timeout time.Duration
+
+	k8sVersion      string
+	velaCoreVersion string
+	// lookupCoreVersion finds the vela-core version (VelaCoreVersion when
+	// nil); coreLookup delivers the result of a lookup still running
+	lookupCoreVersion func() string
+	coreLookup        chan string
 }
 
-func velaCLusterGatewayPod(cfg *rest.Config) (*v1.Pod, error) {
-	ctx := context.Background()
-	pods := v1.PodList{}
-	c, err := client.New(cfg, client.Options{Scheme: common.Scheme})
-	if err != nil {
-		return nil, err
+// NewInfoCollector returns a collector that uses the given client for
+// Kubernetes objects and cfg for the version and metrics APIs
+func NewInfoCollector(c client.Client, cfg *rest.Config) *InfoCollector {
+	ic := &InfoCollector{client: c, info: NewInfo(), timeout: DefaultInfoTimeout}
+	if cfg != nil {
+		ic.cfg = rest.CopyConfig(cfg)
+		// discovery calls take no context; bound them with a client timeout
+		ic.cfg.Timeout = ic.timeout
+		if m, err := metrics.NewForConfig(ic.cfg); err == nil {
+			ic.metrics = m
+		}
 	}
-	opts := []client.ListOption{
-		client.InNamespace(VelaSystemNS),
-		client.MatchingLabels{"app.kubernetes.io/name": "vela-core-cluster-gateway"},
-	}
-	err = c.List(ctx, &pods, opts...)
-	if err != nil {
-		return nil, err
-	}
-	if len(pods.Items) != 1 || len(pods.Items[0].Spec.Containers) != 1 {
-		return nil, errors.New("the num of vela core cluster gateway container isn't right")
-	}
-	return &pods.Items[0], nil
+	return ic
 }
 
-// CLusterGatewayRatio return the usage condition of vela-core cluster gateway pod
-func CLusterGatewayRatio(c client.Client, cfg *rest.Config) (string, string, string, string) {
-	mtx, err := velaCLusterGatewayPodUsage(cfg)
-	if err != nil {
-		return clicommon.MetricsNA, clicommon.MetricsNA, clicommon.MetricsNA, clicommon.MetricsNA
+// Collect gathers the current SystemInfo. It never takes much longer than
+// the collector's timeout; whatever could not be fetched in time is shown
+// as N/A or UNKNOWN.
+func (ic *InfoCollector) Collect(ctx context.Context) SystemInfo {
+	ctx, cancel := context.WithTimeout(ctx, ic.timeout)
+	defer cancel()
+
+	if ic.k8sVersion == "" || ic.k8sVersion == Unknown {
+		ic.k8sVersion = K8SVersion(ic.cfg)
 	}
-	pod, err := velaCLusterGatewayPod(cfg)
-	if err != nil {
-		return clicommon.MetricsNA, clicommon.MetricsNA, clicommon.MetricsNA, clicommon.MetricsNA
+	info := SystemInfo{
+		Context:        Unknown,
+		ClusterNum:     "0",
+		K8SVersion:     ic.k8sVersion,
+		VelaCLIVersion: VelaCLIVersion(),
+		RunningApps:    clicommon.MetricsNA,
+		VelaCore:       naRatios,
+		Gateway:        naRatios,
 	}
-	spec, usage := clicommon.GetPodResourceSpecAndUsage(c, pod, mtx)
-	cpuLRatio, memLRatio := clicommon.ToPercentageStr(usage.CPU, spec.Lcpu), clicommon.ToPercentageStr(usage.Mem, spec.Lmem)
-	cpuRRatio, memRRatio := clicommon.ToPercentageStr(usage.CPU, spec.Rcpu), clicommon.ToPercentageStr(usage.Mem, spec.Rmem)
-	return cpuLRatio, memLRatio, cpuRRatio, memRRatio
+	if ic.info != nil {
+		info.Context, info.ClusterNum = ic.info.CurrentContext(), ic.info.ClusterNum()
+	}
+	if ic.client != nil {
+		info.RunningApps = ApplicationRunningNum(ctx, ic.client)
+	}
+	info.VelaCore = componentRatios(ctx, ic.client, ic.metrics, VelaCoreAppName)
+	info.Gateway = componentRatios(ctx, ic.client, ic.metrics, ClusterGatewayAppName)
+	info.VelaCoreVersion = ic.coreVersion(ctx)
+	return info
+}
+
+// coreVersion returns the vela-core version, waiting for it no longer than
+// ctx allows. The Helm lookup takes no context, so it runs in the
+// background; one that is still running when ctx ends is picked up by a
+// later call rather than started again.
+func (ic *InfoCollector) coreVersion(ctx context.Context) string {
+	if ic.velaCoreVersion != "" && ic.velaCoreVersion != Unknown {
+		return ic.velaCoreVersion
+	}
+	if ic.coreLookup == nil {
+		lookup := ic.lookupCoreVersion
+		if lookup == nil {
+			lookup = VelaCoreVersion
+		}
+		result := make(chan string, 1)
+		go func() { result <- lookup() }()
+		ic.coreLookup = result
+	}
+	select {
+	case v := <-ic.coreLookup:
+		ic.coreLookup = nil
+		ic.velaCoreVersion = v
+		return v
+	case <-ctx.Done():
+		return Unknown
+	}
 }

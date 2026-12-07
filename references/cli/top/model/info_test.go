@@ -17,13 +17,12 @@ limitations under the License.
 package model
 
 import (
+	"context"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/stretchr/testify/assert"
-
-	clicommon "github.com/oam-dev/kubevela/references/common"
 )
 
 func TestInfo_CurrentContext(t *testing.T) {
@@ -52,25 +51,13 @@ func TestInfo_K8SVersion_NilConfig(t *testing.T) {
 	assert.Equal(t, Unknown, K8SVersion(nil))
 }
 
-func TestInfo_VelaCoreRatio_NilConfig(t *testing.T) {
-	cpuL, memL, cpuR, memR := VelaCoreRatio(nil, nil)
-	assert.Equal(t, clicommon.MetricsNA, cpuL)
-	assert.Equal(t, clicommon.MetricsNA, memL)
-	assert.Equal(t, clicommon.MetricsNA, cpuR)
-	assert.Equal(t, clicommon.MetricsNA, memR)
-}
-
-func TestInfo_CLusterGatewayRatio_NilConfig(t *testing.T) {
-	cpuL, memL, cpuR, memR := CLusterGatewayRatio(nil, nil)
-	assert.Equal(t, clicommon.MetricsNA, cpuL)
-	assert.Equal(t, clicommon.MetricsNA, memL)
-	assert.Equal(t, clicommon.MetricsNA, cpuR)
-	assert.Equal(t, clicommon.MetricsNA, memR)
+func TestInfo_ComponentRatios_NoClients(t *testing.T) {
+	assert.Equal(t, naRatios, componentRatios(context.Background(), nil, nil, VelaCoreAppName))
 }
 
 var _ = Describe("test info", func() {
 	It("running app num", func() {
-		Expect(ApplicationRunningNum(cfg)).To(Equal("1/1"))
+		Expect(ApplicationRunningNum(context.Background(), k8sClient)).To(Equal("1/1"))
 	})
 
 	It("test kubernetes version", func() {

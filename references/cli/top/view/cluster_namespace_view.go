@@ -47,9 +47,7 @@ func (v *ClusterNamespaceView) Init() {
 
 // Start the cluster namespace view
 func (v *ClusterNamespaceView) Start() {
-	v.Clear()
-	v.Update(func() {})
-	v.AutoRefresh(v.Update)
+	v.StartTable(v.ctx, v)
 }
 
 // Stop the cluster namespace view
@@ -72,12 +70,13 @@ func (v *ClusterNamespaceView) InitView(ctx context.Context, app *App) {
 
 // Refresh the view content
 func (v *ClusterNamespaceView) Refresh(_ *tcell.EventKey) *tcell.EventKey {
-	v.CommonResourceView.Refresh(true, v.Update)
+	v.Reload(v.ctx, v)
 	return nil
 }
 
 // Update refresh the content of body of view
 func (v *ClusterNamespaceView) Update(timeoutCancel func()) {
+	v.Clear()
 	v.BuildHeader()
 	v.BuildBody()
 	timeoutCancel()
@@ -91,13 +90,20 @@ func (v *ClusterNamespaceView) BuildHeader() {
 
 // BuildBody render the body of table
 func (v *ClusterNamespaceView) BuildBody() {
-	cnList, err := model.ListClusterNamespaces(v.ctx, v.app.client)
+	v.LoadNow(v.ctx, v)
+}
+
+// rows fetches the table body. It runs off the UI goroutine.
+func (v *ClusterNamespaceView) rows(ctx context.Context) ([][]string, error) {
+	cnList, err := model.ListClusterNamespaces(ctx, v.app.client)
 	if err != nil {
-		return
+		return nil, err
 	}
-	cnInfos := cnList.ToTableBody()
-	v.CommonResourceView.BuildBody(cnInfos)
-	rowNum := len(cnInfos)
+	return cnList.ToTableBody(), nil
+}
+
+// colorize highlights the status column of the first rowNum rows
+func (v *ClusterNamespaceView) colorize(rowNum int) {
 	v.ColorizeStatusText(rowNum)
 }
 

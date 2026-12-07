@@ -79,7 +79,7 @@ var _ = Describe("test pod", func() {
 				ContainerStatuses: []v1.ContainerStatus{{Ready: true}},
 			},
 		}
-		podInfo := LoadPodDetail(k8sClient, cfg, pod, "local")
+		podInfo := LoadPodDetail(context.Background(), k8sClient, cfg, pod, "local")
 		Expect(podInfo.Name).To(Equal("pod"))
 		Expect(podInfo.Namespace).To(Equal("ns"))
 		Expect(podInfo.Cluster).To(Equal("local"))
@@ -88,3 +88,10 @@ var _ = Describe("test pod", func() {
 		Expect(podInfo.NodeName).To(Equal("node-1"))
 	})
 })
+
+// The pod view header is CPU/R, CPU/L, MEM/R, MEM/L; the body must match.
+func TestPodList_ToTableBody_ColumnOrder(t *testing.T) {
+	podList := PodList{{CPU: "cpu", Mem: "mem", CPUR: "cpu-r", CPUL: "cpu-l", MemR: "mem-r", MemL: "mem-l"}}
+	row := podList.ToTableBody()[0]
+	assert.Equal(t, []string{"cpu", "mem", "cpu-r", "cpu-l", "mem-r", "mem-l"}, row[5:11])
+}
