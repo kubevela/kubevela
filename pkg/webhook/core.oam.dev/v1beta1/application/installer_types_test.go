@@ -192,6 +192,34 @@ func TestCrateComponentsNeedTheInstallerRight(t *testing.T) {
 		require.Contains(t, errs[0].Detail, "a crate component can be dispatched only from an Application in namespace")
 	})
 
+	t.Run("an addon's own Application, dispatched for an addon component elsewhere", func(t *testing.T) {
+		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.EnableAddonComponent, true)
+		withAddon := installerApp(installerComponent("platform", "addon", `{"addon":"widget"}`))
+		withAddon.Name = "with-addon"
+		withoutAddon := installerApp(installerComponent("web", "webservice", ""))
+		withoutAddon.Name = "without-addon"
+		h := installerHandler(t, withAddon, withoutAddon)
+		addonApp := func(namespace, dispatcher string, components ...common.ApplicationComponent) *v1beta1.Application {
+			app := installerApp(components...)
+			app.Namespace = namespace
+			app.Labels = map[string]string{oam.LabelAppName: dispatcher, oam.LabelAppNamespace: "team-a"}
+			return app
+		}
+		crate := installerComponent("aws-s3", "crate", `{"crate":"aws-s3"}`)
+		sys := oam.SystemDefinitionNamespace
+
+		require.Empty(t, requesterErrs(h, addonApp(sys, "with-addon", crate), nil, requestBy(controller)),
+			"the addon component was checked when its Application was admitted")
+		for name, app := range map[string]*v1beta1.Application{
+			"dispatched by an Application with no addon": addonApp(sys, "without-addon", crate),
+			"dispatched by an Application not there":     addonApp(sys, "gone", crate),
+			"outside the system namespace":               addonApp("team-a", "with-addon", crate),
+			"carrying an addon too":                      addonApp(sys, "with-addon", crate, installerComponent("other", "addon", `{"addon":"other"}`)),
+		} {
+			require.NotEmpty(t, forbiddenAt(requesterErrs(h, app, nil, requestBy(controller))), name)
+		}
+	})
+
 	t.Run("gate off", func(t *testing.T) {
 		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.EnableCrateComponent, false)
 		app := installerApp(installerComponent("c", "crate", ""))

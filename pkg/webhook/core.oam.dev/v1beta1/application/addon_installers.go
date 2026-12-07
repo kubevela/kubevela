@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/component-base/featuregate"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
@@ -50,9 +51,14 @@ var installerTypes = []struct {
 	name, noun string
 	gate       featuregate.Feature
 }{
-	{addonvalidation.ComponentType, "an addon", features.EnableAddonComponent},
-	{cratevalidation.ComponentType, "a crate", features.EnableCrateComponent},
+	{addonvalidation.ComponentType, addonNoun, features.EnableAddonComponent},
+	{cratevalidation.ComponentType, crateNoun, features.EnableCrateComponent},
 }
+
+const (
+	addonNoun = "an addon"
+	crateNoun = "a crate"
+)
 
 // installerUse is a place an Application uses an installer type, and what it installs there.
 type installerUse struct {
@@ -73,7 +79,8 @@ type installerUse struct {
 //
 // An Application the controller writes is judged for the one that dispatched it: one dispatched
 // from the system namespace (an addon's own Application, installing what it depends on) may carry
-// installer components; one dispatched from elsewhere is checked as that Application's author where
+// installer components, and so may an addon's own Application dispatched for an addon component
+// elsewhere, for the crates it installs; one dispatched from elsewhere otherwise is checked as that Application's author where
 // the identity is trusted, and refused otherwise. One the controller writes for itself, outside
 // dispatch, is not checked.
 func (h *ValidatingHandler) ValidateInstallers(ctx context.Context, app, oldApp *v1beta1.Application, req admission.Request) field.ErrorList {
@@ -91,6 +98,13 @@ func (h *ValidatingHandler) ValidateInstallers(ctx context.Context, app, oldApp 
 		if dispatcher == "" || dispatcher == oam.SystemDefinitionNamespace {
 			return nil
 		}
+		forAddon, err := h.addonApplication(ctx, app, uses)
+		if err != nil {
+			return forbidAll(uses, func(u installerUse) *field.Error { return field.InternalError(u.path, err) })
+		}
+		if forAddon {
+			return nil
+		}
 		trustedAuthor, trusted, err := h.dispatcherAuthor(ctx, app)
 		if err != nil {
 			return forbidAll(uses, func(u installerUse) *field.Error { return field.InternalError(u.path, err) })
@@ -103,6 +117,39 @@ func (h *ValidatingHandler) ValidateInstallers(ctx context.Context, app, oldApp 
 		author = trustedAuthor
 	}
 	return h.mayInstall(ctx, author, uses)
+}
+
+// addonApplication reports app as an addon's own Application, which the controller writes in the
+// system namespace for an addon component and which installs the addon's crates: every use in it
+// is a crate, and the Application that dispatched it uses an addon. That use was checked when its
+// Application was admitted, and the right it needs is the one installing a crate needs.
+func (h *ValidatingHandler) addonApplication(ctx context.Context, app *v1beta1.Application, uses []installerUse) (bool, error) {
+	if app.Namespace != oam.SystemDefinitionNamespace {
+		return false, nil
+	}
+	for _, u := range uses {
+		if u.noun != crateNoun {
+			return false, nil
+		}
+	}
+	dispatcher := &v1beta1.Application{}
+	key := client.ObjectKey{Namespace: app.Labels[oam.LabelAppNamespace], Name: app.Labels[oam.LabelAppName]}
+	if err := h.Client.Get(ctx, key, dispatcher); err != nil {
+		if errors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("cannot read Application %s to check what dispatched this one: %w", key, err)
+	}
+	dispatcherUses, errs := h.installerUses(ctx, dispatcher)
+	if len(errs) > 0 {
+		return false, errs.ToAggregate()
+	}
+	for _, u := range dispatcherUses {
+		if u.noun == addonNoun {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // installerUses are the places app uses an installer type: inline, or set by an override policy
