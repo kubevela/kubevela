@@ -6,6 +6,8 @@ GLOBAL_GOLANGCILINT := $(shell which golangci-lint)
 GOBIN_GOLANGCILINT:= $(shell which $(GOBIN)/golangci-lint)
 ENVTEST_K8S_VERSION = 1.37.0
 ENVTEST ?= $(LOCALBIN)/setup-envtest
+# Keep in step with the env-setup action, which installs the same version in CI.
+ENVTEST_VERSION ?= v0.25.2
 
 .PHONY: golangci
 golangci:
@@ -104,9 +106,9 @@ HELMDOC=$(shell which readme-generator)
 endif
 
 .PHONY: envtest
-envtest: $(ENVTEST) ## Download envtest-setup locally if necessary.
-$(ENVTEST): | $(LOCALBIN)
-	GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.2
+envtest: | $(LOCALBIN) ## Install setup-envtest locally unless it is already at ENVTEST_VERSION.
+	@$(ENVTEST) version 2>/dev/null | grep -qx 'setup-envtest version: $(ENVTEST_VERSION)' || \
+		GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@$(ENVTEST_VERSION)
 
 .PHONY: tidy
 tidy:
