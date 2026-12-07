@@ -53,6 +53,10 @@ const (
 	// restoreAttempts is how often putting the registration back is tried when someone else
 	// writes it at the same moment.
 	restoreAttempts = 3
+	// readGrace is how long the registration may go unread before the identities stop being
+	// taken as stamped: a read that fails once is no sign of a change, one that keeps failing
+	// leaves the registration unwatched.
+	readGrace = time.Minute
 	// restoreLimit is how often the registration is put back within restoreWindow. Something
 	// that undoes it more often than that is left to win until the window has passed, and the
 	// identities are not taken as stamped meanwhile.
@@ -66,10 +70,7 @@ type Guard struct {
 	name   string
 	// namespace is where the webhook Service is: the namespace vela-core runs in.
 	namespace string
-	// requireFail is whether the entry must reject an Application the webhook cannot be
-	// asked about. It is false only when the operator chose to let such an Application in.
-	requireFail bool
-	now         func() time.Time
+	now       func() time.Time
 
 	enforcing atomic.Bool
 
@@ -79,16 +80,17 @@ type Guard struct {
 	known *admissionregistrationv1.MutatingWebhook
 	// restored are the times the registration was put back within restoreWindow.
 	restored []time.Time
+	// read is when the registration was last read.
+	read time.Time
 	// reported is whether the state has been logged once.
 	reported bool
 }
 
 // New returns a Guard of the MutatingWebhookConfiguration called name, read and written through
 // c, which must not depend on a cache that is not started. The webhook Service is expected in
-// namespace. With requireFail the entry must have failurePolicy Fail. Until Check has seen the
-// webhook registered for Applications, Enforcing is false.
-func New(c client.WithWatch, name, namespace string, requireFail bool) *Guard {
-	return &Guard{client: c, name: name, namespace: namespace, requireFail: requireFail, now: time.Now}
+// namespace. Until Check has seen the webhook registered for Applications, Enforcing is false.
+func New(c client.WithWatch, name, namespace string) *Guard {
+	return &Guard{client: c, name: name, namespace: namespace, now: time.Now}
 }
 
 // Enforcing reports whether the webhook is registered for every Application, as far as the
@@ -146,8 +148,8 @@ func (g *Guard) watch(ctx context.Context) {
 // Check reads the registration once. If the webhook is registered for every Application, that
 // is remembered. If not, the entry is repaired: what makes the webhook miss Applications is
 // taken out, and a removed entry is put back as it was last seen. Enforcing is false for as
-// long as that fails. A registration that cannot be read leaves Enforcing as it was, unless
-// vela-core is not allowed to read it.
+// long as that fails. A registration that cannot be read leaves Enforcing as it was for
+// readGrace, unless vela-core is not allowed to read it.
 func (g *Guard) Check(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
@@ -165,8 +167,12 @@ func (g *Guard) Check(ctx context.Context) {
 			return
 		case err != nil:
 			klog.ErrorS(err, "Failed to read the webhook registration", "configuration", g.name)
+			if g.now().Sub(g.read) > readGrace {
+				g.set(false, "the MutatingWebhookConfiguration could not be read for more than "+readGrace.String())
+			}
 			return
 		}
+		g.read = g.now()
 		at := slices.IndexFunc(configuration.Webhooks, func(hook admissionregistrationv1.MutatingWebhook) bool {
 			return hook.Name == ApplicationWebhookName
 		})
@@ -232,7 +238,9 @@ func (g *Guard) misses(hook *admissionregistrationv1.MutatingWebhook) []string {
 	if !g.served(hook.ClientConfig) {
 		why = append(why, "it is not sent to the webhook of vela-core")
 	}
-	if g.requireFail && (hook.FailurePolicy == nil || *hook.FailurePolicy != admissionregistrationv1.Fail) {
+	// On Ignore an Application the webhook cannot be asked about is admitted as its author
+	// wrote it.
+	if hook.FailurePolicy == nil || *hook.FailurePolicy != admissionregistrationv1.Fail {
 		why = append(why, "its failure policy is not Fail")
 	}
 	return why
@@ -271,9 +279,7 @@ func (g *Guard) repair(hook *admissionregistrationv1.MutatingWebhook) bool {
 		}}
 	}
 	hook.NamespaceSelector, hook.ObjectSelector, hook.MatchConditions = nil, nil, nil
-	if g.requireFail {
-		hook.FailurePolicy = ptr.To(admissionregistrationv1.Fail)
-	}
+	hook.FailurePolicy = ptr.To(admissionregistrationv1.Fail)
 	return true
 }
 

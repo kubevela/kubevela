@@ -106,6 +106,13 @@ var _ = Describe("The groups read from an Application's identity", func() {
 			Expect(author.Groups).To(BeEmpty())
 		})
 
+		It("is the default user for a check also when the Application records no username", func() {
+			authenticate(true)
+			author, ok := RecordedUser(&metav1.ObjectMeta{Name: "example", Namespace: "team-a"})
+			Expect(ok).To(BeTrue(), "the Application runs as the default user, so a check is made for it")
+			Expect(author.Username).To(Equal("kubevela:vela-core"))
+		})
+
 		It("are as written with AuthenticateApplication off, where nothing depends on the webhook", func() {
 			authenticate(false)
 			got := GetUserInfoInAnnotation(stored("alice", "kubevela:team-a"))

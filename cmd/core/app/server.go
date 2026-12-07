@@ -135,7 +135,7 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 	syncConfigurations(ctx, coreOptions)
 	// A worker shard serves no webhook, whatever --use-webhook says: the master shard does.
 	if err := checkAuthentication(utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication),
-		coreOptions.Webhook.UseWebhook, sharding.EnableSharding && !sharding.IsMaster()); err != nil {
+		sharding.EnableSharding && !sharding.IsMaster(), coreOptions.Webhook); err != nil {
 		klog.ErrorS(err, "Refusing to start")
 		return err
 	}
@@ -270,7 +270,7 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 
 	controllerNamespace := resolveControllerNamespace(coreOptions.Server.LeaderElectionNamespace)
 	if utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
-		if err := guardIdentityWebhook(ctx, kubeConfig, manager, coreOptions.Webhook, controllerNamespace); err != nil {
+		if err := guardIdentityWebhook(ctx, kubeConfig, manager, coreOptions.Webhook.ConfigurationName, controllerNamespace); err != nil {
 			klog.ErrorS(err, "Failed to watch the registration of the webhook that stamps identities")
 			return fmt.Errorf("failed to watch the registration of the webhook that stamps identities: %w", err)
 		}
@@ -459,47 +459,47 @@ func configureFeatureGates(coreOptions *options.CoreOptions) {
 }
 
 // checkAuthentication refuses to run with AuthenticateApplication on when the identity an
-// Application runs as could not be relied on: with the webhook off, or with a group pattern
-// that groups cannot be matched against.
+// Application runs as could not be relied on.
 //
 // The controller acts as the identity an Application's annotations name, and only the mutating
 // webhook makes those annotations the requester's: without it they are whatever the author of
-// the Application wrote. A worker shard is exempt from that, since it never serves the webhook;
-// the master shard does, for every shard.
-func checkAuthentication(authenticate, useWebhook, workerShard bool) error {
+// the Application wrote. So the webhook must be on, it must not let an Application in when it
+// cannot be reached, and vela-core must know its registration to keep it in place. A worker
+// shard need not serve the webhook, since the master shard does for every shard, but it reads
+// the same identities and so watches the same registration. The group pattern must be one
+// groups can be matched against.
+func checkAuthentication(authenticate, workerShard bool, webhook *config.WebhookConfig) error {
 	if !authenticate {
 		return nil
 	}
-	if !useWebhook && !workerShard {
-		return errors.New("the AuthenticateApplication feature gate needs --use-webhook: the mutating webhook is what records " +
-			"who wrote an Application, and without it anyone who can write an Application chooses the identity it runs as. " +
-			"Turn the webhook on (admissionWebhooks.enabled in the chart) or the gate off (authentication.enabled)")
+	const why = ": the mutating webhook is what records who wrote an Application, and where it does not, " +
+		"anyone who can write an Application chooses the identity it runs as"
+	switch {
+	case !webhook.UseWebhook && !workerShard:
+		return errors.New("the AuthenticateApplication feature gate needs --use-webhook" + why +
+			". Turn the webhook on (admissionWebhooks.enabled in the chart) or the gate off (authentication.enabled)")
+	case webhook.ConfigurationName == "":
+		return errors.New("the AuthenticateApplication feature gate needs --webhook-configuration, the name of the " +
+			"MutatingWebhookConfiguration that registers the webhook, so that vela-core can keep it registered for Applications" + why)
+	case webhook.FailurePolicy == string(admissionregistrationv1.Ignore):
+		return errors.New("the AuthenticateApplication feature gate does not go with --webhook-failure-policy=Ignore, which admits an " +
+			"Application whenever the webhook cannot be reached" + why +
+			". Set the failure policy to Fail (admissionWebhooks.failurePolicy in the chart) or turn the gate off (authentication.enabled)")
 	}
 	return auth.CheckGroupPattern()
 }
 
 // guardIdentityWebhook keeps the webhook that stamps the identity of Applications registered for
-// them, in the MutatingWebhookConfiguration the webhook options name: an entry edited so that
-// the webhook misses Applications is repaired, and while the registration is gone no stored
-// identity is acted as. The webhook Service is in namespace, where vela-core runs. Without a
-// name there is nothing to watch, and identities are taken as stamped.
-func guardIdentityWebhook(ctx context.Context, kubeConfig *rest.Config, mgr ctrl.Manager, webhook *config.WebhookConfig, namespace string) error {
-	if webhook.ConfigurationName == "" {
-		klog.InfoS("The registration of the webhook that stamps identities is not watched: --webhook-configuration is not set")
-		return nil
-	}
-	// An Application the webhook cannot be asked about is admitted as its author wrote it,
-	// unless the entry rejects it. Only an operator who asked for Ignore gets Ignore.
-	requireFail := webhook.FailurePolicy != string(admissionregistrationv1.Ignore)
-	if !requireFail {
-		klog.InfoS("The webhook failure policy is Ignore: while the webhook cannot be reached, Applications are admitted without the identity of their author")
-	}
+// them, in the MutatingWebhookConfiguration called name: an entry edited so that the webhook
+// misses Applications is repaired, and while the registration is gone no stored identity is
+// acted as. The webhook Service is in namespace, where vela-core runs.
+func guardIdentityWebhook(ctx context.Context, kubeConfig *rest.Config, mgr ctrl.Manager, name, namespace string) error {
 	// Uncached: the registration is read before the manager's cache starts.
 	c, err := ctrlclient.NewWithWatch(kubeConfig, ctrlclient.Options{Scheme: common.Scheme})
 	if err != nil {
 		return errors.Wrap(err, "failed to create client for the webhook registration")
 	}
-	guard := webhookguard.New(c, webhook.ConfigurationName, namespace, requireFail)
+	guard := webhookguard.New(c, name, namespace)
 	// Before anything reconciles, so that the first reconciles do not find it unread.
 	guard.Check(ctx)
 	auth.IdentityWebhookRegistered = guard.Enforcing

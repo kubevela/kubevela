@@ -19,6 +19,7 @@ package webhookguard
 import (
 	"context"
 	"slices"
+	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -28,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -163,7 +165,7 @@ var _ = Describe("The guard of the webhook that stamps identities", func() {
 	BeforeEach(func() {
 		ctx = context.Background()
 		cli = newClient(interceptor.Funcs{})
-		guard = New(cli, configurationName, "vela-system", true)
+		guard = New(cli, configurationName, "vela-system")
 	})
 
 	It("takes identities as stamped once it has seen the webhook registered for Applications", func() {
@@ -257,10 +259,22 @@ var _ = Describe("The guard of the webhook that stamps identities", func() {
 			Expect(guard.Enforcing()).To(BeTrue())
 		})
 
-		It("keeps what it last knew when the registration cannot be read for a moment", func() {
+		It("keeps what it last knew when the registration cannot be read for a moment, and not for long", func() {
+			at := time.Now()
+			guard.now = func() time.Time { return at }
+			guard.Check(ctx) // read just now
 			guard.client = newClient(interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
 				return apierrors.NewServiceUnavailable("the API server is away")
 			}})
+
+			guard.Check(ctx)
+			Expect(guard.Enforcing()).To(BeTrue())
+
+			at = at.Add(2 * readGrace)
+			guard.Check(ctx)
+			Expect(guard.Enforcing()).To(BeFalse(), "an unread registration is an unwatched one")
+
+			guard.client = cli
 			guard.Check(ctx)
 			Expect(guard.Enforcing()).To(BeTrue())
 		})
@@ -292,16 +306,33 @@ var _ = Describe("The guard of the webhook that stamps identities", func() {
 			Expect(entry()).NotTo(BeNil())
 		})
 
-		It("repairs the registration when a watch reports the change", func() {
-			watchCtx, cancel := context.WithCancel(ctx)
-			defer cancel()
-			go func() {
-				defer GinkgoRecover()
-				_ = guard.Start(watchCtx)
-			}()
-			change(removeEntry)
-			Eventually(entry, 5*time.Second, 20*time.Millisecond).ShouldNot(BeNil())
-		})
+	})
+
+	It("repairs the registration when a watch reports the change", func() {
+		watching := make(chan struct{})
+		cli = newClient(interceptor.Funcs{Watch: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) (watch.Interface, error) {
+			watcher, err := c.Watch(ctx, list, opts...)
+			if err != nil {
+				return nil, err
+			}
+			// The guard checks once right after it starts to watch. Let that check pass
+			// before the change, so that only the watch event can lead to the repair.
+			return &announced{Interface: watcher, opened: watching}, nil
+		}})
+		guard = New(cli, configurationName, "vela-system")
+		install(applicationWebhook(), otherWebhook())
+
+		watchCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go func() {
+			defer GinkgoRecover()
+			_ = guard.Start(watchCtx)
+		}()
+		Eventually(watching, 5*time.Second).Should(BeClosed())
+		Eventually(guard.Enforcing, 5*time.Second, 10*time.Millisecond).Should(BeTrue(), "the check after the watch started")
+
+		change(removeEntry)
+		Eventually(entry, 5*time.Second, 20*time.Millisecond).ShouldNot(BeNil())
 	})
 
 	It("repairs the registration although another writer got in first", func() {
@@ -313,7 +344,7 @@ var _ = Describe("The guard of the webhook that stamps identities", func() {
 			}
 			return c.Update(ctx, obj, opts...)
 		}})
-		guard = New(cli, configurationName, "vela-system", true)
+		guard = New(cli, configurationName, "vela-system")
 		install(applicationWebhook(), otherWebhook())
 		guard.Check(ctx)
 
@@ -332,7 +363,7 @@ var _ = Describe("The guard of the webhook that stamps identities", func() {
 			}
 			return c.Update(ctx, obj, opts...)
 		}})
-		guard = New(cli, configurationName, "vela-system", true)
+		guard = New(cli, configurationName, "vela-system")
 		install(applicationWebhook(), otherWebhook())
 		guard.Check(ctx)
 		Expect(guard.Enforcing()).To(BeTrue())
@@ -342,17 +373,16 @@ var _ = Describe("The guard of the webhook that stamps identities", func() {
 		guard.Check(ctx)
 		Expect(guard.Enforcing()).To(BeFalse())
 	})
-
-	It("leaves the failure policy to an operator who chose Ignore", func() {
-		guard = New(cli, configurationName, "vela-system", false)
-		hook := applicationWebhook()
-		hook.FailurePolicy = ptr.To(admissionregistrationv1.Ignore)
-		install(hook, otherWebhook())
-		before := stored().ResourceVersion
-
-		guard.Check(ctx)
-		Expect(guard.Enforcing()).To(BeTrue())
-		Expect(stored().ResourceVersion).To(Equal(before), "nothing is written")
-		Expect(entry().FailurePolicy).To(Equal(ptr.To(admissionregistrationv1.Ignore)))
-	})
 })
+
+// announced is a watch that says when the guard starts to read its events.
+type announced struct {
+	watch.Interface
+	opened chan struct{}
+	once   sync.Once
+}
+
+func (a *announced) ResultChan() <-chan watch.Event {
+	a.once.Do(func() { close(a.opened) })
+	return a.Interface.ResultChan()
+}

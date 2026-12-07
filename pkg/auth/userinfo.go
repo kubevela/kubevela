@@ -146,13 +146,16 @@ func CheckGroupPattern() error {
 // (authentication.withUser) and obj records one. The mutating webhook then stamps it from the
 // request for every writer but KubeVela's own, whose Applications keep the annotations it wrote.
 func RecordedUser(obj *metav1.ObjectMeta) (authv1.UserInfo, bool) {
-	if !utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) || !AuthenticationWithUser ||
-		obj.GetAnnotations()[oam.AnnotationApplicationUsername] == "" {
+	if !utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) || !AuthenticationWithUser {
 		return authv1.UserInfo{}, false
 	}
 	if !identityStamped() {
-		// The Application runs as the default user, so that is who a check is made for.
+		// The Application runs as the default user whatever it records, so that is who a
+		// check is made for.
 		return authv1.UserInfo{Username: AuthenticationDefaultUser}, true
+	}
+	if obj.GetAnnotations()[oam.AnnotationApplicationUsername] == "" {
+		return authv1.UserInfo{}, false
 	}
 	author := GetUserInfoInAnnotation(obj)
 	return authv1.UserInfo{Username: author.GetName(), Groups: author.GetGroups()}, true

@@ -25,6 +25,7 @@ import (
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/engine"
 
+	"github.com/oam-dev/kubevela/cmd/core/app/config"
 	"github.com/oam-dev/kubevela/pkg/auth"
 )
 
@@ -47,22 +48,43 @@ func renderedChart(values map[string]interface{}) (string, error) {
 }
 
 var _ = Describe("Authentication needs the webhook that stamps identities", func() {
+	// webhook is the webhook configuration of a controller the chart deploys with
+	// authentication on.
+	webhook := func(change func(*config.WebhookConfig)) *config.WebhookConfig {
+		c := &config.WebhookConfig{UseWebhook: true, ConfigurationName: "kubevela-vela-core-admission", FailurePolicy: "Fail"}
+		if change != nil {
+			change(c)
+		}
+		return c
+	}
+
 	DescribeTable("at controller start",
-		func(authenticate, useWebhook, workerShard, starts bool) {
-			err := checkAuthentication(authenticate, useWebhook, workerShard)
-			if starts {
+		func(authenticate, workerShard bool, change func(*config.WebhookConfig), refusal string) {
+			err := checkAuthentication(authenticate, workerShard, webhook(change))
+			if refusal == "" {
 				Expect(err).NotTo(HaveOccurred())
 				return
 			}
-			Expect(err).To(MatchError(ContainSubstring("--use-webhook")))
+			Expect(err).To(MatchError(ContainSubstring(refusal)))
 			Expect(err).To(MatchError(ContainSubstring("AuthenticateApplication")))
 		},
-		Entry("authentication off, webhook off", false, false, false, true),
-		Entry("authentication off, webhook on", false, true, false, true),
-		Entry("authentication on, webhook on", true, true, false, true),
-		Entry("authentication on, webhook off", true, false, false, false),
-		Entry("authentication on, webhook off, in a worker shard, which serves no webhook", true, false, true, true),
-		Entry("authentication on, webhook on, in a worker shard", true, true, true, true),
+		Entry("authentication on, as the chart deploys it", true, false, nil, ""),
+		Entry("authentication on, webhook off", true, false, func(c *config.WebhookConfig) { c.UseWebhook = false }, "--use-webhook"),
+		Entry("authentication on, webhook off, in a worker shard, which serves no webhook", true, true,
+			func(c *config.WebhookConfig) { c.UseWebhook = false }, ""),
+		Entry("authentication on, in a worker shard", true, true, nil, ""),
+		Entry("authentication on, the registration of the webhook not named", true, false,
+			func(c *config.WebhookConfig) { c.ConfigurationName = "" }, "--webhook-configuration"),
+		Entry("authentication on, the registration not named, in a worker shard, which reads the same identities", true, true,
+			func(c *config.WebhookConfig) { c.UseWebhook, c.ConfigurationName = false, "" }, "--webhook-configuration"),
+		Entry("authentication on, the webhook letting Applications in when it cannot be reached", true, false,
+			func(c *config.WebhookConfig) { c.FailurePolicy = "Ignore" }, "--webhook-failure-policy=Ignore"),
+		Entry("authentication on, no failure policy for vela-core to set", true, false,
+			func(c *config.WebhookConfig) { c.FailurePolicy = "" }, ""),
+		Entry("authentication off, webhook off", false, false,
+			func(c *config.WebhookConfig) { c.UseWebhook, c.ConfigurationName, c.FailurePolicy = false, "", "" }, ""),
+		Entry("authentication off, the webhook letting requests in when it cannot be reached", false, false,
+			func(c *config.WebhookConfig) { c.FailurePolicy = "Ignore" }, ""),
 	)
 
 	Describe("at controller start, with a group pattern groups cannot be matched against", func() {
@@ -73,11 +95,11 @@ var _ = Describe("Authentication needs the webhook that stamps identities", func
 		})
 
 		It("refuses authentication", func() {
-			Expect(checkAuthentication(true, true, false)).To(MatchError(ContainSubstring("--authentication-group-pattern")))
+			Expect(checkAuthentication(true, false, webhook(nil))).To(MatchError(ContainSubstring("--authentication-group-pattern")))
 		})
 
 		It("starts without authentication, which does not read the pattern", func() {
-			Expect(checkAuthentication(false, true, false)).To(Succeed())
+			Expect(checkAuthentication(false, false, webhook(nil))).To(Succeed())
 		})
 	})
 
@@ -94,21 +116,33 @@ var _ = Describe("Authentication needs the webhook that stamps identities", func
 			Expect(renderChart(map[string]interface{}{"authentication": map[string]interface{}{"enabled": true}})).To(Succeed())
 		})
 
-		DescribeTable("names the webhook registration for the controller to watch, and lets it put the entry back",
-			func(admissionWebhooks map[string]interface{}) {
+		DescribeTable("names the webhook registration for the controller to watch, and lets it repair the entry",
+			func(admissionWebhooks map[string]interface{}, failurePolicyFlags int) {
 				manifest, err := renderedChart(map[string]interface{}{
 					"authentication":    map[string]interface{}{"enabled": true},
 					"admissionWebhooks": admissionWebhooks,
 				})
 				Expect(err).NotTo(HaveOccurred())
 				Expect(strings.Count(manifest, `--webhook-configuration=kubevela-vela-core-admission`)).To(Equal(1))
-				Expect(strings.Count(manifest, `--webhook-failure-policy=Fail`)).To(Equal(1))
+				Expect(strings.Count(manifest, `--webhook-failure-policy=`)).To(Equal(failurePolicyFlags))
 				Expect(manifest).To(MatchRegexp(`resources: \["mutatingwebhookconfigurations"[^\n]*\n\s+resourceNames: \["kubevela-vela-core-admission"\]\n\s+verbs: \["update"`))
 			},
-			Entry("with the serving cert vela-core makes", map[string]interface{}{}),
-			Entry("with a serving cert from cert-manager", map[string]interface{}{"certManager": map[string]interface{}{"enabled": true}}),
-			Entry("with a serving cert the operator supplies", map[string]interface{}{"patch": map[string]interface{}{"enabled": false}}),
+			Entry("with the serving cert vela-core makes, where vela-core also sets the failure policy", map[string]interface{}{}, 1),
+			Entry("with a serving cert from cert-manager", map[string]interface{}{"certManager": map[string]interface{}{"enabled": true}}, 0),
+			Entry("with a serving cert the operator supplies", map[string]interface{}{"patch": map[string]interface{}{"enabled": false}}, 0),
 		)
+
+		It("refuses authentication with a failure policy that lets Applications in when the webhook cannot be reached", func() {
+			err := renderChart(map[string]interface{}{
+				"authentication":    map[string]interface{}{"enabled": true},
+				"admissionWebhooks": map[string]interface{}{"failurePolicy": "Ignore"},
+			})
+			Expect(err).To(MatchError(ContainSubstring("authentication.enabled does not go with admissionWebhooks.failurePolicy=Ignore")))
+		})
+
+		It("renders that failure policy while authentication is off", func() {
+			Expect(renderChart(map[string]interface{}{"admissionWebhooks": map[string]interface{}{"failurePolicy": "Ignore"}})).To(Succeed())
+		})
 
 		It("renders without admission webhooks while authentication is off", func() {
 			Expect(renderChart(map[string]interface{}{"admissionWebhooks": map[string]interface{}{"enabled": false}})).To(Succeed())
