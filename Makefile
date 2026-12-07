@@ -90,6 +90,13 @@ check-diff: reviewable
 	git diff --quiet || ($(ERR) please run 'make reviewable' to include all changes && false)
 	@$(OK) branch is clean
 
+# check-generated: Regenerate code, manifests and docs, and ensure branch is clean.
+# The generating half of check-diff: CI runs lint, staticcheck and vet as their own jobs.
+check-generated: vela-cli manifests fmt helm-doc-gen sdk_fmt
+	git --no-pager diff
+	git diff --quiet || ($(ERR) please run 'make reviewable' to include all changes && false)
+	@$(OK) branch is clean
+
 ## docker-push: Push the docker image
 docker-push:
 	@echo "===========> Pushing docker image"
