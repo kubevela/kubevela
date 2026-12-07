@@ -1,0 +1,233 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package application
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	authv1 "k8s.io/api/authorization/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	featuregatetesting "k8s.io/component-base/featuregate/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	workflowv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
+
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/oam"
+)
+
+// installerHandler is a handler whose access reviews let only platform-admin create Applications
+// in vela-system, serving objects.
+func installerHandler(t *testing.T, objects ...client.Object) *ValidatingHandler {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1beta1.AddToScheme(scheme))
+	require.NoError(t, authv1.AddToScheme(scheme))
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+	return &ValidatingHandler{controllerUsername: "system:serviceaccount:vela-system:kubevela",
+		Client: &platformAdmins{Client: cli, admins: map[string]bool{"platform-admin": true}}}
+}
+
+func installerApp(components ...common.ApplicationComponent) *v1beta1.Application {
+	return &v1beta1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "team-a"},
+		Spec:       v1beta1.ApplicationSpec{Components: components},
+	}
+}
+
+func installerComponent(name, typ, properties string) common.ApplicationComponent {
+	c := common.ApplicationComponent{Name: name, Type: typ}
+	if properties != "" {
+		c.Properties = &runtime.RawExtension{Raw: []byte(properties)}
+	}
+	return c
+}
+
+func typeOverride(typ string) v1beta1.AppPolicy {
+	return v1beta1.AppPolicy{Name: "o", Type: "override",
+		Properties: &runtime.RawExtension{Raw: []byte(`{"components":[{"name":"c","type":"` + typ + `"}]}`)}}
+}
+
+// requesterErrs are the errors the checks on who is asking give app.
+func requesterErrs(h *ValidatingHandler, app, oldApp *v1beta1.Application, req admission.Request) field.ErrorList {
+	return h.validateRequester(context.Background(), app, oldApp, req)
+}
+
+func forbiddenAt(errs field.ErrorList) []string {
+	var at []string
+	for _, e := range errs {
+		if e.Type == field.ErrorTypeForbidden {
+			at = append(at, e.Field)
+		}
+	}
+	return at
+}
+
+// Every spelling that renders the addon definition makes the controller install an addon, so the
+// author needs the installer right whatever the spelling: a pinned revision, a version range, a
+// type set by a policy, or a definition built on addon.
+func TestEverySpellingOfAddonNeedsTheInstallerRight(t *testing.T) {
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.EnableAddonComponent, true)
+	child := &v1beta1.ComponentDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-addon", Namespace: "team-a"},
+		Spec:       v1beta1.ComponentDefinitionSpec{Extends: "addon"},
+	}
+	grandchild := &v1beta1.ComponentDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-addon-lite", Namespace: "team-a"},
+		Spec:       v1beta1.ComponentDefinitionSpec{Extends: "team-addon@v1"},
+	}
+	revision := func(n int64) *v1beta1.DefinitionRevision {
+		return &v1beta1.DefinitionRevision{
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("team-addon-v%d", n), Namespace: "team-a"},
+			Spec:       v1beta1.DefinitionRevisionSpec{DefinitionType: common.ComponentType, Revision: n, ComponentDefinition: *child},
+		}
+	}
+	h := installerHandler(t, child, grandchild, revision(1), revision(2))
+
+	for _, typ := range []string{"addon", "addon@v1", "addon@v1.0", "addon@v2.3.4", "team-addon", "team-addon@v2", "team-addon-lite"} {
+		t.Run(typ, func(t *testing.T) {
+			app := installerApp(installerComponent("c", typ, ""))
+			errs := requesterErrs(h, app, nil, requestBy("tenant"))
+			require.Equal(t, []string{"spec.components[0].type"}, forbiddenAt(errs), errs.ToAggregate())
+			require.Contains(t, errs[0].Detail, `installing an addon needs the right to create Applications in namespace "vela-system"`)
+			require.Empty(t, requesterErrs(h, app, nil, requestBy("platform-admin")))
+		})
+	}
+
+	t.Run("set by an override policy", func(t *testing.T) {
+		app := installerApp(installerComponent("c", "webservice", ""))
+		app.Spec.Policies = []v1beta1.AppPolicy{typeOverride("addon@v1")}
+		errs := requesterErrs(h, app, nil, requestBy("tenant"))
+		require.Len(t, forbiddenAt(errs), 1, errs.ToAggregate())
+		require.Contains(t, errs[0].Field, "spec.policies[0]")
+		require.Empty(t, requesterErrs(h, app, nil, requestBy("platform-admin")))
+	})
+
+	t.Run("a pinned revision is judged as that revision", func(t *testing.T) {
+		now := &v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{Name: "box", Namespace: oam.SystemDefinitionNamespace}}
+		v2 := &v1beta1.DefinitionRevision{
+			ObjectMeta: metav1.ObjectMeta{Name: "box-v2", Namespace: oam.SystemDefinitionNamespace},
+			Spec: v1beta1.DefinitionRevisionSpec{DefinitionType: common.ComponentType, Revision: 2,
+				ComponentDefinition: v1beta1.ComponentDefinition{
+					ObjectMeta: metav1.ObjectMeta{Name: "box", Namespace: oam.SystemDefinitionNamespace},
+					Spec:       v1beta1.ComponentDefinitionSpec{Extends: "addon"},
+				}},
+		}
+		h := installerHandler(t, now, v2)
+		require.Len(t, forbiddenAt(requesterErrs(h, installerApp(installerComponent("c", "box@v2", "")), nil, requestBy("tenant"))), 1,
+			"box extends nothing now, but its revision v2 extended addon")
+		require.Empty(t, requesterErrs(h, installerApp(installerComponent("c", "box", "")), nil, requestBy("tenant")))
+	})
+
+	t.Run("only a component installs", func(t *testing.T) {
+		app := installerApp(installerComponent("c", "webservice", ""))
+		app.Spec.Components[0].Traits = []common.ApplicationTrait{{Type: "addon"}}
+		require.Empty(t, requesterErrs(h, app, nil, requestBy("tenant")), "a trait named addon renders no addon")
+	})
+
+	t.Run("an unrelated type is not an addon", func(t *testing.T) {
+		for _, typ := range []string{"webservice", "addons", "my-addon", "addon-x@v1"} {
+			app := installerApp(installerComponent("c", typ, ""))
+			require.Empty(t, requesterErrs(h, app, nil, requestBy("tenant")), typ)
+		}
+	})
+}
+
+// An update that leaves the addon components as they were installs nothing new, so an
+// Application admitted before the check keeps taking label, annotation and other changes. Any
+// change to what is installed is checked.
+func TestInstallerUpdatesAreCheckedOnlyWhenTheInstallChanges(t *testing.T) {
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.EnableAddonComponent, true)
+	h := installerHandler(t)
+	tenant := requestBy("tenant")
+
+	for _, typ := range []string{"addon", "addon@v1"} {
+		t.Run(typ, func(t *testing.T) {
+			old := installerApp(installerComponent("c", typ, `{"crate":"aws-s3","addon":"fluxcd","version":"1.0.0"}`),
+				installerComponent("web", "webservice", `{"image":"nginx"}`))
+
+			relabelled := old.DeepCopy()
+			relabelled.Labels = map[string]string{"team": "a"}
+			require.Empty(t, requesterErrs(h, relabelled, old, tenant), "metadata only")
+
+			otherComponent := old.DeepCopy()
+			otherComponent.Spec.Components[1].Properties = &runtime.RawExtension{Raw: []byte(`{"image":"nginx:2"}`)}
+			require.Empty(t, requesterErrs(h, otherComponent, old, tenant), "another component changed")
+
+			newVersion := old.DeepCopy()
+			newVersion.Spec.Components[0].Properties = &runtime.RawExtension{Raw: []byte(`{"crate":"aws-s3","addon":"fluxcd","version":"2.0.0"}`)}
+			require.Len(t, forbiddenAt(requesterErrs(h, newVersion, old, tenant)), 1, "a new version installs something new")
+
+			added := old.DeepCopy()
+			added.Spec.Components = append(added.Spec.Components, installerComponent("c2", typ, `{"crate":"other","addon":"other"}`))
+			require.Len(t, forbiddenAt(requesterErrs(h, added, old, tenant)), 2, "every installer use is checked once one changes")
+
+			moved := old.DeepCopy()
+			moved.Spec.Policies = []v1beta1.AppPolicy{typeOverride(typ)}
+			require.NotEmpty(t, forbiddenAt(requesterErrs(h, moved, old, tenant)), "a policy that sets the type is a change")
+		})
+	}
+
+	t.Run("what an unchanged addon component installs can still change around it", func(t *testing.T) {
+		old := installerApp(installerComponent("c", "addon", `{"addon":"fluxcd"}`), installerComponent("web", "webservice", ""))
+		for name, change := range map[string]func(*v1beta1.Application){
+			"an override that patches its properties": func(a *v1beta1.Application) {
+				a.Spec.Policies = []v1beta1.AppPolicy{{Name: "o", Type: "override",
+					Properties: &runtime.RawExtension{Raw: []byte(`{"components":[{"name":"c","properties":{"addon":"other"}}]}`)}}}
+			},
+			"a topology policy": func(a *v1beta1.Application) {
+				a.Spec.Policies = []v1beta1.AppPolicy{{Name: "t", Type: "topology",
+					Properties: &runtime.RawExtension{Raw: []byte(`{"clusters":["local"]}`)}}}
+			},
+			"a workflow": func(a *v1beta1.Application) {
+				a.Spec.Workflow = &v1beta1.Workflow{Steps: []workflowv1alpha1.WorkflowStep{{WorkflowStepBase: workflowv1alpha1.WorkflowStepBase{Name: "d", Type: "deploy"}}}}
+			},
+		} {
+			app := old.DeepCopy()
+			change(app)
+			require.Len(t, forbiddenAt(requesterErrs(h, app, old, tenant)), 1, name)
+		}
+
+		reads := installerApp(installerComponent("c", "addon", `{"addon":"$(sources.pick.name)"}`), installerComponent("web", "webservice", ""))
+		app := reads.DeepCopy()
+		app.Spec.Components[1].Properties = &runtime.RawExtension{Raw: []byte(`{"image":"nginx:2"}`)}
+		require.Len(t, forbiddenAt(requesterErrs(h, app, reads, tenant)), 1, "an expression can read what the other component changed")
+
+		reads = old.DeepCopy()
+		reads.Spec.Components[0].Inputs = workflowv1alpha1.StepInputs{{From: "out", ParameterKey: "addon"}}
+		app = reads.DeepCopy()
+		app.Spec.Components[1].Properties = &runtime.RawExtension{Raw: []byte(`{"image":"nginx:2"}`)}
+		require.Len(t, forbiddenAt(requesterErrs(h, app, reads, tenant)), 1, "inputs come from other components")
+	})
+
+	t.Run("adding an installer to an Application without one", func(t *testing.T) {
+		old := installerApp(installerComponent("web", "webservice", ""))
+		app := old.DeepCopy()
+		app.Spec.Components = append(app.Spec.Components, installerComponent("c", "addon", `{"addon":"fluxcd"}`))
+		require.Len(t, forbiddenAt(requesterErrs(h, app, old, tenant)), 1)
+	})
+}

@@ -829,7 +829,7 @@ func (h *ValidatingHandler) validateSoundness(ctx context.Context, app, oldApp *
 func (h *ValidatingHandler) validateRequester(ctx context.Context, app, oldApp *v1beta1.Application, req admission.Request) field.ErrorList {
 	errs := h.ValidateAnnotations(ctx, app, oldApp, req)
 	errs = append(errs, h.ValidateDefinitionPermissions(ctx, app, req)...)
-	return append(errs, h.ValidateAddonInstallers(ctx, app, req)...)
+	return append(errs, h.ValidateInstallers(ctx, app, oldApp, req)...)
 }
 
 // validateContent runs the soundness checks on what the Application says.
