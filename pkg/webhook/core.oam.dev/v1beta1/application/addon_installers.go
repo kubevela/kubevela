@@ -19,6 +19,7 @@ package application
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -80,9 +81,9 @@ type installerUse struct {
 // An Application the controller writes is judged for the one that dispatched it: one dispatched
 // from the system namespace (an addon's own Application, installing what it depends on) may carry
 // installer components, and so may an addon's own Application dispatched for an addon component
-// elsewhere, for the crates it installs; one dispatched from elsewhere otherwise is checked as that Application's author where
-// the identity is trusted, and refused otherwise. One the controller writes for itself, outside
-// dispatch, is not checked.
+// elsewhere, for the crates it installs. One dispatched from elsewhere otherwise is checked as
+// that Application's author where the identity is trusted, and refused otherwise. One the
+// controller writes for itself, outside dispatch, is not checked.
 func (h *ValidatingHandler) ValidateInstallers(ctx context.Context, app, oldApp *v1beta1.Application, req admission.Request) field.ErrorList {
 	uses, errs := h.installerUses(ctx, app)
 	if len(uses) == 0 || len(errs) > 0 {
@@ -232,9 +233,11 @@ func (h *ValidatingHandler) installerOf(ctx context.Context, app *v1beta1.Applic
 
 // installersUnchanged reports an update that installs nothing new: oldApp used the installer types
 // at the same places, each inline installer component is as it was and takes nothing from outside
-// its own properties, and nothing else that can change what a component renders - policies, the
-// workflow, sources - changed. An Application that reads a Workflow or Policy object is never
-// unchanged: the object is read as it is now for oldApp too, so a change to it would not show.
+// its own properties, and nothing else that can change what a component renders changed: the
+// policies, the workflow and the sources. A type set by a policy can fall on any component, so
+// then every component must be as it was. An Application that reads a Workflow or Policy object
+// is never unchanged: the object is read as it is now for oldApp too, so a change to it would not
+// show.
 func (h *ValidatingHandler) installersUnchanged(ctx context.Context, app, oldApp *v1beta1.Application, uses []installerUse) bool {
 	if !apiequality.Semantic.DeepEqual(app.Spec.Policies, oldApp.Spec.Policies) ||
 		!apiequality.Semantic.DeepEqual(app.Spec.Workflow, oldApp.Spec.Workflow) ||
@@ -260,7 +263,11 @@ func (h *ValidatingHandler) installersUnchanged(ctx context.Context, app, oldApp
 			}
 		}
 		if idx < 0 {
-			continue // set by a policy, unchanged above
+			if !apiequality.Semantic.DeepEqual(app.Spec.Components, oldApp.Spec.Components) ||
+				slices.ContainsFunc(app.Spec.Components, readsOutside) {
+				return false
+			}
+			continue
 		}
 		comp := app.Spec.Components[idx]
 		if !apiequality.Semantic.DeepEqual(comp, oldApp.Spec.Components[idx]) || readsOutside(comp) {

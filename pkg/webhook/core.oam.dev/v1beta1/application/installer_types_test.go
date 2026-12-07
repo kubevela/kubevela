@@ -320,6 +320,31 @@ func TestInstallerUpdatesAreCheckedOnlyWhenTheInstallChanges(t *testing.T) {
 		require.Len(t, forbiddenAt(requesterErrs(h, app, reads, tenant)), 1, "inputs come from other components")
 	})
 
+	for _, typ := range []string{"addon", "crate"} {
+		t.Run("a component whose type a policy sets to "+typ, func(t *testing.T) {
+			old := installerApp(installerComponent("c", "webservice", `{"crate":"aws-s3","addon":"fluxcd","version":"1.0.0"}`),
+				installerComponent("web", "webservice", `{"image":"nginx"}`))
+			old.Spec.Policies = []v1beta1.AppPolicy{typeOverride(typ)}
+
+			relabelled := old.DeepCopy()
+			relabelled.Labels = map[string]string{"team": "a"}
+			require.Empty(t, requesterErrs(h, relabelled, old, tenant), "metadata only")
+
+			for name, change := range map[string]func(*v1beta1.Application){
+				"its properties": func(a *v1beta1.Application) {
+					a.Spec.Components[0].Properties = &runtime.RawExtension{Raw: []byte(`{"crate":"other","addon":"other","version":"2.0.0"}`)}
+				},
+				"another component, which a policy can also target": func(a *v1beta1.Application) {
+					a.Spec.Components[1].Properties = &runtime.RawExtension{Raw: []byte(`{"image":"nginx:2"}`)}
+				},
+			} {
+				app := old.DeepCopy()
+				change(app)
+				require.Len(t, forbiddenAt(requesterErrs(h, app, old, tenant)), 1, name)
+			}
+		})
+	}
+
 	t.Run("an Application that loads a Policy object", func(t *testing.T) {
 		po := &v1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "po", Namespace: "team-a"}, Type: v1alpha1.OverridePolicyType,
 			Properties: &runtime.RawExtension{Raw: []byte(`{"components":[{"name":"c","properties":{"addon":"other"}}]}`)}}
