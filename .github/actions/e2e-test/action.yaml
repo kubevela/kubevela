@@ -26,6 +26,10 @@ inputs:
     description: 'Artifact of this run holding a prebuilt vela-core e2e image archive; empty when setup-kind-cluster loaded the image'
     required: false
     default: ''
+  save-go-cache:
+    description: 'Save the e2e Go cache after the suite; set on one job only, since a cache key is written once'
+    required: false
+    default: 'false'
   image-job:
     description: 'Name of the job that uploads image-artifact, watched so its failure ends the wait'
     required: false
@@ -59,6 +63,7 @@ runs:
     - name: Configure environment setup
       uses: ./.github/actions/env-setup
       with:
+        cache-key: 'e2e'
         install-ginkgo: 'true'
         install-setup-envtest: 'false'
         install-kustomize: 'false'
@@ -249,6 +254,12 @@ runs:
       run: |
         echo "Running addon-component e2e tests..."
         make e2e-addon-component-test E2E_PROCS="$E2E_ADDON_PROCS"
+
+    - name: Save Go cache
+      if: ${{ inputs.save-go-cache == 'true' }}
+      uses: ./.github/actions/save-go-cache
+      with:
+        cache-key: 'e2e'
 
     - name: Upload coverage report
       if: ${{ inputs.codecov-enable == 'true' }}

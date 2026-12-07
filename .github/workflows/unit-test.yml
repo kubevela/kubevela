@@ -47,9 +47,6 @@ jobs:
         with:
           submodules: true
 
-      - name: Setup Env
-        uses: ./.github/actions/env-setup
-
       # Unit tests do not use the vela-core image, so skip building it.
       - name: Setup KinD with Kubernetes
         uses: ./.github/actions/setup-kind-cluster

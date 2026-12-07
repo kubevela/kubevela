@@ -1,0 +1,23 @@
+name: 'Save the Go cache'
+description: 'Saves the Go module and build cache env-setup restores, from pushes to master only, so pull requests do not fill the repository cache. A key is written once, so call it from one job per key.'
+
+inputs:
+  cache-key:
+    description: 'The cache-key given to env-setup'
+    required: true
+  go-version:
+    description: 'The go-version given to env-setup'
+    required: false
+    default: '1.27.1'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Save Go cache
+      if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: go-${{ runner.os }}-${{ runner.arch }}-${{ inputs.go-version }}-${{ inputs.cache-key }}-${{ hashFiles('**/go.sum') }}
