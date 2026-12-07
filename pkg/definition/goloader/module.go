@@ -295,7 +295,12 @@ func hasSupersededLegacyWorkflowSteps(modulePath string) bool {
 		return false
 	}
 	for _, file := range files {
-		if workflowstepsCounterpart(modulePath, file) != "" {
+		if counterpart := workflowstepsCounterpart(modulePath, file); counterpart != "" {
+			// The precedence rule is per definition file and the registry output
+			// has no file paths, so the module is loaded from files instead. Warn
+			// so a module that also registers definitions the AST loader cannot
+			// see (package-level variables rather than functions) is observable.
+			klog.Warningf("workflow definition %s collides with %s; loading the module from files so the workflowsteps/ copy wins", file, counterpart)
 			return true
 		}
 	}
