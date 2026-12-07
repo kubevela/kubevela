@@ -31,6 +31,7 @@ import (
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chartutil"
+	"helm.sh/helm/v3/pkg/release"
 	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/discovery"
 )
@@ -55,15 +56,6 @@ func (p *Provider) dryRunRender(ctx context.Context, ch *chart.Chart, releaseNam
 	install.DryRun = true
 	install.ClientOnly = true
 
-	// Charts and templates see the target cluster's Kubernetes version, or the
-	// version this build of client-go targets when it cannot be read; the real
-	// install during reconciliation reads the cluster's own.
-	if kv := p.getKubeVersion(ctx); kv != nil {
-		install.KubeVersion = kv
-	} else if kv := fallbackKubeVersion(); kv != nil {
-		install.KubeVersion = kv
-	}
-
 	var postRender *PostRenderParams
 	if options != nil {
 		postRender = options.PostRender
@@ -71,9 +63,43 @@ func (p *Provider) dryRunRender(ctx context.Context, ch *chart.Chart, releaseNam
 			install.DisableHooks = *options.SkipHooks
 		}
 	}
-	install.PostRenderer = newPostRenderer(ctx, postRender, velaCtx, releaseName, releaseNamespace)
 
-	rel, err := install.Run(ch, values)
+	// Helm renders without consulting a context, so the render runs on its own and is
+	// abandoned (still holding its slot) when the caller's context or dryRunRenderTimeout ends.
+	// The wait for a slot has its own bound, as some callers pass a context with no deadline;
+	// the render's time starts once it has a slot, and the post-render's CUE evaluation is
+	// bounded by it too.
+	slotCtx, cancelSlot := context.WithTimeout(ctx, dryRunRenderTimeout)
+	freeSlot, err := acquireSlot(slotCtx, dryRunSlots, "a dry-run render of chart "+ch.Name())
+	cancelSlot()
+	if err != nil {
+		return "", "", err
+	}
+	// Charts and templates see the target cluster's Kubernetes version, or the
+	// version this build of client-go targets when it cannot be read; the real
+	// install during reconciliation reads the cluster's own. Asked once the render
+	// has its slot, so a full pool does not let the version requests pile up.
+	if kv := p.getKubeVersion(ctx); kv != nil {
+		install.KubeVersion = kv
+	} else if kv := fallbackKubeVersion(); kv != nil {
+		install.KubeVersion = kv
+	}
+	// The lookup can outlast the caller; do not start a render nobody waits for.
+	if err := context.Cause(ctx); err != nil {
+		freeSlot()
+		return "", "", errors.Wrapf(err, "not starting the dry-run render of chart %s", ch.Name())
+	}
+	ctx, cancel := context.WithTimeout(ctx, dryRunRenderTimeout)
+	defer cancel()
+	install.PostRenderer = newPostRenderer(ctx, postRender, velaCtx, releaseName, releaseNamespace)
+	rel, err := runBounded(ctx, "dry-run render of chart "+ch.Name(), freeSlot, func() (*release.Release, error) {
+		// The caller may have ended between the check above and this goroutine starting.
+		if err := context.Cause(ctx); err != nil {
+			return nil, err
+		}
+		dryRunRenderStarted()
+		return install.Run(ch, values)
+	})
 	if err != nil {
 		return "", "", errors.Wrapf(err, "dry-run render failed for chart %s", ch.Name())
 	}
