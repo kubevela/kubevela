@@ -165,16 +165,26 @@ jobs:
           .\bin\vela.exe version
 
   check-core-image-build:
-    runs-on: ubuntu-22.04
+    name: check-core-image-build (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
     needs: detect-noop
     if: needs.detect-noop.outputs.noop != 'true'
+    # Each platform builds on a runner of its own architecture, so neither runs under QEMU.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-22.04
+            scan: true
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            scan: false
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
           submodules: true
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435
       - name: Build Test for vela core
@@ -182,7 +192,22 @@ jobs:
         with:
           context: .
           file: Dockerfile
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ matrix.platform }}
+          load: ${{ matrix.scan && github.event_name == 'pull_request' }}
+          tags: docker.io/oamdev/vela-core:${{ github.sha }}
+      # The vulnerability scan reuses the amd64 image built above.
+      - name: Run Trivy vulnerability scanner for vela core
+        if: ${{ matrix.scan && github.event_name == 'pull_request' }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: 'docker.io/oamdev/vela-core:${{ github.sha }}'
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+      - name: Upload Trivy scan results to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@51f77329afa6477de8c49fc9c7046c15b9a4e79d # v3.29.5
+        if: ${{ always() && matrix.scan && github.event_name == 'pull_request' }}
+        with:
+          sarif_file: 'trivy-results.sarif'
 
   check-cli-image-build:
     runs-on: ubuntu-22.04
