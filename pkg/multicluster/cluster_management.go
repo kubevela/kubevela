@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -45,9 +46,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/spokecluster/credential"
 	"github.com/oam-dev/kubevela/pkg/utils"
 	cmdutil "github.com/oam-dev/kubevela/pkg/utils/util"
 )
+
+// SpokeClusterOwnerAnnotation marks a gateway Secret as owned by a SpokeCluster
+// (namespace/name). Join and rename must not overwrite those Secrets. The
+// SpokeCluster controller writes the same key via its
+// secretOwnerAnnotation alias of this constant (see
+// pkg/controller/.../spokecluster/connect.go); do not introduce a second
+// string literal for this annotation.
+const SpokeClusterOwnerAnnotation = "spokecluster.core.oam.dev/owner"
 
 // ContextKey defines the key in context
 type ContextKey string
@@ -94,6 +104,9 @@ func (clusterConfig *KubeClusterConfig) Validate() error {
 	case ClusterLocalName:
 		return errors.Errorf("ClusterName cannot be `%s`, it is reserved as the local cluster", ClusterLocalName)
 	}
+	// TLS refusal for insecure-skip / empty CA lives in createOrUpdateClusterSecret
+	// (cluster-gateway path only). OCM joins honor file-path CAs via client-go and
+	// must not be rejected here.
 	return nil
 }
 
@@ -124,10 +137,26 @@ func (clusterConfig *KubeClusterConfig) createOrUpdateClusterSecret(ctx context.
 	var credentialType clusterv1alpha1.CredentialType
 	data := map[string][]byte{}
 	if withEndpoint {
-		data["endpoint"] = []byte(clusterConfig.Cluster.Server)
-		if !clusterConfig.Cluster.InsecureSkipTLSVerify {
-			data["ca.crt"] = clusterConfig.Cluster.CertificateAuthorityData
+		// Align join TLS with SpokeCluster connect: cluster-gateway treats a
+		// missing ca.crt as skip-verify. OCM joins never reach this helper.
+		if clusterConfig.Cluster.InsecureSkipTLSVerify {
+			return fmt.Errorf("refusing to register cluster %q with insecure-skip-tls-verify; join requires TLS verification", clusterConfig.ClusterName)
 		}
+		if len(clusterConfig.Cluster.CertificateAuthorityData) == 0 {
+			return fmt.Errorf("refusing to register cluster %q without a CA bundle; empty ca.crt would make cluster-gateway skip TLS verification", clusterConfig.ClusterName)
+		}
+		if sn := clusterConfig.Cluster.TLSServerName; sn != "" {
+			u, err := url.Parse(clusterConfig.Cluster.Server)
+			if err != nil {
+				return fmt.Errorf("refusing to register cluster %q: endpoint %q is not a valid URL: %w", clusterConfig.ClusterName, clusterConfig.Cluster.Server, err)
+			}
+			host := u.Hostname()
+			if !strings.EqualFold(sn, host) {
+				return fmt.Errorf("refusing to register cluster %q: kubeconfig tls-server-name %q differs from endpoint host %q; cluster-gateway always verifies against the endpoint host", clusterConfig.ClusterName, sn, host)
+			}
+		}
+		data["endpoint"] = []byte(clusterConfig.Cluster.Server)
+		data["ca.crt"] = clusterConfig.Cluster.CertificateAuthorityData
 	}
 	switch {
 	case len(clusterConfig.AuthInfo.Token) > 0:
@@ -154,6 +183,11 @@ func (clusterConfig *KubeClusterConfig) createOrUpdateClusterSecret(ctx context.
 	if err := cli.Get(ctx, apitypes.NamespacedName{Name: clusterConfig.ClusterName, Namespace: ClusterGatewaySecretNamespace}, secret); client.IgnoreNotFound(err) != nil {
 		return err
 	}
+	if secret.ResourceVersion != "" {
+		if err := refuseSpokeClusterOwnedSecret(secret); err != nil {
+			return err
+		}
+	}
 	secret.Name = clusterConfig.ClusterName
 	secret.Namespace = ClusterGatewaySecretNamespace
 	secret.Type = corev1.SecretTypeOpaque
@@ -165,6 +199,35 @@ func (clusterConfig *KubeClusterConfig) createOrUpdateClusterSecret(ctx context.
 	return cli.Update(ctx, secret)
 }
 
+// refuseSpokeClusterOwnedSecret blocks join/rename overwrite of a gateway Secret
+// that connect mode already manages. Without this, `vela cluster join` would
+// Update in place and the next SpokeCluster reconcile would fight over the bytes.
+func refuseSpokeClusterOwnedSecret(secret *corev1.Secret) error {
+	if secret == nil {
+		return nil
+	}
+	owner := ""
+	if secret.Annotations != nil {
+		owner = secret.Annotations[SpokeClusterOwnerAnnotation]
+	}
+	if owner == "" {
+		return nil
+	}
+	return fmt.Errorf("cluster secret %q is managed by SpokeCluster %s; refuse overwrite (detach the SpokeCluster or pick another name)", secret.Name, owner)
+}
+
+// refuseIfSpokeClusterOwned reads the gateway Secret this join would write and refuses
+// when a SpokeCluster already owns it. A missing Secret is not an error: the cluster may
+// be OCM-managed, or registered by something that writes no Secret at all.
+func (clusterConfig *KubeClusterConfig) refuseIfSpokeClusterOwned(ctx context.Context, cli client.Client) error {
+	secret := &corev1.Secret{}
+	key := apitypes.NamespacedName{Name: clusterConfig.ClusterName, Namespace: ClusterGatewaySecretNamespace}
+	if err := cli.Get(ctx, key, secret); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	return refuseSpokeClusterOwnedSecret(secret)
+}
+
 // RegisterByVelaSecret create cluster secrets for KubeVela to use
 func (clusterConfig *KubeClusterConfig) RegisterByVelaSecret(ctx context.Context, cli client.Client) error {
 	cluster, err := NewClusterClient(cli).Get(ctx, clusterConfig.ClusterName)
@@ -172,6 +235,18 @@ func (clusterConfig *KubeClusterConfig) RegisterByVelaSecret(ctx context.Context
 		return err
 	}
 	if cluster != nil {
+		// Checked before the already-exists callback, and deliberately so. Ownership by
+		// connect mode is not a decision the operator gets to override: no confirmation
+		// and no --yes may let join take a Secret the SpokeCluster controller manages,
+		// because both would then rewrite it on every reconcile.
+		//
+		// Order is what makes the message usable. Behind the prompt, a non-interactive
+		// caller (a script, or CI) failed on an EOF from a question it could not answer,
+		// which says nothing about why the join was wrong. In front of it, the refusal
+		// names the owning SpokeCluster whichever way the CLI was invoked.
+		if err := clusterConfig.refuseIfSpokeClusterOwned(ctx, cli); err != nil {
+			return err
+		}
 		if clusterConfig.ClusterAlreadyExistCallback == nil {
 			return fmt.Errorf("cluster %s already exists", cluster.Name)
 		}
@@ -505,7 +580,24 @@ func DetachCluster(ctx context.Context, cli client.Client, clusterName string, o
 		if err != nil {
 			return errors.Wrapf(err, "cluster %s is not mutable now", clusterName)
 		}
-		if err := cli.Delete(ctx, clusterSecret); err != nil {
+		// UID precondition: a concurrent recreate under the same name must not
+		// delete the new Secret. Detach still removes SpokeCluster-owned Secrets
+		// (join overwrite is what we refuse); operators who detach by name are
+		// explicit about tearing the registration down.
+		uid := clusterSecret.UID
+		if err := cli.Delete(ctx, clusterSecret, client.Preconditions{UID: &uid}); err != nil {
+			return errors.Wrapf(err, "failed to detach cluster %s", clusterName)
+		}
+	case clusterv1alpha1.CredentialType(credential.GatewayCredentialTypeProvider):
+		clusterSecret, err := getMutableClusterSecret(ctx, cli, clusterName)
+		if err != nil {
+			return errors.Wrapf(err, "cluster %s is not mutable now", clusterName)
+		}
+		if _, ok := clusterSecret.Labels[credential.LabelKeyProviderRegistration]; ok {
+			return fmt.Errorf("secret %s is a credential provider registration, not a cluster", clusterName)
+		}
+		uid, rv := clusterSecret.UID, clusterSecret.ResourceVersion
+		if err := cli.Delete(ctx, clusterSecret, client.Preconditions{UID: &uid, ResourceVersion: &rv}); err != nil {
 			return errors.Wrapf(err, "failed to detach cluster %s", clusterName)
 		}
 	case clusterv1alpha1.CredentialTypeOCMManagedCluster:
@@ -548,10 +640,14 @@ func RenameCluster(ctx context.Context, k8sClient client.Client, oldClusterName 
 	if err != nil {
 		return errors.Wrapf(err, "cluster %s is not mutable now", oldClusterName)
 	}
+	if err := refuseSpokeClusterOwnedSecret(clusterSecret); err != nil {
+		return err
+	}
 	if err := ensureClusterNotExists(ctx, k8sClient, newClusterName); err != nil {
 		return errors.Wrapf(err, "cannot set cluster name to %s", newClusterName)
 	}
-	if err := k8sClient.Delete(ctx, clusterSecret); err != nil {
+	uid := clusterSecret.UID
+	if err := k8sClient.Delete(ctx, clusterSecret, client.Preconditions{UID: &uid}); err != nil {
 		return errors.Wrapf(err, "failed to rename cluster from %s to %s", oldClusterName, newClusterName)
 	}
 	clusterSecret.ObjectMeta = metav1.ObjectMeta{
@@ -614,6 +710,14 @@ func getMutableClusterSecret(ctx context.Context, c client.Client, clusterName s
 		return nil, fmt.Errorf("invalid cluster secret %s: cluster credential type label %s is not set", clusterName, clustercommon.LabelKeyClusterCredentialType)
 	}
 	return clusterSecret, nil
+}
+
+// RemoveClusterFromResourceTrackers removes clusterName from every
+// ResourceTracker's ManagedResources. Exported so the gateway Secret janitor
+// can scrub after reclaiming a force-deleted SpokeCluster's Secret without
+// going through DetachCluster (which would look up the Secret by name again).
+func RemoveClusterFromResourceTrackers(ctx context.Context, cli client.Client, clusterName string) error {
+	return removeClusterFromResourceTrackers(ctx, cli, clusterName)
 }
 
 // removeClusterFromResourceTrackers removes cluster references from all resource trackers.
