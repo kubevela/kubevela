@@ -74,7 +74,8 @@ func typeOverride(typ string) v1beta1.AppPolicy {
 
 // requesterErrs are the errors the checks on who is asking give app.
 func requesterErrs(h *ValidatingHandler, app, oldApp *v1beta1.Application, req admission.Request) field.ErrorList {
-	return h.validateRequester(context.Background(), app, oldApp, req)
+	errs, _ := h.validateRequester(context.Background(), app, oldApp, req)
+	return errs
 }
 
 func forbiddenAt(errs field.ErrorList) []string {
