@@ -83,6 +83,8 @@ func (fn TraitDefValidatorFn) Validate(ctx context.Context, td v1beta1.TraitDefi
 var _ admission.Handler = &ValidatingHandler{}
 
 // Handle validate trait definition
+//
+//nolint:gocyclo // a flat sequence of independent admission checks
 func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) admission.Response {
 	// CUE's parser recurses once per level of nesting, and a deep enough template overflows the
 	// stack, which no recover catches: refuse one before anything parses it.
@@ -178,9 +180,13 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 			return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
 		}
 
-		if err := webhookutils.ValidateKStatus(obj.Spec.Status); err != nil {
-			logger.WithStep("validate-kstatus").WithError(err).Error(err, "TraitDefinition health policy has a malformed kstatus block")
-			return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+		// Evaluated like the template, so skipped with it on a metadata-only
+		// update.
+		if !specUnchanged {
+			if err := webhookutils.ValidateKStatus(ctx, obj.Spec.Status); err != nil {
+				logger.WithStep("validate-kstatus").WithError(err).Error(err, "TraitDefinition health policy has a malformed kstatus block")
+				return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+			}
 		}
 
 		// validate cueTemplate

@@ -170,3 +170,47 @@ func TestMetadataOnlyUpdateOfAnInheritedDefinitionSkipsTheGuard(t *testing.T) {
 			}
 		})
 }
+
+// A health policy's literal kstatus block is evaluated to check it, so it is
+// held to the same budget as the template, in the child.
+func TestHandleDeniesHealthPoliciesOverTheEvaluationBudget(t *testing.T) {
+	sc := runtime.NewScheme()
+	require.NoError(t, v1beta1.SchemeBuilder.AddToScheme(sc))
+	h := &ValidatingHandler{Decoder: admission.NewDecoder(sc), Client: fake.NewClientBuilder().WithScheme(sc).Build()}
+	handle := func(t *testing.T, healthPolicy string) admission.Response {
+		def := &v1beta1.ComponentDefinition{
+			TypeMeta:   metav1.TypeMeta{Kind: "ComponentDefinition", APIVersion: "core.oam.dev/v1beta1"},
+			ObjectMeta: metav1.ObjectMeta{Name: "health", Namespace: "vela-system"},
+			Spec: v1beta1.ComponentDefinitionSpec{
+				Workload:  common.WorkloadTypeDescriptor{Definition: common.WorkloadGVK{APIVersion: "apps/v1", Kind: "Deployment"}},
+				Schematic: &common.Schematic{CUE: &common.CUE{Template: budgetBaseTemplate}},
+				Status:    &common.Status{HealthPolicy: healthPolicy},
+			},
+		}
+		raw, err := json.Marshal(def)
+		require.NoError(t, err)
+		return h.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			UID:       "test-uid",
+			Operation: admissionv1.Create,
+			Resource:  metav1.GroupVersionResource(componentDefGVR),
+			Object:    runtime.RawExtension{Raw: raw},
+		}})
+	}
+	guardtest.Run(t, func(t *testing.T, template string) {
+		resp := handle(t, "kstatus: {\nenabled: true\n"+template+"}\n")
+		require.False(t, resp.Allowed)
+		require.Contains(t, resp.Result.Message, "healthPolicy: ")
+		require.Contains(t, resp.Result.Message, guardtest.Denial)
+	})
+	t.Run("a valid kstatus block is admitted", func(t *testing.T) {
+		guardtest.Enable(t)
+		resp := handle(t, "kstatus: {enabled: true}\n")
+		require.True(t, resp.Allowed, "%v", resp.Result)
+	})
+	t.Run("a typo in it is refused", func(t *testing.T) {
+		guardtest.Enable(t)
+		resp := handle(t, "kstatus: {enabled: true, strcit: true}\n")
+		require.False(t, resp.Allowed)
+		require.Contains(t, resp.Result.Message, `healthPolicy: kstatus: unknown field "strcit"`)
+	})
+}

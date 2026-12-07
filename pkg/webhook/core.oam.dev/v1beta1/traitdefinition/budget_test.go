@@ -95,3 +95,32 @@ func TestMetadataOnlyUpdateSkipsTheGuard(t *testing.T) {
 			}
 		})
 }
+
+// A health policy's literal kstatus block is evaluated to check it, so it is
+// held to the same budget as the template, in the child.
+func TestHandleDeniesHealthPoliciesOverTheEvaluationBudget(t *testing.T) {
+	sc := runtime.NewScheme()
+	require.NoError(t, v1beta1.SchemeBuilder.AddToScheme(sc))
+	h := &ValidatingHandler{Decoder: admission.NewDecoder(sc), Client: fake.NewClientBuilder().WithScheme(sc).Build()}
+	guardtest.Run(t, func(t *testing.T, template string) {
+		def := &v1beta1.TraitDefinition{
+			TypeMeta:   metav1.TypeMeta{Kind: "TraitDefinition", APIVersion: "core.oam.dev/v1beta1"},
+			ObjectMeta: metav1.ObjectMeta{Name: "health", Namespace: "vela-system"},
+			Spec: v1beta1.TraitDefinitionSpec{
+				Schematic: &common.Schematic{CUE: &common.CUE{Template: "patch: metadata: labels: app: \"web\"\n"}},
+				Status:    &common.Status{HealthPolicy: "kstatus: {\nenabled: true\n" + template + "}\n"},
+			},
+		}
+		raw, err := json.Marshal(def)
+		require.NoError(t, err)
+		resp := h.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			UID:       "test-uid",
+			Operation: admissionv1.Create,
+			Resource:  metav1.GroupVersionResource(traitDefGVR),
+			Object:    runtime.RawExtension{Raw: raw},
+		}})
+		require.False(t, resp.Allowed)
+		require.Contains(t, resp.Result.Message, "healthPolicy: ")
+		require.Contains(t, resp.Result.Message, guardtest.Denial)
+	})
+}

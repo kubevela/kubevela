@@ -80,6 +80,11 @@ const (
 	MaxConcurrent = 1
 	// DefaultSlot is the slot of an op registered with Register.
 	DefaultSlot = "default"
+	// ApplicationSlot is the slot of the CUE whoever writes an Application
+	// supplies: its admission render, and a Helm post-render template, which
+	// the controller evaluates too. They take turns apart from the definitions
+	// administrators write, which share DefaultSlot.
+	ApplicationSlot = "webhook/application"
 
 	// deadlineMargin is kept back from a caller's deadline, so the caller
 	// still has time to answer after the child is killed.
