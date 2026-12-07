@@ -18,6 +18,8 @@ package model
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 )
 
@@ -101,4 +104,87 @@ func TestModel_HonoursContext(t *testing.T) {
 		assert.NoError(t, calls["LoadApplication"](live))
 		assert.NoError(t, calls["ListContainerOfPod"](live))
 	})
+}
+
+type ctxMarker struct{}
+
+// markedClient records every read made with a context that does not carry
+// ctxMarker, i.e. one that dropped the caller's context somewhere.
+func markedClient(objs ...client.Object) (client.Client, func() []string) {
+	s := runtime.NewScheme()
+	_ = v1.AddToScheme(s)
+	_ = v1beta1.AddToScheme(s)
+	var mu sync.Mutex
+	var dropped []string
+	check := func(ctx context.Context, what string) {
+		if ctx.Value(ctxMarker{}) == nil {
+			mu.Lock()
+			defer mu.Unlock()
+			dropped = append(dropped, what)
+		}
+	}
+	c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build(), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			check(ctx, fmt.Sprintf("get %T %s", obj, key))
+			return c.Get(ctx, key, obj, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			check(ctx, fmt.Sprintf("list %T", list))
+			return c.List(ctx, list, opts...)
+		},
+	})
+	return c, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), dropped...)
+	}
+}
+
+// Every read a model call makes, not just the first, must use the caller's
+// context. The fixture has applied resources in a managed cluster and a
+// resource tracker, so the downstream lookups (cluster, trackers, pod) run.
+func TestModel_PassesContextToEveryRead(t *testing.T) {
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default"}}
+	app.Status.AppliedResources = []common.ClusterObjectReference{{
+		Cluster:         "managed",
+		ObjectReference: v1.ObjectReference{Kind: "Deployment", APIVersion: "apps/v1", Name: "web", Namespace: "ns1"},
+	}}
+	rt := &v1beta1.ResourceTracker{
+		ObjectMeta: metav1.ObjectMeta{Name: "app-v1", Namespace: "default",
+			Labels: map[string]string{"app.oam.dev/name": "app", "app.oam.dev/namespace": "default"}},
+		Spec: v1beta1.ResourceTrackerSpec{Type: v1beta1.ResourceTrackerTypeRoot},
+	}
+	pod := &v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: "default"}}
+
+	ctx := context.WithValue(context.Background(), ctxMarker{}, true)
+	ctx = context.WithValue(ctx, &CtxKeyAppName, "app")
+	ctx = context.WithValue(ctx, &CtxKeyNamespace, "default")
+	ctx = context.WithValue(ctx, &CtxKeyPod, "pod")
+	ctx = context.WithValue(ctx, &CtxKeyCluster, "local")
+
+	calls := map[string]func(c client.Client) error{
+		"ApplicationResourceTopology": func(c client.Client) error {
+			_, err := ApplicationResourceTopology(ctx, c, "app", "default")
+			return err
+		},
+		"ListClusters": func(c client.Client) error {
+			_, err := ListClusters(ctx, c)
+			return err
+		},
+		"ListClusterNamespaces": func(c client.Client) error {
+			_, err := ListClusterNamespaces(ctx, c)
+			return err
+		},
+		"ListContainerOfPod": func(c client.Client) error {
+			_, err := ListContainerOfPod(ctx, c, &rest.Config{Host: "http://127.0.0.1:1"})
+			return err
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			c, dropped := markedClient(app.DeepCopy(), rt.DeepCopy(), pod.DeepCopy())
+			assert.NoError(t, call(c))
+			assert.Empty(t, dropped(), "reads made without the caller's context")
+		})
+	}
 }

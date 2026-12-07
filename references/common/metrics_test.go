@@ -18,6 +18,7 @@ package common
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -371,4 +372,33 @@ func TestGetApplicationMetrics_HonoursContext(t *testing.T) {
 	_, err := GetApplicationMetrics(ctx, c, &rest.Config{Host: "http://127.0.0.1:1"}, app)
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.Empty(t, GetPodOfManagedResource(ctx, c, app, "web"))
+}
+
+type ctxMarker struct{}
+
+// Every read GetApplicationMetrics makes (application, trackers, pods,
+// PVCs), not just the first, must use the caller's context.
+func TestGetApplicationMetrics_PassesContextToEveryRead(t *testing.T) {
+	app, objs, s := componentFixture(t)
+	var dropped []string
+	check := func(ctx context.Context, what string) {
+		if ctx.Value(ctxMarker{}) == nil {
+			dropped = append(dropped, what)
+		}
+	}
+	c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build(), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			check(ctx, fmt.Sprintf("get %T %s", obj, key))
+			return c.Get(ctx, key, obj, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			check(ctx, fmt.Sprintf("list %T", list))
+			return c.List(ctx, list, opts...)
+		},
+	})
+	ctx := context.WithValue(context.Background(), ctxMarker{}, true)
+	m, err := GetApplicationMetrics(ctx, c, &rest.Config{Host: "http://127.0.0.1:1"}, app)
+	assert.NoError(t, err)
+	assert.Equal(t, 1, m.ResourceNum.Pod, "the fixture's pod lookups ran")
+	assert.Empty(t, dropped, "reads made without the caller's context")
 }

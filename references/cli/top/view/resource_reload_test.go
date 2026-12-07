@@ -127,7 +127,11 @@ func TestReload_DropsResultsAfterStop(t *testing.T) {
 	src.stubborn = true // the fetch outlives Stop and still returns rows
 	onUI(func() { src.StartTable(context.Background(), src) })
 	onUI(src.Stop)
-	src.next <- fetchReply{rows: [][]string{{"stale"}}}
+	select {
+	case src.next <- fetchReply{rows: [][]string{{"stale"}}}:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the stale fetch never started")
+	}
 	assert.Eventually(t, func() bool { return src.delivered.Load() == 1 }, 2*time.Second, 10*time.Millisecond,
 		"the stale result must reach the UI loop")
 	// the UI loop runs in order, so the stale result has been handled by now
