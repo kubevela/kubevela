@@ -81,6 +81,17 @@ func newReloadFixture(t *testing.T) (*fakeSource, func(func())) {
 	return src, onUI
 }
 
+// reply hands r to the waiting fetch, failing the test instead of hanging
+// when no fetch is waiting.
+func (s *fakeSource) reply(t *testing.T, r fetchReply) {
+	t.Helper()
+	select {
+	case s.next <- r:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no fetch is waiting for a reply")
+	}
+}
+
 func (s *fakeSource) cell(onUI func(func()), row int) string {
 	var text string
 	onUI(func() { text = s.GetCell(row, 0).Text })
@@ -92,7 +103,7 @@ func (s *fakeSource) cell(onUI func(func()), row int) string {
 func TestReload_FetchesOffTheUIGoroutine(t *testing.T) {
 	src, onUI := newReloadFixture(t)
 	onUI(func() { src.StartTable(context.Background(), src) })
-	src.next <- fetchReply{rows: [][]string{{"first"}}}
+	src.reply(t, fetchReply{rows: [][]string{{"first"}}})
 	assert.Eventually(t, func() bool { return src.cell(onUI, 1) == "first" }, 2*time.Second, 10*time.Millisecond)
 
 	// a slow refresh: the UI goroutine stays free and keeps the old rows
@@ -100,7 +111,7 @@ func TestReload_FetchesOffTheUIGoroutine(t *testing.T) {
 	assert.Equal(t, "first", src.cell(onUI, 1))
 	assert.Equal(t, "Name", src.cell(onUI, 0))
 
-	src.next <- fetchReply{rows: [][]string{{"second"}}}
+	src.reply(t, fetchReply{rows: [][]string{{"second"}}})
 	assert.Eventually(t, func() bool { return src.cell(onUI, 1) == "second" }, 2*time.Second, 10*time.Millisecond)
 	onUI(src.Stop)
 }
@@ -109,11 +120,11 @@ func TestReload_FetchesOffTheUIGoroutine(t *testing.T) {
 func TestReload_ErrorKeepsRows(t *testing.T) {
 	src, onUI := newReloadFixture(t)
 	onUI(func() { src.StartTable(context.Background(), src) })
-	src.next <- fetchReply{rows: [][]string{{"kept"}}}
+	src.reply(t, fetchReply{rows: [][]string{{"kept"}}})
 	assert.Eventually(t, func() bool { return src.cell(onUI, 1) == "kept" }, 2*time.Second, 10*time.Millisecond)
 
 	onUI(func() { src.Reload(context.Background(), src) })
-	src.next <- fetchReply{err: errors.New("boom")}
+	src.reply(t, fetchReply{err: errors.New("boom")})
 	assert.Eventually(t, func() bool { return !src.inFlight.Load() }, 2*time.Second, 10*time.Millisecond,
 		"the failed fetch must be handled")
 	assert.Equal(t, "kept", src.cell(onUI, 1))
@@ -127,11 +138,7 @@ func TestReload_DropsResultsAfterStop(t *testing.T) {
 	src.stubborn = true // the fetch outlives Stop and still returns rows
 	onUI(func() { src.StartTable(context.Background(), src) })
 	onUI(src.Stop)
-	select {
-	case src.next <- fetchReply{rows: [][]string{{"stale"}}}:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the stale fetch never started")
-	}
+	src.reply(t, fetchReply{rows: [][]string{{"stale"}}})
 	assert.Eventually(t, func() bool { return src.delivered.Load() == 1 }, 2*time.Second, 10*time.Millisecond,
 		"the stale result must reach the UI loop")
 	// the UI loop runs in order, so the stale result has been handled by now
@@ -144,12 +151,12 @@ func TestReload_DropsResultsAfterStop(t *testing.T) {
 func TestStartTable_IgnoresTicksFromAnEarlierRun(t *testing.T) {
 	src, onUI := newReloadFixture(t)
 	onUI(func() { src.StartTable(context.Background(), src) })
-	src.next <- fetchReply{rows: [][]string{{"first"}}}
+	src.reply(t, fetchReply{rows: [][]string{{"first"}}})
 	var oldRun context.Context
 	onUI(func() { oldRun = src.run })
 
 	onUI(func() { src.StartTable(context.Background(), src) })
-	src.next <- fetchReply{rows: [][]string{{"second"}}}
+	src.reply(t, fetchReply{rows: [][]string{{"second"}}})
 	assert.Eventually(t, func() bool { return src.cell(onUI, 1) == "second" }, 2*time.Second, 10*time.Millisecond)
 
 	var before, after uint64
