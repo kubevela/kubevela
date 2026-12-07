@@ -323,10 +323,18 @@ func (options *ResourceTreePrintOptions) PrintResourceTree(writer io.Writer, cur
 
 type tableRoundTripper struct {
 	rt http.RoundTripper
+	// includeObject asks for each row's whole object, which only the raw view
+	// shows; the other views read the columns.
+	includeObject bool
 }
 
 // RoundTrip mutate the request header to let apiserver return table data
 func (rt tableRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if rt.includeObject {
+		q := req.URL.Query()
+		q.Set("includeObject", "Object")
+		req.URL.RawQuery = q.Encode()
+	}
 	req.Header.Set("Accept", strings.Join([]string{
 		fmt.Sprintf("application/json;as=Table;v=%s;g=%s", metav1.SchemeGroupVersion.Version, metav1.GroupName),
 		"application/json",
@@ -345,10 +353,18 @@ func rawDetails(live []byte, annotations map[string]string) []byte {
 
 // RetrieveKubeCtlGetMessageGenerator get details like kubectl get
 func RetrieveKubeCtlGetMessageGenerator(cfg *rest.Config) (ResourceDetailRetriever, error) {
-	cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper {
-		return tableRoundTripper{rt: rt}
-	})
-	cli, err := client.New(cfg, client.Options{Scheme: common.Scheme})
+	tableClient := func(includeObject bool) (client.Client, error) {
+		c := rest.CopyConfig(cfg)
+		c.Wrap(func(rt http.RoundTripper) http.RoundTripper {
+			return tableRoundTripper{rt: rt, includeObject: includeObject}
+		})
+		return client.New(c, client.Options{Scheme: common.Scheme})
+	}
+	cli, err := tableClient(false)
+	if err != nil {
+		return nil, err
+	}
+	rawCli, err := tableClient(true)
 	if err != nil {
 		return nil, err
 	}
@@ -357,7 +373,11 @@ func RetrieveKubeCtlGetMessageGenerator(cfg *rest.Config) (ResourceDetailRetriev
 		un := &unstructured.Unstructured{}
 		un.SetAPIVersion(mr.APIVersion)
 		un.SetKind(mr.Kind)
-		if err = cli.Get(multicluster.ContextWithClusterName(context.Background(), mr.Cluster), mr.NamespacedName(), un); err != nil {
+		get := cli
+		if format == "raw" {
+			get = rawCli
+		}
+		if err = get.Get(multicluster.ContextWithClusterName(context.Background(), mr.Cluster), mr.NamespacedName(), un); err != nil {
 			return err
 		}
 		un.SetAPIVersion(metav1.SchemeGroupVersion.String())

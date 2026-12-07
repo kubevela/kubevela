@@ -386,3 +386,22 @@ func TestRawDetailsReadsTheLastAppliedRecord(t *testing.T) {
 		})
 	}
 }
+
+type requestRecorder struct{ req *http.Request }
+
+func (r *requestRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.req = req
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+}
+
+func TestTableRequestsIncludeTheObjectOnlyForTheRawView(t *testing.T) {
+	for includeObject, want := range map[bool]string{false: "", true: "Object"} {
+		rec := &requestRecorder{}
+		req, err := http.NewRequest(http.MethodGet, "https://example/apis/core.oam.dev/v1alpha1/namespaces/default/policies/p", nil)
+		require.NoError(t, err)
+		_, err = tableRoundTripper{rt: rec, includeObject: includeObject}.RoundTrip(req)
+		require.NoError(t, err)
+		require.Equal(t, want, rec.req.URL.Query().Get("includeObject"), "includeObject %v", includeObject)
+		require.Contains(t, rec.req.Header.Get("Accept"), "as=Table")
+	}
+}
