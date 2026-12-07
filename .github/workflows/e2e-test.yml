@@ -349,7 +349,7 @@ jobs:
             --set image.tag=git-$(git rev-parse --short HEAD) \
             --set image.pullPolicy=IfNotPresent \
             --set featureGates.enableCueValidation=true \
-            --wait kubevela ./charts/vela-core --debug -n vela-system 2>&1)
+            --wait --timeout 2m kubevela ./charts/vela-core --debug -n vela-system 2>&1)
           status=$?
           echo "$output"
           echo "Helm upgrade exit code: ${status}"
@@ -367,6 +367,25 @@ jobs:
           kubectl -n vela-system get pods,jobs -o wide || true
           kubectl -n vela-system describe pods -l app.kubernetes.io/name=vela-core | tail -40 || true
           kubectl -n vela-system logs deploy/kubevela-vela-core --all-containers --tail=80 || true
+
+      # The upgrade can fail in any of its hooks, so the refusal is checked here, against whichever webhook serves now:
+      # the changed definition must be denied, and the shipped one still admitted.
+      - name: Verify the webhook refuses the changed definition
+        run: |
+          render() { sed "s/'{{ include \"systemDefinitionNamespace\" . }}'/vela-system/; /definitionRestrictions/d"; }
+          render < charts/vela-core/definitions/resource.yaml > "$RUNNER_TEMP/changed-resource.yaml"
+          git show HEAD:charts/vela-core/definitions/resource.yaml | render > "$RUNNER_TEMP/shipped-resource.yaml"
+          if out=$(kubectl apply --dry-run=server -f "$RUNNER_TEMP/changed-resource.yaml" 2>&1); then
+            echo "$out"
+            echo "The webhook admitted the changed definition" >&2
+            exit 1
+          fi
+          echo "$out"
+          if ! grep -q 'denied the request' <<<"$out"; then
+            echo "The changed definition was refused, but not by the webhook" >&2
+            exit 1
+          fi
+          kubectl apply --dry-run=server -f "$RUNNER_TEMP/shipped-resource.yaml"
 
       - name: Verify webhook validation remains active
         run: ginkgo -v --focus-file requiredparam_validation_test.go ./test/e2e-definition-test
