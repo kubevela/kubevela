@@ -687,3 +687,84 @@ func TestGenerateOneOf(t *testing.T) {
 	ext := ps.OpenAPI.Properties["promotion"].Value.Extensions[ExtensionUI]
 	assert.Equal(t, UIHints{OneOf: true}, ext)
 }
+
+func TestGenerateShowWhenChecked(t *testing.T) {
+	ps := generate(t, `parameter: {
+	mode: *"a" | "b"
+	tls?: {
+		enabled: *false | bool
+		// +ui:showWhen=enabled
+		cert?: string
+		// +ui:showWhen=../mode == "a"
+		up?: string
+		// +ui:showWhen=../nosuch
+		upTypo?: string
+	}
+	// +ui:showWhen=tls.enabled
+	child?: string
+	// +ui:showWhen=tls.nosuch
+	childTypo?: string
+	// +ui:showWhen=nosuch == 1
+	typo?: string
+	// +ui:showWhen=mode == "a"
+	// +ui:showWhen=nosuch
+	oneTypo?: string
+	// +ui:showWhen=mode > 1
+	outside?: string
+	// +ui:showWhen=mode == "b"
+	needed: string
+	items?: [...{
+		// +ui:showWhen=../mode == "b"
+		x?: string
+	}]
+}`)
+	ext := func(name string) any {
+		t.Helper()
+		return ps.OpenAPI.Properties[name].Value.Extensions[ExtensionUI]
+	}
+	tls := uiParam(t, ps.UI, "tls")
+	assert.Equal(t, []uischema.Condition{{JSONKey: "enabled", Value: true}}, uiParam(t, tls.SubParameters, "cert").Conditions)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "../mode", Value: "a"}}, uiParam(t, tls.SubParameters, "up").Conditions)
+	assert.Empty(t, uiParam(t, tls.SubParameters, "upTypo").Conditions, "../ names a field the enclosing form lacks")
+	assert.Equal(t, []uischema.Condition{{JSONKey: "tls.enabled", Value: true}}, uiParam(t, ps.UI, "child").Conditions)
+	for _, name := range []string{"childTypo", "typo", "outside"} {
+		assert.Empty(t, uiParam(t, ps.UI, name).Conditions, name)
+		assert.Nil(t, ext(name), "%s: x-vela-ui keeps only the conditions the form gets", name)
+	}
+	assert.Equal(t, []uischema.Condition{{JSONKey: "mode", Value: "a"}}, uiParam(t, ps.UI, "oneTypo").Conditions)
+	assert.Equal(t, UIHints{ShowWhen: []string{`mode == "a"`}}, ext("oneTypo"), "the other lines stand")
+
+	needed := uiParam(t, ps.UI, "needed")
+	assert.True(t, needed.Validate.Required)
+	assert.Empty(t, needed.Conditions, "a required field is never hidden")
+	assert.Nil(t, ext("needed"))
+
+	items := uiParam(t, ps.UI, "items")
+	assert.Equal(t, []uischema.Condition{{JSONKey: "../mode", Value: "b"}}, uiParam(t, items.SubParameters, "x").Conditions,
+		"../ in a row reads the form holding the list")
+}
+
+func TestGenerateChoiceHintsChecked(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +ui:optionLabel=agro:Argo CD
+	// +ui:optionLabel=argo:Argo CD
+	installWith: *"vela" | "flux" | "argo"
+	// +ui:requiresAddon=:fluxcd
+	// +ui:requiresAddon=flux:fluxcd
+	other: *"vela" | "flux"
+	// +ui:requiresAddon=true:prometheus
+	// +ui:requiresAddon=yes:prometheus
+	scaling: *false | bool
+	// +ui:optionLabel=x:X
+	// +ui:requiresAddon=x:keda
+	free?: string
+	// +ui:optionLabel=:Default
+	medium: *"" | "Memory"
+}`)
+	assert.Equal(t, map[string]string{"argo": "Argo CD"}, uiParam(t, ps.UI, "installWith").Style.OptionLabels, "a choice the field lacks is dropped")
+	assert.Equal(t, map[string]string{"flux": "fluxcd"}, uiParam(t, ps.UI, "other").Style.OptionsRequireAddon)
+	assert.Equal(t, map[string]string{"true": "prometheus"}, uiParam(t, ps.UI, "scaling").Style.OptionsRequireAddon, "a bool's choices are true and false")
+	assert.Nil(t, uiParam(t, ps.UI, "free").Style, "a field with no choices takes no per-choice hint")
+	assert.Nil(t, ps.OpenAPI.Properties["free"].Value.Extensions[ExtensionUI])
+	assert.Equal(t, map[string]string{"": "Default"}, uiParam(t, ps.UI, "medium").Style.OptionLabels, "the empty choice is a real one")
+}

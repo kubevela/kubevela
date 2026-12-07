@@ -64,9 +64,11 @@ type UIHints struct {
 	RequiresAddon string `json:"requiresAddon,omitempty"`
 	// OptionsRequireAddon names, per choice of the parameter, the addon that
 	// choice only works with: VelaUX offers it disabled until that is enabled.
+	// A choice the parameter does not offer is dropped.
 	OptionsRequireAddon map[string]string `json:"optionsRequireAddon,omitempty"`
 	// OptionLabels names, per choice of the parameter, the label VelaUX shows
-	// for it in place of the value.
+	// for it in place of the value. A choice the parameter does not offer is
+	// dropped.
 	OptionLabels map[string]string `json:"optionLabels,omitempty"`
 	// OneOf draws a choice between structs as a choice of sub-form: one
 	// option per branch, named by the field only that branch has, and behind
@@ -79,7 +81,10 @@ type UIHints struct {
 	// the browser: password, hex32 or bcrypt. Any other value is dropped.
 	Generate string `json:"generate,omitempty"`
 	// ShowWhen are the conditions, one per line and all holding, under which
-	// VelaUX shows the parameter; see parseShowWhen for the grammar.
+	// VelaUX shows the parameter; see parseShowWhen for the grammar. A line
+	// outside the grammar or naming no field in scope is dropped, and a
+	// required parameter keeps none: the form never hides what the template
+	// needs.
 	ShowWhen []string `json:"showWhen,omitempty"`
 	// Expression is `never` for a parameter that must be written as a
 	// literal, even in an Application that reads $( ) expressions.
