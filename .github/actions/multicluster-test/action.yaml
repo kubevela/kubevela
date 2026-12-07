@@ -21,6 +21,7 @@ runs:
     - name: Configure environment setup
       uses: ./.github/actions/env-setup
       with:
+        cache-key: 'e2e'
         install-ginkgo: 'true'
         install-setup-envtest: 'false'
         install-kustomize: 'false'
@@ -46,6 +47,11 @@ runs:
 
         echo "Running e2e multicluster upgrade tests..."
         make e2e-multicluster-test
+
+    - name: Save Go cache
+      uses: ./.github/actions/save-go-cache
+      with:
+        cache-key: 'e2e'
 
     - name: Upload coverage report
       if: ${{ inputs.codecov-enable == 'true' }}

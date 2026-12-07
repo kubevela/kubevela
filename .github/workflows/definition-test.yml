@@ -58,3 +58,8 @@ jobs:
 
       - name: Run definition tests
         run: make test-definitions
+
+      - name: Save Go cache
+        uses: ./.github/actions/save-go-cache
+        with:
+          cache-key: 'build'

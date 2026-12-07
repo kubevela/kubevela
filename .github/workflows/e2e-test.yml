@@ -226,6 +226,8 @@ jobs:
 
       - name: Setup Env
         uses: ./.github/actions/env-setup
+        with:
+          cache-key: 'e2e'
 
       - name: Setup KinD
         run: |
