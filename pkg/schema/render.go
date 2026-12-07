@@ -494,21 +494,39 @@ func (f *Field) uiParameter() *uischema.UIParameter {
 // of a sub-form, each listing its fields. An option is named by the first
 // field only its branch has, and is advanced when that field is. The field
 // itself is then shown, not folded under Advanced, once its option is chosen.
+// Branches with the same fields look the same, so they are one option; with
+// fewer than two options the union stands alone.
 func (f *Field) groupOptions(sub []*uischema.UIParameter) []uischema.GroupOption {
-	keys := make([][]string, len(f.Variants))
+	var branches []*Field
+	var keys [][]string
 	in := map[string]int{}
-	for i, v := range f.Variants {
+	sets := map[string]bool{}
+	for _, v := range f.Variants {
+		var names []string
 		seen := map[string]bool{}
 		for _, c := range v.formFields() {
 			if !seen[c.Name] {
 				seen[c.Name] = true
-				keys[i] = append(keys[i], c.Name)
-				in[c.Name]++
+				names = append(names, c.Name)
 			}
 		}
+		set := append([]string(nil), names...)
+		sort.Strings(set)
+		id := fmt.Sprintf("%q", set)
+		if sets[id] {
+			continue
+		}
+		sets[id] = true
+		branches, keys = append(branches, v), append(keys, names)
+		for _, n := range names {
+			in[n]++
+		}
+	}
+	if len(branches) < 2 {
+		return nil
 	}
 	var out []uischema.GroupOption
-	for i, v := range f.Variants {
+	for i, v := range branches {
 		option := uischema.GroupOption{Label: fmt.Sprintf("Option %d", i+1), Keys: keys[i]}
 		for _, c := range v.formFields() {
 			if in[c.Name] != 1 {
