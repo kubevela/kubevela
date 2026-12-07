@@ -31,6 +31,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/cuecontext"
@@ -158,8 +159,12 @@ func HTTPGetResponse(ctx context.Context, url string, opts *HTTPOption) (*http.R
 		return nil, err
 	}
 	httpClient := &http.Client{
-		Transport:     secureHTTPTransport(http.DefaultTransport.(*http.Transport).Clone()),
-		CheckRedirect: guardedRedirect(policy, nil),
+		Transport: secureHTTPTransport(http.DefaultTransport.(*http.Transport).Clone()),
+		// net/http keeps Authorization on a redirect to the same host or a subdomain whatever the
+		// scheme or port, so https://host -> http://host would put the credential on the wire in
+		// cleartext and host:443 -> host:8080 would hand it to another service. Drop it on any
+		// hop that leaves the original origin.
+		CheckRedirect: guardedRedirect(policy, dropAuthorizationAcrossOrigins),
 	}
 	if opts != nil && opts.UserAgent != "" {
 		req.Header.Set("User-Agent", opts.UserAgent)
@@ -202,7 +207,8 @@ func HTTPGetResponse(ctx context.Context, url string, opts *HTTPOption) (*http.R
 // CheckRedirect replaces rather than adds to.
 const defaultRedirectLimit = 10
 
-// guardedRedirect checks every redirect hop: the redirect limit, then the
+// guardedRedirect checks every redirect hop: the redirect limit, no step down
+// from https to plain http for a request that carries credentials, then the
 // workflow HTTP deny policy on the target host, then next when it is set. A
 // custom CheckRedirect replaces the net/http default, so the limit is enforced
 // here.
@@ -210,6 +216,14 @@ func guardedRedirect(policy httpguard.Policy, next func(*http.Request, []*http.R
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= defaultRedirectLimit {
 			return fmt.Errorf("stopped after %d redirects", defaultRedirectLimit)
+		}
+		// What an authenticated https request fetches is private: a redirect to plain http
+		// would let anyone on the path read or replace it. Anonymous fetches may still step
+		// down, as public repositories do (https://kubevela.github.io/charts redirects to
+		// http://kubevela.io/charts).
+		if len(via) > 0 && via[0].Header.Get("Authorization") != "" &&
+			strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("refusing a redirect from https to %s://%s: it would continue over an unencrypted connection", req.URL.Scheme, req.URL.Host)
 		}
 		if err := policy.BlockedHost(req.URL.Host); err != nil {
 			return err
@@ -219,6 +233,36 @@ func guardedRedirect(policy httpguard.Policy, next func(*http.Request, []*http.R
 		}
 		return nil
 	}
+}
+
+// dropAuthorizationAcrossOrigins removes the Authorization header from a redirect hop whose
+// origin (scheme, host and port) differs from the original request's. net/http copies the
+// header before it calls CheckRedirect, using a looser host-only rule.
+func dropAuthorizationAcrossOrigins(req *http.Request, via []*http.Request) error {
+	if len(via) > 0 && !sameOriginURL(via[0].URL, req.URL) {
+		req.Header.Del("Authorization")
+	}
+	return nil
+}
+
+func sameOriginURL(a, b *neturl.URL) bool {
+	return strings.EqualFold(a.Scheme, b.Scheme) && normalizedHostPort(a) == normalizedHostPort(b)
+}
+
+// normalizedHostPort renders a URL's host as a lowercase host:port, filling in
+// the scheme's default port when the URL leaves it out so that the two
+// spellings of one origin compare equal.
+func normalizedHostPort(u *neturl.URL) string {
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	return strings.ToLower(u.Hostname()) + ":" + port
 }
 
 // HTTPGetWithOption use HTTP option and default client to send get request
