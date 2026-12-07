@@ -776,7 +776,11 @@ func TestGenerateChoiceHintsChecked(t *testing.T) {
 	registry := uiParam(t, ps.UI, "registry").Style
 	assert.Equal(t, map[string]string{"hub": "Docker Hub"}, registry.OptionLabels, "optionsFrom choices are read when the form opens, so none is dropped")
 	assert.Equal(t, map[string]string{"ghcr": "github"}, registry.OptionsRequireAddon)
-	assert.Equal(t, map[string]string{"hub": "Docker Hub"}, ps.OpenAPI.Properties["registry"].Value.Extensions[ExtensionUI].(UIHints).OptionLabels)
+	assert.Equal(t, UIHints{
+		OptionsFrom:         "configs:registry",
+		OptionLabels:        map[string]string{"hub": "Docker Hub"},
+		OptionsRequireAddon: map[string]string{"ghcr": "github"},
+	}, ps.OpenAPI.Properties["registry"].Value.Extensions[ExtensionUI], "x-vela-ui keeps them too")
 }
 
 func TestGenerateOneOfSameKeys(t *testing.T) {
