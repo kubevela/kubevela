@@ -86,11 +86,42 @@ func computeReleaseFingerprint(ch *chart.Chart, values map[string]interface{}) s
 // Application is deleted — which removes the release from `helm list`.
 //
 // Returns the release manifest string, notes, release version, and any error.
+//
+// Operations on one release are serialised by a lock of that release alone, and all releases
+// share a bounded pool of operation slots; see release_lock.go for what a chart that never
+// finishes rendering still holds.
 func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, releaseName, releaseNamespace string, values map[string]interface{}, options *RenderOptionsParams, velaCtx *ContextParams) (string, string, int, error) {
-	fingerprint := computeReleaseFingerprint(ch, values)
+	key := releaseCacheKey(clusterFrom(ctx), releaseNamespace, releaseName)
+	unlock, err := p.releaseLocks.acquire(ctx, key)
+	if err != nil {
+		return "", "", 0, err
+	}
+	freeSlot, err := acquireSlot(ctx, helmOperationSlots, "helm release "+key)
+	if err != nil {
+		unlock()
+		return "", "", 0, err
+	}
+	type out struct {
+		manifest, notes string
+		version         int
+	}
+	// The operation runs on a context nothing cancels. Once Helm has started writing a release,
+	// abandoning it halfway leaves the release failed; and Helm's upgrade watches its context
+	// in a goroutine that, if the context ends just as the upgrade returns, marks the finished
+	// release failed after the fact. A caller that stops waiting therefore lets the operation
+	// finish: its wait is bounded by the capped options.timeout, and its render cannot be
+	// interrupted in any case.
+	opCtx := context.WithoutCancel(ctx)
+	r, err := runBounded(ctx, "helm install or upgrade of release "+key, func() { freeSlot(); unlock() }, func() (out, error) {
+		m, n, v, err := p.installOrUpgradeLocked(opCtx, ch, releaseName, releaseNamespace, values, options, velaCtx)
+		return out{m, n, v}, err
+	})
+	return r.manifest, r.notes, r.version, err
+}
 
-	p.releaseMu.Lock()
-	defer p.releaseMu.Unlock()
+// installOrUpgradeLocked is installOrUpgradeChart's body; the caller holds the release's lock.
+func (p *Provider) installOrUpgradeLocked(ctx context.Context, ch *chart.Chart, releaseName, releaseNamespace string, values map[string]interface{}, options *RenderOptionsParams, velaCtx *ContextParams) (string, string, int, error) {
+	fingerprint := computeReleaseFingerprint(ch, values)
 
 	actionConfig, err := p.actionConfigFactory(ctx, releaseNamespace)
 	if err != nil {

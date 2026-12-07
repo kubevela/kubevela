@@ -144,7 +144,7 @@ type Provider struct {
 	helmClient           *cli.EnvSettings
 	cacheTTL             *CacheTTLConfig
 	cacheRecentEvictions *cache.LRUStore[string, string] // bounded ledger of recently-evicted keys → miss reason
-	releaseMu            sync.Mutex                      // serializes install/upgrade/uninstall calls
+	releaseLocks         releaseLocks                    // one lock per cluster/namespace/release
 	// hubConfig returns the REST config managed clusters are reached through.
 	// Defaults to the Helm environment's own config; tests point it at a stub.
 	hubConfig        func() (*rest.Config, error)

@@ -26,6 +26,7 @@ import (
 	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	"github.com/pkg/errors"
 	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage/driver"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
@@ -114,9 +115,7 @@ func (p *Provider) sweepHubReleases(ctx context.Context, app *v1beta1.Applicatio
 			errs = append(errs, err)
 			continue
 		}
-		p.releaseMu.Lock()
-		_, err = action.NewUninstall(cfg).Run(r.name)
-		p.releaseMu.Unlock()
+		err = p.uninstallLocked(ctx, cfg, r.namespace, r.name)
 		if err != nil && !errors.Is(err, driver.ErrReleaseNotFound) {
 			errs = append(errs, errors.Wrapf(err, "failed to uninstall hub release %s/%s", r.namespace, r.name))
 			continue
@@ -125,4 +124,25 @@ func (p *Provider) sweepHubReleases(ctx context.Context, app *v1beta1.Applicatio
 			appNamespace, appName, r.component, r.namespace, r.name)
 	}
 	return kerrors.NewAggregate(errs)
+}
+
+// uninstallLocked uninstalls a hub release under its release lock and an operation slot, as an
+// install or upgrade runs: the sweep stops waiting when its context ends, and an uninstall that
+// is still running (a stuck hook, say) keeps the release locked and its slot taken until it
+// finishes, a panic included.
+func (p *Provider) uninstallLocked(ctx context.Context, cfg *action.Configuration, namespace, name string) error {
+	key := releaseCacheKey(pkgmulticluster.Local, namespace, name)
+	unlock, err := p.releaseLocks.acquire(ctx, key)
+	if err != nil {
+		return err
+	}
+	freeSlot, err := acquireSlot(ctx, helmOperationSlots, "helm uninstall of release "+key)
+	if err != nil {
+		unlock()
+		return err
+	}
+	_, err = runBounded(ctx, "helm uninstall of release "+key, func() { freeSlot(); unlock() }, func() (*release.UninstallReleaseResponse, error) {
+		return action.NewUninstall(cfg).Run(name)
+	})
+	return err
 }
