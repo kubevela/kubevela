@@ -55,6 +55,8 @@ func TestHelpView(t *testing.T) {
 	})
 
 	t.Run("start", func(t *testing.T) {
+		// the help view is a singleton that other tests may have started
+		helpView.Clear()
 		assert.Equal(t, helpView.GetText(false), "")
 		helpView.Start()
 		assert.Equal(t, helpView.GetTitle(), "[ Help ]")

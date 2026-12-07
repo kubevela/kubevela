@@ -18,30 +18,15 @@ package component
 
 import (
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
-	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/oam-dev/kubevela/pkg/utils/common"
+	"github.com/oam-dev/kubevela/references/cli/top/model"
 )
 
 func TestInfo(t *testing.T) {
-	testEnv := &envtest.Environment{
-		ControlPlaneStartTimeout: time.Minute * 3,
-		ControlPlaneStopTimeout:  time.Minute,
-		UseExistingCluster:       ptr.To(false),
-	}
-	cfg, err := testEnv.Start()
-	assert.NoError(t, err)
-
-	k8sClient, err := client.New(cfg, client.Options{Scheme: common.Scheme})
-	assert.NoError(t, err)
-
 	info := NewInfo(&themeConfig)
-	info.Init(k8sClient, cfg)
+	info.Init()
 
 	assert.Equal(t, info.GetColumnCount(), 7)
 	assert.Equal(t, info.GetRowCount(), 6)
@@ -50,8 +35,22 @@ func TestInfo(t *testing.T) {
 	assert.Equal(t, info.GetCell(1, 0).Text, "K8S Version:")
 	assert.Equal(t, info.GetCell(2, 0).Text, "VelaCLI Version:")
 	assert.Equal(t, info.GetCell(3, 0).Text, "VelaCore Version:")
-
 	assert.Equal(t, info.GetCell(0, 0).Color, themeConfig.Info.Title.Color())
 
-	assert.NoError(t, testEnv.Stop())
+	// nothing is fetched by Init; values show as loading until collected
+	assert.Equal(t, "...", info.GetCell(0, 1).Text)
+
+	info.UpdateInfo(model.SystemInfo{
+		Context: "kind", K8SVersion: "1.31", VelaCLIVersion: "v1", VelaCoreVersion: "v2", ClusterNum: "3", RunningApps: "2/4",
+		VelaCore: model.ResourceRatios{CPURequest: "1%", CPULimit: "2%", MemRequest: "3%", MemLimit: "4%"},
+		Gateway:  model.ResourceRatios{CPURequest: "5%", CPULimit: "6%", MemRequest: "7%", MemLimit: "8%"},
+	})
+	for row, want := range []string{"kind", "1.31", "v1", "v2", "3", "2/4"} {
+		assert.Equal(t, want, info.GetCell(row, 1).Text)
+	}
+	// rows 2-5 are CPU Requests, CPU Limits, MEM Requests, MEM Limits
+	for i, want := range [][2]string{{"1%", "5%"}, {"2%", "6%"}, {"3%", "7%"}, {"4%", "8%"}} {
+		assert.Equal(t, want[0], info.GetCell(i+2, 4).Text)
+		assert.Equal(t, want[1], info.GetCell(i+2, 5).Text)
+	}
 }

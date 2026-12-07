@@ -31,7 +31,7 @@ import (
 func ListClusterNamespaces(ctx context.Context, c client.Client) (NamespaceList, error) {
 	name := ctx.Value(&CtxKeyAppName).(string)
 	ns := ctx.Value(&CtxKeyNamespace).(string)
-	app, err := LoadApplication(c, name, ns)
+	app, err := LoadApplication(ctx, c, name, ns)
 	if err != nil {
 		return NamespaceList{}, err
 	}
