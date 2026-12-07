@@ -121,7 +121,6 @@ func (p *Provider) sweepHubReleases(ctx context.Context, app *v1beta1.Applicatio
 			errs = append(errs, errors.Wrapf(err, "failed to uninstall hub release %s/%s", r.namespace, r.name))
 			continue
 		}
-		p.InvalidateRelease(pkgmulticluster.Local, r.name, r.namespace)
 		klog.Infof("Helm provider [app=%s/%s component=%s]: Uninstalled hub release %s/%s, which the component no longer places on the hub",
 			appNamespace, appName, r.component, r.namespace, r.name)
 	}

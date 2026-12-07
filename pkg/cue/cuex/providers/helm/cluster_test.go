@@ -210,7 +210,6 @@ var _ = Describe("Helm clients per cluster", func() {
 		Expect(configClusters).ShouldNot(BeEmpty())
 		Expect(configClusters).Should(HaveEach("managed"))
 		Expect(clientClusters).Should(HaveEach("managed"))
-		Expect(p.releaseVersions).Should(HaveKey(releaseCacheKey("managed", "ns", "r")))
 	})
 })
 

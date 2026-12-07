@@ -145,9 +145,6 @@ type Provider struct {
 	cacheTTL             *CacheTTLConfig
 	cacheRecentEvictions *cache.LRUStore[string, string] // bounded ledger of recently-evicted keys → miss reason
 	releaseMu            sync.Mutex                      // serializes install/upgrade/uninstall calls
-	releaseFingerprints  map[string]string               // cluster/namespace/releaseName → fingerprint (chartVersion|valuesHash)
-	releaseManifests     map[string]string               // cluster/namespace/releaseName → last successful manifest
-	releaseVersions      map[string]int                  // cluster/namespace/releaseName → current release version number
 	// hubConfig returns the REST config managed clusters are reached through.
 	// Defaults to the Helm environment's own config; tests point it at a stub.
 	hubConfig        func() (*rest.Config, error)
@@ -296,9 +293,6 @@ func NewProvider() *Provider {
 			helmClient:           cli.New(),
 			cacheTTL:             DefaultCacheTTLConfig(),
 			cacheRecentEvictions: cacheRecentEvictions,
-			releaseFingerprints:  make(map[string]string),
-			releaseManifests:     make(map[string]string),
-			releaseVersions:      make(map[string]int),
 			clusterClients:       newBoundedStore[*clusterClients](ctx, clusterClientsCacheSize, time.Minute),
 		}
 		globalProvider.hubConfig = globalProvider.helmClient.RESTClientGetter().ToRESTConfig
@@ -334,9 +328,6 @@ func NewProviderWithConfig(ttlConfig *CacheTTLConfig) *Provider {
 		helmClient:           cli.New(),
 		cacheTTL:             ttlConfig,
 		cacheRecentEvictions: cacheRecentEvictions,
-		releaseFingerprints:  make(map[string]string),
-		releaseManifests:     make(map[string]string),
-		releaseVersions:      make(map[string]int),
 		clusterClients:       newBoundedStore[*clusterClients](ctx, clusterClientsCacheSize, time.Minute),
 	}
 	p.hubConfig = p.helmClient.RESTClientGetter().ToRESTConfig

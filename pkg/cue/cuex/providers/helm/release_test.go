@@ -23,7 +23,6 @@ import (
 	"io"
 	"time"
 
-	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -189,10 +188,6 @@ var _ = Describe("release", func() {
 			Expect(err).ShouldNot(HaveOccurred())
 			Expect(version).To(Equal(1))
 			Expect(manifest).To(ContainSubstring("kind: ConfigMap"))
-
-			// The cache MUST be populated after a successful install.
-			cacheKey := releaseCacheKey(pkgmulticluster.Local, relNS, relName)
-			Expect(p.releaseVersions[cacheKey]).To(Equal(1))
 		})
 
 		It("short-circuits when an existing release has a matching fingerprint", func() {
@@ -376,8 +371,9 @@ var _ = Describe("release", func() {
 			// test/e2e-test/helmchart_test.go: when helm's storage driver
 			// returns a non-NotFound error (the release Secret's
 			// .data.release has been mutated to garbage and helm cannot
-			// decode it), the dispatcher MUST clear the in-memory cache and
-			// fall through to freshInstall rather than surfacing the error.
+			// decode it), the dispatcher MUST fall through to freshInstall
+			// rather than surfacing the error, and the stored release is
+			// replaced by the fresh install.
 			//
 			// The corruptingDriver layered on the in-memory storage returns
 			// a synthetic decode error for every Get/Query targeting this
@@ -387,22 +383,14 @@ var _ = Describe("release", func() {
 			// secrets to be backed by the same Kubernetes API, which the
 			// fake setup here intentionally does not bridge — that path is
 			// the e2e test's job. The two gates together cover the contract.
+			mem := driver.NewMemory()
 			cfg := &action.Configuration{
-				Releases:     storage.Init(&corruptingDriver{Driver: driver.NewMemory(), corruptName: relName}),
+				Releases:     storage.Init(&corruptingDriver{Driver: mem, corruptName: relName}),
 				KubeClient:   &kubefake.PrintingKubeClient{Out: io.Discard},
 				Capabilities: chartutil.DefaultCapabilities,
 				Log:          func(format string, v ...interface{}) {},
 			}
 			p := installProviderWithFake(cfg)
-
-			// Pre-seed the in-memory cache with a fingerprint long enough
-			// that the dispatcher's truncation-safe log path runs cleanly.
-			cacheKey := releaseCacheKey(pkgmulticluster.Local, relNS, relName)
-			p.releaseMu.Lock()
-			p.releaseFingerprints[cacheKey] = "stale|0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-			p.releaseManifests[cacheKey] = "stale-manifest"
-			p.releaseVersions[cacheKey] = 999
-			p.releaseMu.Unlock()
 
 			_, _, _, err := p.installOrUpgradeChart(
 				context.Background(), minimalChart("c", "1.0.0"), relName, relNS,
@@ -410,14 +398,9 @@ var _ = Describe("release", func() {
 
 			Expect(err).ShouldNot(HaveOccurred(), "dispatcher MUST swallow the corruption error and recover")
 
-			// The fall-through must have cleared the stale fingerprint. The
-			// fresh install then repopulates with the new fingerprint, so
-			// the assertion is on the value, not on presence.
-			p.releaseMu.Lock()
-			fp := p.releaseFingerprints[cacheKey]
-			p.releaseMu.Unlock()
-			Expect(fp).NotTo(HavePrefix("stale|"), "stale fingerprint must be replaced by the fresh install's fingerprint")
-			Expect(fp).NotTo(BeEmpty(), "fresh install must repopulate the cache")
+			rel, err := storage.Init(mem).Last(relName)
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(rel.Info.Status).To(Equal(release.StatusDeployed), "the fresh install must have replaced the corrupted release")
 		})
 
 		It("honors publishVersion pin when chart version and pin label match", func() {
