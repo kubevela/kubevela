@@ -100,10 +100,10 @@ func loadData(ctx context.Context, u string, cred *RepoCredential) ([]byte, erro
 	ctx, cancel := context.WithTimeout(ctx, repoIndexTimeout)
 	defer cancel()
 
-	skipTLS := true
-	if cred.InsecureSkipTLSVerify != nil && !*cred.InsecureSkipTLSVerify {
-		skipTLS = false
-	}
+	// Verify the server's certificate unless the caller opted out explicitly. The credentials
+	// below go to whichever server completes the handshake, so an unverified one could be anyone
+	// on the path.
+	skipTLS := cred.InsecureSkipTLSVerify != nil && *cred.InsecureSkipTLSVerify
 	opts := &common.HTTPOption{
 		Username:        cred.Username,
 		Password:        cred.Password,
