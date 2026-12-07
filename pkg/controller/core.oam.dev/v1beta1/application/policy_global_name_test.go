@@ -130,6 +130,14 @@ func TestListedPolicyNamedLikeAGlobal(t *testing.T) {
 		}
 	})
 
+	t.Run("refused when the listed revision of that name is not found", func(t *testing.T) {
+		cli, app := sameNameSetup(t, []string{"tags@v9"}, global)
+		err := validateNotGlobalPolicy(tenantCtx(), cli, "tags@v9", applicableGlobalPolicyNames(app))
+		if err == nil || !strings.Contains(err.Error(), sameNameMessage) {
+			t.Fatalf("expected the listed policy refused, got %v", err)
+		}
+	})
+
 	t.Run("a default-scope policy of that name is refused", func(t *testing.T) {
 		cli, app := sameNameSetup(t, []string{"tags"}, global, tenantPolicy("tags", v1beta1.DefaultScope, `enforced: "tenant"`))
 		_, err := applyTransforms(cli, app)

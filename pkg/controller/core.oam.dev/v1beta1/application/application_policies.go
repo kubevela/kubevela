@@ -888,6 +888,9 @@ func validateNotGlobalPolicy(ctx monitorContext.Context, cli client.Client, poli
 	templ, err := appfile.LoadTemplate(ctx.GetContext(), cli, policyName, types.TypePolicy, nil)
 	if err != nil {
 		if kerrors.IsNotFound(err) {
+			if globals[strings.SplitN(policyName, "@", 2)[0]] {
+				return errors.Errorf("policy '%s' has the same name as a global policy that applies to this Application, so it cannot be explicitly referenced in Application spec", policyName)
+			}
 			return nil
 		}
 		return errors.Wrapf(err, "failed to load PolicyDefinition '%s' for global-policy validation", policyName)
