@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 
 	authv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -104,11 +105,25 @@ func SetUserInfoInAnnotation(obj *metav1.ObjectMeta, userInfo authv1.UserInfo) {
 	metav1.SetMetaDataAnnotation(obj, oam.AnnotationApplicationGroup, strings.Join(groups, groupSeparator))
 }
 
+// groupMatcher is the group pattern as last compiled, kept so that reading an Application's
+// identity, which every reconcile does, compiles nothing while the pattern stays the same.
+var groupMatcher struct {
+	sync.Mutex
+	pattern string
+	matches func(group string) bool
+}
+
 // groupAdmitter reports, for the group pattern in force, whether a group is one an Application
 // may run with. The webhook stamps only such groups and the controller acts only as such, so a
 // group the pattern excludes is acted as from neither a request nor a stored annotation.
 func groupAdmitter() func(group string) bool {
-	return regexp.MustCompile(strings.ReplaceAll(AuthenticationGroupPattern, "*", ".*")).MatchString
+	groupMatcher.Lock()
+	defer groupMatcher.Unlock()
+	if groupMatcher.matches == nil || groupMatcher.pattern != AuthenticationGroupPattern {
+		groupMatcher.pattern = AuthenticationGroupPattern
+		groupMatcher.matches = regexp.MustCompile(strings.ReplaceAll(AuthenticationGroupPattern, "*", ".*")).MatchString
+	}
+	return groupMatcher.matches
 }
 
 // CheckGroupPattern reports a group pattern that cannot be matched against. The pattern is

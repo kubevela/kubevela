@@ -65,15 +65,25 @@ var _ = Describe("The groups read from an Application's identity", func() {
 			Expect(got.GetGroups()).To(Equal([]string{"kubevela:team-a", "system:masters"}))
 		})
 
-		It("are exactly the ones the webhook stamps for the same pattern", func() {
+		It("are, for another pattern, the ones that pattern admits, the same the webhook stamps", func() {
 			AuthenticationGroupPattern = "team-*"
-			groups := []string{"team-a", "my-team-b", "kubevela:team-c", "devs", "system:masters"}
-			meta := &metav1.ObjectMeta{}
-			SetUserInfoInAnnotation(meta, authv1.UserInfo{Username: "alice", Groups: groups})
-			stamped := GetUserInfoInAnnotation(meta).GetGroups()
+			// The pattern is matched anywhere in a group, as the webhook has always matched it.
+			admitted := []string{"team-a", "my-team-b", "kubevela:team-c"}
 
-			Expect(GetUserInfoInAnnotation(stored("alice", "team-a,my-team-b,kubevela:team-c,devs,system:masters")).GetGroups()).
-				To(Equal(stamped), "reading drops nothing the webhook keeps and keeps nothing it drops")
+			read := GetUserInfoInAnnotation(stored("alice", "team-a,my-team-b,kubevela:team-c,devs,system:masters")).GetGroups()
+			Expect(read).To(Equal(admitted))
+
+			meta := &metav1.ObjectMeta{}
+			SetUserInfoInAnnotation(meta, authv1.UserInfo{Username: "alice",
+				Groups: []string{"team-a", "my-team-b", "kubevela:team-c", "devs", "system:masters"}})
+			Expect(meta.Annotations[oam.AnnotationApplicationGroup]).To(Equal("team-a,my-team-b,kubevela:team-c"),
+				"reading drops nothing the webhook keeps and keeps nothing it drops")
+		})
+
+		It("follow the pattern when it changes", func() {
+			Expect(GetUserInfoInAnnotation(stored("alice", "kubevela:team-a,devs")).GetGroups()).To(Equal([]string{"kubevela:team-a"}))
+			AuthenticationGroupPattern = "devs"
+			Expect(GetUserInfoInAnnotation(stored("alice", "kubevela:team-a,devs")).GetGroups()).To(Equal([]string{"devs"}))
 		})
 	})
 

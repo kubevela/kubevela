@@ -22,6 +22,8 @@ import (
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/engine"
+
+	"github.com/oam-dev/kubevela/pkg/auth"
 )
 
 // renderChart renders the vela-core chart with values.
@@ -37,8 +39,8 @@ func renderChart(values map[string]interface{}) error {
 
 var _ = Describe("Authentication needs the webhook that stamps identities", func() {
 	DescribeTable("at controller start",
-		func(useWebhook, workerShard, starts bool) {
-			err := requireIdentityWebhook(useWebhook, workerShard)
+		func(authenticate, useWebhook, workerShard, starts bool) {
+			err := checkAuthentication(authenticate, useWebhook, workerShard)
 			if starts {
 				Expect(err).NotTo(HaveOccurred())
 				return
@@ -46,11 +48,29 @@ var _ = Describe("Authentication needs the webhook that stamps identities", func
 			Expect(err).To(MatchError(ContainSubstring("--use-webhook")))
 			Expect(err).To(MatchError(ContainSubstring("AuthenticateApplication")))
 		},
-		Entry("webhook on", true, false, true),
-		Entry("webhook off", false, false, false),
-		Entry("webhook off, in a worker shard, which serves no webhook", false, true, true),
-		Entry("webhook on, in a worker shard", true, true, true),
+		Entry("authentication off, webhook off", false, false, false, true),
+		Entry("authentication off, webhook on", false, true, false, true),
+		Entry("authentication on, webhook on", true, true, false, true),
+		Entry("authentication on, webhook off", true, false, false, false),
+		Entry("authentication on, webhook off, in a worker shard, which serves no webhook", true, false, true, true),
+		Entry("authentication on, webhook on, in a worker shard", true, true, true, true),
 	)
+
+	Describe("at controller start, with a group pattern groups cannot be matched against", func() {
+		BeforeEach(func() {
+			pattern := auth.AuthenticationGroupPattern
+			auth.AuthenticationGroupPattern = "kubevela:("
+			DeferCleanup(func() { auth.AuthenticationGroupPattern = pattern })
+		})
+
+		It("refuses authentication", func() {
+			Expect(checkAuthentication(true, true, false)).To(MatchError(ContainSubstring("--authentication-group-pattern")))
+		})
+
+		It("starts without authentication, which does not read the pattern", func() {
+			Expect(checkAuthentication(false, true, false)).To(Succeed())
+		})
+	})
 
 	Describe("in the chart", func() {
 		It("refuses authentication without admission webhooks", func() {
