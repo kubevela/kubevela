@@ -30,6 +30,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/cue/nesting"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 )
@@ -235,6 +236,9 @@ func templateUsesContextComponents(tmpl string) bool {
 	if tmpl == "" {
 		return false
 	}
+	if err := nesting.Check(tmpl, nesting.MaxDepth); err != nil {
+		return true
+	}
 	file, err := parser.ParseFile("-", tmpl)
 	if err != nil {
 		return true
@@ -254,6 +258,20 @@ func templateUsesContextComponents(tmpl string) bool {
 				shadowed[fc.Value] = true
 			}
 		}
+		if len(stack) == 1 {
+			switch node := n.(type) {
+			case *ast.Field:
+				if label, ok := labelName(node.Label); ok && label == "context" && contextDeclMayConstrainComponents(node.Value) {
+					used = true
+					return false
+				}
+			case *ast.EmbedDecl:
+				if _, ok := node.Expr.(*ast.StructLit); !ok {
+					used = true
+					return false
+				}
+			}
+		}
 		if id, ok := n.(*ast.Ident); ok && id.Name == "context" && len(stack) > 0 && isContextReference(id, stack[len(stack)-1], shadowed) {
 			if field, ok := contextMember(stack[len(stack)-1], id); !ok || field == ContextComponents {
 				used = true
@@ -268,7 +286,7 @@ func templateUsesContextComponents(tmpl string) bool {
 
 func isContextReference(id *ast.Ident, parent ast.Node, shadowed map[ast.Node]bool) bool {
 	switch id.Node.(type) {
-	case *ast.LetClause, *ast.Alias:
+	case *ast.LetClause, *ast.Alias, *ast.ImportSpec:
 		return false
 	}
 	if shadowed[id.Node] {
@@ -287,6 +305,8 @@ func isContextReference(id *ast.Ident, parent ast.Node, shadowed map[ast.Node]bo
 		return p.Key != id && p.Value != id
 	case *ast.ImportSpec:
 		return p.Name != id
+	case *ast.Package:
+		return p.Name != id
 	}
 	return true
 }
@@ -297,26 +317,57 @@ func contextMember(outer ast.Node, x ast.Expr) (string, bool) {
 		if e.X != x {
 			return "", false
 		}
-		switch sel := e.Sel.(type) {
-		case *ast.Ident:
-			return sel.Name, true
-		case *ast.BasicLit:
-			if s, err := literal.Unquote(sel.Value); err == nil {
-				return s, true
-			}
-			return "", false
-		}
+		return labelName(e.Sel)
 	case *ast.IndexExpr:
 		if e.X != x {
 			return "", false
 		}
-		if lit, ok := e.Index.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-			if s, err := literal.Unquote(lit.Value); err == nil {
-				return s, true
-			}
+		if lit, ok := e.Index.(*ast.BasicLit); ok {
+			return stringLitValue(lit)
 		}
 	}
 	return "", false
+}
+
+func contextDeclMayConstrainComponents(expr ast.Expr) bool {
+	if id, ok := expr.(*ast.Ident); ok && id.Name == "_" {
+		return false
+	}
+	s, ok := expr.(*ast.StructLit)
+	if !ok {
+		return true
+	}
+	for _, elt := range s.Elts {
+		switch e := elt.(type) {
+		case *ast.Ellipsis:
+			continue
+		case *ast.Field:
+			if label, ok := labelName(e.Label); !ok || label == ContextComponents {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+func labelName(n ast.Node) (string, bool) {
+	switch v := n.(type) {
+	case *ast.Ident:
+		return v.Name, true
+	case *ast.BasicLit:
+		return stringLitValue(v)
+	}
+	return "", false
+}
+
+func stringLitValue(lit *ast.BasicLit) (string, bool) {
+	if lit.Kind != token.STRING {
+		return "", false
+	}
+	s, err := literal.Unquote(lit.Value)
+	return s, err == nil
 }
 
 func parseClusterVersion(cv types.ClusterVersion) map[string]interface{} {

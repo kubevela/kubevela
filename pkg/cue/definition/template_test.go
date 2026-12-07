@@ -1936,6 +1936,9 @@ func TestContextComponentsPreservedAcrossSharedProcessContext(t *testing.T) {
 			metadata: name: context.name
 		}
 	`, nil))
+	compiled, ok := ctx.GetData(GetWorkloadTemplateKey("web")).(cue.Value)
+	require.True(t, ok)
+	require.False(t, compiled.LookupPath(cue.MakePath(cue.Str("context"), cue.Str(process.ContextComponents))).Exists())
 
 	td := NewTraitAbstractEngine("annotator")
 	require.NoError(t, td.Complete(ctx, `

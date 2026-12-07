@@ -17,6 +17,7 @@ limitations under the License.
 package process
 
 import (
+	"strings"
 	"testing"
 
 	"cuelang.org/go/cue"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/cue/nesting"
 )
 
 func TestContext(t *testing.T) {
@@ -278,25 +280,38 @@ func TestUsesContextComponents(t *testing.T) {
 		templates []string
 		want      bool
 	}{
-		"empty":                    {templates: []string{""}, want: false},
-		"other context fields":     {templates: []string{`output: {name: context.name, app: context.appName, image: context.output.spec.image}`}, want: false},
-		"index other context key":  {templates: []string{`output: name: context["appName"]`}, want: false},
-		"context field decl only":  {templates: []string{"context: _\noutput: kind: \"ConfigMap\""}, want: false},
-		"shadowed selector":        {templates: []string{`output: x: foo.context.components`}, want: false},
-		"comment and string":       {templates: []string{"// context.components\noutput: note: \"context.components\""}, want: false},
-		"let shadows context":      {templates: []string{"let context = {components: 1}\noutput: x: context.components"}, want: false},
-		"for shadows context":      {templates: []string{"output: [for context in [{components: 1}] {context.components}]"}, want: false},
-		"top-level context decl":   {templates: []string{"context: _\noutput: items: context.components"}, want: true},
-		"direct selector":          {templates: []string{`output: items: context.components`}, want: true},
-		"string selector":          {templates: []string{`output: items: context."components"`}, want: true},
-		"string index":             {templates: []string{`output: items: context["components"]`}, want: true},
-		"interpolation":            {templates: []string{`output: msg: "\(len(context.components))"`}, want: true},
-		"dynamic index":            {templates: []string{"parameter: k: string\noutput: v: context[parameter.k]"}, want: true},
-		"alias clause":             {templates: []string{"c=context\noutput: items: c.components"}, want: true},
-		"wholesale alias":          {templates: []string{"_c: context\noutput: items: _c.components"}, want: true},
-		"wholesale arg":            {templates: []string{`output: raw: context`}, want: true},
-		"ancestor uses components": {templates: []string{`output: name: context.name`, `extra: context.components`}, want: true},
-		"parse error conservative": {templates: []string{`output: {{{`}, want: true},
+		"empty":                          {templates: []string{""}, want: false},
+		"other context fields":           {templates: []string{`output: {name: context.name, app: context.appName, image: context.output.spec.image}`}, want: false},
+		"index other context key":        {templates: []string{`output: name: context["appName"]`}, want: false},
+		"context field decl only":        {templates: []string{"context: _\noutput: kind: \"ConfigMap\""}, want: false},
+		"shadowed selector":              {templates: []string{`output: x: foo.context.components`}, want: false},
+		"comment and string":             {templates: []string{"// context.components\noutput: note: \"context.components\""}, want: false},
+		"let shadows context":            {templates: []string{"let context = {components: 1}\noutput: x: context.components"}, want: false},
+		"for shadows context":            {templates: []string{"output: [for context in [{components: 1}] {context.components}]"}, want: false},
+		"for key shadows context":        {templates: []string{"output: [for context, v in [{a: 1}] {context.components}]"}, want: false},
+		"for source still reads":         {templates: []string{"output: [for context in context.components {context}]"}, want: true},
+		"package context":                {templates: []string{"package context\noutput: kind: \"ConfigMap\""}, want: false},
+		"import context alias":           {templates: []string{"import context \"strings\"\noutput: x: context.components"}, want: false},
+		"context components constraint":  {templates: []string{"context: components: [_, ...]\noutput: kind: \"ConfigMap\""}, want: true},
+		"context definition constraint":  {templates: []string{"#Context: components: [_, ...]\ncontext: #Context\noutput: kind: \"ConfigMap\""}, want: true},
+		"context embed constraint":       {templates: []string{"#Context: components: [_, ...]\ncontext: {#Context}\noutput: kind: \"ConfigMap\""}, want: true},
+		"top-level embed conservative":   {templates: []string{"#Base: context: components: [_, ...]\n#Base\noutput: kind: \"ConfigMap\""}, want: true},
+		"context other field constraint": {templates: []string{"context: {name: string, ...}\noutput: kind: \"ConfigMap\""}, want: false},
+		"top-level context decl":         {templates: []string{"context: _\noutput: items: context.components"}, want: true},
+		"direct selector":                {templates: []string{`output: items: context.components`}, want: true},
+		"string selector":                {templates: []string{`output: items: context."components"`}, want: true},
+		"string index":                   {templates: []string{`output: items: context["components"]`}, want: true},
+		"interpolation":                  {templates: []string{`output: msg: "\(len(context.components))"`}, want: true},
+		"dynamic index":                  {templates: []string{"parameter: k: string\noutput: v: context[parameter.k]"}, want: true},
+		"alias clause":                   {templates: []string{"c=context\noutput: items: c.components"}, want: true},
+		"wholesale alias":                {templates: []string{"_c: context\noutput: items: _c.components"}, want: true},
+		"wholesale arg":                  {templates: []string{`output: raw: context`}, want: true},
+		"ancestor uses components":       {templates: []string{`output: name: context.name`, `extra: context.components`}, want: true},
+		"parse error conservative":       {templates: []string{`output: {{{`}, want: true},
+		"excessive nesting conservative": {
+			templates: []string{strings.Repeat("{", nesting.MaxDepth+1) + strings.Repeat("}", nesting.MaxDepth+1)},
+			want:      true,
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
