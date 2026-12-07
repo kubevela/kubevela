@@ -17,22 +17,23 @@ limitations under the License.
 // Package webhookguard keeps the webhook that stamps the identity of Applications registered
 // for them. With AuthenticateApplication on the controller acts as the identity an Application's
 // annotations name, and those are the requester's only for the writes the mutating webhook
-// sees. A registration that is edited so that the webhook misses Applications is put back, and
+// sees. A registration that is edited so that the webhook misses Applications is repaired, and
 // while it cannot be, the stored identities are not taken as stamped.
 package webhookguard
 
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -40,35 +41,54 @@ const (
 	// ApplicationWebhookName is the entry of the MutatingWebhookConfiguration that sends
 	// Applications to the handler which stamps their identity.
 	ApplicationWebhookName = "mutating.core.oam.dev.v1beta1.applications"
+	// ApplicationWebhookPath is where the webhook server serves that handler.
+	ApplicationWebhookPath = "/mutating-core-oam-dev-v1beta1-applications"
 
 	// resyncPeriod is how often the registration is read when no change is reported.
 	resyncPeriod = 30 * time.Second
 	// rewatchDelay is how long to wait before watching again after a watch ended.
 	rewatchDelay = 2 * time.Second
+	// checkTimeout bounds one read of the registration and the write that puts it back.
+	checkTimeout = 15 * time.Second
 	// restoreAttempts is how often putting the registration back is tried when someone else
 	// writes it at the same moment.
 	restoreAttempts = 3
+	// restoreLimit is how often the registration is put back within restoreWindow. Something
+	// that undoes it more often than that is left to win until the window has passed, and the
+	// identities are not taken as stamped meanwhile.
+	restoreLimit  = 5
+	restoreWindow = time.Minute
 )
 
 // Guard watches one MutatingWebhookConfiguration for its Application entry.
 type Guard struct {
 	client client.WithWatch
 	name   string
+	// namespace is where the webhook Service is: the namespace vela-core runs in.
+	namespace string
+	// requireFail is whether the entry must reject an Application the webhook cannot be
+	// asked about. It is false only when the operator chose to let such an Application in.
+	requireFail bool
+	now         func() time.Time
 
 	enforcing atomic.Bool
 
 	mu sync.Mutex
 	// known is the Application entry as last seen sending every Application to the webhook.
+	// It is what a removed entry is put back from.
 	known *admissionregistrationv1.MutatingWebhook
+	// restored are the times the registration was put back within restoreWindow.
+	restored []time.Time
 	// reported is whether the state has been logged once.
 	reported bool
 }
 
 // New returns a Guard of the MutatingWebhookConfiguration called name, read and written through
-// c, which must not depend on a cache that is not started. Until Check has seen the webhook
-// registered for Applications, Enforcing is false.
-func New(c client.WithWatch, name string) *Guard {
-	return &Guard{client: c, name: name}
+// c, which must not depend on a cache that is not started. The webhook Service is expected in
+// namespace. With requireFail the entry must have failurePolicy Fail. Until Check has seen the
+// webhook registered for Applications, Enforcing is false.
+func New(c client.WithWatch, name, namespace string, requireFail bool) *Guard {
+	return &Guard{client: c, name: name, namespace: namespace, requireFail: requireFail, now: time.Now}
 }
 
 // Enforcing reports whether the webhook is registered for every Application, as far as the
@@ -124,10 +144,13 @@ func (g *Guard) watch(ctx context.Context) {
 }
 
 // Check reads the registration once. If the webhook is registered for every Application, that
-// is remembered. If a change made it miss Applications, the entry is put back as it was last
-// seen, and Enforcing is false for as long as that fails. A registration that cannot be read
-// leaves Enforcing as it was.
+// is remembered. If not, the entry is repaired: what makes the webhook miss Applications is
+// taken out, and a removed entry is put back as it was last seen. Enforcing is false for as
+// long as that fails. A registration that cannot be read leaves Enforcing as it was, unless
+// vela-core is not allowed to read it.
 func (g *Guard) Check(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for attempt := 0; attempt < restoreAttempts; attempt++ {
@@ -137,6 +160,9 @@ func (g *Guard) Check(ctx context.Context) {
 		case apierrors.IsNotFound(err):
 			g.set(false, "the MutatingWebhookConfiguration does not exist, and vela-core may not create one")
 			return
+		case apierrors.IsForbidden(err):
+			g.set(false, "vela-core is not allowed to read the MutatingWebhookConfiguration")
+			return
 		case err != nil:
 			klog.ErrorS(err, "Failed to read the webhook registration", "configuration", g.name)
 			return
@@ -144,76 +170,119 @@ func (g *Guard) Check(ctx context.Context) {
 		at := slices.IndexFunc(configuration.Webhooks, func(hook admissionregistrationv1.MutatingWebhook) bool {
 			return hook.Name == ApplicationWebhookName
 		})
-		if at >= 0 && !g.misses(&configuration.Webhooks[at]) {
+		if at >= 0 && len(g.misses(&configuration.Webhooks[at])) == 0 {
 			g.known = configuration.Webhooks[at].DeepCopy()
 			g.set(true, "")
 			return
 		}
-		if g.known == nil {
+		var why []string
+		switch {
+		case at >= 0:
+			why = g.misses(&configuration.Webhooks[at])
+			if !g.repair(&configuration.Webhooks[at]) {
+				g.set(false, "the webhook misses Applications ("+strings.Join(why, ", ")+"), and vela-core has not seen where it is served")
+				return
+			}
+		case g.known != nil:
+			why = []string{"the entry is removed"}
+			configuration.Webhooks = append(configuration.Webhooks, *g.known.DeepCopy())
+		default:
 			g.set(false, "the webhook has not been seen registered for Applications")
 			return
 		}
-		if at < 0 {
-			configuration.Webhooks = append(configuration.Webhooks, *g.known.DeepCopy())
-		} else {
-			g.restore(&configuration.Webhooks[at])
+		if !g.mayRestore() {
+			g.set(false, "the webhook misses Applications ("+strings.Join(why, ", ")+"), and something keeps undoing the repair")
+			return
 		}
 		err = g.client.Update(ctx, configuration)
 		switch {
 		case err == nil:
-			klog.InfoS("The webhook registration was changed so that the webhook missed Applications; put it back. "+
+			g.restored = append(g.restored, g.now())
+			klog.InfoS("The webhook registration was changed so that the webhook missed Applications; repaired it. "+
 				"Applications written meanwhile were not stamped with their author",
-				"configuration", g.name, "webhook", ApplicationWebhookName)
-			g.set(true, "")
-			return
+				"configuration", g.name, "webhook", ApplicationWebhookName, "change", strings.Join(why, ", "))
+			continue // read it back: the repair counts only once it is seen in place
 		case apierrors.IsConflict(err):
 			continue
 		default:
-			klog.ErrorS(err, "Failed to put the webhook registration back", "configuration", g.name)
-			g.set(false, "the webhook misses Applications and its registration could not be put back")
+			klog.ErrorS(err, "Failed to repair the webhook registration", "configuration", g.name)
+			g.set(false, "the webhook misses Applications ("+strings.Join(why, ", ")+"), and its registration could not be repaired")
 			return
 		}
 	}
-	g.set(false, "the webhook misses Applications and its registration keeps being written by something else")
+	g.set(false, "the webhook misses Applications, and its registration keeps being written by something else")
 }
 
-// misses reports whether an entry lets Applications past the webhook: its rules do not cover
-// creating and updating them, or, compared with the entry last seen, it selects fewer of them
-// or sends them somewhere else.
-func (g *Guard) misses(hook *admissionregistrationv1.MutatingWebhook) bool {
+// misses lists what, in an entry, lets Applications past the webhook unstamped. An empty list
+// means every create and update of an Application is sent to vela-core's webhook.
+func (g *Guard) misses(hook *admissionregistrationv1.MutatingWebhook) []string {
+	var why []string
 	if !coversApplications(hook.Rules) {
-		return true
+		why = append(why, "its rules do not cover creating and updating Applications")
 	}
-	if g.known == nil {
-		return false
+	if selects(hook.NamespaceSelector) {
+		why = append(why, "it has a namespace selector")
 	}
-	return narrower(hook.NamespaceSelector, g.known.NamespaceSelector) ||
-		narrower(hook.ObjectSelector, g.known.ObjectSelector) ||
-		(len(hook.MatchConditions) > 0 && !apiequality.Semantic.DeepEqual(hook.MatchConditions, g.known.MatchConditions)) ||
-		!apiequality.Semantic.DeepEqual(hook.ClientConfig.Service, g.known.ClientConfig.Service) ||
-		!apiequality.Semantic.DeepEqual(hook.ClientConfig.URL, g.known.ClientConfig.URL)
+	if selects(hook.ObjectSelector) {
+		why = append(why, "it has an object selector")
+	}
+	if len(hook.MatchConditions) > 0 {
+		why = append(why, "it has match conditions")
+	}
+	if !g.served(hook.ClientConfig) {
+		why = append(why, "it is not sent to the webhook of vela-core")
+	}
+	if g.requireFail && (hook.FailurePolicy == nil || *hook.FailurePolicy != admissionregistrationv1.Fail) {
+		why = append(why, "its failure policy is not Fail")
+	}
+	return why
 }
 
-// narrower reports whether a selector may select less than the one known: it selects
-// something, and is not the known one.
-func narrower(selector, known *metav1.LabelSelector) bool {
-	if selector == nil || (len(selector.MatchLabels) == 0 && len(selector.MatchExpressions) == 0) {
-		return false
-	}
-	return !apiequality.Semantic.DeepEqual(selector, known)
+// selects reports whether a selector leaves anything out.
+func selects(selector *metav1.LabelSelector) bool {
+	return selector != nil && (len(selector.MatchLabels) > 0 || len(selector.MatchExpressions) > 0)
 }
 
-// restore sets, on an entry, everything that decides which Applications reach the webhook and
-// where they are sent to what the entry last seen had. The rest, such as the CA bundle and the
-// failure policy, stays: vela-core and the chart keep those up to date.
-func (g *Guard) restore(hook *admissionregistrationv1.MutatingWebhook) {
-	known := g.known.DeepCopy()
-	hook.Rules = known.Rules
-	hook.NamespaceSelector = known.NamespaceSelector
-	hook.ObjectSelector = known.ObjectSelector
-	hook.MatchConditions = known.MatchConditions
-	hook.ClientConfig.Service = known.ClientConfig.Service
-	hook.ClientConfig.URL = known.ClientConfig.URL
+// served reports whether a client configuration calls the handler that stamps identities, on a
+// Service in the namespace vela-core runs in.
+func (g *Guard) served(config admissionregistrationv1.WebhookClientConfig) bool {
+	return config.URL == nil && config.Service != nil && config.Service.Namespace == g.namespace &&
+		config.Service.Path != nil && *config.Service.Path == ApplicationWebhookPath
+}
+
+// repair takes out of an entry what makes the webhook miss Applications, and reports whether
+// it could. The rules, the selectors, the match conditions and the failure policy have one
+// right value. Where the entry is sent has not: that is taken from the entry last seen, and
+// without one there is nothing to send it to. The CA bundle and the rest stay as they are:
+// vela-core and the chart keep those up to date.
+func (g *Guard) repair(hook *admissionregistrationv1.MutatingWebhook) bool {
+	if !g.served(hook.ClientConfig) {
+		if g.known == nil {
+			return false
+		}
+		hook.ClientConfig.URL = nil
+		hook.ClientConfig.Service = g.known.ClientConfig.Service.DeepCopy()
+	}
+	if !coversApplications(hook.Rules) {
+		hook.Rules = []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
+			Rule: admissionregistrationv1.Rule{APIGroups: []string{"core.oam.dev"}, APIVersions: []string{"v1beta1"},
+				Resources: []string{"applications"}},
+		}}
+	}
+	hook.NamespaceSelector, hook.ObjectSelector, hook.MatchConditions = nil, nil, nil
+	if g.requireFail {
+		hook.FailurePolicy = ptr.To(admissionregistrationv1.Fail)
+	}
+	return true
+}
+
+// mayRestore reports whether the registration may be put back once more: not when it was put
+// back restoreLimit times within restoreWindow already.
+func (g *Guard) mayRestore() bool {
+	since := g.now().Add(-restoreWindow)
+	g.restored = slices.DeleteFunc(g.restored, func(at time.Time) bool { return at.Before(since) })
+	return len(g.restored) < restoreLimit
 }
 
 // coversApplications reports whether rules send both the create and the update of every

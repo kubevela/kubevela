@@ -337,6 +337,7 @@ spec:
             {{ end }}
             {{ else if .Values.authentication.enabled }}
             - "--webhook-configuration={{ template "kubevela.fullname" . }}-admission"
+            - "--webhook-failure-policy={{ .Values.admissionWebhooks.failurePolicy }}"
             {{ end }}
             {{ end }}
             {{ if ne .Values.optimize.cachedGvks "" }}

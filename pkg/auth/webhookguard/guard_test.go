@@ -18,6 +18,7 @@ package webhookguard
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -93,18 +94,76 @@ var _ = Describe("The guard of the webhook that stamps identities", func() {
 	}
 	// entry is the Application webhook as stored, or nil.
 	entry := func() *admissionregistrationv1.MutatingWebhook {
-		for i, hook := range stored().Webhooks {
+		configuration := stored()
+		for i, hook := range configuration.Webhooks {
 			if hook.Name == ApplicationWebhookName {
-				return &stored().Webhooks[i]
+				return &configuration.Webhooks[i]
 			}
 		}
 		return nil
+	}
+	// sendsEveryApplication expects the stored entry to be the one the chart renders, in all
+	// that decides which Applications reach the webhook.
+	sendsEveryApplication := func() {
+		restored := entry()
+		Expect(restored).NotTo(BeNil())
+		want := applicationWebhook()
+		Expect(restored.Rules).To(Equal(want.Rules))
+		Expect(restored.ClientConfig.Service).To(Equal(want.ClientConfig.Service))
+		Expect(restored.ClientConfig.URL).To(BeNil())
+		Expect(restored.NamespaceSelector).To(BeNil())
+		Expect(restored.ObjectSelector).To(BeNil())
+		Expect(restored.MatchConditions).To(BeEmpty())
+		Expect(restored.FailurePolicy).To(Equal(ptr.To(admissionregistrationv1.Fail)))
+	}
+	removeEntry := func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
+		c.Webhooks = slices.DeleteFunc(c.Webhooks, func(hook admissionregistrationv1.MutatingWebhook) bool {
+			return hook.Name == ApplicationWebhookName
+		})
+	}
+	// weakenings are changes to the registration that let Applications past the webhook.
+	weakenings := []TableEntry{
+		Entry("updates are no longer sent to it", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
+			c.Webhooks[0].Rules[0].Operations = []admissionregistrationv1.OperationType{admissionregistrationv1.Create}
+		}),
+		Entry("its rules name another resource", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
+			c.Webhooks[0].Rules[0].Resources = []string{"workflows"}
+		}),
+		Entry("its rules cover cluster-scoped objects only", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
+			c.Webhooks[0].Rules[0].Scope = ptr.To(admissionregistrationv1.ClusterScope)
+		}),
+		Entry("a namespace selector is added", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
+			c.Webhooks[0].NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"webhook": "on"}}
+		}),
+		Entry("an object selector is added", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
+			c.Webhooks[0].ObjectSelector = &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "webhook", Operator: metav1.LabelSelectorOpExists}}}
+		}),
+		Entry("a match condition is added", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
+			c.Webhooks[0].MatchConditions = []admissionregistrationv1.MatchCondition{{Name: "skip", Expression: "false"}}
+		}),
+		Entry("it is sent to a service in another namespace", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
+			c.Webhooks[0].ClientConfig.Service.Namespace = "elsewhere"
+		}),
+		Entry("it is sent to another path", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
+			c.Webhooks[0].ClientConfig.Service.Path = ptr.To("/healthz")
+		}),
+		Entry("it is sent to a URL", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
+			c.Webhooks[0].ClientConfig.Service = nil
+			c.Webhooks[0].ClientConfig.URL = ptr.To("https://elsewhere.example/mutate")
+		}),
+		Entry("it lets an Application in when the webhook cannot be reached", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
+			c.Webhooks[0].FailurePolicy = ptr.To(admissionregistrationv1.Ignore)
+		}),
+		Entry("its failure policy is taken away", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
+			c.Webhooks[0].FailurePolicy = nil
+		}),
 	}
 
 	BeforeEach(func() {
 		ctx = context.Background()
 		cli = newClient(interceptor.Funcs{})
-		guard = New(cli, configurationName)
+		guard = New(cli, configurationName, "vela-system", true)
 	})
 
 	It("takes identities as stamped once it has seen the webhook registered for Applications", func() {
@@ -118,7 +177,36 @@ var _ = Describe("The guard of the webhook that stamps identities", func() {
 		install(otherWebhook())
 		guard.Check(ctx)
 		Expect(guard.Enforcing()).To(BeFalse())
+		Expect(stored().Webhooks).To(HaveLen(1), "there is no entry it could put back")
 	})
+
+	It("takes identities as stamped once a registration that did not exist at first is created", func() {
+		guard.Check(ctx)
+		Expect(guard.Enforcing()).To(BeFalse())
+		install(applicationWebhook(), otherWebhook())
+		guard.Check(ctx)
+		Expect(guard.Enforcing()).To(BeTrue())
+	})
+
+	DescribeTable("repairs a registration that it first sees letting Applications past the webhook",
+		func(mutate func(configuration *admissionregistrationv1.MutatingWebhookConfiguration)) {
+			configuration := &admissionregistrationv1.MutatingWebhookConfiguration{
+				ObjectMeta: metav1.ObjectMeta{Name: configurationName},
+				Webhooks:   []admissionregistrationv1.MutatingWebhook{applicationWebhook(), otherWebhook()}}
+			mutate(configuration)
+			Expect(cli.Create(ctx, configuration)).To(Succeed())
+
+			guard.Check(ctx)
+
+			if configuration.Webhooks[0].ClientConfig.Service == nil || !guard.served(configuration.Webhooks[0].ClientConfig) {
+				Expect(guard.Enforcing()).To(BeFalse(), "it has never seen where the webhook is served")
+				return
+			}
+			Expect(guard.Enforcing()).To(BeTrue())
+			sendsEveryApplication()
+		},
+		weakenings,
+	)
 
 	Describe("after it has seen the webhook registered", func() {
 		BeforeEach(func() {
@@ -127,57 +215,24 @@ var _ = Describe("The guard of the webhook that stamps identities", func() {
 			Expect(guard.Enforcing()).To(BeTrue())
 		})
 
-		DescribeTable("puts the registration back as it was when a change makes the webhook miss Applications",
+		DescribeTable("repairs the registration when a change lets Applications past the webhook",
 			func(mutate func(configuration *admissionregistrationv1.MutatingWebhookConfiguration)) {
 				change(mutate)
 				guard.Check(ctx)
 
 				Expect(guard.Enforcing()).To(BeTrue())
-				restored := entry()
-				Expect(restored).NotTo(BeNil())
-				want := applicationWebhook()
-				Expect(restored.Rules).To(Equal(want.Rules))
-				Expect(restored.ClientConfig.Service).To(Equal(want.ClientConfig.Service))
-				Expect(restored.ClientConfig.URL).To(BeNil())
-				Expect(restored.NamespaceSelector).To(BeNil())
-				Expect(restored.ObjectSelector).To(BeNil())
-				Expect(restored.MatchConditions).To(BeEmpty())
+				sendsEveryApplication()
 				Expect(stored().Webhooks).To(HaveLen(2), "the other webhook is kept")
 			},
-			Entry("the entry for Applications is removed", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
-				c.Webhooks = c.Webhooks[1:]
-			}),
-			Entry("every entry is removed", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
-				c.Webhooks = []admissionregistrationv1.MutatingWebhook{otherWebhook()}
-			}),
-			Entry("updates are no longer sent to it", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
-				c.Webhooks[0].Rules[0].Operations = []admissionregistrationv1.OperationType{admissionregistrationv1.Create}
-			}),
-			Entry("its rules name another resource", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
-				c.Webhooks[0].Rules[0].Resources = []string{"workflows"}
-			}),
-			Entry("a namespace selector is added", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
-				c.Webhooks[0].NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"webhook": "on"}}
-			}),
-			Entry("an object selector is added", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
-				c.Webhooks[0].ObjectSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"webhook": "on"}}
-			}),
-			Entry("a match condition is added", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
-				c.Webhooks[0].MatchConditions = []admissionregistrationv1.MatchCondition{{Name: "skip", Expression: "false"}}
-			}),
-			Entry("it is pointed at another service", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
-				c.Webhooks[0].ClientConfig.Service.Name = "elsewhere"
-			}),
-			Entry("it is pointed at a URL", func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
-				c.Webhooks[0].ClientConfig.Service = nil
-				c.Webhooks[0].ClientConfig.URL = ptr.To("https://elsewhere.example/mutate")
-			}),
+			append(weakenings,
+				Entry("the entry for Applications is removed", removeEntry),
+			),
 		)
 
-		It("leaves alone what vela-core and the chart keep up to date, and restores with the newest of it", func() {
+		It("leaves alone what vela-core and the chart keep up to date, and puts a removed entry back with the newest of it", func() {
 			change(func(c *admissionregistrationv1.MutatingWebhookConfiguration) {
 				c.Webhooks[0].ClientConfig.CABundle = []byte("ca-2")
-				c.Webhooks[0].FailurePolicy = ptr.To(admissionregistrationv1.Ignore)
+				c.Webhooks[0].ClientConfig.Service.Name = "renamed-webhook"
 				c.Webhooks[0].TimeoutSeconds = ptr.To(int32(20))
 			})
 			before := stored().ResourceVersion
@@ -185,9 +240,10 @@ var _ = Describe("The guard of the webhook that stamps identities", func() {
 			Expect(guard.Enforcing()).To(BeTrue())
 			Expect(stored().ResourceVersion).To(Equal(before), "nothing is written")
 
-			change(func(c *admissionregistrationv1.MutatingWebhookConfiguration) { c.Webhooks = c.Webhooks[1:] })
+			change(removeEntry)
 			guard.Check(ctx)
 			Expect(entry().ClientConfig.CABundle).To(Equal([]byte("ca-2")))
+			Expect(entry().ClientConfig.Service.Name).To(Equal("renamed-webhook"))
 			Expect(entry().TimeoutSeconds).To(Equal(ptr.To(int32(20))))
 		})
 
@@ -201,29 +257,74 @@ var _ = Describe("The guard of the webhook that stamps identities", func() {
 			Expect(guard.Enforcing()).To(BeTrue())
 		})
 
-		It("keeps what it last knew when the registration cannot be read", func() {
-			failing := newClient(interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+		It("keeps what it last knew when the registration cannot be read for a moment", func() {
+			guard.client = newClient(interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
 				return apierrors.NewServiceUnavailable("the API server is away")
 			}})
-			guard.client = failing
 			guard.Check(ctx)
 			Expect(guard.Enforcing()).To(BeTrue())
 		})
 
-		It("puts the registration back when a watch reports the change", func() {
+		It("stops taking identities as stamped when it is not allowed to read the registration", func() {
+			guard.client = newClient(interceptor.Funcs{Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "mutatingwebhookconfigurations"}, key.Name, nil)
+			}})
+			guard.Check(ctx)
+			Expect(guard.Enforcing()).To(BeFalse())
+		})
+
+		It("stops repairing, and taking identities as stamped, when something undoes the repair again and again", func() {
+			at := time.Now()
+			guard.now = func() time.Time { return at }
+			for i := 0; i < restoreLimit; i++ {
+				change(removeEntry)
+				guard.Check(ctx)
+				Expect(guard.Enforcing()).To(BeTrue(), "repair %d", i+1)
+			}
+			change(removeEntry)
+			guard.Check(ctx)
+			Expect(guard.Enforcing()).To(BeFalse())
+			Expect(entry()).To(BeNil(), "it is left as the other writer wants it")
+
+			at = at.Add(2 * restoreWindow)
+			guard.Check(ctx)
+			Expect(guard.Enforcing()).To(BeTrue(), "it repairs again once the window has passed")
+			Expect(entry()).NotTo(BeNil())
+		})
+
+		It("repairs the registration when a watch reports the change", func() {
 			watchCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			go func() {
 				defer GinkgoRecover()
 				_ = guard.Start(watchCtx)
 			}()
-			change(func(c *admissionregistrationv1.MutatingWebhookConfiguration) { c.Webhooks = c.Webhooks[1:] })
+			change(removeEntry)
 			Eventually(entry, 5*time.Second, 20*time.Millisecond).ShouldNot(BeNil())
-			Expect(guard.Enforcing()).To(BeTrue())
 		})
 	})
 
-	It("stops taking identities as stamped when it may not put the registration back", func() {
+	It("repairs the registration although another writer got in first", func() {
+		conflicts := 0
+		cli = newClient(interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if conflicts > 0 {
+				conflicts--
+				return apierrors.NewConflict(schema.GroupResource{Resource: "mutatingwebhookconfigurations"}, obj.GetName(), nil)
+			}
+			return c.Update(ctx, obj, opts...)
+		}})
+		guard = New(cli, configurationName, "vela-system", true)
+		install(applicationWebhook(), otherWebhook())
+		guard.Check(ctx)
+
+		change(removeEntry)
+		conflicts = 1
+		guard.Check(ctx)
+		Expect(guard.Enforcing()).To(BeTrue())
+		Expect(entry()).NotTo(BeNil())
+	})
+
+	It("stops taking identities as stamped when it may not repair the registration", func() {
 		refuseUpdates := false
 		cli = newClient(interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 			if refuseUpdates {
@@ -231,14 +332,27 @@ var _ = Describe("The guard of the webhook that stamps identities", func() {
 			}
 			return c.Update(ctx, obj, opts...)
 		}})
-		guard = New(cli, configurationName)
+		guard = New(cli, configurationName, "vela-system", true)
 		install(applicationWebhook(), otherWebhook())
 		guard.Check(ctx)
 		Expect(guard.Enforcing()).To(BeTrue())
 
-		change(func(c *admissionregistrationv1.MutatingWebhookConfiguration) { c.Webhooks = c.Webhooks[1:] })
+		change(removeEntry)
 		refuseUpdates = true
 		guard.Check(ctx)
 		Expect(guard.Enforcing()).To(BeFalse())
+	})
+
+	It("leaves the failure policy to an operator who chose Ignore", func() {
+		guard = New(cli, configurationName, "vela-system", false)
+		hook := applicationWebhook()
+		hook.FailurePolicy = ptr.To(admissionregistrationv1.Ignore)
+		install(hook, otherWebhook())
+		before := stored().ResourceVersion
+
+		guard.Check(ctx)
+		Expect(guard.Enforcing()).To(BeTrue())
+		Expect(stored().ResourceVersion).To(Equal(before), "nothing is written")
+		Expect(entry().FailurePolicy).To(Equal(ptr.To(admissionregistrationv1.Ignore)))
 	})
 })

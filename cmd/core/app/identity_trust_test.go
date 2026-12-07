@@ -102,10 +102,12 @@ var _ = Describe("Authentication needs the webhook that stamps identities", func
 				})
 				Expect(err).NotTo(HaveOccurred())
 				Expect(strings.Count(manifest, `--webhook-configuration=kubevela-vela-core-admission`)).To(Equal(1))
+				Expect(strings.Count(manifest, `--webhook-failure-policy=Fail`)).To(Equal(1))
 				Expect(manifest).To(MatchRegexp(`resources: \["mutatingwebhookconfigurations"[^\n]*\n\s+resourceNames: \["kubevela-vela-core-admission"\]\n\s+verbs: \["update"`))
 			},
 			Entry("with the serving cert vela-core makes", map[string]interface{}{}),
 			Entry("with a serving cert from cert-manager", map[string]interface{}{"certManager": map[string]interface{}{"enabled": true}}),
+			Entry("with a serving cert the operator supplies", map[string]interface{}{"patch": map[string]interface{}{"enabled": false}}),
 		)
 
 		It("renders without admission webhooks while authentication is off", func() {

@@ -268,14 +268,13 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 		return err
 	}
 
+	controllerNamespace := resolveControllerNamespace(coreOptions.Server.LeaderElectionNamespace)
 	if utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
-		if err := guardIdentityWebhook(ctx, kubeConfig, manager, coreOptions.Webhook.ConfigurationName); err != nil {
+		if err := guardIdentityWebhook(ctx, kubeConfig, manager, coreOptions.Webhook, controllerNamespace); err != nil {
 			klog.ErrorS(err, "Failed to watch the registration of the webhook that stamps identities")
 			return fmt.Errorf("failed to watch the registration of the webhook that stamps identities: %w", err)
 		}
 	}
-
-	controllerNamespace := resolveControllerNamespace(coreOptions.Server.LeaderElectionNamespace)
 	httpguard.SetEnhancer(controllerHTTPPolicy)
 	// Use APIReader: GetClient() is cache-backed and is not ready before mgr.Start.
 	if err := loadHTTPDenyConfigMaps(ctx, manager.GetAPIReader(), coreOptions.Workflow.HTTPDenyConfigTemplateName, controllerNamespace); err != nil {
@@ -480,20 +479,27 @@ func checkAuthentication(authenticate, useWebhook, workerShard bool) error {
 }
 
 // guardIdentityWebhook keeps the webhook that stamps the identity of Applications registered for
-// them, in the MutatingWebhookConfiguration called name: an entry edited so that the webhook
-// misses Applications is put back, and while the registration is gone no stored identity is
-// acted as. Without a name there is nothing to watch, and identities are taken as stamped.
-func guardIdentityWebhook(ctx context.Context, kubeConfig *rest.Config, mgr ctrl.Manager, name string) error {
-	if name == "" {
+// them, in the MutatingWebhookConfiguration the webhook options name: an entry edited so that
+// the webhook misses Applications is repaired, and while the registration is gone no stored
+// identity is acted as. The webhook Service is in namespace, where vela-core runs. Without a
+// name there is nothing to watch, and identities are taken as stamped.
+func guardIdentityWebhook(ctx context.Context, kubeConfig *rest.Config, mgr ctrl.Manager, webhook *config.WebhookConfig, namespace string) error {
+	if webhook.ConfigurationName == "" {
 		klog.InfoS("The registration of the webhook that stamps identities is not watched: --webhook-configuration is not set")
 		return nil
+	}
+	// An Application the webhook cannot be asked about is admitted as its author wrote it,
+	// unless the entry rejects it. Only an operator who asked for Ignore gets Ignore.
+	requireFail := webhook.FailurePolicy != string(admissionregistrationv1.Ignore)
+	if !requireFail {
+		klog.InfoS("The webhook failure policy is Ignore: while the webhook cannot be reached, Applications are admitted without the identity of their author")
 	}
 	// Uncached: the registration is read before the manager's cache starts.
 	c, err := ctrlclient.NewWithWatch(kubeConfig, ctrlclient.Options{Scheme: common.Scheme})
 	if err != nil {
 		return errors.Wrap(err, "failed to create client for the webhook registration")
 	}
-	guard := webhookguard.New(c, name)
+	guard := webhookguard.New(c, webhook.ConfigurationName, namespace, requireFail)
 	// Before anything reconciles, so that the first reconciles do not find it unread.
 	guard.Check(ctx)
 	auth.IdentityWebhookRegistered = guard.Enforcing
