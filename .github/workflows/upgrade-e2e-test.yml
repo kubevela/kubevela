@@ -67,12 +67,6 @@ jobs:
       matrix:
         k8s-version: ['v1.37.0']
 
-    # ==========================================================================
-    # Concurrency Control - Prevent overlapping runs
-    # ==========================================================================
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.k8s-version }}
-      cancel-in-progress: true
 
     steps:
       # ========================================================================
@@ -143,9 +137,6 @@ jobs:
       OLD_VERSION: '1.11.0'
       VELA_OLD_CLI: ${{ github.workspace }}/bin/vela-1.11
       VELA_NEW_CLI: ${{ github.workspace }}/bin/vela
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-config-upgrade
-      cancel-in-progress: true
 
     steps:
       - name: Check out code

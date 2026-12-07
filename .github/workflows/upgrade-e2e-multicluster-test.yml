@@ -61,12 +61,6 @@ jobs:
       matrix:
         k8s-version: ['v1.37.0']
 
-    # ==========================================================================
-    # Concurrency Control - Prevent overlapping runs
-    # ==========================================================================
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.k8s-version }}
-      cancel-in-progress: true
 
     steps:
       # ========================================================================
