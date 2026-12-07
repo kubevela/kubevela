@@ -25,9 +25,9 @@ env:
   E2E_IMAGE_ARTIFACT: vela-core-e2e-image-${{ github.run_id }}
   E2E_IMAGE_JOB: Build vela-core e2e image
 
-# A new push to a pull request cancels the run for its previous push; pushes to branches and tags are never cancelled.
+# A new push to a pull request cancels the run for its previous push; pushes to branches and tags are never cancelled or queued behind one another.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -113,9 +113,6 @@ jobs:
           - suite: api-application
             package: e2e-cli-application-test
             k8s-version: v1.37.0
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.k8s-version }}-${{ matrix.suite }}
-      cancel-in-progress: true
 
     steps:
       - name: Check out code into the Go module directory
@@ -158,9 +155,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-v1.37.0-api
-      cancel-in-progress: true
     steps:
       - name: Check out code
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
@@ -188,9 +182,6 @@ jobs:
     strategy:
       matrix:
         k8s-version: ["v1.37.0"]
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.k8s-version }}-multicluster
-      cancel-in-progress: true
 
     steps:
       - name: Check out code into the Go module directory

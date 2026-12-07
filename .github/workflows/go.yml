@@ -19,9 +19,9 @@ env:
   GO_VERSION: "1.27.1"
   GOLANGCI_VERSION: "v2.14.0"
 
-# A new push to a pull request cancels the run for its previous push; pushes to branches and tags are never cancelled.
+# A new push to a pull request cancels the run for its previous push; pushes to branches and tags are never cancelled or queued behind one another.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
