@@ -131,7 +131,15 @@ func invalidRegistriesChanged(names []string) bool {
 // redactURL returns u without userinfo, query or fragment, for logs.
 func redactURL(u string) string {
 	parsed, err := neturl.Parse(u)
-	if err != nil {
+	// An opaque URL (https:user:pass@host) keeps its userinfo in Opaque, which clearing User
+	// does not touch.
+	if err != nil || parsed.Opaque != "" {
+		return "<unparsable URL>"
+	}
+	// With no host (https:/user:pass@host/x, its userinfo percent-encoded or not) what
+	// follows the scheme is parsed into the path. A repository or chart URL needs a host, so
+	// one without is not echoed at all.
+	if parsed.Host == "" {
 		return "<unparsable URL>"
 	}
 	parsed.User, parsed.RawQuery, parsed.Fragment = nil, "", ""
@@ -156,26 +164,6 @@ func authSecretFor(ctx context.Context, params *ChartSourceParams, appNamespace 
 		return ref
 	}
 	return chartAuthSecret(ctx, singleton.KubeClient.Get(), params, appNamespace)
-}
-
-// sameOrigin reports whether a and b have the same scheme, host and port, with
-// the scheme's default port filled in.
-func sameOrigin(a, b string) bool {
-	ua, errA := neturl.Parse(a)
-	ub, errB := neturl.Parse(b)
-	if errA != nil || errB != nil {
-		return false
-	}
-	port := func(u *neturl.URL) string {
-		if p := u.Port(); p != "" {
-			return p
-		}
-		if strings.EqualFold(u.Scheme, "http") {
-			return "80"
-		}
-		return "443"
-	}
-	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Hostname(), ub.Hostname()) && port(ua) == port(ub)
 }
 
 // withoutIdentity returns opts without the credentials that identify the
