@@ -115,6 +115,9 @@ type HTTPOption struct {
 	// HTTP rather than TLS. Honored only on the OCI fetch path. Insecure
 	// by design; users opt in via the Opaque Secret key insecurePlainHTTP.
 	PlainHTTP bool `json:"plainHTTP,omitempty"`
+	// UserAgent, when set, is sent as the request's User-Agent. Set by callers, not by
+	// definitions.
+	UserAgent string `json:"-"`
 }
 
 // InitBaseRestConfig will return reset config for create controller runtime client
@@ -168,6 +171,9 @@ func HTTPGetResponse(ctx context.Context, url string, opts *HTTPOption) (*http.R
 		return nil, err
 	}
 	httpClient := GuardedHTTPClient()
+	if opts != nil && opts.UserAgent != "" {
+		req.Header.Set("User-Agent", opts.UserAgent)
+	}
 	if opts != nil && len(opts.Username) != 0 && len(opts.Password) != 0 {
 		req.SetBasicAuth(opts.Username, opts.Password)
 	}

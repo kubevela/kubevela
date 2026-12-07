@@ -22,11 +22,11 @@ type RepoCredential struct {
 	Username string `json:"username,omitempty"`
 	// chart repository password
 	Password string `json:"password,omitempty"`
-	// identify HTTPS client using this SSL certificate file
+	// identify HTTPS client using this PEM-encoded certificate
 	CertFile string `json:"certFile,omitempty"`
-	// identify HTTPS client using this SSL key file
+	// identify HTTPS client using this PEM-encoded key
 	KeyFile string `json:"keyFile,omitempty"`
-	// verify certificates of HTTPS-enabled servers using this CA bundle
+	// verify certificates of HTTPS-enabled servers using this PEM-encoded CA bundle
 	CAFile string `json:"caFile,omitempty"`
 	// skip tls certificate checks for the repository, default is ture
 	InsecureSkipTLSVerify *bool `json:"insecureSkipTLSVerify,omitempty"`
