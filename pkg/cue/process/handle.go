@@ -266,10 +266,8 @@ func templateUsesContextComponents(tmpl string) bool {
 					return false
 				}
 			case *ast.EmbedDecl:
-				if _, ok := node.Expr.(*ast.StructLit); !ok {
-					used = true
-					return false
-				}
+				used = true
+				return false
 			}
 		}
 		if id, ok := n.(*ast.Ident); ok && id.Name == "context" && len(stack) > 0 && isContextReference(id, stack[len(stack)-1], shadowed) {
@@ -340,7 +338,9 @@ func contextDeclMayConstrainComponents(expr ast.Expr) bool {
 	for _, elt := range s.Elts {
 		switch e := elt.(type) {
 		case *ast.Ellipsis:
-			continue
+			if e.Type != nil {
+				return true
+			}
 		case *ast.Field:
 			if label, ok := labelName(e.Label); !ok || label == ContextComponents {
 				return true

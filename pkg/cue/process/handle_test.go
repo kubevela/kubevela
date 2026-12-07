@@ -293,6 +293,7 @@ func TestUsesContextComponents(t *testing.T) {
 		"package context":                {templates: []string{"package context\noutput: kind: \"ConfigMap\""}, want: false},
 		"import context alias":           {templates: []string{"import context \"strings\"\noutput: x: context.components"}, want: false},
 		"context components constraint":  {templates: []string{"context: components: [_, ...]\noutput: kind: \"ConfigMap\""}, want: true},
+		"context pattern constraint":     {templates: []string{"context: {name: string, [string]: string}\noutput: kind: \"ConfigMap\""}, want: true},
 		"context definition constraint":  {templates: []string{"#Context: components: [_, ...]\ncontext: #Context\noutput: kind: \"ConfigMap\""}, want: true},
 		"context embed constraint":       {templates: []string{"#Context: components: [_, ...]\ncontext: {#Context}\noutput: kind: \"ConfigMap\""}, want: true},
 		"top-level embed conservative":   {templates: []string{"#Base: context: components: [_, ...]\n#Base\noutput: kind: \"ConfigMap\""}, want: true},
