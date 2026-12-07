@@ -768,3 +768,11 @@ func TestGenerateChoiceHintsChecked(t *testing.T) {
 	assert.Nil(t, ps.OpenAPI.Properties["free"].Value.Extensions[ExtensionUI])
 	assert.Equal(t, map[string]string{"": "Default"}, uiParam(t, ps.UI, "medium").Style.OptionLabels, "the empty choice is a real one")
 }
+
+func TestGenerateOneOfSameKeys(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +ui:oneOf
+	v?: {x: string} | {x: int}
+}`)
+	assert.Nil(t, uiParam(t, ps.UI, "v").SubParameterGroupOption, "branches with the same fields are no choice between forms")
+}

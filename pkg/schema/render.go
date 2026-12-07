@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strings"
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/cuecontext"
@@ -494,9 +495,12 @@ func (f *Field) uiParameter() *uischema.UIParameter {
 // of a sub-form, each listing its fields. An option is named by the first
 // field only its branch has, and is advanced when that field is. The field
 // itself is then shown, not folded under Advanced, once its option is chosen.
+// Branches with the same fields would be options that look the same, so then
+// there are none and the union stands alone.
 func (f *Field) groupOptions(sub []*uischema.UIParameter) []uischema.GroupOption {
 	keys := make([][]string, len(f.Variants))
 	in := map[string]int{}
+	sets := map[string]bool{}
 	for i, v := range f.Variants {
 		seen := map[string]bool{}
 		for _, c := range v.formFields() {
@@ -506,6 +510,13 @@ func (f *Field) groupOptions(sub []*uischema.UIParameter) []uischema.GroupOption
 				in[c.Name]++
 			}
 		}
+		set := append([]string(nil), keys[i]...)
+		sort.Strings(set)
+		id := strings.Join(set, "\x00")
+		if sets[id] {
+			return nil
+		}
+		sets[id] = true
 	}
 	var out []uischema.GroupOption
 	for i, v := range f.Variants {
