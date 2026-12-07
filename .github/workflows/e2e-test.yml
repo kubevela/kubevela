@@ -344,7 +344,8 @@ jobs:
           set +e
           helm upgrade \
             --set image.repository=vela-core-test \
-            --set image.tag=$(git rev-parse --short HEAD) \
+            --set image.tag=git-$(git rev-parse --short HEAD) \
+            --set image.pullPolicy=IfNotPresent \
             --set featureGates.enableCueValidation=true \
             --wait kubevela ./charts/vela-core --debug -n vela-system
           status=$?
