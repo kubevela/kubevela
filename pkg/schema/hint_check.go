@@ -24,7 +24,8 @@ import (
 // checkHints drops the hints that name something a field's form lacks: a
 // showWhen outside the grammar or reading no field in scope, any showWhen on a
 // required field (the form must not hide what the template needs), and an
-// optionLabel or per-choice requiresAddon for a choice the field does not offer.
+// optionLabel or per-choice requiresAddon for a choice the field does not offer,
+// unless its choices come from optionsFrom.
 // It runs before rendering, so the UI schema and x-vela-ui agree.
 func (f *Field) checkHints() {
 	f.checkChildren(nil)
@@ -88,6 +89,10 @@ func (h *UIHints) check(f *Field, shown []*Field, scopes [][]*Field) {
 		}
 	}
 	h.ShowWhen = keep
+	if h.OptionsFrom != "" {
+		// Its choices are read when the form opens.
+		return
+	}
 	choices := choicesOf(f)
 	h.OptionLabels = onlyChoices(h.OptionLabels, choices)
 	h.OptionsRequireAddon = onlyChoices(h.OptionsRequireAddon, choices)

@@ -726,6 +726,7 @@ func TestGenerateShowWhenChecked(t *testing.T) {
 	assert.Equal(t, []uischema.Condition{{JSONKey: "enabled", Value: true}}, uiParam(t, tls.SubParameters, "cert").Conditions)
 	assert.Equal(t, []uischema.Condition{{JSONKey: "../mode", Value: "a"}}, uiParam(t, tls.SubParameters, "up").Conditions)
 	assert.Empty(t, uiParam(t, tls.SubParameters, "upTypo").Conditions, "../ names a field the enclosing form lacks")
+	assert.Nil(t, ps.OpenAPI.Properties["tls"].Value.Properties["upTypo"].Value.Extensions[ExtensionUI], "nested x-vela-ui drops it too")
 	assert.Equal(t, []uischema.Condition{{JSONKey: "tls.enabled", Value: true}}, uiParam(t, ps.UI, "child").Conditions)
 	for _, name := range []string{"childTypo", "typo", "outside"} {
 		assert.Empty(t, uiParam(t, ps.UI, name).Conditions, name)
@@ -760,13 +761,22 @@ func TestGenerateChoiceHintsChecked(t *testing.T) {
 	free?: string
 	// +ui:optionLabel=:Default
 	medium: *"" | "Memory"
+	// +ui:optionsFrom=configs:registry
+	// +ui:optionLabel=hub:Docker Hub
+	// +ui:requiresAddon=ghcr:github
+	registry?: string
 }`)
 	assert.Equal(t, map[string]string{"argo": "Argo CD"}, uiParam(t, ps.UI, "installWith").Style.OptionLabels, "a choice the field lacks is dropped")
+	assert.Equal(t, UIHints{OptionLabels: map[string]string{"argo": "Argo CD"}}, ps.OpenAPI.Properties["installWith"].Value.Extensions[ExtensionUI], "x-vela-ui drops it too")
 	assert.Equal(t, map[string]string{"flux": "fluxcd"}, uiParam(t, ps.UI, "other").Style.OptionsRequireAddon)
 	assert.Equal(t, map[string]string{"true": "prometheus"}, uiParam(t, ps.UI, "scaling").Style.OptionsRequireAddon, "a bool's choices are true and false")
 	assert.Nil(t, uiParam(t, ps.UI, "free").Style, "a field with no choices takes no per-choice hint")
 	assert.Nil(t, ps.OpenAPI.Properties["free"].Value.Extensions[ExtensionUI])
 	assert.Equal(t, map[string]string{"": "Default"}, uiParam(t, ps.UI, "medium").Style.OptionLabels, "the empty choice is a real one")
+	registry := uiParam(t, ps.UI, "registry").Style
+	assert.Equal(t, map[string]string{"hub": "Docker Hub"}, registry.OptionLabels, "optionsFrom choices are read when the form opens, so none is dropped")
+	assert.Equal(t, map[string]string{"ghcr": "github"}, registry.OptionsRequireAddon)
+	assert.Equal(t, map[string]string{"hub": "Docker Hub"}, ps.OpenAPI.Properties["registry"].Value.Extensions[ExtensionUI].(UIHints).OptionLabels)
 }
 
 func TestGenerateOneOfSameKeys(t *testing.T) {
@@ -775,4 +785,19 @@ func TestGenerateOneOfSameKeys(t *testing.T) {
 	v?: {x: string} | {x: int}
 }`)
 	assert.Nil(t, uiParam(t, ps.UI, "v").SubParameterGroupOption, "branches with the same fields are no choice between forms")
+}
+
+func TestGenerateOneOfRepeatedBranch(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +ui:oneOf
+	v?: {x: string} | {x: int} | {y: string}
+	// +ui:oneOf
+	w?: {"a\u0000b": string} | {a: string, b: string}
+}`)
+	var labels []string
+	for _, o := range uiParam(t, ps.UI, "v").SubParameterGroupOption {
+		labels = append(labels, o.Label)
+	}
+	assert.Equal(t, []string{"X", "Y"}, labels, "a repeated branch is one option, and the others stand")
+	assert.Len(t, uiParam(t, ps.UI, "w").SubParameterGroupOption, 2, "field names are compared whole, whatever they hold")
 }

@@ -64,11 +64,12 @@ type UIHints struct {
 	RequiresAddon string `json:"requiresAddon,omitempty"`
 	// OptionsRequireAddon names, per choice of the parameter, the addon that
 	// choice only works with: VelaUX offers it disabled until that is enabled.
-	// A choice the parameter does not offer is dropped.
+	// A choice the parameter does not offer is dropped, unless its choices
+	// come from OptionsFrom.
 	OptionsRequireAddon map[string]string `json:"optionsRequireAddon,omitempty"`
 	// OptionLabels names, per choice of the parameter, the label VelaUX shows
 	// for it in place of the value. A choice the parameter does not offer is
-	// dropped.
+	// dropped, unless its choices come from OptionsFrom.
 	OptionLabels map[string]string `json:"optionLabels,omitempty"`
 	// OneOf draws a choice between structs as a choice of sub-form: one
 	// option per branch, named by the field only that branch has, and behind

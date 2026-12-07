@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
-	"strings"
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/cuecontext"
@@ -495,31 +494,39 @@ func (f *Field) uiParameter() *uischema.UIParameter {
 // of a sub-form, each listing its fields. An option is named by the first
 // field only its branch has, and is advanced when that field is. The field
 // itself is then shown, not folded under Advanced, once its option is chosen.
-// Branches with the same fields would be options that look the same, so then
-// there are none and the union stands alone.
+// Branches with the same fields look the same, so they are one option; with
+// fewer than two options the union stands alone.
 func (f *Field) groupOptions(sub []*uischema.UIParameter) []uischema.GroupOption {
-	keys := make([][]string, len(f.Variants))
+	var branches []*Field
+	var keys [][]string
 	in := map[string]int{}
 	sets := map[string]bool{}
-	for i, v := range f.Variants {
+	for _, v := range f.Variants {
+		var names []string
 		seen := map[string]bool{}
 		for _, c := range v.formFields() {
 			if !seen[c.Name] {
 				seen[c.Name] = true
-				keys[i] = append(keys[i], c.Name)
-				in[c.Name]++
+				names = append(names, c.Name)
 			}
 		}
-		set := append([]string(nil), keys[i]...)
+		set := append([]string(nil), names...)
 		sort.Strings(set)
-		id := strings.Join(set, "\x00")
+		id := fmt.Sprintf("%q", set)
 		if sets[id] {
-			return nil
+			continue
 		}
 		sets[id] = true
+		branches, keys = append(branches, v), append(keys, names)
+		for _, n := range names {
+			in[n]++
+		}
+	}
+	if len(branches) < 2 {
+		return nil
 	}
 	var out []uischema.GroupOption
-	for i, v := range f.Variants {
+	for i, v := range branches {
 		option := uischema.GroupOption{Label: fmt.Sprintf("Option %d", i+1), Keys: keys[i]}
 		for _, c := range v.formFields() {
 			if in[c.Name] != 1 {
