@@ -1,0 +1,237 @@
+# Cases that SHOULD be rejected. Useful as an admission regression check.
+# Each is annotated with where the rejection comes from and what you should see.
+#
+# Cases marked CEL are enforced by the CRD's x-kubernetes-validations, so they are
+# refused by the API server itself and hold even with clusterCore.webhook.enabled=false.
+# Cases marked webhook need the admission webhook, which is on by default.
+#
+# Apply with: kubectl apply -f 08-invalid-examples.yaml
+# Expect every one to fail. Any that succeeds is a bug.
+
+---
+# 1. mode: provision is not supported in this release. CEL, and the webhook as well.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: invalid-mode-provision
+  namespace: vela-system
+spec:
+  mode: provision
+  credential:
+    type: kubeconfig
+    kubeconfig:
+      secretRef:
+        name: spoke-kubeconfig
+
+---
+# 2. Credential arm does not match type. Only the arm that `type` names may be set.
+#    CEL, and the webhook as well.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: invalid-arm-mismatch
+  namespace: vela-system
+spec:
+  credential:
+    type: kubeconfig
+    credentialProvider:
+      name: aws
+
+---
+# 3. Both arms present. Same rule, other direction. CEL, and the webhook as well.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: invalid-two-arms
+  namespace: vela-system
+spec:
+  credential:
+    type: credentialProvider
+    credentialProvider:
+      name: aws
+    kubeconfig:
+      secretRef:
+        name: spoke-kubeconfig
+
+---
+# 4. Missing secretRef.name.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: invalid-no-secret-name
+  namespace: vela-system
+spec:
+  credential:
+    type: kubeconfig
+    kubeconfig:
+      secretRef:
+        key: kubeconfig
+
+---
+# 5. A removed credential type. Only kubeconfig and credentialProvider exist; the
+#    typed aws, azure and gcp arms are gone. Schema enum.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: invalid-removed-aws-type
+  namespace: vela-system
+spec:
+  credential:
+    type: aws
+
+---
+# 6. infraProvisioning in connect mode. Provisioning belongs to mode: provision.
+#    CEL, and the webhook as well.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: invalid-infra-in-connect
+  namespace: vela-system
+spec:
+  mode: connect
+  credential:
+    type: kubeconfig
+    kubeconfig:
+      secretRef:
+        name: spoke-kubeconfig
+  infraProvisioning:
+    blueprintRef:
+      name: eks-standard
+
+---
+# 7. Cross-namespace kubeconfig secretRef. Rejected by the webhook (and again by
+#    the provider if admission is bypassed). Empty secretRef.namespace is fine;
+#    it falls back to the SpokeCluster's own namespace.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: invalid-cross-ns-secret
+  namespace: tenant-a
+spec:
+  mode: connect
+  credential:
+    type: kubeconfig
+    kubeconfig:
+      secretRef:
+        name: privileged-spoke-kubeconfig
+        namespace: platform-secrets
+
+---
+# 8. "kubeconfig" is reserved and cannot name a provider. CEL, and the webhook.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: invalid-provider-kubeconfig
+  namespace: vela-system
+spec:
+  credential:
+    type: credentialProvider
+    credentialProvider:
+      name: kubeconfig
+
+---
+# 9. A provider name must be a DNS label. Schema pattern, and the webhook.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: invalid-provider-name
+  namespace: vela-system
+spec:
+  credential:
+    type: credentialProvider
+    credentialProvider:
+      name: AWS_Provider
+
+---
+# 10. A configFrom item names exactly one of configMapRef and secretRef. CEL, and the
+#     webhook. An item with neither is refused the same way.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: invalid-configfrom-both
+  namespace: vela-system
+spec:
+  credential:
+    type: credentialProvider
+    credentialProvider:
+      name: aws
+      configFrom:
+      - configMapRef:
+          name: aws-account-222222222222
+        secretRef:
+          name: team-a-aws
+
+---
+# 11. A config that does not match the provider's schema.json. Webhook, when the
+#     provider is registered (unregistered: admitted with a warning). With the aws
+#     schema the missing externalId and the unknown key are both reported, with
+#     their field paths. cluster-gateway would refuse the same config with
+#     ConfigInvalid.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: invalid-provider-config
+  namespace: vela-system
+spec:
+  credential:
+    type: credentialProvider
+    credentialProvider:
+      name: aws
+      config:
+        clusterName: c
+        region: us-west-2
+        roleArn: arn:aws:iam::222222222222:role/x
+        authMode: podIdentity
+
+---
+# 12. Runtime rejections, not admission ones. These pass the webhook and fail during
+#    registration, which is the point: they are properties of the credential, not the spec.
+#
+#    a. kubeconfig with a file-path certificate-authority
+#         -> "uses a file-path certificate-authority; only inline
+#            certificate-authority-data is supported for connect"
+#
+#    b. kubeconfig whose tls-server-name differs from the endpoint host
+#         -> "credential requires TLS server name X, but cluster-gateway always
+#            verifies against the endpoint host Y"
+#
+#    c. kubeconfig with an exec plugin (aws eks get-token, gke-gcloud-auth-plugin),
+#       also when the user has an embedded token or certificate next to it
+#         -> "uses the exec credential helper "aws"; exec credentials are not
+#            supported for connect; use credential type "credentialProvider" with
+#            provider "aws" instead"
+#       and a kubeconfig with a pasted EKS token (prefix k8s-aws-v1.)
+#         -> "carries an EKS token ..., which expires in minutes and cannot be
+#            renewed from a kubeconfig"
+#       The webhook refuses both at admission too when it can read the Secret.
+#
+#    d. a SpokeCluster whose name collides with a gateway Secret written by
+#       `vela cluster join` (no owner annotation)
+#         -> "already exists and is not managed by a SpokeCluster (likely a
+#            manually joined cluster); refusing to overwrite it"
+#
+#    e. kubeconfig whose server is http://..., or https://169.254.169.254/...,
+#       or https://kubernetes.default.svc (hub SSRF). Rejected at materialize/
+#       register with "spoke endpoint ... is not permitted" / "must use https".
+#       RFC1918 k3d IPs and *.eks.amazonaws.com remain allowed.
+#
+#    f. kubeconfig with insecure-skip-tls-verify: true (even with CA data present)
+#         -> "sets insecure-skip-tls-verify; connect requires TLS verification
+#            with inline certificate-authority-data"
+#
+#    g. kubeconfig with no certificate-authority-data
+#         -> "has no certificate-authority-data; connect requires an inline CA
+#            bundle so cluster-gateway can verify the spoke API server"
+#
+#    h. two SpokeClusters with the same name in different namespaces
+#         -> the second gets "is owned by a different SpokeCluster (ns/name);
+#            refusing to overwrite it"
+#
+#    i. kubeconfig whose proxy-url is http://169.254.169.254/, or
+#       http://127.0.0.1:8080, or http://kubernetes.default.svc
+#         -> "spoke proxy-url ... is not permitted". http and RFC1918
+#            (for example http://10.0.0.1:8080) remain allowed.
+#
+#    j. a configFrom reference to a ConfigMap, Secret or key that does not exist
+#         -> admitted with a warning, then CredentialValid=False with reason
+#            ConfigRefNotFound, naming the object and the key

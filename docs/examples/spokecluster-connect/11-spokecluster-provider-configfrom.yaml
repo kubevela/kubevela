@@ -1,0 +1,47 @@
+# Shared provider config in a ConfigMap, used by many spokes through configFrom.
+#
+# vela-cluster-core merges the configFrom items in list order, then the inline config.
+# Objects merge key by key; lists and scalars are replaced. The merged result is what the
+# webhook checks against the provider's schema and what goes into the gateway Secret's
+# provider-config. For cspoke1 below that is:
+#
+#   {"clusterName":"atmos-scratch-cspoke1",
+#    "externalId":"us-west-2/111111111111/hub1/vela-system/credential-provider-aws",
+#    "region":"us-west-2",
+#    "roleArn":"arn:aws:iam::222222222222:role/vela-account-reader"}
+#
+# References stay in the SpokeCluster's namespace. A missing ConfigMap, Secret or key
+# gives CredentialValid=False with reason ConfigRefNotFound. Editing the ConfigMap
+# rewrites provider-config for every SpokeCluster that refers to it.
+#
+# A secretRef works the same way. Its values still end up in provider-config, so do not
+# put a credential in it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aws-account-222222222222
+  namespace: vela-system
+data:
+  # The key configFrom reads by default. The value is a YAML or JSON object.
+  config: |
+    region: us-west-2
+    roleArn: arn:aws:iam::222222222222:role/vela-account-reader   # shared by this account
+    externalId: us-west-2/111111111111/hub1/vela-system/credential-provider-aws
+---
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: cspoke1
+  namespace: vela-system
+spec:
+  mode: connect
+  credential:
+    type: credentialProvider
+    credentialProvider:
+      name: aws
+      configFrom:
+      - configMapRef:
+          name: aws-account-222222222222
+          # key: config                 # the default
+      config:                           # inline keys win
+        clusterName: atmos-scratch-cspoke1

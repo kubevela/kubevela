@@ -886,9 +886,22 @@ status:
     kubernetesVersion: "v1.28.5"
     platform: "eks" # eks, gke, aks, kind, k3s, etc.
     region: "us-east-1"
-    nodeCount: 12
-    totalCPU: "96"
-    totalMemory: "384Gi"
+    nodes:
+      total: 12
+      ready: 12
+    cpu:
+      capacity: "96"
+      allocatable: "92"
+      usage: "31"
+      usagePercent: 33
+    memory:
+      capacity: "384Gi"
+      allocatable: "368Gi"
+      usage: "120Gi"
+      usagePercent: 32
+    pods:
+      running: 210
+      allocatable: 1320
     apiServerEndpoint: "https://XXXXX.eks.amazonaws.com"
 
   # Applied blueprint status

@@ -1,0 +1,57 @@
+# Least-privilege Role to bind on the *spoke* for a connect-mode kubeconfig.
+#
+# Prefer a credentialProvider spoke (for example provider aws) over a long-lived
+# kubeconfig. If you must use kubeconfig, mint a short-lived projected
+# ServiceAccount token (or a client cert with a short NotAfter) and store
+# that in the hub Secret. The controller reads JWT exp / cert NotAfter and
+# rematerializes two minutes before expiry so a rotated Secret is picked up.
+#
+# The hub probes /apis and reads the inventory into status.clusterInfo:
+# GET /version, the kube-system namespace (its UID is the cluster ID), and lists
+# of nodes, pods and metrics.k8s.io node metrics. Without the pod rule the spoke
+# reports InfoSynced=False, InventoryForbidden; without the metrics rule, or
+# without metrics-server on the spoke, InfoSynced=False, MetricsUnavailable, and
+# usage is not reported.
+# Do not bind cluster-admin.
+#
+# Apply the ServiceAccount too. The ClusterRoleBinding below names it; without
+# the account the binding is inert and connect probes fail with Forbidden.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kubevela-spoke-connect
+  namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubevela-spoke-connect
+rules:
+  - nonResourceURLs: ["/apis", "/healthz", "/livez", "/readyz", "/version"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["kube-system"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["nodes"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kubevela-spoke-connect
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kubevela-spoke-connect
+subjects:
+  - kind: ServiceAccount
+    name: kubevela-spoke-connect
+    namespace: kube-system
