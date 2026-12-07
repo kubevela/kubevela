@@ -23,9 +23,15 @@ import (
 
 	"github.com/rivo/tview"
 	"github.com/stretchr/testify/assert"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/references/cli/top/model"
@@ -119,4 +125,34 @@ func TestTopologyView(t *testing.T) {
 		onUI(topologyView.Stop)
 	})
 
+}
+
+// A load that failed, timed out or was cancelled (the view stopped) must
+// not be cached: the cache lives 10s, and the next run would show the
+// empty tree until it expires.
+func TestTopologyView_CachesOnlyCompleteLoads(t *testing.T) {
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "cached-app", Namespace: "default"}}
+	c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(app).Build(), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	ctx := context.WithValue(context.Background(), &model.CtxKeyAppName, "cached-app")
+	ctx = context.WithValue(ctx, &model.CtxKeyNamespace, "default")
+	v := NewTopologyView(ctx, NewApp(c, &rest.Config{Host: "http://127.0.0.1:1"}, "")).(*TopologyView)
+	key := "cached-app-default"
+	defer v.cache.Remove(key)
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	v.load(cancelled)
+	_, err := v.cache.Get(key)
+	assert.Error(t, err, "a tree built from a cancelled fetch must not be cached")
+
+	v.load(context.Background())
+	_, err = v.cache.Get(key)
+	assert.NoError(t, err, "a tree that loaded is cached")
 }

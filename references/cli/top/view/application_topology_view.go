@@ -215,8 +215,15 @@ func (v *TopologyView) load(ctx context.Context) func() {
 		}
 	}
 	if appTree == nil || resourceTree == nil {
-		resourceTree, appTree = v.NewResourceTopologyView(ctx), v.NewAppTopologyView(ctx)
-		_ = v.cache.Set(key, &cacheView{resourceTopologyInstance: resourceTree, appTopologyInstance: appTree})
+		var resErr, appErr error
+		resourceTree, resErr = v.NewResourceTopologyView(ctx)
+		appTree, appErr = v.NewAppTopologyView(ctx)
+		// a failed, timed out or cancelled load is shown but not cached, so
+		// the next refresh tries again (the query skips some failures
+		// silently, hence the ctx check)
+		if resErr == nil && appErr == nil && ctx.Err() == nil {
+			_ = v.cache.Set(key, &cacheView{resourceTopologyInstance: resourceTree, appTopologyInstance: appTree})
+		}
 	}
 	metrics := v.fetchMetrics(ctx, appName, namespace)
 
@@ -314,8 +321,9 @@ func (v *TopologyView) renderMetrics(metrics *clicommon.ApplicationMetrics) {
 	v.metricsInstance.SetCell(1, 5, cell)
 }
 
-// NewResourceTopologyView return a new resource topology view
-func (v *TopologyView) NewResourceTopologyView(ctx context.Context) *TopologyTree {
+// NewResourceTopologyView return a new resource topology view. On error the
+// tree holds only its root.
+func (v *TopologyView) NewResourceTopologyView(ctx context.Context) (*TopologyTree, error) {
 	newTopology := new(TopologyTree)
 	appName := v.ctx.Value(&model.CtxKeyAppName).(string)
 	namespace := v.ctx.Value(&model.CtxKeyNamespace).(string)
@@ -332,16 +340,18 @@ func (v *TopologyView) NewResourceTopologyView(ctx context.Context) *TopologyTre
 	newTopology.SetRoot(root)
 
 	resourceTree, err := model.ApplicationResourceTopology(ctx, v.app.client, appName, namespace)
-	if err == nil {
-		for _, resource := range resourceTree {
-			root.AddChild(v.buildTopology(resource.ResourceTree))
-		}
+	if err != nil {
+		return newTopology, err
 	}
-	return newTopology
+	for _, resource := range resourceTree {
+		root.AddChild(v.buildTopology(resource.ResourceTree))
+	}
+	return newTopology, nil
 }
 
-// NewAppTopologyView return a new app topology view
-func (v *TopologyView) NewAppTopologyView(ctx context.Context) *TopologyTree {
+// NewAppTopologyView return a new app topology view. On error the tree holds
+// only its root.
+func (v *TopologyView) NewAppTopologyView(ctx context.Context) (*TopologyTree, error) {
 	newTopology := new(TopologyTree)
 	appName := v.ctx.Value(&model.CtxKeyAppName).(string)
 	namespace := v.ctx.Value(&model.CtxKeyNamespace).(string)
@@ -360,7 +370,7 @@ func (v *TopologyView) NewAppTopologyView(ctx context.Context) *TopologyTree {
 
 	app, err := model.LoadApplication(ctx, v.app.client, appName, namespace)
 	if err != nil {
-		return newTopology
+		return newTopology, err
 	}
 	// workflow
 	if app.Status.Workflow != nil {
@@ -403,7 +413,7 @@ func (v *TopologyView) NewAppTopologyView(ctx context.Context) *TopologyTree {
 	for _, policy := range app.Spec.Policies {
 		policyNode.AddChild(tview.NewTreeNode(policy.Name))
 	}
-	return newTopology
+	return newTopology, nil
 }
 
 func (v *TopologyView) switchTopology(_ *tcell.EventKey) *tcell.EventKey {
