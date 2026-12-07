@@ -48,11 +48,6 @@ runs:
         echo "Running e2e multicluster upgrade tests..."
         make e2e-multicluster-test
 
-    - name: Save Go cache
-      uses: ./.github/actions/save-go-cache
-      with:
-        cache-key: 'e2e'
-
     - name: Upload coverage report
       if: ${{ inputs.codecov-enable == 'true' }}
       uses: codecov/codecov-action@18283e04ce6e62d37312384ff67231eb8fd56d24

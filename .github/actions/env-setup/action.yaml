@@ -88,8 +88,8 @@ runs:
         path: |
           ~/go/pkg/mod
           ~/.cache/go-build
-        key: go-${{ runner.os }}-${{ inputs.cache-key }}-${{ hashFiles('**/go.sum') }}
-        restore-keys: go-${{ runner.os }}-${{ inputs.cache-key }}-
+        key: go-${{ runner.os }}-${{ runner.arch }}-${{ inputs.go-version }}-${{ inputs.cache-key }}-${{ hashFiles('**/go.sum') }}
+        restore-keys: go-${{ runner.os }}-${{ runner.arch }}-${{ inputs.go-version }}-${{ inputs.cache-key }}-
 
     - name: Download Go dependencies
       shell: bash

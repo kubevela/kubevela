@@ -167,6 +167,7 @@ jobs:
         uses: ./.github/actions/e2e-test
         with:
           suite: api-cli
+          save-go-cache: 'true'
           codecov-enable: true
           codecov-token: ${{ secrets.CODECOV_TOKEN }}
           image-artifact: ${{ env.E2E_IMAGE_ARTIFACT }}
