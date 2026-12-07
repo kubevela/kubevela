@@ -208,6 +208,9 @@ func (h *ValidatingHandler) installerOf(ctx context.Context, app *v1beta1.Applic
 	}
 	seen := map[string]bool{}
 	for typ = resolved; !seen[typ]; {
+		if len(seen) > appfile.MaxInheritanceDepth {
+			return "", fmt.Errorf("cannot check whether %q installs an addon or crate: it extends more than %d definitions", resolved, appfile.MaxInheritanceDepth)
+		}
 		seen[typ] = true
 		if noun, ok := enabled[baseDefinitionName(typ)]; ok {
 			return noun, nil
@@ -230,11 +233,15 @@ func (h *ValidatingHandler) installerOf(ctx context.Context, app *v1beta1.Applic
 // installersUnchanged reports an update that installs nothing new: oldApp used the installer types
 // at the same places, each inline installer component is as it was and takes nothing from outside
 // its own properties, and nothing else that can change what a component renders - policies, the
-// workflow, sources - changed.
+// workflow, sources - changed. An Application that reads a Workflow or Policy object is never
+// unchanged: the object is read as it is now for oldApp too, so a change to it would not show.
 func (h *ValidatingHandler) installersUnchanged(ctx context.Context, app, oldApp *v1beta1.Application, uses []installerUse) bool {
 	if !apiequality.Semantic.DeepEqual(app.Spec.Policies, oldApp.Spec.Policies) ||
 		!apiequality.Semantic.DeepEqual(app.Spec.Workflow, oldApp.Spec.Workflow) ||
 		!apiequality.Semantic.DeepEqual(app.Spec.Sources, oldApp.Spec.Sources) {
+		return false
+	}
+	if r := indirectReach(ctx, h.Client, app); len(r.objects) > 0 || len(r.unreadable) > 0 {
 		return false
 	}
 	oldUses, errs := h.installerUses(ctx, oldApp)

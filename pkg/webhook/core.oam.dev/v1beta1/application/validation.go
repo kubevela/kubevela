@@ -833,13 +833,18 @@ func (h *ValidatingHandler) validateSoundness(ctx context.Context, app, oldApp *
 // validateRequester runs the soundness checks that turn on who is asking: whether they may set
 // the annotations they set, use the definitions the Application names, and install the addons
 // and crates its components name. refusedDefinitions reports that the definition-permission check
-// refused the request (a definition, or an object it reaches the definitions through); the
+// refused the requester (a definition, or an object it reaches the definitions through); the
 // installer check is then skipped, since whether a refused definition installs anything is
-// itself something about it.
+// itself something about it. Only a Forbidden error is a refusal; after any other, such as a
+// type that does not resolve, the other checks still run.
 func (h *ValidatingHandler) validateRequester(ctx context.Context, app, oldApp *v1beta1.Application, req admission.Request) (errs field.ErrorList, refusedDefinitions bool) {
 	errs = h.ValidateAnnotations(ctx, app, oldApp, req)
-	if permissionErrs := h.ValidateDefinitionPermissions(ctx, app, req); len(permissionErrs) > 0 {
-		return append(errs, permissionErrs...), true
+	permissionErrs := h.ValidateDefinitionPermissions(ctx, app, req)
+	errs = append(errs, permissionErrs...)
+	for _, e := range permissionErrs {
+		if e.Type == field.ErrorTypeForbidden {
+			return errs, true
+		}
 	}
 	return append(errs, h.ValidateInstallers(ctx, app, oldApp, req)...), false
 }

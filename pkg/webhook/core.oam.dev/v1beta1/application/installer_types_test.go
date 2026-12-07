@@ -35,7 +35,9 @@ import (
 	workflowv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
@@ -46,6 +48,7 @@ func installerHandler(t *testing.T, objects ...client.Object) *ValidatingHandler
 	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1beta1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	require.NoError(t, authv1.AddToScheme(scheme))
 	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
 	return &ValidatingHandler{controllerUsername: "system:serviceaccount:vela-system:kubevela",
@@ -148,6 +151,24 @@ func TestEverySpellingOfAddonNeedsTheInstallerRight(t *testing.T) {
 		app := installerApp(installerComponent("c", "webservice", ""))
 		app.Spec.Components[0].Traits = []common.ApplicationTrait{{Type: "addon"}}
 		require.Empty(t, requesterErrs(h, app, nil, requestBy("tenant")), "a trait named addon renders no addon")
+	})
+
+	t.Run("an extends chain longer than inheritance allows", func(t *testing.T) {
+		var defs []client.Object
+		for i := 0; i <= appfile.MaxInheritanceDepth; i++ {
+			defs = append(defs, &v1beta1.ComponentDefinition{
+				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("deep-%d", i), Namespace: oam.SystemDefinitionNamespace},
+				Spec:       v1beta1.ComponentDefinitionSpec{Extends: fmt.Sprintf("deep-%d", i+1)},
+			})
+		}
+		defs = append(defs, &v1beta1.ComponentDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("deep-%d", appfile.MaxInheritanceDepth+1), Namespace: oam.SystemDefinitionNamespace},
+			Spec:       v1beta1.ComponentDefinitionSpec{Extends: "addon"},
+		})
+		errs := requesterErrs(installerHandler(t, defs...), installerApp(installerComponent("c", "deep-0", "")), nil, requestBy("platform-admin"))
+		require.Len(t, errs, 1, "the walk stops and refuses rather than reading every level")
+		require.Equal(t, field.ErrorTypeInternal, errs[0].Type)
+		require.Contains(t, errs[0].Detail, "extends more than")
 	})
 
 	t.Run("an unrelated type is not an addon", func(t *testing.T) {
@@ -293,6 +314,19 @@ func TestInstallerUpdatesAreCheckedOnlyWhenTheInstallChanges(t *testing.T) {
 		app = reads.DeepCopy()
 		app.Spec.Components[1].Properties = &runtime.RawExtension{Raw: []byte(`{"image":"nginx:2"}`)}
 		require.Len(t, forbiddenAt(requesterErrs(h, app, reads, tenant)), 1, "inputs come from other components")
+	})
+
+	t.Run("an Application that loads a Policy object", func(t *testing.T) {
+		po := &v1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "po", Namespace: "team-a"}, Type: v1alpha1.OverridePolicyType,
+			Properties: &runtime.RawExtension{Raw: []byte(`{"components":[{"name":"c","properties":{"addon":"other"}}]}`)}}
+		h := installerHandler(t, po)
+		old := installerApp(installerComponent("c", "addon", `{"addon":"fluxcd"}`), installerComponent("web", "webservice", ""))
+		old.Spec.Workflow = &v1beta1.Workflow{Steps: []workflowv1alpha1.WorkflowStep{{WorkflowStepBase: workflowv1alpha1.WorkflowStepBase{
+			Name: "d", Type: "deploy", Properties: &runtime.RawExtension{Raw: []byte(`{"policies":["po"]}`)}}}}}
+		app := old.DeepCopy()
+		app.Labels = map[string]string{"team": "a"}
+		require.Len(t, forbiddenAt(requesterErrs(h, app, old, tenant)), 1,
+			"the Policy object is read as it is now for the old Application too, so its changes would not show")
 	})
 
 	t.Run("adding an installer to an Application without one", func(t *testing.T) {

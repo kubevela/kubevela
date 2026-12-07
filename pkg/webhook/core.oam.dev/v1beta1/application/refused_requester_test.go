@@ -18,6 +18,7 @@ package application
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -121,6 +122,17 @@ func TestARefusedRequesterGetsOnlyTheRefusal(t *testing.T) {
 		require.Len(t, errs, 1)
 		require.Equal(t, field.ErrorTypeInvalid, errs[0].Type)
 		require.Contains(t, errs[0].Detail, "statefulsets.apps")
+	})
+
+	t.Run("a type that does not resolve is no refusal", func(t *testing.T) {
+		app := appliesToApp(component("web", "webservice", "sts-only"), component("bad", "a/b"))
+		errs := soundness(t, installed, app)
+		var details []string
+		for _, e := range errs {
+			require.NotEqual(t, field.ErrorTypeForbidden, e.Type, "%s: %s", e.Field, e.Detail)
+			details = append(details, e.Detail)
+		}
+		require.Contains(t, strings.Join(details, "\n"), "statefulsets.apps", "the content checks still run")
 	})
 
 }
