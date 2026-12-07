@@ -422,6 +422,61 @@ func TestGenerateErrorSectionOptionsFrom(t *testing.T) {
 	assert.Equal(t, "never", uiParam(t, ps.UI, "literal").Style.Expression)
 }
 
+func TestGenerateRequiresAddon(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +usage=Scale on queue length
+	// +ui:requiresAddon=keda
+	queueScaling?: bool
+	// +ui:requiresAddon= external-secrets
+	// +ui:section=Secrets
+	secretSource?: *"secret" | "external"
+	plain?: string
+}`)
+	assert.Equal(t, &uischema.Style{RequiresAddon: "keda"}, uiParam(t, ps.UI, "queueScaling").Style)
+	assert.Equal(t, "Scale on queue length", uiParam(t, ps.UI, "queueScaling").Description)
+	assert.Equal(t, &uischema.Style{Section: "Secrets", RequiresAddon: "external-secrets"}, uiParam(t, ps.UI, "secretSource").Style)
+	assert.Nil(t, uiParam(t, ps.UI, "plain").Style)
+	ext := ps.OpenAPI.Properties["queueScaling"].Value.Extensions[ExtensionUI]
+	assert.Equal(t, UIHints{RequiresAddon: "keda"}, ext)
+}
+
+func TestGenerateRequiresAddonForOneChoice(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +ui:requiresAddon=external-secret:external-secrets
+	secretSource: *"config" | "external-secret"
+	// +ui:requiresAddon=gateway:envoy-gateway
+	// +ui:requiresAddon=ingress:ingress-nginx
+	expose: *"node-port" | "ingress" | "gateway"
+	// +ui:requiresAddon=keda
+	// +ui:requiresAddon=true:prometheus
+	scaling: *false | bool
+}`)
+	assert.Equal(t, &uischema.Style{OptionsRequireAddon: map[string]string{"external-secret": "external-secrets"}},
+		uiParam(t, ps.UI, "secretSource").Style, "the choice is held back, not the field")
+	assert.Equal(t, &uischema.Style{OptionsRequireAddon: map[string]string{"gateway": "envoy-gateway", "ingress": "ingress-nginx"}},
+		uiParam(t, ps.UI, "expose").Style, "one line per choice")
+	assert.Equal(t, &uischema.Style{RequiresAddon: "keda", OptionsRequireAddon: map[string]string{"true": "prometheus"}},
+		uiParam(t, ps.UI, "scaling").Style, "both forms on one field")
+	ext := ps.OpenAPI.Properties["secretSource"].Value.Extensions[ExtensionUI]
+	assert.Equal(t, UIHints{OptionsRequireAddon: map[string]string{"external-secret": "external-secrets"}}, ext)
+}
+
+func TestGenerateOptionLabels(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +ui:optionLabel=initialOnlyNoReset:Set once, never reset
+	// +ui:optionLabel=always:Reset on every upgrade
+	adminPasswordMode: *"initialOnlyNoReset" | "always"
+	// +ui:optionLabel=node-port:Node port: open on every node
+	expose: *"node-port" | "ingress"
+}`)
+	assert.Equal(t, &uischema.Style{OptionLabels: map[string]string{"initialOnlyNoReset": "Set once, never reset", "always": "Reset on every upgrade"}},
+		uiParam(t, ps.UI, "adminPasswordMode").Style, "one line per choice")
+	assert.Equal(t, &uischema.Style{OptionLabels: map[string]string{"node-port": "Node port: open on every node"}},
+		uiParam(t, ps.UI, "expose").Style, "the first colon ends the value, so a label may have one")
+	ext := ps.OpenAPI.Properties["expose"].Value.Extensions[ExtensionUI]
+	assert.Equal(t, UIHints{OptionLabels: map[string]string{"node-port": "Node port: open on every node"}}, ext)
+}
+
 func TestGenerateSourceSchemas(t *testing.T) {
 	ss, err := GenerateSourceSchemas(context.Background(), `
 import "vela/kube"
@@ -527,4 +582,108 @@ func TestGenerateRequiresOnlyUnderFullConjunction(t *testing.T) {
 	ps := generate(t, `parameter: {type: "a" | "b", if type == "a" {mode: "on" | "off", if mode == "on" {y: string}}}`)
 	require.Len(t, ps.OpenAPI.OneOf, 2)
 	assert.Equal(t, []string{"mode"}, ps.OpenAPI.OneOf[0].Value.Required, "y is required only when mode is on as well")
+}
+
+func TestGenerateGenerateHint(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +ui:generate=bcrypt
+	// +ui:type=Password
+	passwordHash?: string
+	// +ui:generate=hex32
+	signingKey?: string
+	// +ui:generate=uuid
+	unknown?: string
+}`)
+	hash := uiParam(t, ps.UI, "passwordHash")
+	assert.Equal(t, "Password", hash.UIType)
+	assert.Equal(t, &uischema.Style{Generate: "bcrypt"}, hash.Style)
+	assert.Equal(t, &uischema.Style{Generate: "hex32"}, uiParam(t, ps.UI, "signingKey").Style)
+	ext := ps.OpenAPI.Properties["signingKey"].Value.Extensions[ExtensionUI]
+	assert.Equal(t, UIHints{Generate: "hex32"}, ext)
+	assert.Nil(t, uiParam(t, ps.UI, "unknown").Style, "only what VelaUX can make is kept")
+}
+
+func TestGenerateDocsHint(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +ui:docs=https://docs.kargo.io/operator-guide/basics
+	// +ui:label=Admin Account
+	adminAccount: *true | bool
+	// +ui:docs=javascript:alert(1)
+	unsafe?: string
+	// +ui:docs=https://
+	noHost?: string
+}`)
+	assert.Equal(t, &uischema.Style{Docs: "https://docs.kargo.io/operator-guide/basics"}, uiParam(t, ps.UI, "adminAccount").Style)
+	assert.Nil(t, uiParam(t, ps.UI, "unsafe").Style, "only an http or https link is kept")
+	assert.Nil(t, uiParam(t, ps.UI, "noHost").Style, "a link names a host")
+	ext := ps.OpenAPI.Properties["adminAccount"].Value.Extensions[ExtensionUI]
+	assert.Equal(t, UIHints{Label: "Admin Account", Docs: "https://docs.kargo.io/operator-guide/basics"}, ext)
+}
+
+func TestGenerateStructWithMoreNames(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +ui:type=SwitchMap
+	featureGates?: {
+		// +ui:label=CEL Omit Function
+		CELOmitFunction?: bool
+		DeletionPolicy?:  bool
+		[string]: bool
+	}
+	plain?: {name?: string}
+}`)
+	gates := uiParam(t, ps.UI, "featureGates")
+	assert.Equal(t, "SwitchMap", gates.UIType)
+	require.Len(t, gates.SubParameters, 2)
+	assert.Equal(t, "CEL Omit Function", gates.SubParameters[0].Label)
+	require.NotNil(t, gates.Additional, "a name the struct does not list can be set too")
+	assert.True(t, *gates.Additional)
+	assert.Equal(t, "Switch", gates.AdditionalParameter.UIType)
+	plain := uiParam(t, ps.UI, "plain")
+	assert.Nil(t, plain.Additional)
+	assert.Nil(t, plain.AdditionalParameter)
+}
+
+func TestGenerateOneOf(t *testing.T) {
+	ps := generate(t, `parameter: {
+	// +ui:oneOf
+	promotion?: {
+		// +ui:label=GitOps
+		gitops: {repoURL: string, branch: *"main" | string}
+		note?: string
+	} | {
+		steps: [...{uses: string}]
+		note?: string
+	} | {
+		// +ui:advanced
+		// +ui:label=Argo CD Task
+		task: {name: string}
+	}
+	// +ui:oneOf
+	subscriptions: [...{
+		git: {repoURL: string}
+	} | {
+		image: {repoURL: string}
+	}]
+	plain?: {a: string} | {b: string}
+}`)
+	promotion := uiParam(t, ps.UI, "promotion")
+	assert.Equal(t, "Group", promotion.UIType)
+	assert.Equal(t, []uischema.GroupOption{
+		{Label: "GitOps", Keys: []string{"gitops", "note"}},
+		{Label: "Steps", Keys: []string{"steps", "note"}},
+		{Label: "Argo CD Task", Keys: []string{"task"}, Advanced: true},
+	}, promotion.SubParameterGroupOption)
+	task := uiParam(t, promotion.SubParameters, "task")
+	assert.Nil(t, task.Style, "the branch's advanced marks the option, not the field inside it")
+
+	subs := uiParam(t, ps.UI, "subscriptions")
+	assert.Equal(t, "Structs", subs.UIType)
+	assert.Equal(t, []uischema.GroupOption{
+		{Label: "Git", Keys: []string{"git"}},
+		{Label: "Image", Keys: []string{"image"}},
+	}, subs.SubParameterGroupOption)
+
+	assert.Nil(t, uiParam(t, ps.UI, "plain").SubParameterGroupOption, "a choice without the hint keeps the union alone")
+	ext := ps.OpenAPI.Properties["promotion"].Value.Extensions[ExtensionUI]
+	assert.Equal(t, UIHints{OneOf: true}, ext)
 }

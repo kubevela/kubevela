@@ -17,6 +17,9 @@ limitations under the License.
 package schema
 
 import (
+	"encoding/json"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -24,6 +27,7 @@ import (
 
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	cueutils "github.com/oam-dev/kubevela/pkg/cue"
+	uischema "github.com/oam-dev/kubevela/pkg/utils/schema"
 )
 
 // UIHintPrefix starts a doc comment line that tells VelaUX how to render a
@@ -55,6 +59,28 @@ type UIHints struct {
 	// OptionsFrom names where the parameter's choices are read when the form
 	// opens: configs:<template>, clusters or envs.
 	OptionsFrom string `json:"optionsFrom,omitempty"`
+	// RequiresAddon names the addon the parameter only works with: VelaUX
+	// shows it disabled, with a link to the addon, until that is enabled.
+	RequiresAddon string `json:"requiresAddon,omitempty"`
+	// OptionsRequireAddon names, per choice of the parameter, the addon that
+	// choice only works with: VelaUX offers it disabled until that is enabled.
+	OptionsRequireAddon map[string]string `json:"optionsRequireAddon,omitempty"`
+	// OptionLabels names, per choice of the parameter, the label VelaUX shows
+	// for it in place of the value.
+	OptionLabels map[string]string `json:"optionLabels,omitempty"`
+	// OneOf draws a choice between structs as a choice of sub-form: one
+	// option per branch, named by the field only that branch has, and behind
+	// "more" where that field is marked advanced.
+	OneOf bool `json:"oneOf,omitempty"`
+	// Docs is a page about the parameter, linked from the form as "Learn
+	// more". Only an http or https URL naming a host is kept.
+	Docs string `json:"docs,omitempty"`
+	// Generate names what VelaUX's Generate button makes for the parameter, in
+	// the browser: password, hex32 or bcrypt. Any other value is dropped.
+	Generate string `json:"generate,omitempty"`
+	// ShowWhen are the conditions, one per line and all holding, under which
+	// VelaUX shows the parameter; see parseShowWhen for the grammar.
+	ShowWhen []string `json:"showWhen,omitempty"`
 	// Expression is `never` for a parameter that must be written as a
 	// literal, even in an Application that reads $( ) expressions.
 	Expression string   `json:"expression,omitempty"`
@@ -68,9 +94,19 @@ type UIHints struct {
 	Hidden   bool `json:"hidden,omitempty"`
 }
 
+// generators are the values VelaUX's Generate button can make.
+var generators = map[string]bool{"password": true, "hex32": true, "bcrypt": true}
+
+// isDocsLink says whether value is an http or https URL naming a host.
+func isDocsLink(value string) bool {
+	u, err := url.Parse(value)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
+}
+
 func (h UIHints) empty() bool {
 	return h.Type == "" && h.Format == "" && h.RowKey == "" && h.ItemLabel == "" && h.Label == "" &&
-		h.Placeholder == "" && h.Error == "" && h.Section == "" && h.OptionsFrom == "" && h.Expression == "" &&
+		h.Placeholder == "" && h.Error == "" && h.Section == "" && h.OptionsFrom == "" && h.RequiresAddon == "" &&
+		len(h.OptionsRequireAddon) == 0 && len(h.OptionLabels) == 0 && len(h.ShowWhen) == 0 && h.Generate == "" && h.Docs == "" && !h.OneOf && h.Expression == "" &&
 		len(h.Suggest) == 0 && h.ColSpan == 0 && h.Order == nil && !h.Advanced && !h.Hidden
 }
 
@@ -142,6 +178,41 @@ func (h *UIHints) set(hint string) {
 		h.Section = value
 	case "optionsFrom":
 		h.OptionsFrom = value
+	case "requiresAddon":
+		// <addon> holds back the field; <choice>:<addon> holds back one choice.
+		// An addon name has no colon, so the last one splits them.
+		i := strings.LastIndex(value, ":")
+		if i < 0 {
+			h.RequiresAddon = value
+			break
+		}
+		if h.OptionsRequireAddon == nil {
+			h.OptionsRequireAddon = map[string]string{}
+		}
+		h.OptionsRequireAddon[strings.TrimSpace(value[:i])] = strings.TrimSpace(value[i+1:])
+	case "optionLabel":
+		// <choice>:<label>, one line per choice. A choice rarely has a colon and
+		// a label may, so the first one splits them.
+		i := strings.Index(value, ":")
+		if i < 0 {
+			break
+		}
+		if h.OptionLabels == nil {
+			h.OptionLabels = map[string]string{}
+		}
+		h.OptionLabels[strings.TrimSpace(value[:i])] = strings.TrimSpace(value[i+1:])
+	case "oneOf":
+		h.OneOf = value == "" || value == "true"
+	case "docs":
+		if isDocsLink(value) {
+			h.Docs = value
+		}
+	case "generate":
+		if generators[value] {
+			h.Generate = value
+		}
+	case "showWhen":
+		h.ShowWhen = append(h.ShowWhen, value)
 	case "expression":
 		h.Expression = value
 	case "suggest":
@@ -163,6 +234,50 @@ func (h *UIHints) set(hint string) {
 	case "hidden":
 		h.Hidden = value == "" || value == "true"
 	}
+}
+
+// showWhenPath is a field a showWhen condition reads: a sibling, a child
+// (`tls.enabled`) or a field of an enclosing form (`../mode`).
+var showWhenPath = regexp.MustCompile(`^(\.\./)*[A-Za-z_$][A-Za-z0-9_$-]*(\.[A-Za-z_$][A-Za-z0-9_$-]*)*$`)
+
+// showWhenIn is `<path> in [<value>, ...]`.
+var showWhenIn = regexp.MustCompile(`^(\S+)\s+in\s+(\[.*\])$`)
+
+// parseShowWhen reads one showWhen expression as the condition VelaUX
+// evaluates: `<path>` (the field is true), `!<path>` (it is not),
+// `<path> == <value>`, `<path> != <value>` or `<path> in [<value>, ...]`,
+// each value a JSON literal such as "vela", 2 or true. Anything else reports
+// false, and the field is shown.
+func parseShowWhen(expr string) (uischema.Condition, bool) {
+	expr = strings.TrimSpace(expr)
+	if m := showWhenIn.FindStringSubmatch(expr); m != nil {
+		var values []any
+		if !showWhenPath.MatchString(m[1]) || json.Unmarshal([]byte(m[2]), &values) != nil {
+			return uischema.Condition{}, false
+		}
+		return uischema.Condition{JSONKey: m[1], Op: "in", Value: values}, true
+	}
+	// The first operator splits the expression, since a path holds no `=`.
+	eq, ne := strings.Index(expr, "=="), strings.Index(expr, "!=")
+	i, op := eq, ""
+	if ne >= 0 && (eq < 0 || ne < eq) {
+		i, op = ne, "!="
+	}
+	if i >= 0 {
+		path := strings.TrimSpace(expr[:i])
+		var value any
+		if !showWhenPath.MatchString(path) || json.Unmarshal([]byte(strings.TrimSpace(expr[i+2:])), &value) != nil {
+			return uischema.Condition{}, false
+		}
+		return uischema.Condition{JSONKey: path, Op: op, Value: value}, true
+	}
+	if path := strings.TrimSpace(strings.TrimPrefix(expr, "!")); path != expr && showWhenPath.MatchString(path) {
+		return uischema.Condition{JSONKey: path, Op: "!=", Value: true}, true
+	}
+	if showWhenPath.MatchString(expr) {
+		return uischema.Condition{JSONKey: expr, Value: true}, true
+	}
+	return uischema.Condition{}, false
 }
 
 // apply sets the field's description, immutability and hints from a doc
