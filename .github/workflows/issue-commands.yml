@@ -266,7 +266,7 @@ jobs:
             console.log("pr: " + JSON.stringify(pr))
             const action = comment_body.split(" ")[0]
             let workflow_ids = comment_body.split(" ").slice(1).filter(line => line.length > 0).map(line => line + ".yml")
-            if (workflow_ids.length == 0) workflow_ids = ["go.yml", "unit-test.yml", "e2e-test.yml", "e2e-multicluster-test.yml"]
+            if (workflow_ids.length == 0) workflow_ids = ["go.yml", "unit-test.yml", "e2e-test.yml"]
             for (let i = 0; i < workflow_ids.length; i++) {
               const workflow_id = workflow_ids[i]
               const {data: runs} = await github.rest.actions.listWorkflowRuns({
