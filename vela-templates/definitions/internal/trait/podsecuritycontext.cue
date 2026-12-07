@@ -32,6 +32,7 @@ template: {
 
 	parameter: {
 		// +usage=Specify the AppArmor profile for the pod
+		// +ui:advanced
 		appArmorProfile?: {
 			type: "RuntimeDefault" | "Unconfined" | "Localhost"
 			// +usage:  localhostProfile is required when type is 'Localhost'
@@ -44,6 +45,7 @@ template: {
 		// +usage=Specify if the container runs as a non-root user
 		runAsNonRoot: *true | bool
 		// +usage=Specify the seccomp profile for the pod
+		// +ui:advanced
 		seccompProfile?: {
 			type: "RuntimeDefault" | "Unconfined" | "Localhost"
 			// +usage:  localhostProfile is required when type is 'Localhost'

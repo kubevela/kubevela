@@ -164,27 +164,34 @@ template: {
 		class: *"nginx" | string
 
 		// +usage=Set ingress class in '.spec.ingressClassName' instead of 'kubernetes.io/ingress.class' annotation.
+		// +ui:advanced
 		classInSpec: *false | bool
 
 		// +usage=Specify the secret name you want to quote to use tls.
 		secretName?: string
 
 		// +usage=Specify the host of the ingress gateway, which is used to generate the endpoints when the host is empty.
+		// +ui:advanced
 		gatewayHost?: string
 
 		// +usage=Specify a unique name for this gateway, required to support multiple gateway traits on a component
+		// +ui:advanced
 		name?: string
 
 		// +usage=Specify a pathType for the ingress rules, defaults to "ImplementationSpecific"
+		// +ui:advanced
 		pathType: *"ImplementationSpecific" | "Prefix" | "Exact"
 
 		// +usage=Specify the annotations to be added to the ingress
+		// +ui:advanced
 		annotations?: [string]: string
 
 		// +usage=Specify the labels to be added to the ingress
+		// +ui:advanced
 		labels?: [string]: string
 
 		// +usage=If specified, use an existing Service rather than creating one
+		// +ui:advanced
 		existingServiceName?: string
 	}
 }

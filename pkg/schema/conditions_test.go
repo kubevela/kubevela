@@ -17,11 +17,13 @@ limitations under the License.
 package schema
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	uischema "github.com/oam-dev/kubevela/pkg/utils/schema"
 )
@@ -95,4 +97,32 @@ func TestGenerateManyDiscriminators(t *testing.T) {
 	ps := generate(t, b.String())
 	assert.Equal(t, []uischema.Condition{{JSONKey: "flag19", Value: true}}, uiParam(t, ps.UI, "extra19").Conditions)
 	assert.Len(t, ps.OpenAPI.AllOf, 20)
+}
+
+func TestGenerateListInsideADisjunctionBesideAnIf(t *testing.T) {
+	ps := generate(t, `parameter: {mode: "a" | "b", cfg: *{x: string} | {items: [...{n: string}]}, if mode == "a" {y: string}}`)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "mode", Value: "a"}}, uiParam(t, ps.UI, "y").Conditions)
+	assert.Empty(t, uiParam(t, ps.UI, "cfg").Conditions, "the disjunction is there for every mode")
+}
+
+func TestGenerateFieldsInsideAConditionalStructCarryNoConditionOfTheirOwn(t *testing.T) {
+	ps := generate(t, `parameter: {provider: *"aws" | "gcp" | "other", if provider == "aws" {aws: {region?: string}}}`)
+	aws := uiParam(t, ps.UI, "aws")
+	assert.Equal(t, []uischema.Condition{{JSONKey: "provider", Value: "aws"}}, aws.Conditions)
+	assert.Empty(t, uiParam(t, aws.SubParameters, "region").Conditions, "region shows wherever aws does")
+}
+
+func TestGenerateAtAClosedBranchCarriesNoConditionOfItsOwn(t *testing.T) {
+	src := `template: {
+	output: {if parameter.promotion.vars != _|_ {vars: parameter.promotion.vars}}
+	parameter: {
+		promotion?: close({gitops: {repoURL: string}, vars?: [...string]}) | close({task: {name: string}})
+	}
+}`
+	ps, err := GenerateParameterSchemasAt(context.Background(), src, "template")
+	require.NoError(t, err)
+	promotion := uiParam(t, ps.UI, "promotion")
+	gitops := uiParam(t, promotion.SubParameters, "gitops")
+	assert.Empty(t, gitops.Conditions, "an unpruned template reads output's if as well")
+	assert.Empty(t, uiParam(t, gitops.SubParameters, "repoURL").Conditions)
 }

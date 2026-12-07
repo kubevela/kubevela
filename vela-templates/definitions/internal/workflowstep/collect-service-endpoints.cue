@@ -86,10 +86,12 @@ template: {
 		// +usage=Filter the port of the endpoints
 		port?: int
 		// +usage=Filter the port name of the endpoints
+		// +ui:advanced
 		portName?: string
 		// +usage=Filter the endpoint that are only outer
 		outer?: bool
 		// +usage=The protocal of endpoint url
+		// +ui:advanced
 		protocal: *"http" | "https"
 	}
 }
