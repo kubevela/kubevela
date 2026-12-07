@@ -111,6 +111,9 @@ type HTTPOption struct {
 	CertFile        string `json:"certFile,omitempty"`
 	KeyFile         string `json:"keyFile,omitempty"`
 	InsecureSkipTLS bool   `json:"insecureSkipTLS,omitempty"`
+	// UserAgent, when set, is sent as the request's User-Agent. Set by callers, not by
+	// definitions.
+	UserAgent string `json:"-"`
 }
 
 // InitBaseRestConfig will return reset config for create controller runtime client
@@ -157,6 +160,9 @@ func HTTPGetResponse(ctx context.Context, url string, opts *HTTPOption) (*http.R
 	httpClient := &http.Client{
 		Transport:     secureHTTPTransport(http.DefaultTransport.(*http.Transport).Clone()),
 		CheckRedirect: guardedRedirect(policy, nil),
+	}
+	if opts != nil && opts.UserAgent != "" {
+		req.Header.Set("User-Agent", opts.UserAgent)
 	}
 	if opts != nil && len(opts.Username) != 0 && len(opts.Password) != 0 {
 		req.SetBasicAuth(opts.Username, opts.Password)
