@@ -190,8 +190,10 @@ func HTTPGetResponse(ctx context.Context, url string, opts *HTTPOption) (*http.R
 	}
 	// if specify the caFile, we cannot re-use the default httpClient, so create a new one.
 	if opts != nil && (len(opts.CaFile) != 0 || len(opts.KeyFile) != 0 || len(opts.CertFile) != 0) {
-		// must set MinVersion of TLS, otherwise will report GoSec error G402
-		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+		// must set MinVersion of TLS, otherwise will report GoSec error G402. An explicit
+		// InsecureSkipTLS still holds next to a CA or client certificate (an mTLS repository
+		// whose server certificate is not trusted).
+		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: opts.InsecureSkipTLS} // nolint:gosec
 		tr := http.Transport{}
 		if len(opts.CaFile) != 0 {
 			c := x509.NewCertPool()
