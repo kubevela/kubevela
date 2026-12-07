@@ -40,6 +40,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	addonvalidation "github.com/oam-dev/kubevela/pkg/webhook/core.oam.dev/v1beta1/application/addon"
+	cratevalidation "github.com/oam-dev/kubevela/pkg/webhook/core.oam.dev/v1beta1/application/crate"
 )
 
 // installerTypes are the component types whose render makes the controller install something
@@ -50,6 +51,7 @@ var installerTypes = []struct {
 	gate       featuregate.Feature
 }{
 	{addonvalidation.ComponentType, "an addon", features.EnableAddonComponent},
+	{cratevalidation.ComponentType, "a crate", features.EnableCrateComponent},
 }
 
 // installerUse is a place an Application uses an installer type, and what it installs there.
@@ -58,8 +60,8 @@ type installerUse struct {
 	noun string
 }
 
-// ValidateInstallers refuses an addon component whose author may not install it. The
-// controller installs the addon with its own identity: its Application in the system
+// ValidateInstallers refuses an addon or crate component whose author may not install it. The
+// controller installs the addon or crate with its own identity: its Application in the system
 // namespace and whatever cluster-scoped resources it holds. Creating Applications in the system
 // namespace is what installing one takes, so the author must be able to do that themselves.
 //
@@ -119,7 +121,7 @@ func (h *ValidatingHandler) installerUses(ctx context.Context, app *v1beta1.Appl
 	var errs field.ErrorList
 	add := func(path *field.Path, typ string, component bool) {
 		if !component {
-			return // only a component renders an addon
+			return // only a component renders an addon or crate
 		}
 		noun, err := h.installerOf(ctx, app, typ, enabled)
 		switch {
@@ -155,7 +157,7 @@ func (h *ValidatingHandler) installerOf(ctx context.Context, app *v1beta1.Applic
 	case appfile.IsTypeReferenceError(err):
 		return "", nil // reported where definitions are checked
 	case err != nil:
-		return "", fmt.Errorf("cannot resolve %q to check whether it installs an addon: %w", typ, err)
+		return "", fmt.Errorf("cannot resolve %q to check whether it installs an addon or crate: %w", typ, err)
 	}
 	seen := map[string]bool{}
 	for typ = resolved; !seen[typ]; {
@@ -168,7 +170,7 @@ func (h *ValidatingHandler) installerOf(ctx context.Context, app *v1beta1.Applic
 			if errors.IsNotFound(err) || meta.IsNoMatchError(err) {
 				return "", nil // reported where definitions are checked
 			}
-			return "", fmt.Errorf("cannot read the definition of %q to check whether it installs an addon: %w", typ, err)
+			return "", fmt.Errorf("cannot read the definition of %q to check whether it installs an addon or crate: %w", typ, err)
 		}
 		if def.Spec.Extends == "" {
 			return "", nil

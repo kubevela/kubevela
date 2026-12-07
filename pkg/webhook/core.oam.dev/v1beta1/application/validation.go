@@ -825,7 +825,7 @@ func (h *ValidatingHandler) validateSoundness(ctx context.Context, app, oldApp *
 
 // validateRequester runs the soundness checks that turn on who is asking: whether they may set
 // the annotations they set, use the definitions the Application names, and install the addons
-// its addon components name.
+// and crates its components name.
 func (h *ValidatingHandler) validateRequester(ctx context.Context, app, oldApp *v1beta1.Application, req admission.Request) field.ErrorList {
 	errs := h.ValidateAnnotations(ctx, app, oldApp, req)
 	errs = append(errs, h.ValidateDefinitionPermissions(ctx, app, req)...)

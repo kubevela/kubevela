@@ -157,15 +157,57 @@ func TestEverySpellingOfAddonNeedsTheInstallerRight(t *testing.T) {
 	})
 }
 
-// An update that leaves the addon components as they were installs nothing new, so an
+// A crate component makes the controller create the crate's Application in vela-system and its
+// cluster-scoped objects, as an addon component does, so it needs the same right.
+func TestCrateComponentsNeedTheInstallerRight(t *testing.T) {
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.EnableCrateComponent, true)
+	h := installerHandler(t)
+	controller := h.controllerUsername
+
+	for _, typ := range []string{"crate", "crate@v1", "crate@v1.0.0"} {
+		t.Run(typ, func(t *testing.T) {
+			app := installerApp(installerComponent("c", typ, `{"crate":"aws-s3","version":"1.0.0"}`))
+			errs := requesterErrs(h, app, nil, requestBy("tenant"))
+			require.Equal(t, []string{"spec.components[0].type"}, forbiddenAt(errs), errs.ToAggregate())
+			require.Contains(t, errs[0].Detail, `installing a crate needs the right to create Applications in namespace "vela-system"`)
+			require.Empty(t, requesterErrs(h, app, nil, requestBy("platform-admin")))
+		})
+	}
+
+	t.Run("set by an override policy", func(t *testing.T) {
+		app := installerApp(installerComponent("c", "webservice", ""))
+		app.Spec.Policies = []v1beta1.AppPolicy{typeOverride("crate")}
+		require.Len(t, forbiddenAt(requesterErrs(h, app, nil, requestBy("tenant"))), 1)
+	})
+
+	t.Run("dispatched by the controller", func(t *testing.T) {
+		app := installerApp(installerComponent("c", "crate", `{"crate":"aws-s3"}`))
+		app.Labels = map[string]string{oam.LabelAppName: "addon-x", oam.LabelAppNamespace: oam.SystemDefinitionNamespace}
+		require.Empty(t, requesterErrs(h, app, nil, requestBy(controller)),
+			"an addon's own Application, in vela-system, installs the crates the addon holds")
+		app.Labels = map[string]string{oam.LabelAppName: "outer", oam.LabelAppNamespace: "team-a"}
+		errs := requesterErrs(h, app, nil, requestBy(controller))
+		require.Len(t, forbiddenAt(errs), 1, "a tenant's nested Application cannot reach it through the controller")
+		require.Contains(t, errs[0].Detail, "a crate component can be dispatched only from an Application in namespace")
+	})
+
+	t.Run("gate off", func(t *testing.T) {
+		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.EnableCrateComponent, false)
+		app := installerApp(installerComponent("c", "crate", ""))
+		require.Empty(t, requesterErrs(h, app, nil, requestBy("tenant")))
+	})
+}
+
+// An update that leaves the installer components as they were installs nothing new, so an
 // Application admitted before the check keeps taking label, annotation and other changes. Any
 // change to what is installed is checked.
 func TestInstallerUpdatesAreCheckedOnlyWhenTheInstallChanges(t *testing.T) {
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.EnableAddonComponent, true)
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.EnableCrateComponent, true)
 	h := installerHandler(t)
 	tenant := requestBy("tenant")
 
-	for _, typ := range []string{"addon", "addon@v1"} {
+	for _, typ := range []string{"crate", "addon", "addon@v1"} {
 		t.Run(typ, func(t *testing.T) {
 			old := installerApp(installerComponent("c", typ, `{"crate":"aws-s3","addon":"fluxcd","version":"1.0.0"}`),
 				installerComponent("web", "webservice", `{"image":"nginx"}`))
@@ -227,7 +269,7 @@ func TestInstallerUpdatesAreCheckedOnlyWhenTheInstallChanges(t *testing.T) {
 	t.Run("adding an installer to an Application without one", func(t *testing.T) {
 		old := installerApp(installerComponent("web", "webservice", ""))
 		app := old.DeepCopy()
-		app.Spec.Components = append(app.Spec.Components, installerComponent("c", "addon", `{"addon":"fluxcd"}`))
+		app.Spec.Components = append(app.Spec.Components, installerComponent("c", "crate", `{"crate":"aws-s3"}`))
 		require.Len(t, forbiddenAt(requesterErrs(h, app, old, tenant)), 1)
 	})
 }
