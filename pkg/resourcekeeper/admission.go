@@ -140,11 +140,12 @@ func parseAllowResourceTypes(value string) (*resourceTypeRules, error) {
 		}
 		// a blacklist entry that matches nothing would leave its type allowed
 		parts := strings.SplitN(t, ".", 3)
-		if len(parts) < 2 || parts[0] == "" || strings.Contains(parts[0], ":") || !isVersion(parts[1]) {
+		if len(parts) < 2 || parts[0] == "" || strings.Contains(parts[0], ":") || !isVersion(parts[1]) ||
+			(len(parts) == 3 && strings.ContainsAny(parts[2], ":/")) {
 			return nil, errors.Errorf("invalid allow resource types %q: entry %q must be Kind.version[.group]", value, t)
 		}
 		var group string
-		if len(parts) == 3 && parts[2] != "core" {
+		if len(parts) == 3 && !strings.EqualFold(parts[2], "core") {
 			group = parts[2]
 		}
 		rules.groupKinds[blacklistKey(group, parts[0])] = struct{}{}
@@ -154,7 +155,15 @@ func parseAllowResourceTypes(value string) (*resourceTypeRules, error) {
 
 // isVersion reports whether v looks like an API version, such as v1 or v2beta1.
 func isVersion(v string) bool {
-	return len(v) > 1 && v[0] == 'v' && v[1] >= '0' && v[1] <= '9'
+	if len(v) < 2 || v[0] != 'v' || v[1] < '0' || v[1] > '9' {
+		return false
+	}
+	for _, c := range v {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // blacklistKey is the key a blacklist matches on: group and kind, whatever the version or the kind's case.

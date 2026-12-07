@@ -112,6 +112,10 @@ func TestResourceTypeAdmissionHandler_ValidateGroupKind(t *testing.T) {
 			allowResourceTypes: "blacklist:secret.v1",
 			obj:                newObj("v1", "Secret"),
 		},
+		"blacklist reads the core group by name in any case": {
+			allowResourceTypes: "blacklist:Secret.v1.CORE",
+			obj:                newObj("v1", "Secret"),
+		},
 		"blacklist reads the core group by name": {
 			allowResourceTypes: "blacklist:Secret.v1.core",
 			obj:                newObj("v1", "Secret"),
@@ -200,6 +204,8 @@ func TestValidateAllowResourceTypes(t *testing.T) {
 		"entry without version":    {value: "blacklist:Deployment", wantErr: true},
 		"whitelist entry without version, which allows nothing": {value: "whitelist:Deployment"},
 		"blacklist entry without version before a dotted group": {value: "blacklist:Ingress.networking.k8s.io", wantErr: true},
+		"blacklist entry with a slash in the version":           {value: "blacklist:Deployment.v1/apps", wantErr: true},
+		"blacklist entry with a slash in the group":             {value: "blacklist:Deployment.v1.apps/v1", wantErr: true},
 		"blacklist entry holding a second prefix":               {value: "blacklist:Secret.v1, whitelist:Foo.v1", wantErr: true},
 	}
 	for name, tc := range testCases {
