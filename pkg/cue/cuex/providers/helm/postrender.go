@@ -42,11 +42,14 @@ import (
 	kyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/kustomize/api/krusty"
+	"sigs.k8s.io/kustomize/api/resmap"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 	"sigs.k8s.io/yaml"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/cue/nesting"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/utils/subproc"
 )
 
 // getActionConfig initializes a Helm action.Configuration with a real Kubernetes
@@ -226,8 +229,20 @@ type helmPostRenderer interface {
 // kustomizePostRenderer applies user-supplied Kustomize patches to the
 // Helm-rendered manifests via the Kustomize in-memory API.
 type kustomizePostRenderer struct {
+	// ctx bounds the kustomize run, as cuePostRenderer's does its evaluation.
+	ctx    context.Context
 	params *KustomizeParams
 }
+
+// runKustomize runs krusty over the kustomization in fs. A variable so a test
+// can stand in a run that does not finish.
+var runKustomize = func(fs filesys.FileSystem) (resmap.ResMap, error) {
+	return krusty.MakeKustomizer(krusty.MakeDefaultOptions()).Run(fs, ".")
+}
+
+// kustomizeSlots bounds how many kustomize runs go on at once, for the same
+// reason as cueEvalSlots: a run given up on cannot be stopped.
+var kustomizeSlots = make(chan struct{}, 4)
 
 // Run implements helmPostRenderer. It writes the rendered manifests to an
 // in-memory filesystem, builds a kustomization.yaml from KustomizeParams,
@@ -302,14 +317,25 @@ func (r *kustomizePostRenderer) Run(renderedManifests *bytes.Buffer) (*bytes.Buf
 		return nil, errors.Wrap(err, "kustomize post-renderer: write kustomization.yaml")
 	}
 
-	k := krusty.MakeKustomizer(krusty.MakeDefaultOptions())
-	resMap, err := k.Run(fs, ".")
-	if err != nil {
-		return nil, errors.Wrap(err, "kustomize post-renderer: kustomize run failed")
+	// The patches are inline (checkPatchEntries), so the run reads nothing but
+	// fs; it is bounded like a CUE post-render step all the same.
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	output, err := resMap.AsYaml()
+	output, err := boundedStep(ctx, kustomizeStep, kustomizeSlots, "the manifests", func() ([]byte, error) {
+		resMap, err := runKustomize(fs)
+		if err != nil {
+			return nil, errors.Wrap(err, "kustomize post-renderer: kustomize run failed")
+		}
+		output, err := resMap.AsYaml()
+		if err != nil {
+			return nil, errors.Wrap(err, "kustomize post-renderer: serialize resources")
+		}
+		return output, nil
+	})
 	if err != nil {
-		return nil, errors.Wrap(err, "kustomize post-renderer: serialize resources")
+		return nil, err
 	}
 	return bytes.NewBuffer(output), nil
 }
@@ -355,6 +381,9 @@ type cuePostRenderer struct {
 	ctx     context.Context
 	params  *CUEParams
 	velaCtx *ContextParams
+	// inChild is set in the isolated evaluator's child, whose budget bounds
+	// the evaluation, so it runs its steps directly.
+	inChild bool
 }
 
 // Run implements helmPostRenderer. Resources whose template produces no patch
@@ -378,7 +407,10 @@ var cueEvalTimeout = 5 * time.Second
 // cueEvalSlots bounds how many steps evaluate at once. CUE cannot be stopped partway
 // through an evaluation, so one past its deadline runs on until it finishes. The slot
 // it holds until then keeps a template that never finishes from starting another
-// evaluation on every retry.
+// evaluation on every retry. With the isolated evaluator on (evaluateIsolated), a
+// template is evaluated in-process only once a child has finished it within its
+// budget, so the slots and the deadline are a backstop there; without it they are
+// the bound.
 var cueEvalSlots = make(chan struct{}, 4)
 
 type cueEvalResult[T any] struct {
@@ -386,21 +418,36 @@ type cueEvalResult[T any] struct {
 	err error
 }
 
-// evaluateWithin runs eval in a slot, and gives up on it when ctx ends. what names
-// the step in the error.
-func evaluateWithin[T any](r *cuePostRenderer, ctx context.Context, what string, eval func() (T, error)) (T, error) {
+// stepKind names a post-render step in its errors.
+type stepKind struct {
+	renderer string // the error prefix
+	slot     string // what the slot is for
+	subject  string // what runs in the step
+	others   string // what else may be holding the slots
+}
+
+var (
+	cueStep       = stepKind{renderer: "cue post-renderer", slot: "CUE post-render", subject: "the template", others: "templates"}
+	kustomizeStep = stepKind{renderer: "kustomize post-renderer", slot: "kustomize post-render", subject: "the kustomization", others: "kustomizations"}
+)
+
+// boundedStep runs eval in one of slots within cueEvalTimeout of render, the
+// render's own context, and gives up on it when that ends. what names the step
+// in the error.
+func boundedStep[T any](render context.Context, kind stepKind, slots chan struct{}, what string, eval func() (T, error)) (T, error) {
 	var zero T
-	slots := cueEvalSlots
+	ctx, cancel := context.WithTimeout(render, cueEvalTimeout)
+	defer cancel()
 	select {
 	case slots <- struct{}{}:
 	case <-ctx.Done():
-		return zero, r.stopped(fmt.Sprintf("no CUE post-render slot was free within %s for %s, other templates are still running", cueEvalTimeout, what))
+		return zero, stopped(render, kind, fmt.Sprintf("no %s slot was free within %s for %s, other %s are still running", kind.slot, cueEvalTimeout, what, kind.others))
 	}
 	done := make(chan cueEvalResult[T], 1)
 	go func() {
 		defer func() {
 			if p := recover(); p != nil {
-				done <- cueEvalResult[T]{err: errors.Errorf("cue post-renderer: evaluation panicked: %v", p)}
+				done <- cueEvalResult[T]{err: errors.Errorf("%s: evaluation panicked: %v", kind.renderer, p)}
 			}
 			<-slots
 		}()
@@ -411,24 +458,106 @@ func evaluateWithin[T any](r *cuePostRenderer, ctx context.Context, what string,
 	case res := <-done:
 		return res.out, res.err
 	case <-ctx.Done():
-		return zero, r.stopped(fmt.Sprintf("the template did not finish within %s for %s", cueEvalTimeout, what))
+		return zero, stopped(render, kind, fmt.Sprintf("%s did not finish within %s for %s", kind.subject, cueEvalTimeout, what))
 	}
 }
 
-// bounded runs one step of the post-render within cueEvalTimeout.
+// bounded runs one step of the post-render within cueEvalTimeout, or directly
+// in the isolated evaluator's child.
 func bounded[T any](r *cuePostRenderer, what string, eval func() (T, error)) (T, error) {
-	ctx, cancel := context.WithTimeout(r.ctx, cueEvalTimeout)
-	defer cancel()
-	return evaluateWithin(r, ctx, what, eval)
+	if r.inChild {
+		return eval()
+	}
+	return boundedStep(r.ctx, cueStep, cueEvalSlots, what, eval)
 }
 
-// stopped is the error for an evaluation given up on: cancelled when the render
-// itself was, and otherwise the reason it ran out of time.
-func (r *cuePostRenderer) stopped(reason string) error {
-	if err := r.ctx.Err(); err != nil {
-		return errors.Wrap(err, "cue post-renderer: cancelled")
+// stopped is the error for a step given up on: cancelled when the render itself
+// was, and otherwise the reason it ran out of time.
+func stopped(render context.Context, kind stepKind, reason string) error {
+	if err := render.Err(); err != nil {
+		return errors.Wrap(err, kind.renderer+": cancelled")
 	}
-	return errors.New("cue post-renderer: " + reason)
+	return errors.New(kind.renderer + ": " + reason)
+}
+
+// maxPostRenderTemplateBytes bounds a post-render template. Templates are a
+// few lines; the bound keeps the nesting check and the parse of one that is
+// not cheap.
+const maxPostRenderTemplateBytes = 128 << 10
+
+// checkPostRenderTemplate refuses a template before anything parses it: one
+// over maxPostRenderTemplateBytes, or nested deeper than nesting.MaxDepth,
+// since CUE's parser recurses once per level and a deep enough template would
+// overflow the stack, which no recover catches.
+func checkPostRenderTemplate(template string) error {
+	if len(template) > maxPostRenderTemplateBytes {
+		return fmt.Errorf("the template is %d bytes, more than the %d a post-render template may have", len(template), maxPostRenderTemplateBytes)
+	}
+	return nesting.Check(template, nesting.MaxDepth)
+}
+
+// opCUEPostRender evaluates a post-render in the isolated evaluator's child.
+const opCUEPostRender = "helm/cue-post-render"
+
+// isolatedPostRender is what the child needs to evaluate a post-render: the
+// template, the manifests and the context fields the template can read.
+type isolatedPostRender struct {
+	Template  string         `json:"template"`
+	Manifests []byte         `json:"manifests"`
+	Context   *ContextParams `json:"context,omitempty"`
+}
+
+func init() {
+	// The template is written by whoever writes the Application, so it takes
+	// turns with Application admission renders, not with definitions. The
+	// evaluation is plain CUE over its payload (no providers, no cluster, no
+	// clock), so a success is remembered and a dry-run repeated on the same
+	// chart, values and template spawns no child.
+	subproc.RegisterWith(opCUEPostRender, subproc.Options{Slot: subproc.ApplicationSlot, Deterministic: true}, func(raw []byte) error {
+		var p isolatedPostRender
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return fmt.Errorf("malformed payload: %w", err)
+		}
+		r := &cuePostRenderer{ctx: context.Background(), params: &CUEParams{Template: p.Template}, velaCtx: p.Context, inChild: true}
+		_, err := r.evaluate(bytes.NewBuffer(p.Manifests))
+		return err
+	})
+}
+
+// evaluateIsolated evaluates the post-render in a child under the admission
+// evaluator's budget (subproc.DefaultLimits) when this process has one
+// (subproc.Enabled). A child past its budget is killed, and the error says
+// so. A child that finishes, with an error or not, shows the evaluation fits,
+// and the caller repeats it in-process, whose result and errors are then
+// exactly what they were: the child sends back no manifests.
+func (r *cuePostRenderer) evaluateIsolated(renderedManifests *bytes.Buffer) error {
+	if r.inChild || !subproc.Enabled() {
+		return nil
+	}
+	p := isolatedPostRender{Template: r.params.Template, Manifests: renderedManifests.Bytes()}
+	if c := r.velaCtx; c != nil {
+		// Only what templateContext reads, so nothing else changes the payload.
+		p.Context = &ContextParams{AppName: c.AppName, AppNamespace: c.AppNamespace, Name: c.Name, Namespace: c.Namespace}
+	}
+	payload, err := json.Marshal(p)
+	if err != nil {
+		return errors.Wrap(err, "cue post-renderer: cannot encode the post-render for isolated evaluation")
+	}
+	err = subproc.Run(r.ctx, opCUEPostRender, payload, subproc.DefaultLimits())
+	var opErr *subproc.OpError
+	var budget *subproc.ErrBudgetExceeded
+	switch {
+	case err == nil || stderrors.As(err, &opErr):
+		return nil
+	case stderrors.As(err, &budget) && budget.Kind == subproc.KindMemory:
+		return errors.Errorf("cue post-renderer: the template used more than %dMiB in the isolated evaluator and was stopped", budget.Limits.Memory>>20)
+	case stderrors.As(err, &budget):
+		return errors.Errorf("cue post-renderer: the template did not finish within %s in the isolated evaluator and was stopped", budget.Limits.Timeout)
+	case r.ctx.Err() != nil:
+		return errors.Wrap(r.ctx.Err(), "cue post-renderer: cancelled")
+	default:
+		return errors.Wrap(err, "cue post-renderer")
+	}
 }
 
 // evaluate applies the template to every resource in renderedManifests.
@@ -458,6 +587,14 @@ func (r *cuePostRenderer) evaluate(renderedManifests *bytes.Buffer) (*bytes.Buff
 	// Only syntax is checked here. A guard at the top level of the template
 	// (`if context.resource.kind == ...`) cannot be evaluated until a resource
 	// fills context, so evaluation errors are reported per resource instead.
+	if err := checkPostRenderTemplate(r.params.Template); err != nil {
+		return nil, errors.Wrap(err, "cue post-renderer: invalid template")
+	}
+	// Evaluated first where it can be killed, so a template that does not
+	// finish holds no in-process slot past its deadline.
+	if err := r.evaluateIsolated(renderedManifests); err != nil {
+		return nil, err
+	}
 	f, err := cueparser.ParseFile("post-render", strings.Join([]string{r.params.Template, "context: _"}, "\n"), cueparser.ParseComments)
 	if err != nil {
 		return nil, errors.Wrap(err, "cue post-renderer: invalid template")
@@ -675,7 +812,13 @@ func effectivePostRender(postRender *PostRenderParams) *PostRenderParams {
 // A template that does not parse counts as active. The renderer will reject it
 // at run time, and the upgrade has to go ahead for that error to surface rather
 // than being deduped away.
+//
+// A template checkPostRenderTemplate refuses is not parsed, and counts as
+// active for the same reason.
 func templateCanPatch(template string) bool {
+	if checkPostRenderTemplate(template) != nil {
+		return true
+	}
 	f, err := cueparser.ParseFile("-", template, cueparser.ParseComments)
 	if err != nil || f == nil {
 		return true
@@ -757,7 +900,7 @@ func newPostRenderer(ctx context.Context, postRender *PostRenderParams, velaCtx 
 	// template that reads metadata.namespace sees it on every namespaced resource.
 	renderers := []helmPostRenderer{&velaLabelPostRenderer{releaseNamespace: releaseNamespace}}
 	if effective.Kustomize != nil {
-		renderers = append(renderers, &kustomizePostRenderer{params: effective.Kustomize})
+		renderers = append(renderers, &kustomizePostRenderer{ctx: ctx, params: effective.Kustomize})
 	}
 	if effective.CUE != nil {
 		renderers = append(renderers, &cuePostRenderer{ctx: ctx, params: effective.CUE, velaCtx: velaCtx})

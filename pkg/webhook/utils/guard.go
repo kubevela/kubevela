@@ -33,6 +33,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
+	"github.com/oam-dev/kubevela/pkg/cue/definition/health"
 	"github.com/oam-dev/kubevela/pkg/cue/script"
 	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 	"github.com/oam-dev/kubevela/pkg/utils/subproc"
@@ -69,6 +70,7 @@ const (
 	opWorkflowStepTemplate = "webhook/workflow-step-template"
 	opConfigTemplate       = "webhook/config-template"
 	opApplicationRender    = "webhook/application-render"
+	opKStatusPolicy        = "webhook/kstatus-policy"
 
 	// slotApplication is the child slot Application renders take turns in.
 	// Applications are written by tenants and definitions and ConfigTemplates
@@ -76,8 +78,10 @@ const (
 	// a tenant that keeps the Application slot busy delays other Application
 	// writes, never a definition write, and the reverse. The definition ops
 	// share subproc.DefaultSlot. Two slots let two children run at once, so
-	// the render budget leaves room for both (childrenMemory).
-	slotApplication = "webhook/application"
+	// the render budget leaves room for both (childrenMemory). A Helm
+	// post-render template, also written by whoever writes the Application,
+	// takes turns in the same slot (subproc.ApplicationSlot).
+	slotApplication = subproc.ApplicationSlot
 )
 
 // guardPayload is what a guarded op needs: the template and the inputs its
@@ -192,6 +196,12 @@ var guardedOps = map[string]guardedOp{
 	opApplicationRender: {
 		compiler: workloadCompiler,
 		validate: func(ctx context.Context, p *guardPayload) error { return renderApplication(ctx, p.App) },
+	},
+	// A health policy's literal kstatus blocks, evaluated with plain CUE: no
+	// compiler, so no external packages.
+	opKStatusPolicy: {
+		compiler: func(*guardPayload) *upstreamcuex.Compiler { return nil },
+		validate: func(_ context.Context, p *guardPayload) error { return health.ValidateKStatusPolicy(p.Template) },
 	},
 }
 
@@ -370,6 +380,18 @@ func importedExternals(pkgs []externalPackage, templates []string) []externalPac
 		}
 	}
 	return out
+}
+
+// evaluateIsolated runs op in the child and returns its outcome, the op's own
+// error included, for a validation whose result is all the handler needs: the
+// handler then does not repeat it in-process.
+func evaluateIsolated(ctx context.Context, op string, p guardPayload) error {
+	p.Externals = importedExternals(externalsOf(guardedOps[op].compiler(&p)), p.templates())
+	payload, err := json.Marshal(p)
+	if err != nil {
+		return fmt.Errorf("cannot encode the template for bounded evaluation: %w", err)
+	}
+	return subproc.Run(ctx, op, payload, subproc.DefaultLimits())
 }
 
 func externalsOf(compiler *upstreamcuex.Compiler) []externalPackage {
