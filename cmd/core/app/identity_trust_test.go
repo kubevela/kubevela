@@ -17,6 +17,8 @@ limitations under the License.
 package app
 
 import (
+	"strings"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"helm.sh/helm/v3/pkg/chart/loader"
@@ -28,13 +30,20 @@ import (
 
 // renderChart renders the vela-core chart with values.
 func renderChart(values map[string]interface{}) error {
+	_, err := renderedChart(values)
+	return err
+}
+
+// renderedChart renders the vela-core chart with values and returns the manifest of the
+// controller template.
+func renderedChart(values map[string]interface{}) (string, error) {
 	chart, err := loader.Load("../../../charts/vela-core")
 	Expect(err).NotTo(HaveOccurred())
 	vals, err := chartutil.ToRenderValues(chart, values,
 		chartutil.ReleaseOptions{Name: "kubevela", Namespace: "vela-system", IsInstall: true}, chartutil.DefaultCapabilities)
 	Expect(err).NotTo(HaveOccurred())
-	_, err = engine.Render(chart, vals)
-	return err
+	rendered, err := engine.Render(chart, vals)
+	return rendered["vela-core/templates/kubevela-controller.yaml"], err
 }
 
 var _ = Describe("Authentication needs the webhook that stamps identities", func() {
@@ -84,6 +93,20 @@ var _ = Describe("Authentication needs the webhook that stamps identities", func
 		It("renders authentication with admission webhooks", func() {
 			Expect(renderChart(map[string]interface{}{"authentication": map[string]interface{}{"enabled": true}})).To(Succeed())
 		})
+
+		DescribeTable("names the webhook registration for the controller to watch, and lets it put the entry back",
+			func(admissionWebhooks map[string]interface{}) {
+				manifest, err := renderedChart(map[string]interface{}{
+					"authentication":    map[string]interface{}{"enabled": true},
+					"admissionWebhooks": admissionWebhooks,
+				})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(strings.Count(manifest, `--webhook-configuration=kubevela-vela-core-admission`)).To(Equal(1))
+				Expect(manifest).To(MatchRegexp(`resources: \["mutatingwebhookconfigurations"[^\n]*\n\s+resourceNames: \["kubevela-vela-core-admission"\]\n\s+verbs: \["update"`))
+			},
+			Entry("with the serving cert vela-core makes", map[string]interface{}{}),
+			Entry("with a serving cert from cert-manager", map[string]interface{}{"certManager": map[string]interface{}{"enabled": true}}),
+		)
 
 		It("renders without admission webhooks while authentication is off", func() {
 			Expect(renderChart(map[string]interface{}{"admissionWebhooks": map[string]interface{}{"enabled": false}})).To(Succeed())

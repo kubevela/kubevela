@@ -87,6 +87,43 @@ var _ = Describe("The groups read from an Application's identity", func() {
 		})
 	})
 
+	Describe("while the webhook that stamps identities is not registered for Applications", func() {
+		BeforeEach(func() {
+			registered, defaultUser := IdentityWebhookRegistered, AuthenticationDefaultUser
+			IdentityWebhookRegistered, AuthenticationDefaultUser = func() bool { return false }, "kubevela:vela-core"
+			DeferCleanup(func() { IdentityWebhookRegistered, AuthenticationDefaultUser = registered, defaultUser })
+		})
+
+		It("are none, and the user is the default user, with AuthenticateApplication on", func() {
+			authenticate(true)
+			got := GetUserInfoInAnnotation(stored("alice", "kubevela:team-a"))
+			Expect(got.GetName()).To(Equal("kubevela:vela-core"))
+			Expect(got.GetGroups()).To(BeEmpty())
+
+			author, ok := RecordedUser(stored("alice", "kubevela:team-a"))
+			Expect(ok).To(BeTrue())
+			Expect(author.Username).To(Equal("kubevela:vela-core"))
+			Expect(author.Groups).To(BeEmpty())
+		})
+
+		It("are as written with AuthenticateApplication off, where nothing depends on the webhook", func() {
+			authenticate(false)
+			got := GetUserInfoInAnnotation(stored("alice", "kubevela:team-a"))
+			Expect(got.GetName()).To(Equal("alice"))
+			Expect(got.GetGroups()).To(Equal([]string{"kubevela:team-a"}))
+		})
+	})
+
+	It("are the stamped ones again once the webhook is registered", func() {
+		authenticate(true)
+		registered := IdentityWebhookRegistered
+		IdentityWebhookRegistered = func() bool { return true }
+		DeferCleanup(func() { IdentityWebhookRegistered = registered })
+		got := GetUserInfoInAnnotation(stored("alice", "kubevela:team-a"))
+		Expect(got.GetName()).To(Equal("alice"))
+		Expect(got.GetGroups()).To(Equal([]string{"kubevela:team-a"}))
+	})
+
 	It("are read as written with AuthenticateApplication off", func() {
 		authenticate(false)
 		got := GetUserInfoInAnnotation(stored("alice", "kubevela:team-a,devs"))

@@ -126,6 +126,12 @@ func groupAdmitter() func(group string) bool {
 	return groupMatcher.matches
 }
 
+// identityStamped reports whether the identities Applications carry can be taken as stamped by
+// the webhook: it is registered for them, as far as this process knows.
+func identityStamped() bool {
+	return IdentityWebhookRegistered == nil || IdentityWebhookRegistered()
+}
+
 // CheckGroupPattern reports a group pattern that cannot be matched against. The pattern is
 // read on every reconcile, so one that does not compile is refused at start instead.
 func CheckGroupPattern() error {
@@ -144,6 +150,10 @@ func RecordedUser(obj *metav1.ObjectMeta) (authv1.UserInfo, bool) {
 		obj.GetAnnotations()[oam.AnnotationApplicationUsername] == "" {
 		return authv1.UserInfo{}, false
 	}
+	if !identityStamped() {
+		// The Application runs as the default user, so that is who a check is made for.
+		return authv1.UserInfo{Username: AuthenticationDefaultUser}, true
+	}
 	author := GetUserInfoInAnnotation(obj)
 	return authv1.UserInfo{Username: author.GetName(), Groups: author.GetGroups()}, true
 }
@@ -156,12 +166,17 @@ func RecordedUser(obj *metav1.ObjectMeta) (authv1.UserInfo, bool) {
 // With AuthenticateApplication on the groups are held to the group pattern again, as the webhook
 // holds them when it stamps. The webhook does not see every write: it may be unreachable, or the
 // annotation may be older than the gate, and a group it would never have stamped is not acted as.
+// While the webhook is not registered for Applications at all, no stored identity is acted as:
+// the Application runs as the default user.
 func GetUserInfoInAnnotation(obj *metav1.ObjectMeta) user.Info {
 	annotations := obj.GetAnnotations()
 	if annotations == nil {
 		annotations = map[string]string{}
 	}
 	authenticated := utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication)
+	if authenticated && !identityStamped() {
+		return &user.DefaultInfo{Name: AuthenticationDefaultUser}
+	}
 
 	name := annotations[oam.AnnotationApplicationUsername]
 	if serviceAccountName := annotations[oam.AnnotationApplicationServiceAccountName]; serviceAccountName != "" && name == "" {

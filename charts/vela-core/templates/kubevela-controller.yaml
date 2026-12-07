@@ -63,7 +63,8 @@ rules:
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if include "kubevela.webhookRuntimeCerts" . }}
-  # vela-core sets the caBundle and failurePolicy of its own webhooks at startup.
+  # vela-core sets the caBundle and failurePolicy of its own webhooks at startup, and puts the
+  # entry for Applications back when a change makes the webhook miss them.
   - apiGroups: ["admissionregistration.k8s.io"]
     resources: ["mutatingwebhookconfigurations", "validatingwebhookconfigurations"]
     resourceNames: [{{ printf "%s-admission" (include "kubevela.fullname" .) | quote }}]
@@ -74,6 +75,12 @@ rules:
     resourceNames: ["applications.core.oam.dev"]
     verbs: ["get", "update", "patch"]
   {{- end }}
+  {{- else if .Values.admissionWebhooks.enabled }}
+  # vela-core puts the entry for Applications back when a change makes the webhook miss them.
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["mutatingwebhookconfigurations"]
+    resourceNames: [{{ printf "%s-admission" (include "kubevela.fullname" .) | quote }}]
+    verbs: ["update"]
   {{- end }}
   - apiGroups: ["flowcontrol.apiserver.k8s.io"]
     resources: ["prioritylevelconfigurations", "flowschemas"]
@@ -328,6 +335,8 @@ spec:
             {{ if .Values.admissionWebhooks.appConversion.enabled }}
             - "--webhook-conversion-crds=applications.core.oam.dev"
             {{ end }}
+            {{ else if .Values.authentication.enabled }}
+            - "--webhook-configuration={{ template "kubevela.fullname" . }}-admission"
             {{ end }}
             {{ end }}
             {{ if ne .Values.optimize.cachedGvks "" }}

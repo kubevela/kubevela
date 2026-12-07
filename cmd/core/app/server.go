@@ -62,6 +62,7 @@ import (
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	addonservice "github.com/oam-dev/kubevela/pkg/addon/service"
 	"github.com/oam-dev/kubevela/pkg/auth"
+	"github.com/oam-dev/kubevela/pkg/auth/webhookguard"
 	"github.com/oam-dev/kubevela/pkg/cache"
 	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
 	configv1alpha1 "github.com/oam-dev/kubevela/pkg/controller/config.oam.dev/v1alpha1"
@@ -267,6 +268,13 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 		return err
 	}
 
+	if utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
+		if err := guardIdentityWebhook(ctx, kubeConfig, manager, coreOptions.Webhook.ConfigurationName); err != nil {
+			klog.ErrorS(err, "Failed to watch the registration of the webhook that stamps identities")
+			return fmt.Errorf("failed to watch the registration of the webhook that stamps identities: %w", err)
+		}
+	}
+
 	controllerNamespace := resolveControllerNamespace(coreOptions.Server.LeaderElectionNamespace)
 	httpguard.SetEnhancer(controllerHTTPPolicy)
 	// Use APIReader: GetClient() is cache-backed and is not ready before mgr.Start.
@@ -469,6 +477,27 @@ func checkAuthentication(authenticate, useWebhook, workerShard bool) error {
 			"Turn the webhook on (admissionWebhooks.enabled in the chart) or the gate off (authentication.enabled)")
 	}
 	return auth.CheckGroupPattern()
+}
+
+// guardIdentityWebhook keeps the webhook that stamps the identity of Applications registered for
+// them, in the MutatingWebhookConfiguration called name: an entry edited so that the webhook
+// misses Applications is put back, and while the registration is gone no stored identity is
+// acted as. Without a name there is nothing to watch, and identities are taken as stamped.
+func guardIdentityWebhook(ctx context.Context, kubeConfig *rest.Config, mgr ctrl.Manager, name string) error {
+	if name == "" {
+		klog.InfoS("The registration of the webhook that stamps identities is not watched: --webhook-configuration is not set")
+		return nil
+	}
+	// Uncached: the registration is read before the manager's cache starts.
+	c, err := ctrlclient.NewWithWatch(kubeConfig, ctrlclient.Options{Scheme: common.Scheme})
+	if err != nil {
+		return errors.Wrap(err, "failed to create client for the webhook registration")
+	}
+	guard := webhookguard.New(c, name)
+	// Before anything reconciles, so that the first reconciles do not find it unread.
+	guard.Check(ctx)
+	auth.IdentityWebhookRegistered = guard.Enforcing
+	return mgr.Add(guard)
 }
 
 // publishFeatureGatesTimeout bounds publishFeatureGates, retries included.
