@@ -19,6 +19,7 @@ package schema
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"sort"
 
 	"cuelang.org/go/cue"
@@ -438,6 +439,9 @@ func (f *Field) uiParameter() *uischema.UIParameter {
 			case KindOneOf:
 				if f.Items.allObjects() {
 					p.SubParameters = f.Items.UIParameters()
+					if f.UI.OneOf {
+						p.SubParameterGroupOption = f.Items.groupOptions(p.SubParameters)
+					}
 				}
 			default:
 				// Other kinds need nothing here.
@@ -461,6 +465,13 @@ func (f *Field) uiParameter() *uischema.UIParameter {
 			p.UIType = "KV"
 		}
 		p.SubParameters = f.UIParameters()
+		if f.Values != nil && len(f.Fields) > 0 {
+			// Names beside the ones the struct lists, such as later feature
+			// gates, are set as its pattern says.
+			additional := true
+			p.Additional = &additional
+			p.AdditionalParameter = f.Values.uiParameter()
+		}
 	case KindOneOf:
 		// No widget chooses between shapes, so show the union, as VelaUX
 		// does for the OpenAPI it derives from.
@@ -468,12 +479,59 @@ func (f *Field) uiParameter() *uischema.UIParameter {
 		if sub := f.UIParameters(); len(sub) > 0 {
 			p.UIType = "Group"
 			p.SubParameters = sub
+			if f.UI.OneOf && f.allObjects() {
+				p.SubParameterGroupOption = f.groupOptions(sub)
+			}
 		}
 	default:
 		p.UIType = "Input"
 	}
 	f.UI.applyTo(p)
 	return p
+}
+
+// groupOptions are the branches of a choice between structs as the options
+// of a sub-form, each listing its fields. An option is named by the first
+// field only its branch has, and is advanced when that field is. The field
+// itself is then shown, not folded under Advanced, once its option is chosen.
+func (f *Field) groupOptions(sub []*uischema.UIParameter) []uischema.GroupOption {
+	keys := make([][]string, len(f.Variants))
+	in := map[string]int{}
+	for i, v := range f.Variants {
+		seen := map[string]bool{}
+		for _, c := range v.formFields() {
+			if !seen[c.Name] {
+				seen[c.Name] = true
+				keys[i] = append(keys[i], c.Name)
+				in[c.Name]++
+			}
+		}
+	}
+	var out []uischema.GroupOption
+	for i, v := range f.Variants {
+		option := uischema.GroupOption{Label: fmt.Sprintf("Option %d", i+1), Keys: keys[i]}
+		for _, c := range v.formFields() {
+			if in[c.Name] != 1 {
+				continue
+			}
+			option.Label = stringtools.Capitalize(c.Name)
+			if c.UI.Label != "" {
+				option.Label = c.UI.Label
+			}
+			option.Advanced = c.UI.Advanced
+			for _, p := range sub {
+				if p.JSONKey == c.Name && p.Style != nil {
+					p.Style.Advanced = false
+					if reflect.ValueOf(*p.Style).IsZero() {
+						p.Style = nil
+					}
+				}
+			}
+			break
+		}
+		out = append(out, option)
+	}
+	return out
 }
 
 // optionLabel is the label of an enum choice. An empty string is a real
@@ -665,18 +723,28 @@ func (h UIHints) applyTo(p *uischema.UIParameter) {
 	if h.Error != "" && p.Validate != nil {
 		p.Validate.Message = h.Error
 	}
-	style := uischema.Style{
-		ColSpan:     h.ColSpan,
-		Format:      h.Format,
-		RowKey:      h.RowKey,
-		ItemLabel:   h.ItemLabel,
-		Placeholder: h.Placeholder,
-		Advanced:    h.Advanced,
-		Section:     h.Section,
-		OptionsFrom: h.OptionsFrom,
-		Expression:  h.Expression,
+	for _, expr := range h.ShowWhen {
+		if c, ok := parseShowWhen(expr); ok {
+			p.Conditions = append(p.Conditions, c)
+		}
 	}
-	if style != (uischema.Style{}) {
+	style := uischema.Style{
+		ColSpan:             h.ColSpan,
+		Format:              h.Format,
+		RowKey:              h.RowKey,
+		ItemLabel:           h.ItemLabel,
+		Placeholder:         h.Placeholder,
+		Advanced:            h.Advanced,
+		Section:             h.Section,
+		OptionsFrom:         h.OptionsFrom,
+		RequiresAddon:       h.RequiresAddon,
+		OptionsRequireAddon: h.OptionsRequireAddon,
+		OptionLabels:        h.OptionLabels,
+		Generate:            h.Generate,
+		Docs:                h.Docs,
+		Expression:          h.Expression,
+	}
+	if !reflect.ValueOf(style).IsZero() {
 		p.Style = &style
 	}
 }
