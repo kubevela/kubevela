@@ -809,8 +809,7 @@ template: {
 		Expect(k8sClient.Create(ctx, cfg)).Should(Succeed())
 
 		var got configv1alpha1.Config
-		eventuallyConfigPhase(ctx, client.ObjectKeyFromObject(cfg), configv1alpha1.ConfigPhaseError, &got)
-		Expect(got.Status.GetCondition("Synced").Message).Should(ContainSubstring("nacos.endpoint.name is required"))
+		eventuallyConfigError(ctx, client.ObjectKeyFromObject(cfg), "nacos.endpoint.name is required", &got)
 		Expect(fake.calls()).Should(Equal(0))
 	})
 })

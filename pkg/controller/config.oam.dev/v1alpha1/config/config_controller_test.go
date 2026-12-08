@@ -616,9 +616,10 @@ template: {
 		}
 		Expect(k8sClient.Create(ctx, cfg)).Should(Succeed())
 
+		// the controller's cache may not have seen the template Available yet: that transient
+		// Error is not the one under test
 		var gotCfg configv1alpha1.Config
-		eventuallyConfigPhase(ctx, client.ObjectKeyFromObject(cfg), configv1alpha1.ConfigPhaseError, &gotCfg)
-		Expect(gotCfg.Status.GetCondition("Synced").Message).Should(ContainSubstring("is sensitive"))
+		eventuallyConfigError(ctx, client.ObjectKeyFromObject(cfg), "is sensitive", &gotCfg)
 
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: "leaky"}, &corev1.Secret{})).ShouldNot(Succeed())
 	})
