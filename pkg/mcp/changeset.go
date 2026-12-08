@@ -160,6 +160,12 @@ func buildChangeSet(base, target *rendered) ChangeSet {
 		}
 		cs.Resources = append(cs.Resources, *rc)
 	}
+	if base == nil {
+		// Every policy of a new Application is new. None is scored as a
+		// change, but each is listed, so a placement or ownership policy is
+		// never applied without being shown.
+		cs.PoliciesChanged = policiesChanged(&v1beta1.Application{}, target.app)
+	}
 	if base != nil {
 		cs.ComponentsAdded, cs.ComponentsRemoved = componentDelta(base.app, target.app)
 		cs.PlacementChanged = placementChanged(base.app, target.app)

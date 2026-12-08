@@ -783,3 +783,59 @@ spec:
 		})
 	})
 })
+
+// withDeployStep is platformFixtures with the deploy step definition the
+// workflow a topology policy implies needs.
+func withDeployStep() []client.Object {
+	return append(platformFixtures(), &v1beta1.WorkflowStepDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: "deploy", Namespace: types.DefaultKubeVelaNS},
+		Spec:       v1beta1.WorkflowStepDefinitionSpec{Schematic: &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: "parameter: {}\n"}}},
+	})
+}
+
+var _ = Describe("apply_application direct mode and placement a new Application declares", func() {
+	var (
+		h      *harness
+		prompt *promptRecorder
+	)
+	BeforeEach(func() { prompt = &promptRecorder{action: "accept"} })
+	AfterEach(func() {
+		if h != nil {
+			h.close()
+			h = nil
+		}
+	})
+
+	diffAndApply := func(doc string) (DiffOutput, *sdk.CallToolResult) {
+		var d DiffOutput
+		res := h.call("diff_application", map[string]any{"application": doc}, &d)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+		return d, res
+	}
+
+	for _, key := range []string{"Namespace", "NAMESPACE"} {
+		It("refuses a topology namespace spelled "+key, func() {
+			h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
+			_, res := diffAndApply(shopDoc("nginx:1.27", 2, "  policies:\n  - name: where\n    type: topology\n    properties:\n      "+key+": prod-payments\n"))
+			Expect(errorText(res)).To(ContainSubstring("places resources in namespace prod-payments"))
+			Expect(prompt.messages).To(BeEmpty())
+		})
+	}
+
+	It("refuses a topology selecting clusters spelled Clusters", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
+		_, res := diffAndApply(shopDoc("nginx:1.27", 2, "  policies:\n  - name: where\n    type: topology\n    properties:\n      Clusters: [prod-eu]\n"))
+		Expect(errorText(res)).To(ContainSubstring("selects clusters"))
+		Expect(prompt.messages).To(BeEmpty())
+	})
+
+	It("lists a new Application's policies in the change set and the prompt", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
+		d, res := diffAndApply(shopDoc("nginx:1.27", 2, "  policies:\n  - name: where\n    type: topology\n    properties:\n      namespace: team-a\n"))
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(d.ChangeSet.PoliciesChanged).To(ContainElement("where"))
+		Expect(prompt.messages).To(HaveLen(1))
+		Expect(prompt.messages[0]).To(ContainSubstring("policies added: where (topology)"))
+	})
+})

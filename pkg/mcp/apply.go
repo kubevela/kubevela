@@ -502,11 +502,17 @@ func confirmationText(app *v1beta1.Application, rec diffRecord) string {
 		{cs.ComponentsAdded, "components added"},
 		{cs.ComponentsRemoved, "components removed"},
 		{cs.ComponentsChanged, "components changed"},
-		{cs.PoliciesChanged, "policies changed"},
 	} {
 		if len(line.names) > 0 {
 			fmt.Fprintf(&b, "  %s: %s\n", line.what, strings.Join(line.names, ", "))
 		}
+	}
+	if len(cs.PoliciesChanged) > 0 {
+		what := "policies changed"
+		if cs.NewApplication {
+			what = "policies added"
+		}
+		fmt.Fprintf(&b, "  %s: %s\n", what, strings.Join(policyLabels(app, cs.PoliciesChanged), ", "))
 	}
 	for _, flag := range []struct {
 		set  bool
@@ -532,6 +538,24 @@ func confirmationText(app *v1beta1.Application, rec diffRecord) string {
 	}
 	fmt.Fprintf(&b, "  Base %s. Token valid for %s more.", rec.base, time.Until(rec.createdAt.Add(diffTokenTTL)).Round(time.Minute))
 	return redactLine(b.String())
+}
+
+// policyLabels names each policy with the type the document gives it, so
+// the user sees what kind of policy is added or changed.
+func policyLabels(app *v1beta1.Application, names []string) []string {
+	types := map[string]string{}
+	for _, p := range app.Spec.Policies {
+		types[p.Name] = p.Type
+	}
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		if t, ok := types[n]; ok {
+			out = append(out, n+" ("+t+")")
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 func valueOrNone(v any) any {

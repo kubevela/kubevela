@@ -36,8 +36,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/utils"
 )
 
 const (
@@ -372,16 +374,21 @@ func placementOf(app *v1beta1.Application) placement {
 		if pol.Type != "topology" {
 			continue
 		}
-		props := map[string]any{}
+		// Read exactly as the controller reads it: strictly into its typed
+		// spec with encoding/json, which matches field names without regard
+		// to case, so Namespace or CLUSTERS place resources like their
+		// lowercase spelling. Properties the controller would refuse make
+		// the placement unknown rather than local.
+		spec := &v1alpha1.TopologyPolicySpec{}
 		if pol.Properties != nil && len(pol.Properties.Raw) > 0 {
-			if err := json.Unmarshal(pol.Properties.Raw, &props); err != nil {
-				p.unknown = append(p.unknown, fmt.Sprintf("topology policy %s has properties that do not parse", pol.Name))
+			if err := utils.StrictUnmarshal(pol.Properties.Raw, spec); err != nil {
+				p.unknown = append(p.unknown, fmt.Sprintf("topology policy %s has properties the controller would not read: %s", pol.Name, redactLine(err.Error())))
 				continue
 			}
 		}
 		// The controller reads clusters first, then clusterLabelSelector, and
 		// a null value is the same as an absent key.
-		modern := props["clusters"] != nil || props["clusterLabelSelector"] != nil
+		modern := spec.Clusters != nil || spec.ClusterLabelSelector != nil
 		if modern {
 			p.clusters = append(p.clusters, fmt.Sprintf("topology policy %s selects clusters", pol.Name))
 		}
@@ -390,18 +397,11 @@ func placementOf(app *v1beta1.Application) placement {
 		// runs with the DeprecatedPolicySpec gate; otherwise the controller
 		// places locally. This server runs in the CLI and cannot read that
 		// gate, so the placement is unknown rather than a fan-out.
-		if !modern && props["clusterSelector"] != nil {
+		if !modern && spec.DeprecatedClusterSelector != nil {
 			p.unknown = append(p.unknown, fmt.Sprintf("topology policy %s uses the deprecated clusterSelector, whose effect depends on vela-core's DeprecatedPolicySpec feature gate", pol.Name))
 		}
-		if v, ok := props["namespace"]; ok {
-			ns, isString := v.(string)
-			if !isString {
-				p.unknown = append(p.unknown, fmt.Sprintf("topology policy %s sets a namespace that is not a string", pol.Name))
-				continue
-			}
-			if ns != "" {
-				p.namespaces = append(p.namespaces, [2]string{"topology policy " + pol.Name, ns})
-			}
+		if spec.Namespace != "" {
+			p.namespaces = append(p.namespaces, [2]string{"topology policy " + pol.Name, spec.Namespace})
 		}
 	}
 	if app.Spec.Workflow == nil {
