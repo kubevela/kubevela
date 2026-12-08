@@ -63,12 +63,6 @@ func velaContextStr(velaCtx *ContextParams) string {
 	return fmt.Sprintf("app=%s/%s component=%s", velaCtx.AppName, velaCtx.AppNamespace, velaCtx.Name)
 }
 
-// releaseCacheKey returns a namespace-scoped cache key to avoid collisions
-// when different namespaces have releases with the same name.
-func releaseCacheKey(namespace, name string) string {
-	return namespace + "/" + name
-}
-
 // InitCacheTTL configures the cluster-wide chart cache TTL defaults before any
 // provider is constructed. These apply only when a component does not pin an
 // explicit TTL through options.cache (the helmchart.cue template leaves those
@@ -140,9 +134,6 @@ type Provider struct {
 	cacheTTL             *CacheTTLConfig
 	cacheRecentEvictions *cache.LRUStore[string, string] // bounded ledger of recently-evicted keys → miss reason
 	releaseMu            sync.Mutex                      // serializes install/upgrade/uninstall calls
-	releaseFingerprints  map[string]string               // namespace/releaseName → fingerprint (chartVersion|valuesHash)
-	releaseManifests     map[string]string               // namespace/releaseName → last successful manifest
-	releaseVersions      map[string]int                  // namespace/releaseName → current release version number
 	// actionConfigFactory builds a helm action.Configuration for a given
 	// namespace. Defaults to getActionConfig (a real cluster client). Tests
 	// override this to inject a fake KubeClient + memory storage driver so
@@ -279,9 +270,6 @@ func NewProvider() *Provider {
 			helmClient:           cli.New(),
 			cacheTTL:             DefaultCacheTTLConfig(),
 			cacheRecentEvictions: cacheRecentEvictions,
-			releaseFingerprints:  make(map[string]string),
-			releaseManifests:     make(map[string]string),
-			releaseVersions:      make(map[string]int),
 		}
 		globalProvider.actionConfigFactory = globalProvider.getActionConfig
 		globalProvider.kubeClientFactory = globalProvider.getKubeClientset
@@ -315,9 +303,6 @@ func NewProviderWithConfig(ttlConfig *CacheTTLConfig) *Provider {
 		helmClient:           cli.New(),
 		cacheTTL:             ttlConfig,
 		cacheRecentEvictions: cacheRecentEvictions,
-		releaseFingerprints:  make(map[string]string),
-		releaseManifests:     make(map[string]string),
-		releaseVersions:      make(map[string]int),
 	}
 	p.actionConfigFactory = p.getActionConfig
 	p.kubeClientFactory = p.getKubeClientset
