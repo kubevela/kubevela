@@ -1,55 +1,27 @@
 # Governance
 
-This is a short map. The full governance document, including how decisions get
-made and how it can itself be amended, lives in
-[kubevela/community/GOVERNANCE.md](https://github.com/kubevela/community/blob/main/GOVERNANCE.md).
+KubeVela is governed by the
+[KubeVela governance](https://github.com/kubevela/community/blob/main/GOVERNANCE.md), which covers every
+repository in the KubeVela organizations and says how it can itself be amended.
+This is a short map to the parts contributors need most.
 
-## Code of Conduct
-
-KubeVela follows the CNCF Code of Conduct. See [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md).
-
-## Meetings
-
-The monthly community call is open to the public and is the primary place to
-discuss pull requests before they merge. See
-[community meetings](https://github.com/kubevela/community#community-meetings)
-for the schedule and joining links.
-
-## KubeVela Enhancement Proposals
-
-Changes that introduce new behavior or modify existing requirements go through
-a KubeVela Enhancement Proposal, tracked under
-[design/](https://github.com/kubevela/kubevela/tree/master/design).
-
-All changes, including simple additions and bug fixes, must have an associated
-issue assigned by a maintainer before a pull request is raised. A pull request
-without an assigned issue will not be picked up and may be closed. Automated
-dependency and backport pull requests are exempt, and maintainers can raise
-pull requests without an issue if needed. Security vulnerabilities must not be
-reported in a public issue. Follow [SECURITY.md](./SECURITY.md) instead; security
-fixes handled that way are exempt. See [CONTRIBUTING.md](./CONTRIBUTING.md).
-
-## Membership
-
-KubeVela has three levels of membership beyond contributor: Reviewer,
-Approver, and Maintainer, each with more responsibility than the last. See
-[community membership](https://github.com/kubevela/community/blob/main/community-membership.md)
-for what each level requires, and
-[OWNERS.md](https://github.com/kubevela/community/blob/main/OWNERS.md) for who
-currently holds which role.
-
-Maintainers who are unresponsive for more than six months are removed unless
-the other maintainers agree by supermajority to extend that period. New
-maintainers are added the same way, by a supermajority vote.
-
-## Security
-
-Security vulnerabilities are handled privately per [SECURITY.md](./SECURITY.md),
-never as a public issue.
-
-## Releases
-
-KubeVela aims for a major or minor release at least once every two months,
-with patch releases as needed. Only maintainers can cut a release. See
-[Release Process And Cadence](https://kubevela.io/docs/contributor/release-process)
-for the full cadence and branch cut process.
+- **Code of Conduct:** see [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md).
+- **Meetings:** see [Meetings](https://github.com/kubevela/community/blob/main/GOVERNANCE.md#meetings).
+- **Enhancement proposals:** see
+  [KubeVela Enhancement Proposals](https://github.com/kubevela/community/blob/main/GOVERNANCE.md#kubevela-enhancement-proposals).
+  Proposals are kept in this repo under
+  [design/](https://github.com/kubevela/kubevela/tree/master/design).
+- **Issues before pull requests:** see
+  [the rule and its exemptions](https://github.com/kubevela/community/blob/main/GOVERNANCE.md#issues-before-pull-requests),
+  and [CONTRIBUTING.md](./CONTRIBUTING.md) for what to do.
+- **Membership:** see
+  [community membership](https://github.com/kubevela/community/blob/main/community-membership.md)
+  for the levels, [OWNERS.md](https://github.com/kubevela/community/blob/main/OWNERS.md)
+  for who holds them, and [Membership](https://github.com/kubevela/community/blob/main/GOVERNANCE.md#membership)
+  for how maintainers are added and removed. Reviews in this repository are
+  routed by [CODEOWNERS](./.github/CODEOWNERS).
+- **Security:** report vulnerabilities privately as [SECURITY.md](./SECURITY.md)
+  describes, never in a public issue.
+- **Releases:** see [Releases](https://github.com/kubevela/community/blob/main/GOVERNANCE.md#releases), and
+  [Release Process And Cadence](https://kubevela.io/docs/contributor/release-process)
+  for how KubeVela releases are cut.
