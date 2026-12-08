@@ -19,6 +19,7 @@ package mcp
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -86,7 +87,10 @@ var (
 // redactMap returns a deep copy of v with the values of secret-like keys
 // replaced, env-style {name, value} entries redacted when the name is
 // secret-like, and every string leaf passed through redactLine. Nested
-// maps and lists are walked.
+// maps and lists are walked. A map at any depth that is a core Secret or
+// ConfigMap manifest, such as one a k8s-objects component or an override
+// policy declares inline, keeps the keys of its payload and none of its
+// values: their names say nothing about whether they are credentials.
 func redactMap(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
@@ -95,8 +99,11 @@ func redactMap(v any) any {
 		if name, ok := t["name"].(string); ok && secretKey.MatchString(name) {
 			secretName = true
 		}
+		payload := embeddedPayloadFields(t)
 		for k, val := range t {
 			switch {
+			case slices.Contains(payload, k):
+				out[k] = payloadKeysOnly(val)
 			case secretKey.MatchString(k):
 				out[k] = redactedValue
 			case secretName && k == "value":
@@ -176,6 +183,33 @@ func redactObject(content map[string]any) map[string]any {
 		}
 	}
 	out, _ := redactMap(content).(map[string]any)
+	return out
+}
+
+// embeddedPayloadFields is payloadFields for a manifest found inside
+// another object: only a core one (apiVersion v1, or none given) counts, so a
+// custom resource whose kind happens to be Secret keeps its fields.
+func embeddedPayloadFields(m map[string]any) []string {
+	if av, ok := m["apiVersion"]; ok && av != "v1" {
+		return nil
+	}
+	return payloadFields(m)
+}
+
+// payloadKeysOnly keeps the keys of a payload map and replaces every value.
+// A payload that is not a map is replaced whole.
+func payloadKeysOnly(v any) any {
+	m, ok := v.(map[string]any)
+	if !ok {
+		if v == nil {
+			return nil
+		}
+		return redactedValue
+	}
+	out := make(map[string]any, len(m))
+	for k := range m {
+		out[k] = redactedValue
+	}
 	return out
 }
 
