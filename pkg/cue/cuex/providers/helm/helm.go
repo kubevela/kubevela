@@ -81,6 +81,9 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 	if releaseNamespace == "" {
 		releaseNamespace = "default"
 	}
+	if err := checkReleaseNamespace(releaseName, releaseNamespace, appNamespace); err != nil {
+		return nil, err
+	}
 	// Secrets and ConfigMaps (chart credentials, valuesFrom) are read only from the
 	// Application's own namespace, never from one the author chose; without one, none are.
 	readNamespace := appNamespace

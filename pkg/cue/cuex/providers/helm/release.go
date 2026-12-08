@@ -121,7 +121,6 @@ func (p *Provider) installOrUpgradeLocked(ctx context.Context, ch *chart.Chart, 
 	if err != nil {
 		return "", "", 0, err
 	}
-
 	postRenderer := &velaLabelPostRenderer{
 		context:          velaCtx,
 		releaseName:      releaseName,
@@ -137,6 +136,10 @@ func (p *Provider) installOrUpgradeLocked(ctx context.Context, ch *chart.Chart, 
 	// (e.g., helm uninstall, deleted secrets, namespace deletion).
 	getAction := action.NewGet(actionConfig)
 	existingRelease, getErr := getAction.Run(releaseName)
+	installing := getErr != nil || existingRelease == nil
+	if actionConfig, err = p.admittedActionConfig(actionConfig, ch, releaseName, releaseNamespace, options, velaCtx, installing); err != nil {
+		return "", "", 0, err
+	}
 
 	if getErr != nil {
 		// Any non-NotFound error here means the helm storage driver could not

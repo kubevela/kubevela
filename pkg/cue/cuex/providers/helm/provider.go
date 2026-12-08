@@ -29,6 +29,7 @@ import (
 	"golang.org/x/sync/singleflight"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/cli"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 )
@@ -139,6 +140,9 @@ type Provider struct {
 	// override this to inject a fake KubeClient + memory storage driver so
 	// they can exercise the install/upgrade dispatcher without a cluster.
 	actionConfigFactory func(namespace string) (*action.Configuration, error)
+	// restMapperFor tells a release's namespaced kinds from its cluster-scoped ones when the
+	// admission flags are checked (release_admission.go). Tests supply a static mapper.
+	restMapperFor func(*action.Configuration) (meta.RESTMapper, error)
 	// kubeClientFactory builds a kubernetes.Interface client used by the
 	// release-secret helpers (list, label, delete, validate health) which
 	// talk to the API server directly rather than via the helm SDK. Tests
@@ -272,6 +276,7 @@ func NewProvider() *Provider {
 			cacheRecentEvictions: cacheRecentEvictions,
 		}
 		globalProvider.actionConfigFactory = globalProvider.getActionConfig
+		globalProvider.restMapperFor = defaultRESTMapperFor
 		globalProvider.kubeClientFactory = globalProvider.getKubeClientset
 		globalProvider.ownerAppExists = hubAppExists
 	})
@@ -305,6 +310,7 @@ func NewProviderWithConfig(ttlConfig *CacheTTLConfig) *Provider {
 		cacheRecentEvictions: cacheRecentEvictions,
 	}
 	p.actionConfigFactory = p.getActionConfig
+	p.restMapperFor = defaultRESTMapperFor
 	p.kubeClientFactory = p.getKubeClientset
 	p.ownerAppExists = hubAppExists
 	return p
