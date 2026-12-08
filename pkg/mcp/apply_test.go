@@ -947,3 +947,47 @@ var _ = Describe("apply_application direct mode and policies the render does not
 		refused("  policies:\n  - name: copies\n    type: replication\n    properties:\n      keys: [a, b]\n", "policy copies of type replication")
 	})
 })
+
+var _ = Describe("apply_application direct mode and policies that adopt existing objects", func() {
+	var (
+		h      *harness
+		prompt *promptRecorder
+	)
+	BeforeEach(func() { prompt = &promptRecorder{action: "accept"} })
+	AfterEach(func() {
+		if h != nil {
+			h.close()
+			h = nil
+		}
+	})
+
+	for _, pt := range []string{"take-over", "shared-resource"} {
+		It("refuses a "+pt+" policy, and lists it in the change set", func() {
+			h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
+			doc := shopDoc("nginx:1.27", 2, "  policies:\n  - name: adopt\n    type: "+pt+"\n    properties:\n      rules:\n      - selector:\n          resourceTypes: [Deployment]\n")
+			var d DiffOutput
+			res := h.call("diff_application", map[string]any{"application": doc}, &d)
+			Expect(res.IsError).To(BeFalse(), toJSON(res))
+			Expect(d.ChangeSet.OwnershipPolicies).To(ContainElement("adopt (" + pt + ")"))
+			res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+			Expect(errorText(res)).To(ContainSubstring("policy adopt of type " + pt))
+			Expect(prompt.messages).To(BeEmpty())
+		})
+	}
+
+	It("names an ownership policy that stays the same in the prompt of an existing Application", func() {
+		gc := v1beta1.AppPolicy{Name: "keep", Type: "garbage-collect", Properties: raw(`{"keepLegacyResource":true}`)}
+		objs := shopRunning()
+		objs[0].(*v1beta1.Application).Spec.Policies = []v1beta1.AppPolicy{gc}
+		objs[1].(*v1beta1.ApplicationRevision).Spec.Application.Spec.Policies = []v1beta1.AppPolicy{gc}
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), append(withDeployStep(), objs...)...)
+		doc := shopDoc("nginx:1.27", 2, "  policies:\n  - name: keep\n    type: garbage-collect\n    properties:\n      keepLegacyResource: true\n")
+		var d DiffOutput
+		res := h.call("diff_application", map[string]any{"application": doc}, &d)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(prompt.messages).To(HaveLen(1))
+		Expect(prompt.messages[0]).To(ContainSubstring("ownership policies: keep (garbage-collect)"))
+	})
+})

@@ -121,6 +121,9 @@ type diffRecord struct {
 	// unmodelledPolicies are policies the controller applies to the
 	// components before deploying them and the render does not.
 	unmodelledPolicies []string
+	// adoptingPolicies let the controller overwrite or share objects that
+	// already exist, which the diff shows as additions.
+	adoptingPolicies []string
 	// promptNonce is set when apply_application asks the user to confirm.
 	// The answering call must echo it, so a confirmation is only accepted
 	// for a prompt this server issued.
@@ -320,6 +323,19 @@ func opaqueSteps(app *v1beta1.Application) []string {
 // component set before it deploys it: override patches, adds or retypes
 // components, replication copies them. The dry-run render applies neither.
 var componentPolicies = map[string]bool{"override": true, "replication": true}
+
+// adoptingPolicies names the declared policies that let the controller write
+// over an object that already exists, which the diff, comparing renders
+// only, shows as an addition.
+func adoptingPolicies(app *v1beta1.Application) []string {
+	var out []string
+	for _, p := range app.Spec.Policies {
+		if adoptingTypes[p.Type] {
+			out = append(out, fmt.Sprintf("policy %s of type %s", ident(p.Name), ident(p.Type)))
+		}
+	}
+	return out
+}
 
 // unmodelledPolicies names the declared policies whose effect on what is
 // deployed the render does not show. A deploy step cannot carry inline
@@ -631,6 +647,7 @@ func (d *deps) issueToken(app *v1beta1.Application, document, base string, live 
 		opaqueSteps:      opaqueSteps(app),
 
 		unmodelledPolicies: unmodelledPolicies(app),
+		adoptingPolicies:   adoptingPolicies(app),
 	}
 	if live != nil {
 		rec.liveGeneration, rec.liveMeta = live.Generation, intentMeta(live)

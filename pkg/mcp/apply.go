@@ -183,6 +183,9 @@ func (d *deps) applyApplication(ctx context.Context, req *sdk.CallToolRequest, i
 	if len(rec.unmodelledPolicies) > 0 {
 		return nil, out, fmt.Errorf("%s: the controller applies it to the components before deploying them and the diff does not, so it can deploy objects the diff never showed; nothing was applied. Use mode gitops", strings.Join(rec.unmodelledPolicies, "; "))
 	}
+	if len(rec.adoptingPolicies) > 0 {
+		return nil, out, fmt.Errorf("%s: it lets the controller overwrite or share an object that already exists, which the diff shows as an addition, so the diff cannot vouch for what changes; nothing was applied. Use mode gitops", strings.Join(rec.adoptingPolicies, "; "))
+	}
 	if inputs := rec.changeSet.RuntimeInputs; len(inputs) > 0 {
 		return nil, out, fmt.Errorf("%s, and the diff cannot show a value the workflow decides when it runs, so it cannot vouch for what is written or where; nothing was applied. Use mode gitops", strings.Join(inputs, "; "))
 	}
@@ -519,6 +522,9 @@ func confirmationText(app *v1beta1.Application, rec diffRecord) string {
 			what = "policies added"
 		}
 		fmt.Fprintf(&b, "  %s: %s\n", what, strings.Join(policyLabels(app, cs.PoliciesChanged), ", "))
+	}
+	if len(cs.OwnershipPolicies) > 0 {
+		fmt.Fprintf(&b, "  ownership policies: %s\n", strings.Join(cs.OwnershipPolicies, ", "))
 	}
 	if len(cs.RuntimeInputs) > 0 {
 		fmt.Fprintf(&b, "  set when the workflow runs, not shown above: %s\n", strings.Join(cs.RuntimeInputs, "; "))

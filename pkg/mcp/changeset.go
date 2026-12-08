@@ -94,7 +94,10 @@ type ChangeSet struct {
 	// RuntimeInputs lists the parameters the workflow fills in when it
 	// runs, from another component's or step's outputs. The render cannot
 	// know their values, so the objects listed are incomplete there.
-	RuntimeInputs []string `json:"runtimeInputs,omitempty" jsonschema:"Parameters the workflow fills from other components' or steps' outputs when it runs. The rendered objects do not show their values, so the change set is incomplete for them. Direct mode refuses such an Application."`
+	// OwnershipPolicies lists the declared policies that change how the
+	// controller writes, keeps or adopts objects, as "name (type)".
+	OwnershipPolicies []string `json:"ownershipPolicies,omitempty" jsonschema:"Declared policies that change how objects are written, kept or adopted, such as take-over, which overwrites an existing object no Application manages. An ADD under take-over or shared-resource may replace or share an object that already exists. Direct mode refuses those two."`
+	RuntimeInputs     []string `json:"runtimeInputs,omitempty" jsonschema:"Parameters the workflow fills from other components' or steps' outputs when it runs. The rendered objects do not show their values, so the change set is incomplete for them. Direct mode refuses such an Application."`
 }
 
 // ignoredLeaf lists paths that differ between every render and carry no
@@ -166,6 +169,7 @@ func buildChangeSet(base, target *rendered) ChangeSet {
 		cs.Resources = append(cs.Resources, *rc)
 	}
 	cs.RuntimeInputs = runtimeInputs(target.app)
+	cs.OwnershipPolicies = ownershipPolicies(target.app)
 	if base == nil {
 		// Every policy of a new Application is new. None is scored as a
 		// change, but each is listed, so a placement or ownership policy is
@@ -604,6 +608,27 @@ func runtimeInputs(app *v1beta1.Application) []string {
 		note(s.WorkflowStepBase)
 		for _, sub := range s.SubSteps {
 			note(sub)
+		}
+	}
+	return out
+}
+
+// ownershipTypes are the policy types that change how the controller
+// writes, keeps or adopts the objects it renders. adoptingTypes among them
+// let it write an object that already exists and that no Application, or
+// another Application, manages: what the diff shows as an ADD can then be
+// an overwrite.
+var (
+	ownershipTypes = map[string]bool{"take-over": true, "shared-resource": true, "read-only": true, "apply-once": true, "resource-update": true, "garbage-collect": true}
+	adoptingTypes  = map[string]bool{"take-over": true, "shared-resource": true}
+)
+
+// ownershipPolicies lists the declared ownership policies as "name (type)".
+func ownershipPolicies(app *v1beta1.Application) []string {
+	var out []string
+	for _, p := range app.Spec.Policies {
+		if ownershipTypes[p.Type] {
+			out = append(out, ident(p.Name)+" ("+ident(p.Type)+")")
 		}
 	}
 	return out
