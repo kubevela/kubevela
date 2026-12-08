@@ -7,12 +7,12 @@ to the full guide for everything else.
 
 ## Code of Conduct
 
-Please read [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) before taking part.
+By participating, you agree to uphold the [Code of Conduct](./CODE_OF_CONDUCT.md).
 
 ## Ways to contribute
 
 - **Code**
-  - Pick up a [good first issue](https://github.com/kubevela/kubevela/labels/good%20first%20issue), [help wanted](https://github.com/kubevela/kubevela/labels/help%20wanted) or [triage/accepted](https://github.com/kubevela/kubevela/labels/triage%2Faccepted) issue, or [open a new issue](https://github.com/kubevela/kubevela/issues/new/choose) if none exists. Before starting work or raising a pull request, comment on the issue and ask a maintainer to assign it to you. [Issues before pull requests](https://github.com/kubevela/community/blob/main/GOVERNANCE.md#issues-before-pull-requests) explains why and lists the exemptions.
+  - Pick up a [good first issue](https://github.com/kubevela/kubevela/labels/good%20first%20issue), [help wanted](https://github.com/kubevela/kubevela/labels/help%20wanted) or [triage/accepted](https://github.com/kubevela/kubevela/labels/triage%2Faccepted) issue, or [open a new issue](https://github.com/kubevela/kubevela/issues/new/choose) if none exists. A pull request needs an issue assigned to you first, or it may be closed. Comment on the issue to ask for it before you start. [Issues before pull requests](https://github.com/kubevela/community/blob/main/GOVERNANCE.md#issues-before-pull-requests) lists the exemptions.
   - Follow the [code conventions](https://kubevela.io/docs/contributor/code-conventions) and [test principles](https://kubevela.io/docs/contributor/principle-of-test).
   - See the [code contribution guide](https://kubevela.io/docs/contributor/code-contribute) for local setup and the pull request process.
 - **Docs**
