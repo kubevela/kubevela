@@ -1138,6 +1138,9 @@ func getMapKeys(m map[string]any) []string {
 // falling back to the Secret store exactly as GenerateContextDataFromAppFile
 // does when nothing has been injected.
 func sourceCacheStoreFor(a *Appfile) velaprocess.SourceCacheStore {
+	if velacuex.Sandboxed(a.Context) {
+		return sources.NewNoSourceCacheStore()
+	}
 	if a.SourceCacheStore != nil {
 		return a.SourceCacheStore
 	}
