@@ -18,6 +18,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -25,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
@@ -158,7 +160,9 @@ func (d *deps) diffDefinitionImpact(ctx context.Context, _ *sdk.CallToolRequest,
 		out.Impacts = append(out.Impacts, d.assessImpact(ctx, &apps[i], proposed))
 	}
 	if len(apps) > 0 {
-		out.Evidence = append(out.Evidence, fmt.Sprintf("%d consumers rendered twice each: with the cluster's current definitions and with the proposed %s", len(apps), wantKind))
+		out.Evidence = append(out.Evidence,
+			fmt.Sprintf("%d consumers rendered twice each: with the cluster's current definitions and with the proposed %s", len(apps), wantKind),
+			"consumers were rendered from their properties as get_application shows them, with secret-like values already replaced by [redacted]; a change that depends on such a value can show as unchanged")
 		out.Meta.Source = SourceMixed
 	} else {
 		out.Evidence = append(out.Evidence, "no consumers were retained to render, so nothing was rendered")
@@ -204,7 +208,7 @@ func (d *deps) definitionChanged(ctx context.Context, cli client.Client, propose
 // broken before the change.
 func (d *deps) assessImpact(ctx context.Context, app *v1beta1.Application, proposed *unstructured.Unstructured) ApplicationImpact {
 	impact := ApplicationImpact{Namespace: app.Namespace, Name: app.Name}
-	spec := app.DeepCopy()
+	spec := redactedConsumer(app)
 	for k := range spec.Annotations {
 		if strings.HasPrefix(k, mcpAnnotationPrefix) {
 			delete(spec.Annotations, k)
@@ -298,4 +302,53 @@ namespaceLoop:
 	}
 	sum.Error = strings.Join(problems, "; ")
 	return sum, kept
+}
+
+// redactedConsumer is a consumer Application with every property passed
+// through the same redaction get_application applies. The proposed template
+// is the caller's: it decides where each parameter lands in its output, under
+// what name and in what encoding, and can force one into an error message, so
+// no rule applied to what it renders can tell a consumer's credential from
+// configuration. It is therefore only ever given values the caller could
+// already read. Both renders use the redacted copy, so they stay comparable.
+func redactedConsumer(app *v1beta1.Application) *v1beta1.Application {
+	out := app.DeepCopy()
+	// A template can read the Application's labels and annotations, so they
+	// are redacted the way get_application shows them.
+	out.Labels = redactStringMap(app.Labels)
+	out.Annotations = redactStringMap(app.Annotations)
+	for i := range out.Spec.Components {
+		c := &out.Spec.Components[i]
+		c.Properties = redactedRaw(c.Properties)
+		for j := range c.Traits {
+			c.Traits[j].Properties = redactedRaw(c.Traits[j].Properties)
+		}
+	}
+	for i := range out.Spec.Policies {
+		out.Spec.Policies[i].Properties = redactedRaw(out.Spec.Policies[i].Properties)
+	}
+	for i := range out.Spec.Sources {
+		out.Spec.Sources[i].Properties = redactedRaw(out.Spec.Sources[i].Properties)
+	}
+	if wf := out.Spec.Workflow; wf != nil {
+		for i := range wf.Steps {
+			wf.Steps[i].Properties = redactedRaw(wf.Steps[i].Properties)
+			for j := range wf.Steps[i].SubSteps {
+				wf.Steps[i].SubSteps[j].Properties = redactedRaw(wf.Steps[i].SubSteps[j].Properties)
+			}
+		}
+	}
+	return out
+}
+
+// redactedRaw re-encodes properties after rawToRedactedMap.
+func redactedRaw(raw *runtime.RawExtension) *runtime.RawExtension {
+	if raw == nil || len(raw.Raw) == 0 {
+		return raw
+	}
+	b, err := json.Marshal(rawToRedactedMap(raw))
+	if err != nil {
+		return &runtime.RawExtension{Raw: []byte("{}")}
+	}
+	return &runtime.RawExtension{Raw: b}
 }

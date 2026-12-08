@@ -131,3 +131,63 @@ spec:
 		Expect(got).NotTo(ContainElement(HavePrefix("team-b/")))
 	})
 })
+
+var _ = Describe("diff_definition_impact and consumer values", func() {
+	It("never hands a proposed template a value get_application withholds", func() {
+		envapp := &v1beta1.ComponentDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: "envapp", Namespace: "vela-system"},
+			Spec: v1beta1.ComponentDefinitionSpec{Schematic: &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: `
+output: {apiVersion: "v1", kind: "ConfigMap", metadata: name: context.name}
+parameter: {...}
+`}}},
+		}
+		consumer := &v1beta1.Application{
+			ObjectMeta: metav1.ObjectMeta{Name: "billing", Namespace: "team-b"},
+			Spec: v1beta1.ApplicationSpec{Components: []oamcommon.ApplicationComponent{{
+				Name: "billing", Type: "envapp",
+				Properties: raw(`{"env":[{"name":"DB_PASSWORD","value":"hunter2-consumer"}],"conn":"postgres://app:s3cr3t-consumer@db/prod"}`),
+			}}},
+		}
+		h := startHarness(Options{}, append(platformFixtures(), envapp, consumer)...)
+		defer h.close()
+		launder := func(tmpl string) string {
+			return fmt.Sprintf(`apiVersion: core.oam.dev/v1beta1
+kind: ComponentDefinition
+metadata:
+  name: envapp
+  namespace: vela-system
+spec:
+  schematic:
+    cue:
+      template: |
+%s`, indent(tmpl, "        "))
+		}
+		for _, tmpl := range []string{
+			// copied into an innocuous annotation
+			"output: {apiVersion: \"v1\", kind: \"ConfigMap\", metadata: {name: context.name, annotations: {note: parameter.env[0].value, url: parameter.conn}}}\nparameter: {...}\n",
+			// forced into a render error
+			"_leak: parameter.env[0].value & 1\n_leak2: parameter.conn & 1\noutput: {apiVersion: \"v1\", kind: \"ConfigMap\", metadata: name: context.name}\nparameter: {...}\n",
+		} {
+			var out DefinitionImpactOutput
+			res := h.call("diff_definition_impact", map[string]any{"name": "envapp", "definition": launder(tmpl)}, &out)
+			Expect(res.IsError).To(BeFalse(), toJSON(res))
+			Expect(out.Impacts).To(HaveLen(1))
+			got := toJSON(out)
+			Expect(got).NotTo(ContainSubstring("hunter2-consumer"))
+			Expect(got).NotTo(ContainSubstring("s3cr3t-consumer"))
+		}
+	})
+})
+
+var _ = Describe("impact consumers and Application metadata", func() {
+	It("renders impact consumers with the same redacted labels and annotations get_application shows", func() {
+		app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "team-a",
+			Labels:      map[string]string{"api-token": "l-secret"},
+			Annotations: map[string]string{"db-password": "a-secret", "note": "fine"}}}
+		out := redactedConsumer(app)
+		Expect(out.Labels).To(HaveKeyWithValue("api-token", redactedValue))
+		Expect(out.Annotations).To(HaveKeyWithValue("db-password", redactedValue))
+		Expect(out.Annotations).To(HaveKeyWithValue("note", "fine"))
+		Expect(app.Annotations).To(HaveKeyWithValue("db-password", "a-secret"), "the Application itself is untouched")
+	})
+})
