@@ -26,6 +26,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -277,6 +279,9 @@ func (d *deps) parsePlanInput(in PlanInput) (*v1beta1.Application, []*unstructur
 			if total > maxDefinitionsBytes {
 				return nil, nil, fmt.Errorf("local definitions total %d bytes; at most %d are accepted", total, maxDefinitionsBytes)
 			}
+			if err := d.localDefinitionNamespaceAllowed(obj); err != nil {
+				return nil, nil, fmt.Errorf("definitions[%d]: %w", i, err)
+			}
 			defs = append(defs, obj)
 			continue
 		}
@@ -297,9 +302,24 @@ func (d *deps) parsePlanInput(in PlanInput) (*v1beta1.Application, []*unstructur
 		if !strings.HasSuffix(obj.GetKind(), "Definition") {
 			return nil, nil, fmt.Errorf("definitions[%d] is a %s, only definition kinds are accepted", i, obj.GetKind())
 		}
+		if err := d.localDefinitionNamespaceAllowed(obj); err != nil {
+			return nil, nil, fmt.Errorf("definitions[%d]: %w", i, err)
+		}
 		defs = append(defs, obj)
 	}
 	return app, defs, nil
+}
+
+// localDefinitionNamespaceAllowed refuses a supplied definition that names a
+// namespace outside the allowlist. The renderer reads a definition's
+// inheritance parent, and the impact tool the cluster's current copy, from
+// the namespace the definition names, so an unchecked one would read
+// definitions in namespaces the server was told to stay out of.
+func (d *deps) localDefinitionNamespaceAllowed(obj *unstructured.Unstructured) error {
+	if err := d.definitionNamespaceAllowed(obj.GetNamespace()); err != nil {
+		return fmt.Errorf("%s %q names namespace %q: %w", obj.GetKind(), obj.GetName(), obj.GetNamespace(), err)
+	}
+	return nil
 }
 
 // parseDefinition reads one local definition the way vela dry-run -d does:
@@ -329,7 +349,11 @@ func (d *deps) render(ctx context.Context, app *v1beta1.Application, defs []*uns
 	if cli == nil {
 		return nil, errNoConfig
 	}
-	opt := dryrun.NewDryRunOption(cli, d.f.Config(), defs, false)
+	// Definition reads go where the renderer looks for them, which for a
+	// local definition without a namespace starts in "default": a read the
+	// allowlist does not cover is answered as not found, so the lookup goes
+	// on to the next namespace instead.
+	opt := dryrun.NewDryRunOption(&definitionReadGuard{Client: cli, allowed: d.definitionNamespaceAllowed}, d.f.Config(), defs, false)
 	rctx := oamutil.SetNamespaceInCtx(ctx, app.Namespace)
 	comps, policies, err := opt.ExecuteDryRun(rctx, app.DeepCopy())
 	if err != nil {
@@ -463,4 +487,44 @@ func trimRendered(resources []RenderedResource, policies []RenderedPolicy) bool 
 		used += size
 	}
 	return trimmed
+}
+
+// definitionReadGuard answers reads of definitions and their revisions in a
+// namespace the allowlist does not cover as not found. The renderer falls
+// back from one namespace to the next on not found, so a lookup that starts
+// outside the allowlist continues in the namespaces it may read.
+type definitionReadGuard struct {
+	client.Client
+	allowed func(string) error
+}
+
+func (g *definitionReadGuard) refused(obj runtime.Object, namespace string) (schema.GroupKind, bool) {
+	if namespace == "" || g.allowed(namespace) == nil {
+		return schema.GroupKind{}, false
+	}
+	gvk, err := g.Client.GroupVersionKindFor(obj)
+	if err != nil {
+		return schema.GroupKind{}, false
+	}
+	kind := strings.TrimSuffix(gvk.Kind, "List")
+	if gvk.Group != v1beta1.Group || !(strings.HasSuffix(kind, "Definition") || kind == v1beta1.DefinitionRevisionKind) {
+		return schema.GroupKind{}, false
+	}
+	return schema.GroupKind{Group: gvk.Group, Kind: kind}, true
+}
+
+func (g *definitionReadGuard) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if gk, refused := g.refused(obj, key.Namespace); refused {
+		return apierrors.NewNotFound(schema.GroupResource{Group: gk.Group, Resource: strings.ToLower(gk.Kind)}, key.Name)
+	}
+	return g.Client.Get(ctx, key, obj, opts...)
+}
+
+func (g *definitionReadGuard) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	o := &client.ListOptions{}
+	o.ApplyOptions(opts)
+	if _, refused := g.refused(list, o.Namespace); refused {
+		return nil
+	}
+	return g.Client.List(ctx, list, opts...)
 }

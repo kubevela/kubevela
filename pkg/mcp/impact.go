@@ -124,6 +124,9 @@ func (d *deps) diffDefinitionImpact(ctx context.Context, _ *sdk.CallToolRequest,
 		if obj.GetName() != in.Name {
 			return nil, out, fmt.Errorf("definition is named %q, not %q; the impact of a rename is a different question", obj.GetName(), in.Name)
 		}
+		if err := d.localDefinitionNamespaceAllowed(obj); err != nil {
+			return nil, out, err
+		}
 		proposed = obj
 		if changed, known := d.definitionChanged(ctx, cli, proposed, &out); known {
 			out.DefinitionChanged = &changed

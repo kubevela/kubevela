@@ -1,0 +1,133 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package mcp
+
+import (
+	"context"
+	"fmt"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	oamcommon "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/features"
+)
+
+func componentDoc(name, compType string) string {
+	return fmt.Sprintf(`apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: %s
+  namespace: team-a
+spec:
+  components:
+  - name: %s
+    type: %s
+`, name, name, compType)
+}
+
+var _ = Describe("plan tools keep definition reads inside the allowlist", func() {
+	var h *harness
+	AfterEach(func() {
+		if h != nil {
+			h.close()
+			h = nil
+		}
+	})
+
+	defIn := func(name, ns string) string {
+		return fmt.Sprintf(`apiVersion: core.oam.dev/v1beta1
+kind: ComponentDefinition
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  schematic:
+    cue:
+      template: |
+        output: {apiVersion: "v1", kind: "ConfigMap", metadata: name: context.name}
+        parameter: {...}
+`, name, ns)
+	}
+
+	It("dryrun_application refuses a local definition in a namespace outside the allowlist", func() {
+		h = startHarness(Options{Namespaces: []string{"team-a"}}, platformFixtures()...)
+		res := h.call("dryrun_application", map[string]any{"application": componentDoc("app", "local"), "definitions": []string{defIn("local", "team-b")}}, nil)
+		Expect(errorText(res)).To(ContainSubstring(`names namespace "team-b"`))
+	})
+
+	It("dryrun_application accepts a local definition in the system namespace or in an allowed one", func() {
+		h = startHarness(Options{Namespaces: []string{"team-a"}}, platformFixtures()...)
+		for _, ns := range []string{"vela-system", "team-a"} {
+			res := h.call("dryrun_application", map[string]any{"application": componentDoc("app", "local"), "definitions": []string{defIn("local", ns)}}, nil)
+			Expect(res.IsError).To(BeFalse(), toJSON(res))
+		}
+	})
+
+	It("dryrun_application never reads a namespace-less local definition's parent outside the allowlist", func() {
+		Expect(utilfeature.DefaultMutableFeatureGate.Set(string(features.EnableDefinitionInheritance) + "=true")).To(Succeed())
+		DeferCleanup(func() {
+			Expect(utilfeature.DefaultMutableFeatureGate.Set(string(features.EnableDefinitionInheritance) + "=false")).To(Succeed())
+		})
+		parent := &v1beta1.ComponentDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: "base", Namespace: "default"},
+			Spec: v1beta1.ComponentDefinitionSpec{Schematic: &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: `
+output: {apiVersion: "v1", kind: "ConfigMap", metadata: name: "from-default"}
+parameter: {...}
+`}}},
+		}
+		var got []string
+		h = startHarnessIntercepted(Options{Namespaces: []string{"team-a"}}, nil, &interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				got = append(got, key.String())
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}, append(platformFixtures(), parent)...)
+		child := `apiVersion: core.oam.dev/v1beta1
+kind: ComponentDefinition
+metadata:
+  name: child
+spec:
+  extends: base
+  schematic:
+    cue:
+      template: |
+        parameter: {...}
+`
+		res := h.call("dryrun_application", map[string]any{"application": componentDoc("app", "child"), "definitions": []string{child}}, nil)
+		Expect(toJSON(res)).NotTo(ContainSubstring("from-default"))
+		Expect(got).NotTo(ContainElement(HavePrefix("default/")))
+	})
+
+	It("diff_definition_impact refuses a proposed definition in a namespace outside the allowlist without reading it", func() {
+		var got []string
+		h = startHarnessIntercepted(Options{Namespaces: []string{"team-a"}}, nil, &interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				got = append(got, key.String())
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}, platformFixtures()...)
+		res := h.call("diff_definition_impact", map[string]any{"name": "webservice", "definition": defIn("webservice", "team-b")}, nil)
+		Expect(errorText(res)).To(ContainSubstring(`names namespace "team-b"`))
+		Expect(got).NotTo(ContainElement(HavePrefix("team-b/")))
+	})
+})
