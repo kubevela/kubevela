@@ -210,6 +210,15 @@ func TestValidateAllowResourceTypes(t *testing.T) {
 		"blacklist entry with a slash in the version":           {value: "blacklist:Deployment.v1/apps", wantErr: true},
 		"blacklist entry with a slash in the group":             {value: "blacklist:Deployment.v1.apps/v1", wantErr: true},
 		"blacklist entry holding a second prefix":               {value: "blacklist:Secret.v1, whitelist:Foo.v1", wantErr: true},
+		"blacklist entry with a trailing dot":                   {value: "blacklist:Secret.v1.", wantErr: true},
+		"blacklist entry with a trailing dot after the group":   {value: "blacklist:Deployment.v1.apps.", wantErr: true},
+		"blacklist entry with a slash in the kind":              {value: "blacklist:apps/Deployment.v1", wantErr: true},
+		"blacklist entry with a colon in the group":             {value: "blacklist:Deployment.v1.apps:x", wantErr: true},
+		"blacklist entry with an upper case version":            {value: "blacklist:Secret.V1", wantErr: true},
+		"blacklist entry with a version without a number":       {value: "blacklist:Secret.vbeta1", wantErr: true},
+		"blacklist entry with a dash in the version":            {value: "blacklist:Secret.v1beta-1", wantErr: true},
+		"blacklist entry with a dash in the kind and group":     {value: "blacklist:My-Kind.v1.cert-manager.io"},
+		"blacklist entry with an upper case group":              {value: "blacklist:Deployment.v1.Apps"},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
