@@ -457,8 +457,8 @@ var _ = Describe("vela cluster spokes output formats", func() {
 			a := newSpokeCluster("alpha", "vela-system", v1beta1.SpokeClusterModeConnect, v1beta1.CredentialTypeCredentialProvider)
 			a.Status.ClusterInfo = &v1beta1.SpokeClusterInfo{
 				Region: "us-west-2", APIServerEndpoint: "https://a", LatencyMillis: 12,
-				CPU:    &v1beta1.SpokeResourceInfo{Allocatable: "7900m"},
-				Memory: &v1beta1.SpokeResourceInfo{Allocatable: "30Gi"},
+				CPU:    &v1beta1.SpokeResourceInfo{Allocatable: "7900m", Usage: "412m"},
+				Memory: &v1beta1.SpokeResourceInfo{Allocatable: "30Gi", Usage: "3.2Gi"},
 			}
 			b := newSpokeCluster("beta", "default", v1beta1.SpokeClusterModeConnect, v1beta1.CredentialTypeKubeconfig)
 			cli = fakeClientWith(a, b)
@@ -482,11 +482,12 @@ var _ = Describe("vela cluster spokes output formats", func() {
 		It("wide appends the discovered columns", func() {
 			var buf bytes.Buffer
 			Expect(runSpokeClusterList(ctx, cli, "", true, &buf, "wide")).To(Succeed())
-			for _, header := range []string{"REGION", "ENDPOINT", "CPU", "MEMORY", "LATENCY", "LAST PROBE"} {
+			for _, header := range []string{"REGION", "ENDPOINT", "CPU USED", "CPU", "MEM USED", "MEMORY", "LATENCY", "LAST PROBE"} {
 				Expect(buf.String()).To(ContainSubstring(header))
 			}
 			Expect(buf.String()).To(ContainSubstring("us-west-2"))
-			Expect(buf.String()).To(MatchRegexp(`https://a\s+7900m\s+30Gi\s+12ms`))
+			// Usage sits next to its total so the absolute load reads without a describe.
+			Expect(buf.String()).To(MatchRegexp(`https://a\s+412m\s+7900m\s+3\.2Gi\s+30Gi\s+12ms`))
 		})
 
 		It("name prints spokecluster/<name> per row without a header", func() {

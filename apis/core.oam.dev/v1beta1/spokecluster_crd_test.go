@@ -96,7 +96,7 @@ var _ = It("SpokeClusterCRD PrinterColumns", func() {
 
 	// NAME is implicit; AGE is an explicit column here.
 	r.Equal([]string{"MODE", "VERSION", "READY", "NODES", "CPU%", "MEM%", "PLATFORM", "STATUS", "AGE"}, defaultCols)
-	for _, name := range []string{"REGION", "ENDPOINT", "CPU", "MEMORY", "LATENCY", "AUTH", "LAST PROBE"} {
+	for _, name := range []string{"REGION", "ENDPOINT", "CPU USED", "CPU", "MEM USED", "MEMORY", "LATENCY", "AUTH", "LAST PROBE"} {
 		r.Truef(wideCols[name], "expected wide (priority>0) column %q", name)
 	}
 	r.Equal(".status.clusterInfo.nodes.ready", paths["READY"])
@@ -105,6 +105,8 @@ var _ = It("SpokeClusterCRD PrinterColumns", func() {
 	r.Equal(".status.clusterInfo.memory.usagePercent", paths["MEM%"])
 	r.Equal(".status.clusterInfo.cpu.allocatable", paths["CPU"])
 	r.Equal(".status.clusterInfo.memory.allocatable", paths["MEMORY"])
+	r.Equal(".status.clusterInfo.cpu.usage", paths["CPU USED"])
+	r.Equal(".status.clusterInfo.memory.usage", paths["MEM USED"])
 })
 
 // The inventory is read from the spoke: cluster ID, nodes, CPU, memory and pods.

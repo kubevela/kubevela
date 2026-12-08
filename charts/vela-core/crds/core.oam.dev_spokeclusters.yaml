@@ -54,8 +54,16 @@ spec:
       name: ENDPOINT
       priority: 1
       type: string
+    - jsonPath: .status.clusterInfo.cpu.usage
+      name: CPU USED
+      priority: 1
+      type: string
     - jsonPath: .status.clusterInfo.cpu.allocatable
       name: CPU
+      priority: 1
+      type: string
+    - jsonPath: .status.clusterInfo.memory.usage
+      name: MEM USED
       priority: 1
       type: string
     - jsonPath: .status.clusterInfo.memory.allocatable

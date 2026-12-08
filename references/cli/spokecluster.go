@@ -177,7 +177,7 @@ func runSpokeClusterList(ctx context.Context, k8sClient client.Client, namespace
 func renderSpokeClusterTable(list *v1beta1.SpokeClusterList, out io.Writer, wide bool) {
 	headers := []any{"NAME", "NAMESPACE", "MODE", "AUTH", "VERSION", "READY", "NODES", "CPU%", "MEM%", "PLATFORM", "STATUS"}
 	if wide {
-		headers = append(headers, "REGION", "ENDPOINT", "CPU", "MEMORY", "LATENCY", "LAST PROBE")
+		headers = append(headers, "REGION", "ENDPOINT", "CPU USED", "CPU", "MEM USED", "MEMORY", "LATENCY", "LAST PROBE")
 	}
 	table := newUITable().AddRow(headers...)
 	for i := range list.Items {
@@ -200,7 +200,9 @@ func renderSpokeClusterTable(list *v1beta1.SpokeClusterList, out io.Writer, wide
 			row = append(row,
 				orDash(ci.Region),
 				orDash(ci.APIServerEndpoint),
+				usage(ci.CPU),
 				allocatable(ci.CPU),
+				usage(ci.Memory),
 				allocatable(ci.Memory),
 				latencyField(sc),
 				lastProbeAge(sc),
@@ -369,6 +371,13 @@ func allocatable(r *v1beta1.SpokeResourceInfo) string {
 		return dash
 	}
 	return orDash(r.Allocatable)
+}
+
+func usage(r *v1beta1.SpokeResourceInfo) string {
+	if r == nil {
+		return dash
+	}
+	return orDash(r.Usage)
 }
 
 // resourceSummary renders allocatable, capacity and usage in one line.
