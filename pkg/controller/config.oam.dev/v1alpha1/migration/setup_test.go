@@ -67,11 +67,16 @@ func (m *recordingManager) Add(r manager.Runnable) error {
 }
 
 var _ = Describe("Setup of the startup migration sweep", func() {
-	It("registers nothing while the gate is off", func() {
+	It("registers only the upgrade recorder while the gate is off", func() {
 		featuregatetesting.SetFeatureGateDuringTest(GinkgoT(), utilfeature.DefaultMutableFeatureGate, features.AutoMigrateLegacyConfigs, false)
 		mgr := &recordingManager{}
 		Expect(Setup(mgr, controller.Args{})).Should(Succeed())
-		Expect(mgr.added).Should(BeEmpty())
+		Expect(mgr.added).Should(HaveLen(1))
+		recorder, ok := mgr.added[0].(*UpgradeRecorder)
+		Expect(ok).Should(BeTrue())
+		Expect(recorder.NeedLeaderElection()).Should(BeTrue())
+		Expect(recorder.Client).ShouldNot(BeNil())
+		Expect(mgr.webhookAsked).Should(BeZero())
 	})
 
 	It("registers one leader-elected sweep when the gate is on", func() {

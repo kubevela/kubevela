@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/pflag"
 
 	standardcontroller "github.com/oam-dev/kubevela/pkg/controller"
+	"github.com/oam-dev/kubevela/pkg/controller/config.oam.dev/v1alpha1/migration"
 )
 
 // AdmissionConfig contains admission control configuration.
@@ -35,4 +36,6 @@ func NewAdmissionConfig() *AdmissionConfig {
 // AddFlags registers admission configuration flags.
 func (c *AdmissionConfig) AddFlags(fs *pflag.FlagSet) {
 	standardcontroller.AddAdmissionFlags(fs)
+	fs.BoolVar(&migration.GrandfatherUnverified, "config-migration-grandfather-unverified", false,
+		"With the AutoMigrateLegacyConfigs gate, let the startup sweep keep the cross-namespace template bindings of legacy configs that no Application's ResourceTracker records (written by the CLI), the same as vela config-template migrate --grandfather-unverified. Set it only after checking those bindings; the sweep reports each one with a Warning event.")
 }

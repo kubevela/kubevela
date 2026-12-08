@@ -32,6 +32,7 @@ import (
 	. "github.com/onsi/gomega"
 	. "github.com/onsi/gomega/gstruct"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -45,6 +46,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -127,6 +129,42 @@ var _ = Describe("Migrating legacy templates and configs", func() {
 		var secret corev1.Secret
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &secret)).Should(Succeed())
 		return &secret
+	}
+
+	// trackSecret records the Secret in a tracker, as the controller does for what an
+	// Application's create-config step dispatched.
+	trackSecretRecord := func(ownerNS, ns, name string, deleted bool, component string) {
+		rt := &v1beta1.ResourceTracker{
+			ObjectMeta: metav1.ObjectMeta{Name: "rt-" + ownerNS + "-" + ns + "-" + name, Labels: map[string]string{oam.LabelAppNamespace: ownerNS}},
+			Spec: v1beta1.ResourceTrackerSpec{Type: v1beta1.ResourceTrackerTypeRoot, ManagedResources: []v1beta1.ManagedResource{{
+				ClusterObjectReference: common.ClusterObjectReference{ObjectReference: corev1.ObjectReference{APIVersion: "v1", Kind: "Secret", Namespace: ns, Name: name}},
+				OAMObjectReference:     common.OAMObjectReference{Component: component},
+				Deleted:                deleted,
+			}}},
+		}
+		Expect(k8sClient.Create(ctx, rt)).Should(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, rt))).Should(Succeed()) })
+	}
+	trackSecretAs := func(ownerNS, ns, name string, deleted bool) { trackSecretRecord(ownerNS, ns, name, deleted, "") }
+	trackSecret := func(ns, name string) { trackSecretAs(ns, ns, name, false) }
+
+	// deleteUpgradeRecord removes the upgrade record's index and shards.
+	deleteUpgradeRecord := func() {
+		Expect(k8sClient.DeleteAllOf(ctx, &corev1.ConfigMap{}, client.InNamespace(types.DefaultKubeVelaNS), client.HasLabels{LabelUpgradeRecord})).Should(Succeed())
+	}
+	// upgradeNow dates the upgrade (ConfigKindCreated) at the next whole second, waits for it and
+	// takes the upgrade record as the controller would: what the spec wrote so far predates it,
+	// what it writes from here on does not. The API server dates objects and writes to the second.
+	upgradeNow := func() {
+		at := time.Now().Truncate(time.Second).Add(time.Second)
+		time.Sleep(time.Until(at) + 50*time.Millisecond)
+		savedDate, savedRecord := ConfigKindCreated, LoadUpgradeRecord
+		ConfigKindCreated = func(context.Context, client.Reader) (time.Time, error) { return at, nil }
+		LoadUpgradeRecord = realLoadUpgradeRecord
+		DeferCleanup(func() { ConfigKindCreated, LoadUpgradeRecord = savedDate, savedRecord })
+		deleteUpgradeRecord()
+		DeferCleanup(deleteUpgradeRecord)
+		Expect(RecordUpgrade(ctx, k8sClient)).Should(Succeed())
 	}
 
 	getSecret := func(ns, name string) *corev1.Secret {
@@ -985,6 +1023,8 @@ var _ = Describe("Migrating legacy templates and configs", func() {
 			writeLegacyTemplate(teamB, "team-tpl", legacyTemplateCUE("team-tpl", "project", false, ""))
 			writeLegacyConfig(teamB, "team-tpl", teamA, "a-bound")
 			writeLegacyConfig(teamB, "team-tpl", teamB, "b-own")
+			// the create-config step wrote it: its Application's tracker records it
+			trackSecret(teamA, "a-bound")
 
 			report, err := migrator.MigrateTemplate(ctx, teamB, "team-tpl", MigrationOptions{})
 			Expect(err).Should(Succeed())
@@ -996,7 +1036,7 @@ var _ = Describe("Migrating legacy templates and configs", func() {
 
 			By("a binding made after the adoption: migration has no user to ask, so it is skipped")
 			writeLegacyConfig(teamB, "team-tpl", teamA, "a-late")
-			report, err = migrator.MigrateConfig(ctx, teamA, "a-late", MigrationOptions{})
+			report, err = NewMigrator(k8sClient).MigrateConfig(ctx, teamA, "a-late", MigrationOptions{})
 			Expect(err).Should(Succeed())
 			late := resultFor(report, "Secret", teamA, "a-late")
 			Expect(late.Outcome).Should(Equal(MigrationSkipped))
@@ -1016,6 +1056,96 @@ var _ = Describe("Migrating legacy templates and configs", func() {
 			Expect(err).Should(Succeed())
 			Expect(resultFor(report, "Secret", teamA, "a-late").Outcome).Should(Equal(MigrationAdopted))
 			Expect(reviews).Should(Equal([]authorizationv1.ResourceAttributes{asked, asked}), "the allowed run asked the same question")
+		})
+
+		It("records a binding no Application dispatched only on the operator's word", func() {
+			writeLegacyTemplate(teamB, "team-tpl", legacyTemplateCUE("team-tpl", "project", false, ""))
+			// written by hand, or by the CLI: the template namespace is only what the Secret says
+			writeLegacyConfig(teamB, "team-tpl", teamA, "a-claimed")
+			writeLegacyConfig(teamB, "team-tpl", teamA, "a-dispatched")
+			trackSecret(teamA, "a-dispatched")
+			// a step may write its config into another namespace than its Application's
+			writeLegacyConfig(teamB, "team-tpl", teamA, "a-elsewhere")
+			trackSecretAs(teamB, teamA, "a-elsewhere", false)
+			// records that prove nothing: one the keeper marked deleted, one a component holds
+			// (a k8s-objects component dispatches a config-shaped Secret as well)
+			writeLegacyConfig(teamB, "team-tpl", teamA, "a-deleted")
+			trackSecretAs(teamA, teamA, "a-deleted", true)
+			writeLegacyConfig(teamB, "team-tpl", teamA, "a-component")
+			trackSecretRecord(teamA, teamA, "a-component", false, "objects")
+
+			var report MigrationReport
+			recorder := record.NewFakeRecorder(50)
+			for _, dry := range []bool{true, false} {
+				var err error
+				report, err = migrator.MigrateTemplate(ctx, teamB, "team-tpl", MigrationOptions{DryRun: dry, Recorder: recorder})
+				Expect(err).Should(Succeed())
+				tmpl := resultFor(report, "ConfigMap", teamB, "team-tpl")
+				Expect(tmpl.Outcome).Should(Equal(MigrationAdopted), fmt.Sprintf("dry=%t", dry))
+				Expect(tmpl.Reason).Should(ContainSubstring("not recorded, since no Application dispatched their config before the upgrade: "), "the dry run tells the operator before the list is written")
+				for _, name := range []string{"a-claimed", "a-deleted", "a-component"} {
+					Expect(tmpl.Reason).Should(ContainSubstring(teamA+"/"+name), name)
+				}
+				Expect(tmpl.Reason).Should(ContainSubstring("--grandfather-unverified"))
+				Expect(tmpl.Reason).ShouldNot(ContainSubstring("a-dispatched"))
+			}
+			claimed := resultFor(report, "Secret", teamA, "a-claimed")
+			Expect(claimed.Outcome).Should(Equal(MigrationSkipped))
+			Expect(claimed.Reason).Should(ContainSubstring("the binding was not recorded when the template was migrated"))
+			Expect(resultFor(report, "Secret", teamA, "a-dispatched").Outcome).Should(Equal(MigrationAdopted))
+			Expect(strings.Split(getTemplateCR(teamB, "team-tpl").Annotations[AnnotationGrandfatheredConfigs], ",")).Should(ConsistOf(teamA+"/a-dispatched", teamA+"/a-elsewhere"))
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: teamA, Name: "a-claimed"}, &configv1alpha1.Config{}))).Should(BeTrue())
+
+			By("each dropped binding is a Warning, on the template and on its config, from the real run only")
+			var warnings []string
+			for len(recorder.Events) > 0 {
+				if e := <-recorder.Events; strings.HasPrefix(e, "Warning "+EventBindingNotGrandfathered) {
+					warnings = append(warnings, e)
+				}
+			}
+			Expect(warnings).Should(HaveLen(4), "the ConfigMap and the three unrecorded configs: %v", warnings)
+			Expect(warnings).Should(ContainElement(SatisfyAll(ContainSubstring("3 config(s)"), ContainSubstring(teamA+"/a-claimed"))))
+			Expect(warnings).ShouldNot(ContainElement(ContainSubstring("a-dispatched")))
+			Expect(warnings).ShouldNot(ContainElement(ContainSubstring("a-elsewhere")))
+		})
+
+		// Jerrin's review item 2: a tracker record is no evidence on its own. An apply-object step
+		// records a Secret the way the create-config step does, so a tenant can have one record a
+		// config-shaped Secret of their own making, or of an old Secret they rewrite.
+		It("does not take a tracker record of a binding written after the upgrade as evidence", func() {
+			writeLegacyTemplate(teamB, "team-tpl", legacyTemplateCUE("team-tpl", "project", false, ""))
+			writeLegacyConfig(teamB, "team-tpl", teamA, "a-genuine")
+			trackSecret(teamA, "a-genuine")
+			// an old config of the tenant's own template, rebound to team-tpl only after the upgrade
+			writeLegacyTemplate(teamA, "own-tpl", legacyTemplateCUE("own-tpl", "project", false, ""))
+			writeLegacyConfig(teamA, "own-tpl", teamA, "a-rebound")
+			trackSecret(teamA, "a-rebound")
+			upgradeNow()
+			rebound := getSecret(teamA, "a-rebound")
+			rebound.Labels[types.LabelConfigType] = "team-tpl"
+			rebound.Annotations[types.AnnotationConfigTemplateNamespace] = teamB
+			Expect(k8sClient.Update(ctx, rebound, client.FieldOwner("kubevela-config-migration"))).Should(Succeed(), "naming migration's own field manager changes nothing")
+			// a config-shaped Secret made after the upgrade
+			writeLegacyConfig(teamB, "team-tpl", teamA, "a-forged")
+			trackSecret(teamA, "a-forged")
+
+			report, err := migrator.MigrateTemplate(ctx, teamB, "team-tpl", MigrationOptions{})
+			Expect(err).Should(Succeed())
+			tmpl := resultFor(report, "ConfigMap", teamB, "team-tpl")
+			Expect(tmpl.Outcome).Should(Equal(MigrationAdopted))
+			Expect(tmpl.Reason).Should(ContainSubstring(teamA + "/a-rebound"))
+			Expect(tmpl.Reason).Should(ContainSubstring(teamA + "/a-forged"))
+			Expect(getTemplateCR(teamB, "team-tpl").Annotations).Should(HaveKeyWithValue(AnnotationGrandfatheredConfigs, teamA+"/a-genuine"))
+		})
+
+		It("records every claimed binding when the operator vouches for them", func() {
+			writeLegacyTemplate(teamB, "team-tpl", legacyTemplateCUE("team-tpl", "project", false, ""))
+			writeLegacyConfig(teamB, "team-tpl", teamA, "a-claimed")
+			report, err := migrator.MigrateTemplate(ctx, teamB, "team-tpl", MigrationOptions{GrandfatherUnverified: true})
+			Expect(err).Should(Succeed())
+			Expect(resultFor(report, "ConfigMap", teamB, "team-tpl").Reason).ShouldNot(ContainSubstring("not recorded"))
+			Expect(getTemplateCR(teamB, "team-tpl").Annotations).Should(HaveKeyWithValue(AnnotationGrandfatheredConfigs, teamA+"/a-claimed"))
+			Expect(resultFor(report, "Secret", teamA, "a-claimed").Outcome).Should(Equal(MigrationAdopted))
 		})
 
 		It("skips a legacy template whose nacos block names an endpoint in another namespace", func() {
@@ -1050,7 +1180,7 @@ var _ = Describe("Migrating legacy templates and configs", func() {
 			}))
 			writeLegacyTemplate(teamB, "team-tpl", legacyTemplateCUE("team-tpl", "project", false, ""))
 			writeLegacyConfig(teamB, "team-tpl", teamA, "a-pending")
-			report, err := flaky.MigrateTemplate(ctx, teamB, "team-tpl", MigrationOptions{})
+			report, err := flaky.MigrateTemplate(ctx, teamB, "team-tpl", MigrationOptions{GrandfatherUnverified: true})
 			Expect(err).Should(Succeed())
 			Expect(resultFor(report, "Secret", teamA, "a-pending").Outcome).Should(Equal(MigrationAdopted))
 			Expect(refusals).Should(BeZero())
@@ -1228,6 +1358,165 @@ var _ = Describe("Migrating legacy templates and configs", func() {
 			Expect(err).Should(Succeed())
 			Expect(report.Results[0].Outcome).Should(Equal(MigrationAdopted))
 			Expect(controllerOf(getSecret(ns, "cfg-props"+propertiesSecretSuffix)).UID).Should(Equal(getConfig(ns, "cfg-props").UID))
+		})
+
+		It("refuses to adopt an object that existed before the legacy config listed it", func() {
+			// an admin's object in the namespace, which the tenant may not write
+			quota := &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "admin-quota"}}
+			Expect(k8sClient.Create(ctx, quota)).Should(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, quota))).Should(Succeed()) })
+			time.Sleep(1100 * time.Millisecond) // creation timestamps have one-second resolution
+			writeLegacyTemplate(ns, "forge-tpl", legacyTemplateCUE("forge-tpl", "namespace", false, ""))
+			secret := writeLegacyConfig(ns, "forge-tpl", ns, "cfg-forge")
+			refs, err := ObjectReferences(secret)
+			Expect(err).Should(Succeed())
+			Expect(refs).ShouldNot(BeEmpty(), "precondition: the template has outputs of its own")
+			refs = append(refs, corev1.ObjectReference{APIVersion: "v1", Kind: "ResourceQuota", Namespace: ns, Name: "admin-quota"})
+			forged, err := json.Marshal(refs)
+			Expect(err).Should(Succeed())
+			// whoever may write the Secret writes objects-reference
+			secret.Data[SaveObjectReferenceKey] = forged
+			Expect(k8sClient.Update(ctx, secret)).Should(Succeed())
+
+			for _, dry := range []bool{true, false} {
+				report, err := migrator.MigrateConfig(ctx, ns, "cfg-forge", MigrationOptions{DryRun: dry})
+				Expect(err).Should(Succeed())
+				Expect(report.Results[0].Outcome).Should(Equal(MigrationConflict), fmt.Sprintf("dry=%t", dry))
+				Expect(report.Results[0].Reason).Should(ContainSubstring("ResourceQuota admin-quota"))
+				Expect(report.Results[0].Reason).Should(ContainSubstring("existed before"))
+			}
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "cfg-forge"}, &configv1alpha1.Config{}))).Should(BeTrue())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(quota), quota)).Should(Succeed())
+			Expect(quota.OwnerReferences).Should(BeEmpty())
+
+			By("the operator drops the entry and migrates again: the config's own outputs are adopted")
+			secret = getSecret(ns, "cfg-forge")
+			own, err := json.Marshal(refs[:len(refs)-1])
+			Expect(err).Should(Succeed())
+			secret.Data[SaveObjectReferenceKey] = own
+			Expect(k8sClient.Update(ctx, secret)).Should(Succeed())
+			// a new run, which reads the (suite's live) upgrade record again
+			report, err := NewMigrator(k8sClient).MigrateConfig(ctx, ns, "cfg-forge", MigrationOptions{})
+			Expect(err).Should(Succeed())
+			Expect(report.Results[0].Outcome).Should(Equal(MigrationAdopted))
+		})
+
+		// Jerrin's review item 3: the age rule alone compared against objects-reference as it is
+		// now, so an entry added later, naming an administrator's object created after the
+		// Secret, was adopted, and deleting the Config deleted the object.
+		It("takes objects-reference only as it stood before the upgrade", func() {
+			writeLegacyTemplate(ns, "late-tpl", legacyTemplateCUE("late-tpl", "namespace", false, ""))
+			secret := writeLegacyConfig(ns, "late-tpl", ns, "cfg-late")
+			refs, err := ObjectReferences(secret)
+			Expect(err).Should(Succeed())
+			Expect(refs).ShouldNot(BeEmpty(), "precondition: the template has outputs of its own")
+			// an administrator's quota, created after the Secret but before the upgrade
+			time.Sleep(1100 * time.Millisecond)
+			quota := &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "admin-late-quota"}}
+			Expect(k8sClient.Create(ctx, quota)).Should(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, quota))).Should(Succeed()) })
+			upgradeNow()
+			// and a role binding created after the upgrade
+			binding := &rbacv1.RoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "admin-late-binding"},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "view"},
+				Subjects:   []rbacv1.Subject{{Kind: "User", Name: "someone"}},
+			}
+			Expect(k8sClient.Create(ctx, binding)).Should(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, binding))).Should(Succeed()) })
+
+			addRefs := func(extra ...corev1.ObjectReference) {
+				edited := getSecret(ns, "cfg-late")
+				list, err := json.Marshal(append(append([]corev1.ObjectReference{}, refs...), extra...))
+				Expect(err).Should(Succeed())
+				edited.Data[SaveObjectReferenceKey] = list
+				Expect(k8sClient.Update(ctx, edited)).Should(Succeed())
+			}
+			quotaRef := corev1.ObjectReference{APIVersion: "v1", Kind: "ResourceQuota", Namespace: ns, Name: "admin-late-quota"}
+			bindingRef := corev1.ObjectReference{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "RoleBinding", Namespace: ns, Name: "admin-late-binding"}
+
+			By("an object created after the upgrade is not a 1.11 config's output")
+			addRefs(bindingRef)
+			report, err := migrator.MigrateConfig(ctx, ns, "cfg-late", MigrationOptions{DryRun: true})
+			Expect(err).Should(Succeed())
+			Expect(report.Results[0].Outcome).Should(Equal(MigrationConflict))
+			Expect(report.Results[0].Reason).Should(ContainSubstring("created after the upgrade"))
+			Expect(report.Results[0].Reason).Should(ContainSubstring("RoleBinding admin-late-binding"))
+
+			By("an object from before the upgrade, listed after it, is not either")
+			addRefs(quotaRef)
+			report, err = migrator.MigrateConfig(ctx, ns, "cfg-late", MigrationOptions{})
+			Expect(err).Should(Succeed())
+			Expect(report.Results[0].Outcome).Should(Equal(MigrationConflict))
+			Expect(report.Results[0].Reason).Should(ContainSubstring("changed since the upgrade"))
+			Expect(report.Results[0].Reason).Should(ContainSubstring("--grandfather-unverified"))
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "cfg-late"}, &configv1alpha1.Config{}))).Should(BeTrue())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(quota), quota)).Should(Succeed())
+			Expect(quota.OwnerReferences).Should(BeEmpty())
+
+			// Jerrin's re-review of item 3: managedFields are the client's to send, times included,
+			// so the edit is dated before the upgrade; the record still holds the list as it was
+			By("backdating the Secret's managedFields changes nothing")
+			addRefs(quotaRef)
+			backdated := getSecret(ns, "cfg-late")
+			old := metav1.NewTime(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC))
+			for i := range backdated.ManagedFields {
+				// the server keeps a sent entry's time when the entry differs in more than that
+				backdated.ManagedFields[i].Time = &old
+				backdated.ManagedFields[i].Manager = "backdated"
+			}
+			// sent by a manager of its own, which changes no field and so gets no entry
+			Expect(k8sClient.Update(ctx, backdated, client.FieldOwner("backdater"))).Should(Succeed())
+			backdated = getSecret(ns, "cfg-late")
+			for _, entry := range backdated.ManagedFields {
+				Expect(entry.Time.Time).Should(BeTemporally("<", time.Now().Add(-time.Hour)), "precondition: the server kept the times sent")
+			}
+			report, err = migrator.MigrateConfig(ctx, ns, "cfg-late", MigrationOptions{})
+			Expect(err).Should(Succeed())
+			Expect(report.Results[0].Outcome).Should(Equal(MigrationConflict))
+			Expect(report.Results[0].Reason).Should(ContainSubstring("changed since the upgrade"))
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(quota), quota)).Should(Succeed())
+			Expect(quota.OwnerReferences).Should(BeEmpty())
+			upgrade, err := ConfigKindCreated(ctx, k8sClient)
+			Expect(err).Should(Succeed())
+			Expect(LegacySecretPredates(backdated, upgrade)).Should(BeTrue(), "the managedFields check alone is fooled")
+
+			By("an operator who checked the list vouches for it")
+			report, err = migrator.MigrateConfig(ctx, ns, "cfg-late", MigrationOptions{GrandfatherUnverified: true})
+			Expect(err).Should(Succeed())
+			Expect(report.Results[0].Outcome).Should(Equal(MigrationAdopted))
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(quota), quota)).Should(Succeed())
+			Expect(controllerOf(quota).UID).Should(Equal(getConfig(ns, "cfg-late").UID))
+		})
+
+		It("records the legacy configs once, and fails a run that needs the record when there is none", func() {
+			writeLegacyTemplate(ns, "rec-tpl", legacyTemplateCUE("rec-tpl", "namespace", false, ""))
+			writeLegacyConfig(ns, "rec-tpl", ns, "cfg-rec")
+			upgradeNow()
+			recorded, err := realLoadUpgradeRecord(ctx, k8sClient)
+			Expect(err).Should(Succeed())
+			Expect(recorded).Should(HaveKeyWithValue(ns+".cfg-rec", LegacySecretDigest(getSecret(ns, "cfg-rec"))))
+
+			By("a later start leaves the record as it was")
+			edited := getSecret(ns, "cfg-rec")
+			edited.Data["extra"] = []byte("after the upgrade")
+			Expect(k8sClient.Update(ctx, edited)).Should(Succeed())
+			Expect(RecordUpgrade(ctx, k8sClient)).Should(Succeed())
+			again, err := realLoadUpgradeRecord(ctx, k8sClient)
+			Expect(err).Should(Succeed())
+			Expect(again).Should(Equal(recorded))
+			Expect(again[ns+".cfg-rec"]).ShouldNot(Equal(LegacySecretDigest(getSecret(ns, "cfg-rec"))))
+
+			By("without a record, a config whose outputs exist fails rather than lose them")
+			deleteUpgradeRecord()
+			report, err := migrator.MigrateConfig(ctx, ns, "cfg-rec", MigrationOptions{DryRun: true})
+			Expect(err).Should(Succeed())
+			Expect(report.Results[0].Outcome).Should(Equal(MigrationFailed))
+			Expect(report.Results[0].Reason).Should(ContainSubstring("no config upgrade record"))
+			Expect(report.Results[0].Reason).Should(ContainSubstring("--grandfather-unverified"))
+			report, err = NewMigrator(k8sClient).MigrateConfig(ctx, ns, "cfg-rec", MigrationOptions{DryRun: true, GrandfatherUnverified: true})
+			Expect(err).Should(Succeed())
+			Expect(report.Results[0].Outcome).ShouldNot(Equal(MigrationFailed), report.Results[0].Reason)
 		})
 
 		It("fails a config whose objects-reference key is malformed and leaves it unowned", func() {

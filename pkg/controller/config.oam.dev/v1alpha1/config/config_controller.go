@@ -63,6 +63,8 @@ import (
 // Reconciler reconciles a Config object.
 type Reconciler struct {
 	client.Client
+	// apiReader reads what the cache does not hold (the Config CRD's metadata); nil uses Client
+	apiReader            client.Reader
 	Scheme               *runtime.Scheme
 	record               event.Recorder
 	concurrentReconciles int
@@ -172,12 +174,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.markError(ctx, &cfg, err)
 	}
 
-	written, legacyOutputs, err := r.applySecret(ctx, &cfg, secret)
+	var evidence legacyconfig.UpgradeEvidence
+	if legacyconfig.CreatedByMigration(&cfg) {
+		// only a migration-created Config adopts what a legacy Secret lists; evidence that
+		// cannot be read leaves no list trusted
+		evidence = r.upgradeEvidence(ctx)
+	}
+	written, legacyOutputs, err := r.applySecret(ctx, &cfg, secret, evidence)
 	if err != nil {
 		return r.markError(ctx, &cfg, redactApplyError(&cfg, props, secret, err))
 	}
 
-	if err := r.applyOutputs(ctx, &cfg, outputs, legacyOutputs); err != nil {
+	if err := r.applyOutputs(ctx, &cfg, outputs, legacyOutputs, written, evidence.Cutoff); err != nil {
 		return r.markError(ctx, &cfg, redactApplyError(&cfg, props, secret, err))
 	}
 
@@ -736,7 +744,7 @@ func stripIdentityMarks(obj metav1.Object) {
 // a migration-created Config stands for (adoptableLegacySecret). For such a Config the
 // output objects that Secret recorded are returned, so applyOutputs may adopt them too.
 // It returns the Secret as written, or as found when it needed no write.
-func (r *Reconciler) applySecret(ctx context.Context, cfg *configv1alpha1.Config, secret *corev1.Secret) (*corev1.Secret, []corev1.ObjectReference, error) {
+func (r *Reconciler) applySecret(ctx context.Context, cfg *configv1alpha1.Config, secret *corev1.Secret, evidence legacyconfig.UpgradeEvidence) (*corev1.Secret, []corev1.ObjectReference, error) {
 	existing := &corev1.Secret{ObjectMeta: secret.ObjectMeta}
 	var legacyOutputs []corev1.ObjectReference
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, existing, func() error {
@@ -744,10 +752,17 @@ func (r *Reconciler) applySecret(ctx context.Context, cfg *configv1alpha1.Config
 			return fmt.Errorf("secret %s/%s already exists and is not owned by this Config", existing.Namespace, existing.Name)
 		}
 		if existing.UID != "" && legacyconfig.CreatedByMigration(cfg) && existing.Annotations[apitypes.AnnotationConfigAdoptBy] == cfg.Name {
-			// What the legacy config rendered, read before the render below replaces it.
-			// A list that does not parse adopts nothing; the outputs then get the refusal.
-			if refs, err := legacyconfig.ObjectReferences(existing); err == nil {
-				legacyOutputs = refs
+			// What the legacy config rendered, read before the render below replaces it, and
+			// only while the Secret is as the upgrade record has it: the mark and the
+			// migration label are the migration's, but a Config author who can also write the
+			// Secret could set both, and an objects-reference edited since would hand the
+			// Config an object it did not create (upgrade_record.go). Migration vets the list
+			// itself and adopts what it accepts; a list changed since the upgrade, or one that
+			// does not parse, adopts nothing here.
+			if evidence.SecretUnchanged(existing) {
+				if refs, err := legacyconfig.ObjectReferences(existing); err == nil {
+					legacyOutputs = refs
+				}
 			}
 		}
 		// Merge, not replace. The Secret is this Config's to reconcile, but not
@@ -810,9 +825,13 @@ func adoptableLegacySecret(existing *corev1.Secret, cfg *configv1alpha1.Config) 
 }
 
 // adoptableLegacyOutput reports an output object a migration-created Config may take: one
-// nothing controls that the legacy Secret it stands for recorded as its own output.
-func adoptableLegacyOutput(existing, desired client.Object, legacyOutputs []corev1.ObjectReference) bool {
-	if metav1.GetControllerOf(existing) != nil {
+// nothing controls that the legacy Secret it stands for recorded as its own output, that is
+// not older than that Secret and was created before the upgrade. objects-reference is written
+// by whoever may write the Secret, so an object that was there before the config, or came
+// after the upgrade, is never taken over by name (legacyconfig.LegacyOutputAdoptable). What an
+// operator vouched for is adopted by migration itself, not here.
+func adoptableLegacyOutput(existing, desired client.Object, legacyOutputs []corev1.ObjectReference, legacySecret *corev1.Secret, cutoff time.Time) bool {
+	if metav1.GetControllerOf(existing) != nil || legacySecret == nil || !legacyconfig.LegacyOutputAdoptable(legacySecret, existing, cutoff, false) {
 		return false
 	}
 	gvk := desired.GetObjectKind().GroupVersionKind()
@@ -841,13 +860,13 @@ func mergeMeta(existing, desired map[string]string) map[string]string {
 }
 
 // applyOutputs applies the template.outputs objects, owned by the Config for GC on delete.
-func (r *Reconciler) applyOutputs(ctx context.Context, cfg *configv1alpha1.Config, outputs []*unstructured.Unstructured, legacyOutputs []corev1.ObjectReference) error {
+func (r *Reconciler) applyOutputs(ctx context.Context, cfg *configv1alpha1.Config, outputs []*unstructured.Unstructured, legacyOutputs []corev1.ObjectReference, legacySecret *corev1.Secret, cutoff time.Time) error {
 	for _, obj := range outputs {
 		if err := controllerutil.SetControllerReference(cfg, obj, r.Scheme); err != nil {
 			return fmt.Errorf("failed to set owner reference on output object %s %s: %w", obj.GetKind(), obj.GetName(), err)
 		}
 		mustBeOwnedByConfig := apply.MakeCustomApplyOption(func(existing, _ client.Object) error {
-			if existing != nil && existing.GetUID() != "" && !metav1.IsControlledBy(existing, cfg) && !adoptableLegacyOutput(existing, obj, legacyOutputs) {
+			if existing != nil && existing.GetUID() != "" && !metav1.IsControlledBy(existing, cfg) && !adoptableLegacyOutput(existing, obj, legacyOutputs, legacySecret, cutoff) {
 				return fmt.Errorf("object %s %s/%s already exists and is not owned by this Config", obj.GetKind(), obj.GetNamespace(), obj.GetName())
 			}
 			return nil
@@ -857,6 +876,22 @@ func (r *Reconciler) applyOutputs(ctx context.Context, cfg *configv1alpha1.Confi
 		}
 	}
 	return nil
+}
+
+// upgradeEvidence reads the upgrade's date and record for legacy adoption
+// (legacyconfig.ReadUpgradeEvidence). It is read per reconcile of a migration-created Config,
+// which is rare; none when it cannot be read, which adopts nothing here.
+func (r *Reconciler) upgradeEvidence(ctx context.Context) legacyconfig.UpgradeEvidence {
+	var reader client.Reader = r.Client
+	if r.apiReader != nil {
+		reader = r.apiReader
+	}
+	evidence, err := legacyconfig.ReadUpgradeEvidence(ctx, reader)
+	if err != nil {
+		klog.InfoS("the config upgrade evidence cannot be read; legacy outputs are not adopted here", "err", err)
+		return legacyconfig.UpgradeEvidence{}
+	}
+	return evidence
 }
 
 // errorRetryInterval is how long a Config stays in Error before it is rendered again.
@@ -1026,6 +1061,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 func Setup(mgr ctrl.Manager, args oamctrl.Args) error {
 	r := Reconciler{
 		Client:               mgr.GetClient(),
+		apiReader:            mgr.GetAPIReader(),
 		Scheme:               mgr.GetScheme(),
 		concurrentReconciles: args.ConcurrentReconciles,
 		applicator:           apply.NewAPIApplicator(mgr.GetClient()),
