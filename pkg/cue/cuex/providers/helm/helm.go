@@ -26,6 +26,8 @@ import (
 	"github.com/pkg/errors"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apiserver/pkg/endpoints/request"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -38,6 +40,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/controller/common"
+	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -50,17 +53,21 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 
 	klog.V(2).Infof("Helm provider [%s]: Starting render for chart %s from %s", velaContextStr(renderParams.Context), renderParams.Chart.Source, renderParams.Chart.RepoURL)
 
-	// Application namespace is the tenant boundary. A render with no Application context
-	// (outside a ComponentDefinition path) installs into the release namespace, but reads no
-	// Secrets or ConfigMaps (readNamespace below).
-	appNamespace := ""
+	// The Application a render acts for comes from what the controller (or webhook) recorded on
+	// the Go context, never from the template: $params.context is written by whoever authored
+	// the definition, and naming another Application or namespace there must not let a render
+	// act as that Application's user or read that namespace's Secrets.
+	app, err := renderApplication(ctx, renderParams.Context)
+	if err != nil {
+		return nil, err
+	}
 	if renderParams.Context != nil {
-		appNamespace = renderParams.Context.AppNamespace
 		// The render's Go context is the Application's, so the cluster comes from the template.
 		if cluster := renderParams.Context.Cluster; cluster != "" {
 			ctx = pkgmulticluster.WithCluster(ctx, cluster)
 		}
 	}
+	appNamespace := app.namespace
 
 	releaseName, releaseNamespace := releaseTarget(renderParams, appNamespace)
 	// Secrets and ConfigMaps (chart credentials, valuesFrom) are read only from the
@@ -70,7 +77,9 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 		appNamespace = releaseNamespace
 	}
 
-	// Resolve the App's publishVersion annotation, if any. We pass it through
+	// Resolve the App's publishVersion annotation, if any. The controller reads its own
+	// Application, before the render starts acting as the Application's user, who may be
+	// allowed to create the Application without being allowed to get it. We pass it through
 	// ContextParams.PublishVersion so installOrUpgradeChart can short-circuit
 	// when the deployed release is already at the current pin and so
 	// velaOwnerLabels can stamp the pin onto the release at install time.
@@ -85,21 +94,31 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 	// empty for this reconcile and bypass the pin short-circuit downstream,
 	// allowing an unintended helm upgrade to fire even though the user's
 	// publishVersion annotation is still in place.
-	if !isDryRun(ctx) && renderParams.Context != nil && renderParams.Context.AppName != "" && appNamespace != "" {
-		var app v1beta1.Application
-		switch getErr := singleton.KubeClient.Get().Get(ctx, client.ObjectKey{Name: renderParams.Context.AppName, Namespace: appNamespace}, &app); {
+	if !isDryRun(ctx) && renderParams.Context != nil && app.name != "" && appNamespace != "" {
+		var obj v1beta1.Application
+		switch getErr := singleton.KubeClient.Get().Get(auth.ContextClearUserInfo(ctx), client.ObjectKey{Name: app.name, Namespace: appNamespace}, &obj); {
 		case getErr == nil:
-			if pin := app.GetAnnotations()[oam.AnnotationPublishVersion]; pin != "" {
+			if pin := obj.GetAnnotations()[oam.AnnotationPublishVersion]; pin != "" {
 				renderParams.Context.PublishVersion = pin
 			}
-			// Act as the Application's user, as the controller dispatches its resources.
-			ctx = auth.ContextWithUserInfo(ctx, &app)
 		case apierrors.IsNotFound(getErr):
 			// App is gone (deletion in flight). Proceed without a pin.
 		default:
 			return nil, errors.Wrapf(getErr,
 				"failed to read Application %s/%s for publishVersion lookup; refusing to proceed without pin context",
-				appNamespace, renderParams.Context.AppName)
+				appNamespace, app.name)
+		}
+	}
+
+	if !isDryRun(ctx) {
+		switch {
+		case app.user != nil:
+			// Act as the Application's user, as the controller dispatches its resources.
+			ctx = request.WithUser(ctx, app.user)
+		case utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication):
+			// Without a recorded Application there is no user to act as, and acting as the
+			// controller would undo AuthenticateApplication.
+			return nil, errors.Errorf("refusing to install chart %s: AuthenticateApplication is on but no Application identity was recorded for this render", renderParams.Chart.Source)
 		}
 	}
 
