@@ -379,3 +379,9 @@ var _ = Describe("change set", func() {
 		Expect(sameRepository("ghcr.io/a/app:1", "docker.io/a/app:1")).To(BeFalse())
 	})
 })
+
+var _ = Describe("delegating API groups", func() {
+	It("scores Terraform Configurations as objects another controller deploys", func() {
+		Expect(delegatesDeploy("terraform.core.oam.dev/v1beta2")).To(BeTrue())
+	})
+})

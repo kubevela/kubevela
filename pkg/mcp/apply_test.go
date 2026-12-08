@@ -1047,3 +1047,39 @@ var _ = Describe("apply_application direct mode and where each rendered object g
 		Expect(res.IsError).To(BeFalse(), toJSON(res))
 	})
 })
+
+var _ = Describe("apply_application direct mode and objects that deploy more objects", func() {
+	var (
+		h      *harness
+		prompt *promptRecorder
+	)
+	BeforeEach(func() { prompt = &promptRecorder{action: "accept"} })
+	AfterEach(func() {
+		if h != nil {
+			h.close()
+			h = nil
+		}
+	})
+
+	for name, obj := range map[string]string{
+		"a nested KubeVela Application": `{apiVersion: core.oam.dev/v1beta1, kind: Application, metadata: {name: inner}, spec: {components: [], policies: [{name: t, type: topology, properties: {clusters: [prod-eu]}}]}}`,
+		"a Flux HelmRelease":            `{apiVersion: helm.toolkit.fluxcd.io/v2, kind: HelmRelease, metadata: {name: inner}, spec: {targetNamespace: prod}}`,
+		"an Argo CD Application":        `{apiVersion: argoproj.io/v1alpha1, kind: Application, metadata: {name: inner}, spec: {destination: {namespace: prod}}}`,
+	} {
+		It("scores "+name+" HIGH, so it is never applied directly", func() {
+			h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), append(withDeployStep(), rawComponent())...)
+			doc := rawDoc(obj)
+			var d DiffOutput
+			res := h.call("diff_application", map[string]any{"application": doc}, &d)
+			Expect(res.IsError).To(BeFalse(), toJSON(res))
+			Expect(d.Risk.Class).To(Equal(RiskHigh))
+			Expect(toJSON(d.Risk.Rules)).To(ContainSubstring("delegated-deploy"))
+			var out ApplyOutput
+			res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, &out)
+			Expect(res.IsError).To(BeFalse(), toJSON(res))
+			Expect(out.Applied).To(BeFalse())
+			Expect(out.Mode).To(Equal(ModeGitOps))
+			Expect(prompt.messages).To(BeEmpty())
+		})
+	}
+})

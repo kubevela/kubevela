@@ -115,6 +115,12 @@ func classify(cs ChangeSet) Risk {
 		if rc.Namespace != "" {
 			id = fmt.Sprintf("%s %s/%s", rc.Kind, rc.Namespace, rc.Name)
 		}
+		if rc.Action != ActionRemove && delegatesDeploy(rc.APIVersion) {
+			// Its own placement, workflow and objects are written by another
+			// controller after this one applies it, and none of them is in
+			// the render, so nothing here can vouch for them.
+			fire("delegated-deploy", RiskHigh, id+" is deployed by another controller, which writes objects this diff does not render")
+		}
 		switch rc.Action {
 		case ActionRemove:
 			fire("deletion", RiskHigh, id+" would be deleted")
@@ -266,4 +272,28 @@ func imageRepository(ref string) string {
 		ref = ref[:colon]
 	}
 	return ref
+}
+
+// delegatingGroups are API groups whose objects a controller expands into
+// further writes: KubeVela's own (an Application, or a Workflow or Policy it
+// runs) and the delivery controllers that deploy what they are given.
+var delegatingGroups = map[string]bool{
+	"core.oam.dev":                true,
+	"standard.oam.dev":            true,
+	"helm.toolkit.fluxcd.io":      true,
+	"kustomize.toolkit.fluxcd.io": true,
+	"argoproj.io":                 true,
+	// A Terraform Configuration provisions cloud resources the diff never
+	// shows.
+	"terraform.core.oam.dev": true,
+}
+
+// delegatesDeploy reports a rendered object whose effect is the objects
+// another controller writes for it.
+func delegatesDeploy(apiVersion string) bool {
+	group := ""
+	if i := strings.Index(apiVersion, "/"); i >= 0 {
+		group = apiVersion[:i]
+	}
+	return delegatingGroups[group]
 }
