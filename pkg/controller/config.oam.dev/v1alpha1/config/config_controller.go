@@ -18,9 +18,13 @@ package config
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,6 +55,7 @@ import (
 	legacyconfig "github.com/oam-dev/kubevela/pkg/config"
 	icontext "github.com/oam-dev/kubevela/pkg/config/context"
 	oamctrl "github.com/oam-dev/kubevela/pkg/controller/core.oam.dev"
+	"github.com/oam-dev/kubevela/pkg/cue/script"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
 )
@@ -151,16 +156,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// one compile serves the Secret, the outputs and the nacos block
 	rendered, err := renderTemplate(ctx, &cfg, tmpl, props)
 	if err != nil {
-		return r.markError(ctx, &cfg, err)
+		return r.markError(ctx, &cfg, redactPropertiesError(&cfg, tmpl, props, err))
 	}
 	secret, outputs, err := r.renderSecret(&cfg, tmpl, rendered, props)
 	if err != nil {
-		return r.markError(ctx, &cfg, err)
+		return r.markError(ctx, &cfg, redactPropertiesError(&cfg, tmpl, props, err))
 	}
 
 	nacosData, err := renderExpandedWriter(tmpl, rendered)
 	if err != nil {
-		return r.markError(ctx, &cfg, err)
+		return r.markError(ctx, &cfg, redactPropertiesError(&cfg, tmpl, props, err))
 	}
 
 	if err := controllerutil.SetControllerReference(&cfg, secret, r.Scheme); err != nil {
@@ -169,11 +174,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	written, legacyOutputs, err := r.applySecret(ctx, &cfg, secret)
 	if err != nil {
-		return r.markError(ctx, &cfg, err)
+		return r.markError(ctx, &cfg, redactApplyError(&cfg, props, secret, err))
 	}
 
 	if err := r.applyOutputs(ctx, &cfg, outputs, legacyOutputs); err != nil {
-		return r.markError(ctx, &cfg, err)
+		return r.markError(ctx, &cfg, redactApplyError(&cfg, props, secret, err))
 	}
 
 	cfg.Status.Phase = configv1alpha1.ConfigPhaseAvailable
@@ -290,12 +295,212 @@ func (r *Reconciler) resolveProperties(ctx context.Context, cfg *configv1alpha1.
 			return nil, fmt.Errorf("secret %s/%s has no key %q", secret.Namespace, secret.Name, key)
 		}
 		if len(raw) > 0 {
+			// the decoder's message quotes the bytes it stopped at, which are the Secret's
 			if err := json.Unmarshal(raw, &props); err != nil {
-				return nil, fmt.Errorf("failed to decode properties from secret key %s: %w", key, err)
+				return nil, fmt.Errorf("failed to decode properties from secret key %s: the value is not a JSON object", key)
 			}
 		}
 	}
 	return props, nil
+}
+
+// redactPropertiesError keeps a Secret's values out of the Config's status. Properties from
+// spec.propertiesFrom are read by the controller, and the status is read by anyone who may get
+// the Config, so what a failed render says about them must not repeat them: a CUE conflict
+// quotes the value, and a template's validation message is whatever its author wrote, the
+// parameters included. A schema mismatch is reported by its field, a system template's
+// validation message (the platform wrote it) with every property value in it masked, and
+// anything else by what failed. Inline
+// properties are in the Config already, so their errors are left whole.
+func redactPropertiesError(cfg *configv1alpha1.Config, tmpl *legacyconfig.ResolvedTemplate, props map[string]interface{}, err error) error {
+	if err == nil || cfg.Spec.PropertiesFrom == nil || tmpl == nil {
+		return err
+	}
+	// What the status no longer says is still the admin's to read: the controller log gets the
+	// error with the properties' values masked, which keeps its fields and its CUE positions.
+	klog.InfoS("config render failed; the status carries a redacted message", "config", klog.KObj(cfg), "err", maskValues(err.Error(), props))
+	var policy *outputPolicyError
+	if errors.As(err, &policy) {
+		// a refusal of an output's kind is about the template, not the values; an output's
+		// name can still come from a property
+		return errors.New(maskValues(err.Error(), props))
+	}
+	ref := cfg.Spec.PropertiesFrom.SecretRef
+	key := ref.Key
+	if key == "" {
+		key = legacyconfig.DefaultPropertiesSecretKey
+	}
+	source := fmt.Sprintf("the properties from secret %s key %s", ref.Name, key)
+	var paramErr *script.ParameterError
+	if errors.As(err, &paramErr) {
+		return fmt.Errorf("%s do not match the schema of config template %s/%s at field %q", source, tmpl.Namespace, tmpl.Name, paramErr.Name)
+	}
+	var validation *legacyconfig.Validation
+	if errors.As(err, &validation) {
+		if tmpl.EffectiveScope() == configv1alpha1.ConfigTemplateScopeSystem {
+			// the platform wrote it, but it can still quote a property: mask every one it does
+			return &legacyconfig.Validation{Result: validation.Result, Message: maskValues(validation.Message, props)}
+		}
+		return fmt.Errorf("%s failed the validation of config template %s/%s (its message is withheld: it may repeat the secret's values)", source, tmpl.Namespace, tmpl.Name)
+	}
+	return fmt.Errorf("%s do not render with config template %s/%s (the details are withheld: they may repeat the secret's values)", source, tmpl.Namespace, tmpl.Name)
+}
+
+// redactApplyError masks properties from a Secret in an error from writing the rendered
+// Secret or outputs: the API server quotes a value it refuses (Invalid value: "..."), and an
+// admission webhook may quote the object it denies, the rendered Secret's data included.
+// A Kubernetes API error stays one (its status masked too), so markError still tells a write
+// conflict from a failure.
+func redactApplyError(cfg *configv1alpha1.Config, props map[string]interface{}, rendered *corev1.Secret, err error) error {
+	if err == nil || cfg.Spec.PropertiesFrom == nil {
+		return err
+	}
+	m := newMasker(props, rendered)
+	masked := m.applyError(err.Error())
+	if masked == err.Error() {
+		return err
+	}
+	klog.InfoS("config apply failed; the status carries a masked message", "config", klog.KObj(cfg), "err", masked)
+	var api apierrors.APIStatus
+	if errors.As(err, &api) {
+		status := api.Status()
+		status.Message = m.applyError(status.Message)
+		if status.Details != nil {
+			details := status.Details.DeepCopy()
+			details.Name = m.applyError(details.Name)
+			for i := range details.Causes {
+				details.Causes[i].Message = m.applyError(details.Causes[i].Message)
+				details.Causes[i].Field = m.applyError(details.Causes[i].Field)
+			}
+			status.Details = details
+		}
+		return &maskedAPIError{msg: masked, status: status}
+	}
+	return errors.New(masked)
+}
+
+// maskedAPIError is a Kubernetes API error whose message and status were masked: it keeps
+// the status's reason and code for apierrors.IsConflict and friends.
+type maskedAPIError struct {
+	msg    string
+	status metav1.Status
+}
+
+func (e *maskedAPIError) Error() string         { return e.msg }
+func (e *maskedAPIError) Status() metav1.Status { return e.status }
+
+// minMaskedLength is the shortest property value maskValues replaces: masking shorter ones would
+// mangle the message's own words, and they carry next to nothing. An API server's
+// "Invalid value" in an apply error is masked whatever its length.
+const minMaskedLength = 4
+
+// invalidValue is how a Kubernetes field error quotes the value it refused: %q for a string,
+// bare for a number or a bool.
+var invalidValue = regexp.MustCompile(`Invalid value: ("(?:[^"\\]|\\.)*"|[^\s:,]+)`)
+
+// maskValues replaces in msg every value props holds, at any depth, with <redacted>.
+func maskValues(msg string, props interface{}) string {
+	return newMasker(props, nil).mask(msg)
+}
+
+// masker holds every form a secret value can take in an error message, longest first, so a
+// value that contains another is masked whole.
+type masker struct{ forms []string }
+
+func newMasker(props interface{}, rendered *corev1.Secret) *masker {
+	seen := map[string]bool{}
+	var forms []string
+	add := func(v string) {
+		if len(v) < minMaskedLength || seen[v] {
+			return
+		}
+		seen[v] = true
+		forms = append(forms, v)
+	}
+	// addAll adds v as it is, as a Go or JSON string literal writes it (an error message
+	// quoting it, or quoting a JSON document holding it), and base64-encoded (a Secret's data)
+	addAll := func(v string) {
+		if len(v) < minMaskedLength {
+			return
+		}
+		add(v)
+		for _, lit := range []string{quoteInner(v), jsonInner(v, true), jsonInner(v, false)} {
+			add(lit)
+			add(quoteInner(lit))
+		}
+		add(base64.StdEncoding.EncodeToString([]byte(v)))
+		add(base64.RawStdEncoding.EncodeToString([]byte(v)))
+		add(base64.URLEncoding.EncodeToString([]byte(v)))
+	}
+	var walk func(interface{})
+	walk = func(props interface{}) {
+		switch v := props.(type) {
+		case map[string]interface{}:
+			for _, item := range v {
+				walk(item)
+			}
+			if b, err := json.Marshal(v); err == nil && len(v) > 0 {
+				addAll(string(b))
+			}
+		case []interface{}:
+			for _, item := range v {
+				walk(item)
+			}
+			if b, err := json.Marshal(v); err == nil && len(v) > 0 {
+				addAll(string(b))
+			}
+		case string:
+			addAll(v)
+		case float64:
+			addAll(strconv.FormatFloat(v, 'f', -1, 64))
+		case json.Number:
+			addAll(v.String())
+		case int, int64:
+			addAll(fmt.Sprint(v))
+		}
+	}
+	walk(props)
+	if rendered != nil {
+		for _, v := range rendered.Data {
+			addAll(string(v))
+		}
+		for _, v := range rendered.StringData {
+			addAll(v)
+		}
+	}
+	sort.SliceStable(forms, func(i, j int) bool { return len(forms[i]) > len(forms[j]) })
+	return &masker{forms: forms}
+}
+
+func (m *masker) mask(msg string) string {
+	for _, form := range m.forms {
+		msg = strings.ReplaceAll(msg, form, "<redacted>")
+	}
+	return msg
+}
+
+// applyError masks an API server's quoted values as well as the secret values themselves.
+func (m *masker) applyError(msg string) string {
+	return invalidValue.ReplaceAllString(m.mask(msg), `Invalid value: "<redacted>"`)
+}
+
+// quoteInner is v as a Go string literal writes it, without the quotes.
+func quoteInner(v string) string {
+	q := strconv.Quote(v)
+	return q[1 : len(q)-1]
+}
+
+// jsonInner is v as a JSON string writes it, without the quotes, with or without the HTML
+// escapes of encoding/json.
+func jsonInner(v string, escapeHTML bool) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(escapeHTML)
+	if err := enc.Encode(v); err != nil {
+		return v
+	}
+	out := strings.TrimSuffix(b.String(), "\n")
+	return out[1 : len(out)-1]
 }
 
 // renderTemplate compiles the Config's template once, for the Secret, the outputs and
@@ -349,7 +554,7 @@ func (r *Reconciler) renderSecret(cfg *configv1alpha1.Config, tmpl *legacyconfig
 			return nil, nil, err
 		}
 		if err := checkOutputs(r.RESTMapper(), tmpl, outputs); err != nil {
-			return nil, nil, err
+			return nil, nil, &outputPolicyError{err: err}
 		}
 
 		if secret.Labels == nil {
@@ -489,6 +694,13 @@ func checkOutputs(mapper meta.RESTMapper, tmpl *legacyconfig.ResolvedTemplate, o
 	}
 	return nil
 }
+
+// outputPolicyError is a refusal by checkOutputs: about the template's kinds, not the values it
+// was given, so redactPropertiesError keeps its message (masked).
+type outputPolicyError struct{ err error }
+
+func (e *outputPolicyError) Error() string { return e.err.Error() }
+func (e *outputPolicyError) Unwrap() error { return e.err }
 
 // privilegedOutputGroup reports the API groups whose objects grant or exercise rights beyond the
 // object itself: RBAC, and KubeVela's own (core.oam.dev, config.oam.dev and the rest of
