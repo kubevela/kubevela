@@ -319,17 +319,21 @@ func TestWorkflowOptions_SyncToGlobals(t *testing.T) {
 func TestOAMOptions_SyncToGlobals(t *testing.T) {
 	// Store original value
 	origNamespace := oam.SystemDefinitionNamespace
+	origSemverPins := oam.SemverDefinitionPins
 
 	// Restore after test
 	defer func() {
 		oam.SystemDefinitionNamespace = origNamespace
+		oam.SemverDefinitionPins = origSemverPins
 	}()
 
 	opts := NewCoreOptions()
 	fss := opts.Flags()
+	assert.False(t, opts.OAM.SemverDefinitionPins, "@v names a revision by default")
 
 	args := []string{
 		"--system-definition-namespace=custom-system",
+		"--semver-definition-pins=true",
 	}
 
 	err := fss.FlagSet("oam").Parse(args)
@@ -339,8 +343,11 @@ func TestOAMOptions_SyncToGlobals(t *testing.T) {
 	assert.Equal(t, "custom-system", opts.OAM.SystemDefinitionNamespace)
 
 	// After sync, global should be updated
+	assert.True(t, opts.OAM.SemverDefinitionPins)
+
 	opts.OAM.SyncToOAMGlobals()
 	assert.Equal(t, "custom-system", oam.SystemDefinitionNamespace)
+	assert.True(t, oam.SemverDefinitionPins)
 }
 
 func TestPerformanceOptions_SyncToGlobals(t *testing.T) {
@@ -813,7 +820,7 @@ func TestCoreOptions_AllConfigModulesHaveFlags(t *testing.T) {
 		"multicluster":  {"enable-cluster-gateway", "enable-cluster-metrics"},
 		"cue":           {"enable-external-package-for-default-compiler", "cue-upgrade-list-concat-enabled", "cue-upgrade-error-field-label-enabled", "cue-upgrade-bool-default-guard-enabled", "cue-upgrade-generic-default-guard-enabled", "cue-upgrade-keepvalidators-singleton-enabled", "cue-upgrade-evalv3-selfref-guard-enabled"},
 		"application":   {"application-re-sync-period", "application-default-auto-revision", "application-default-apply-policy-updates", "application-default-apply-data-changes", "allow-namespace-global-policies", "allow-skip-global-policies"},
-		"oam":           {"system-definition-namespace"},
+		"oam":           {"system-definition-namespace", "semver-definition-pins"},
 		"controller":    {"revision-limit", "application-revision-limit", "definition-revision-limit"},
 		"performance":   {"perf-enabled"},
 		"workflow":      {"max-workflow-wait-backoff-time"},

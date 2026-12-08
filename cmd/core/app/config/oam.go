@@ -25,6 +25,7 @@ import (
 // OAMConfig contains OAM-specific configuration.
 type OAMConfig struct {
 	SystemDefinitionNamespace string
+	SemverDefinitionPins      bool
 }
 
 // NewOAMConfig creates a new OAMConfig with defaults.
@@ -40,6 +41,13 @@ func (c *OAMConfig) AddFlags(fs *pflag.FlagSet) {
 		"system-definition-namespace",
 		c.SystemDefinitionNamespace,
 		"Define the namespace of the system-level definition")
+	fs.BoolVar(&c.SemverDefinitionPins,
+		"semver-definition-pins",
+		c.SemverDefinitionPins,
+		"Whether a type written <name>@v<version> names a version of a definition that sets spec.version, rather "+
+			"than a revision number. When true, @v1.2.3 is that version and @v1 or @v1.2 the highest release they "+
+			"cover, whether or not the application auto-updates; @v on a definition without spec.version still "+
+			"names a revision. When false, @v1 is revision 1 where that revision exists.")
 }
 
 // SyncToOAMGlobals syncs the parsed configuration values to OAM package global variables.
@@ -51,4 +59,5 @@ func (c *OAMConfig) AddFlags(fs *pflag.FlagSet) {
 // The flow is: CLI flags -> OAMConfig struct fields -> oam globals (via this method)
 func (c *OAMConfig) SyncToOAMGlobals() {
 	oam.SystemDefinitionNamespace = c.SystemDefinitionNamespace
+	oam.SemverDefinitionPins = c.SemverDefinitionPins
 }

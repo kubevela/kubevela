@@ -50,6 +50,7 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 | `controllerArgs.defaultAutoRevision`          | Default for autoRevision when neither the auto-revision annotation nor the policy template sets it              | `false` |
 | `controllerArgs.defaultApplyPolicyUpdates`    | Default for applyPolicyUpdates when neither the apply-policy-updates annotation nor the policy template sets it | `false` |
 | `controllerArgs.defaultApplyDataChanges`      | Default for applyDataChanges when neither the apply-data-changes annotation nor the policy template sets it     | `false` |
+| `controllerArgs.semverDefinitionPins`         | Whether <name>@v<version> names a definition's spec.version rather than a revision                              | `false` |
 | `controllerArgs.allowNamespaceGlobalPolicies` | Whether global policies outside vela-system apply to the applications in their namespace                        | `false` |
 | `controllerArgs.allowSkipGlobalPolicies`      | Whether applications may opt out of global policies with the policy.oam.dev/skip-global annotation              | `false` |
 

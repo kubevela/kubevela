@@ -19,6 +19,9 @@ package oam
 var (
 	// SystemDefinitionNamespace global value for controller and webhook system-level namespace
 	SystemDefinitionNamespace = "vela-system"
+	// SemverDefinitionPins is whether "<type>@v<version>" names a version of a definition that
+	// sets spec.version, whole or partial, rather than a revision number.
+	SemverDefinitionPins = false
 
 	// ApplicationControllerName means the controller is application
 	ApplicationControllerName = "vela-core"
