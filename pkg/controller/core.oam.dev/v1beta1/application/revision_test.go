@@ -177,6 +177,9 @@ var _ = Describe("test generate revision ", func() {
 		generatedAppfile.RelatedComponentDefinitions = map[string]*v1beta1.ComponentDefinition{}
 		Expect(handler.PrepareCurrentAppRevision(ctx, generatedAppfile)).Should(Succeed())
 		nonChangeHash := generatedAppfile.AppRevisionHash
+		handler.app.Annotations = map[string]string{oam.AnnotationAutoUpdate: "false"}
+		Expect(handler.PrepareCurrentAppRevision(ctx, generatedAppfile)).Should(Succeed())
+		Expect(generatedAppfile.AppRevisionHash).Should(Equal(prevHash), "autoUpdate \"false\" must not cut a revision")
 		handler.app.Annotations = map[string]string{oam.AnnotationAutoUpdate: "true"}
 		Expect(handler.PrepareCurrentAppRevision(ctx, generatedAppfile)).Should(Succeed())
 		changedHash := generatedAppfile.AppRevisionHash
