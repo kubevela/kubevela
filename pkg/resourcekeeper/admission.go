@@ -25,6 +25,7 @@ import (
 	"github.com/pkg/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 var (
@@ -152,13 +153,17 @@ func parseAllowResourceTypes(value string) (*resourceTypeRules, error) {
 		}
 		// a blacklist entry that matches nothing would leave its type allowed
 		parts := strings.SplitN(t, ".", 3)
-		if len(parts) < 2 || parts[0] == "" || strings.Contains(parts[0], ":") || !isVersion(parts[1]) ||
-			(len(parts) == 3 && strings.ContainsAny(parts[2], ":/")) {
-			return nil, errors.Errorf("invalid allow resource types %q: entry %q must be Kind.version[.group]", value, t)
+		invalid := errors.Errorf("invalid allow resource types %q: entry %q must be Kind.version[.group]", value, t)
+		// kind and group are checked as the API server checks a CRD's kind and group
+		if len(parts) < 2 || len(validation.IsDNS1035Label(strings.ToLower(parts[0]))) > 0 || !isVersion(parts[1]) {
+			return nil, invalid
 		}
 		var group string
 		if len(parts) == 3 && !strings.EqualFold(parts[2], "core") {
 			group = parts[2]
+			if len(validation.IsDNS1123Subdomain(strings.ToLower(group))) > 0 {
+				return nil, invalid
+			}
 		}
 		rules.groupKinds[blacklistKey(group, parts[0])] = struct{}{}
 	}
