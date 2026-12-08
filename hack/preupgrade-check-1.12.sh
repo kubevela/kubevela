@@ -1085,7 +1085,37 @@ else [
           "fields the chart sets were changed outside Helm: \(join(", ")); helm upgrade with Helm 4 applies server side and refuses the upgrade over them, and with --force-conflicts (or with Helm 3) puts the chart's values back";
           "carry the change in your values file where the chart has a value for it, then upgrade with --force-conflicts on Helm 4; otherwise expect the change to be undone";
           guide("3-upgrade-the-chart"))
-    end )
+    end ),
+
+# 20. Revision pins on a versioned definition: 1.12 reads <type>@vN, on a definition that sets
+# spec.version, as its releases N.y.z, where 1.11 loaded the revision <type>-vN if one existed.
+# An Application that auto-updates moves at the upgrade; any other at its next spec change.
+  ( select(($vals.controllerArgs.legacyDefinitionRevisionPins // false) != true)
+    | items($apps)[] as $a | $a.metadata.namespace as $appns
+    | ($a.metadata.annotations // {}) as $ann
+    | (if $ann["app.oam.dev/autoUpdate"] != null then $ann["app.oam.dev/autoUpdate"] == "true"
+       else (($vals.controllerArgs.defaultAutoUpdate // false) == true and $ann["app.oam.dev/publishVersion"] == null) end) as $auto
+    | [ ( ($a.spec.components // [])[] | {k: "c", type: .type}, ((.traits // [])[] | {k: "t", type: .type}) ),
+        ( ($a.spec.policies // [])[] | {k: "p", type: .type} ),
+        ( $a | steps | {k: "s", type: .type} )
+      | select((.type // "") | test("^[^@/]+@v[0-9]+$"))
+      | . as $u | ($u.type | split("@")) as [$name, $pin]
+      | ({"c": $cidx, "t": $tidx, "p": $pidx, "s": $sidx}[$u.k]) as $idx
+      | ($idx[$appns + "/" + $name] // $idx[$sysns + "/" + $name]) as $live
+      | select($live != null and ($live.spec.version // "") != "")
+      | $live.metadata.namespace as $defns
+      | select($revidx[$defns + "/" + $name + "-" + $pin] != null)
+      | ($pin | ltrimstr("v")) as $major
+      | ([items($revs)[] | select(.metadata.namespace == $defns) | .metadata.name
+          | select(startswith($name + "-v")) | ltrimstr($name + "-v")
+          | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$") and (split(".")[0] == $major))]
+         | sort_by(split(".") | map(tonumber)) | last) as $to
+      | "\($u.type) (revision \($major) of \($name), which now sets spec.version; 1.12 \(if $to == null then "finds no \($major).y.z release and refuses it" else "loads release \($to)" end))" ] | unique as $uses
+    | select(($uses | length) > 0)
+    | f("warn"; "definition-revision-pins"; "Application \($a | nn)";
+        "pins numbered revisions: \($uses | join(", ")); \(if $auto then "it auto-updates, so it changes at the upgrade" else "it changes at its next spec change" end)";
+        "pin a release, \($uses | map(split(" ")[0] | split("@")[0] + "@v<version>") | unique | join(", ")), after releasing that revision's template as a version if no release has it; or set controllerArgs.legacyDefinitionRevisionPins: true while you migrate";
+        guide("definition-version-pins")) )
 ] end)
 | map(select(. != null))
 | unique_by([.level, .check, .object, .problem])

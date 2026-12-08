@@ -1,0 +1,4 @@
+warn definition-revision-pins Application default/follows
+warn definition-revision-pins Application default/refused
+match cm@v1 \(revision 1 of cm, which now sets spec.version; 1.12 loads release 1.2.0\).*changes at the upgrade
+match cm@v3 \(revision 3 of cm.*finds no 3.y.z release and refuses it\).*next spec change
