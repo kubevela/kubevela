@@ -74,8 +74,10 @@ func TestGetCapabilityDefinitionAutoUpdateByDefault(t *testing.T) {
 			revisions.DeepCopyInto(list.(*v1beta1.DefinitionRevisionList))
 			return nil
 		}, MockGet: func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-			componentDefinitionRevision.DeepCopyInto(obj.(*v1beta1.DefinitionRevision))
-			return nil
+			if rev, ok := obj.(*v1beta1.DefinitionRevision); ok {
+				componentDefinitionRevision.DeepCopyInto(rev)
+			}
+			return nil // the live definition sets no spec.version, so @v1 names revision 1
 		}}
 		err := util.GetCapabilityDefinition(context.Background(), &cli, new(v1beta1.ComponentDefinition), "configmap-component@v1", annotations)
 		assert.NoError(t, err)

@@ -58,11 +58,12 @@ func pinsClient(t *testing.T) client.Client {
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		def("cm-comp", "2.0.0"),
 		rev("cm-comp", "", "cm-comp-v1", 1),
-		rev("cm-comp", "1.0.0", "cm-comp-v1.0.0", 2),
-		rev("cm-comp", "1.0.1", "cm-comp-v1.0.1", 3),
-		rev("cm-comp", "1.2.0", "cm-comp-v1.2.0", 4),
-		rev("cm-comp", "1.3.0-beta.1", "cm-comp-v1.3.0-beta.1", 5),
-		rev("cm-comp", "2.0.0", "cm-comp-v2.0.0", 6),
+		rev("cm-comp", "", "cm-comp-v2", 2),
+		rev("cm-comp", "1.0.0", "cm-comp-v1.0.0", 3),
+		rev("cm-comp", "1.0.1", "cm-comp-v1.0.1", 4),
+		rev("cm-comp", "1.2.0", "cm-comp-v1.2.0", 5),
+		rev("cm-comp", "1.3.0-beta.1", "cm-comp-v1.3.0-beta.1", 6),
+		rev("cm-comp", "2.0.0", "cm-comp-v2.0.0", 7),
 		def("webservice", ""),
 		rev("webservice", "", "webservice-v1", 1),
 		rev("webservice", "", "webservice-v2", 2),
@@ -71,13 +72,6 @@ func pinsClient(t *testing.T) client.Client {
 
 // readerOnly hides everything of a client but its reads, as an API reader does.
 type readerOnly struct{ client.Reader }
-
-func setSemverPins(t *testing.T, on bool) {
-	t.Helper()
-	orig := oam.SemverDefinitionPins
-	oam.SemverDefinitionPins = on
-	t.Cleanup(func() { oam.SemverDefinitionPins = orig })
-}
 
 // resolve returns the revision a type loads, by the name the fixture stamped on it.
 func resolve(t *testing.T, cli client.Client, typ string, annotations map[string]string) (string, error) {
@@ -89,17 +83,16 @@ func resolve(t *testing.T, cli client.Client, typ string, annotations map[string
 	return def.Annotations["revision"], nil
 }
 
-func TestSemverDefinitionPins(t *testing.T) {
+func TestVersionPins(t *testing.T) {
 	cli := pinsClient(t)
 	autoUpdate := map[string]string{oam.AnnotationAutoUpdate: "true"}
 
-	t.Run("on, a definition with spec.version reads @v as a version", func(t *testing.T) {
-		setSemverPins(t, true)
+	t.Run("a definition with spec.version reads @v as a version", func(t *testing.T) {
 		for typ, want := range map[string]string{
 			"cm-comp@v1":            "cm-comp-v1.2.0",
 			"cm-comp@v1.0":          "cm-comp-v1.0.1",
 			"cm-comp@v1.0.0":        "cm-comp-v1.0.0",
-			"cm-comp@v2":            "cm-comp-v2.0.0",
+			"cm-comp@v2":            "cm-comp-v2.0.0", // over the numbered cm-comp-v2
 			"cm-comp@v1.3.0-beta.1": "cm-comp-v1.3.0-beta.1",
 		} {
 			got, err := resolve(t, cli, typ, nil)
@@ -111,8 +104,7 @@ func TestSemverDefinitionPins(t *testing.T) {
 		}
 	})
 
-	t.Run("on, a version that matches nothing is an error naming it", func(t *testing.T) {
-		setSemverPins(t, true)
+	t.Run("a version that matches nothing is an error naming it", func(t *testing.T) {
 		for _, typ := range []string{"cm-comp@v3", "cm-comp@v1.1", "cm-comp@v1.0.9"} {
 			_, err := resolve(t, cli, typ, nil)
 			require.Error(t, err, typ)
@@ -120,8 +112,7 @@ func TestSemverDefinitionPins(t *testing.T) {
 		}
 	})
 
-	t.Run("on, an @v that is not a version is an error", func(t *testing.T) {
-		setSemverPins(t, true)
+	t.Run("an @v that is not a version is an error", func(t *testing.T) {
 		for _, typ := range []string{"cm-comp@vx", "cm-comp@v1.x", "cm-comp@v1..0"} {
 			_, err := resolve(t, cli, typ, nil)
 			require.Error(t, err, typ)
@@ -129,15 +120,13 @@ func TestSemverDefinitionPins(t *testing.T) {
 		}
 	})
 
-	t.Run("on, a definition without spec.version reads @v as a revision", func(t *testing.T) {
-		setSemverPins(t, true)
+	t.Run("a definition without spec.version reads @v as a revision", func(t *testing.T) {
 		got, err := resolve(t, cli, "webservice@v1", nil)
 		require.NoError(t, err)
 		assert.Equal(t, "webservice-v1", got)
 	})
 
-	t.Run("on, a numbered revision from before spec.version is not a version", func(t *testing.T) {
-		setSemverPins(t, true)
+	t.Run("a numbered revision from before spec.version is not a version", func(t *testing.T) {
 		scheme := runtime.NewScheme()
 		require.NoError(t, v1beta1.AddToScheme(scheme))
 		labels := map[string]string{oam.LabelComponentDefinitionName: "late"}
@@ -163,25 +152,10 @@ func TestSemverDefinitionPins(t *testing.T) {
 	})
 
 	t.Run("a reader that is not a full client", func(t *testing.T) {
-		setSemverPins(t, false)
 		def := new(v1beta1.ComponentDefinition)
-		err := util.GetCapabilityDefinition(context.Background(), readerOnly{cli}, def, "cm-comp@v1.0", autoUpdate)
+		err := util.GetCapabilityDefinition(context.Background(), readerOnly{cli}, def, "webservice@v1", autoUpdate)
 		require.NoError(t, err)
-		assert.Equal(t, "cm-comp-v1.0.1", def.Annotations["revision"])
+		assert.Equal(t, "webservice-v1", def.Annotations["revision"])
 	})
 
-	t.Run("off, resolution is as before", func(t *testing.T) {
-		setSemverPins(t, false)
-		got, err := resolve(t, cli, "cm-comp@v1", nil)
-		require.NoError(t, err)
-		assert.Equal(t, "cm-comp-v1", got, "the numbered revision")
-		got, err = resolve(t, cli, "cm-comp@v1", autoUpdate)
-		require.NoError(t, err)
-		assert.Equal(t, "cm-comp-v1", got, "an exact name wins over the range")
-		_, err = resolve(t, cli, "cm-comp@v1.0", nil)
-		assert.Error(t, err, "a partial version needs auto-update")
-		got, err = resolve(t, cli, "cm-comp@v1.0", autoUpdate)
-		require.NoError(t, err)
-		assert.Equal(t, "cm-comp-v1.0.1", got)
-	})
 }

@@ -83,9 +83,7 @@ func (c *ApplicationConfig) AddFlags(fs *pflag.FlagSet) {
 		"Default for the app.oam.dev/autoUpdate annotation, used when an application does not set it and has no "+
 			"app.oam.dev/publishVersion. When true, applications follow new definition revisions: applying a new "+
 			"version of a definition re-renders and redeploys every application that uses it. An application can "+
-			"opt out with the annotation set to \"false\". Without --semver-definition-pins, a type that names part of a "+
-			"definition's spec.version, such as my-def@v1 for its 1.x.y versions, resolves only with auto-update on, so "+
-			"before turning this off, set the annotation to \"true\" on the applications that use one.")
+			"opt out with the annotation set to \"false\".")
 	fs.BoolVar(&c.AllowNamespaceGlobalPolicies,
 		"allow-namespace-global-policies",
 		c.AllowNamespaceGlobalPolicies,

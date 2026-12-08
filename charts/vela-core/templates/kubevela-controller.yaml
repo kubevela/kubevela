@@ -379,7 +379,6 @@ spec:
             - "--application-default-auto-revision={{ .Values.controllerArgs.defaultAutoRevision }}"
             - "--application-default-apply-policy-updates={{ .Values.controllerArgs.defaultApplyPolicyUpdates }}"
             - "--application-default-apply-data-changes={{ .Values.controllerArgs.defaultApplyDataChanges }}"
-            - "--semver-definition-pins={{ .Values.controllerArgs.semverDefinitionPins }}"
             - "--allow-crate-revision-pins={{ .Values.controllerArgs.allowCrateRevisionPins }}"
             - "--application-default-auto-update={{ .Values.controllerArgs.defaultAutoUpdate }}"
             - "--allow-namespace-global-policies={{ .Values.controllerArgs.allowNamespaceGlobalPolicies }}"

@@ -1096,7 +1096,9 @@ func TestGetCapabilityDefinitionComponentAutoUpdateEnabled(t *testing.T) {
 		defRevisionList.DeepCopyInto(list.(*v1beta1.DefinitionRevisionList))
 		return nil
 	}, MockGet: func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-		componentDefinitionRevision.DeepCopyInto(obj.(*v1beta1.DefinitionRevision))
+		if rev, ok := obj.(*v1beta1.DefinitionRevision); ok {
+			componentDefinitionRevision.DeepCopyInto(rev)
+		}
 		return nil
 	}}
 	annotations := make(map[string]string)
@@ -1115,7 +1117,9 @@ func TestGetCapabilityDefinitionOfTraitAutoUpdateEnabled(t *testing.T) {
 		defRevisionList.DeepCopyInto(list.(*v1beta1.DefinitionRevisionList))
 		return nil
 	}, MockGet: func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-		traitDefinitionRevision.DeepCopyInto(obj.(*v1beta1.DefinitionRevision))
+		if rev, ok := obj.(*v1beta1.DefinitionRevision); ok {
+			traitDefinitionRevision.DeepCopyInto(rev)
+		}
 		return nil
 	}}
 	annotations := make(map[string]string)

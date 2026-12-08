@@ -26,14 +26,12 @@ import (
 	cmdutil "github.com/oam-dev/kubevela/pkg/utils/util"
 )
 
-func TestDryRunSemverDefinitionPinsFlag(t *testing.T) {
-	orig, origCrate := oam.SemverDefinitionPins, oam.AllowCrateRevisionPins
-	t.Cleanup(func() { oam.SemverDefinitionPins, oam.AllowCrateRevisionPins = orig, origCrate })
+func TestDryRunCrateRevisionPinsFlag(t *testing.T) {
+	orig := oam.AllowCrateRevisionPins
+	t.Cleanup(func() { oam.AllowCrateRevisionPins = orig })
 
 	cmd := NewDryRunCommand(common.Args{}, "", cmdutil.IOStreams{})
-	require.False(t, oam.SemverDefinitionPins, "@v names a revision unless asked")
 	require.False(t, oam.AllowCrateRevisionPins, "a crate type takes no revision pin unless asked")
-	require.NoError(t, cmd.Flags().Parse([]string{"--semver-definition-pins", "--allow-crate-revision-pins"}))
-	require.True(t, oam.SemverDefinitionPins, "the render resolves @v as the controller does with the flag on")
+	require.NoError(t, cmd.Flags().Parse([]string{"--allow-crate-revision-pins"}))
 	require.True(t, oam.AllowCrateRevisionPins)
 }
