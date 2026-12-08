@@ -52,6 +52,7 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 | `controllerArgs.defaultApplyDataChanges`      | Default for applyDataChanges when neither the apply-data-changes annotation nor the policy template sets it     | `false` |
 | `controllerArgs.semverDefinitionPins`         | Whether <name>@v<version> names a definition's spec.version rather than a revision                              | `false` |
 | `controllerArgs.allowCrateRevisionPins`       | Whether a crate type (<crate>/<line>/<name>) may pin a revision with @v<n>                                      | `false` |
+| `controllerArgs.defaultAutoUpdate`            | Default for the app.oam.dev/autoUpdate annotation when an application does not set it                           | `false` |
 | `controllerArgs.allowNamespaceGlobalPolicies` | Whether global policies outside vela-system apply to the applications in their namespace                        | `false` |
 | `controllerArgs.allowSkipGlobalPolicies`      | Whether applications may opt out of global policies with the policy.oam.dev/skip-global annotation              | `false` |
 

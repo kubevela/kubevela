@@ -22,6 +22,7 @@ concurrentReconciles: 4
 ## @param controllerArgs.defaultApplyDataChanges Default for applyDataChanges when neither the apply-data-changes annotation nor the policy template sets it
 ## @param controllerArgs.semverDefinitionPins Whether <name>@v<version> names a definition's spec.version rather than a revision
 ## @param controllerArgs.allowCrateRevisionPins Whether a crate type (<crate>/<line>/<name>) may pin a revision with @v<n>
+## @param controllerArgs.defaultAutoUpdate Default for the app.oam.dev/autoUpdate annotation when an application does not set it
 ## @param controllerArgs.allowNamespaceGlobalPolicies Whether global policies outside vela-system apply to the applications in their namespace
 ## @param controllerArgs.allowSkipGlobalPolicies Whether applications may opt out of global policies with the policy.oam.dev/skip-global annotation
 controllerArgs:
@@ -31,6 +32,7 @@ controllerArgs:
   defaultApplyDataChanges: false
   semverDefinitionPins: false
   allowCrateRevisionPins: false
+  defaultAutoUpdate: false
   allowNamespaceGlobalPolicies: false
   allowSkipGlobalPolicies: false
 

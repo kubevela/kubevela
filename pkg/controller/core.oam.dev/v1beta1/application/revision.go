@@ -416,7 +416,7 @@ func (h *AppHandler) currentAppRevIsNew(ctx context.Context) (bool, bool, error)
 	}
 
 	isLatestRev := deepEqualAppInRevision(h.latestAppRev, h.currentAppRev)
-	if h.app.Annotations[oam.AnnotationAutoUpdate] == "true" {
+	if util.IsAutoUpdate(h.app.Annotations) {
 		isLatestRev = h.app.Status.LatestRevision.RevisionHash == h.currentRevHash && DeepEqualRevision(h.latestAppRev, h.currentAppRev)
 	}
 	if h.latestAppRev != nil && oam.GetPublishVersion(h.app) != oam.GetPublishVersion(h.latestAppRev) {

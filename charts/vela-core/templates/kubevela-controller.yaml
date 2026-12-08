@@ -381,6 +381,7 @@ spec:
             - "--application-default-apply-data-changes={{ .Values.controllerArgs.defaultApplyDataChanges }}"
             - "--semver-definition-pins={{ .Values.controllerArgs.semverDefinitionPins }}"
             - "--allow-crate-revision-pins={{ .Values.controllerArgs.allowCrateRevisionPins }}"
+            - "--application-default-auto-update={{ .Values.controllerArgs.defaultAutoUpdate }}"
             - "--allow-namespace-global-policies={{ .Values.controllerArgs.allowNamespaceGlobalPolicies }}"
             - "--allow-skip-global-policies={{ .Values.controllerArgs.allowSkipGlobalPolicies }}"
             - "--concurrent-reconciles={{ .Values.concurrentReconciles }}"

@@ -30,6 +30,7 @@ type ApplicationConfig struct {
 	DefaultAutoRevision       bool
 	DefaultApplyPolicyUpdates bool
 	DefaultApplyDataChanges   bool
+	DefaultAutoUpdate         bool
 	// AllowNamespaceGlobalPolicies lets global policies outside vela-system apply.
 	AllowNamespaceGlobalPolicies bool
 	// AllowSkipGlobalPolicies lets an Application opt out of global policies (skip-global).
@@ -43,6 +44,7 @@ func NewApplicationConfig() *ApplicationConfig {
 		DefaultAutoRevision:       commonconfig.ApplicationDefaultAutoRevision,
 		DefaultApplyPolicyUpdates: commonconfig.ApplicationDefaultApplyPolicyUpdates,
 		DefaultApplyDataChanges:   commonconfig.ApplicationDefaultApplyDataChanges,
+		DefaultAutoUpdate:         commonconfig.ApplicationDefaultAutoUpdate,
 
 		AllowNamespaceGlobalPolicies: commonconfig.AllowNamespaceGlobalPolicies,
 		AllowSkipGlobalPolicies:      commonconfig.AllowSkipGlobalPolicies,
@@ -74,6 +76,15 @@ func (c *ApplicationConfig) AddFlags(fs *pflag.FlagSet) {
 		"Default for a policy's applyDataChanges setting, used when the application has no valid policy.oam.dev/apply-data-changes "+
 			"annotation and the policy template sets no config.applyDataChanges. When true, "+
 			"applications take changed output from an unchanged Application-scoped policy version.")
+	fs.BoolVar(&c.DefaultAutoUpdate,
+		"application-default-auto-update",
+		c.DefaultAutoUpdate,
+		"Default for the app.oam.dev/autoUpdate annotation, used when an application does not set it and has no "+
+			"app.oam.dev/publishVersion. When true, applications follow new definition revisions: applying a new "+
+			"version of a definition re-renders and redeploys every application that uses it. An application can "+
+			"opt out with the annotation set to \"false\". Without --semver-definition-pins, a type that names part of a "+
+			"definition's spec.version, such as my-def@v1 for its 1.x.y versions, resolves only with auto-update on, so "+
+			"before turning this off, set the annotation to \"true\" on the applications that use one.")
 	fs.BoolVar(&c.AllowNamespaceGlobalPolicies,
 		"allow-namespace-global-policies",
 		c.AllowNamespaceGlobalPolicies,
@@ -99,6 +110,7 @@ func (c *ApplicationConfig) SyncToApplicationGlobals() {
 	commonconfig.ApplicationDefaultAutoRevision = c.DefaultAutoRevision
 	commonconfig.ApplicationDefaultApplyPolicyUpdates = c.DefaultApplyPolicyUpdates
 	commonconfig.ApplicationDefaultApplyDataChanges = c.DefaultApplyDataChanges
+	commonconfig.ApplicationDefaultAutoUpdate = c.DefaultAutoUpdate
 	commonconfig.AllowNamespaceGlobalPolicies = c.AllowNamespaceGlobalPolicies
 	commonconfig.AllowSkipGlobalPolicies = c.AllowSkipGlobalPolicies
 }

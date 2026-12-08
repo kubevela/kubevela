@@ -49,6 +49,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/condition"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	types2 "github.com/oam-dev/kubevela/apis/types"
+	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -317,8 +318,7 @@ func fetchDefinitionRevision(ctx context.Context, cli client.Reader, definition 
 		return false, nil, err
 	}
 
-	autoUpdate, ok := annotations[oam.AnnotationAutoUpdate]
-	if ok && autoUpdate == "true" {
+	if IsAutoUpdate(annotations) {
 		latestRevisionName, err := GetLatestDefinitionRevisionName(ctx, cli.(client.Client), defName, defRevName, definitionType)
 		if err != nil {
 			return false, nil, err
@@ -429,6 +429,16 @@ func definitionSpecVersion(definition client.Object) string {
 		return def.Spec.Version
 	}
 	return ""
+}
+
+// IsAutoUpdate reports whether an Application with these annotations follows new definition
+// revisions: app.oam.dev/autoUpdate when it is set, where only "true" is on, and otherwise the
+// controller default, which an Application pinned with app.oam.dev/publishVersion does not take.
+func IsAutoUpdate(annotations map[string]string) bool {
+	if v, ok := annotations[oam.AnnotationAutoUpdate]; ok {
+		return v == "true"
+	}
+	return commonconfig.ApplicationDefaultAutoUpdate && annotations[oam.AnnotationPublishVersion] == ""
 }
 
 // getRevisionOf reads the revision defRevName of the definition defName. A revision's name is
