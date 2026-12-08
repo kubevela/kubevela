@@ -1090,11 +1090,14 @@ else [
 # 20. Revision pins on a versioned definition: 1.12 reads <type>@vN, on a definition that sets
 # spec.version, as its releases N.y.z, where 1.11 loaded the revision <type>-vN if one existed.
 # An Application that auto-updates moves at the upgrade; any other at its next spec change.
-  ( select(($vals.controllerArgs.legacyDefinitionRevisionPins // false) != true)
+  # The release values decide what the upgrade runs with; without them, the controller's arguments.
+  def setting($value; $flag): if $helmRead then ($value // false) == true else arg($flag) == "true" end;
+  ( select(setting($vals.controllerArgs.legacyDefinitionRevisionPins; "legacy-definition-revision-pins") | not)
     | items($apps)[] as $a | $a.metadata.namespace as $appns
     | ($a.metadata.annotations // {}) as $ann
     | (if $ann["app.oam.dev/autoUpdate"] != null then $ann["app.oam.dev/autoUpdate"] == "true"
-       else (($vals.controllerArgs.defaultAutoUpdate // false) == true and $ann["app.oam.dev/publishVersion"] == null) end) as $auto
+       else setting($vals.controllerArgs.defaultAutoUpdate; "application-default-auto-update")
+         and $ann["app.oam.dev/publishVersion"] == null end) as $auto
     | [ ( ($a.spec.components // [])[] | {k: "c", type: .type}, ((.traits // [])[] | {k: "t", type: .type}) ),
         ( ($a.spec.policies // [])[] | {k: "p", type: .type} ),
         ( $a | steps | {k: "s", type: .type} )
@@ -1104,9 +1107,10 @@ else [
       | ($idx[$appns + "/" + $name] // $idx[$sysns + "/" + $name]) as $live
       | select($live != null and ($live.spec.version // "") != "")
       | $live.metadata.namespace as $defns
-      | select($revidx[$defns + "/" + $name + "-" + $pin] != null)
+      | ({"c": "Component", "t": "Trait", "p": "Policy", "s": "WorkflowStep"}[$u.k]) as $dtype
+      | select(($revidx[$defns + "/" + $name + "-" + $pin].spec.definitionType // "") == $dtype)
       | ($pin | ltrimstr("v")) as $major
-      | ([items($revs)[] | select(.metadata.namespace == $defns) | .metadata.name
+      | ([items($revs)[] | select(.metadata.namespace == $defns and .spec.definitionType == $dtype) | .metadata.name
           | select(startswith($name + "-v")) | ltrimstr($name + "-v")
           | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$") and (split(".")[0] == $major))]
          | sort_by(split(".") | map(tonumber)) | last) as $to
@@ -1158,7 +1162,7 @@ else
 	if [ "$verbosity" = verbose ]; then
 		for check in trait-conflicts helm-values crds cross-namespace-credentials http-guard vela-cli-namespace \
 			global-policies resource-trait configs definition-restrictions cert-manager gitops images step-definitions \
-			task-probes affinity-trait builtin-edits helmchart-release chart-edits; do
+			task-probes affinity-trait builtin-edits helmchart-release chart-edits definition-revision-pins; do
 			echo "check $check: $(count "$(echo "$findings" | jq --arg c "$check" '[.[] | select(.check == $c)] | length')" finding)"
 		done
 	fi

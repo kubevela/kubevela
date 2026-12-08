@@ -30,7 +30,7 @@
    },
    "spec": {
     "definitionType": "Component",
-    "revision": 2,
+    "revision": 3,
     "componentDefinition": {
      "metadata": {
       "name": "cm",
@@ -50,7 +50,7 @@
    },
    "spec": {
     "definitionType": "Component",
-    "revision": 3,
+    "revision": 4,
     "componentDefinition": {
      "metadata": {
       "name": "cm",
@@ -72,7 +72,7 @@
    },
    "spec": {
     "definitionType": "Component",
-    "revision": 4,
+    "revision": 5,
     "componentDefinition": {
      "metadata": {
       "name": "cm",
@@ -94,7 +94,7 @@
    },
    "spec": {
     "definitionType": "Component",
-    "revision": 5,
+    "revision": 6,
     "componentDefinition": {
      "metadata": {
       "name": "cm",
@@ -120,6 +120,45 @@
     "componentDefinition": {
      "metadata": {
       "name": "web2",
+      "namespace": "vela-system"
+     },
+     "spec": {}
+    }
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "vela-system",
+    "name": "cm-v4.0.0",
+    "labels": {
+     "traitdefinition.oam.dev/name": "cm"
+    }
+   },
+   "spec": {
+    "definitionType": "Trait",
+    "revision": 1,
+    "traitDefinition": {
+     "metadata": {
+      "name": "cm",
+      "namespace": "vela-system"
+     },
+     "spec": {
+      "version": "4.0.0"
+     }
+    }
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "vela-system",
+    "name": "cm-v4"
+   },
+   "spec": {
+    "definitionType": "Trait",
+    "revision": 4,
+    "traitDefinition": {
+     "metadata": {
+      "name": "cm",
       "namespace": "vela-system"
      },
      "spec": {}

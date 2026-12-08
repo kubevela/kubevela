@@ -21,7 +21,9 @@ var (
 	SystemDefinitionNamespace = "vela-system"
 	// LegacyDefinitionRevisionPins is whether "<type>@v<n>" keeps its earlier reading on a definition
 	// that sets spec.version: the revision named <type>-v<n> where one exists, and a version range
-	// only for an auto-updating Application. Deprecated: a migration aid, to be removed.
+	// only for an auto-updating Application.
+	//
+	// Deprecated: a migration aid, to be removed; pin a release with @v<version> instead.
 	LegacyDefinitionRevisionPins = false
 	// AllowCrateRevisionPins is whether a crate type, "<crate>/<line>/<name>", may pin a revision
 	// with "@v<n>". The line pins the API and the installing Application the crate's version.

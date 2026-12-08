@@ -45,10 +45,12 @@ func (c *OAMConfig) AddFlags(fs *pflag.FlagSet) {
 	fs.BoolVar(&c.LegacyDefinitionRevisionPins,
 		"legacy-definition-revision-pins",
 		c.LegacyDefinitionRevisionPins,
-		"Deprecated, a migration aid to be removed: whether <name>@v<n> on a definition that sets spec.version keeps "+
+		"Whether <name>@v<n> on a definition that sets spec.version keeps "+
 			"its earlier reading, the revision named <name>-v<n> where one exists, and a version range only for an "+
 			"auto-updating application. When false, @v on such a definition always names a version: @v1.2.3 that "+
 			"version, @v1 or @v1.2 the highest release they cover.")
+	_ = fs.MarkDeprecated("legacy-definition-revision-pins",
+		"it is a migration aid and will be removed; pin a release with <name>@v<version> instead")
 	fs.BoolVar(&c.AllowCrateRevisionPins,
 		"allow-crate-revision-pins",
 		c.AllowCrateRevisionPins,

@@ -136,6 +136,22 @@
      }
     ]
    }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "default",
+    "name": "other-kind"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "c",
+      "type": "cm@v4"
+     }
+    ]
+   }
   }
  ]
 }
