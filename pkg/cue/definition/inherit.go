@@ -100,5 +100,5 @@ func patchOptionsFromLevels(levels []cue.Value, merged cue.Value) []sets.UnifyOp
 // its own right, so `context` and `parameter` are opened: a parent compiles once
 // with no parameters, to read its declaration as a schema.
 func compileLevel(ctx context.Context, src string) (cue.Value, error) {
-	return velacuex.WorkloadCompiler.Get().CompileString(ctx, render.Template(src))
+	return velacuex.WorkloadCompilerFor(ctx).CompileString(ctx, render.Template(src))
 }
