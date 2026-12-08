@@ -162,6 +162,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	logCtx.AddTag("resource_version", app.ResourceVersion).AddTag("generation", app.Generation)
 	ctx = oamutil.SetNamespaceInCtx(ctx, app.Namespace)
+	// Providers that act for the Application (vela/helm reads its Secrets) take it from here,
+	// never from a template's parameters.
+	ctx = auth.WithApplicationIdentity(ctx, app)
 	logCtx.SetContext(ctx)
 	setVelaVersion(app)
 	logCtx.AddTag("publish_version", app.GetAnnotations()[oam.AnnotationPublishVersion])
