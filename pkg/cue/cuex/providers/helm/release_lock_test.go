@@ -175,7 +175,7 @@ var _ = Describe("helm release locking", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
 		start := time.Now()
-		err = p.uninstallLocked(ctx, cfg, "team-a", "rel")
+		err = p.uninstallLocked(ctx, cfg, "team-a", "rel", "team-a")
 		Expect(err).To(MatchError(ContainSubstring("keeps running in the background")))
 		Expect(time.Since(start)).To(BeNumerically("<", 3*time.Second))
 
@@ -219,7 +219,7 @@ var _ = Describe("helm release locking", func() {
 		func() {
 			defer func() { _ = recover() }()
 			// an empty action config makes Helm's uninstall panic
-			_ = p.uninstallLocked(context.Background(), &action.Configuration{}, "team-a", "rel")
+			_ = p.uninstallLocked(context.Background(), &action.Configuration{}, "team-a", "rel", "team-a")
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()

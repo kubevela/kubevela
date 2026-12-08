@@ -21,9 +21,12 @@ import (
 
 	"github.com/pkg/errors"
 	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/apiserver/pkg/endpoints/request"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
 
 	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
+	"github.com/oam-dev/kubevela/pkg/features"
 )
 
 // renderApp is the Application a render acts for.
@@ -73,4 +76,20 @@ func renderApplication(ctx context.Context, c *ContextParams) (renderApp, error)
 		c.AppName, c.AppNamespace = app.name, app.namespace
 	}
 	return app, nil
+}
+
+// actAsApplication returns the context a real install runs with: acting as the Application's
+// user, as the controller dispatches its resources. Under AuthenticateApplication a render with
+// no recorded Application installs nothing, since acting as the controller would undo the gate.
+// A dry-run installs nothing and is returned as is.
+func actAsApplication(ctx context.Context, app renderApp, chartSource string) (context.Context, error) {
+	switch {
+	case isDryRun(ctx):
+		return ctx, nil
+	case app.user != nil:
+		return request.WithUser(ctx, app.user), nil
+	case utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication):
+		return nil, errors.Errorf("refusing to install chart %s: AuthenticateApplication is on but no Application identity was recorded for this render", chartSource)
+	}
+	return ctx, nil
 }

@@ -78,6 +78,8 @@ func (p *Provider) newInstallAction(actionConfig *action.Configuration, releaseN
 	install.Labels = releaseLabels
 	install.Description = velaInstallDescription
 	applyCommonInstallOptions(install, options)
+	// After the options: createNamespace can turn creation off, never back on past admission.
+	install.CreateNamespace = install.CreateNamespace && namespaceCreationAdmitted(releaseNamespace)
 	return install
 }
 
