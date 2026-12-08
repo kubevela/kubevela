@@ -277,7 +277,7 @@ func computeAuthCacheTag(ctx context.Context, params *ChartSourceParams, appName
 		return "", err
 	}
 	s := &corev1.Secret{}
-	if err := singleton.KubeClient.Get().Get(ctx, types.NamespacedName{Namespace: ns, Name: ref.Name}, s); err != nil {
+	if err := authSecretReader(ctx, *ref).Get(ctx, types.NamespacedName{Namespace: ns, Name: ref.Name}, s); err != nil {
 		if apierrors.IsNotFound(err) {
 			return "", secretNotFound(*ref, ns, appNamespace)
 		}
@@ -556,7 +556,7 @@ func firstNonEmpty(m map[string][]byte, keys ...string) (string, bool) {
 // Returns (nil, nil, nil) when ref is nil. The second return value is the raw
 // .dockerconfigjson bytes when the Secret is kubernetes.io/dockerconfigjson AND
 // the source is OCI.
-func resolveAuthOptions(ctx context.Context, k8s client.Client, ref *secretRef, opts authResolveOptions) (*common.HTTPOption, []byte, error) {
+func resolveAuthOptions(ctx context.Context, k8s client.Reader, ref *secretRef, opts authResolveOptions) (*common.HTTPOption, []byte, error) {
 	if ref == nil {
 		return nil, nil, nil
 	}
@@ -763,7 +763,7 @@ func resolveHTTPOptions(ctx context.Context, params *ChartSourceParams, appNames
 		SourceScheme:     detectSourceScheme(params.Source, params.RepoURL),
 		SourceType:       sourceType,
 	}
-	httpOpt, raw, err := resolveAuthOptions(ctx, singleton.KubeClient.Get(), ref, opts)
+	httpOpt, raw, err := resolveAuthOptions(ctx, authSecretReader(ctx, *ref), ref, opts)
 	if err != nil {
 		return nil, nil, fmt.Errorf("chart source %q: %w", chartSourceLabel(params), err)
 	}
