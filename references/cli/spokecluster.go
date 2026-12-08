@@ -177,7 +177,7 @@ func runSpokeClusterList(ctx context.Context, k8sClient client.Client, namespace
 func renderSpokeClusterTable(list *v1beta1.SpokeClusterList, out io.Writer, wide bool) {
 	headers := []any{"NAME", "NAMESPACE", "MODE", "AUTH", "VERSION", "READY", "NODES", "CPU%", "MEM%", "PLATFORM", "STATUS"}
 	if wide {
-		headers = append(headers, "REGION", "ENDPOINT", "CPU USED", "CPU", "MEM USED", "MEMORY", "LATENCY", "LAST PROBE")
+		headers = append(headers, "REGION", "ENDPOINT", "CPU USED", "CPU", "MEM USED", "MEMORY", "LATENCY", "CLOUD", "LAST PROBE")
 	}
 	table := newUITable().AddRow(headers...)
 	for i := range list.Items {
@@ -205,6 +205,7 @@ func renderSpokeClusterTable(list *v1beta1.SpokeClusterList, out io.Writer, wide
 				usage(ci.Memory),
 				allocatable(ci.Memory),
 				latencyField(sc),
+				cloudPhase(sc),
 				lastProbeAge(sc),
 			)
 		}
@@ -330,6 +331,23 @@ func lastSyncedAge(ci *v1beta1.SpokeClusterInfo) string {
 		return dash
 	}
 	return duration.HumanDuration(time.Since(ci.LastSyncedTime.Time))
+}
+
+// cloudPhase is the CLOUD column: the control plane phase the cloud reports, "-" for a
+// kubeconfig spoke or before cluster-gateway has an answer.
+func cloudPhase(sc *v1beta1.SpokeCluster) string {
+	if sc.Status.Cloud == nil {
+		return dash
+	}
+	return orDash(string(sc.Status.Cloud.Phase))
+}
+
+// cloudObservedAge renders how long ago the cloud observed the status, "-" when unknown.
+func cloudObservedAge(cloud *v1beta1.SpokeClusterCloudStatus) string {
+	if cloud.ObservedAt == nil || cloud.ObservedAt.IsZero() {
+		return dash
+	}
+	return duration.HumanDuration(time.Since(cloud.ObservedAt.Time)) + " ago"
 }
 
 // connectionString renders the observed connectivity state, defaulting to Unknown.
@@ -490,6 +508,21 @@ func printSpokeCluster(sc *v1beta1.SpokeCluster, out io.Writer) {
 		fmt.Fprintf(out, "  Endpoint:           %s\n", orDash(ci.APIServerEndpoint))
 		fmt.Fprintf(out, "  Latency:            %s\n", latencyField(sc))
 		fmt.Fprintf(out, "  Last Synced:        %s\n", lastSyncedAge(ci))
+	}
+
+	if cloud := sc.Status.Cloud; cloud != nil {
+		fmt.Fprintln(out, "\nCloud:")
+		fmt.Fprintf(out, "  Phase:              %s\n", orDash(string(cloud.Phase)))
+		fmt.Fprintf(out, "  Version:            %s\n", orDash(cloud.Version))
+		fmt.Fprintf(out, "  Observed:           %s\n", cloudObservedAge(cloud))
+		if len(cloud.Issues) == 0 {
+			fmt.Fprintf(out, "  Issues:             %s\n", dash)
+		} else {
+			fmt.Fprintln(out, "  Issues:")
+			for _, issue := range cloud.Issues {
+				fmt.Fprintf(out, "    - %s %s: %s\n", orDash(issue.Severity), orDash(issue.Code), issue.Message)
+			}
+		}
 	}
 
 	if len(sc.Status.Conditions) > 0 {

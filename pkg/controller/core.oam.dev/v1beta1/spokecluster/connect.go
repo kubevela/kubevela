@@ -127,6 +127,26 @@ func markOwner(sc *v1beta1.SpokeCluster, secret *corev1.Secret) {
 	secret.Annotations[secretDeletionPolicyAnnotation] = string(policy)
 }
 
+// syncSettingAnnotations copies the provider spoke settings (credential.SettingAnnotations)
+// from the SpokeCluster to the same annotations on the gateway Secret, where cluster-gateway
+// reads them. They stay annotations: no data key is written for them. A setting removed
+// from the SpokeCluster is removed from the Secret. A Secret that is not a provider Secret
+// carries none of them, because only a provider spoke has these settings. Every other
+// annotation on the Secret is left as it is.
+func syncSettingAnnotations(sc *v1beta1.SpokeCluster, secret *corev1.Secret, provider bool) {
+	for _, key := range credential.SettingAnnotations {
+		value, ok := sc.Annotations[key]
+		if !provider || !ok {
+			delete(secret.Annotations, key)
+			continue
+		}
+		if secret.Annotations == nil {
+			secret.Annotations = map[string]string{}
+		}
+		secret.Annotations[key] = value
+	}
+}
+
 // ownsGatewaySecret reports whether the gateway Secret at sc's name, if any, is one this
 // SpokeCluster registered itself (see verifyAdoptable). A missing Secret is not owned and
 // not an error: there is nothing to clean up either way. This is the same check register
@@ -246,6 +266,10 @@ type Reconciler struct {
 	// Held in memory: a restart reads each spoke once more, which is harmless.
 	inventoryReadAt sync.Map
 
+	// cloudReadAt holds, per provider spoke, when status.cloud was last read from the
+	// ClusterGateway object, so the reads follow the inventory interval (see syncCloud).
+	cloudReadAt sync.Map
+
 	probeFn    func(ctx context.Context, sc *v1beta1.SpokeCluster) (time.Duration, error)
 	discoverFn func(ctx context.Context, sc *v1beta1.SpokeCluster, m *credential.Materialized, latency time.Duration) (*v1beta1.SpokeClusterInfo, error)
 }
@@ -354,6 +378,9 @@ func (r *Reconciler) register(ctx context.Context, sc *v1beta1.SpokeCluster, m *
 // endpoint key, and without that label the pinned cluster-gateway client library drops
 // it from every cluster listing.
 //
+// The provider spoke settings the SpokeCluster carries as annotations are copied to the
+// same annotations on the Secret (see syncSettingAnnotations).
+//
 // Name, namespace, the adopt guard, the owner annotations and the owner reference are the
 // ones register uses, because both go through upsertGatewaySecret. Data is replaced
 // wholesale there, so a spoke that moves from a kubeconfig to a provider loses its stored
@@ -418,6 +445,7 @@ func (r *Reconciler) upsertGatewaySecret(ctx context.Context, sc *v1beta1.SpokeC
 	}
 	_ = k8s.AddLabel(secret, clustercommon.LabelKeyClusterCredentialType, credType)
 	markOwner(sc, secret)
+	syncSettingAnnotations(sc, secret, credType == credential.GatewayCredentialTypeProvider)
 
 	if err := r.reconcileOwnership(sc, secret); err != nil {
 		return registerUnchanged, err

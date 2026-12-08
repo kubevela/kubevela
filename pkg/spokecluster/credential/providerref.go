@@ -69,7 +69,34 @@ const (
 	// ProviderNameKubeconfig is reserved: a kubeconfig spoke uses type
 	// kubeconfig, never a credential provider of this name.
 	ProviderNameKubeconfig = "kubeconfig"
+
+	// AnnotationTokenRefreshInterval, AnnotationDescribeInterval and
+	// AnnotationCARetention are the per-spoke settings of a provider spoke. Each
+	// is a Go duration. They are annotations and not spec fields, so a change
+	// makes no new generation. vela-cluster-core copies them from the
+	// SpokeCluster to the same annotations on the gateway Secret, where
+	// cluster-gateway reads them.
+	AnnotationTokenRefreshInterval = "cluster.core.oam.dev/token-refresh-interval"
+	AnnotationDescribeInterval     = "cluster.core.oam.dev/describe-interval"
+	AnnotationCARetention          = "cluster.core.oam.dev/ca-retention"
 )
+
+// SettingAnnotations lists the provider spoke settings that are copied to the
+// gateway Secret, in a fixed order.
+var SettingAnnotations = []string{AnnotationTokenRefreshInterval, AnnotationDescribeInterval, AnnotationCARetention}
+
+// SettingAnnotationsChanged reports whether any setting annotation differs
+// between prev and next, including one added or removed.
+func SettingAnnotationsChanged(prev, next map[string]string) bool {
+	for _, key := range SettingAnnotations {
+		p, inPrev := prev[key]
+		n, inNext := next[key]
+		if inPrev != inNext || p != n {
+			return true
+		}
+	}
+	return false
+}
 
 // ProviderRef is a credentialProvider spoke's credential in gateway form: the
 // provider to ask and the config to hand it. It holds no credential.

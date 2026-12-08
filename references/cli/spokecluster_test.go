@@ -339,6 +339,37 @@ var _ = Describe("vela cluster spokes show", func() {
 		Expect(buf.String()).To(MatchRegexp(`Last Synced:\s+5m`))
 	})
 
+	It("prints the Cloud block only when status.cloud is set", func() {
+		withCloud := newSpokeCluster("withcloud", "vela-system", v1beta1.SpokeClusterModeConnect, v1beta1.CredentialTypeCredentialProvider)
+		at := metav1.NewTime(time.Now().Add(-3 * time.Minute))
+		withCloud.Status.Cloud = &v1beta1.SpokeClusterCloudStatus{
+			Phase: v1beta1.SpokeCloudPhaseDegraded, Version: "1.35", ObservedAt: &at,
+			Issues: []v1beta1.SpokeClusterCloudIssue{{Code: "Ec2SubnetNotFound", Message: "subnet gone", Severity: "Error"}},
+		}
+		var buf bytes.Buffer
+		Expect(runSpokeClusterShow(ctx, fakeClientWith(withCloud), "vela-system", "withcloud", &buf, "table")).To(Succeed())
+		out := buf.String()
+		Expect(out).To(ContainSubstring("Cloud:"))
+		Expect(out).To(ContainSubstring("Phase:              Degraded"))
+		Expect(out).To(ContainSubstring("Version:            1.35"))
+		Expect(out).To(MatchRegexp(`Observed:\s+3m ago`))
+		Expect(out).To(ContainSubstring("- Error Ec2SubnetNotFound: subnet gone"))
+
+		ready := withCloud.DeepCopy()
+		ready.Name = "ready"
+		ready.ResourceVersion = ""
+		ready.Status.Cloud = &v1beta1.SpokeClusterCloudStatus{Phase: v1beta1.SpokeCloudPhaseReady, Version: "1.36"}
+		buf.Reset()
+		Expect(runSpokeClusterShow(ctx, fakeClientWith(ready), "vela-system", "ready", &buf, "table")).To(Succeed())
+		Expect(buf.String()).To(MatchRegexp(`Issues:\s+-`))
+		Expect(buf.String()).To(MatchRegexp(`Observed:\s+-`))
+
+		noCloud := newSpokeCluster("nocloud", "vela-system", v1beta1.SpokeClusterModeConnect, v1beta1.CredentialTypeKubeconfig)
+		buf.Reset()
+		Expect(runSpokeClusterShow(ctx, fakeClientWith(noCloud), "vela-system", "nocloud", &buf, "table")).To(Succeed())
+		Expect(buf.String()).ToNot(ContainSubstring("Cloud:"))
+	})
+
 	It("defaults the connection to Unknown when unset", func() {
 		sc := newSpokeCluster("prod", "vela-system", v1beta1.SpokeClusterModeConnect, v1beta1.CredentialTypeKubeconfig)
 		var buf bytes.Buffer
@@ -460,6 +491,7 @@ var _ = Describe("vela cluster spokes output formats", func() {
 				CPU:    &v1beta1.SpokeResourceInfo{Allocatable: "7900m", Usage: "412m"},
 				Memory: &v1beta1.SpokeResourceInfo{Allocatable: "30Gi", Usage: "3.2Gi"},
 			}
+			a.Status.Cloud = &v1beta1.SpokeClusterCloudStatus{Phase: v1beta1.SpokeCloudPhaseUpdating}
 			b := newSpokeCluster("beta", "default", v1beta1.SpokeClusterModeConnect, v1beta1.CredentialTypeKubeconfig)
 			cli = fakeClientWith(a, b)
 		})
@@ -482,12 +514,12 @@ var _ = Describe("vela cluster spokes output formats", func() {
 		It("wide appends the discovered columns", func() {
 			var buf bytes.Buffer
 			Expect(runSpokeClusterList(ctx, cli, "", true, &buf, "wide")).To(Succeed())
-			for _, header := range []string{"REGION", "ENDPOINT", "CPU USED", "CPU", "MEM USED", "MEMORY", "LATENCY", "LAST PROBE"} {
+			for _, header := range []string{"REGION", "ENDPOINT", "CPU USED", "CPU", "MEM USED", "MEMORY", "LATENCY", "CLOUD", "LAST PROBE"} {
 				Expect(buf.String()).To(ContainSubstring(header))
 			}
 			Expect(buf.String()).To(ContainSubstring("us-west-2"))
 			// Usage sits next to its total so the absolute load reads without a describe.
-			Expect(buf.String()).To(MatchRegexp(`https://a\s+412m\s+7900m\s+3\.2Gi\s+30Gi\s+12ms`))
+			Expect(buf.String()).To(MatchRegexp(`https://a\s+412m\s+7900m\s+3\.2Gi\s+30Gi\s+12ms\s+Updating`))
 		})
 
 		It("name prints spokecluster/<name> per row without a header", func() {

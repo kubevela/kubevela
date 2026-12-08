@@ -110,6 +110,39 @@ Four reasons are specific to the inventory:
 
 Every list is paged, 500 items a page and at most 200 pages, with the probe timeout as the deadline of each page; a spoke with more than 100 000 nodes or running pods reports `InfoSynced=False` with reason `InventoryTooLarge` and is read again once per inventory interval. Each inventory read as a whole is also bounded to one minute. On a large spoke the pod count is the most expensive read, so pods are listed as metadata only.
 
+## Provider spoke settings and cloud status
+
+Three annotations tune a `credentialProvider` spoke. Each is a Go duration and overrides the cluster-gateway flag of the same name (`--token-refresh-interval`, `--describe-interval`, `--ca-retention`) for that spoke:
+
+| Annotation | What it sets | Built-in default |
+|---|---|---|
+| `cluster.core.oam.dev/token-refresh-interval` | How often cluster-gateway renews the token | 80% of the token life |
+| `cluster.core.oam.dev/describe-interval` | How often it calls `DescribeCluster` (endpoint, CA, cloud status) | `5m` |
+| `cluster.core.oam.dev/ca-retention` | How long an old CA stays trusted after a new one appears; `0` drops it at once | `168h` |
+
+```yaml
+metadata:
+  annotations:
+    cluster.core.oam.dev/token-refresh-interval: 5m
+    cluster.core.oam.dev/describe-interval: 10m
+    cluster.core.oam.dev/ca-retention: 72h
+```
+
+They are annotations, not spec fields, so a change makes no new generation. vela-cluster-core still reacts to the change and copies them to the same annotations on the gateway Secret (never as data keys); removing one from the SpokeCluster removes it from the Secret. The webhook refuses a value that is not a Go duration, a token refresh interval or describe interval below `1m`, and a negative CA retention. A kubeconfig spoke ignores them.
+
+cluster-gateway shows the last `DescribeCluster` answer on the `ClusterGateway` object, and vela-cluster-core copies it to `status.cloud` in each inventory pass, and once per inventory interval while the probe fails. It does not call the cloud itself. A kubeconfig spoke has no `status.cloud`.
+
+```yaml
+status:
+  cloud:
+    phase: Ready          # Ready, Updating, Degraded, Unavailable, Unknown
+    version: "1.36"
+    issues: []            # code, message, severity
+    observedAt: "2026-12-08T06:45:01Z"
+```
+
+`status.cloud` is the control plane as the cloud sees it; `status.clusterInfo` is what the spoke itself reports. `kubectl get spc -o wide` and `vela cluster spokes list -o wide` show the phase in the CLOUD column, and `vela cluster spokes show` prints a Cloud block.
+
 ## What the kubeconfig must look like
 
 vela-cluster-core is stricter than `kubectl`. The admission webhook and the controller apply the same checks. From `pkg/spokecluster/credential/kubeconfig.go`:

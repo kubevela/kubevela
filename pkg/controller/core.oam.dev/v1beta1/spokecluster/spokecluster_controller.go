@@ -204,6 +204,9 @@ func (r *Reconciler) reconcileConnect(ctx context.Context, sc *v1beta1.SpokeClus
 		return r.reconcileProviderConnect(ctx, sc, status, ref)
 	}
 
+	// Only a provider spoke has a cloud status; a spoke switched to a kubeconfig drops it.
+	status.Cloud = nil
+
 	registryKey := sc.Spec.Credential.Type
 	provider, err := r.Providers.For(registryKey)
 	if err != nil {
@@ -392,6 +395,7 @@ func (r *Reconciler) reconcileProviderConnect(ctx context.Context, sc *v1beta1.S
 			klog.InfoS("Spoke probe failed", "spokecluster", klog.KObj(sc), "provider", ref.Name,
 				"timeout", probeTimeout(sc), "err", probeErr)
 		}
+		r.syncCloud(ctx, sc, status, false)
 		// No error, for the reason given on the kubeconfig path: an unreachable spoke, or
 		// a provider that refuses, is state to report and not a controller fault.
 		return r.finish(ctx, sc, status, probeInterval(sc), nil)
@@ -404,8 +408,11 @@ func (r *Reconciler) reconcileProviderConnect(ctx context.Context, sc *v1beta1.S
 	observeProbeLatency(sc, latency)
 
 	// nil Materialized: the endpoint is not known in this process. discover takes it from
-	// the ClusterGateway object instead.
+	// the ClusterGateway object instead. The cloud status is copied in the same pass as
+	// the inventory (Requirement 15.15), so inventoryDue is asked before the pass runs.
+	inventoryPass := r.inventoryDue(sc, status)
 	r.syncInventory(ctx, sc, status, nil, latency)
+	r.syncCloud(ctx, sc, status, inventoryPass)
 
 	return r.finish(ctx, sc, status, probeInterval(sc), nil)
 }
@@ -640,7 +647,9 @@ func nextRequeue(sc *v1beta1.SpokeCluster, m *credential.Materialized) time.Dura
 // The filter is written out rather than using predicate.GenerationChangedPredicate because
 // generation does not move when a finalizer is added or when a deletion timestamp is set,
 // and dropping the deletion event would leave teardown waiting on the next requeue instead
-// of starting immediately. Cadence stays with RequeueAfter, which is where this controller
+// of starting immediately. A change to the provider spoke setting annotations
+// (credential.SettingAnnotations) also passes: it moves no generation, and the controller
+// copies those annotations to the gateway Secret. Cadence stays with RequeueAfter, which is where this controller
 // wants it: status tracks live state on the probe interval, not on how often status changes.
 var ignoreOwnStatusWrites = predicate.Funcs{
 	UpdateFunc: func(e event.UpdateEvent) bool {
@@ -648,6 +657,11 @@ var ignoreOwnStatusWrites = predicate.Funcs{
 			return true
 		}
 		if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
+			return true
+		}
+		// The provider spoke settings are annotations, so a change to them moves no
+		// generation. They are copied to the gateway Secret, which needs a pass.
+		if credential.SettingAnnotationsChanged(e.ObjectOld.GetAnnotations(), e.ObjectNew.GetAnnotations()) {
 			return true
 		}
 		// Compare whether the object is deleting, not the timestamp pointers: old and new

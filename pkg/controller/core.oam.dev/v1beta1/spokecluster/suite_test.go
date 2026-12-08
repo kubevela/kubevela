@@ -21,11 +21,25 @@ import (
 	"net"
 	"testing"
 
+	"k8s.io/client-go/rest"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/spokecluster/credential"
 )
+
+// No spec reaches a real cluster-gateway for the cloud status unless it says so: a provider
+// pass reads it on every reconcile, and most fixtures have no hub config at all. A spec
+// that tests the copy sets its own stub.
+var _ = BeforeEach(func() {
+	old := getGatewayCloud
+	getGatewayCloud = func(context.Context, string, *rest.Config) (*v1beta1.SpokeClusterCloudStatus, error) {
+		return nil, nil
+	}
+	DeferCleanup(func() { getGatewayCloud = old })
+})
 
 func TestSpokeClusterController(t *testing.T) {
 	// Controller fixtures use hostnames like spoke.example.com that are not real DNS.

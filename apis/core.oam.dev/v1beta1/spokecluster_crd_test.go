@@ -96,7 +96,7 @@ var _ = It("SpokeClusterCRD PrinterColumns", func() {
 
 	// NAME is implicit; AGE is an explicit column here.
 	r.Equal([]string{"MODE", "VERSION", "READY", "NODES", "CPU%", "MEM%", "PLATFORM", "STATUS", "AGE"}, defaultCols)
-	for _, name := range []string{"REGION", "ENDPOINT", "CPU USED", "CPU", "MEM USED", "MEMORY", "LATENCY", "AUTH", "LAST PROBE"} {
+	for _, name := range []string{"REGION", "ENDPOINT", "CPU USED", "CPU", "MEM USED", "MEMORY", "LATENCY", "SYNCED", "AUTH", "CLOUD", "LAST PROBE"} {
 		r.Truef(wideCols[name], "expected wide (priority>0) column %q", name)
 	}
 	r.Equal(".status.clusterInfo.nodes.ready", paths["READY"])
@@ -107,6 +107,25 @@ var _ = It("SpokeClusterCRD PrinterColumns", func() {
 	r.Equal(".status.clusterInfo.memory.allocatable", paths["MEMORY"])
 	r.Equal(".status.clusterInfo.cpu.usage", paths["CPU USED"])
 	r.Equal(".status.clusterInfo.memory.usage", paths["MEM USED"])
+	r.Equal(".status.cloud.phase", paths["CLOUD"])
+})
+
+// status.cloud is the cloud's view of the control plane, copied from the ClusterGateway
+// object (Requirement 15.15).
+var _ = It("SpokeClusterCRD Cloud", func() {
+	t := GinkgoT()
+	r := require.New(t)
+	cloud := v1beta1Schema(t, loadSpokeClusterCRD(t)).Properties["status"].Properties["cloud"]
+	for _, field := range []string{"phase", "version", "issues", "observedAt"} {
+		r.Containsf(cloud.Properties, field, "cloud.%s", field)
+	}
+	r.Equal("date-time", cloud.Properties["observedAt"].Format)
+	issues := cloud.Properties["issues"]
+	r.NotNil(issues.MaxItems)
+	r.EqualValues(20, *issues.MaxItems)
+	for _, field := range []string{"code", "message", "severity"} {
+		r.Containsf(issues.Items.Schema.Properties, field, "cloud.issues[].%s", field)
+	}
 })
 
 // The inventory is read from the spoke: cluster ID, nodes, CPU, memory and pods.

@@ -82,6 +82,10 @@ spec:
       name: AUTH
       priority: 1
       type: string
+    - jsonPath: .status.cloud.phase
+      name: CLOUD
+      priority: 1
+      type: string
     - jsonPath: .status.lastProbeTime
       name: LAST PROBE
       priority: 1
@@ -341,6 +345,45 @@ spec:
           status:
             description: SpokeClusterStatus is the observed state of a managed cluster.
             properties:
+              cloud:
+                description: |-
+                  Cloud is the spoke's control plane as the cloud sees it, for a provider
+                  spoke. cluster-gateway shows the last DescribeCluster answer on the
+                  ClusterGateway object, and the controller copies it here at each
+                  inventory pass; it never calls the cloud itself. It is unset for a
+                  kubeconfig spoke and until cluster-gateway has an answer to show.
+                properties:
+                  issues:
+                    description: Issues the cloud reports for the control plane.
+                    items:
+                      description: SpokeClusterCloudIssue is one issue the cloud reports
+                        for a spoke's control plane.
+                      properties:
+                        code:
+                          description: Code is the cloud's issue code.
+                          type: string
+                        message:
+                          description: Message describes the issue.
+                          type: string
+                        severity:
+                          description: Severity is Error or Warning.
+                          type: string
+                      type: object
+                    maxItems: 20
+                    type: array
+                  observedAt:
+                    description: ObservedAt is when the cloud observed this status.
+                    format: date-time
+                    type: string
+                  phase:
+                    description: Phase is one of Ready, Updating, Degraded, Unavailable
+                      or Unknown.
+                    type: string
+                  version:
+                    description: Version is the control plane version as the cloud
+                      reports it.
+                    type: string
+                type: object
               clusterInfo:
                 description: ClusterInfo is the discovered inventory of the spoke.
                 properties:

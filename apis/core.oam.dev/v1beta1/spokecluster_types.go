@@ -309,6 +309,14 @@ type SpokeClusterStatus struct {
 	// +optional
 	LastProbeTime *metav1.Time `json:"lastProbeTime,omitempty"`
 
+	// Cloud is the spoke's control plane as the cloud sees it, for a provider
+	// spoke. cluster-gateway shows the last DescribeCluster answer on the
+	// ClusterGateway object, and the controller copies it here at each
+	// inventory pass; it never calls the cloud itself. It is unset for a
+	// kubeconfig spoke and until cluster-gateway has an answer to show.
+	// +optional
+	Cloud *SpokeClusterCloudStatus `json:"cloud,omitempty"`
+
 	// DispatchedRevision is the blueprint revision the hub last dispatched to the
 	// spoke. The dispatch controller advances a spoke when this differs from
 	// spec.blueprintRef.revision.
@@ -325,6 +333,60 @@ type SpokeClusterStatus struct {
 	// aggregation exist; nil in connect-only Phase 1.
 	// +optional
 	Health *SpokeClusterHealth `json:"health,omitempty"`
+}
+
+// SpokeCloudPhase is the state of a spoke's control plane as the cloud reports it.
+type SpokeCloudPhase string
+
+const (
+	// SpokeCloudPhaseReady means the control plane is active.
+	SpokeCloudPhaseReady SpokeCloudPhase = "Ready"
+	// SpokeCloudPhaseUpdating means the cloud is changing the control plane, for
+	// example during a version upgrade.
+	SpokeCloudPhaseUpdating SpokeCloudPhase = "Updating"
+	// SpokeCloudPhaseDegraded means the control plane failed or has a health issue
+	// of severity Error.
+	SpokeCloudPhaseDegraded SpokeCloudPhase = "Degraded"
+	// SpokeCloudPhaseUnavailable means the control plane is being created or deleted.
+	SpokeCloudPhaseUnavailable SpokeCloudPhase = "Unavailable"
+	// SpokeCloudPhaseUnknown means the provider could not map the cloud's status.
+	SpokeCloudPhaseUnknown SpokeCloudPhase = "Unknown"
+)
+
+// SpokeClusterCloudStatus is the cloud's view of a spoke's control plane, as
+// cluster-gateway last received it from the credential provider.
+type SpokeClusterCloudStatus struct {
+	// Phase is one of Ready, Updating, Degraded, Unavailable or Unknown.
+	// +optional
+	Phase SpokeCloudPhase `json:"phase,omitempty"`
+
+	// Version is the control plane version as the cloud reports it.
+	// +optional
+	Version string `json:"version,omitempty"`
+
+	// Issues the cloud reports for the control plane.
+	// +optional
+	// +kubebuilder:validation:MaxItems=20
+	Issues []SpokeClusterCloudIssue `json:"issues,omitempty"`
+
+	// ObservedAt is when the cloud observed this status.
+	// +optional
+	ObservedAt *metav1.Time `json:"observedAt,omitempty"`
+}
+
+// SpokeClusterCloudIssue is one issue the cloud reports for a spoke's control plane.
+type SpokeClusterCloudIssue struct {
+	// Code is the cloud's issue code.
+	// +optional
+	Code string `json:"code,omitempty"`
+
+	// Message describes the issue.
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// Severity is Error or Warning.
+	// +optional
+	Severity string `json:"severity,omitempty"`
 }
 
 // SpokeClusterHealth is the blueprint health the hub pulls from the spoke
@@ -483,6 +545,7 @@ type SpokePodsInfo struct {
 // +kubebuilder:printcolumn:name="LATENCY",type=integer,JSONPath=`.status.clusterInfo.latencyMillis`,priority=1
 // +kubebuilder:printcolumn:name="SYNCED",type=date,JSONPath=`.status.clusterInfo.lastSyncedTime`,priority=1
 // +kubebuilder:printcolumn:name="AUTH",type=string,JSONPath=`.spec.credential.type`,priority=1
+// +kubebuilder:printcolumn:name="CLOUD",type=string,JSONPath=`.status.cloud.phase`,priority=1
 // +kubebuilder:printcolumn:name="LAST PROBE",type=date,JSONPath=`.status.lastProbeTime`,priority=1
 // +kubebuilder:validation:XValidation:rule="self.metadata.name != 'local'",message="name must not be the reserved local cluster name"
 // +kubebuilder:validation:XValidation:rule="!self.metadata.name.startsWith('cluster-credential-provider-')",message="name must not start with cluster-credential-provider-, which is reserved for credential provider registrations"

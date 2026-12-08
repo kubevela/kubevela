@@ -643,8 +643,19 @@ var _ = It("IgnoreOwnStatusWrites", func() {
 		return out
 	}
 
+	annotate := func(sc *v1beta1.SpokeCluster, key, value string) *v1beta1.SpokeCluster {
+		out := sc.DeepCopy()
+		if out.Annotations == nil {
+			out.Annotations = map[string]string{}
+		}
+		out.Annotations[key] = value
+		return out
+	}
+
 	base := connectableSpoke("spoke-predicate")
+	tuned := annotate(base, credential.AnnotationDescribeInterval, "10m")
 	cases := map[string]struct {
+		oldObj *v1beta1.SpokeCluster
 		newObj *v1beta1.SpokeCluster
 		want   bool
 	}{
@@ -652,11 +663,25 @@ var _ = It("IgnoreOwnStatusWrites", func() {
 		"finalizer-only write is filtered": {newObj: addFinalizer(base), want: false},
 		"spec change gets through":         {newObj: bumpGeneration(base), want: true},
 		"deletion gets through":            {newObj: deleting(base), want: true},
+		"setting annotation added gets through": {
+			newObj: tuned, want: true},
+		"setting annotation changed gets through": {
+			oldObj: tuned, newObj: annotate(tuned, credential.AnnotationDescribeInterval, "15m"), want: true},
+		"setting annotation removed gets through": {
+			oldObj: annotate(base, credential.AnnotationCARetention, "0s"), newObj: base, want: true},
+		"other annotation change is filtered": {
+			newObj: annotate(base, "example.com/note", "x"), want: false},
+		"status-only write with settings set is filtered": {
+			oldObj: tuned, newObj: withStatus(tuned), want: false},
 	}
 
 	for name, tc := range cases {
 		By(name, func() {
-			got := ignoreOwnStatusWrites.Update(event.UpdateEvent{ObjectOld: base, ObjectNew: tc.newObj})
+			oldObj := tc.oldObj
+			if oldObj == nil {
+				oldObj = base
+			}
+			got := ignoreOwnStatusWrites.Update(event.UpdateEvent{ObjectOld: oldObj, ObjectNew: tc.newObj})
 			if got != tc.want {
 				t.Errorf("predicate returned %v, want %v", got, tc.want)
 			}
