@@ -38,6 +38,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/utils"
 )
@@ -392,6 +393,24 @@ type placement struct {
 	unknown []string
 }
 
+// withObjectClusters adds every rendered object that names its own cluster.
+// The controller dispatches each object to the cluster in its
+// app.oam.dev/cluster label (ResourcesWithClusterName fills the label only
+// when it is empty), so a component or trait can send one object to a
+// managed cluster with no topology at all.
+func (p placement) withObjectClusters(r *rendered) placement {
+	for _, rr := range append(append([]RenderedResource{}, r.resources...), r.policyResources...) {
+		obj := r.objects[resourceKey(rr.APIVersion, rr.Kind, rr.Namespace, rr.Name)]
+		if obj == nil {
+			continue
+		}
+		if c := oam.GetCluster(obj); c != "" && c != multicluster.ClusterLocalName {
+			p.clusters = append(p.clusters, fmt.Sprintf("%s %s is labelled %s=%s", rr.Kind, objectName(rr.Namespace, rr.Name), oam.LabelAppCluster, ident(c)))
+		}
+	}
+	return p
+}
+
 // placementOf reads the placement an Application declares: topology
 // policies, and the cluster and namespace of apply-component steps. A
 // topology policy or step whose properties do not parse, a policy of the
@@ -643,7 +662,7 @@ func (d *deps) issueToken(app *v1beta1.Application, document, base string, live 
 		targetNamespaces: renderedNamespaces(target),
 		clusterScoped:    clusterScopedObjects(target),
 		unresolvedScope:  slices.Sorted(slices.Values(target.unresolvedScope)),
-		placement:        placementOf(app),
+		placement:        placementOf(app).withObjectClusters(target),
 		opaqueSteps:      opaqueSteps(app),
 
 		unmodelledPolicies: unmodelledPolicies(app),

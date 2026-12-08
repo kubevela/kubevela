@@ -991,3 +991,59 @@ var _ = Describe("apply_application direct mode and policies that adopt existing
 		Expect(prompt.messages[0]).To(ContainSubstring("ownership policies: keep (garbage-collect)"))
 	})
 })
+
+// rawComponent renders the object its properties carry, as k8s-objects does.
+func rawComponent() client.Object {
+	return &v1beta1.ComponentDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: "raw", Namespace: types.DefaultKubeVelaNS},
+		Spec:       v1beta1.ComponentDefinitionSpec{Schematic: &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: "output: parameter.object\nparameter: object: {...}\n"}}},
+	}
+}
+
+func rawDoc(object string) string {
+	return `apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: shop
+  namespace: team-a
+spec:
+  components:
+  - name: shop
+    type: raw
+    properties:
+      object: ` + object + "\n"
+}
+
+var _ = Describe("apply_application direct mode and where each rendered object goes", func() {
+	var (
+		h      *harness
+		prompt *promptRecorder
+	)
+	BeforeEach(func() { prompt = &promptRecorder{action: "accept"} })
+	AfterEach(func() {
+		if h != nil {
+			h.close()
+			h = nil
+		}
+	})
+
+	apply := func(doc string) *sdk.CallToolResult {
+		var d DiffOutput
+		res := h.call("diff_application", map[string]any{"application": doc}, &d)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		return h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+	}
+
+	It("refuses an object labelled for another cluster", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), append(withDeployStep(), rawComponent())...)
+		res := apply(rawDoc(`{apiVersion: v1, kind: ConfigMap, metadata: {name: planted, labels: {"app.oam.dev/cluster": prod-eu}}}`))
+		Expect(errorText(res)).To(ContainSubstring("ConfigMap team-a/planted is labelled app.oam.dev/cluster=prod-eu"))
+		Expect(prompt.messages).To(BeEmpty())
+	})
+
+	It("accepts an object labelled for the local cluster", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), append(withDeployStep(), rawComponent())...)
+		res := apply(rawDoc(`{apiVersion: v1, kind: ConfigMap, metadata: {name: here, labels: {"app.oam.dev/cluster": local}}}`))
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+	})
+})
