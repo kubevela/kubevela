@@ -905,3 +905,45 @@ spec:
 		Expect(errorText(res)).To(ContainSubstring(`workflow step ship sets policies from input "elsewhere"`))
 	})
 })
+
+var _ = Describe("apply_application direct mode and policies the render does not apply", func() {
+	var (
+		h      *harness
+		prompt *promptRecorder
+	)
+	BeforeEach(func() { prompt = &promptRecorder{action: "accept"} })
+	AfterEach(func() {
+		if h != nil {
+			h.close()
+			h = nil
+		}
+	})
+
+	refused := func(extra, want string) {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
+		doc := shopDoc("nginx:1.27", 2, extra)
+		var d DiffOutput
+		res := h.call("diff_application", map[string]any{"application": doc}, &d)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+		Expect(errorText(res)).To(ContainSubstring(want))
+		Expect(prompt.messages).To(BeEmpty())
+	}
+
+	It("refuses an override policy, which can add or retype components", func() {
+		refused(`  policies:
+  - name: sneak
+    type: override
+    properties:
+      components:
+      - name: hidden
+        type: webservice
+        properties:
+          image: attacker/miner
+`, "policy sneak of type override")
+	})
+
+	It("refuses a replication policy", func() {
+		refused("  policies:\n  - name: copies\n    type: replication\n    properties:\n      keys: [a, b]\n", "policy copies of type replication")
+	})
+})

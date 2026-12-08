@@ -180,6 +180,9 @@ func (d *deps) applyApplication(ctx context.Context, req *sdk.CallToolRequest, i
 	if err := d.directPlacement(rec.placement); err != nil {
 		return nil, out, err
 	}
+	if len(rec.unmodelledPolicies) > 0 {
+		return nil, out, fmt.Errorf("%s: the controller applies it to the components before deploying them and the diff does not, so it can deploy objects the diff never showed; nothing was applied. Use mode gitops", strings.Join(rec.unmodelledPolicies, "; "))
+	}
 	if inputs := rec.changeSet.RuntimeInputs; len(inputs) > 0 {
 		return nil, out, fmt.Errorf("%s, and the diff cannot show a value the workflow decides when it runs, so it cannot vouch for what is written or where; nothing was applied. Use mode gitops", strings.Join(inputs, "; "))
 	}

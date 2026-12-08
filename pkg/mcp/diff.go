@@ -118,6 +118,9 @@ type diffRecord struct {
 	// opaqueSteps are workflow step types whose writes the render does not
 	// show, such as apply-object or webhook steps.
 	opaqueSteps []string
+	// unmodelledPolicies are policies the controller applies to the
+	// components before deploying them and the render does not.
+	unmodelledPolicies []string
 	// promptNonce is set when apply_application asks the user to confirm.
 	// The answering call must echo it, so a confirmation is only accepted
 	// for a prompt this server issued.
@@ -310,6 +313,25 @@ func opaqueSteps(app *v1beta1.Application) []string {
 		}
 	}
 	sort.Strings(out)
+	return out
+}
+
+// componentPolicies are the policy types the deploy step applies to the
+// component set before it deploys it: override patches, adds or retypes
+// components, replication copies them. The dry-run render applies neither.
+var componentPolicies = map[string]bool{"override": true, "replication": true}
+
+// unmodelledPolicies names the declared policies whose effect on what is
+// deployed the render does not show. A deploy step cannot carry inline
+// policies here: the controller's strict decode of its properties, which
+// the render shares, refuses them.
+func unmodelledPolicies(app *v1beta1.Application) []string {
+	var out []string
+	for _, p := range app.Spec.Policies {
+		if componentPolicies[p.Type] {
+			out = append(out, fmt.Sprintf("policy %s of type %s", ident(p.Name), ident(p.Type)))
+		}
+	}
 	return out
 }
 
@@ -607,6 +629,8 @@ func (d *deps) issueToken(app *v1beta1.Application, document, base string, live 
 		unresolvedScope:  slices.Sorted(slices.Values(target.unresolvedScope)),
 		placement:        placementOf(app),
 		opaqueSteps:      opaqueSteps(app),
+
+		unmodelledPolicies: unmodelledPolicies(app),
 	}
 	if live != nil {
 		rec.liveGeneration, rec.liveMeta = live.Generation, intentMeta(live)
