@@ -152,6 +152,8 @@ func (h *ValidatingHandler) ValidateComponents(ctx context.Context, app *v1beta1
 	var componentErrs field.ErrorList
 	// The render runs the Application's definitions, so what they read keeps to its namespace.
 	ctx = velaconfig.WithConsumerNamespace(ctx, app.Namespace)
+	// The Application the render is for, which a template may not substitute (vela/helm).
+	ctx = auth.WithApplicationIdentity(ctx, app)
 	// Under authentication the user it runs as, which a cross-namespace config read is reviewed for.
 	if utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
 		ctx = velaconfig.WithConsumerUser(ctx, auth.GetUserInfoInAnnotation(&app.ObjectMeta))
