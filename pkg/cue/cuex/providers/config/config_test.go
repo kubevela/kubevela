@@ -18,9 +18,12 @@ package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -120,5 +123,64 @@ func TestHelmRepository(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, testCase.expectResult, _v.Returns.Result)
 		})
+	}
+}
+
+// A repository URL's password stays out of the validation log line.
+func TestRedactedURL(t *testing.T) {
+	got := redactedURL("https://ci:hunter2@charts.example.com/stable")
+	if strings.Contains(got, "hunter2") || !strings.Contains(got, "charts.example.com/stable") {
+		t.Fatalf("redactedURL kept the password or lost the location: %q", got)
+	}
+	got = redactedURL("https://ci:hunter2@charts.example.com/stable?token=s3cret#frag")
+	if strings.Contains(got, "ci") && strings.Contains(got, "@") || strings.Contains(got, "s3cret") || strings.Contains(got, "frag") {
+		t.Fatalf("redactedURL kept userinfo, query or fragment: %q", got)
+	}
+	if got := redactedURL("https:/ci%3Ahunter2%40charts.example.com/stable"); strings.Contains(got, "hunter2") {
+		t.Fatalf("redactedURL kept percent-encoded userinfo in a host-less URL: %q", got)
+	}
+	if got := redactedURL("https:/ci:hunter2@charts.example.com/stable"); strings.Contains(got, "hunter2") {
+		t.Fatalf("redactedURL kept userinfo parsed into the path: %q", got)
+	}
+	if got := redactedURL("https:ci:hunter2@charts.example.com/stable"); strings.Contains(got, "hunter2") {
+		t.Fatalf("redactedURL kept an opaque URL's userinfo: %q", got)
+	}
+	if got := redactedURL("://bad"); got != "<unparsable URL>" {
+		t.Fatalf("redactedURL(%q) = %q", "://bad", got)
+	}
+}
+
+// A failed request's error names the URL it asked for; the log gets it without credentials.
+func TestRedactedErr(t *testing.T) {
+	err := &url.Error{Op: "Get", URL: "https://ci:hunter2@charts.example.com/index.yaml?token=s3cret", Err: errors.New("connection refused")}
+	got := redactedErr(fmt.Errorf("validating: %w", err))
+	if strings.Contains(got, "hunter2") || strings.Contains(got, "s3cret") || !strings.Contains(got, "connection refused") {
+		t.Fatalf("redactedErr = %q", got)
+	}
+	got = redactedErr(fmt.Errorf("helm repository URL %q has no host", "https://x/?apikey=s3cret&q=1#frag"))
+	if strings.Contains(got, "s3cret") || strings.Contains(got, "frag") || !strings.Contains(got, "has no host") {
+		t.Fatalf("redactedErr kept a URL's query in a plain error: %q", got)
+	}
+	got = redactedErr(errors.New("dial https://ci:hunter2@charts.example.com/x failed"))
+	if strings.Contains(got, "hunter2") || !strings.Contains(got, "charts.example.com/x") {
+		t.Fatalf("redactedErr kept userinfo in a plain error: %q", got)
+	}
+	if got := redactedErr(errors.New("plain")); got != "plain" {
+		t.Fatalf("redactedErr(plain) = %q", got)
+	}
+}
+
+// A registry given with userinfo and no scheme is still logged without it.
+func TestRegistryForLog(t *testing.T) {
+	for in, want := range map[string]string{
+		"registry.example.com":                    "registry.example.com",
+		"ci:hunter2@registry.example.com":         "registry.example.com",
+		"https://ci:hunter2@registry.example.com": "registry.example.com",
+		"registry.example.com/team":               "registry.example.com/team",
+		"registry.example.com?token=s3cret#frag":  "registry.example.com",
+	} {
+		if got := registryForLog(in); got != want {
+			t.Errorf("registryForLog(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

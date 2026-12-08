@@ -37,8 +37,20 @@ var (
 
 // AdmissionCheck check whether resources dispatch/deletion is admitted
 func (h *resourceKeeper) AdmissionCheck(ctx context.Context, manifests []*unstructured.Unstructured) error {
+	return CheckAdmission(ctx, h.owner.Namespace(), manifests)
+}
+
+// AdmissionRestricted reports whether either admission flag confines what an Application may own.
+func AdmissionRestricted() bool {
+	return !AllowCrossNamespaceResource || AllowResourceTypes != ""
+}
+
+// CheckAdmission applies the admission flags to manifests owned by an Application in
+// ownerNamespace: what AdmissionCheck applies at dispatch, for callers that create objects by
+// other means (the Helm provider). A cluster-scoped manifest has an empty namespace.
+func CheckAdmission(ctx context.Context, ownerNamespace string, manifests []*unstructured.Unstructured) error {
 	for _, handler := range []ResourceAdmissionHandler{
-		&NamespaceAdmissionHandler{namespace: h.owner.Namespace()},
+		&NamespaceAdmissionHandler{namespace: ownerNamespace},
 		&ResourceTypeAdmissionHandler{},
 	} {
 		if err := handler.Validate(ctx, manifests); err != nil {
