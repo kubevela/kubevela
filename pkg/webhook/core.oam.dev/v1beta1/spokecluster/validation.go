@@ -21,6 +21,7 @@ package spokecluster
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	utilvalidation "k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -61,6 +62,7 @@ func Validate(sc *v1beta1.SpokeCluster) field.ErrorList {
 	}
 
 	errs = append(errs, validateCredential(sc.Namespace, sc.Spec.Credential)...)
+	errs = append(errs, ValidateSettingAnnotations(sc.Annotations)...)
 
 	// infraProvisioning belongs to mode: provision. blueprintRef and
 	// rolloutStrategyRef stay accepted and ignored so GitOps can land the
@@ -73,6 +75,39 @@ func Validate(sc *v1beta1.SpokeCluster) field.ErrorList {
 			"infraProvisioning is not supported in connect mode (Phase 2)"))
 	}
 
+	return errs
+}
+
+// minSettingInterval is the shortest token refresh interval and describe
+// interval a SpokeCluster may ask for.
+const minSettingInterval = time.Minute
+
+// ValidateSettingAnnotations checks the provider spoke settings a SpokeCluster
+// carries as annotations. Each must be a Go duration. The token refresh
+// interval and the describe interval must be at least one minute, and the CA
+// retention must not be negative (0 drops old CAs at once). An absent
+// annotation is fine: the hub default applies.
+func ValidateSettingAnnotations(annotations map[string]string) field.ErrorList {
+	var errs field.ErrorList
+	for _, key := range credential.SettingAnnotations {
+		value, ok := annotations[key]
+		if !ok {
+			continue
+		}
+		path := field.NewPath("metadata", "annotations").Key(key)
+		d, err := time.ParseDuration(value)
+		switch {
+		case err != nil:
+			errs = append(errs, field.Invalid(path, value,
+				fmt.Sprintf("annotation %s must be a Go duration such as 10m or 1h30m", key)))
+		case key == credential.AnnotationCARetention && d < 0:
+			errs = append(errs, field.Invalid(path, value,
+				fmt.Sprintf("annotation %s must be 0 or more", key)))
+		case key != credential.AnnotationCARetention && d < minSettingInterval:
+			errs = append(errs, field.Invalid(path, value,
+				fmt.Sprintf("annotation %s must be at least %s", key, minSettingInterval)))
+		}
+	}
 	return errs
 }
 

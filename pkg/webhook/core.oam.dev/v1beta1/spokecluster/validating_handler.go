@@ -68,13 +68,22 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 		if err := h.Decoder.Decode(req, sc); err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
 		}
-		// An update that leaves spec alone, such as the controller releasing its
-		// finalizer or writing status, cannot make the object any worse. It is
-		// admitted before Validate, so a stored object that no longer validates
-		// (one written with the removed aws arm, say) can still be deleted.
+		// An update that leaves spec and the setting annotations alone, such as
+		// the controller releasing its finalizer or writing status, cannot make
+		// the object any worse. It is admitted before Validate, so a stored
+		// object that no longer validates (one written with the removed aws arm,
+		// say) can still be deleted.
 		old := &v1beta1.SpokeCluster{}
 		isUpdate := req.Operation == admissionv1.Update && h.Decoder.DecodeRaw(req.OldObject, old) == nil
 		if isUpdate && apiequality.Semantic.DeepEqual(old.Spec, sc.Spec) {
+			if !credential.SettingAnnotationsChanged(old.Annotations, sc.Annotations) {
+				return admission.ValidationResponse(true, "")
+			}
+			// Only the settings changed: check them alone, so a stored object
+			// that no longer validates for another reason can still be tuned.
+			if errs := ValidateSettingAnnotations(sc.Annotations); len(errs) > 0 {
+				return admission.Denied(errs.ToAggregate().Error())
+			}
 			return admission.ValidationResponse(true, "")
 		}
 		if errs := Validate(sc); len(errs) > 0 {
