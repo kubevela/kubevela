@@ -47,9 +47,7 @@ func (v *ApplicationView) Init() {
 
 // Start the application view
 func (v *ApplicationView) Start() {
-	v.Clear()
-	v.Update(func() {})
-	v.CommonResourceView.AutoRefresh(v.Update)
+	v.StartTable(v.ctx, v)
 }
 
 // Stop the application view
@@ -72,12 +70,13 @@ func (v *ApplicationView) InitView(ctx context.Context, app *App) {
 
 // Refresh the view content
 func (v *ApplicationView) Refresh(_ *tcell.EventKey) *tcell.EventKey {
-	v.CommonResourceView.Refresh(true, v.Update)
+	v.Reload(v.ctx, v)
 	return nil
 }
 
 // Update refresh the content of body of view
 func (v *ApplicationView) Update(timeoutCancel func()) {
+	v.Clear()
 	v.BuildHeader()
 	v.BuildBody()
 	timeoutCancel()
@@ -91,13 +90,20 @@ func (v *ApplicationView) BuildHeader() {
 
 // BuildBody render the body of table
 func (v *ApplicationView) BuildBody() {
-	apps, err := model.ListApplications(v.ctx, v.app.client)
+	v.LoadNow(v.ctx, v)
+}
+
+// rows fetches the table body. It runs off the UI goroutine.
+func (v *ApplicationView) rows(ctx context.Context) ([][]string, error) {
+	apps, err := model.ListApplications(ctx, v.app.client)
 	if err != nil {
-		return
+		return nil, err
 	}
-	appInfos := apps.ToTableBody()
-	v.CommonResourceView.BuildBody(appInfos)
-	rowNum := len(appInfos)
+	return apps.ToTableBody(), nil
+}
+
+// colorize highlights the status column of the first rowNum rows
+func (v *ApplicationView) colorize(rowNum int) {
 	v.ColorizeStatusText(rowNum)
 }
 

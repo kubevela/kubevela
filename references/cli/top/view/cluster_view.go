@@ -46,9 +46,7 @@ func (v *ClusterView) Name() string {
 
 // Start the cluster view
 func (v *ClusterView) Start() {
-	v.Clear()
-	v.Update(func() {})
-	v.CommonResourceView.AutoRefresh(v.Update)
+	v.StartTable(v.ctx, v)
 }
 
 // Stop the cluster view
@@ -71,12 +69,13 @@ func (v *ClusterView) InitView(ctx context.Context, app *App) {
 
 // Refresh the view content
 func (v *ClusterView) Refresh(_ *tcell.EventKey) *tcell.EventKey {
-	v.CommonResourceView.Refresh(true, v.Update)
+	v.Reload(v.ctx, v)
 	return nil
 }
 
 // Update refresh the content of body of view
 func (v *ClusterView) Update(timeoutCancel func()) {
+	v.Clear()
 	v.BuildHeader()
 	v.BuildBody()
 	timeoutCancel()
@@ -90,13 +89,20 @@ func (v *ClusterView) BuildHeader() {
 
 // BuildBody render the body of table
 func (v *ClusterView) BuildBody() {
-	clusterList, err := model.ListClusters(v.ctx, v.app.client)
-	if err != nil {
-		return
-	}
-	clusterInfos := clusterList.ToTableBody()
-	v.CommonResourceView.BuildBody(clusterInfos)
+	v.LoadNow(v.ctx, v)
 }
+
+// rows fetches the table body. It runs off the UI goroutine.
+func (v *ClusterView) rows(ctx context.Context) ([][]string, error) {
+	clusterList, err := model.ListClusters(ctx, v.app.client)
+	if err != nil {
+		return nil, err
+	}
+	return clusterList.ToTableBody(), nil
+}
+
+// colorize is a no-op: the view has no status column
+func (v *ClusterView) colorize(int) {}
 
 func (v *ClusterView) bindKeys() {
 	v.Actions().Delete([]tcell.Key{tcell.KeyEnter})
