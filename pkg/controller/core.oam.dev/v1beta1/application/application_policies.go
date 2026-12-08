@@ -88,8 +88,9 @@ func (h *AppHandler) ApplyApplicationScopeTransforms(ctx monitorContext.Context,
 		return ctx, nil
 	}
 
+	globals := applicableGlobalPolicyNames(app)
 	for _, policy := range app.Spec.Policies {
-		if err := validateNotGlobalPolicy(ctx, h.Client, policy.Type); err != nil {
+		if err := validateNotGlobalPolicy(ctx, h.Client, policy.Type, globals); err != nil {
 			return ctx, errors.Wrapf(err, "invalid policy reference: %s", policy.Type)
 		}
 	}
@@ -866,19 +867,48 @@ func asksToSkipGlobalPolicies(app *v1beta1.Application) bool {
 	return appscope.AsksToSkipGlobals(app)
 }
 
-// validateNotGlobalPolicy returns an error if the named PolicyDefinition is marked Global.
+// applicableGlobalPolicyNames returns the names of the global policies that apply to app, or nil
+// when none do.
+func applicableGlobalPolicyNames(app *v1beta1.Application) map[string]bool {
+	if len(app.Spec.Policies) == 0 || shouldSkipGlobalPolicies(app) || !utilfeature.DefaultMutableFeatureGate.Enabled(features.EnableGlobalPolicies) {
+		return nil
+	}
+	names := make(map[string]bool)
+	for _, metadata := range policyScopeIndex.GetGlobalApplicationPoliciesDeduped(app.Namespace) {
+		names[metadata.Name] = true
+	}
+	return names
+}
+
+// validateNotGlobalPolicy returns an error if the named PolicyDefinition is marked Global, or
+// shares its name with one of globals, the global policies that apply to the Application.
 // Global policies are security enforcement controls and cannot be explicitly referenced.
 // NotFound is treated as a pass (the error surfaces later during render).
-func validateNotGlobalPolicy(ctx monitorContext.Context, cli client.Client, policyName string) error {
+func validateNotGlobalPolicy(ctx monitorContext.Context, cli client.Client, policyName string, globals map[string]bool) error {
 	templ, err := appfile.LoadTemplate(ctx.GetContext(), cli, policyName, types.TypePolicy, nil)
 	if err != nil {
 		if kerrors.IsNotFound(err) {
+			if globals[strings.SplitN(policyName, "@", 2)[0]] {
+				return errors.Errorf("policy '%s' has the same name as a global policy that applies to this Application, so it cannot be explicitly referenced in Application spec", policyName)
+			}
 			return nil
 		}
 		return errors.Wrapf(err, "failed to load PolicyDefinition '%s' for global-policy validation", policyName)
 	}
 	if templ.PolicyDefinition != nil && templ.PolicyDefinition.Spec.Global {
 		return errors.Errorf("policy '%s' is marked as Global and cannot be explicitly referenced in Application spec", policyName)
+	}
+	// Policy definitions are tracked by name, so a listed policy of a global's name would replace it.
+	if templ.PolicyDefinition != nil && globals[templ.PolicyDefinition.Name] {
+		return errors.Errorf("policy '%s' has the same name as a global policy that applies to this Application, so it cannot be explicitly referenced in Application spec", policyName)
+	}
+	return nil
+}
+
+// checkNotGlobalName returns an error if defs already holds a global policy named name.
+func checkNotGlobalName(defs map[string]*v1beta1.PolicyDefinition, name string) error {
+	if existing := defs[name]; existing != nil && existing.Spec.Global {
+		return errors.Errorf("explicit policy '%s' has the same name as a global policy and cannot be rendered with it", name)
 	}
 	return nil
 }
@@ -1532,6 +1562,9 @@ func (h *AppHandler) renderPoliciesForNewRevision(ctx monitorContext.Context, ap
 		if h.policyVersions == nil {
 			h.policyVersions = make(map[string]v1beta1.PolicyVersionMetadata)
 		}
+		if err := checkNotGlobalName(h.applicationScopedPolicyDefs, policyDef.Name); err != nil {
+			return nil, err
+		}
 		h.applicationScopedPolicyDefs[policyDef.Name] = policyDef
 		policiesToRender = append(policiesToRender, policyToRender{
 			policyDef: policyDef,
@@ -1618,6 +1651,9 @@ func (h *AppHandler) renderPoliciesFromStoredRevision(ctx monitorContext.Context
 		}
 		if h.policyVersions == nil {
 			h.policyVersions = make(map[string]v1beta1.PolicyVersionMetadata)
+		}
+		if err := checkNotGlobalName(h.applicationScopedPolicyDefs, policyDefCopy.Name); err != nil {
+			return nil, err
 		}
 		h.applicationScopedPolicyDefs[policyDefCopy.Name] = policyDefCopy
 		if currentAppRev.Spec.PolicyVersions != nil {

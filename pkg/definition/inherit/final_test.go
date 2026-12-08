@@ -185,4 +185,57 @@ var _ = Describe("+final", func() {
 				"trait child-trait adds to patch.spec.replicas, which base-trait marks +final")))
 		})
 	})
+
+	Context("a field that appears only once $super is filled", func() {
+		base := Level{Name: "base", Template: finalBase}
+		child := func(tpl string) Level { return Level{Name: "child", Template: silentMiddle + tpl} }
+
+		DescribeTable("is refused with the same message as when written directly",
+			func(tpl, want string) {
+				Expect(finalChain(child(tpl), base)).To(MatchError(ContainSubstring(want)))
+			},
+			Entry("under a condition on $super",
+				"output: {\n\tif $super.output.kind == \"Deployment\" {\n\t\tspec: template: spec: securityContext: runAsUser: 0\n\t}\n}\n",
+				"component child adds to output.spec.template.spec.securityContext, which base marks +final"),
+			Entry("on a final outputs key under a condition on $super",
+				"outputs: {\n\tif $super.output.kind == \"Deployment\" {\n\t\tnetpol: spec: podSelector: matchLabels: x: \"y\"\n\t}\n}\n",
+				"component child adds to outputs.netpol, which base marks +final"),
+			Entry("under a label a `for` over $super generates",
+				"output: spec: template: spec: {for k, v in $super.output.spec.template.spec if k == \"securityContext\" {(k): runAsUser: 0}}\n",
+				"component child adds to output.spec.template.spec.securityContext, which base marks +final"),
+		)
+
+		It("refuses a grandchild that writes it through a silent middle", func() {
+			leaf := Level{Name: "leaf", Template: silentMiddle +
+				"output: {\n\tif $super.output.kind == \"Deployment\" {\n\t\tspec: template: spec: securityContext: runAsUser: 0\n\t}\n}\n"}
+			middle := Level{Name: "middle", Template: silentMiddle}
+			Expect(finalChain(leaf, middle, base)).To(MatchError(ContainSubstring(
+				"component leaf adds to output.spec.template.spec.securityContext, which base marks +final")))
+		})
+
+		DescribeTable("accepts",
+			func(tpl string) {
+				Expect(finalChain(child(tpl), base)).To(Succeed())
+			},
+			Entry("a copy of the parent's output", "output: $super.output\n"),
+			Entry("the parent's output embedded with an addition", "output: {$super.output, metadata: name: \"n\"}\n"),
+			Entry("a label read from $super", "output: metadata: labels: kind: $super.output.kind\n"),
+			Entry("a field next to a final one under a condition on $super",
+				"output: {\n\tif $super.output.kind == \"Deployment\" {\n\t\tmetadata: labels: team: \"a\"\n\t}\n}\n"),
+			Entry("a list built by a comprehension over $super",
+				"output: spec: template: spec: initContainers: [for c in $super.output.spec.template.spec.containers {name: \"init-\" + c.name, image: c.image}]\n"),
+		)
+
+		It("keeps the parent's fields in the rendered value", func() {
+			res, err := renderComponent(child("output: {$super.output, metadata: labels: team: \"a\"}\n"), base)
+			Expect(err).NotTo(HaveOccurred())
+			nonRoot, err := lookup(res.Value, "output.spec.template.spec.securityContext.runAsNonRoot").Bool()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(nonRoot).To(BeTrue())
+			team, err := lookup(res.Value, "output.metadata.labels.team").String()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(team).To(Equal("a"))
+			Expect(lookup(res.Value, "outputs.netpol.spec.podSelector").Exists()).To(BeTrue())
+		})
+	})
 })
