@@ -27,7 +27,9 @@ import (
 	"cuelang.org/go/cue"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -49,6 +51,7 @@ import (
 	legacyconfig "github.com/oam-dev/kubevela/pkg/config"
 	icontext "github.com/oam-dev/kubevela/pkg/config/context"
 	oamctrl "github.com/oam-dev/kubevela/pkg/controller/core.oam.dev"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
 )
 
@@ -333,6 +336,8 @@ func (r *Reconciler) renderSecret(cfg *configv1alpha1.Config, tmpl *legacyconfig
 				return nil, nil, fmt.Errorf("template.output format must be a secret: %w", err)
 			}
 		}
+		// the materialized Secret is the template's output too (checkOutputs)
+		stripIdentityMarks(secret)
 		if secret.Type == "" {
 			// matches the legacy Factory.ParseConfig fallback
 			secret.Type = corev1.SecretType(fmt.Sprintf("%s/%s", "", tmpl.Name))
@@ -341,6 +346,9 @@ func (r *Reconciler) renderSecret(cfg *configv1alpha1.Config, tmpl *legacyconfig
 		var err error
 		outputs, err = renderOutputs(val, cfg.Namespace)
 		if err != nil {
+			return nil, nil, err
+		}
+		if err := checkOutputs(r.RESTMapper(), tmpl, outputs); err != nil {
 			return nil, nil, err
 		}
 
@@ -440,6 +448,73 @@ func renderOutputs(val cue.Value, namespace string) ([]*unstructured.Unstructure
 		result = append(result, u)
 	}
 	return result, nil
+}
+
+// checkOutputs holds a template's outputs to what the controller may write for it. The
+// controller applies them with its own identity, and whoever can write a ConfigTemplate, or a
+// config-template-* ConfigMap, and a Config in a namespace authors them, so:
+//
+//   - every output must be a namespaced kind the cluster serves, from any template. renderOutputs
+//     forces the Config's namespace, but the API server drops a namespace on a cluster-scoped
+//     kind and creates the object anyway (a ClusterRoleBinding, a Namespace, a PersistentVolume,
+//     a webhook configuration), so the scope is looked up here and a cluster-scoped or unknown
+//     kind is refused before anything is written. A config's outputs live in its namespace,
+//     which is also what lets them be collected with it: a namespaced owner cannot own a
+//     cluster-scoped object;
+//   - only a system template, which lives in vela-system and only the platform can write,
+//     may emit kinds that carry privilege: RBAC objects, and KubeVela's own kinds (an
+//     Application the controller runs, a Config the Config webhook trusts on the controller's
+//     writes, definitions, trackers). Anywhere else that would hand the template's author the
+//     controller's rights, since nothing impersonates them here;
+//   - no output keeps the identity an Application runs as (app.oam.dev/username and group,
+//     which the Application webhook leaves alone on the controller's writes) or the
+//     app.oam.dev/namespace label the Config webhook reads on them. Those are the controller's
+//     to set when it writes on behalf of someone, never a template's.
+func checkOutputs(mapper meta.RESTMapper, tmpl *legacyconfig.ResolvedTemplate, outputs []*unstructured.Unstructured) error {
+	system := tmpl.EffectiveScope() == configv1alpha1.ConfigTemplateScopeSystem
+	for _, obj := range outputs {
+		gvk := obj.GroupVersionKind()
+		mapping, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+		if err != nil {
+			return fmt.Errorf("output object %s %s: the kind is not served by the cluster: %w", gvk.Kind, obj.GetName(), err)
+		}
+		if mapping.Scope.Name() != meta.RESTScopeNameNamespace {
+			return fmt.Errorf("output object %s %s is cluster-scoped: a config's outputs live in its namespace", gvk.Kind, obj.GetName())
+		}
+		if !system && privilegedOutputGroup(gvk.Group) {
+			return fmt.Errorf("output object %s %s: only a system template in %s may emit %s objects; template %s/%s is namespace-scoped",
+				gvk.Kind, obj.GetName(), apitypes.DefaultKubeVelaNS, gvk.Group, tmpl.Namespace, tmpl.Name)
+		}
+		stripIdentityMarks(obj)
+	}
+	return nil
+}
+
+// privilegedOutputGroup reports the API groups whose objects grant or exercise rights beyond the
+// object itself: RBAC, and KubeVela's own (core.oam.dev, config.oam.dev and the rest of
+// *.oam.dev), whose controllers act on what the objects say.
+func privilegedOutputGroup(group string) bool {
+	return group == rbacv1.GroupName || group == "oam.dev" || strings.HasSuffix(group, ".oam.dev")
+}
+
+// stripIdentityMarks removes what would let an output speak for someone: the identity an
+// Application runs as, and the namespace a controller write is made for.
+func stripIdentityMarks(obj metav1.Object) {
+	if annotations := obj.GetAnnotations(); annotations != nil {
+		_, user := annotations[oam.AnnotationApplicationUsername]
+		_, group := annotations[oam.AnnotationApplicationGroup]
+		if user || group {
+			delete(annotations, oam.AnnotationApplicationUsername)
+			delete(annotations, oam.AnnotationApplicationGroup)
+			obj.SetAnnotations(annotations)
+		}
+	}
+	if labels := obj.GetLabels(); labels != nil {
+		if _, ok := labels[oam.LabelAppNamespace]; ok {
+			delete(labels, oam.LabelAppNamespace)
+			obj.SetLabels(labels)
+		}
+	}
 }
 
 // applySecret creates or updates the materialized output Secret. It refuses to
