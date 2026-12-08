@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -308,7 +309,11 @@ func readLines(r io.Reader, budget int) ([]string, bool, error) {
 	lines := []string{}
 	if len(data) > 0 {
 		for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
-			lines = append(lines, redactLine(strings.TrimSuffix(line, "\r")))
+			lines = append(lines, strings.TrimSuffix(line, "\r"))
+		}
+		redactKeyBlocks(lines)
+		for i := range lines {
+			lines[i] = redactLine(lines[i])
 		}
 	}
 	if capped {
@@ -451,4 +456,48 @@ func (d *deps) clientset(cfg *rest.Config) (kubernetes.Interface, error) {
 	}
 	d.cs = cs
 	return cs, nil
+}
+
+var (
+	pemKeyBegin = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)
+	pemKeyEnd   = regexp.MustCompile(`-----END [A-Z ]*PRIVATE KEY-----`)
+	// pemBodyLine is a line of a PEM body: base64 only, as a key printed on
+	// its own would be.
+	pemBodyLine = regexp.MustCompile(`^\s*[A-Za-z0-9+/=]{16,}\s*$`)
+	// pemLastBodyLine is the last line of a PEM body, which is as short as
+	// the key's remainder: four base64 characters or more.
+	pemLastBodyLine = regexp.MustCompile(`^\s*[A-Za-z0-9+/=]{4,}\s*$`)
+)
+
+// redactKeyBlocks replaces the lines of PEM private keys in a log tail,
+// which line-by-line redaction cannot see: the PEM pattern needs the BEGIN
+// line, the body and the END line in one string. Every line from a BEGIN
+// line to its END line, or to the end of the tail when the END line was
+// not returned, is replaced; the BEGIN and END lines keep their markers so
+// a reader can tell a key was there. When the tail starts inside a key,
+// the base64 lines just above the first END line are replaced too.
+func redactKeyBlocks(lines []string) {
+	inKey := false
+	for i, line := range lines {
+		switch {
+		case !inKey && pemKeyBegin.MatchString(line):
+			inKey = !pemKeyEnd.MatchString(line)
+		case inKey && pemKeyEnd.MatchString(line):
+			inKey = false
+		case inKey:
+			lines[i] = redactedValue
+		case pemKeyEnd.MatchString(line):
+			// the BEGIN line fell outside the tail. The line just above END
+			// is the body's last, which may be short; the lines above it
+			// are full ones.
+			j := i - 1
+			if j >= 0 && pemLastBodyLine.MatchString(lines[j]) {
+				lines[j] = redactedValue
+				j--
+			}
+			for ; j >= 0 && pemBodyLine.MatchString(lines[j]); j-- {
+				lines[j] = redactedValue
+			}
+		}
+	}
 }

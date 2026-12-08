@@ -18,6 +18,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"strings"
 
 	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 	workflowv1alpha1 "github.com/kubevela/workflow/api/v1alpha1"
@@ -142,5 +143,51 @@ var _ = Describe("change-set values under keys that redaction rewrites", func() 
 		Expect(got).NotTo(ContainSubstring("bmV3LXNlY3JldA=="))
 		Expect(got).NotTo(ContainSubstring("b2xk"))
 		Expect(got).NotTo(ContainSubstring("\u200b"))
+	})
+})
+
+var _ = Describe("log redaction across lines", func() {
+	body := []string{"MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun", "VTLw7onLRnrq0/IzW7yWR7QkrmBL7jTKEn5u+qKhbwKfBstIs+bMY2Zkp18gnTxK", "LxoS2tFczGkPLPgizskuemMghRniWaoLcyehkd3qqGElvW/VDL5AaWTg0nLVkjRo"}
+	pem := "-----BEGIN RSA PRIVATE KEY-----\n" + strings.Join(body, "\n") + "\n-----END RSA PRIVATE KEY-----\n"
+
+	read := func(s string) []string {
+		lines, _, err := readLines(strings.NewReader(s), 1<<20)
+		Expect(err).NotTo(HaveOccurred())
+		return lines
+	}
+
+	It("redacts a PEM private key from its BEGIN line to its END line", func() {
+		lines := read("starting\n" + pem + "ready\n")
+		joined := strings.Join(lines, "\n")
+		for _, b := range body {
+			Expect(joined).NotTo(ContainSubstring(b))
+		}
+		Expect(lines[0]).To(Equal("starting"))
+		Expect(lines[len(lines)-1]).To(Equal("ready"), "lines after the key are kept")
+	})
+
+	It("redacts to the end of the tail when the END line was not returned", func() {
+		lines := read("starting\n-----BEGIN PRIVATE KEY-----\n" + strings.Join(body, "\n") + "\n")
+		Expect(strings.Join(lines, "\n")).NotTo(ContainSubstring(body[2]))
+	})
+
+	It("redacts key lines above an END line whose BEGIN fell outside the tail", func() {
+		lines := read(strings.Join(body, "\n") + "\n-----END PRIVATE KEY-----\nready\n")
+		Expect(strings.Join(lines, "\n")).NotTo(ContainSubstring(body[0]))
+		Expect(lines[len(lines)-1]).To(Equal("ready"))
+	})
+
+	It("redacts key lines above an END line when the last body line is short", func() {
+		lines := read(strings.Join(body, "\n") + "\nAQAB\n-----END PRIVATE KEY-----\nready\n")
+		joined := strings.Join(lines, "\n")
+		Expect(joined).NotTo(ContainSubstring(body[0]))
+		Expect(joined).NotTo(ContainSubstring("AQAB"))
+		Expect(lines[len(lines)-1]).To(Equal("ready"))
+	})
+
+	It("redacts kubeconfig client key data", func() {
+		lines := read("users:\n- name: admin\n  user:\n    client-certificate-data: Q0VSVA==\n    client-key-data: S0VZREFUQQ==\n")
+		Expect(strings.Join(lines, "\n")).NotTo(ContainSubstring("S0VZREFUQQ=="))
+		Expect(strings.Join(lines, "\n")).To(ContainSubstring("client-key-data"))
 	})
 })
