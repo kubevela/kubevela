@@ -329,7 +329,7 @@ func newSourceResolver(goCtx context.Context, ctxValues map[string]interface{}, 
 	}
 	compiler := in.Compiler
 	if compiler == nil {
-		compiler = velacuex.SourceCompiler.Get()
+		compiler = velacuex.SourceCompilerFor(goCtx)
 	}
 	// Providers that read on the Application's behalf keep to its namespace by this: the one the
 	// controller recorded, or else the render's appNamespace. namespace stands in only where there

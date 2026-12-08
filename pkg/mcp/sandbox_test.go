@@ -28,11 +28,13 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	oamcommon "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/features"
 )
 
 // listener counts the requests a render sends to it.
@@ -198,5 +200,115 @@ parameter: {...}
 		Expect(res.IsError).To(BeFalse(), toJSON(res))
 		Expect(out.Resources).To(HaveLen(1))
 		Expect(out.Resources[0].Kind).To(Equal("ConfigMap"))
+	})
+})
+
+var _ = Describe("plan renders resolve sources and charts without I/O", func() {
+	var (
+		h      *harness
+		l      *listener
+		writes atomic.Int32
+		reads  []string
+		gates  map[string]bool
+	)
+
+	BeforeEach(func() {
+		l = newListener()
+		writes.Store(0)
+		reads = nil
+		gates = map[string]bool{
+			string(features.EnableCelExpressions):      utilfeature.DefaultMutableFeatureGate.Enabled(features.EnableCelExpressions),
+			string(features.RequireCelExpressionOptIn): utilfeature.DefaultMutableFeatureGate.Enabled(features.RequireCelExpressionOptIn),
+		}
+		// as the vela CLI runs: every alpha gate on
+		Expect(utilfeature.DefaultMutableFeatureGate.SetFromMap(map[string]bool{
+			string(features.EnableCelExpressions):      true,
+			string(features.RequireCelExpressionOptIn): false,
+		})).To(Succeed())
+	})
+
+	AfterEach(func() {
+		Expect(utilfeature.DefaultMutableFeatureGate.SetFromMap(gates)).To(Succeed())
+		l.srv.Close()
+		if h != nil {
+			h.close()
+			h = nil
+		}
+	})
+
+	start := func(objs ...client.Object) {
+		h = startHarnessIntercepted(Options{}, nil, &interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				writes.Add(1)
+				return c.Create(ctx, obj, opts...)
+			},
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+				writes.Add(1)
+				return c.Patch(ctx, obj, p, opts...)
+			},
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				writes.Add(1)
+				return c.Update(ctx, obj, opts...)
+			},
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if isSecretObject(obj) {
+					reads = append(reads, key.String())
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}, objs...)
+	}
+
+	It("does not fetch a source's URL or write its cache", func() {
+		probe := &v1beta1.SourceDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: "vela-system"},
+			Spec: v1beta1.SourceDefinitionSpec{Schematic: &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: `
+import "vela/http"
+schema: {image: string}
+$internal: {key: "probe", keyInputs: ["url"]}
+parameter: {url: string}
+_res: http.#Get & {$params: url: parameter.url}
+output: {image: _res.$returns.body}
+`}}},
+		}
+		start(append(platformFixtures(), probe)...)
+		doc := fmt.Sprintf(`apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: app
+  namespace: team-a
+spec:
+  sources:
+  - name: cfg
+    type: probe
+    properties:
+      url: %s
+  components:
+  - name: app
+    type: webservice
+    properties:
+      image: $(source.cfg.image)
+`, l.srv.URL)
+		res := h.call("dryrun_application", map[string]any{"application": doc}, nil)
+		Expect(l.hits.Load()).To(BeZero(), "the source's URL was not fetched")
+		Expect(writes.Load()).To(BeZero(), "no source cache Secret was written")
+		Expect(errorText(res)).To(ContainSubstring("not available in a sandboxed render"))
+	})
+
+	It("does not fetch a chart with credentials from a Secret the document names", func() {
+		creds := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "repo-creds", Namespace: "team-a"},
+			Type:       corev1.SecretTypeBasicAuth,
+			Data:       map[string][]byte{"username": []byte("u"), "password": []byte("p")},
+		}
+		start(append(platformFixtures(), creds)...)
+		def := providerCallingDefinition("chart", "vela/helm", fmt.Sprintf(`rendered: helm.#Render & {$params: {
+  chart: {source: %q, auth: secretRef: name: "repo-creds"}
+  release: {name: "r", namespace: "team-a"}
+}}`, l.srv.URL+"/chart.tgz"))
+		res := h.call("dryrun_application", map[string]any{"application": componentDoc("app", "chart"), "definitions": []string{def}}, nil)
+		Expect(l.hits.Load()).To(BeZero(), "no chart request went out")
+		Expect(reads).To(BeEmpty(), "the credentials Secret was not read")
+		Expect(errorText(res)).To(ContainSubstring("not available in a sandboxed render"))
 	})
 })

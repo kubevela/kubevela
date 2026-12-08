@@ -71,3 +71,24 @@ func (s *readOnlySourceCacheStore) discardsWrites() bool { return true }
 func (s *readOnlySourceCacheStore) Touch(_ context.Context, _ string) error {
 	return nil
 }
+
+// noSourceCacheStore neither reads nor writes. A sandboxed render resolves
+// untrusted input, so it must not be served values that real reconciles
+// cached (they were resolved with credentials the caller may not hold), and
+// must not seed or refresh the cache the cluster shares.
+type noSourceCacheStore struct{}
+
+// NewNoSourceCacheStore returns a store that finds nothing and keeps nothing.
+func NewNoSourceCacheStore() velaprocess.SourceCacheStore { return noSourceCacheStore{} }
+
+func (noSourceCacheStore) Read(context.Context, string, time.Duration) (velaprocess.SourceCacheRead, error) {
+	return velaprocess.SourceCacheRead{}, nil
+}
+
+func (noSourceCacheStore) Write(context.Context, string, string, map[string]interface{}, velaprocess.SourceCacheWriteMeta) error {
+	return nil
+}
+
+func (noSourceCacheStore) Touch(context.Context, string) error { return nil }
+
+func (noSourceCacheStore) discardsWrites() bool { return true }

@@ -57,6 +57,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/component"
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -1099,13 +1100,20 @@ func GenerateContextDataFromAppFile(appfile *Appfile, wlName string) velaprocess
 		SourceSensitivePaths: map[string][]string{},
 		SourceCacheStore:     appfile.SourceCacheStore,
 	}
-	if data.SourceCacheStore == nil {
-		data.SourceCacheStore = sources.NewSecretSourceCacheStore(appfile.KubeClient)
+	if velacuex.Sandboxed(appfile.Context) {
+		// A sandboxed render resolves untrusted input. It neither reads nor
+		// writes the cache the cluster shares, the process-level LRU included:
+		// see sources.NewNoSourceCacheStore.
+		data.SourceCacheStore = sources.NewNoSourceCacheStore()
+	} else {
+		if data.SourceCacheStore == nil {
+			data.SourceCacheStore = sources.NewSecretSourceCacheStore(appfile.KubeClient)
+		}
+		// Front the persistent store (Layer 2) with the shared process-level LRU
+		// (Layer 1) so cache entries are shared across Applications and survive
+		// across reconciles. Keyed by the resolved storage.key.
+		data.SourceCacheStore = sources.NewLRUSourceCacheStore(data.SourceCacheStore)
 	}
-	// Front the persistent store (Layer 2) with the shared process-level LRU
-	// (Layer 1) so cache entries are shared across Applications and survive
-	// across reconciles. Keyed by the resolved storage.key.
-	data.SourceCacheStore = sources.NewLRUSourceCacheStore(data.SourceCacheStore)
 	for _, source := range appfile.Sources {
 		props := map[string]interface{}{}
 		if source.Properties != nil && len(source.Properties.Raw) > 0 {
