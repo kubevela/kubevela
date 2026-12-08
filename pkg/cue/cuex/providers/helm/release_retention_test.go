@@ -25,20 +25,42 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+// providerMaps returns every map reachable from the provider without following a pointer: its
+// own fields and those of the structs it holds by value, keyed by their field path.
+func providerMaps(v reflect.Value, path string, out map[string]reflect.Value) {
+	for i := range v.NumField() {
+		f, name := v.Field(i), v.Type().Field(i).Name
+		if path != "" {
+			name = path + "." + name
+		}
+		switch f.Kind() {
+		case reflect.Map:
+			out[name] = f
+		case reflect.Struct:
+			providerMaps(f, name, out)
+		}
+	}
+}
+
 var _ = Describe("per-release state on the provider", func() {
 	// The provider is a process-wide singleton and release names, namespaces and manifests are
 	// tenant-chosen, so any per-release state it keeps must be bounded and released. A plain Go
-	// map on the provider is neither: every per-key store belongs in a bounded LRU.
+	// map on the provider is neither: every per-key store belongs in a bounded LRU. The
+	// exceptions are maps whose entries live only while an operation is in flight (the release
+	// locks, and the chart fetches singleflight is joining); the next spec checks they are empty
+	// again afterwards.
+	inFlightOnly := []string{"releaseLocks.locks", "chartFlight.m"}
 	It("holds no plain map fields", func() {
-		t := reflect.TypeOf(Provider{})
-		for i := range t.NumField() {
-			f := t.Field(i)
-			Expect(f.Type.Kind()).NotTo(Equal(reflect.Map),
-				"Provider.%s is an unbounded map; keep per-release state in a bounded store", f.Name)
+		maps := map[string]reflect.Value{}
+		providerMaps(reflect.ValueOf(Provider{}), "", maps)
+		for name := range maps {
+			Expect(inFlightOnly).To(ContainElement(name),
+				"Provider.%s is an unbounded map; keep per-release state in a bounded store", name)
 		}
+		Expect(maps).To(HaveKey("releaseLocks.locks"), "the walk reaches nested structs")
 	})
 
-	It("installs many distinct releases without retaining their manifests", func() {
+	It("installs many distinct releases without retaining their manifests or locks", func() {
 		cfg := fakeActionConfig()
 		p := installProviderWithFake(cfg)
 		for i := range 50 {
@@ -46,11 +68,20 @@ var _ = Describe("per-release state on the provider", func() {
 				fmt.Sprintf("rel-%d", i), "ns", map[string]interface{}{}, nil, nil)
 			Expect(err).NotTo(HaveOccurred())
 		}
-		v := reflect.ValueOf(p).Elem()
-		for i := range v.NumField() {
-			if v.Field(i).Kind() == reflect.Map {
-				Expect(v.Field(i).Len()).To(BeZero(), "Provider.%s grew with the releases installed", v.Type().Field(i).Name)
+		// A release's lock is given back by the operation's goroutine just after the caller has
+		// its result, so wait for the lock map to drain, reading it under its own mutex.
+		Eventually(func() int {
+			p.releaseLocks.mu.Lock()
+			defer p.releaseLocks.mu.Unlock()
+			return len(p.releaseLocks.locks)
+		}).Should(BeZero(), "Provider.releaseLocks.locks grew with the releases installed")
+		maps := map[string]reflect.Value{}
+		providerMaps(reflect.ValueOf(p).Elem(), "", maps)
+		for name, m := range maps {
+			if name == "releaseLocks.locks" {
+				continue
 			}
+			Expect(m.Len()).To(BeZero(), "Provider.%s grew with the releases installed", name)
 		}
 	})
 })

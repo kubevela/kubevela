@@ -21,7 +21,6 @@ package helm
 import (
 	"context"
 	"strings"
-	"time"
 
 	"github.com/pkg/errors"
 	"helm.sh/helm/v3/pkg/action"
@@ -98,7 +97,7 @@ func applyCommonInstallOptions(install *action.Install, opts *RenderOptionsParam
 		install.Wait = true
 	}
 	if opts.Timeout != "" {
-		if d, err := time.ParseDuration(opts.Timeout); err == nil {
+		if d, ok := capHelmTimeout(opts.Timeout); ok {
 			install.Timeout = d
 		}
 	}

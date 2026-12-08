@@ -133,7 +133,7 @@ type Provider struct {
 	helmClient           *cli.EnvSettings
 	cacheTTL             *CacheTTLConfig
 	cacheRecentEvictions *cache.LRUStore[string, string] // bounded ledger of recently-evicted keys → miss reason
-	releaseMu            sync.Mutex                      // serializes install/upgrade/uninstall calls
+	releaseLocks         releaseLocks                    // one lock per namespace/release
 	// actionConfigFactory builds a helm action.Configuration for a given
 	// namespace. Defaults to getActionConfig (a real cluster client). Tests
 	// override this to inject a fake KubeClient + memory storage driver so
