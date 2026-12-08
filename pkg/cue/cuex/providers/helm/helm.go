@@ -26,8 +26,6 @@ import (
 	"github.com/pkg/errors"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apiserver/pkg/endpoints/request"
-	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -40,7 +38,6 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/controller/common"
-	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -70,6 +67,9 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 	appNamespace := app.namespace
 
 	releaseName, releaseNamespace := releaseTarget(renderParams, appNamespace)
+	if err := checkReleaseNamespace(releaseName, releaseNamespace, appNamespace); err != nil {
+		return nil, err
+	}
 	// Secrets and ConfigMaps (chart credentials, valuesFrom) are read only from the
 	// Application's own namespace, never from one the author chose; without one, none are.
 	readNamespace := appNamespace
@@ -110,16 +110,8 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 		}
 	}
 
-	if !isDryRun(ctx) {
-		switch {
-		case app.user != nil:
-			// Act as the Application's user, as the controller dispatches its resources.
-			ctx = request.WithUser(ctx, app.user)
-		case utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication):
-			// Without a recorded Application there is no user to act as, and acting as the
-			// controller would undo AuthenticateApplication.
-			return nil, errors.Errorf("refusing to install chart %s: AuthenticateApplication is on but no Application identity was recorded for this render", renderParams.Chart.Source)
-		}
+	if ctx, err = actAsApplication(ctx, app, renderParams.Chart.Source); err != nil {
+		return nil, err
 	}
 
 	klog.V(3).Infof("Helm provider: Release name=%s, namespace=%s", releaseName, releaseNamespace)

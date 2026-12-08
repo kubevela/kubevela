@@ -30,6 +30,7 @@ import (
 	"golang.org/x/sync/singleflight"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/cli"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
@@ -156,6 +157,9 @@ type Provider struct {
 	// storage driver so they can exercise the install/upgrade dispatcher
 	// without a cluster.
 	actionConfigFactory func(ctx context.Context, namespace string) (*action.Configuration, error)
+	// restMapperFor tells a release's namespaced kinds from its cluster-scoped ones when the
+	// admission flags are checked (release_admission.go). Tests supply a static mapper.
+	restMapperFor func(*action.Configuration) (meta.RESTMapper, error)
 	// kubeClientFactory builds a kubernetes.Interface client for the cluster
 	// and user a render's context carries,
 	// used by the release-secret helpers (list, label, delete, validate
@@ -295,10 +299,7 @@ func NewProvider() *Provider {
 			cacheRecentEvictions: cacheRecentEvictions,
 			clusterClients:       newBoundedStore[*clusterClients](ctx, clusterClientsCacheSize, time.Minute),
 		}
-		globalProvider.hubConfig = globalProvider.helmClient.RESTClientGetter().ToRESTConfig
-		globalProvider.actionConfigFactory = globalProvider.getActionConfig
-		globalProvider.kubeClientFactory = globalProvider.getKubeClientset
-		globalProvider.ownerAppExists = hubAppExists
+		globalProvider.useClusterDefaults()
 	})
 	return globalProvider
 }
@@ -330,11 +331,18 @@ func NewProviderWithConfig(ttlConfig *CacheTTLConfig) *Provider {
 		cacheRecentEvictions: cacheRecentEvictions,
 		clusterClients:       newBoundedStore[*clusterClients](ctx, clusterClientsCacheSize, time.Minute),
 	}
+	p.useClusterDefaults()
+	return p
+}
+
+// useClusterDefaults points every cluster-facing hook at the real cluster. Both constructors
+// call it, so the singleton and a configured provider cannot differ in what they leave unset.
+func (p *Provider) useClusterDefaults() {
 	p.hubConfig = p.helmClient.RESTClientGetter().ToRESTConfig
 	p.actionConfigFactory = p.getActionConfig
+	p.restMapperFor = defaultRESTMapperFor
 	p.kubeClientFactory = p.getKubeClientset
 	p.ownerAppExists = hubAppExists
-	return p
 }
 
 // Close releases any resources held by the provider, including cancelling the context.
