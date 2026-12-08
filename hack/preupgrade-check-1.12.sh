@@ -1090,13 +1090,12 @@ else [
 # 20. Revision pins on a versioned definition: 1.12 reads <type>@vN, on a definition that sets
 # spec.version, as its releases N.y.z, where 1.11 loaded the revision <type>-vN if one existed.
 # An Application that auto-updates moves at the upgrade; any other at its next spec change.
-  # The release values decide what the upgrade runs with; without them, the controller's arguments.
-  def setting($value; $flag): if $helmRead then ($value // false) == true else arg($flag) == "true" end;
-  ( select(setting($vals.controllerArgs.legacyDefinitionRevisionPins; "legacy-definition-revision-pins") | not)
+  # Both settings are new in 1.12, so a 1.11 controller has neither: only the release values can set them.
+  ( select(($vals.controllerArgs.legacyDefinitionRevisionPins // false) != true)
     | items($apps)[] as $a | $a.metadata.namespace as $appns
     | ($a.metadata.annotations // {}) as $ann
     | (if $ann["app.oam.dev/autoUpdate"] != null then $ann["app.oam.dev/autoUpdate"] == "true"
-       else setting($vals.controllerArgs.defaultAutoUpdate; "application-default-auto-update")
+       else ($vals.controllerArgs.defaultAutoUpdate // false) == true
          and $ann["app.oam.dev/publishVersion"] == null end) as $auto
     | [ ( ($a.spec.components // [])[] | {k: "c", type: .type}, ((.traits // [])[] | {k: "t", type: .type}) ),
         ( ($a.spec.policies // [])[] | {k: "p", type: .type} ),
