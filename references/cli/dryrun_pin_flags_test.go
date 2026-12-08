@@ -26,12 +26,13 @@ import (
 	cmdutil "github.com/oam-dev/kubevela/pkg/utils/util"
 )
 
-func TestDryRunCrateRevisionPinsFlag(t *testing.T) {
-	orig := oam.AllowCrateRevisionPins
-	t.Cleanup(func() { oam.AllowCrateRevisionPins = orig })
+func TestDryRunPinFlags(t *testing.T) {
+	orig, origLegacy := oam.AllowCrateRevisionPins, oam.LegacyDefinitionRevisionPins
+	t.Cleanup(func() { oam.AllowCrateRevisionPins, oam.LegacyDefinitionRevisionPins = orig, origLegacy })
 
 	cmd := NewDryRunCommand(common.Args{}, "", cmdutil.IOStreams{})
 	require.False(t, oam.AllowCrateRevisionPins, "a crate type takes no revision pin unless asked")
-	require.NoError(t, cmd.Flags().Parse([]string{"--allow-crate-revision-pins"}))
+	require.NoError(t, cmd.Flags().Parse([]string{"--allow-crate-revision-pins", "--legacy-definition-revision-pins"}))
 	require.True(t, oam.AllowCrateRevisionPins)
+	require.True(t, oam.LegacyDefinitionRevisionPins, "the render reads @v as the controller does with the flag on")
 }

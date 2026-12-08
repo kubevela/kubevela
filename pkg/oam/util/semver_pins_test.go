@@ -70,6 +70,13 @@ func pinsClient(t *testing.T) client.Client {
 	).Build()
 }
 
+func legacyRevisionPins(t *testing.T) {
+	t.Helper()
+	orig := oam.LegacyDefinitionRevisionPins
+	oam.LegacyDefinitionRevisionPins = true
+	t.Cleanup(func() { oam.LegacyDefinitionRevisionPins = orig })
+}
+
 // readerOnly hides everything of a client but its reads, as an API reader does.
 type readerOnly struct{ client.Reader }
 
@@ -149,6 +156,21 @@ func TestVersionPins(t *testing.T) {
 		got, err := resolve(t, late, "late@v2", nil)
 		require.NoError(t, err)
 		assert.Equal(t, "late-v2.0.0", got)
+	})
+
+	t.Run("legacy, @v reads as it did", func(t *testing.T) {
+		legacyRevisionPins(t)
+		got, err := resolve(t, cli, "cm-comp@v1", nil)
+		require.NoError(t, err)
+		assert.Equal(t, "cm-comp-v1", got, "the numbered revision")
+		got, err = resolve(t, cli, "cm-comp@v1", autoUpdate)
+		require.NoError(t, err)
+		assert.Equal(t, "cm-comp-v1", got, "an exact name wins over the range")
+		_, err = resolve(t, cli, "cm-comp@v1.0", nil)
+		assert.Error(t, err, "a range needs auto-update")
+		got, err = resolve(t, cli, "cm-comp@v1.0", autoUpdate)
+		require.NoError(t, err)
+		assert.Equal(t, "cm-comp-v1.0.1", got)
 	})
 
 	t.Run("a reader that is not a full client", func(t *testing.T) {

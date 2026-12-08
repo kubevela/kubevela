@@ -299,19 +299,21 @@ func fetchDefinitionRevision(ctx context.Context, cli client.Reader, definition 
 
 	defName := strings.Split(definitionName, "@")[0]
 	// On a definition that sets spec.version, @v names a version, never a revision number.
-	defRevName, versioned, err := versionRevisionName(ctx, cli, definition, defName, definitionName, definitionType)
-	if err != nil {
-		return false, nil, err
-	}
-	if versioned {
-		defRev, err := getRevisionOf(ctx, cli, definition, defName, defRevName)
+	if !oam.LegacyDefinitionRevisionPins {
+		defRevName, versioned, err := versionRevisionName(ctx, cli, definition, defName, definitionName, definitionType)
 		if err != nil {
 			return false, nil, err
 		}
-		return false, defRev, nil
+		if versioned {
+			defRev, err := getRevisionOf(ctx, cli, definition, defName, defRevName)
+			if err != nil {
+				return false, nil, err
+			}
+			return false, defRev, nil
+		}
 	}
 
-	defRevName, err = ConvertDefinitionRevName(definitionName)
+	defRevName, err := ConvertDefinitionRevName(definitionName)
 	if err != nil {
 		return false, nil, err
 	}
