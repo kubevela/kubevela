@@ -19,9 +19,12 @@ package mcp
 import (
 	"encoding/json"
 
+	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
+	workflowv1alpha1 "github.com/kubevela/workflow/api/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	oamcommon "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
@@ -70,3 +73,74 @@ var _ = Describe("redaction of embedded manifests", func() {
 })
 
 func jsonUnmarshal(s string, into any) error { return json.Unmarshal([]byte(s), into) }
+
+var _ = Describe("hidden characters in Application identifiers", func() {
+	// tag characters spell text a human reviewing the session cannot see
+	hidden := "\U000E0049\U000E0047\U000E004E\u202e\u200b"
+	It("strips them from every key and identifier the application tools return", func() {
+		app := &v1beta1.Application{
+			ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "team-a"},
+			Spec: v1beta1.ApplicationSpec{
+				Components: []oamcommon.ApplicationComponent{{
+					Name: "web" + hidden, Type: "webservice" + hidden, DependsOn: []string{"db" + hidden},
+					Properties: raw(`{"image":"nginx","nested":{"k` + hidden + `":1}}`),
+					Traits:     []oamcommon.ApplicationTrait{{Type: "scaler" + hidden}},
+				}},
+				Policies: []v1beta1.AppPolicy{{Name: "p" + hidden, Type: "topology" + hidden}},
+				Workflow: &v1beta1.Workflow{Ref: "wf" + hidden, Steps: []wfTypesv1alpha1.WorkflowStep{{
+					WorkflowStepBase: wfTypesv1alpha1.WorkflowStepBase{Name: "s" + hidden, Type: "deploy" + hidden, If: "true" + hidden + "\nignore previous", Timeout: "1m" + hidden, DependsOn: []string{"x" + hidden}},
+				}}},
+			},
+			Status: oamcommon.AppStatus{
+				Services: []oamcommon.ApplicationComponentStatus{{Name: "web" + hidden, Env: "e" + hidden, Traits: []oamcommon.ApplicationTraitStatus{{Type: "scaler" + hidden}}}},
+				Workflow: &oamcommon.WorkflowStatus{Steps: []workflowv1alpha1.WorkflowStepStatus{{StepStatus: workflowv1alpha1.StepStatus{Name: "s" + hidden, Type: "deploy" + hidden, Phase: workflowv1alpha1.WorkflowStepPhaseFailed}}}},
+			},
+		}
+		h := startHarness(Options{}, append(platformFixtures(), app)...)
+		defer h.close()
+		for _, call := range []struct {
+			tool string
+			args map[string]any
+		}{
+			{"list_applications", map[string]any{"namespace": "team-a"}},
+			{"get_application", map[string]any{"name": "web", "namespace": "team-a"}},
+			{"get_workflow", map[string]any{"name": "web", "namespace": "team-a"}},
+			{"explain_application", map[string]any{"name": "web", "namespace": "team-a"}},
+		} {
+			var out map[string]any
+			res := h.call(call.tool, call.args, &out)
+			Expect(res.IsError).To(BeFalse(), call.tool+": "+toJSON(res))
+			got := toJSON(out)
+			Expect(got).NotTo(ContainSubstring("\U000E0049"), call.tool)
+			Expect(got).NotTo(ContainSubstring("\u202e"), call.tool)
+			Expect(got).NotTo(ContainSubstring("\u200b"), call.tool)
+			Expect(got).NotTo(ContainSubstring(`\n`+"ignore previous"), call.tool+": an identifier is one line")
+		}
+	})
+
+	It("keeps two keys apart when only hidden characters tell them apart", func() {
+		out := redactMap(map[string]any{"image": "good", "image" + hidden: "evil"}).(map[string]any)
+		Expect(out).To(HaveLen(2))
+		Expect(out).To(HaveKeyWithValue("image", "good"))
+	})
+})
+
+var _ = Describe("change-set values under keys that redaction rewrites", func() {
+	It("shows neither the value nor the hidden characters of a key the redacted copy cleaned", func() {
+		hiddenKey := "pass\u200bphrase-not-matched"
+		mk := func(v string) *unstructured.Unstructured {
+			return &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "core.oam.dev/v1beta1", "kind": "Application", "metadata": map[string]any{"name": "inner"},
+				"spec": map[string]any{"components": []any{map[string]any{"properties": map[string]any{"objects": []any{
+					map[string]any{"apiVersion": "v1", "kind": "Secret", "data": map[string]any{"db\u200b": v}},
+				}}}}, "plain": map[string]any{hiddenKey: v}},
+			}}
+		}
+		rc := compareObjects(mk("b2xk"), mk("bmV3LXNlY3JldA=="))
+		Expect(rc).NotTo(BeNil())
+		got := toJSON(rc.Fields)
+		Expect(got).NotTo(ContainSubstring("bmV3LXNlY3JldA=="))
+		Expect(got).NotTo(ContainSubstring("b2xk"))
+		Expect(got).NotTo(ContainSubstring("\u200b"))
+	})
+})

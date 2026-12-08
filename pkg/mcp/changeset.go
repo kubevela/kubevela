@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -168,6 +169,35 @@ func buildChangeSet(base, target *rendered) ChangeSet {
 		cs.SourcesChanged = !reflect.DeepEqual(base.app.Spec.Sources, target.app.Spec.Sources)
 		cs.GateRemoved = hasGate(base.app) && !hasGate(target.app)
 	}
+	// Names are shown cleaned, and kept apart when two clean to the same
+	// text, like everywhere else the model reads them.
+	var comps, pols []string
+	for _, r := range []*rendered{base, target} {
+		if r == nil {
+			continue
+		}
+		for _, c := range r.app.Spec.Components {
+			comps = append(comps, c.Name)
+		}
+		for _, p := range r.app.Spec.Policies {
+			pols = append(pols, p.Name)
+		}
+	}
+	compNames, policyNames := displayNames(comps), displayNames(pols)
+	cs.ComponentsAdded = displayEach(compNames, cs.ComponentsAdded)
+	cs.ComponentsRemoved = displayEach(compNames, cs.ComponentsRemoved)
+	cs.ComponentsChanged = displayEach(compNames, cs.ComponentsChanged)
+	cs.PoliciesChanged = displayEach(policyNames, cs.PoliciesChanged)
+	// Each resource names its owner the same way, so the risk rules match
+	// a changed render to its changed component.
+	for i := range cs.Resources {
+		n := cs.Resources[i].Component
+		if d, ok := compNames[n]; ok {
+			cs.Resources[i].Component = d
+		} else {
+			cs.Resources[i].Component = displayEach(policyNames, []string{n})[0]
+		}
+	}
 	return cs
 }
 
@@ -203,7 +233,7 @@ func compareObjects(oldObj, newObj *unstructured.Unstructured) *ResourceChange {
 		}
 		sort.Strings(sortedPaths)
 		for _, p := range sortedPaths {
-			rc.examined = append(rc.examined, FieldChange{Path: p, To: shownLeaf(payload, p, newLeaves[p], newShown)})
+			rc.examined = append(rc.examined, FieldChange{Path: identPath(p), To: shownLeaf(payload, p, newLeaves[p], newShown)})
 		}
 		return rc
 	}
@@ -233,7 +263,7 @@ func compareObjects(oldObj, newObj *unstructured.Unstructured) *ResourceChange {
 		if hadFrom && hadTo && reflect.DeepEqual(from, to) {
 			continue
 		}
-		rc.examined = append(rc.examined, FieldChange{Path: p, From: shownLeaf(payload, p, from, oldShown), To: shownLeaf(payload, p, to, newShown)})
+		rc.examined = append(rc.examined, FieldChange{Path: identPath(p), From: shownLeaf(payload, p, from, oldShown), To: shownLeaf(payload, p, to, newShown)})
 	}
 	if len(rc.examined) == 0 {
 		return nil
@@ -251,6 +281,22 @@ func compareObjects(oldObj, newObj *unstructured.Unstructured) *ResourceChange {
 // and env it is.
 func leaves(v any) map[string]any {
 	out := map[string]any{}
+	// Two keys can print as one path (a key with a dot, or one written as
+	// another's quoted form). Keys are walked in order and a repeated path
+	// gets a #n suffix, so no leaf is dropped and the numbering does not
+	// depend on map order.
+	put := func(p string, v any) {
+		if _, dup := out[p]; dup {
+			for n := 2; ; n++ {
+				q := fmt.Sprintf("%s#%d", p, n)
+				if _, taken := out[q]; !taken {
+					p = q
+					break
+				}
+			}
+		}
+		out[p] = v
+	}
 	var walk func(prefix string, v any)
 	walk = func(prefix string, v any) {
 		switch t := v.(type) {
@@ -260,23 +306,38 @@ func leaves(v any) map[string]any {
 			if len(t) == 0 {
 				return
 			}
-			for k, val := range t {
-				walk(joinPath(prefix, k), val)
+			keys := make([]string, 0, len(t))
+			for k := range t {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				walk(joinPath(prefix, pathKey(k)), t[k])
 			}
 		case []any:
 			if len(t) == 0 {
-				out[prefix] = []any{}
+				put(prefix, []any{})
 				return
 			}
 			for i, val := range t {
 				walk(fmt.Sprintf("%s[%d]", prefix, i), val)
 			}
 		default:
-			out[prefix] = v
+			put(prefix, v)
 		}
 	}
 	walk("", v)
 	return out
+}
+
+// pathKey is a map key as a change path shows it: as written when cleaning
+// leaves it alone, else quoted, so a key that hides characters or breaks
+// the line is shown escaped and never reads like another key.
+func pathKey(k string) string {
+	if ident(k) == k {
+		return k
+	}
+	return strconv.QuoteToASCII(k)
 }
 
 func joinPath(prefix, k string) string {
@@ -321,7 +382,15 @@ func shownLeaf(payload []string, path string, raw any, shown map[string]any) any
 			return redactedValue
 		}
 	}
-	if v, ok := shown[path]; ok && v == redactedValue {
+	v, ok := shown[path]
+	if ok && v == redactedValue {
+		return redactedValue
+	}
+	if !ok {
+		// The redacted copy has no such leaf: redaction replaced a map or
+		// list above it, or rewrote a key on the way (hidden characters, an
+		// overlong key). Either way the raw value is one redaction chose not
+		// to keep at this path.
 		return redactedValue
 	}
 	// redactMap replaces the whole value of a secret-like key, so the
@@ -486,4 +555,11 @@ func hasGate(app *v1beta1.Application) bool {
 		}
 	}
 	return false
+}
+
+// identPath is a leaf path as a change reports it: its keys come from the
+// document or the render, so hidden characters are stripped like any
+// other identifier. The classifier reads the cleaned path too.
+func identPath(p string) string {
+	return sanitize(p)
 }

@@ -438,7 +438,7 @@ func summarizeApplication(app *v1beta1.Application) ApplicationSummary {
 		CreatedAt:   app.CreationTimestamp.Time.UTC(),
 	}
 	for _, c := range app.Spec.Components {
-		s.Components = append(s.Components, ComponentRef{Name: c.Name, Type: c.Type})
+		s.Components = append(s.Components, ComponentRef{Name: ident(c.Name), Type: ident(c.Type)})
 	}
 	if app.Status.LatestRevision != nil {
 		s.Revision = app.Status.LatestRevision.Name
@@ -505,20 +505,21 @@ func applicationHealthy(app *v1beta1.Application) bool {
 
 func viewApplicationSpec(app *v1beta1.Application) ApplicationSpecView {
 	view := ApplicationSpecView{Components: make([]ComponentSpec, 0, len(app.Spec.Components))}
+	dn := componentDisplayNames(app)
 	for _, c := range app.Spec.Components {
 		cs := ComponentSpec{
-			Name:       c.Name,
-			Type:       c.Type,
+			Name:       dn[c.Name],
+			Type:       ident(c.Type),
 			Properties: rawToRedactedMap(c.Properties),
-			DependsOn:  c.DependsOn,
+			DependsOn:  displayEach(dn, c.DependsOn),
 		}
 		for _, t := range c.Traits {
-			cs.Traits = append(cs.Traits, TraitSpec{Type: t.Type, Properties: rawToRedactedMap(t.Properties)})
+			cs.Traits = append(cs.Traits, TraitSpec{Type: ident(t.Type), Properties: rawToRedactedMap(t.Properties)})
 		}
 		view.Components = append(view.Components, cs)
 	}
 	for _, p := range app.Spec.Policies {
-		view.Policies = append(view.Policies, PolicySpec{Name: p.Name, Type: p.Type, Properties: rawToRedactedMap(p.Properties)})
+		view.Policies = append(view.Policies, PolicySpec{Name: ident(p.Name), Type: ident(p.Type), Properties: rawToRedactedMap(p.Properties)})
 	}
 	if app.Spec.Workflow != nil {
 		wf := viewWorkflowSpec(app.Spec.Workflow)
@@ -528,14 +529,14 @@ func viewApplicationSpec(app *v1beta1.Application) ApplicationSpecView {
 }
 
 func viewWorkflowSpec(wf *v1beta1.Workflow) WorkflowSpec {
-	spec := WorkflowSpec{Ref: wf.Ref, Steps: make([]StepSpec, 0, len(wf.Steps))}
+	spec := WorkflowSpec{Ref: ident(wf.Ref), Steps: make([]StepSpec, 0, len(wf.Steps))}
 	if wf.Mode != nil {
-		spec.Mode = string(wf.Mode.Steps)
+		spec.Mode = ident(string(wf.Mode.Steps))
 	}
 	for _, s := range wf.Steps {
-		step := StepSpec{SubStepSpec: SubStepSpec{Name: s.Name, Type: s.Type, If: s.If, Timeout: s.Timeout, DependsOn: s.DependsOn}}
+		step := StepSpec{SubStepSpec: SubStepSpec{Name: ident(s.Name), Type: ident(s.Type), If: ident(s.If), Timeout: ident(s.Timeout), DependsOn: idents(s.DependsOn)}}
 		for _, sub := range s.SubSteps {
-			step.SubSteps = append(step.SubSteps, SubStepSpec{Name: sub.Name, Type: sub.Type, If: sub.If, Timeout: sub.Timeout, DependsOn: sub.DependsOn})
+			step.SubSteps = append(step.SubSteps, SubStepSpec{Name: ident(sub.Name), Type: ident(sub.Type), If: ident(sub.If), Timeout: ident(sub.Timeout), DependsOn: idents(sub.DependsOn)})
 		}
 		spec.Steps = append(spec.Steps, step)
 	}
@@ -550,12 +551,13 @@ func viewApplicationStatus(app *v1beta1.Application) ApplicationStatusView {
 		Services:           make([]ServiceStatus, 0, len(app.Status.Services)),
 		Workflow:           viewWorkflowStatus(app),
 	}
+	dn := componentDisplayNames(app)
 	for _, s := range app.Status.Services {
 		ss := ServiceStatus{
-			Name:      s.Name,
-			Cluster:   s.Cluster,
-			Namespace: s.Namespace,
-			Env:       s.Env,
+			Name:      dn[s.Name],
+			Cluster:   ident(s.Cluster),
+			Namespace: ident(s.Namespace),
+			Env:       ident(s.Env),
 			Healthy:   s.Healthy,
 			Message:   text(s.Message),
 			Details:   redactStringMap(s.Details),
@@ -564,26 +566,26 @@ func viewApplicationStatus(app *v1beta1.Application) ApplicationStatusView {
 			ss.Workload = s.WorkloadDefinition.APIVersion + "/" + s.WorkloadDefinition.Kind
 		}
 		for _, t := range s.Traits {
-			ss.Traits = append(ss.Traits, TraitStatus{Type: t.Type, Healthy: t.Healthy, Pending: t.Pending, Message: text(t.Message)})
+			ss.Traits = append(ss.Traits, TraitStatus{Type: ident(t.Type), Healthy: t.Healthy, Pending: t.Pending, Message: text(t.Message)})
 		}
 		st.Services = append(st.Services, ss)
 	}
 	for _, c := range app.Status.Conditions {
 		st.Conditions = append(st.Conditions, Condition{
-			Type:    string(c.Type),
-			Status:  string(c.Status),
-			Reason:  string(c.Reason),
+			Type:    ident(string(c.Type)),
+			Status:  ident(string(c.Status)),
+			Reason:  ident(string(c.Reason)),
 			Message: text(c.Message),
 		})
 	}
 	for _, r := range app.Status.AppliedResources {
 		st.AppliedResources = append(st.AppliedResources, AppliedResourceRef{
-			Cluster:    clusterName(r.Cluster),
-			APIVersion: r.APIVersion,
-			Kind:       r.Kind,
-			Namespace:  r.Namespace,
-			Name:       r.Name,
-			Creator:    r.Creator,
+			Cluster:    ident(clusterName(r.Cluster)),
+			APIVersion: ident(r.APIVersion),
+			Kind:       ident(r.Kind),
+			Namespace:  ident(r.Namespace),
+			Name:       ident(r.Name),
+			Creator:    ident(r.Creator),
 		})
 	}
 	return st
@@ -625,18 +627,18 @@ func viewWorkflowStatus(app *v1beta1.Application) *WorkflowDetail {
 func noteStep(detail *WorkflowDetail, s workflowv1alpha1.StepStatus) {
 	switch s.Phase {
 	case workflowv1alpha1.WorkflowStepPhaseSuspending:
-		detail.SuspendedSteps = append(detail.SuspendedSteps, s.Name)
+		detail.SuspendedSteps = append(detail.SuspendedSteps, ident(s.Name))
 	case workflowv1alpha1.WorkflowStepPhaseFailed:
-		detail.FailedSteps = append(detail.FailedSteps, s.Name)
+		detail.FailedSteps = append(detail.FailedSteps, ident(s.Name))
 	default:
 	}
 }
 
 func viewStepStatus(s workflowv1alpha1.StepStatus) SubStepStatus {
 	return SubStepStatus{
-		ID:               s.ID,
-		Name:             s.Name,
-		Type:             s.Type,
+		ID:               ident(s.ID),
+		Name:             ident(s.Name),
+		Type:             ident(s.Type),
 		Phase:            string(s.Phase),
 		Reason:           text(s.Reason),
 		Message:          text(s.Message),

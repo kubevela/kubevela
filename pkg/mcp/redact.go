@@ -21,11 +21,14 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 )
 
 const (
@@ -96,20 +99,33 @@ func redactMap(v any) any {
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		secretName := false
-		if name, ok := t["name"].(string); ok && secretKey.MatchString(name) {
+		if name, ok := t["name"].(string); ok && secretLikeKey(name) {
 			secretName = true
 		}
 		payload := embeddedPayloadFields(t)
-		for k, val := range t {
-			switch {
-			case slices.Contains(payload, k):
-				out[k] = payloadKeysOnly(val)
-			case secretKey.MatchString(k):
-				out[k] = redactedValue
-			case secretName && k == "value":
-				out[k] = redactedValue
+		// Keys come from whoever wrote the object, so they are cleaned like
+		// any other text. Sorted, so which of two keys that clean to the same
+		// text keeps the clean form does not depend on map order.
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			val := t[k]
+			// The checks read the key as cleaned for output as well as the
+			// key as written, so a hidden character in "token" or "data"
+			// cannot carry a value past them.
+			key := identKey(k, out)
+			switch clean := ident(k); {
+			case slices.Contains(payload, k) || slices.Contains(payload, clean):
+				out[key] = payloadKeysOnly(val)
+			case secretLikeKey(k):
+				out[key] = redactedValue
+			case secretName && clean == "value":
+				out[key] = redactedValue
 			default:
-				out[k] = redactMap(val)
+				out[key] = redactMap(val)
 			}
 		}
 		return out
@@ -133,21 +149,33 @@ func redactStringMap(m map[string]string) map[string]string {
 	if m == nil {
 		return nil
 	}
-	out := make(map[string]string, len(m))
-	for k, v := range m {
-		out[k] = v
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		if !slices.Contains(embeddedObjectAnnotations, k) {
+			keys = append(keys, k)
+		}
 	}
-	for _, a := range embeddedObjectAnnotations {
-		delete(out, a)
-	}
-	for k, v := range out {
-		if secretKey.MatchString(k) {
-			out[k] = redactedValue
+	sort.Strings(keys)
+	out := make(map[string]string, len(keys))
+	taken := make(map[string]any, len(keys))
+	for _, k := range keys {
+		// Keys are cleaned for output, so the secret-name check reads the
+		// cleaned key too: a hidden character cannot carry a value past it.
+		key := identKey(k, taken)
+		taken[key] = nil
+		if secretLikeKey(k) {
+			out[key] = redactedValue
 			continue
 		}
-		out[k] = text(v)
+		out[key] = text(m[k])
 	}
 	return out
+}
+
+// secretLikeKey reports a key that names a credential, judged on both the
+// key as written and the key as cleaned for output.
+func secretLikeKey(k string) bool {
+	return secretKey.MatchString(k) || secretKey.MatchString(ident(k))
 }
 
 // redactObject prepares an object for return: managedFields and
@@ -190,8 +218,10 @@ func redactObject(content map[string]any) map[string]any {
 // another object: only a core one (apiVersion v1, or none given) counts, so a
 // custom resource whose kind happens to be Secret keeps its fields.
 func embeddedPayloadFields(m map[string]any) []string {
-	if av, ok := m["apiVersion"]; ok && av != "v1" {
-		return nil
+	if av, ok := m["apiVersion"]; ok {
+		if s, isString := av.(string); !isString || ident(s) != "v1" {
+			return nil
+		}
 	}
 	return payloadFields(m)
 }
@@ -206,17 +236,138 @@ func payloadKeysOnly(v any) any {
 		}
 		return redactedValue
 	}
-	out := make(map[string]any, len(m))
+	keys := make([]string, 0, len(m))
 	for k := range m {
-		out[k] = redactedValue
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make(map[string]any, len(m))
+	for _, k := range keys {
+		out[identKey(k, out)] = redactedValue
 	}
 	return out
+}
+
+// maxIdentLen caps identifiers: names, types, keys and expressions. The
+// longest Kubernetes name is 253 bytes.
+const maxIdentLen = 256
+
+// ident cleans a string that names something rather than describing it:
+// a component, policy or step name, a definition type, a step's if or
+// timeout. Hidden characters are stripped, line breaks and tabs become
+// spaces so it stays one line, and it is capped at maxIdentLen bytes.
+func ident(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		return r
+	}, sanitize(s))
+	if len(s) <= maxIdentLen {
+		return s
+	}
+	// The mark counts against the cap.
+	n := maxIdentLen - len(truncMark)
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + truncMark
+}
+
+// displayNames maps each name to the text shown for it: ident(name), unless
+// a different name cleans to the same text. Then each colliding name that
+// cleaning changes is shown quoted, so two names never read the same and a
+// name the cleaning leaves alone keeps its plain form.
+func displayNames(lists ...[]string) map[string]string {
+	byClean := map[string]map[string]bool{}
+	for _, l := range lists {
+		for _, n := range l {
+			c := ident(n)
+			if byClean[c] == nil {
+				byClean[c] = map[string]bool{}
+			}
+			byClean[c][n] = true
+		}
+	}
+	out := map[string]string{}
+	for c, raws := range byClean {
+		for n := range raws {
+			if len(raws) > 1 && n != c {
+				out[n] = strconv.QuoteToASCII(n)
+				continue
+			}
+			out[n] = c
+		}
+	}
+	return out
+}
+
+// displayEach is displayNames' mapping over a list, with ident for a name
+// the mapping does not know.
+func displayEach(dn map[string]string, in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	for i, n := range in {
+		if d, ok := dn[n]; ok {
+			out[i] = d
+			continue
+		}
+		out[i] = ident(n)
+	}
+	return out
+}
+
+// componentDisplayNames is displayNames over an Application's component
+// names, declared and reported.
+func componentDisplayNames(app *v1beta1.Application) map[string]string {
+	names := make([]string, 0, len(app.Spec.Components)+len(app.Status.Services))
+	for _, c := range app.Spec.Components {
+		names = append(names, c.Name)
+	}
+	for _, s := range app.Status.Services {
+		names = append(names, s.Name)
+	}
+	return displayNames(names)
+}
+
+// idents is ident over a list.
+func idents(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	for i, s := range in {
+		out[i] = ident(s)
+	}
+	return out
+}
+
+// identKey is ident for a map key. A key that cleans to one already in out
+// is written quoted instead, so two keys that differ only in hidden
+// characters both stay visible and neither replaces the other. The quoted
+// form can be taken too (a key may be written that way on purpose), so a
+// numbered suffix is added until the key is free.
+func identKey[V any](k string, out map[string]V) string {
+	clean := ident(k)
+	if _, taken := out[clean]; !taken {
+		return clean
+	}
+	quoted := strconv.QuoteToASCII(k)
+	candidate := quoted
+	for i := 2; ; i++ {
+		if _, taken := out[candidate]; !taken {
+			return candidate
+		}
+		candidate = quoted + "#" + strconv.Itoa(i)
+	}
 }
 
 // payloadFields names the fields whose values are never returned for this
 // kind: only their keys are.
 func payloadFields(content map[string]any) []string {
-	switch kind, _ := content["kind"].(string); kind {
+	switch kind, _ := content["kind"].(string); ident(kind) {
 	case "ConfigMap":
 		return []string{"data", "binaryData"}
 	case "Secret":
@@ -273,6 +424,8 @@ func isSuspectRune(r rune) bool {
 	case r == '\n' || r == '\t' || r == '\r':
 		return false
 	case r < 0x20 || r == 0x7f:
+		return true
+	case r >= 0x80 && r <= 0x9f: // C1 controls, CSI (U+009B) and NEL (U+0085) among them
 		return true
 	case r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069: // bidi controls
 		return true

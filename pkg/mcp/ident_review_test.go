@@ -1,0 +1,161 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package mcp
+
+import (
+	"strconv"
+	"strings"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	oamcommon "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+)
+
+var _ = Describe("identifier cleaning", func() {
+	It("redacts a secret-like key whose name hides characters", func() {
+		out := redactMap(map[string]any{"to\U0000200Bken": "abc", "secr\U0000200Bet": "s"}).(map[string]any)
+		Expect(out).To(HaveKeyWithValue("token", redactedValue))
+		Expect(out).To(HaveKeyWithValue("secret", redactedValue))
+	})
+
+	It("redacts a label value whose key hides characters", func() {
+		out := redactStringMap(map[string]string{"to\U0000200Bken": "abc"})
+		Expect(out).To(HaveLen(1))
+		for _, v := range out {
+			Expect(v).To(Equal(redactedValue))
+		}
+	})
+
+	It("withholds the payload of an embedded Secret whose field names hide characters", func() {
+		out := redactMap(map[string]any{"apiVersion": "v1", "kind": "Sec\U0000200Bret", "da\U0000200Bta": map[string]any{"k": "v"}}).(map[string]any)
+		Expect(out).To(HaveKeyWithValue("data", map[string]any{"k": redactedValue}))
+	})
+
+	It("strips C1 control characters", func() {
+		Expect(ident("a\u009b31mb\u0085c")).To(Equal("a31mbc"))
+	})
+
+	It("keeps a truncated identifier within its cap", func() {
+		Expect(len(ident(strings.Repeat("x", 600)))).To(BeNumerically("<=", maxIdentLen))
+	})
+
+	It("never lets one key replace another, even when the quoted form is taken", func() {
+		hidden := "a\U0000200B"
+		in := map[string]any{strconv.QuoteToASCII(hidden): 1, "a": 2, hidden: 3}
+		out := redactMap(in).(map[string]any)
+		Expect(out).To(HaveLen(3), "%#v", out)
+	})
+
+	It("keeps components whose names differ only in hidden characters apart", func() {
+		hidden := "web\U0000200B"
+		app := &v1beta1.Application{
+			Spec: v1beta1.ApplicationSpec{Components: []oamcommon.ApplicationComponent{
+				{Name: "web", Type: "webservice"},
+				{Name: hidden, Type: "webservice", DependsOn: []string{"web"}},
+			}},
+			Status: oamcommon.AppStatus{Services: []oamcommon.ApplicationComponentStatus{
+				{Name: "web", Healthy: true},
+				{Name: hidden, Healthy: false},
+			}},
+		}
+		spec := viewApplicationSpec(app)
+		Expect(spec.Components[0].Name).NotTo(Equal(spec.Components[1].Name))
+		Expect(spec.Components[1].DependsOn).To(Equal([]string{spec.Components[0].Name}))
+		status := viewApplicationStatus(app)
+		Expect(status.Services[0].Name).To(Equal(spec.Components[0].Name))
+		Expect(status.Services[1].Name).To(Equal(spec.Components[1].Name))
+		byComponent := servicesByComponent(app)
+		Expect(byComponent["web"]).To(HaveLen(1))
+		Expect(byComponent["web"][0].Healthy).To(BeTrue())
+		Expect(byComponent[hidden]).To(HaveLen(1))
+		Expect(byComponent[hidden][0].Healthy).To(BeFalse())
+	})
+
+	It("keeps change paths distinct and on one line when keys hide characters or break lines", func() {
+		oldObj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "c"},
+			"spec": map[string]any{"x": "1", "x\U0000200B": "1", "a\nb": "1"}}}
+		newObj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "c"},
+			"spec": map[string]any{"x": "2", "x\U0000200B": "2", "a\nb": "2"}}}
+		rc := compareObjects(oldObj, newObj)
+		Expect(rc).NotTo(BeNil())
+		paths := map[string]bool{}
+		for _, f := range rc.Fields {
+			Expect(f.Path).NotTo(ContainSubstring("\n"))
+			paths[f.Path] = true
+		}
+		Expect(paths).To(HaveLen(3))
+	})
+
+	It("cleans the names a change set lists", func() {
+		hidden := "edge\U0000200B"
+		base := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{
+			Policies: []v1beta1.AppPolicy{{Name: hidden, Type: "topology"}},
+		}}
+		target := base.DeepCopy()
+		target.Spec.Components = []oamcommon.ApplicationComponent{{Name: "c" + hidden[len("edge"):], Type: "webservice"}}
+		target.Spec.Policies[0].Properties = &runtime.RawExtension{Raw: []byte(`{"clusters":["local"]}`)}
+		cs := buildChangeSet(&rendered{app: base, objects: map[string]*unstructured.Unstructured{}}, &rendered{app: target, objects: map[string]*unstructured.Unstructured{}})
+		Expect(cs.ComponentsAdded).To(Equal([]string{"c"}))
+		Expect(cs.PoliciesChanged).To(Equal([]string{"edge"}))
+	})
+
+	It("keeps every leaf when two keys would print as the same path", func() {
+		quoted := strconv.QuoteToASCII("a\U0000200B")
+		out := leaves(map[string]any{
+			"a\U0000200B": "1", quoted: "2",
+			"b.c": "3", "b": map[string]any{"c": "4"},
+		})
+		Expect(out).To(HaveLen(4))
+		Expect(leaves(map[string]any{"a\U0000200B": "1", quoted: "2"})).To(Equal(leaves(map[string]any{quoted: "2", "a\U0000200B": "1"})))
+	})
+
+	It("matches changed renders to changed components by the same name", func() {
+		hidden := "web\U0000200B"
+		obj := func(v string) *unstructured.Unstructured {
+			return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+				"metadata": map[string]any{"name": "c", "namespace": "team-a"}, "data": map[string]any{"k": v}}}
+		}
+		app := func(v string) *v1beta1.Application {
+			return &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Components: []oamcommon.ApplicationComponent{
+				{Name: hidden, Type: "webservice", Properties: &runtime.RawExtension{Raw: []byte(`{"v":"` + v + `"}`)}}}}}
+		}
+		key := resourceKey("v1", "ConfigMap", "team-a", "c")
+		res := []RenderedResource{{Component: hidden, APIVersion: "v1", Kind: "ConfigMap", Namespace: "team-a", Name: "c"}}
+		base := &rendered{app: app("1"), objects: map[string]*unstructured.Unstructured{key: obj("1")}, resources: res}
+		target := &rendered{app: app("2"), objects: map[string]*unstructured.Unstructured{key: obj("2")}, resources: res}
+		cs := buildChangeSet(base, target)
+		Expect(cs.Resources).To(HaveLen(1))
+		Expect(cs.Resources[0].Component).To(Equal("web"))
+		for _, rule := range classify(cs).Rules {
+			Expect(rule.Rule).NotTo(Equal("component-spec"))
+		}
+	})
+
+	It("gives no selector for a component whose name cannot be a label value as shown", func() {
+		hidden := "web\U0000200B"
+		app := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Components: []oamcommon.ApplicationComponent{
+			{Name: "web", Type: "webservice"}, {Name: hidden, Type: "webservice"}}}}
+		app.Name = "app"
+		labels := componentLabels(app)
+		Expect(labels).To(HaveLen(1))
+		Expect(labels).To(HaveKeyWithValue("web", map[string]string{"app.oam.dev/name": "app", "app.oam.dev/component": "web"}))
+	})
+})
