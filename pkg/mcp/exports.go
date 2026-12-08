@@ -18,6 +18,7 @@ package mcp
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -93,17 +94,32 @@ func fieldExportOf(obj *unstructured.Unstructured) *ExportDetail {
 	case "configmap":
 		toKind = "ConfigMap"
 	}
-	e := &ExportDetail{TargetKind: toKind, TargetName: toName, Writes: exportWritesKey}
-	e.TargetNamespace, _, _ = unstructured.NestedString(obj.Object, "spec", "to", "namespace")
+	e := &ExportDetail{TargetKind: clusterIdent(toKind), TargetName: clusterIdent(toName), Writes: exportWritesKey}
+	e.TargetNamespace = specToken(obj, "spec", "to", "namespace")
 	e.TargetKey, _, _ = unstructured.NestedString(obj.Object, "spec", "to", "key")
 	if strings.TrimSpace(e.TargetKey) == "" {
 		e.TargetKey = obj.GetNamespace() + "." + obj.GetName()
 	}
+	e.TargetKey = clusterIdent(e.TargetKey)
 	e.SourcePath, _, _ = unstructured.NestedString(obj.Object, "spec", "from", "path")
-	e.SourceGroup, _, _ = unstructured.NestedString(obj.Object, "spec", "from", "resource", "group")
-	e.SourceKind, _, _ = unstructured.NestedString(obj.Object, "spec", "from", "resource", "kind")
-	e.SourceName, _, _ = unstructured.NestedString(obj.Object, "spec", "from", "resource", "name")
+	if e.SourcePath != "" && !fieldPath.MatchString(e.SourcePath) {
+		e.SourcePath = invalidValue
+	}
+	e.SourceGroup = specToken(obj, "spec", "from", "resource", "group")
+	e.SourceKind = specToken(obj, "spec", "from", "resource", "kind")
+	e.SourceName = specToken(obj, "spec", "from", "resource", "name")
 	return e
+}
+
+// fieldPath is the shape of a FieldExport source path such as
+// .status.endpoint.address or .status.items[0].arn.
+var fieldPath = regexp.MustCompile(`^[A-Za-z0-9_.\[\]-]{1,256}$`)
+
+// specToken reads a spec string a tenant wrote and keeps it only when it is
+// an identifier: the server names it in sentences of its own.
+func specToken(obj *unstructured.Unstructured, fields ...string) string {
+	v, _, _ := unstructured.NestedString(obj.Object, fields...)
+	return clusterIdent(v)
 }
 
 // connectionSecretOf reads the connection Secret a custom resource writes:
@@ -116,8 +132,8 @@ func connectionSecretOf(diag *ResourceDiagnosis, obj *unstructured.Unstructured)
 		if !found || name == "" {
 			continue
 		}
-		e := &ExportDetail{SourceGroup: groupOf(diag.APIVersion), SourceKind: diag.Kind, SourceName: diag.Name, TargetKind: secretKind, TargetName: name, Writes: exportWritesSet}
-		e.TargetNamespace, _, _ = unstructured.NestedString(obj.Object, "spec", field, "namespace")
+		e := &ExportDetail{SourceGroup: groupOf(diag.APIVersion), SourceKind: diag.Kind, SourceName: diag.Name, TargetKind: secretKind, TargetName: clusterIdent(name), Writes: exportWritesSet}
+		e.TargetNamespace = specToken(obj, "spec", field, "namespace")
 		return e
 	}
 	return nil
@@ -144,8 +160,16 @@ func ackService(diag *ResourceDiagnosis, obj *unstructured.Unstructured) string 
 			return ""
 		}
 	}
-	return strings.TrimSuffix(group, "."+ackCommonGroup)
+	service := strings.TrimSuffix(group, "."+ackCommonGroup)
+	// The service names a controller and goes into a label selector, so it
+	// must be a DNS label; a group read from a spec may be anything.
+	if !dnsLabel.MatchString(service) {
+		return ""
+	}
+	return service
 }
+
+var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 // describeExport settles whether the target has been written from the
 // exporter's own verdict and says so in the summary. A resource judged from

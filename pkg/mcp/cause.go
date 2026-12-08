@@ -193,11 +193,11 @@ func causeSources(diag *ResourceDiagnosis) []causeSource {
 			add(c, "message", c.Message)
 		}
 		if c := conditionOf(diag.Conditions, "ACK.ResourceSynced"); c != nil && c.Status != string(corev1.ConditionTrue) {
-			add(c, "reason", c.Reason)
+			add(c, "reason", c.reasonForCause())
 		}
 	case providerConfigConnector:
 		if c := conditionOf(diag.Conditions, "Ready"); c != nil && c.Status != string(corev1.ConditionTrue) {
-			add(c, "reason", c.Reason)
+			add(c, "reason", c.reasonForCause())
 			add(c, "message", c.Message)
 		}
 	case providerCrossplane:
@@ -211,13 +211,13 @@ func causeSources(diag *ResourceDiagnosis) []causeSource {
 		// too thin to hide the sibling that holds the error
 		readyMessage := false
 		if c := conditionOf(diag.Conditions, "Ready"); c != nil && c.Status != string(corev1.ConditionTrue) {
-			add(c, "reason", c.Reason)
+			add(c, "reason", c.reasonForCause())
 			add(c, "message", c.Message)
 			readyMessage = strings.TrimSpace(c.Message) != ""
 		}
 		if !readyMessage {
 			if c := newestFalseWithMessage(diag.Conditions); c != nil {
-				add(c, "reason", c.Reason)
+				add(c, "reason", c.reasonForCause())
 				add(c, "message", c.Message)
 			}
 		}
