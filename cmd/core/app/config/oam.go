@@ -26,6 +26,7 @@ import (
 type OAMConfig struct {
 	SystemDefinitionNamespace string
 	SemverDefinitionPins      bool
+	AllowCrateRevisionPins    bool
 }
 
 // NewOAMConfig creates a new OAMConfig with defaults.
@@ -48,6 +49,12 @@ func (c *OAMConfig) AddFlags(fs *pflag.FlagSet) {
 			"than a revision number. When true, @v1.2.3 is that version and @v1 or @v1.2 the highest release they "+
 			"cover, whether or not the application auto-updates; @v on a definition without spec.version still "+
 			"names a revision. When false, @v1 is revision 1 where that revision exists.")
+	fs.BoolVar(&c.AllowCrateRevisionPins,
+		"allow-crate-revision-pins",
+		c.AllowCrateRevisionPins,
+		"Whether a crate type, <crate>/<line>/<name>, may pin a revision with @v<n>. When false, such a type is "+
+			"refused, including in an Application that already uses one: the line pins the API, and the Application "+
+			"that installs the crate sets its version.")
 }
 
 // SyncToOAMGlobals syncs the parsed configuration values to OAM package global variables.
@@ -60,4 +67,5 @@ func (c *OAMConfig) AddFlags(fs *pflag.FlagSet) {
 func (c *OAMConfig) SyncToOAMGlobals() {
 	oam.SystemDefinitionNamespace = c.SystemDefinitionNamespace
 	oam.SemverDefinitionPins = c.SemverDefinitionPins
+	oam.AllowCrateRevisionPins = c.AllowCrateRevisionPins
 }

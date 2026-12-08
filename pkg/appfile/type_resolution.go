@@ -77,6 +77,11 @@ func parseTypeRef(typeName string) (form int, crate, apiVersion, name string, er
 		if parts[0] == "" || parts[2] == "" {
 			return 0, "", "", "", refusef("type %q: the crate and name must not be empty; write <crate>/<line>/<name>", typeName)
 		}
+		if base, _, pinned := strings.Cut(parts[2], "@"); pinned && !oam.AllowCrateRevisionPins {
+			return 0, "", "", "", refusef("type %q pins a revision of a crate type: %s/%s/%s names API line %s, "+
+				"and the crate's version is set by the Application that installs it; write %s/%s/%s",
+				typeName, parts[0], parts[1], base, parts[1], parts[0], parts[1], base)
+		}
 		return 3, parts[0], parts[1], parts[2], nil
 	default:
 		return 0, "", "", "", refusef("type %q has %d segments; write a definition name, or <crate>/<line>/<name>", typeName, len(parts))

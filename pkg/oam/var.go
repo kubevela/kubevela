@@ -22,6 +22,9 @@ var (
 	// SemverDefinitionPins is whether "<type>@v<version>" names a version of a definition that
 	// sets spec.version, whole or partial, rather than a revision number.
 	SemverDefinitionPins = false
+	// AllowCrateRevisionPins is whether a crate type, "<crate>/<line>/<name>", may pin a revision
+	// with "@v<n>". The line pins the API and the installing Application the crate's version.
+	AllowCrateRevisionPins = false
 
 	// ApplicationControllerName means the controller is application
 	ApplicationControllerName = "vela-core"

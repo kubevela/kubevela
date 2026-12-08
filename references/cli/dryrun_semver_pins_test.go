@@ -27,11 +27,13 @@ import (
 )
 
 func TestDryRunSemverDefinitionPinsFlag(t *testing.T) {
-	orig := oam.SemverDefinitionPins
-	t.Cleanup(func() { oam.SemverDefinitionPins = orig })
+	orig, origCrate := oam.SemverDefinitionPins, oam.AllowCrateRevisionPins
+	t.Cleanup(func() { oam.SemverDefinitionPins, oam.AllowCrateRevisionPins = orig, origCrate })
 
 	cmd := NewDryRunCommand(common.Args{}, "", cmdutil.IOStreams{})
 	require.False(t, oam.SemverDefinitionPins, "@v names a revision unless asked")
-	require.NoError(t, cmd.Flags().Parse([]string{"--semver-definition-pins"}))
+	require.False(t, oam.AllowCrateRevisionPins, "a crate type takes no revision pin unless asked")
+	require.NoError(t, cmd.Flags().Parse([]string{"--semver-definition-pins", "--allow-crate-revision-pins"}))
 	require.True(t, oam.SemverDefinitionPins, "the render resolves @v as the controller does with the flag on")
+	require.True(t, oam.AllowCrateRevisionPins)
 }

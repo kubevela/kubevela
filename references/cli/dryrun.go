@@ -129,6 +129,7 @@ vela dry-run -f app.yaml -f policy.yaml -f workflow.yaml
 	cmd.Flags().BoolVar(&o.MergeStandaloneFiles, "merge", false, "Merge standalone files to produce dry-run results")
 	cmd.Flags().StringVarP(&o.DefinitionNamespace, "definition-namespace", "x", "", "Specify which namespace the definition locates. (default \"vela-system\")")
 	cmd.Flags().BoolVar(&oam.SemverDefinitionPins, "semver-definition-pins", false, "Resolve <name>@v<version> as a version of a definition that sets spec.version, as vela-core does with --semver-definition-pins")
+	cmd.Flags().BoolVar(&oam.AllowCrateRevisionPins, "allow-crate-revision-pins", false, "Allow a crate type, <crate>/<line>/<name>, to pin a revision with @v<n>, as vela-core does with --allow-crate-revision-pins")
 	addNamespaceAndEnvArg(cmd)
 	cmd.SetOut(ioStreams.Out)
 	return cmd
