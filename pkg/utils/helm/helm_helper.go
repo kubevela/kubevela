@@ -19,6 +19,7 @@ package helm
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/url"
@@ -49,6 +50,7 @@ import (
 	kyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
 	k8scmdutil "k8s.io/kubectl/pkg/cmd/util"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/oam-dev/kubevela/pkg/utils"
@@ -394,12 +396,36 @@ func (h *Helper) ValidateRepo(ctx context.Context, repo *Repository) (bool, erro
 			cred.Password, _ = userInfo.Password()
 		}
 	}
+	if repo.CAFile != "" {
+		ca, err := decodeRepoCA(repo.CAFile)
+		if err != nil {
+			return false, err
+		}
+		cred.CAFile = ca
+	}
+	if repo.InsecureSkipTLSVerify {
+		cred.InsecureSkipTLSVerify = ptr.To(true)
+	}
 
 	_, err = LoadRepoIndex(ctx, repo.URL, cred)
 	if err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// decodeRepoCA returns the PEM CA bundle in caFile, which is base64-encoded PEM (as the
+// #HelmRepository provider documents it) or plain PEM. Anything else is an error: a CA that is
+// silently dropped would leave the caller believing the repository was verified against it.
+func decodeRepoCA(caFile string) (string, error) {
+	if strings.Contains(caFile, "-----BEGIN") {
+		return caFile, nil
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(caFile))
+	if err != nil || !strings.Contains(string(decoded), "-----BEGIN") {
+		return "", fmt.Errorf("the helm repository caFile must be a PEM CA bundle, base64-encoded or plain")
+	}
+	return string(decoded), nil
 }
 
 func calculateCacheTimeFromIndex(length int) time.Duration {

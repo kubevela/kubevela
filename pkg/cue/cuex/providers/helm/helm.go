@@ -47,13 +47,19 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 
 	klog.V(2).Infof("Helm provider [%s]: Starting render for chart %s from %s", velaContextStr(renderParams.Context), renderParams.Chart.Source, renderParams.Chart.RepoURL)
 
-	// Application namespace is the tenant boundary. A render with no Application context
-	// (outside a ComponentDefinition path) installs into the release namespace, but reads no
-	// Secrets or ConfigMaps (readNamespace below).
-	appNamespace := ""
-	if renderParams.Context != nil {
-		appNamespace = renderParams.Context.AppNamespace
+	// Application namespace is the tenant boundary. When the controller (or webhook) recorded
+	// the Application on the Go context it comes from there, never from the template:
+	// $params.context is written by whoever authored the definition, and naming another
+	// namespace there must not let a render read that namespace's Secrets. With nothing
+	// recorded the render is a CLI (vela dry-run) acting as its caller, and the template's
+	// context is taken as given (see renderApplication). A render with no Application
+	// namespace at all installs into the release namespace, but reads no Secrets or
+	// ConfigMaps (readNamespace below).
+	app, err := renderApplication(ctx, renderParams.Context)
+	if err != nil {
+		return nil, err
 	}
+	appNamespace := app.namespace
 
 	releaseName := "release"
 	releaseNamespace := appNamespace
@@ -74,6 +80,9 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 	// kubeconfig default.
 	if releaseNamespace == "" {
 		releaseNamespace = "default"
+	}
+	if err := checkReleaseNamespace(releaseName, releaseNamespace, appNamespace); err != nil {
+		return nil, err
 	}
 	// Secrets and ConfigMaps (chart credentials, valuesFrom) are read only from the
 	// Application's own namespace, never from one the author chose; without one, none are.
@@ -97,11 +106,11 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 	// empty for this reconcile and bypass the pin short-circuit downstream,
 	// allowing an unintended helm upgrade to fire even though the user's
 	// publishVersion annotation is still in place.
-	if !isDryRun(ctx) && renderParams.Context != nil && renderParams.Context.AppName != "" && appNamespace != "" {
-		var app v1beta1.Application
-		switch getErr := singleton.KubeClient.Get().Get(ctx, client.ObjectKey{Name: renderParams.Context.AppName, Namespace: appNamespace}, &app); {
+	if !isDryRun(ctx) && renderParams.Context != nil && app.name != "" && appNamespace != "" {
+		var obj v1beta1.Application
+		switch getErr := singleton.KubeClient.Get().Get(ctx, client.ObjectKey{Name: app.name, Namespace: appNamespace}, &obj); {
 		case getErr == nil:
-			if pin := app.GetAnnotations()[oam.AnnotationPublishVersion]; pin != "" {
+			if pin := obj.GetAnnotations()[oam.AnnotationPublishVersion]; pin != "" {
 				renderParams.Context.PublishVersion = pin
 			}
 		case apierrors.IsNotFound(getErr):
@@ -109,7 +118,7 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 		default:
 			return nil, errors.Wrapf(getErr,
 				"failed to read Application %s/%s for publishVersion lookup; refusing to proceed without pin context",
-				appNamespace, renderParams.Context.AppName)
+				appNamespace, app.name)
 		}
 	}
 
@@ -148,7 +157,7 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 	var notes string
 	if isDryRun(ctx) {
 		klog.V(2).Infof("Helm provider: Dry-run mode — rendering chart %s client-side only", ch.Name())
-		manifest, notes, err = p.dryRunRender(ch, releaseName, releaseNamespace, values, renderParams.Options, renderParams.Context)
+		manifest, notes, err = p.dryRunRender(ctx, ch, releaseName, releaseNamespace, values, renderParams.Options, renderParams.Context)
 		if err != nil {
 			return nil, errors.Wrap(err, "failed to dry-run render chart")
 		}

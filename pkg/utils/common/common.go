@@ -115,6 +115,9 @@ type HTTPOption struct {
 	// HTTP rather than TLS. Honored only on the OCI fetch path. Insecure
 	// by design; users opt in via the Opaque Secret key insecurePlainHTTP.
 	PlainHTTP bool `json:"plainHTTP,omitempty"`
+	// UserAgent, when set, is sent as the request's User-Agent. Set by callers, not by
+	// definitions.
+	UserAgent string `json:"-"`
 }
 
 // InitBaseRestConfig will return reset config for create controller runtime client
@@ -148,8 +151,10 @@ func secureHTTPTransport(base *http.Transport) *http.Transport {
 // every host a redirect names, is checked against it.
 func GuardedHTTPClient() *http.Client {
 	return &http.Client{
-		Transport:     secureHTTPTransport(http.DefaultTransport.(*http.Transport).Clone()),
-		CheckRedirect: guardedRedirect(outboundHTTPPolicy(), nil),
+		Transport: secureHTTPTransport(http.DefaultTransport.(*http.Transport).Clone()),
+		// Credentials such a client's caller sets (an OCI registry's token) are for the
+		// origin it asked, not for one a redirect names.
+		CheckRedirect: guardedRedirect(outboundHTTPPolicy(), dropAuthorizationAcrossOrigins),
 	}
 }
 
@@ -168,6 +173,14 @@ func HTTPGetResponse(ctx context.Context, url string, opts *HTTPOption) (*http.R
 		return nil, err
 	}
 	httpClient := GuardedHTTPClient()
+	// net/http keeps Authorization on a redirect to the same host or a subdomain whatever the
+	// scheme or port, so https://host -> http://host would put the credential on the wire in
+	// cleartext and host:443 -> host:8080 would hand it to another service. Drop it on any hop
+	// that leaves the original origin.
+	httpClient.CheckRedirect = guardedRedirect(policy, dropAuthorizationAcrossOrigins)
+	if opts != nil && opts.UserAgent != "" {
+		req.Header.Set("User-Agent", opts.UserAgent)
+	}
 	if opts != nil && len(opts.Username) != 0 && len(opts.Password) != 0 {
 		req.SetBasicAuth(opts.Username, opts.Password)
 	}
@@ -184,8 +197,10 @@ func HTTPGetResponse(ctx context.Context, url string, opts *HTTPOption) (*http.R
 	}
 	// if specify the caFile, we cannot re-use the default httpClient, so create a new one.
 	if opts != nil && (len(opts.CaFile) != 0 || len(opts.KeyFile) != 0 || len(opts.CertFile) != 0) {
-		// must set MinVersion of TLS, otherwise will report GoSec error G402
-		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+		// must set MinVersion of TLS, otherwise will report GoSec error G402. An explicit
+		// InsecureSkipTLS still holds next to a CA or client certificate (an mTLS repository
+		// whose server certificate is not trusted).
+		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: opts.InsecureSkipTLS} // nolint:gosec
 		tr := http.Transport{}
 		if len(opts.CaFile) != 0 {
 			c := x509.NewCertPool()
@@ -204,15 +219,35 @@ func HTTPGetResponse(ctx context.Context, url string, opts *HTTPOption) (*http.R
 		tr.TLSClientConfig = tlsConfig
 		defer tr.CloseIdleConnections()
 		httpClient.Transport = secureHTTPTransport(&tr)
+		if len(tlsConfig.Certificates) != 0 {
+			// A client certificate is presented during the TLS handshake, so it belongs to
+			// the transport rather than to a header: net/http cannot strip it on a redirect,
+			// and every hop reuses this transport. Refuse a redirect that leaves the origin.
+			httpClient.CheckRedirect = guardedRedirect(policy, rejectCrossOriginRedirect)
+		}
 	}
 	return httpClient.Do(req)
+}
+
+// rejectCrossOriginRedirect follows redirects only while they stay on the original
+// request's origin, for requests that present a TLS client certificate.
+func rejectCrossOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 {
+		return nil
+	}
+	if origin := via[0].URL; !sameOriginURL(origin, req.URL) {
+		return fmt.Errorf("refusing to follow the redirect from %s to %s: this request presents a TLS client certificate, which would be sent to the redirect target",
+			origin.Scheme+"://"+origin.Host, req.URL.Scheme+"://"+req.URL.Host)
+	}
+	return nil
 }
 
 // defaultRedirectLimit matches net/http's own cap, which a custom
 // CheckRedirect replaces rather than adds to.
 const defaultRedirectLimit = 10
 
-// guardedRedirect checks every redirect hop: the redirect limit, then the
+// guardedRedirect checks every redirect hop: the redirect limit, no step down
+// from https to plain http for a request that carries credentials, then the
 // workflow HTTP deny policy on the target host, then next when it is set. A
 // custom CheckRedirect replaces the net/http default, so the limit is enforced
 // here.
@@ -220,6 +255,15 @@ func guardedRedirect(policy httpguard.Policy, next func(*http.Request, []*http.R
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= defaultRedirectLimit {
 			return fmt.Errorf("stopped after %d redirects", defaultRedirectLimit)
+		}
+		// What an authenticated https request fetches is private: a redirect to plain http
+		// would let anyone on the path read or replace it. Anonymous fetches may still step
+		// down, as public repositories do (https://kubevela.github.io/charts redirects to
+		// http://kubevela.io/charts). Requests with a client certificate refuse any change
+		// of origin already (rejectCrossOriginRedirect).
+		if len(via) > 0 && via[0].Header.Get("Authorization") != "" &&
+			strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("refusing a redirect from https to %s://%s: it would continue over an unencrypted connection", req.URL.Scheme, req.URL.Host)
 		}
 		if err := policy.BlockedHost(req.URL.Host); err != nil {
 			return err
@@ -229,6 +273,48 @@ func guardedRedirect(policy httpguard.Policy, next func(*http.Request, []*http.R
 		}
 		return nil
 	}
+}
+
+// dropAuthorizationAcrossOrigins removes the Authorization header from a redirect hop whose
+// origin (scheme, host and port) differs from the original request's. net/http copies the
+// header before it calls CheckRedirect, using a looser host-only rule.
+func dropAuthorizationAcrossOrigins(req *http.Request, via []*http.Request) error {
+	if len(via) > 0 && !sameOriginURL(via[0].URL, req.URL) {
+		req.Header.Del("Authorization")
+	}
+	return nil
+}
+
+// SameOrigin reports whether a and b have the same scheme, host and port, a
+// scheme's default port counting as that port written out. Unparsable URLs are
+// never the same origin.
+func SameOrigin(a, b string) bool {
+	ua, errA := neturl.Parse(a)
+	ub, errB := neturl.Parse(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return sameOriginURL(ua, ub)
+}
+
+func sameOriginURL(a, b *neturl.URL) bool {
+	return strings.EqualFold(a.Scheme, b.Scheme) && normalizedHostPort(a) == normalizedHostPort(b)
+}
+
+// normalizedHostPort renders a URL's host as a lowercase host:port, filling in
+// the scheme's default port when the URL leaves it out so that the two
+// spellings of one origin compare equal.
+func normalizedHostPort(u *neturl.URL) string {
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	return strings.ToLower(u.Hostname()) + ":" + port
 }
 
 // HTTPGetWithOption use HTTP option and default client to send get request.

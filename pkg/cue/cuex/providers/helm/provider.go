@@ -29,6 +29,7 @@ import (
 	"golang.org/x/sync/singleflight"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/cli"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 )
@@ -61,12 +62,6 @@ func velaContextStr(velaCtx *ContextParams) string {
 		return ""
 	}
 	return fmt.Sprintf("app=%s/%s component=%s", velaCtx.AppName, velaCtx.AppNamespace, velaCtx.Name)
-}
-
-// releaseCacheKey returns a namespace-scoped cache key to avoid collisions
-// when different namespaces have releases with the same name.
-func releaseCacheKey(namespace, name string) string {
-	return namespace + "/" + name
 }
 
 // InitCacheTTL configures the cluster-wide chart cache TTL defaults before any
@@ -139,15 +134,15 @@ type Provider struct {
 	helmClient           *cli.EnvSettings
 	cacheTTL             *CacheTTLConfig
 	cacheRecentEvictions *cache.LRUStore[string, string] // bounded ledger of recently-evicted keys → miss reason
-	releaseMu            sync.Mutex                      // serializes install/upgrade/uninstall calls
-	releaseFingerprints  map[string]string               // namespace/releaseName → fingerprint (chartVersion|valuesHash)
-	releaseManifests     map[string]string               // namespace/releaseName → last successful manifest
-	releaseVersions      map[string]int                  // namespace/releaseName → current release version number
+	releaseLocks         releaseLocks                    // one lock per namespace/release
 	// actionConfigFactory builds a helm action.Configuration for a given
 	// namespace. Defaults to getActionConfig (a real cluster client). Tests
 	// override this to inject a fake KubeClient + memory storage driver so
 	// they can exercise the install/upgrade dispatcher without a cluster.
 	actionConfigFactory func(namespace string) (*action.Configuration, error)
+	// restMapperFor tells a release's namespaced kinds from its cluster-scoped ones when the
+	// admission flags are checked (release_admission.go). Tests supply a static mapper.
+	restMapperFor func(*action.Configuration) (meta.RESTMapper, error)
 	// kubeClientFactory builds a kubernetes.Interface client used by the
 	// release-secret helpers (list, label, delete, validate health) which
 	// talk to the API server directly rather than via the helm SDK. Tests
@@ -279,11 +274,9 @@ func NewProvider() *Provider {
 			helmClient:           cli.New(),
 			cacheTTL:             DefaultCacheTTLConfig(),
 			cacheRecentEvictions: cacheRecentEvictions,
-			releaseFingerprints:  make(map[string]string),
-			releaseManifests:     make(map[string]string),
-			releaseVersions:      make(map[string]int),
 		}
 		globalProvider.actionConfigFactory = globalProvider.getActionConfig
+		globalProvider.restMapperFor = defaultRESTMapperFor
 		globalProvider.kubeClientFactory = globalProvider.getKubeClientset
 		globalProvider.ownerAppExists = hubAppExists
 	})
@@ -315,11 +308,9 @@ func NewProviderWithConfig(ttlConfig *CacheTTLConfig) *Provider {
 		helmClient:           cli.New(),
 		cacheTTL:             ttlConfig,
 		cacheRecentEvictions: cacheRecentEvictions,
-		releaseFingerprints:  make(map[string]string),
-		releaseManifests:     make(map[string]string),
-		releaseVersions:      make(map[string]int),
 	}
 	p.actionConfigFactory = p.getActionConfig
+	p.restMapperFor = defaultRESTMapperFor
 	p.kubeClientFactory = p.getKubeClientset
 	p.ownerAppExists = hubAppExists
 	return p

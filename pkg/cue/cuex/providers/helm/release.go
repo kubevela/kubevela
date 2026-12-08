@@ -67,10 +67,12 @@ func computeReleaseFingerprint(ch *chart.Chart, values map[string]interface{}) s
 // It uses a post-renderer to inject KubeVela ownership labels so the deployed
 // resources are immediately owned by the application.
 //
-// Dedup: a SHA-256 fingerprint of (chartVersion, values) is checked against an
-// in-memory cache and the live release in the cluster. If the release is already
-// deployed with an identical fingerprint the call is a no-op and the cached
-// manifest is returned, preventing spurious revision bumps on every reconcile.
+// Dedup: a SHA-256 fingerprint of (chartVersion, values) is checked against the
+// live release in the cluster. If the release is already deployed with an identical
+// fingerprint the call is a no-op and the deployed manifest is returned, preventing
+// spurious revision bumps on every reconcile. Nothing about the release is kept in
+// memory between calls: release names, namespaces and manifests are tenant-chosen,
+// and the live release is read on every call anyway.
 //
 // KubeVela labels are also set on the Helm action (install.Labels / upgrade.Labels)
 // so they are embedded in the Kubernetes release Secret by the Helm SDK. This allows
@@ -78,18 +80,47 @@ func computeReleaseFingerprint(ch *chart.Chart, values map[string]interface{}) s
 // Application is deleted — which removes the release from `helm list`.
 //
 // Returns the release manifest string, notes, release version, and any error.
+//
+// Operations on one release are serialised by a lock of that release alone, and all releases
+// share a bounded pool of operation slots; see release_lock.go for what a chart that never
+// finishes rendering still holds.
 func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, releaseName, releaseNamespace string, values map[string]interface{}, options *RenderOptionsParams, velaCtx *ContextParams) (string, string, int, error) {
-	fingerprint := computeReleaseFingerprint(ch, values)
-	cacheKey := releaseCacheKey(releaseNamespace, releaseName)
+	key := releaseNamespace + "/" + releaseName
+	unlock, err := p.releaseLocks.acquire(ctx, key)
+	if err != nil {
+		return "", "", 0, err
+	}
+	freeSlot, err := acquireSlot(ctx, helmOperationSlots, "helm release "+key)
+	if err != nil {
+		unlock()
+		return "", "", 0, err
+	}
+	type out struct {
+		manifest, notes string
+		version         int
+	}
+	// The operation runs on a context nothing cancels. Once Helm has started writing a release,
+	// abandoning it halfway leaves the release failed; and Helm's upgrade watches its context
+	// in a goroutine that, if the context ends just as the upgrade returns, marks the finished
+	// release failed after the fact. A caller that stops waiting therefore lets the operation
+	// finish: its wait is bounded by the capped options.timeout, and its render cannot be
+	// interrupted in any case.
+	opCtx := context.WithoutCancel(ctx)
+	r, err := runBounded(ctx, "helm install or upgrade of release "+key, func() { freeSlot(); unlock() }, func() (out, error) {
+		m, n, v, err := p.installOrUpgradeLocked(opCtx, ch, releaseName, releaseNamespace, values, options, velaCtx)
+		return out{m, n, v}, err
+	})
+	return r.manifest, r.notes, r.version, err
+}
 
-	p.releaseMu.Lock()
-	defer p.releaseMu.Unlock()
+// installOrUpgradeLocked is installOrUpgradeChart's body; the caller holds the release's lock.
+func (p *Provider) installOrUpgradeLocked(ctx context.Context, ch *chart.Chart, releaseName, releaseNamespace string, values map[string]interface{}, options *RenderOptionsParams, velaCtx *ContextParams) (string, string, int, error) {
+	fingerprint := computeReleaseFingerprint(ch, values)
 
 	actionConfig, err := p.actionConfigFactory(releaseNamespace)
 	if err != nil {
 		return "", "", 0, err
 	}
-
 	postRenderer := &velaLabelPostRenderer{
 		context:          velaCtx,
 		releaseName:      releaseName,
@@ -105,6 +136,10 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 	// (e.g., helm uninstall, deleted secrets, namespace deletion).
 	getAction := action.NewGet(actionConfig)
 	existingRelease, getErr := getAction.Run(releaseName)
+	installing := getErr != nil || existingRelease == nil
+	if actionConfig, err = p.admittedActionConfig(actionConfig, ch, releaseName, releaseNamespace, options, velaCtx, installing); err != nil {
+		return "", "", 0, err
+	}
 
 	if getErr != nil {
 		// Any non-NotFound error here means the helm storage driver could not
@@ -129,18 +164,6 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 		// addresses (or fails to address).
 		if !errors.Is(getErr, driver.ErrReleaseNotFound) {
 			klog.Warningf("Helm provider [%s]: Get for release %s returned a non-NotFound error (likely a corrupted release secret): %v. Falling through to fresh install + orphan-state recovery.", velaContextStr(velaCtx), releaseName, getErr)
-		}
-		// Clear any stale cache entry so we fall through to a fresh install
-		// below regardless of whether the release was missing or corrupted.
-		if cached, ok := p.releaseFingerprints[cacheKey]; ok {
-			tag := cached
-			if len(tag) > 16 {
-				tag = tag[:16]
-			}
-			klog.Infof("Helm provider [%s]: Release %s not retrievable in cluster but cached (fingerprint=%s), clearing stale cache", velaContextStr(velaCtx), releaseName, tag)
-			delete(p.releaseFingerprints, cacheKey)
-			delete(p.releaseManifests, cacheKey)
-			delete(p.releaseVersions, cacheKey)
 		}
 	}
 
@@ -181,9 +204,6 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 			existingRelease.Labels["app.oam.dev/publishVersion"] == velaCtx.PublishVersion {
 			klog.V(2).Infof("Helm provider [%s]: Release %s held by publishVersion pin %q, skipping upgrade",
 				velaContextStr(velaCtx), releaseName, velaCtx.PublishVersion)
-			p.releaseFingerprints[cacheKey] = fingerprint
-			p.releaseManifests[cacheKey] = existingRelease.Manifest
-			p.releaseVersions[cacheKey] = existingRelease.Version
 			return existingRelease.Manifest, existingRelease.Info.Notes, existingRelease.Version, nil
 		}
 
@@ -192,12 +212,6 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 			clusterFingerprint := computeReleaseFingerprint(existingRelease.Chart, existingRelease.Config)
 			if clusterFingerprint == fingerprint {
 				klog.V(3).Infof("Helm provider [%s]: Release %s already deployed and unchanged (cluster fingerprint match), skipping upgrade", velaContextStr(velaCtx), releaseName)
-				p.releaseFingerprints[cacheKey] = fingerprint
-				p.releaseManifests[cacheKey] = existingRelease.Manifest
-				p.releaseVersions[cacheKey] = existingRelease.Version
-				// Run health validation in the background to detect corrupted
-				// or missing release secrets early, without blocking this call.
-				go p.validateReleaseHealth(releaseName, releaseNamespace)
 				return existingRelease.Manifest, existingRelease.Info.Notes, existingRelease.Version, nil
 			}
 		}
@@ -207,9 +221,6 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 		if err != nil {
 			return "", "", 0, err
 		}
-		p.releaseFingerprints[cacheKey] = fingerprint
-		p.releaseManifests[cacheKey] = rel.Manifest
-		p.releaseVersions[cacheKey] = rel.Version
 		return rel.Manifest, rel.Info.Notes, rel.Version, nil
 	}
 
@@ -219,9 +230,6 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 		return "", "", 0, err
 	}
 	klog.Infof("Helm provider [%s]: Successfully installed release %s", velaContextStr(velaCtx), releaseName)
-	p.releaseFingerprints[cacheKey] = fingerprint
-	p.releaseManifests[cacheKey] = rel.Manifest
-	p.releaseVersions[cacheKey] = rel.Version
 	return rel.Manifest, rel.Info.Notes, rel.Version, nil
 }
 
