@@ -474,16 +474,16 @@ output: {
 		monCtx := monitorContext.NewTraceContext(ctx, "test")
 
 		// Validation should fail for global policy
-		err := validateNotGlobalPolicy(monCtx, k8sClient, "global-policy")
+		err := validateNotGlobalPolicy(monCtx, k8sClient, "global-policy", nil)
 		Expect(err).ShouldNot(BeNil())
 		Expect(err.Error()).Should(ContainSubstring("marked as Global"))
 
 		// Validation should pass for regular policy
-		err = validateNotGlobalPolicy(monCtx, k8sClient, "regular-policy")
+		err = validateNotGlobalPolicy(monCtx, k8sClient, "regular-policy", nil)
 		Expect(err).Should(BeNil())
 
 		// Validation should pass for non-existent policy
-		err = validateNotGlobalPolicy(monCtx, k8sClient, "non-existent")
+		err = validateNotGlobalPolicy(monCtx, k8sClient, "non-existent", nil)
 		Expect(err).Should(BeNil())
 	})
 })

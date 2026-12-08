@@ -110,6 +110,22 @@ var _ = Describe("a field the parent writes only under a condition", func() {
 		Entry("a value passed the right way", "$super: properties: cpu: \"250m\"\n"),
 	)
 
+	It("is refused at render when written under a condition on $super", func() {
+		tpl := "outputs: {\n\tif $super.output.kind == \"Deployment\" {\n\t\tcfg: data: mode: \"fast\"\n\t}\n}\n"
+		_, err := renderComponent(child(tpl), base)
+		Expect(err).To(MatchError(ContainSubstring(
+			"component child sets outputs.cfg.data.mode, which base sets only when `if parameter.mode != _|_`")))
+	})
+
+	It("accepts a copy of the parent's output that holds the guarded field", func() {
+		tpl := "$super: properties: mode: \"fast\"\noutputs: cfg: $super.outputs.cfg\n"
+		res, err := renderComponent(Level{Name: "child", Template: tpl}, base)
+		Expect(err).NotTo(HaveOccurred())
+		mode, err := lookup(res.Value, "outputs.cfg.data.mode").String()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(mode).To(Equal("fast"))
+	})
+
 	It("does not compare an output a middle level left out", func() {
 		middle := Level{Name: "middle", Template: silentMiddle +
 			"$inherit: {outputs: {cfg: false}}\noutputs: cfg: {apiVersion: \"v1\", kind: \"ConfigMap\"}\n"}

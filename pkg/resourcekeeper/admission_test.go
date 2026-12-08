@@ -76,3 +76,147 @@ func TestResourceTypeAdmissionHandler_Validate(t *testing.T) {
 	AllowResourceTypes = "whitelist:Service.v1,Secret.v1"
 	r.NoError((&ResourceTypeAdmissionHandler{}).Validate(context.Background(), objs))
 }
+
+func TestResourceTypeAdmissionHandler_ValidateGroupKind(t *testing.T) {
+	defer func() {
+		AllowResourceTypes = ""
+	}()
+	newObj := func(apiVersion, kind string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": apiVersion,
+			"kind":       kind,
+			"metadata": map[string]interface{}{
+				"name":      "demo",
+				"namespace": "demo",
+			},
+		}}
+	}
+	testCases := map[string]struct {
+		allowResourceTypes string
+		obj                *unstructured.Unstructured
+		allowed            bool
+	}{
+		"blacklist refuses the listed version": {
+			allowResourceTypes: "blacklist:HorizontalPodAutoscaler.v2.autoscaling",
+			obj:                newObj("autoscaling/v2", "HorizontalPodAutoscaler"),
+		},
+		"blacklist refuses another version of the same group and kind": {
+			allowResourceTypes: "blacklist:HorizontalPodAutoscaler.v2.autoscaling",
+			obj:                newObj("autoscaling/v1", "HorizontalPodAutoscaler"),
+		},
+		"blacklist refuses a core kind": {
+			allowResourceTypes: "blacklist:Secret.v1",
+			obj:                newObj("v1", "Secret"),
+		},
+		"blacklist matches a kind written in another case": {
+			allowResourceTypes: "blacklist:secret.v1",
+			obj:                newObj("v1", "Secret"),
+		},
+		"blacklist reads the core group by name in any case": {
+			allowResourceTypes: "blacklist:Secret.v1.CORE",
+			obj:                newObj("v1", "Secret"),
+		},
+		"blacklist reads the core group by name": {
+			allowResourceTypes: "blacklist:Secret.v1.core",
+			obj:                newObj("v1", "Secret"),
+		},
+		"blacklist allows the same kind in another group": {
+			allowResourceTypes: "blacklist:Secret.v1",
+			obj:                newObj("foo.io/v1", "Secret"),
+			allowed:            true,
+		},
+		"blacklist refuses another version of a dotted group": {
+			allowResourceTypes: "blacklist:Ingress.v1.networking.k8s.io",
+			obj:                newObj("networking.k8s.io/v1beta1", "Ingress"),
+		},
+		"blacklist allows the same kind in another dotted group": {
+			allowResourceTypes: "blacklist:Ingress.v1.networking.k8s.io",
+			obj:                newObj("extensions/v1beta1", "Ingress"),
+			allowed:            true,
+		},
+		"blacklist allows another kind in the same group": {
+			allowResourceTypes: "blacklist:Ingress.v1.networking.k8s.io",
+			obj:                newObj("networking.k8s.io/v1", "NetworkPolicy"),
+			allowed:            true,
+		},
+		"whitelist allows the listed version": {
+			allowResourceTypes: "whitelist:HorizontalPodAutoscaler.v2.autoscaling",
+			obj:                newObj("autoscaling/v2", "HorizontalPodAutoscaler"),
+			allowed:            true,
+		},
+		"whitelist refuses another version": {
+			allowResourceTypes: "whitelist:HorizontalPodAutoscaler.v2.autoscaling",
+			obj:                newObj("autoscaling/v1", "HorizontalPodAutoscaler"),
+		},
+		"spaces and empty entries are ignored": {
+			allowResourceTypes: " blacklist: Secret.v1 , ",
+			obj:                newObj("v1", "Secret"),
+		},
+		"spaces and empty entries do not refuse other kinds": {
+			allowResourceTypes: " blacklist: Secret.v1 , ",
+			obj:                newObj("v1", "ConfigMap"),
+			allowed:            true,
+		},
+		"a value without a known prefix refuses everything": {
+			allowResourceTypes: "Deployment.v1.apps",
+			obj:                newObj("v1", "ConfigMap"),
+		},
+		"empty value allows everything": {
+			allowResourceTypes: "",
+			obj:                newObj("v1", "Secret"),
+			allowed:            true,
+		},
+		"blank value allows everything": {
+			allowResourceTypes: "  ",
+			obj:                newObj("v1", "Secret"),
+			allowed:            true,
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			AllowResourceTypes = tc.allowResourceTypes
+			err := (&ResourceTypeAdmissionHandler{}).Validate(context.Background(), []*unstructured.Unstructured{tc.obj})
+			if tc.allowed {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "forbidden resource")
+		})
+	}
+}
+
+func TestValidateAllowResourceTypes(t *testing.T) {
+	defer func() {
+		AllowResourceTypes = ""
+	}()
+	testCases := map[string]struct {
+		value   string
+		wantErr bool
+	}{
+		"empty":                    {value: ""},
+		"whitelist":                {value: "whitelist:Service.v1,Deployment.v1.apps"},
+		"blacklist":                {value: "blacklist:Secret.v1,Ingress.v1.networking.k8s.io"},
+		"spaces and empty entries": {value: " blacklist: Secret.v1 , "},
+		"no prefix":                {value: "Deployment.v1.apps", wantErr: true},
+		"capitalised prefix":       {value: "Whitelist:Secret.v1", wantErr: true},
+		"wrong separator":          {value: "blacklist;Secret.v1", wantErr: true},
+		"entry without version":    {value: "blacklist:Deployment", wantErr: true},
+		"whitelist entry without version, which allows nothing": {value: "whitelist:Deployment"},
+		"blacklist entry without version before a dotted group": {value: "blacklist:Ingress.networking.k8s.io", wantErr: true},
+		"blacklist entry with a slash in the version":           {value: "blacklist:Deployment.v1/apps", wantErr: true},
+		"blacklist entry with a slash in the group":             {value: "blacklist:Deployment.v1.apps/v1", wantErr: true},
+		"blacklist entry holding a second prefix":               {value: "blacklist:Secret.v1, whitelist:Foo.v1", wantErr: true},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			AllowResourceTypes = tc.value
+			err := ValidateAllowResourceTypes()
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}

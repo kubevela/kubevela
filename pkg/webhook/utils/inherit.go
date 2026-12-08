@@ -38,7 +38,8 @@ import (
 // Refused: never calling the parent, omitting a parameter it requires with no
 // default, a call it would not accept, adding to an output an ancestor marks
 // +final, dropping an output an ancestor marks +required, and overriding a
-// field the parent already sets. Warned: a name it does not declare, and a
+// field the parent already sets, also under a condition on `$super` that the
+// ancestors as written meet. Warned: a name it does not declare, and a
 // published parameter that reaches neither the parent nor the child's output.
 //
 // alsoRead are the healthPolicy, customStatus and details, so a parameter read
@@ -67,6 +68,9 @@ func ValidateInheritedTemplate(ctx context.Context, name, template string, ances
 		return warnings, err
 	}
 	if err := inherit.CheckOverrides(ctx, name, chain[0], own, ancestors, surface, admissionCompiler); err != nil {
+		return warnings, err
+	}
+	if err := inherit.CheckSuperAdditions(ctx, name, chain[0], own, ancestors, surface, admissionCompiler); err != nil {
 		return warnings, err
 	}
 	return warnings, nil
