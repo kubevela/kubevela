@@ -86,6 +86,22 @@ func TestImageRegistry(t *testing.T) {
 	}
 }
 
+func TestImageRegistryMessage(t *testing.T) {
+	const body = "internal-service-body-marker"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+	params := &ImageRegistryParams{Params: ImageRegistryVars{Registry: host, Insecure: true}}
+	v, err := ImageRegistry(context.Background(), params)
+	require.NoError(t, err)
+	require.False(t, v.Returns.Result)
+	require.NotContains(t, v.Returns.Message, body, "what the registry answered is not handed back to the config's author")
+	require.Contains(t, v.Returns.Message, "HTTP 500")
+}
+
 func TestHelmRepository(t *testing.T) {
 	ctx := context.Background()
 	svr := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
