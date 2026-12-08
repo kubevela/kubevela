@@ -50,6 +50,12 @@ For the `kubeconfig` arm you create the kubeconfig Secret yourself. That Secret 
 
 For the `credentialProvider` arm you create **no Secret at all**, and the hub stores no credential. The controller writes a gateway Secret with only the provider name and the config, as canonical JSON (labels `cluster.core.oam.dev/cluster-credential-type: Provider` and `cluster.core.oam.dev/cluster-endpoint-type: Const`). `vela cluster list` shows `Const` in its ENDPOINT column for such a spoke; the real endpoint is in `status.clusterInfo.apiServerEndpoint`. When cluster-gateway proxies a request it asks the provider for the endpoint, the CA and a short-lived credential, and keeps the answer in memory. For AWS the provider assumes the spoke's role with the external ID, calls `eks:DescribeCluster`, and mints an EKS token. The AWS identity (Pod Identity or IRSA, chosen per spoke with `identity`) is bound to the provider's ServiceAccount, not to vela-cluster-core.
 
+Every gateway Secret the controller writes, for both arms, carries three ownership labels: `app.kubernetes.io/managed-by: vela-cluster-core`, `spokecluster.core.oam.dev/name: <SpokeCluster name>` and `spokecluster.core.oam.dev/namespace: <SpokeCluster namespace>`. Existing Secrets get them at the next reconcile, and labels that others set stay on the Secret. A SpokeCluster name longer than 63 characters does not fit in a label value, so that Secret has no name label. To list the gateway Secrets of all SpokeClusters:
+
+```bash
+kubectl get secrets -n vela-system -l app.kubernetes.io/managed-by=vela-cluster-core --show-labels
+```
+
 ## Credential providers
 
 A provider is installed from its own chart, in the cluster-gateway Secret namespace, and is not part of the vela-core chart. cluster-gateway needs the `ClusterCredentialProviders` feature gate (`multicluster.clusterGateway.credentialProviders.enabled=true`).

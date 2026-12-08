@@ -46,6 +46,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	apitypes "k8s.io/apimachinery/pkg/types"
+	utilvalidation "k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -115,7 +116,9 @@ func verifyAdoptable(sc *v1beta1.SpokeCluster, secret *corev1.Secret) error {
 // markOwner stamps the gateway Secret with the SpokeCluster that wrote it and the
 // deletionPolicy in force, so a later register call can tell this Secret apart from one it
 // does not manage and the janitor can GC force-deleted cross-namespace spokes correctly.
+// It also sets the ownership labels (see setOwnerLabels).
 func markOwner(sc *v1beta1.SpokeCluster, secret *corev1.Secret) {
+	setOwnerLabels(sc, secret)
 	if secret.Annotations == nil {
 		secret.Annotations = map[string]string{}
 	}
@@ -125,6 +128,27 @@ func markOwner(sc *v1beta1.SpokeCluster, secret *corev1.Secret) {
 		policy = v1beta1.SpokeDeletionPolicyDetach
 	}
 	secret.Annotations[secretDeletionPolicyAnnotation] = string(policy)
+}
+
+// setOwnerLabels sets the ownership labels (multicluster.SpokeClusterManagedByLabel,
+// SpokeClusterNameLabel and SpokeClusterNamespaceLabel) so the gateway Secrets of
+// SpokeClusters can be selected. Labels that others set on the Secret stay as they are.
+//
+// A namespace is a DNS label, so it is always a valid label value. A SpokeCluster name can
+// be a DNS subdomain of up to 253 characters, which a label value cannot hold. For such a
+// name the name label is left off (and removed if present), because a label that the API
+// server refuses would block the whole Secret write. The owner annotation still records it.
+func setOwnerLabels(sc *v1beta1.SpokeCluster, secret *corev1.Secret) {
+	if secret.Labels == nil {
+		secret.Labels = map[string]string{}
+	}
+	secret.Labels[multicluster.SpokeClusterManagedByLabel] = multicluster.SpokeClusterManagedByValue
+	secret.Labels[multicluster.SpokeClusterNamespaceLabel] = sc.Namespace
+	if len(utilvalidation.IsValidLabelValue(sc.Name)) == 0 {
+		secret.Labels[multicluster.SpokeClusterNameLabel] = sc.Name
+	} else {
+		delete(secret.Labels, multicluster.SpokeClusterNameLabel)
+	}
 }
 
 // syncSettingAnnotations copies the provider spoke settings (credential.SettingAnnotations)

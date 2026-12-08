@@ -59,6 +59,24 @@ import (
 // string literal for this annotation.
 const SpokeClusterOwnerAnnotation = "spokecluster.core.oam.dev/owner"
 
+// Ownership labels on every gateway Secret the SpokeCluster controller writes. They
+// carry the same facts as SpokeClusterOwnerAnnotation in a form a label selector can
+// match, for example
+// `kubectl get secrets -l app.kubernetes.io/managed-by=vela-cluster-core`. The
+// annotation stays the key the adopt guard and the janitor read.
+const (
+	// SpokeClusterManagedByLabel is the standard managed-by label key.
+	SpokeClusterManagedByLabel = "app.kubernetes.io/managed-by"
+	// SpokeClusterManagedByValue is the SpokeClusterManagedByLabel value on a gateway
+	// Secret that vela-cluster-core writes for a SpokeCluster.
+	SpokeClusterManagedByValue = "vela-cluster-core"
+	// SpokeClusterNameLabel holds the name of the SpokeCluster that owns the Secret.
+	SpokeClusterNameLabel = "spokecluster.core.oam.dev/name"
+	// SpokeClusterNamespaceLabel holds the namespace of the SpokeCluster that owns the
+	// Secret.
+	SpokeClusterNamespaceLabel = "spokecluster.core.oam.dev/namespace"
+)
+
 // ContextKey defines the key in context
 type ContextKey string
 
