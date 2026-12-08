@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -480,24 +481,22 @@ func clientCanElicit(req *sdk.CallToolRequest) bool {
 // the change.
 func confirmationText(app *v1beta1.Application, rec diffRecord) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "vela: apply Application %s to %s, direct mode, no approval step\n", app.Name, app.Namespace)
+	fmt.Fprintf(&b, "vela: apply Application %s to %s, direct mode, no approval step\n", oneLine(app.Name), oneLine(app.Namespace))
 	resources := rec.changeSet.Resources
 	for i, rc := range resources {
 		if i == maxConfirmResources {
 			fmt.Fprintf(&b, "  ... and %d more resources\n", len(resources)-maxConfirmResources)
 			break
 		}
-		id := rc.Kind + " " + rc.Name
-		if rc.Namespace != "" {
-			id = rc.Kind + " " + rc.Namespace + "/" + rc.Name
-		}
+		id := oneLine(rc.Kind + " " + objectName(rc.Namespace, rc.Name))
 		fmt.Fprintf(&b, "  %s %s\n", rc.Action, id)
-		for j, f := range rc.Fields {
+		fields := byRelevance(rc)
+		for j, f := range fields {
 			if j == maxConfirmFields {
-				fmt.Fprintf(&b, "    ... and %d more fields\n", len(rc.Fields)-maxConfirmFields)
+				fmt.Fprintf(&b, "    ... and %d more fields\n", len(fields)-maxConfirmFields)
 				break
 			}
-			fmt.Fprintf(&b, "    %s  %v -> %v\n", f.Path, valueOrNone(f.From), valueOrNone(f.To))
+			fmt.Fprintf(&b, "    %s  %s -> %s\n", oneLine(f.Path), oneLine(fmt.Sprint(valueOrNone(f.From))), oneLine(fmt.Sprint(valueOrNone(f.To))))
 		}
 	}
 	if len(resources) == 0 {
@@ -513,7 +512,7 @@ func confirmationText(app *v1beta1.Application, rec diffRecord) string {
 		{cs.ComponentsChanged, "components changed"},
 	} {
 		if len(line.names) > 0 {
-			fmt.Fprintf(&b, "  %s: %s\n", line.what, strings.Join(line.names, ", "))
+			fmt.Fprintf(&b, "  %s: %s\n", line.what, oneLine(strings.Join(line.names, ", ")))
 		}
 	}
 	if len(cs.PoliciesChanged) > 0 {
@@ -521,13 +520,13 @@ func confirmationText(app *v1beta1.Application, rec diffRecord) string {
 		if cs.NewApplication {
 			what = "policies added"
 		}
-		fmt.Fprintf(&b, "  %s: %s\n", what, strings.Join(policyLabels(app, cs.PoliciesChanged), ", "))
+		fmt.Fprintf(&b, "  %s: %s\n", what, oneLine(strings.Join(policyLabels(app, cs.PoliciesChanged), ", ")))
 	}
 	if len(cs.OwnershipPolicies) > 0 {
-		fmt.Fprintf(&b, "  ownership policies: %s\n", strings.Join(cs.OwnershipPolicies, ", "))
+		fmt.Fprintf(&b, "  ownership policies: %s\n", oneLine(strings.Join(cs.OwnershipPolicies, ", ")))
 	}
 	if len(cs.RuntimeInputs) > 0 {
-		fmt.Fprintf(&b, "  set when the workflow runs, not shown above: %s\n", strings.Join(cs.RuntimeInputs, "; "))
+		fmt.Fprintf(&b, "  set when the workflow runs, not shown above: %s\n", oneLine(strings.Join(cs.RuntimeInputs, "; ")))
 	}
 	for _, flag := range []struct {
 		set  bool
@@ -551,16 +550,23 @@ func confirmationText(app *v1beta1.Application, rec diffRecord) string {
 	} else {
 		fmt.Fprintf(&b, "  Risk %s: %s\n", rec.risk.Class, strings.Join(uniq(rules), ", "))
 	}
-	fmt.Fprintf(&b, "  Base %s. Token valid for %s more.", rec.base, time.Until(rec.createdAt.Add(diffTokenTTL)).Round(time.Minute))
+	fmt.Fprintf(&b, "  Base %s. Token valid for %s more.", oneLine(rec.base), time.Until(rec.createdAt.Add(diffTokenTTL)).Round(time.Minute))
 	return redactLine(b.String())
 }
 
 // policyLabels names each policy with the type the document gives it, so
 // the user sees what kind of policy is added or changed.
 func policyLabels(app *v1beta1.Application, names []string) []string {
+	// names are the change set's display names, so the policies are keyed
+	// the same way.
+	declared := make([]string, 0, len(app.Spec.Policies))
+	for _, p := range app.Spec.Policies {
+		declared = append(declared, p.Name)
+	}
+	dn := displayNames(declared)
 	types := map[string]string{}
 	for _, p := range app.Spec.Policies {
-		types[p.Name] = p.Type
+		types[dn[p.Name]] = ident(p.Type)
 	}
 	out := make([]string, 0, len(names))
 	for _, n := range names {
@@ -571,6 +577,55 @@ func policyLabels(app *v1beta1.Application, names []string) []string {
 		out = append(out, n)
 	}
 	return out
+}
+
+// maxConfirmValue caps one interpolated value in the prompt.
+const maxConfirmValue = 120
+
+// oneLine renders document text for the line-oriented prompt: line breaks
+// and tabs are shown escaped, so nothing a document says can start a line
+// of its own or imitate the server's summary lines, and it is capped.
+func oneLine(s string) string {
+	// Unicode line and paragraph separators break a line too; NEL (U+0085)
+	// is a C1 control, which sanitize already strips.
+	s = strings.NewReplacer("\r", `\r`, "\n", `\n`, "\t", `\t`, "\U00002028", `\u2028`, "\U00002029", `\u2029`).Replace(sanitize(s))
+	if len(s) <= maxConfirmValue {
+		return s
+	}
+	n := maxConfirmValue
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "..."
+}
+
+// byRelevance orders a resource's changed fields for the prompt: by the
+// class the classifier gives each, highest first, then fields of the spec
+// before metadata, so changes to labels or annotations, which a submitter
+// can add for free, never push a change that matters out of the few lines
+// shown.
+func byRelevance(rc ResourceChange) []FieldChange {
+	fields := append([]FieldChange{}, rc.Fields...)
+	id := rc.Kind + " " + rc.Name
+	rank := make(map[string]int, len(fields))
+	for _, f := range fields {
+		r := 0
+		classifyField(func(_, class, _ string) {
+			if riskRank[class] > r {
+				r = riskRank[class]
+			}
+		}, id, rc.APIVersion, rc.Kind, f)
+		rank[f.Path] = r
+	}
+	sort.SliceStable(fields, func(i, j int) bool {
+		ri, rj := rank[fields[i].Path], rank[fields[j].Path]
+		if ri != rj {
+			return ri > rj
+		}
+		mi, mj := strings.HasPrefix(fields[i].Path, "metadata."), strings.HasPrefix(fields[j].Path, "metadata.")
+		return !mi && mj
+	})
+	return fields
 }
 
 func valueOrNone(v any) any {

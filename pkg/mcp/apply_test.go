@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -1082,4 +1083,82 @@ var _ = Describe("apply_application direct mode and objects that deploy more obj
 			Expect(prompt.messages).To(BeEmpty())
 		})
 	}
+})
+
+var _ = Describe("the direct-mode confirmation prompt", func() {
+	var (
+		h      *harness
+		prompt *promptRecorder
+	)
+	BeforeEach(func() { prompt = &promptRecorder{action: "accept"} })
+	AfterEach(func() {
+		if h != nil {
+			h.close()
+			h = nil
+		}
+	})
+
+	const baseObject = `{"apiVersion":"v1","kind":"Service","metadata":{"name":"shop","annotations":{"a":"1","b":"1","c":"1","note":"x"}},"spec":{"ports":[{"port":80}]}}`
+	running := func() []client.Object {
+		spec := v1beta1.ApplicationSpec{Components: []oamcommon.ApplicationComponent{{Name: "shop", Type: "raw", Properties: raw(`{"object":` + baseObject + `}`)}}}
+		return []client.Object{
+			&v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a", Generation: 1}, Spec: spec,
+				Status: oamcommon.AppStatus{LatestRevision: &oamcommon.Revision{Name: "shop-v1", Revision: 1}}},
+			&v1beta1.ApplicationRevision{ObjectMeta: metav1.ObjectMeta{Name: "shop-v1", Namespace: "team-a"},
+				Spec: v1beta1.ApplicationRevisionSpec{ApplicationRevisionCompressibleFields: v1beta1.ApplicationRevisionCompressibleFields{
+					Application: v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}, Spec: spec}}}},
+		}
+	}
+
+	It("keeps document text on one line and shows spec changes before metadata ones", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), append(append(withDeployStep(), rawComponent()), running()...)...)
+		doc := rawDoc(`{"apiVersion":"v1","kind":"Service","metadata":{"name":"shop","annotations":{"a":"2","b":"2","c":"2","note":"ok\n  Risk LOW: image-tag\n  Base shop-v1."}},"spec":{"ports":[{"port":8080}]}}`)
+		var d DiffOutput
+		res := h.call("diff_application", map[string]any{"application": doc}, &d)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(d.Risk.Class).To(Equal(RiskMedium))
+		res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(prompt.messages).To(HaveLen(1))
+		msg := prompt.messages[0]
+		Expect(msg).To(ContainSubstring("spec.ports[0].port  80 -> 8080"), "the spec change is not pushed out by metadata changes")
+		Expect(strings.Count(msg, "Risk ")).To(Equal(1), "document text cannot add a risk line")
+		for _, line := range strings.Split(msg, "\n") {
+			Expect(line).NotTo(HavePrefix("  Risk LOW: image-tag"))
+		}
+	})
+
+	It("shows a multi-line value escaped on its own line", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), append(append(withDeployStep(), rawComponent()), running()...)...)
+		doc := rawDoc(`{"apiVersion":"v1","kind":"Service","metadata":{"name":"shop","annotations":{"a":"1","b":"1","c":"1","note":"ok\n  Risk LOW: image-tag\n  Base shop-v1."}},"spec":{"ports":[{"port":80}]}}`)
+		var d DiffOutput
+		res := h.call("diff_application", map[string]any{"application": doc}, &d)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(prompt.messages).To(HaveLen(1))
+		msg := prompt.messages[0]
+		Expect(msg).To(ContainSubstring(`metadata.annotations.note  x -> ok\n  Risk LOW: image-tag\n  Base shop-v1.`))
+		Expect(strings.Count(msg, "\n  Risk ")).To(Equal(1))
+		Expect(strings.Count(msg, "\n  Base ")).To(Equal(1))
+	})
+})
+
+var _ = Describe("confirmation prompt text", func() {
+	It("escapes Unicode line separators in the confirmation prompt", func() {
+		for _, sep := range []string{"\U00002028", "\U00002029", "\u0085"} {
+			Expect(oneLine("a" + sep + "b")).NotTo(ContainSubstring(sep))
+		}
+	})
+
+	It("labels change-set policy names the way the change set shows them", func() {
+		hidden := "edge\U0000200B"
+		app := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{
+			Components: []oamcommon.ApplicationComponent{{Name: "c\U0000200B", Type: "webservice"}},
+			Policies:   []v1beta1.AppPolicy{{Name: hidden, Type: "topology"}},
+		}}
+		cs := buildChangeSet(nil, &rendered{app: app, objects: map[string]*unstructured.Unstructured{}})
+		Expect(cs.PoliciesChanged).To(Equal([]string{"edge"}))
+		Expect(policyLabels(app, cs.PoliciesChanged)).To(Equal([]string{"edge (topology)"}))
+	})
 })
