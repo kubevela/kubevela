@@ -31,6 +31,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/appfile/dryrun"
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	pkgdef "github.com/oam-dev/kubevela/pkg/definition"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 )
@@ -321,19 +322,34 @@ func parseDefinition(doc string) (*unstructured.Unstructured, error) {
 	return &def.Unstructured, nil
 }
 
+// sandboxHint explains a render that failed on a provider the sandbox
+// denies, so the caller knows the definition is not broken.
+func sandboxHint(err error) string {
+	if err == nil || !strings.Contains(err.Error(), velacuex.SandboxDenied) {
+		return ""
+	}
+	return "; vela mcp renders definitions without provider side effects, cluster reads or network access, so a definition that calls kube, http, helm, config or registry functions cannot be planned here: render it with vela dry-run"
+}
+
 // render runs the same dry-run vela dry-run uses and returns the objects
-// keyed for comparison. Nothing is written: ExecuteDryRun reads definitions
-// and policies only.
+// keyed for comparison.
+//
+// The render is sandboxed. The document, its parameters, any local
+// definition and the definitions a revision recorded reach this server
+// from a model or from the cluster, so templates run with pure provider
+// functions only: a kube, http, helm, config or registry call fails the
+// render instead of writing, reading the cluster or reaching the network
+// with the user's credentials.
 func (d *deps) render(ctx context.Context, app *v1beta1.Application, defs []*unstructured.Unstructured) (*rendered, error) {
 	cli := d.f.Client()
 	if cli == nil {
 		return nil, errNoConfig
 	}
 	opt := dryrun.NewDryRunOption(cli, d.f.Config(), defs, false)
-	rctx := oamutil.SetNamespaceInCtx(ctx, app.Namespace)
+	rctx := velacuex.WithSandbox(oamutil.SetNamespaceInCtx(ctx, app.Namespace))
 	comps, policies, err := opt.ExecuteDryRun(rctx, app.DeepCopy())
 	if err != nil {
-		return nil, fmt.Errorf("render %s/%s: %w", app.Namespace, app.Name, err)
+		return nil, fmt.Errorf("render %s/%s: %w%s", app.Namespace, app.Name, err, sandboxHint(err))
 	}
 	r := &rendered{app: app, objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}, policies: []RenderedPolicy{}, cli: cli}
 	for _, comp := range comps {

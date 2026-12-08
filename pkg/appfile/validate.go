@@ -287,7 +287,7 @@ func (p *Parser) ValidateComponentParams(ctxData velaprocess.ContextData, wl *Co
 		baseCtx,
 	}, "\n")
 
-	val, err := velacuex.WorkloadCompiler.Get().CompileString(ctx.GetCtx(), cueSrc)
+	val, err := velacuex.WorkloadCompilerFor(ctx.GetCtx()).CompileString(ctx.GetCtx(), cueSrc)
 	if err != nil {
 		return errors.WithMessagef(err, "component %q: CUE compile error", wl.Name)
 	}
@@ -635,7 +635,7 @@ func filterMissing(keys []string, provided map[string]any) ([]string, error) {
 // parameters, so the chain is what says which fields are valid.
 func componentParameterSchema(ctx context.Context, wl *Component, templateStr, baseCtx string) (cue.Value, error) {
 	if len(wl.FullTemplate.Ancestors) == 0 {
-		root, err := velacuex.WorkloadCompiler.Get().CompileString(ctx, strings.Join([]string{
+		root, err := velacuex.WorkloadCompilerFor(ctx).CompileString(ctx, strings.Join([]string{
 			renderTemplate(templateStr),
 			baseCtx,
 		}, "\n"))
@@ -659,7 +659,7 @@ func componentParameterSchema(ctx context.Context, wl *Component, templateStr, b
 // whole is what keeps it in one cue.Context.
 func componentParameterRoot(ctx context.Context, wl *Component, templateStr, baseCtx string) (cue.Value, error) {
 	if len(wl.FullTemplate.Ancestors) == 0 {
-		return velacuex.WorkloadCompiler.Get().CompileString(ctx, strings.Join([]string{
+		return velacuex.WorkloadCompilerFor(ctx).CompileString(ctx, strings.Join([]string{
 			renderTemplate(templateStr),
 			baseCtx,
 		}, "\n"))
