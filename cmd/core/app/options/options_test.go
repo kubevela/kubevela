@@ -389,7 +389,7 @@ func TestApplicationOptions_SyncToGlobals(t *testing.T) {
 	origAutoRevision := commonconfig.ApplicationDefaultAutoRevision
 	origPolicyUpdates := commonconfig.ApplicationDefaultApplyPolicyUpdates
 	origDataChanges := commonconfig.ApplicationDefaultApplyDataChanges
-	origAutoUpdate := commonconfig.ApplicationDefaultAutoUpdate
+	origAutoUpdate := oam.ApplicationDefaultAutoUpdate
 	origAllowNamespaceGlobals := commonconfig.AllowNamespaceGlobalPolicies
 	origAllowSkipGlobals := commonconfig.AllowSkipGlobalPolicies
 
@@ -399,7 +399,7 @@ func TestApplicationOptions_SyncToGlobals(t *testing.T) {
 		commonconfig.ApplicationDefaultAutoRevision = origAutoRevision
 		commonconfig.ApplicationDefaultApplyPolicyUpdates = origPolicyUpdates
 		commonconfig.ApplicationDefaultApplyDataChanges = origDataChanges
-		commonconfig.ApplicationDefaultAutoUpdate = origAutoUpdate
+		oam.ApplicationDefaultAutoUpdate = origAutoUpdate
 		commonconfig.AllowNamespaceGlobalPolicies = origAllowNamespaceGlobals
 		commonconfig.AllowSkipGlobalPolicies = origAllowSkipGlobals
 	}()
@@ -442,7 +442,7 @@ func TestApplicationOptions_SyncToGlobals(t *testing.T) {
 	assert.True(t, commonconfig.ApplicationDefaultAutoRevision)
 	assert.True(t, commonconfig.ApplicationDefaultApplyPolicyUpdates)
 	assert.True(t, commonconfig.ApplicationDefaultApplyDataChanges)
-	assert.True(t, commonconfig.ApplicationDefaultAutoUpdate)
+	assert.True(t, oam.ApplicationDefaultAutoUpdate)
 	assert.True(t, commonconfig.AllowNamespaceGlobalPolicies)
 	assert.True(t, commonconfig.AllowSkipGlobalPolicies)
 }

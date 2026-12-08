@@ -49,7 +49,6 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/condition"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	types2 "github.com/oam-dev/kubevela/apis/types"
-	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -319,7 +318,7 @@ func fetchDefinitionRevision(ctx context.Context, cli client.Reader, definition 
 	}
 
 	if IsAutoUpdate(annotations) {
-		latestRevisionName, err := GetLatestDefinitionRevisionName(ctx, cli.(client.Client), defName, defRevName, definitionType)
+		latestRevisionName, err := GetLatestDefinitionRevisionName(ctx, cli, defName, defRevName, definitionType)
 		if err != nil {
 			return false, nil, err
 		}
@@ -371,7 +370,8 @@ func versionRevisionName(ctx context.Context, cli client.Reader, definition clie
 	var latestName string
 	for _, rev := range revisions.Items {
 		version, isVersion := strings.CutPrefix(rev.Name, defName+"-v")
-		if !isVersion || (definitionType != "" && rev.Spec.DefinitionType != definitionType) {
+		// A revision named by number, from before the definition set spec.version, is no release.
+		if !isVersion || strings.Count(version, ".") != 2 || (definitionType != "" && rev.Spec.DefinitionType != definitionType) {
 			continue
 		}
 		v, err := semver.NewVersion(version)
@@ -438,7 +438,8 @@ func IsAutoUpdate(annotations map[string]string) bool {
 	if v, ok := annotations[oam.AnnotationAutoUpdate]; ok {
 		return v == "true"
 	}
-	return commonconfig.ApplicationDefaultAutoUpdate && annotations[oam.AnnotationPublishVersion] == ""
+	_, pinned := annotations[oam.AnnotationPublishVersion]
+	return oam.ApplicationDefaultAutoUpdate && !pinned
 }
 
 // getRevisionOf reads the revision defRevName of the definition defName. A revision's name is
@@ -520,7 +521,7 @@ func revisionOwner(defRev *v1beta1.DefinitionRevision) string {
 }
 
 // GetLatestDefinitionRevisionName returns the latest definition revision name in specified version range.
-func GetLatestDefinitionRevisionName(ctx context.Context, cli client.Client, definitionName, revisionName string, definitionType common.DefinitionType) (string, error) {
+func GetLatestDefinitionRevisionName(ctx context.Context, cli client.Reader, definitionName, revisionName string, definitionType common.DefinitionType) (string, error) {
 	for _, ns := range []string{GetDefinitionNamespaceWithCtx(ctx), oam.SystemDefinitionNamespace} {
 
 		revisionListForDefinition, err := fetchAllRevisionsForDefinitionName(ctx, cli, ns, definitionName, definitionType)

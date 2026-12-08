@@ -70,6 +70,15 @@ func TestParseTypeRef_CrateRevisionPins(t *testing.T) {
 	}
 
 	oam.AllowCrateRevisionPins = true
+	for typ, want := range map[string]string{
+		"s3/v1/@v3":          `type "s3/v1/@v3": the crate and name must not be empty; write <crate>/<line>/<name>`,
+		"s3/v1/bucket@":      `type "s3/v1/bucket@": "" is not a revision pin; write s3/v1/bucket@v<n>`,
+		"s3/v1/bucket@three": `type "s3/v1/bucket@three": "three" is not a revision pin; write s3/v1/bucket@v<n>`,
+		"s3/v1/bucket@v":     `type "s3/v1/bucket@v": "v" is not a revision pin; write s3/v1/bucket@v<n>`,
+	} {
+		_, _, _, _, err := parseTypeRef(typ)
+		assert.EqualError(t, err, want, typ)
+	}
 	form, _, av, name, err := parseTypeRef("s3/v1/bucket@v3")
 	require.NoError(t, err, "allowed with --allow-crate-revision-pins")
 	assert.Equal(t, 3, form)

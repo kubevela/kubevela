@@ -25,6 +25,9 @@ var (
 	// AllowCrateRevisionPins is whether a crate type, "<crate>/<line>/<name>", may pin a revision
 	// with "@v<n>". The line pins the API and the installing Application the crate's version.
 	AllowCrateRevisionPins = false
+	// ApplicationDefaultAutoUpdate is whether apps without the app.oam.dev/autoUpdate annotation
+	// follow new definition revisions. An app pinned with app.oam.dev/publishVersion does not.
+	ApplicationDefaultAutoUpdate = false
 
 	// ApplicationControllerName means the controller is application
 	ApplicationControllerName = "vela-core"

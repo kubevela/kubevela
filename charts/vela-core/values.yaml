@@ -20,9 +20,9 @@ concurrentReconciles: 4
 ## @param controllerArgs.defaultAutoRevision Default for autoRevision when neither the auto-revision annotation nor the policy template sets it
 ## @param controllerArgs.defaultApplyPolicyUpdates Default for applyPolicyUpdates when neither the apply-policy-updates annotation nor the policy template sets it
 ## @param controllerArgs.defaultApplyDataChanges Default for applyDataChanges when neither the apply-data-changes annotation nor the policy template sets it
-## @param controllerArgs.semverDefinitionPins Whether <name>@v<version> names a definition's spec.version rather than a revision
-## @param controllerArgs.allowCrateRevisionPins Whether a crate type (<crate>/<line>/<name>) may pin a revision with @v<n>
-## @param controllerArgs.defaultAutoUpdate Default for the app.oam.dev/autoUpdate annotation when an application does not set it
+## @param controllerArgs.semverDefinitionPins Whether `<name>@v<version>` names a definition's `spec.version` rather than a revision
+## @param controllerArgs.allowCrateRevisionPins Whether a crate type, `<crate>/<line>/<name>`, may pin a revision with `@v<n>`
+## @param controllerArgs.defaultAutoUpdate Default for `app.oam.dev/autoUpdate`, for applications that set neither it nor `app.oam.dev/publishVersion`
 ## @param controllerArgs.allowNamespaceGlobalPolicies Whether global policies outside vela-system apply to the applications in their namespace
 ## @param controllerArgs.allowSkipGlobalPolicies Whether applications may opt out of global policies with the policy.oam.dev/skip-global annotation
 controllerArgs:

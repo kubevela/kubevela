@@ -32,7 +32,6 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	velatypes "github.com/oam-dev/kubevela/apis/types"
-	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
 	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
@@ -187,9 +186,9 @@ func TestRenderDriftAppliesAt(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, append(componentAppliesAt, RenderTrigger{Kind: TriggerDefinitionChange, Application: platform}), d.AppliesAt)
 
-	origDefault := commonconfig.ApplicationDefaultAutoUpdate
-	t.Cleanup(func() { commonconfig.ApplicationDefaultAutoUpdate = origDefault })
-	commonconfig.ApplicationDefaultAutoUpdate = true
+	origDefault := oam.ApplicationDefaultAutoUpdate
+	t.Cleanup(func() { oam.ApplicationDefaultAutoUpdate = origDefault })
+	oam.ApplicationDefaultAutoUpdate = true
 	d, err = CheckRenderDrift(ctx, icClient(interceptor.Funcs{}, owner), owned(t), DriftInputs{Hub: driftHub("v1.32.0", "v1.12.0", gates)})
 	require.NoError(t, err)
 	assert.Equal(t, append(componentAppliesAt, RenderTrigger{Kind: TriggerDefinitionChange, Application: platform}), d.AppliesAt,
@@ -199,7 +198,7 @@ func TestRenderDriftAppliesAt(t *testing.T) {
 	d, err = CheckRenderDrift(ctx, icClient(interceptor.Funcs{}, optedOut), owned(t), DriftInputs{Hub: driftHub("v1.32.0", "v1.12.0", gates)})
 	require.NoError(t, err)
 	assert.Equal(t, componentAppliesAt, d.AppliesAt, "an owner that opts out of the default")
-	commonconfig.ApplicationDefaultAutoUpdate = origDefault
+	oam.ApplicationDefaultAutoUpdate = origDefault
 
 	d, err = CheckRenderDrift(ctx, icClient(interceptor.Funcs{}), owned(t), DriftInputs{Hub: driftHub("v1.32.0", "v1.12.0", gates)})
 	require.NoError(t, err)

@@ -37,9 +37,6 @@ var (
 	// ApplicationDefaultApplyDataChanges is whether apps without the
 	// policy.oam.dev/apply-data-changes annotation take changed policy output.
 	ApplicationDefaultApplyDataChanges = false
-	// ApplicationDefaultAutoUpdate is whether apps without the app.oam.dev/autoUpdate annotation
-	// follow new definition revisions. An app pinned with app.oam.dev/publishVersion does not.
-	ApplicationDefaultAutoUpdate = false
 	// AllowNamespaceGlobalPolicies is whether global Application-scoped PolicyDefinitions outside
 	// vela-system apply (to the Applications in their namespace). Off, global policies are
 	// platform-wide only: they live in vela-system, and the webhook refuses new ones elsewhere.

@@ -25,16 +25,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
-	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 )
 
 func setDefaultAutoUpdate(t *testing.T, on bool) {
 	t.Helper()
-	orig := commonconfig.ApplicationDefaultAutoUpdate
-	commonconfig.ApplicationDefaultAutoUpdate = on
-	t.Cleanup(func() { commonconfig.ApplicationDefaultAutoUpdate = orig })
+	orig := oam.ApplicationDefaultAutoUpdate
+	oam.ApplicationDefaultAutoUpdate = on
+	t.Cleanup(func() { oam.ApplicationDefaultAutoUpdate = orig })
 }
 
 func TestIsAutoUpdate(t *testing.T) {
@@ -51,6 +50,7 @@ func TestIsAutoUpdate(t *testing.T) {
 		"annotation empty":        {annotations: map[string]string{oam.AnnotationAutoUpdate: ""}},
 		"annotation another word": {annotations: map[string]string{oam.AnnotationAutoUpdate: "yes"}},
 		"publishVersion pins it":  {annotations: pinned},
+		"empty publishVersion":    {annotations: map[string]string{oam.AnnotationPublishVersion: ""}},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {

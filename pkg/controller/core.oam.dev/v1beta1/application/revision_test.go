@@ -38,7 +38,6 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/appfile"
-	common2 "github.com/oam-dev/kubevela/pkg/controller/common"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 )
@@ -188,9 +187,9 @@ var _ = Describe("test generate revision ", func() {
 		Expect(changedHash).ShouldNot(Equal(prevHash))
 
 		By("With auto-update on by default")
-		origDefault := common2.ApplicationDefaultAutoUpdate
-		DeferCleanup(func() { common2.ApplicationDefaultAutoUpdate = origDefault })
-		common2.ApplicationDefaultAutoUpdate = true
+		origDefault := oam.ApplicationDefaultAutoUpdate
+		DeferCleanup(func() { oam.ApplicationDefaultAutoUpdate = origDefault })
+		oam.ApplicationDefaultAutoUpdate = true
 		handler.app.Annotations = map[string]string{oam.AnnotationAutoUpdate: "false"}
 		Expect(handler.PrepareCurrentAppRevision(ctx, generatedAppfile)).Should(Succeed())
 		Expect(generatedAppfile.AppRevisionHash).Should(Equal(prevHash), "autoUpdate \"false\" opts out of the default")

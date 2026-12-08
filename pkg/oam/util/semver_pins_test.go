@@ -69,6 +69,9 @@ func pinsClient(t *testing.T) client.Client {
 	).Build()
 }
 
+// readerOnly hides everything of a client but its reads, as an API reader does.
+type readerOnly struct{ client.Reader }
+
 func setSemverPins(t *testing.T, on bool) {
 	t.Helper()
 	orig := oam.SemverDefinitionPins
@@ -131,6 +134,40 @@ func TestSemverDefinitionPins(t *testing.T) {
 		got, err := resolve(t, cli, "webservice@v1", nil)
 		require.NoError(t, err)
 		assert.Equal(t, "webservice-v1", got)
+	})
+
+	t.Run("on, a numbered revision from before spec.version is not a version", func(t *testing.T) {
+		setSemverPins(t, true)
+		scheme := runtime.NewScheme()
+		require.NoError(t, v1beta1.AddToScheme(scheme))
+		labels := map[string]string{oam.LabelComponentDefinitionName: "late"}
+		rev := func(name, version string) *v1beta1.DefinitionRevision {
+			return &v1beta1.DefinitionRevision{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: oam.SystemDefinitionNamespace, Labels: labels},
+				Spec: v1beta1.DefinitionRevisionSpec{DefinitionType: common.ComponentType,
+					ComponentDefinition: v1beta1.ComponentDefinition{
+						ObjectMeta: metav1.ObjectMeta{Name: "late", Annotations: map[string]string{"revision": name}},
+						Spec:       v1beta1.ComponentDefinitionSpec{Version: version}}},
+			}
+		}
+		late := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+			&v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{Name: "late", Namespace: oam.SystemDefinitionNamespace},
+				Spec: v1beta1.ComponentDefinitionSpec{Version: "2.0.0"}},
+			rev("late-v1", ""), rev("late-v2.0.0", "2.0.0"),
+		).Build()
+		_, err := resolve(t, late, "late@v1", nil)
+		require.Error(t, err, "late-v1 is revision 1, not release 1.0.0")
+		got, err := resolve(t, late, "late@v2", nil)
+		require.NoError(t, err)
+		assert.Equal(t, "late-v2.0.0", got)
+	})
+
+	t.Run("a reader that is not a full client", func(t *testing.T) {
+		setSemverPins(t, false)
+		def := new(v1beta1.ComponentDefinition)
+		err := util.GetCapabilityDefinition(context.Background(), readerOnly{cli}, def, "cm-comp@v1.0", autoUpdate)
+		require.NoError(t, err)
+		assert.Equal(t, "cm-comp-v1.0.1", def.Annotations["revision"])
 	})
 
 	t.Run("off, resolution is as before", func(t *testing.T) {

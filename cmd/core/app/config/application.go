@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/pflag"
 
 	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 // ApplicationConfig contains application-specific configuration.
@@ -44,7 +45,7 @@ func NewApplicationConfig() *ApplicationConfig {
 		DefaultAutoRevision:       commonconfig.ApplicationDefaultAutoRevision,
 		DefaultApplyPolicyUpdates: commonconfig.ApplicationDefaultApplyPolicyUpdates,
 		DefaultApplyDataChanges:   commonconfig.ApplicationDefaultApplyDataChanges,
-		DefaultAutoUpdate:         commonconfig.ApplicationDefaultAutoUpdate,
+		DefaultAutoUpdate:         oam.ApplicationDefaultAutoUpdate,
 
 		AllowNamespaceGlobalPolicies: commonconfig.AllowNamespaceGlobalPolicies,
 		AllowSkipGlobalPolicies:      commonconfig.AllowSkipGlobalPolicies,
@@ -110,7 +111,7 @@ func (c *ApplicationConfig) SyncToApplicationGlobals() {
 	commonconfig.ApplicationDefaultAutoRevision = c.DefaultAutoRevision
 	commonconfig.ApplicationDefaultApplyPolicyUpdates = c.DefaultApplyPolicyUpdates
 	commonconfig.ApplicationDefaultApplyDataChanges = c.DefaultApplyDataChanges
-	commonconfig.ApplicationDefaultAutoUpdate = c.DefaultAutoUpdate
+	oam.ApplicationDefaultAutoUpdate = c.DefaultAutoUpdate
 	commonconfig.AllowNamespaceGlobalPolicies = c.AllowNamespaceGlobalPolicies
 	commonconfig.AllowSkipGlobalPolicies = c.AllowSkipGlobalPolicies
 }
