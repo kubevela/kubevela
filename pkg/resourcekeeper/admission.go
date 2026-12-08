@@ -36,8 +36,15 @@ var (
 
 // AdmissionCheck check whether resources dispatch/deletion is admitted
 func (h *resourceKeeper) AdmissionCheck(ctx context.Context, manifests []*unstructured.Unstructured) error {
+	return CheckAdmission(ctx, h.owner.Namespace(), manifests)
+}
+
+// CheckAdmission applies the admission rules to what an Application in ownerNamespace is about
+// to create or update. It is for a caller that writes resources itself, before the resource
+// keeper dispatches them.
+func CheckAdmission(ctx context.Context, ownerNamespace string, manifests []*unstructured.Unstructured) error {
 	for _, handler := range []ResourceAdmissionHandler{
-		&NamespaceAdmissionHandler{namespace: h.owner.Namespace()},
+		&NamespaceAdmissionHandler{namespace: ownerNamespace},
 		&ResourceTypeAdmissionHandler{},
 	} {
 		if err := handler.Validate(ctx, manifests); err != nil {

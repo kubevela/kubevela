@@ -95,6 +95,10 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 	if err != nil {
 		return "", "", 0, err
 	}
+	// Helm creates the chart's objects itself, before the resource keeper sees them
+	if err := confine(ctx, actionConfig, velaCtx, releaseNamespace); err != nil {
+		return "", "", 0, err
+	}
 
 	var postRender *PostRenderParams
 	if options != nil {

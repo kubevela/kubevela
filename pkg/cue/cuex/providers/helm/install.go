@@ -32,7 +32,7 @@ import (
 
 // freshInstall performs a helm install with retry logic for orphaned/corrupted state.
 func (p *Provider) freshInstall(ctx context.Context, actionConfig *action.Configuration, ch *chart.Chart, releaseName, releaseNamespace string, values map[string]interface{}, options *RenderOptionsParams, postRenderer helmPostRenderer, releaseLabels map[string]string, velaCtx *ContextParams) (*release.Release, error) {
-	install := p.newInstallAction(actionConfig, releaseName, releaseNamespace, options, postRenderer, releaseLabels)
+	install := withoutForbiddenNamespace(ctx, p.newInstallAction(actionConfig, releaseName, releaseNamespace, options, postRenderer, releaseLabels), velaCtx, releaseNamespace)
 
 	klog.Infof("Helm provider [%s]: Installing release %s in namespace %s", velaContextStr(velaCtx), releaseName, releaseNamespace)
 	rel, err := install.RunWithContext(ctx, ch, values)
@@ -58,7 +58,7 @@ func (p *Provider) freshInstall(ctx context.Context, actionConfig *action.Config
 		klog.Warningf("Helm provider [%s]: Failed to mark existing objects for adoption by %s", velaContextStr(velaCtx), releaseName)
 	}
 
-	retry := p.newInstallAction(actionConfig, releaseName, releaseNamespace, options, postRenderer, releaseLabels)
+	retry := withoutForbiddenNamespace(ctx, p.newInstallAction(actionConfig, releaseName, releaseNamespace, options, postRenderer, releaseLabels), velaCtx, releaseNamespace)
 	klog.Infof("Helm provider [%s]: Retrying install for release %s after cleanup", velaContextStr(velaCtx), releaseName)
 	rel, err = retry.RunWithContext(ctx, ch, values)
 	if err != nil {
