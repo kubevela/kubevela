@@ -30,8 +30,6 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
-
-	"github.com/kubevela/pkg/util/singleton"
 )
 
 // defaultValuesKey is the key looked up in a ConfigMap/Secret when the user
@@ -184,7 +182,7 @@ func resolveValuesFromNamespace(source ValuesFromParams, appNamespace, releaseNa
 // can skip them; parse errors are surfaced as-is and are never swallowed by
 // optional.
 //
-// singleton.KubeClient.Get() here is the kubevela-pkg default client built via
+// applicationReader wraps the kubevela-pkg default client built via
 // controller-runtime's client.New — this is an UNCACHED client that reads
 // directly from the API server. Do NOT switch this to manager.GetClient() or
 // a cached reader: that would register a cluster-wide ConfigMap/Secret
@@ -201,7 +199,7 @@ func (p *Provider) loadConfigMapValues(ctx context.Context, source ValuesFromPar
 		key = defaultValuesKey
 	}
 
-	k8s := singleton.KubeClient.Get()
+	k8s := applicationReader(ctx)
 	cm := &corev1.ConfigMap{}
 	if err := k8s.Get(ctx, client.ObjectKey{Name: source.Name, Namespace: ns}, cm); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -248,7 +246,7 @@ func (p *Provider) loadSecretValues(ctx context.Context, source ValuesFromParams
 		key = defaultValuesKey
 	}
 
-	k8s := singleton.KubeClient.Get()
+	k8s := applicationReader(ctx)
 	secret := &corev1.Secret{}
 	if err := k8s.Get(ctx, client.ObjectKey{Name: source.Name, Namespace: ns}, secret); err != nil {
 		if apierrors.IsNotFound(err) {
