@@ -839,3 +839,69 @@ var _ = Describe("apply_application direct mode and placement a new Application 
 		Expect(prompt.messages[0]).To(ContainSubstring("policies added: where (topology)"))
 	})
 })
+
+var _ = Describe("apply_application direct mode and values decided at runtime", func() {
+	var (
+		h      *harness
+		prompt *promptRecorder
+	)
+	BeforeEach(func() { prompt = &promptRecorder{action: "accept"} })
+	AfterEach(func() {
+		if h != nil {
+			h.close()
+			h = nil
+		}
+	})
+
+	It("refuses an Application whose component takes inputs, and says which", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
+		doc := `apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: shop
+  namespace: team-a
+spec:
+  components:
+  - name: producer
+    type: webservice
+    properties:
+      image: nginx
+    outputs:
+    - name: where
+      valueFrom: output.metadata.name
+  - name: consumer
+    type: webservice
+    properties:
+      image: nginx
+    inputs:
+    - from: where
+      parameterKey: image
+`
+		var d DiffOutput
+		res := h.call("diff_application", map[string]any{"application": doc}, &d)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(d.ChangeSet.RuntimeInputs).To(ContainElement(ContainSubstring(`component consumer sets image from input "where"`)))
+		res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+		Expect(errorText(res)).To(ContainSubstring(`component consumer sets image from input "where"`))
+		Expect(prompt.messages).To(BeEmpty())
+	})
+
+	It("refuses a deploy step that takes inputs", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
+		doc := shopDoc("nginx:1.27", 2, `  workflow:
+    steps:
+    - name: ship
+      type: deploy
+      properties:
+        policies: []
+      inputs:
+      - from: elsewhere
+        parameterKey: policies
+`)
+		var d DiffOutput
+		res := h.call("diff_application", map[string]any{"application": doc}, &d)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+		Expect(errorText(res)).To(ContainSubstring(`workflow step ship sets policies from input "elsewhere"`))
+	})
+})

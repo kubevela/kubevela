@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 
+	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
@@ -90,6 +91,10 @@ type ChangeSet struct {
 	ComponentsChanged []string `json:"componentsChanged,omitempty" jsonschema:"Components declared on both sides whose declaration differs, whether or not they render different objects."`
 	// SourcesChanged is true when spec.sources differs.
 	SourcesChanged bool `json:"sourcesChanged,omitempty" jsonschema:"True when the Application's sources differ."`
+	// RuntimeInputs lists the parameters the workflow fills in when it
+	// runs, from another component's or step's outputs. The render cannot
+	// know their values, so the objects listed are incomplete there.
+	RuntimeInputs []string `json:"runtimeInputs,omitempty" jsonschema:"Parameters the workflow fills from other components' or steps' outputs when it runs. The rendered objects do not show their values, so the change set is incomplete for them. Direct mode refuses such an Application."`
 }
 
 // ignoredLeaf lists paths that differ between every render and carry no
@@ -160,6 +165,7 @@ func buildChangeSet(base, target *rendered) ChangeSet {
 		}
 		cs.Resources = append(cs.Resources, *rc)
 	}
+	cs.RuntimeInputs = runtimeInputs(target.app)
 	if base == nil {
 		// Every policy of a new Application is new. None is scored as a
 		// change, but each is listed, so a placement or ownership policy is
@@ -568,4 +574,37 @@ func hasGate(app *v1beta1.Application) bool {
 // other identifier. The classifier reads the cleaned path too.
 func identPath(p string) string {
 	return sanitize(p)
+}
+
+// runtimeInputs names every component parameter, and every parameter of a
+// step that applies components, that the workflow fills from an output
+// when it runs. The controller writes each into the component's properties
+// (convertStepProperties, fillInputs) after the render the diff shows, so
+// any of them can change what is written and where: a namespace, a service
+// account, an image.
+func runtimeInputs(app *v1beta1.Application) []string {
+	var out []string
+	for _, c := range app.Spec.Components {
+		for _, in := range c.Inputs {
+			out = append(out, fmt.Sprintf("component %s sets %s from input %q", ident(c.Name), ident(in.ParameterKey), ident(in.From)))
+		}
+	}
+	if app.Spec.Workflow == nil {
+		return out
+	}
+	note := func(s wfTypesv1alpha1.WorkflowStepBase) {
+		if !deploySteps[s.Type] {
+			return
+		}
+		for _, in := range s.Inputs {
+			out = append(out, fmt.Sprintf("workflow step %s sets %s from input %q", ident(s.Name), ident(in.ParameterKey), ident(in.From)))
+		}
+	}
+	for _, s := range app.Spec.Workflow.Steps {
+		note(s.WorkflowStepBase)
+		for _, sub := range s.SubSteps {
+			note(sub)
+		}
+	}
+	return out
 }

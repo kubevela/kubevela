@@ -180,6 +180,9 @@ func (d *deps) applyApplication(ctx context.Context, req *sdk.CallToolRequest, i
 	if err := d.directPlacement(rec.placement); err != nil {
 		return nil, out, err
 	}
+	if inputs := rec.changeSet.RuntimeInputs; len(inputs) > 0 {
+		return nil, out, fmt.Errorf("%s, and the diff cannot show a value the workflow decides when it runs, so it cannot vouch for what is written or where; nothing was applied. Use mode gitops", strings.Join(inputs, "; "))
+	}
 	if len(rec.opaqueSteps) > 0 {
 		return nil, out, fmt.Errorf("the workflow runs %s, whose writes the diff cannot see, so it cannot vouch that they stay inside the direct allowlist; nothing was applied. Use mode gitops", strings.Join(rec.opaqueSteps, ", "))
 	}
@@ -513,6 +516,9 @@ func confirmationText(app *v1beta1.Application, rec diffRecord) string {
 			what = "policies added"
 		}
 		fmt.Fprintf(&b, "  %s: %s\n", what, strings.Join(policyLabels(app, cs.PoliciesChanged), ", "))
+	}
+	if len(cs.RuntimeInputs) > 0 {
+		fmt.Fprintf(&b, "  set when the workflow runs, not shown above: %s\n", strings.Join(cs.RuntimeInputs, "; "))
 	}
 	for _, flag := range []struct {
 		set  bool
