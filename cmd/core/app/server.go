@@ -60,6 +60,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/monitor/watcher"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/pkg/utils/util"
 	webhookcerts "github.com/oam-dev/kubevela/pkg/webhook/certs"
@@ -104,6 +105,9 @@ func NewCoreCommand() *cobra.Command {
 
 func run(ctx context.Context, s *options.CoreOptions) error {
 	if err := httpguard.CheckBounds(); err != nil {
+		return err
+	}
+	if err := resourcekeeper.ValidateAllowResourceTypes(); err != nil {
 		return err
 	}
 	// restartForNewCA cancels this context to restart vela-core.
