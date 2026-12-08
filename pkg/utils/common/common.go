@@ -136,6 +136,13 @@ func InitBaseRestConfig() (Args, error) {
 	return args, nil
 }
 
+// OutboundHTTPPolicy is the policy GuardedHTTPClient holds every connection to: the workflow HTTP
+// deny lists, and private addresses under the BlockPrivateHTTPAddresses gate. Clients that dial
+// on their own (an SDK with its own transport) check their destinations against it.
+func OutboundHTTPPolicy() httpguard.Policy {
+	return outboundHTTPPolicy()
+}
+
 func outboundHTTPPolicy() httpguard.Policy {
 	policy := httpguard.Current()
 	if utilfeature.DefaultMutableFeatureGate.Enabled(workflowfeatures.BlockPrivateHTTPAddresses) {
