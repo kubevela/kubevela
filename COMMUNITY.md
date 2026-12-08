@@ -10,7 +10,7 @@ repo.
 - Slack: [#kubevela](https://cloud-native.slack.com/archives/C01BLQ3HTJA) on
   the CNCF Slack (English)
 - DingTalk and WeChat groups for Chinese-speaking contributors
-- Weekly community meetings, alternating between English and Chinese
+- A monthly community call, on the third Thursday
 
 See [community communication](https://github.com/kubevela/community#communication)
 for joining links, group IDs, and the current meeting schedule. Those change
