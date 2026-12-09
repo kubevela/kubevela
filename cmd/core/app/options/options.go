@@ -36,6 +36,8 @@ import (
 	standardcontroller "github.com/oam-dev/kubevela/pkg/controller"
 	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
 	oamcontroller "github.com/oam-dev/kubevela/pkg/controller/core.oam.dev"
+	"github.com/oam-dev/kubevela/pkg/cue/externalpackages"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 )
@@ -195,6 +197,10 @@ func (s *CoreOptions) Flags() cliflag.NamedFlagSets {
 		"The <namespace>/<name> of the cluster-gateway Service that the serving cert is for. Use with --cluster-gateway-tls-secret. vela-core sets the APIService caBundle only when the APIService points at this Service. If it is empty, vela-core uses the Service of the APIService.")
 	gfs.BoolVar(&cuex.EnableExternalPackageForDefaultCompiler, "enable-external-package-for-default-compiler", cuex.EnableExternalPackageForDefaultCompiler, "Enable external package for default compiler")
 	gfs.BoolVar(&cuex.EnableExternalPackageWatchForDefaultCompiler, "enable-external-package-watch-for-default-compiler", cuex.EnableExternalPackageWatchForDefaultCompiler, "Enable external package watch for default compiler")
+	legacy.Register(gfs, "namespaced-packages", &externalpackages.LegacyNamespacedPackages, legacy.Off,
+		"Loads CueX Packages from every namespace into the shared CUE compilers, not only from the system definition namespace.")
+	legacy.Register(gfs, "package-provider-insecure-tls", &externalpackages.LegacyPackageProviderInsecureTLS, legacy.Off,
+		"Calls external CueX Package providers over HTTPS without verifying their TLS certificate.")
 
 	s.ControllerArgs.AddFlags(fss.FlagSet("controllerArgs"), s.ControllerArgs)
 

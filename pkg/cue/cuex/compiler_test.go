@@ -30,6 +30,7 @@ import (
 	"github.com/kubevela/pkg/cue/cuex"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/kubevela/pkg/util/singleton"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -61,7 +62,8 @@ var testCtx = struct {
 }{
 	ReturnVal:       "external",
 	CueXTestPackage: "cuex-test-package",
-	Namespace:       "default",
+	// Packages load only from the system definition namespace.
+	Namespace:       "vela-system",
 	CueXPath:        "cuex/ext",
 	ExternalFnName:  "external",
 	InputParamName:  "input",
@@ -97,6 +99,10 @@ func TestMain(m *testing.M) {
 
 	singleton.KubeConfig.Set(cfg)
 
+	if err = testCtx.K8sClient.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testCtx.Namespace}}); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "Setup failed: %v\n", err)
+		os.Exit(1)
+	}
 	if err = createTestPackage(mockServer.URL); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "Setup failed: %v\n", err)
 		os.Exit(1)
