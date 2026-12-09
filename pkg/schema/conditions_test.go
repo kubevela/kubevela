@@ -146,3 +146,41 @@ func TestGenerateEnumDeclaredInEveryIfBranch(t *testing.T) {
 	assert.Equal(t, []any{"pod", "operator"}, owner.Enum)
 	assert.Empty(t, uiParam(t, ps.UI, "identityOwner").Conditions, "declared for every value, so unconditional")
 }
+
+func TestGenerateFieldEveryBranchDeclaresCanBeReadByAnIf(t *testing.T) {
+	src := `parameter: {
+	type: "a" | "b"
+	if type == "a" {
+		x: "p" | "q"
+		if x == "p" {
+			y: string
+		}
+	}
+	if type == "b" {
+		x: "p" | "q"
+	}
+}`
+	ps := generate(t, src)
+	x := ps.OpenAPI.Properties["x"].Value
+	require.NotNil(t, x)
+	assert.Equal(t, []any{"p", "q"}, x.Enum)
+	y := ps.OpenAPI.Properties["y"].Value
+	require.NotNil(t, y, "an if reading a field only branches declare is still evaluated")
+	assert.Contains(t, uiParam(t, ps.UI, "y").Conditions, uischema.Condition{JSONKey: "x", Value: "p"})
+}
+
+func TestGenerateFieldOptionalInOneBranchIsOptional(t *testing.T) {
+	src := `parameter: {type: "a" | "b", if type == "a" {x: "p" | "q"}, if type == "b" {x?: "p" | "q"}}`
+	ps := generate(t, src)
+	x := ps.OpenAPI.Properties["x"].Value
+	require.NotNil(t, x)
+	assert.Equal(t, []any{"p", "q"}, x.Enum)
+	assert.NotContains(t, ps.OpenAPI.Required, "x", "optional in one branch, so optional")
+}
+
+func TestGenerateFieldReadingAnotherFieldFallsBackToTheEvaluatedValue(t *testing.T) {
+	src := `parameter: {type: "a" | "b", def: "p", if type == "a" {x: def}, if type == "b" {x: def}}`
+	ps := generate(t, src)
+	x := ps.OpenAPI.Properties["x"].Value
+	require.NotNil(t, x, "a declaration that reads another field still produces the field")
+}

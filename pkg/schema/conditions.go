@@ -301,7 +301,10 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 		sel   cue.Selector
 		value cue.Value
 		prev  string
-		in    [][]outcome
+		// in    are the outcomes that produce it.
+		in [][]outcome
+		// opt   is set when any declaration of it is optional.
+		opt bool
 		// sub is the struct of the first outcome that produced it.
 		sub cue.Value
 	}
@@ -334,6 +337,7 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 				order = append(order, key)
 			}
 			vr.in = append(vr.in, combo)
+			vr.opt = vr.opt || sel.ConstraintType() == cue.OptionalConstraint
 			prev = name
 		}
 	}
@@ -353,8 +357,17 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 				fl := w.field(vr.name, variantValue(w, vr.value, vr.sub, vr.name), appendPath(path, vr.sel), refs, depth+1)
 				fl.pos = vr.value.Pos()
 				w.placeInClause(fl, vr.sub)
-				fl.Optional = vr.sel.ConstraintType() == cue.OptionalConstraint || fl.HasDefault
+				fl.Optional = vr.opt || fl.HasDefault
 				fields = insertAfter(fields, fl, vr.prev)
+				if w.condNames[fl.Name] {
+					fp := pathJoin(path, fl.Name)
+					if values := fl.values(); values != nil {
+						found = append(found, &discriminator{ref: fl.Name, path: fp, values: values, conds: fl.Conditions})
+					}
+					if fl.Optional && !fl.HasDefault {
+						found = append(found, &discriminator{ref: fl.Name, path: fp, conds: fl.Conditions})
+					}
+				}
 			}
 			continue
 		}
