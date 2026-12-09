@@ -377,6 +377,9 @@ spec:
             - "--enable-cluster-metrics"
             {{ end }}
             - "--application-re-sync-period={{ .Values.controllerArgs.reSyncPeriod }}"
+            - "--legacy-cross-namespace-reads={{ include "kubevela.legacyMode" .Values.legacy.crossNamespaceReads }}"
+            - "--legacy-cross-namespace-writes={{ include "kubevela.legacyMode" .Values.legacy.crossNamespaceWrites }}"
+            - "--legacy-workload-read-providers={{ include "kubevela.legacyMode" .Values.legacy.workloadReadProviders }}"
             - "--concurrent-reconciles={{ .Values.concurrentReconciles }}"
             - "--kube-api-qps={{ .Values.kubeClient.qps }}"
             - "--kube-api-burst={{ .Values.kubeClient.burst }}"
