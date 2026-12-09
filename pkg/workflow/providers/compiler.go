@@ -37,6 +37,7 @@ import (
 	crateprovider "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/crate"
 	velaregistry "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/registry"
 	velaconfig "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
+	"github.com/oam-dev/kubevela/pkg/cue/externalpackages"
 	"github.com/oam-dev/kubevela/pkg/utils/kubeconfig"
 	"github.com/oam-dev/kubevela/pkg/workflow/providers/config"
 	"github.com/oam-dev/kubevela/pkg/workflow/providers/helm"
@@ -104,6 +105,7 @@ var compiler = singleton.NewSingletonE[*cuex.Compiler](func() (*cuex.Compiler, e
 // DefaultCompiler compiler for cuex to compile
 var DefaultCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compiler {
 	c := compiler.Get()
+	externalpackages.GuardProviderClient()
 	// Both calls below reach the shared client singletons, which resolve their
 	// REST config through config.GetConfigOrDie. Without a kubeconfig that
 	// exits the process rather than returning an error, so the error handling
@@ -116,12 +118,17 @@ var DefaultCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compil
 		}
 	}
 	if cuex.EnableExternalPackageForDefaultCompiler {
-		if err := c.LoadExternalPackages(context.Background()); err != nil {
+		if err := externalpackages.Load(context.Background(), c, nil); err != nil {
 			klog.Errorf("failed to load external packages for cuex default compiler: %v", err.Error())
 		}
 	}
 	if cuex.EnableExternalPackageWatchForDefaultCompiler {
-		go c.ListenExternalPackages(nil)
+		// Created here, not in the goroutine, so a caller that closes StopCh
+		// on reload never misses it.
+		if c.StopCh == nil {
+			c.StopCh = make(chan struct{})
+		}
+		go externalpackages.Listen(c, nil, c.StopCh)
 	}
 	return c
 })

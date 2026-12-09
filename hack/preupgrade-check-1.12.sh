@@ -166,6 +166,13 @@ collect() {
 	kubectl get jobs -A -l app.oam.dev/component -o json 2>/dev/null |
 		jq '{items: [.items[] | {metadata: {namespace: .metadata.namespace, name: .metadata.name, labels: .metadata.labels}}]}' \
 			>"$tmp/jobs.json" 2>/dev/null || rm -f "$tmp/jobs.json"
+	# CueX Packages, cluster wide, for the packages check. A cluster without the CRD has none.
+	if kubectl get crd packages.cue.oam.dev >/dev/null 2>&1; then
+		if ! kubectl get packages.cue.oam.dev -A -o json >"$tmp/packages.json" 2>"$tmp/err"; then
+			echo "error: cannot list packages.cue.oam.dev: $(cat "$tmp/err")" >&2
+			exit 2
+		fi
+	fi
 	if kubectl get crd applications.argoproj.io >/dev/null 2>&1; then
 		kubectl get applications.argoproj.io -A -o json >"$tmp/argocd-applications.json" 2>"$tmp/err" ||
 			echo '{"items":[]}' >"$tmp/argocd-applications.json"
@@ -260,7 +267,7 @@ fi
 
 # Lists that are absent are empty; the helm files stay absent, which the analysis reports.
 for f in applications workflows componentdefinitions traitdefinitions policydefinitions workflowstepdefinitions \
-	definitionrevisions namespaces configmaps deny-configmaps secrets secret-hosts deployment argocd-applications; do
+	definitionrevisions namespaces configmaps deny-configmaps secrets secret-hosts deployment argocd-applications packages; do
 	[ -s "$tmp/$f.json" ] || echo '{"items":[]}' >"$tmp/$f.json"
 done
 if $resolve; then
@@ -1271,7 +1278,53 @@ else [
           "component \($c.name) installs its Helm release in namespace \($relns); with --allow-cross-namespace-resource=false, a release, or a chart object, outside the Application's namespace is refused (releases before the Helm provider fixes were not checked)";
           "install the release in \($appns), or run vela-core with --allow-cross-namespace-resource=true";
           guide("helm-components")) )
-  )
+  ),
+
+# 26. CueX Packages go into CUE compilers every tenant shares. 1.12 loads them only from the system
+# definition namespace (legacy.namespacedPackages, --legacy-namespaced-packages, set to audit or on
+# keeps loading the others for now), and, whatever the setting, none whose name is a built-in
+# provider's or whose import path is under vela/: either would change what other templates resolve
+# to. The release's value wins; a 1.11 controller has no such flag, so its args only matter when
+# vela-core is started by hand.
+  ( (if (($vals.legacy // {}) | has("namespacedPackages")) then $vals.legacy.namespacedPackages
+      else (arg("legacy-namespaced-packages") // "off") end
+     | tostring | ascii_downcase | if . == "true" then "on" elif . == "false" then "off" else . end) as $legacyPkgs
+    | ["addon", "base64", "builtin", "config", "crate", "cue", "email", "helm", "http", "kube", "metrics",
+       "multicluster", "oam", "op", "ql", "query", "registry", "terraform", "time", "util", "velaconfig"] as $builtins
+    # The order the controller registers Packages in: the system namespace's first, then by
+    # namespace/name. A later Package with an earlier one's name or path is not loaded.
+    | (items($pkgs) | sort_by([(.metadata.namespace != $sysns), "\(.metadata.namespace)/\(.metadata.name)"])) as $ordered
+    | items($pkgs)[] as $p
+    | ( ( select($p.metadata.namespace != $sysns)
+          | if $legacyPkgs == "off" then
+              f("error"; "packages"; "Package \($p | nn)";
+                "1.12 loads CueX Packages only from \($sysns); this one is ignored, so definitions importing \($p.spec.path // "its path") fail to render";
+                "move the Package to \($sysns) after reviewing it (it runs inside the controller for every tenant), or set legacy.namespacedPackages: audit in your values file (--legacy-namespaced-packages) to keep loading it while you do";
+                guide("packages"))
+            else
+              f("warn"; "packages"; "Package \($p | nn)";
+                "loaded only because legacy.namespacedPackages is \($legacyPkgs); the setting is temporary";
+                "move the Package to \($sysns), then set it back to off";
+                guide("packages"))
+            end ),
+        ( select(($p.spec.path // "") | startswith("vela/"))
+          | f("error"; "packages"; "Package \($p | nn)";
+              "import path \($p.spec.path) is under vela/, which is reserved for built-in packages; 1.12 does not load it";
+              "give the Package a path outside vela/ and update the definitions that import it";
+              guide("packages")) ),
+        ( select($p.metadata.name as $n | $builtins | index($n))
+          | f("error"; "packages"; "Package \($p | nn)";
+              "its name is a built-in provider's (\($p.metadata.name)), so it would replace that provider; 1.12 does not load it";
+              "rename the Package and update the definitions that call its provider";
+              guide("packages")) ),
+        ( ($ordered | map(nn) | index($p | nn)) as $i
+          | [ $ordered[:$i][] | select(.metadata.name == $p.metadata.name
+                or ((.spec.path // "") != "" and .spec.path == $p.spec.path)) ] as $before
+          | select($before | length > 0)
+          | f("error"; "packages"; "Package \($p | nn)";
+              "its name or import path is also Package \($before[0] | nn)'s, which the controller loads first, so 1.12 does not load this one";
+              "give the Package a name and import path of its own, and update the definitions that use it";
+              guide("packages")) ) ) )
 ] end)
 | map(select(. != null))
 | unique_by([.level, .check, .object, .problem])
@@ -1289,7 +1342,7 @@ findings="$(jq -n \
 	--slurpfile argo "$tmp/argocd-applications.json" --slurpfile revs "$tmp/definitionrevisions.json" \
 	--slurpfile nss "$tmp/namespaces.json" --slurpfile deny "$tmp/deny-configmaps.json" --slurpfile nodes "$tmp/nodes.json" \
 	--slurpfile pcs "$tmp/priorityclasses.json" --slurpfile hobjs "$tmp/helm-objects.json" \
-	--slurpfile hman "$tmp/helm-manifest.json" \
+	--slurpfile hman "$tmp/helm-manifest.json" --slurpfile pkgs "$tmp/packages.json" \
 	--slurpfile shosts "$tmp/secret-hosts.json" --slurpfile resolved "$tmp/resolved.json" \
 	--slurpfile values "$tmp/helm-values.json" --slurpfile release "$tmp/helm-release.json" \
 	"$lib$analysis")" || { echo "error: the analysis failed (see jq's message above)" >&2; exit 2; }
@@ -1315,7 +1368,7 @@ else
 		for check in trait-conflicts helm-values crds cross-namespace-credentials http-guard vela-cli-namespace \
 			global-policies resource-trait configs definition-restrictions cert-manager gitops images step-definitions \
 			task-probes affinity-trait builtin-edits helmchart-release chart-edits definition-revision-pins workload-writes workload-reads \
-			tenant-definitions cross-namespace-reads helm-cross-namespace; do
+			tenant-definitions cross-namespace-reads helm-cross-namespace packages; do
 			echo "check $check: $(count "$(echo "$findings" | jq --arg c "$check" '[.[] | select(.check == $c)] | length')" finding)"
 		done
 	fi
