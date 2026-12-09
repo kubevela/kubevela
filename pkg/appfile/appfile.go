@@ -720,6 +720,7 @@ func setParameterValuesToKubeObj(obj *unstructured.Unstructured, values paramVal
 func GenerateContextDataFromAppFile(appfile *Appfile, wlName string) velaprocess.ContextData {
 	data := velaprocess.ContextData{
 		Namespace:       appfile.Namespace,
+		AppNamespace:    appfile.Namespace,
 		AppName:         appfile.Name,
 		CompName:        wlName,
 		AppRevisionName: appfile.AppRevisionName,

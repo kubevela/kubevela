@@ -60,6 +60,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/monitor/watcher"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/pkg/utils/util"
@@ -257,6 +258,9 @@ func run(ctx context.Context, s *options.CoreOptions) error {
 	// Components, traits, policies and the webhook render with the upstream
 	// default compiler; give it the guarded vela/http.
 	velacuex.GuardDefaultCompiler()
+	// In vela-core every kube call a CUE provider makes belongs to an
+	// Application's render or workflow; refuse one that carries no scope.
+	renderscope.SetScopeRequired(true)
 	controllerNamespace := resolveControllerNamespace(s.LeaderElectionNamespace)
 	httpguard.SetEnhancer(controllerHTTPPolicy)
 	// Use APIReader: GetClient() is cache-backed and is not ready before mgr.Start.

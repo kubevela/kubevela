@@ -23,7 +23,6 @@ import (
 	"github.com/kubevela/pkg/cue/cuex"
 	"github.com/kubevela/pkg/cue/cuex/providers/base64"
 	cueext "github.com/kubevela/pkg/cue/cuex/providers/cue"
-	"github.com/kubevela/pkg/cue/cuex/providers/kube"
 	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
 	"github.com/kubevela/pkg/util/singleton"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,6 +30,7 @@ import (
 
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/config"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/guardedhttp"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/kuberead"
 )
 
 // ConfigCompiler ...
@@ -47,7 +47,8 @@ func DefaultPackages() []cuexruntime.Package {
 	return []cuexruntime.Package{
 		base64.Package,
 		guardedhttp.Package,
-		kube.Package,
+		// #Get and #List confined whenever a render scope is recorded.
+		kuberead.DefaultPackage,
 		cueext.Package,
 	}
 }
