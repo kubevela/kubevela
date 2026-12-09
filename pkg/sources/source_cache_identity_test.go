@@ -24,6 +24,8 @@ import (
 
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
 	"github.com/oam-dev/kubevela/pkg/definition/cachekey"
+
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
 func inputs(template string, props, ctx map[string]interface{}) identityInputs {
@@ -215,5 +217,36 @@ func TestCacheIdentitySeparatesUsers(t *testing.T) {
 	}
 	if noUser := key(nil); noUser == alice {
 		t.Fatalf("an Application without a user shares alice's entry %s", alice)
+	}
+}
+
+// A source's reads are confined to the Application's namespace and the
+// namespaces that grant it read access, so two namespaces never share a value,
+// even from a template that reads no context.
+func TestCacheIdentitySeparatesApplicationNamespaces(t *testing.T) {
+	const contextFree = `
+schema: {v: string}
+$internal: {key: "fixed", keyInputs: []}
+parameter: {name: string}
+output: {v: parameter.name}
+`
+	key := func(appNamespace string) string {
+		pCtx := policyCtx(t, "team-a")
+		if appNamespace != "" {
+			pCtx.SetCtx(renderscope.WithAppNamespace(pCtx.GetCtx(), appNamespace))
+		}
+		r := newSourceResolver(pCtx.GetCtx(), contextValuesFor(pCtx), SurfaceComponent, sourceInputsFromContext(pCtx))
+		policy, _, err := r.keyedCachePolicy("a", "pol", contextFree, map[string]interface{}{"name": "alpha"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return policy.Key
+	}
+	a, b := key("team-a"), key("team-b")
+	if a == b {
+		t.Fatalf("team-a and team-b share the cache entry %s", a)
+	}
+	if again := key("team-a"); again != a {
+		t.Fatalf("the same namespace gets another entry: %s, then %s", a, again)
 	}
 }

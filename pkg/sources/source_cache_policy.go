@@ -31,6 +31,7 @@ import (
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/cue/render"
 	"github.com/oam-dev/kubevela/pkg/definition/cachekey"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
 type sourceCachePolicy struct {
@@ -59,6 +60,9 @@ func (r *sourceResolver) keyedCachePolicy(sourceName, sourceType, sourceTemplate
 	}
 	if u, ok := velaconfig.ConsumerUserFrom(r.goCtx); ok {
 		identity.User = u.GetName()
+	}
+	if s, ok := renderscope.From(r.goCtx); ok {
+		identity.AppNamespace = s.AppNamespace
 	}
 	policy.Key, err = cacheIdentity(policy.Key, identity)
 	return policy, identity, err
