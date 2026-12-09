@@ -18,6 +18,7 @@ package options
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -98,6 +99,24 @@ func (o *AdmissionEvalOptions) SyncToAdmissionEvalGlobals(useWebhook bool) {
 // quantity, e.g. 256Mi. It must be positive.
 type ByteQuantity int64
 
+// maxByteQuantity is the largest byte count the quantity flags hold.
+var maxByteQuantity = resource.NewQuantity(math.MaxInt64, resource.DecimalSI)
+
+// parseByteQuantity parses s as a quantity of bytes, refusing one past an int64:
+// Quantity.Value would wrap it (9223372036854775808 reads as a negative count,
+// 99999999999999999999999 as about 2e17) or read a huge exponent as 0. (ParseQuantity
+// itself clamps a binary suffix that overflows, such as 8Ei, to the int64 maximum.)
+func parseByteQuantity(s string) (int64, error) {
+	v, err := resource.ParseQuantity(s)
+	if err != nil {
+		return 0, err
+	}
+	if v.Cmp(*maxByteQuantity) > 0 {
+		return 0, fmt.Errorf("must be at most %d bytes, got %s", int64(math.MaxInt64), s)
+	}
+	return v.Value(), nil
+}
+
 // Value returns the byte count.
 func (q *ByteQuantity) Value() int64 { return int64(*q) }
 
@@ -108,14 +127,14 @@ func (q *ByteQuantity) String() string {
 
 // Set implements pflag.Value.
 func (q *ByteQuantity) Set(s string) error {
-	v, err := resource.ParseQuantity(s)
+	v, err := parseByteQuantity(s)
 	if err != nil {
 		return err
 	}
-	if v.Value() <= 0 {
+	if v <= 0 {
 		return fmt.Errorf("must be positive, got %s", s)
 	}
-	*q = ByteQuantity(v.Value())
+	*q = ByteQuantity(v)
 	return nil
 }
 
@@ -136,14 +155,14 @@ func (q *NonNegativeByteQuantity) String() string {
 
 // Set implements pflag.Value.
 func (q *NonNegativeByteQuantity) Set(s string) error {
-	v, err := resource.ParseQuantity(s)
+	v, err := parseByteQuantity(s)
 	if err != nil {
 		return err
 	}
-	if v.Value() < 0 {
+	if v < 0 {
 		return fmt.Errorf("must not be negative, got %s", s)
 	}
-	*q = NonNegativeByteQuantity(v.Value())
+	*q = NonNegativeByteQuantity(v)
 	return nil
 }
 
