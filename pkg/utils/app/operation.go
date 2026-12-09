@@ -20,6 +20,7 @@ import (
 	"context"
 
 	"github.com/pkg/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -114,6 +115,16 @@ func RollbackApplicationWithRevision(ctx context.Context, cli client.Client, app
 	}
 	un := &unstructured.Unstructured{Object: obj}
 	component.ClearRefObjectForDispatch(un)
+	// The copy is the Application's, as the controller writes its revisions: a pinned
+	// Application renders only from a revision its UID controls, and the ApplicationRevision
+	// webhook admits a user's copy only of a revision the controller made for it.
+	un.SetOwnerReferences([]metav1.OwnerReference{*metav1.NewControllerRef(app, v1beta1.SchemeGroupVersion.WithKind(v1beta1.ApplicationKind))})
+	labels := un.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[oam.LabelAppName] = app.Name
+	un.SetLabels(labels)
 	if err = cli.Create(revisionCtx, un); err != nil {
 		return nil, nil, errors.Wrapf(err, "failed to update application %s to create new revision %s", appKey, revName)
 	}

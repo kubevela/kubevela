@@ -186,6 +186,15 @@ func (p *Parser) isLatestPublishVersion(ctx context.Context, app *v1beta1.Applic
 	if app.GetAnnotations()[oam.AnnotationPublishVersion] != appRev.GetAnnotations()[oam.AnnotationPublishVersion] {
 		return false, nil, nil
 	}
+	// The revision is picked by status.latestRevision, which the Application's users can
+	// write, and ApplicationRevisions pass no admission webhook. Render from it only when the
+	// controller created it for this Application: controlled by its UID and labelled with its
+	// name, as FinalizeAndApplyAppRevision writes it. Otherwise fail rather than fall back to the
+	// live spec, which would quietly move a pinned Application on.
+	if !metav1.IsControlledBy(appRev, app) || appRev.GetLabels()[oam.LabelAppName] != app.GetName() {
+		return false, nil, errors.Errorf("application revision %s was not created by the controller for Application %s/%s, so the pinned publishVersion %q cannot be rendered from it",
+			appRev.Name, app.GetNamespace(), app.GetName(), app.GetAnnotations()[oam.AnnotationPublishVersion])
+	}
 	return true, appRev, nil
 }
 
