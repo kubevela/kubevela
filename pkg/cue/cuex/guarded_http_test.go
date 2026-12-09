@@ -33,9 +33,12 @@ func TestCompilerGuardSpecs(t *testing.T) {
 const metadataCall = "import \"vela/http\"\nr: http.#Do & {$params: {method: \"GET\", url: \"http://169.254.169.254/latest/meta-data/\"}}\n"
 
 var _ = Describe("vela/http in every vela-core compiler", func() {
-	It("is guarded in the workload compiler (components and traits)", func() {
-		_, err := WorkloadCompiler.Get().CompileString(context.Background(), metadataCall)
-		Expect(err).To(MatchError(ContainSubstring("blocked SSRF target")))
+	It("is absent from the workload compiler (components, traits and policies)", func() {
+		v, err := WorkloadCompiler.Get().CompileString(context.Background(), metadataCall)
+		if err == nil {
+			err = v.Err()
+		}
+		Expect(err).To(MatchError(ContainSubstring(`builtin package "vela/http" undefined`)))
 	})
 
 	It("is guarded in the upstream default compiler after GuardDefaultCompiler (policies, webhook)", func() {

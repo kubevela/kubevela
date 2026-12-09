@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
@@ -78,4 +79,34 @@ func TestDefaultPackageUnscopedCalls(t *testing.T) {
 		require.ErrorContains(t, call(), "outside an Application render is not allowed in vela-core", name)
 	}
 	require.ErrorContains(t, get(), "ConfigMap vela-system/c")
+}
+
+// A scoped apply or patch is a definition's write: a tenant-tier definition's goes through the
+// tenant write rule, not only the check that a scope exists.
+func TestDefaultPackageScopedWritesAreChecked(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "vela-system"}}).Build()
+	singleton.KubeClient.Set(cli)
+	t.Cleanup(singleton.KubeClient.Reload)
+	prev := renderscope.DefaultGrants
+	renderscope.DefaultGrants = renderscope.NewGrants(func() client.Reader { return cli }, 0)
+	t.Cleanup(func() { renderscope.DefaultGrants = prev })
+
+	cm := func(ns string) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("v1")
+		u.SetKind("ConfigMap")
+		u.SetNamespace(ns)
+		u.SetName("c")
+		return u
+	}
+	tenant := renderscope.WithDefinition(renderscope.WithAppNamespace(context.Background(), "team-a"),
+		renderscope.DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "team-a"})
+	_, err := applyIfScoped(tenant, &kube.ResourceParams{Params: kube.ResourceVars{Resource: cm("vela-system")}})
+	require.ErrorContains(t, err, "writable-from")
+	_, err = patchIfScoped(tenant, &kube.PatchParams{Params: kube.PatchVars{Resource: cm("vela-system")}})
+	require.ErrorContains(t, err, "writable-from")
+	_, err = applyIfScoped(tenant, &kube.ResourceParams{Params: kube.ResourceVars{Resource: cm("team-a")}})
+	require.NoError(t, err, "its own namespace")
 }

@@ -39,6 +39,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/controller/core.oam.dev/v1beta1/core"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
 // ContextRegex to match '**: reference "context" not found'
@@ -87,6 +88,9 @@ func ValidateCueTemplate(cueTemplate string) error {
 // arguments to helm.#Render could trigger a real chart fetch and helm
 // install during admission.
 func ValidateCuexTemplate(ctx context.Context, cueTemplate string) error {
+	if err := velacuex.CheckWorkloadTemplate(cueTemplate); err != nil {
+		return err
+	}
 	val, err := CompileCuexTemplate(ctx, cueTemplate)
 	if err != nil {
 		return err
@@ -107,37 +111,49 @@ func CompileCuexTemplate(ctx context.Context, cueTemplate string) (cue.Value, er
 // CompilePolicyTemplate compiles a PolicyDefinition template the way
 // CompileCuexTemplate compiles a component's, with provider functions left
 // unresolved, but against the compiler that renders a policy of the given
-// scope. It returns the value instead of a verdict: a caller that runs more
-// than one check against a template compiles it once here, then hands the
-// value to ValidateCompiledCuexTemplate and to its own checks.
-func CompilePolicyTemplate(ctx context.Context, scope v1beta1.PolicyScope, cueTemplate string) (cue.Value, error) {
+// scope installed in namespace. It returns the value instead of a verdict: a
+// caller that runs more than one check against a template compiles it once
+// here, then hands the value to ValidateCompiledCuexTemplate and to its own
+// checks.
+func CompilePolicyTemplate(ctx context.Context, scope v1beta1.PolicyScope, namespace, cueTemplate string) (cue.Value, error) {
+	if err := checkPolicyTemplate(scope, namespace, cueTemplate); err != nil {
+		return cue.Value{}, err
+	}
 	ctx = helm.WithDryRun(ctx)
-	return policyCompiler(scope).CompileStringWithOptions(ctx, cueTemplate, upstreamcuex.DisableResolveProviderFunctions{})
+	return policyCompiler(ctx, scope, namespace).CompileStringWithOptions(ctx, cueTemplate, upstreamcuex.DisableResolveProviderFunctions{})
 }
 
 // CompileOpenPolicyTemplate is CompilePolicyTemplate with the fields a render
 // supplies, context and parameter, opened. A template that reads context does
 // not compile on its own, so this is what its parameter declaration is read
 // from.
-func CompileOpenPolicyTemplate(ctx context.Context, scope v1beta1.PolicyScope, cueTemplate string) (cue.Value, error) {
-	return CompilePolicyTemplate(ctx, scope, cueTemplate+"\ncontext: _\nparameter: _\n")
+func CompileOpenPolicyTemplate(ctx context.Context, scope v1beta1.PolicyScope, namespace, cueTemplate string) (cue.Value, error) {
+	return CompilePolicyTemplate(ctx, scope, namespace, cueTemplate+"\ncontext: _\nparameter: _\n")
 }
 
-// policyCompiler returns the compiler a PolicyDefinition of the given scope is
-// rendered with, so admission checks the template against the packages render
-// will offer it.
+// policyCompiler returns the compiler a PolicyDefinition of the given scope,
+// installed in namespace, is rendered with, so admission checks the template
+// against the packages render will offer it.
 //
 // A default-scope policy is parsed into a component and rendered by the
-// workload engine, which compiles with WorkloadCompiler. Any other scope is
-// skipped by the parser and rendered in application_policies.go with the
-// upstream DefaultCompiler. The two register different packages: only the
-// upstream one has "vela/util", and only WorkloadCompiler has "vela/helm",
-// "vela/config" and the other KubeVela providers.
-func policyCompiler(scope v1beta1.PolicyScope) *upstreamcuex.Compiler {
+// workload engine with WorkloadCompiler. Any other scope is rendered in
+// application_policies.go: in the system definition namespace with the
+// platform policy packages (cluster reads, guarded http), anywhere else with
+// the tenant policy packages (reads confined to the Application's namespace
+// and read grants).
+func policyCompiler(ctx context.Context, scope v1beta1.PolicyScope, namespace string) *upstreamcuex.Compiler {
 	if scope == v1beta1.DefaultScope {
 		return velacuex.WorkloadCompiler.Get()
 	}
-	return upstreamcuex.DefaultCompiler.Get()
+	return velacuex.ApplicationPolicyCompilerFor(ctx, namespace)
+}
+
+// checkPolicyTemplate refuses what the policy's compiler does not offer.
+func checkPolicyTemplate(scope v1beta1.PolicyScope, namespace, cueTemplate string) error {
+	if scope != v1beta1.DefaultScope && renderscope.TierOf(namespace) == renderscope.TierPlatform {
+		return velacuex.CheckPlatformPolicyTemplate(cueTemplate)
+	}
+	return velacuex.CheckWorkloadTemplate(cueTemplate)
 }
 
 // ValidateCompiledCuexTemplate is ValidateCuexTemplate for a value already

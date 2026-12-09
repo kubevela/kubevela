@@ -19,8 +19,8 @@ limitations under the License.
 // (pkg/oam/renderscope).
 //
 // Package has the reads only: `kube.#Apply` is an undefined field there.
-// WorkloadPackage and DefaultPackage are the full upstream package with the
-// reads confined.
+// DefaultPackage is the full upstream package with the reads confined and
+// scoped writes checked.
 package kuberead
 
 import (
@@ -32,6 +32,7 @@ import (
 	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
 	"github.com/kubevela/pkg/util/runtime"
 	"github.com/kubevela/pkg/util/singleton"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
@@ -98,28 +99,31 @@ func listIfScoped(ctx context.Context, p *kube.ListParams) (*kube.ListReturns, e
 	return List(ctx, p)
 }
 
-// WorkloadPackage is `vela/kube` for component, trait and policy templates:
-// the upstream package with #Get and #List confined like Package's.
-var WorkloadPackage = runtime.Must(cuexruntime.NewInternalPackage(ProviderName, strings.Join(kube.Package.GetTemplates(), "\n"),
-	map[string]cuexruntime.ProviderFn{
-		"apply": kube.Package.GetProviderFn("apply"),
-		"patch": kube.Package.GetProviderFn("patch"),
-		"get":   cuexruntime.GenericProviderFn[kube.ResourceParams, kube.ResourceReturns](Get),
-		"list":  cuexruntime.GenericProviderFn[kube.ListParams, kube.ListReturns](List),
-	}))
-
 func applyIfScoped(ctx context.Context, p *kube.ResourceParams) (*kube.ResourceReturns, error) {
-	if err := renderscope.CheckUnscoped(ctx, renderscope.Write, describe(p.Params.Resource)); err != nil {
+	if err := checkWriteIfScoped(ctx, p.Params.Cluster, p.Params.Resource); err != nil {
 		return nil, err
 	}
 	return kube.Apply(ctx, p)
 }
 
 func patchIfScoped(ctx context.Context, p *kube.PatchParams) (*kube.ResourceReturns, error) {
-	if err := renderscope.CheckUnscoped(ctx, renderscope.Write, describe(p.Params.Resource)); err != nil {
+	if err := checkWriteIfScoped(ctx, p.Params.Cluster, p.Params.Resource); err != nil {
 		return nil, err
 	}
 	return kube.Patch(ctx, p)
+}
+
+// checkWriteIfScoped refuses an unscoped write in vela-core, and holds a scoped one to the
+// write rule of the definition the scope records, as every other definition write is.
+func checkWriteIfScoped(ctx context.Context, cluster string, obj *unstructured.Unstructured) error {
+	if _, ok := renderscope.From(ctx); !ok {
+		return renderscope.CheckUnscoped(ctx, renderscope.Write, describe(obj))
+	}
+	t := renderscope.TargetOf(singleton.KubeClient.Get(), cluster, obj)
+	if t.Namespaced && t.Namespace == "" {
+		t.Namespace = metav1.NamespaceDefault // as the kube provider writes it
+	}
+	return renderscope.CheckWrite(ctx, t)
 }
 
 // describe names obj for a refusal message.
@@ -137,7 +141,8 @@ func describe(obj *unstructured.Unstructured) string {
 }
 
 // DefaultPackage is `vela/kube` for the default compiler: the upstream package
-// with #Get and #List confined whenever a render scope is recorded.
+// with #Get and #List confined, and #Apply and #Patch held to the definition's
+// write rule, whenever a render scope is recorded.
 var DefaultPackage = runtime.Must(cuexruntime.NewInternalPackage(ProviderName, strings.Join(kube.Package.GetTemplates(), "\n"),
 	map[string]cuexruntime.ProviderFn{
 		"apply": cuexruntime.GenericProviderFn[kube.ResourceParams, kube.ResourceReturns](applyIfScoped),

@@ -44,17 +44,32 @@ var ConfigCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compile
 	return compiler
 })
 
-// WorkloadCompiler is the compiler for workload/component definitions
-var WorkloadCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compiler {
-	compiler := cuex.NewCompilerWithInternalPackages(
-		config.Package,
+// WorkloadPackages are the packages a component, trait or default-scope
+// policy template can import.
+//
+// A render can run many times per reconcile, in admission and in dry-run,
+// so these templates get only what was built for them (helm) and pure
+// computation (base64, cue, util). vela/kube keeps its read schema so
+// existing templates compile, and its calls run only while vela-core runs
+// with --legacy-workload-read-providers=audit or on (the default on this
+// release line is audit; workload_providers.go). vela/kube has no #Apply or
+// #Patch, and vela/http and vela/config are absent: writes belong in
+// workflow steps.
+//
+// TestWorkloadCompilerPackageSetIsDeliberate pins this list.
+func WorkloadPackages() []cuexruntime.Package {
+	return []cuexruntime.Package{
 		helm.Package,
 		base64.Package,
-		guardedhttp.Package,
-		// #Get and #List confined to the Application's namespace and read grants.
-		kuberead.WorkloadPackage,
 		cueext.Package,
-	)
+		cuexutil.Package,
+		workloadKubePackage,
+	}
+}
+
+// WorkloadCompiler is the compiler for workload/component definitions
+var WorkloadCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compiler {
+	compiler := cuex.NewCompilerWithInternalPackages(WorkloadPackages()...)
 	// See the note in pkg/workflow/providers/compiler.go: LoadExternalPackages
 	// and ListenExternalPackages reach config.GetConfigOrDie, which exits the
 	// process instead of returning an error when no kubeconfig exists.
