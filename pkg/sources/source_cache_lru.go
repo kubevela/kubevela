@@ -42,9 +42,10 @@ const (
 	// past the chart's 1Gi controller limit. 64 MiB is a sixteenth of that
 	// limit and holds hundreds of ordinary values; one value may take at most
 	// an eighth of the budget (maxEntryShare), and a larger one is not held in
-	// memory, and is fetched again on every render. The persistent store
-	// separately refuses a value over 256 KiB of JSON; Layer 1 still holds
-	// such a value for its in-memory window.
+	// memory and is served from the persistent store instead. The persistent
+	// store separately refuses a value over what one Secret holds (960 KiB of
+	// JSON); Layer 1 still holds such a value for its in-memory window, and one
+	// too large for both is fetched again on every render.
 	DefaultSourceCacheMaxBytes int64 = 64 << 20
 )
 

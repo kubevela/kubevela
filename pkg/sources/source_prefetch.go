@@ -50,12 +50,16 @@ var (
 // Each value is charged against what is left of the render's byte budget as it
 // arrives, not once all have: a render reads up to maxSourcesPerApplication
 // bindings, and keeping every value until the last arrived would hold all of
-// them at once whatever the budget. A value that does not fit is dropped at
-// once, no binding starts after one did not fit, and prefetch then keeps
-// nothing: the lazy path resolves the bindings and charges them in evaluation
-// order, so which binding fails over the budget does not depend on which call
-// finished first. Prefetch holds at most the budget plus the values still in
-// flight.
+// them at once whatever the budget. Before that, each response a binding reads
+// is reserved against the same budget before CUE parses it (fetchReservation),
+// so the bindings in flight are bounded by what is left too, and the response
+// that does not fit is refused before it is parsed. The parse itself waits for
+// room in the process-wide evaluation gate. A value or response that does not
+// fit stops prefetch: no binding starts after it, and prefetch then keeps
+// nothing and gives back what it charged. The lazy path resolves the bindings
+// and charges them in evaluation order, so which binding fails over the budget
+// does not depend on which call finished first. Prefetch holds at most the
+// budget.
 //
 // A binding that fails here is left out, and the ordinary lazy path resolves it
 // again and reports the failure with its proper context. Prefetching must never
@@ -74,14 +78,15 @@ func (r *sourceResolver) prefetch(properties interface{}) {
 		statuses map[string]SourceResolutionStatus
 	}
 
+	budget := r.charges()
 	var (
-		wg        sync.WaitGroup
-		mu        sync.Mutex
-		out       = make([]result, 0, len(names))
-		gate      = make(chan struct{}, prefetchConcurrency)
-		remaining = resolvedBytesBudget - r.memoBudget.bytes
-		reserved  int64
-		overflow  bool
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		out  = make([]result, 0, len(names))
+		gate = make(chan struct{}, prefetchConcurrency)
+		// kept is what the values in out are charged at in the render's budget.
+		kept     int64
+		overflow bool
 	)
 	for _, name := range names {
 		wg.Add(1)
@@ -97,9 +102,18 @@ func (r *sourceResolver) prefetch(properties interface{}) {
 				return
 			}
 
+			// The sub-resolver charges the render's own budget, so each response it reads is
+			// reserved against what is left of it, together with what the others have read
+			// and kept.
 			sub := newSourceResolver(r.goCtx, r.ctxValues, r.surface, r.inputs())
+			sub.budget = budget
 			values, err := sub.resolve(binding)
 			if err != nil {
+				if sub.budgetRefused {
+					mu.Lock()
+					overflow = true
+					mu.Unlock()
+				}
 				return
 			}
 			if prefetchResolvedHook != nil {
@@ -109,29 +123,32 @@ func (r *sourceResolver) prefetch(properties interface{}) {
 			if size <= 0 {
 				size = estimateSize(values)
 			}
+			reserved := sub.reservedFor[binding]
 			mu.Lock()
 			defer mu.Unlock()
-			if overflow || reserved+size > remaining {
+			if overflow || !budget.settle(reserved, size) {
+				if overflow {
+					budget.release(reserved)
+				}
 				overflow = true
 				return
 			}
-			reserved += size
+			kept += size
 			out = append(out, result{name: binding, values: values, size: size, statuses: sub.statuses})
 			if prefetchRetainedHook != nil {
-				prefetchRetainedHook(reserved)
+				prefetchRetainedHook(kept)
 			}
 		}(name)
 	}
 	wg.Wait()
 
 	if overflow {
+		budget.release(kept)
 		return
 	}
 	for _, res := range out {
-		// Reserved above, so each fits; admitResolved records the charge.
-		if _, ok := r.admitResolved(res.name, res.values, res.size); !ok {
-			continue
-		}
+		// Charged above, when it was kept.
+		r.markCharged(res.name)
 		r.resolved[res.name] = res.values
 		r.noteResolvedSize(res.name, res.size)
 		r.statuses = mergeStatuses(r.statuses, res.statuses)

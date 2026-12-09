@@ -156,8 +156,16 @@ type sourceResolver struct {
 	compiler        SourceCompiler
 	resolved        map[string]map[string]interface{}
 	resolving       map[string]bool
-	// memoBudget bounds the bytes resolved holds (see chargeResolved).
+	// memoBudget records the bindings resolved has been charged for (see chargeResolved).
 	memoBudget resolvedBudget
+	// budget is what this render has charged against resolvedBytesBudget, shared with the
+	// sub-resolvers of its prefetch.
+	budget *renderBudget
+	// reservedFor is what each binding reserved for the responses it read, not yet settled
+	// into its value's charge (see fetchReservation).
+	reservedFor map[string]int64
+	// budgetRefused is set when a response a binding read was refused for the budget.
+	budgetRefused bool
 	// resolvedSizes holds the sizes the cache reported with the values it served, so charging
 	// them does not walk them again.
 	resolvedSizes map[string]int64
@@ -396,7 +404,7 @@ func (r *sourceResolver) bindingProperties(sourceName, sourceType string) (map[s
 
 // resolve returns a binding's value, resolving it if this render has not
 // already, and memoising the result for the rest of the render.
-func (r *sourceResolver) resolve(sourceName string) (map[string]interface{}, error) {
+func (r *sourceResolver) resolve(sourceName string) (values map[string]interface{}, err error) {
 	if v, ok := r.resolved[sourceName]; ok {
 		return v, nil
 	}
@@ -475,10 +483,19 @@ func (r *sourceResolver) resolve(sourceName string) (map[string]interface{}, err
 	if err != nil {
 		return r.fail(sourceName, sourceType, cachePolicy.Key, err, "")
 	}
-	val, err := r.compiler.CompileString(r.goCtx, strings.Join([]string{
+	// What the template reads is reserved before CUE parses it (see fetchReservation).
+	fetch, fetchCtx := r.beginFetch(sourceName)
+	defer func() { fetch.finish(values, err) }()
+	val, err := r.compiler.CompileString(fetchCtx, strings.Join([]string{
 		render.Template(sourceTemplate), paramFile, c,
 	}, "\n"))
 	if err != nil {
+		// A response refused for the budget is this render's limit, not the upstream's
+		// failure: no stale value stands in for it, and no hold delays other renders.
+		if refused := fetch.refusal(); refused != nil {
+			r.budgetRefused = true
+			return r.fail(sourceName, sourceType, cachePolicy.Key, refused, "")
+		}
 		if v, ok := r.refreshFailed(fallback, "refresh failed; serving stale cached value", err); ok {
 			return v, nil
 		}
@@ -518,6 +535,8 @@ func (r *sourceResolver) resolve(sourceName string) (map[string]interface{}, err
 		return r.fail(sourceName, sourceType, cachePolicy.Key, reported,
 			fmt.Sprintf("validate output against schema for source definition %s", sourceType))
 	}
+	// Decoded: the evaluation's garbage is no longer held, whatever the write below costs.
+	fetch.decoded()
 	clearRefreshBackoff(cachePolicy.Key)
 	r.resolved[sourceName] = output
 	expiresAt := time.Now().Add(cachePolicy.TTL).Format(time.RFC3339)
