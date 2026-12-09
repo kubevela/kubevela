@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"cuelang.org/go/cue"
+	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/stretchr/testify/require"
 )
 
@@ -134,6 +135,39 @@ func TestLargeTemplatesAreChargedByTheirSize(t *testing.T) {
 	require.Empty(t, ps.OpenAPI.OneOf, "the flattened form has no branches")
 	require.NotNil(t, ps.OpenAPI.Properties["a"], "the conditional fields are still listed")
 	require.Less(t, elapsed, 20*time.Second)
+	// The schema itself says its conditions were flattened, and why, so whoever reads it (VelaUX,
+	// vela show, the schema ConfigMap) can tell missing branches from a template without any.
+	marker, ok := ps.OpenAPI.Extensions[ExtensionConditionsFlattened].(string)
+	require.True(t, ok, "no %s marker on a flattened schema", ExtensionConditionsFlattened)
+	require.Contains(t, marker, "parameter schema generation exceeded its budget")
+	raw, err := ps.OpenAPI.MarshalJSON()
+	require.NoError(t, err)
+	require.Contains(t, string(raw), ExtensionConditionsFlattened)
+
+	// A schema read in full carries no marker.
+	full, err := GenerateParameterSchemas(context.Background(), enumOf(3))
+	require.NoError(t, err)
+	require.NotContains(t, full.OpenAPI.Extensions, ExtensionConditionsFlattened)
+}
+
+// A SourceDefinition is flattened as a whole, its `schema` with its parameter, so the output
+// schema stored beside the parameter schema carries the marker too: whoever reads it alone can
+// tell that its conditional branches were dropped.
+func TestFlattenedSourceSchemasMarkTheOutput(t *testing.T) {
+	template := enumOf(3000) + "schema: {\n\tkind: \"a\" | \"b\"\n\tif kind == \"a\" {extra: int}\n}\n"
+	ss, err := GenerateSourceSchemas(context.Background(), template)
+	require.NoError(t, err, "past the budget the template falls back to its flattened form")
+	require.NotNil(t, ss.Output)
+	require.NotNil(t, ss.Output.Properties["extra"], "the output's conditional field is still listed")
+	for name, s := range map[string]*openapi3.Schema{"parameter": ss.Parameter.OpenAPI, "output": ss.Output} {
+		marker, ok := s.Extensions[ExtensionConditionsFlattened].(string)
+		require.True(t, ok, "no %s marker on the flattened %s schema", ExtensionConditionsFlattened, name)
+		require.Contains(t, marker, "parameter schema generation exceeded its budget")
+	}
+
+	full, err := GenerateSourceSchemas(context.Background(), enumOf(3)+"schema: {kind: string}\n")
+	require.NoError(t, err)
+	require.NotContains(t, full.Output.Extensions, ExtensionConditionsFlattened, "a schema read in full carries no marker")
 }
 
 // manyObjects is a parameter whose discriminators an `if` of its own reads,

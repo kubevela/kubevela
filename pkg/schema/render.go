@@ -79,10 +79,34 @@ type ParameterSchemas struct {
 	Flattened error `json:"-"`
 }
 
+// ExtensionConditionsFlattened marks the OpenAPI schema of a template whose conditional fields
+// were flattened (withFlatFallback), with the reason: its fields are all listed, but its oneOf
+// branches and UI conditions are not. It lets whoever reads the stored schema tell a template
+// whose branches were dropped from one that has none.
+//
+// The budget is not raised for large templates instead: each fill re-evaluates the whole
+// template, measured at 0.6s to 2s for a 536KiB parameter block (load average 60 on 10 cores), so
+// its four conditional enums already take 7s to 11s to read, eight would take about 18s, and the
+// walk runs on every reconcile of the definition and every admission of it.
+const ExtensionConditionsFlattened = "x-vela-conditions-flattened"
+
 func (ps *ParameterSchemas) markFlattened(err error) {
-	if ps != nil {
-		ps.Flattened = err
+	if ps == nil {
+		return
 	}
+	ps.Flattened = err
+	markSchemaFlattened(ps.OpenAPI, err)
+}
+
+// markSchemaFlattened sets ExtensionConditionsFlattened on s to err's reason.
+func markSchemaFlattened(s *openapi3.Schema, err error) {
+	if s == nil || err == nil {
+		return
+	}
+	if s.Extensions == nil {
+		s.Extensions = map[string]any{}
+	}
+	s.Extensions[ExtensionConditionsFlattened] = err.Error()
 }
 
 // GenerateParameterSchemas reads a template's `parameter` into both its
@@ -120,9 +144,12 @@ func GenerateSourceSchemas(ctx context.Context, template string) (*SourceSchemas
 	})
 }
 
+// markFlattened marks both schemas: the whole template was flattened, its `schema` with its
+// parameter, and the output schema is stored apart from the parameter's.
 func (ss *SourceSchemas) markFlattened(err error) {
 	if ss != nil {
 		ss.Parameter.markFlattened(err)
+		markSchemaFlattened(ss.Output, err)
 	}
 }
 

@@ -43,6 +43,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/utils"
+	"github.com/oam-dev/kubevela/pkg/utils/subproc"
 	addonvalidation "github.com/oam-dev/kubevela/pkg/webhook/core.oam.dev/v1beta1/application/addon"
 	cratevalidation "github.com/oam-dev/kubevela/pkg/webhook/core.oam.dev/v1beta1/application/crate"
 	webhookutils "github.com/oam-dev/kubevela/pkg/webhook/utils"
@@ -102,6 +103,10 @@ func mergeErrors(errs field.ErrorList) error {
 func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) admission.Response {
 	startTime := time.Now()
 	ctx = logging.WithRequestID(ctx, string(req.UID))
+	// Bounded renders of one user's Applications take turns among themselves,
+	// so one tenant sending many holds one place in the evaluator's queue and
+	// others wait behind at most one of its renders.
+	ctx = subproc.WithRequester(ctx, req.UserInfo.Username)
 	logger := logging.NewHandlerLogger(ctx, req, "ApplicationValidator")
 
 	logger.WithStep("start").Debug("Starting admission validation for Application resource", "operation", req.Operation, "applicationName", req.Name, "namespace", req.Namespace)

@@ -168,6 +168,27 @@ func TestValidateComponentsBoundsLargeApplications(t *testing.T) {
 		require.Equal(t, before, subproc.Spawns())
 	})
 
+	// Every render's context carries the labels and annotations, so 16k
+	// labels (1.3MB) with small properties are rendered in the child first,
+	// not in-process unmeasured: 30 such dry-runs at once all timed out.
+	t.Run("a metadata-heavy Application is sent to the child", func(t *testing.T) {
+		guardtest.Enable(t)
+		app := webserviceApp(volumesProps(3))
+		app.Labels = map[string]string{}
+		for i := 0; i < 16000; i++ {
+			app.Labels[fmt.Sprintf("example.com/label-%05d", i)] = strings.Repeat("v", 57)
+		}
+		require.Less(t, webhookutils.ApplicationEvalInputSize(app), webhookutils.DefaultApplicationEvalThreshold)
+		before := subproc.Spawns()
+		msg := componentErrors(h, app)
+		require.Equal(t, before+1, subproc.Spawns(), "a metadata-heavy Application was rendered in-process unmeasured")
+		if msg != "" {
+			// Refused for its budget, naming the metadata.
+			require.Contains(t, msg, guardtest.Denial)
+			require.Contains(t, msg, "labels and annotations")
+		}
+	})
+
 	t.Run("at the threshold stays in-process, one byte over is bounded", func(t *testing.T) {
 		guardtest.Enable(t)
 		at := webserviceApp(paddedProps(t, webhookutils.DefaultApplicationEvalThreshold))
@@ -323,6 +344,9 @@ func TestUnchangedSpecUpdateAsksTheChildOnce(t *testing.T) {
 	t.Run("other metadata is measured on its own", func(t *testing.T) {
 		relabelled := stored.DeepCopy()
 		relabelled.Labels = map[string]string{"team": "shop"}
+		// Budget refusals are remembered across requests (subproc's
+		// refusalTTL), the stored one's above too; this counts one request.
+		subproc.ForgetResultsForTest()
 		before := subproc.Spawns()
 		errs, warnings := h.ValidateUpdate(context.Background(), relabelled, stored, req)
 		require.Equal(t, before+2, subproc.Spawns(), "the stored Application's render was not measured")
@@ -334,6 +358,7 @@ func TestUnchangedSpecUpdateAsksTheChildOnce(t *testing.T) {
 	t.Run("a spec change is judged on its own", func(t *testing.T) {
 		changed := stored.DeepCopy()
 		changed.Spec.Components[0].Properties = &runtime.RawExtension{Raw: []byte(volumesProps(20001))}
+		subproc.ForgetResultsForTest()
 		before := subproc.Spawns()
 		errs, _ := h.ValidateUpdate(context.Background(), changed, stored, req)
 		require.Equal(t, before+1, subproc.Spawns())
