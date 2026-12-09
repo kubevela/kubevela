@@ -35,5 +35,14 @@ envNamespace: kube.#Apply & {$params: value: {
 "caches per namespace": test.#SourceExec & {
 	definition: "vela-env"
 	context: {namespace: "plain", appNamespace: "plain"}
-	expect: storage: {ttl: "5m", onStaleFailure: "use-stale", keyInputs: ["namespace"]}
+	expect: storage: {ttl: "5m", onStaleFailure: "use-stale", keyInputs: ["appNamespace"]}
+}
+
+// A component placed in another namespace still describes its own Application's environment:
+// the read runs as the controller, so the placement namespace would reach the labels and
+// annotations of a namespace the Application's users may not read.
+"reads the Application's namespace, not where a component is placed": test.#SourceExec & {
+	definition: "vela-env"
+	context: {namespace: "plain", appNamespace: "shop-prod"}
+	expect: output: {name: "prod", namespace: "shop-prod", managed: true}
 }

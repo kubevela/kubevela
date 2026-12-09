@@ -89,7 +89,7 @@ _shop: {
 	definition: "vela-app"
 	parameter: name: "shop"
 	resources: [_shop]
-	expect: storage: {ttl: "1m", onStaleFailure: "fail", keyInputs: ["namespace"]}
+	expect: storage: {ttl: "1m", onStaleFailure: "fail", keyInputs: ["appNamespace"]}
 }
 
 "reports the lines an installed crate decided": test.#SourceExec & {
@@ -206,4 +206,14 @@ _shop: {
 		origin: {name: "s3", version: "1.2.3", registry: "catalog", range: "~1.2.0", revision: "1.2.3@sha256:abc"}
 		lineSources: v1: {name: "s3-defs", version: "1.0.4", range: "~1.0.0", revision: "1.0.4@sha256:def"}
 	}
+}
+
+// Without a namespace parameter the consumer's own Application namespace is read, not the
+// namespace its component is placed in.
+"defaults to the Application's namespace, not where a component is placed": test.#SourceExec & {
+	definition: "vela-app"
+	context: {namespace: "kube-system", appNamespace: "team-a"}
+	parameter: name: "shop"
+	resources: [_shop & {metadata: namespace: "team-a"}]
+	expect: calls: "vela/kube": "#Get": [{$params: resource: metadata: namespace: "team-a"}]
 }

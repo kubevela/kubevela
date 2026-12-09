@@ -64,7 +64,7 @@ _shop: {
 	definition: "vela-component"
 	parameter: {app: "shop", component: "web"}
 	resources: [_shop]
-	expect: storage: {ttl: "1m", onStaleFailure: "fail", keyInputs: ["namespace"]}
+	expect: storage: {ttl: "1m", onStaleFailure: "fail", keyInputs: ["appNamespace"]}
 }
 
 // Reads outside the consuming Application's namespace need the target
@@ -97,4 +97,14 @@ _shop: {
 	parameter: {app: "shop", component: "web"}
 	resources: [_shop & {metadata: namespace: "team-a"}]
 	expect: error: message: =~"applications.core.oam.dev \"shop\" not found"
+}
+
+// Without a namespace parameter the consumer's own Application namespace is read, not the
+// namespace its component is placed in.
+"defaults to the Application's namespace, not where a component is placed": test.#SourceExec & {
+	definition: "vela-component"
+	context: {namespace: "kube-system", appNamespace: "team-a"}
+	parameter: {app: "shop", component: "web"}
+	resources: [_shop & {metadata: namespace: "team-a"}]
+	expect: calls: "vela/kube": "#Get": [{$params: resource: metadata: namespace: "team-a"}]
 }

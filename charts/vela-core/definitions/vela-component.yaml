@@ -21,8 +21,8 @@ spec:
 
         // Generated from the context this template reads - do not edit. Admission re-derives these and rejects a mismatch.
         $internal: {
-        	key: "vela-component-\(context.namespace)"
-        	keyInputs: ["namespace"]
+        	key: "vela-component-\(context.appNamespace)"
+        	keyInputs: ["appNamespace"]
         }
         schema: {
         	name:            string
@@ -58,7 +58,8 @@ spec:
 
         _ns: [
         	if parameter.namespace != _|_ {parameter.namespace},
-        	context.namespace,
+        	// The consuming Application's namespace, not the one its component is placed in.
+        	context.appNamespace,
         ][0]
 
         _app: kube.#Get & {

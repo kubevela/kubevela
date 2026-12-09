@@ -12,11 +12,11 @@ _shipped: "../../../../../vela-templates/definitions/internal/source/"
 	}
 }
 
-"configmap-local follows context.namespace": test.#SourceExec & {
+"configmap-local follows context.appNamespace": test.#SourceExec & {
 	definition: _shipped + "configmap-local"
-	context: namespace: "team-a"
+	context: {namespace: "kube-system", appNamespace: "team-a"}
 	parameter: name: "settings"
-	resources: [{apiVersion: "v1", kind: "ConfigMap", metadata: name: "settings", data: tier: "silver"}]
+	resources: [{apiVersion: "v1", kind: "ConfigMap", metadata: {name: "settings", namespace: "team-a"}, data: tier: "silver"}]
 	expect: output: data: tier: "silver"
 }
 
@@ -135,14 +135,14 @@ _shipped: "../../../../../vela-templates/definitions/internal/source/"
 	expect: output: count: 3
 }
 
-"configmap-local caches per cluster and namespace": test.#SourceExec & {
+"configmap-local caches per cluster and Application namespace": test.#SourceExec & {
 	definition: _shipped + "configmap-local"
 	parameter: name: "settings"
 	resources: [{apiVersion: "v1", kind: "ConfigMap", metadata: name: "settings", data: tier: "gold"}]
 	expect: storage: {
 		ttl:            "5m"
 		onStaleFailure: "use-stale"
-		keyInputs: ["cluster", "namespace"]
+		keyInputs: ["cluster", "namespace", "appNamespace"]
 		key: =~"^configmap-local-"
 	}
 }
