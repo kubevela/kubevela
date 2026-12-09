@@ -39,6 +39,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
@@ -54,6 +55,10 @@ const (
 
 // RefObjectsAvailableScope indicates the available scope for objects to refer
 var RefObjectsAvailableScope = RefObjectsAvailableScopeGlobal
+
+// LegacyRefObjectsClusterScoped is --legacy-ref-objects-cluster-scoped: whether a ref-objects
+// selector may still select a cluster-scoped kind under --ref-objects-available-scope=namespace.
+var LegacyRefObjectsClusterScoped = legacy.Off
 
 // GetLabelSelectorFromRefObjectSelector extract labelSelector from `labelSelector` first. If empty, extract from `selector`
 func GetLabelSelectorFromRefObjectSelector(selector v1alpha1.ObjectReferrer) map[string]string {
@@ -145,6 +150,16 @@ func SelectRefObjectsForDispatch(ctx context.Context, cli client.Client, appNs s
 	isNamespaced, err := IsGroupVersionKindNamespaceScoped(cli.RESTMapper(), gvk)
 	if err != nil {
 		return nil, err
+	}
+	// In namespace scope a selector resolves only namespaced objects in the Application's own
+	// namespace. A cluster-scoped kind has no namespace to confine it to, and the read runs as
+	// the controller, so it would reach every object of that kind on the hub: ResourceTrackers
+	// hold other tenants' rendered manifests, Secrets included. It is refused before any read.
+	if !isNamespaced && RefObjectsAvailableScope == RefObjectsAvailableScopeNamespace {
+		if err := LegacyRefObjectsClusterScoped.Check(ctx, nil, nil, "ref-objects-cluster-scoped",
+			fmt.Sprintf("component %s of an Application in namespace %s may not refer to cluster-scoped %s objects when ref-objects are limited to the application's namespace", compName, appNs, gvk.Kind)); err != nil {
+			return nil, err
+		}
 	}
 	if selector.Name == "" && labelSelector != nil {
 		uns := &unstructured.UnstructuredList{}
