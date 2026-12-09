@@ -211,6 +211,12 @@ func (s *CoreOptions) Flags() cliflag.NamedFlagSets {
 
 	rfs := fss.FlagSet("resourcekeeper")
 	rfs.IntVar(&resourcekeeper.MaxDispatchConcurrent, "max-dispatch-concurrent", 10, "Set the max dispatch concurrent number, default is 10")
+	rfs.Var(decompressedSpecCeiling{}, "max-decompressed-spec-bytes",
+		"The most bytes the compressed spec of one ResourceTracker or ApplicationRevision may decode to, a quantity of at "+
+			"least 8Mi (e.g. 128Mi). A larger one is not decoded: its Application stops with an error naming this flag, and a "+
+			"tracker that would grow past it is not written, so its resources are not dispatched. Each decode may hold this "+
+			"much memory, so raise it only as far as such an object needs. It cannot be set lower than 8Mi: the zstd decoder "+
+			"works in an 8MiB window whatever the ceiling, so a lower one would not lower what a decode may hold.")
 
 	wfs := fss.FlagSet("wfTypes")
 	wfs.StringVar(&s.WorkflowHTTPDenyConfigTemplateName, "workflow-http-deny-config-template-name", s.WorkflowHTTPDenyConfigTemplateName, "Discover and merge ConfigMaps produced by this ConfigTemplate in the controller namespace")

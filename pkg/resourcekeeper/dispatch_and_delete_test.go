@@ -35,6 +35,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/resourcetracker"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 )
 
@@ -320,4 +321,44 @@ func TestResourceKeeperDeleteOfAMissingResource(t *testing.T) {
 	gone.SetName("gone")
 	gone.SetNamespace("default")
 	r.NoError(_rk.Delete(ctx, []*unstructured.Unstructured{gone}))
+}
+
+// A stale-entry cleanup whose write fails leaves the tracker's records as they were, so the
+// tracker in memory still matches the stored one and the next StateKeep removes them again.
+func TestCleanupStaleEntriesKeepsTheRecordsAfterAFailedWrite(t *testing.T) {
+	cli := &test.MockClient{MockUpdate: test.NewMockUpdateFn(fmt.Errorf("simulated update failure"))}
+	app := &v1beta1.Application{ObjectMeta: v12.ObjectMeta{Name: "app", Namespace: "default"}}
+	rk := &resourceKeeper{Client: cli, app: app}
+	cm := &unstructured.Unstructured{}
+	cm.SetGroupVersionKind(v1.SchemeGroupVersion.WithKind("ConfigMap"))
+	cm.SetName("stale-cm")
+	cm.SetNamespace("default")
+	rt := &v1beta1.ResourceTracker{ObjectMeta: v12.ObjectMeta{Name: "test-rt", UID: "test-uid"}}
+	rt.AddManagedResource(cm, true, false, "")
+	before := rt.DeepCopy()
+	require.Error(t, rk.cleanupStaleEntries(context.Background(), []staleEntry{{mr: rt.Spec.ManagedResources[0], rt: rt}}))
+	require.Equal(t, before.Spec.ManagedResources, rt.Spec.ManagedResources)
+}
+
+// A tracker whose finalizer removal is not written keeps its finalizer in memory, so nothing goes
+// on as if the API server could delete it.
+func TestRemovingATrackerFinalizerThatIsNotWrittenKeepsIt(t *testing.T) {
+	cli := &test.MockClient{MockUpdate: test.NewMockUpdateFn(fmt.Errorf("simulated update failure"))}
+	h := &gcHandler{resourceKeeper: &resourceKeeper{Client: cli, app: &v1beta1.Application{}}}
+	rt := &v1beta1.ResourceTracker{ObjectMeta: v12.ObjectMeta{Name: "test-rt", Finalizers: []string{resourcetracker.Finalizer}}}
+	_, _, err := h.checkAndRemoveResourceTrackerFinalizer(context.Background(), rt)
+	require.Error(t, err)
+	require.Equal(t, []string{resourcetracker.Finalizer}, rt.GetFinalizers())
+}
+
+// A component-revision tracker whose write fails keeps its records and finalizer in memory, so
+// they still match the stored tracker.
+func TestComponentRevisionTrackerKeptAsItWasAfterAFailedWrite(t *testing.T) {
+	now := v12.Now()
+	cli := &test.MockClient{MockUpdate: test.NewMockUpdateFn(fmt.Errorf("simulated update failure"))}
+	rt := &v1beta1.ResourceTracker{ObjectMeta: v12.ObjectMeta{Name: "app-comp-rev", DeletionTimestamp: &now, Finalizers: []string{resourcetracker.Finalizer}}}
+	app := &v1beta1.Application{}
+	h := &gcHandler{resourceKeeper: &resourceKeeper{Client: cli, app: app, _crRT: rt, cache: newResourceCache(cli, app)}, cfg: newGCConfig()}
+	require.Error(t, h.GarbageCollectComponentRevisionResourceTracker(context.Background()))
+	require.Equal(t, []string{resourcetracker.Finalizer}, rt.GetFinalizers())
 }
