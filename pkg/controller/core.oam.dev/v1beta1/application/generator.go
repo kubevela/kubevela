@@ -498,28 +498,9 @@ func (h *AppHandler) prepareWorkloadAndManifests(ctx context.Context,
 
 		if utilfeature.DefaultMutableFeatureGate.Enabled(features.MultiStageComponentApply) {
 			// inject the main workload output as "output" in the context
-			tempCtx := appfile.NewBasicContext(*ctxData, wl.Params)
-			if err := wl.EvalContext(tempCtx); err != nil {
-				return
+			if object, err := h.liveWorkloadOutput(ctx, wl, ctxData); err == nil && object != nil {
+				ctxData.Output = object
 			}
-			base, _ := tempCtx.Output()
-			componentWorkload, err := base.Unstructured()
-			if err != nil {
-				return
-			}
-			if componentWorkload.GetName() == "" {
-				componentWorkload.SetName(ctxData.CompName)
-			}
-			_ctx := util.WithCluster(tempCtx.GetCtx(), componentWorkload)
-			object, err := util.GetResourceFromObj(_ctx, tempCtx, componentWorkload, h.Client, ctxData.Namespace, map[string]string{
-				oam.LabelOAMResourceType: oam.ResourceTypeWorkload,
-				oam.LabelAppComponent:    ctxData.CompName,
-				oam.LabelAppName:         ctxData.AppName,
-			}, "")
-			if err != nil {
-				return
-			}
-			ctxData.Output = object
 		}
 	})
 	if err != nil {
