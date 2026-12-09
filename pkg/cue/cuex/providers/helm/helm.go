@@ -61,27 +61,16 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 	}
 	appNamespace := app.namespace
 
-	releaseName := "release"
-	releaseNamespace := appNamespace
-	if renderParams.Release != nil {
-		if renderParams.Release.Name != "" {
-			releaseName = renderParams.Release.Name
-		}
-		if renderParams.Release.Namespace != "" {
-			releaseNamespace = renderParams.Release.Namespace
-		}
+	// Under a render scope the Application namespace is the one the controller
+	// recorded, never one the template wrote into its context (scope.go).
+	if scopedNs, scoped, err := scopedAppNamespace(ctx, renderParams.Context); err != nil {
+		return nil, err
+	} else if scoped {
+		appNamespace = scopedNs
 	}
-	// Guarantee a non-empty release namespace. Under the normal KubeVela
-	// code path the controller always sets Context.AppNamespace before
-	// calling Render, but callers that invoke the provider directly (tests,
-	// CLI tooling) may leave both context and Release.Namespace empty.
-	// Falling back to "default" preserves the pre-refactor behavior and
-	// keeps Helm's namespace resolution from depending on the caller's
-	// kubeconfig default.
-	if releaseNamespace == "" {
-		releaseNamespace = "default"
-	}
-	if err := checkReleaseNamespace(releaseName, releaseNamespace, appNamespace); err != nil {
+
+	releaseName, releaseNamespace := releaseTarget(renderParams, appNamespace)
+	if err := checkRelease(ctx, releaseName, releaseNamespace, appNamespace, &renderParams.Options); err != nil {
 		return nil, err
 	}
 	// Secrets and ConfigMaps (chart credentials, valuesFrom) are read only from the
@@ -265,3 +254,25 @@ var Template = template
 var Package = runtime.Must(cuexruntime.NewInternalPackage(ProviderName, template, map[string]cuexruntime.ProviderFn{
 	"render": cuexruntime.GenericProviderFn[providers.Params[RenderParams], providers.Returns[RenderReturns]](Render),
 }))
+
+// releaseTarget is the release name and namespace a render installs: the release parameters,
+// else "release" in the Application's namespace. The namespace is never empty. Under the normal
+// KubeVela code path the controller always sets Context.AppNamespace before calling Render, but
+// callers that invoke the provider directly (tests, CLI tooling) may leave both context and
+// Release.Namespace empty; falling back to "default" preserves the pre-refactor behaviour and
+// keeps Helm's namespace resolution from depending on the caller's kubeconfig default.
+func releaseTarget(params RenderParams, appNamespace string) (string, string) {
+	name, namespace := "release", appNamespace
+	if params.Release != nil {
+		if params.Release.Name != "" {
+			name = params.Release.Name
+		}
+		if params.Release.Namespace != "" {
+			namespace = params.Release.Namespace
+		}
+	}
+	if namespace == "" {
+		namespace = "default"
+	}
+	return name, namespace
+}

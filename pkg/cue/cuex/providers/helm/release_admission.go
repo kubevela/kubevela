@@ -38,6 +38,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/kubevela/pkg/util/singleton"
 	"github.com/pkg/errors"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
@@ -51,24 +52,32 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/oam-dev/kubevela/pkg/component"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 )
 
 // admittedActionConfig returns the action config to install or upgrade a release with: under
-// the admission flags, one whose storage checks the release before Helm creates anything (and
-// when installing, crds/ checked now unless skipped: Helm creates them only on install, before
-// it renders); under namespace confinement, one whose lookups keep to the Application's namespace.
-func (p *Provider) admittedActionConfig(cfg *action.Configuration, ch *chart.Chart, releaseName, releaseNamespace string, options *RenderOptionsParams, velaCtx *ContextParams, installing bool) (*action.Configuration, error) {
+// the admission flags, or for a tenant-tier render, one whose storage checks the release before
+// Helm creates anything (and when installing, crds/ checked now unless skipped: Helm creates
+// them only on install, before it renders); under namespace confinement, one whose lookups keep
+// to the Application's namespace.
+func (p *Provider) admittedActionConfig(ctx context.Context, cfg *action.Configuration, ch *chart.Chart, releaseName, releaseNamespace string, options *RenderOptionsParams, velaCtx *ContextParams, installing bool) (*action.Configuration, error) {
 	ownerNamespace := releaseNamespace
 	if velaCtx != nil && velaCtx.AppNamespace != "" {
 		ownerNamespace = velaCtx.AppNamespace
 	}
-	if resourcekeeper.AdmissionRestricted() {
+	// A tenant-tier render's chart is checked here too: the post-renderer sees only the
+	// manifest, not hooks or crds/, which Helm renders and creates on its own.
+	tenant := tenantRender(ctx)
+	if resourcekeeper.AdmissionRestricted() || tenant {
 		shared := cfg
 		admission := &releaseAdmission{ownerNamespace: ownerNamespace, releaseNamespace: releaseNamespace,
 			// Install and upgrade hooks do not run under skipHooks (delete hooks still do).
 			skipHooks: options != nil && options.SkipHooks != nil && *options.SkipHooks,
 			mapper:    func() (meta.RESTMapper, error) { return p.restMapperFor(shared) }}
+		if tenant {
+			admission.tenant = ctx
+		}
 		// Helm creates crds/ only on install, before it renders.
 		if installing && (options == nil || options.IncludeCRDs == nil || *options.IncludeCRDs) {
 			if err := admission.checkCRDs(ch); err != nil {
@@ -116,6 +125,9 @@ type releaseAdmission struct {
 	// skipHooks: the install and upgrade hooks will not run, so they create nothing to check.
 	skipHooks bool
 	mapper    func() (meta.RESTMapper, error)
+	// tenant is the render context of a tenant-tier definition, whose objects also follow the
+	// tenant write rule; nil for any other render.
+	tenant context.Context
 }
 
 // check parses docs (Helm manifests, each possibly several YAML documents) and applies the
@@ -142,6 +154,19 @@ func (a *releaseAdmission) check(docs ...string) error {
 	}
 	if len(objs) == 0 {
 		return nil
+	}
+	if a.tenant != nil {
+		// Helm installs only on the hub cluster on this release line.
+		cli := singleton.KubeClient.Get()
+		for _, u := range objs {
+			t := renderscope.TargetOf(cli, "", u)
+			if t.Namespaced && t.Namespace == "" {
+				t.Namespace = a.releaseNamespace // as Helm installs it
+			}
+			if err := renderscope.CheckWrite(a.tenant, t); err != nil {
+				return errors.WithMessage(err, "helm chart")
+			}
+		}
 	}
 	if !resourcekeeper.AllowCrossNamespaceResource {
 		mapper, err := a.mapper()
