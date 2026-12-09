@@ -350,7 +350,8 @@ func (g *PolicyCUEGenerator) WithImports(imports ...string) *PolicyCUEGenerator 
 // reused generator does not carry one policy's imports into the next.
 func (g *PolicyCUEGenerator) detectRequiredImports(p *PolicyDefinition) []string {
 	scan := NewCUEGenerator()
-	for _, param := range append(append([]Param{}, p.GetParams()...), p.ctxSchema...) {
+	params := append(append([]Param{}, p.GetParams()...), p.ctxSchema...)
+	for _, param := range append(params, helperParams(p.GetHelperDefinitions())...) {
 		scan.collectImportsFromValue(param)
 		scan.collectImportsFromParamValidators(param)
 	}

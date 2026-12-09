@@ -293,6 +293,10 @@ func (g *SourceCUEGenerator) imports(s *SourceDefinition) []string {
 		scan.collectImportsFromValue(param)
 		scan.collectImportsFromParamValidators(param)
 	}
+	for _, param := range helperParams(s.GetHelperDefinitions()) {
+		scan.collectImportsFromValue(param)
+		scan.collectImportsFromParamValidators(param)
+	}
 	return mergeImports(s.GetImports(), scan.imports)
 }
 
