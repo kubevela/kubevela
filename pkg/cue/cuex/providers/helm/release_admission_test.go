@@ -425,7 +425,7 @@ var _ = Describe("lookup under namespace confinement", func() {
 		p := NewProviderWithConfig(nil)
 		defer p.Close()
 		getter := &clusterRESTClientGetter{config: &rest.Config{Host: "https://hub"}}
-		cfg, err := p.admittedActionConfig(&action.Configuration{RESTClientGetter: getter},
+		cfg, err := p.admittedActionConfig(context.Background(), &action.Configuration{RESTClientGetter: getter},
 			minimalChart("c", "1.0.0"), "rel", "kube-system", nil, &ContextParams{AppNamespace: "team-a"}, true)
 		Expect(err).NotTo(HaveOccurred())
 		confined, ok := cfg.RESTClientGetter.(*confinedGetter)
@@ -441,7 +441,7 @@ var _ = Describe("lookup under namespace confinement", func() {
 		defer p.Close()
 		p.restMapperFor = func(*action.Configuration) (meta.RESTMapper, error) { return testRESTMapper(), nil }
 		getter := &clusterRESTClientGetter{config: &rest.Config{Host: "https://hub"}}
-		cfg, err := p.admittedActionConfig(&action.Configuration{RESTClientGetter: getter, Releases: fakeActionConfig().Releases},
+		cfg, err := p.admittedActionConfig(context.Background(), &action.Configuration{RESTClientGetter: getter, Releases: fakeActionConfig().Releases},
 			minimalChart("c", "1.0.0"), "rel", "kube-system", nil, nil, true)
 		Expect(err).NotTo(HaveOccurred())
 		confined, ok := cfg.RESTClientGetter.(*confinedGetter)
