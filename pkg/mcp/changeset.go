@@ -89,6 +89,9 @@ type ChangeSet struct {
 	ComponentsChanged []string `json:"componentsChanged,omitempty" jsonschema:"Components declared on both sides whose declaration differs, whether or not they render different objects."`
 	// SourcesChanged is true when spec.sources differs.
 	SourcesChanged bool `json:"sourcesChanged,omitempty" jsonschema:"True when the Application's sources differ."`
+	// NotRendered lists components vela mcp could not render on either
+	// side, so their objects are left out of Resources.
+	NotRendered []string `json:"notRendered,omitempty" jsonschema:"Components vela mcp could not render (a helmchart, a source-using component, or a definition reaching outside its namespace); their changes are not in this change set."`
 }
 
 // ignoredLeaf lists paths that differ between every render and carry no
@@ -109,6 +112,27 @@ var ignoredLeaf = []string{
 // the target render.
 func buildChangeSet(base, target *rendered) ChangeSet {
 	cs := ChangeSet{Resources: []ResourceChange{}}
+	// A component either side could not render is left out of both, so its
+	// objects do not show as added or removed.
+	unseen := map[string]bool{}
+	for _, r := range []*rendered{base, target} {
+		if r != nil {
+			for name := range r.notRendered {
+				unseen[name] = true
+			}
+		}
+	}
+	if len(unseen) > 0 {
+		for _, r := range []*rendered{base, target} {
+			if r != nil {
+				r.drop(unseen)
+			}
+		}
+		for name := range unseen {
+			cs.NotRendered = append(cs.NotRendered, name)
+		}
+		sort.Strings(cs.NotRendered)
+	}
 	if base == nil {
 		cs.NewApplication = true
 	}

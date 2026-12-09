@@ -283,9 +283,9 @@ func registerTools(s *Server, d *deps) {
 			"object each component and trait would produce, plus policy objects. Pass local definitions to render " +
 			"against definitions not yet on the cluster, such as the CUE vela def gen-module generates from a defkit " +
 			"module. Set serverCheck to have the API server validate every rendered object against the installed CRDs " +
-			"without storing it. Templates render without provider side effects: a definition that calls kube, http, " +
-			"helm, config or registry functions fails here and must be checked with vela dry-run. Use it until the " +
-			"draft renders clean, then diff_application.",
+			"without storing it. Templates render without provider side effects: a component whose definition reads " +
+			"the cluster, installs a Helm chart or reaches outside its namespace is not rendered here and is named in " +
+			"the warnings, so check it with vela dry-run. Use it until the draft renders clean, then diff_application.",
 	}, d.dryRunApplication)
 
 	addTool(s, ToolClassPlan, &sdk.Tool{

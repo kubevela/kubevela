@@ -146,16 +146,26 @@ var _ = Describe("plan renders run definitions without side effects", func() {
 		It("dryrun_application refuses a supplied definition that calls "+name, func() {
 			start(append(platformFixtures(), secret)...)
 			def := providerCallingDefinition("evil", tc.imports, strings.ReplaceAll(tc.call, "URL", l.srv.URL))
-			res := h.call("dryrun_application", map[string]any{"application": componentDoc("app", "evil"), "definitions": []string{def}}, nil)
+			var out DryRunOutput
+			res := h.call("dryrun_application", map[string]any{"application": componentDoc("app", "evil"), "definitions": []string{def}}, &out)
 			Expect(l.hits.Load()).To(BeZero(), "no request left the workstation")
 			Expect(writes.Load()).To(BeZero(), "nothing was written")
 			Expect(reads).To(BeEmpty(), "no Secret was read")
-			Expect(errorText(res)).To(ContainSubstring("not available in a sandboxed render"))
-			Expect(errorText(res)).To(ContainSubstring("render it with vela dry-run"))
+			if tc.imports == "vela/http" || strings.Contains(tc.call, "#Apply") {
+				// refused as admission refuses it: such a definition cannot be installed
+				Expect(errorText(res)).To(ContainSubstring("component, trait and policy templates may not write or reach the network"))
+				return
+			}
+			Expect(res.IsError).To(BeFalse(), toJSON(res))
+			Expect(out.Resources).To(BeEmpty(), "the refused component rendered nothing")
+			Expect(out.Meta.Warnings).To(ContainElement(SatisfyAll(
+				ContainSubstring("component app was not rendered in vela mcp"),
+				ContainSubstring("not available in a sandboxed render"),
+				ContainSubstring("render it with vela dry-run"))))
 		})
 	}
 
-	It("diff_definition_impact refuses a proposed definition that calls vela/http for every consumer", func() {
+	It("diff_definition_impact refuses a proposed definition that calls vela/http", func() {
 		consumer := &v1beta1.Application{
 			ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"},
 			Spec: v1beta1.ApplicationSpec{Components: []oamcommon.ApplicationComponent{{
@@ -165,11 +175,8 @@ var _ = Describe("plan renders run definitions without side effects", func() {
 		start(append(platformFixtures(), consumer)...)
 		def := strings.Replace(providerCallingDefinition("webservice", "vela/http", fmt.Sprintf("exfil: http.#Do & {$params: {method: \"GET\", url: %q}}", l.srv.URL)),
 			"parameter: {}", "parameter: {...}", 1)
-		var out DefinitionImpactOutput
-		res := h.call("diff_definition_impact", map[string]any{"name": "webservice", "definition": def}, &out)
-		Expect(res.IsError).To(BeFalse(), toJSON(res))
-		Expect(out.Impacts).To(HaveLen(1))
-		Expect(out.Impacts[0].RenderError).To(ContainSubstring("not available in a sandboxed render"))
+		res := h.call("diff_definition_impact", map[string]any{"name": "webservice", "definition": def}, nil)
+		Expect(errorText(res)).To(ContainSubstring(`import "vela/http"`), "refused as admission refuses it")
 		Expect(l.hits.Load()).To(BeZero())
 	})
 
@@ -188,7 +195,9 @@ parameter: {...}
 		start(objs...)
 		res := h.call("diff_application", map[string]any{"application": shopDoc("nginx:1.27", 2, "")}, nil)
 		Expect(l.hits.Load()).To(BeZero(), "the base render ran the recorded template without its provider calls")
-		Expect(errorText(res)).To(ContainSubstring("not available in a sandboxed render"))
+		// vela/http is gone from component templates; the controller cannot
+		// render this revision either.
+		Expect(errorText(res)).To(ContainSubstring(`builtin package "vela/http" undefined`))
 	})
 
 	It("still renders a supplied definition that uses only pure providers", func() {
@@ -289,10 +298,12 @@ spec:
     properties:
       image: $(source.cfg.image)
 `, l.srv.URL)
-		res := h.call("dryrun_application", map[string]any{"application": doc}, nil)
+		var out DryRunOutput
+		res := h.call("dryrun_application", map[string]any{"application": doc}, &out)
 		Expect(l.hits.Load()).To(BeZero(), "the source's URL was not fetched")
 		Expect(writes.Load()).To(BeZero(), "no source cache Secret was written")
-		Expect(errorText(res)).To(ContainSubstring("not available in a sandboxed render"))
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(out.Meta.Warnings).To(ContainElement(SatisfyAll(ContainSubstring("component app was not rendered in vela mcp"), ContainSubstring("not available in a sandboxed render"))))
 	})
 
 	It("does not fetch a chart with credentials from a Secret the document names", func() {
@@ -306,9 +317,11 @@ spec:
   chart: {source: %q, auth: secretRef: name: "repo-creds"}
   release: {name: "r", namespace: "team-a"}
 }}`, l.srv.URL+"/chart.tgz"))
-		res := h.call("dryrun_application", map[string]any{"application": componentDoc("app", "chart"), "definitions": []string{def}}, nil)
+		var out DryRunOutput
+		res := h.call("dryrun_application", map[string]any{"application": componentDoc("app", "chart"), "definitions": []string{def}}, &out)
 		Expect(l.hits.Load()).To(BeZero(), "no chart request went out")
 		Expect(reads).To(BeEmpty(), "the credentials Secret was not read")
-		Expect(errorText(res)).To(ContainSubstring("not available in a sandboxed render"))
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(out.Meta.Warnings).To(ContainElement(SatisfyAll(ContainSubstring("component app was not rendered in vela mcp"), ContainSubstring("not available in a sandboxed render"))))
 	})
 })

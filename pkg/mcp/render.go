@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -29,10 +30,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile/dryrun"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	pkgdef "github.com/oam-dev/kubevela/pkg/definition"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 )
 
@@ -141,6 +145,107 @@ type rendered struct {
 	// nor clusterScopedKind knows. They are listed as namespaced, but no
 	// namespace allowlist can vouch for them.
 	unresolvedScope []string
+	// notRendered maps each component vela mcp could not render, because the
+	// sandbox or a definition confinement rule refused it, to why.
+	notRendered map[string]string
+}
+
+// refusedHere reports whether err is a render refused by the sandbox or by
+// a definition confinement rule, rather than a broken document: the
+// definition may well render in the controller.
+func refusedHere(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, velacuex.SandboxDenied) || strings.Contains(msg, "--"+legacy.FlagPrefix)
+}
+
+// renderFunc renders an Application as a dry run: its components and its policies' objects.
+type renderFunc func(ctx context.Context, app *v1beta1.Application) ([]*types.ComponentManifest, []*unstructured.Unstructured, error)
+
+// renderEach renders app one component at a time, so a component that is
+// refused here does not take the others with it. It returns what rendered
+// and, per refused component, why.
+//
+// Policies read context.artifacts, every component's output, so they are rendered once more
+// with every component that rendered, not taken from a one-component render. If that render
+// fails too, no policies are returned.
+func renderEach(ctx context.Context, render renderFunc, app *v1beta1.Application) ([]*types.ComponentManifest, []*unstructured.Unstructured, map[string]string, error) {
+	var comps []*types.ComponentManifest
+	notRendered := map[string]string{}
+	for _, c := range app.Spec.Components {
+		one := app.DeepCopy()
+		one.Spec.Components = []common.ApplicationComponent{c}
+		// steps name components this copy no longer has
+		one.Spec.Workflow = nil
+		got, _, err := render(ctx, one)
+		if err != nil {
+			if !refusedHere(err) {
+				return nil, nil, nil, fmt.Errorf("render component %s: %w", c.Name, err)
+			}
+			notRendered[c.Name] = err.Error() + sandboxHint(err)
+			continue
+		}
+		comps = append(comps, got...)
+	}
+	if len(notRendered) == 0 || len(notRendered) == len(app.Spec.Components) {
+		// The whole app is what already failed, or nothing rendered to give policies context.
+		return comps, nil, notRendered, nil
+	}
+	rest := app.DeepCopy()
+	rest.Spec.Components = nil
+	for _, c := range app.Spec.Components {
+		if _, refused := notRendered[c.Name]; !refused {
+			rest.Spec.Components = append(rest.Spec.Components, c)
+		}
+	}
+	rest.Spec.Workflow = nil
+	if _, policies, err := render(ctx, rest); err == nil {
+		return comps, policies, notRendered, nil
+	}
+	return comps, nil, notRendered, nil
+}
+
+// drop removes the objects of the named components.
+func (r *rendered) drop(components map[string]bool) {
+	keep := r.resources[:0]
+	for _, rr := range r.resources {
+		if components[rr.Component] {
+			delete(r.objects, resourceKey(rr.APIVersion, rr.Kind, rr.Namespace, rr.Name))
+			continue
+		}
+		keep = append(keep, rr)
+	}
+	r.resources = keep
+}
+
+// notRenderedWarnings say which components a plan leaves out, and why.
+func notRenderedWarnings(rs ...*rendered) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range rs {
+		if r == nil {
+			continue
+		}
+		for _, name := range sortedReasons(r.notRendered) {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, fmt.Sprintf("component %s was not rendered in vela mcp, so its objects are not shown: %s", name, r.notRendered[name]))
+		}
+	}
+	return out
+}
+
+func sortedReasons(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (d *deps) dryRunApplication(ctx context.Context, _ *sdk.CallToolRequest, in DryRunInput) (*sdk.CallToolResult, DryRunOutput, error) {
@@ -159,10 +264,12 @@ func (d *deps) dryRunApplication(ctx context.Context, _ *sdk.CallToolRequest, in
 	}
 	out.Resources = r.resources
 	out.Policies = r.policies
+	notRendered := notRenderedWarnings(r)
 	// on the objects before redaction: the listing hides every secretKeyRef
 	out.Findings = append(out.Findings, dependencyFindings(app, r.resources, r.objects)...)
 	out.Meta = d.meta(ctx)
 	out.Meta.Source = SourceRendered
+	out.Meta.Warnings = append(out.Meta.Warnings, notRendered...)
 	out.Evidence = []string{
 		fmt.Sprintf("rendered Application %s/%s from the submitted document with the cluster's definitions", app.Namespace, app.Name),
 	}
@@ -278,7 +385,10 @@ func (d *deps) parsePlanInput(in PlanInput) (*v1beta1.Application, []*unstructur
 			if total > maxDefinitionsBytes {
 				return nil, nil, fmt.Errorf("local definitions total %d bytes; at most %d are accepted", total, maxDefinitionsBytes)
 			}
-			defs = append(defs, obj)
+			if err := checkSupplied(obj); err != nil {
+				return nil, nil, fmt.Errorf("definitions[%d]: %w", i, err)
+			}
+			defs = append(defs, asTenant(obj))
 			continue
 		}
 		if len(doc) > maxDefinitionBytes {
@@ -298,9 +408,37 @@ func (d *deps) parsePlanInput(in PlanInput) (*v1beta1.Application, []*unstructur
 		if !strings.HasSuffix(obj.GetKind(), "Definition") {
 			return nil, nil, fmt.Errorf("definitions[%d] is a %s, only definition kinds are accepted", i, obj.GetKind())
 		}
-		defs = append(defs, obj)
+		if err := checkSupplied(obj); err != nil {
+			return nil, nil, fmt.Errorf("definitions[%d]: %w", i, err)
+		}
+		defs = append(defs, asTenant(obj))
 	}
 	return app, defs, nil
+}
+
+// checkSupplied refuses a supplied component, trait or policy definition
+// that admission would refuse: one whose template writes to the cluster or
+// reaches the network (velacuex.CheckWorkloadTemplate).
+func checkSupplied(def *unstructured.Unstructured) error {
+	switch def.GetKind() {
+	case v1beta1.ComponentDefinitionKind, v1beta1.TraitDefinitionKind, v1beta1.PolicyDefinitionKind:
+	default:
+		return nil
+	}
+	tmpl, _, _ := unstructured.NestedString(def.Object, "spec", "schematic", "cue", "template")
+	return velacuex.CheckWorkloadTemplate(tmpl)
+}
+
+// asTenant is a copy of a definition the caller supplied, installed in no
+// namespace. A definition's tier comes from where it is installed
+// (pkg/oam/renderscope), and one a model hands this server is not installed
+// anywhere: it renders as a tenant-tier definition, whatever namespace its
+// metadata claims, so a plan never shows it reaching further than it could
+// once installed outside the system namespace.
+func asTenant(def *unstructured.Unstructured) *unstructured.Unstructured {
+	out := def.DeepCopy()
+	out.SetNamespace("")
+	return out
 }
 
 // parseDefinition reads one local definition the way vela dry-run -d does:
@@ -348,10 +486,16 @@ func (d *deps) render(ctx context.Context, app *v1beta1.Application, defs []*uns
 	opt := dryrun.NewDryRunOption(cli, d.f.Config(), defs, false)
 	rctx := velacuex.WithSandbox(oamutil.SetNamespaceInCtx(ctx, app.Namespace))
 	comps, policies, err := opt.ExecuteDryRun(rctx, app.DeepCopy())
+	var notRendered map[string]string
+	if refusedHere(err) {
+		// A helmchart, a source-using component or a definition reaching
+		// outside its namespace cannot render here; show the rest.
+		comps, policies, notRendered, err = renderEach(rctx, opt.ExecuteDryRun, app)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("render %s/%s: %w%s", app.Namespace, app.Name, err, sandboxHint(err))
 	}
-	r := &rendered{app: app, objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}, policies: []RenderedPolicy{}, cli: cli}
+	r := &rendered{app: app, objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}, policies: []RenderedPolicy{}, cli: cli, notRendered: notRendered}
 	for _, comp := range comps {
 		if comp.ComponentOutput != nil {
 			r.add(comp.Name, "output", app.Namespace, comp.ComponentOutput)

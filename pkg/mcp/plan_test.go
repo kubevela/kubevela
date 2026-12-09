@@ -389,11 +389,16 @@ spec:
 
 			It("does not send objects in a namespace outside the allowlist", func() {
 				funcs, seen := recordCreates("")
-				h = startHarnessIntercepted(Options{Namespaces: []string{"team-a"}}, nil, funcs, platformFixtures()...)
 				elsewhere := strings.Replace(bucketCUE, "name: context.name", "name: context.name\n\t\t\tnamespace: \"shared\"", 1)
 				Expect(elsewhere).NotTo(Equal(bucketCUE))
+				// Installed in vela-system: a supplied definition renders as
+				// tenant tier, which may not place an object in another namespace.
+				installed, err := parseDefinition(elsewhere)
+				Expect(err).NotTo(HaveOccurred())
+				installed.SetNamespace("vela-system")
+				h = startHarnessIntercepted(Options{Namespaces: []string{"team-a"}}, nil, funcs, append(platformFixtures(), installed)...)
 				var out DryRunOutput
-				res := h.call("dryrun_application", map[string]any{"application": bucketDoc("acme-logs"), "definitions": []string{elsewhere}, "serverCheck": true}, &out)
+				res := h.call("dryrun_application", map[string]any{"application": bucketDoc("acme-logs"), "serverCheck": true}, &out)
 				Expect(res.IsError).To(BeFalse(), toJSON(res))
 				Expect(out.ServerCheck.Objects).To(BeEmpty())
 				Expect(out.ServerCheck.Skipped).To(ConsistOf(ContainSubstring("Bucket shared/logs")))
