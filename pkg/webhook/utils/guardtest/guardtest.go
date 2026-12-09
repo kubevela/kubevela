@@ -84,6 +84,9 @@ func Enable(t *testing.T) {
 	prev := subproc.SetEnabled(true)
 	prevLimits := subproc.DefaultLimits()
 	subproc.SetDefaultLimits(Budget)
+	// Budget refusals are remembered for a while, a time refusal on a loaded
+	// machine too: each test starts from what it evaluates itself.
+	subproc.ForgetResultsForTest()
 	t.Cleanup(func() {
 		subproc.SetEnabled(prev)
 		subproc.SetDefaultLimits(prevLimits)

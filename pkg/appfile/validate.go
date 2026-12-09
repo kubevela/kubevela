@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -376,7 +377,8 @@ func getWorkflowAndPolicySuppliedParams(app *Appfile) map[string]bool {
 // not decode, supplies none. A key that could nest deeper than nesting.MaxDepth is left out, and
 // collection stops once the keys reach maxCollectedKeyBytes: building every key of a deeply
 // nested policy costs the square of its size. A level's scalar keys are collected before the
-// keys below it, so a policy past the budget loses its deepest keys first.
+// keys below it, each in sorted order, so a policy past the budget loses its deepest keys first,
+// and always the same ones.
 func OverridePolicyParamKeys(p v1beta1.AppPolicy) []string {
 	w := &paramKeyWalker{collect: true}
 	w.walkPolicy(p)
@@ -423,15 +425,27 @@ func (w *paramKeyWalker) walkPolicy(p v1beta1.AppPolicy) {
 	}
 	for _, c := range spec.Components {
 		// As at every level below: the scalar keys first, so a policy past the budget loses its
-		// deepest keys rather than a top-level one.
+		// deepest keys rather than a top-level one, each group in sorted order, so which keys a
+		// policy past the budget keeps does not depend on map order.
+		keys := sortedKeys(c.Properties)
 		for _, nested := range []bool{false, true} {
-			for k, v := range c.Properties {
-				if composite(v) == nested {
+			for _, k := range keys {
+				if v := c.Properties[k]; composite(v) == nested {
 					w.child(k, v, nesting.PathBound{}, true)
 				}
 			}
 		}
 	}
+}
+
+// sortedKeys returns m's keys in sorted order.
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // child walks the value at segment below the key built so far.
@@ -447,9 +461,10 @@ func (w *paramKeyWalker) child(segment string, v any, bound nesting.PathBound, t
 	bound = bound.Join(segment)
 	switch val := v.(type) {
 	case map[string]any:
+		keys := sortedKeys(val)
 		for _, nested := range []bool{false, true} {
-			for k, child := range val {
-				if composite(child) == nested {
+			for _, k := range keys {
+				if child := val[k]; composite(child) == nested {
 					w.child(k, child, bound, false)
 				}
 			}

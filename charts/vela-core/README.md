@@ -258,6 +258,36 @@ admissionWebhooks:
           cidr: 172.16.0.0/28
 ```
 
+**Control planes that reach nodes through konnectivity.** On clusters whose control plane talks to
+the nodes through a konnectivity (apiserver-network-proxy) tunnel, which includes recent GKE and AKS
+versions and many hosted control planes, the API server's webhook call arrives at vela-core from the
+konnectivity agent running on a node, not from the control-plane range, so an `ipBlock` for the
+control plane blocks every admission. Check with `kubectl get pods -A -o wide | grep konnectivity`:
+
+- Agent pods on the pod network: allow them by namespace and labels (the label differs between
+  providers; read it from `kubectl get pods -n kube-system --show-labels | grep konnectivity`):
+
+  ```yaml
+  admissionWebhooks:
+    networkPolicy:
+      enabled: true
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: konnectivity-agent
+  ```
+
+- Agent pods with `hostNetwork: true`: their source address is the node's, so allow the nodes'
+  range as an `ipBlock` (which admits anything else running on the nodes' network too).
+
+How the API server reaches the webhook depends on the provider and can change with an upgrade, so a
+NetworkPolicy has to be checked again after control-plane upgrades. Mutual TLS (`clientAuth`) does
+not depend on the network path at all: where the API server flags can be set, it is the robust
+option, and the NetworkPolicy can be added beside it.
+
 ## Uninstallation
 
 ### Vela CLI 
