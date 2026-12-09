@@ -1189,7 +1189,7 @@ func resetStepGuard(app *v1beta1.Application, baseline *statusBaseline) {
 	if baseline.status.Workflow != nil {
 		steps = len(baseline.status.Workflow.Steps)
 	}
-	executor.StepStatusCache.Put(fmt.Sprintf("%s-%s", app.Name, app.Namespace), steps, time.Minute*5)
+	executor.StepStatusCache.Put(executor.StepStatusCacheKey(app.Name, app.Namespace), steps, time.Minute*5)
 }
 
 // maxStatusWriteAttempts bounds how often a reconcile writes its status against concurrent writers.
@@ -1479,7 +1479,7 @@ func (r *Reconciler) doWorkflowFinish(logCtx monitorContext.Context, app *v1beta
 	defer logCtx.Commit("do-workflow-finish")
 	app.Status.Workflow.Finished = true
 	app.Status.Workflow.EndTime = metav1.Now()
-	executor.StepStatusCache.Delete(fmt.Sprintf("%s-%s", app.Name, app.Namespace))
+	executor.StepStatusCache.Delete(executor.StepStatusCacheKey(app.Name, app.Namespace))
 	wfContext.CleanupMemoryStore(app.Name, app.Namespace)
 	t := time.Since(app.Status.Workflow.StartTime.Time).Seconds()
 	metrics.WorkflowFinishedTimeHistogram.WithLabelValues(string(state)).Observe(t)
