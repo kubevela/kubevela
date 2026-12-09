@@ -27,6 +27,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cache"
 	"github.com/oam-dev/kubevela/pkg/component"
 	"github.com/oam-dev/kubevela/pkg/controller/core.oam.dev/v1beta1/application"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/legacy/legacyflags"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 )
@@ -53,6 +54,8 @@ func AddAdmissionFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&resourcekeeper.AllowResourceTypes, "allow-resource-types", "", "If not empty, application can only apply resources with specified types. For example, --allow-resource-types=whitelist:Deployment.v1.apps,Job.v1.batch")
 	legacyflags.AddRenderFlags(fs)
 	fs.StringVar(&component.RefObjectsAvailableScope, "ref-objects-available-scope", component.RefObjectsAvailableScopeGlobal, "The available scope for ref-objects component to refer objects. Should be one of `namespace`, `cluster`, `global`")
+	legacy.Register(fs, "ref-objects-cluster-scoped", &component.LegacyRefObjectsClusterScoped, legacy.Off,
+		"Lets ref-objects components refer to cluster-scoped kinds when --ref-objects-available-scope=namespace.")
 
 	// auth flags
 	fs.BoolVar(&auth.AuthenticationWithUser, "authentication-with-user", false, "If set to true, User will be carried on application. Resource requests will be impersonated as the User.")
