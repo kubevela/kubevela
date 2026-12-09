@@ -502,7 +502,9 @@ admissionWebhooks:
   # them, and the Application webhook evaluates an Application whose parameters
   # exceed applicationThreshold, in a child process first, under these budgets,
   # and refuse a request that exceeds them, so one request cannot exhaust
-  # vela-core's memory or CPU.
+  # vela-core's memory or CPU. The controller evaluates Helm post-render CUE
+  # templates the same way, so enabled, memory and timeout apply with
+  # admissionWebhooks.enabled false too.
   # One child runs at a time for Applications and one for definitions and
   # ConfigTemplates; each counts against the vela-core container's own memory
   # limit (resources.limits.memory), so keep twice memory well below it.

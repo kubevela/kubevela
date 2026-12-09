@@ -30,8 +30,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"cuelang.org/go/cue"
@@ -401,7 +403,8 @@ func normalizedHostPort(u *neturl.URL) string {
 
 // HTTPGetWithOption use HTTP option and default client to send get request.
 // Non-2xx responses are surfaced as an error including the status line plus a
-// truncated body excerpt. Without this guard, registry 401/403 bodies (HTML
+// truncated body excerpt, with any credentials the server echoed redacted (redactCredentials).
+// Without this guard, registry 401/403 bodies (HTML
 // or short text) would be returned as raw bytes and later parsed as YAML or
 // gzip-tar, producing misleading "no chart name found" / "cannot unmarshal
 // string into Go value of type repo.IndexFile" failures instead of a clear
@@ -415,29 +418,181 @@ func HTTPGetWithOption(ctx context.Context, url string, opts *HTTPOption) ([]byt
 // HTTPGetWithLimits is HTTPGetWithOption with the given deadline and body cap. A body longer than
 // limits.MaxBytes fails with an error naming the limit; it is never buffered past the cap.
 func HTTPGetWithLimits(ctx context.Context, url string, opts *HTTPOption, limits HTTPGetLimits) ([]byte, error) {
-	limits = limits.withDefaults()
-	resp, err := httpGetResponse(ctx, url, opts, limits.Timeout)
+	resp, body, err := httpGetLimited(ctx, url, opts, limits)
 	if err != nil {
 		return nil, err
 	}
 	//nolint:errcheck
 	defer resp.Body.Close()
+	if cl := resp.ContentLength; cl > 0 && cl <= body.max {
+		return readAllSized(body, cl)
+	}
+	return io.ReadAll(body)
+}
+
+// httpGetLimited makes the GET of HTTPGetWithLimits and returns the response, once its status is
+// a success, with its body capped at limits.MaxBytes. The caller closes resp.Body.
+func httpGetLimited(ctx context.Context, url string, opts *HTTPOption, limits HTTPGetLimits) (*http.Response, *cappedReader, error) {
+	limits = limits.withDefaults()
+	resp, err := httpGetResponse(ctx, url, opts, limits.Timeout)
+	if err != nil {
+		return nil, nil, err
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		//nolint:errcheck
+		defer resp.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		excerpt := strings.TrimSpace(string(body))
+		excerpt := redactCredentials(strings.TrimSpace(string(body)))
 		if excerpt == "" {
-			return nil, fmt.Errorf("HTTP %s", resp.Status)
+			return nil, nil, fmt.Errorf("HTTP %s", resp.Status)
 		}
-		return nil, fmt.Errorf("HTTP %s: %s", resp.Status, excerpt)
+		return nil, nil, fmt.Errorf("HTTP %s: %s", resp.Status, excerpt)
 	}
 	body := newCappedReader(resp.Body, limits.MaxBytes, resp.Request.URL)
 	if limits.MaxBytesHint != "" {
 		body.limit = fmt.Sprintf("the %d-byte limit (%s)", limits.MaxBytes, limits.MaxBytesHint)
 	}
-	if cl := resp.ContentLength; cl > 0 && cl <= limits.MaxBytes {
-		return readAllSized(body, cl)
+	return resp, body, nil
+}
+
+// Credential patterns redactCredentials removes from an error body excerpt.
+var (
+	// credentialHeaderPattern is an Authorization or Proxy-Authorization header (or key) and
+	// everything after it on the line.
+	credentialHeaderPattern = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization)\s*([:=])\s*[^\r\n]*`)
+	// credentialSchemePattern is a Basic or Bearer credential: the scheme and one token, ended
+	// by a space, quote, comma, semicolon or the end, so a challenge such as Basic realm=x is
+	// left alone.
+	credentialSchemePattern = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/-]+=*($|[\s",;])`)
+	// credentialUserinfoPattern is the user:password@ part of a URL.
+	credentialUserinfoPattern = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@`)
+	// credentialFieldPattern is an authorization, password, secret, token or API key field and
+	// its value, in a form, a query or JSON. The key may have a prefix (auth_token, x-api-key,
+	// client_secret) and be quoted, also with escaped quotes inside a JSON string. The value is
+	// an escaped JSON string (\"...\"), a JSON string (its escaped quotes included), or a bare
+	// word; a string the excerpt cut off runs to the end.
+	credentialFieldPattern = regexp.MustCompile(`(?i)(\b[a-z0-9_-]*(?:authorization|password|passwd|pwd|secret|token|api[_-]?key)(?:\\?")?\s*[:=]\s*)` +
+		`(\\"(?:[^\\"]|\\[^"])*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|[^\s,&;"}\\]+)`)
+)
+
+// redactCredentials removes the credentials a server may echo in an error body (an
+// Authorization header, a Basic or Bearer token, URL userinfo, and authorization, password,
+// secret, token or API key fields, JSON ones included), so the excerpt HTTPGetWithLimits puts in its error, which callers log, carries
+// none of them.
+func redactCredentials(s string) string {
+	s = credentialHeaderPattern.ReplaceAllString(s, "${1}${2} [REDACTED]")
+	s = credentialSchemePattern.ReplaceAllString(s, "${1} [REDACTED]${2}")
+	s = credentialUserinfoPattern.ReplaceAllString(s, "${1}[REDACTED]@")
+	return credentialFieldPattern.ReplaceAllString(s, "${1}[REDACTED]")
+}
+
+// ReadBudget is a number of bytes shared by concurrent downloads (HTTPGetWithBudget), so that
+// together they hold no more than it in memory.
+type ReadBudget interface {
+	// Reserve takes n bytes from the budget, or returns an error saying why it cannot.
+	Reserve(n int64) error
+	// Release gives back n bytes taken by Reserve.
+	Release(n int64)
+}
+
+// budgetedReadFirstChunk is the first buffer HTTPGetWithBudget reserves and allocates.
+const budgetedReadFirstChunk = 32 << 10
+
+// HTTPGetWithBudget is HTTPGetWithLimits whose body buffer is charged to budget. The buffer
+// grows only as bytes arrive, doubling, and each new buffer is reserved before it is allocated
+// (the old one is released once copied); a declared Content-Length only stops the last doubling
+// from overshooting it, never reserves ahead. So a body that trickles holds about twice what it
+// has sent, not its declared size or the cap, and downloads that together would pass the budget
+// fail at once with the budget's error rather than wait for each other: no download waits while
+// holding part of the budget. On success the caller holds the returned slice's capacity and calls
+// release once it drops the body; on error nothing is held.
+func HTTPGetWithBudget(ctx context.Context, url string, opts *HTTPOption, limits HTTPGetLimits, budget ReadBudget) (body []byte, release func(), err error) {
+	resp, capped, err := httpGetLimited(ctx, url, opts, limits)
+	if err != nil {
+		return nil, nil, err
 	}
-	return io.ReadAll(body)
+	//nolint:errcheck
+	defer resp.Body.Close()
+	buf, held, err := readAllBudgeted(capped, resp.ContentLength, capped.max, budget)
+	if err != nil {
+		return nil, nil, err
+	}
+	var once sync.Once
+	return buf, func() { once.Do(func() { budget.Release(held) }) }, nil
+}
+
+// readAllBudgeted reads r to its end into a buffer of at most limit bytes, charging each
+// buffer's capacity to budget before allocating it, and returns the buffer and the bytes still
+// reserved for it. declared, when not negative, is the size the body says it has. r must fail a
+// read past limit bytes (a cappedReader does), so a full buffer at the limit is only checked for
+// the end of the body, never grown.
+func readAllBudgeted(r io.Reader, declared, limit int64, budget ReadBudget) ([]byte, int64, error) {
+	var buf []byte
+	var held int64
+	fail := func(err error) ([]byte, int64, error) {
+		budget.Release(held)
+		return nil, 0, err
+	}
+	// grow moves buf to a new buffer of size bytes, reserved before it is allocated.
+	grow := func(size int64) error {
+		if err := budget.Reserve(size); err != nil {
+			return err
+		}
+		grown := make([]byte, len(buf), size)
+		copy(grown, buf)
+		budget.Release(held)
+		held, buf = size, grown
+		return nil
+	}
+	first := min(int64(budgetedReadFirstChunk), limit)
+	if declared >= 0 {
+		first = min(first, max(declared, 1))
+	}
+	if err := grow(first); err != nil {
+		return fail(err)
+	}
+	for {
+		if len(buf) == cap(buf) {
+			if c := int64(cap(buf)); c == limit || c == declared {
+				// Full at the limit or the declared size: one more byte tells whether it ended.
+				var one [1]byte
+				n, err := r.Read(one[:])
+				switch {
+				case n == 0 && err == io.EOF:
+					return buf, held, nil
+				case err != nil && err != io.EOF:
+					return fail(err)
+				case n == 0:
+					continue
+				}
+				// Longer than it declared (r refuses a byte past limit): grow as for no declaration.
+				declared = -1
+				if err := grow(min(2*c, limit)); err != nil {
+					return fail(err)
+				}
+				buf = append(buf, one[0])
+				if err == io.EOF {
+					return buf, held, nil
+				}
+				continue
+			}
+			next := 2 * int64(cap(buf))
+			if declared > int64(len(buf)) {
+				next = min(next, declared)
+			}
+			if err := grow(min(next, limit)); err != nil {
+				return fail(err)
+			}
+		}
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err == io.EOF {
+			return buf, held, nil
+		}
+		if err != nil {
+			return fail(err)
+		}
+	}
 }
 
 // readAllSizedFirstChunk is what readAllSized allocates before the body has shown it is as long as

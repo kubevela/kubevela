@@ -127,6 +127,28 @@ func TestPostRenderEvaluatesInTheChild(t *testing.T) {
 		require.Equal(t, before+1, subproc.Spawns())
 	})
 
+	t.Run("a first evaluation in the child is not repeated in-process", func(t *testing.T) {
+		want, err := inProcess(labelTemplate)
+		require.NoError(t, err)
+		enableIsolation(t)
+		subproc.ForgetResultsForTest()
+		// The only in-process slot is taken, so anything evaluated in-process fails.
+		origTimeout := cueEvalTimeout
+		cueEvalTimeout = 200 * time.Millisecond
+		t.Cleanup(func() { cueEvalTimeout = origTimeout })
+		cueEvalSlots <- struct{}{}
+		t.Cleanup(func() { <-cueEvalSlots })
+		before := subproc.Spawns()
+		got, err := postRender(labelTemplate)
+		require.NoError(t, err, "the child's manifests were not used")
+		require.Equal(t, want, got)
+		require.Equal(t, before+1, subproc.Spawns())
+		// Remembered: no child, so it is evaluated in-process, here without a slot.
+		_, err = postRender(labelTemplate)
+		require.ErrorContains(t, err, "slot was free")
+		require.Equal(t, before+1, subproc.Spawns())
+	})
+
 	t.Run("a template in error is reported as it is in-process", func(t *testing.T) {
 		const conflict = `patch: metadata: labels: a: "1" & "2"`
 		_, want := inProcess(conflict)

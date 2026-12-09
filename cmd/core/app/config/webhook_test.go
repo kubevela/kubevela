@@ -162,6 +162,13 @@ func TestAdmissionEvalRejectsBadValues(t *testing.T) {
 		{"--admission-eval-application-threshold=-1Ki"},
 		{"--admission-render-budget=lots"},
 		{"--admission-render-budget=-1Ki"},
+		// Past the int64 the flag holds: ParseQuantity takes them, and Value() wraps them or
+		// reads them as 0.
+		{"--admission-eval-memory=9223372036854775808"},
+		{"--admission-eval-memory=99999999999999999999999"},
+		{"--admission-eval-memory=1e19"},
+		{"--admission-render-budget=1e400"},
+		{"--admission-eval-application-threshold=99999999999999999999999"},
 	} {
 		_, err := parseWebhookFlags(t, args...)
 		require.Error(t, err, "%v", args)

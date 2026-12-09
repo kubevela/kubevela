@@ -169,7 +169,8 @@ func pullWithBudget(t *testing.T, reg *fakeOCIRegistry, maxBytes int64) (*regist
 	t.Cleanup(srv.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	httpClient := ociPullHTTPClient(ctx, maxBytes)
+	httpClient, release := ociPullHTTPClient(ctx, maxBytes)
+	t.Cleanup(release)
 	delivered := &deliveredCounter{base: httpClient.Transport}
 	httpClient.Transport = delivered
 	c, err := registry.NewClient(registry.ClientOptHTTPClient(httpClient), registry.ClientOptPlainHTTP(),
@@ -276,4 +277,91 @@ func TestOCIChartPullRefusesAResponseLongerThanTheCap(t *testing.T) {
 	reg.addManifest("1.0.0", reg.addBlob(registry.ConfigMediaType, chartConfig), layer)
 	_, err := pullWithCap(t, reg, maxBytes)
 	require.ErrorContains(t, err, fmt.Sprintf("declares %d bytes, more than the %d-byte limit", 4*maxBytes, maxBytes))
+}
+
+// Bytes a pull reads after its share of helmDownloads was given back are not charged: a read
+// that comes late (the registry client still running after the render gave up on it) fails
+// instead of holding the shared budget for good.
+func TestOCIPullChargesNothingAfterItsRelease(t *testing.T) {
+	require.Zero(t, helmDownloads.inUse())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	httpClient, release := ociPullHTTPClient(ctx, 1<<20)
+	// The release is idempotent, so the explicit calls below stay; this one gives the shared
+	// budget back if an assertion fails first.
+	t.Cleanup(release)
+	b := httpClient.Transport.(*ociPullBudget)
+	body := &ociPullBody{ReadCloser: io.NopCloser(bytes.NewReader(bytes.Repeat([]byte("c"), 8<<10))), b: b}
+	buf := make([]byte, 4<<10)
+	n, err := body.Read(buf)
+	require.NoError(t, err)
+	require.Equal(t, int64(n), helmDownloads.inUse())
+
+	release()
+	require.Zero(t, helmDownloads.inUse())
+	_, err = body.Read(buf)
+	require.Error(t, err, "a read after the release is refused")
+	require.Zero(t, helmDownloads.inUse(), "a read after the release stays charged")
+	release()
+	require.Zero(t, helmDownloads.inUse(), "a second release gives back nothing more")
+}
+
+// A pull cut off by its context gives back its share of helmDownloads once the registry
+// operation has ended, so nothing it read stays charged.
+func TestOCIPullCutOffReturnsTheDownloadBudget(t *testing.T) {
+	require.Zero(t, helmDownloads.inUse())
+	const first = 64 << 10
+	layer := bytes.Repeat([]byte("c"), 2*first)
+	unblock := make(chan struct{})
+	reg := newFakeOCIRegistry()
+	d := digestOf(layer)
+	reg.blobs[d] = func(w io.Writer) {
+		_, _ = w.Write(layer[:first])
+		<-unblock
+		_, _ = w.Write(layer[first:])
+	}
+	reg.addManifest("1.0.0", reg.addBlob(registry.ConfigMediaType, chartConfig), ociDesc{MediaType: registry.ChartLayerMediaType, Digest: d, Size: int64(len(layer))})
+	srv := httptest.NewServer(reg)
+	defer srv.Close()
+	defer func() {
+		select {
+		case <-unblock:
+		default:
+			close(unblock)
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	httpClient, release := ociPullHTTPClient(ctx, 1<<20)
+	t.Cleanup(release) // idempotent; awaitOCIPull calls it too
+	c, err := registry.NewClient(registry.ClientOptHTTPClient(httpClient), registry.ClientOptPlainHTTP(), registry.ClientOptWriter(io.Discard))
+	require.NoError(t, err)
+	ref := strings.TrimPrefix(srv.URL, "http://") + "/charts/c:1.0.0"
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := awaitOCIPull(ctx, func() (*registry.PullResult, error) { return c.Pull(ref) }, release)
+		done <- err
+	}()
+	// The pull is part-way through the layer, holding what it has read.
+	require.Eventually(t, func() bool { return helmDownloads.inUse() >= first/2 }, 30*time.Second, 5*time.Millisecond)
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	close(unblock)
+	require.Eventually(t, func() bool { return helmDownloads.inUse() == 0 }, 30*time.Second, 5*time.Millisecond,
+		"the cut-off pull still holds %d bytes of the download budget", helmDownloads.inUse())
+}
+
+// A pull whose context ended before it started gives back its share too.
+func TestOCIPullNeverStartedReturnsTheDownloadBudget(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	released := 0
+	_, err := awaitOCIPull(ctx, func() (*registry.PullResult, error) {
+		t.Fatal("a pull with an ended context was started")
+		return nil, nil
+	}, func() { released++ })
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, released)
 }
