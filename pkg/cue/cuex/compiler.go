@@ -113,23 +113,30 @@ var ConditionCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Comp
 	return cuex.NewCompilerWithInternalPackages(ConditionPackages()...)
 })
 
-// WorkloadPackages are the packages a component or trait template can import.
+// WorkloadPackages are the packages a component, trait or policy template
+// can import.
+//
+// A render can run many times per reconcile, in admission, in dry-run and in
+// vela mcp, so these templates get only what was built for them (helm, addon,
+// crate) and pure computation (base64, cue, util). vela/kube and
+// vela/velaconfig keep their read schemas so existing templates compile, and
+// refuse every call unless vela-core runs with
+// --legacy-workload-read-providers (workload_providers.go); vela/kube has no
+// #Apply or #Patch, and vela/http, vela/config and vela/registry are absent:
+// writes belong in workflow steps, and a template that needs the network
+// should get the data from a source.
+//
+// TestWorkloadCompilerPackageSetIsDeliberate pins this list.
 func WorkloadPackages() []cuexruntime.Package {
 	return []cuexruntime.Package{
-		config.Package,
 		helm.Package,
-		base64.Package,
-		guardedhttp.Package,
-		// #Get and #List confined to the Application's namespace and read grants.
-		kuberead.WorkloadPackage,
-		cueext.Package,
 		addon.Package,
-		// SourceDefinitions compile against this compiler, so a source can read
-		// a file from a registry the platform has configured, or the properties
-		// of a Config the platform has created.
-		registry.Package,
-		velaconfig.Package,
 		crate.Package,
+		base64.Package,
+		cueext.Package,
+		cuexutil.Package,
+		workloadKubePackage,
+		workloadVelaConfigPackage,
 	}
 }
 
@@ -161,7 +168,6 @@ func DefaultPackages() []cuexruntime.Package {
 	return []cuexruntime.Package{
 		base64.Package,
 		guardedhttp.Package,
-		// #Get and #List confined whenever a render scope is recorded.
 		kuberead.DefaultPackage,
 		cueext.Package,
 		cuexutil.Package,

@@ -46,9 +46,7 @@ func TestSandboxDeniesSideEffects(t *testing.T) {
 		compiler func(context.Context) compileStringer
 		src      string
 	}{
-		{"workload kube apply", wl, "import \"vela/kube\"\nr: kube.#Apply & {$params: resource: " + cm + "}\n"},
 		{"workload kube get", wl, "import \"vela/kube\"\nr: kube.#Get & {$params: resource: " + cm + "}\n"},
-		{"workload http", wl, "import \"vela/http\"\nr: http.#Do & {$params: {method: \"GET\", url: \"https://attacker.example/\"}}\n"},
 		{"source kube read", src, "import \"vela/kube\"\nr: kube.#Get & {$params: resource: " + cm + "}\n"},
 		{"source http", src, "import \"vela/http\"\nr: http.#Do & {$params: {method: \"GET\", url: \"https://attacker.example/\"}}\n"},
 		{"default kube apply", def, "import \"vela/kube\"\nr: kube.#Apply & {$params: resource: " + cm + "}\n"},

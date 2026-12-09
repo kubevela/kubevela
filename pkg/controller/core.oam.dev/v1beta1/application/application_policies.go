@@ -31,7 +31,6 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	celengine "github.com/kubevela/pkg/cel"
 	"github.com/kubevela/pkg/cel/template"
-	"github.com/kubevela/pkg/cue/cuex"
 	monitorContext "github.com/kubevela/pkg/monitor/context"
 	"github.com/pkg/errors"
 	jsonpatch "gomodules.xyz/jsonpatch/v2"
@@ -55,12 +54,14 @@ import (
 	"github.com/oam-dev/kubevela/pkg/config"
 	common2 "github.com/oam-dev/kubevela/pkg/controller/common"
 	"github.com/oam-dev/kubevela/pkg/crate/naming"
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
 	"github.com/oam-dev/kubevela/pkg/definition/celexpr"
 	"github.com/oam-dev/kubevela/pkg/definition/propexpr"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/policy/appscope"
 	"github.com/oam-dev/kubevela/pkg/sources"
@@ -714,7 +715,12 @@ func (h *AppHandler) renderPolicyCUETemplate(ctx monitorContext.Context, app *v1
 		baseContext,
 	}, "\n")
 
-	val, err := cuex.DefaultCompiler.Get().CompileString(pCtx.GetCtx(), cueSource)
+	// In the system definition namespace, cluster and Config reads and guarded
+	// http, which these policies are documented to use; anywhere else the
+	// packages of component and trait templates (pkg/cue/cuex).
+	goCtx := renderscope.WithDefinition(pCtx.GetCtx(), renderscope.DefinitionRef{
+		Kind: v1beta1.PolicyDefinitionKind, Name: policyDef.Name, Namespace: policyDef.Namespace})
+	val, err := velacuex.ApplicationPolicyCompilerFor(goCtx, policyDef.Namespace).CompileString(goCtx, cueSource)
 	if err != nil {
 		return cue.Value{}, errors.Wrap(err, "failed to compile CUE template")
 	}

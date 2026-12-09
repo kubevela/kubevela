@@ -27,6 +27,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cache"
 	"github.com/oam-dev/kubevela/pkg/component"
 	"github.com/oam-dev/kubevela/pkg/controller/core.oam.dev/v1beta1/application"
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
@@ -60,6 +61,9 @@ func AddAdmissionFlags(fs *pflag.FlagSet) {
 		"Keeps definitions installed outside the system definition namespace writing to any namespace, to cluster-scoped objects and to other clusters.",
 		"With off, such a definition's writes must be in the Application's namespace, or in a namespace whose definition.oam.dev/writable-from annotation lists it, and never RBAC, ServiceAccount, NetworkPolicy, ResourceQuota, LimitRange or Secret objects across namespaces.",
 		"It only lifts that rule: where system definitions and the Application's topology may place objects stays governed by --allow-cross-namespace-resource.")
+	legacy.Register(fs, velacuex.FlagWorkloadReadProviders, &velacuex.LegacyWorkloadReadProviders, legacy.Off,
+		"Keeps vela/kube #Get and #List and vela/velaconfig #Read callable from component, trait and policy templates; reads stay confined as --legacy-cross-namespace-reads says.",
+		velacuex.WorkloadReadProvidersHelp)
 	fs.StringVar(&component.RefObjectsAvailableScope, "ref-objects-available-scope", component.RefObjectsAvailableScopeGlobal, "The available scope for ref-objects component to refer objects. Should be one of `namespace`, `cluster`, `global`")
 
 	// auth flags

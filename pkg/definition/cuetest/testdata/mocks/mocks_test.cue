@@ -24,38 +24,19 @@ import "vela/test"
 	expect: error: =~"unmocked call vela/kube.#Get with \\$params"
 }
 
-"http": test.#ComponentRender & {
+"a list": test.#ComponentRender & {
 	definition: "fetcher"
-	parameter: url: "https://example.com/version"
-	mocks: "vela/http": "#Do": {
-		$params: url: =~"^https://example.com/"
-		$returns: {statusCode: 200, body: "v1.2.3"}
+	parameter: namespace: "team-a"
+	mocks: "vela/kube": "#List": {
+		$params: filter: namespace: "team-a"
+		$returns: items: [{metadata: name: "first"}, {metadata: name: "second"}]
 	}
-	expect: output: data: {status: "200", body: "v1.2.3"}
+	expect: output: data: {count: "2", first: "first"}
 }
 
 "a mock must fit the real signature": test.#ComponentRender & {
 	definition: "fetcher"
-	parameter: url: "https://example.com/version"
-	mocks: "vela/http": "#Do": $returns: {statusCode: "200", body: "v1.2.3"}
-	expect: error: =~"the mock.s \\$returns does not fit its signature: .*statusCode"
-}
-
-"a derived definition is mocked by its own name": test.#ComponentRender & {
-	definition: "methods"
-	mocks: "vela/http": {
-		// Answers only calls that are GETs, as #Get is.
-		"#Get": $returns: {statusCode: 200, body: "v1.2.3"}
-		// Everything else #Do covers, here the POST.
-		"#Do": $returns: {statusCode: 202, body: "noted"}
-	}
-	expect: {
-		output: data: {version: "v1.2.3", report: "noted"}
-		calls: "vela/http": {
-			// A call is listed under every definition it satisfies.
-			"#Get": [{$params: url: "https://example.com/version"}]
-			"#Post": [{$params: url: "https://example.com/report"}]
-			"#Do": [_, _]
-		}
-	}
+	parameter: namespace: "team-a"
+	mocks: "vela/kube": "#List": $returns: "not an object"
+	expect: error: =~"the mock.s \\$returns does not fit its signature"
 }

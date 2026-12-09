@@ -130,7 +130,7 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 			}
 
 			var err error
-			cueVal, err = webhookutils.CompilePolicyTemplate(ctx, obj.Spec.Scope, cueTemplate)
+			cueVal, err = webhookutils.CompilePolicyTemplate(ctx, obj.Spec.Scope, obj.Namespace, cueTemplate)
 			if err != nil {
 				logger.WithStep("validate-cue").WithError(err).Error(err, "CUE template contains syntax errors or invalid constructs - template compilation failed")
 				return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
