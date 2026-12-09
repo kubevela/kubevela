@@ -118,6 +118,12 @@ helmChart:
 sourceCache:
   maxBytes: 67108864
 
+## @section KubeVela compressed spec parameters
+
+## @param compressedSpec.maxDecompressedBytes The most the compressed spec of one ResourceTracker or ApplicationRevision may decode to, a positive whole number of bytes or a quantity such as 128Mi. A larger one is not decoded: its Application stops with an error naming this limit, and a ResourceTracker that would grow past it is not written, so its resources are not dispatched. Raise it for an Application whose trackers or revisions need more (the error states the size); each decode may hold this much memory. Do not delete such a ResourceTracker instead: that leaves the resources it records untracked.
+compressedSpec:
+  maxDecompressedBytes: "64Mi"
+
 ## @section KubeVela controller parameters
 
 ## @param replicaCount KubeVela controller replica count

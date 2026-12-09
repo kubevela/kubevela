@@ -93,15 +93,15 @@ func (h *resourceKeeper) loadResourceTrackers(ctx context.Context) error {
 		return err
 	}
 	h._rootRT, h._currentRT, h._historyRTs, h._crRT = trackers.Root, trackers.Current, trackers.History, trackers.ComponentRevision
-	h.labelTrackers(ctx, append([]*v1beta1.ResourceTracker{h._rootRT, h._currentRT, h._crRT}, h._historyRTs...)...)
-	return nil
+	return h.labelTrackers(ctx, append([]*v1beta1.ResourceTracker{h._rootRT, h._currentRT, h._crRT}, h._historyRTs...)...)
 }
 
 // Migration: owner labels. Adds any of the owner's tracker labels a live tracker lacks.
 // Trackers are rewritten only when what they record changes, so an idle owner's would never
 // gain them. Best-effort: a failed write is logged and retried on the next load. The tracker
-// is updated in place, so later writes build on the new version.
-func (h *resourceKeeper) labelTrackers(ctx context.Context, rts ...*v1beta1.ResourceTracker) {
+// is updated in place, so later writes build on the new version; a patched tracker that cannot be
+// decoded from the API server's response therefore fails the load.
+func (h *resourceKeeper) labelTrackers(ctx context.Context, rts ...*v1beta1.ResourceTracker) error {
 	want := h.owner.TrackerLabels()
 	for _, rt := range rts {
 		if rt == nil || rt.GetDeletionTimestamp() != nil {
@@ -129,8 +129,13 @@ func (h *resourceKeeper) labelTrackers(ctx context.Context, rts ...*v1beta1.Reso
 		kubeutil.AddLabels(rt, want)
 		if err := h.Client.Patch(ctx, rt, patch); err != nil {
 			klog.InfoS("could not add owner labels to resource tracker; will retry", "resourcetracker", rt.Name, "err", err)
+			continue
+		}
+		if err := resourcetracker.CheckDecoded(rt); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
 // GetAppliedResources returns all resources from the current ResourceTracker as ClusterObjectReferences.

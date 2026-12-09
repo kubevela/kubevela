@@ -232,26 +232,39 @@ func TestKeeperOverPrismTrackersWritesNothing(t *testing.T) {
 }
 
 // A tracker whose compressed resources cannot be decoded stops the listing with an error that
-// names the tracker and says how to recover: repair it or remove it.
+// names the tracker and says how to recover. One over the ceiling names the flag that raises it,
+// and neither suggests deleting the tracker, which would leave what it records untracked.
 func TestListApplicationResourceTrackersNamesTheRemedyForAnUndecodableTracker(t *testing.T) {
-	r := require.New(t)
-	app := &v1beta1.Application{ObjectMeta: v1.ObjectMeta{Name: "app", Namespace: "namespace", UID: types.UID("uid")}}
-	base := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
-	rt, err := CreateRootResourceTracker(context.Background(), base, app)
-	r.NoError(err)
-	cli := &undecodableTrackerClient{Client: base, name: rt.Name}
-	_, _, _, _, err = ListApplicationResourceTrackers(context.Background(), cli, app)
-	r.Error(err)
-	r.Contains(err.Error(), rt.Name)
-	r.Contains(err.Error(), "expands to more than")
-	r.Contains(err.Error(), "repair")
-	r.Contains(err.Error(), "kubectl delete resourcetracker "+rt.Name)
+	for name, tc := range map[string]struct {
+		reason string
+		says   string
+	}{
+		"over the ceiling": {"the zstd compressed data expands to more than 67108864 bytes, the most a spec may hold", "raise vela-core's --max-decompressed-spec-bytes"},
+		"corrupt":          {"cannot decode the zstd compressed data: invalid input", "restore its spec.compression from a backup"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := require.New(t)
+			app := &v1beta1.Application{ObjectMeta: v1.ObjectMeta{Name: "app", Namespace: "namespace", UID: types.UID("uid")}}
+			base := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+			rt, err := CreateRootResourceTracker(context.Background(), base, app)
+			r.NoError(err)
+			cli := &undecodableTrackerClient{Client: base, name: rt.Name, reason: tc.reason}
+			_, _, _, _, err = ListApplicationResourceTrackers(context.Background(), cli, app)
+			r.Error(err)
+			r.Contains(err.Error(), rt.Name)
+			r.Contains(err.Error(), tc.reason)
+			r.Contains(err.Error(), tc.says)
+			r.Contains(err.Error(), "untracked")
+			r.NotContains(err.Error(), "kubectl delete resourcetracker")
+			r.NotContains(err.Error(), "finalizers")
+		})
+	}
 }
 
 // undecodableTrackerClient lists the named tracker as one whose compressed spec failed to decode.
 type undecodableTrackerClient struct {
 	client.Client
-	name string
+	name, reason string
 }
 
 func (c *undecodableTrackerClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
@@ -261,7 +274,7 @@ func (c *undecodableTrackerClient) List(ctx context.Context, list client.ObjectL
 	if rts, ok := list.(*v1beta1.ResourceTrackerList); ok {
 		for i := range rts.Items {
 			if rts.Items[i].Name == c.name {
-				rts.Items[i].Spec.UndecodedReason = "the zstd compressed data expands to more than 67108864 bytes, the most a spec may hold"
+				rts.Items[i].Spec.UndecodedReason = c.reason
 			}
 		}
 	}

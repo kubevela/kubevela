@@ -437,6 +437,18 @@ spec:
             - "--helm-cache-immutable-ttl={{ .Values.helmCache.immutableTTL }}"
             - "--helm-cache-mutable-ttl={{ .Values.helmCache.mutableTTL }}"
             - "--source-cache-max-bytes={{ dig "sourceCache" "maxBytes" 0 .Values.AsMap | int64 }}"
+            {{- /* Values from before compressedSpec existed (helm upgrade --reuse-values) lack it: use the values.yaml default. */}}
+            {{- $cs := .Values.compressedSpec | default dict }}
+            {{- $maxSpec := ternary $cs.maxDecompressedBytes "64Mi" (hasKey $cs "maxDecompressedBytes") }}
+            {{- if or (kindIs "float64" $maxSpec) (kindIs "int" $maxSpec) (kindIs "int64" $maxSpec) }}
+            {{- if or (le (float64 $maxSpec) 0.0) (ne (float64 $maxSpec) (floor $maxSpec)) }}
+            {{- fail (printf "compressedSpec.maxDecompressedBytes must be a positive whole number of bytes or a quantity such as 128Mi; got %v" $maxSpec) }}
+            {{- end }}
+            {{- $maxSpec = int64 $maxSpec }}
+            {{- else if not (regexMatch "^[1-9][0-9]*(Ki|Mi|Gi|Ti|k|M|G|T)?$" (toString $maxSpec)) }}
+            {{- fail (printf "compressedSpec.maxDecompressedBytes must be a positive whole number of bytes or a quantity such as 128Mi; got %q" (toString $maxSpec)) }}
+            {{- end }}
+            - "--max-decompressed-spec-bytes={{ $maxSpec }}"
             - "--feature-gates=EnableSuspendOnFailure={{- .Values.workflow.enableSuspendOnFailure | toString -}}"
             - "--feature-gates=GzipResourceTracker={{- .Values.featureGates.gzipResourceTracker | toString -}}"
             - "--feature-gates=AuthenticateApplication={{- .Values.authentication.enabled | toString -}}"

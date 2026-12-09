@@ -24,40 +24,90 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
+	"sync/atomic"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/kubevela/pkg/util/compression"
 )
 
-// MaxDecompressedSpecBytes is the most bytes the compressed spec of one ApplicationRevision or
-// ResourceTracker may expand to. The API server only caps the compressed object (the 1.5 MiB etcd
-// request limit), and a gzip or zstd stream can expand by a factor of a thousand or more, so the
-// decoder needs a ceiling of its own: these objects are decoded by the controller's cluster-wide
-// informers, and one object decompressing without bound would exhaust the controller's memory.
-// The JSON these objects hold compresses about 8 to 13 times (see the measurements in
-// github.com/kubevela/pkg/util/compression), so a spec that fills the etcd limit decompresses to
-// about 20 MiB; 64 MiB leaves room for unusually repetitive specs while bounding what one object
-// can cost.
-const MaxDecompressedSpecBytes int64 = 64 << 20
+// DefaultMaxDecompressedSpecBytes is the default of MaxDecompressedSpecBytes. The API server only
+// caps the compressed object (the 1.5 MiB etcd request limit), and a gzip or zstd stream can expand
+// by a factor of a thousand or more, so the decoder needs a ceiling of its own: these objects are
+// decoded by the controller's cluster-wide informers, and one object decompressing without bound
+// would exhaust the controller's memory. The JSON these objects hold compresses about 8 to 13 times
+// (see the measurements in github.com/kubevela/pkg/util/compression), so a spec that fills the etcd
+// limit decompresses to about 20 MiB; 64 MiB leaves room for unusually repetitive specs while
+// bounding what one object can cost.
+const DefaultMaxDecompressedSpecBytes int64 = 64 << 20
 
-// zstdSpecDecoder decodes the zstd specs the controller writes (compression.CompressedText
-// encodes with EncodeAll). One decoder serves the process: it is safe for concurrent DecodeAll
-// calls and reuses its block decoders between them, which a decoder created per object cannot.
-// Concurrency 0 sizes its pool to GOMAXPROCS, so the controller's workers and informers do not
-// queue on it. With the cap limit, DecodeAll writes no more than the capacity of the buffer it is
-// given, so the caller decides the allocation; the default decoder would allow up to 64 GiB.
-var zstdSpecDecoder = func() *zstd.Decoder {
+// specDecodeLimits are the ceiling and the zstd decoder built for it, swapped together so a decode
+// never pairs a decoder with another ceiling.
+type specDecodeLimits struct {
+	max  int64
+	zstd *zstd.Decoder
+}
+
+var specLimits atomic.Pointer[specDecodeLimits]
+
+func init() {
+	if err := SetMaxDecompressedSpecBytes(DefaultMaxDecompressedSpecBytes); err != nil {
+		panic(err)
+	}
+}
+
+// MaxDecompressedSpecBytes is the most bytes the compressed spec of one ApplicationRevision or
+// ResourceTracker may expand to; see DefaultMaxDecompressedSpecBytes.
+func MaxDecompressedSpecBytes() int64 {
+	return specLimits.Load().max
+}
+
+// MinMaxDecompressedSpecBytes is the least ceiling vela-core's --max-decompressed-spec-bytes flag
+// (and the chart) accepts: the zstd decoders work in a window of at least minZstdWindow (8 MiB)
+// whatever the ceiling, so a lower ceiling would still bound the output but not what a decode
+// may hold.
+const MinMaxDecompressedSpecBytes int64 = minZstdWindow
+
+// SetMaxDecompressedSpecBytes sets MaxDecompressedSpecBytes. It refuses a ceiling that is not
+// positive. A ceiling below MinMaxDecompressedSpecBytes, which the flag refuses, bounds the
+// output only (tests use one to exceed it cheaply); the decoder's memory stays bounded by its
+// 8 MiB window. It is meant to be called once at start, before anything is decoded; a decode already
+// running keeps the ceiling it started with.
+func SetMaxDecompressedSpecBytes(n int64) error {
+	if n <= 0 {
+		return fmt.Errorf("the decompressed spec ceiling must be positive, got %d", n)
+	}
+	// The decoder built here, stored with the ceiling in specDecodeLimits.zstd, decodes the zstd
+	// specs the controller writes (compression.CompressedText encodes with EncodeAll). One
+	// decoder serves the process: it is safe for concurrent DecodeAll calls and reuses its block
+	// decoders between them, which a decoder created per object cannot. Concurrency 0 sizes its pool to GOMAXPROCS, so the controller's workers and
+	// informers do not queue on it. With the cap limit, DecodeAll writes no more than the
+	// capacity of the buffer it is given, so the caller decides the allocation; the default
+	// decoder would allow up to 64 GiB. A replaced decoder is not closed, since a decode may
+	// still be using it; built with no reader, it holds no goroutines.
+	l := &specDecodeLimits{max: n}
 	d, err := zstd.NewReader(nil,
 		zstd.WithDecoderConcurrency(0),
 		zstd.WithDecodeAllCapLimit(true),
-		zstd.WithDecoderMaxMemory(uint64(MaxDecompressedSpecBytes)),
-		zstd.WithDecoderMaxWindow(uint64(MaxDecompressedSpecBytes)))
+		zstd.WithDecoderMaxMemory(l.window()),
+		zstd.WithDecoderMaxWindow(l.window()))
 	if err != nil {
-		// Only invalid options fail, and these are constant.
-		panic(err)
+		return fmt.Errorf("cannot build the zstd spec decoder: %w", err)
 	}
-	return d
-}()
+	l.zstd = d
+	specLimits.Store(l)
+	return nil
+}
+
+// minZstdWindow is the smallest window and memory limit the zstd decoders are given: the 8 MiB
+// window zstd encoders use by default, so a low ceiling still reads their frames and refuses them
+// as too large rather than as undecodable. These bound what decoding costs; the output is bounded
+// by max on its own.
+const minZstdWindow = 8 << 20
+
+func (l *specDecodeLimits) window() uint64 {
+	return uint64(max(l.max, minZstdWindow))
+}
 
 // unsizedZstdFrameBuffer is the buffer a zstd frame that does not state its size is first decoded
 // into. EncodeAll leaves the size out only for small inputs (a few hundred bytes), so the specs the
@@ -69,20 +119,24 @@ const unsizedZstdFrameBuffer = 64 << 10
 // none). Output that does not fit (a streamed frame, a frame larger than it claims, or further
 // frames) is read again through a streaming reader of its own: slower, but its output never grows
 // a buffer far past the ceiling.
-func decodeZstd(raw []byte) ([]byte, error) {
+func decodeZstd(limits *specDecodeLimits, raw []byte) ([]byte, error) {
 	var h zstd.Header
 	if err := h.Decode(raw); err != nil {
 		return nil, fmt.Errorf("cannot decode the zstd compressed data: %w", err)
 	}
 	size := uint64(unsizedZstdFrameBuffer)
 	if h.HasFCS {
-		if h.FrameContentSize > uint64(MaxDecompressedSpecBytes) {
-			return nil, tooLargeError(compression.Zstd)
+		if h.FrameContentSize > uint64(limits.max) {
+			return nil, tooLargeError(compression.Zstd, limits.max)
 		}
 		size = h.FrameContentSize
 	}
-	decoded, err := zstdSpecDecoder.DecodeAll(raw, make([]byte, 0, size))
+	decoded, err := limits.zstd.DecodeAll(raw, make([]byte, 0, size))
 	if err == nil {
+		// An unsized frame's buffer may be larger than a low ceiling.
+		if int64(len(decoded)) > limits.max {
+			return nil, tooLargeError(compression.Zstd, limits.max)
+		}
 		return decoded, nil
 	}
 	if !errors.Is(err, zstd.ErrDecoderSizeExceeded) {
@@ -92,13 +146,13 @@ func decodeZstd(raw []byte) ([]byte, error) {
 	zr, err := zstd.NewReader(bytes.NewReader(raw),
 		zstd.WithDecoderConcurrency(1),
 		zstd.WithDecoderLowmem(true),
-		zstd.WithDecoderMaxMemory(uint64(MaxDecompressedSpecBytes)),
-		zstd.WithDecoderMaxWindow(uint64(MaxDecompressedSpecBytes)))
+		zstd.WithDecoderMaxMemory(limits.window()),
+		zstd.WithDecoderMaxWindow(limits.window()))
 	if err != nil {
 		return nil, fmt.Errorf("cannot decode the zstd compressed data: %w", err)
 	}
 	defer zr.Close()
-	return readCapped(zr, compression.Zstd)
+	return readCapped(zr, compression.Zstd, limits.max)
 }
 
 // First and largest chunk readCapped reads into: small specs cost one small buffer, and a large
@@ -108,15 +162,15 @@ const (
 	maxReadChunk   = 4 << 20
 )
 
-// readCapped reads r to its end, or to one byte past MaxDecompressedSpecBytes, which tells a
+// readCapped reads r to its end, or to one byte past limit, which tells a
 // payload of exactly the ceiling from a longer one.
 //
 // It reads into chunks, growing from firstReadChunk to maxReadChunk, and copies them once into a
 // buffer of the size read, so it allocates about twice what it returns, and about the ceiling for
 // a payload it refuses. io.ReadAll, which grows one buffer, allocated several times the ceiling
 // before Go 1.26.
-func readCapped(r io.Reader, t compression.Type) ([]byte, error) {
-	lr := io.LimitReader(r, MaxDecompressedSpecBytes+1)
+func readCapped(r io.Reader, t compression.Type, limit int64) ([]byte, error) {
+	lr := io.LimitReader(r, limit+1)
 	var chunks [][]byte
 	total, size := 0, firstReadChunk
 	for {
@@ -130,7 +184,7 @@ func readCapped(r io.Reader, t compression.Type) ([]byte, error) {
 			break
 		}
 		if errors.Is(err, zstd.ErrDecoderSizeExceeded) {
-			return nil, tooLargeError(t)
+			return nil, tooLargeError(t, limit)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("cannot decode the %s compressed data: %w", t, err)
@@ -139,8 +193,8 @@ func readCapped(r io.Reader, t compression.Type) ([]byte, error) {
 			size *= 2
 		}
 	}
-	if int64(total) > MaxDecompressedSpecBytes {
-		return nil, tooLargeError(t)
+	if int64(total) > limit {
+		return nil, tooLargeError(t, limit)
 	}
 	if len(chunks) == 1 {
 		return chunks[0], nil
@@ -153,12 +207,13 @@ func readCapped(r io.Reader, t compression.Type) ([]byte, error) {
 }
 
 // decodeCompressedText decodes c into obj, as c.DecodeTo does, but decompresses at most
-// MaxDecompressedSpecBytes, failing as soon as the output goes past them.
+// MaxDecompressedSpecBytes(), failing as soon as the output goes past them.
 func decodeCompressedText(c compression.CompressedText, obj interface{}) error {
 	raw, err := base64.StdEncoding.DecodeString(c.Data)
 	if err != nil {
 		return fmt.Errorf("cannot decode the %s compressed data: %w", c.Type, err)
 	}
+	limits := specLimits.Load()
 	var decoded []byte
 	switch c.Type {
 	case compression.Gzip:
@@ -167,12 +222,12 @@ func decodeCompressedText(c compression.CompressedText, obj interface{}) error {
 			return fmt.Errorf("cannot decode the gzip compressed data: %w", err)
 		}
 		defer func() { _ = gz.Close() }()
-		decoded, err = readCapped(gz, compression.Gzip)
+		decoded, err = readCapped(gz, compression.Gzip, limits.max)
 		if err != nil {
 			return err
 		}
 	case compression.Zstd:
-		decoded, err = decodeZstd(raw)
+		decoded, err = decodeZstd(limits, raw)
 		if err != nil {
 			return err
 		}
@@ -182,17 +237,28 @@ func decodeCompressedText(c compression.CompressedText, obj interface{}) error {
 	return json.Unmarshal(decoded, obj)
 }
 
-func tooLargeError(t compression.Type) error {
-	return fmt.Errorf("the %s compressed data expands to more than %d bytes, the most a spec may hold", t, MaxDecompressedSpecBytes)
+// ErrDecompressedSpecTooLarge is in the chain of a DecodeError when the compressed spec expands past
+// MaxDecompressedSpecBytes, so a caller can tell a spec a higher ceiling would decode from a
+// corrupt one.
+var ErrDecompressedSpecTooLarge = errors.New("the most a spec may hold")
+
+func tooLargeError(t compression.Type, limit int64) error {
+	return fmt.Errorf("the %s compressed data expands to more than %d bytes, %w", t, limit, ErrDecompressedSpecTooLarge)
 }
 
 // undecodedCompressionError is the error a spec whose compressed data could not be decoded
 // reports, built from the reason recorded when it was read (UndecodedReason), or nil when there is
 // none. It does not decode the payload again: callers check it on every use, and each decode may
-// cost up to MaxDecompressedSpecBytes.
+// cost up to MaxDecompressedSpecBytes(). A reason recorded for a spec that expanded past the
+// ceiling has ErrDecompressedSpecTooLarge in its chain.
 func undecodedCompressionError(kind, decodeErr string) error {
 	if decodeErr == "" {
 		return nil
+	}
+	// The reason is a string, so the sentinel is matched by its text, which ends only what
+	// tooLargeError writes. The message is the same either way.
+	if rest, ok := strings.CutSuffix(decodeErr, ErrDecompressedSpecTooLarge.Error()); ok {
+		return fmt.Errorf("the compressed spec of this %s cannot be used: %s%w", kind, rest, ErrDecompressedSpecTooLarge)
 	}
 	return fmt.Errorf("the compressed spec of this %s cannot be used: %s", kind, decodeErr)
 }

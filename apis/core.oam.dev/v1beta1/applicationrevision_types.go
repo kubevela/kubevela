@@ -136,7 +136,7 @@ func (apprev *ApplicationRevisionSpec) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	// The decode is bounded by MaxDecompressedSpecBytes. A failure does not fail the read: one
+	// The decode is bounded by MaxDecompressedSpecBytes(). A failure does not fail the read: one
 	// bad revision would otherwise fail every list and watch of revisions that includes it. The
 	// revision keeps its compressed form instead, and DecodeError reports the failure.
 	tmp.UndecodedReason = ""

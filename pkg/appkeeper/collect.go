@@ -115,11 +115,16 @@ func (c *appCollector) gcComponentRevisionTracker(ctx context.Context, s resourc
 			managedResources = append(managedResources, cr)
 		}
 	}
+	// Put back when the change is not written, so the tracker in memory still matches the
+	// stored one (the revisions deleted above are gone either way, and a retry finds them so).
+	beforeRecords, beforeFinalizers := c.crRT.Spec.ManagedResources, slices.Clone(c.crRT.GetFinalizers())
 	c.crRT.Spec.ManagedResources = managedResources
 	if len(managedResources) == 0 && c.crRT.GetDeletionTimestamp() != nil {
 		meta.RemoveFinalizer(c.crRT, resourcetracker.Finalizer)
 	}
-	if err := c.cli.Update(ctx, c.crRT); err != nil {
+	if err := resourcetracker.Update(ctx, c.cli, c.crRT); err != nil {
+		c.crRT.Spec.ManagedResources = beforeRecords
+		c.crRT.SetFinalizers(beforeFinalizers)
 		return errors.Wrapf(err, "failed to update controllerrevision RT %s", c.crRT.Name)
 	}
 	return nil
