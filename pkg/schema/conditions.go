@@ -358,6 +358,7 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 				fl.pos = vr.value.Pos()
 				w.placeInClause(fl, vr.sub)
 				fl.Optional = vr.opt || fl.HasDefault
+				fl.Conditions = addConditions(append([]Condition(nil), own...))
 				fields = insertAfter(fields, fl, vr.prev)
 				if w.condNames[fl.Name] {
 					fp := pathJoin(path, fl.Name)

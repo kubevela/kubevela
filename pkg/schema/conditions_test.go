@@ -183,4 +183,26 @@ func TestGenerateFieldReadingAnotherFieldFallsBackToTheEvaluatedValue(t *testing
 	ps := generate(t, src)
 	x := ps.OpenAPI.Properties["x"].Value
 	require.NotNil(t, x, "a declaration that reads another field still produces the field")
+	assert.Equal(t, []any{"p"}, x.Enum, "the evaluated value constrains the field")
+}
+
+func TestGenerateFieldEveryBranchDeclaresUnderAConditionalDiscriminator(t *testing.T) {
+	src := `parameter: {
+	provider: "aws" | "gcp"
+	if provider == "aws" {
+		size: "s" | "l"
+		if size == "s" {
+			x: "p" | "q"
+		}
+		if size == "l" {
+			x: "p" | "q"
+		}
+	}
+}`
+	ps := generate(t, src)
+	x := ps.OpenAPI.Properties["x"].Value
+	require.NotNil(t, x)
+	assert.Equal(t, []any{"p", "q"}, x.Enum)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "provider", Value: "aws"}}, uiParam(t, ps.UI, "x").Conditions,
+		"a field every branch declares still carries the enclosing if's condition")
 }
