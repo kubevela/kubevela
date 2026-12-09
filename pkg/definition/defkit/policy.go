@@ -232,7 +232,7 @@ func (p *PolicyDefinition) DefType() DefinitionType { return DefinitionTypePolic
 func (p *PolicyDefinition) ToCue() string {
 	// If raw CUE is set, use it with the name from NewPolicy() taking precedence
 	if p.HasRawCUE() {
-		return p.GetRawCUEWithName()
+		return p.mustRawCUEWithSettings(p.rawCUESettings())
 	}
 
 	gen := NewPolicyCUEGenerator()
@@ -240,6 +240,33 @@ func (p *PolicyDefinition) ToCue() string {
 		gen.WithImports(p.GetImports()...)
 	}
 	return gen.GenerateFullDefinition(p)
+}
+
+// rawCUESettings lists the builder settings a raw-CUE policy must carry.
+func (p *PolicyDefinition) rawCUESettings() []rawCUEAttribute {
+	attrs := p.rawCUEAttributes()
+	if p.scope != "" {
+		attrs = append(attrs, rawCUEAttribute{key: "scope", value: string(p.scope)})
+	}
+	if p.global {
+		attrs = append(attrs, rawCUEAttribute{key: "global", value: true})
+	}
+	if p.priority != nil {
+		attrs = append(attrs, rawCUEAttribute{key: "priority", value: *p.priority})
+	}
+	if p.manageHealthCheck {
+		attrs = append(attrs, rawCUEAttribute{key: "manageHealthCheck", value: true})
+	}
+	return attrs
+}
+
+// checkRawCUE reports builder settings that conflict with the raw CUE.
+func (p *PolicyDefinition) checkRawCUE() error {
+	if !p.HasRawCUE() {
+		return nil
+	}
+	_, err := p.rawCUEWithSettings(p.rawCUESettings())
+	return err
 }
 
 // ToYAML generates the Kubernetes YAML representation of the PolicyDefinition.

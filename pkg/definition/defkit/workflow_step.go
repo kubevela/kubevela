@@ -315,7 +315,7 @@ func (w *WorkflowStepDefinition) HasAlias() bool { return w.hasAlias }
 func (w *WorkflowStepDefinition) ToCue() string {
 	// If raw CUE is set, use it with the name from NewWorkflowStep() taking precedence
 	if w.HasRawCUE() {
-		return w.GetRawCUEWithName()
+		return w.mustRawCUEWithSettings(w.rawCUEAttributes())
 	}
 
 	gen := NewWorkflowStepCUEGenerator()
@@ -323,6 +323,15 @@ func (w *WorkflowStepDefinition) ToCue() string {
 		gen.WithImports(w.GetImports()...)
 	}
 	return gen.GenerateFullDefinition(w)
+}
+
+// checkRawCUE reports builder settings that conflict with the raw CUE.
+func (w *WorkflowStepDefinition) checkRawCUE() error {
+	if !w.HasRawCUE() {
+		return nil
+	}
+	_, err := w.rawCUEWithSettings(w.rawCUEAttributes())
+	return err
 }
 
 // ToYAML generates the Kubernetes YAML representation of the WorkflowStepDefinition.
