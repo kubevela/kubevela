@@ -57,6 +57,7 @@ import (
 	common2 "github.com/oam-dev/kubevela/pkg/controller/common"
 	_ "github.com/oam-dev/kubevela/pkg/features" // Import to register feature gates
 	"github.com/oam-dev/kubevela/pkg/multicluster"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/utils/kubeconfig"
 	// +kubebuilder:scaffold:imports
 )
@@ -89,6 +90,9 @@ var _ = BeforeSuite(func() {
 	// Likewise the suite exercises the skip-global opt-out; specs for mandatory globals unset it.
 	common2.AllowSkipGlobalPolicies = true
 	rand.Seed(time.Now().UnixNano())
+	// As in vela-core: every kube call a CUE provider makes must carry an
+	// Application's render scope, so no spec passes through an unscoped one.
+	renderscope.SetScopeRequired(true)
 
 	// Enable both Application-scoped policy feature gates for tests
 	Expect(utilfeature.DefaultMutableFeatureGate.Set("EnableGlobalPolicies=true")).ToNot(HaveOccurred())

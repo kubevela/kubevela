@@ -50,8 +50,18 @@ _shipped: "../../../../../vela-templates/definitions/internal/source/"
 	expect: error: message: =~"reaches outside the cluster"
 }
 
+// Sources read in the consuming Application's namespace, and in namespaces
+// that grant it read access. vela-addon reads vela-system, so it works for an
+// Application there, and elsewhere once vela-system grants read access.
+"vela-addon from another namespace needs a grant": test.#SourceExec & {
+	definition: _shipped + "vela-addon"
+	parameter: {name: "fluxcd", namespace: "vela-system"}
+	expect: error: message: =~"definition.oam.dev/readable-from"
+}
+
 "vela-addon sees a running addon": test.#SourceExec & {
 	definition: _shipped + "vela-addon"
+	context: appNamespace: "vela-system"
 	parameter: {name: "fluxcd", namespace: "vela-system"}
 	resources: [{
 		apiVersion: "core.oam.dev/v1beta1"
@@ -65,6 +75,7 @@ _shipped: "../../../../../vela-templates/definitions/internal/source/"
 
 "vela-addon without the addon": test.#SourceExec & {
 	definition: _shipped + "vela-addon"
+	context: appNamespace: "vela-system"
 	parameter: {name: "not-installed", namespace: "vela-system"}
 	expect: output: {installed: false, running: false, app: ""}
 }

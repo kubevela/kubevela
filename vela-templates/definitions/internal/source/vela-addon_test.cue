@@ -11,6 +11,7 @@ _addon: {
 
 "a running addon": test.#SourceExec & {
 	definition: "vela-addon"
+	context: appNamespace: "vela-system"
 	parameter: {name: "fluxcd", namespace: "vela-system"}
 	resources: [_addon]
 	expect: {
@@ -21,6 +22,7 @@ _addon: {
 
 "an installed addon that is not running": test.#SourceExec & {
 	definition: "vela-addon"
+	context: appNamespace: "vela-system"
 	parameter: {name: "fluxcd", namespace: "vela-system"}
 	resources: [_addon & {_phase: "workflowSuspending"}]
 	expect: output: {installed: true, running: false, app: "addon-fluxcd"}
@@ -28,19 +30,22 @@ _addon: {
 
 "an addon that is not installed": test.#SourceExec & {
 	definition: "vela-addon"
+	context: appNamespace: "vela-system"
 	parameter: {name: "fluxcd", namespace: "vela-system"}
 	expect: output: {installed: false, running: false, app: ""}
 }
 
 "reads vela-system by default": test.#SourceExec & {
 	definition: "vela-addon"
-	parameter: name: "fluxcd"
+	context: appNamespace: "vela-system"
+	parameter: name:       "fluxcd"
 	resources: [_addon]
 	expect: output: {installed: true, namespace: "vela-system"}
 }
 
 "caches for a minute, failing rather than serving stale": test.#SourceExec & {
 	definition: "vela-addon"
+	context: appNamespace: "vela-system"
 	parameter: {name: "fluxcd", namespace: "vela-system"}
 	expect: storage: {ttl: "1m", onStaleFailure: "fail", keyInputs: []}
 }

@@ -26,6 +26,7 @@ import (
 
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
 // CUEConfig contains CUE language configuration.
@@ -117,6 +118,9 @@ func (c *CUEConfig) SyncToCUEGlobals(ctx context.Context) {
 	// Policy rendering, CUE conversion and the webhook use the upstream default
 	// compiler; give it the guarded vela/http like the vela-core compilers.
 	velacuex.GuardDefaultCompiler()
+	// In vela-core every kube call a CUE provider makes belongs to an
+	// Application's render or workflow; refuse one that carries no scope.
+	renderscope.SetScopeRequired(true)
 	*upgrade.EnableCUEVersionCompatibility = c.EnableCUEVersionCompatibility
 	*wfupgrade.EnableCUEVersionCompatibility = c.EnableCUEVersionCompatibility
 	upgrade.EnableListConcatUpgrade = c.CUEUpgradeListConcatEnabled

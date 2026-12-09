@@ -191,10 +191,17 @@ func TestCheckRead(t *testing.T) {
 		require.NoError(t, CheckRead(ctx, Target{Namespace: "team-a", GroupKind: configMap, Namespaced: true, List: true}), name)
 		require.NoError(t, CheckRead(ctx, get("shared", configMap)), name)
 		err := CheckRead(ctx, get("vela-system", secret))
-		require.ErrorContains(t, err, "never granted", name)
+		require.ErrorContains(t, err, "a Namespace grant never covers Secrets", name)
 		require.ErrorContains(t, CheckRead(ctx, get("vela-system", configMap)), "definition.oam.dev/readable-from", name)
 		require.ErrorContains(t, CheckRead(ctx, Target{GroupKind: configMap, Namespaced: true, List: true}), "every namespace", name)
-		require.ErrorContains(t, CheckRead(ctx, Target{Name: "n", GroupKind: schema.GroupKind{Kind: "Namespace"}}), "cluster-scoped", name)
+		require.ErrorContains(t, CheckRead(ctx, Target{Name: "n", GroupKind: schema.GroupKind{Kind: "PersistentVolume"}}), "cluster-scoped", name)
+		// A Namespace object is read as part of the namespace it names: the
+		// Application's own, or one whose read grant lists it.
+		nsObj := func(n string) Target { return Target{Name: n, GroupKind: schema.GroupKind{Kind: "Namespace"}} }
+		require.NoError(t, CheckRead(ctx, nsObj("team-a")), name)
+		require.NoError(t, CheckRead(ctx, nsObj("shared")), name)
+		require.ErrorContains(t, CheckRead(ctx, nsObj("vela-system")), "definition.oam.dev/readable-from", name)
+		require.ErrorContains(t, CheckRead(ctx, Target{GroupKind: schema.GroupKind{Kind: "Namespace"}, List: true}), "cluster-scoped", name)
 		require.ErrorContains(t, CheckRead(ctx, Target{Cluster: "edge", Namespace: "team-a", Name: "x", GroupKind: configMap, Namespaced: true}), "hub cluster", name)
 		require.ErrorContains(t, CheckRead(ctx, get("", configMap)), "name the namespace", name)
 	}
@@ -224,6 +231,7 @@ func TestCheckWrite(t *testing.T) {
 	require.ErrorContains(t, CheckWrite(tenant, put("vela-system", configMap)), "writable-from")
 	require.ErrorContains(t, CheckWrite(tenant, Target{Name: "x", GroupKind: schema.GroupKind{Group: "rbac.authorization.k8s.io", Kind: "ClusterRoleBinding"}}), "cluster-scoped")
 	require.ErrorContains(t, CheckWrite(tenant, Target{Cluster: "edge", Namespace: "team-a", Name: "x", GroupKind: configMap, Namespaced: true}), "hub cluster")
+	require.ErrorContains(t, CheckWrite(tenant, Target{Name: "team-a", GroupKind: schema.GroupKind{Kind: "Namespace"}}), "cluster-scoped", "a Namespace is written as the cluster-scoped object it is")
 	require.Error(t, CheckWrite(WithAppNamespace(context.Background(), "team-a"), put("vela-system", configMap)), "no definition recorded is tenant")
 
 	p := Provenance{Definition: DefinitionRef{Kind: "ComponentDefinition", Name: "c", Namespace: "team-a"}, Tier: TierTenant}
@@ -233,4 +241,95 @@ func TestCheckWrite(t *testing.T) {
 
 	withMode(t, &LegacyCrossNamespaceWrites, legacy.On)
 	require.NoError(t, CheckWrite(tenant, put("vela-system", configMap)))
+}
+
+func TestCheckUnscoped(t *testing.T) {
+	scoped := With(context.Background(), Scope{AppNamespace: "team-a"})
+	unscoped := context.Background()
+
+	SetScopeRequired(false)
+	require.NoError(t, CheckUnscoped(unscoped, Read, "ConfigMap a/b"), "outside vela-core an unscoped call is allowed")
+	require.NoError(t, CheckUnscoped(unscoped, Write, "ConfigMap a/b"))
+
+	SetScopeRequired(true)
+	t.Cleanup(func() { SetScopeRequired(false) })
+	require.NoError(t, CheckUnscoped(scoped, Read, "ConfigMap a/b"), "a scoped call is the caller's to confine")
+	err := CheckUnscoped(unscoped, Read, "ConfigMap a/b")
+	require.ErrorContains(t, err, "kube read of ConfigMap a/b outside an Application render is not allowed in vela-core")
+	require.ErrorContains(t, err, "--legacy-cross-namespace-reads")
+	require.ErrorContains(t, CheckUnscoped(unscoped, Write, "ConfigMap a/b"), "--legacy-cross-namespace-writes")
+
+	withMode(t, &LegacyCrossNamespaceReads, legacy.Audit)
+	require.NoError(t, CheckUnscoped(unscoped, Read, "ConfigMap a/b"), "the legacy reads flag keeps the old behaviour")
+	require.Error(t, CheckUnscoped(unscoped, Write, "ConfigMap a/b"), "but not for writes")
+	withMode(t, &LegacyCrossNamespaceWrites, legacy.On)
+	require.NoError(t, CheckUnscoped(unscoped, Write, "ConfigMap a/b"))
+}
+
+func secretWith(ns, name string, ann map[string]string) *corev1.Secret {
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Annotations: ann},
+		Data: map[string][]byte{"token": []byte("value")}}
+}
+
+func TestSecretGrants(t *testing.T) {
+	withGrants(t,
+		// a Namespace grant alone never covers Secrets
+		nsWith("shared", map[string]string{AnnotationReadableFrom: "*"}),
+		nsWith("vault", nil),
+		secretWith("vault", "granted", map[string]string{AnnotationReadableFrom: "team-b, team-a"}),
+		secretWith("vault", "other", map[string]string{AnnotationReadableFrom: "team-b"}),
+		secretWith("vault", "star", map[string]string{AnnotationReadableFrom: "*"}),
+		secretWith("vault", "plain", nil),
+		secretWith("shared", "plain", nil),
+	)
+	tenant := WithDefinition(WithAppNamespace(context.Background(), "team-a"), DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "team-a"})
+	platform := WithDefinition(WithAppNamespace(context.Background(), "team-a"), DefinitionRef{Kind: "SourceDefinition", Name: "s", Namespace: "vela-system"})
+	get := func(ns, name string) Target {
+		return Target{Namespace: ns, Name: name, GroupKind: secret, Namespaced: true}
+	}
+
+	for tier, ctx := range map[string]context.Context{"tenant": tenant, "platform": platform} {
+		require.NoError(t, CheckRead(ctx, get("vault", "granted")), tier+": the Secret lists the Application's namespace")
+		require.ErrorContains(t, CheckRead(ctx, get("vault", "other")),
+			"the Secret's definition.oam.dev/readable-from annotation does not list namespace team-a", tier)
+		require.ErrorContains(t, CheckRead(ctx, get("vault", "star")), "does not list namespace team-a", tier+": no wildcard")
+		require.ErrorContains(t, CheckRead(ctx, get("vault", "plain")), "annotate the Secret itself with definition.oam.dev/readable-from: team-a", tier)
+		require.ErrorContains(t, CheckRead(ctx, get("shared", "plain")), "a Namespace grant never covers Secrets", tier+": the namespace grant alone")
+		require.ErrorContains(t, CheckRead(ctx, get("vault", "missing")), "cannot read the Secret's grant", tier+": fail closed")
+		require.ErrorContains(t, CheckRead(ctx, Target{Namespace: "vault", GroupKind: secret, Namespaced: true, List: true}),
+			"never granted across namespaces", tier+": a list")
+		require.ErrorContains(t, CheckRead(ctx, Target{Cluster: "edge", Namespace: "vault", Name: "granted", GroupKind: secret, Namespaced: true}),
+			"hub cluster", tier)
+		require.ErrorContains(t, CheckWrite(tenant, get("vault", "granted")), "never granted", "a read grant is not a write grant")
+	}
+}
+
+func TestSecretGrantsAreCachedForTTL(t *testing.T) {
+	s := secretWith("vault", "x", map[string]string{AnnotationReadableFrom: "team-a"})
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s).Build()
+	g := NewGrants(func() client.Reader { return cli }, time.Minute)
+	now := time.Now()
+	g.now = func() time.Time { return now }
+	ctx := context.Background()
+	require.NoError(t, g.SecretAllowed(ctx, "team-a", "vault", "x"))
+
+	s.Annotations = nil
+	require.NoError(t, cli.Update(ctx, s))
+	require.NoError(t, g.SecretAllowed(ctx, "team-a", "vault", "x"), "cached")
+	now = now.Add(2 * time.Minute)
+	require.Error(t, g.SecretAllowed(ctx, "team-a", "vault", "x"), "a revocation applies after the TTL")
+}
+
+// --legacy-cross-namespace-reads lifts the Secret rule, per-Secret grant
+// included, as it lifts every read rule.
+func TestSecretGrantsLegacyReads(t *testing.T) {
+	withGrants(t, nsWith("vault", nil), secretWith("vault", "plain", nil))
+	tenant := WithDefinition(WithAppNamespace(context.Background(), "team-a"), DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "team-a"})
+	get := Target{Namespace: "vault", Name: "plain", GroupKind: secret, Namespaced: true}
+	require.ErrorContains(t, CheckRead(tenant, get), "--legacy-cross-namespace-reads=audit or on")
+	withMode(t, &LegacyCrossNamespaceReads, legacy.Audit)
+	require.NoError(t, CheckRead(tenant, get), "an ungranted Secret")
+	require.NoError(t, CheckRead(tenant, Target{Namespace: "vault", GroupKind: secret, Namespaced: true, List: true}), "a list of Secrets")
 }

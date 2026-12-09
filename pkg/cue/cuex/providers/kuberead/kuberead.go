@@ -33,6 +33,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"strings"
 
 	"github.com/kubevela/pkg/cue/cuex/providers/kube"
 	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
@@ -40,10 +41,12 @@ import (
 	"github.com/kubevela/pkg/util/runtime"
 	"github.com/kubevela/pkg/util/singleton"
 	"github.com/kubevela/workflow/pkg/utils/httpguard"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/readbudget"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
 // ProviderName is the name a source template imports as `vela/kube`.
@@ -70,10 +73,146 @@ var Package = runtime.Must(cuexruntime.NewInternalPackage(ProviderName, template
 		"list": cuexruntime.GenericProviderFn[kube.ListParams, kube.ListReturns](List),
 	}))
 
-// Get is kube.#Get. The object read is charged (readbudget.Reserve) before CUE is handed it,
+// Get is kube.#Get confined to the hub Application's namespace and the
+// namespaces that grant it read access (renderscope.CheckRead), and bounded
+// like boundedGet. A render that records no Application namespace is refused.
+func Get(ctx context.Context, p *kube.ResourceParams) (*kube.ResourceReturns, error) {
+	if err := checkGet(ctx, p); err != nil {
+		return nil, err
+	}
+	return boundedGet(ctx, p)
+}
+
+// List is kube.#List confined like Get, and bounded like boundedList. A list
+// across every namespace is refused.
+func List(ctx context.Context, p *kube.ListParams) (*kube.ListReturns, error) {
+	if err := checkList(ctx, p); err != nil {
+		return nil, err
+	}
+	return boundedList(ctx, p)
+}
+
+// checkGet holds a #Get to the read rule of the render's scope.
+func checkGet(ctx context.Context, p *kube.ResourceParams) error {
+	return renderscope.CheckRead(ctx, renderscope.TargetOf(singleton.KubeClient.Get(), p.Params.Cluster, p.Params.Resource))
+}
+
+// checkList holds a #List to the read rule of the render's scope.
+func checkList(ctx context.Context, p *kube.ListParams) error {
+	var ns string
+	if p.Params.Filter != nil {
+		ns = p.Params.Filter.Namespace
+	}
+	return renderscope.CheckRead(ctx, renderscope.ListTargetOf(singleton.KubeClient.Get(), p.Params.Cluster, p.Params.Resource, ns))
+}
+
+// workloadGet and workloadList are the upstream kube.#Get and kube.#List
+// confined like Get and List, for the packages that serve component, trait,
+// policy and step templates.
+func workloadGet(ctx context.Context, p *kube.ResourceParams) (*kube.ResourceReturns, error) {
+	if err := checkGet(ctx, p); err != nil {
+		return nil, err
+	}
+	return kube.Get(ctx, p)
+}
+
+func workloadList(ctx context.Context, p *kube.ListParams) (*kube.ListReturns, error) {
+	if err := checkList(ctx, p); err != nil {
+		return nil, err
+	}
+	return kube.List(ctx, p)
+}
+
+// getIfScoped and listIfScoped confine a read only when the call carries a
+// render scope. The default compiler also serves callers that render no
+// definition (CUE conversion, schema generation, the CLI's VelaQL views),
+// which have none; in vela-core (renderscope.SetScopeRequired) such a read is
+// refused instead.
+func getIfScoped(ctx context.Context, p *kube.ResourceParams) (*kube.ResourceReturns, error) {
+	if _, ok := renderscope.From(ctx); !ok {
+		if err := renderscope.CheckUnscoped(ctx, renderscope.Read, describe(p.Params.Resource)); err != nil {
+			return nil, err
+		}
+		return kube.Get(ctx, p)
+	}
+	return workloadGet(ctx, p)
+}
+
+func listIfScoped(ctx context.Context, p *kube.ListParams) (*kube.ListReturns, error) {
+	if _, ok := renderscope.From(ctx); !ok {
+		if err := renderscope.CheckUnscoped(ctx, renderscope.Read, describe(p.Params.Resource)); err != nil {
+			return nil, err
+		}
+		return kube.List(ctx, p)
+	}
+	return workloadList(ctx, p)
+}
+
+// WorkloadPackage is `vela/kube` for component, trait and policy templates:
+// the upstream package with #Get and #List confined like Package's.
+var WorkloadPackage = runtime.Must(cuexruntime.NewInternalPackage(ProviderName, strings.Join(kube.Package.GetTemplates(), "\n"),
+	map[string]cuexruntime.ProviderFn{
+		"apply": kube.Package.GetProviderFn("apply"),
+		"patch": kube.Package.GetProviderFn("patch"),
+		"get":   cuexruntime.GenericProviderFn[kube.ResourceParams, kube.ResourceReturns](workloadGet),
+		"list":  cuexruntime.GenericProviderFn[kube.ListParams, kube.ListReturns](workloadList),
+	}))
+
+func applyIfScoped(ctx context.Context, p *kube.ResourceParams) (*kube.ResourceReturns, error) {
+	if err := checkWriteIfScoped(ctx, p.Params.Cluster, p.Params.Resource); err != nil {
+		return nil, err
+	}
+	return kube.Apply(ctx, p)
+}
+
+func patchIfScoped(ctx context.Context, p *kube.PatchParams) (*kube.ResourceReturns, error) {
+	if err := checkWriteIfScoped(ctx, p.Params.Cluster, p.Params.Resource); err != nil {
+		return nil, err
+	}
+	return kube.Patch(ctx, p)
+}
+
+// checkWriteIfScoped refuses an unscoped write in vela-core, and holds a scoped one to the
+// write rule of the definition the scope records, as every other definition write is.
+func checkWriteIfScoped(ctx context.Context, cluster string, obj *unstructured.Unstructured) error {
+	if _, ok := renderscope.From(ctx); !ok {
+		return renderscope.CheckUnscoped(ctx, renderscope.Write, describe(obj))
+	}
+	t := renderscope.TargetOf(singleton.KubeClient.Get(), cluster, obj)
+	if t.Namespaced && t.Namespace == "" {
+		t.Namespace = metav1.NamespaceDefault // as the kube provider writes it
+	}
+	return renderscope.CheckWrite(ctx, t)
+}
+
+// describe names obj for a refusal message.
+func describe(obj *unstructured.Unstructured) string {
+	if obj == nil {
+		return "an object"
+	}
+	what := obj.GetKind()
+	if ns := obj.GetNamespace(); ns != "" {
+		what += " " + ns + "/" + obj.GetName()
+	} else if obj.GetName() != "" {
+		what += " " + obj.GetName()
+	}
+	return what
+}
+
+// DefaultPackage is `vela/kube` for the default compiler: the upstream package
+// with #Get and #List confined whenever a render scope is recorded.
+var DefaultPackage = runtime.Must(cuexruntime.NewInternalPackage(ProviderName, strings.Join(kube.Package.GetTemplates(), "\n"),
+	map[string]cuexruntime.ProviderFn{
+		"apply": cuexruntime.GenericProviderFn[kube.ResourceParams, kube.ResourceReturns](applyIfScoped),
+		"patch": cuexruntime.GenericProviderFn[kube.PatchParams, kube.ResourceReturns](patchIfScoped),
+		"get":   cuexruntime.GenericProviderFn[kube.ResourceParams, kube.ResourceReturns](getIfScoped),
+		"list":  cuexruntime.GenericProviderFn[kube.ListParams, kube.ListReturns](listIfScoped),
+	}))
+
+// boundedGet is kube.#Get. The object read is charged (readbudget.Reserve) before CUE is handed it,
 // as an HTTP response is: a caller that bounds what CUE parses (a source resolution) refuses
 // it there.
-func Get(ctx context.Context, params *kube.ResourceParams) (*kube.ResourceReturns, error) {
+func boundedGet(ctx context.Context, params *kube.ResourceParams) (*kube.ResourceReturns, error) {
 	ret, err := kube.Get(ctx, params)
 	if err != nil {
 		return nil, err
@@ -84,13 +223,13 @@ func Get(ctx context.Context, params *kube.ResourceParams) (*kube.ResourceReturn
 	return ret, nil
 }
 
-// List is kube.#List, bounded: it returns at most maxListItems objects, and no more bytes, as
+// boundedList is kube.#List, bounded: it returns at most maxListItems objects, and no more bytes, as
 // JSON, than an HTTP response may hold (--max-workflow-http-response-bytes), which is what a
 // source can read with vela/http. A larger list is refused, never cut short, since a partial
 // list would read as the whole one. It reads in pages of listPageSize and refuses at the first
 // page past either bound, so a list of many large objects is not read whole before it is
 // refused. What it returns is charged like Get's object.
-func List(ctx context.Context, listParams *kube.ListParams) (*kube.ListReturns, error) {
+func boundedList(ctx context.Context, listParams *kube.ListParams) (*kube.ListReturns, error) {
 	params := listParams.Params
 	if params.Resource == nil {
 		return nil, fmt.Errorf("resource is required")

@@ -30,6 +30,7 @@ import (
 
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/definition/propexpr"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/sources"
 	"github.com/oam-dev/kubevela/pkg/webhook/core.oam.dev/v1beta1/sourcedefinition"
 )
@@ -152,6 +153,11 @@ func ResolveSource(s Subject, in SourceInput, parameter map[string]any, mocks Mo
 		binding = name
 	}
 	delete(values, "name")
+	// A source's reads are confined to the consuming Application's namespace
+	// and the namespaces that grant it read access, as in the controller.
+	if appNs, ok := values["appNamespace"].(string); ok && appNs != "" {
+		goCtx = renderscope.WithAppNamespace(goCtx, appNs)
+	}
 	engine, err := sources.NewSourceEngine(sources.SourceEngineOptions{
 		Surface:   or(in.Consumer, sources.SurfaceComponent),
 		Context:   values,
