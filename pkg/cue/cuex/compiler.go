@@ -33,6 +33,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/guardedhttp"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/kuberead"
+	"github.com/oam-dev/kubevela/pkg/cue/externalpackages"
 	"github.com/oam-dev/kubevela/pkg/utils/kubeconfig"
 )
 
@@ -74,10 +75,11 @@ var WorkloadCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compi
 	return compiler
 })
 
-// loadExternalPackages loads the external CUE Packages into compiler, and
-// keeps them current when the watch is enabled, as the upstream default
-// compiler does. what names the compiler in logs.
+// loadExternalPackages loads the external CUE Packages into compiler through
+// externalpackages, and keeps them current when the watch is enabled. what
+// names the compiler in logs.
 func loadExternalPackages(compiler *cuex.Compiler, what string) {
+	externalpackages.GuardProviderClient()
 	// See the note in pkg/workflow/providers/compiler.go: LoadExternalPackages
 	// and ListenExternalPackages reach config.GetConfigOrDie, which exits the
 	// process instead of returning an error when no kubeconfig exists.
@@ -87,12 +89,17 @@ func loadExternalPackages(compiler *cuex.Compiler, what string) {
 		}
 	}
 	if cuex.EnableExternalPackageForDefaultCompiler {
-		if err := compiler.LoadExternalPackages(context.Background()); err != nil {
+		if err := externalpackages.Load(context.Background(), compiler, nil); err != nil {
 			klog.Errorf("failed to load external packages for %s: %v", what, err.Error())
 		}
 	}
 	if cuex.EnableExternalPackageWatchForDefaultCompiler {
-		go compiler.ListenExternalPackages(nil)
+		// Created here, not in the goroutine, so a caller that closes StopCh
+		// on reload never misses it.
+		if compiler.StopCh == nil {
+			compiler.StopCh = make(chan struct{})
+		}
+		go externalpackages.Listen(compiler, nil, compiler.StopCh)
 	}
 }
 
@@ -122,13 +129,25 @@ var guardDefaultCompilerOnce sync.Once
 // guardDefaultCompiler builds and installs the guarded default compiler.
 func guardDefaultCompiler() {
 	compiler := cuex.NewCompilerWithInternalPackages(DefaultPackages()...)
+	externalpackages.GuardProviderClient()
+	if cuex.EnableExternalPackageForDefaultCompiler || cuex.EnableExternalPackageWatchForDefaultCompiler {
+		if err := kubeconfig.CheckFor("external CUE packages for the default compiler"); err != nil {
+			cuex.DefaultCompiler.Set(compiler)
+			return
+		}
+	}
 	if cuex.EnableExternalPackageForDefaultCompiler {
-		if err := compiler.LoadExternalPackages(context.Background()); err != nil && !kerrors.IsNotFound(err) {
+		if err := externalpackages.Load(context.Background(), compiler, nil); err != nil && !kerrors.IsNotFound(err) {
 			klog.Errorf("failed to load external packages for cuex default compiler: %s", err.Error())
 		}
 	}
 	if cuex.EnableExternalPackageWatchForDefaultCompiler {
-		go compiler.ListenExternalPackages(nil)
+		// Created here, not in the goroutine, so a caller that closes StopCh
+		// on reload never misses it.
+		if compiler.StopCh == nil {
+			compiler.StopCh = make(chan struct{})
+		}
+		go externalpackages.Listen(compiler, nil, compiler.StopCh)
 	}
 	cuex.DefaultCompiler.Set(compiler)
 }
