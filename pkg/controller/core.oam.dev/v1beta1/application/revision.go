@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/hashicorp/go-version"
 	"github.com/kubevela/pkg/util/k8s"
@@ -623,12 +624,8 @@ func (h *AppHandler) UpdateApplicationRevisionStatus(ctx context.Context, appRev
 	appRev.Status.Workflow = wfStatus
 
 	// Versioned the context backend values.
-	if wfStatus.ContextBackend != nil {
-		var cm corev1.ConfigMap
-		if err := h.Client.Get(ctx, ktypes.NamespacedName{Namespace: wfStatus.ContextBackend.Namespace, Name: wfStatus.ContextBackend.Name}, &cm); err != nil {
-			klog.Error(err, "[UpdateApplicationRevisionStatus] failed to load the context values", "ApplicationRevision", appRev.Name)
-		}
-		appRev.Status.WorkflowContext = cm.Data
+	if data, ok := h.ownWorkflowContext(ctx, wfStatus.ContextBackend); ok {
+		appRev.Status.WorkflowContext = data
 	}
 
 	if err := h.Client.Status().Update(ctx, appRev); err != nil {
@@ -638,6 +635,34 @@ func (h *AppHandler) UpdateApplicationRevisionStatus(ctx context.Context, appRev
 			klog.Error(err, "[UpdateApplicationRevisionStatus] failed to update application revision status", "ApplicationRevision", appRev.Name)
 		}
 	}
+}
+
+// ownWorkflowContext returns the data of the workflow context ConfigMap that ref names, but
+// only if it is the one the workflow engine created for the Application being reconciled. The
+// reference comes from the Application's status, which its users can write and admission does
+// not check, and the read runs as the controller. So the namespace is always the Application's,
+// the name must be the engine's context name for this Application (workflow-<app>-context, or
+// that name with the engine's five-character suffix), and the ConfigMap must be controlled by
+// this Application's UID. Anything else is ignored.
+func (h *AppHandler) ownWorkflowContext(ctx context.Context, ref *corev1.ObjectReference) (map[string]string, bool) {
+	if ref == nil || h.app == nil {
+		return nil, false
+	}
+	want := fmt.Sprintf("workflow-%s-context", h.app.Name)
+	if suffix, found := strings.CutPrefix(ref.Name, want); !found || (suffix != "" && (len(suffix) != 6 || suffix[0] != '-')) {
+		klog.InfoS("Ignored a workflow context reference that is not this Application's", "application", klog.KObj(h.app), "configmap", ref.Name)
+		return nil, false
+	}
+	var cm corev1.ConfigMap
+	if err := h.Client.Get(ctx, ktypes.NamespacedName{Namespace: h.app.Namespace, Name: ref.Name}, &cm); err != nil {
+		klog.Error(err, "[UpdateApplicationRevisionStatus] failed to load the context values", "application", klog.KObj(h.app))
+		return nil, false
+	}
+	if !metav1.IsControlledBy(&cm, h.app) {
+		klog.InfoS("Ignored a workflow context ConfigMap the Application does not control", "application", klog.KObj(h.app), "configmap", ref.Name)
+		return nil, false
+	}
+	return cm.Data, true
 }
 
 // GetAppRevisions get application revisions by label
