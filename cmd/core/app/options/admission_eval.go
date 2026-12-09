@@ -24,7 +24,9 @@ import (
 	"github.com/spf13/pflag"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/utils/subproc"
+	"github.com/oam-dev/kubevela/pkg/webhook/core.oam.dev/v1beta1/applicationrevision"
 	webhookutils "github.com/oam-dev/kubevela/pkg/webhook/utils"
 )
 
@@ -71,6 +73,10 @@ func (o *AdmissionEvalOptions) AddFlags(fs *pflag.FlagSet) {
 		"The cost of an Application's render, in bytes of parameters (component, trait, policy and workflow step properties, plus a tenth of the size of the Application's labels and annotations; with several components or traits, plus a tenth of the components' and metadata's size for each component and trait past the first, as every component's and trait's render carries them), as a quantity (e.g. 64Ki), above which its admission render runs in the child process first. Rendering costs memory and time in proportion to it; below the threshold it runs in-process only. Lower it to bound smaller Applications too, at the cost of a child process and a turn at the Application child slot for each such write; 0 sends every Application with parameters to the child. Raising it lets larger renders run unbounded in-process.")
 	fs.Var(&o.RenderBudget, "admission-render-budget",
 		"How many bytes of Application parameters admission renders in-process at once, as a quantity (e.g. 256Ki); a request waits up to 3s for room and is then refused with a retry message. Each byte holds about 1KiB of memory while it renders. 0 (the default) derives it from the container's limits: a quarter of the memory the evaluation children leave and 4 renders at the threshold per core, whichever is less, and never less than 256Ki.")
+	fs.StringSliceVar(&applicationrevision.RevisionWriters, "revision-writers", applicationrevision.RevisionWriters,
+		"Users, or groups as group:<name>, besides vela-core that may create ApplicationRevisions or change their spec, owner references or app.oam.dev/* labels, such as a backup tool's service account that restores them.")
+	legacy.Register(fs, "revision-writes", &applicationrevision.LegacyRevisionWrites, legacy.Off,
+		"Lets users other than vela-core and --revision-writers create ApplicationRevisions or change their spec, owner references or app.oam.dev/* labels.")
 }
 
 // startSelfTest starts the child self-test. A variable so that tests can see
