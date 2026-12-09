@@ -53,6 +53,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 )
 
@@ -877,6 +878,13 @@ func GenerateContextDataFromAppFile(appfile *Appfile, wlName string) velaprocess
 		AppRevisionName: appfile.AppRevisionName,
 		Components:      appfile.Components,
 		Ctx:             appfile.Context,
+	}
+	// The Application's own namespace, before any placement rewrites
+	// Namespace: what renders for it read (pkg/oam/renderscope).
+	if data.Ctx != nil {
+		if s, ok := renderscope.From(data.Ctx); !ok || s.AppNamespace == "" {
+			data.Ctx = renderscope.WithAppNamespace(data.Ctx, appfile.Namespace)
+		}
 	}
 	if appfile.AppAnnotations != nil {
 		data.WorkflowName = appfile.AppAnnotations[oam.AnnotationWorkflowName]

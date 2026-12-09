@@ -53,6 +53,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/monitor/metrics"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
 	"github.com/oam-dev/kubevela/pkg/workflow/providers"
@@ -105,6 +106,13 @@ func (h *AppHandler) GenerateApplicationSteps(ctx monitorContext.Context,
 		}),
 		KubeClient: h.Client,
 	})
+	// Each step's kube calls are confined by the tier of the definition the
+	// step comes from (pkg/workflow/providers/stepscope.go): reads to the
+	// Application's namespace plus read grants; a tenant-tier step's writes
+	// to the Application's namespace plus write grants.
+	ctxWithRuntimeParams = renderscope.WithAppNamespace(ctxWithRuntimeParams, app.Namespace)
+	ctxWithRuntimeParams = providers.WithStepDefinitions(ctxWithRuntimeParams,
+		providers.NewStepDefinitions(af.WorkflowSteps, appRev.Spec.WorkflowStepDefinitions))
 	ctx.SetContext(ctxWithRuntimeParams)
 	instance := generateWorkflowInstance(af, app)
 	executor.InitializeWorkflowInstance(instance)

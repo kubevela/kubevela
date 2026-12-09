@@ -27,6 +27,8 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cache"
 	"github.com/oam-dev/kubevela/pkg/component"
 	"github.com/oam-dev/kubevela/pkg/controller/core.oam.dev/v1beta1/application"
+	"github.com/oam-dev/kubevela/pkg/legacy"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 )
 
@@ -50,6 +52,13 @@ func AddOptimizeFlags(fs *pflag.FlagSet) {
 func AddAdmissionFlags(fs *pflag.FlagSet) {
 	fs.BoolVar(&resourcekeeper.AllowCrossNamespaceResource, "allow-cross-namespace-resource", true, "If set to false, application can only apply resources within its namespace. Default to be true.")
 	fs.StringVar(&resourcekeeper.AllowResourceTypes, "allow-resource-types", "", "If not empty, application can only apply resources with specified types. For example, --allow-resource-types=whitelist:Deployment.v1.apps,Job.v1.batch")
+	legacy.Register(fs, renderscope.FlagCrossNamespaceReads, &renderscope.LegacyCrossNamespaceReads, legacy.Off,
+		"Keeps kube get and list calls from definition templates and workflow steps reaching any namespace, cluster-scoped objects and other clusters.",
+		"With off, a read must be in the Application's namespace, or in a namespace whose definition.oam.dev/readable-from annotation lists it; Secrets are never readable across namespaces.")
+	legacy.Register(fs, renderscope.FlagCrossNamespaceWrites, &renderscope.LegacyCrossNamespaceWrites, legacy.Off,
+		"Keeps definitions installed outside the system definition namespace writing to any namespace, to cluster-scoped objects and to other clusters.",
+		"With off, such a definition's writes must be in the Application's namespace, or in a namespace whose definition.oam.dev/writable-from annotation lists it, and never RBAC, ServiceAccount, NetworkPolicy, ResourceQuota, LimitRange or Secret objects across namespaces.",
+		"It only lifts that rule: where system definitions and the Application's topology may place objects stays governed by --allow-cross-namespace-resource.")
 	fs.StringVar(&component.RefObjectsAvailableScope, "ref-objects-available-scope", component.RefObjectsAvailableScopeGlobal, "The available scope for ref-objects component to refer objects. Should be one of `namespace`, `cluster`, `global`")
 
 	// auth flags

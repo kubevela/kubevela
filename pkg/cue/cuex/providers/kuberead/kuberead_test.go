@@ -1,0 +1,81 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kuberead
+
+import (
+	"context"
+	"testing"
+
+	"github.com/kubevela/pkg/cue/cuex/providers/kube"
+	"github.com/kubevela/pkg/util/singleton"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
+)
+
+func TestDefaultPackageUnscopedCalls(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "c", Namespace: "vela-system"}}).Build()
+	singleton.KubeClient.Set(cli)
+	t.Cleanup(singleton.KubeClient.Reload)
+
+	cm := func() *unstructured.Unstructured {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("v1")
+		u.SetKind("ConfigMap")
+		u.SetNamespace("vela-system")
+		u.SetName("c")
+		return u
+	}
+	get := func() error {
+		_, err := getIfScoped(context.Background(), &kube.ResourceParams{Params: kube.ResourceVars{Resource: cm()}})
+		return err
+	}
+	list := func() error {
+		_, err := listIfScoped(context.Background(), &kube.ListParams{Params: kube.ListVars{Resource: cm()}})
+		return err
+	}
+	apply := func() error {
+		_, err := applyIfScoped(context.Background(), &kube.ResourceParams{Params: kube.ResourceVars{Resource: cm()}})
+		return err
+	}
+	patch := func() error {
+		_, err := patchIfScoped(context.Background(), &kube.PatchParams{Params: kube.PatchVars{Resource: cm()}})
+		return err
+	}
+
+	// Outside vela-core (CUE conversion, the CLI's VelaQL views) an unscoped
+	// call runs as before.
+	renderscope.SetScopeRequired(false)
+	require.NoError(t, get())
+	require.NoError(t, list())
+
+	// In vela-core it is refused, writes included.
+	renderscope.SetScopeRequired(true)
+	t.Cleanup(func() { renderscope.SetScopeRequired(false) })
+	for name, call := range map[string]func() error{"get": get, "list": list, "apply": apply, "patch": patch} {
+		require.ErrorContains(t, call(), "outside an Application render is not allowed in vela-core", name)
+	}
+	require.ErrorContains(t, get(), "ConfigMap vela-system/c")
+}

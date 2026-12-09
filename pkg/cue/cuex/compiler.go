@@ -23,7 +23,6 @@ import (
 	"github.com/kubevela/pkg/cue/cuex"
 	"github.com/kubevela/pkg/cue/cuex/providers/base64"
 	cueext "github.com/kubevela/pkg/cue/cuex/providers/cue"
-	"github.com/kubevela/pkg/cue/cuex/providers/kube"
 	cuexutil "github.com/kubevela/pkg/cue/cuex/providers/util"
 	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
 	"github.com/kubevela/pkg/util/singleton"
@@ -33,6 +32,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/config"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/guardedhttp"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/kuberead"
 	"github.com/oam-dev/kubevela/pkg/utils/kubeconfig"
 )
 
@@ -51,7 +51,8 @@ var WorkloadCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compi
 		helm.Package,
 		base64.Package,
 		guardedhttp.Package,
-		kube.Package,
+		// #Get and #List confined to the Application's namespace and read grants.
+		kuberead.WorkloadPackage,
 		cueext.Package,
 	)
 	// See the note in pkg/workflow/providers/compiler.go: LoadExternalPackages
@@ -79,7 +80,8 @@ func DefaultPackages() []cuexruntime.Package {
 	return []cuexruntime.Package{
 		base64.Package,
 		guardedhttp.Package,
-		kube.Package,
+		// #Get and #List confined whenever a render scope is recorded.
+		kuberead.DefaultPackage,
 		cueext.Package,
 		cuexutil.Package,
 	}
