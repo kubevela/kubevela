@@ -21,6 +21,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sort"
+
+	"k8s.io/apiserver/pkg/authentication/user"
 
 	"github.com/oam-dev/kubevela/pkg/definition/cachekey"
 )
@@ -57,6 +60,30 @@ type identityInputs struct {
 	// (pkg/oam/renderscope), so a value resolved for one namespace may hold
 	// data another may not read, even when the template reads no context.
 	AppNamespace string `json:"appNamespace,omitempty"`
+	// Groups, UID and Extra complete the identity the provider's access review is asked about.
+	// With --authentication-with-user=false every Application has the same default user name
+	// and only its groups tell them apart, so a value read under one set of groups must not be
+	// served under another. Groups are sorted; all three are left out when empty, so an
+	// identity without them hashes as it did before they were added.
+	Groups []string            `json:"groups,omitempty"`
+	UID    string              `json:"uid,omitempty"`
+	Extra  map[string][]string `json:"extra,omitempty"`
+}
+
+// setConsumer records the whole identity of the user a source is resolved for.
+func (in *identityInputs) setConsumer(u user.Info) {
+	in.User = u.GetName()
+	in.UID = u.GetUID()
+	if groups := u.GetGroups(); len(groups) > 0 {
+		in.Groups = append([]string(nil), groups...)
+		sort.Strings(in.Groups)
+	}
+	if extra := u.GetExtra(); len(extra) > 0 {
+		in.Extra = make(map[string][]string, len(extra))
+		for k, v := range extra {
+			in.Extra[k] = append([]string(nil), v...)
+		}
+	}
 }
 
 // cacheIdentity assembles the name of the backing Config object.

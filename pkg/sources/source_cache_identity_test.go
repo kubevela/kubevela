@@ -26,6 +26,9 @@ import (
 	"github.com/oam-dev/kubevela/pkg/definition/cachekey"
 
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
+
+	"crypto/sha256"
+	"encoding/hex"
 )
 
 func inputs(template string, props, ctx map[string]interface{}) identityInputs {
@@ -248,5 +251,54 @@ output: {v: parameter.name}
 	}
 	if again := key("team-a"); again != a {
 		t.Fatalf("the same namespace gets another entry: %s, then %s", a, again)
+	}
+}
+
+// The access review asks about the whole identity, not just the name: with
+// --authentication-with-user=false every Application has the same default user name and only
+// its groups differ. Two Applications share a cached value only when every attribute the review
+// sees is equal. Group order is not part of the identity.
+func TestCacheIdentitySeparatesGroupsUIDAndExtra(t *testing.T) {
+	key := func(u user.Info) string {
+		pCtx := policyCtx(t, "team-a")
+		pCtx.SetCtx(velaconfig.WithConsumerUser(pCtx.GetCtx(), u))
+		r := newSourceResolver(pCtx.GetCtx(), contextValuesFor(pCtx), SurfaceComponent, sourceInputsFromContext(pCtx))
+		policy, _, err := r.keyedCachePolicy("a", "pol", policyTemplate, map[string]interface{}{"name": "alpha"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return policy.Key
+	}
+	const shared = "system:serviceaccount:vela-system:kubevela-vela-core"
+	allowed := key(&user.DefaultInfo{Name: shared, Groups: []string{"kubevela:team-a", "platform-readers"}})
+	for name, other := range map[string]user.Info{
+		"denied groups": &user.DefaultInfo{Name: shared, Groups: []string{"kubevela:team-a"}},
+		"no groups":     &user.DefaultInfo{Name: shared},
+		"uid":           &user.DefaultInfo{Name: shared, Groups: []string{"kubevela:team-a", "platform-readers"}, UID: "u-1"},
+		"extra": &user.DefaultInfo{Name: shared, Groups: []string{"kubevela:team-a", "platform-readers"},
+			Extra: map[string][]string{"scopes": {"read"}}},
+	} {
+		if got := key(other); got == allowed {
+			t.Fatalf("%s: shares the allowed identity's cache entry %s", name, allowed)
+		}
+	}
+	if got := key(&user.DefaultInfo{Name: shared, Groups: []string{"platform-readers", "kubevela:team-a"}}); got != allowed {
+		t.Fatalf("group order changed the entry: %s, then %s", allowed, got)
+	}
+}
+
+// An identity with no groups, UID or extra hashes exactly as before they were part of it, so
+// existing cache entries keep their names.
+func TestCacheIdentityWithoutGroupsIsUnchanged(t *testing.T) {
+	in := inputs("t1", map[string]interface{}{"x": "y"}, map[string]interface{}{"cluster": "prod"})
+	in.User = "alice"
+	got, err := cacheIdentity("svc", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The document the identity hashed before groups, UID and extra were added.
+	sum := sha256.Sum256([]byte(`{"template":"t1","properties":{"x":"y"},"context":{"cluster":"prod"},"user":"alice"}`))
+	if want := "svc-" + hex.EncodeToString(sum[:])[:identityHashLen]; got != want {
+		t.Fatalf("identity changed for an input without groups: %s, want %s", got, want)
 	}
 }

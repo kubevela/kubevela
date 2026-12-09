@@ -59,7 +59,7 @@ func (r *sourceResolver) keyedCachePolicy(sourceName, sourceType, sourceTemplate
 		Context:    identityContext(r.ctxValues, sourceName, policy.KeyInputs),
 	}
 	if u, ok := velaconfig.ConsumerUserFrom(r.goCtx); ok {
-		identity.User = u.GetName()
+		identity.setConsumer(u)
 	}
 	if s, ok := renderscope.From(r.goCtx); ok {
 		identity.AppNamespace = s.AppNamespace
