@@ -177,11 +177,16 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 
 ### Legacy behaviour parameters
 
-| Name                           | Description                                                                                                                                                                          | Value |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----- |
-| `legacy.crossNamespaceReads`   | Keep kube get and list from templates, sources and workflow steps reaching any namespace (--legacy-cross-namespace-reads)                                                            | `off` |
-| `legacy.crossNamespaceWrites`  | Keep definitions installed outside the system definition namespace writing to any namespace, cluster-scoped objects and other clusters (--legacy-cross-namespace-writes)             | `off` |
-| `legacy.workloadReadProviders` | Keep vela/kube #Get and #List and vela/velaconfig #Read callable from component, trait and policy templates; not recommended and never documented (--legacy-workload-read-providers) | `off` |
+| Name                                | Description                                                                                                                                                                                                            | Value |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| `legacy.crossNamespaceReads`        | Keep kube get and list from templates, sources and workflow steps reaching any namespace (--legacy-cross-namespace-reads)                                                                                              | `off` |
+| `legacy.crossNamespaceWrites`       | Keep definitions installed outside the system definition namespace writing to any namespace, cluster-scoped objects and other clusters (--legacy-cross-namespace-writes)                                               | `off` |
+| `legacy.namespacedPackages`         | Keep loading CueX Packages from every namespace, not only the system definition namespace (--legacy-namespaced-packages)                                                                                               | `off` |
+| `legacy.packageProviderInsecureTLS` | Keep calling CueX Package providers over HTTPS without verifying their certificate (--legacy-package-provider-insecure-tls)                                                                                            | `off` |
+| `legacy.refObjectsClusterScoped`    | Keep letting ref-objects refer to cluster-scoped kinds when --ref-objects-available-scope=namespace (--legacy-ref-objects-cluster-scoped)                                                                              | `off` |
+| `legacy.revisionWrites`             | Keep letting users other than vela-core and revisionWriters create ApplicationRevisions or change what they render from (--legacy-revision-writes)                                                                     | `off` |
+| `legacy.workloadReadProviders`      | Keep vela/kube #Get and #List and vela/velaconfig #Read callable from component, trait and policy templates; not recommended and never documented (--legacy-workload-read-providers)                                   | `off` |
+| `revisionWriters`                   | Users, or groups as group:<name>, besides vela-core that may create ApplicationRevisions or change their spec, owner references or app.oam.dev/* labels, such as a backup tool that restores them (--revision-writers) | `[]`  |
 
 ### Builtin definitions parameters
 
