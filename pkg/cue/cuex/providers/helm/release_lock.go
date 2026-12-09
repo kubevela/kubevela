@@ -54,7 +54,8 @@ const (
 	maxHelmOperationTimeout = 10 * time.Minute
 	// maxConcurrentHelmOperations and maxConcurrentDryRuns bound the Helm work, including
 	// work its caller has stopped waiting for, that can run at once. They are separate so
-	// renders submitted through admission cannot take the slots reconciles install with.
+	// renders submitted through admission cannot take the slots reconciles install with. An
+	// install or upgrade gives its slot back while Helm only waits (release_wait.go).
 	maxConcurrentHelmOperations = 16
 	maxConcurrentDryRuns        = 16
 	// maxDryRunsPerNamespace is how many of the dry-run slots one namespace may hold. A render
@@ -65,6 +66,17 @@ const (
 	// namespace needs: a render of a well-behaved chart takes well under a second, and a
 	// render waiting for its namespace's slot waits up to dryRunRenderTimeout.
 	maxDryRunsPerNamespace = max(1, maxConcurrentDryRuns/4)
+	// maxResumingHelmOperations is how many installs and upgrades coming back from a Helm wait
+	// may run on top of maxConcurrentHelmOperations when that pool is full (release_wait.go).
+	// Only an operation that started on a slot of the pool can take one, and what it does
+	// after a wait works from the release Helm has already rendered: post hooks, recording the
+	// release, an atomic rollback or uninstall (the one render is an install retried after an
+	// orphaned-state failure, of the chart and values that rendered moments before). Their own
+	// waits give the slot back again. So these slots are held briefly, new work cannot take
+	// them, and Helm work at once stays bounded at maxConcurrentHelmOperations plus
+	// maxResumingHelmOperations (16+4) however long new operations keep the pool full. A
+	// quarter of the pool lets a few releases finish at once without doubling the bound.
+	maxResumingHelmOperations = max(1, maxConcurrentHelmOperations/4)
 )
 
 var (
@@ -80,6 +92,7 @@ var (
 	dryRunRenderTimeout = 30 * time.Second
 
 	helmOperationSlots = make(chan struct{}, maxConcurrentHelmOperations)
+	helmResumeSlots    = make(chan struct{}, maxResumingHelmOperations)
 	dryRunSlots        = make(chan struct{}, maxConcurrentDryRuns)
 	// dryRunNamespaceSlots holds each namespace's share of dryRunSlots.
 	dryRunNamespaceSlots = &keyedSlots{size: maxDryRunsPerNamespace}

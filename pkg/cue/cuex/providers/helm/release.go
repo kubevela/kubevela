@@ -89,14 +89,15 @@ func computeReleaseFingerprint(ch *chart.Chart, values map[string]interface{}) s
 //
 // Operations on one release are serialised by a lock of that release alone, and all releases
 // share a bounded pool of operation slots; see release_lock.go for what a chart that never
-// finishes rendering still holds.
+// finishes rendering still holds. The operation gives its slot back while Helm only waits
+// (release_wait.go), keeping the release's lock.
 func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, releaseName, releaseNamespace string, values map[string]interface{}, options *RenderOptionsParams, velaCtx *ContextParams) (string, string, int, error) {
 	key := releaseCacheKey(clusterFrom(ctx), releaseNamespace, releaseName)
 	unlock, err := p.releaseLocks.acquire(ctx, key)
 	if err != nil {
 		return "", "", 0, err
 	}
-	freeSlot, err := acquireSlot(ctx, helmOperationSlots, "helm release "+key)
+	slot, err := acquireHeldSlot(ctx, helmOperationSlots, helmResumeSlots, "helm release "+key)
 	if err != nil {
 		unlock()
 		return "", "", 0, err
@@ -112,15 +113,16 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 	// finish: its wait is bounded by the capped options.timeout, and its render cannot be
 	// interrupted in any case.
 	opCtx := context.WithoutCancel(ctx)
-	r, err := runBounded(ctx, "helm install or upgrade of release "+key, func() { freeSlot(); unlock() }, func() (out, error) {
-		m, n, v, err := p.installOrUpgradeLocked(opCtx, ch, releaseName, releaseNamespace, values, options, velaCtx)
+	r, err := runBounded(ctx, "helm install or upgrade of release "+key, func() { slot.free(); unlock() }, func() (out, error) {
+		m, n, v, err := p.installOrUpgradeLocked(opCtx, slot, ch, releaseName, releaseNamespace, values, options, velaCtx)
 		return out{m, n, v}, err
 	})
 	return r.manifest, r.notes, r.version, err
 }
 
-// installOrUpgradeLocked is installOrUpgradeChart's body; the caller holds the release's lock.
-func (p *Provider) installOrUpgradeLocked(ctx context.Context, ch *chart.Chart, releaseName, releaseNamespace string, values map[string]interface{}, options *RenderOptionsParams, velaCtx *ContextParams) (string, string, int, error) {
+// installOrUpgradeLocked is installOrUpgradeChart's body; the caller holds the release's lock
+// and slot, which Helm's waits give back while they last.
+func (p *Provider) installOrUpgradeLocked(ctx context.Context, slot *heldSlot, ch *chart.Chart, releaseName, releaseNamespace string, values map[string]interface{}, options *RenderOptionsParams, velaCtx *ContextParams) (string, string, int, error) {
 	fingerprint := computeReleaseFingerprint(ch, values)
 
 	actionConfig, err := p.actionConfigFactory(ctx, releaseNamespace)
@@ -146,6 +148,7 @@ func (p *Provider) installOrUpgradeLocked(ctx context.Context, ch *chart.Chart, 
 	if actionConfig, err = p.admittedActionConfig(actionConfig, ch, releaseName, releaseNamespace, options, velaCtx, installing); err != nil {
 		return "", "", 0, err
 	}
+	actionConfig = withSlotFreeWaits(actionConfig, slot)
 
 	if getErr != nil {
 		// Any non-NotFound error here means the helm storage driver could not
