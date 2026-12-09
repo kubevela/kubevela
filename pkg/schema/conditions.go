@@ -347,6 +347,15 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 	for _, key := range order {
 		vr := variants[key]
 		if len(vr.in) == evaluated && shapes[vr.name] == 1 {
+			// A field every outcome produces is unconditional: left as it is
+			// when the struct declares it, added when only `if` bodies do.
+			if findField(fields, vr.name, vr.shape, true) == nil {
+				fl := w.field(vr.name, variantValue(w, vr.value, vr.sub, vr.name), appendPath(path, vr.sel), refs, depth+1)
+				fl.pos = vr.value.Pos()
+				w.placeInClause(fl, vr.sub)
+				fl.Optional = vr.sel.ConstraintType() == cue.OptionalConstraint || fl.HasDefault
+				fields = insertAfter(fields, fl, vr.prev)
+			}
 			continue
 		}
 		var conds []Condition
@@ -360,7 +369,7 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 		}
 		existing := findField(fields, vr.name, vr.shape, shapes[vr.name] == 1)
 		if existing == nil {
-			fl := w.field(vr.name, vr.value, appendPath(path, vr.sel), refs, depth+1)
+			fl := w.field(vr.name, variantValue(w, vr.value, vr.sub, vr.name), appendPath(path, vr.sel), refs, depth+1)
 			fl.pos = vr.value.Pos()
 			w.placeInClause(fl, vr.sub)
 			fl.Optional = vr.sel.ConstraintType() == cue.OptionalConstraint || fl.HasDefault
@@ -382,6 +391,18 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 		conditional = true
 	}
 	return fields, found, conditional
+}
+
+// variantValue is the value a field is built from: its declaration in
+// the active `if` body when there is one, else the value the evaluation
+// produced.
+func variantValue(w *walker, v, sub cue.Value, name string) cue.Value {
+	if key, _, ok := w.clauseOf(sub, name); ok {
+		if rv, ok := w.rawValue(key, name); ok {
+			return rv
+		}
+	}
+	return v
 }
 
 // outcomes are the evaluations of a discriminator: each of its values, or
@@ -639,6 +660,11 @@ func (w *walker) sortBySource(fields []*Field) []*Field {
 type clauseField struct {
 	name string
 	doc  string
+	// value is the declared constraint, kept so a field several bodies
+	// declare can be read from its declaration: evaluating the struct
+	// flattens the declarations of every body into one constraint, which
+	// drops a disjunction's values.
+	value ast.Expr
 }
 
 // clause is an `if` body: where it sits and the fields it declares.
@@ -726,6 +752,30 @@ func (w *walker) clauseOf(v cue.Value, name string) (string, clauseField, bool) 
 		}
 	}
 	return "", clauseField{}, false
+}
+
+// rawValue reads name's declared constraint in the clause key. A field
+// several `if` bodies declare needs it: the evaluated struct flattens the
+// bodies' declarations into one constraint, so a disjunction declared in
+// more than one body loses its values.
+func (w *walker) rawValue(key, name string) (cue.Value, bool) {
+	c, ok := w.clauses[key]
+	if !ok {
+		return cue.Value{}, false
+	}
+	for _, cf := range c.fields {
+		if cf.name != name || cf.value == nil {
+			continue
+		}
+		v := w.root.Context().BuildExpr(cf.value)
+		if v.Err() != nil {
+			// The declaration reads another field; the evaluated value
+			// is all that can be said of it.
+			return cue.Value{}, false
+		}
+		return v, true
+	}
+	return cue.Value{}, false
 }
 
 // placeInClause records which `if` body a field came from, and takes its
@@ -824,7 +874,7 @@ func scanSource(src string) (map[string]bool, map[string]clause) {
 						doc = append(doc, cg.Text())
 					}
 				}
-				cl.fields = append(cl.fields, clauseField{name: name, doc: strings.Join(doc, "\n")})
+				cl.fields = append(cl.fields, clauseField{name: name, doc: strings.Join(doc, "\n"), value: fd.Value})
 			}
 			clauses[key] = cl
 		}

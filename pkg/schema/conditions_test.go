@@ -126,3 +126,23 @@ func TestGenerateAtAClosedBranchCarriesNoConditionOfItsOwn(t *testing.T) {
 	assert.Empty(t, gitops.Conditions, "an unpruned template reads output's if as well")
 	assert.Empty(t, uiParam(t, gitops.SubParameters, "repoURL").Conditions)
 }
+
+func TestGenerateEnumDeclaredInSeveralIfBranches(t *testing.T) {
+	src := `parameter: {type: "a" | "b" | "c", if type == "a" {identityOwner?: "pod" | "operator"}, if type == "b" {identityOwner?: "pod" | "operator", other?: string}}`
+	ps := generate(t, src)
+	owner := ps.OpenAPI.Properties["identityOwner"].Value
+	require.NotNil(t, owner)
+	assert.Equal(t, []any{"pod", "operator"}, owner.Enum, "the enum survives being declared in several branches")
+	ui := uiParam(t, ps.UI, "identityOwner")
+	assert.Equal(t, "Select", ui.UIType)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "type", Op: "in", Value: []any{"a", "b"}}}, ui.Conditions)
+}
+
+func TestGenerateEnumDeclaredInEveryIfBranch(t *testing.T) {
+	src := `parameter: {type: "a" | "b", if type == "a" {identityOwner?: "pod" | "operator"}, if type == "b" {identityOwner?: "pod" | "operator"}}`
+	ps := generate(t, src)
+	owner := ps.OpenAPI.Properties["identityOwner"].Value
+	require.NotNil(t, owner, "a field every branch declares is in the schema")
+	assert.Equal(t, []any{"pod", "operator"}, owner.Enum)
+	assert.Empty(t, uiParam(t, ps.UI, "identityOwner").Conditions, "declared for every value, so unconditional")
+}
