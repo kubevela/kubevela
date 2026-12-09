@@ -1,0 +1,7 @@
+warn tenant-definitions Definitions outside vela-system
+warn cross-namespace-reads WorkflowStepDefinition team-a/mine
+warn cross-namespace-reads WorkflowStepDefinition vela-system/read-object
+warn cross-namespace-reads Application team-a/reads
+match ComponentDefinition team-a/tenant-web, WorkflowStepDefinition team-a/mine
+match step peek \(read-object\) reads namespace vela-system
+info step-definitions WorkflowStepDefinitions

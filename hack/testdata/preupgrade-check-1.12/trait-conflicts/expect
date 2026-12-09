@@ -4,3 +4,4 @@ error trait-conflicts Application default/wildcard
 error trait-conflicts Application default/by-group
 error trait-conflicts Application default/by-label
 error trait-conflicts Application default/numeric
+warn tenant-definitions Definitions outside vela-system

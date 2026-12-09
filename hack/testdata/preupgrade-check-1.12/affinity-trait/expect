@@ -18,3 +18,4 @@ warn affinity-trait Application default/raw-over-wrapped
 warn affinity-trait Application default/empty-class
 match no node has the labels kubernetes.io/os=linux and matches the required nodeAffinity terms
 match 1 of 2 nodes fit its placement
+warn tenant-definitions Definitions outside vela-system

@@ -9,3 +9,4 @@ warn affinity-trait Application default/raw-and-selector
 warn affinity-trait Application default/custom-scheduler
 match the nodes were not read
 match the PriorityClasses were not read
+warn tenant-definitions Definitions outside vela-system

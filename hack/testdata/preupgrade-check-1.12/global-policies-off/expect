@@ -1,1 +1,2 @@
 exit 0
+warn tenant-definitions Definitions outside vela-system

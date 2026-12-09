@@ -1,0 +1,21 @@
+{
+ "apiVersion": "v1",
+ "kind": "List",
+ "items": [
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "TraitDefinition",
+   "metadata": {
+    "name": "cfg",
+    "namespace": "vela-system"
+   },
+   "spec": {
+    "schematic": {
+     "cue": {
+      "template": "import \"vela/velaconfig\"\n_c: velaconfig.#Read & {}\npatch: {}\n"
+     }
+    }
+   }
+  }
+ ]
+}
