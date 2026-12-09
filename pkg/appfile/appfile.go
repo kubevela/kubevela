@@ -61,6 +61,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/policy/ctxschema"
 	"github.com/oam-dev/kubevela/pkg/sources"
@@ -109,7 +110,25 @@ type Component struct {
 
 // EvalContext eval workload template and set the result to context
 func (comp *Component) EvalContext(ctx process.Context) error {
+	defer withDefinitionScope(ctx, comp.FullTemplate, comp.Type)()
 	return replacedTypeError(comp.Reference, comp.FullTemplate, comp.engine.Complete(ctx, comp.FullTemplate.TemplateStr, comp.Params))
+}
+
+// withDefinitionScope records, for the template evaluation that follows, the
+// definition it comes from (pkg/oam/renderscope), so providers can tell a
+// definition installed outside the system definition namespace. It returns
+// the function that restores the context.
+func withDefinitionScope(ctx process.Context, t *Template, typ string) func() {
+	prev := ctx.GetCtx()
+	if prev == nil {
+		return func() {}
+	}
+	ref := definitionRef(t)
+	if ref.Name == "" {
+		ref.Name = typ
+	}
+	ctx.SetCtx(renderscope.WithDefinition(prev, ref))
+	return func() { ctx.SetCtx(prev) }
 }
 
 // traitOfType is the component's trait whose objects carry this trait type,
@@ -178,6 +197,7 @@ func (trait *Trait) GetTypeLabel() string {
 
 // EvalContext eval trait template and set result to context
 func (trait *Trait) EvalContext(ctx process.Context) error {
+	defer withDefinitionScope(ctx, trait.FullTemplate, trait.Name)()
 	return replacedTypeError(trait.Reference, trait.FullTemplate, trait.engine.Complete(ctx, trait.Template, trait.Params))
 }
 
@@ -925,6 +945,9 @@ func evalWorkloadWithContext(pCtx process.Context, comp *Component, ns, appName 
 		}
 		util.AddLabels(tr, labels)
 		compManifest.ComponentOutputsAndTraits[i] = tr
+	}
+	if err := confineTenantOutputs(pCtx, comp, ns, compManifest, assists); err != nil {
+		return nil, err
 	}
 	return compManifest, nil
 }

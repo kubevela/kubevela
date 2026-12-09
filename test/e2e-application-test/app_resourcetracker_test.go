@@ -39,6 +39,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 )
 
@@ -52,7 +53,11 @@ var _ = Describe("Test application cross namespace resource", Label("core-applic
 		Expect(k8sClient.Create(ctx, &ns)).Should(SatisfyAny(BeNil(), &util.AlreadyExistMatcher{}))
 
 		crossNamespace = randomNamespaceName("cross-namespace")
-		crossNs := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: crossNamespace}}
+		// The definitions below are installed in namespace, so they are
+		// tenant tier: they may write to crossNamespace only because it
+		// grants namespace write access.
+		crossNs := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: crossNamespace,
+			Annotations: map[string]string{renderscope.AnnotationWritableFrom: namespace}}}
 		Expect(k8sClient.Create(ctx, &crossNs)).Should(SatisfyAny(BeNil(), &util.AlreadyExistMatcher{}))
 
 		Eventually(func() error {
@@ -78,9 +83,12 @@ var _ = Describe("Test application cross namespace resource", Label("core-applic
 
 	It("Test application containing cluster-scoped trait", func() {
 		By("Install TraitDefinition")
+		// A cluster-scoped output needs a platform-tier definition: one
+		// installed in the system definition namespace.
 		traitDef := &v1beta1.TraitDefinition{}
-		Expect(yaml.Unmarshal([]byte(fmt.Sprintf(clusterScopeTraitDefYAML, namespace)), traitDef)).Should(Succeed())
+		Expect(yaml.Unmarshal([]byte(fmt.Sprintf(clusterScopeTraitDefYAML, oam.SystemDefinitionNamespace)), traitDef)).Should(Succeed())
 		Expect(k8sClient.Create(ctx, traitDef)).Should(SatisfyAny(BeNil(), &util.AlreadyExistMatcher{}))
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, traitDef))).Should(Succeed()) })
 
 		By("Create Application")
 		var (
