@@ -140,7 +140,7 @@ func TestPrefetchHoldsNoMoreThanTheBudget(t *testing.T) {
 	r.prefetch(props)
 	assert.LessOrEqual(t, *peak, resolvedBytesBudget, "prefetch held more than the budget while it ran")
 	assert.Empty(t, r.resolved, "a prefetch that overflows keeps nothing, and leaves the bindings to the lazy path")
-	assert.Zero(t, r.memoBudget.bytes)
+	assert.Zero(t, r.budget.used)
 }
 
 // When the budget cannot hold every binding, which one fails does not depend on which network
@@ -218,7 +218,7 @@ func TestResolvedBytesBudgetBoundary(t *testing.T) {
 		_, ok := r.admitResolved(name, values, 0)
 		require.True(t, ok, "%s fits: the render is at or below its budget", name)
 	}
-	assert.Equal(t, 3*size, r.memoBudget.bytes)
+	assert.Equal(t, 3*size, r.budget.used)
 	_, ok := r.admitResolved("d", map[string]interface{}{"v": ""}, 1)
 	assert.False(t, ok, "one byte over the budget")
 }
@@ -299,7 +299,7 @@ output: {items: []}
 	values, err := r.resolve("big")
 	require.NoError(t, err)
 	require.NoError(t, r.chargeResolved("big", values))
-	charged := r.memoBudget.bytes
+	charged := r.budget.used
 	assert.Equal(t, estimateSize(value), charged, "a promoted value is charged its stored size")
 
 	planted := map[string]sourceLRUEntry{}
@@ -316,5 +316,5 @@ output: {items: []}
 	values, err = r.resolve("big")
 	require.NoError(t, err)
 	require.NoError(t, r.chargeResolved("big", values))
-	assert.EqualValues(t, 12345, r.memoBudget.bytes, "a hit is charged the size Layer 1 holds, with no walk")
+	assert.EqualValues(t, 12345, r.budget.used, "a hit is charged the size Layer 1 holds, with no walk")
 }

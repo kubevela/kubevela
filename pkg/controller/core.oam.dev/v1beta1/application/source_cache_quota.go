@@ -34,19 +34,26 @@ import (
 // namespace, outside the tenant's own namespace quota, and the tenant chooses both how many
 // identities there are (each distinct URL or ConfigMap name is one) and how large each value is.
 // These bound what one namespace's Applications persist. A value past a limit is
-// not persisted: the render that resolved it still uses it, and the next render fetches it again.
+// not persisted: the render that resolved it still uses it, the in-memory layer holds it for
+// its window if it fits there, and a render after that fetches it again.
 const (
-	// maxPersistedSourceEntryBytes caps one persisted value, as JSON. A quarter of the 1 MiB
-	// Secret limit: configuration-sized values are kilobytes, and a value larger than this (an
-	// http-get body near its 1 MiB response limit, say) is cheaper to fetch again than to keep
-	// in etcd for every namespace that reads one.
-	maxPersistedSourceEntryBytes = 256 << 10
+	// maxPersistedSourceEntryBytes caps one persisted value, as JSON: what one Secret can hold
+	// (the API server refuses a Secret whose data passes 1 MiB), less 64 KiB for the entry's
+	// other keys. It is a per-object limit, not what protects etcd: the per-namespace byte
+	// quota below is. A value up to this 960 KiB is persisted, so it is not fetched again on
+	// every render once the in-memory window has passed (or at all, for a value too large for
+	// the in-memory cache), and use-stale has the stored value to serve while the source is
+	// down. A larger value, including one between 960 KiB and the 1 MiB HTTP response limit, is
+	// not persisted: it is refused here, as a limit, rather than by the API server, as a fault,
+	// and is held in memory only, if it fits there.
+	maxPersistedSourceEntryBytes = 1<<20 - 64<<10
 	// maxPersistedSourceEntriesPerNamespace caps the entries one namespace's Applications have
 	// persisted at once. An Application reads at most 32 bindings, so this is 16 Applications'
 	// worth of distinct identities each, more than a namespace keeps live within the GC window.
 	maxPersistedSourceEntriesPerNamespace = 512
 	// maxPersistedSourceBytesPerNamespace caps the bytes of those entries' values: 32 MiB, so
-	// a namespace cannot fill etcd with the entries its count allows at the per-entry cap.
+	// a namespace cannot fill etcd with the entries its count allows at the per-entry cap
+	// (about 34 entries at the cap fill it).
 	maxPersistedSourceBytesPerNamespace = 32 << 20
 )
 
@@ -235,7 +242,7 @@ func (l *sourceCacheLedger) reserve(namespace, key string, size int64) (commit f
 func (s *configAPISourceCacheStore) checkSourceCacheQuota(ctx context.Context, cacheKey string, size int64) (func(persisted bool), error) {
 	noop := func(bool) {}
 	if size > maxPersistedSourceEntryBytes {
-		return noop, fmt.Errorf("%w: %s: its value is %d bytes, the limit is %d bytes per entry; it is fetched again on the next render",
+		return noop, fmt.Errorf("%w: %s: its value is %d bytes, the limit is %d bytes per entry; it is not persisted, and is held in memory only",
 			errSourceCacheQuota, cacheKey, size, maxPersistedSourceEntryBytes)
 	}
 	if s.client == nil {
@@ -277,7 +284,7 @@ func (s *configAPISourceCacheStore) checkSourceCacheQuota(ctx context.Context, c
 	}
 	q := persistedSourceCacheQuota
 	if count+1 > q.Entries || total+size > q.Bytes {
-		return noop, fmt.Errorf("%w: %s: namespace %q already has %d entries holding %d bytes in the source cache, and this value is %d bytes; the limit is %d entries and %d bytes per namespace; it is fetched again on the next render",
+		return noop, fmt.Errorf("%w: %s: namespace %q already has %d entries holding %d bytes in the source cache, and this value is %d bytes; the limit is %d entries and %d bytes per namespace; it is not persisted, and is held in memory only",
 			errSourceCacheQuota, cacheKey, ns, count, total, size, q.Entries, q.Bytes)
 	}
 	return ledger.reserve(ns, cacheKey, size), nil

@@ -16,7 +16,10 @@ limitations under the License.
 
 package sources
 
-import "fmt"
+import (
+	"fmt"
+	"sync"
+)
 
 // resolvedBytesBudget bounds the source values one render holds in its memo
 // (sourceResolver.resolved), by estimateSize, the estimate the shared cache budgets with.
@@ -36,10 +39,63 @@ import "fmt"
 // lower it; set only at startup.
 var resolvedBytesBudget = DefaultSourceCacheMaxBytes
 
-// resolvedBudget is what a render's memo has been charged so far.
+// resolvedBudget records which bindings a render's memo has been charged for.
 type resolvedBudget struct {
-	bytes   int64
 	charged map[string]bool
+}
+
+// renderBudget is what one render has charged against resolvedBytesBudget: the values its memo
+// holds, the values prefetch keeps until it hands them over, and the reservations of responses
+// read but not yet decoded (see fetchReservation). The render's resolver and its prefetch
+// sub-resolvers share it, so it is locked.
+type renderBudget struct {
+	mu   sync.Mutex
+	used int64
+}
+
+// budgetUsedHook is called with what a render has charged each time the charge grows; nil
+// outside tests.
+var budgetUsedHook func(used int64)
+
+// settle replaces reserved bytes with size bytes, if what the render then holds fits the
+// budget. reserved is given back either way. size 0 only gives back.
+func (b *renderBudget) settle(reserved, size int64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.used -= reserved
+	if b.used+size > resolvedBytesBudget {
+		return false
+	}
+	b.used += size
+	if size > reserved && budgetUsedHook != nil {
+		budgetUsedHook(b.used)
+	}
+	return true
+}
+
+// release gives back n bytes.
+func (b *renderBudget) release(n int64) {
+	if n == 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.used -= n
+}
+
+// held is what the render has charged.
+func (b *renderBudget) held() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.used
+}
+
+// charges is the render's budget account, made on first use.
+func (r *sourceResolver) charges() *renderBudget {
+	if r.budget == nil {
+		r.budget = &renderBudget{}
+	}
+	return r.budget
 }
 
 // chargeResolved counts a binding's resolved value against the render's budget, once per
@@ -51,16 +107,22 @@ func (r *sourceResolver) chargeResolved(name string, values map[string]interface
 		return nil
 	}
 	delete(r.resolved, name)
-	err := fmt.Errorf("source %q: its value (about %d bytes) would bring the resolved source values this render holds to about %d bytes, over the limit of %d bytes; read fewer or smaller sources",
-		name, size, r.memoBudget.bytes+size, resolvedBytesBudget)
-	_, err = r.fail(name, r.sourceTypes[name], "", err, "")
+	_, err := r.fail(name, r.sourceTypes[name], "", r.overBudget(name, fmt.Sprintf("its value (about %d bytes)", size), size), "")
 	return err
+}
+
+// overBudget is the error for a binding whose charge of size bytes, described by what, does not
+// fit what is left of the render's budget.
+func (r *sourceResolver) overBudget(name, what string, size int64) error {
+	return fmt.Errorf("source %q: %s would bring the resolved source values this render holds to about %d bytes, over the limit of %d bytes; read fewer or smaller sources",
+		name, what, r.charges().held()+size, resolvedBytesBudget)
 }
 
 // admitResolved charges a binding's value to the render's budget if it fits, or was charged
 // already, with no other effect. It returns the value's estimated size. knownSize, when
 // positive, is that estimate as the cache computed it when it stored the value; the value is
-// walked only without one.
+// walked only without one. What the binding reserved while its responses were read is settled
+// into the charge: given back, and the value's own size charged in its place.
 func (r *sourceResolver) admitResolved(name string, values map[string]interface{}, knownSize int64) (int64, bool) {
 	b := &r.memoBudget
 	if b.charged[name] {
@@ -70,15 +132,22 @@ func (r *sourceResolver) admitResolved(name string, values map[string]interface{
 	if size <= 0 {
 		size = estimateSize(values)
 	}
-	if b.bytes+size > resolvedBytesBudget {
+	reserved := r.reservedFor[name]
+	delete(r.reservedFor, name)
+	if !r.charges().settle(reserved, size) {
 		return size, false
 	}
+	r.markCharged(name)
+	return size, true
+}
+
+// markCharged records that a binding's value is in the render's budget.
+func (r *sourceResolver) markCharged(name string) {
+	b := &r.memoBudget
 	if b.charged == nil {
 		b.charged = map[string]bool{}
 	}
 	b.charged[name] = true
-	b.bytes += size
-	return size, true
 }
 
 // noteResolvedSize records the size the cache reported with a binding's value; 0 records nothing.
