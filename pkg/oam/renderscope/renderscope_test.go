@@ -1,0 +1,236 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package renderscope
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/oam-dev/kubevela/pkg/legacy"
+)
+
+var (
+	configMap = schema.GroupKind{Kind: "ConfigMap"}
+	secret    = schema.GroupKind{Kind: "Secret"}
+	cert      = schema.GroupKind{Group: "cert-manager.io", Kind: "Certificate"}
+	role      = schema.GroupKind{Group: "rbac.authorization.k8s.io", Kind: "Role"}
+)
+
+func TestTierOf(t *testing.T) {
+	require.Equal(t, TierPlatform, TierOf("vela-system"))
+	require.Equal(t, TierTenant, TierOf("team-a"))
+	require.Equal(t, TierTenant, TierOf(""))
+}
+
+func TestScopeInContext(t *testing.T) {
+	_, ok := From(context.Background())
+	require.False(t, ok)
+	ctx := WithAppNamespace(context.Background(), "team-a")
+	ctx = WithDefinition(ctx, DefinitionRef{Kind: "ComponentDefinition", Name: "web", Namespace: "vela-system"})
+	s, ok := From(ctx)
+	require.True(t, ok)
+	require.Equal(t, Scope{AppNamespace: "team-a", Definition: DefinitionRef{Kind: "ComponentDefinition", Name: "web", Namespace: "vela-system"}, Tier: TierPlatform}, s)
+	s, _ = From(WithDefinition(ctx, DefinitionRef{Kind: "TraitDefinition", Name: "t", Namespace: "team-a"}))
+	require.Equal(t, TierTenant, s.Tier)
+	require.Equal(t, "team-a", s.AppNamespace)
+}
+
+func TestProvenanceStampAndFailClosed(t *testing.T) {
+	obj := &unstructured.Unstructured{}
+	p, ok := FromObject(obj)
+	require.False(t, ok, "no stamp")
+	require.Equal(t, TierTenant, p.Tier)
+	require.True(t, p.Tenant())
+
+	// A template that writes the annotation itself is overwritten by Stamp.
+	obj.SetAnnotations(map[string]string{AnnotationProvenance: `{"tier":"platform"}`, "keep": "me"})
+	Stamp(obj, Provenance{Definition: DefinitionRef{Kind: "ComponentDefinition", Name: "web", Namespace: "team-a"}, Tier: TierTenant,
+		Origin: Origin{Kind: "ConfigMap", Namespace: "team-a"}})
+	p, ok = FromObject(obj)
+	require.True(t, ok)
+	require.Equal(t, TierTenant, p.Tier)
+	require.Equal(t, "team-a", p.Origin.Namespace)
+
+	obj.SetAnnotations(map[string]string{AnnotationProvenance: `not json`})
+	p, ok = FromObject(obj)
+	require.False(t, ok)
+	require.True(t, p.Tenant())
+	obj.SetAnnotations(map[string]string{AnnotationProvenance: `{"tier":"root"}`})
+	_, ok = FromObject(obj)
+	require.False(t, ok, "an unknown tier does not parse")
+
+	Stamp(obj, Provenance{Definition: DefinitionRef{Name: "web", Namespace: "vela-system"}, Tier: TierPlatform})
+	p, _ = FromObject(obj)
+	require.False(t, p.Tenant())
+	AddPatcher(obj, Patcher{DefinitionRef: DefinitionRef{Kind: "TraitDefinition", Name: "t", Namespace: "team-a"}, Tier: TierTenant})
+	p, _ = FromObject(obj)
+	require.True(t, p.Tenant(), "one tenant patcher makes the object tenant")
+	require.Len(t, p.PatchedBy, 1)
+
+	Strip(obj)
+	require.Empty(t, obj.GetAnnotations())
+}
+
+func TestParseGroupKinds(t *testing.T) {
+	got, err := ParseGroupKinds(" ConfigMap.v1, Certificate.v1.cert-manager.io,Secret.v1.core ")
+	require.NoError(t, err)
+	require.Equal(t, map[schema.GroupKind]struct{}{
+		{Kind: "configmap"}: {}, {Group: "cert-manager.io", Kind: "certificate"}: {}, {Kind: "secret"}: {},
+	}, got)
+	for _, bad := range []string{"ConfigMap", "ConfigMap.1", "ConfigMap.v1.a/b", ".v1", "Kind:x.v1", "Deployment.v1."} {
+		_, err := ParseGroupKinds(bad)
+		require.Error(t, err, bad)
+	}
+}
+
+func nsWith(name string, ann map[string]string) *corev1.Namespace {
+	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: ann}}
+}
+
+func grantsFor(objs ...client.Object) *Grants {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+	return NewGrants(func() client.Reader { return cli }, time.Minute)
+}
+
+func TestGrants(t *testing.T) {
+	ctx := context.Background()
+	g := grantsFor(
+		nsWith("plain", nil),
+		nsWith("open", map[string]string{AnnotationReadableFrom: "*", AnnotationWritableFrom: "*"}),
+		nsWith("reads", map[string]string{AnnotationReadableFrom: "team-b, team-a", AnnotationReadableExcept: "Certificate.v1.cert-manager.io"}),
+		nsWith("writes", map[string]string{AnnotationWritableFrom: "team-a", AnnotationWritableExcept: "Deployment.v1.apps"}),
+		nsWith("broken", map[string]string{AnnotationReadableFrom: "*", AnnotationReadableExcept: "Deployment"}),
+		// a consumer annotating its own namespace opens it to others, not
+		// others to it
+		nsWith("team-a", map[string]string{AnnotationReadableFrom: "*"}),
+	)
+	require.NoError(t, g.Allowed(ctx, Read, "team-a", "team-a", secret), "own namespace, even Secrets")
+	require.Error(t, g.Allowed(ctx, Read, "team-a", "plain", configMap), "no annotation, no access")
+	require.Error(t, g.Allowed(ctx, Read, "team-a", "missing", configMap), "no namespace, no access")
+	require.NoError(t, g.Allowed(ctx, Read, "team-a", "open", configMap))
+	require.NoError(t, g.Allowed(ctx, Read, "team-a", "reads", configMap))
+	require.Error(t, g.Allowed(ctx, Read, "team-c", "reads", configMap), "not listed")
+	require.Error(t, g.Allowed(ctx, Read, "team-a", "reads", cert), "excepted")
+	require.Error(t, g.Allowed(ctx, Write, "team-a", "reads", configMap), "a read grant does not allow writes")
+	require.NoError(t, g.Allowed(ctx, Write, "team-a", "writes", configMap))
+	require.Error(t, g.Allowed(ctx, Read, "team-a", "writes", configMap), "a write grant does not allow reads")
+	require.Error(t, g.Allowed(ctx, Write, "team-a", "writes", schema.GroupKind{Group: "apps", Kind: "Deployment"}), "excepted in any version")
+	require.Error(t, g.Allowed(ctx, Read, "team-a", "open", secret), "Secrets are never readable across namespaces")
+	for _, gk := range []schema.GroupKind{role, {Group: "rbac.authorization.k8s.io", Kind: "RoleBinding"}, {Kind: "ServiceAccount"},
+		{Group: "networking.k8s.io", Kind: "NetworkPolicy"}, {Kind: "ResourceQuota"}, {Kind: "LimitRange"}, secret} {
+		require.Error(t, g.Allowed(ctx, Write, "team-a", "open", gk), "built-in write exclusion %v", gk)
+	}
+	require.Error(t, g.Allowed(ctx, Read, "team-a", "broken", configMap), "an unreadable except list grants nothing")
+	require.Error(t, g.Allowed(ctx, Read, "team-b", "plain", configMap))
+}
+
+func TestGrantsAreCachedForTTL(t *testing.T) {
+	ctx := context.Background()
+	ns := nsWith("target", nil)
+	g := grantsFor(ns)
+	clock := time.Unix(0, 0)
+	g.now = func() time.Time { return clock }
+	require.Error(t, g.Allowed(ctx, Read, "team-a", "target", configMap))
+	cli := g.Reader().(client.Client)
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(ns), ns))
+	ns.Annotations = map[string]string{AnnotationReadableFrom: "team-a"}
+	require.NoError(t, cli.Update(ctx, ns))
+	require.Error(t, g.Allowed(ctx, Read, "team-a", "target", configMap), "still cached")
+	clock = clock.Add(2 * time.Minute)
+	require.NoError(t, g.Allowed(ctx, Read, "team-a", "target", configMap), "expired")
+}
+
+func withGrants(t *testing.T, objs ...client.Object) {
+	prev := DefaultGrants
+	DefaultGrants = grantsFor(objs...)
+	t.Cleanup(func() { DefaultGrants = prev })
+}
+
+func withMode(t *testing.T, m *legacy.Mode, v legacy.Mode) {
+	prev := *m
+	*m = v
+	t.Cleanup(func() { *m = prev })
+}
+
+func TestCheckRead(t *testing.T) {
+	withGrants(t, nsWith("shared", map[string]string{AnnotationReadableFrom: "team-a"}), nsWith("vela-system", nil))
+	tenant := WithDefinition(WithAppNamespace(context.Background(), "team-a"), DefinitionRef{Kind: "SourceDefinition", Name: "s", Namespace: "team-a"})
+	platform := WithDefinition(WithAppNamespace(context.Background(), "team-a"), DefinitionRef{Kind: "SourceDefinition", Name: "s", Namespace: "vela-system"})
+	get := func(ns string, gk schema.GroupKind) Target {
+		return Target{Namespace: ns, Name: "x", GroupKind: gk, Namespaced: true}
+	}
+	for name, ctx := range map[string]context.Context{"tenant": tenant, "platform": platform} {
+		require.NoError(t, CheckRead(ctx, get("team-a", configMap)), name)
+		require.NoError(t, CheckRead(ctx, get("team-a", secret)), name)
+		require.NoError(t, CheckRead(ctx, Target{Namespace: "team-a", GroupKind: configMap, Namespaced: true, List: true}), name)
+		require.NoError(t, CheckRead(ctx, get("shared", configMap)), name)
+		err := CheckRead(ctx, get("vela-system", secret))
+		require.ErrorContains(t, err, "never granted", name)
+		require.ErrorContains(t, CheckRead(ctx, get("vela-system", configMap)), "definition.oam.dev/readable-from", name)
+		require.ErrorContains(t, CheckRead(ctx, Target{GroupKind: configMap, Namespaced: true, List: true}), "every namespace", name)
+		require.ErrorContains(t, CheckRead(ctx, Target{Name: "n", GroupKind: schema.GroupKind{Kind: "Namespace"}}), "cluster-scoped", name)
+		require.ErrorContains(t, CheckRead(ctx, Target{Cluster: "edge", Namespace: "team-a", Name: "x", GroupKind: configMap, Namespaced: true}), "hub cluster", name)
+		require.ErrorContains(t, CheckRead(ctx, get("", configMap)), "name the namespace", name)
+	}
+	require.ErrorContains(t, CheckRead(context.Background(), get("team-a", configMap)), "no Application namespace", "unscoped")
+
+	t.Run("legacy", func(t *testing.T) {
+		require.ErrorContains(t, CheckRead(tenant, get("vela-system", secret)), "--legacy-cross-namespace-reads=audit or on")
+		withMode(t, &LegacyCrossNamespaceReads, legacy.Audit)
+		require.NoError(t, CheckRead(tenant, get("vela-system", secret)))
+		require.ErrorContains(t, CheckWrite(tenant, get("vela-system", configMap)), "--legacy-cross-namespace-writes", "flags are separate")
+	})
+}
+
+func TestCheckWrite(t *testing.T) {
+	withGrants(t, nsWith("shared", map[string]string{AnnotationWritableFrom: "*"}), nsWith("vela-system", nil))
+	tenant := WithDefinition(WithAppNamespace(context.Background(), "team-a"), DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "team-a"})
+	platform := WithDefinition(WithAppNamespace(context.Background(), "team-a"), DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "vela-system"})
+	put := func(ns string, gk schema.GroupKind) Target {
+		return Target{Namespace: ns, Name: "x", GroupKind: gk, Namespaced: true}
+	}
+	require.NoError(t, CheckWrite(platform, put("vela-system", schema.GroupKind{Kind: "ResourceQuota"})), "platform tier is not confined here")
+	require.NoError(t, CheckWrite(platform, Target{Cluster: "edge", Name: "x", GroupKind: role}))
+	require.NoError(t, CheckWrite(tenant, put("team-a", role)), "own namespace")
+	require.NoError(t, CheckWrite(tenant, put("shared", configMap)))
+	require.ErrorContains(t, CheckWrite(tenant, put("shared", role)), "never granted")
+	require.ErrorContains(t, CheckWrite(tenant, put("vela-system", schema.GroupKind{Kind: "ResourceQuota"})), "never granted")
+	require.ErrorContains(t, CheckWrite(tenant, put("vela-system", configMap)), "writable-from")
+	require.ErrorContains(t, CheckWrite(tenant, Target{Name: "x", GroupKind: schema.GroupKind{Group: "rbac.authorization.k8s.io", Kind: "ClusterRoleBinding"}}), "cluster-scoped")
+	require.ErrorContains(t, CheckWrite(tenant, Target{Cluster: "edge", Namespace: "team-a", Name: "x", GroupKind: configMap, Namespaced: true}), "hub cluster")
+	require.Error(t, CheckWrite(WithAppNamespace(context.Background(), "team-a"), put("vela-system", configMap)), "no definition recorded is tenant")
+
+	p := Provenance{Definition: DefinitionRef{Kind: "ComponentDefinition", Name: "c", Namespace: "team-a"}, Tier: TierTenant}
+	require.Error(t, CheckWriteFor(context.Background(), "team-a", p, put("vela-system", configMap)))
+	require.NoError(t, CheckWriteFor(context.Background(), "team-a", p, put("team-a", configMap)))
+	require.NoError(t, CheckWriteFor(context.Background(), "team-a", Provenance{Tier: TierPlatform}, put("vela-system", configMap)))
+
+	withMode(t, &LegacyCrossNamespaceWrites, legacy.On)
+	require.NoError(t, CheckWrite(tenant, put("vela-system", configMap)))
+}

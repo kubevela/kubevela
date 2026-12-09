@@ -1,0 +1,162 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package renderscope
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/kubevela/pkg/multicluster"
+	"github.com/kubevela/pkg/util/singleton"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/oam-dev/kubevela/pkg/legacy"
+)
+
+// The --legacy-* flags that keep the behaviour before confinement.
+const (
+	// FlagCrossNamespaceReads keeps template and workflow-step reads in any
+	// namespace, without grants.
+	FlagCrossNamespaceReads = "cross-namespace-reads"
+	// FlagCrossNamespaceWrites keeps tenant-tier definitions' writes to any
+	// namespace, to cluster-scoped kinds and to other clusters.
+	FlagCrossNamespaceWrites = "cross-namespace-writes"
+)
+
+var (
+	// LegacyCrossNamespaceReads is --legacy-cross-namespace-reads.
+	LegacyCrossNamespaceReads = legacy.Off
+	// LegacyCrossNamespaceWrites is --legacy-cross-namespace-writes.
+	LegacyCrossNamespaceWrites = legacy.Off
+
+	// DefaultGrants reads grants with the client the CUE providers use.
+	DefaultGrants = NewGrants(func() client.Reader { return singleton.KubeClient.Get() }, 10*time.Second)
+)
+
+// Target is an object a definition asks to read or write.
+type Target struct {
+	// Cluster is the cluster named by the call; empty or "local" is the hub.
+	Cluster string
+	// Namespace is the object's namespace, or for a list the namespace listed
+	// (empty lists every namespace).
+	Namespace string
+	// Name is the object's name, for messages.
+	Name string
+	// GroupKind is the object's type.
+	GroupKind schema.GroupKind
+	// Namespaced is whether the type is namespaced.
+	Namespaced bool
+	// List is true for a list rather than a get.
+	List bool
+}
+
+func (t Target) describe() string {
+	what := describeGK(t.GroupKind)
+	switch {
+	case t.List && t.Namespace == "":
+		what = "list " + what + " in every namespace"
+	case t.List:
+		what = "list " + what + " in namespace " + t.Namespace
+	case !t.Namespaced:
+		what += " " + t.Name
+	default:
+		what += " " + t.Namespace + "/" + t.Name
+	}
+	if !multicluster.IsLocal(t.Cluster) {
+		what += " on cluster " + t.Cluster
+	}
+	return what
+}
+
+// CheckRead decides a read by any definition, platform or tenant: it must be
+// on the hub cluster, of a namespaced type, in the hub Application's
+// namespace or a namespace whose read grant lists it. A read with no scope
+// recorded is refused. --legacy-cross-namespace-reads can keep the old
+// behaviour.
+func CheckRead(ctx context.Context, t Target) error {
+	return check(ctx, DefaultGrants, Read, t, LegacyCrossNamespaceReads, FlagCrossNamespaceReads)
+}
+
+// CheckWrite decides a write by the definition in ctx. Platform-tier
+// definitions are not confined here. A tenant-tier write must be on the hub
+// cluster, of a namespaced type, in the hub Application's namespace or a
+// namespace whose write grant lists it. A write with no scope recorded is
+// treated as tenant tier. --legacy-cross-namespace-writes can keep the old
+// behaviour.
+func CheckWrite(ctx context.Context, t Target) error {
+	if s, ok := From(ctx); ok && s.Tier == TierPlatform {
+		return nil
+	}
+	return check(ctx, DefaultGrants, Write, t, LegacyCrossNamespaceWrites, FlagCrossNamespaceWrites)
+}
+
+// CheckWriteFor decides a write of an object rendered by a definition of
+// provenance p for the Application in appNamespace, the way CheckWrite does.
+func CheckWriteFor(ctx context.Context, appNamespace string, p Provenance, t Target) error {
+	if !p.Tenant() {
+		return nil
+	}
+	ctx = With(ctx, Scope{AppNamespace: appNamespace, Definition: p.Definition, Tier: TierTenant})
+	return check(ctx, DefaultGrants, Write, t, LegacyCrossNamespaceWrites, FlagCrossNamespaceWrites)
+}
+
+func check(ctx context.Context, g *Grants, access Access, t Target, mode legacy.Mode, flag string) error {
+	reason := refusal(ctx, g, access, t)
+	if reason == "" {
+		return nil
+	}
+	return mode.Check(ctx, nil, nil, flag, reason)
+}
+
+// refusal is why the access is refused, or empty when it is allowed.
+func refusal(ctx context.Context, g *Grants, access Access, t Target) string {
+	s, ok := From(ctx)
+	who := "a definition"
+	if s.Definition.Name != "" {
+		kind := s.Definition.Kind
+		if kind == "" {
+			kind = "definition"
+		}
+		who = fmt.Sprintf("%s %s", kind, s.Definition.Name)
+		if s.Definition.Namespace != "" {
+			who += " (namespace " + s.Definition.Namespace + ")"
+		}
+	}
+	verb := string(access)
+	switch {
+	case !ok || s.AppNamespace == "":
+		return fmt.Sprintf("%s may not %s %s: the render records no Application namespace", who, verb, t.describe())
+	case !multicluster.IsLocal(t.Cluster):
+		return fmt.Sprintf("%s may not %s %s: definitions reach the hub cluster only", who, verb, t.describe())
+	case !t.Namespaced:
+		return fmt.Sprintf("%s may not %s %s: cluster-scoped objects are outside every namespace", who, verb, t.describe())
+	case t.Namespace == "":
+		return fmt.Sprintf("%s may not %s %s: name the namespace", who, verb, t.describe())
+	case t.Namespace == s.AppNamespace:
+		return ""
+	case excludedBuiltin(access, t.GroupKind):
+		return fmt.Sprintf("%s for an Application in %s may not %s %s: %s is never granted across namespaces", who, s.AppNamespace, verb, t.describe(),
+			describeGK(t.GroupKind))
+	}
+	if err := g.Allowed(ctx, access, s.AppNamespace, t.Namespace, t.GroupKind); err != nil {
+		return fmt.Sprintf("%s for an Application in %s may not %s %s: %v; %s", who, s.AppNamespace, verb, t.describe(), err,
+			grantHint(access, s.AppNamespace, t.Namespace))
+	}
+	return ""
+}
