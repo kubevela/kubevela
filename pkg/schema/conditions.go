@@ -277,9 +277,9 @@ func (w *walker) childDiscriminators(fields []*Field, path cue.Path, prefix stri
 // combination of them when there are several. A field every outcome produces
 // is left as it is, or added without a condition when only the `if` bodies
 // declare it; one only some produce gets a condition on each discriminator it
-// depends on. A field whose shape or choices differ by outcome is split into
-// one field per shape and set of choices. Finite fields that only appear in
-// some outcomes are returned as further discriminators, carrying the
+// depends on. A field whose shape, choices, requiredness or constraints differ
+// by outcome is split into one field for each. Finite fields that only appear
+// in some outcomes are returned as further discriminators, carrying the
 // conditions that bring them.
 func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, refs []string, depth int) ([]*Field, []*discriminator, bool) {
 	outcomes := [][]outcome{nil}
@@ -328,7 +328,7 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 				prev = name
 				continue
 			}
-			key := name + "|" + shapeOf(it.Value())
+			key := name + "|" + shapeOf(it.Value()) + w.scalarKey(sub, sel, it.Value(), path, refs, depth)
 			vr, ok := variants[key]
 			if !ok {
 				vr = &variant{name: name, shape: key, sel: sel, value: it.Value(), prev: prev, sub: sub}
@@ -568,6 +568,37 @@ func jsonKey(v any) string {
 	return string(b)
 }
 
+// scalarKey keys a scalar field of one outcome by what its form shows: whether
+// it is required, its default, choices, constraints, help and hints. It is
+// empty for any other field. parent is the outcome's struct, whose active `if`
+// body gives the field's help and hints.
+func (w *walker) scalarKey(parent cue.Value, sel cue.Selector, v cue.Value, path cue.Path, refs []string, depth int) string {
+	if k, _ := effectiveKind(v); k&(cue.StructKind|cue.ListKind) != 0 {
+		return ""
+	}
+	f := w.field(labelName(sel), v, appendPath(path, sel), refs, depth+1)
+	w.placeInClause(f, parent)
+	f.Optional = sel.ConstraintType() == cue.OptionalConstraint || f.HasDefault
+	return f.scalarKey()
+}
+
+// scalarKey is the key walker.scalarKey gives the value a scalar field was
+// read from.
+func (f *Field) scalarKey() string {
+	switch f.Kind {
+	case KindObject, KindMap, KindArray, KindOneOf:
+		return ""
+	default:
+		// Scalars, keyed below.
+	}
+	return "|" + jsonKey([]any{
+		f.Optional, f.Nullable, f.HasDefault, f.Default, f.Enum,
+		f.Min, f.Max, f.ExclusiveMin, f.ExclusiveMax, f.MinLength, f.MaxLength, f.MultipleOf,
+		f.Patterns, f.NotPatterns, f.NotEqual,
+		f.Description, f.Immutable, f.UI,
+	})
+}
+
 // findField finds the field a variant updates: the one of its name and shape,
 // or, when the name takes only one shape, the one of its name.
 func findField(fields []*Field, name, key string, oneShape bool) *Field {
@@ -579,7 +610,7 @@ func findField(fields []*Field, name, key string, oneShape bool) *Field {
 		}
 		count++
 		byName = f
-		if name+"|"+f.shape()+choiceKey(f.values()) == key {
+		if name+"|"+f.shape()+choiceKey(f.values())+f.scalarKey() == key {
 			return f
 		}
 	}

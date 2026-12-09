@@ -198,13 +198,134 @@ func TestGenerateDifferentChoicesInEachBranch(t *testing.T) {
 	assert.Equal(t, []any{"x", "y"}, prop.OneOf[1].Value.Enum)
 }
 
-func TestGenerateConstraintsOfAnotherBranchDoNotApply(t *testing.T) {
+// fieldsNamed are the UI parameters with the given key, one per field the
+// branches split a name into.
+func fieldsNamed(ps uischema.UISchema, key string) []*uischema.UIParameter {
+	var out []*uischema.UIParameter
+	for _, p := range ps {
+		if p.JSONKey == key {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func TestGenerateTextAndChoicesInDifferentBranches(t *testing.T) {
 	ps := generate(t, `parameter: {
-	kind: "a" | "b"
+	kind: *"c" | "a" | "b"
+	metadata: close({
+		if kind == "a" {c?: string}
+		if kind == "b" {c?: "parallel" | "single"}
+		if kind == "c" {c?: number}
+	})
+}`)
+	got := fieldsNamed(uiParam(t, ps.UI, "metadata").SubParameters, "c")
+	require.Len(t, got, 3)
+	assert.Equal(t, "Input", got[0].UIType)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "../kind", Value: "a"}}, got[0].Conditions)
+	assert.Equal(t, "Select", got[1].UIType)
+	assert.Equal(t, []uischema.Option{{Label: "Parallel", Value: "parallel"}, {Label: "Single", Value: "single"}}, got[1].Validate.Options)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "../kind", Value: "b"}}, got[1].Conditions)
+	assert.Equal(t, "Number", got[2].UIType)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "../kind", Value: "c"}}, got[2].Conditions)
+}
+
+func TestGenerateRequiredInSomeBranchesOnly(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b" | "c"
+	agent?: string
+	if kind == "a" {
+		// +ui:showWhen=agent == null
+		query?: string
+	}
+	if kind == "b" {query: string}
+	if kind == "c" {query: string}
+}`)
+	got := fieldsNamed(ps.UI, "query")
+	require.Len(t, got, 2, "one field per branch's requiredness")
+	assert.False(t, got[0].Validate.Required)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Value: "a"}, {JSONKey: "agent", Value: nil}}, got[0].Conditions,
+		"the optional branch keeps its showWhen")
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Op: "in", Value: []any{"b", "c"}}}, got[1].Conditions)
+	assert.True(t, got[1].Validate.Required)
+
+	require.Len(t, ps.OpenAPI.OneOf, 3, "one schema per value of kind")
+	assert.Empty(t, ps.OpenAPI.OneOf[0].Value.Required)
+	assert.Equal(t, []string{"query"}, ps.OpenAPI.OneOf[1].Value.Required)
+	assert.Equal(t, []string{"query"}, ps.OpenAPI.OneOf[2].Value.Required)
+}
+
+func TestGenerateConstraintsStayWithTheirBranch(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b" | "c"
 	if kind == "a" {name: =~"^a"}
 	if kind == "b" {name: =~"^b"}
+	if kind == "c" {name: =~"^a"}
 }`)
+	got := fieldsNamed(ps.UI, "name")
+	require.Len(t, got, 2)
+	assert.Equal(t, "^a", got[0].Validate.Pattern)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Op: "in", Value: []any{"a", "c"}}}, got[0].Conditions)
+	assert.Equal(t, "^b", got[1].Validate.Pattern)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Value: "b"}}, got[1].Conditions)
+
 	name := ps.OpenAPI.Properties["name"].Value
-	assert.NotEmpty(t, name.Pattern)
-	assert.Empty(t, name.AllOf, "one branch's pattern, not every branch's at once")
+	require.Len(t, name.OneOf, 2, "one schema per branch's pattern, not every pattern at once")
+	assert.Equal(t, "^a", name.OneOf[0].Value.Pattern)
+	assert.Equal(t, "^b", name.OneOf[1].Value.Pattern)
+}
+
+func TestGenerateChoicesKeyedByValueNotText(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b"
+	if kind == "a" {mode?: "x y" | "z"}
+	if kind == "b" {mode?: "x" | "y z"}
+}`)
+	got := fieldsNamed(ps.UI, "mode")
+	require.Len(t, got, 2, "choices that print alike are still different choices")
+	assert.Equal(t, []uischema.Option{{Label: "X y", Value: "x y"}, {Label: "Z", Value: "z"}}, got[0].Validate.Options)
+	assert.Equal(t, []uischema.Option{{Label: "X", Value: "x"}, {Label: "Y z", Value: "y z"}}, got[1].Validate.Options)
+}
+
+func TestGenerateDefaultsStayWithTheirBranch(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b" | "c"
+	if kind == "a" {size: *1 | int}
+	if kind == "b" {size: *2 | int}
+	if kind == "c" {size: *null | int}
+}`)
+	got := fieldsNamed(ps.UI, "size")
+	require.Len(t, got, 3)
+	assert.EqualValues(t, 1, got[0].Validate.DefaultValue)
+	assert.EqualValues(t, 2, got[1].Validate.DefaultValue)
+	assert.Nil(t, got[2].Validate.DefaultValue)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Value: "c"}}, got[2].Conditions)
+}
+
+func TestGenerateHintsStayWithTheirBranch(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b" | "c"
+	if kind == "a" {
+		// +usage=The Alpha host
+		// +ui:label=Alpha Host
+		host?: string
+	}
+	if kind == "b" {
+		// +usage=The Beta host
+		// +ui:label=Beta Host
+		host?: string
+	}
+	if kind == "c" {
+		// +usage=The Alpha host
+		// +ui:label=Alpha Host
+		host?: string
+	}
+}`)
+	got := fieldsNamed(ps.UI, "host")
+	require.Len(t, got, 2, "one field per branch's label and help")
+	assert.Equal(t, "Alpha Host", got[0].Label)
+	assert.Equal(t, "The Alpha host", got[0].Description)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Op: "in", Value: []any{"a", "c"}}}, got[0].Conditions)
+	assert.Equal(t, "Beta Host", got[1].Label)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Value: "b"}}, got[1].Conditions)
 }
