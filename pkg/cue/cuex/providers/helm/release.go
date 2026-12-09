@@ -131,7 +131,7 @@ func (p *Provider) installOrUpgradeLocked(ctx context.Context, ch *chart.Chart, 
 	if options != nil {
 		postRender = options.PostRender
 	}
-	postRenderer := newPostRenderer(ctx, postRender, velaCtx, releaseName, releaseNamespace)
+	postRenderer := withScopeCheck(ctx, newPostRenderer(ctx, postRender, velaCtx, releaseName, releaseNamespace), releaseNamespace)
 
 	// Build labels to embed in the release Secret so KubeVela can track and
 	// delete it via the ResourceTracker when the Application is deleted.
