@@ -22,14 +22,17 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
@@ -37,6 +40,7 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chartutil"
 	registryauth "oras.land/oras-go/v2/registry/remote/auth"
+	"oras.land/oras-go/v2/registry/remote/errcode"
 
 	"github.com/oam-dev/kubevela/pkg/registry/component"
 )
@@ -710,6 +714,99 @@ func TestOCIListAddonKeepsReadFailuresDistinct(t *testing.T) {
 	})
 }
 
+func TestGHCRCatalogUnverifiedRequiresBothScopedDenials(t *testing.T) {
+	const registry = "oci://ghcr.io/example/addons"
+	const portableScope = "repository:example/addons/kubevela-addon-catalog:pull"
+	portableDenial := &errcode.ErrorResponse{
+		Method: http.MethodGet,
+		URL: &url.URL{
+			Scheme:   "https",
+			Host:     "ghcr.io",
+			Path:     "/token",
+			RawQuery: url.Values{"scope": {portableScope}, "service": {"ghcr.io"}}.Encode(),
+		},
+		StatusCode: http.StatusForbidden,
+		Errors:     errcode.Errors{{Code: errcode.ErrorCodeDenied}},
+	}
+
+	for _, tc := range []struct {
+		name        string
+		host        string
+		indexErr    error
+		denyPull    bool
+		credentials bool
+		unverified  bool
+	}{
+		{"both scoped denials", "ghcr.io", portableDenial, false, false, true},
+		{"unrelated portable failure", "ghcr.io", assert.AnError, false, false, false},
+		{"different registry host", "registry.example.invalid", portableDenial, false, false, false},
+		{"denial after finding an existing tag", "ghcr.io", portableDenial, true, false, false},
+		{"denial with configured credentials", "ghcr.io", portableDenial, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubUnreachableTransport(t)
+			portableCatalogTagsFn = func(string, string, string, string, bool) ([]string, error) {
+				if tc.denyPull {
+					return []string{"0.0.1"}, nil
+				}
+				return nil, tc.indexErr
+			}
+			portableCatalogPullFn = func(string, string, string, string, bool) ([]byte, error) {
+				return nil, tc.indexErr
+			}
+			// GHCR is never enumerated, so only another host reaches the catalog
+			// route and the token exchange.
+			tokenRequests := 0
+			useCatalogHTTPClient(t, &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Path {
+				case "/v2/_catalog":
+					return &http.Response{
+						Request:    req,
+						StatusCode: http.StatusUnauthorized,
+						Header: http.Header{"Www-Authenticate": {
+							`Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:user/image:pull"`,
+						}},
+						Body: http.NoBody,
+					}, nil
+				case "/token":
+					tokenRequests++
+					return &http.Response{
+						Request:    req,
+						StatusCode: http.StatusForbidden,
+						Body:       io.NopCloser(strings.NewReader(`{"errors":[{"code":"DENIED"}]}`)),
+					}, nil
+				default:
+					return nil, fmt.Errorf("unexpected registry request %s", req.URL.Path)
+				}
+			})})
+
+			backend := &ociHelmBackend{
+				url:            strings.Replace(registry, "ghcr.io", tc.host, 1),
+				catalogIndexFn: listPortableOCICatalog,
+			}
+			if tc.credentials {
+				backend.username, backend.token = "fixture-user", "redacted"
+			}
+			_, err := ociFacade(backend).ListAddon()
+			require.Error(t, err)
+			if tc.host == "ghcr.io" {
+				assert.Zero(t, tokenRequests, "GHCR's catalog must not be requested")
+			} else {
+				assert.Equal(t, 1, tokenRequests)
+			}
+			assert.NotErrorIs(t, err, ErrOCICatalogAbsent)
+			if tc.unverified {
+				assert.ErrorIs(t, err, ErrGHCRCatalogUnverified)
+				assert.ErrorIs(t, err, tc.indexErr)
+				assert.ErrorContains(t, err, "lists every repository")
+			} else {
+				assert.NotErrorIs(t, err, ErrGHCRCatalogUnverified)
+				assert.ErrorContains(t, err, tc.indexErr.Error())
+			}
+		})
+	}
+}
+
 // TestClassifyCatalogAbsenceProbe pins the gate that authorises overwriting a
 // published catalog. Only a registry stating that the repository does not exist
 // may pass; every other answer is a refusal, because a wrong "absent" silently
@@ -741,6 +838,15 @@ func TestClassifyCatalogAbsenceProbe(t *testing.T) {
 	t.Run("an auth failure is refused", func(t *testing.T) {
 		err := classifyCatalogAbsenceProbe(repo, nil,
 			errors.New(`unexpected status code 401: unauthorized: authentication required`))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "cannot confirm whether")
+	})
+
+	t.Run("a GHCR token denial is never an absence", func(t *testing.T) {
+		// GHCR answers a missing and a private package identically, so a push
+		// must not read the denial as "no catalog yet".
+		err := classifyCatalogAbsenceProbe("ghcr.io/example/addons/kubevela-addon-catalog", nil,
+			errors.New(`GET "https://ghcr.io/token?scope=repository%3Aexample%2Faddons%2Fkubevela-addon-catalog%3Apull&service=ghcr.io": response status code 403: denied`))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "cannot confirm whether")
 	})
@@ -910,9 +1016,11 @@ func TestClassifyCatalogListStatus(t *testing.T) {
 	assert.True(t, errors.Is(dockerHub, ErrOCICatalogAbsent), "Docker Hub's 401 should read as an absent catalog")
 	assert.Contains(t, dockerHub.Error(), "does not grant catalog listing")
 
-	other := classifyCatalogListStatus("ghcr.io", http.StatusUnauthorized, "401 Unauthorized")
-	require.Error(t, other)
-	assert.False(t, errors.Is(other, ErrOCICatalogAbsent), "a non-Docker-Hub 401 must stay a hard failure")
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		other := classifyCatalogListStatus("registry.example.com", status, "refused")
+		require.Error(t, other)
+		assert.False(t, errors.Is(other, ErrOCICatalogAbsent), "a %d from a registry other than Docker Hub must stay a hard failure", status)
+	}
 
 	server := classifyCatalogListStatus("registry-1.docker.io", http.StatusInternalServerError, "500 Internal Server Error")
 	require.Error(t, server)
@@ -957,4 +1065,97 @@ func TestOCIPullNormalizesBuildMetadataTag(t *testing.T) {
 	}
 	assert.Contains(t, strings.Join(requested, " "), "1.0.0_build.5",
 		"the published tag spelling must be what is requested")
+}
+
+// TestGHCRCatalogIsNotEnumerated covers a GHCR registry that has never had a
+// catalog pushed. GHCR's /v2/_catalog lists every repository on ghcr.io and
+// never ends, so it is not requested at all and reads as "unsupported". With
+// credentials the portable catalog answers NAME_UNKNOWN for a missing package,
+// which then makes the whole catalog absent.
+func TestGHCRCatalogIsNotEnumerated(t *testing.T) {
+	useCatalogHTTPClient(t, &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		t.Errorf("unexpected request to %s", req.URL)
+		return nil, errors.New("no request expected")
+	})})
+
+	for _, registry := range []string{"oci://ghcr.io/example/addons", "oci://GHCR.IO:443/example/addons"} {
+		_, err := listOCIRepositories(context.Background(), registry, "fixture-user", "redacted")
+		assert.ErrorIs(t, err, ErrOCICatalogAbsent)
+	}
+
+	missing := fmt.Errorf("get tags: %w", ErrOCICatalogAbsent)
+	for _, withCredentials := range []bool{true, false} {
+		t.Run(fmt.Sprintf("portable catalog absent, credentials=%v", withCredentials), func(t *testing.T) {
+			backend := &ociHelmBackend{
+				url:            "oci://ghcr.io/example/addons",
+				catalogIndexFn: func(context.Context, string, string, string) ([]*UIData, error) { return nil, missing },
+			}
+			if withCredentials {
+				backend.username, backend.token = "fixture-user", "redacted"
+			}
+			_, err := ociFacade(backend).ListAddon()
+			assert.ErrorIs(t, err, ErrOCICatalogAbsent)
+			assert.NotErrorIs(t, err, ErrGHCRCatalogUnverified)
+		})
+	}
+}
+
+// TestOCICatalogRequestTimesOut pins that a registry which accepts the
+// connection and never answers fails the catalog probe instead of hanging it.
+func TestOCICatalogRequestTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+
+	original := ociCatalogRequestTimeout
+	t.Cleanup(func() { ociCatalogRequestTimeout = original })
+	ociCatalogRequestTimeout = 50 * time.Millisecond
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := listOCIRepositoriesWithPlainHTTP(context.Background(), "oci://"+strings.TrimPrefix(server.URL, "http://")+"/addons", "", "")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		require.Error(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("catalog request did not time out")
+	}
+}
+
+// TestClassifyCatalogAuthFailureKeepsTimeouts pins that a request which timed
+// out is never read as "no catalog", even on Docker Hub where every other
+// failed token exchange is.
+func TestClassifyCatalogAuthFailureKeepsTimeouts(t *testing.T) {
+	timeout := &url.Error{Op: "Get", URL: "https://auth.docker.io/token", Err: context.DeadlineExceeded}
+	for _, host := range []string{"registry-1.docker.io", "registry.example.com"} {
+		err := classifyCatalogAuthFailure(host, timeout)
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, ErrOCICatalogAbsent, "a timeout on %s must stay a read error", host)
+	}
+	// Any other refusal on Docker Hub is still read as unsupported.
+	assert.ErrorIs(t, classifyCatalogAuthFailure("registry-1.docker.io", errors.New("400 Bad Request")), ErrOCICatalogAbsent)
+}
+
+// TestIsGHCRTokenDenialAcceptsHostWithPort pins that the denial matcher and
+// component.IsGHCRHost agree on what counts as the GHCR host.
+func TestIsGHCRTokenDenialAcceptsHostWithPort(t *testing.T) {
+	const scope = "repository:example/addons/kubevela-addon-catalog:pull"
+	denial := &errcode.ErrorResponse{
+		Method: http.MethodGet,
+		URL: &url.URL{
+			Scheme:   "https",
+			Host:     "ghcr.io",
+			Path:     "/token",
+			RawQuery: url.Values{"scope": {scope}}.Encode(),
+		},
+		StatusCode: http.StatusForbidden,
+		Errors:     errcode.Errors{{Code: errcode.ErrorCodeDenied}},
+	}
+	for _, host := range []string{"ghcr.io", "ghcr.io:443", "GHCR.IO"} {
+		assert.True(t, isGHCRTokenDenial(host, scope, denial), "%q should match", host)
+	}
+	assert.False(t, isGHCRTokenDenial("ghcr.io.evil.com", scope, denial))
 }
