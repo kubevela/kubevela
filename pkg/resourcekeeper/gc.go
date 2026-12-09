@@ -126,7 +126,9 @@ func (h *resourceKeeper) garbageCollect(ctx context.Context, cfg *gcConfig) (fin
 		resourceKeeper: h,
 		cfg:            cfg,
 	}
-	gc.Init()
+	if err = gc.Init(); err != nil {
+		return false, waiting, err
+	}
 	// Mark Stage
 	if !cfg.disableMark {
 		if err = gc.Mark(ctx); err != nil {
@@ -211,12 +213,24 @@ func (h *gcHandler) regularizeResourceTracker(rts ...*v1beta1.ResourceTracker) {
 	}
 }
 
-func (h *gcHandler) Init() {
+// Init registers what the trackers record. It fails, before anything is collected, on a tracker
+// whose compressed records could not be decoded: it reads as one that records nothing, so taken as
+// the current tracker every resource only older trackers recorded would be deleted, and taken as
+// an older one its finalizer would be removed without recycling what it records.
+func (h *gcHandler) Init() error {
 	cb := h.monitor("init")
 	defer cb()
+	for _, rt := range append([]*v1beta1.ResourceTracker{h._currentRT, h._rootRT, h._crRT}, h._historyRTs...) {
+		if rt != nil {
+			if err := resourcetracker.CheckDecoded(rt); err != nil {
+				return err
+			}
+		}
+	}
 	rts := append(h._historyRTs, h._currentRT, h._rootRT) // nolint
 	h.regularizeResourceTracker(rts...)
 	h.cache.registerResourceTrackers(rts...)
+	return nil
 }
 
 func (h *gcHandler) scan(ctx context.Context) (inactiveRTs []*v1beta1.ResourceTracker) {
@@ -265,10 +279,10 @@ func (h *gcHandler) Mark(ctx context.Context) error {
 				if !kerrors.IsNotFound(err) {
 					return err
 				}
-			} else if err := _rt.Spec.DecodeError(); err != nil {
+			} else if err := resourcetracker.CheckDecoded(_rt); err != nil {
 				// Read as is, it would look like a tracker that manages nothing, and its finalizer
 				// would be removed without recycling what it manages.
-				return errors.WithMessagef(err, "resourcetracker %s", _rt.Name)
+				return err
 			} else {
 				_rt.DeepCopyInto(rt)
 			}
@@ -288,8 +302,15 @@ func (h *gcHandler) checkAndRemoveResourceTrackerFinalizer(ctx context.Context, 
 			return false, entry.mr, nil
 		}
 	}
+	// Put back when the removal is not written, so the tracker in memory still holds its
+	// finalizer as the stored one does.
+	finalizers := append([]string(nil), rt.GetFinalizers()...)
 	meta.RemoveFinalizer(rt, resourcetracker.Finalizer)
-	return true, v1beta1.ManagedResource{}, h.Client.Update(ctx, rt)
+	if err := resourcetracker.Update(ctx, h.Client, rt); err != nil {
+		rt.SetFinalizers(finalizers)
+		return true, v1beta1.ManagedResource{}, err
+	}
+	return true, v1beta1.ManagedResource{}, nil
 }
 
 func (h *gcHandler) Sweep(ctx context.Context) (finished bool, waiting []v1beta1.ManagedResource, err error) {
