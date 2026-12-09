@@ -5,6 +5,14 @@ metadata:
     app.oam.dev/publishVersion: workflow-default-123456
   name: backport-1-2-test-demo-v1
   namespace: default
+  labels:
+    app.oam.dev/name: backport-1-2-test-demo
+  ownerReferences:
+    - apiVersion: core.oam.dev/v1beta1
+      kind: Application
+      name: backport-1-2-test-demo
+      uid: backport-1-2-test-demo-uid
+      controller: true
 spec:
   application:
     apiVersion: core.oam.dev/v1beta1
