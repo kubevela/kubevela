@@ -150,7 +150,7 @@ func (p *Parser) ValidateComponentParams(ctxData velaprocess.ContextData, wl *Co
 	// ---------------------------------------------------------------------
 	// 1. Build synthetic CUE source
 	// ---------------------------------------------------------------------
-	ctx := velaprocess.NewContext(ctxData)
+	ctx := validationContext(ctxData, wl)
 	baseCtx, err := ctx.BaseContextFile()
 	if err != nil {
 		return errors.WithStack(err)
@@ -481,6 +481,18 @@ parameter: _
 `
 }
 
+// validationContext is the process context parameter validation compiles a
+// component's template with. The template is compiled here rather than through
+// EvalContext, so the definition it comes from is recorded here
+// (pkg/oam/renderscope); without it providers would see no tier and confine a
+// platform definition as a tenant one. The context is local to the
+// validation, so nothing is restored.
+func validationContext(ctxData velaprocess.ContextData, wl *Component) process.Context {
+	ctx := velaprocess.NewContext(ctxData)
+	withDefinitionScope(ctx, wl.FullTemplate, wl.Type)
+	return ctx
+}
+
 func newValidationProcessContext(c *Component, ctxData velaprocess.ContextData) (process.Context, error) {
 	baseHooks := []process.BaseHook{
 		// add more hook funcs here to validate CUE base
@@ -764,7 +776,7 @@ func getTypeDefault(kind cue.Kind) any {
 // If shouldSkip=false, augmentedParams contains the original params plus simple defaults.
 func (p *Parser) augmentComponentParamsForValidation(wl *Component, workflowParams map[string]bool, ctxData velaprocess.ContextData) (bool, map[string]any) {
 	// Build CUE value to inspect the component's parameter schema
-	ctx := velaprocess.NewContext(ctxData)
+	ctx := validationContext(ctxData, wl)
 	baseCtx, err := ctx.BaseContextFile()
 	if err != nil {
 		return false, wl.Params // Can't inspect, proceed normally
