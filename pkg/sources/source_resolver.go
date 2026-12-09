@@ -504,9 +504,9 @@ func (r *sourceResolver) resolve(sourceName string) (values map[string]interface
 			fmt.Sprintf("refused for the budget; next attempt in %s", time.Until(hold.retryAt).Round(time.Second)))
 	}
 
-	// A source is compiled against the context the cache-key rules make readable,
-	// not the component's - so it cannot depend on anything the key ignores.
-	c, err := sourceContext(r.ctxValues, sourceName, r.surface)
+	// A source is compiled against the context its cache identity covers, not the
+	// component's - so it cannot depend on anything the key ignores.
+	c, err := sourceTemplateContext(r.ctxValues, sourceName, r.surface, cachePolicy.KeyInputs)
 	if err != nil {
 		return r.fail(sourceName, sourceType, cachePolicy.Key, err, "")
 	}

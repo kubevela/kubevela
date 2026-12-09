@@ -216,3 +216,27 @@ func TestSourceContextUsesTheCurrentRules(t *testing.T) {
 	require.Contains(t, out, `"name":"cfg"`)
 	require.Contains(t, out, `"cluster":"eu-west"`)
 }
+
+// A source's template sees only the context its cache identity covers: the fields its keyInputs
+// name (an indexed input only that index) and the binding's name. A read inference missed, or a
+// definition applied with admission off, therefore cannot depend on a value the key ignores.
+func TestTemplateContextIsLimitedToKeyInputs(t *testing.T) {
+	values := map[string]interface{}{
+		"cluster":      "eu-west",
+		"namespace":    "team-a",
+		"appNamespace": "team-a",
+		"appName":      "shop",
+		"appLabels":    map[string]interface{}{"team": "payments", "tier": "gold"},
+	}
+	out, err := sourceTemplateContext(values, "cfg", SurfaceComponent, nil)
+	require.NoError(t, err)
+	require.Equal(t, `context: {"name":"cfg"}`, out, "no keyInputs: only the binding name")
+
+	out, err = sourceTemplateContext(values, "cfg", SurfaceComponent, []string{"cluster", "appLabels[team]"})
+	require.NoError(t, err)
+	require.Contains(t, out, `"cluster":"eu-west"`)
+	require.Contains(t, out, `"appLabels":{"team":"payments"}`)
+	require.NotContains(t, out, "tier")
+	require.NotContains(t, out, "team-a")
+	require.NotContains(t, out, "shop")
+}
