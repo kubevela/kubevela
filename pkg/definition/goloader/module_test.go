@@ -1177,3 +1177,25 @@ func TestConventionalDirsIncludeWorkflowSteps(t *testing.T) {
 	assert.Contains(t, dirs, "workflows")
 	assert.Contains(t, dirs, "sources")
 }
+
+// ListModule reads a module statically and applies the same workflowsteps/
+// precedence as loading it: the workflowsteps/ copy wins on collision and a
+// legacy-only step still lists.
+func TestListModuleWorkflowStepsPrecedence(t *testing.T) {
+	modulePath := t.TempDir()
+	writeModuleDefinitionFile(t, modulePath, "workflowsteps/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition")
+	writeModuleDefinitionFile(t, modulePath, "workflows/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition")
+	writeModuleDefinitionFile(t, modulePath, "workflows/notify.go", "NotifyWorkflowStep", "WorkflowStepDefinition")
+
+	module, err := ListModule(context.Background(), modulePath, DefaultModuleLoadOptions())
+	require.NoError(t, err)
+	var paths []string
+	for _, d := range module.Definitions {
+		require.NoError(t, d.Error)
+		paths = append(paths, d.Definition.FilePath)
+	}
+	assert.ElementsMatch(t, []string{
+		filepath.Join(modulePath, "workflowsteps/deploy.go"),
+		filepath.Join(modulePath, "workflows/notify.go"),
+	}, paths)
+}

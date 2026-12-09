@@ -849,6 +849,9 @@ func printable(s string) string {
 // enableAddonByLocal enable addon in local dir and return the addon name
 func enableAddonByLocal(ctx context.Context, name string, dir string, k8sClient client.Client, dc *discovery.DiscoveryClient, config *rest.Config, args map[string]interface{}) (string, error) {
 	opts := append(addonOptions(), dependencySourceOption())
+	if pkgaddon.HasGoDefFolder(dir) {
+		noticeModuleCodeRuns(cmdutil.NewDefaultIOStreams(), filepath.Join(dir, "godef"), "")
+	}
 	// overrideDefs flag also allows Go definitions to override CUE definitions within the same addon
 	info, err := pkgaddon.EnableAddonByLocalDir(ctx, name, dir, k8sClient, dc, apply.NewAPIApplicator(k8sClient), config, args, overrideDefs, opts...)
 	if err != nil {
@@ -1562,6 +1565,9 @@ func loadAddonToPlan(ctx context.Context, c common.Args, addonOrDir, version str
 		abs, err := filepath.Abs(addonOrDir)
 		if err != nil {
 			return nil, errors.Wrapf(err, "directory %s is invalid", addonOrDir)
+		}
+		if pkgaddon.HasGoDefFolder(abs) {
+			noticeModuleCodeRuns(cmdutil.NewDefaultIOStreams(), filepath.Join(abs, "godef"), "")
 		}
 		return pkgaddon.PrepareLocalInstallPackage(ctx, filepath.Base(abs), abs, false)
 	}

@@ -19,7 +19,6 @@ limitations under the License.
 package goloader
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -304,18 +303,8 @@ func (env *GeneratorEnvironment) generateCUEInternal(filePath string, defInfo De
 		return "", fmt.Errorf("failed to write generator program: %w", err)
 	}
 
-	// Run the generator (no go mod tidy needed - already done)
-	runCmd := exec.Command("go", "run", filename)
-	runCmd.Dir = env.TempDir
-	runCmd.Env = append(os.Environ(), "GO111MODULE=on")
-	var stdout, stderr bytes.Buffer
-	runCmd.Stdout = &stdout
-	runCmd.Stderr = &stderr
-	if err := runCmd.Run(); err != nil {
-		return "", fmt.Errorf("generator failed: %s: %w", stderr.String(), err)
-	}
-
-	return stdout.String(), nil
+	// Build and run the generator (no go mod tidy needed - already done)
+	return runModuleProgram(env.TempDir, filename, "generator failed", "GO111MODULE=on")
 }
 
 // GenerateCUEParallel generates CUE for multiple definitions in parallel.
@@ -610,18 +599,8 @@ require %s v0.0.0
 		return "", fmt.Errorf("go mod tidy failed: %s: %w", string(output), err)
 	}
 
-	// Run the generator
-	runCmd := exec.Command("go", "run", "main.go")
-	runCmd.Dir = tempDir
-	runCmd.Env = append(os.Environ(), "GO111MODULE=on")
-	var stdout, stderr bytes.Buffer
-	runCmd.Stdout = &stdout
-	runCmd.Stderr = &stderr
-	if err := runCmd.Run(); err != nil {
-		return "", fmt.Errorf("generator failed: %s: %w", stderr.String(), err)
-	}
-
-	return stdout.String(), nil
+	// Build and run the generator
+	return runModuleProgram(tempDir, "main.go", "generator failed", "GO111MODULE=on")
 }
 
 // getModuleNameFromRoot reads the module name from go.mod in the given directory
@@ -934,18 +913,17 @@ const registryMainPath = "cmd/register/main.go"
 // 2. Module has cmd/register/main.go that imports all packages and outputs JSON
 //
 // How it works:
-// 1. Run `go run ./cmd/register` in the module directory
-// 2. The main.go imports all definition packages (triggering init() functions)
-// 3. init() functions call defkit.Register() for each definition
-// 4. main() calls defkit.ToJSON() to output all registered definitions
-// 5. CLI parses the JSON output
+//  1. Build ./cmd/register in the module directory and run it, without
+//     cluster or cloud credentials in its environment (see moduleCodeEnv)
+//  2. The main.go imports all definition packages (triggering init() functions)
+//  3. init() functions call defkit.Register() for each definition
+//  4. main() calls defkit.ToJSON() to output all registered definitions
+//  5. CLI parses the JSON output
 //
 // This approach:
-// - No temp directory needed
+// - Builds one binary in a temporary directory and runs it once
 // - No go mod tidy needed (module is already set up)
-// - Runs `go run` exactly ONCE
 // - No AST parsing required
-// - Fastest possible loading
 func LoadFromModuleWithRegistry(moduleRoot string) ([]LoadResult, error) {
 	// Check if module has cmd/register/main.go
 	mainPath := filepath.Join(moduleRoot, registryMainPath)
@@ -953,22 +931,19 @@ func LoadFromModuleWithRegistry(moduleRoot string) ([]LoadResult, error) {
 		return nil, fmt.Errorf("module does not have %s - run 'vela def init-module' to create it", registryMainPath)
 	}
 
-	// Run go run ./cmd/register directly in the module
+	// Build ./cmd/register in the module and run it
 	// GOWORK=off ensures consistent behavior when parent directories have go.work files
-	runCmd := exec.Command("go", "run", "./cmd/register")
-	runCmd.Dir = moduleRoot
-	runCmd.Env = append(os.Environ(), "GO111MODULE=on", "GOWORK=off")
-	var stdout, stderr bytes.Buffer
-	runCmd.Stdout = &stdout
-	runCmd.Stderr = &stderr
-	if err := runCmd.Run(); err != nil {
-		return nil, fmt.Errorf("registry generator failed: %s: %w", stderr.String(), err)
+	stdout, err := runModuleProgram(moduleRoot, "./cmd/register", "registry generator failed", "GO111MODULE=on", "GOWORK=off")
+	if err != nil {
+		return nil, err
 	}
 
 	// Parse JSON output
 	var registryOutput defkit.RegistryOutput
-	if err := json.Unmarshal(stdout.Bytes(), &registryOutput); err != nil {
-		return nil, fmt.Errorf("failed to parse registry output %s: %w", stdout.String(), err)
+	if err := json.Unmarshal([]byte(stdout), &registryOutput); err != nil {
+		// The output is not echoed: it is generated from the module's
+		// definitions and may hold literals that should not reach logs.
+		return nil, fmt.Errorf("failed to parse registry output (%d bytes) from %s: %w", len(stdout), registryMainPath, err)
 	}
 
 	// Convert to LoadResults
