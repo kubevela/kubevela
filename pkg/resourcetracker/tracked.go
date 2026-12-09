@@ -18,13 +18,18 @@ package resourcetracker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/pkg/errors"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
@@ -73,24 +78,108 @@ type Trackers struct {
 	ComponentRevision *v1beta1.ResourceTracker
 }
 
-// CreateTracker creates a new tracker of the given type for t.
+// CreateTracker creates a new tracker of the given type for t. Whatever it returns, the tracker
+// it created or the owner's own one it found holding the name, has been checked to decode
+// (CheckDecoded), so a caller never records into a tracker whose spec it could not read.
 func CreateTracker(ctx context.Context, cli client.Client, t Tracked, rtType v1beta1.ResourceTrackerType) (*v1beta1.ResourceTracker, error) {
-	rt, err := t.NewTracker(rtType)
+	rt, err := createTracker(ctx, cli, t, rtType)
 	if err != nil {
-		return nil, err
-	}
-	// Labelled here rather than in NewTracker: embedding gives no virtual dispatch, so a kind
-	// reusing Base.NewTracker would lose the labels its own TrackerLabels adds.
-	meta.AddLabels(rt, t.TrackerLabels())
-	meta.AddFinalizer(rt, Finalizer)
-	setCompression(rt)
-	if err := cli.Create(ctx, rt); err != nil {
 		return nil, err
 	}
 	if err := CheckDecoded(rt); err != nil {
 		return nil, err
 	}
 	return rt, nil
+}
+
+// createTracker is CreateTracker before the decode check.
+func createTracker(ctx context.Context, cli client.Client, t Tracked, rtType v1beta1.ResourceTrackerType) (*v1beta1.ResourceTracker, error) {
+	rt, err := t.NewTracker(rtType)
+	if err != nil {
+		return nil, err
+	}
+	// Labelled here rather than in NewTracker: embedding gives no virtual dispatch, so a kind
+	// reusing Base.NewTracker would lose the labels its own TrackerLabels adds.
+	labels := t.TrackerLabels()
+	meta.AddLabels(rt, labels)
+	meta.AddFinalizer(rt, Finalizer)
+	setCompression(rt)
+	err = cli.Create(ctx, rt)
+	if err == nil {
+		return rt, nil
+	}
+	if !apierrors.IsAlreadyExists(err) {
+		// Not persisted: callers cache what is returned, so return no tracker.
+		return nil, err
+	}
+	// Tracker names join owner-chosen strings with "-" in one cluster-wide namespace for
+	// names, so another owner can hold this one: namespace "team" with name "a-backend" names
+	// its root tracker as namespace "team-a" with name "backend" does. Trackers are always found
+	// by label, never by name, so an owner whose name is taken by another owner's tracker takes
+	// a name derived from its own identity instead of being blocked. A foreign tracker is never
+	// adopted.
+	existing, conflict, err := claimExisting(ctx, cli, rt, labels)
+	if existing != nil || err != nil {
+		return existing, err
+	}
+	original := rt.Name
+	rt.Name = fallbackTrackerName(original, OwnerKeyFromLabels(labels), labels[oam.LabelOwnerUID], rtType)
+	klog.InfoS("ResourceTracker name is held by another owner; using a name of its own",
+		"tracker", original, "heldBy", conflict, "owner", OwnerKeyFromLabels(labels), "name", rt.Name)
+	err = cli.Create(ctx, rt)
+	if err == nil {
+		return rt, nil
+	}
+	if !apierrors.IsAlreadyExists(err) {
+		// Not persisted: callers cache what is returned, so return no tracker.
+		return nil, err
+	}
+	if existing, conflict, err = claimExisting(ctx, cli, rt, labels); existing != nil || err != nil {
+		return existing, err
+	}
+	return nil, errors.Errorf("ResourceTracker names %s and %s are both held by another owner (%s)", original, rt.Name, conflict)
+}
+
+// claimExisting looks at the tracker already holding want's name. It returns that tracker when
+// it is the owner's own (the create raced a cache that had not seen it), an error when it
+// belongs to an earlier owner of the same kind, namespace and name (listing reports that case,
+// with its remedy), and otherwise the key of the foreign owner holding the name.
+func claimExisting(ctx context.Context, cli client.Client, want *v1beta1.ResourceTracker, labels map[string]string) (*v1beta1.ResourceTracker, string, error) {
+	got := &v1beta1.ResourceTracker{}
+	if err := cli.Get(ctx, client.ObjectKey{Name: want.Name}, got); err != nil {
+		if apierrors.IsNotFound(err) {
+			// The API server has the tracker but a cached client has not seen it yet. The
+			// error requeues the owner, and the next attempt reads it.
+			return nil, "", errors.Errorf("ResourceTracker %s exists but cannot be read yet; retrying", want.Name)
+		}
+		return nil, "", err
+	}
+	gotLabels := got.GetLabels()
+	holder := OwnerKeyFromLabels(gotLabels)
+	if holder == "" || holder != OwnerKeyFromLabels(labels) {
+		if holder == "" {
+			holder = "unlabelled"
+		}
+		return nil, holder, nil
+	}
+	if uid := gotLabels[oam.LabelOwnerUID]; uid != "" && uid != labels[oam.LabelOwnerUID] {
+		return nil, "", errors.Errorf("resourcetracker %s exists but belongs to an earlier %s (uid: %s)", got.Name, holder, uid)
+	}
+	if got.Spec.Type != want.Spec.Type {
+		return nil, holder, nil
+	}
+	return got, "", nil
+}
+
+// fallbackTrackerName is name with a suffix hashed from the owner's identity and the tracker's
+// type, trimmed to stay a valid object name. No other owner reaches it from its own input.
+func fallbackTrackerName(name, ownerKey, uid string, rtType v1beta1.ResourceTrackerType) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{ownerKey, uid, string(rtType), name}, "\x00")))
+	suffix := "-" + hex.EncodeToString(sum[:])[:10]
+	if max := validation.DNS1123SubdomainMaxLength - len(suffix); len(name) > max {
+		name = strings.TrimRight(name[:max], "-.")
+	}
+	return name + suffix
 }
 
 // Base is the behaviour every kind shares: owner.oam.dev/* labels on trackers and on owned
