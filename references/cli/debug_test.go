@@ -28,6 +28,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velacommon "github.com/oam-dev/kubevela/pkg/utils/common"
 	cmdutil "github.com/oam-dev/kubevela/pkg/utils/util"
 )
 
@@ -178,4 +179,13 @@ test: test
 			r.NoError(err)
 		})
 	}
+}
+
+// The --legacy-* render flags change what debug renders only where debug renders: for an
+// Application with workflow steps it shows what the controller rendered, and the help says so.
+func TestDebugHelpSaysWhereRenderFlagsApply(t *testing.T) {
+	cmd := NewDebugCommand(velacommon.Args{}, "", cmdutil.IOStreams{In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr})
+	require.NotNil(t, cmd.Flags().Lookup("legacy-cross-namespace-reads"))
+	require.Contains(t, cmd.Long, "The --legacy-* render flags apply to Applications rendered without workflow steps")
+	require.Contains(t, cmd.Long, "with workflow steps, debug shows what the controller rendered")
 }
