@@ -52,6 +52,11 @@ type identityInputs struct {
 	// User is the user the Application runs as under authentication, so a value one user may
 	// read is not served to another in the same namespace. Empty without authentication.
 	User string `json:"user,omitempty"`
+	// AppNamespace is the hub Application's namespace. A source's reads are
+	// confined to it and to the namespaces that grant it read access
+	// (pkg/oam/renderscope), so a value resolved for one namespace may hold
+	// data another may not read, even when the template reads no context.
+	AppNamespace string `json:"appNamespace,omitempty"`
 }
 
 // cacheIdentity assembles the name of the backing Config object.
