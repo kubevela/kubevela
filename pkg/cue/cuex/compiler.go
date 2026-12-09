@@ -69,7 +69,8 @@ func SourcePackages() []cuexruntime.Package {
 		// enough: kube carries reads and writes under one name, so a source could
 		// otherwise apply arbitrary resources on every cache miss.
 		kuberead.Package,
-		guardedhttp.Package,
+		// GET, HEAD and POST only.
+		guardedhttp.SourcePackage,
 		base64.Package,
 		registry.Package,
 		velaconfig.Package,
