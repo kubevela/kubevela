@@ -148,16 +148,6 @@ func listIfScoped(ctx context.Context, p *kube.ListParams) (*kube.ListReturns, e
 	return workloadList(ctx, p)
 }
 
-// WorkloadPackage is `vela/kube` for component, trait and policy templates:
-// the upstream package with #Get and #List confined like Package's.
-var WorkloadPackage = runtime.Must(cuexruntime.NewInternalPackage(ProviderName, strings.Join(kube.Package.GetTemplates(), "\n"),
-	map[string]cuexruntime.ProviderFn{
-		"apply": kube.Package.GetProviderFn("apply"),
-		"patch": kube.Package.GetProviderFn("patch"),
-		"get":   cuexruntime.GenericProviderFn[kube.ResourceParams, kube.ResourceReturns](workloadGet),
-		"list":  cuexruntime.GenericProviderFn[kube.ListParams, kube.ListReturns](workloadList),
-	}))
-
 func applyIfScoped(ctx context.Context, p *kube.ResourceParams) (*kube.ResourceReturns, error) {
 	if err := checkWriteIfScoped(ctx, p.Params.Cluster, p.Params.Resource); err != nil {
 		return nil, err

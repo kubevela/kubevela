@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -281,6 +282,16 @@ output: kube.#NotARealFunction & {
 		},
 		"concreteProviderWithoutExecution": {
 			cueTemplate: `
+import "vela/base64"
+
+output: base64.#Encode & {
+	$params: "index.docker.io"
+}
+`,
+			want: nil,
+		},
+		"configProviderRefused": {
+			cueTemplate: `
 import "vela/config"
 
 output: config.#ImageRegistry & {
@@ -293,7 +304,7 @@ output: config.#ImageRegistry & {
 	}
 }
 `,
-			want: nil,
+			want: errors.New(`component, trait and policy templates may not write or reach the network: import "vela/config": config validation belongs in config templates`),
 		},
 	}
 
@@ -720,28 +731,37 @@ func TestDenyOnInvalidIdentity(t *testing.T) {
 	})
 }
 
-// A policy's template is checked against the compiler that renders its scope:
-// the workload engine's for a default-scope policy, the upstream one for an
-// Application-scoped policy. The two offer different packages.
+// A policy's template is checked against the packages render offers it. A
+// default-scope policy renders as a component. An Application-scoped policy
+// in the system definition namespace gets cluster reads and guarded http; in
+// any other namespace, reads confined to the Application's namespace and no
+// network. None gets kube writes.
 func TestCompilePolicyTemplateByScope(t *testing.T) {
 	t.Parallel()
+	use := map[string]string{"vela/helm": "helm.#Render", "vela/util": "util.#Truncate", "vela/kube": "kube.#Get",
+		"vela/http": "http.#Do", "vela/kube writes": "kube.#Apply"}
 	cases := map[string]struct {
-		scope   v1beta1.PolicyScope
-		pkg     string
-		wantErr bool
+		scope     v1beta1.PolicyScope
+		namespace string
+		pkg       string
+		wantErr   bool
 	}{
-		"default scope offers vela/helm":     {v1beta1.DefaultScope, "vela/helm", false},
-		"default scope lacks vela/util":      {v1beta1.DefaultScope, "vela/util", true},
-		"Application scope offers vela/util": {v1beta1.ApplicationScope, "vela/util", false},
-		"Application scope lacks vela/helm":  {v1beta1.ApplicationScope, "vela/helm", true},
-		"both offer vela/kube (default)":     {v1beta1.DefaultScope, "vela/kube", false},
-		"both offer vela/kube (Application)": {v1beta1.ApplicationScope, "vela/kube", false},
+		"default scope offers vela/helm":                 {v1beta1.DefaultScope, "vela-system", "vela/helm", false},
+		"default scope offers vela/util":                 {v1beta1.DefaultScope, "vela-system", "vela/util", false},
+		"default scope refuses vela/http":                {v1beta1.DefaultScope, "vela-system", "vela/http", true},
+		"platform Application scope offers vela/http":    {v1beta1.ApplicationScope, "vela-system", "vela/http", false},
+		"platform Application scope offers vela/kube":    {v1beta1.ApplicationScope, "vela-system", "vela/kube", false},
+		"platform Application scope offers vela/util":    {v1beta1.ApplicationScope, "vela-system", "vela/util", false},
+		"platform Application scope refuses kube writes": {v1beta1.ApplicationScope, "vela-system", "vela/kube writes", true},
+		"tenant Application scope offers vela/kube":      {v1beta1.ApplicationScope, "team-a", "vela/kube", false},
+		"tenant Application scope refuses vela/http":     {v1beta1.ApplicationScope, "team-a", "vela/http", true},
+		"tenant Application scope refuses kube writes":   {v1beta1.ApplicationScope, "team-a", "vela/kube writes", true},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			use := map[string]string{"vela/helm": "helm.#Render", "vela/util": "util.#Truncate", "vela/kube": "kube.#Get"}[tc.pkg]
-			val, err := CompilePolicyTemplate(context.Background(), tc.scope, fmt.Sprintf("import %q\nparameter: {}\n_use: %s\n", tc.pkg, use))
+			imp := strings.TrimSuffix(tc.pkg, " writes")
+			val, err := CompilePolicyTemplate(context.Background(), tc.scope, tc.namespace, fmt.Sprintf("import %q\nparameter: {}\n_use: %s\n", imp, use[tc.pkg]))
 			if err == nil {
 				err = val.Err()
 			}
@@ -761,19 +781,19 @@ func TestCompileOpenPolicyTemplate(t *testing.T) {
 	readsContext := "parameter: env: *\"prod\" | string\noutput: labels: {ns: context.namespace, env: parameter.env}\n"
 	for _, scope := range []v1beta1.PolicyScope{v1beta1.DefaultScope, v1beta1.ApplicationScope} {
 		t.Run(string(scope)+" reads context", func(t *testing.T) {
-			plain, err := CompilePolicyTemplate(context.Background(), scope, readsContext)
+			plain, err := CompilePolicyTemplate(context.Background(), scope, "vela-system", readsContext)
 			if err == nil {
 				err = plain.Err()
 			}
 			assert.Error(t, err, "the plain compile has no context")
 
-			opened, err := CompileOpenPolicyTemplate(context.Background(), scope, readsContext)
+			opened, err := CompileOpenPolicyTemplate(context.Background(), scope, "vela-system", readsContext)
 			require.NoError(t, err)
 			require.NoError(t, opened.Err())
 			assert.True(t, opened.LookupPath(cue.ParsePath("parameter.env")).Exists())
 		})
 		t.Run(string(scope)+" undefined reference beside context", func(t *testing.T) {
-			opened, err := CompileOpenPolicyTemplate(context.Background(), scope,
+			opened, err := CompileOpenPolicyTemplate(context.Background(), scope, "vela-system",
 				"parameter: {}\noutput: labels: {ns: context.namespace, x: world}\n")
 			if err == nil {
 				err = opened.Err()

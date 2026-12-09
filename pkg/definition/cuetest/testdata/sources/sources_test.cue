@@ -50,6 +50,26 @@ _shipped: "../../../../../vela-templates/definitions/internal/source/"
 	expect: error: message: =~"reaches outside the cluster"
 }
 
+// A derived definition is mocked by its own name, and a call is listed under
+// every definition it satisfies.
+"a derived definition is mocked by its own name": test.#SourceExec & {
+	definition: "methods"
+	mocks: "vela/http": {
+		// Answers only calls that are GETs, as #Get is.
+		"#Get": $returns: {statusCode: 200, body: "v1.2.3"}
+		// Everything else #Do covers, here the POST.
+		"#Do": $returns: {statusCode: 202, body: "noted"}
+	}
+	expect: {
+		output: {version: "v1.2.3", report: "noted"}
+		calls: "vela/http": {
+			"#Get": [{$params: url: "https://example.com/version"}]
+			"#Post": [{$params: url: "https://example.com/report"}]
+			"#Do": [_, _]
+		}
+	}
+}
+
 // Sources read in the consuming Application's namespace, and in namespaces
 // that grant it read access. vela-addon reads vela-system, so it works for an
 // Application there, and elsewhere once vela-system grants read access.

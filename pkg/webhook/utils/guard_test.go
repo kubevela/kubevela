@@ -103,10 +103,10 @@ func guards() map[string]func(ctx context.Context, tmpl string) error {
 			return GuardInheritedTemplate(ctx, "child", tmpl, []inherit.Level{{Name: "base", Template: okComponent}}, inherit.ComponentSurface)
 		},
 		"policy default scope": func(ctx context.Context, tmpl string) error {
-			return GuardPolicyTemplate(ctx, v1beta1.DefaultScope, tmpl)
+			return GuardPolicyTemplate(ctx, v1beta1.DefaultScope, "vela-system", tmpl)
 		},
 		"policy application scope": func(ctx context.Context, tmpl string) error {
-			return GuardPolicyTemplate(ctx, v1beta1.ApplicationScope, tmpl)
+			return GuardPolicyTemplate(ctx, v1beta1.ApplicationScope, "vela-system", tmpl)
 		},
 		"workflow step":   GuardWorkflowStepTemplate,
 		"source":          GuardSourceTemplate,
