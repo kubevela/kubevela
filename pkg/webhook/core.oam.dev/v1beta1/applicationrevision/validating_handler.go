@@ -1,0 +1,205 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package applicationrevision guards what ApplicationRevisions render from.
+//
+// A revision is the controller's record of an Application as it rendered it, and the controller
+// renders a pinned Application (app.oam.dev/publishVersion) from its revision instead of the
+// live spec. ApplicationRevisions are namespaced and writable by the namespace's users, so this
+// webhook keeps their content to the controller: only vela-core, and writers the operator
+// lists (a backup tool restoring them), may create one or change its spec, owner references or
+// app.oam.dev/* labels. Other labels, annotations, status and deletes are not checked.
+package applicationrevision
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/crossplane/crossplane-runtime/pkg/event"
+	admissionv1 "k8s.io/api/admission/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/webhook"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/legacy"
+	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/utils"
+)
+
+var (
+	// LegacyRevisionWrites is --legacy-revision-writes: whether others than the controller may
+	// still write what a revision renders from.
+	LegacyRevisionWrites = legacy.Off
+	// RevisionWriters is --revision-writers: users, or groups as group:<name>, besides the
+	// controller that may write ApplicationRevisions, such as a backup tool's account.
+	RevisionWriters []string
+)
+
+const (
+	flagRevisionWrites = "revision-writes"
+	appLabelPrefix     = "app.oam.dev/"
+)
+
+// ValidatingHandler checks ApplicationRevision creates and updates.
+type ValidatingHandler struct {
+	Decoder admission.Decoder
+	// Reader reads the revisions a rollback copies from. Nil admits no copy.
+	Reader client.Reader
+	// Recorder records the Warning Event an audited write reports. Nil records none.
+	Recorder       event.Recorder
+	controllerUser string
+}
+
+var _ admission.Handler = &ValidatingHandler{}
+
+// Handle allows the controller and listed writers anything, and others only changes outside
+// what a revision renders from.
+func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) admission.Response {
+	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
+		return admission.Allowed("")
+	}
+	if h.trusted(req.UserInfo.Username, req.UserInfo.Groups) {
+		return admission.Allowed("")
+	}
+	rev := &v1beta1.ApplicationRevision{}
+	if err := h.Decoder.DecodeRaw(req.Object, rev); err != nil {
+		return admission.Errored(http.StatusBadRequest, err)
+	}
+	var changed string
+	if req.Operation == admissionv1.Create {
+		if h.copiesAControllerRevision(ctx, rev) {
+			return admission.Allowed("")
+		}
+		changed = "creates it"
+	} else {
+		old := &v1beta1.ApplicationRevision{}
+		if err := h.Decoder.DecodeRaw(req.OldObject, old); err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+		changed = renderedChange(old, rev)
+		if changed == "" {
+			return admission.Allowed("")
+		}
+	}
+	detail := fmt.Sprintf("ApplicationRevision %s/%s: %s %s, but only the KubeVela controller may write what a revision renders from",
+		rev.Namespace, rev.Name, req.UserInfo.Username, changed)
+	if err := LegacyRevisionWrites.Check(ctx, h.Recorder, rev, flagRevisionWrites, detail); err != nil {
+		return admission.Denied(err.Error())
+	}
+	if LegacyRevisionWrites == legacy.Audit {
+		return admission.Allowed("").WithWarnings(detail + "; allowed by --legacy-revision-writes=audit, which is temporary")
+	}
+	return admission.Allowed("")
+}
+
+func (h *ValidatingHandler) trusted(user string, groups []string) bool {
+	if user != "" && user == h.controllerUser {
+		return true
+	}
+	for _, w := range RevisionWriters {
+		if g, isGroup := strings.CutPrefix(w, "group:"); isGroup {
+			if slices.Contains(groups, g) {
+				return true
+			}
+		} else if w == user {
+			return true
+		}
+	}
+	return false
+}
+
+// renderedChange says which part of what a revision renders from an update changes, or "".
+func renderedChange(old, rev *v1beta1.ApplicationRevision) string {
+	switch {
+	case !apiequality.Semantic.DeepEqual(old.Spec, rev.Spec):
+		return "changes its spec"
+	case !removesOwnersOnly(old.OwnerReferences, rev.OwnerReferences):
+		return "changes its owner references"
+	case !apiequality.Semantic.DeepEqual(appLabels(old.Labels), appLabels(rev.Labels)):
+		return "changes its " + appLabelPrefix + "* labels"
+	}
+	return ""
+}
+
+// removesOwnersOnly reports whether next keeps prev's owner references or only drops some, as
+// the garbage collector does for an Application deleted with --cascade=orphan. Dropping an owner
+// only makes a revision less trusted: a pinned Application renders from a revision its UID
+// controls.
+func removesOwnersOnly(prev, next []metav1.OwnerReference) bool {
+	for _, n := range next {
+		if !slices.ContainsFunc(prev, func(p metav1.OwnerReference) bool { return apiequality.Semantic.DeepEqual(p, n) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// copiesAControllerRevision reports whether rev, created by someone other than the controller,
+// is a copy of a revision the controller made for the same Application, as vela revision
+// rollback creates: controlled by that Application, labelled with its name, and with exactly
+// the spec of an existing revision that Application's UID controls. The copy renders only what
+// the controller already rendered.
+func (h *ValidatingHandler) copiesAControllerRevision(ctx context.Context, rev *v1beta1.ApplicationRevision) bool {
+	owner := metav1.GetControllerOf(rev)
+	if h.Reader == nil || owner == nil || owner.Kind != v1beta1.ApplicationKind ||
+		owner.APIVersion != v1beta1.SchemeGroupVersion.String() || rev.Labels[oam.LabelAppName] != owner.Name {
+		return false
+	}
+	revs := &v1beta1.ApplicationRevisionList{}
+	if err := h.Reader.List(ctx, revs, client.InNamespace(rev.Namespace), client.MatchingLabels{oam.LabelAppName: owner.Name}); err != nil {
+		klog.Warningf("[ApplicationRevisionValidatingHandler] cannot list the revisions of %s/%s to check a copy: %v", rev.Namespace, owner.Name, err)
+		return false
+	}
+	for i := range revs.Items {
+		r := &revs.Items[i]
+		if c := metav1.GetControllerOf(r); r.Name != rev.Name && c != nil && c.UID == owner.UID &&
+			apiequality.Semantic.DeepEqual(r.Spec, rev.Spec) {
+			return true
+		}
+	}
+	return false
+}
+
+func appLabels(labels map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range labels {
+		if strings.HasPrefix(k, appLabelPrefix) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// RegisterValidatingHandler registers the handler with the manager's webhook server.
+func RegisterValidatingHandler(mgr manager.Manager) {
+	h := &ValidatingHandler{Decoder: admission.NewDecoder(mgr.GetScheme()), Reader: mgr.GetClient(),
+		Recorder: event.NewAPIRecorder(mgr.GetEventRecorderFor("ApplicationRevision"))}
+	if userInfo := utils.GetUserInfoFromConfig(mgr.GetConfig()); userInfo != nil {
+		h.controllerUser = userInfo.Username
+	} else {
+		klog.Warning("[ApplicationRevisionValidatingHandler] could not resolve vela-core's own identity; " +
+			"only --revision-writers may write ApplicationRevisions")
+	}
+	mgr.GetWebhookServer().Register("/validating-core-oam-dev-v1beta1-applicationrevisions", &webhook.Admission{Handler: h})
+}
