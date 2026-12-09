@@ -17,6 +17,7 @@ limitations under the License.
 package schema
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"sort"
@@ -274,11 +275,12 @@ func (w *walker) childDiscriminators(fields []*Field, path cue.Path, prefix stri
 
 // branch evaluates the object for each outcome of the discriminators, every
 // combination of them when there are several. A field every outcome produces
-// is left as it is; one only some produce gets a condition on each
-// discriminator it depends on. A field whose shape differs by outcome is split
-// into one field per shape. Finite fields that only appear in some outcomes
-// are returned as further discriminators, carrying the conditions that bring
-// them.
+// is left as it is, or added without a condition when only the `if` bodies
+// declare it; one only some produce gets a condition on each discriminator it
+// depends on. A field whose shape or choices differ by outcome is split into
+// one field per shape and set of choices. Finite fields that only appear in
+// some outcomes are returned as further discriminators, carrying the
+// conditions that bring them.
 func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, refs []string, depth int) ([]*Field, []*discriminator, bool) {
 	outcomes := [][]outcome{nil}
 	for _, d := range ds {
@@ -346,19 +348,20 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 	var found []*discriminator
 	for _, key := range order {
 		vr := variants[key]
-		if len(vr.in) == evaluated && shapes[vr.name] == 1 {
+		everywhere := len(vr.in) == evaluated && shapes[vr.name] == 1
+		existing := findField(fields, vr.name, vr.shape, shapes[vr.name] == 1)
+		if everywhere && existing != nil {
 			continue
 		}
 		var conds []Condition
 		for i, d := range ds {
 			in := project(vr.in, i)
-			if len(ds) > 1 && len(in) == len(d.outcomes()) {
+			if everywhere || len(ds) > 1 && len(in) == len(d.outcomes()) {
 				// Every outcome of this one produces the field.
 				continue
 			}
 			conds = append(conds, d.condition(in))
 		}
-		existing := findField(fields, vr.name, vr.shape, shapes[vr.name] == 1)
 		if existing == nil {
 			fl := w.field(vr.name, vr.value, appendPath(path, vr.sel), refs, depth+1)
 			fl.pos = vr.value.Pos()
@@ -379,7 +382,7 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 			existing.Conditions = addConditions(existing.Conditions, conds...)
 			w.placeInClause(existing, vr.sub)
 		}
-		conditional = true
+		conditional = conditional || !everywhere
 	}
 	return fields, found, conditional
 }
@@ -540,11 +543,29 @@ func finiteValues(v cue.Value) []any {
 	return nil
 }
 
-// shapeOf distinguishes fields of one name that take different shapes in
-// different outcomes.
+// shapeOf distinguishes fields of one name that take different shapes, or
+// offer different choices, in different outcomes.
 func shapeOf(v cue.Value) string {
 	k, _ := effectiveKind(v)
-	return (k &^ cue.NullKind).String()
+	return (k &^ cue.NullKind).String() + choiceKey(finiteValues(v))
+}
+
+// choiceKey keys a finite field's values; it is empty for any other field.
+func choiceKey(values []any) string {
+	if values == nil {
+		return ""
+	}
+	return jsonKey(values)
+}
+
+// jsonKey encodes a key's parts as JSON, so values that print alike ("a b"
+// and "a", "b"; 1 and "1") key apart.
+func jsonKey(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%#v", v)
+	}
+	return string(b)
 }
 
 // findField finds the field a variant updates: the one of its name and shape,
@@ -558,7 +579,7 @@ func findField(fields []*Field, name, key string, oneShape bool) *Field {
 		}
 		count++
 		byName = f
-		if name+"|"+f.shape() == key {
+		if name+"|"+f.shape()+choiceKey(f.values()) == key {
 			return f
 		}
 	}
