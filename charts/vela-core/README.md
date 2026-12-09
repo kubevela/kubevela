@@ -158,6 +158,14 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 | `definitionRestrictions.overrides.addon.namespaces`    | Namespaces whose Applications may use the `addon` component type                                                                                    | `["vela-system"]` |
 | `definitionRestrictions.overrides.vela-cli.namespaces` | Namespaces whose Applications may use the `vela-cli` workflow step                                                                                  | `["vela-system"]` |
 
+### Legacy behaviour parameters
+
+| Name                           | Description                                                                                                                                                                          | Value |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----- |
+| `legacy.crossNamespaceReads`   | Keep kube get and list from templates, sources and workflow steps reaching any namespace (--legacy-cross-namespace-reads)                                                            | `off` |
+| `legacy.crossNamespaceWrites`  | Keep definitions installed outside the system definition namespace writing to any namespace, cluster-scoped objects and other clusters (--legacy-cross-namespace-writes)             | `off` |
+| `legacy.workloadReadProviders` | Keep vela/kube #Get and #List and vela/velaconfig #Read callable from component, trait and policy templates; not recommended and never documented (--legacy-workload-read-providers) | `off` |
+
 ### Builtin definitions parameters
 
 | Name                                           | Description                                                           | Value                                                                             |
