@@ -129,3 +129,32 @@ var Package = runtime.Must(cuexruntime.NewInternalPackage(kvhttp.ProviderName,
 		// waiting on the network, so a template asking for @concurrency gets it.
 		"do": cuexruntime.Concurrent(cuexruntime.GenericProviderFn[kvhttp.DoParams, kvhttp.DoReturns](Do)),
 	}))
+
+// sourceMethods are the methods a SourceDefinition may send. A source is a
+// read: GET and HEAD, and POST, which some endpoints need to return data.
+var sourceMethods = map[string]bool{http.MethodGet: true, http.MethodHead: true, http.MethodPost: true}
+
+// SourceDo is Do for SourceDefinitions: it refuses any method other than
+// GET, HEAD and POST before anything is sent.
+func SourceDo(ctx context.Context, doParams *kvhttp.DoParams) (*kvhttp.DoReturns, error) {
+	method := strings.ToUpper(strings.TrimSpace(doParams.Params.Method))
+	if method == "" {
+		method = http.MethodGet
+	}
+	if !sourceMethods[method] {
+		return nil, fmt.Errorf("a source may not send %s requests: sources read, so only GET, HEAD and POST are allowed", method)
+	}
+	// Send the method that was checked, not the caller's spelling of it, so a
+	// "get" goes out as GET. The copy leaves the caller's params untouched.
+	normalised := *doParams
+	normalised.Params.Method = method
+	return Do(ctx, &normalised)
+}
+
+// SourcePackage is Package for SourceDefinitions, refusing methods that
+// change what they call (SourceDo).
+var SourcePackage = runtime.Must(cuexruntime.NewInternalPackage(kvhttp.ProviderName,
+	strings.Join(kvhttp.Package.GetTemplates(), "\n"),
+	map[string]cuexruntime.ProviderFn{
+		"do": cuexruntime.Concurrent(cuexruntime.GenericProviderFn[kvhttp.DoParams, kvhttp.DoReturns](SourceDo)),
+	}))
