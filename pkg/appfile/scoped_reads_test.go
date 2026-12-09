@@ -29,7 +29,6 @@ import (
 
 	oamcommon "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
-	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
@@ -81,8 +80,6 @@ func renderReader(t *testing.T, def *v1beta1.ComponentDefinition, extra ...clien
 }
 
 func TestTemplateReadsAreConfinedToTheApplicationNamespace(t *testing.T) {
-	// vela-core installs the guarded default compiler at startup.
-	velacuex.GuardDefaultCompiler()
 	got, err := renderReader(t, readerComponent("vela-system", "ConfigMap", "team-a", "settings", "v"))
 	require.NoError(t, err)
 	require.Equal(t, "mine", got, "own namespace")

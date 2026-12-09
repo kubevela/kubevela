@@ -44,6 +44,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/oam-dev/kubevela/apis/types"
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	"github.com/oam-dev/kubevela/pkg/cue/process"
 )
@@ -169,6 +170,8 @@ func TestWorkloadCompiler(t *testing.T) {
 	for _, tc := range testCases {
 		cuex.EnableExternalPackageForDefaultCompiler = tc.cuexEnabled
 		cuex.DefaultCompiler.Reload()
+		// component templates render with the workload compiler
+		velacuex.WorkloadCompiler.Reload()
 
 		ctx := process.NewContext(process.ContextData{
 			AppName:         "test-app",

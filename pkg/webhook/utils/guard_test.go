@@ -37,6 +37,7 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/utils/subproc"
 )
 
@@ -211,7 +212,7 @@ func TestGuardCarriesExternalPackages(t *testing.T) {
 		t.Fatal(err)
 	}
 	const id = "external://vela-system/guard-test-ext"
-	compiler := upstreamcuex.DefaultCompiler.Get()
+	compiler := velacuex.WorkloadCompiler.Get()
 	compiler.Externals.Set(id, ext)
 	t.Cleanup(func() { compiler.Externals.Del(id) })
 
@@ -235,7 +236,7 @@ func TestGuardCarriesExternalPackages(t *testing.T) {
 // administrator installed.
 func TestGuardCarriesOnlyImportedExternalPackages(t *testing.T) {
 	enableGuard(t)
-	compiler := upstreamcuex.DefaultCompiler.Get()
+	compiler := velacuex.WorkloadCompiler.Get()
 	for name, spec := range map[string]cuev1alpha1.PackageSpec{
 		"guard-test-a": {Path: "ext/guarda", Templates: map[string]string{"a.cue": "package guarda\nimport b \"ext/guardb\"\n#A: b.#B\n"}},
 		"guard-test-b": {Path: "ext/guardb", Templates: map[string]string{"b.cue": "package guardb\n#B: \"x\"\n"}},

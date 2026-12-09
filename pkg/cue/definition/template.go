@@ -38,6 +38,7 @@ import (
 	"github.com/kubevela/workflow/pkg/cue/model/value"
 	"github.com/kubevela/workflow/pkg/cue/process"
 
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/cue/task"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -95,19 +96,20 @@ func withoutProviders(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(withoutProvidersKey{}) == true
 }
 
-// CompileTemplate compiles src with the default compiler, resolving provider
-// functions unless ctx is marked by WithoutProviderFunctions.
+// CompileTemplate compiles src with the workload compiler (the packages a
+// component or trait renders with), resolving provider functions unless ctx
+// is marked by WithoutProviderFunctions.
 func CompileTemplate(ctx context.Context, src string) (cue.Value, error) {
 	return compileTemplate(ctx, src)
 }
 
-// compileTemplate compiles src with the default compiler, resolving provider
+// compileTemplate compiles src with the workload compiler, resolving provider
 // functions unless ctx is marked by WithoutProviderFunctions.
 func compileTemplate(ctx context.Context, src string) (cue.Value, error) {
 	if withoutProviders(ctx) {
-		return cuex.DefaultCompiler.Get().CompileStringWithOptions(ctx, src, cuex.DisableResolveProviderFunctions{})
+		return velacuex.WorkloadCompiler.Get().CompileStringWithOptions(ctx, src, cuex.DisableResolveProviderFunctions{})
 	}
-	return cuex.DefaultCompiler.Get().CompileString(ctx, src)
+	return velacuex.WorkloadCompiler.Get().CompileString(ctx, src)
 }
 
 // NewWorkloadAbstractEngine create Workload Definition AbstractEngine

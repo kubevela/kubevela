@@ -31,6 +31,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/config"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/guardedhttp"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/kuberead"
+	"github.com/oam-dev/kubevela/pkg/utils/kubeconfig"
 )
 
 // ConfigCompiler ...
@@ -38,6 +39,45 @@ var ConfigCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compile
 	compiler := cuex.NewCompilerWithInternalPackages(
 		config.Package,
 	)
+	return compiler
+})
+
+// WorkloadPackages are the packages a component, trait or default-scope
+// policy template can import.
+//
+// A render can run many times per reconcile, in admission and in dry-run,
+// so these templates get pure computation (base64, cue) only. vela/kube
+// keeps its read schema so existing templates compile, and refuses every
+// call unless vela-core runs with --legacy-workload-read-providers
+// (workload_providers.go); it has no #Apply or #Patch, and vela/http and
+// vela/config are absent: writes belong in workflow steps.
+//
+// TestWorkloadCompilerPackageSetIsDeliberate pins this list.
+func WorkloadPackages() []cuexruntime.Package {
+	return []cuexruntime.Package{
+		base64.Package,
+		cueext.Package,
+		workloadKubePackage,
+	}
+}
+
+// WorkloadCompiler is the compiler component, trait and default-scope policy
+// templates render with.
+var WorkloadCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compiler {
+	compiler := cuex.NewCompilerWithInternalPackages(WorkloadPackages()...)
+	if cuex.EnableExternalPackageForDefaultCompiler || cuex.EnableExternalPackageWatchForDefaultCompiler {
+		if err := kubeconfig.CheckFor("external CUE packages for the workload compiler"); err != nil {
+			return compiler
+		}
+	}
+	if cuex.EnableExternalPackageForDefaultCompiler {
+		if err := compiler.LoadExternalPackages(context.Background()); err != nil && !kerrors.IsNotFound(err) {
+			klog.Errorf("failed to load external packages for workload compiler: %s", err.Error())
+		}
+	}
+	if cuex.EnableExternalPackageWatchForDefaultCompiler {
+		go compiler.ListenExternalPackages(nil)
+	}
 	return compiler
 })
 
