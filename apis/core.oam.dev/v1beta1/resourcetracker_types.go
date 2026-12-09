@@ -132,7 +132,7 @@ func (in *ResourceTrackerSpec) UnmarshalJSON(src []byte) error {
 		return err
 	}
 
-	// The decode is bounded by MaxDecompressedSpecBytes. A failure does not fail the read: one
+	// The decode is bounded by MaxDecompressedSpecBytes(). A failure does not fail the read: one
 	// bad tracker would otherwise fail every list and watch of trackers that includes it. The
 	// tracker keeps its compressed form instead, and DecodeError reports the failure.
 	tmp.UndecodedReason = ""

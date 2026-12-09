@@ -105,6 +105,11 @@ helmCache:
   immutableTTL: "24h"
   mutableTTL: "5m"
 
+## @section KubeVela compressed spec parameters
+
+## @param compressedSpec.maxDecompressedBytes The most the compressed spec of one ResourceTracker or ApplicationRevision may decode to, a whole number of bytes or a quantity such as 128Mi, of at least 8Mi (the zstd decoder works in an 8MiB window whatever the limit, so a lower one would not lower its memory). A larger one is not decoded: its Application stops with an error naming this limit, and a ResourceTracker that would grow past it is not written, so its resources are not dispatched. Raise it for an Application whose trackers or revisions need more (the error states the size); each decode may hold this much memory. Do not delete such a ResourceTracker instead: that leaves the resources it records untracked.
+compressedSpec:
+  maxDecompressedBytes: "64Mi"
 
 ## @section KubeVela controller parameters
 

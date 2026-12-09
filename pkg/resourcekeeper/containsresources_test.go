@@ -18,6 +18,7 @@ package resourcekeeper
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -306,6 +307,47 @@ func TestRefreshRecordedMetadata(t *testing.T) {
 	changed, err = k.RefreshRecordedMetadata(ctx, map[string]string{"gwcp/tag": "v2"}, map[string]string{"gwcp/note": "b"}, MetadataRemoval{})
 	require.NoError(t, err)
 	require.False(t, changed, "nothing to change the second time")
+}
+
+// A refresh whose write fails (here the API server refusing it; resourcetracker.Update refuses a
+// tracker grown past the decode ceiling the same way, before the write) leaves the keeper's tracker as it was: its records
+// still hold the values the API server has, and a later refresh writes the change again.
+func TestRefreshRecordedMetadataKeepsNothingAfterAFailedWrite(t *testing.T) {
+	ctx := context.Background()
+	u := newUnstructured("from-component")
+	u.SetNamespace("ns")
+	u.SetLabels(map[string]string{"gwcp/tag": "v1", oam.LabelAppComponent: "comp"})
+	rt := &v1beta1.ResourceTracker{ObjectMeta: metav1.ObjectMeta{Name: "app-v1-ns"}}
+	rt.AddManagedResource(u, false, false, "")
+	fail := true
+	updates := 0
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(rt).WithInterceptorFuncs(interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			updates++
+			if fail {
+				return errors.New("refused before the write")
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	}).Build()
+	loaded := &v1beta1.ResourceTracker{}
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(rt), loaded))
+	before := loaded.DeepCopy()
+	k := &resourceKeeper{Client: cli, _currentRT: loaded}
+
+	changed, err := k.RefreshRecordedMetadata(ctx, map[string]string{"gwcp/tag": "v2"}, nil, MetadataRemoval{})
+	require.Error(t, err)
+	require.False(t, changed)
+	require.Equal(t, before, k._currentRT, "a failed write leaves the tracker as it was")
+
+	fail = false
+	changed, err = k.RefreshRecordedMetadata(ctx, map[string]string{"gwcp/tag": "v2"}, nil, MetadataRemoval{})
+	require.NoError(t, err)
+	require.True(t, changed, "the retry still sees the change and writes it")
+	require.Equal(t, 2, updates)
+	obj, err := k._currentRT.Spec.ManagedResources[0].ToUnstructuredWithData()
+	require.NoError(t, err)
+	require.Equal(t, "v2", obj.GetLabels()["gwcp/tag"], "a successful write is published to the keeper's tracker")
 }
 
 func TestMetadataRemoval(t *testing.T) {

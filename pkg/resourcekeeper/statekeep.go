@@ -33,6 +33,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
+	"github.com/oam-dev/kubevela/pkg/resourcetracker"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
 	velaerrors "github.com/oam-dev/kubevela/pkg/utils/errors"
 )
@@ -139,11 +140,15 @@ func (h *resourceKeeper) cleanupStaleEntries(ctx context.Context, entries []stal
 	}
 	var errs []error
 	for key, rt := range rtUpdates {
+		// DeleteManagedResource removes records in place, so the list is copied first and put
+		// back when the removal is not written: the tracker in memory must match the stored one.
+		before := append([]v1beta1.ManagedResource(nil), rt.Spec.ManagedResources...)
 		for _, mr := range rtRemovals[key] {
 			obj := mr.ToUnstructured()
 			rt.DeleteManagedResource(obj, true)
 		}
-		if err := h.Client.Update(multicluster.ContextInLocalCluster(ctx), rt); err != nil {
+		if err := resourcetracker.Update(multicluster.ContextInLocalCluster(ctx), h.Client, rt); err != nil {
+			rt.Spec.ManagedResources = before
 			errs = append(errs, errors.Wrapf(err, "failed to remove stale entries from resourcetracker %s", rt.Name))
 		}
 	}
