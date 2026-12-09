@@ -36,6 +36,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -108,6 +109,9 @@ const (
 	// maxOpError how much of an op's error the child sends back.
 	maxResult  = 1 << 20
 	maxOpError = 64 << 10
+	// maxOutput is the largest output an op registered with RegisterOutput
+	// sends back; a larger one is dropped, and Run then returns no output.
+	maxOutput = 4 << 20
 
 	// exitMemory is the code a child exits with when its watchdog trips.
 	exitMemory = 97
@@ -156,7 +160,7 @@ var (
 	spawns  atomic.Uint64
 
 	opsMu sync.RWMutex
-	ops   = map[string]func([]byte) error{}
+	ops   = map[string]func([]byte) ([]byte, error){}
 	// opSlots maps an op to its slot's semaphore, and slots a slot's name to
 	// it. Both are filled by registration, from init().
 	opSlots = map[string]chan struct{}{}
@@ -275,6 +279,13 @@ type Options struct {
 
 // RegisterWith is Register with options.
 func RegisterWith(op string, o Options, fn func(payload []byte) error) {
+	RegisterOutput(op, o, func(payload []byte) ([]byte, error) { return nil, fn(payload) })
+}
+
+// RegisterOutput is RegisterWith for an op whose success has an output, which
+// RunOutput returns to the parent (up to maxOutput bytes), so the parent need
+// not repeat the work in-process to get it.
+func RegisterOutput(op string, o Options, fn func(payload []byte) ([]byte, error)) {
 	slot := o.Slot
 	if slot == "" {
 		slot = DefaultSlot
@@ -397,6 +408,7 @@ type request struct {
 type result struct {
 	OK  bool   `json:"ok"`
 	Err string `json:"err,omitempty"`
+	Out []byte `json:"out,omitempty"`
 }
 
 // Run runs op on payload in a child process within limits and returns nil if
@@ -410,8 +422,18 @@ type result struct {
 // counted from when it got the slot and capped by that same deadline. Run
 // does nothing and returns nil until Enable is called.
 func Run(ctx context.Context, op string, payload []byte, limits Limits) error {
+	_, err := RunOutput(ctx, op, payload, limits)
+	return err
+}
+
+// RunOutput is Run that also returns the output of an op registered with
+// RegisterOutput when it succeeded in a child. It returns no output when Run
+// spawns nothing (Enable not called, or a remembered success of a
+// Deterministic op) or the output was over maxOutput; the caller then does the
+// work in-process, as it would after Run.
+func RunOutput(ctx context.Context, op string, payload []byte, limits Limits) ([]byte, error) {
 	if !Enabled() {
-		return nil
+		return nil, nil
 	}
 	deadline, ok := ctx.Deadline()
 	if !ok {
@@ -420,7 +442,7 @@ func Run(ctx context.Context, op string, payload []byte, limits Limits) error {
 	// The child must be done, and the caller told, by then.
 	deadline = deadline.Add(-deadlineMargin)
 	if time.Until(deadline) <= 0 {
-		return &ErrBudgetExceeded{Kind: KindTime, Limits: limits}
+		return nil, &ErrBudgetExceeded{Kind: KindTime, Limits: limits}
 	}
 
 	// A deterministic op that succeeded on this input before succeeds again.
@@ -429,7 +451,7 @@ func Run(ctx context.Context, op string, payload []byte, limits Limits) error {
 	if remember {
 		key = resultKeyOf(op, payload, limits)
 		if results.has(key) {
-			return nil
+			return nil, nil
 		}
 	}
 
@@ -445,16 +467,16 @@ func Run(ctx context.Context, op string, payload []byte, limits Limits) error {
 	case <-waitCtx.Done():
 		cancelWait()
 		if errors.Is(ctx.Err(), context.Canceled) {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
-		return ErrBusy
+		return nil, ErrBusy
 	}
 
 	// Requests with the same input queue together in a burst (a GitOps sync
 	// applying the same definitions again); the first one's success serves the
 	// rest.
 	if remember && results.has(key) {
-		return nil
+		return nil, nil
 	}
 
 	// The time budget starts once the slot is held, so time spent queueing
@@ -465,20 +487,21 @@ func Run(ctx context.Context, op string, payload []byte, limits Limits) error {
 		timeout = rem
 	}
 	if timeout <= 0 {
-		return ErrBusy
+		return nil, ErrBusy
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	in, err := json.Marshal(request{Op: op, Payload: payload, Memory: limits.Memory})
 	if err != nil {
-		return &ErrChildFailed{ExitCode: -1, Err: err}
+		return nil, &ErrChildFailed{ExitCode: -1, Err: err}
 	}
 	// #nosec G204 -- re-execs this binary, with no arguments.
 	cmd := exec.CommandContext(runCtx, childExecutable())
 	cmd.Env = childEnv()
 	cmd.Stdin = bytes.NewReader(in)
-	stdout := &limitWriter{max: maxResult}
+	// Room for the result, with an output base64-encoded.
+	stdout := &limitWriter{max: maxResult + base64.StdEncoding.EncodedLen(maxOutput)}
 	stderr := newStderrLog()
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
@@ -487,7 +510,7 @@ func Run(ctx context.Context, op string, payload []byte, limits Limits) error {
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
 		klog.ErrorS(err, "Cannot start the admission evaluation child; guarded admissions are refused until it can start", "op", op)
-		return &ErrChildFailed{ExitCode: -1, Err: err, notStarted: true}
+		return nil, &ErrChildFailed{ExitCode: -1, Err: err, notStarted: true}
 	}
 	spawns.Add(1)
 	stopWatch := make(chan struct{})
@@ -499,18 +522,18 @@ func Run(ctx context.Context, op string, payload []byte, limits Limits) error {
 	peak := watch.peak.Load()
 
 	if errors.Is(ctx.Err(), context.Canceled) {
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
 	// Over its budget is over its budget, even for a child that exited 0
 	// between the read that saw it and the kill.
 	if watch.over.Load() {
 		klog.Warningf("admission evaluation %s killed after %s: resident memory passed the %s budget (peak %s)",
 			op, elapsed, formatBytes(limits.Memory), formatBytes(peak))
-		return &ErrBudgetExceeded{Kind: KindMemory, Limits: limits, PeakRSS: peak}
+		return nil, &ErrBudgetExceeded{Kind: KindMemory, Limits: limits, PeakRSS: peak}
 	}
 	if runCtx.Err() != nil {
 		klog.Warningf("admission evaluation %s killed after %s: time budget exceeded", op, elapsed)
-		return &ErrBudgetExceeded{Kind: KindTime, Limits: limits, PeakRSS: peak}
+		return nil, &ErrBudgetExceeded{Kind: KindTime, Limits: limits, PeakRSS: peak}
 	}
 	if runErr != nil {
 		code := -1
@@ -522,26 +545,26 @@ func Run(ctx context.Context, op string, payload []byte, limits Limits) error {
 		if code == exitMemory || killedBySignal(runErr) || outOfMemory(tail) {
 			klog.Warningf("admission evaluation %s killed after %s: memory budget exceeded (exit %d, peak %s)",
 				op, elapsed, code, formatBytes(peak))
-			return &ErrBudgetExceeded{Kind: KindMemory, Limits: limits, PeakRSS: peak}
+			return nil, &ErrBudgetExceeded{Kind: KindMemory, Limits: limits, PeakRSS: peak}
 		}
 		klog.Warningf("admission evaluation %s failed after %s (exit %d, peak %s): %s", op, elapsed, code, formatBytes(peak), firstLine(tail))
 		logStderr(op, tail)
-		return &ErrChildFailed{ExitCode: code, Stderr: tail, Err: runErr}
+		return nil, &ErrChildFailed{ExitCode: code, Stderr: tail, Err: runErr}
 	}
 	var res result
 	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
 		tail := stderr.String()
 		klog.Warningf("admission evaluation %s returned no result: %v: %s", op, err, firstLine(tail))
 		logStderr(op, tail)
-		return &ErrChildFailed{ExitCode: 0, Stderr: tail, Err: err}
+		return nil, &ErrChildFailed{ExitCode: 0, Stderr: tail, Err: err}
 	}
 	if !res.OK {
-		return &OpError{Msg: res.Err}
+		return nil, &OpError{Msg: res.Err}
 	}
 	if remember {
 		results.add(key)
 	}
-	return nil
+	return res.Out, nil
 }
 
 // firstLine is the first line of a child's stderr: the Go runtime's reason
@@ -748,15 +771,19 @@ func runChild(stdin io.Reader, stdout, stderr io.Writer) int {
 	guardMemory(req.Memory)
 
 	res := result{OK: true}
-	if err := callOp(fn, req.Payload); err != nil {
+	out, err := callOp(fn, req.Payload)
+	if len(out) <= maxOutput {
+		res.Out = out
+	}
+	if err != nil {
 		msg := err.Error()
 		if len(msg) > maxOpError {
 			msg = msg[:maxOpError]
 		}
 		res = result{Err: msg}
 	}
-	out, _ := json.Marshal(res)
-	if _, err := stdout.Write(out); err != nil {
+	encoded, _ := json.Marshal(res)
+	if _, err := stdout.Write(encoded); err != nil {
 		return exitBadRequest
 	}
 	return 0
@@ -764,7 +791,7 @@ func runChild(stdin io.Reader, stdout, stderr io.Writer) int {
 
 // callOp runs fn, turning a panic into an error: the parent then repeats the
 // call in-process, where the handler's own handling applies.
-func callOp(fn func([]byte) error, payload []byte) (err error) {
+func callOp(fn func([]byte) ([]byte, error), payload []byte) (out []byte, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic: %v", r)

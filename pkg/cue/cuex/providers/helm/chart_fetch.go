@@ -31,11 +31,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/kubevela/pkg/cache"
 	"github.com/pkg/errors"
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
@@ -399,11 +401,14 @@ func boundToContext(c *http.Client, ctx context.Context) *http.Client {
 const ociPullMetadataBytes int64 = 1 << 20
 
 // ociPullHTTPClient is the HTTP client one OCI chart pull uses: every request is made with ctx,
-// and the responses are held to maxBytes (see ociPullBudget).
-func ociPullHTTPClient(ctx context.Context, maxBytes int64) *http.Client {
+// and the responses are held to maxBytes (see ociPullBudget). What the pull reads is also
+// charged to helmDownloads, with the chart downloads over HTTP(S), until the returned release
+// is called.
+func ociPullHTTPClient(ctx context.Context, maxBytes int64) (*http.Client, func()) {
 	c := boundToContext(common.GuardedHTTPClient(), ctx)
-	c.Transport = &ociPullBudget{base: c.Transport, maxBytes: maxBytes, budget: maxBytes + ociPullMetadataBytes}
-	return c
+	b := &ociPullBudget{base: c.Transport, maxBytes: maxBytes, budget: maxBytes + ociPullMetadataBytes, shared: helmDownloads}
+	c.Transport = b
+	return c, b.releaseShared
 }
 
 // ociPullBudget bounds what one OCI chart pull reads. Helm's registry client copies the
@@ -421,6 +426,46 @@ type ociPullBudget struct {
 	budget   int64
 	declared atomic.Int64 // sum of the Content-Length of the responses so far
 	read     atomic.Int64 // bytes read from all bodies so far
+	// shared, if set, is charged every byte read (held), and refusing them fails the read. Once
+	// released, nothing more is charged: a read after it fails.
+	shared   common.ReadBudget
+	mu       sync.Mutex
+	held     int64
+	released bool
+}
+
+// errOCIPullReleased fails a read that comes after the pull's share of the download budget was
+// given back.
+var errOCIPullReleased = errors.New("the OCI chart pull has ended; its download budget was given back")
+
+// chargeShared charges n bytes read to shared.
+func (b *ociPullBudget) chargeShared(n int64) error {
+	if b.shared == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.released {
+		return errOCIPullReleased
+	}
+	if err := b.shared.Reserve(n); err != nil {
+		return err
+	}
+	b.held += n
+	return nil
+}
+
+// releaseShared gives back to shared what the pull was charged, and refuses any later read. It
+// may be called more than once.
+func (b *ociPullBudget) releaseShared() {
+	if b.shared == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.released = true
+	b.shared.Release(b.held)
+	b.held = 0
 }
 
 func (b *ociPullBudget) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -505,6 +550,11 @@ func (r *ociPullBody) Read(p []byte) (int, error) {
 		p = p[:room+1]
 	}
 	n, err := r.ReadCloser.Read(p)
+	if n > 0 {
+		if serr := r.b.chargeShared(int64(n)); serr != nil {
+			return 0, serr
+		}
+	}
 	if r.b.read.Add(int64(n)) > r.b.budget {
 		// The bytes are dropped with the error: a reader that is handed both may keep the bytes
 		// and ignore the error (io.ReadFull does once its buffer is full).
@@ -530,7 +580,9 @@ func (p *Provider) fetchOCIChart(ctx context.Context, params *ChartSourceParams,
 	// ociPullTimeout, and with the render when that is cancelled.
 	pullCtx, cancel := context.WithTimeout(ctx, ociPullTimeout)
 	defer cancel()
-	httpClient := ociPullHTTPClient(pullCtx, chartMaxBytes)
+	// Released by awaitOCIPull once the pull has ended: the chart is then the caller's (as in
+	// fetchURLChart).
+	httpClient, releaseDownload := ociPullHTTPClient(pullCtx, chartMaxBytes)
 	clientOpts := []registry.ClientOption{registry.ClientOptHTTPClient(httpClient)}
 	if httpOpts != nil || rawDockerCfg != nil {
 		host := extractRegistryHost(params.Source, params.RepoURL)
@@ -554,12 +606,29 @@ func (p *Provider) fetchOCIChart(ctx context.Context, params *ChartSourceParams,
 	if params.Version != "" {
 		ref = fmt.Sprintf("%s:%s", ref, params.Version)
 	}
-	result, err := component.AwaitOCICall(pullCtx, func() (*registry.PullResult, error) { return registryClient.Pull(ref) })
+	result, err := awaitOCIPull(pullCtx, func() (*registry.PullResult, error) { return registryClient.Pull(ref) }, releaseDownload)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to pull OCI chart %s", ref)
 	}
 	// return loader.LoadArchive(bytes.NewReader(result.Chart.Data))
 	return result.Chart.Data, nil
+}
+
+// awaitOCIPull runs pull until ctx ends (component.AwaitOCICall) and calls release once pull has
+// returned. A pull cut off by ctx may still be reading in the background when this returns, so
+// it releases its share of the download budget itself, when it ends; one that never started is
+// released here. A read after the release is refused (ociPullBudget), so none stays charged.
+func awaitOCIPull(ctx context.Context, pull func() (*registry.PullResult, error), release func()) (*registry.PullResult, error) {
+	var started atomic.Bool
+	result, err := component.AwaitOCICall(ctx, func() (*registry.PullResult, error) {
+		started.Store(true)
+		defer release()
+		return pull()
+	})
+	if !started.Load() {
+		release()
+	}
+	return result, err
 }
 
 // fetchURLChart fetches a chart from a direct URL.
@@ -572,10 +641,13 @@ func (p *Provider) fetchURLChart(ctx context.Context, params *ChartSourceParams,
 		httpOpts = &common.HTTPOption{}
 	}
 
-	chartBytes, err := common.HTTPGetWithLimits(ctx, params.Source, httpOpts, chartHTTPGetLimits())
+	chartBytes, release, err := common.HTTPGetWithBudget(ctx, params.Source, httpOpts, chartHTTPGetLimits(), helmDownloads)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to download chart from %s", redactURL(params.Source))
 	}
+	// Downloaded: the archive is now the caller's (and the chart cache's, which is bounded on its
+	// own), so it no longer counts against the downloads in progress.
+	release()
 	return chartBytes, nil
 }
 
@@ -634,10 +706,11 @@ func (p *Provider) fetchRepoChart(ctx context.Context, params *ChartSourceParams
 	if !common.SameOrigin(downloadURL, params.RepoURL) {
 		downloadOpts = withoutIdentity(httpOpts)
 	}
-	chartBytes, err := common.HTTPGetWithLimits(ctx, downloadURL, downloadOpts, chartHTTPGetLimits())
+	chartBytes, release, err := common.HTTPGetWithBudget(ctx, downloadURL, downloadOpts, chartHTTPGetLimits(), helmDownloads)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to download chart from %s", redactURL(downloadURL))
 	}
+	release() // as in fetchURLChart
 	return chartBytes, nil
 }
 
@@ -650,13 +723,58 @@ func schemeOf(rawURL string) string {
 	return u.Scheme
 }
 
+// helmDownloads is the memory budget of every chart archive and repository index download in
+// progress, and of every index from its download until its parse ends: twice the cap on one
+// (--helm-chart-max-bytes), 64 MiB by default. It bounds what downloads hold in memory, not how
+// many run, so a repository that trickles its response holds only about twice what it has sent
+// and delays nobody else. A download that would pass the budget fails at once with a message to
+// retry (common.HTTPGetWithBudget): none waits while holding part of it.
+var helmDownloads = &downloadBudget{}
+
+// downloadBudget is a common.ReadBudget of twice chartMaxBytes, read when bytes are reserved so
+// that InitChartFetch applies to it.
+type downloadBudget struct {
+	mu   sync.Mutex
+	used int64
+}
+
+func (b *downloadBudget) limit() int64 { return 2 * chartMaxBytes }
+
+// Reserve implements common.ReadBudget.
+func (b *downloadBudget) Reserve(n int64) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.used+n > b.limit() {
+		return fmt.Errorf("the Helm chart and repository index downloads in progress already hold %d of the %d bytes they may hold together "+
+			"(twice --helm-chart-max-bytes); retry shortly", b.used, b.limit())
+	}
+	b.used += n
+	return nil
+}
+
+// Release implements common.ReadBudget.
+func (b *downloadBudget) Release(n int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.used -= n
+}
+
+// inUse is how many bytes downloads hold now.
+func (b *downloadBudget) inUse() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.used
+}
+
 const (
-	// repoIndexConcurrency is how many repository index.yaml files are downloaded and parsed at
-	// once. An index can be as large as chartMaxBytes, and parsing one keeps about 13 times its
-	// size live (some 420 MiB for a 32 MiB index), so they are parsed one at a time: two would
-	// hold about 840 MiB, which with the chart cache is over the controller's default 1Gi limit.
-	// The entries are cached per chart (repoIndexTTL), so serialising costs little.
-	repoIndexConcurrency = 1
+	// repoIndexParseUnits divides chartMaxBytes into the weights of the index parse gate.
+	// Parsing an index keeps about 18 times its size live at the peak (measured: 595 MiB of heap
+	// for a 32.9 MiB index of 1000 charts with 40 versions each, sigs.k8s.io/yaml into
+	// repo.IndexFile), so the indexes parsed at once are bounded by their total size: one at the
+	// cap (some 580 MiB at the 32 MiB default) or several smaller ones that add up to it. With
+	// the downloads' 64 MiB (helmDownloads) and the chart cache's 256 MiB that is about 900 MiB
+	// at the worst, within the controller's default 1Gi limit; two parses at the cap would not be.
+	repoIndexParseUnits = 1 << 10
 	// repoIndexTTL is how long one chart's entries from an index are reused. Short: a repository
 	// publishes new versions, and a mutable version (latest) must see them soon.
 	repoIndexTTL = 60 * time.Second
@@ -664,6 +782,16 @@ const (
 	// of its strings: the structs, slice and map headers and pointers.
 	repoIndexVersionOverhead = 512
 )
+
+// repoIndexFetchTimeout bounds one index download and parse, counted from when the repository's
+// turn starts (see repoIndexCache), so time spent queued behind another download from the same
+// repository does not count against it. A variable only so tests can shorten it.
+var repoIndexFetchTimeout = chartHTTPFetchTimeout
+
+// repoIndexWaitTimeout bounds how long a shared index fetch waits for its repository's turn: a
+// flight no caller waits for any more still ends. Each download ahead of it ends within
+// repoIndexFetchTimeout.
+var repoIndexWaitTimeout = 2 * chartHTTPFetchTimeout
 
 // repoIndexCacheMaxBytes bounds the estimated retained size of all cached chart entries. The key
 // (repository, credentials and chart) is chosen by tenants, so the cache is bounded in bytes, not
@@ -678,12 +806,16 @@ var repoIndexes = newRepoIndexCache(context.Background())
 // index.yaml, keyed by the repository, the credentials used and the chart name, so the charts of a
 // busy repository do not each download and parse its whole index. Only the requested chart's
 // entries are kept, not the index, in a byte-bounded LRU (repoIndexCacheMaxBytes). Concurrent
-// misses for one key share a download, and at most repoIndexConcurrency downloads run at once.
+// misses for one key share a download. Downloads from one repository take turns (repoTurns), so
+// a repository that is slow to answer delays only lookups in itself; downloads from different
+// repositories run at once, bounded together in bytes (helmDownloads), and their parses are
+// bounded by the total size parsed at once (parses).
 type repoIndexCache struct {
-	entries *cache.LRUStore[string, repoIndexEntry]
-	flight  singleflight.Group
-	sem     chan struct{}
-	now     func() time.Time
+	entries   *cache.LRUStore[string, repoIndexEntry]
+	flight    singleflight.Group
+	repoTurns keyedMutex
+	parses    *semaphore.Weighted
+	now       func() time.Time
 }
 
 type repoIndexEntry struct {
@@ -705,10 +837,72 @@ func newRepoIndexCache(ctx context.Context) *repoIndexCache {
 	}
 	return &repoIndexCache{
 		entries: entries,
-		sem:     make(chan struct{}, repoIndexConcurrency),
+		parses:  semaphore.NewWeighted(repoIndexParseUnits),
 		now:     time.Now,
 	}
 }
+
+// parseWeight is the weight of parsing an index of n bytes at the parse gate: its share of
+// chartMaxBytes, at least one unit and at most all of them.
+func parseWeight(n int) int64 {
+	w := (int64(n)*repoIndexParseUnits + chartMaxBytes - 1) / max(chartMaxBytes, 1)
+	return min(max(w, 1), repoIndexParseUnits)
+}
+
+// keyedMutex is a set of mutexes by key, each waited for with a context. A key's entry exists
+// only while it is held or waited for.
+type keyedMutex struct {
+	mu    sync.Mutex
+	turns map[string]*keyedTurn
+}
+
+type keyedTurn struct {
+	ch   chan struct{} // holds a token while the key is held
+	refs int           // holders and waiters
+}
+
+// lock takes key, waiting until it is free or ctx ends, and returns the function that frees it.
+func (k *keyedMutex) lock(ctx context.Context, key string) (func(), error) {
+	k.mu.Lock()
+	if k.turns == nil {
+		k.turns = map[string]*keyedTurn{}
+	}
+	t := k.turns[key]
+	if t == nil {
+		t = &keyedTurn{ch: make(chan struct{}, 1)}
+		k.turns[key] = t
+	}
+	t.refs++
+	k.mu.Unlock()
+	done := func() {
+		k.mu.Lock()
+		if t.refs--; t.refs == 0 {
+			delete(k.turns, key)
+		}
+		k.mu.Unlock()
+	}
+	select {
+	case t.ch <- struct{}{}:
+		return func() { <-t.ch; done() }, nil
+	case <-ctx.Done():
+		done()
+		return nil, ctx.Err()
+	}
+}
+
+// waiting is how many callers hold or wait for key.
+func (k *keyedMutex) waiting(key string) int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if t := k.turns[key]; t != nil {
+		return t.refs
+	}
+	return 0
+}
+
+// repoTurnKey identifies a repository for its turns: every chart and every set of credentials of
+// one repository URL take turns together.
+func repoTurnKey(repoURL string) string { return strings.TrimRight(repoURL, "/") }
 
 // chartVersionsSize estimates the memory one chart's cached entries retain: the strings they
 // hold plus repoIndexVersionOverhead per version.
@@ -766,8 +960,10 @@ func repoIndexKey(repoURL string, opts *common.HTTPOption, chart string) string 
 
 // chartVersions returns the entries of chart in the index of repoURL, from the cache or by
 // downloading the index. Concurrent callers for one key share a download, which runs on a context
-// of its own (detached from every caller and bounded by chartHTTPFetchTimeout), so one caller
-// giving up does not fail the others; each caller stops waiting when its own ctx ends.
+// of its own (detached from every caller), so one caller giving up does not fail the others; each
+// caller stops waiting when its own ctx ends. The shared download first waits for its
+// repository's turn (repoTurns, at most repoIndexWaitTimeout), and only then starts its own
+// deadline (repoIndexFetchTimeout).
 func (c *repoIndexCache) chartVersions(ctx context.Context, repoURL string, opts *common.HTTPOption, chart string) (repo.ChartVersions, error) {
 	key := repoIndexKey(repoURL, opts, chart)
 	if versions, ok := c.get(key); ok {
@@ -778,15 +974,16 @@ func (c *repoIndexCache) chartVersions(ctx context.Context, repoURL string, opts
 		if versions, ok := c.get(key); ok {
 			return versions, nil
 		}
-		fctx, cancel := context.WithTimeout(flightParent, chartHTTPFetchTimeout)
-		defer cancel()
-		select {
-		case c.sem <- struct{}{}:
-		case <-fctx.Done():
-			return nil, fctx.Err()
+		wctx, cancelWait := context.WithTimeout(flightParent, repoIndexWaitTimeout)
+		unlock, err := c.repoTurns.lock(wctx, repoTurnKey(repoURL))
+		cancelWait()
+		if err != nil {
+			return nil, errors.Wrapf(err, "waiting for another download of the index of repository %s", redactURL(repoURL))
 		}
-		versions, err := fetchChartVersions(fctx, repoURL, opts, chart)
-		<-c.sem
+		defer unlock()
+		fctx, cancel := context.WithTimeout(flightParent, repoIndexFetchTimeout)
+		defer cancel()
+		versions, err := c.fetchChartVersions(fctx, repoURL, opts, chart)
 		if err != nil {
 			return nil, err
 		}
@@ -827,13 +1024,20 @@ func (c *repoIndexCache) put(key string, versions repo.ChartVersions) {
 }
 
 // fetchChartVersions downloads and parses the index of repoURL and returns chart's entries. The
-// parsed index is dropped on return.
-func fetchChartVersions(ctx context.Context, repoURL string, opts *common.HTTPOption, chart string) (repo.ChartVersions, error) {
+// download is charged to helmDownloads until the parse ends, and the parse waits at the parse
+// gate for room for its size. The parsed index is dropped on return.
+func (c *repoIndexCache) fetchChartVersions(ctx context.Context, repoURL string, opts *common.HTTPOption, chart string) (repo.ChartVersions, error) {
 	indexURL := fmt.Sprintf("%s/index.yaml", repoURL)
-	indexBytes, err := common.HTTPGetWithLimits(ctx, indexURL, opts, chartHTTPGetLimits())
+	indexBytes, release, err := common.HTTPGetWithBudget(ctx, indexURL, opts, chartHTTPGetLimits(), helmDownloads)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to fetch repository index from %s", redactURL(indexURL))
 	}
+	defer release()
+	w := parseWeight(len(indexBytes))
+	if err := c.parses.Acquire(ctx, w); err != nil {
+		return nil, errors.Wrapf(err, "waiting to parse the repository index from %s", redactURL(indexURL))
+	}
+	defer c.parses.Release(w)
 	var index repo.IndexFile
 	if err := yaml.Unmarshal(indexBytes, &index); err != nil {
 		return nil, errors.Wrap(err, "failed to parse repository index")

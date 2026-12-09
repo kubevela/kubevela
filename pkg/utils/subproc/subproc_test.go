@@ -92,6 +92,40 @@ func init() {
 		os.Exit(3)
 		return nil
 	})
+	RegisterOutput("test/upper", Options{Deterministic: true}, func(payload []byte) ([]byte, error) {
+		return bytes.ToUpper(payload), nil
+	})
+	RegisterOutput("test/huge-output", Options{}, func([]byte) ([]byte, error) {
+		return bytes.Repeat([]byte("x"), maxOutput+1), nil
+	})
+}
+
+// An op with an output sends it back from the child; a remembered success, or
+// an output too large to send, returns none, and Run discards it.
+func TestRunOutputReturnsTheChildsOutput(t *testing.T) {
+	enable(t)
+	ForgetResultsForTest()
+	limits := Limits{Memory: DefaultMemoryBudget, Timeout: 30 * time.Second}
+	before := Spawns()
+	out, err := RunOutput(context.Background(), "test/upper", []byte("post-render"), limits)
+	if err != nil || string(out) != "POST-RENDER" || Spawns() != before+1 {
+		t.Fatalf("RunOutput = %q, %v (spawns %d); want the child's output from one child", out, err, Spawns()-before)
+	}
+	out, err = RunOutput(context.Background(), "test/upper", []byte("post-render"), limits)
+	if err != nil || out != nil || Spawns() != before+1 {
+		t.Fatalf("a remembered success: RunOutput = %q, %v (spawns %d); want no output and no child", out, err, Spawns()-before)
+	}
+	out, err = RunOutput(context.Background(), "test/huge-output", nil, limits)
+	if err != nil || out != nil {
+		t.Fatalf("an output over maxOutput: RunOutput = %d bytes, %v; want none", len(out), err)
+	}
+	if err := Run(context.Background(), "test/upper", []byte("other"), limits); err != nil {
+		t.Fatalf("Run of an op with an output = %v", err)
+	}
+	SetEnabled(false)
+	if out, err := RunOutput(context.Background(), "test/upper", []byte("x"), limits); err != nil || out != nil {
+		t.Fatalf("disabled: RunOutput = %q, %v; want nothing", out, err)
+	}
 }
 
 func enable(t *testing.T) {

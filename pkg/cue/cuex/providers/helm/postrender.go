@@ -512,27 +512,36 @@ func init() {
 	// turns with Application admission renders, not with definitions. The
 	// evaluation is plain CUE over its payload (no providers, no cluster, no
 	// clock), so a success is remembered and a dry-run repeated on the same
-	// chart, values and template spawns no child.
-	subproc.RegisterWith(opCUEPostRender, subproc.Options{Slot: subproc.ApplicationSlot, Deterministic: true}, func(raw []byte) error {
+	// chart, values and template spawns no child. The child sends back the
+	// post-rendered manifests, so a first evaluation is done once, not again
+	// in-process.
+	subproc.RegisterOutput(opCUEPostRender, subproc.Options{Slot: subproc.ApplicationSlot, Deterministic: true}, func(raw []byte) ([]byte, error) {
 		var p isolatedPostRender
 		if err := json.Unmarshal(raw, &p); err != nil {
-			return fmt.Errorf("malformed payload: %w", err)
+			return nil, fmt.Errorf("malformed payload: %w", err)
 		}
 		r := &cuePostRenderer{ctx: context.Background(), params: &CUEParams{Template: p.Template}, velaCtx: p.Context, inChild: true}
-		_, err := r.evaluate(bytes.NewBuffer(p.Manifests))
-		return err
+		out, err := r.evaluate(bytes.NewBuffer(p.Manifests))
+		if err != nil {
+			return nil, err
+		}
+		return out.Bytes(), nil
 	})
 }
 
 // evaluateIsolated evaluates the post-render in a child under the admission
 // evaluator's budget (subproc.DefaultLimits) when this process has one
 // (subproc.Enabled). A child past its budget is killed, and the error says
-// so. A child that finishes, with an error or not, shows the evaluation fits,
-// and the caller repeats it in-process, whose result and errors are then
-// exactly what they were: the child sends back no manifests.
-func (r *cuePostRenderer) evaluateIsolated(renderedManifests *bytes.Buffer) error {
+// so. A child that succeeds sends back the post-rendered manifests, which are
+// returned: the same evaluation of the same template, manifests and context
+// fields in-process would give exactly them. With no manifests back (a child
+// that failed with an error, which the caller repeats in-process so the error
+// is exactly the in-process one; a success remembered from before, which
+// spawns nothing; or an output too large to send), it returns nil and the
+// caller evaluates in-process, which the child has shown fits.
+func (r *cuePostRenderer) evaluateIsolated(renderedManifests *bytes.Buffer) (*bytes.Buffer, error) {
 	if r.inChild || !subproc.Enabled() {
-		return nil
+		return nil, nil
 	}
 	p := isolatedPostRender{Template: r.params.Template, Manifests: renderedManifests.Bytes()}
 	if c := r.velaCtx; c != nil {
@@ -541,22 +550,24 @@ func (r *cuePostRenderer) evaluateIsolated(renderedManifests *bytes.Buffer) erro
 	}
 	payload, err := json.Marshal(p)
 	if err != nil {
-		return errors.Wrap(err, "cue post-renderer: cannot encode the post-render for isolated evaluation")
+		return nil, errors.Wrap(err, "cue post-renderer: cannot encode the post-render for isolated evaluation")
 	}
-	err = subproc.Run(r.ctx, opCUEPostRender, payload, subproc.DefaultLimits())
+	out, err := subproc.RunOutput(r.ctx, opCUEPostRender, payload, subproc.DefaultLimits())
 	var opErr *subproc.OpError
 	var budget *subproc.ErrBudgetExceeded
 	switch {
+	case err == nil && out != nil:
+		return bytes.NewBuffer(out), nil
 	case err == nil || stderrors.As(err, &opErr):
-		return nil
+		return nil, nil
 	case stderrors.As(err, &budget) && budget.Kind == subproc.KindMemory:
-		return errors.Errorf("cue post-renderer: the template used more than %dMiB in the isolated evaluator and was stopped", budget.Limits.Memory>>20)
+		return nil, errors.Errorf("cue post-renderer: the template used more than %dMiB in the isolated evaluator and was stopped", budget.Limits.Memory>>20)
 	case stderrors.As(err, &budget):
-		return errors.Errorf("cue post-renderer: the template did not finish within %s in the isolated evaluator and was stopped", budget.Limits.Timeout)
+		return nil, errors.Errorf("cue post-renderer: the template did not finish within %s in the isolated evaluator and was stopped", budget.Limits.Timeout)
 	case r.ctx.Err() != nil:
-		return errors.Wrap(r.ctx.Err(), "cue post-renderer: cancelled")
+		return nil, errors.Wrap(r.ctx.Err(), "cue post-renderer: cancelled")
 	default:
-		return errors.Wrap(err, "cue post-renderer")
+		return nil, errors.Wrap(err, "cue post-renderer")
 	}
 }
 
@@ -592,8 +603,8 @@ func (r *cuePostRenderer) evaluate(renderedManifests *bytes.Buffer) (*bytes.Buff
 	}
 	// Evaluated first where it can be killed, so a template that does not
 	// finish holds no in-process slot past its deadline.
-	if err := r.evaluateIsolated(renderedManifests); err != nil {
-		return nil, err
+	if out, err := r.evaluateIsolated(renderedManifests); err != nil || out != nil {
+		return out, err
 	}
 	f, err := cueparser.ParseFile("post-render", strings.Join([]string{r.params.Template, "context: _"}, "\n"), cueparser.ParseComments)
 	if err != nil {

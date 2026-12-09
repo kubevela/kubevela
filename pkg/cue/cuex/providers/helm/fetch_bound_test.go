@@ -17,6 +17,7 @@ limitations under the License.
 package helm
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/registry"
 
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 )
@@ -99,7 +101,9 @@ func TestInitChartFetchCapsAHugeValue(t *testing.T) {
 	for _, v := range []int64{math.MaxInt64, math.MaxInt64 - ociPullMetadataBytes + 1, MaxChartMaxBytes + 1} {
 		InitChartFetch(v)
 		require.Equal(t, MaxChartMaxBytes, chartMaxBytes)
-		budget := ociPullHTTPClient(context.Background(), chartMaxBytes).Transport.(*ociPullBudget).budget
+		c, release := ociPullHTTPClient(context.Background(), chartMaxBytes)
+		t.Cleanup(release)
+		budget := c.Transport.(*ociPullBudget).budget
 		require.Positive(t, budget)
 	}
 	InitChartFetch(MaxChartMaxBytes)
@@ -260,30 +264,212 @@ func TestRepoIndexEntriesAreCachedBriefly(t *testing.T) {
 	require.ErrorContains(t, err, `version "9.9.9" of chart app not found`)
 }
 
-// At most repoIndexConcurrency index downloads and parses run at once, however many distinct
-// repositories are asked for together; concurrent asks for the same one share a download.
-func TestRepoIndexFetchesAreBounded(t *testing.T) {
+// Concurrent asks for one chart of one repository share a download, and the charts of one
+// repository take turns: at most one index download per repository is in flight.
+func TestRepoIndexFetchesTakeTurnsPerRepository(t *testing.T) {
 	withFreshIndexCache(t)
-	srv, hits, maxInFlight := repoServer(t, 100*time.Millisecond)
-	p := NewProviderWithConfig(nil)
+	var mu sync.Mutex
+	inFlight, maxInFlight := map[string]int{}, map[string]int{}
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		repo := strings.TrimSuffix(r.URL.Path, "/index.yaml")
+		hits.Add(1)
+		mu.Lock()
+		inFlight[repo]++
+		maxInFlight[repo] = max(maxInFlight[repo], inFlight[repo])
+		mu.Unlock()
+		defer func() { mu.Lock(); inFlight[repo]--; mu.Unlock() }()
+		time.Sleep(20 * time.Millisecond)
+		_, _ = w.Write([]byte("apiVersion: v1\nentries:\n  app:\n  - {name: app, version: 1.0.0, urls: [a.tgz]}\n  other:\n  - {name: other, version: 1.0.0, urls: [o.tgz]}\n"))
+	}))
+	t.Cleanup(srv.Close)
 	var wg sync.WaitGroup
 	for i := 0; i < 6; i++ {
-		for j := 0; j < 3; j++ {
+		for _, chart := range []string{"app", "other", "app", "other"} {
 			wg.Add(1)
-			go func(i int) {
+			go func(i int, chart string) {
 				defer wg.Done()
-				_, err := p.fetchRepoChart(context.Background(), &ChartSourceParams{Source: "app", Version: "1.0.0", RepoURL: fmt.Sprintf("%s/r%d", srv.URL, i)}, "", "")
+				_, err := repoIndexes.chartVersions(context.Background(), fmt.Sprintf("%s/r%d", srv.URL, i), &common.HTTPOption{}, chart)
 				assert.NoError(t, err)
-			}(i)
+			}(i, chart)
 		}
 	}
 	wg.Wait()
-	require.LessOrEqual(t, maxInFlight.Load(), int64(repoIndexConcurrency))
-	require.Equal(t, int64(6), hits.Load(), "one download per repository")
-	// Parsing a maximal index keeps about 420 MiB live; two at once would not fit the default
-	// 1Gi limit beside the chart cache.
-	require.Equal(t, 1, repoIndexConcurrency)
-	require.LessOrEqual(t, maxInFlight.Load(), int64(1))
+	require.Equal(t, int64(12), hits.Load(), "one download per repository and chart")
+	require.Len(t, maxInFlight, 6)
+	for repo, n := range maxInFlight {
+		require.Equal(t, 1, n, "repository %s had index downloads in flight together", repo)
+	}
+	require.Zero(t, helmDownloads.inUse(), "every download released its bytes")
+}
+
+// trickleRepo serves an index that sends one byte and then nothing until the test ends or the
+// client goes away (a repository trickling its index), and counts the requests.
+func trickleRepo(t *testing.T) (*httptest.Server, *atomic.Int64, <-chan struct{}) {
+	t.Helper()
+	var hits atomic.Int64
+	started := make(chan struct{}, 16)
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("a"))
+		w.(http.Flusher).Flush()
+		started <- struct{}{}
+		select {
+		case <-stop:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(stop) }) // runs before srv.Close, which waits for the handler
+	return srv, &hits, started
+}
+
+// A repository that trickles its index delays only lookups in that repository: a lookup in
+// another repository, made while the slow download is in flight, completes while it still is.
+func TestASlowRepositoryDoesNotDelayAnother(t *testing.T) {
+	withFreshIndexCache(t)
+	slow, slowHits, started := trickleRepo(t)
+	healthy, healthyHits, _ := repoServer(t, 0)
+	p := NewProviderWithConfig(nil)
+
+	slowCtx, cancelSlow := context.WithCancel(context.Background())
+	defer cancelSlow()
+	slowDone := make(chan error, 1)
+	go func() {
+		_, err := p.fetchRepoChart(slowCtx, &ChartSourceParams{Source: "app", Version: "1.0.0", RepoURL: slow.URL}, "", "")
+		slowDone <- err
+	}()
+	<-started
+
+	// Generous: before the fix this waited for the slow download, which never ends here.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	got, err := p.fetchRepoChart(ctx, &ChartSourceParams{Source: "app", Version: "1.0.0", RepoURL: healthy.URL}, "", "")
+	require.NoError(t, err, "the healthy repository waited for the slow one")
+	require.Equal(t, "/app-1.0.0.tgz", string(got))
+	require.Equal(t, int64(1), healthyHits.Load())
+	select {
+	case err := <-slowDone:
+		t.Fatalf("the slow download ended before the healthy lookup was checked: %v", err)
+	default:
+	}
+	require.Equal(t, int64(1), slowHits.Load())
+	// The slow download holds about what it has received, not the cap.
+	require.LessOrEqual(t, helmDownloads.inUse(), int64(64<<10))
+	cancelSlow()
+	require.ErrorIs(t, <-slowDone, context.Canceled)
+}
+
+// Another chart of a repository whose index download is in flight waits for its turn, and its
+// own deadline starts with that turn: the wait does not use it up.
+func TestRepoIndexDeadlineStartsWithTheRepositorysTurn(t *testing.T) {
+	withFreshIndexCache(t)
+	old := repoIndexFetchTimeout
+	repoIndexFetchTimeout = 3 * time.Second
+	t.Cleanup(func() { repoIndexFetchTimeout = old })
+	// The first index request stalls until the client gives up; the others are answered at once.
+	var hits atomic.Int64
+	first := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			close(first)
+			<-r.Context().Done()
+			return
+		}
+		_, _ = w.Write([]byte("apiVersion: v1\nentries:\n  other:\n  - {name: other, version: 2.0.0, urls: [o.tgz]}\n"))
+	}))
+	t.Cleanup(srv.Close)
+
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := repoIndexes.chartVersions(context.Background(), srv.URL, &common.HTTPOption{}, "app")
+		firstErr <- err
+	}()
+	<-first
+	second := make(chan error, 1)
+	go func() {
+		_, err := repoIndexes.chartVersions(context.Background(), srv.URL, &common.HTTPOption{}, "other")
+		second <- err
+	}()
+	// The second chart's download waits for the repository's turn instead of starting its own.
+	require.Eventually(t, func() bool { return repoIndexes.repoTurns.waiting(repoTurnKey(srv.URL)) == 2 }, 30*time.Second, 5*time.Millisecond)
+	require.Equal(t, int64(1), hits.Load())
+
+	require.ErrorIs(t, <-firstErr, context.DeadlineExceeded, "the stalled download ends at its deadline")
+	require.NoError(t, <-second, "the wait for the turn used up the second download's deadline")
+	require.Equal(t, int64(2), hits.Load())
+	require.Zero(t, repoIndexes.repoTurns.waiting(repoTurnKey(srv.URL)), "the turn is forgotten once nobody holds it")
+}
+
+// reserveDownloads takes n bytes of helmDownloads for the test and returns their release, which
+// may be called more than once and is also registered with t.Cleanup, so a failed assertion
+// does not leave the shared budget held for the tests after it.
+func reserveDownloads(t *testing.T, n int64) func() {
+	t.Helper()
+	require.NoError(t, helmDownloads.Reserve(n))
+	var once sync.Once
+	release := func() { once.Do(func() { helmDownloads.Release(n) }) }
+	t.Cleanup(release)
+	return release
+}
+
+// Downloads in progress share one byte budget, twice the chart cap: a download that would pass
+// it fails at once, saying to retry, and works again once the budget has room.
+func TestChartAndIndexDownloadsShareAByteBudget(t *testing.T) {
+	withFreshIndexCache(t)
+	withChartMaxBytes(t, 256<<10)
+	require.Equal(t, int64(512<<10), helmDownloads.limit())
+	srv, _, _ := repoServer(t, 0)
+	p := NewProviderWithConfig(nil)
+	release := reserveDownloads(t, helmDownloads.limit())
+	_, err := p.fetchRepoChart(context.Background(), &ChartSourceParams{Source: "app", Version: "1.0.0", RepoURL: srv.URL}, "", "")
+	require.ErrorContains(t, err, "the Helm chart and repository index downloads in progress already hold 524288 of the 524288 bytes")
+	require.ErrorContains(t, err, "retry shortly")
+	_, err = p.fetchURLChart(context.Background(), &ChartSourceParams{Source: srv.URL + "/c.tgz"}, "", "")
+	require.ErrorContains(t, err, "retry shortly")
+	release()
+
+	got, err := p.fetchRepoChart(context.Background(), &ChartSourceParams{Source: "app", Version: "1.0.0", RepoURL: srv.URL}, "", "")
+	require.NoError(t, err)
+	require.Equal(t, "/app-1.0.0.tgz", string(got))
+	require.Zero(t, helmDownloads.inUse())
+}
+
+// An OCI pull is charged to the same budget while it runs.
+func TestOCIChartPullSharesTheDownloadBudget(t *testing.T) {
+	reg := newFakeOCIRegistry()
+	reg.addManifest("1.0.0", reg.addBlob(registry.ConfigMediaType, chartConfig), reg.addBlob(registry.ChartLayerMediaType, bytes.Repeat([]byte("c"), 64<<10)))
+	withChartMaxBytes(t, 256<<10)
+	release := reserveDownloads(t, helmDownloads.limit()-16<<10)
+	_, err := pullWithCap(t, reg, 256<<10)
+	require.ErrorContains(t, err, "retry shortly")
+	release()
+	res, err := pullWithCap(t, reg, 256<<10)
+	require.NoError(t, err)
+	require.Len(t, res.Chart.Data, 64<<10)
+}
+
+// Index parses are bounded by the total size parsed at once: one at the cap takes the whole
+// gate, smaller ones share it.
+func TestRepoIndexParsesAreBoundedBySize(t *testing.T) {
+	withChartMaxBytes(t, 32<<20)
+	require.Equal(t, int64(repoIndexParseUnits), parseWeight(32<<20))
+	require.Equal(t, int64(repoIndexParseUnits), parseWeight(64<<20))
+	require.Equal(t, int64(repoIndexParseUnits/2), parseWeight(16<<20))
+	require.Equal(t, int64(1), parseWeight(1))
+	require.Equal(t, int64(1), parseWeight(0))
+	// The cache's sweeper runs until its context ends.
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	gate := newRepoIndexCache(ctx).parses
+	require.True(t, gate.TryAcquire(parseWeight(32<<20)))
+	require.False(t, gate.TryAcquire(parseWeight(1)), "a parse ran beside one at the cap")
+	gate.Release(parseWeight(32 << 20))
+	for i := 0; i < 4; i++ {
+		require.True(t, gate.TryAcquire(parseWeight(8<<20)))
+	}
+	require.False(t, gate.TryAcquire(parseWeight(1)))
 }
 
 // bigIndexServer serves, under any path prefix, an index.yaml whose chart "big" has versions
