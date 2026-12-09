@@ -1081,7 +1081,8 @@ func getParameterSchemas(ctx context.Context, capability types.Capability) ([]by
 // and UI conditions the author wrote.
 func logFlattened(name string, ps *schema.ParameterSchemas) {
 	if ps != nil && ps.Flattened != nil {
-		klog.InfoS("parameter schema generated with its conditions flattened", "capability", name, "err", ps.Flattened.Error())
+		klog.InfoS("parameter schema generated with its conditions flattened: every field is listed, but not its oneOf branches or UI conditions (the schema is marked "+schema.ExtensionConditionsFlattened+")",
+			"capability", name, "err", ps.Flattened.Error())
 	}
 }
 

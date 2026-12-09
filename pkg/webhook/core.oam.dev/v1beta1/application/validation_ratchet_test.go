@@ -253,9 +253,17 @@ func TestValidateCreateRestartWorkflowAnnotation(t *testing.T) {
 	require.Len(t, warnings, 1)
 	require.Contains(t, warnings[0], oam.AnnotationWorkflowRestart)
 
-	errs, _ = handler.ValidateCreate(context.Background(), app("9.999s"), req)
-	require.NotEmpty(t, errs)
-	require.Contains(t, errs.ToAggregate().Error(), "at least 10s")
+	// A create cannot tell a new value from a restored or replaced one (a
+	// backup restore, a GitOps replace of an Application stored with 1s), so
+	// it is admitted as an unchanged stored value is on update, with a
+	// warning that the controller raises it to the minimum.
+	for _, short := range []string{"9.999s", "1s", "-5s"} {
+		errs, warnings = handler.ValidateCreate(context.Background(), app(short), req)
+		require.Empty(t, errs, short)
+		require.Len(t, warnings, 1, short)
+		require.Contains(t, warnings[0], oam.AnnotationWorkflowRestart)
+		require.Contains(t, warnings[0], "raises it to 10s")
+	}
 
 	errs, warnings = handler.ValidateCreate(context.Background(), app("10s"), req)
 	require.Empty(t, errs)

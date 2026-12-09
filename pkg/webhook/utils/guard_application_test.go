@@ -57,10 +57,20 @@ func costApp(n int, props string) *v1beta1.Application {
 // metadata, so what rendering costs grows with the number of components times
 // their size, not with the parameters alone.
 func TestApplicationRenderCost(t *testing.T) {
-	t.Run("one component costs its parameters, as before", func(t *testing.T) {
+	t.Run("one component costs its parameters and a share of its metadata", func(t *testing.T) {
 		app := costApp(1, `{"image":"nginx","cmd":["`+strings.Repeat("x", 1000)+`"]}`)
-		app.Annotations = map[string]string{"note": strings.Repeat("y", 10000)}
 		require.Equal(t, ApplicationEvalInputSize(app), ApplicationRenderCost(app))
+		app.Annotations = map[string]string{"note": strings.Repeat("y", 10000)}
+		require.Equal(t, ApplicationEvalInputSize(app)+(len("note")+10000)/contextBytesPerParameterByte, ApplicationRenderCost(app))
+		require.Less(t, ApplicationRenderCost(app), DefaultApplicationEvalThreshold/8)
+	})
+	t.Run("16k labels on one component are over the threshold", func(t *testing.T) {
+		// What Jerrin's 30 parallel dry-runs carried: 1.3MB of labels, with
+		// small properties, which rendered in-process unmeasured.
+		app := costApp(1, `{"image":"nginx"}`)
+		app.Labels = metadataHeavyLabels(16000)
+		require.Less(t, ApplicationEvalInputSize(app), DefaultApplicationEvalThreshold)
+		require.Greater(t, ApplicationRenderCost(app), DefaultApplicationEvalThreshold)
 	})
 	t.Run("a hand-written Application stays far under the threshold", func(t *testing.T) {
 		app := costApp(5, `{"image":"registry.example.com/team/service:1.2.3","ports":[{"port":8080,"expose":true}],"env":[{"name":"A","value":"b"}]}`)
@@ -98,6 +108,25 @@ func TestApplicationRenderCost(t *testing.T) {
 	})
 }
 
+// metadataHeavyLabels returns n labels of about 80 bytes each.
+func metadataHeavyLabels(n int) map[string]string {
+	labels := make(map[string]string, n)
+	for i := 0; i < n; i++ {
+		labels[fmt.Sprintf("example.com/label-%05d", i)] = strings.Repeat("v", 57)
+	}
+	return labels
+}
+
+// A budget refusal of a metadata-heavy Application names the metadata.
+func TestApplicationBudgetErrorNamesHeavyMetadata(t *testing.T) {
+	budget := &subproc.ErrBudgetExceeded{Kind: subproc.KindTime, Limits: subproc.Limits{Memory: 256 << 20, Timeout: 5 * time.Second}}
+	light := (&ApplicationBudgetError{Size: 2048, Metadata: 300, Budget: budget}).Error()
+	require.Contains(t, light, "with their properties (2 KiB) exceeded the admission time budget")
+	heavy := (&ApplicationBudgetError{Size: 2048, Metadata: 1300 << 10, Budget: budget}).Error()
+	require.Contains(t, heavy, "with their properties (2 KiB) and its labels and annotations (1300 KiB) exceeded the admission time budget")
+	require.Contains(t, heavy, "reduce its properties or metadata")
+}
+
 // appfileOf is the Appfile admission would parse app into, each component of
 // the given category, or ref-objects.
 func appfileOf(app *v1beta1.Application, kind func(i int) (types.CapabilityCategory, string)) *appfile.Appfile {
@@ -129,6 +158,28 @@ func TestApplicationRenderCostForCountsRenderedComponentsOnly(t *testing.T) {
 
 	terraform := appfileOf(app, func(int) (types.CapabilityCategory, string) { return types.TerraformCategory, "tf" })
 	require.Zero(t, ApplicationRenderCostFor(app, terraform))
+}
+
+// The render carries the Appfile's labels and annotations (af.AppLabels, af.AppAnnotations), which
+// for an Application pinned to a revision are the revision's, not the live object's. The cost
+// charges the larger of the two, so an Application that drops large metadata without cutting a
+// revision is still charged for the metadata its render carries, and sent to the child.
+func TestApplicationRenderCostChargesTheMetadataTheRenderCarries(t *testing.T) {
+	app := costApp(1, `{"image":"nginx"}`)
+	af := appfileOf(app, func(int) (types.CapabilityCategory, string) { return types.CUECategory, "webservice" })
+	live := ApplicationRenderCostFor(app, af)
+	require.Less(t, live, DefaultApplicationEvalThreshold)
+
+	af.AppLabels = map[string]string{}
+	for i := 0; i < 16000; i++ {
+		af.AppLabels[fmt.Sprintf("team.example.com/k%05d", i)] = strings.Repeat("v", 60)
+	}
+	pinned := ApplicationRenderCostFor(app, af)
+	require.Greater(t, pinned, DefaultApplicationEvalThreshold, "the revision's metadata the render carries is charged")
+
+	// And the live metadata, when it is the larger.
+	app.Labels, af.AppLabels = af.AppLabels, nil
+	require.Equal(t, pinned, ApplicationRenderCostFor(app, af))
 }
 
 // An Application with nothing to render in-process is never held up, or

@@ -91,15 +91,15 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 
 ### KubeVela source cache parameters
 
-| Name                   | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Value      |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| `sourceCache.maxBytes` | Maximum number of bytes of resolved SourceDefinition values the controller keeps in its in-memory cache, shared by all Applications and estimated from the decoded values. A value larger than an eighth of it is not held in memory and is served from the persistent cache, which keeps values up to 960KiB as JSON (one Secret); a larger one is held in memory only, for up to 30s, and one too large for both is fetched again on every render. It also bounds the source values one render may hold, a response reserved at 8 times its size before it is parsed; a render reading more fails. Four times it, and at least 256MiB, bounds the responses being parsed at once across the controller, each reserved at 128 times its size; the others wait for room. Sizes are estimates that err high (a structured value counts about 4 to 7 times its JSON size). A positive whole number of bytes (67108864, not 64Mi); 0 uses the built-in default (64MiB). | `67108864` |
+| Name                   | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Value      |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------- |
+| `sourceCache.maxBytes` | Maximum number of bytes of resolved SourceDefinition values the controller keeps in its in-memory cache, shared by all Applications and estimated from the decoded values. Two separate limits decide where a value is cached: the in-memory cache holds one whose decoded size is up to an eighth of it, for up to 30s, and the persistent cache keeps one up to 960KiB as JSON (one Secret). A value within only one limit is cached only there, and one past both is fetched again on every render. It also bounds the source values one render may hold, a response reserved at 8 times its size before it is parsed; a render reading more fails. Four times it, and at least 256MiB, bounds the responses being parsed at once across the controller, each reserved at 128 times its size, and never more: the others wait for room (a render reading a further response while another such render waits fails at once instead, and may be retried). Sizes are estimates that err high (a structured value counts about 4 to 7 times its JSON size). A positive whole number of bytes (67108864, not 64Mi); 0 uses the built-in default (64MiB). | `67108864` |
 
 ### KubeVela compressed spec parameters
 
-| Name                                  | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Value  |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
-| `compressedSpec.maxDecompressedBytes` | The most the compressed spec of one ResourceTracker or ApplicationRevision may decode to, a positive whole number of bytes or a quantity such as 128Mi. A larger one is not decoded: its Application stops with an error naming this limit, and a ResourceTracker that would grow past it is not written, so its resources are not dispatched. Raise it for an Application whose trackers or revisions need more (the error states the size); each decode may hold this much memory. Do not delete such a ResourceTracker instead: that leaves the resources it records untracked. | `64Mi` |
+| Name                                  | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Value  |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| `compressedSpec.maxDecompressedBytes` | The most the compressed spec of one ResourceTracker or ApplicationRevision may decode to, a whole number of bytes or a quantity such as 128Mi, of at least 8Mi (the zstd decoder works in an 8MiB window whatever the limit, so a lower one would not lower its memory). A larger one is not decoded: its Application stops with an error naming this limit, and a ResourceTracker that would grow past it is not written, so its resources are not dispatched. Raise it for an Application whose trackers or revisions need more (the error states the size); each decode may hold this much memory. Do not delete such a ResourceTracker instead: that leaves the resources it records untracked. | `64Mi` |
 
 ### KubeVela controller parameters
 
@@ -357,6 +357,36 @@ admissionWebhooks:
       - ipBlock:
           cidr: 172.16.0.0/28
 ```
+
+**Control planes that reach nodes through konnectivity.** On clusters whose control plane talks to
+the nodes through a konnectivity (apiserver-network-proxy) tunnel, which includes recent GKE and AKS
+versions and many hosted control planes, the API server's webhook call arrives at vela-core from the
+konnectivity agent running on a node, not from the control-plane range, so an `ipBlock` for the
+control plane blocks every admission. Check with `kubectl get pods -A -o wide | grep konnectivity`:
+
+- Agent pods on the pod network: allow them by namespace and labels (the label differs between
+  providers; read it from `kubectl get pods -n kube-system --show-labels | grep konnectivity`):
+
+  ```yaml
+  admissionWebhooks:
+    networkPolicy:
+      enabled: true
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: konnectivity-agent
+  ```
+
+- Agent pods with `hostNetwork: true`: their source address is the node's, so allow the nodes'
+  range as an `ipBlock` (which admits anything else running on the nodes' network too).
+
+How the API server reaches the webhook depends on the provider and can change with an upgrade, so a
+NetworkPolicy has to be checked again after control-plane upgrades. Mutual TLS (`clientAuth`) does
+not depend on the network path at all: where the API server flags can be set, it is the robust
+option, and the NetworkPolicy can be added beside it.
 
 ## Uninstallation
 

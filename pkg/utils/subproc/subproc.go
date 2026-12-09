@@ -169,6 +169,8 @@ var (
 	deterministic = map[string]bool{}
 	// results holds the deterministic ops' successes.
 	results = newResultCache(resultCacheEntries)
+	// refusals holds the deterministic ops' recent budget refusals.
+	refusals = newRefusalCache(resultCacheEntries)
 
 	// rssPollInterval is how often the parent reads a running child's
 	// resident memory (Linux). It sees what the child's own heap watchdog
@@ -272,8 +274,9 @@ type Options struct {
 	// the limits and the environment the child inherits (childEnv): it reads
 	// no clock, file, network or randomness. Run then remembers each success
 	// and returns nil for the same op, payload, limits and environment
-	// without spawning. Budget refusals and errors are not remembered, so they
-	// are evaluated again each time.
+	// without spawning. Budget refusals are remembered for a while
+	// (refusalTTL) and answered the same way; an op's own errors and child
+	// failures are not remembered, so they are evaluated again each time.
 	Deterministic bool
 }
 
@@ -346,6 +349,10 @@ type ErrBudgetExceeded struct {
 	// PeakRSS is the child's peak resident memory in bytes as last read by
 	// the parent, on Linux (0 otherwise). It is for logs and tests.
 	PeakRSS int64
+	// measured is set for a memory refusal that the child's budget itself
+	// measured (the parent's resident memory check or the child's heap
+	// watchdog), not the kernel: the same payload is then refused again.
+	measured bool
 }
 
 func (e *ErrBudgetExceeded) Error() string { return "template evaluation " + e.Exceeded() }
@@ -366,8 +373,9 @@ func (e *ErrBudgetExceeded) Exceeded() string {
 // where to look.
 const troubleshooting = "the vela-core log has the details; see --admission-eval-isolation"
 
-// ErrBusy is returned when no child slot freed up before the deadline.
-var ErrBusy = fmt.Errorf("template evaluation refused: the admission evaluator is busy (at most %d evaluation of this kind at a time); retry the request (if this persists, %s)", MaxConcurrent, troubleshooting)
+// ErrBusy is returned when a request's turn at a child slot did not come in
+// time for its evaluation to run within the request's deadline.
+var ErrBusy = fmt.Errorf("template evaluation refused: admission evaluation is busy (at most %d evaluation of this kind runs at a time, and this request's turn did not come in time); retry the request (if this persists, %s)", MaxConcurrent, troubleshooting)
 
 // ErrChildFailed is returned when a child exited without a result, for a
 // reason other than its budget: it crashed, or could not be started.
@@ -416,11 +424,25 @@ type result struct {
 // the child was killed for its budget, ErrBusy if no slot freed up in time,
 // ctx's error if ctx was cancelled, and *ErrChildFailed otherwise.
 //
-// Run waits for a child slot until ctx's deadline less a margin (or, for a ctx
-// without a deadline, defaultRequestTimeout from now) and returns ErrBusy if
-// none frees up by then. The child then runs for at most limits.Timeout,
-// counted from when it got the slot and capped by that same deadline. Run
-// does nothing and returns nil until Enable is called.
+// Run waits for a child slot for at most one time budget and a little more
+// (maxSlotWait), and never past ctx's deadline less a margin (or, for a ctx
+// without a deadline, defaultRequestTimeout from now); it returns ErrBusy if
+// none frees up by then. A request so waits behind about one child of its slot
+// at most: behind more it is refused as busy at once, with a message that says
+// so, instead of holding the API server's call until its webhook timeout. The
+// child then runs for at most limits.Timeout, counted from when it got the
+// slot and capped by that same deadline. A child stopped by that cap only
+// because the request waited is refused as busy too, not as over its time
+// budget, which it never had in full.
+//
+// Under a context from WithRequester, a requester's evaluations of one slot
+// take turns among themselves first (one waiting for the slot at a time), so
+// one requester's many requests hold a single place in the slot's queue.
+//
+// For a deterministic op Run remembers successes and, for a while, budget
+// refusals (refusalTTL), and answers a repeat of either without a child.
+//
+// Run does nothing and returns nil until Enable is called.
 func Run(ctx context.Context, op string, payload []byte, limits Limits) error {
 	_, err := RunOutput(ctx, op, payload, limits)
 	return err
@@ -428,9 +450,9 @@ func Run(ctx context.Context, op string, payload []byte, limits Limits) error {
 
 // RunOutput is Run that also returns the output of an op registered with
 // RegisterOutput when it succeeded in a child. It returns no output when Run
-// spawns nothing (Enable not called, or a remembered success of a
-// Deterministic op) or the output was over maxOutput; the caller then does the
-// work in-process, as it would after Run.
+// spawns nothing (Enable not called, a remembered success of a Deterministic
+// op, or a remembered refusal) or the output was over maxOutput; the caller
+// then does the work in-process, as it would after Run.
 func RunOutput(ctx context.Context, op string, payload []byte, limits Limits) ([]byte, error) {
 	if !Enabled() {
 		return nil, nil
@@ -445,38 +467,57 @@ func RunOutput(ctx context.Context, op string, payload []byte, limits Limits) ([
 		return nil, &ErrBudgetExceeded{Kind: KindTime, Limits: limits}
 	}
 
-	// A deterministic op that succeeded on this input before succeeds again.
+	// A deterministic op that succeeded on this input before succeeds again,
+	// and one refused for its budget lately is refused again.
 	var key resultKey
 	remember := isDeterministic(op)
+	known := func() (bool, error) {
+		if !remember {
+			return false, nil
+		}
+		if results.has(key) {
+			return true, nil
+		}
+		if err := refusals.get(key, limits, time.Now()); err != nil {
+			klog.V(4).Infof("admission evaluation %s refused from a recent identical refusal: %v", op, err)
+			return true, err
+		}
+		return false, nil
+	}
 	if remember {
 		key = resultKeyOf(op, payload, limits)
-		if results.has(key) {
-			return nil, nil
-		}
+	}
+	if ok, err := known(); ok {
+		return nil, err
 	}
 
-	// Wait for a slot until the request's deadline, not for the time budget:
-	// a request is refused as busy only if the slot is still taken when its
-	// own deadline comes.
-	waitCtx, cancelWait := context.WithDeadline(ctx, deadline)
+	// Wait for a slot for about one child's time budget, never past the
+	// request's deadline.
+	waitStart := time.Now()
+	waitUntil := deadline
+	if w := waitStart.Add(maxSlotWait(limits)); w.Before(waitUntil) {
+		waitUntil = w
+	}
+	if slotWaitHook != nil {
+		slotWaitHook(waitUntil.Sub(waitStart))
+	}
+	waitCtx, cancelWait := context.WithDeadline(ctx, waitUntil)
 	sem := slotOf(op)
-	select {
-	case sem <- struct{}{}:
-		cancelWait()
-		defer func() { <-sem }()
-	case <-waitCtx.Done():
-		cancelWait()
+	release, err := acquireTurn(waitCtx, sem, requesterOf(ctx))
+	cancelWait()
+	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return nil, ctx.Err()
 		}
 		return nil, ErrBusy
 	}
+	defer release()
 
 	// Requests with the same input queue together in a burst (a GitOps sync
-	// applying the same definitions again); the first one's success serves the
-	// rest.
-	if remember && results.has(key) {
-		return nil, nil
+	// applying the same definitions again, or a tenant repeating a refused
+	// request); the first one's outcome serves the rest.
+	if ok, err := known(); ok {
+		return nil, err
 	}
 
 	// The time budget starts once the slot is held, so time spent queueing
@@ -489,6 +530,36 @@ func RunOutput(ctx context.Context, op string, payload []byte, limits Limits) ([
 	if timeout <= 0 {
 		return nil, ErrBusy
 	}
+	// Whether the deadline cuts the budget only because the request waited:
+	// had it found the slot free, it would have had the whole budget.
+	cutByWait := timeout < limits.Timeout && deadline.Sub(waitStart) >= limits.Timeout
+
+	out, err := runInChild(ctx, op, payload, limits, timeout)
+	var budget *ErrBudgetExceeded
+	switch {
+	case err == nil:
+		if remember {
+			results.add(key)
+		}
+	case errors.As(err, &budget):
+		if budget.Kind == KindTime && timeout < limits.Timeout {
+			// It never had its whole time budget, so its refusal says nothing
+			// about the payload and is not remembered.
+			if cutByWait {
+				return nil, ErrBusy
+			}
+			return nil, err
+		}
+		if remember {
+			refusals.add(key, budget, time.Now())
+		}
+	}
+	return out, err
+}
+
+// runInChild starts op's child, waits for it for at most timeout and returns
+// its outcome, as Run does.
+func runInChild(ctx context.Context, op string, payload []byte, limits Limits, timeout time.Duration) ([]byte, error) {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -529,7 +600,7 @@ func RunOutput(ctx context.Context, op string, payload []byte, limits Limits) ([
 	if watch.over.Load() {
 		klog.Warningf("admission evaluation %s killed after %s: resident memory passed the %s budget (peak %s)",
 			op, elapsed, formatBytes(limits.Memory), formatBytes(peak))
-		return nil, &ErrBudgetExceeded{Kind: KindMemory, Limits: limits, PeakRSS: peak}
+		return nil, &ErrBudgetExceeded{Kind: KindMemory, Limits: limits, PeakRSS: peak, measured: true}
 	}
 	if runCtx.Err() != nil {
 		klog.Warningf("admission evaluation %s killed after %s: time budget exceeded", op, elapsed)
@@ -545,7 +616,9 @@ func RunOutput(ctx context.Context, op string, payload []byte, limits Limits) ([
 		if code == exitMemory || killedBySignal(runErr) || outOfMemory(tail) {
 			klog.Warningf("admission evaluation %s killed after %s: memory budget exceeded (exit %d, peak %s)",
 				op, elapsed, code, formatBytes(peak))
-			return nil, &ErrBudgetExceeded{Kind: KindMemory, Limits: limits, PeakRSS: peak}
+			// Only the child's own watchdog measured its budget; the kernel's
+			// OOM kill or a refused allocation can come from the pod's load.
+			return nil, &ErrBudgetExceeded{Kind: KindMemory, Limits: limits, PeakRSS: peak, measured: code == exitMemory}
 		}
 		klog.Warningf("admission evaluation %s failed after %s (exit %d, peak %s): %s", op, elapsed, code, formatBytes(peak), firstLine(tail))
 		logStderr(op, tail)
@@ -561,10 +634,115 @@ func RunOutput(ctx context.Context, op string, payload []byte, limits Limits) ([
 	if !res.OK {
 		return nil, &OpError{Msg: res.Err}
 	}
-	if remember {
-		results.add(key)
-	}
 	return res.Out, nil
+}
+
+// slotWaitSlack is what a request waits for a slot beyond one time budget:
+// enough for a child killed at its budget to exit (cmd.WaitDelay is 1s at
+// most, and a kill is usually seen in milliseconds) and the next to start.
+const slotWaitSlack = time.Second
+
+// slotWaitHook, if set (by tests), is called with how long Run will wait for a slot.
+var slotWaitHook func(wait time.Duration)
+
+// maxSlotWait is the longest Run waits for a slot under limits: one child's
+// time budget and slotWaitSlack, so a request finds its turn if at most one
+// child of its slot is ahead of it and is refused as busy behind more.
+func maxSlotWait(limits Limits) time.Duration { return limits.Timeout + slotWaitSlack }
+
+type requesterKey struct{}
+
+// WithRequester returns a context under which Run's evaluations are on behalf
+// of requester, such as the user an admission request came from. A
+// requester's evaluations of one slot take turns among themselves before they
+// queue for the slot, so a requester sending many at once holds one place in
+// the queue, not one per request, and others wait behind at most one of its
+// evaluations. An empty requester changes nothing.
+func WithRequester(ctx context.Context, requester string) context.Context {
+	if requester == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, requesterKey{}, requester)
+}
+
+func requesterOf(ctx context.Context) string {
+	r, _ := ctx.Value(requesterKey{}).(string)
+	return r
+}
+
+// turnKey is a requester's queue for one slot.
+type turnKey struct {
+	slot      chan struct{}
+	requester string
+}
+
+// requesterTurn is one requester's queue for a slot: a semaphore of one, and
+// how many requests hold or wait for it, so it is dropped when none does. Only
+// requests in flight keep one, so there are never more than the requests the
+// webhook server is handling.
+type requesterTurn struct {
+	sem  chan struct{}
+	refs int
+}
+
+var (
+	turnsMu sync.Mutex
+	turns   = map[turnKey]*requesterTurn{}
+)
+
+// acquireTurn takes requester's turn for slot, if requester is set, and then
+// slot, waiting until ctx is done. It returns the function releasing both.
+func acquireTurn(ctx context.Context, slot chan struct{}, requester string) (func(), error) {
+	releaseTurn := func() {}
+	if requester != "" {
+		k := turnKey{slot: slot, requester: requester}
+		turnsMu.Lock()
+		t := turns[k]
+		if t == nil {
+			t = &requesterTurn{sem: make(chan struct{}, 1)}
+			turns[k] = t
+		}
+		t.refs++
+		turnsMu.Unlock()
+		drop := func() {
+			turnsMu.Lock()
+			if t.refs--; t.refs == 0 {
+				delete(turns, k)
+			}
+			turnsMu.Unlock()
+		}
+		select {
+		case t.sem <- struct{}{}:
+		case <-ctx.Done():
+			drop()
+			return nil, ctx.Err()
+		}
+		releaseTurn = func() {
+			<-t.sem
+			drop()
+		}
+	}
+	if err := waitSlot(ctx, slot); err != nil {
+		releaseTurn()
+		return nil, err
+	}
+	return func() {
+		<-slot
+		releaseTurn()
+	}, nil
+}
+
+// waitSlot takes slot, waiting until ctx is done. It is a function of its own so that a test can
+// tell, from the goroutine's stack, that a request is waiting on the slot itself.
+//
+//go:noinline
+func waitSlot(ctx context.Context, slot chan struct{}) error {
+	select {
+	case slot <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // firstLine is the first line of a child's stderr: the Go runtime's reason
@@ -631,9 +809,93 @@ func (c *resultCache) add(k resultKey) { c.lru.Add(k, struct{}{}) }
 
 func (c *resultCache) len() int { return c.lru.Len() }
 
-// ForgetResultsForTest drops every remembered success, so a test can tell an
-// evaluation that was skipped from one that was remembered.
-func ForgetResultsForTest() { results.lru.Clear() }
+// ForgetResultsForTest drops every remembered success and refusal, so a test
+// can tell an evaluation that was skipped from one that was remembered.
+func ForgetResultsForTest() {
+	results.lru.Clear()
+	refusals.lru.Clear()
+}
+
+// How long a budget refusal of a deterministic op is remembered.
+//
+// A memory refusal the budget measured is as deterministic as a success: the
+// op allocates the same for the same payload, so it would be refused again.
+// It is remembered for measuredRefusalTTL, not for ever, only because GC
+// timing can move an evaluation just at the budget across it; five minutes
+// bounds how long such a borderline refusal sticks, while a tenant repeating
+// an over-budget payload costs a child once per five minutes, not once per
+// request.
+//
+// A time refusal depends on load as well (a child on a busy node gets less
+// CPU), and so does a kernel OOM kill (the pod may have been short of memory
+// for other reasons). They are remembered for loadRefusalTTL: a request
+// repeated within 30s is answered at once, which bounds a loop of one
+// over-budget payload to one child per 30s (a sixth of a slot at the default
+// 5s budget), while a payload refused during a load spike is evaluated afresh
+// 30s later. A time refusal of a child the request's deadline cut short is
+// never remembered: it did not have its whole budget.
+const (
+	measuredRefusalTTL = 5 * time.Minute
+	loadRefusalTTL     = 30 * time.Second
+)
+
+func refusalTTL(e *ErrBudgetExceeded) time.Duration {
+	if e.Kind == KindMemory && e.measured {
+		return measuredRefusalTTL
+	}
+	return loadRefusalTTL
+}
+
+// refusalCache is a bounded, least recently used map of resultKeys to the
+// budget refusal last seen for them and when it expires, safe for concurrent
+// use. Entries are fixed size, so its memory is bounded as resultCache's.
+//
+// mu serializes a lookup with its removal of an expired entry and with adds: a
+// fresh refusal added between an expired lookup and its removal would
+// otherwise be removed with it, and the repeats it should answer would each
+// start a child again.
+type refusalCache struct {
+	mu  sync.Mutex
+	lru *lru.Cache
+}
+
+// refusalExpiredHook is called, with the cache's lock held, when a lookup
+// finds an expired entry and before it removes it; nil outside tests.
+var refusalExpiredHook func()
+
+type refusal struct {
+	kind     string
+	measured bool
+	expires  time.Time
+}
+
+func newRefusalCache(entries int) *refusalCache { return &refusalCache{lru: lru.New(entries)} }
+
+func (c *refusalCache) add(k resultKey, e *ErrBudgetExceeded, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lru.Add(k, refusal{kind: e.Kind, measured: e.measured, expires: now.Add(refusalTTL(e))})
+}
+
+// get returns the refusal remembered for k under limits, or nil if there is
+// none or it has expired.
+func (c *refusalCache) get(k resultKey, limits Limits, now time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v, ok := c.lru.Get(k)
+	if !ok {
+		return nil
+	}
+	r := v.(refusal)
+	if !now.Before(r.expires) {
+		if refusalExpiredHook != nil {
+			refusalExpiredHook()
+		}
+		c.lru.Remove(k)
+		return nil
+	}
+	return &ErrBudgetExceeded{Kind: r.kind, Limits: limits, measured: r.measured}
+}
 
 // residentWatch is what watchResident learnt about a child.
 type residentWatch struct {
