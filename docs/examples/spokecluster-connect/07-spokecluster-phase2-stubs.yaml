@@ -3,9 +3,9 @@
 # They were landed early, deliberately, so the CRD shape does not have to change when
 # Phase 2 arrives. Nothing reads them today.
 #
-# Note infraProvisioning is REJECTED by the webhook in connect mode, because
-# provisioning is what `mode: provision` is for. It is included here only so the
-# rejection case is visible; see 08-invalid-examples.yaml.
+# infraProvisioning is in the schema too, but CEL and the webhook REJECT it in
+# connect mode, because provisioning is what `mode: provision` is for. It is left out
+# here; the rejection case is number 6 in 08-invalid-examples.yaml.
 apiVersion: core.oam.dev/v1beta1
 kind: SpokeCluster
 metadata:
@@ -33,7 +33,7 @@ spec:
 #
 #   spec.patches[]           deferred until ClusterBlueprint exists
 #   spec.maintenance         deferred until ClusterPlane exists
-#   spec.managementScope     named in the epic, never implemented
+#   spec.managementScope     not planned
 #   status.workerNodes       folded into status.clusterInfo.nodes.total
 #   status.controlPlaneNodes folded into status.clusterInfo.nodes.total
 #   status.podCapacity       status.clusterInfo.pods.allocatable

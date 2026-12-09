@@ -3,9 +3,15 @@
 #
 # Cases marked CEL are enforced by the CRD's x-kubernetes-validations, so they are
 # refused by the API server itself and hold even with clusterCore.webhook.enabled=false.
-# Cases marked webhook need the admission webhook, which is on by default.
+# Cases marked schema are refused by the CRD's OpenAPI schema (enum, pattern,
+# minimum, maximum), also without the webhook. Cases marked webhook only need the
+# admission webhook, which is on by default: 7, 11 (when the provider is registered)
+# and 16 to 18. With the webhook off, those are stored.
 #
-# Apply with: kubectl apply -f 08-invalid-examples.yaml
+# CEL and schema messages are what the API server prints. Webhook messages are what
+# the webhook puts in its field error, after the field path.
+#
+# Check with: kubectl apply --dry-run=server -f 08-invalid-examples.yaml
 # Expect every one to fail. Any that succeeds is a bug.
 
 ---
@@ -54,7 +60,7 @@ spec:
         name: spoke-kubeconfig
 
 ---
-# 4. Missing secretRef.name.
+# 4. Missing secretRef.name. Schema (required field).
 apiVersion: core.oam.dev/v1beta1
 kind: SpokeCluster
 metadata:
@@ -99,7 +105,7 @@ spec:
       name: eks-standard
 
 ---
-# 7. Cross-namespace kubeconfig secretRef. Rejected by the webhook (and again by
+# 7. Cross-namespace kubeconfig secretRef. Webhook only (and again by
 #    the provider if admission is bypassed). Empty secretRef.namespace is fine;
 #    it falls back to the SpokeCluster's own namespace.
 apiVersion: core.oam.dev/v1beta1
@@ -184,7 +190,145 @@ spec:
         authMode: podIdentity
 
 ---
-# 12. Runtime rejections, not admission ones. These pass the webhook and fail during
+# 12. The name "local" is reserved for the hub itself. CEL, and the webhook as well:
+#       "name must not be the reserved local cluster name"
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: local
+  namespace: vela-system
+spec:
+  credential:
+    type: kubeconfig
+    kubeconfig:
+      secretRef:
+        name: spoke-kubeconfig
+
+---
+# 13. The prefix cluster-credential-provider- is reserved: the gateway Secret takes the
+#     SpokeCluster's name and would collide with a provider registration Secret.
+#     CEL, and the webhook as well:
+#       "name must not start with cluster-credential-provider-, which is reserved for
+#        credential provider registrations"
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: cluster-credential-provider-aws
+  namespace: vela-system
+spec:
+  credential:
+    type: kubeconfig
+    kubeconfig:
+      secretRef:
+        name: spoke-kubeconfig
+
+---
+# 14. probeIntervalSeconds below 10. Schema minimum only (the webhook does not check it):
+#       "spec.probeIntervalSeconds: Invalid value: 5: spec.probeIntervalSeconds in body
+#        should be greater than or equal to 10"
+#     The maximum is 600.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: invalid-probe-interval
+  namespace: vela-system
+spec:
+  credential:
+    type: kubeconfig
+    kubeconfig:
+      secretRef:
+        name: spoke-kubeconfig
+  probeIntervalSeconds: 5
+
+---
+# 15. probeTimeoutSeconds above 120. Schema maximum only:
+#       "spec.probeTimeoutSeconds: Invalid value: 300: spec.probeTimeoutSeconds in body
+#        should be less than or equal to 120"
+#     The minimum is 1.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: invalid-probe-timeout
+  namespace: vela-system
+spec:
+  credential:
+    type: kubeconfig
+    kubeconfig:
+      secretRef:
+        name: spoke-kubeconfig
+  probeTimeoutSeconds: 300
+
+---
+# 16. A setting annotation that is not a Go duration. Webhook only (annotations have no
+#     schema), so with the webhook off it is stored and cluster-gateway ignores it:
+#       "annotation cluster.core.oam.dev/token-refresh-interval must be a Go duration
+#        such as 10m or 1h30m"
+#     The webhook checks the three setting annotations on every SpokeCluster, also on a
+#     kubeconfig spoke, which otherwise ignores them.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: invalid-setting-not-duration
+  namespace: vela-system
+  annotations:
+    cluster.core.oam.dev/token-refresh-interval: ten-minutes
+spec:
+  credential:
+    type: credentialProvider
+    credentialProvider:
+      name: aws
+      config:
+        clusterName: spoke-x
+        region: us-west-2
+        roleArn: arn:aws:iam::222222222222:role/vela-spoke-x
+        externalId: us-west-2/111111111111/hub1/vela-system/credential-provider-aws
+
+---
+# 17. A token refresh interval or describe interval below one minute. Webhook only:
+#       "annotation cluster.core.oam.dev/token-refresh-interval must be at least 1m0s"
+#       "annotation cluster.core.oam.dev/describe-interval must be at least 1m0s"
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: invalid-setting-too-short
+  namespace: vela-system
+  annotations:
+    cluster.core.oam.dev/token-refresh-interval: 30s
+    cluster.core.oam.dev/describe-interval: 10s
+spec:
+  credential:
+    type: credentialProvider
+    credentialProvider:
+      name: aws
+      config:
+        clusterName: spoke-x
+        region: us-west-2
+        roleArn: arn:aws:iam::222222222222:role/vela-spoke-x
+        externalId: us-west-2/111111111111/hub1/vela-system/credential-provider-aws
+
+---
+# 18. A negative CA retention. Webhook only. 0 is allowed and drops an old CA at once:
+#       "annotation cluster.core.oam.dev/ca-retention must be 0 or more"
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: invalid-setting-negative-retention
+  namespace: vela-system
+  annotations:
+    cluster.core.oam.dev/ca-retention: -1h
+spec:
+  credential:
+    type: credentialProvider
+    credentialProvider:
+      name: aws
+      config:
+        clusterName: spoke-x
+        region: us-west-2
+        roleArn: arn:aws:iam::222222222222:role/vela-spoke-x
+        externalId: us-west-2/111111111111/hub1/vela-system/credential-provider-aws
+
+---
+# 19. Runtime rejections, not admission ones. These pass the webhook and fail during
 #    registration, which is the point: they are properties of the credential, not the spec.
 #
 #    a. kubeconfig with a file-path certificate-authority

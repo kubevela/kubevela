@@ -1,0 +1,113 @@
+# Per-spoke settings for a credentialProvider spoke, as annotations.
+#
+# This is spoke-a from 03-spokecluster-aws.yaml with the three settings added; applying
+# it updates that SpokeCluster. A kubeconfig spoke ignores them.
+#
+#   annotation                                    what it sets                    built-in default
+#   cluster.core.oam.dev/token-refresh-interval   how often cluster-gateway       80% of the token life
+#                                                 asks for a new token
+#   cluster.core.oam.dev/describe-interval        how often it calls              5m
+#                                                 DescribeCluster (endpoint, CA,
+#                                                 status.cloud)
+#   cluster.core.oam.dev/ca-retention             how long an old CA stays        168h
+#                                                 trusted after a new one
+#                                                 appears; 0 drops it at once
+#
+# Precedence, per setting: the annotation on this SpokeCluster, then the cluster-gateway
+# flag of the same name (--token-refresh-interval, --describe-interval, --ca-retention),
+# then the built-in default.
+#
+# The 80% rule: the token refresh interval is never longer than 80% of the token's
+# life. A longer value is ignored, with one log line in cluster-gateway, and the 80%
+# point is used. An EKS token from the aws provider lives 14 minutes, so it is renewed
+# after about 11 minutes by default, and an interval above that has no effect. Use the
+# annotation to renew sooner, not later.
+#
+# The webhook refuses: a value that is not a Go duration, a token refresh interval or
+# describe interval below 1m, and a negative CA retention (cases 16 to 18 in
+# 08-invalid-examples.yaml). With the webhook off, cluster-gateway ignores a value that
+# does not parse.
+#
+# They are annotations, not spec fields, so a change makes no new generation.
+# vela-cluster-core still reacts to it and copies the three annotations to the gateway
+# Secret (see 99-gateway-secret-reference.yaml), where cluster-gateway reads them.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: spoke-a
+  namespace: vela-system
+  annotations:
+    cluster.core.oam.dev/token-refresh-interval: 5m
+    cluster.core.oam.dev/describe-interval: 10m
+    cluster.core.oam.dev/ca-retention: 72h
+spec:
+  mode: connect
+  credential:
+    type: credentialProvider
+    credentialProvider:
+      name: aws
+      config:
+        clusterName: spoke-a
+        region: us-west-2
+        roleArn: arn:aws:iam::222222222222:role/vela-spoke-a
+        externalId: us-west-2/111111111111/hub1/vela-system/credential-provider-aws
+        identity: podIdentity
+  probeIntervalSeconds: 30
+  deletionPolicy: detach
+---
+# What the controller writes into status once the spoke is connected. Read it with
+#   kubectl get spokecluster spoke-a -n vela-system -o yaml
+#
+# status.cloud is the control plane as the cloud sees it. cluster-gateway keeps the last
+# DescribeCluster answer on the ClusterGateway object, and vela-cluster-core copies it
+# here in each inventory pass (and once per inventory interval while the probe fails).
+# It never calls the cloud itself. A kubeconfig spoke has no status.cloud.
+#
+# status.clusterInfo is what the spoke itself reports through cluster-gateway: the
+# probe gives latencyMillis, the inventory gives the rest. Usage needs metrics-server.
+#
+# status:
+#   observedGeneration: 1
+#   connection: Connected
+#   lastProbeTime: <RFC 3339 time>
+#   cloud:
+#     phase: Ready                 # Ready, Updating, Degraded, Unavailable or Unknown
+#     version: "1.36"              # the control plane version the cloud reports
+#     observedAt: <RFC 3339 time>
+#     # issues:                    # present only when the cloud reports some
+#     # - code: ...
+#     #   message: ...
+#     #   severity: ...
+#   clusterInfo:
+#     clusterID: 00000000-0000-0000-0000-000000000000   # UID of namespace kube-system
+#     kubernetesVersion: v1.36.5-eks-0000000
+#     platform: eks
+#     region: us-west-2
+#     apiServerEndpoint: https://EXAMPLE0123456789ABCDEF0123456789.gr7.us-west-2.eks.amazonaws.com
+#     latencyMillis: 10
+#     lastSyncedTime: <RFC 3339 time>
+#     nodes:
+#       total: 3
+#       ready: 3
+#       byZone: {us-west-2a: 1, us-west-2b: 1, us-west-2c: 1}
+#       byOSArch: {linux/amd64: 3}
+#       kubeletVersions: {v1.36.5-eks-0000000: 3}
+#       containerRuntimes: {containerd://2.3.7: 3}
+#     cpu:
+#       capacity: "24"
+#       allocatable: 22980m
+#       usage: 303m
+#       usagePercent: 1
+#     memory:
+#       capacity: 92Gi
+#       allocatable: 72.6Gi
+#       usage: 5.7Gi
+#       usagePercent: 7
+#     pods:
+#       running: 62
+#       allocatable: 174
+#   conditions:                    # type, status and reason; messages left out
+#   - {type: Registered, status: "True", reason: SecretMaterialized}
+#   - {type: CredentialValid, status: "True", reason: ProviderResolved}
+#   - {type: Connected, status: "True", reason: ProbeSucceeded}
+#   - {type: InfoSynced, status: "True", reason: DiscoveryOK}

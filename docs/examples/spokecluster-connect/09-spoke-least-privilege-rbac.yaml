@@ -1,33 +1,42 @@
-# Least-privilege Role to bind on the *spoke* for a connect-mode kubeconfig.
+# Least-privilege access on the SPOKE for what vela-cluster-core reads. Apply it on
+# the spoke cluster, not on the hub. Do not bind cluster-admin.
 #
-# Prefer a credentialProvider spoke (for example provider aws) over a long-lived
-# kubeconfig. If you must use kubeconfig, mint a short-lived projected
-# ServiceAccount token (or a client cert with a short NotAfter) and store
-# that in the hub Secret. The controller reads JWT exp / cert NotAfter and
-# rematerializes two minutes before expiry so a rotated Secret is picked up.
+# What the hub reads through cluster-gateway, and why:
+#   GET  /apis                       the probe; /apis needs authentication, so a good
+#                                    answer proves the credential works
+#   GET  /version                    Kubernetes version for status.clusterInfo
+#   GET  namespace kube-system       its UID is status.clusterInfo.clusterID
+#   LIST nodes                       node counts, zones, capacity, platform, region
+#   LIST pods                        running pod count (metadata only)
+#   LIST nodes in metrics.k8s.io     CPU and memory usage
 #
-# The hub probes /apis and reads the inventory into status.clusterInfo:
-# GET /version, the kube-system namespace (its UID is the cluster ID), and lists
-# of nodes, pods and metrics.k8s.io node metrics. Without the pod rule the spoke
-# reports InfoSynced=False, InventoryForbidden; without the metrics rule, or
-# without metrics-server on the spoke, InfoSynced=False, MetricsUnavailable, and
-# usage is not reported.
-# Do not bind cluster-admin.
+# Nothing calls /healthz, /livez or /readyz, so they are not granted. Most clusters
+# already allow /apis and /version to every authenticated user through the default
+# system:discovery binding; they are listed so the role still works where that binding
+# was removed.
 #
-# Apply the ServiceAccount too. The ClusterRoleBinding below names it; without
-# the account the binding is inert and connect probes fail with Forbidden.
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: kubevela-spoke-connect
-  namespace: kube-system
----
+# metrics-server is REQUIRED on the spoke. Without it, or without the metrics rule,
+# the spoke reports InfoSynced=False with reason MetricsUnavailable and no usage.
+# Without the pod or node rule it reports InfoSynced=False, InventoryForbidden, and
+# stays Connected.
+#
+# This role is for status only. KubeVela applications that deploy to the spoke need
+# more: grant that separately, scoped to what the applications manage. The optional
+# role at the end shows the shape for one read.
+#
+# Two kinds of subject, one ClusterRole:
+#   - a kubeconfig spoke authenticates as a ServiceAccount on the spoke (first binding;
+#     15-kubeconfig-from-serviceaccount.yaml builds the kubeconfig for it)
+#   - a provider spoke (aws) authenticates as an IAM role, which the spoke maps to a
+#     Kubernetes username and group (13-eks-spoke-authorization.yaml); bind the group
+#     (second binding)
+# Apply only the binding you need.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: kubevela-spoke-connect
 rules:
-  - nonResourceURLs: ["/apis", "/healthz", "/livez", "/readyz", "/version"]
+  - nonResourceURLs: ["/apis", "/version"]
     verbs: ["get"]
   - apiGroups: [""]
     resources: ["namespaces"]
@@ -43,6 +52,14 @@ rules:
     resources: ["nodes"]
     verbs: ["list"]
 ---
+# Kubeconfig spoke: the ServiceAccount the hub's kubeconfig names. Without the account
+# the binding is inert and every probe fails with Forbidden.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kubevela-spoke-connect
+  namespace: kube-system
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -52,6 +69,50 @@ roleRef:
   kind: ClusterRole
   name: kubevela-spoke-connect
 subjects:
+  - kind: ServiceAccount
+    name: kubevela-spoke-connect
+    namespace: kube-system
+---
+# Provider spoke: the Kubernetes group the spoke role is mapped to, in aws-auth or in
+# an EKS access entry. The name is yours to choose; it must match the mapping exactly.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kubevela-spoke-connect-group
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kubevela-spoke-connect
+subjects:
+  - kind: Group
+    apiGroup: rbac.authorization.k8s.io
+    name: vela:spoke-connect
+---
+# OPTIONAL, separate from the status role: list Deployments through the proxy, for
+# example to check `kubectl get deployments -A` through cluster-gateway or a read-only
+# view in a tool. vela-cluster-core does not need it. Bind it to the same subjects
+# only if you want that read.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubevela-spoke-list-deployments
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kubevela-spoke-list-deployments
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kubevela-spoke-list-deployments
+subjects:
+  - kind: Group
+    apiGroup: rbac.authorization.k8s.io
+    name: vela:spoke-connect
   - kind: ServiceAccount
     name: kubevela-spoke-connect
     namespace: kube-system

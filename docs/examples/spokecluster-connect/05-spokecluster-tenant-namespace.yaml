@@ -1,16 +1,27 @@
 # A detach SpokeCluster declared OUTSIDE vela-system.
 #
-# This case failed on every reconcile until 7e0263de1. The gateway Secret always
-# lives in vela-system, Kubernetes forbids cross-namespace owner references, and
-# SetControllerReference returned an error rather than skipping, so a tenant-namespace
-# detach spoke never connected while the same object with orphan connected fine.
+# The gateway Secret always lives in vela-system, and Kubernetes forbids owner
+# references across namespaces. So the controller sets no owner reference on that
+# Secret, and the finalizer alone carries the cleanup on an ordinary delete.
 #
-# Now the owner reference is skipped when the namespaces differ, and the finalizer
-# carries cleanup on its own. The controller also stamps
-# spokecluster.core.oam.dev/owner and spokecluster.core.oam.dev/deletion-policy on
-# the gateway Secret so the gateway-secret janitor can reclaim it if the
-# SpokeCluster is FORCE-deleted (finalizer patched off) while deletionPolicy is
-# detach. An ordinary `kubectl delete` still cleans up via the finalizer.
+# The controller marks the Secret with the SpokeCluster that wrote it:
+#   annotations
+#     spokecluster.core.oam.dev/owner            <namespace>/<name>; the key the adopt
+#                                                guard and the janitor read
+#     spokecluster.core.oam.dev/deletion-policy  detach or orphan
+#   labels
+#     app.kubernetes.io/managed-by               vela-cluster-core
+#     spokecluster.core.oam.dev/name             <name> (left off for a name over 63
+#                                                characters)
+#     spokecluster.core.oam.dev/namespace        <namespace>
+#
+# If the SpokeCluster is force-deleted (its finalizer patched off) while the policy is
+# detach, the gateway-secret janitor in vela-cluster-core finds the owner gone and
+# deletes the Secret within about 30 seconds.
+#
+# The kubeconfig Secret this one reads (team-a/spoke-kubeconfig) is in
+# 00-credential-secret-kubeconfig.yaml. vela-cluster-core reads tenant-namespace
+# Secrets with an uncached Get, so a rotated Secret is picked up at the next probe.
 apiVersion: core.oam.dev/v1beta1
 kind: SpokeCluster
 metadata:
@@ -30,16 +41,20 @@ spec:
 # Expected result:
 #
 #   kubectl get spokecluster tenant-spoke -n team-a
-#   NAME           MODE      VERSION        NODES  PLATFORM  STATUS      AGE
-#   tenant-spoke   connect   v1.31.5+k3s1   1      k3s       Connected   10s
+#   NAME           MODE      VERSION        READY   NODES   CPU%   MEM%   PLATFORM   STATUS      AGE
+#   tenant-spoke   connect   v1.31.5+k3s1   1       1       4      23     k3s        Connected   40s
+#
+#   kubectl get spokecluster tenant-spoke -n team-a -o wide
+#   adds REGION ENDPOINT CPU USED CPU MEM USED MEMORY LATENCY SYNCED AUTH CLOUD LAST PROBE.
+#   AUTH is spec.credential.type (kubeconfig here); CLOUD stays empty for a kubeconfig
+#   spoke.
 #
 #   kubectl get secret tenant-spoke -n vela-system -o jsonpath='{.metadata.ownerReferences}'
 #   (empty, by design)
 #
-#   kubectl get secret tenant-spoke -n vela-system \
-#     -o jsonpath='{.metadata.annotations.spokecluster\.core\.oam\.dev/owner}'
-#   team-a/tenant-spoke
+#   kubectl get secret tenant-spoke -n vela-system -o jsonpath='{.metadata.annotations}'
+#   {"spokecluster.core.oam.dev/deletion-policy":"detach","spokecluster.core.oam.dev/owner":"team-a/tenant-spoke"}
 #
-#   kubectl get secret tenant-spoke -n vela-system \
-#     -o jsonpath='{.metadata.annotations.spokecluster\.core\.oam\.dev/deletion-policy}'
-#   detach
+#   kubectl get secrets -n vela-system -l spokecluster.core.oam.dev/namespace=team-a
+#   NAME           TYPE     DATA   AGE
+#   tenant-spoke   Opaque   3      40s

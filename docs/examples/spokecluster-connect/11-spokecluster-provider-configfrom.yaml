@@ -3,12 +3,12 @@
 # vela-cluster-core merges the configFrom items in list order, then the inline config.
 # Objects merge key by key; lists and scalars are replaced. The merged result is what the
 # webhook checks against the provider's schema and what goes into the gateway Secret's
-# provider-config. For cspoke1 below that is:
+# provider-config. For spoke-c below that is:
 #
-#   {"clusterName":"atmos-scratch-cspoke1",
+#   {"clusterName":"spoke-c",
 #    "externalId":"us-west-2/111111111111/hub1/vela-system/credential-provider-aws",
 #    "region":"us-west-2",
-#    "roleArn":"arn:aws:iam::222222222222:role/vela-account-reader"}
+#    "roleArn":"arn:aws:iam::222222222222:role/vela-spoke-shared"}
 #
 # References stay in the SpokeCluster's namespace. A missing ConfigMap, Secret or key
 # gives CredentialValid=False with reason ConfigRefNotFound. Editing the ConfigMap
@@ -16,6 +16,12 @@
 #
 # A secretRef works the same way. Its values still end up in provider-config, so do not
 # put a credential in it.
+#
+# A role shared by several spokes must be on the provider's allowedRoles by its full
+# ARN (see 04-credential-provider-aws-install.yaml), and its trust policy must list
+# every spoke name it serves as an allowed vela-cluster tag value (see the shared-role
+# variant in 12-aws-iam-trust-policies.md). Isolation is weaker than with one role per
+# spoke: any of those spokes' configs can use the role.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -25,13 +31,13 @@ data:
   # The key configFrom reads by default. The value is a YAML or JSON object.
   config: |
     region: us-west-2
-    roleArn: arn:aws:iam::222222222222:role/vela-account-reader   # shared by this account
+    roleArn: arn:aws:iam::222222222222:role/vela-spoke-shared   # shared by this account
     externalId: us-west-2/111111111111/hub1/vela-system/credential-provider-aws
 ---
 apiVersion: core.oam.dev/v1beta1
 kind: SpokeCluster
 metadata:
-  name: cspoke1
+  name: spoke-c
   namespace: vela-system
 spec:
   mode: connect
@@ -44,4 +50,4 @@ spec:
           name: aws-account-222222222222
           # key: config                 # the default
       config:                           # inline keys win
-        clusterName: atmos-scratch-cspoke1
+        clusterName: spoke-c

@@ -1,13 +1,34 @@
-# deletionPolicy: orphan keeps the gateway Secret when the SpokeCluster is deleted.
+# deletionPolicy: orphan keeps the gateway Secret when the SpokeCluster is deleted, so
+# cluster-gateway keeps serving the spoke and applications that target it keep working.
 #
-# Use when the cluster was registered some other way first, or when you want to hand
-# the registration back to `vela cluster join` semantics on delete.
+# Flipping a registered spoke from detach to orphan also CLEARS the owner reference on
+# the gateway Secret. Without that, garbage collection would still delete the Secret
+# once the SpokeCluster was gone, which is the opposite of what orphan promises.
 #
-# Flipping an already-registered spoke from detach to orphan actively CLEARS the
-# existing owner reference. Without that, garbage collection would still delete the
-# Secret once the SpokeCluster was gone, which is the opposite of what orphan promises.
-# That clearing is a deliberate correction over the upstream prototype, which only ever
-# added references.
+# What the kept Secret looks like: it still carries the annotation
+# spokecluster.core.oam.dev/owner (with deletion-policy: orphan) and the three ownership
+# labels (app.kubernetes.io/managed-by=vela-cluster-core, spokecluster.core.oam.dev/name,
+# spokecluster.core.oam.dev/namespace). It is not handed back to `vela cluster join`:
+#
+#   - `vela cluster join` with the same name, and `vela cluster rename`, refuse a Secret
+#     with the owner annotation: "cluster secret ... is managed by SpokeCluster
+#     <namespace>/<name>; refuse overwrite".
+#   - `vela cluster detach <name>` still deletes it.
+#   - The gateway-secret janitor leaves it alone, because its deletion-policy is orphan.
+#   - A new SpokeCluster with the SAME name and namespace takes it over again, because
+#     the owner annotation names it. Any other SpokeCluster of that name is refused.
+#
+# To manage the kept Secret by hand (or with `vela cluster join`) from then on, remove
+# the owner annotation, and the labels so selectors stop matching it:
+#
+#   kubectl -n vela-system annotate secret keeper \
+#     spokecluster.core.oam.dev/owner- spokecluster.core.oam.dev/deletion-policy-
+#   kubectl -n vela-system label secret keeper \
+#     app.kubernetes.io/managed-by- spokecluster.core.oam.dev/name- spokecluster.core.oam.dev/namespace-
+#
+# Without the owner annotation the Secret counts as a manually joined cluster: join
+# (after its "already exists" prompt) and rename may overwrite it, the janitor never deletes it, and a new SpokeCluster with
+# that name is refused ("already exists and is not managed by a SpokeCluster").
 apiVersion: core.oam.dev/v1beta1
 kind: SpokeCluster
 metadata:
@@ -22,8 +43,8 @@ spec:
         name: spoke-kubeconfig
   deletionPolicy: orphan
 ---
-# Legacy shape: no deletionPolicy at all. Objects created before schema defaulting
-# behave as detach. Worth keeping in a test matrix so the fallback stays covered.
+# No deletionPolicy at all. The schema defaults it to detach on create, and an object
+# stored before that default existed is treated as detach too.
 apiVersion: core.oam.dev/v1beta1
 kind: SpokeCluster
 metadata:

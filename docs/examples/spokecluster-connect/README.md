@@ -20,7 +20,7 @@ spec:
     credentialProvider:
       name: aws                      # any registered provider; "kubeconfig" is reserved
       config:                        # provider-defined; the provider publishes the schema
-        clusterName: atmos-spoke-b
+        clusterName: spoke-b
         region: us-west-2
         roleArn: arn:aws:iam::222222222222:role/vela-spoke-b
         externalId: us-west-2/111111111111/hub1/vela-system/credential-provider-aws
@@ -46,19 +46,52 @@ They are easy to conflate and they have opposite ownership.
 | Applies to | The `kubeconfig` arm only | Every SpokeCluster |
 | Example file | `00-credential-secret-kubeconfig.yaml` | `99-gateway-secret-reference.yaml` (reference only, do not apply) |
 
-For the `kubeconfig` arm you create the kubeconfig Secret yourself. That Secret is the input, not the cluster-gateway registration. The controller reads it, checks the credential, and writes a second Secret that cluster-gateway actually consumes. That output Secret is bit-compatible with what `vela cluster join` writes, so existing consumers cannot tell the two apart.
+For the `kubeconfig` arm you create the kubeconfig Secret yourself. That Secret is the input, not the cluster-gateway registration. The controller reads it, checks the credential, and writes a second Secret that cluster-gateway actually consumes. Its data keys (`endpoint`, `ca.crt`, `token` or `tls.crt`/`tls.key`, and `proxy-url` when set) and its credential-type label are the same as in a Secret that `vela cluster join` writes, so cluster-gateway and other readers treat both alike. What differs is metadata: the controller adds the owner and deletion-policy annotations and the three ownership labels described below, and `vela cluster join` and `vela cluster rename` refuse to overwrite a Secret that has the owner annotation.
 
-For the `credentialProvider` arm you create **no Secret at all**, and the hub stores no credential. The controller writes a gateway Secret with only the provider name and the config, as canonical JSON (labels `cluster.core.oam.dev/cluster-credential-type: Provider` and `cluster.core.oam.dev/cluster-endpoint-type: Const`). `vela cluster list` shows `Const` in its ENDPOINT column for such a spoke; the real endpoint is in `status.clusterInfo.apiServerEndpoint`. When cluster-gateway proxies a request it asks the provider for the endpoint, the CA and a short-lived credential, and keeps the answer in memory. For AWS the provider assumes the spoke's role with the external ID, calls `eks:DescribeCluster`, and mints an EKS token. The AWS identity (Pod Identity or IRSA, chosen per spoke with `identity`) is bound to the provider's ServiceAccount, not to vela-cluster-core.
+For the `credentialProvider` arm you create **no Secret at all**, and the hub stores no credential. The controller writes a gateway Secret with only the provider name and the config, as canonical JSON (labels `cluster.core.oam.dev/cluster-credential-type: Provider` and `cluster.core.oam.dev/cluster-endpoint-type: Const`). `vela cluster list` shows `Const`, the value of that label, in its ENDPOINT column for such a spoke. The real endpoint is in `status.clusterInfo.apiServerEndpoint`, and `vela cluster spokes list -o wide` (or `kubectl get spc -o wide`) shows it. When cluster-gateway proxies a request it asks the provider for the endpoint, the CA and a short-lived credential, and keeps the answer in memory. For AWS the provider assumes the spoke's role with the external ID, calls `eks:DescribeCluster`, and mints an EKS token. The AWS identity (Pod Identity or IRSA, chosen per spoke with `identity`) is bound to the provider's ServiceAccount, not to vela-cluster-core.
 
-Every gateway Secret the controller writes, for both arms, carries three ownership labels: `app.kubernetes.io/managed-by: vela-cluster-core`, `spokecluster.core.oam.dev/name: <SpokeCluster name>` and `spokecluster.core.oam.dev/namespace: <SpokeCluster namespace>`. Existing Secrets get them at the next reconcile, and labels that others set stay on the Secret. A SpokeCluster name longer than 63 characters does not fit in a label value, so that Secret has no name label. To list the gateway Secrets of all SpokeClusters:
+Every gateway Secret the controller writes, for both arms, carries two annotations, `spokecluster.core.oam.dev/owner: <namespace>/<name>` and `spokecluster.core.oam.dev/deletion-policy: detach|orphan`, and three ownership labels: `app.kubernetes.io/managed-by: vela-cluster-core`, `spokecluster.core.oam.dev/name: <SpokeCluster name>` and `spokecluster.core.oam.dev/namespace: <SpokeCluster namespace>`. Existing Secrets get them at the next reconcile, and labels that others set stay on the Secret. A SpokeCluster name longer than 63 characters does not fit in a label value, so that Secret has no name label. To list the gateway Secrets of all SpokeClusters:
 
 ```bash
 kubectl get secrets -n vela-system -l app.kubernetes.io/managed-by=vela-cluster-core --show-labels
 ```
 
+The labels are for selectors. The owner annotation is what the adopt guard, the janitor and `vela cluster join` read: a Secret without it counts as manually joined, and a SpokeCluster refuses to take it over.
+
 ## Credential providers
 
-A provider is installed from its own chart, in the cluster-gateway Secret namespace, and is not part of the vela-core chart. cluster-gateway needs the `ClusterCredentialProviders` feature gate (`multicluster.clusterGateway.credentialProviders.enabled=true`).
+A provider is installed from its own chart, in the cluster-gateway Secret namespace, and is not part of the vela-core chart. cluster-gateway needs the `ClusterCredentialProviders` feature gate (`multicluster.clusterGateway.credentialProviders.enabled=true`) and an image that knows the `Provider` credential type.
+
+For AWS, the provider is `credential-provider-aws` (chart `charts/credential-provider-aws` in the aws-auth-provider repository). The full sequence, with the values file, is in `04-credential-provider-aws-install.yaml`:
+
+```bash
+helm upgrade --install vela-core charts/vela-core -n vela-system --create-namespace \
+  --set featureGates.enableClusterInfrastructure=true \
+  --set multicluster.clusterGateway.credentialProviders.enabled=true
+
+# Pod Identity: bind the hub role to the provider's ServiceAccount before the install
+aws eks create-pod-identity-association --cluster-name hub1 \
+  --namespace vela-system --service-account credential-provider-aws \
+  --role-arn arn:aws:iam::111111111111:role/vela-credential-provider-podid
+
+helm install credential-provider-aws <path to charts/credential-provider-aws> \
+  -n vela-system -f 04-credential-provider-aws-install.yaml
+
+kubectl -n vela-system get lease credential-provider-aws
+kubectl -n vela-system get secret cluster-credential-provider-aws
+```
+
+The values that matter:
+
+| Value | Example | Why |
+|---|---|---|
+| `allowedRoles` | `arn:aws:iam::222222222222:role/vela-{cluster}` | The roles a spoke config may name. `{cluster}` becomes the SpokeCluster name, so each spoke can use only its own role |
+| `defaultIdentity` | `podIdentity` | The identity for a spoke whose config sets no `identity`. Empty (the default) means `irsa` when `irsa.roleArn` is set, else `podIdentity` |
+| `irsa.roleArn` | `arn:aws:iam::111111111111:role/vela-credential-provider-irsa` | The IRSA hub role. The chart also mounts a projected `sts.amazonaws.com` token and sets `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`, which IRSA needs when the ServiceAccount also has a Pod Identity association |
+| `replicas` | `2` | Only the leader (the holder of the Lease `credential-provider-aws`) serves; the other takes over |
+| `gateway.serviceAccount` | `kubevela-cluster-gateway` | The only caller the provider accepts |
+
+The IAM roles and trust policies are in `12-aws-iam-trust-policies.md`, the external ID convention in `03-spokecluster-aws.yaml`, and the spoke-side mapping of the role to a Kubernetes group in `13-eks-spoke-authorization.yaml`.
 
 At startup the provider writes its registration: a Secret named `cluster-credential-provider-<name>`, labelled `cluster.core.oam.dev/cluster-credential-provider: <name>`, in the cluster-gateway Secret namespace. It holds the provider's address, its CA, the protocol versions it speaks and `schema.json`, an OpenAPI v3 schema (with optional CEL rules) for `config`. vela-cluster-core and cluster-gateway read registrations from the same namespace, the one set by `--cluster-gateway-secret-namespace` (the chart sets the release namespace).
 
@@ -88,7 +121,7 @@ credentialProvider:
       name: team-a-aws
       key: aws
   config:                            # inline keys win
-    clusterName: atmos-scratch-cspoke1
+    clusterName: spoke-c
 ```
 
 - vela-cluster-core merges the `configFrom` items in order, then the inline `config`. Objects merge key by key; lists and scalars are replaced. The value under each key is a YAML or JSON object.
@@ -97,11 +130,15 @@ credentialProvider:
 - A changed ConfigMap is picked up at once for every SpokeCluster that refers to it. A changed Secret is picked up at the next probe (every `probeIntervalSeconds`, 30 s by default), because vela-cluster-core does not watch Secrets outside the cluster-gateway namespace and re-reads a referenced Secret on every pass.
 - A `secretRef` is for teams that keep shared settings in Secrets. Its values still end up in `provider-config`, so the merged config must not hold a credential.
 
-## Inventory
+## Probe and inventory
+
+Every `probeIntervalSeconds` (10 to 600, default 30) vela-cluster-core sends `GET /apis` to the spoke through cluster-gateway, with `probeTimeoutSeconds` (1 to 120, default 10) as its deadline. `/apis` needs authentication on EKS, k3s and most other clusters, so a good answer proves the credential works, not only that the API server is up. The round trip is `status.clusterInfo.latencyMillis`. A failed probe gives `Connected=False` with reason `ProbeFailed`; for a provider spoke whose provider refused, `CredentialValid=False` names the provider's reason instead.
+
+`kubectl get spokeclusters` prints `MODE VERSION READY NODES CPU% MEM% PLATFORM STATUS AGE`; `-o wide` adds `REGION ENDPOINT CPU USED CPU MEM USED MEMORY LATENCY SYNCED AUTH CLOUD LAST PROBE`.
 
 After a successful probe, vela-cluster-core reads the spoke's inventory into `status.clusterInfo`: cluster ID (the UID of `kube-system`), Kubernetes version, nodes (total, ready, by zone, OS/arch, kubelet and runtime versions), CPU and memory capacity, allocatable and usage, allocatable pod slots and running pods. Every value comes from the spoke's API server through cluster-gateway; no cloud API is called. The read runs at most once per `--inventory-interval` (chart value `clusterCore.inventoryInterval`, default `5m`; `0s` reads on every probe), and every read has the spoke's probe timeout as its deadline.
 
-What the hub identity needs on the spoke is in `09-spoke-least-privilege-rbac.yaml`: `get` on `/version`, `get` on namespace `kube-system`, `list` on nodes and pods, and `list` on `nodes` in `metrics.k8s.io`. Usage comes from `metrics.k8s.io`, so **metrics-server is required on every spoke**.
+What the hub identity needs on the spoke is in `09-spoke-least-privilege-rbac.yaml`: `get` on `/apis` (the probe), `get` on `/version`, `get` on namespace `kube-system`, `list` on nodes and pods, and `list` on `nodes` in `metrics.k8s.io`. Usage comes from `metrics.k8s.io`, so **metrics-server is required on every spoke**.
 
 Four reasons are specific to the inventory:
 
@@ -118,7 +155,7 @@ Every list is paged, 500 items a page and at most 200 pages, with the probe time
 
 ## Provider spoke settings and cloud status
 
-Three annotations tune a `credentialProvider` spoke. Each is a Go duration and overrides the cluster-gateway flag of the same name (`--token-refresh-interval`, `--describe-interval`, `--ca-retention`) for that spoke:
+Three annotations tune a `credentialProvider` spoke (see `14-spokecluster-settings-annotations.yaml`). Each is a Go duration. For each setting the annotation wins, then the cluster-gateway flag of the same name (`--token-refresh-interval`, `--describe-interval`, `--ca-retention`), then the built-in default:
 
 | Annotation | What it sets | Built-in default |
 |---|---|---|
@@ -134,7 +171,9 @@ metadata:
     cluster.core.oam.dev/ca-retention: 72h
 ```
 
-They are annotations, not spec fields, so a change makes no new generation. vela-cluster-core still reacts to the change and copies them to the same annotations on the gateway Secret (never as data keys); removing one from the SpokeCluster removes it from the Secret. The webhook refuses a value that is not a Go duration, a token refresh interval or describe interval below `1m`, and a negative CA retention. A kubeconfig spoke ignores them.
+The token refresh interval is never longer than 80% of the token's life: a longer value is ignored (cluster-gateway logs it once) and the 80% point is used. An EKS token lives 14 minutes, so the default renewal comes after about 11 minutes, and the annotation can only make it sooner.
+
+They are annotations, not spec fields, so a change makes no new generation. vela-cluster-core still reacts to the change and copies them to the same annotations on the gateway Secret (never as data keys); removing one from the SpokeCluster removes it from the Secret. The webhook refuses a value that is not a Go duration, a token refresh interval or describe interval below `1m`, and a negative CA retention (cases 16 to 18 in `08-invalid-examples.yaml`). With the webhook off such a value is stored, and cluster-gateway ignores one that does not parse. A kubeconfig spoke ignores them, and its gateway Secret never carries them.
 
 cluster-gateway shows the last `DescribeCluster` answer on the `ClusterGateway` object, and vela-cluster-core copies it to `status.cloud` in each inventory pass, and once per inventory interval while the probe fails. It does not call the cloud itself. A kubeconfig spoke has no `status.cloud`.
 
@@ -144,10 +183,10 @@ status:
     phase: Ready          # Ready, Updating, Degraded, Unavailable, Unknown
     version: "1.36"
     issues: []            # code, message, severity
-    observedAt: "2026-12-08T06:45:01Z"
+    observedAt: <RFC 3339 time of the answer>
 ```
 
-`status.cloud` is the control plane as the cloud sees it; `status.clusterInfo` is what the spoke itself reports. `kubectl get spc -o wide` and `vela cluster spokes list -o wide` show the phase in the CLOUD column, and `vela cluster spokes show` prints a Cloud block.
+`status.cloud` is the control plane as the cloud sees it; `status.clusterInfo` is what the spoke itself reports. `14-spokecluster-settings-annotations.yaml` ends with a full sample of both. `kubectl get spc -o wide` and `vela cluster spokes list -o wide` show the phase in the CLOUD column, and `vela cluster spokes show` prints a Cloud block.
 
 ## What the kubeconfig must look like
 
@@ -161,28 +200,31 @@ vela-cluster-core is stricter than `kubectl`. The admission webhook and the cont
 - `insecure-skip-tls-verify: true` is rejected. cluster-gateway treats a missing `ca.crt` as skip-verify, so connect requires inline `certificate-authority-data` and refuses to drop the trust anchor.
 - A kubeconfig with neither `certificate-authority-data` nor a usable CA path is likewise rejected (file-path CAs are already refused separately).
 - Prefer a credential provider such as `aws` (short-lived credentials, nothing stored) over a static kubeconfig. When a kubeconfig is unavoidable, use a projected ServiceAccount token or a short-lived client cert. vela-cluster-core reads JWT `exp` and client-cert `NotAfter` and sets `NextRefresh` two minutes earlier so a rotated source Secret is re-read before the credential dies. If the credential is already inside that lead window, `NextRefresh` is the hard expiry so a long probe interval cannot outlive the token. If it is already expired, `NextRefresh` stays unset and the next pass follows the probe interval instead of a 5s rematerialize loop. Opaque long-lived tokens still rematerialize every pass.
-- Bind only the Role in `09-spoke-least-privilege-rbac.yaml` on the spoke. Do not use cluster-admin kubeconfigs.
+- Bind only the ClusterRole in `09-spoke-least-privilege-rbac.yaml` on the spoke. Do not use cluster-admin kubeconfigs. `15-kubeconfig-from-serviceaccount.yaml` builds a kubeconfig for that role's ServiceAccount; its token does not expire, so revoke it by deleting its Secret when the spoke is gone.
 
 ## Files
 
 | File | What it shows |
 |---|---|
-| `00-credential-secret-kubeconfig.yaml` | The input Secret you create by hand for the `kubeconfig` arm |
-| `01-spokecluster-kubeconfig-minimal.yaml` | Smallest valid SpokeCluster |
+| `00-credential-secret-kubeconfig.yaml` | The input Secret you create by hand for the `kubeconfig` arm, token and client-certificate variants, and the k3d server address tip |
+| `01-spokecluster-kubeconfig-minimal.yaml` | Smallest valid SpokeCluster, with the defaults spelled out |
 | `02-spokecluster-kubeconfig-full.yaml` | Every optional field set explicitly |
-| `spokecluster-kubeconfig.yaml` | A k3d, k3s or kind spoke from a kubeconfig, Secret included |
-| `spokecluster-provider-aws.yaml` | EKS spoke through the `aws` provider |
-| `03-spokecluster-aws-podidentity.yaml` | EKS spoke, provider identity from Pod Identity |
-| `04-spokecluster-aws-irsa.yaml` | EKS spoke, provider identity from IRSA |
-| `11-spokecluster-provider-configfrom.yaml` | Shared provider config in a ConfigMap, merged with `configFrom` |
-| `spokecluster-provider-test-k3d.yaml` | k3d spoke through the test provider. Tests only |
-| `05-spokecluster-tenant-namespace.yaml` | `detach` outside `vela-system` |
-| `06-spokecluster-orphan.yaml` | `deletionPolicy: orphan` |
+| `03-spokecluster-aws.yaml` | Two EKS spokes through the `aws` provider, one with `identity: podIdentity`, one with `identity: irsa`; the external ID convention and `defaultIdentity` |
+| `04-credential-provider-aws-install.yaml` | Helm values for the `aws` provider, with the vela-core and provider install commands, the Pod Identity association and the checks |
+| `05-spokecluster-tenant-namespace.yaml` | `detach` outside `vela-system`: no owner reference, owner annotations and labels, the printer columns |
+| `06-spokecluster-orphan.yaml` | `deletionPolicy: orphan`, what the kept Secret carries, and how to take it over by hand |
 | `07-spokecluster-phase2-stubs.yaml` | `blueprintRef` / `rolloutStrategyRef` accepted and ignored; `infraProvisioning` is denied (see 08) |
-| `08-invalid-examples.yaml` | Cases that should be rejected, with the expected error |
-| `09-spoke-least-privilege-rbac.yaml` | Spoke-side ServiceAccount, ClusterRole, and binding for the probe and the inventory (not cluster-admin) |
+| `08-invalid-examples.yaml` | Cases that should be rejected, with where they are refused and the expected error |
+| `09-spoke-least-privilege-rbac.yaml` | Spoke-side ClusterRole for the probe and the inventory, bound to a ServiceAccount (kubeconfig spoke) or a Group (provider spoke), plus an optional Deployment-list role |
 | `10-networkpolicy.yaml` | Hub NetworkPolicy example for cluster-core (webhook, metrics, egress via cluster-gateway). The chart renders the same policy with `clusterCore.networkPolicy.enabled=true` (off by default); keep this file as a hand-apply reference |
-| `99-gateway-secret-reference.yaml` | What the controller produces, for reading only |
+| `11-spokecluster-provider-configfrom.yaml` | Shared provider config in a ConfigMap, merged with `configFrom`, and a role shared by several spokes |
+| `12-aws-iam-trust-policies.md` | Hub role trust (Pod Identity, IRSA) and permissions, spoke role trust and permissions, the shared-role variant and the optional `accountRoleArn` chain |
+| `13-eks-spoke-authorization.yaml` | The spoke role's Kubernetes identity: `aws-auth` entry or EKS access entry without an access policy, then the Group binding |
+| `14-spokecluster-settings-annotations.yaml` | The three provider settings annotations, their defaults and precedence, and a sample of `status.cloud` and `status.clusterInfo` |
+| `15-kubeconfig-from-serviceaccount.yaml` | A kubeconfig spoke from a non-expiring ServiceAccount token: build the kubeconfig without printing the token, and revoke it |
+| `90-spokecluster-provider-test-k3d.yaml` | A spoke through cluster-gateway's fake test provider. Tests only |
+| `99-gateway-secret-reference.yaml` | What the controller produces for each arm, for reading only |
+| `spokecluster-create-and-delete.drawio` / `.png` | Diagram of create, probe, inventory and delete for both arms |
 
 ## Applying them
 
@@ -228,10 +270,10 @@ vela cluster spokes create my-spoke --kubeconfig ./spoke.kubeconfig
 vela cluster spokes create my-spoke --secret my-kubeconfig
 vela cluster spokes create prod-east --provider aws \
   --config clusterName=prod-east --config region=us-west-2 \
-  --config roleArn=arn:aws:iam::111122223333:role/vela-prod-east \
+  --config roleArn=arn:aws:iam::222222222222:role/vela-prod-east \
   --config externalId=us-west-2/111111111111/hub1/vela-system/credential-provider-aws
-vela cluster spokes create cspoke1 --provider aws \
-  --config-from configmap/aws-account-222222222222 --config clusterName=atmos-scratch-cspoke1
+vela cluster spokes create spoke-c --provider aws \
+  --config-from configmap/aws-account-222222222222 --config clusterName=spoke-c
 vela cluster spokes list
 vela cluster spokes list -A          # every namespace, needs cluster-wide list permission
 vela cluster spokes show my-spoke
@@ -282,10 +324,10 @@ spec:
     credentialProvider:
       name: aws
       config:                        # the old aws fields, minus authMode
-        clusterName: atmos-spoke-b
+        clusterName: spoke-b
         region: us-west-2
         roleArn: arn:aws:iam::222222222222:role/vela-spoke-b
         externalId: us-west-2/111111111111/hub1/vela-system/credential-provider-aws
 ```
 
-Apply it over the old object (`kubectl apply`, or `kubectl edit`), or delete the SpokeCluster and create it again. Install the `aws` provider first and bind the AWS identity to the provider's ServiceAccount: the role's trust policy has to trust that identity now, not vela-cluster-core's, and the external ID has to match what the provider's allowlist expects (see `spokecluster-provider-aws.yaml`).
+Apply it over the old object (`kubectl apply`, or `kubectl edit`), or delete the SpokeCluster and create it again. Install the `aws` provider first and bind the AWS identity to the provider's ServiceAccount: the role's trust policy has to trust that identity now, not vela-cluster-core's, and the external ID has to match what the provider's allowlist expects (see `03-spokecluster-aws.yaml`).
