@@ -121,9 +121,9 @@ func TestValidateSkipGlobalAnnotationCarriedForward(t *testing.T) {
 	}
 }
 
-// app.oam.dev/restart-workflow: a new or changed recurring interval below
-// oam.MinWorkflowRestartInterval (zero and negative included) is refused; a stored one is carried
-// forward (the controller clamps it). A malformed value is admitted (see
+// app.oam.dev/restart-workflow: a recurring interval below oam.MinWorkflowRestartInterval (zero
+// and negative included) added or changed on update is refused; a stored one is carried forward
+// and one on create admitted (the controller clamps both). A malformed value is admitted (see
 // TestWorkflowRestartAnnotationWarnings); the controller ignores it.
 func TestValidateRestartWorkflowAnnotation(t *testing.T) {
 	handler := &ValidatingHandler{}
@@ -145,10 +145,15 @@ func TestValidateRestartWorkflowAnnotation(t *testing.T) {
 		{name: "a timestamp", new: s("2025-01-15T14:30:00Z"), create: true},
 		{name: "the minimum interval", new: s("10s"), create: true},
 		{name: "a longer interval", new: s("1h"), create: true},
-		{name: "an interval below the minimum", new: s("5s"), create: true, wantErr: "at least 10s"},
-		{name: "an interval just below the minimum", new: s("9.999s"), create: true, wantErr: "at least 10s"},
-		{name: "a zero interval", new: s("0s"), create: true, wantErr: "at least 10s"},
-		{name: "a negative interval", new: s("-30s"), create: true, wantErr: "at least 10s"},
+		// On create a short interval is admitted (with a warning,
+		// TestWorkflowRestartAnnotationWarnings): a create may be the restore
+		// or GitOps replace of an Application stored with it.
+		{name: "an interval below the minimum on create", new: s("5s"), create: true},
+		{name: "an interval just below the minimum on create", new: s("9.999s"), create: true},
+		{name: "a zero interval on create", new: s("0s"), create: true},
+		{name: "a negative interval on create", new: s("-30s"), create: true},
+		{name: "changing to a zero interval", old: s("1h"), new: s("0s"), wantErr: "at least 10s"},
+		{name: "changing to a negative interval", old: s("1h"), new: s("-30s"), wantErr: "at least 10s"},
 		{name: "a malformed value", new: s("soon"), create: true},
 		{name: "an empty value", new: s(""), create: true},
 		{name: "a capitalised True", new: s("True"), create: true},
@@ -180,7 +185,8 @@ func TestValidateRestartWorkflowAnnotation(t *testing.T) {
 }
 
 // A malformed app.oam.dev/restart-workflow value is admitted with a warning, when it is new or
-// changed, since the controller ignores it; a valid or carried-forward value warns nothing.
+// changed, since the controller ignores it, and so is a short interval on create, which the
+// controller raises to the minimum; a valid or carried-forward value warns nothing.
 func TestWorkflowRestartAnnotationWarnings(t *testing.T) {
 	app := func(value *string) *v1beta1.Application {
 		a := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "tenant"}}
@@ -195,6 +201,7 @@ func TestWorkflowRestartAnnotationWarnings(t *testing.T) {
 		old, new *string
 		create   bool
 		warn     bool
+		raised   bool
 	}{
 		{name: "empty on create", new: s(""), create: true, warn: true},
 		{name: "True on create", new: s("True"), create: true, warn: true},
@@ -203,7 +210,9 @@ func TestWorkflowRestartAnnotationWarnings(t *testing.T) {
 		{name: "changed to malformed", old: s("1h"), new: s("soon"), warn: true},
 		{name: "a malformed value carried forward", old: s("soon"), new: s("soon")},
 		{name: "a valid interval", new: s("10s"), create: true},
-		{name: "a short interval (refused, not warned)", new: s("5s"), create: true},
+		{name: "a short interval on create (raised, warned)", new: s("5s"), create: true, warn: true, raised: true},
+		{name: "a short interval changed on update (refused, not warned)", old: s("1h"), new: s("5s")},
+		{name: "a short interval carried forward", old: s("5s"), new: s("5s")},
 		{name: "true", new: s("true"), create: true},
 		{name: "no annotation", create: true},
 	}
@@ -217,6 +226,12 @@ func TestWorkflowRestartAnnotationWarnings(t *testing.T) {
 			if !tc.warn {
 				if len(warnings) != 0 {
 					t.Fatalf("got warnings %v, want none", warnings)
+				}
+				return
+			}
+			if tc.raised {
+				if len(warnings) != 1 || !strings.Contains(warnings[0], oam.AnnotationWorkflowRestart) || !strings.Contains(warnings[0], "raises it to 10s") {
+					t.Fatalf("got warnings %v, want one naming %s and saying it is raised", warnings, oam.AnnotationWorkflowRestart)
 				}
 				return
 			}

@@ -530,8 +530,8 @@ func TestMaxChildren(t *testing.T) {
 }
 
 // A deterministic op's success is remembered: the same op, payload, limits and
-// child environment again spawns nothing. Anything that differs spawns, and a
-// failure of any kind is never remembered.
+// child environment again spawns nothing. Anything that differs spawns, and an
+// op's own error is never remembered (budget refusals: busy_test.go).
 func TestRunRemembersDeterministicSuccesses(t *testing.T) {
 	enable(t)
 	ctx := context.Background()
@@ -575,14 +575,6 @@ func TestRunRemembersDeterministicSuccesses(t *testing.T) {
 		var opErr *OpError
 		if !errors.As(err, &opErr) || n != 1 {
 			t.Fatalf("op error, run %d: %d spawns, %v; want a spawn every time", i, n, err)
-		}
-	}
-	short := Limits{Memory: 64 << 20, Timeout: 200 * time.Millisecond}
-	for i := 0; i < 2; i++ {
-		n, err := spawned(t, "test/cached-spin", payload, short)
-		var budget *ErrBudgetExceeded
-		if !errors.As(err, &budget) || n != 1 {
-			t.Fatalf("budget refusal, run %d: %d spawns, %v; want a spawn every time", i, n, err)
 		}
 	}
 }

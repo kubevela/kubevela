@@ -38,8 +38,9 @@ import (
 )
 
 // A malformed app.oam.dev/restart-workflow value is admitted and the warning reaches the admission
-// response, on create and on an update that changes it; an interval below 10s is refused and
-// exactly 10s is admitted without a warning.
+// response, on create and on an update that changes it; an interval below 10s is admitted with a
+// warning on create and refused on an update that changes it, and exactly 10s is admitted without
+// a warning.
 func TestHandleRestartWorkflowAnnotationWarning(t *testing.T) {
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.ValidateDefinitionPermissions, false)
 	oldSharding := sharding.EnableSharding
@@ -85,7 +86,18 @@ func TestHandleRestartWorkflowAnnotationWarning(t *testing.T) {
 	require.True(t, resp.Allowed, "%v", resp.Result)
 	require.Empty(t, resp.Warnings, "a malformed value carried forward warns nothing")
 
-	resp = create("9.999s")
+	// A create cannot tell a new value from a restored or replaced one (a backup restore, a
+	// GitOps replace of an Application stored with 1s), so it is admitted as an unchanged stored
+	// value is on update, with a warning that the controller raises it to the minimum.
+	for _, short := range []string{"9.999s", "1s", "-5s"} {
+		resp = create(short)
+		require.True(t, resp.Allowed, "%s: %v", short, resp.Result)
+		require.Len(t, resp.Warnings, 1, short)
+		require.Contains(t, resp.Warnings[0], oam.AnnotationWorkflowRestart)
+		require.Contains(t, resp.Warnings[0], "raises it to 10s")
+	}
+
+	resp = update("1h", "9.999s")
 	require.False(t, resp.Allowed)
 	require.Contains(t, resp.Result.Message, "at least 10s")
 

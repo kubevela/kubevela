@@ -191,6 +191,27 @@ func TestValidateComponentsBoundsLargeApplications(t *testing.T) {
 		require.Equal(t, before, subproc.Spawns())
 	})
 
+	// Every render's context carries the labels and annotations, so 16k
+	// labels (1.3MB) with small properties are rendered in the child first,
+	// not in-process unmeasured: 30 such dry-runs at once all timed out.
+	t.Run("a metadata-heavy Application is sent to the child", func(t *testing.T) {
+		guardtest.Enable(t)
+		app := webserviceApp(volumesProps(3))
+		app.Labels = map[string]string{}
+		for i := 0; i < 16000; i++ {
+			app.Labels[fmt.Sprintf("example.com/label-%05d", i)] = strings.Repeat("v", 57)
+		}
+		require.Less(t, webhookutils.ApplicationEvalInputSize(app), webhookutils.DefaultApplicationEvalThreshold)
+		before := subproc.Spawns()
+		msg := componentErrors(h, app)
+		require.Equal(t, before+1, subproc.Spawns(), "a metadata-heavy Application was rendered in-process unmeasured")
+		if msg != "" {
+			// Refused for its budget, naming the metadata.
+			require.Contains(t, msg, guardtest.Denial)
+			require.Contains(t, msg, "labels and annotations")
+		}
+	})
+
 	t.Run("at the threshold stays in-process, one byte over is bounded", func(t *testing.T) {
 		guardtest.Enable(t)
 		at := webserviceApp(paddedProps(t, webhookutils.DefaultApplicationEvalThreshold))

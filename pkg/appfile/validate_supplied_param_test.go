@@ -169,3 +169,42 @@ func TestOverridePolicyParamKeysCapTheirTotalNotEachKey(t *testing.T) {
 	}
 	require.LessOrEqual(t, total, maxCollectedKeyBytes)
 }
+
+// Once a policy's keys pass maxCollectedKeyBytes, which of them are kept does not depend on Go's
+// map order: within the scalars, and within the composites, of every level the keys are walked
+// in sorted order, so the same policy always supplies the same keys. The budget runs out below
+// the top level here, so the nested walk's order decides what is kept.
+func TestOverridePolicyParamKeysPastTheBudgetAreDeterministic(t *testing.T) {
+	const top, below = 1000, 3000
+	var b strings.Builder
+	b.WriteString(`{"components":[{"name":"c","properties":{`)
+	pad := strings.Repeat("k", 500)
+	// About 0.5MB of top-level scalar keys, within the budget, then about 1.5MB below a map,
+	// which passes it.
+	for i := 0; i < top; i++ {
+		fmt.Fprintf(&b, `"%s%04d":1,`, pad, i)
+	}
+	b.WriteString(`"nested":{`)
+	for i := 0; i < below; i++ {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `"%s%04d":1`, pad, i)
+	}
+	b.WriteString(`}}}]}`)
+	policy := v1beta1.AppPolicy{Type: "override", Properties: &k8sruntime.RawExtension{Raw: []byte(b.String())}}
+
+	first := OverridePolicyParamKeys(policy)
+	require.Greater(t, len(first), top, "no nested key was kept")
+	require.Less(t, len(first), top+below, "the policy did not pass the key budget")
+	for i := 0; i < top; i++ {
+		require.Equal(t, fmt.Sprintf("%s%04d", pad, i), first[i], "every top-level key is kept, in sorted order")
+	}
+	// The nested keys kept are the first ones in sorted order, not whichever map order gave.
+	for i, k := range first[top:] {
+		require.Equal(t, fmt.Sprintf("nested.%s%04d", pad, i), k, "nested key %d", i)
+	}
+	for i := 0; i < 20; i++ {
+		require.Equal(t, first, OverridePolicyParamKeys(policy), "run %d kept other keys", i)
+	}
+}

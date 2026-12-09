@@ -18,6 +18,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"reflect"
@@ -35,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/auth"
@@ -42,6 +44,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
+	"github.com/oam-dev/kubevela/pkg/policy/envbinding"
 	webhookutils "github.com/oam-dev/kubevela/pkg/webhook/utils"
 )
 
@@ -472,12 +475,14 @@ func (h *ValidatingHandler) ValidateAnnotations(_ context.Context, app, oldApp *
 			"global platform policies are mandatory; applications cannot opt out of them"))
 	}
 
-	// app.oam.dev/restart-workflow: a new or changed recurring interval below
-	// oam.MinWorkflowRestartInterval is refused here, where the author sees why. A value already
+	// app.oam.dev/restart-workflow: a recurring interval below oam.MinWorkflowRestartInterval
+	// changed or added on update is refused here, where the author sees why. A value already
 	// stored is carried forward, so an Application admitted before this check stays updatable
-	// (by the controller as well); the controller treats it as the minimum. A malformed value is
-	// admitted with a warning (workflowRestartWarnings); the controller ignores it.
-	if v, changed := workflowRestartChanged(app, oldApp); changed {
+	// (by the controller as well); the controller treats it as the minimum. On create it is
+	// admitted with a warning (workflowRestartWarnings) for the same reason: a create cannot be
+	// told from the restore or GitOps replace of an Application stored with that value. A
+	// malformed value is admitted with a warning; the controller ignores it.
+	if v, changed := workflowRestartChanged(app, oldApp); changed && oldApp != nil {
 		if restart, err := oam.ParseWorkflowRestart(v); err == nil {
 			if err := restart.CheckMinimum(); err != nil {
 				annotationsErrs = append(annotationsErrs, field.Invalid(
@@ -493,6 +498,125 @@ func (h *ValidatingHandler) ValidateAnnotations(_ context.Context, app, oldApp *
 			"Application has both autoUpdate and publishVersion annotations. Only one can be present"))
 	}
 	return annotationsErrs
+}
+
+// maxTraitsPerComponent bounds the traits on one component. Every check and render that walks
+// traits does work per trait (conflict checks, permission checks, and a render whose context
+// grows with them), so a component with 30,000 plain traits ran the whole webhook timeout and
+// failed as an InternalError. Components carry a handful of traits; at the default admission
+// budgets about 800 property-less traits already exceed the render's 5s time budget (their
+// render is quadratic: 2,000 took 34s in-process), so 1,000 refuses nothing admission could
+// admit at its defaults, and fails fast with a clear message instead. The traits a policy patch
+// adds count too (validatePatchedTraitCounts), and the controller's deploy step refuses a patch
+// past it (envbinding.PatchComponents), so the cap holds for the rendered component.
+const maxTraitsPerComponent = envbinding.MaxTraitsPerComponent
+
+// validateTraitCounts refuses a component with more than maxTraitsPerComponent traits. Ratcheted
+// on update: a component stored with more (before the cap existed) may still be updated as long
+// as it gains no trait, so its Application does not become frozen.
+func validateTraitCounts(app, oldApp *v1beta1.Application) field.ErrorList {
+	var errs field.ErrorList
+	for i, comp := range app.Spec.Components {
+		n := len(comp.Traits)
+		if n <= maxTraitsPerComponent {
+			continue
+		}
+		if oldApp != nil && n <= storedTraitCount(oldApp, comp.Name) {
+			continue
+		}
+		errs = append(errs, field.TooMany(field.NewPath("spec", "components").Index(i).Child("traits"), n, maxTraitsPerComponent))
+	}
+	return errs
+}
+
+// patchedTraitRefusal is a policy patch of an Application that takes a component past
+// maxTraitsPerComponent: where it is, its key (policy, env and component names) and the refusal.
+type patchedTraitRefusal struct {
+	path *field.Path
+	key  string
+	err  *envbinding.TraitCountError
+}
+
+// patchedTraitRefusals applies app's inline override policies, in order and each to what the
+// ones before it made, and each env of its env-binding policies to its components, as the
+// controller's deploy step does, and returns the patches refused for the traits they add. A
+// deploy step applies a subset of the override policies, or ones the workflow names, and the
+// controller refuses a patch past the cap on its own; this tells the author at admission. A
+// policy whose properties do not decode, or whose patch fails for another reason, is left to the
+// policy's own validation.
+func patchedTraitRefusals(app *v1beta1.Application) []patchedTraitRefusal {
+	var out []patchedTraitRefusal
+	comps := app.Spec.Components
+	for i, p := range app.Spec.Policies {
+		if p.Properties == nil {
+			continue
+		}
+		path := field.NewPath("spec", "policies").Index(i).Child("properties")
+		switch p.Type {
+		case v1alpha1.OverridePolicyType:
+			spec := &v1alpha1.OverridePolicySpec{}
+			if err := json.Unmarshal(p.Properties.Raw, spec); err != nil {
+				continue
+			}
+			patched, err := envbinding.PatchComponents(comps, spec.Components, nil)
+			var tooMany *envbinding.TraitCountError
+			if stderrors.As(err, &tooMany) {
+				out = append(out, patchedTraitRefusal{path: path, key: p.Name + "/" + tooMany.Component, err: tooMany})
+				continue
+			}
+			if err == nil {
+				comps = patched
+			}
+		case v1alpha1.EnvBindingPolicyType:
+			spec := &v1alpha1.EnvBindingSpec{}
+			if err := json.Unmarshal(p.Properties.Raw, spec); err != nil {
+				continue
+			}
+			for j, env := range spec.Envs {
+				_, err := envbinding.PatchComponents(app.Spec.Components, env.Patch.Components, nil)
+				var tooMany *envbinding.TraitCountError
+				if stderrors.As(err, &tooMany) {
+					out = append(out, patchedTraitRefusal{path: path.Child("envs").Index(j), key: p.Name + "/" + env.Name + "/" + tooMany.Component, err: tooMany})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// validatePatchedTraitCounts refuses an Application whose policy patches take a component past
+// maxTraitsPerComponent (patchedTraitRefusals). Ratcheted on update as validateTraitCounts is: a
+// refusal the stored Application has too, for the same policy and component and with as many
+// traits or more, is let through, so an Application stored with such a policy is not frozen.
+func validatePatchedTraitCounts(app, oldApp *v1beta1.Application) field.ErrorList {
+	refusals := patchedTraitRefusals(app)
+	if len(refusals) == 0 {
+		return nil
+	}
+	stored := map[string]int{}
+	if oldApp != nil {
+		for _, r := range patchedTraitRefusals(oldApp) {
+			stored[r.key] = max(stored[r.key], r.err.Count)
+		}
+	}
+	var errs field.ErrorList
+	for _, r := range refusals {
+		if n, ok := stored[r.key]; ok && r.err.Count <= n {
+			continue
+		}
+		errs = append(errs, field.Invalid(r.path, r.err.Count, r.err.Error()))
+	}
+	return errs
+}
+
+// storedTraitCount is how many traits app's component name has, 0 if it has none.
+func storedTraitCount(app *v1beta1.Application, name string) int {
+	for _, c := range app.Spec.Components {
+		if c.Name == name {
+			return len(c.Traits)
+		}
+	}
+	return 0
 }
 
 // ValidateTraitConflicts validates TraitDefinition.spec.conflictsWith for traits
@@ -647,7 +771,14 @@ func traitConflictRuleMatches(rule string, target *v1beta1.TraitDefinition) bool
 // ValidateCreate validates the Application on creation
 func (h *ValidatingHandler) ValidateCreate(ctx context.Context, app *v1beta1.Application, req admission.Request) field.ErrorList {
 	// First, before anything reads or compiles the Application's CUE.
+	if errs := validateTraitCounts(app, nil); len(errs) > 0 {
+		return errs
+	}
 	if errs := ValidateCUEDepth(app); len(errs) > 0 {
+		return errs
+	}
+	// After the depth check, since it merges the policies' JSON.
+	if errs := validatePatchedTraitCounts(app, nil); len(errs) > 0 {
 		return errs
 	}
 	return h.validateSoundness(ctx, app, nil, req)
@@ -668,15 +799,22 @@ func workflowRestartChanged(app, oldApp *v1beta1.Application) (string, bool) {
 }
 
 // workflowRestartWarnings warns about a new or changed app.oam.dev/restart-workflow value the
-// controller cannot parse and so ignores. It is a warning, not a refusal, so a typo does not
-// block an otherwise valid write.
+// controller cannot parse and so ignores, and, on create, about a recurring interval below the
+// minimum, which the controller raises to it. They are warnings, not refusals, so a typo does
+// not block an otherwise valid write, nor a short interval the restore or GitOps replace of a
+// stored Application.
 func workflowRestartWarnings(app, oldApp *v1beta1.Application) []string {
 	v, changed := workflowRestartChanged(app, oldApp)
 	if !changed {
 		return nil
 	}
-	if _, err := oam.ParseWorkflowRestart(v); err != nil {
+	restart, err := oam.ParseWorkflowRestart(v)
+	if err != nil {
 		return []string{fmt.Sprintf("metadata.annotations[%s]: %v; the controller will ignore it", oam.AnnotationWorkflowRestart, err)}
+	}
+	if oldApp == nil && restart.BelowMinimum() {
+		return []string{fmt.Sprintf("metadata.annotations[%s]: %v; the controller raises it to %s",
+			oam.AnnotationWorkflowRestart, restart.CheckMinimum(), oam.MinWorkflowRestartInterval)}
 	}
 	return nil
 }
@@ -695,8 +833,15 @@ func (h *ValidatingHandler) validateSoundness(ctx context.Context, app, oldApp *
 
 // ValidateUpdate validates the Application on update
 func (h *ValidatingHandler) ValidateUpdate(ctx context.Context, newApp, oldApp *v1beta1.Application, req admission.Request) field.ErrorList {
-	// First, before anything reads or compiles the Application's CUE.
+	// First, before anything reads or compiles the Application's CUE, with the allowance
+	// validateTraitCounts makes for a stored component.
+	if errs := validateTraitCounts(newApp, oldApp); len(errs) > 0 {
+		return errs
+	}
 	if errs := ValidateCUEDepth(newApp); len(errs) > 0 {
+		return errs
+	}
+	if errs := validatePatchedTraitCounts(newApp, oldApp); len(errs) > 0 {
 		return errs
 	}
 	errs := h.validateSoundness(ctx, newApp, oldApp, req)

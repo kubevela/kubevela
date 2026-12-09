@@ -350,7 +350,7 @@ func TestGuardSlotsAreSeparate(t *testing.T) {
 
 // A guard that passed a template passes it again without a child: definitions
 // are re-applied unchanged all the time (GitOps syncs, keep.sh, addon
-// upgrades). One that refused it evaluates it again.
+// upgrades). One that refused it is refused again, for a while, without one.
 func TestGuardRemembersPasses(t *testing.T) {
 	enableGuard(t)
 	stamp := "\n// " + t.Name() + " " + time.Now().String() + "\n"
@@ -365,13 +365,22 @@ func TestGuardRemembersPasses(t *testing.T) {
 			require.Equal(t, before+1, subproc.Spawns(), "the same template again spawned a child")
 		})
 	}
-	t.Run("a refusal is evaluated again", func(t *testing.T) {
-		for i := 0; i < 2; i++ {
-			before := subproc.Spawns()
+	// A tenant repeating an over-budget template costs one child, not one per
+	// request (subproc's refusalTTL); the refusal reads the same.
+	t.Run("a refusal is refused again without a child", func(t *testing.T) {
+		subproc.ForgetResultsForTest()
+		before := subproc.Spawns()
+		var first error
+		for i := 0; i < 3; i++ {
 			var budget *subproc.ErrBudgetExceeded
-			require.ErrorAs(t, GuardCuexTemplate(context.Background(), doublingString), &budget)
-			require.Equal(t, before+1, subproc.Spawns())
+			err := GuardCuexTemplate(context.Background(), doublingString)
+			require.ErrorAs(t, err, &budget)
+			if i == 0 {
+				first = err
+			}
+			require.Equal(t, first.Error(), err.Error())
 		}
+		require.Equal(t, before+1, subproc.Spawns())
 	})
 }
 
