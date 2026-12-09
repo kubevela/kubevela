@@ -1,0 +1,8 @@
+warn cross-namespace-reads Application team-a/reader
+warn cross-namespace-reads Application team-a/reader
+warn cross-namespace-reads Application team-a/reader
+warn cross-namespace-reads Application team-a/reader
+match step excepted \(read-object\) reads namespace shared:
+match step secret \(read-object\) reads Secret shared/creds
+match step other-team \(read-object\) reads namespace team-b:
+match step unplaced \(read-object\) reads namespace team-a on cluster edge-1

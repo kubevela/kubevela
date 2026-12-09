@@ -1,0 +1,6 @@
+exit 1
+error workload-writes ComponentDefinition vela-system/aliased-writer
+error workload-writes ComponentDefinition vela-system/grouped-writer
+error workload-reads ComponentDefinition vela-system/aliased-reader
+match the template uses k\.#Apply
+match the template uses kw\.#Patch

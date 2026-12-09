@@ -1,0 +1,29 @@
+{
+ "items": [
+  {
+   "metadata": {
+    "name": "shared",
+    "annotations": {
+     "definition.oam.dev/readable-from": "team-c, team-a",
+     "definition.oam.dev/readable-except": "Deployment.v1.apps"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "name": "open",
+    "annotations": {
+     "definition.oam.dev/readable-from": "*"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "name": "team-b",
+    "annotations": {
+     "definition.oam.dev/readable-from": "team-c"
+    }
+   }
+  }
+ ]
+}

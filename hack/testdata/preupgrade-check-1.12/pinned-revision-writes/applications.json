@@ -1,0 +1,60 @@
+{
+ "items": [
+  {
+   "metadata": {
+    "namespace": "default",
+    "name": "pinned-old"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "w",
+      "type": "web2@v3"
+     }
+    ]
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "default",
+    "name": "pinned-old-again"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "w",
+      "type": "web2@v3"
+     }
+    ]
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "default",
+    "name": "pinned-current"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "w",
+      "type": "web2@v4"
+     }
+    ]
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "default",
+    "name": "live"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "w",
+      "type": "web2"
+     }
+    ]
+   }
+  }
+ ]
+}

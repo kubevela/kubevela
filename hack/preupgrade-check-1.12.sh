@@ -1124,7 +1124,154 @@ else [
           elif $refused then "it runs on its current revision, and 1.12 refuses its next spec change"
           else "it changes at its next spec change" end)";
         "pin a release, \($uses | map(split(" ")[0] | split("@")[0] + "@v<version>") | unique | join(", ")), after releasing that revision's template as a version if no release has it; or set controllerArgs.legacyDefinitionRevisionPins: true while you migrate";
-        guide("definition-version-pins")) )
+        guide("definition-version-pins")) ),
+# 21-25. Definitions confined (pkg/oam/renderscope, pkg/cue/cuex WorkloadPackages). A definition's
+# tier is where it is installed: the system definition namespace is the platform's, any other a
+# tenant's. Templates are matched as text, with // line comments removed and calls looked for
+# under every name the template imports the package as (import k "vela/kube" calls k.#Apply).
+# The definitions scanned are the live ones and the DefinitionRevisions Applications pin with
+# type@vN, when a pinned revision's template differs from the live one.
+  ( def tmpl: .spec.schematic.cue.template // "" | gsub("(?<a>^|\\s)//[^\\n]*"; "\(.a)");
+    def defs($l; $kind): [items($l)[] | {kind: $kind, d: .}];
+    def legacyset($k): ($vals.legacy[$k] // "off" | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
+    # The names a template imports $path as: its last element unless an alias is given.
+    def aliases($path): ($path | split("/") | last) as $default
+      | [$default, (scan("(?:([A-Za-z_$][A-Za-z0-9_$]*)\\s+)?\"" + $path + "\"") | .[0]
+          | select(. != null and . != "import"))] | unique;
+    # The calls of functions $fns (a regex alternation) of package $path in a template.
+    def calls($path; $fns): . as $t
+      | (aliases($path) | map(gsub("\\$"; "\\$")) | join("|")) as $names
+      | [$t | scan("(?<![A-Za-z0-9_$])(?:" + $names + ")\\.#(?:" + $fns + ")\\b")];
+    # Application-scoped policies are documented to read the cluster: in the system namespace they
+    # keep unconfined reads and guarded http, elsewhere confined reads with no flag.
+    def appscoped: .kind == "PolicyDefinition" and (.d.spec.scope // "") == "Application";
+    def platformpolicy: appscoped and .d.metadata.namespace == $sysns;
+    def defname: "\(.kind) \(.d | nn)\(if .d._revision then " revision \(.d._revision)" else "" end)";
+    (defs($cdefs; "ComponentDefinition") + defs($tdefs; "TraitDefinition") + defs($pdefs; "PolicyDefinition")) as $live
+    | (defs($sdefs; "WorkflowStepDefinition")) as $livesteps
+    | [ items($apps)[] as $a | $a.metadata.namespace as $appns
+        | ( ( ($a.spec.components // [])[] | {kind: "ComponentDefinition", k: "c", type: .type},
+              ((.traits // [])[] | {kind: "TraitDefinition", k: "t", type: .type}) ),
+            ( ($a.spec.policies // [])[] | {kind: "PolicyDefinition", k: "p", type: .type},
+              (select(.type == "override") | (.properties.components // [])[]
+                | (select(.type != null) | {kind: "ComponentDefinition", k: "c", type: .type}),
+                  ((.traits // [])[] | {kind: "TraitDefinition", k: "t", type: .type})) ),
+            ( $a | steps | {kind: "WorkflowStepDefinition", k: "s", type: .type} ) )
+        | select((.type // "") | contains("@")) | . as $u
+        | resolve($u.k; $u.type; $appns) // empty | select(._revision != null)
+        | (($revidx[$appns + "/" + ._revision] // $revidx[$sysns + "/" + ._revision]).metadata.namespace) as $rns
+        | {kind: $u.kind, d: (.metadata.namespace //= $rns)} ]
+      | unique_by([.kind, (.d | nn), .d._revision])
+      | map(. as $r | select(any(($live + $livesteps)[]; .kind == $r.kind and (.d | nn) == ($r.d | nn)
+          and (.d | tmpl) == ($r.d | tmpl)) | not)) as $pinned
+    | ($live + ($pinned | map(select(.kind != "WorkflowStepDefinition")))) as $wdefs
+    | ($livesteps + ($pinned | map(select(.kind == "WorkflowStepDefinition")))) as $stepdefs
+
+# 21. Component, trait and policy templates that write or reach the network: refused, no flag.
+    | ( $wdefs[] | (platformpolicy) as $pp | defname as $o | .d as $d | ($d | tmpl) as $t
+        | [ ($t | scan(if $pp then "\"vela/(?:config|registry)\"" else "\"vela/(?:http|config|registry)\"" end)),
+            ($t | calls("vela/kube"; "Apply|Patch")[]) ] | unique
+        | select(length > 0)
+        | f("error"; "workload-writes"; $o;
+            "the template uses \(join(", ")): 1.12 component, trait and policy templates may not write to the cluster or reach the network, so every render of it fails and the definition is refused at its next change";
+            "move writes into a WorkflowStepDefinition and fetch remote data with a SourceDefinition; no flag keeps this";
+            guide("definition-providers")) ),
+
+# 22. Templates that read the cluster or a Config: refused unless legacy.workloadReadProviders.
+    ( $wdefs[] | select(appscoped | not) | defname as $o | .d as $d | ($d | tmpl) as $t
+      | [ ($t | calls("vela/kube"; "Get|List")[]), ($t | calls("vela/velaconfig"; "Read")[]) ] | unique
+      | select(length > 0)
+      | if legacyset("workloadReadProviders") then
+          f("info"; "workload-reads"; $o;
+            "the template calls \(join(", ")); legacy.workloadReadProviders keeps that working for now, and reports each use";
+            "move the read into a SourceDefinition before the flag is removed in a later release";
+            guide("definition-providers"))
+        else
+          f("error"; "workload-reads"; $o;
+            "the template calls \(join(", ")): 1.12 refuses those calls in component, trait and default-scope policy templates, so every render of it fails";
+            "set legacy.workloadReadProviders: audit in your values file to keep it while you move the read into a SourceDefinition";
+            guide("definition-providers"))
+        end ),
+
+# 23. Definitions installed outside the system namespace: what they render, and what their steps
+# write, stays in the Application's namespace unless the target namespace grants write access.
+    ( ($wdefs + $stepdefs) | map(select(.d.metadata.namespace != $sysns)) | select(length > 0)
+      | (map(defname) | unique) as $names
+      | if legacyset("crossNamespaceWrites") then
+          f("info"; "tenant-definitions"; "Definitions outside \($sysns)";
+            "\($names | join(", ")): legacy.crossNamespaceWrites keeps their writes to other namespaces, cluster-scoped objects and other clusters working for now, and reports each use";
+            "grant what they need with definition.oam.dev/writable-from on the target namespaces before the flag is removed";
+            guide("definition-confinement"))
+        else
+          f("warn"; "tenant-definitions"; "Definitions outside \($sysns)";
+            "\($names | join(", ")): in 1.12 an object they render, or a step of theirs writes, must be in the Application's namespace (or the namespace the topology places it in), never cluster-scoped, another cluster, or another namespace without a grant";
+            "if one writes elsewhere, annotate the target Namespace with definition.oam.dev/writable-from: <application namespace>, or set legacy.crossNamespaceWrites: audit while you move it";
+            guide("definition-confinement"))
+        end ),
+
+# 24. Reads from definitions of any tier: the Application's namespace, or a namespace that grants it.
+    ( ($wdefs + $stepdefs)[] | select(platformpolicy | not) | defname as $o | .d as $d | ($d | tmpl) as $t
+      | [ ($t | calls("vela/kube"; "Get|List|Read")[]), ($t | calls("vela/op"; "Get|List|Read")[]) ] | unique
+      | select(length > 0)
+      | select(legacyset("crossNamespaceReads") | not)
+      | f("warn"; "cross-namespace-reads"; $o;
+          "the template calls \(join(", ")): in 1.12 a read must be in the Application's namespace, or in a namespace whose definition.oam.dev/readable-from annotation lists it; Secrets are never readable across namespaces, and lists across every namespace are refused";
+          "for a read in another namespace, annotate that Namespace with definition.oam.dev/readable-from: <application namespace>, or set legacy.crossNamespaceReads: audit while you move it";
+          guide("definition-confinement")) ),
+# A read-object step on the hub is allowed in the Application's namespace and in one whose
+# Namespace grants it read access (definition.oam.dev/readable-from listing it or *, the kind not
+# in definition.oam.dev/readable-except); a Secret needs a grant on the Secret itself, which is not
+# read here, so a Secret in another namespace is always reported. On another cluster it is allowed
+# in the namespaces the Application's topology policies place it into there.
+    ( select(legacyset("crossNamespaceReads") | not)
+      | byname(items($nss) | map(.metadata.namespace = "")) as $nsidx
+      | def nsreads($ns; $appns; $gk):
+          ($nsidx["/" + $ns].metadata.annotations // {}) as $ann
+          | ([($ann["definition.oam.dev/readable-from"] // "") | split(",")[] | trim] | (index($appns) != null or index("*") != null))
+            and ([($ann["definition.oam.dev/readable-except"] // "") | split(",")[] | trim | select(. != "") | split(".")
+                  | {kind: (.[0] | ascii_downcase), group: (if length > 2 then (.[2:] | join(".")) else "" end | ascii_downcase)}
+                  | if .group == "core" then .group = "" else . end] | index($gk) == null);
+        items($apps)[] as $a | $a.metadata.namespace as $appns
+      | [($a.spec.policies // [])[] | select(.type == "topology") | .properties // {}
+          | (.namespace // $appns) as $tns | (.clusters // [])[] | {cluster: ., namespace: $tns}] as $placed
+      | ($a | appsteps(byname(items($wfs)); $sysns)) as $st
+      | select(($st | steptype) == "read-object")
+      | ($st.properties // {}) as $p
+      | ($p.namespace // $appns) as $rns
+      | (($p.cluster // "") | . != "" and . != "local") as $remote
+      | ({kind: ($p.kind // "Application" | ascii_downcase),
+          group: ($p.apiVersion // "core.oam.dev/v1beta1" | if test("/") then split("/")[0] else "" end | ascii_downcase)}) as $gk
+      | select(if $remote then ($placed | index({cluster: $p.cluster, namespace: $rns})) == null
+               else $rns != $appns and ($gk == {kind: "secret", group: ""} or (nsreads($rns; $appns; $gk) | not)) end)
+      | f("warn"; "cross-namespace-reads"; "Application \($a | nn)";
+          if $remote then
+            "step \($st.name) (read-object) reads namespace \($rns) on cluster \($p.cluster): 1.12 refuses a read on another cluster outside the namespaces the Application's topology places it into there"
+          elif $gk == {kind: "secret", group: ""} then
+            "step \($st.name) (read-object) reads Secret \($rns)/\($p.name // ""): 1.12 reads a Secret in another namespace only when the Secret itself lists \($appns) in definition.oam.dev/readable-from, which this check cannot see"
+          else
+            "step \($st.name) (read-object) reads namespace \($rns): 1.12 refuses a read outside the Application's namespace without a grant"
+          end;
+          if $remote then
+            "read in a namespace the Application's topology policy places it into on cluster \($p.cluster), or set legacy.crossNamespaceReads: audit while you move it"
+          elif $gk == {kind: "secret", group: ""} then
+            "annotate the Secret with definition.oam.dev/readable-from: \($appns) if it is not already, or set legacy.crossNamespaceReads: audit while you move it"
+          else
+            "annotate Namespace \($rns) with definition.oam.dev/readable-from: \($appns), or set legacy.crossNamespaceReads: audit while you move it"
+          end;
+          guide("definition-confinement")) ),
+
+# 25. --allow-cross-namespace-resource=false now applies to helm releases and their objects.
+    ( select(arg("allow-cross-namespace-resource") == "false")
+      | items($apps)[] as $a | $a.metadata.namespace as $appns
+      | ($a.spec.components // [])[] as $c
+      | select(($c.type // "") | split("@")[0] == "helmchart")
+      | ($c.properties.release.namespace? // "") as $relns
+      | select($relns != "" and $relns != $appns)
+      | f("error"; "helm-cross-namespace"; "Application \($a | nn)";
+          "component \($c.name) installs its Helm release in namespace \($relns); with --allow-cross-namespace-resource=false, a release, or a chart object, outside the Application's namespace is refused (releases before the Helm provider fixes were not checked)";
+          "install the release in \($appns), or run vela-core with --allow-cross-namespace-resource=true";
+          guide("helm-components")) )
+  )
 ] end)
 | map(select(. != null))
 | unique_by([.level, .check, .object, .problem])
@@ -1167,7 +1314,8 @@ else
 	if [ "$verbosity" = verbose ]; then
 		for check in trait-conflicts helm-values crds cross-namespace-credentials http-guard vela-cli-namespace \
 			global-policies resource-trait configs definition-restrictions cert-manager gitops images step-definitions \
-			task-probes affinity-trait builtin-edits helmchart-release chart-edits definition-revision-pins; do
+			task-probes affinity-trait builtin-edits helmchart-release chart-edits definition-revision-pins workload-writes workload-reads \
+			tenant-definitions cross-namespace-reads helm-cross-namespace; do
 			echo "check $check: $(count "$(echo "$findings" | jq --arg c "$check" '[.[] | select(.check == $c)] | length')" finding)"
 		done
 	fi
