@@ -29,8 +29,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 )
 
@@ -1042,4 +1045,24 @@ func TestCoreOptions_CompleteIntegration(t *testing.T) {
 	assert.Equal(t, "vela-system", oam.SystemDefinitionNamespace)
 	assert.Equal(t, 10*time.Minute, commonconfig.ApplicationReSyncPeriod)
 	assert.True(t, commonconfig.PerfEnabled)
+}
+
+// vela-core takes the render --legacy-* flags, as the chart passes them.
+func TestCoreOptions_LegacyRenderFlags(t *testing.T) {
+	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	for _, f := range NewCoreOptions().Flags().FlagSets {
+		fs.AddFlagSet(f)
+	}
+	t.Cleanup(func() {
+		renderscope.LegacyCrossNamespaceReads, renderscope.LegacyCrossNamespaceWrites = legacy.Off, legacy.Off
+		velacuex.LegacyWorkloadReadProviders = legacy.Audit
+	})
+	require.NoError(t, fs.Parse([]string{
+		"--legacy-cross-namespace-reads=audit",
+		"--legacy-cross-namespace-writes=on",
+		"--legacy-workload-read-providers=off",
+	}))
+	assert.Equal(t, legacy.Audit, renderscope.LegacyCrossNamespaceReads)
+	assert.Equal(t, legacy.On, renderscope.LegacyCrossNamespaceWrites)
+	assert.Equal(t, legacy.Off, velacuex.LegacyWorkloadReadProviders)
 }

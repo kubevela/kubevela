@@ -144,6 +144,14 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 | `featureGates.disableWorkflowHTTP`                           | disable outbound HTTP from workflow request/webhook steps                                                                                                                                                                        | `false` |
 | `featureGates.blockPrivateHTTPAddresses`                     | block workflow outbound HTTP to RFC-1918 and ULA destinations                                                                                                                                                                    | `false` |
 
+### Legacy behaviour parameters
+
+| Name                           | Description                                                                                                                                                              | Value   |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
+| `legacy.crossNamespaceReads`   | Keep kube get and list from templates and workflow steps reaching any namespace (--legacy-cross-namespace-reads)                                                         | `off`   |
+| `legacy.crossNamespaceWrites`  | Keep definitions installed outside the system definition namespace writing to any namespace, cluster-scoped objects and other clusters (--legacy-cross-namespace-writes) | `off`   |
+| `legacy.workloadReadProviders` | Keep vela/kube #Get and #List callable from component, trait and default-scope policy templates; not recommended and never documented (--legacy-workload-read-providers) | `audit` |
+
 ### Builtin definitions parameters
 
 | Name                                           | Description                                                           | Value                                                                             |
