@@ -25,6 +25,7 @@ import (
 
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -55,6 +56,11 @@ const (
 	Write Access = "write"
 )
 
+// PodLogs is the type a read of a pod's logs is checked as. Logs carry
+// whatever a workload prints, credentials included, so like Secrets they are
+// never read across namespaces.
+var PodLogs = schema.GroupKind{Kind: "pods/log"}
+
 // builtinExclusions are the types no grant covers. Cross-namespace
 // credentials go through Configs, or are distributed into the consumer's
 // namespace. A write grant covering RBAC, ServiceAccounts, NetworkPolicies,
@@ -62,6 +68,7 @@ const (
 var builtinExclusions = map[Access]map[schema.GroupKind]bool{
 	Read: {
 		{Kind: "Secret"}: true,
+		PodLogs:          true,
 	},
 	Write: {
 		{Group: "rbac.authorization.k8s.io", Kind: "Role"}:        true,
@@ -185,14 +192,15 @@ type Grants struct {
 	// TTL is how long a Namespace's grants are cached.
 	TTL time.Duration
 
-	mu    sync.Mutex
-	cache map[string]grantEntry
-	now   func() time.Time
+	mu      sync.Mutex
+	cache   map[string]grantEntry
+	secrets map[string]secretGrantEntry
+	now     func() time.Time
 }
 
 // NewGrants returns Grants reading Namespaces with reader.
 func NewGrants(reader func() client.Reader, ttl time.Duration) *Grants {
-	return &Grants{Reader: reader, TTL: ttl, cache: map[string]grantEntry{}, now: time.Now}
+	return &Grants{Reader: reader, TTL: ttl, cache: map[string]grantEntry{}, secrets: map[string]secretGrantEntry{}, now: time.Now}
 }
 
 // Invalidate forgets the cached grants of namespace, or of every namespace
@@ -202,9 +210,15 @@ func (g *Grants) Invalidate(namespace string) {
 	defer g.mu.Unlock()
 	if namespace == "" {
 		g.cache = map[string]grantEntry{}
+		g.secrets = map[string]secretGrantEntry{}
 		return
 	}
 	delete(g.cache, namespace)
+	for key := range g.secrets {
+		if strings.HasPrefix(key, namespace+"/") {
+			delete(g.secrets, key)
+		}
+	}
 }
 
 func (g *Grants) lookup(ctx context.Context, namespace string) grantEntry {
@@ -262,6 +276,62 @@ func (g *Grants) Allowed(ctx context.Context, access Access, consumer, target st
 		gr = e.write
 	}
 	return gr.covers(consumer, gk)
+}
+
+// secretKind is the core Secret type.
+var secretKind = schema.GroupKind{Kind: "Secret"}
+
+type secretGrantEntry struct {
+	from map[string]bool
+	at   time.Time
+}
+
+// SecretAllowed returns nil when the Secret namespace/name itself lists
+// consumer in its definition.oam.dev/readable-from annotation, and an error
+// saying why not otherwise. A Namespace grant never covers Secrets; only the
+// Secret's own annotation does, so its owner consents to each Secret shared.
+// The annotation lists namespaces, comma separated; "*" grants nothing.
+// Only the Secret's metadata is read, with the grants' client on the hub,
+// and cached for TTL; an error reading it denies.
+func (g *Grants) SecretAllowed(ctx context.Context, consumer, namespace, name string) error {
+	key := namespace + "/" + name
+	g.mu.Lock()
+	e, ok := g.secrets[key]
+	if ok && g.now().Sub(e.at) >= g.TTL {
+		ok = false
+	}
+	g.mu.Unlock()
+	if !ok {
+		var r client.Reader
+		if g.Reader != nil {
+			r = g.Reader()
+		}
+		if r == nil {
+			return errors.New("no client to read the Secret's grant with")
+		}
+		meta := &metav1.PartialObjectMetadata{}
+		meta.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
+		if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, meta); err != nil {
+			// Not cached, so a transient error does not stick.
+			return errors.Wrap(err, "cannot read the Secret's grant")
+		}
+		e = secretGrantEntry{from: map[string]bool{}, at: g.now()}
+		for ns := range strings.SplitSeq(meta.GetAnnotations()[AnnotationReadableFrom], ",") {
+			if ns = strings.TrimSpace(ns); ns != "" && ns != "*" {
+				e.from[ns] = true
+			}
+		}
+		g.mu.Lock()
+		if g.secrets == nil || len(g.secrets) > 10000 {
+			g.secrets = map[string]secretGrantEntry{}
+		}
+		g.secrets[key] = e
+		g.mu.Unlock()
+	}
+	if !e.from[consumer] {
+		return errors.Errorf("the Secret's %s annotation does not list namespace %s", AnnotationReadableFrom, consumer)
+	}
+	return nil
 }
 
 func describeGK(gk schema.GroupKind) string {

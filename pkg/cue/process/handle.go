@@ -27,6 +27,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 )
 
@@ -143,6 +144,20 @@ func NewContext(data ContextData) process.Context {
 		}
 	}
 
+	appNamespace := data.AppNamespace
+	if appNamespace == "" {
+		appNamespace = data.Namespace
+	}
+	// Provider calls made while rendering with this context are confined to
+	// the hub Application's namespace (pkg/oam/renderscope). A scope already
+	// recorded by the caller wins: the controller records the real
+	// Application namespace before any placement rewrites Namespace.
+	if data.Ctx != nil && appNamespace != "" {
+		if s, ok := renderscope.From(data.Ctx); !ok || s.AppNamespace == "" {
+			data.Ctx = renderscope.WithAppNamespace(data.Ctx, appNamespace)
+		}
+	}
+
 	ctx := process.NewContext(process.ContextData{
 		Namespace:      data.Namespace,
 		Name:           data.CompName,
@@ -155,10 +170,6 @@ func NewContext(data ContextData) process.Context {
 		CustomData:     customData,
 	})
 	ctx.PushData(ContextAppName, data.AppName)
-	appNamespace := data.AppNamespace
-	if appNamespace == "" {
-		appNamespace = data.Namespace
-	}
 	ctx.PushData(ContextAppNamespace, appNamespace)
 	ctx.PushData(ContextAppRevision, data.AppRevisionName)
 	ctx.PushData(ContextCompRevisionName, data.CompRevision)

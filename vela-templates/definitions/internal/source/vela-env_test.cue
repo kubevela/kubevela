@@ -16,7 +16,7 @@ envNamespace: kube.#Apply & {$params: value: {
 
 "a managed namespace is its environment": test.#SourceExec & {
 	definition: "vela-env"
-	context: namespace: "shop-prod"
+	context: {namespace: "shop-prod", appNamespace: "shop-prod"}
 	expect: output: {
 		name:      "prod"
 		namespace: "shop-prod"
@@ -28,12 +28,12 @@ envNamespace: kube.#Apply & {$params: value: {
 
 "an unmanaged namespace is named after itself": test.#SourceExec & {
 	definition: "vela-env"
-	context: namespace: "plain"
+	context: {namespace: "plain", appNamespace: "plain"}
 	expect: output: {name: "plain", namespace: "plain", managed: false}
 }
 
 "caches per namespace": test.#SourceExec & {
 	definition: "vela-env"
-	context: namespace: "plain"
+	context: {namespace: "plain", appNamespace: "plain"}
 	expect: storage: {ttl: "5m", onStaleFailure: "use-stale", keyInputs: ["namespace"]}
 }

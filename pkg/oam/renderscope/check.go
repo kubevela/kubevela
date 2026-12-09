@@ -126,6 +126,7 @@ func check(ctx context.Context, g *Grants, access Access, t Target, mode legacy.
 
 // refusal is why the access is refused, or empty when it is allowed.
 func refusal(ctx context.Context, g *Grants, access Access, t Target) string {
+	t = namespaceObjectRead(access, t)
 	s, ok := From(ctx)
 	who := "a definition"
 	if s.Definition.Name != "" {
@@ -150,6 +151,13 @@ func refusal(ctx context.Context, g *Grants, access Access, t Target) string {
 		return fmt.Sprintf("%s may not %s %s: name the namespace", who, verb, t.describe())
 	case t.Namespace == s.AppNamespace:
 		return ""
+	case access == Read && !t.List && t.Name != "" && GroupKindKey(t.GroupKind.Group, t.GroupKind.Kind) == GroupKindKey("", secretKind.Kind):
+		// A Secret is read across namespaces only with its own grant.
+		if err := g.SecretAllowed(ctx, s.AppNamespace, t.Namespace, t.Name); err != nil {
+			return fmt.Sprintf("%s for an Application in %s may not %s %s: %v; a Namespace grant never covers Secrets: "+
+				"annotate the Secret itself with %s: %s", who, s.AppNamespace, verb, t.describe(), err, AnnotationReadableFrom, s.AppNamespace)
+		}
+		return ""
 	case excludedBuiltin(access, t.GroupKind):
 		return fmt.Sprintf("%s for an Application in %s may not %s %s: %s is never granted across namespaces", who, s.AppNamespace, verb, t.describe(),
 			describeGK(t.GroupKind))
@@ -159,4 +167,21 @@ func refusal(ctx context.Context, g *Grants, access Access, t Target) string {
 			grantHint(access, s.AppNamespace, t.Namespace))
 	}
 	return ""
+}
+
+// namespaceKind is the core Namespace type.
+var namespaceKind = schema.GroupKind{Kind: "Namespace"}
+
+// namespaceObjectRead treats a read of one Namespace object as a read in the
+// namespace it names, so a definition can read its Application's own
+// Namespace (its labels and annotations, as the shipped vela-env source
+// does), and another namespace's when that namespace grants read access. A
+// list of Namespaces, and any write, stay cluster-scoped.
+func namespaceObjectRead(access Access, t Target) Target {
+	if access != Read || t.List || t.Name == "" || t.GroupKind != namespaceKind {
+		return t
+	}
+	t.Namespace = t.Name
+	t.Namespaced = true
+	return t
 }
