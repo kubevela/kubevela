@@ -155,7 +155,7 @@ Every list is paged, 500 items a page and at most 200 pages, with the probe time
 
 ## Provider spoke settings and cloud status
 
-Three annotations tune a `credentialProvider` spoke (see `14-spokecluster-settings-annotations.yaml`). Each is a Go duration. For each setting the annotation wins, then the cluster-gateway flag of the same name (`--token-refresh-interval`, `--describe-interval`, `--ca-retention`), then the built-in default:
+Three annotations tune a `credentialProvider` spoke (see `14-spokecluster-settings-annotations.yaml`). Each is a Go duration. For each setting the annotation wins, then the cluster-gateway flag of the same name (`--token-refresh-interval`, `--describe-interval`, `--ca-retention`; chart values `multicluster.clusterGateway.credentialProviders.tokenRefreshInterval`, `.describeInterval` and `.caRetention`), then the built-in default. The two intervals are at least `1m`:
 
 | Annotation | What it sets | Built-in default |
 |---|---|---|

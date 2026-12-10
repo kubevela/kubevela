@@ -136,3 +136,46 @@ var _ = Describe("cluster-gateway", func() {
 		}
 	})
 })
+
+var _ = Describe("cluster-gateway provider schedule defaults", func() {
+	const providersOn = "multicluster.clusterGateway.credentialProviders.enabled=true"
+	scheduleFlags := []string{"--token-refresh-interval", "--describe-interval", "--ca-retention"}
+	gatewayArgs := func(sets ...string) []string {
+		GinkgoHelper()
+		return podSpecOf(get(objects("kubevela", sets...), "Deployment", ns, "kubevela-cluster-gateway")).Containers[0].Args
+	}
+
+	It("renders no schedule flag by default, so the gateway's own defaults apply", func() {
+		for _, sets := range [][]string{nil, {providersOn}} {
+			for _, flag := range scheduleFlags {
+				Expect(hasArgPrefix(gatewayArgs(sets...), flag)).To(BeFalse(), "%s with %v", flag, sets)
+			}
+		}
+	})
+
+	It("renders each value that is set, with credential providers enabled", func() {
+		Expect(gatewayArgs(providersOn,
+			"multicluster.clusterGateway.credentialProviders.tokenRefreshInterval=5m",
+			"multicluster.clusterGateway.credentialProviders.describeInterval=10m",
+			"multicluster.clusterGateway.credentialProviders.caRetention=72h",
+		)).To(ContainElements("--token-refresh-interval=5m", "--describe-interval=10m", "--ca-retention=72h"))
+	})
+
+	It("renders only the values that are set, and a CA retention of 0", func() {
+		args := gatewayArgs(providersOn, "multicluster.clusterGateway.credentialProviders.caRetention=0")
+		Expect(args).To(ContainElement("--ca-retention=0"))
+		Expect(hasArgPrefix(args, "--token-refresh-interval")).To(BeFalse())
+		Expect(hasArgPrefix(args, "--describe-interval")).To(BeFalse())
+	})
+
+	It("renders none of them with credential providers off, since only a gateway with the gate knows the flags", func() {
+		args := gatewayArgs(
+			"multicluster.clusterGateway.credentialProviders.tokenRefreshInterval=5m",
+			"multicluster.clusterGateway.credentialProviders.describeInterval=10m",
+			"multicluster.clusterGateway.credentialProviders.caRetention=72h",
+		)
+		for _, flag := range scheduleFlags {
+			Expect(hasArgPrefix(args, flag)).To(BeFalse(), flag)
+		}
+	})
+})

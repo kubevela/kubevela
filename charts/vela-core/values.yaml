@@ -422,6 +422,9 @@ builtinDefinitions:
 ## @param multicluster.clusterGateway.serviceMonitor.enabled Whether to enable service monitor
 ## @param multicluster.clusterGateway.serviceMonitor.additionalLabels Additional labels for service monitor
 ## @param multicluster.clusterGateway.credentialProviders.enabled Start cluster-gateway with the ClusterCredentialProviders feature gate, which lets it serve gateway Secrets of type Provider by calling a registered credential provider. A provider is installed from its own chart. Independent of multicluster.clusterGateway.manageServingCert. Needs a cluster-gateway image that knows the gate, which the default tag does not; an image without it refuses to start on an unknown feature gate.
+## @param multicluster.clusterGateway.credentialProviders.tokenRefreshInterval Hub default for how often cluster-gateway renews the credential of a provider spoke (--token-refresh-interval), as a Go duration. Empty leaves the gateway default, 80% of the credential's life; a longer value is capped there. Otherwise at least 1m. The SpokeCluster annotation cluster.core.oam.dev/token-refresh-interval overrides it. Rendered only with credential providers enabled
+## @param multicluster.clusterGateway.credentialProviders.describeInterval Hub default for how often cluster-gateway asks the provider for the endpoint, CA and cloud status of a provider spoke (--describe-interval), as a Go duration of at least 1m. Empty leaves the gateway default, 5m. The SpokeCluster annotation cluster.core.oam.dev/describe-interval overrides it. Rendered only with credential providers enabled
+## @param multicluster.clusterGateway.credentialProviders.caRetention Hub default for how long cluster-gateway still trusts a CA the provider stopped returning (--ca-retention), as a Go duration; 0 drops it at once. Empty leaves the gateway default, 168h. The SpokeCluster annotation cluster.core.oam.dev/ca-retention overrides it. Rendered only with credential providers enabled
 ## @param multicluster.clusterGateway.manageServingCert Let cluster-gateway create and renew its own serving cert and set the APIService caBundle (--cluster-gateway-tls-secret, --cluster-gateway-service and --cluster-gateway-cert-dir on cluster-gateway) instead of vela-core. Applies only with secure TLS on and cert-manager off. Needs a cluster-gateway image that has those flags, which the default tag does not; an image without them exits on an unknown flag.
 multicluster:
   enabled: true
@@ -450,6 +453,9 @@ multicluster:
         memory: 200Mi
     credentialProviders:
       enabled: false
+      tokenRefreshInterval: ""
+      describeInterval: ""
+      caRetention: ""
     manageServingCert: false
     secureTLS:
       enabled: true

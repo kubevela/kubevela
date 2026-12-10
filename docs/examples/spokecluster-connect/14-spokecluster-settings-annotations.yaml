@@ -15,7 +15,9 @@
 #
 # Precedence, per setting: the annotation on this SpokeCluster, then the cluster-gateway
 # flag of the same name (--token-refresh-interval, --describe-interval, --ca-retention),
-# then the built-in default.
+# then the built-in default. The vela-core chart sets the flags from
+# multicluster.clusterGateway.credentialProviders.tokenRefreshInterval, .describeInterval
+# and .caRetention.
 #
 # The 80% rule: the token refresh interval is never longer than 80% of the token's
 # life. A longer value is ignored, with one log line in cluster-gateway, and the 80%

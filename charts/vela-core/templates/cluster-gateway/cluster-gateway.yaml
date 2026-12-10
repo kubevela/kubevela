@@ -39,6 +39,20 @@ spec:
             - "--enable-priority-and-fairness=false"
             - "--feature-gates=ClientIdentityPenetration={{ .Values.authentication.enabled }}{{ if .Values.multicluster.clusterGateway.credentialProviders.enabled }},ClusterCredentialProviders=true{{ end }}"
             - "--cluster-gateway-proxy-config=/etc/proxy-config/config.yaml"
+            {{- with .Values.multicluster.clusterGateway.credentialProviders }}
+            {{- if .enabled }}
+            {{- /* Hub defaults for provider spokes; a SpokeCluster annotation overrides each. */}}
+            {{- if ne (toString .tokenRefreshInterval) "" }}
+            - "--token-refresh-interval={{ .tokenRefreshInterval }}"
+            {{- end }}
+            {{- if ne (toString .describeInterval) "" }}
+            - "--describe-interval={{ .describeInterval }}"
+            {{- end }}
+            {{- if ne (toString .caRetention) "" }}
+            - "--ca-retention={{ .caRetention }}"
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- if include "kubevela.clusterGatewaySelfManagedCerts" . }}
             - "--cluster-gateway-tls-secret={{ .Release.Namespace }}/{{ template "kubevela.fullname" . }}-cluster-gateway-tls-v2"
             - "--cluster-gateway-service={{ .Release.Namespace }}/{{ .Release.Name }}-cluster-gateway-service"
