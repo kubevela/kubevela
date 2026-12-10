@@ -444,6 +444,7 @@ func TestDependencyWhenTheOwnRegistryCannotBeAskedAndNobodyConfirms(t *testing.T
 
 	require.ErrorContains(t, err, "dependency dep-d of addon parent: registry own could not be asked whether it has it")
 	assert.NotContains(t, err.Error(), "PW-DEP")
+	assert.NotContains(t, err.Error(), "kit")
 	notInstalled(t, cli, "dep-d")
 }
 
