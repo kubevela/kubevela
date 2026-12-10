@@ -260,6 +260,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	for _, warning := range policyConfigWarnings(handler.policyResults) {
 		r.Recorder.Event(app, event.Warning("PolicySettingIgnored", errors.New(warning)))
 	}
+	for _, warning := range policyOutputWarnings(handler.policyResults) {
+		r.Recorder.Event(app, event.Warning("PolicyOutputIgnored", errors.New(warning)))
+	}
 
 	appFile, err := r.generateAppFile(logCtx, appParser, app, handler)
 	if err != nil {
