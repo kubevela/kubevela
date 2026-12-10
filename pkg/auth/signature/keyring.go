@@ -33,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/errors"
@@ -56,8 +57,19 @@ const (
 	KeysConfigMapName = "vela-core-identity-keys"
 
 	// RenewInterval is how often a process that signs renews its public key in the ConfigMap,
-	// and how often the leader signs again what older keys signed.
+	// and how often a process that only verifies reads the keys again.
 	RenewInterval = 5 * time.Minute
+
+	// BindInterval is how often the leader looks whether a pass over the Applications is due,
+	// and how often a process that signed at a create says so in the ConfigMap. A signature
+	// made at a create names no UID; the leader's next pass binds it to the UID, so its
+	// creation time stands in for the UID only until then.
+	BindInterval = 30 * time.Second
+
+	// SweepInterval is how often the leader passes over the Applications when nothing awaits
+	// signing again: to count the identities that would not be acted as with
+	// VerifyApplicationIdentity on, and to drop the keys nothing names any more.
+	SweepInterval = 30 * time.Minute
 
 	// HolderTimeout is how long after its last renewal a key is taken to have lost the process
 	// that held it. What such a key signed is then signed again by the leader.
@@ -67,7 +79,7 @@ const (
 	// when no Application is signed with it any more.
 	KeyRetention = time.Hour
 
-	// resignPageSize is how many Applications one request lists when signing again.
+	// resignPageSize is how many Applications one request lists in a pass.
 	resignPageSize = 500
 
 	// payloadVersion changes when what is signed changes, so an older signature never verifies
@@ -84,7 +96,14 @@ const (
 	// the creation time the API server gives the Application may be, for the signature to be
 	// taken as made for that Application. At admission a create has no UID yet; the creation
 	// time stands in for it, and an Application of the same name created again later has
-	// another one.
+	// another one. The two times come from different clocks (the webhook pod's and the API
+	// server's), so the skew must stay above their drift; a create signed by a pod whose clock
+	// is further off is not acted as until it is written again.
+	//
+	// The leader binds such a signature to the UID within about two BindIntervals. What stays
+	// open is a copy of the signature taken before that: pasted, past the webhook, on an
+	// Application of the same namespace, name and spec created within CreationSkew of the
+	// first create, it is taken as that Application's. Widening the skew widens that window.
 	CreationSkew = 2 * time.Minute
 
 	// unknownKeyRetry is how long a key that is not published is taken to stay that way before
@@ -98,6 +117,9 @@ const (
 type publishedKey struct {
 	PublicKey []byte    `json:"publicKey"`
 	RenewTime time.Time `json:"renewTime"`
+	// CreateSignedAt is when the key's process last signed at a create, as far as it has said:
+	// a change tells the leader that an Application awaits a signature bound to its UID.
+	CreateSignedAt time.Time `json:"createSignedAt,omitempty"`
 }
 
 // Keyring signs identities with the key of this process and verifies them against every key
@@ -114,15 +136,32 @@ type Keyring struct {
 	mu      sync.RWMutex
 	public  map[string]ed25519.PublicKey
 	renewed map[string]time.Time
+	creates map[string]time.Time
 	unknown map[string]time.Time
+
+	// createSigned is when this process last signed at a create, in Unix nanoseconds, and
+	// createPublished what the ConfigMap last got of it. renewedAt and loadedAt are when this
+	// process last published its key and last loaded the keys, in Unix nanoseconds.
+	createSigned, createPublished, renewedAt, loadedAt atomic.Int64
+
+	// The state of the leader's passes, used by its one goroutine only: when the last pass
+	// started, the keys Applications named after it, and the create signals it had seen.
+	lastPass       time.Time
+	lastNamed      map[string]bool
+	seenCreates    map[string]time.Time
+	lastUnverified int
+
+	// ReportUnverified, when set, is given after each pass the number of Applications that
+	// record an identity the controller would not act as with VerifyApplicationIdentity on.
+	ReportUnverified func(count int)
 }
 
 // New returns a Keyring that reads and publishes keys in namespace through c, which must not
 // depend on a cache that is not started. With signing it holds a new key pair; without, it only
 // verifies. Publish must succeed before it is used.
 func New(c client.Client, namespace string, signing bool) (*Keyring, error) {
-	keyring := &Keyring{client: c, namespace: namespace, now: time.Now,
-		public: map[string]ed25519.PublicKey{}, renewed: map[string]time.Time{}, unknown: map[string]time.Time{}}
+	keyring := &Keyring{client: c, namespace: namespace, now: time.Now, public: map[string]ed25519.PublicKey{},
+		renewed: map[string]time.Time{}, creates: map[string]time.Time{}, unknown: map[string]time.Time{}}
 	if signing {
 		public, private, err := ed25519.GenerateKey(nil)
 		if err != nil {
@@ -141,14 +180,24 @@ func (k *Keyring) Publish(ctx context.Context) error {
 	if k.private == nil {
 		return k.reload(ctx)
 	}
-	return k.updateKeys(ctx, func(keys map[string]string) error {
-		entry, err := json.Marshal(publishedKey{PublicKey: k.private.Public().(ed25519.PublicKey), RenewTime: k.now().UTC()})
+	now, createSigned := k.now(), k.createSigned.Load()
+	key := publishedKey{PublicKey: k.private.Public().(ed25519.PublicKey), RenewTime: now.UTC()}
+	if createSigned != 0 {
+		key.CreateSignedAt = time.Unix(0, createSigned).UTC()
+	}
+	err := k.updateKeys(ctx, func(keys map[string]string) error {
+		entry, err := json.Marshal(key)
 		if err != nil {
 			return err
 		}
 		keys[k.keyID] = string(entry)
 		return nil
 	})
+	if err == nil {
+		k.renewedAt.Store(now.UnixNano())
+		k.createPublished.Store(createSigned)
+	}
+	return err
 }
 
 // updateKeys applies change to the ConfigMap's data, creating the ConfigMap when absent and
@@ -201,9 +250,13 @@ func (k *Keyring) reload(ctx context.Context) error {
 func (k *Keyring) load(keys *corev1.ConfigMap) {
 	public := make(map[string]ed25519.PublicKey, len(keys.Data))
 	renewed := make(map[string]time.Time, len(keys.Data))
+	creates := make(map[string]time.Time, len(keys.Data))
 	for id, value := range keys.Data {
 		if entry, ok := parsePublishedKey(value); ok {
 			public[id], renewed[id] = entry.PublicKey, entry.RenewTime
+			if !entry.CreateSignedAt.IsZero() {
+				creates[id] = entry.CreateSignedAt
+			}
 		}
 	}
 	if k.private != nil {
@@ -215,9 +268,10 @@ func (k *Keyring) load(keys *corev1.ConfigMap) {
 			public[k.keyID] = k.private.Public().(ed25519.PublicKey)
 		}
 	}
+	k.loadedAt.Store(k.now().UnixNano())
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.public, k.renewed = public, renewed
+	k.public, k.renewed, k.creates = public, renewed, creates
 	for id := range k.unknown {
 		if _, ok := public[id]; ok {
 			delete(k.unknown, id)
@@ -298,6 +352,9 @@ func (k *Keyring) Sign(meta *metav1.ObjectMeta, spec *v1beta1.ApplicationSpec, u
 	if meta.GetName() == "" {
 		c.NamedBy = namedByGenerateName
 	}
+	if uid == "" {
+		k.createSigned.Store(k.now().UnixNano())
+	}
 	encoded, _ := json.Marshal(c)
 	signature := ed25519.Sign(k.private, payload(meta, c))
 	metav1.SetMetaDataAnnotation(meta, oam.AnnotationApplicationIdentitySignature,
@@ -348,15 +405,8 @@ func Bound(app *v1beta1.Application) error {
 	if !ok {
 		return errors.New("the Application carries no identity signature")
 	}
-	switch {
-	case c.UID != "":
-		if types.UID(c.UID) != app.UID {
-			return errors.New("the identity was signed for another Application of this name, since deleted")
-		}
-	case !app.CreationTimestamp.IsZero():
-		if apart := app.CreationTimestamp.Sub(time.Unix(c.SignedAt, 0)); apart > CreationSkew || apart < -CreationSkew {
-			return errors.New("the identity was signed at the creation of another Application of this name, since deleted")
-		}
+	if err := boundToObject(&app.ObjectMeta, c); err != nil {
+		return err
 	}
 	digester, known := digesters[c.Digest]
 	if !known {
@@ -368,6 +418,23 @@ func Bound(app *v1beta1.Application) error {
 	}
 	if digest != c.Spec {
 		return errors.New("the spec changed since the identity was signed, and the change did not pass the webhook")
+	}
+	return nil
+}
+
+// boundToObject is the part of Bound that the metadata tells: that c names the object of meta,
+// by its UID or, for a signature made at a create, by its creation time.
+func boundToObject(meta *metav1.ObjectMeta, c claims) error {
+	switch {
+	case c.UID != "":
+		if types.UID(c.UID) != meta.UID {
+			return errors.New("the identity was signed for another Application of this name, since deleted")
+		}
+	case !meta.CreationTimestamp.IsZero():
+		if apart := meta.CreationTimestamp.Sub(time.Unix(c.SignedAt, 0)); apart > CreationSkew || apart < -CreationSkew {
+			return errors.Errorf("the identity was signed at the creation of another Application of this name, since deleted "+
+				"(signed %s apart from the creation time, more than %s)", apart.Abs(), CreationSkew)
+		}
 	}
 	return nil
 }
@@ -427,12 +494,16 @@ func (k *Keyring) rememberUnknown(keyID string) {
 	k.unknown[keyID] = k.now()
 }
 
-// Resign signs again, with this process's key, every Application whose identity was signed by
-// a key that has lost its process, or provisionally by its generateName at its creation, then
-// removes from the ConfigMap each key that no Application names and that no process has renewed
-// within KeyRetention. An identity without a signature that verifies, and is bound to the
-// Application's UID (or creation) and spec, is left as it is: signing it would vouch for
-// something the webhook never stamped. A key another replica still holds is left to sign for itself.
+// Resign passes over every Application, as metadata. It signs again, with this process's key,
+// each one whose identity was signed by a key that has lost its process, or at its create (by
+// its generateName, or with no UID), so that its signature names its UID; it counts the
+// Applications that record an identity the controller would not act as with
+// VerifyApplicationIdentity on (ReportUnverified); then it removes from the ConfigMap each key
+// that no Application names and that no process has renewed within KeyRetention. Only the
+// Applications to sign again are read in full. An identity without a signature that verifies,
+// and is bound to the Application's UID (or creation) and spec, is left as it is: signing it
+// would vouch for something the webhook never stamped. A key another replica still holds is left
+// to sign for itself.
 //
 // Applications are read through the Keyring's own client and not a cache: with sharding a
 // process caches only the Applications of its shard, and a key is needed for as long as any
@@ -441,21 +512,31 @@ func (k *Keyring) Resign(ctx context.Context) error {
 	if k.private == nil {
 		return nil
 	}
+	started, seen := k.now(), k.createSignals()
 	named := map[string]bool{}
-	// The whole Applications, not their metadata: only a signature still bound to the spec is
-	// signed again.
-	apps := &v1beta1.ApplicationList{}
+	unverified := 0
+	apps := &metav1.PartialObjectMetadataList{}
+	apps.SetGroupVersionKind(v1beta1.SchemeGroupVersion.WithKind("ApplicationList"))
 	for {
 		if err := k.client.List(ctx, apps, client.Limit(resignPageSize), client.Continue(apps.GetContinue())); err != nil {
 			return errors.Wrap(err, "failed to list Applications to sign again")
 		}
 		for i := range apps.Items {
-			named[k.resign(ctx, &apps.Items[i])] = true
+			meta := &apps.Items[i].ObjectMeta
+			keyID, trusted := k.pass(ctx, meta)
+			if keyID != "" {
+				named[keyID] = true
+			}
+			if !trusted && recordsIdentity(meta) {
+				unverified++
+			}
 		}
 		if apps.GetContinue() == "" {
 			break
 		}
 	}
+	k.report(unverified)
+	k.lastPass, k.lastNamed, k.seenCreates = started, named, seen
 	return k.updateKeys(ctx, func(keys map[string]string) error {
 		for id, value := range keys {
 			entry, ok := parsePublishedKey(value)
@@ -468,29 +549,124 @@ func (k *Keyring) Resign(ctx context.Context) error {
 	})
 }
 
-// resign signs app's identity with this process's key when a key without a process signed it,
-// or when the signature is a provisional one, and returns the name of the key app's signature
-// names afterwards, or "" for none. Only a signature that verifies and is bound to app as it is
-// now is signed again, and the new one binds app's UID: signing again never makes a signature
-// that would not verify into one that does.
-func (k *Keyring) resign(ctx context.Context, app *v1beta1.Application) string {
-	keyID, _, _, ok := signedWith(&app.ObjectMeta)
-	if !ok {
-		return ""
+// ResignIfDue runs Resign when a pass is due: when there has been none yet or none for
+// SweepInterval, when a process has signed at a create since the last pass began, or when a key
+// the last pass found named has lost its process since. Otherwise it reads only the ConfigMap.
+func (k *Keyring) ResignIfDue(ctx context.Context) error {
+	if k.private == nil {
+		return nil
 	}
-	verified, provisional := k.verify(ctx, &app.ObjectMeta)
-	if verified {
-		if err := Bound(app); err != nil {
-			klog.V(2).InfoS("Not signing again an identity whose signature is not for the Application as it is",
-				"application", klog.KObj(app), "reason", err.Error())
-			verified = false
+	if err := k.reload(ctx); err != nil {
+		return errors.Wrap(err, "failed to read the identity signing keys")
+	}
+	if !k.passDue() {
+		return nil
+	}
+	return k.Resign(ctx)
+}
+
+func (k *Keyring) passDue() bool {
+	if k.lastPass.IsZero() || k.now().Sub(k.lastPass) >= SweepInterval {
+		return true
+	}
+	if !maps.Equal(k.createSignals(), k.seenCreates) {
+		return true
+	}
+	for id := range k.lastNamed {
+		if id != k.keyID && k.holderGone(id) {
+			return true
 		}
 	}
-	if !verified || (!provisional && (keyID == k.keyID || !k.holderGone(keyID))) {
-		return keyID
+	return false
+}
+
+// createSignals is, by key, when its process last said it signed at a create: this process's
+// own as it knows it, the others' as published. Comparing them, not times, tells a new create
+// whatever the clocks of the processes say.
+func (k *Keyring) createSignals() map[string]time.Time {
+	k.mu.RLock()
+	signals := maps.Clone(k.creates)
+	k.mu.RUnlock()
+	if own := k.createSigned.Load(); own != 0 {
+		signals[k.keyID] = time.Unix(0, own)
+	}
+	return signals
+}
+
+// report gives the number of Applications whose identity would not be acted as to
+// ReportUnverified, and logs it when it changed.
+func (k *Keyring) report(unverified int) {
+	if k.ReportUnverified != nil {
+		k.ReportUnverified(unverified)
+	}
+	klog.V(2).InfoS("Passed over the Applications' identity signatures", "unverified", unverified)
+	if k.lastNamed == nil || unverified != k.lastUnverified {
+		klog.InfoS("Applications that record an identity the controller would not act as with VerifyApplicationIdentity on",
+			"count", unverified)
+	}
+	k.lastUnverified = unverified
+}
+
+// recordsIdentity reports whether meta records an identity to act as: a username, groups or a
+// service account.
+func recordsIdentity(meta *metav1.ObjectMeta) bool {
+	annotations := meta.GetAnnotations()
+	return annotations[oam.AnnotationApplicationUsername] != "" || annotations[oam.AnnotationApplicationGroup] != "" ||
+		annotations[oam.AnnotationApplicationServiceAccountName] != ""
+}
+
+// pass looks at the metadata of one Application. It signs the Application again when its
+// signature is for a key without a process or made at its create, reading it in full for that,
+// and returns the key its signature names afterwards ("" for none) and whether its identity
+// would be acted as with VerifyApplicationIdentity on. That is judged on the metadata (the
+// signature verifies and names this object), and, for an Application read in full, on its spec
+// too; the spec of the others is the controller's to check when it reconciles them.
+func (k *Keyring) pass(ctx context.Context, meta *metav1.ObjectMeta) (string, bool) {
+	keyID, c, _, ok := signedWith(meta)
+	if !ok {
+		return "", false
+	}
+	verified, provisional := k.verify(ctx, meta)
+	if !verified || boundToObject(meta, c) != nil {
+		return keyID, false
+	}
+	if !provisional && c.UID != "" && (keyID == k.keyID || !k.holderGone(keyID)) {
+		return keyID, true
+	}
+	app := &v1beta1.Application{}
+	if err := k.client.Get(ctx, client.ObjectKey{Namespace: meta.Namespace, Name: meta.Name}, app); err != nil {
+		if !apierrors.IsNotFound(err) {
+			klog.ErrorS(err, "Failed to read an Application to sign its identity again", "application", klog.KObj(meta))
+		}
+		return keyID, true
+	}
+	return k.resign(ctx, app)
+}
+
+// resign signs app's identity with this process's key when a key without a process signed it,
+// or when the signature was made at its create, and returns the name of the key app's signature
+// names afterwards, or "" for none, and whether the signature is bound to app. Only a signature
+// that verifies and is bound to app as it is now is signed again, and the new one binds app's
+// UID: signing again never makes a signature that would not verify into one that does.
+func (k *Keyring) resign(ctx context.Context, app *v1beta1.Application) (string, bool) {
+	keyID, c, _, ok := signedWith(&app.ObjectMeta)
+	if !ok {
+		return "", false
+	}
+	verified, provisional := k.verify(ctx, &app.ObjectMeta)
+	if !verified {
+		return keyID, false
+	}
+	if err := Bound(app); err != nil {
+		klog.V(2).InfoS("Not signing again an identity whose signature is not for the Application as it is",
+			"application", klog.KObj(app), "reason", err.Error())
+		return keyID, false
+	}
+	if !provisional && c.UID != "" && (keyID == k.keyID || !k.holderGone(keyID)) {
+		return keyID, true
 	}
 	// The lock on the resource version leaves alone an Application written since it was
-	// listed: its identity may have changed, and the next pass sees it again.
+	// read: its identity may have changed, and the next pass sees it again.
 	patch := client.MergeFromWithOptions(app.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	k.Sign(&app.ObjectMeta, &app.Spec, app.UID)
 	signed := app.Annotations[oam.AnnotationApplicationIdentitySignature]
@@ -501,17 +677,18 @@ func (k *Keyring) resign(ctx context.Context, app *v1beta1.Application) string {
 		} else {
 			klog.ErrorS(err, "Failed to sign the identity of an Application again", "application", klog.KObj(app))
 		}
-		return keyID
+		return keyID, true
 	}
 	// The webhook lets this process's writes through as they are. Were it not to know them for
 	// vela-core's, it would put the old signature back, and the old key is then still needed.
 	if app.Annotations[oam.AnnotationApplicationIdentitySignature] != signed {
 		klog.InfoS("The signature this process wrote on an Application was not kept; the webhook does not take this process for vela-core",
 			"application", klog.KObj(app))
-		return keyID
+		return keyID, true
 	}
-	klog.InfoS("Signed the identity of an Application again", "application", klog.KObj(app), "from", keyID, "to", k.keyID)
-	return k.keyID
+	klog.InfoS("Signed the identity of an Application again", "application", klog.KObj(app), "from", keyID, "to", k.keyID,
+		"boundToUID", c.UID == "")
+	return k.keyID, true
 }
 
 // holderGone reports whether the key is published and has not been renewed within
@@ -523,35 +700,51 @@ func (k *Keyring) holderGone(keyID string) bool {
 	return ok && k.now().Sub(renewed) > HolderTimeout
 }
 
-// periodic runs fn when the manager starts it and every RenewInterval after.
+// periodic runs fn when the manager starts it and every BindInterval after.
 type periodic struct {
 	leaderOnly bool
 	fn         func(ctx context.Context)
 }
 
 func (p periodic) Start(ctx context.Context) error {
-	wait.UntilWithContext(ctx, p.fn, RenewInterval)
+	wait.UntilWithContext(ctx, p.fn, BindInterval)
 	return nil
 }
 
 func (p periodic) NeedLeaderElection() bool { return p.leaderOnly }
 
-// Renewer keeps this process's public key published, in every replica, and picks up the keys
-// other replicas publish and drop. A process that only verifies publishes nothing and only
-// picks them up.
+// Renewer keeps this process's public key published, in every replica, renewing it every
+// RenewInterval and sooner when it has signed at a create since it last said so, and picks up
+// the keys other replicas publish and drop. A process that only verifies publishes nothing and
+// only picks them up, every RenewInterval.
 func (k *Keyring) Renewer() manager.Runnable {
 	return periodic{fn: func(ctx context.Context) {
-		if err := k.Publish(ctx); err != nil {
+		if err := k.renewIfDue(ctx); err != nil {
 			klog.ErrorS(err, "Failed to renew the identity signing key", "configMap", klog.KRef(k.namespace, KeysConfigMapName))
 		}
 	}}
 }
 
-// Resigner signs again, in the leader, what keys without a process signed, and removes the keys
-// nothing needs any more.
+func (k *Keyring) renewIfDue(ctx context.Context) error {
+	since := func(at *atomic.Int64) time.Duration { return k.now().Sub(time.Unix(0, at.Load())) }
+	if k.private == nil {
+		if since(&k.loadedAt) < RenewInterval {
+			return nil
+		}
+		return k.reload(ctx)
+	}
+	if since(&k.renewedAt) < RenewInterval && k.createSigned.Load() == k.createPublished.Load() {
+		return nil
+	}
+	return k.Publish(ctx)
+}
+
+// Resigner runs the leader's passes (ResignIfDue): it signs again what keys without a process
+// signed and what was signed at a create, counts the identities that would not be acted as,
+// and removes the keys nothing needs any more.
 func (k *Keyring) Resigner() manager.Runnable {
 	return periodic{leaderOnly: true, fn: func(ctx context.Context) {
-		if err := k.Resign(ctx); err != nil {
+		if err := k.ResignIfDue(ctx); err != nil {
 			klog.ErrorS(err, "Failed to sign Application identities again")
 		}
 	}}

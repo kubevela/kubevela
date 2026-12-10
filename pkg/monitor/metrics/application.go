@@ -81,6 +81,17 @@ var (
 			"-1=unknown)",
 	}, []string{"app_name", "namespace"})
 
+	// ApplicationIdentityUnverified reports, from the leader's last pass over the Applications'
+	// identity signatures, how many Applications record an identity (a username, groups or a
+	// service account) without a signature that verifies against a published key and names
+	// that Application (its UID, or at a create its creation time). With
+	// VerifyApplicationIdentity on these run as the default user. A spec changed past the webhook
+	// is not counted: it shows when the controller reconciles the Application.
+	ApplicationIdentityUnverified = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "kubevela_application_identity_unverified",
+		Help: "Applications that record an identity without a signature that verifies and names them (from the leader's last pass).",
+	})
+
 	// WorkflowPhase reports the numeric phase of each workflow
 	WorkflowPhase = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "kubevela_application_workflow_phase",

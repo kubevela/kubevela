@@ -414,15 +414,34 @@ var _ = Describe("The signature on an Application's identity", func() {
 			Expect(signatureOf("forged")).To(Equal(forged.Annotations[oam.AnnotationApplicationIdentitySignature]), "nor is one with a signature that does not verify")
 		})
 
-		It("leaves to a replica that still holds its key what that replica signed", func() {
+		It("leaves to a replica that still holds its key what that replica signed for the Application's UID", func() {
 			replica := started()
 			meta := stamped()
-			sign(replica, meta)
+			meta.UID = "uid-1"
+			replica.Sign(meta, &v1beta1.ApplicationSpec{}, meta.UID)
 			Expect(cli.Create(ctx, application("example", meta))).To(Succeed())
 
 			leader := started()
 			Expect(leader.Resign(ctx)).To(Succeed())
 			Expect(signatureOf("example")).To(HavePrefix(replica.keyID + "."))
+		})
+
+		It("binds to the UID what a replica that still holds its key signed at a create", func() {
+			replica := started()
+			meta := stamped()
+			sign(replica, meta)
+			app := application("example", meta)
+			app.UID = "uid-1"
+			Expect(cli.Create(ctx, app)).To(Succeed())
+
+			leader := started()
+			Expect(leader.Resign(ctx)).To(Succeed())
+			got := &v1beta1.Application{}
+			Expect(cli.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "example"}, got)).To(Succeed())
+			_, c, _, ok := signedWith(&got.ObjectMeta)
+			Expect(ok).To(BeTrue())
+			Expect(c.UID).To(Equal("uid-1"))
+			Expect(leader.VerifyApplication(ctx, got)).To(BeTrue())
 		})
 
 		It("forgets a key no process holds once nothing is signed with it", func() {
