@@ -128,6 +128,11 @@ func TestTenantDefinitionsCannotChooseWhereObjectsGo(t *testing.T) {
 	require.ErrorContains(t, renderIn(t, "c", nil, tenantCompDef("c", "team-a",
 		`output: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "cm", labels: "app.oam.dev/cluster": "edge"}}`)), "app.oam.dev/cluster")
 
+	require.NoError(t, renderIn(t, "c", nil, tenantCompDef("c", "team-a",
+		`output: {apiVersion: "example.com/v1", kind: "Widget", metadata: name: "w"}`)), "a type the client cannot map counts as namespaced")
+	require.ErrorContains(t, renderIn(t, "c", nil, tenantCompDef("c", "team-a",
+		`output: {apiVersion: "example.com/v1", kind: "Widget", metadata: {name: "w", namespace: "vela-system"}}`)), "writable-from")
+
 	// platform definitions keep today's behaviour
 	require.NoError(t, renderIn(t, "c", nil, tenantCompDef("c", "vela-system", cmIn("vela-system"))))
 	require.NoError(t, renderIn(t, "c", nil, tenantCompDef("c", "vela-system",

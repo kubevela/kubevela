@@ -180,9 +180,10 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 
 Each setting keeps, for a while, a behaviour a security fix removed:
 "off" applies the new rule, "audit" keeps the old behaviour and reports
-each use as a Warning Event, a kubevela_legacy_behaviour_total metric and
-a log line, "on" keeps it silently. All are temporary and will be removed
-in a later release. Quote the values: YAML reads a bare off as false.
+each use as a kubevela_legacy_behaviour_total metric and a log line, and
+as a Warning Event where the use concerns an object, "on" keeps it
+silently. All are temporary and will be removed in a later release.
+Quote the values: YAML reads a bare off as false.
 
 | Name                                | Description                                                                                                                                                                                                                | Value |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |

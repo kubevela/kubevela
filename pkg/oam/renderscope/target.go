@@ -22,19 +22,21 @@ import (
 )
 
 // TargetOf describes a get or write of obj on cluster. cli tells namespaced
-// types from cluster-scoped ones; when it cannot (an unknown type), the type
-// counts as namespaced if obj names a namespace, so the namespace rule still
-// applies to it.
+// types from cluster-scoped ones; when it cannot (an unknown type, or no
+// client), the target is marked Unmapped and the type counts as namespaced if
+// obj names a namespace, so the namespace rule still applies to it.
 func TargetOf(cli client.Client, cluster string, obj *unstructured.Unstructured) Target {
 	if obj == nil {
 		obj = &unstructured.Unstructured{}
 	}
+	ok, unmapped := namespaced(cli, obj, obj.GetNamespace())
 	return Target{
 		Cluster:    cluster,
 		Namespace:  obj.GetNamespace(),
 		Name:       obj.GetName(),
 		GroupKind:  obj.GroupVersionKind().GroupKind(),
-		Namespaced: namespaced(cli, obj, obj.GetNamespace()),
+		Namespaced: ok,
+		Unmapped:   unmapped,
 	}
 }
 
@@ -44,20 +46,25 @@ func ListTargetOf(cli client.Client, cluster string, obj *unstructured.Unstructu
 	if obj == nil {
 		obj = &unstructured.Unstructured{}
 	}
+	ok, unmapped := namespaced(cli, obj, namespace)
 	return Target{
 		Cluster:    cluster,
 		Namespace:  namespace,
 		GroupKind:  obj.GroupVersionKind().GroupKind(),
-		Namespaced: namespaced(cli, obj, namespace),
+		Namespaced: ok,
+		Unmapped:   unmapped,
 		List:       true,
 	}
 }
 
-func namespaced(cli client.Client, obj *unstructured.Unstructured, namespace string) bool {
+// namespaced reports whether the type of obj is namespaced, and whether cli
+// could not tell (no client, or a type it cannot map), in which case the
+// answer is whether namespace is set.
+func namespaced(cli client.Client, obj *unstructured.Unstructured, namespace string) (ok, unmapped bool) {
 	if cli != nil {
 		if ok, err := cli.IsObjectNamespaced(obj); err == nil {
-			return ok
+			return ok, false
 		}
 	}
-	return namespace != ""
+	return namespace != "", true
 }

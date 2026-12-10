@@ -73,6 +73,9 @@ type Target struct {
 	GroupKind schema.GroupKind
 	// Namespaced is whether the type is namespaced.
 	Namespaced bool
+	// Unmapped is true when the client could not tell whether the type is
+	// namespaced, so Namespaced was guessed from whether a namespace is named.
+	Unmapped bool
 	// List is true for a list rather than a get.
 	List bool
 }
@@ -84,7 +87,9 @@ func (t Target) describe() string {
 		what = "list " + what + " in every namespace"
 	case t.List:
 		what = "list " + what + " in namespace " + t.Namespace
-	case !t.Namespaced:
+	case !t.Namespaced || t.GroupKind == namespaceKind:
+		// A Namespace read is checked as a read in the namespace it names,
+		// but it is still one object with one name.
 		what += " " + t.Name
 	default:
 		what += " " + t.Namespace + "/" + t.Name
@@ -98,7 +103,8 @@ func (t Target) describe() string {
 // CheckRead decides a read by any definition, platform or tenant: it must be
 // on the hub cluster, of a namespaced type, in the hub Application's
 // namespace or a namespace whose read grant lists it. A read with no scope
-// recorded is refused. --legacy-cross-namespace-reads can keep the old
+// recorded is refused. A read of one Namespace object is a read in the
+// namespace it names. --legacy-cross-namespace-reads can keep the old
 // behaviour.
 func CheckRead(ctx context.Context, t Target) error {
 	return check(ctx, DefaultGrants, Read, t)
@@ -154,7 +160,7 @@ func refusal(ctx context.Context, g *Grants, access Access, t Target) (string, b
 	t = namespaceObjectRead(access, t)
 	s, ok := From(ctx)
 	scoped := ok && s.AppNamespace != ""
-	return r, r != "" && scoped && multicluster.IsLocal(t.Cluster) && !t.Namespaced
+	return r, r != "" && scoped && !t.Namespaced
 }
 
 func refusalReason(ctx context.Context, g *Grants, access Access, t Target) string {
@@ -172,13 +178,25 @@ func refusalReason(ctx context.Context, g *Grants, access Access, t Target) stri
 		}
 	}
 	verb := string(access)
+	outside := "cluster-scoped objects are outside every namespace"
+	if t.Unmapped {
+		// Calling an unknown type cluster-scoped would send its author after
+		// the wrong fix.
+		outside = "cannot tell whether " + describeGK(t.GroupKind) + " is namespaced"
+	}
 	switch {
 	case !ok || s.AppNamespace == "":
 		return fmt.Sprintf("%s may not %s %s: the render records no Application namespace", who, verb, t.describe())
+	case !multicluster.IsLocal(t.Cluster) && !t.Namespaced:
+		return fmt.Sprintf("%s may not %s %s: %s", who, verb, t.describe(), outside)
+	case s.placedIn(t.Cluster, t.Namespace):
+		// A namespace the Application's topology places it into on this
+		// cluster is its own there, Secrets included.
+		return ""
 	case !multicluster.IsLocal(t.Cluster):
-		return fmt.Sprintf("%s may not %s %s: definitions reach the hub cluster only", who, verb, t.describe())
+		return fmt.Sprintf("%s may not %s %s: definitions reach the hub cluster only, and on another cluster only the namespaces the Application's topology places it into there", who, verb, t.describe())
 	case !t.Namespaced:
-		return fmt.Sprintf("%s may not %s %s: cluster-scoped objects are outside every namespace", who, verb, t.describe())
+		return fmt.Sprintf("%s may not %s %s: %s", who, verb, t.describe(), outside)
 	case t.Namespace == "":
 		return fmt.Sprintf("%s may not %s %s: name the namespace", who, verb, t.describe())
 	case t.Namespace == s.AppNamespace:

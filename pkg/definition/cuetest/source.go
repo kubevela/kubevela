@@ -158,6 +158,13 @@ func ResolveSource(s Subject, in SourceInput, parameter map[string]any, mocks Mo
 	if appNs, ok := values["appNamespace"].(string); ok && appNs != "" {
 		goCtx = renderscope.WithAppNamespace(goCtx, appNs)
 	}
+	// A render for a managed cluster is one placement of the Application, as the deploy step
+	// records it: its namespace there is the Application's own.
+	if cluster, ok := values["cluster"].(string); ok && !pkgmulticluster.IsLocal(cluster) {
+		if ns, ok := values["namespace"].(string); ok && ns != "" {
+			goCtx = renderscope.WithPlacements(goCtx, map[string][]string{cluster: {ns}})
+		}
+	}
 	engine, err := sources.NewSourceEngine(sources.SourceEngineOptions{
 		Surface:   or(in.Consumer, sources.SurfaceComponent),
 		Context:   values,

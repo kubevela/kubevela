@@ -58,6 +58,8 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
+	pkgpolicy "github.com/oam-dev/kubevela/pkg/policy"
+	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 	"github.com/oam-dev/kubevela/pkg/sources"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
 	"github.com/oam-dev/kubevela/pkg/workflow"
@@ -115,7 +117,7 @@ func (h *AppHandler) GenerateApplicationSteps(ctx monitorContext.Context,
 	// step comes from (pkg/workflow/providers/stepscope.go): reads to the
 	// Application's namespace plus read grants; a tenant-tier step's writes
 	// to the Application's namespace plus write grants.
-	ctxWithRuntimeParams = renderscope.WithAppNamespace(ctxWithRuntimeParams, app.Namespace)
+	ctxWithRuntimeParams = h.withRenderScope(ctxWithRuntimeParams, af)
 	ctxWithRuntimeParams = providers.WithStepDefinitions(ctxWithRuntimeParams,
 		providers.NewStepDefinitions(af.WorkflowSteps, appRev.Spec.WorkflowStepDefinitions))
 	ctx.SetContext(ctxWithRuntimeParams)
@@ -323,7 +325,7 @@ func (h *AppHandler) renderComponentFunc(appParser *appfile.Parser, af *appfile.
 
 func (h *AppHandler) checkComponentHealth(appParser *appfile.Parser, af *appfile.Appfile) oamprovidertypes.ComponentHealthCheck {
 	return func(baseCtx context.Context, comp common.ApplicationComponent, patcher *cue.Value, clusterName string, overrideNamespace string) (bool, *common.ApplicationComponentStatus, *unstructured.Unstructured, []*unstructured.Unstructured, error) {
-		ctx := multicluster.ContextWithClusterName(baseCtx, clusterName)
+		ctx := multicluster.ContextWithClusterName(h.withRenderScope(baseCtx, af), clusterName)
 		ctx = contextWithComponentNamespace(ctx, overrideNamespace)
 		ctx = contextWithReplicaKey(ctx, comp.ReplicaKey)
 
@@ -366,7 +368,7 @@ func (h *AppHandler) applyComponentFunc(appParser *appfile.Parser, af *appfile.A
 		appRev := h.currentAppRev
 		defer func() { metrics.ApplyComponentTimeHistogram.WithLabelValues("-").Observe(time.Since(t).Seconds()) }()
 
-		ctx := multicluster.ContextWithClusterName(baseCtx, clusterName)
+		ctx := multicluster.ContextWithClusterName(h.withRenderScope(baseCtx, af), clusterName)
 		ctx = contextWithComponentNamespace(ctx, overrideNamespace)
 		ctx = contextWithReplicaKey(ctx, comp.ReplicaKey)
 
@@ -489,6 +491,17 @@ func (h *AppHandler) prepareWorkloadAndManifests(ctx context.Context,
 	}
 
 	manifest, err := af.GenerateComponentManifest(wl, func(ctxData *velaprocess.ContextData) {
+		// The render's confined reads need the Application's namespace in its scope. An
+		// appfile built from a pinned revision, as the source refresh renders, may carry
+		// neither a context nor the namespace, so both come from the Application here.
+		if ctxData.AppNamespace == "" {
+			ctxData.AppNamespace = h.app.Namespace
+		}
+		base := ctxData.Ctx
+		if base == nil {
+			base = ctx
+		}
+		ctxData.Ctx = h.withRenderScope(base, af)
 		withComponentScope(ctxData, scope)
 		if ns := componentNamespaceFromContext(ctx); ns != "" {
 			ctxData.Namespace = ns
@@ -606,4 +619,27 @@ func getComponentResources(ctx context.Context, manifest *types.ComponentManifes
 		traits = append(traits, v)
 	}
 	return workload, traits, nil
+}
+
+// withRenderScope records on ctx, unless it already holds one, the render scope of h's
+// Application (pkg/oam/renderscope): its namespace, and on each managed cluster the namespaces
+// its topology places it into. The workflow seeds it for its steps, and a deploy step records
+// its own exact placements; a component rendered outside the workflow (the source refresh, the
+// health check) is given the same, or every confined read in it is refused for recording no
+// Application namespace.
+func (h *AppHandler) withRenderScope(ctx context.Context, af *appfile.Appfile) context.Context {
+	if s, ok := renderscope.From(ctx); ok && s.AppNamespace != "" {
+		return ctx
+	}
+	ctx = renderscope.WithAppNamespace(ctx, h.app.Namespace)
+	var policies []v1beta1.AppPolicy
+	if af != nil {
+		policies = af.Policies
+	}
+	placements, err := pkgpolicy.GetPlacementsFromTopologyPolicies(ctx, h.Client, h.app.Namespace, policies, resourcekeeper.AllowCrossNamespaceResource)
+	if err != nil {
+		klog.V(4).InfoS("no topology placements recorded for the render scope", "app", klog.KObj(h.app), "err", err)
+		return ctx
+	}
+	return renderscope.WithPlacements(ctx, pkgpolicy.PlacementNamespaces(placements, h.app.Namespace))
 }

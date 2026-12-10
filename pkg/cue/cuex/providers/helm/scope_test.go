@@ -177,6 +177,8 @@ var _ = Describe("helm releases follow the definition confinement rules", func()
 	It("checks a tenant release on a managed cluster against that cluster's placements", func() {
 		onC1 := pkgmulticluster.WithCluster(tenantCtx(), "c1")
 		Expect(render(onC1, chartWith(configMap), "shop", "team-a", "team-a", nil)).Should(MatchError(ContainSubstring("hub cluster")))
+		placed := renderscope.WithPlacements(onC1, map[string][]string{"c1": {"team-a"}})
+		Expect(render(placed, chartWith(configMap), "shop", "team-a", "team-a", nil)).Should(Succeed())
 	})
 
 	It("installs a tenant release in its own or a granted namespace, without creating it", func() {
