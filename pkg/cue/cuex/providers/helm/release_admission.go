@@ -54,6 +54,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/component"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
+	"github.com/oam-dev/kubevela/pkg/scopeconfine"
 )
 
 // admittedActionConfig returns the action config to install or upgrade a release with: under
@@ -78,7 +79,7 @@ func (p *Provider) admittedActionConfig(ctx context.Context, cfg *action.Configu
 		if tenant {
 			admission.tenant = ctx
 		}
-		// Helm creates crds/ only on install, before it renders.
+		admission.crds = chartCRDs(ch)
 		if installing && (options == nil || options.IncludeCRDs == nil || *options.IncludeCRDs) {
 			if err := admission.checkCRDs(ch); err != nil {
 				return nil, errors.Wrapf(err, "refusing helm release %s/%s", releaseNamespace, releaseName)
@@ -101,10 +102,21 @@ func (p *Provider) admittedActionConfig(ctx context.Context, cfg *action.Configu
 }
 
 // checkReleaseNamespace refuses, under --allow-cross-namespace-resource=false, a release
-// outside the Application's namespace: a release's objects land in its namespace.
+// outside the Application's namespace: a release's objects land in its namespace. It also asks
+// the controller's installed admission check about the record Helm stores the release in, a
+// Secret in the release namespace, so a namespace the Application may not write into is refused
+// before Helm writes anything there.
 func checkReleaseNamespace(releaseName, releaseNamespace, appNamespace string) error {
 	if !resourcekeeper.AllowCrossNamespaceResource && appNamespace != "" && releaseNamespace != appNamespace {
 		return errors.Errorf("refusing helm release %s: release namespace %q is outside the Application's namespace %q, and --allow-cross-namespace-resource is false", releaseName, releaseNamespace, appNamespace)
+	}
+	record := &unstructured.Unstructured{}
+	record.SetAPIVersion("v1")
+	record.SetKind("Secret")
+	record.SetNamespace(releaseNamespace)
+	record.SetName("sh.helm.release.v1." + releaseName)
+	if err := resourcekeeper.RunAdmissionCheck(context.Background(), appNamespace, []*unstructured.Unstructured{record}); err != nil {
+		return errors.Wrapf(err, "refusing helm release %s/%s", releaseNamespace, releaseName)
 	}
 	return nil
 }
@@ -128,6 +140,9 @@ type releaseAdmission struct {
 	// tenant is the render context of a tenant-tier definition, whose objects also follow the
 	// tenant write rule; nil for any other render.
 	tenant context.Context
+	// crds are the chart's CustomResourceDefinitions. Helm creates them before it stores the
+	// release, so the kinds they define are judged by them, not refused as unknown.
+	crds []*unstructured.Unstructured
 }
 
 // check parses docs (Helm manifests, each possibly several YAML documents) and applies the
@@ -190,7 +205,7 @@ func (a *releaseAdmission) check(docs ...string) error {
 			}
 		}
 	}
-	return resourcekeeper.CheckAdmission(context.Background(), a.ownerNamespace, objs)
+	return resourcekeeper.CheckAdmission(scopeconfine.WithDefinedKinds(context.Background(), a.crds), a.ownerNamespace, objs)
 }
 
 // listItems returns u's items when it is a List (nested Lists flattened), or u itself.
@@ -395,4 +410,23 @@ func inNamespace(seg []string, namespace string, read bool) bool {
 		return false
 	}
 	return len(seg) > 2 || read
+}
+
+// chartCRDs parses the CustomResourceDefinitions in ch's crds/. A document that does not parse
+// is left out: checkCRDs reports it when the chart is installed.
+func chartCRDs(ch *chart.Chart) []*unstructured.Unstructured {
+	if ch == nil {
+		return nil
+	}
+	var out []*unstructured.Unstructured
+	for _, crd := range ch.CRDObjects() {
+		for _, m := range releaseutil.SplitManifests(string(crd.File.Data)) {
+			u := &unstructured.Unstructured{}
+			if err := yaml.Unmarshal([]byte(m), &u.Object); err != nil || len(u.Object) == 0 {
+				continue
+			}
+			out = append(out, u)
+		}
+	}
+	return out
 }

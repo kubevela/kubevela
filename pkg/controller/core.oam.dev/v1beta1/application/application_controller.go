@@ -47,6 +47,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	monitorContext "github.com/kubevela/pkg/monitor/context"
+	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	workflowv1alpha1 "github.com/kubevela/workflow/api/v1alpha1"
 	wfContext "github.com/kubevela/workflow/pkg/context"
 	"github.com/kubevela/workflow/pkg/executor"
@@ -66,10 +67,13 @@ import (
 	core "github.com/oam-dev/kubevela/pkg/controller/core.oam.dev"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/monitor/metrics"
+	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 	"github.com/oam-dev/kubevela/pkg/resourcetracker"
+	"github.com/oam-dev/kubevela/pkg/scopecatalog"
+	"github.com/oam-dev/kubevela/pkg/scopeconfine"
 	appvalidation "github.com/oam-dev/kubevela/pkg/webhook/core.oam.dev/v1beta1/application"
 	"github.com/oam-dev/kubevela/pkg/workflow"
 	oamprovidertypes "github.com/oam-dev/kubevela/pkg/workflow/providers/types"
@@ -1033,6 +1037,10 @@ func Setup(mgr ctrl.Manager, args core.Args) error {
 		return err
 	}
 
+	if err := setupScopeCatalogue(mgr); err != nil {
+		return err
+	}
+
 	reconciler := Reconciler{
 		Client:    mgr.GetClient(),
 		Scheme:    mgr.GetScheme(),
@@ -1290,4 +1298,26 @@ func applyComponentHealthToServices(ctx monitorContext.Context, handler *AppHand
 			}
 		}
 	}
+}
+
+// setupScopeCatalogue sets up the catalogue of which kinds are namespaced on
+// each cluster, and the dispatch check that uses it. Every replica looks kinds
+// up in it; the leader also refreshes every cluster on a schedule and writes
+// the ConfigMaps.
+func setupScopeCatalogue(mgr ctrl.Manager) error {
+	scopecatalog.Default = scopecatalog.NewStore(scopecatalog.NewDiscoverer(mgr.GetConfig()), mgr.GetClient(), oam.SystemDefinitionNamespace)
+	scopeconfine.Default = scopeconfine.NewChecker(scopecatalog.Default.Lookup,
+		func() client.Reader { return mgr.GetClient() }, 10*time.Second)
+	resourcekeeper.SetAdmissionCheck(scopeconfine.Default.Check)
+	return mgr.Add(scopecatalog.Runnable{Store: scopecatalog.Default, List: func(ctx context.Context) ([]string, error) {
+		clusters, err := multicluster.ListVirtualClusters(ctx, mgr.GetClient())
+		if err != nil {
+			return []string{pkgmulticluster.Local}, err
+		}
+		names := make([]string, 0, len(clusters))
+		for _, c := range clusters {
+			names = append(names, c.Name)
+		}
+		return names, nil
+	}})
 }

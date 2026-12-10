@@ -1,0 +1,283 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package scopecatalog
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+)
+
+var (
+	widget  = schema.GroupKind{Group: "example.com", Kind: "Widget"}
+	gadget  = schema.GroupKind{Group: "example.com", Kind: "Gadget"}
+	missing = schema.GroupKind{Group: "example.com", Kind: "Missing"}
+)
+
+// fakeDiscovery returns kinds per cluster and counts the calls.
+type fakeDiscovery struct {
+	mu    sync.Mutex
+	kinds map[string]map[schema.GroupKind]Entry
+	err   error
+	calls map[string]int
+}
+
+func (f *fakeDiscovery) discover(_ context.Context, cluster string) (map[schema.GroupKind]Entry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.calls == nil {
+		f.calls = map[string]int{}
+	}
+	f.calls[cluster]++
+	if f.err != nil {
+		return nil, f.err
+	}
+	return maps.Clone(f.kinds[cluster]), nil
+}
+
+func (f *fakeDiscovery) set(cluster string, gk schema.GroupKind, e Entry) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.kinds == nil {
+		f.kinds = map[string]map[schema.GroupKind]Entry{}
+	}
+	if f.kinds[cluster] == nil {
+		f.kinds[cluster] = map[schema.GroupKind]Entry{}
+	}
+	f.kinds[cluster][gk] = e
+}
+
+func (f *fakeDiscovery) count(cluster string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls[cluster]
+}
+
+type clock struct{ t time.Time }
+
+func (c *clock) now() time.Time          { return c.t }
+func (c *clock) advance(d time.Duration) { c.t = c.t.Add(d) }
+func newClock() *clock                   { return &clock{t: time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)} }
+func newStore(d *fakeDiscovery, w client.Client, c *clock) *Store {
+	s := NewStore(d.discover, w, "vela-system")
+	s.now = c.now
+	return s
+}
+
+func TestBuiltInKindsAreKnownWithoutDiscovery(t *testing.T) {
+	d := &fakeDiscovery{err: errors.New("unreachable")}
+	s := newStore(d, nil, newClock())
+	ctx := context.Background()
+
+	for gk, namespaced := range map[schema.GroupKind]bool{
+		{Kind: "Namespace"}: false,
+		{Kind: "Node"}:      false,
+		{Group: "rbac.authorization.k8s.io", Kind: "ClusterRoleBinding"}:  false,
+		{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}: false,
+		{Kind: "ConfigMap"}:                                       true,
+		{Group: "apps", Kind: "Deployment"}:                       true,
+		{Group: "rbac.authorization.k8s.io", Kind: "RoleBinding"}: true,
+	} {
+		got, known := s.Lookup(ctx, "local", gk)
+		require.True(t, known, gk.String())
+		require.Equal(t, namespaced, got, gk.String())
+	}
+	require.Zero(t, d.count("local"), "built-in kinds need no discovery")
+}
+
+func TestLookupDiscoversEachClusterSeparately(t *testing.T) {
+	d := &fakeDiscovery{}
+	d.set("local", widget, Entry{Namespaced: true})
+	d.set("east", widget, Entry{Namespaced: false})
+	s := newStore(d, nil, newClock())
+	ctx := context.Background()
+
+	ns, known := s.Lookup(ctx, "local", widget)
+	require.True(t, known)
+	require.True(t, ns)
+	ns, known = s.Lookup(ctx, "east", widget)
+	require.True(t, known)
+	require.False(t, ns, "the same kind can have another scope on another cluster")
+
+	_, known = s.Lookup(ctx, "", widget)
+	require.True(t, known, "an empty cluster is the hub")
+	require.Equal(t, 1, d.count("local"), "the hub is discovered once")
+}
+
+func TestAMissRefreshesAtMostOncePerMissInterval(t *testing.T) {
+	d := &fakeDiscovery{}
+	d.set("east", widget, Entry{Namespaced: true})
+	c := newClock()
+	s := newStore(d, nil, c)
+	ctx := context.Background()
+
+	s.Lookup(ctx, "east", widget)
+	require.Equal(t, 1, d.count("east"))
+
+	_, known := s.Lookup(ctx, "east", missing)
+	require.False(t, known)
+	require.Equal(t, 2, d.count("east"), "a miss refreshes")
+	s.Lookup(ctx, "east", missing)
+	require.Equal(t, 2, d.count("east"), "a second miss within the interval does not")
+
+	c.advance(s.MissInterval + time.Second)
+	d.set("east", missing, Entry{Namespaced: false})
+	ns, known := s.Lookup(ctx, "east", missing)
+	require.True(t, known, "a kind installed since is found after the interval")
+	require.False(t, ns)
+}
+
+func TestEntriesRefreshAfterInterval(t *testing.T) {
+	d := &fakeDiscovery{}
+	d.set("east", widget, Entry{Namespaced: true, CRDUID: "a"})
+	c := newClock()
+	s := newStore(d, nil, c)
+	ctx := context.Background()
+	s.Lookup(ctx, "east", widget)
+
+	// deleted and recreated with the other scope
+	d.set("east", widget, Entry{Namespaced: false, CRDUID: "b"})
+	ns, _ := s.Lookup(ctx, "east", widget)
+	require.True(t, ns, "within the interval the cached scope holds")
+
+	c.advance(s.Interval + time.Second)
+	ns, known := s.Lookup(ctx, "east", widget)
+	require.True(t, known)
+	require.False(t, ns, "a CRD recreated with another scope is picked up on refresh")
+}
+
+func TestARemovedKindIsKeptUntilItsCRDChanges(t *testing.T) {
+	d := &fakeDiscovery{}
+	d.set("east", widget, Entry{Namespaced: true, CRDUID: "a"})
+	d.set("east", gadget, Entry{Namespaced: false, CRDUID: "g"})
+	c := newClock()
+	s := newStore(d, nil, c)
+	ctx := context.Background()
+	s.Lookup(ctx, "east", widget)
+
+	d.mu.Lock()
+	delete(d.kinds["east"], gadget)
+	d.mu.Unlock()
+	c.advance(s.Interval + time.Second)
+	ns, known := s.Lookup(ctx, "east", gadget)
+	require.True(t, known, "a CRD's scope cannot change without a new uid, so a kind seen once stays known")
+	require.False(t, ns)
+}
+
+func TestFailedDiscoveryKeepsWhatWasKnown(t *testing.T) {
+	d := &fakeDiscovery{}
+	d.set("east", widget, Entry{Namespaced: true})
+	c := newClock()
+	s := newStore(d, nil, c)
+	ctx := context.Background()
+	s.Lookup(ctx, "east", widget)
+
+	d.mu.Lock()
+	d.err = errors.New("cluster unreachable")
+	d.mu.Unlock()
+	c.advance(s.Interval + time.Second)
+	ns, known := s.Lookup(ctx, "east", widget)
+	require.True(t, known)
+	require.True(t, ns)
+	_, known = s.Lookup(ctx, "east", missing)
+	require.False(t, known, "an unknown kind stays unknown: the caller decides, and dispatch fails closed")
+}
+
+func TestRefreshWritesOneConfigMapPerCluster(t *testing.T) {
+	d := &fakeDiscovery{}
+	d.set("local", widget, Entry{Namespaced: true, CRDUID: "w"})
+	d.set("east", gadget, Entry{Namespaced: false})
+	w := fake.NewClientBuilder().Build()
+	s := newStore(d, w, newClock())
+	ctx := context.Background()
+
+	require.NoError(t, s.Refresh(ctx, "local"))
+	require.NoError(t, s.Refresh(ctx, "east"))
+
+	cm := &corev1.ConfigMap{}
+	require.NoError(t, w.Get(ctx, client.ObjectKey{Namespace: "vela-system", Name: ConfigMapName("local")}, cm))
+	require.Equal(t, "true", cm.Labels[LabelCatalogue])
+	require.Equal(t, "local", cm.Data[KeyCluster])
+	var kinds map[string]Entry
+	require.NoError(t, json.Unmarshal([]byte(cm.Data[KeyKinds]), &kinds))
+	require.Equal(t, Entry{Namespaced: true, CRDUID: "w"}, kinds["Widget.example.com"])
+
+	require.NoError(t, w.Get(ctx, client.ObjectKey{Namespace: "vela-system", Name: ConfigMapName("east")}, cm))
+	kinds = nil
+	require.NoError(t, json.Unmarshal([]byte(cm.Data[KeyKinds]), &kinds))
+	require.Equal(t, Entry{Namespaced: false}, kinds["Gadget.example.com"])
+	_, onEast := kinds["Widget.example.com"]
+	require.False(t, onEast, "each cluster's ConfigMap holds that cluster's kinds")
+
+	// a second refresh updates the same ConfigMap
+	d.set("east", widget, Entry{Namespaced: true})
+	require.NoError(t, s.Refresh(ctx, "east"))
+	require.NoError(t, w.Get(ctx, client.ObjectKey{Namespace: "vela-system", Name: ConfigMapName("east")}, cm))
+	kinds = nil
+	require.NoError(t, json.Unmarshal([]byte(cm.Data[KeyKinds]), &kinds))
+	require.Len(t, kinds, 2)
+}
+
+func TestRunRefreshesEveryListedCluster(t *testing.T) {
+	d := &fakeDiscovery{}
+	d.set("local", widget, Entry{Namespaced: true})
+	d.set("east", widget, Entry{Namespaced: true})
+	s := NewStore(d.discover, nil, "vela-system")
+	s.Interval = 20 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		s.Run(ctx, func(context.Context) ([]string, error) { return []string{"local", "east"}, nil })
+		close(done)
+	}()
+	require.Eventually(t, func() bool { return d.count("local") >= 2 && d.count("east") >= 2 }, 5*time.Second, 10*time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not stop when its context was cancelled")
+	}
+}
+
+func TestConfigMapNameIsAValidName(t *testing.T) {
+	require.Equal(t, "scope-catalogue-local", ConfigMapName(""))
+	require.Equal(t, "scope-catalogue-east-1", ConfigMapName("east-1"))
+}
+
+func TestALookupNeverWrites(t *testing.T) {
+	d := &fakeDiscovery{}
+	d.set("east", widget, Entry{Namespaced: true})
+	w := fake.NewClientBuilder().Build()
+	s := newStore(d, w, newClock())
+	ctx := context.Background()
+
+	_, known := s.Lookup(ctx, "east", widget)
+	require.True(t, known)
+	list := &corev1.ConfigMapList{}
+	require.NoError(t, w.List(ctx, list))
+	require.Empty(t, list.Items, "only the leader's scheduled refresh writes ConfigMaps")
+}
