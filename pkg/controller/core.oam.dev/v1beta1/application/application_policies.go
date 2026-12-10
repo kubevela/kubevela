@@ -836,11 +836,17 @@ func (h *AppHandler) extractOutput(val cue.Value) (*PolicyOutput, []string, erro
 	return &output, ignored, nil
 }
 
+// identityProtected reports whether the identity annotations are the mutating webhook's alone to
+// write, which they are with AuthenticateApplication on. With it off no webhook stamps them, and
+// whoever writes the Application, a policy included, sets them as before.
+func identityProtected() bool {
+	return utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication)
+}
+
 // isIdentityAnnotation reports whether key is one of the annotations the identity an Application
-// runs as is read from. Only the mutating webhook sets them; policies can neither set nor remove
-// them.
+// runs as is read from, and policies can neither set nor remove it (see identityProtected).
 func isIdentityAnnotation(key string) bool {
-	return slices.Contains(auth.IdentityAnnotations, key)
+	return identityProtected() && slices.Contains(auth.IdentityAnnotations, key)
 }
 
 // dropIdentityAnnotations deletes the identity annotations from annotations and returns the keys
@@ -858,9 +864,12 @@ func dropIdentityAnnotations(annotations map[string]string) []string {
 }
 
 // identityOf and restoreIdentity save and put back the identity annotations of app, absent ones
-// included.
+// included, when they are protected.
 func identityOf(app *v1beta1.Application) map[string]*string {
 	saved := map[string]*string{}
+	if !identityProtected() {
+		return saved
+	}
 	for _, key := range auth.IdentityAnnotations {
 		if value, ok := app.Annotations[key]; ok {
 			saved[key] = &value

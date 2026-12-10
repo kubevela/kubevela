@@ -100,12 +100,14 @@ var _ = Describe("Application-scoped policy output and the Application identity"
 			Should(SatisfyAny(BeNil(), &util.AlreadyExistMatcher{}))
 		Expect(utilfeature.DefaultMutableFeatureGate.Set("EnableGlobalPolicies=true")).ToNot(HaveOccurred())
 		Expect(utilfeature.DefaultMutableFeatureGate.Set("EnableApplicationScopedPolicies=true")).ToNot(HaveOccurred())
+		Expect(utilfeature.DefaultMutableFeatureGate.Set("AuthenticateApplication=true")).ToNot(HaveOccurred())
 		applicationPolicyCache.InvalidateAll()
 		policyScopeIndex.client = k8sClient
 		policyScopeIndex.initialized = false
 	})
 
 	AfterEach(func() {
+		Expect(utilfeature.DefaultMutableFeatureGate.Set("AuthenticateApplication=false")).ToNot(HaveOccurred())
 		policies := &v1beta1.PolicyDefinitionList{}
 		_ = k8sClient.List(ctx, policies, client.InNamespace(namespace))
 		for i := range policies.Items {
@@ -147,6 +149,28 @@ var _ = Describe("Application-scoped policy output and the Application identity"
 		expectStampedIdentity(persisted.Annotations)
 		Expect(persisted.Labels).Should(HaveKeyWithValue("team", "platform"))
 		Expect(persisted.Annotations).Should(HaveKeyWithValue("policy-owner", "platform-team"))
+	})
+
+	It("leaves policy output as it was with AuthenticateApplication off", func() {
+		Expect(utilfeature.DefaultMutableFeatureGate.Set("AuthenticateApplication=false")).ToNot(HaveOccurred())
+		createPolicyDefAndIndex(ctx, applicationScopedPolicy("set-identity", namespace, forgingTemplate, false))
+		app := identityApp("gate-off", namespace, v1beta1.AppPolicy{Name: "set-identity", Type: "set-identity"})
+		Expect(k8sClient.Create(ctx, app)).Should(Succeed())
+
+		handler := &AppHandler{Client: k8sClient}
+		monCtx, err := handler.ApplyApplicationScopeTransforms(monitorContext.NewTraceContext(ctx, "gate-off"), app)
+		Expect(err).Should(BeNil())
+
+		Expect(app.Annotations).Should(HaveKeyWithValue(oam.AnnotationApplicationServiceAccountName, "admin"))
+		Expect(app.Annotations).Should(HaveKeyWithValue(oam.AnnotationApplicationUsername, "alice-user"))
+		Expect(handler.policyResults).Should(HaveLen(1))
+		Expect(handler.policyResults[0].IgnoredOutput).Should(BeEmpty())
+		Expect(policyOutputWarnings(handler.policyResults)).Should(BeEmpty())
+
+		Expect(handler.UpdateApplicationMetadata(monCtx, app)).Should(Succeed())
+		persisted := &v1beta1.Application{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), persisted)).Should(Succeed())
+		Expect(persisted.Annotations).Should(HaveKeyWithValue(oam.AnnotationApplicationServiceAccountName, "admin"))
 	})
 
 	It("strips the identity annotations a global policy sets", func() {
@@ -247,6 +271,13 @@ var _ = Describe("Policy metadata merges skip the identity annotations", func() 
 		oam.AnnotationApplicationServiceAccountName: "admin",
 		"policy-owner":                              "platform-team",
 	}
+
+	BeforeEach(func() {
+		Expect(utilfeature.DefaultMutableFeatureGate.Set("AuthenticateApplication=true")).ToNot(HaveOccurred())
+	})
+	AfterEach(func() {
+		Expect(utilfeature.DefaultMutableFeatureGate.Set("AuthenticateApplication=false")).ToNot(HaveOccurred())
+	})
 
 	It("applyMetadataToApp, which also applies held outputs, keeps the identity", func() {
 		app := identityApp("held", "default")
