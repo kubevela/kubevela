@@ -43,8 +43,9 @@ const (
 )
 
 // IdentityAnnotations are the annotations the identity an Application runs as is read from,
-// and the signature over them. They are the webhook's to write: nothing else that writes an
-// Application's metadata should carry them along.
+// and the signature over them. They are the mutating webhook's to write, from the request:
+// nothing else that writes an Application's metadata, such as policy output, may set or remove
+// them, or carry them along.
 var IdentityAnnotations = []string{
 	oam.AnnotationApplicationUsername,
 	oam.AnnotationApplicationGroup,
