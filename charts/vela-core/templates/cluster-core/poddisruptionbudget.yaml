@@ -12,5 +12,5 @@ spec:
   selector:
     matchLabels:
       controller.oam.dev/name: vela-cluster-core
-      {{- include "kubevela.selectorLabels" . | nindent 6 }}
+      {{- include "kubevela-cluster-core.selectorLabels" . | nindent 6 }}
 {{- end }}

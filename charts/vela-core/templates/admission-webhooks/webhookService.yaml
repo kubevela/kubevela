@@ -14,7 +14,6 @@ spec:
       protocol: TCP
       name: https
   selector:
-    controller.oam.dev/name: vela-core
-    {{- include "kubevela.selectorLabels" . | nindent 4 }}
+    {{ include "kubevela.selectorLabels" . | nindent 6 }}
 
 {{- end -}}

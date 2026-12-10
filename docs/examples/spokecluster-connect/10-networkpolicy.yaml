@@ -44,7 +44,7 @@ spec:
   podSelector:
     matchLabels:
       controller.oam.dev/name: vela-cluster-core
-      app.kubernetes.io/name: vela-core
+      app.kubernetes.io/name: vela-core-cluster-core
       app.kubernetes.io/instance: vela-core
   policyTypes:
     - Ingress

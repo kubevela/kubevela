@@ -14,5 +14,5 @@ spec:
       name: https
   selector:
     controller.oam.dev/name: vela-cluster-core
-    {{- include "kubevela.selectorLabels" . | nindent 4 }}
+    {{- include "kubevela-cluster-core.selectorLabels" . | nindent 4 }}
 {{- end -}}

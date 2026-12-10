@@ -294,7 +294,6 @@ spec:
   template:
     metadata:
       labels:
-        controller.oam.dev/name: vela-core
     {{- include "kubevela.selectorLabels" . | nindent 8 }}
         {{ if .Values.sharding.enabled }}
         controller.core.oam.dev/shard-id: master

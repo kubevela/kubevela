@@ -12,7 +12,7 @@ spec:
   selector:
     matchLabels:
       controller.oam.dev/name: vela-cluster-core
-      {{- include "kubevela.selectorLabels" . | nindent 6 }}
+      {{- include "kubevela-cluster-core.selectorLabels" . | nindent 6 }}
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -22,7 +22,7 @@ spec:
     metadata:
       labels:
         controller.oam.dev/name: vela-cluster-core
-        {{- include "kubevela.selectorLabels" . | nindent 8 }}
+        {{- include "kubevela-cluster-core.selectorLabels" . | nindent 8 }}
       annotations:
         prometheus.io/path: /metrics
         prometheus.io/port: "{{ .Values.clusterCore.metricsPort }}"
@@ -141,7 +141,7 @@ spec:
             - labelSelector:
                 matchLabels:
                   controller.oam.dev/name: vela-cluster-core
-                  {{- include "kubevela.selectorLabels" . | nindent 18 }}
+                  {{- include "kubevela-cluster-core.selectorLabels" . | nindent 18 }}
               topologyKey: kubernetes.io/hostname
       {{- else }}
         podAntiAffinity:
@@ -151,7 +151,7 @@ spec:
                 labelSelector:
                   matchLabels:
                     controller.oam.dev/name: vela-cluster-core
-                    {{- include "kubevela.selectorLabels" . | nindent 20 }}
+                    {{- include "kubevela-cluster-core.selectorLabels" . | nindent 20 }}
                 topologyKey: kubernetes.io/hostname
       {{- end }}
       {{- if kindIs "slice" .Values.clusterCore.topologySpreadConstraints }}
@@ -167,7 +167,7 @@ spec:
           labelSelector:
             matchLabels:
               controller.oam.dev/name: vela-cluster-core
-              {{- include "kubevela.selectorLabels" . | nindent 14 }}
+              {{- include "kubevela-cluster-core.selectorLabels" . | nindent 14 }}
         # Soft zone spread: multi-AZ hubs spread when zones exist; single-AZ hubs
         # still schedule (ScheduleAnyway). Override via clusterCore.topologySpreadConstraints.
         - maxSkew: 1
@@ -176,7 +176,7 @@ spec:
           labelSelector:
             matchLabels:
               controller.oam.dev/name: vela-cluster-core
-              {{- include "kubevela.selectorLabels" . | nindent 14 }}
+              {{- include "kubevela-cluster-core.selectorLabels" . | nindent 14 }}
       {{- else }}
       topologySpreadConstraints:
         - maxSkew: 1
@@ -185,7 +185,7 @@ spec:
           labelSelector:
             matchLabels:
               controller.oam.dev/name: vela-cluster-core
-              {{- include "kubevela.selectorLabels" . | nindent 14 }}
+              {{- include "kubevela-cluster-core.selectorLabels" . | nindent 14 }}
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:

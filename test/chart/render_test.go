@@ -254,3 +254,64 @@ var _ = Describe("cluster-gateway spoke dial policy", func() {
 		Expect(out).To(ContainSubstring("spokeDialPolicy must be none, metadata or private"))
 	})
 })
+
+var _ = Describe("vela-core and vela-cluster-core pod selection", func() {
+	const clusterInfraOn = "featureGates.enableClusterInfrastructure=true"
+	matches := func(selector, labels map[string]interface{}) bool {
+		for k, v := range selector {
+			if labels[k] != v {
+				return false
+			}
+		}
+		return true
+	}
+	podLabels := func(deploy object) map[string]interface{} {
+		var d struct {
+			Spec struct {
+				Selector struct {
+					MatchLabels map[string]interface{} `json:"matchLabels"`
+				} `json:"selector"`
+				Template struct {
+					Metadata struct {
+						Labels map[string]interface{} `json:"labels"`
+					} `json:"metadata"`
+				} `json:"template"`
+			} `json:"spec"`
+		}
+		convert(deploy, &d)
+		return d.Spec.Template.Metadata.Labels
+	}
+	selectorOf := func(o object) map[string]interface{} {
+		var s struct {
+			Spec struct {
+				Selector map[string]interface{} `json:"selector"`
+			} `json:"spec"`
+		}
+		convert(o, &s)
+		if m, ok := s.Spec.Selector["matchLabels"].(map[string]interface{}); ok {
+			return m
+		}
+		return s.Spec.Selector
+	}
+
+	It("selects vela-core pods by the release labels alone, so the pods of an older release still serve the webhook during an upgrade", func() {
+		objs := objects("kubevela", clusterInfraOn)
+		want := map[string]interface{}{"app.kubernetes.io/name": "vela-core", "app.kubernetes.io/instance": "kubevela"}
+		Expect(selectorOf(get(objs, "Service", ns, "vela-core-webhook"))).To(Equal(want))
+		Expect(selectorOf(get(objs, "Deployment", ns, "kubevela-vela-core"))).To(Equal(want))
+	})
+
+	It("never selects a vela-cluster-core pod for vela-core, nor a vela-core pod for vela-cluster-core", func() {
+		objs := objects("kubevela", clusterInfraOn)
+		core := get(objs, "Deployment", ns, "kubevela-vela-core")
+		clusterCore := get(objs, "Deployment", ns, "kubevela-vela-core-cluster-core")
+		for _, sel := range []object{core, get(objs, "Service", ns, "vela-core-webhook")} {
+			Expect(matches(selectorOf(sel), podLabels(clusterCore))).To(BeFalse(), "%s %s selects vela-cluster-core pods", sel.kind(), sel.meta("name"))
+		}
+		for _, sel := range []object{clusterCore, get(objs, "Service", ns, "kubevela-vela-core-cluster-core-webhook"),
+			get(objs, "PodDisruptionBudget", ns, "kubevela-vela-core-cluster-core")} {
+			Expect(matches(selectorOf(sel), podLabels(core))).To(BeFalse(), "%s %s selects vela-core pods", sel.kind(), sel.meta("name"))
+			Expect(matches(selectorOf(sel), podLabels(clusterCore))).To(BeTrue(), "%s %s misses vela-cluster-core pods", sel.kind(), sel.meta("name"))
+		}
+	})
+})
