@@ -790,7 +790,7 @@ func addonOptions() []pkgaddon.InstallOption {
 // dependencySourceOption names the registry a dependency comes from when it is
 // not the addon's own, and asks when another registry has it too.
 func dependencySourceOption() pkgaddon.InstallOption {
-	return pkgaddon.ConfirmDependencySource(dependencySourceConfirmer(os.Stdout, stdinReader, yes2all || upgradeYes))
+	return pkgaddon.ConfirmDependencySource(dependencySourceConfirmer(os.Stdout, stdinReader(), yes2all || upgradeYes))
 }
 
 // dependencySourceConfirmer prints where a dependency comes from. When more
@@ -823,7 +823,7 @@ func dependencySourceConfirmer(out io.Writer, in io.Reader, assumeYes bool) pkga
 		}
 		if reader == nil {
 			// NewReader returns in itself when it is already a *bufio.Reader, so
-			// the CLI's prompts share stdinReader and no answer is buffered away.
+			// the CLI's prompts share stdinReader() and no answer is buffered away.
 			reader = bufio.NewReader(in)
 		}
 		line, err := reader.ReadString('\n')

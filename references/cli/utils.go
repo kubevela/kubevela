@@ -25,6 +25,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/AlecAivazis/survey/v2"
 	"github.com/pkg/errors"
@@ -49,15 +50,30 @@ type UserInputOptions struct {
 	AssumeYes bool
 }
 
-// stdinReader is the one buffered reader on os.Stdin, so answers piped to
-// several prompts are not buffered away by an earlier one.
-var stdinReader = bufio.NewReader(os.Stdin)
+var (
+	stdinMu     sync.Mutex
+	stdinFile   *os.File
+	stdinBuffer *bufio.Reader
+)
+
+// stdinReader returns the one buffered reader on os.Stdin, so answers piped to
+// several prompts are not buffered away by an earlier one. It is made again
+// when os.Stdin has been replaced.
+func stdinReader() *bufio.Reader {
+	stdinMu.Lock()
+	defer stdinMu.Unlock()
+	if stdinBuffer == nil || stdinFile != os.Stdin {
+		stdinFile = os.Stdin
+		stdinBuffer = bufio.NewReader(os.Stdin)
+	}
+	return stdinBuffer
+}
 
 // NewUserInput new user input util
 func NewUserInput() *UserInput {
 	return &UserInput{
 		Writer: os.Stdout,
-		Reader: stdinReader,
+		Reader: stdinReader(),
 	}
 }
 

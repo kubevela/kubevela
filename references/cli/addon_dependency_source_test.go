@@ -20,6 +20,7 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -84,11 +85,34 @@ func TestDependencySourceConfirmerAsksWhenTheOwnRegistryWasNotRead(t *testing.T)
 
 // Two prompts reading one stream each get their own line.
 func TestDependencySourceConfirmerSharesABufferedReader(t *testing.T) {
-	in := bufio.NewReader(strings.NewReader("y\nn\n"))
+	in := bufio.NewReader(strings.NewReader("y\nn\ny\n"))
 	first, _ := in.ReadString('\n')
 	assert.Equal(t, "y\n", first)
 	s := pkgaddon.DependencySource{Dependency: "d", Registry: "a", OwnRegistry: "o", AlsoIn: []string{"b"}}
-	ok, err := dependencySourceConfirmer(io.Discard, in, false)(s)
+	confirm := dependencySourceConfirmer(io.Discard, in, false)
+	ok, err := confirm(s)
 	require.NoError(t, err)
 	assert.False(t, ok, "the second line answers the second prompt")
+	ok, err = confirm(s)
+	require.NoError(t, err)
+	assert.True(t, ok, "the third line answers the third prompt")
+}
+
+// The shared reader follows os.Stdin when it is replaced, and is kept while it
+// is not.
+func TestStdinReaderFollowsOsStdin(t *testing.T) {
+	saved := os.Stdin
+	t.Cleanup(func() { os.Stdin = saved })
+	for _, answer := range []string{"y", "n"} {
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		_, err = w.WriteString(answer + "\n")
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+		os.Stdin = r
+		assert.Same(t, stdinReader(), stdinReader())
+		line, err := stdinReader().ReadString('\n')
+		require.NoError(t, err)
+		assert.Equal(t, answer+"\n", line)
+	}
 }
