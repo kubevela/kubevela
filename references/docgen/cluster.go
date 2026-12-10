@@ -160,6 +160,9 @@ func GetNamespacedCapabilitiesFromCluster(ctx context.Context, namespace string,
 	if len(capabilities) > 0 {
 		return capabilities, nil
 	}
+	if namespace == types.DefaultKubeVelaNS {
+		return nil, fmt.Errorf("could not find any components, traits, workflowSteps, policies or sources from namespace %s", namespace)
+	}
 	return nil, fmt.Errorf("could not find any components, traits, workflowSteps, policies or sources from namespace %s and %s", namespace, types.DefaultKubeVelaNS)
 }
 
@@ -548,7 +551,7 @@ func GetCapabilityFromDefinitionRevision(ctx context.Context, c common.Args, ns,
 		}
 	}
 	if len(revs) == 0 {
-		return nil, fmt.Errorf("no %s with revision %d found in namespace %s or %s", defName, r, ns, types.DefaultKubeVelaNS)
+		return nil, fmt.Errorf("no %s with revision %d found in namespace %s", defName, r, searchedNamespaces(ns))
 	}
 
 	return capabilityFromDefinitionRevision(revs[0], k8sClient.RESTMapper())

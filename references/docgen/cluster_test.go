@@ -923,6 +923,28 @@ func TestFindDefinitionRevisionNamesSearchedNamespaces(t *testing.T) {
 	}
 }
 
+func TestNotFoundErrorsNameSearchedNamespaces(t *testing.T) {
+	ctx := context.Background()
+	c := common.Args{}
+	c.SetClient(fake.NewClientBuilder().WithScheme(common.Scheme).Build())
+
+	// GetNamespacedCapabilitiesFromCluster always searches vela-system as well, so it names it
+	// unless the namespace already is vela-system.
+	_, err := GetNamespacedCapabilitiesFromCluster(ctx, "vela-system", c, labels.Everything())
+	require.Error(t, err)
+	assert.Equal(t, "could not find any components, traits, workflowSteps, policies or sources from namespace vela-system", err.Error())
+	_, err = GetNamespacedCapabilitiesFromCluster(ctx, "my-team", c, labels.Everything())
+	require.Error(t, err)
+	assert.Equal(t, "could not find any components, traits, workflowSteps, policies or sources from namespace my-team and vela-system", err.Error())
+
+	_, err = GetCapabilityFromDefinitionRevision(ctx, c, "vela-system", "webservice", 99)
+	require.Error(t, err)
+	assert.Equal(t, "no webservice with revision 99 found in namespace vela-system", err.Error())
+	_, err = GetCapabilityFromDefinitionRevision(ctx, c, "my-team", "webservice", 99)
+	require.Error(t, err)
+	assert.Equal(t, "no webservice with revision 99 found in namespace my-team", err.Error())
+}
+
 func TestVersionsMarkdown(t *testing.T) {
 	docs := &VersionDocs{Name: "semver-demo", Type: types.TypeComponentDefinition, Versions: []string{"2.0.0", "1.0.0"}}
 	assert.Equal(t, "\n## Versions\n\n- [2.0.0](componentDefinition/semver-demo-v2.0.0.md)\n- [1.0.0](componentDefinition/semver-demo-v1.0.0.md)\n", docs.VersionsMarkdown())
