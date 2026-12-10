@@ -248,6 +248,16 @@ var _ = Describe("cluster-gateway spoke dial policy", func() {
 		Expect(policyArgs(denyPrivate, providersOn, "multicluster.clusterGateway.spokeDialPolicy=none")).To(Equal([]string{"--spoke-dial-policy=none"}))
 	})
 
+	DescribeTable("fails the render on a value that is not a string, instead of rendering no flag",
+		func(set string) {
+			out, err := render("kubevela", set)
+			Expect(err).To(HaveOccurred())
+			Expect(out).To(ContainSubstring("spokeDialPolicy must be none, metadata or private"))
+		},
+		Entry("false", "multicluster.clusterGateway.spokeDialPolicy=false"),
+		Entry("0", "multicluster.clusterGateway.spokeDialPolicy=0"),
+	)
+
 	It("fails the render on an unknown value", func() {
 		out, err := render("kubevela", "multicluster.clusterGateway.spokeDialPolicy=strict")
 		Expect(err).To(HaveOccurred())
