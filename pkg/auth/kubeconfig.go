@@ -34,6 +34,7 @@ import (
 	certificatesv1 "k8s.io/api/certificates/v1"
 	certificatesv1beta1 "k8s.io/api/certificates/v1beta1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/version"
@@ -336,76 +337,134 @@ func generateX509KubeConfigV1Beta(ctx context.Context, cli kubernetes.Interface,
 }
 
 func generateServiceAccountKubeConfig(ctx context.Context, cli kubernetes.Interface, cfg *clientcmdapi.Config, writer io.Writer, opts *KubeConfigGenerateServiceAccountOptions) (*clientcmdapi.Config, error) {
-	var (
-		token string
-		CA    []byte
-	)
 	sa, err := cli.CoreV1().ServiceAccounts(opts.ServiceAccountNamespace).Get(ctx, opts.ServiceAccountName, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
 	}
 	_, _ = fmt.Fprintf(writer, "ServiceAccount %s/%s found.\n", opts.ServiceAccountNamespace, opts.ServiceAccountName)
 	if len(sa.Secrets) == 0 {
-		_, _ = fmt.Fprintf(writer, "ServiceAccount %s/%s has no secret. Requesting token", opts.ServiceAccountNamespace, opts.ServiceAccountName)
-		request := authenticationv1.TokenRequest{
-			Spec: authenticationv1.TokenRequestSpec{
-				Audiences:         []string{},
-				ExpirationSeconds: ptr.To(int64(opts.ExpireTime.Seconds())),
-			},
-		}
-		tokenRequest, err := cli.CoreV1().ServiceAccounts(opts.ServiceAccountNamespace).CreateToken(ctx, opts.ServiceAccountName, &request, metav1.CreateOptions{})
-		if err != nil {
-			return nil, errors.Wrap(err, "failed to request token")
-		}
-		token = tokenRequest.Status.Token
-		CAConfigMap, err := cli.CoreV1().ConfigMaps(sa.Namespace).Get(ctx, "kube-root-ca.crt", metav1.GetOptions{})
-		if err != nil {
-			return nil, errors.Wrap(err, "failed to get root CA secret")
-		}
-		CA = []byte(CAConfigMap.Data["ca.crt"])
-	} else {
-		secret, err := getServiceAccountTokenSecret(ctx, cli, sa)
-		if err != nil {
-			return nil, err
-		}
-		_, _ = fmt.Fprintf(writer, "ServiceAccount secret %s/%s found.\n", secret.Namespace, secret.Name)
-		if len(secret.Data["token"]) == 0 {
-			return nil, errors.Errorf("no token found in secret %s/%s", secret.Namespace, secret.Name)
-		}
-		_, _ = fmt.Fprintf(writer, "ServiceAccount token found.\n")
-		token = string(secret.Data["token"])
-		CA = secret.Data["ca.crt"]
+		_, _ = fmt.Fprintf(writer, "ServiceAccount %s/%s has no secret. Requesting token\n", opts.ServiceAccountNamespace, opts.ServiceAccountName)
+		return generateRequestedTokenKubeConfig(ctx, cli, cfg, sa, opts.ExpireTime)
 	}
-	return genKubeConfig(cfg, &clientcmdapi.AuthInfo{
-		Token: token,
-	}, CA)
-}
-
-// getServiceAccountTokenSecret returns the legacy token Secret that the first
-// entry of sa.Secrets refers to. Anyone who can edit the ServiceAccount can
-// change that entry, so the Secret is accepted only when it is a
-// service-account-token Secret in the ServiceAccount's namespace that was
-// issued for this ServiceAccount. A reference to another namespace is refused
-// before any Secret is read.
-func getServiceAccountTokenSecret(ctx context.Context, cli kubernetes.Interface, sa *corev1.ServiceAccount) (*corev1.Secret, error) {
-	ref := sa.Secrets[0]
-	if ref.Namespace != "" && ref.Namespace != sa.Namespace {
-		return nil, errors.Errorf("ServiceAccount %s/%s refers to secret %s in namespace %s; only a secret in the ServiceAccount's own namespace can be used", sa.Namespace, sa.Name, ref.Name, ref.Namespace)
-	}
-	secret, err := cli.CoreV1().Secrets(sa.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
+	secret, err := findServiceAccountTokenSecret(ctx, cli, writer, sa)
 	if err != nil {
 		return nil, err
 	}
-	if secret.Type != corev1.SecretTypeServiceAccountToken {
-		return nil, errors.Errorf("secret %s/%s has type %q, expected %q", secret.Namespace, secret.Name, secret.Type, corev1.SecretTypeServiceAccountToken)
+	if secret == nil {
+		_, _ = fmt.Fprintf(writer, "Warning: none of the secrets listed by ServiceAccount %s/%s is a token secret for it. "+
+			"Requesting a new token for the same ServiceAccount instead; it expires in %s and is not a token stored in any listed secret.\n",
+			sa.Namespace, sa.Name, opts.ExpireTime)
+		return generateRequestedTokenKubeConfig(ctx, cli, cfg, sa, opts.ExpireTime)
 	}
-	if owner := secret.Annotations[corev1.ServiceAccountNameKey]; owner != sa.Name {
-		return nil, errors.Errorf("secret %s/%s is a token for ServiceAccount %q, not %q", secret.Namespace, secret.Name, owner, sa.Name)
+	_, _ = fmt.Fprintf(writer, "ServiceAccount secret %s/%s found.\n", secret.Namespace, secret.Name)
+	_, _ = fmt.Fprintf(writer, "ServiceAccount token found.\n")
+	return genKubeConfig(cfg, &clientcmdapi.AuthInfo{
+		Token: string(secret.Data["token"]),
+	}, secret.Data["ca.crt"])
+}
+
+// generateRequestedTokenKubeConfig builds a kubeconfig from a token issued by
+// the TokenRequest API for sa, so the token always belongs to sa.
+func generateRequestedTokenKubeConfig(ctx context.Context, cli kubernetes.Interface, cfg *clientcmdapi.Config, sa *corev1.ServiceAccount, expireTime time.Duration) (*clientcmdapi.Config, error) {
+	request := authenticationv1.TokenRequest{
+		Spec: authenticationv1.TokenRequestSpec{
+			Audiences:         []string{},
+			ExpirationSeconds: ptr.To(int64(expireTime.Seconds())),
+		},
+	}
+	tokenRequest, err := cli.CoreV1().ServiceAccounts(sa.Namespace).CreateToken(ctx, sa.Name, &request, metav1.CreateOptions{})
+	if err != nil {
+		if apierrors.IsForbidden(err) {
+			return nil, errors.Wrapf(err, "failed to request token: the current identity needs permission to create serviceaccounts/token in namespace %s", sa.Namespace)
+		}
+		return nil, errors.Wrap(err, "failed to request token")
+	}
+	CAConfigMap, err := cli.CoreV1().ConfigMaps(sa.Namespace).Get(ctx, "kube-root-ca.crt", metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsForbidden(err) {
+			return nil, errors.Wrapf(err, "failed to get root CA secret: the current identity needs permission to get the configmap kube-root-ca.crt in namespace %s", sa.Namespace)
+		}
+		return nil, errors.Wrap(err, "failed to get root CA secret")
+	}
+	return genKubeConfig(cfg, &clientcmdapi.AuthInfo{
+		Token: tokenRequest.Status.Token,
+	}, []byte(CAConfigMap.Data["ca.crt"]))
+}
+
+type tokenSecretVerdict int
+
+const (
+	tokenSecretUsable tokenSecretVerdict = iota
+	tokenSecretSkip
+	tokenSecretTampered
+)
+
+// findServiceAccountTokenSecret walks sa.Secrets in order and returns the first
+// entry that is a token Secret issued for sa. Anyone who can edit the
+// ServiceAccount can edit that list, so entries are checked before use:
+// entries that are not token Secrets, or no longer exist, are skipped with a
+// note on writer; entries that point at another identity's token are refused.
+// It returns nil, nil when no entry is usable.
+func findServiceAccountTokenSecret(ctx context.Context, cli kubernetes.Interface, writer io.Writer, sa *corev1.ServiceAccount) (*corev1.Secret, error) {
+	for _, ref := range sa.Secrets {
+		secret, verdict, reason, err := checkServiceAccountTokenSecret(ctx, cli, sa, ref)
+		if err != nil {
+			return nil, errors.Errorf("failed to get secret %s/%s listed by ServiceAccount %s/%s: %v\n%s", sa.Namespace, ref.Name, sa.Namespace, sa.Name, err, tokenSecretRecovery(sa, ref.Name))
+		}
+		switch verdict {
+		case tokenSecretUsable:
+			return secret, nil
+		case tokenSecretTampered:
+			return nil, errors.Errorf("ServiceAccount %s/%s lists secret %q, which %s.\n"+
+				"This can mean the ServiceAccount was changed to point at another identity's token.\n%s",
+				sa.Namespace, sa.Name, ref.Name, reason, tokenSecretRecovery(sa, ref.Name))
+		default:
+			_, _ = fmt.Fprintf(writer, "Skipping secret %s: %s\n", ref.Name, reason)
+		}
+	}
+	return nil, nil
+}
+
+// checkServiceAccountTokenSecret decides whether the secret reference ref can
+// be used as the token of sa. A reference to another namespace is refused
+// before any Secret is read.
+func checkServiceAccountTokenSecret(ctx context.Context, cli kubernetes.Interface, sa *corev1.ServiceAccount, ref corev1.ObjectReference) (*corev1.Secret, tokenSecretVerdict, string, error) {
+	if ref.Namespace != "" && ref.Namespace != sa.Namespace {
+		return nil, tokenSecretTampered, fmt.Sprintf("is in namespace %q, not in the ServiceAccount's namespace %q", ref.Namespace, sa.Namespace), nil
+	}
+	secret, err := cli.CoreV1().Secrets(sa.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, tokenSecretSkip, "not found", nil
+	}
+	if err != nil {
+		return nil, tokenSecretSkip, "", err
+	}
+	if secret.Type != corev1.SecretTypeServiceAccountToken {
+		return nil, tokenSecretSkip, fmt.Sprintf("type %q is not %q", secret.Type, corev1.SecretTypeServiceAccountToken), nil
+	}
+	owner, ok := secret.Annotations[corev1.ServiceAccountNameKey]
+	if !ok || owner == "" {
+		return nil, tokenSecretTampered, "has no ServiceAccount name annotation", nil
+	}
+	if owner != sa.Name {
+		return nil, tokenSecretTampered, fmt.Sprintf("is a token for ServiceAccount %q", owner), nil
 	}
 	if uid, ok := secret.Annotations[corev1.ServiceAccountUIDKey]; ok && uid != string(sa.UID) {
-		return nil, errors.Errorf("secret %s/%s has ServiceAccount uid %q, expected %q", secret.Namespace, secret.Name, uid, sa.UID)
+		return nil, tokenSecretTampered, fmt.Sprintf("has ServiceAccount UID %q, but the ServiceAccount's UID is %q", uid, sa.UID), nil
 	}
-	return secret, nil
+	if len(secret.Data["token"]) == 0 {
+		return nil, tokenSecretSkip, "token secret has no token yet", nil
+	}
+	return secret, tokenSecretUsable, "", nil
+}
+
+// tokenSecretRecovery tells the user how to continue after a listed secret
+// was refused.
+func tokenSecretRecovery(sa *corev1.ServiceAccount, secretName string) string {
+	return fmt.Sprintf("To continue, either:\n"+
+		"  - remove %q from the secrets list of ServiceAccount %s/%s, or\n"+
+		"  - without vela: kubectl create token %s -n %s --duration=8760h",
+		secretName, sa.Namespace, sa.Name, sa.Name, sa.Namespace)
 }
 
 // ReadIdentityFromKubeConfig extract identity from kubeconfig
