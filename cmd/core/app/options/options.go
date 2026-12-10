@@ -159,7 +159,7 @@ func (s *CoreOptions) Flags() cliflag.NamedFlagSets {
 	gfs.StringVar(&s.WebhookConfigurationName, "webhook-configuration", s.WebhookConfigurationName,
 		"The name of the MutatingWebhookConfiguration and the ValidatingWebhookConfiguration. vela-core sets their caBundle. Use with --webhook-tls-secret.")
 	gfs.StringVar(&s.WebhookFailurePolicy, "webhook-failure-policy", s.WebhookFailurePolicy,
-		"The failurePolicy (Fail or Ignore) that vela-core sets on every webhook when its webhook server serves requests. Use with --webhook-tls-secret. If it is empty, vela-core does not change the failurePolicy.")
+		"The failurePolicy (Fail or Ignore) that vela-core sets on every webhook when its webhook server serves requests. Use with --webhook-tls-secret. If it is empty, vela-core does not change the failurePolicy. The AuthenticateApplication feature gate does not go with Ignore.")
 	gfs.StringSliceVar(&s.WebhookConversionCRDs, "webhook-conversion-crds", s.WebhookConversionCRDs,
 		"The CRDs whose conversion webhook vela-core points at its webhook Service. Use with --webhook-tls-secret.")
 	gfs.StringVar(&s.WebhookClientCAFile, "webhook-client-ca-file", s.WebhookClientCAFile,
