@@ -18,11 +18,13 @@ package renderscope
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -101,7 +103,11 @@ func TestParseGroupKinds(t *testing.T) {
 	require.Equal(t, map[schema.GroupKind]struct{}{
 		{Kind: "configmap"}: {}, {Group: "cert-manager.io", Kind: "certificate"}: {}, {Kind: "secret"}: {},
 	}, got)
-	for _, bad := range []string{"ConfigMap", "ConfigMap.1", "ConfigMap.v1.a/b", ".v1", "Kind:x.v1"} {
+	got, err = ParseGroupKinds("Issuer.v1.CERT-MANAGER.io,Secret.v1.Core")
+	require.NoError(t, err)
+	require.Equal(t, map[schema.GroupKind]struct{}{{Group: "cert-manager.io", Kind: "issuer"}: {}, {Kind: "secret"}: {}}, got)
+	for _, bad := range []string{"ConfigMap", "ConfigMap.1", "ConfigMap.v1.a/b", ".v1", "Kind:x.v1",
+		"Secret.v1.", "Config Map.v1", "X.v1.Cert_Manager.io", "9Kind.v1", "Kind.v1.-group.io"} {
 		_, err := ParseGroupKinds(bad)
 		require.Error(t, err, bad)
 	}
@@ -230,7 +236,8 @@ func TestCheckWrite(t *testing.T) {
 	require.ErrorContains(t, CheckWrite(tenant, put("vela-system", schema.GroupKind{Kind: "ResourceQuota"})), "never granted")
 	require.ErrorContains(t, CheckWrite(tenant, put("vela-system", configMap)), "writable-from")
 	require.ErrorContains(t, CheckWrite(tenant, Target{Name: "x", GroupKind: schema.GroupKind{Group: "rbac.authorization.k8s.io", Kind: "ClusterRoleBinding"}}), "cluster-scoped")
-	require.ErrorContains(t, CheckWrite(tenant, Target{Cluster: "edge", Namespace: "team-a", Name: "x", GroupKind: configMap, Namespaced: true}), "hub cluster")
+	require.ErrorContains(t, CheckWrite(tenant, Target{Cluster: "edge", Namespace: "team-a", Name: "x", GroupKind: configMap, Namespaced: true}),
+		"definitions reach the hub cluster only, and on another cluster only the namespaces the Application's topology places it into there")
 	require.ErrorContains(t, CheckWrite(tenant, Target{Name: "team-a", GroupKind: schema.GroupKind{Kind: "Namespace"}}), "cluster-scoped", "a Namespace is written as the cluster-scoped object it is")
 	require.Error(t, CheckWrite(WithAppNamespace(context.Background(), "team-a"), put("vela-system", configMap)), "no definition recorded is tenant")
 
@@ -291,11 +298,13 @@ func TestSecretGrants(t *testing.T) {
 	for tier, ctx := range map[string]context.Context{"tenant": tenant, "platform": platform} {
 		require.NoError(t, CheckRead(ctx, get("vault", "granted")), tier+": the Secret lists the Application's namespace")
 		require.ErrorContains(t, CheckRead(ctx, get("vault", "other")),
-			"the Secret's definition.oam.dev/readable-from annotation does not list namespace team-a", tier)
+			"the Secret does not exist or its definition.oam.dev/readable-from annotation does not list namespace team-a", tier)
 		require.ErrorContains(t, CheckRead(ctx, get("vault", "star")), "does not list namespace team-a", tier+": no wildcard")
 		require.ErrorContains(t, CheckRead(ctx, get("vault", "plain")), "annotate the Secret itself with definition.oam.dev/readable-from: team-a", tier)
 		require.ErrorContains(t, CheckRead(ctx, get("shared", "plain")), "a Namespace grant never covers Secrets", tier+": the namespace grant alone")
-		require.ErrorContains(t, CheckRead(ctx, get("vault", "missing")), "cannot read the Secret's grant", tier+": fail closed")
+		// a missing Secret is refused with the same words as an unlisted one
+		require.Equal(t, strings.ReplaceAll(CheckRead(ctx, get("vault", "other")).Error(), "vault/other", "vault/missing"),
+			CheckRead(ctx, get("vault", "missing")).Error(), tier+": fail closed, the same refusal")
 		require.ErrorContains(t, CheckRead(ctx, Target{Namespace: "vault", GroupKind: secret, Namespaced: true, List: true}),
 			"never granted across namespaces", tier+": a list")
 		require.ErrorContains(t, CheckRead(ctx, Target{Cluster: "edge", Namespace: "vault", Name: "granted", GroupKind: secret, Namespaced: true}),
@@ -332,4 +341,76 @@ func TestSecretGrantsLegacyReads(t *testing.T) {
 	withMode(t, &LegacyCrossNamespaceReads, legacy.Audit)
 	require.NoError(t, CheckRead(tenant, get), "an ungranted Secret")
 	require.NoError(t, CheckRead(tenant, Target{Namespace: "vault", GroupKind: secret, Namespaced: true, List: true}), "a list of Secrets")
+}
+
+// On a managed cluster, the namespaces the Application's topology places into there are the
+// Application's own: reads and tenant writes in them are allowed, Secrets included. Anything
+// else on that cluster stays refused, and grants, read on the hub, never apply there.
+func TestPlacementNamespacesAreOwnOnTheirCluster(t *testing.T) {
+	withGrants(t, nsWith("shared", map[string]string{AnnotationReadableFrom: "team-a", AnnotationWritableFrom: "team-a"}))
+	base := WithPlacements(WithAppNamespace(context.Background(), "team-a"), map[string][]string{"spoke-1": {"service-x"}})
+	tenant := WithDefinition(base, DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "team-a"})
+	platform := WithDefinition(base, DefinitionRef{Kind: "SourceDefinition", Name: "s", Namespace: "vela-system"})
+	on := func(cluster, ns string, gk schema.GroupKind) Target {
+		return Target{Cluster: cluster, Namespace: ns, Name: "x", GroupKind: gk, Namespaced: true}
+	}
+
+	for name, ctx := range map[string]context.Context{"tenant": tenant, "platform": platform} {
+		require.NoError(t, CheckRead(ctx, on("spoke-1", "service-x", configMap)), name)
+		require.NoError(t, CheckRead(ctx, on("spoke-1", "service-x", secret)), name, "a Secret in a placement namespace is the Application's own")
+		require.NoError(t, CheckRead(ctx, Target{Cluster: "spoke-1", Namespace: "service-x", GroupKind: configMap, Namespaced: true, List: true}), name)
+		require.ErrorContains(t, CheckRead(ctx, on("spoke-1", "service-y", configMap)), "spoke-1", name, "another namespace on that cluster")
+		require.ErrorContains(t, CheckRead(ctx, on("spoke-1", "shared", configMap)), "spoke-1", name, "hub grants do not apply on a spoke")
+		require.Error(t, CheckRead(ctx, on("spoke-2", "service-x", configMap)), name, "the same namespace on another cluster")
+		require.Error(t, CheckRead(ctx, Target{Cluster: "spoke-1", GroupKind: configMap, Namespaced: true, List: true}), name, "every namespace")
+		require.ErrorContains(t, CheckRead(ctx, Target{Cluster: "spoke-1", Name: "pv", GroupKind: schema.GroupKind{Kind: "PersistentVolume"}}),
+			"cluster-scoped", name, "cluster-scoped on a spoke is refused")
+	}
+	require.NoError(t, CheckWrite(tenant, on("spoke-1", "service-x", configMap)), "a tenant step writes its placement namespace")
+	require.Error(t, CheckWrite(tenant, on("spoke-1", "service-y", configMap)))
+	require.Error(t, CheckRead(WithAppNamespace(context.Background(), "team-a"), on("spoke-1", "service-x", configMap)),
+		"without recorded placements a spoke is refused, as before")
+}
+
+// A kind the client cannot map is marked Unmapped. A refusal that turns on
+// whether it is namespaced says the type could not be told, instead of
+// calling it cluster-scoped.
+func TestUnmappedTargets(t *testing.T) {
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, meta.RESTScopeNamespace)
+	cli := fake.NewClientBuilder().WithRESTMapper(mapper).Build()
+	obj := func(kind, ns string) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(schema.GroupVersionKind{Group: "example.com", Version: "v1", Kind: kind})
+		if kind == "ConfigMap" {
+			u.SetAPIVersion("v1")
+		}
+		u.SetNamespace(ns)
+		u.SetName("x")
+		return u
+	}
+	mapped := TargetOf(cli, "", obj("ConfigMap", "team-a"))
+	require.False(t, mapped.Unmapped)
+	require.True(t, mapped.Namespaced)
+	unmapped := TargetOf(cli, "", obj("Widget", "team-a"))
+	require.True(t, unmapped.Unmapped)
+	require.True(t, unmapped.Namespaced, "a named namespace still counts as namespaced")
+	require.True(t, TargetOf(nil, "", obj("ConfigMap", "team-a")).Unmapped, "no client maps nothing")
+
+	withGrants(t, nsWith("vela-system", nil))
+	ctx := WithDefinition(WithAppNamespace(context.Background(), "team-a"), DefinitionRef{Kind: "SourceDefinition", Name: "s", Namespace: "team-a"})
+	err := CheckRead(ctx, ListTargetOf(cli, "", obj("Widget", ""), ""))
+	require.ErrorContains(t, err, "cannot tell whether Widget.example.com is namespaced")
+	require.NotContains(t, err.Error(), "cluster-scoped")
+}
+
+// A refusal about a Namespace object names it once.
+func TestNamespaceRefusalNamesIt(t *testing.T) {
+	withGrants(t, nsWith("vela-system", nil))
+	ctx := WithDefinition(WithAppNamespace(context.Background(), "team-a"), DefinitionRef{Kind: "SourceDefinition", Name: "s", Namespace: "team-a"})
+	err := CheckRead(ctx, Target{Name: "vela-system", GroupKind: schema.GroupKind{Kind: "Namespace"}})
+	require.ErrorContains(t, err, "may not read Namespace vela-system:")
+	require.NotContains(t, err.Error(), "vela-system/vela-system")
+	err = CheckWrite(ctx, Target{Name: "vela-system", GroupKind: schema.GroupKind{Kind: "Namespace"}})
+	require.ErrorContains(t, err, "may not write Namespace vela-system:")
 }

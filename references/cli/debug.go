@@ -67,7 +67,9 @@ func NewDebugCommand(c common.Args, order string, ioStreams cmdutil.IOStreams) *
 		Use:     "debug",
 		Aliases: []string{"debug"},
 		Short:   "Debug running application.",
-		Long:    "Debug running application with debug policy.",
+		Long: "Debug running application with debug policy.\n\n" +
+			"The --legacy-* render flags apply to Applications rendered without workflow steps; " +
+			"with steps, debug shows what the controller rendered.",
 		Example: `vela debug <application-name>`,
 		Annotations: map[string]string{
 			types.TagCommandType:  types.TypeApp,

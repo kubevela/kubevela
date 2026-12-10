@@ -118,17 +118,12 @@ func confineTenantOutputs(pCtx process.Context, comp *Component, placementNamesp
 				return err
 			}
 		}
-		cli := singleton.KubeClient.Get()
-		t := renderscope.TargetOf(cli, "", obj)
-		if cli == nil {
+		t := renderscope.TargetOf(singleton.KubeClient.Get(), "", obj)
+		if t.Unmapped {
+			// A type the client cannot map counts as namespaced at render: it fails
+			// at dispatch whatever this says (and in an offline dry-run there is no
+			// cluster to ask), so the namespace rule decides it.
 			t.Namespaced = true
-		} else if namespaced, err := cli.IsObjectNamespaced(obj); err != nil {
-			// A type the client cannot map fails at dispatch whatever this says
-			// (and in an offline dry-run there is no cluster to ask), so the
-			// namespace rule decides it.
-			t.Namespaced = true
-		} else {
-			t.Namespaced = namespaced
 		}
 		if t.Namespace == "" || t.Namespace == placementNamespace {
 			// left for placement, or where placement put the render

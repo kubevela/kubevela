@@ -105,8 +105,9 @@ func (m Mode) Check(ctx context.Context, rec event.Recorder, obj runtime.Object,
 func Register(fs *pflag.FlagSet, name string, target *Mode, def Mode, behaviour string, extraHelp ...string) {
 	*target = def
 	help := []string{strings.TrimSpace(behaviour),
-		"off enforces the new rule; audit keeps the old behaviour and reports each use as a Warning Event, a metric " +
-			"(kubevela_legacy_behaviour_total) and a log line; on keeps the old behaviour silently.",
+		"off enforces the new rule; audit keeps the old behaviour and reports each use as a metric " +
+			"(kubevela_legacy_behaviour_total) and a log line, and as a Warning Event where the use concerns an object; " +
+			"on keeps the old behaviour silently.",
 		"Temporary: this flag will be removed in a later release."}
 	for _, h := range extraHelp {
 		if h = strings.TrimSpace(h); h != "" {
