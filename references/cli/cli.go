@@ -19,6 +19,8 @@ package cli
 import (
 	"flag"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"runtime"
 
@@ -26,12 +28,14 @@ import (
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 
 	cuexv1alpha1 "github.com/kubevela/pkg/apis/cue/v1alpha1"
 	workflowv1alpha1 "github.com/kubevela/workflow/api/v1alpha1"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	velacmd "github.com/oam-dev/kubevela/pkg/cmd"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
@@ -43,6 +47,42 @@ import (
 )
 
 var assumeYes bool
+
+// MaxDecompressedSpecBytesEnvName sets the most the compressed spec of a ResourceTracker or an
+// ApplicationRevision may decode to when the CLI reads it (vela cluster detach, vela delete
+// --interactive and every other command that reads them), as vela-core's
+// --max-decompressed-spec-bytes does for the controller: a byte quantity such as 128Mi, at least
+// 8Mi. Unset, the CLI keeps the default (64Mi), so it refuses, and changes nothing for, an object
+// a controller with a raised ceiling wrote past it.
+const MaxDecompressedSpecBytesEnvName = "VELA_MAX_DECOMPRESSED_SPEC_BYTES"
+
+// applyMaxDecompressedSpecBytesEnv applies MaxDecompressedSpecBytesEnvName, when set, to the
+// decode ceiling. A value it refuses (one the zstd decoder cannot take among them) is reported on w
+// and the default stands.
+func applyMaxDecompressedSpecBytesEnv(w io.Writer) {
+	s := os.Getenv(MaxDecompressedSpecBytesEnvName)
+	if s == "" {
+		return
+	}
+	err := func() error {
+		q, err := resource.ParseQuantity(s)
+		if err != nil {
+			return err
+		}
+		// Value wraps a quantity past int64 (2^64 + 128Mi reads as 128Mi), so compare first, as
+		// the controller's byte flags do.
+		if q.Cmp(*resource.NewQuantity(math.MaxInt64, resource.DecimalSI)) > 0 {
+			return fmt.Errorf("must be at most %d bytes", int64(math.MaxInt64))
+		}
+		if q.Value() < v1beta1.MinMaxDecompressedSpecBytes {
+			return fmt.Errorf("must be at least 8Mi (%d bytes), the zstd decoder's window", v1beta1.MinMaxDecompressedSpecBytes)
+		}
+		return v1beta1.SetMaxDecompressedSpecBytes(q.Value())
+	}()
+	if err != nil {
+		_, _ = fmt.Fprintf(w, "Ignoring %s=%q: %v; the default of %d bytes stands\n", MaxDecompressedSpecBytesEnvName, s, err, v1beta1.DefaultMaxDecompressedSpecBytes)
+	}
+}
 
 // NewCommand will contain all commands
 func NewCommand() *cobra.Command {
@@ -85,6 +125,7 @@ func NewCommandWithIOStreams(ioStream util.IOStreams) *cobra.Command {
 		fmt.Println("InitDir err", err)
 		os.Exit(1)
 	}
+	applyMaxDecompressedSpecBytesEnv(ioStream.ErrOut)
 
 	cmds.AddCommand(
 		// Getting Start
