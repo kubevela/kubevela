@@ -173,12 +173,17 @@ func TestPostRenderEvaluatesInTheChild(t *testing.T) {
 func TestKustomizeRunIsBounded(t *testing.T) {
 	origTimeout, origRun := cueEvalTimeout, runKustomize
 	release := make(chan struct{})
+	// The run the renderer gave up on goes on in its own goroutine, which read runKustomize to
+	// call it; restoring the variable waits for it to end, so the two do not race.
+	finished := make(chan struct{})
 	t.Cleanup(func() {
 		close(release)
+		<-finished
 		cueEvalTimeout, runKustomize = origTimeout, origRun
 	})
 	cueEvalTimeout = 100 * time.Millisecond
 	runKustomize = func(fs filesys.FileSystem) (resmap.ResMap, error) {
+		defer close(finished)
 		<-release
 		return nil, errors.New("released")
 	}

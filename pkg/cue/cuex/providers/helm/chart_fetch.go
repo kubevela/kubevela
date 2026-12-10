@@ -214,6 +214,8 @@ func (p *Provider) fetchChart(ctx context.Context, params *ChartSourceParams, op
 	// outlives chartFlightTimeout even when no caller is waiting for it any more.
 	flightParent := context.WithoutCancel(ctx)
 	flight := p.chartFlight.DoChan(cacheKey, func() (interface{}, error) {
+		detachedFetches.Add(1)
+		defer detachedFetches.Add(-1)
 		ctx, cancel := context.WithTimeout(flightParent, chartFlightTimeout)
 		defer cancel()
 		missReason := missReasonAbsent
@@ -623,6 +625,8 @@ func (p *Provider) fetchOCIChart(ctx context.Context, params *ChartSourceParams,
 func awaitOCIPull(ctx context.Context, pull func() (*registry.PullResult, error), release func()) (*registry.PullResult, error) {
 	var started atomic.Bool
 	result, err := component.AwaitOCICall(ctx, func() (*registry.PullResult, error) {
+		detachedFetches.Add(1)
+		defer detachedFetches.Add(-1)
 		started.Store(true)
 		defer release()
 		return pull()
@@ -632,6 +636,12 @@ func awaitOCIPull(ctx context.Context, pull func() (*registry.PullResult, error)
 	}
 	return result, err
 }
+
+// detachedFetches counts the shared chart and index fetches and the OCI pulls in progress: each
+// runs on a goroutine of its own that its callers may have stopped waiting for. Tests wait for it
+// to drop to zero before they change a package variable such a fetch reads (the chart cap, a
+// timeout, the index cache), so a fetch left running by an earlier test does not race with them.
+var detachedFetches atomic.Int64
 
 // fetchURLChart fetches a chart from a direct URL.
 func (p *Provider) fetchURLChart(ctx context.Context, params *ChartSourceParams, appNamespace, releaseNamespace string) ([]byte, error) {
@@ -1142,6 +1152,8 @@ func (c *repoIndexCache) chartVersions(ctx context.Context, repoURL string, opts
 	}
 	flightParent := context.WithoutCancel(ctx)
 	flight := c.flight.DoChan(key, func() (interface{}, error) {
+		detachedFetches.Add(1)
+		defer detachedFetches.Add(-1)
 		if versions, ok := c.get(key); ok {
 			return versions, nil
 		}
