@@ -234,6 +234,7 @@
 			latest?:          bool
 			...
 		}]
+		err?: string
 	}
 	...
 }

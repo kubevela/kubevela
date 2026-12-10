@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package providers_test
+package query_test
 
 import (
 	"context"
@@ -71,4 +71,22 @@ response: query.#GetApplicationTree & {$params: app: {name: "demo", namespace: "
 	// The result lands where the template declares it, with no error.
 	assert.True(t, v.LookupPath(cue.ParsePath("response.$returns.list")).Exists(), "response.$returns.list should be set")
 	assert.False(t, v.LookupPath(cue.ParsePath("response.$returns.err")).Exists(), "response.$returns.err should not be set")
+}
+
+// TestQueryGetApplicationTreeReturnsErr pins that a failed read comes back in $returns.err, not
+// as a CUE "field not allowed" error that hides the real cause.
+func TestQueryGetApplicationTreeReturnsErr(t *testing.T) {
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+	ctx := oamprovidertypes.WithRuntimeParams(context.Background(), oamprovidertypes.RuntimeParams{KubeClient: cli})
+
+	v, err := providers.DefaultCompiler.Get().CompileString(ctx, `
+import "vela/query"
+
+response: query.#GetApplicationTree & {$params: app: {name: "missing", namespace: "default"}}
+`)
+	require.NoError(t, err)
+
+	msg, err := v.LookupPath(cue.ParsePath("response.$returns.err")).String()
+	require.NoError(t, err)
+	assert.Contains(t, msg, "not found")
 }
