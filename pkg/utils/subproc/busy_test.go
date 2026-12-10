@@ -168,12 +168,11 @@ func TestRunBusyAfterBoundedWait(t *testing.T) {
 	limits := Limits{Memory: 64 << 20, Timeout: 200 * time.Millisecond}
 	var waits []time.Duration
 	var waitsMu sync.Mutex
-	slotWaitHook = func(d time.Duration) {
+	ctx = context.WithValue(ctx, slotWaitHookKey{}, func(d time.Duration) {
 		waitsMu.Lock()
 		defer waitsMu.Unlock()
 		waits = append(waits, d)
-	}
-	t.Cleanup(func() { slotWaitHook = nil })
+	})
 	start := time.Now()
 	err := Run(ctx, "test/ok", nil, limits)
 	elapsed := time.Since(start)
