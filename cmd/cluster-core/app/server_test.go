@@ -219,15 +219,17 @@ var _ = It("DetectClusterGatewayIsFatalOnlyWithClusterInfrastructure", func() {
 	assert.ErrorIs(t, err, initErr)
 	assert.Contains(t, err.Error(), "cluster-gateway is not available")
 
-	// Feature off: this binary reconciles nothing, so it carries on.
-	assert.NoError(t, detectClusterGateway(failing, false))
+	// Feature off: this binary reconciles nothing, so detection does not run at all and
+	// cannot hold up the health endpoints.
+	calls := 0
+	counting := func() error { calls++; return initErr }
+	assert.NoError(t, detectClusterGateway(counting, false))
+	assert.Equal(t, 0, calls, "detection must not run with the feature off")
 
 	// A successful detection is never an error.
-	calls := 0
 	ok := func() error { calls++; return nil }
 	assert.NoError(t, detectClusterGateway(ok, true))
-	assert.NoError(t, detectClusterGateway(ok, false))
-	assert.Equal(t, 2, calls, "detection must run in both cases: it also resolves the gateway Secret namespace")
+	assert.Equal(t, 1, calls)
 })
 
 var _ = It("ResolveGatewaySecretNamespacePrefersConfigured", func() {

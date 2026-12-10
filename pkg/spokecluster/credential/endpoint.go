@@ -18,6 +18,7 @@ package credential
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -47,10 +48,11 @@ func ValidateSpokeEndpoint(endpoint string) error {
 
 // ValidateSpokeProxyURL applies the same host/IP denylist as ValidateSpokeEndpoint
 // to a kubeconfig proxy-url. Empty is valid (no proxy). Unlike the spoke API
-// endpoint, http is allowed and RFC1918 destinations remain allowed, so a
-// corporate or in-VPC forward proxy can sit between cluster-gateway and the
-// spoke. Loopback, unspecified, link-local/IMDS, and hub in-cluster DNS are
-// still refused.
+// endpoint, http is allowed. RFC1918 and CGNAT proxies follow the same policy as
+// endpoints: allowed by default, so a corporate or in-VPC forward proxy can sit
+// between cluster-gateway and the spoke, and refused when DenyPrivateEndpoints is
+// set, so the proxy cannot reach what the endpoint check refuses. Loopback,
+// unspecified, link-local/IMDS, and hub in-cluster DNS are always refused.
 func ValidateSpokeProxyURL(proxy string) error {
 	return validateSpokeProxyURL(context.Background(), proxy)
 }
@@ -73,7 +75,7 @@ func validateSpokeProxyURL(ctx context.Context, proxy string) error {
 	if host == "" {
 		return fmt.Errorf("spoke proxy-url %q has no host", proxy)
 	}
-	if err := denyHubOrMetadataHost(ctx, host, false); err != nil {
+	if err := denyHubOrMetadataHost(ctx, host, DenyPrivateEndpoints); err != nil {
 		return fmt.Errorf("spoke proxy-url %q is not permitted: %w", proxy, err)
 	}
 	return nil
@@ -85,7 +87,18 @@ func validateSpokeEndpoint(ctx context.Context, endpoint string) error {
 	}
 	u, err := url.Parse(endpoint)
 	if err != nil {
-		return fmt.Errorf("spoke endpoint %q is not a valid URL: %w", endpoint, err)
+		// Neither the endpoint nor the *url.Error (which repeats it) is echoed: the
+		// message reaches status conditions and logs, and the URL may carry userinfo.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return fmt.Errorf("spoke endpoint is not a valid URL: %w", err)
+	}
+	// A kube-apiserver takes no credentials in the URL, so userinfo is refused here,
+	// before the endpoint is written to the gateway Secret, conditions, or logs.
+	if u.User != nil {
+		return fmt.Errorf("spoke endpoint must not contain userinfo (user:password@); put credentials in the kubeconfig user")
 	}
 	if u.Scheme != "https" {
 		return fmt.Errorf("spoke endpoint %q must use https (got %q)", endpoint, u.Scheme)
@@ -157,6 +170,7 @@ func denyHubOrMetadataHost(ctx context.Context, host string, denyPrivate bool) e
 // and many VPC-peered installs publish private spoke API endpoints that must
 // keep working. Enable via --spoke-endpoint-deny-private on cluster-core when
 // every spoke endpoint is expected to be public (or otherwise outside those ranges).
+// It applies to kubeconfig proxy-url values too.
 var DenyPrivateEndpoints bool
 
 func denyBlockedIP(ip net.IP, host string, denyPrivate bool) error {
@@ -220,6 +234,12 @@ var blockedExactHosts = []string{
 
 // Hub Service DNS always ends in one of these. Spoke API servers are not on the
 // hub's cluster DNS, so anything under these suffixes is treated as SSRF.
+//
+// Only names are matched. The hub's own Service and Pod IPs (for example the
+// kube-apiserver ClusterIP) are usually RFC1918 and stay allowed under the default
+// policy, because spoke APIs on the same ranges must keep working. This is an
+// accepted gap: hubs that must not reach their own cluster CIDRs by IP set
+// DenyPrivateEndpoints (--spoke-endpoint-deny-private).
 var blockedHostSuffixes = []string{
 	".svc",
 	".svc.cluster.local",

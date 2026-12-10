@@ -12,7 +12,10 @@
 # the webhook puts in its field error, after the field path.
 #
 # Check with: kubectl apply --dry-run=server -f 08-invalid-examples.yaml
-# Expect every one to fail. Any that succeeds is a bug.
+# With the webhook on and the aws provider registered, expect every one to fail;
+# any that succeeds is a bug. Without the webhook, the webhook-only cases are
+# admitted, and without the provider case 11 is admitted with a warning. The CEL
+# and schema cases fail in every setup.
 
 ---
 # 1. mode: provision is not supported in this release. CEL, and the webhook as well.

@@ -162,6 +162,10 @@ var _ = Describe("chart against a live cluster", func() {
 				}
 			}
 			Expect(renderUpgrade(values("v1.11.0"))[notes]).NotTo(ContainSubstring("multicluster.clusterGateway.image.tag"))
+			if len(want) > 0 {
+				Expect(renderUpgrade(values("v1.10.0-alpha.10"))[notes]).NotTo(ContainSubstring("multicluster.clusterGateway.image.tag"))
+				Expect(renderUpgrade(values("v1.9.2"))[notes]).To(ContainSubstring("--set multicluster.clusterGateway.image.tag=<tag>"))
+			}
 		},
 		Entry("default values", map[string]interface{}{}, nil),
 		Entry("manageServingCert", map[string]interface{}{"manageServingCert": true}, []string{"--cluster-gateway-tls-secret"}),

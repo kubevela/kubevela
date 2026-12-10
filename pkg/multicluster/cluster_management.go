@@ -24,6 +24,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -160,13 +161,24 @@ func (clusterConfig *KubeClusterConfig) createOrUpdateClusterSecret(ctx context.
 		if clusterConfig.Cluster.InsecureSkipTLSVerify {
 			return fmt.Errorf("refusing to register cluster %q with insecure-skip-tls-verify; join requires TLS verification", clusterConfig.ClusterName)
 		}
-		if len(clusterConfig.Cluster.CertificateAuthorityData) == 0 {
+		caData, err := clusterConfig.certificateAuthorityData()
+		if err != nil {
+			return err
+		}
+		if len(caData) == 0 {
 			return fmt.Errorf("refusing to register cluster %q without a CA bundle; empty ca.crt would make cluster-gateway skip TLS verification", clusterConfig.ClusterName)
 		}
 		if sn := clusterConfig.Cluster.TLSServerName; sn != "" {
 			u, err := url.Parse(clusterConfig.Cluster.Server)
 			if err != nil {
-				return fmt.Errorf("refusing to register cluster %q: endpoint %q is not a valid URL: %w", clusterConfig.ClusterName, clusterConfig.Cluster.Server, err)
+				// Neither the endpoint nor the *url.Error (which repeats it) goes into
+				// the message: a malformed URL can still carry user:password userinfo.
+				reason := err
+				var urlErr *url.Error
+				if errors.As(err, &urlErr) {
+					reason = urlErr.Err
+				}
+				return fmt.Errorf("refusing to register cluster %q: endpoint is not a valid URL: %w", clusterConfig.ClusterName, reason)
 			}
 			host := u.Hostname()
 			if !strings.EqualFold(sn, host) {
@@ -174,7 +186,7 @@ func (clusterConfig *KubeClusterConfig) createOrUpdateClusterSecret(ctx context.
 			}
 		}
 		data["endpoint"] = []byte(clusterConfig.Cluster.Server)
-		data["ca.crt"] = clusterConfig.Cluster.CertificateAuthorityData
+		data["ca.crt"] = caData
 	}
 	switch {
 	case len(clusterConfig.AuthInfo.Token) > 0:
@@ -217,12 +229,35 @@ func (clusterConfig *KubeClusterConfig) createOrUpdateClusterSecret(ctx context.
 	return cli.Update(ctx, secret)
 }
 
+// certificateAuthorityData returns the kubeconfig cluster's CA bundle. A kubeconfig
+// that names a CA file (certificate-authority) instead of inlining it is read from
+// disk, with a relative path taken from the kubeconfig's own directory as kubectl does.
+func (clusterConfig *KubeClusterConfig) certificateAuthorityData() ([]byte, error) {
+	if len(clusterConfig.Cluster.CertificateAuthorityData) > 0 || clusterConfig.Cluster.CertificateAuthority == "" {
+		return clusterConfig.Cluster.CertificateAuthorityData, nil
+	}
+	caPath := clusterConfig.Cluster.CertificateAuthority
+	if !filepath.IsAbs(caPath) && clusterConfig.FilePath != "" {
+		caPath = filepath.Join(filepath.Dir(clusterConfig.FilePath), caPath)
+	}
+	data, err := os.ReadFile(filepath.Clean(caPath))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read certificate-authority %q for cluster %q: %w", caPath, clusterConfig.ClusterName, err)
+	}
+	return data, nil
+}
+
 // refuseSpokeClusterOwnedSecret blocks join/rename overwrite of a gateway Secret
 // that connect mode already manages. Without this, `vela cluster join` would
 // Update in place and the next SpokeCluster reconcile would fight over the bytes.
+// A credential provider registration Secret is refused too: overwriting its data
+// would drop the provider's schema and identities and break every spoke using it.
 func refuseSpokeClusterOwnedSecret(secret *corev1.Secret) error {
 	if secret == nil {
 		return nil
+	}
+	if _, ok := secret.Labels[credential.LabelKeyProviderRegistration]; ok {
+		return fmt.Errorf("secret %q is a credential provider registration, not a cluster; refuse overwrite (pick another name)", secret.Name)
 	}
 	owner := ""
 	if secret.Annotations != nil {
@@ -755,6 +790,13 @@ func removeClusterFromResourceTrackers(ctx context.Context, cli client.Client, c
 		if len(rts.Items[i].Spec.ManagedResources) != len(result) {
 			rts.Items[i].Spec.ManagedResources = result
 			if err := cli.Update(ctx, &rts.Items[i]); err != nil {
+				// A ResourceTracker deleted since the list holds no reference any more. It must
+				// not stop the scrub: a NotFound here reads as an unregistered cluster to the
+				// SpokeCluster controller, which would then release its finalizer with the
+				// remaining ResourceTrackers still pointing at the cluster.
+				if apierrors.IsNotFound(err) {
+					continue
+				}
 				return fmt.Errorf("error in updating resourcetracker %s: %w", rts.Items[i].Name, err)
 			}
 		}

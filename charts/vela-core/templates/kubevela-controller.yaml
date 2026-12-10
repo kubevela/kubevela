@@ -47,12 +47,14 @@ rules:
     verbs: ["get", "list", "watch"]
   - apiGroups: ["apiregistration.k8s.io"]
     resources: ["apiservices"]
-    {{- if include "kubevela.clusterGatewayRuntimeCerts" . }}
-    # vela-core sets the caBundle of the cluster-gateway APIService.
-    verbs: ["get", "list", "watch", "update"]
-    {{- else }}
     verbs: ["get", "list", "watch"]
-    {{- end }}
+  {{- if include "kubevela.clusterGatewayRuntimeCerts" . }}
+  # vela-core sets the caBundle of the cluster-gateway APIService, and of no other.
+  - apiGroups: ["apiregistration.k8s.io"]
+    resources: ["apiservices"]
+    resourceNames: ["v1alpha1.cluster.core.oam.dev"]
+    verbs: ["update"]
+  {{- end }}
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["*"]

@@ -35,9 +35,12 @@ var _ = Describe("vela-core and the cluster-gateway serving cert", func() {
 			}
 		})
 
-		It("may update APIServices", func() {
+		It("may update only the cluster-gateway APIService", func() {
 			cr := get(objects("kubevela", "authentication.enabled=true"), "ClusterRole", "", "kubevela-vela-core:manager")
-			Expect(rulesFor(cr, "apiservices")).To(ContainElement(HaveField("Verbs", ContainElement("update"))))
+			Expect(rulesFor(cr, "apiservices")).To(ConsistOf(
+				rule{APIGroups: []string{"apiregistration.k8s.io"}, Resources: []string{"apiservices"}, Verbs: []string{"get", "list", "watch"}},
+				rule{APIGroups: []string{"apiregistration.k8s.io"}, Resources: []string{"apiservices"}, ResourceNames: []string{gatewayAPIService}, Verbs: []string{"update"}},
+			))
 		})
 
 		It("writes the CA for direct mode into a writable emptyDir, since it cannot mount a Secret it creates", func() {

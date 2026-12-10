@@ -95,12 +95,15 @@ var _ = Describe("vela-cluster-core webhook serving cert", func() {
 			"--webhook-configuration="+coreWebhookCfg,
 			"--webhook-failure-policy=Fail",
 		))
+		found := false
 		for _, v := range spec.Volumes {
 			if v.Name == "tls-cert-vol" {
+				found = true
 				Expect(v.EmptyDir).NotTo(BeNil(), "it cannot mount a Secret it creates itself")
 				Expect(v.Secret).To(BeNil())
 			}
 		}
+		Expect(found).To(BeTrue(), "the tls-cert-vol volume is not rendered")
 		for _, kind := range []string{"MutatingWebhookConfiguration", "ValidatingWebhookConfiguration"} {
 			for _, w := range webhooksOf(get(objs, kind, "", coreWebhookCfg)) {
 				Expect(w.ClientConfig.CABundle).To(BeEmpty(), "%s: no placeholder caBundle, vela-cluster-core sets it", kind)
@@ -160,12 +163,15 @@ var _ = Describe("vela-cluster-core webhook serving cert", func() {
 		get(objs, "Certificate", ns, coreWebhookCfg)
 		spec := podSpecOf(get(objs, "Deployment", ns, coreDeploy))
 		Expect(hasArgPrefix(spec.Containers[0].Args, "--webhook-tls-secret")).To(BeFalse())
+		found := false
 		for _, v := range spec.Volumes {
 			if v.Name == "tls-cert-vol" {
+				found = true
 				Expect(v.Secret).NotTo(BeNil())
 				Expect(v.Secret.SecretName).To(Equal(coreWebhookCfg))
 			}
 		}
+		Expect(found).To(BeTrue(), "the tls-cert-vol volume is not rendered")
 		for _, w := range webhooksOf(get(objs, "ValidatingWebhookConfiguration", "", coreWebhookCfg)) {
 			Expect(w.FailurePolicy).To(Equal("Fail"))
 		}

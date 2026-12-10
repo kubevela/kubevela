@@ -64,8 +64,6 @@ var _ = Describe("ValidateSpokeEndpoint", func() {
 		Entry(nil, "https://api.example.com.:6443"),
 		// Mixed-case hostname (policy lowercases for name checks)
 		Entry(nil, "https://API.Example.COM:6443"),
-		// Userinfo is unusual but host policy still applies to the host part
-		Entry(nil, "https://token@api.example.com:6443"),
 	)
 
 	DescribeTable("denies", func(ep, want string) {
@@ -79,6 +77,9 @@ var _ = Describe("ValidateSpokeEndpoint", func() {
 		Entry(nil, "HTTP://172.25.0.2:6443", "https"),
 		Entry(nil, "ftp://api.example.com", "https"),
 		Entry(nil, "https://", "no host"),
+		// Userinfo is refused outright so it never reaches the gateway Secret or logs
+		Entry(nil, "https://token@api.example.com:6443", "userinfo"),
+		Entry(nil, "https://admin:s3cret@api.example.com:6443", "userinfo"),
 		Entry(nil, "https:///path-only", "no host"),
 		// Loopback / unspecified
 		Entry(nil, "https://127.0.0.1:6443", "blocked"),
@@ -248,6 +249,19 @@ var _ = Describe("ValidateSpokeEndpoint", func() {
 	})
 })
 
+var _ = Describe("ValidateSpokeEndpoint error text", func() {
+	It("does not echo userinfo from a malformed or credential-bearing endpoint", func() {
+		for _, ep := range []string{
+			"https://admin:s3cret@api.example.com:6443",
+			"https://admin:s3cret@api.example.com:bad-port",
+		} {
+			err := ValidateSpokeEndpoint(ep)
+			Expect(err).To(HaveOccurred(), ep)
+			Expect(err.Error()).NotTo(ContainSubstring("s3cret"), ep)
+		}
+	})
+})
+
 var _ = Describe("ValidateSpokeProxyURL", func() {
 	Context("when a hostname resolves into a blocked range (DNS rebinding)", func() {
 		var orig func(context.Context, string) ([]net.IP, error)
@@ -311,4 +325,45 @@ var _ = Describe("ValidateSpokeProxyURL", func() {
 		Entry(nil, "http://squid.vela-system.svc.cluster.local:3128", "hub in-cluster"),
 		Entry(nil, "http://0.0.0.0:8080", "unspecified"),
 	)
+
+	Context("with DenyPrivateEndpoints set", func() {
+		var (
+			prev bool
+			orig func(context.Context, string) ([]net.IP, error)
+		)
+
+		BeforeEach(func() {
+			prev = DenyPrivateEndpoints
+			DenyPrivateEndpoints = true
+			orig = lookupIPs
+			lookupIPs = func(_ context.Context, host string) ([]net.IP, error) {
+				if host == "squid.corp.example" {
+					return []net.IP{net.ParseIP("10.20.0.5")}, nil
+				}
+				return []net.IP{net.ParseIP("203.0.113.10")}, nil
+			}
+		})
+
+		AfterEach(func() {
+			DenyPrivateEndpoints = prev
+			lookupIPs = orig
+		})
+
+		DescribeTable("denies a proxy in a private range, like the endpoint", func(proxy string) {
+			err := ValidateSpokeProxyURL(proxy)
+			Expect(err).To(HaveOccurred(), "DenyPrivateEndpoints=true ValidateSpokeProxyURL(%q) = nil, want error", proxy)
+			Expect(err.Error()).To(ContainSubstring("private range"))
+		},
+			EntryDescription("%q"),
+			Entry(nil, "http://10.0.0.1:8080"),
+			Entry(nil, "http://172.16.0.1:8080"),
+			Entry(nil, "https://192.168.1.10:3128"),
+			Entry(nil, "http://100.64.0.1:3128"),
+			Entry(nil, "http://squid.corp.example:3128"),
+		)
+
+		It("still allows a public proxy", func() {
+			Expect(ValidateSpokeProxyURL("http://proxy.example.com:8080")).To(Succeed())
+		})
+	})
 })

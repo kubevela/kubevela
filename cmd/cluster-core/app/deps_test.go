@@ -17,6 +17,7 @@ limitations under the License.
 package app
 
 import (
+	"bytes"
 	"os/exec"
 	"strings"
 
@@ -26,8 +27,11 @@ import (
 
 // vela-cluster-core holds no cloud logic: the cloud SDKs live in the credential providers.
 var _ = It("vela-cluster-core imports no cloud SDK", func() {
-	out, err := exec.Command("go", "list", "-deps", "github.com/oam-dev/kubevela/cmd/cluster-core").Output()
-	Expect(err).NotTo(HaveOccurred(), "go list: %s", out)
+	var stderr bytes.Buffer
+	cmd := exec.Command("go", "list", "-deps", "github.com/oam-dev/kubevela/cmd/cluster-core")
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	Expect(err).NotTo(HaveOccurred(), "go list: %s", stderr.String())
 	deps := strings.Fields(string(out))
 	Expect(deps).To(ContainElement("github.com/oam-dev/kubevela/pkg/spokecluster/credential"))
 	for _, dep := range deps {

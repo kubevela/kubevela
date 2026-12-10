@@ -17,11 +17,16 @@ limitations under the License.
 package credential
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -51,13 +56,22 @@ func (e *ConfigRefNotFoundError) Error() string {
 	return fmt.Sprintf("%s %s/%s not found", e.Kind, e.Namespace, e.Name)
 }
 
+// ConfigValueError reports a config value that is not a JSON or YAML object: a configFrom
+// key, or the inline config. Its message never carries the value.
+type ConfigValueError struct {
+	msg string
+}
+
+func (e *ConfigValueError) Error() string { return e.msg }
+
 // MergedConfig returns the provider config of a credentialProvider SpokeCluster as
 // canonical JSON: each configFrom item in list order, then the inline config. Objects
 // merge key by key; a later list or scalar replaces an earlier value. References are read
 // from the SpokeCluster's namespace only.
 //
-// A missing object or key is a *ConfigRefNotFoundError. Any other error is a failed read
-// or a value that is not a JSON or YAML object; neither message carries the value.
+// A missing object or key is a *ConfigRefNotFoundError and a value that is not a JSON or
+// YAML object is a *ConfigValueError. Any other error is a failed read. No message carries
+// the value.
 func MergedConfig(ctx context.Context, reader client.Reader, sc *v1beta1.SpokeCluster) ([]byte, error) {
 	p := sc.Spec.Credential.CredentialProvider
 	if p == nil {
@@ -72,24 +86,56 @@ func MergedConfig(ctx context.Context, reader client.Reader, sc *v1beta1.SpokeCl
 		obj, err := decodeJSONObject(raw)
 		if err != nil {
 			// A YAML value; converted only when it is not JSON, so JSON numbers stay as written.
-			if js, yerr := yaml.YAMLToJSON(raw); yerr == nil {
+			if js, yerr := singleYAMLDocumentToJSON(raw); yerr == nil {
 				obj, err = decodeJSONObject(js)
 			}
 		}
 		if err != nil {
 			kind, ref := configSourceRef(src)
-			return nil, fmt.Errorf("%s %s/%s key %q must hold a JSON or YAML object", kind, sc.Namespace, ref.Name, configKey(ref))
+			return nil, &ConfigValueError{msg: fmt.Sprintf("%s %s/%s key %q must hold a JSON or YAML object", kind, sc.Namespace, ref.Name, configKey(ref))}
 		}
 		mergeObject(merged, obj)
 	}
 	if p.Config != nil {
 		obj, err := decodeJSONObject(p.Config.Raw)
 		if err != nil {
-			return nil, fmt.Errorf("credential.credentialProvider.config: %w", err)
+			return nil, &ConfigValueError{msg: "credential.credentialProvider.config: " + err.Error()}
 		}
 		mergeObject(merged, obj)
 	}
 	return encodeCanonicalJSON(merged)
+}
+
+// singleYAMLDocumentToJSON converts a YAML value to JSON, refusing a value that holds
+// more than one document: yaml.YAMLToJSON keeps only the first and would silently drop
+// the rest. Documents that are empty or only comments do not count.
+func singleYAMLDocumentToJSON(raw []byte) ([]byte, error) {
+	reader := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(raw)))
+	var out []byte
+	for {
+		doc, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		js, err := yaml.YAMLToJSON(doc)
+		if err != nil {
+			return nil, err
+		}
+		if string(bytes.TrimSpace(js)) == "null" {
+			continue
+		}
+		if out != nil {
+			return nil, fmt.Errorf("must be a single YAML document")
+		}
+		out = js
+	}
+	if out == nil {
+		return []byte("null"), nil
+	}
+	return out, nil
 }
 
 func readConfigSource(ctx context.Context, reader client.Reader, namespace string, src v1beta1.ConfigSource) ([]byte, error) {

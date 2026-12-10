@@ -1,4 +1,8 @@
 {{- if and .Values.featureGates.enableClusterInfrastructure .Values.clusterCore.networkPolicy.enabled }}
+{{- /* An empty map renders matchLabels: {}, which opens /metrics to every pod in every namespace. */}}
+{{- if empty .Values.clusterCore.networkPolicy.metricsScraperLabels }}
+{{- fail "clusterCore.networkPolicy.metricsScraperLabels must not be empty: an empty selector opens the metrics port to every pod. Add an extraIngress rule if that is what you want." }}
+{{- end }}
 # Restricts who can scrape :{{ .Values.clusterCore.metricsPort }} /metrics and
 # limits cluster-core egress. Health (:{{ .Values.clusterCore.healthCheck.port }})
 # and webhook (:{{ .Values.clusterCore.webhook.port }}) stay open to-source because

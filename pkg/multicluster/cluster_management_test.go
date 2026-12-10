@@ -667,6 +667,85 @@ var _ = Describe("DetachCluster with a provider spoke", func() {
 	})
 })
 
+var _ = Describe("join over a credential provider registration Secret", func() {
+	It("refuses to overwrite the registration and leaves its data intact", func() {
+		oldNS := ClusterGatewaySecretNamespace
+		ClusterGatewaySecretNamespace = "vela-system"
+		DeferCleanup(func() { ClusterGatewaySecretNamespace = oldNS })
+
+		reg := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "cluster-credential-provider-aws",
+				Namespace: ClusterGatewaySecretNamespace,
+				Labels:    map[string]string{"cluster.core.oam.dev/cluster-credential-provider": "aws"},
+			},
+			Data: map[string][]byte{"schema.json": []byte("{}"), "identities": []byte("[]")},
+		}
+		cli := fake.NewClientBuilder().WithScheme(newTestScheme()).WithObjects(reg).Build()
+		cfg := makeBaseClusterConfig(reg.Name)
+		cfg.AuthInfo.Token = "tok"
+
+		err := cfg.createOrUpdateClusterSecret(context.Background(), cli, true)
+		Expect(err).To(MatchError(ContainSubstring("credential provider registration")))
+
+		var got corev1.Secret
+		Expect(cli.Get(context.Background(), client.ObjectKeyFromObject(reg), &got)).To(Succeed())
+		Expect(got.Data).To(HaveKey("schema.json"))
+		Expect(got.Data).To(HaveKey("identities"))
+		Expect(got.Data).NotTo(HaveKey("token"))
+	})
+})
+
+var _ = Describe("join with a file-based certificate-authority", func() {
+	var oldNS string
+	BeforeEach(func() {
+		oldNS = ClusterGatewaySecretNamespace
+		ClusterGatewaySecretNamespace = "vela-system"
+	})
+	AfterEach(func() { ClusterGatewaySecretNamespace = oldNS })
+
+	It("reads a CA path relative to the kubeconfig into ca.crt", func() {
+		dir := GinkgoT().TempDir()
+		Expect(os.WriteFile(filepath.Join(dir, "ca.crt"), []byte("file-ca"), 0o600)).To(Succeed())
+		cli := fake.NewClientBuilder().WithScheme(newTestScheme()).Build()
+		cfg := makeBaseClusterConfig("c-file-ca")
+		cfg.FilePath = filepath.Join(dir, "kubeconfig")
+		cfg.Cluster.CertificateAuthorityData = nil
+		cfg.Cluster.CertificateAuthority = "ca.crt"
+		cfg.AuthInfo.Token = "tok"
+
+		Expect(cfg.createOrUpdateClusterSecret(context.Background(), cli, true)).To(Succeed())
+		var sec corev1.Secret
+		Expect(cli.Get(context.Background(), client.ObjectKey{Namespace: ClusterGatewaySecretNamespace, Name: "c-file-ca"}, &sec)).To(Succeed())
+		Expect(sec.Data["ca.crt"]).To(Equal([]byte("file-ca")))
+	})
+
+	It("refuses when the CA file cannot be read", func() {
+		cli := fake.NewClientBuilder().WithScheme(newTestScheme()).Build()
+		cfg := makeBaseClusterConfig("c-missing-ca")
+		cfg.Cluster.CertificateAuthorityData = nil
+		cfg.Cluster.CertificateAuthority = filepath.Join(GinkgoT().TempDir(), "absent.crt")
+		cfg.AuthInfo.Token = "tok"
+
+		Expect(cfg.createOrUpdateClusterSecret(context.Background(), cli, true)).To(MatchError(ContainSubstring("failed to read certificate-authority")))
+	})
+})
+
+var _ = Describe("join with a malformed endpoint", func() {
+	It("does not echo the endpoint or its userinfo in the error", func() {
+		cli := fake.NewClientBuilder().WithScheme(newTestScheme()).Build()
+		cfg := makeBaseClusterConfig("c-bad-url")
+		cfg.Cluster.Server = "https://admin:s3cret@spoke.example:bad-port"
+		cfg.Cluster.TLSServerName = "spoke.example"
+		cfg.AuthInfo.Token = "tok"
+
+		err := cfg.createOrUpdateClusterSecret(context.Background(), cli, true)
+		Expect(err).To(MatchError(ContainSubstring("endpoint is not a valid URL")))
+		Expect(err.Error()).NotTo(ContainSubstring("s3cret"))
+		Expect(err.Error()).NotTo(ContainSubstring("admin"))
+	})
+})
+
 func TestRenameCluster(t *testing.T) {
 	ctx := context.Background()
 	scheme := newTestScheme()

@@ -45,6 +45,20 @@ var _ = Describe("vela-cluster-core", func() {
 		get(objs, "ValidatingAdmissionPolicy", "", "kubevela-vela-core-cluster-core-secret-write")
 	})
 
+	It("checks the credential-type label on the old Secret too, so an update cannot add it", func() {
+		vap := get(objects("kubevela", gateOn), "ValidatingAdmissionPolicy", "", "kubevela-vela-core-cluster-core-secret-write")
+		spec, _ := vap["spec"].(map[string]interface{})
+		vars, _ := spec["variables"].([]interface{})
+		var labeled string
+		for _, v := range vars {
+			if m, _ := v.(map[string]interface{}); m["name"] == "credentialLabeled" {
+				labeled, _ = m["expression"].(string)
+			}
+		}
+		Expect(labeled).To(ContainSubstring("oldObject.metadata.labels['cluster.core.oam.dev/cluster-credential-type']"))
+		Expect(labeled).To(ContainSubstring("object.metadata.labels['cluster.core.oam.dev/cluster-credential-type']"))
+	})
+
 	It("creates its own ServiceAccount even when serviceAccount.create is false", func() {
 		objs := objects("kubevela", gateOn, "serviceAccount.create=false")
 		get(objs, "ServiceAccount", ns, coreSA)
@@ -62,6 +76,13 @@ var _ = Describe("vela-cluster-core", func() {
 		Expect(rulesFor(get(objs, "ClusterRole", "", "kubevela-vela-core:cluster-core"), "secrets")).To(BeEmpty())
 		Expect(rulesFor(get(objs, "Role", "team-a", "kubevela-vela-core:cluster-core-kubeconfig-read"), "secrets")).To(ConsistOf(
 			rule{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}}))
+	})
+
+	It("fails to render the NetworkPolicy with an empty metrics scraper selector", func() {
+		out, err := render("kubevela", gateOn, "clusterCore.networkPolicy.enabled=true", "clusterCore.networkPolicy.metricsScraperLabels=null")
+		Expect(err).To(HaveOccurred())
+		Expect(out).To(ContainSubstring("clusterCore.networkPolicy.metricsScraperLabels must not be empty"))
+		get(objects("kubevela", gateOn, "clusterCore.networkPolicy.enabled=true"), "NetworkPolicy", ns, "kubevela-vela-core-cluster-core")
 	})
 
 	It("fails to render when multicluster is off", func() {
@@ -166,6 +187,17 @@ var _ = Describe("cluster-gateway provider schedule defaults", func() {
 		Expect(args).To(ContainElement("--ca-retention=0"))
 		Expect(hasArgPrefix(args, "--token-refresh-interval")).To(BeFalse())
 		Expect(hasArgPrefix(args, "--describe-interval")).To(BeFalse())
+	})
+
+	It("renders no empty flag when a key is unset, as after helm upgrade --reuse-values from an older chart", func() {
+		args := gatewayArgs(providersOn,
+			"multicluster.clusterGateway.credentialProviders.tokenRefreshInterval=null",
+			"multicluster.clusterGateway.credentialProviders.describeInterval=null",
+			"multicluster.clusterGateway.credentialProviders.caRetention=null",
+		)
+		for _, flag := range scheduleFlags {
+			Expect(hasArgPrefix(args, flag)).To(BeFalse(), flag)
+		}
 	})
 
 	It("renders none of them with credential providers off, since only a gateway with the gate knows the flags", func() {

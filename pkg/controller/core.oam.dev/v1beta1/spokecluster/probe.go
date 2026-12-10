@@ -210,9 +210,9 @@ func isTLSFailure(err error) bool {
 		strings.Contains(msg, "certificate is valid for")
 }
 
-// probeTimeout bounds a single probe. The schema defaults spec.probeTimeoutSeconds to 10 and
-// the mutating webhook mirrors that, so the guard below only ever applies to an object
-// written before the default landed, or built directly in a test.
+// probeTimeout bounds a single probe. Only the CRD schema defaults spec.probeTimeoutSeconds
+// (to 10); the mutating webhook leaves it alone. The guard below only ever applies to an
+// object written before the default landed, or built directly in a test.
 func probeTimeout(sc *v1beta1.SpokeCluster) time.Duration {
 	if sc.Spec.ProbeTimeoutSeconds > 0 {
 		return time.Duration(sc.Spec.ProbeTimeoutSeconds) * time.Second

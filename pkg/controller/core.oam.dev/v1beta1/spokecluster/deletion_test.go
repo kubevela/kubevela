@@ -30,7 +30,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	commontypes "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/spokecluster/credential"
@@ -278,9 +280,9 @@ var _ = It("ReconcileDeleteDetachEmitsDetached", func() {
 	}
 })
 
-// A spoke that never finished registering has no gateway Secret, so DetachCluster errors.
-// Deletion still has to complete through the direct-delete fallback, otherwise a
-// half-registered spoke can never be removed.
+// A spoke that never finished registering has no gateway Secret. It owns nothing, so
+// reconcileDelete skips the detach and still releases the finalizer; otherwise a
+// half-registered spoke could never be removed.
 var _ = It("ReconcileDeleteNeverRegisteredStillCompletes", func() {
 	t := GinkgoT()
 	sc := deletingSpoke("spoke", v1beta1.SpokeDeletionPolicyDetach)
@@ -391,3 +393,36 @@ func containsFinalizer(sc *v1beta1.SpokeCluster) bool {
 	}
 	return false
 }
+
+// A ResourceTracker deleted between the scrub's list and its update must not end the scrub
+// early. Its NotFound once reached reconcileDelete as an "expected" detach failure, so the
+// finalizer was released while later ResourceTrackers still referenced the cluster.
+var _ = It("ReconcileDeleteScrubsPastAResourceTrackerDeletedMidScrub", func() {
+	sc := deletingSpoke("spoke", v1beta1.SpokeDeletionPolicyDetach)
+	rt := func(name string) *v1beta1.ResourceTracker {
+		return &v1beta1.ResourceTracker{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: v1beta1.ResourceTrackerSpec{ManagedResources: []v1beta1.ManagedResource{{
+				ClusterObjectReference: commontypes.ClusterObjectReference{Cluster: sc.Name},
+			}}},
+		}
+	}
+	r := newTestReconciler(GinkgoT(), sc, gatewaySecret(sc.Name), rt("rt-a"), rt("rt-b"))
+	base := r.Client.(client.WithWatch)
+	r.Client = interceptor.NewClient(base, interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if obj.GetName() == "rt-a" {
+				return apierrors.NewNotFound(schema.GroupResource{Resource: "resourcetrackers"}, "rt-a")
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+
+	_, err := r.reconcileDelete(context.Background(), sc)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(secretExists(GinkgoT(), r.Client, sc.Name)).To(BeFalse())
+	Expect(containsFinalizer(sc)).To(BeFalse())
+	got := &v1beta1.ResourceTracker{}
+	Expect(base.Get(context.Background(), client.ObjectKey{Name: "rt-b"}, got)).To(Succeed())
+	Expect(got.Spec.ManagedResources).To(BeEmpty(), "the scrub must reach every ResourceTracker")
+})

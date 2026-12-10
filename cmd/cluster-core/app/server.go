@@ -143,7 +143,7 @@ func addFlags(fs *pflag.FlagSet, o *options) {
 			"default (vela-system) and the namespace discovered from the cluster-gateway APIService, "+
 			"so a failed or late Initialize cannot point the Secret informer at a namespace the Role does not cover.")
 	fs.BoolVar(&o.denyPrivateEndpoints, "spoke-endpoint-deny-private", o.denyPrivateEndpoints,
-		"When true, refuse SpokeCluster endpoints (and kubeconfig servers) that resolve to RFC1918 or "+
+		"When true, refuse SpokeCluster endpoints (kubeconfig servers and proxy-url values) that resolve to RFC1918 or "+
 			"CGNAT addresses. Off by default so k3d/kind and VPC-peered private API endpoints keep working. "+
 			"Enable on hubs that should only dial public spoke APIs.")
 
@@ -198,15 +198,15 @@ func configureSpokeClusterWebhooks(o *options, waitForCert func() error, registe
 // unreachable and looks healthy while doing so. Exiting makes the pod restart and wait
 // again, which is what vela-core does when multicluster is enabled.
 //
-// With the feature off this binary reconciles nothing, so a missing cluster-gateway is
-// only worth a log line.
+// With the feature off this binary reconciles nothing, so detection is skipped: it can
+// wait minutes for cluster-gateway, and the health endpoints would not be served meanwhile.
 func detectClusterGateway(initialize func() error, clusterInfrastructureEnabled bool) error {
-	err := initialize()
-	if err == nil {
+	if !clusterInfrastructureEnabled {
+		klog.InfoS("Skipping cluster-gateway detection because EnableClusterInfrastructure is off")
 		return nil
 	}
-	if !clusterInfrastructureEnabled {
-		klog.ErrorS(err, "Failed to detect cluster-gateway; ignored because EnableClusterInfrastructure is off")
+	err := initialize()
+	if err == nil {
 		return nil
 	}
 	klog.ErrorS(err, "cluster-gateway is not available; exiting so the pod restarts and waits for it again")
@@ -325,7 +325,7 @@ func run(o *options) error {
 	if err := configureSpokeClusterWebhooks(
 		o,
 		func() error {
-			return waitForWebhookCert(o.certDir, webhookCertWaitTimeout, webhookCertPollInterval)
+			return waitForWebhookCert(ctx, o.certDir, webhookCertWaitTimeout, webhookCertPollInterval)
 		},
 		func() {
 			webhookspokecluster.RegisterValidatingHandler(mgr)

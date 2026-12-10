@@ -148,3 +148,25 @@ var _ = It("EmitStatusEventsUsesTheConnectedReason", func() {
 		Expect(string(rec.events[0].Reason)).To(Equal(reason))
 	}
 })
+
+// A spoke that is already Disconnected and then answers as another cluster gets no
+// Connected transition event, so the ClusterIDChanged report must still produce one, once.
+var _ = It("EmitStatusEventsReportsClusterIDChangedWhileDisconnected", func() {
+	rec := &recordingRecorder{}
+	r := &Reconciler{record: rec}
+	sc := &v1beta1.SpokeCluster{ObjectMeta: metav1.ObjectMeta{Name: "spoke", Namespace: "ns"}}
+	prev := &v1beta1.SpokeClusterStatus{Connection: v1beta1.ConnectionStateDisconnected}
+	setCondition(prev, v1beta1.SpokeClusterConditionConnected, metav1.ConditionFalse, reasonProbeFailed, "timeout")
+	setCondition(prev, v1beta1.SpokeClusterConditionInfoSynced, metav1.ConditionTrue, reasonDiscoveryOK, "ok")
+	next := prev.DeepCopy()
+	setClusterIDChanged(next, "spoke answered as another cluster", metav1.Time{})
+
+	r.emitStatusEvents(sc, prev, next)
+	Expect(rec.events).To(HaveLen(1), "got %#v", rec.events)
+	Expect(rec.events[0].Type).To(Equal(event.TypeWarning))
+	Expect(string(rec.events[0].Reason)).To(Equal(reasonClusterIDChanged))
+
+	rec.events = nil
+	r.emitStatusEvents(sc, next, next)
+	Expect(rec.events).To(BeEmpty(), "a standing report must not re-emit")
+})

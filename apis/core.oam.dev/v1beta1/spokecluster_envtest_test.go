@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	"github.com/stretchr/testify/require"
@@ -32,11 +31,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
-	k8sscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 )
 
@@ -65,40 +61,22 @@ func splitYAMLDocuments(t GinkgoTInterface, path string) []string {
 // failing InstallAndApply would silently take the CEL rejection coverage with it.
 var _ = Describe("SpokeClusterCRD envtest", Ordered, ContinueOnFailure, func() {
 	var (
-		testEnv   *envtest.Environment
 		cfg       *rest.Config
 		k8sClient client.Client
 	)
 
+	// The suite's BeforeSuite starts one control plane with the SpokeCluster CRD.
+	// These specs reuse it rather than starting a second one.
 	BeforeAll(func() {
 		r := require.New(GinkgoT())
 		if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 			Skip("KUBEBUILDER_ASSETS not set; skipping envtest specs")
 		}
-
-		testEnv = &envtest.Environment{
-			ControlPlaneStartTimeout: 2 * time.Minute,
-			ControlPlaneStopTimeout:  time.Minute,
-			UseExistingCluster:       ptr.To(false),
-			CRDDirectoryPaths:        []string{spokeClusterCRDPath},
-		}
-
-		var err error
-		cfg, err = testEnv.Start()
-		r.NoError(err, "envtest environment must start (requires KUBEBUILDER_ASSETS)")
-
-		k8sClient, err = client.New(cfg, client.Options{Scheme: k8sscheme.Scheme})
-		r.NoError(err)
+		cfg, k8sClient = admissionCfg, admissionK8sClient
 		for _, ns := range []string{"vela-system", "team-a", "tenant-a"} {
 			r.NoError(k8sClient.Create(context.Background(), &corev1.Namespace{
 				ObjectMeta: metav1.ObjectMeta{Name: ns},
 			}))
-		}
-	})
-
-	AfterAll(func() {
-		if testEnv != nil {
-			require.NoError(GinkgoT(), testEnv.Stop())
 		}
 	})
 

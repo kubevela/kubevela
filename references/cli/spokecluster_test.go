@@ -1042,3 +1042,18 @@ var _ = Describe("vela cluster spokes detach", func() {
 		Expect(newSpokeClusterDetachCommand(&common.Args{}).Flags().Lookup("namespace").DefValue).To(Equal("vela-system"))
 	})
 })
+
+var _ = DescribeTable("resourceSummary",
+	func(r *v1beta1.SpokeResourceInfo, want string) {
+		Expect(resourceSummary(r)).To(Equal(want))
+	},
+	Entry("usage with a percent", &v1beta1.SpokeResourceInfo{
+		Capacity: "16", Allocatable: "15800m", Usage: "1200m", UsagePercent: ptr.To(7),
+	}, "15800m allocatable of 16, usage 1200m (7%)"),
+	Entry("usage without a percent", &v1beta1.SpokeResourceInfo{
+		Capacity: "16", Allocatable: "15800m", Usage: "1200m",
+	}, "15800m allocatable of 16, usage 1200m"),
+	Entry("no usage", &v1beta1.SpokeResourceInfo{Capacity: "64Gi", Allocatable: "60Gi"},
+		"60Gi allocatable of 64Gi, usage -"),
+	Entry("no resource info", nil, "-"),
+)

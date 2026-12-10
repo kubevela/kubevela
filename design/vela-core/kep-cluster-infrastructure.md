@@ -823,7 +823,9 @@ status:
   dispatchedRevision: production-standard-v2.3.0
   clusterInfo: # summary pulled from the spoke on demand
     kubernetesVersion: v1.28.5
-    nodeCount: 12
+    nodes:
+      total: 12
+      ready: 12
     platform: eks
     region: us-east-1
   health: # pulled from the spoke Cluster on demand while connected

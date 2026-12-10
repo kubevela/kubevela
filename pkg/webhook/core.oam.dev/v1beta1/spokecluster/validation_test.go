@@ -249,6 +249,21 @@ var _ = Describe("Default", func() {
 		gomega.Expect(sc.Spec.DeletionPolicy).To(gomega.Equal(v1beta1.SpokeDeletionPolicyOrphan))
 	})
 
+	It("does not set secretRef.key when secretRef has no name", func() {
+		sc := &v1beta1.SpokeCluster{
+			Spec: v1beta1.SpokeClusterSpec{
+				Credential: v1beta1.CredentialSpec{
+					Type:       v1beta1.CredentialTypeKubeconfig,
+					Kubeconfig: &v1beta1.KubeconfigCredential{},
+				},
+			},
+		}
+
+		Default(sc)
+
+		gomega.Expect(sc.Spec.Credential.Kubeconfig.SecretRef.Key).To(gomega.BeEmpty())
+	})
+
 	It("does not set secretRef.key when kubeconfig arm is unset", func() {
 		sc := &v1beta1.SpokeCluster{
 			Spec: v1beta1.SpokeClusterSpec{

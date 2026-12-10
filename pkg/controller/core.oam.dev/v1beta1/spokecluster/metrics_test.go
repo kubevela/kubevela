@@ -76,6 +76,13 @@ var _ = It("TransitionCountersAreLabelledByCluster", func() {
 	Expect(testutil.ToFloat64(spokeConnectionTransitions.WithLabelValues(
 		sc.Namespace, sc.Name, string(v1beta1.ConnectionStateConnected)))).To(Equal(1.0))
 
+	By("not counting a move to Unknown", func() {
+		unknown := &v1beta1.SpokeClusterStatus{Connection: v1beta1.ConnectionStateUnknown}
+		r.emitStatusEvents(sc, next, unknown)
+		Expect(testutil.ToFloat64(spokeConnectionTransitions.WithLabelValues(
+			sc.Namespace, sc.Name, string(v1beta1.ConnectionStateUnknown)))).To(BeZero())
+	})
+
 	By("keeping a same-named spoke in another namespace on its own series", func() {
 		other := metricSpoke("tenant-b", "spoke-1")
 		Expect(testutil.ToFloat64(spokeConnectionTransitions.WithLabelValues(
@@ -142,8 +149,10 @@ var _ = It("ObserveInventoryAndLatency", func() {
 	})
 })
 
-// Requirement 5, including the negative case that gives the counter its meaning: a
-// credential cache hit did no provider work and must not be counted as a refresh.
+// Requirement 5: a success and a failure each land on their own result series. A
+// credential cache hit is not counted as a refresh because the reconciler calls
+// observeCredentialRefresh only when the credential was not cached; this spec does not
+// exercise that branch.
 var _ = It("ObserveCredentialRefresh", func() {
 	resetSpokeMetrics()
 	sc := metricSpoke("tenant-a", "spoke-aws")

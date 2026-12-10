@@ -336,6 +336,7 @@ type SpokeClusterStatus struct {
 }
 
 // SpokeCloudPhase is the state of a spoke's control plane as the cloud reports it.
+// +kubebuilder:validation:Enum=Ready;Updating;Degraded;Unavailable;Unknown
 type SpokeCloudPhase string
 
 const (
@@ -386,6 +387,7 @@ type SpokeClusterCloudIssue struct {
 
 	// Severity is Error or Warning.
 	// +optional
+	// +kubebuilder:validation:Enum=Error;Warning
 	Severity string `json:"severity,omitempty"`
 }
 

@@ -367,6 +367,9 @@ spec:
                           type: string
                         severity:
                           description: Severity is Error or Warning.
+                          enum:
+                          - Error
+                          - Warning
                           type: string
                       type: object
                     maxItems: 20
@@ -378,6 +381,12 @@ spec:
                   phase:
                     description: Phase is one of Ready, Updating, Degraded, Unavailable
                       or Unknown.
+                    enum:
+                    - Ready
+                    - Updating
+                    - Degraded
+                    - Unavailable
+                    - Unknown
                     type: string
                   version:
                     description: Version is the control plane version as the cloud

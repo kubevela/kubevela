@@ -521,7 +521,9 @@ func inferPlatform(nodes *corev1.NodeList) string {
 			return "k3s"
 		case strings.HasPrefix(node.Status.NodeInfo.OSImage, "K3s"):
 			return "k3s"
-		case strings.Contains(node.Name, "kind"):
+		// kind sets spec.providerID to kind://<provider>/<cluster>/<node>. The node name is
+		// not a signal: any name can contain "kind".
+		case strings.HasPrefix(node.Spec.ProviderID, "kind://"):
 			return "kind"
 		}
 	}

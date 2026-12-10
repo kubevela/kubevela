@@ -66,6 +66,8 @@ func (r *Reconciler) emitStatusEvents(sc *v1beta1.SpokeCluster, prev, next *v1be
 	if prev != nil {
 		prevConn = prev.Connection
 	}
+	// reportedReason is the reason of the Disconnected event this pass emitted, if any.
+	var reportedReason string
 	if next.Connection != prevConn {
 		switch next.Connection {
 		case v1beta1.ConnectionStateConnected:
@@ -81,6 +83,7 @@ func (r *Reconciler) emitStatusEvents(sc *v1beta1.SpokeCluster, prev, next *v1be
 			msg := conditionMessage(next, v1beta1.SpokeClusterConditionConnected)
 			r.emit(sc, event.Warning(event.Reason(reason), fmt.Errorf("%s", msg)))
 			countConnectionTransition(sc, v1beta1.ConnectionStateDisconnected)
+			reportedReason = reason
 		case v1beta1.ConnectionStateUnknown:
 			// Not probed yet: nothing to report.
 		}
@@ -88,12 +91,18 @@ func (r *Reconciler) emitStatusEvents(sc *v1beta1.SpokeCluster, prev, next *v1be
 
 	emitWarningOnConditionFalse(r, sc, prev, next, v1beta1.SpokeClusterConditionCredentialValid)
 	emitWarningOnConditionFalse(r, sc, prev, next, v1beta1.SpokeClusterConditionRegistered)
-	// ClusterIDChanged is carried on InfoSynced as well; the Connected event reports it.
-	if cond := meta.FindStatusCondition(next.Conditions, v1beta1.SpokeClusterConditionInfoSynced); cond == nil || cond.Reason != reasonClusterIDChanged {
+	// ClusterIDChanged is carried on InfoSynced as well. When this pass's Disconnected event
+	// already reported it, a second event would double-report one cause. A spoke that was
+	// already Disconnected (a failed probe) gets no Connected event, so InfoSynced reports it.
+	if cond := meta.FindStatusCondition(next.Conditions, v1beta1.SpokeClusterConditionInfoSynced); cond == nil ||
+		cond.Reason != reasonClusterIDChanged || reportedReason != reasonClusterIDChanged {
 		emitWarningOnConditionFalse(r, sc, prev, next, v1beta1.SpokeClusterConditionInfoSynced)
 	}
 }
 
+// countConnectionTransition counts transitions to Connected and Disconnected only. Unknown
+// means the spoke was not probed this pass, so it is not an observed connection state, and
+// a Connected -> Unknown -> Connected cycle counts one transition.
 func countConnectionTransition(sc *v1beta1.SpokeCluster, to v1beta1.ConnectionState) {
 	spokeConnectionTransitions.WithLabelValues(sc.Namespace, sc.Name, string(to)).Inc()
 }

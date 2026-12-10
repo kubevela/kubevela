@@ -28,9 +28,7 @@ package spokecluster
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"strings"
 	"sync"
@@ -213,21 +211,13 @@ func verifyServerNameCompatible(m *credential.Materialized) error {
 }
 
 // endpointHost extracts the bare host cluster-gateway's transport derives its TLS
-// ServerName from: the endpoint URL's host with any port stripped.
+// ServerName from: the endpoint URL's host with any port and IPv6 brackets stripped.
 func endpointHost(endpoint string) (string, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return "", err
 	}
-	host, _, err := net.SplitHostPort(u.Host)
-	if err != nil {
-		var addrErr *net.AddrError
-		if errors.As(err, &addrErr) && addrErr.Err == "missing port in address" {
-			return u.Host, nil
-		}
-		return "", err
-	}
-	return host, nil
+	return u.Hostname(), nil
 }
 
 // Reconciler reconciles a SpokeCluster object. The reconcile loop itself, along with the

@@ -151,6 +151,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 func (r *Reconciler) reconcileConnect(ctx context.Context, sc *v1beta1.SpokeCluster) (ctrl.Result, error) {
 	status := sc.Status.DeepCopy()
 	forgetClusterIDOnSpecChange(sc, status)
+	r.forgetCloudOnSpecChange(sc, status)
 	status.ObservedGeneration = sc.Generation
 
 	// Re-check Phase 1 admission rules even when the validating webhook is Ignore
@@ -189,13 +190,20 @@ func (r *Reconciler) reconcileConnect(ctx context.Context, sc *v1beta1.SpokeClus
 			// ConfigMap or Secret watch or the next pass; a failed read or a bad value is
 			// retried with backoff.
 			if ref.Config, err = credential.MergedConfig(ctx, r.secretReader(), sc); err != nil {
-				setCondition(status, v1beta1.SpokeClusterConditionCredentialValid, metav1.ConditionFalse, reasonConfigRefNotFound, err.Error())
-				markConnectionUnobserved(status, reasonConfigRefNotFound, err.Error())
+				// A value that is not an object is ConfigInvalid; a missing or unreadable
+				// source is ConfigRefNotFound.
+				reason := reasonConfigRefNotFound
+				var invalid *credential.ConfigValueError
+				if errors.As(err, &invalid) {
+					reason = reasonConfigInvalid
+				}
+				setCondition(status, v1beta1.SpokeClusterConditionCredentialValid, metav1.ConditionFalse, reason, err.Error())
+				markConnectionUnobserved(status, reason, err.Error())
 				var notFound *credential.ConfigRefNotFoundError
 				if errors.As(err, &notFound) {
 					err = nil
 				}
-				if holdErr := r.holdGatewaySecret(ctx, sc, status); holdErr != nil {
+				if holdErr := r.holdGatewaySecret(ctx, sc, status, reason); holdErr != nil {
 					return r.finish(ctx, sc, status, 0, holdErr)
 				}
 				return r.finish(ctx, sc, status, probeInterval(sc), err)
@@ -228,6 +236,9 @@ func (r *Reconciler) reconcileConnect(ctx context.Context, sc *v1beta1.SpokeClus
 	// reports no deadline is never cached at all: see credentialCache.Put.
 	materialized, cached := r.credentials.Get(sc, probeInterval(sc))
 	if !cached {
+		// Read before Materialize: a source-Secret event that lands while it runs
+		// invalidates the spoke, and the credential read before that event is not stored.
+		epoch := r.credentials.Epoch(client.ObjectKeyFromObject(sc))
 		materialized, err = provider.Materialize(ctx, r.secretReader(), sc)
 		// Counted here and not on the cache-hit path: the counter measures real provider
 		// work (a read and parse of the source kubeconfig Secret), not reconcile passes.
@@ -238,15 +249,15 @@ func (r *Reconciler) reconcileConnect(ctx context.Context, sc *v1beta1.SpokeClus
 			msg := err.Error()
 			setCondition(status, v1beta1.SpokeClusterConditionCredentialValid, metav1.ConditionFalse, reasonMaterializeFailed, msg)
 			setCondition(status, v1beta1.SpokeClusterConditionRegistered, metav1.ConditionFalse, reasonMaterializeFailed,
-				"gateway secret revoked after materialize failure")
+				revokeMessage("materialize failure", delErr))
 			markConnectionUnobserved(status, reasonMaterializeFailed, msg)
 			if delErr != nil {
 				return r.finish(ctx, sc, status, 0, fmt.Errorf("materialize failed (%w); also failed revoking gateway Secret: %w", err, delErr))
 			}
 			return r.finish(ctx, sc, status, 0, err)
 		}
-		r.credentials.Put(sc, materialized)
-	} else if err := credential.ValidateSpokeEndpoint(materialized.Endpoint); err != nil {
+		r.credentials.PutIfCurrent(sc, materialized, epoch)
+	} else if err := revalidateSpokeTargets(materialized); err != nil {
 		// Deliberately not counted as a credential refresh: this is a cache hit that failed
 		// revalidation, so no provider work happened and calling it a refresh would inflate
 		// the counter that exists to measure exactly that. The failure is already reported
@@ -258,10 +269,10 @@ func (r *Reconciler) reconcileConnect(ctx context.Context, sc *v1beta1.SpokeClus
 		// endpoint host, so this reconcile-time revoke is the available control point.
 		r.credentials.Invalidate(client.ObjectKeyFromObject(sc))
 		delErr := r.deleteGatewaySecret(ctx, sc)
-		msg := "spoke endpoint failed revalidation (possible DNS rebinding): " + err.Error()
+		msg := "spoke endpoint or proxy-url failed revalidation (possible DNS rebinding): " + err.Error()
 		setCondition(status, v1beta1.SpokeClusterConditionCredentialValid, metav1.ConditionFalse, reasonMaterializeFailed, msg)
 		setCondition(status, v1beta1.SpokeClusterConditionRegistered, metav1.ConditionFalse, reasonMaterializeFailed,
-			"gateway secret revoked after endpoint revalidation failure")
+			revokeMessage("endpoint revalidation failure", delErr))
 		markConnectionUnobserved(status, reasonMaterializeFailed, msg)
 		if delErr != nil {
 			return r.finish(ctx, sc, status, probeInterval(sc),
@@ -347,12 +358,8 @@ func (r *Reconciler) reconcileProviderConnect(ctx context.Context, sc *v1beta1.S
 	// under the same key. It must not outlive the switch.
 	r.credentials.Invalidate(client.ObjectKeyFromObject(sc))
 
-	outcome, err := r.registerProvider(ctx, sc, ref)
-	if err != nil {
-		return r.finishRegisterFailed(ctx, sc, status, err)
-	}
-	r.markRegistered(sc, status, outcome)
-
+	// Before registration, so a failed registration does not leave a condition from the
+	// previous credential type in place.
 	pending := fmt.Sprintf("provider %q resolves the credential when cluster-gateway proxies a request; waiting for the first probe", ref.Name)
 	current := meta.FindStatusCondition(status.Conditions, v1beta1.SpokeClusterConditionCredentialValid)
 	if current == nil || !isProviderCredentialReason(current.Reason) {
@@ -360,6 +367,12 @@ func (r *Reconciler) reconcileProviderConnect(ctx context.Context, sc *v1beta1.S
 		// MaterializeFailed, SpecInvalid): neither says anything about this provider.
 		setCondition(status, v1beta1.SpokeClusterConditionCredentialValid, metav1.ConditionUnknown, reasonProviderPending, pending)
 	}
+
+	outcome, err := r.registerProvider(ctx, sc, ref)
+	if err != nil {
+		return r.finishRegisterFailed(ctx, sc, status, err)
+	}
+	r.markRegistered(sc, status, outcome)
 
 	endpointHint := fmt.Sprintf("the endpoint provider %q resolves", ref.Name)
 	latency, probeErr := r.probeSpoke(ctx, sc)
@@ -417,12 +430,25 @@ func (r *Reconciler) reconcileProviderConnect(ctx context.Context, sc *v1beta1.S
 	return r.finish(ctx, sc, status, probeInterval(sc), nil)
 }
 
+// revokeMessage is the Registered message after a credential failure revoked, or tried to
+// revoke, the gateway Secret. A failed delete must not read as revoked: cluster-gateway may
+// still serve the old Secret.
+func revokeMessage(cause string, delErr error) string {
+	if delErr != nil {
+		return fmt.Sprintf("failed to revoke the gateway secret after %s, cluster-gateway may still serve it: %v", cause, delErr)
+	}
+	return "gateway secret revoked after " + cause
+}
+
 // holdGatewaySecret decides what happens to the gateway Secret while a provider spoke's
 // config cannot be built. A provider Secret keeps its last good config. Any other Secret
 // this SpokeCluster owns was written by the kubeconfig arm and still holds that
 // credential, so it is deleted: an arm switch with a mistyped reference must not leave a
 // token on the hub that cluster-gateway keeps serving.
-func (r *Reconciler) holdGatewaySecret(ctx context.Context, sc *v1beta1.SpokeCluster, status *v1beta1.SpokeClusterStatus) error {
+//
+// reason is the CredentialValid reason of the config failure; the Registered condition
+// carries it too.
+func (r *Reconciler) holdGatewaySecret(ctx context.Context, sc *v1beta1.SpokeCluster, status *v1beta1.SpokeClusterStatus, reason string) error {
 	secret := &corev1.Secret{}
 	err := r.Get(ctx, gatewaySecretKey(sc), secret)
 	if err != nil && !apierrors.IsNotFound(err) {
@@ -430,7 +456,7 @@ func (r *Reconciler) holdGatewaySecret(ctx context.Context, sc *v1beta1.SpokeClu
 	}
 	if err == nil {
 		if adoptErr := verifyAdoptable(sc, secret); adoptErr != nil {
-			setCondition(status, v1beta1.SpokeClusterConditionRegistered, metav1.ConditionFalse, reasonConfigRefNotFound,
+			setCondition(status, v1beta1.SpokeClusterConditionRegistered, metav1.ConditionFalse, reason,
 				fmt.Sprintf("configFrom cannot be resolved; gateway secret %s/%s is not managed by this SpokeCluster and is left in place: %v",
 					secret.Namespace, secret.Name, adoptErr))
 			return nil
@@ -445,7 +471,7 @@ func (r *Reconciler) holdGatewaySecret(ctx context.Context, sc *v1beta1.SpokeClu
 	if err := r.deleteGatewaySecret(ctx, sc); err != nil {
 		return fmt.Errorf("failed to revoke the gateway secret of the previous credential: %w", err)
 	}
-	setCondition(status, v1beta1.SpokeClusterConditionRegistered, metav1.ConditionFalse, reasonConfigRefNotFound,
+	setCondition(status, v1beta1.SpokeClusterConditionRegistered, metav1.ConditionFalse, reason,
 		"no gateway secret until configFrom can be resolved")
 	return nil
 }
@@ -754,4 +780,14 @@ func Setup(mgr ctrl.Manager, args oamctrl.Args, credentialCacheTTL, inventoryInt
 		return fmt.Errorf("unable to add gateway secret janitor: %w", err)
 	}
 	return r.SetupWithManager(mgr)
+}
+
+// revalidateSpokeTargets re-runs the endpoint policy for a cached credential on
+// every pass: the endpoint, and the proxy-url that cluster-gateway dials first
+// when one is set.
+func revalidateSpokeTargets(m *credential.Materialized) error {
+	if err := credential.ValidateSpokeEndpoint(m.Endpoint); err != nil {
+		return err
+	}
+	return credential.ValidateSpokeProxyURL(m.ProxyURL)
 }

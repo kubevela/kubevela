@@ -107,6 +107,23 @@ var _ = It("ReconcileProviderSpokeWithMissingConfigRef", func() {
 	}
 })
 
+// A referenced value that is not a JSON or YAML object is a config error, not a missing
+// reference, and is retried with backoff.
+var _ = It("ReconcileProviderSpokeReportsAnInvalidConfigFromValue", func() {
+	t := GinkgoT()
+	sc := configFromSpoke("spoke-badvalue", "account")
+	cm := accountConfigMap(sc.Namespace, "us-east-1")
+	cm.Data["config"] = "[1,2]"
+	r := providerReconciler(t, sc, nil, cm)
+
+	if _, err := reconcileOnce(t, r, sc); err == nil {
+		t.Fatal("Reconcile returned nil, want an error so a bad value is retried with backoff")
+	}
+	latest := readSpoke(t, r, sc)
+	wantCondition(t, latest, v1beta1.SpokeClusterConditionCredentialValid, metav1.ConditionFalse, reasonConfigInvalid)
+	wantCondition(t, latest, v1beta1.SpokeClusterConditionRegistered, metav1.ConditionFalse, reasonConfigInvalid)
+})
+
 var _ = It("MapConfigMapEnqueuesReferringSpokes", func() {
 	t := GinkgoT()
 	a := configFromSpoke("cf-a", "account")
@@ -180,7 +197,7 @@ var _ = It("HoldGatewaySecretMessages", func() {
 	registered := func(sc *v1beta1.SpokeCluster, objs ...client.Object) *metav1.Condition {
 		r := providerReconciler(t, sc, nil, objs...)
 		status := sc.Status.DeepCopy()
-		if err := r.holdGatewaySecret(context.Background(), sc, status); err != nil {
+		if err := r.holdGatewaySecret(context.Background(), sc, status, reasonConfigRefNotFound); err != nil {
 			t.Fatalf("holdGatewaySecret: %v", err)
 		}
 		return meta.FindStatusCondition(status.Conditions, v1beta1.SpokeClusterConditionRegistered)

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 )
@@ -170,7 +171,9 @@ func decodeJSONObject(raw []byte) (map[string]interface{}, error) {
 	if obj == nil {
 		return nil, fmt.Errorf("must be a JSON object, got null")
 	}
-	if dec.More() {
+	// dec.More reports false before a stray ']' or '}', so read one more token and
+	// require end of input: anything else, even a lone closing bracket, is refused.
+	if _, err := dec.Token(); err != io.EOF {
 		return nil, fmt.Errorf("must be a single JSON object")
 	}
 	return obj, nil

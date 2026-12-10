@@ -676,7 +676,7 @@ var _ = It("ProviderRegistrationSecretSurvivesEveryDeletePath", func() {
 		sc := configFromSpoke("cluster-credential-provider-aws", "absent")
 		r := providerReconciler(t, sc, nil, registration(sc))
 		status := sc.Status.DeepCopy()
-		if err := r.holdGatewaySecret(context.Background(), sc, status); err != nil {
+		if err := r.holdGatewaySecret(context.Background(), sc, status, reasonConfigRefNotFound); err != nil {
 			t.Fatalf("holdGatewaySecret: %v", err)
 		}
 		if !secretExists(t, r.Client, sc.Name) {
@@ -703,4 +703,51 @@ var _ = It("DeleteGatewaySecretUsesPreconditions", func() {
 	if pre == nil || pre.UID == nil || pre.ResourceVersion == nil || *pre.ResourceVersion == "" {
 		t.Fatalf("preconditions = %+v, want UID and resourceVersion", pre)
 	}
+})
+
+// A kubeconfig spoke switched to a provider whose registration fails must not keep the
+// kubeconfig arm's CredentialValid=True Materialized: nothing was materialized for the
+// provider, and no probe has gone through.
+var _ = It("ArmSwitchWithFailedProviderRegistrationDropsTheKubeconfigCondition", func() {
+	t := GinkgoT()
+	sc := connectableSpoke("spoke-switch-fail")
+	r := connectedReconciler(t, sc)
+	if _, err := reconcileOnce(t, r, sc); err != nil {
+		t.Fatalf("kubeconfig pass: %v", err)
+	}
+	wantCondition(t, readSpoke(t, r, sc), v1beta1.SpokeClusterConditionCredentialValid, metav1.ConditionTrue, reasonMaterialized)
+
+	latest := readSpoke(t, r, sc)
+	latest.Spec.Credential = providerSpoke(sc.Name).Spec.Credential
+	latest.Generation++
+	if err := r.Update(context.Background(), latest); err != nil {
+		t.Fatalf("switch to provider: %v", err)
+	}
+	failSecretWrite := func(obj client.Object) error {
+		if _, ok := obj.(*corev1.Secret); ok {
+			return errors.New("admission webhook denied the request")
+		}
+		return nil
+	}
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if err := failSecretWrite(obj); err != nil {
+				return err
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if err := failSecretWrite(obj); err != nil {
+				return err
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+
+	if _, err := reconcileOnce(t, r, sc); err == nil {
+		t.Fatal("Reconcile returned nil, want the registration error")
+	}
+	latest = readSpoke(t, r, sc)
+	wantCondition(t, latest, v1beta1.SpokeClusterConditionRegistered, metav1.ConditionFalse, reasonRegisterFailed)
+	wantCondition(t, latest, v1beta1.SpokeClusterConditionCredentialValid, metav1.ConditionUnknown, reasonProviderPending)
 })

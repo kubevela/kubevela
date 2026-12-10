@@ -19,6 +19,7 @@ package spokecluster
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/oam-dev/cluster-gateway/pkg/generated/clientset/versioned"
@@ -77,7 +78,7 @@ func gatewayCloud(ctx context.Context, clusterName string, cfg *rest.Config) (*v
 		return nil, nil
 	}
 	out := &v1beta1.SpokeClusterCloudStatus{
-		Phase:      v1beta1.SpokeCloudPhase(in.Phase),
+		Phase:      cloudPhase(in.Phase),
 		Version:    in.Version,
 		ObservedAt: in.ObservedAt,
 	}
@@ -86,10 +87,35 @@ func gatewayCloud(ctx context.Context, clusterName string, cfg *rest.Config) (*v
 			break
 		}
 		out.Issues = append(out.Issues, v1beta1.SpokeClusterCloudIssue{
-			Code: issue.Code, Message: issue.Message, Severity: issue.Severity,
+			Code: issue.Code, Message: issue.Message, Severity: cloudIssueSeverity(issue.Severity),
 		})
 	}
 	return out, nil
+}
+
+// cloudPhase maps the phase the ClusterGateway object shows onto the values the CRD
+// allows. Anything else becomes Unknown, so one unexpected value cannot fail the whole
+// status write.
+func cloudPhase(phase string) v1beta1.SpokeCloudPhase {
+	switch p := v1beta1.SpokeCloudPhase(phase); p {
+	case v1beta1.SpokeCloudPhaseReady, v1beta1.SpokeCloudPhaseUpdating, v1beta1.SpokeCloudPhaseDegraded,
+		v1beta1.SpokeCloudPhaseUnavailable, v1beta1.SpokeCloudPhaseUnknown:
+		return p
+	}
+	return v1beta1.SpokeCloudPhaseUnknown
+}
+
+// cloudIssueSeverity maps an issue severity onto Error or Warning, the values the CRD
+// allows. The provider sets it as free text, so the match ignores case; any other value
+// is left empty rather than failing the status write.
+func cloudIssueSeverity(severity string) string {
+	switch {
+	case strings.EqualFold(severity, "Error"):
+		return "Error"
+	case strings.EqualFold(severity, "Warning"):
+		return "Warning"
+	}
+	return ""
 }
 
 // syncCloud copies the cloud status of a provider spoke from its ClusterGateway object to
@@ -100,19 +126,20 @@ func gatewayCloud(ctx context.Context, clusterName string, cfg *rest.Config) (*v
 // pass runs, the reads are spaced by the inventory interval. The status write follows only
 // when a value changed (statusNeedsWrite).
 //
-// A spec change may point the SpokeCluster at another cluster, so it drops the stored
-// cloud status and reads it again at once. A failed read, or an object that shows no cloud
-// status (a cluster-gateway that restarted and has not described the spoke yet), keeps
-// what status holds: observedAt says how old it is.
+// A failed read, or an object that shows no cloud status (a cluster-gateway that
+// restarted and has not described the spoke yet), keeps what status holds: observedAt
+// says how old it is. A spec change is handled before this, by forgetCloudOnSpecChange.
 func (r *Reconciler) syncCloud(ctx context.Context, sc *v1beta1.SpokeCluster, status *v1beta1.SpokeClusterStatus, inventoryPass bool) {
 	key := client.ObjectKeyFromObject(sc)
-	if sc.Status.ObservedGeneration != sc.Generation {
-		status.Cloud = nil
-	} else if last, ok := r.cloudReadAt.Load(key); !inventoryPass && ok && time.Since(last.(time.Time)) < r.inventoryInterval {
+	if last, ok := r.cloudReadAt.Load(key); !inventoryPass && ok && time.Since(last.(time.Time)) < r.inventoryInterval {
 		return
 	}
 	r.cloudReadAt.Store(key, time.Now())
-	cloud, err := getGatewayCloud(ctx, sc.Name, r.Config)
+	// Bounded like every other read in this package, so a stalled hub API server or
+	// cluster-gateway cannot hold the reconcile worker.
+	readCtx, cancel := context.WithTimeout(ctx, probeTimeout(sc))
+	defer cancel()
+	cloud, err := getGatewayCloud(readCtx, sc.Name, r.Config)
 	if err != nil {
 		klog.V(4).InfoS("Could not read the cloud status from the ClusterGateway object",
 			"spokecluster", klog.KObj(sc), "err", err)
@@ -120,5 +147,17 @@ func (r *Reconciler) syncCloud(ctx context.Context, sc *v1beta1.SpokeCluster, st
 	}
 	if cloud != nil {
 		status.Cloud = cloud
+	}
+}
+
+// forgetCloudOnSpecChange drops the stored cloud status when the spec changed, since the
+// SpokeCluster may now point at another cluster, and forgets the last read time so the
+// next syncCloud reads at once. It runs at the top of reconcileConnect: a pass that stops
+// before syncCloud (a configFrom that cannot be built, a failed registration) still writes
+// the new observedGeneration, and the old cloud status must not survive under it.
+func (r *Reconciler) forgetCloudOnSpecChange(sc *v1beta1.SpokeCluster, status *v1beta1.SpokeClusterStatus) {
+	if sc.Status.ObservedGeneration != sc.Generation {
+		status.Cloud = nil
+		r.cloudReadAt.Delete(client.ObjectKeyFromObject(sc))
 	}
 }

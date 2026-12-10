@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	k8sscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -38,6 +39,7 @@ const admissionTestNamespace = "spokecluster-admission"
 
 var (
 	admissionTestEnv   *envtest.Environment
+	admissionCfg       *rest.Config
 	admissionK8sClient client.Client
 )
 
@@ -62,10 +64,11 @@ var _ = BeforeSuite(func() {
 		CRDDirectoryPaths:        []string{spokeClusterCRDPath},
 	}
 
-	cfg, err := admissionTestEnv.Start()
+	var err error
+	admissionCfg, err = admissionTestEnv.Start()
 	Expect(err).NotTo(HaveOccurred(), "envtest environment must start (requires KUBEBUILDER_ASSETS)")
 
-	admissionK8sClient, err = client.New(cfg, client.Options{Scheme: k8sscheme.Scheme})
+	admissionK8sClient, err = client.New(admissionCfg, client.Options{Scheme: k8sscheme.Scheme})
 	Expect(err).NotTo(HaveOccurred())
 
 	Expect(admissionK8sClient.Create(context.Background(), &corev1.Namespace{

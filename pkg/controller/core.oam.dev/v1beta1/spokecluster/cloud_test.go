@@ -186,6 +186,27 @@ var _ = Describe("Cloud status", func() {
 		Expect(err).To(HaveOccurred())
 	})
 
+	DescribeTable("maps the phase onto the values the CRD allows",
+		func(in string, want v1beta1.SpokeCloudPhase) {
+			Expect(cloudPhase(in)).To(Equal(want))
+		},
+		Entry("a known phase", "Updating", v1beta1.SpokeCloudPhaseUpdating),
+		Entry("an unknown phase", "Rebooting", v1beta1.SpokeCloudPhaseUnknown),
+		Entry("no phase", "", v1beta1.SpokeCloudPhaseUnknown),
+	)
+
+	DescribeTable("maps the issue severity onto the values the CRD allows",
+		func(in, want string) {
+			Expect(cloudIssueSeverity(in)).To(Equal(want))
+		},
+		Entry("Error", "Error", "Error"),
+		Entry("Warning", "Warning", "Warning"),
+		Entry("lower case", "error", "Error"),
+		Entry("upper case", "WARNING", "Warning"),
+		Entry("an unknown severity", "Warn", ""),
+		Entry("no severity", "", ""),
+	)
+
 	It("is copied to the SpokeCluster at each inventory pass, and written only when it changes", func() {
 		var reads int
 		cloud := updating
@@ -259,6 +280,22 @@ var _ = Describe("Cloud status", func() {
 		Expect(synced.Time.After(old.Time)).To(BeTrue(), "the inventory pass ran")
 	})
 
+	It("is read with the probe timeout as its deadline", func() {
+		var deadline time.Time
+		var hasDeadline bool
+		getGatewayCloud = func(ctx context.Context, _ string, _ *rest.Config) (*v1beta1.SpokeClusterCloudStatus, error) {
+			deadline, hasDeadline = ctx.Deadline()
+			return updating.DeepCopy(), nil
+		}
+		sc := providerSpoke("spoke-b")
+		r := providerReconciler(GinkgoT(), sc, nil)
+		start := time.Now()
+		_, err := reconcileOnce(GinkgoT(), r, sc)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(hasDeadline).To(BeTrue(), "a stalled hub or gateway must not hold the worker")
+		Expect(deadline).To(BeTemporally("<=", start.Add(probeTimeout(sc)+time.Second)))
+	})
+
 	It("is copied when the probe fails, and kept when the gateway shows none", func() {
 		answer := updating
 		var readErr error
@@ -309,6 +346,44 @@ var _ = Describe("Cloud status", func() {
 		Expect(reads).To(Equal(2), "a spec change reads at once, inside the interval")
 		Expect(readSpoke(GinkgoT(), r, sc).Status.Cloud).To(BeNil(),
 			"the cloud status of the previous spec is not kept")
+	})
+
+	It("is dropped on a spec change even when the pass stops before the probe", func() {
+		var reads int
+		answer := updating
+		getGatewayCloud = func(context.Context, string, *rest.Config) (*v1beta1.SpokeClusterCloudStatus, error) {
+			reads++
+			return answer.DeepCopy(), nil
+		}
+		sc := providerSpoke("spoke-b")
+		r := providerReconciler(GinkgoT(), sc, nil)
+		r.inventoryInterval = time.Hour
+		_, err := reconcileOnce(GinkgoT(), r, sc)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(readSpoke(GinkgoT(), r, sc).Status.Cloud).NotTo(BeNil())
+
+		// The new spec reads its config from a ConfigMap that does not exist yet, so the
+		// pass ends before the probe and before syncCloud.
+		latest := readSpoke(GinkgoT(), r, sc)
+		latest.Generation++
+		latest.Spec.Credential.CredentialProvider.ConfigFrom = []v1beta1.ConfigSource{
+			{ConfigMapRef: &v1beta1.ConfigKeyRef{Name: "account", Key: "config"}},
+		}
+		Expect(r.Update(context.Background(), latest)).To(Succeed())
+		answer = nil
+		_, err = reconcileOnce(GinkgoT(), r, sc)
+		Expect(err).NotTo(HaveOccurred())
+		got := readSpoke(GinkgoT(), r, sc)
+		Expect(got.Status.ObservedGeneration).To(Equal(got.Generation))
+		Expect(got.Status.Cloud).To(BeNil(), "the cloud status of the previous spec is not kept")
+		Expect(reads).To(Equal(1))
+
+		// Once the config resolves, the cloud status is read at once, inside the interval.
+		Expect(r.Create(context.Background(), accountConfigMap(sc.Namespace, "us-east-1"))).To(Succeed())
+		_, err = reconcileOnce(GinkgoT(), r, sc)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(reads).To(Equal(2))
+		Expect(readSpoke(GinkgoT(), r, sc).Status.Cloud).To(BeNil())
 	})
 
 	It("is not set for a kubeconfig spoke", func() {

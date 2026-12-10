@@ -93,9 +93,17 @@ var _ = It("InferPlatform", func() {
 			want: "k3s",
 		},
 		{
-			name:  "kind node name",
-			nodes: nodeList(corev1.Node{ObjectMeta: objectMeta("example-kind-control-plane", nil)}),
-			want:  "kind",
+			name: "kind provider ID",
+			nodes: nodeList(corev1.Node{
+				ObjectMeta: objectMeta("example-control-plane", nil),
+				Spec:       corev1.NodeSpec{ProviderID: "kind://docker/example/example-control-plane"},
+			}),
+			want: "kind",
+		},
+		{
+			name:  "a node name that contains kind is not a signal",
+			nodes: nodeList(corev1.Node{ObjectMeta: objectMeta("mankind-worker", nil)}),
+			want:  "",
 		},
 		{
 			name: "provider label wins within one node",
@@ -108,7 +116,10 @@ var _ = It("InferPlatform", func() {
 		{
 			name: "first matching node wins",
 			nodes: nodeList(
-				corev1.Node{ObjectMeta: objectMeta("local-kind-worker", nil)},
+				corev1.Node{
+					ObjectMeta: objectMeta("local-kind-worker", nil),
+					Spec:       corev1.NodeSpec{ProviderID: "kind://docker/local/local-kind-worker"},
+				},
 				corev1.Node{ObjectMeta: objectMeta("cloud-worker", map[string]string{
 					"eks.amazonaws.com/nodegroup": "workers",
 				})},

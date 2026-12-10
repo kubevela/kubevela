@@ -538,14 +538,19 @@ var _ = It("RegisterRejectsIncompatibleServerName", func() {
 	sc := spoke("spoke", v1beta1.SpokeDeletionPolicyDetach)
 	r := newTestReconciler(t, sc)
 
+	// CAData is set so that only the ServerName guard can refuse this credential.
 	m := &credential.Materialized{
 		Endpoint:   "https://10.0.0.5:6443",
+		CAData:     []byte("ca"),
 		Token:      "tok",
 		ServerName: "api.internal.example.com",
 	}
 	_, err := r.register(context.Background(), sc, m)
 	if err == nil {
 		t.Fatal("register accepted a ServerName that differs from the endpoint host, want a refusal")
+	}
+	if !strings.Contains(err.Error(), "TLS server name") {
+		t.Errorf("register refused for another reason than the ServerName guard: %v", err)
 	}
 	if getErr := r.Get(context.Background(), gatewayKey(sc.Name), &corev1.Secret{}); !apierrors.IsNotFound(getErr) {
 		t.Errorf("gateway secret was written despite the refusal: %v", getErr)
@@ -636,3 +641,17 @@ func ownedBySpoke(secret *corev1.Secret, sc *v1beta1.SpokeCluster) bool {
 	}
 	return false
 }
+
+var _ = DescribeTable("endpointHost returns the bare host",
+	func(endpoint, want string) {
+		host, err := endpointHost(endpoint)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(host).To(Equal(want))
+		Expect(verifyServerNameCompatible(&credential.Materialized{Endpoint: endpoint, ServerName: want})).To(Succeed())
+	},
+	Entry("a DNS name with a port", "https://api.example.com:6443", "api.example.com"),
+	Entry("a DNS name without a port", "https://api.example.com", "api.example.com"),
+	Entry("an IPv4 address", "https://10.0.0.5:6443", "10.0.0.5"),
+	Entry("an IPv6 address with a port", "https://[2001:db8::1]:6443", "2001:db8::1"),
+	Entry("an IPv6 address without a port", "https://[2001:db8::1]", "2001:db8::1"),
+)

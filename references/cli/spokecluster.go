@@ -405,7 +405,10 @@ func resourceSummary(r *v1beta1.SpokeResourceInfo) string {
 	}
 	usage := dash
 	if r.Usage != "" {
-		usage = r.Usage + " (" + usagePercent(r) + "%)"
+		usage = r.Usage
+		if r.UsagePercent != nil {
+			usage += " (" + usagePercent(r) + "%)"
+		}
 	}
 	return fmt.Sprintf("%s allocatable of %s, usage %s", orDash(r.Allocatable), orDash(r.Capacity), usage)
 }

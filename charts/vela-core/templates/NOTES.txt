@@ -65,7 +65,8 @@ SECURITY RECOMMENDATION: Both authentication and definition validation are disab
 {{- $gatewayNeeds := list }}
 {{- if include "kubevela.clusterGatewaySelfManagedCerts" . }}{{ $gatewayNeeds = append $gatewayNeeds "multicluster.clusterGateway.manageServingCert (flag --cluster-gateway-tls-secret)" }}{{ end }}
 {{- if and .Values.multicluster.enabled .Values.multicluster.clusterGateway.credentialProviders.enabled }}{{ $gatewayNeeds = append $gatewayNeeds "multicluster.clusterGateway.credentialProviders.enabled (feature gate ClusterCredentialProviders)" }}{{ end }}
-{{- if and $gatewayNeeds (hasPrefix "v1.10.0-alpha.1" .Values.multicluster.clusterGateway.image.tag) }}
+{{- /* Tags known to lack these features: v1.9 and older, and v1.10.0-alpha.1. */}}
+{{- if and $gatewayNeeds (regexMatch "^v?(0\\.|1\\.[0-9]\\.|1\\.10\\.0-alpha\\.1(@|$))" .Values.multicluster.clusterGateway.image.tag) }}
 
 WARNING: multicluster.clusterGateway.image.tag is still {{ regexReplaceAll "@.*" .Values.multicluster.clusterGateway.image.tag "" }}.
    That cluster-gateway does not support what these values turn on:

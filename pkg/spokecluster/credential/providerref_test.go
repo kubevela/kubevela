@@ -91,6 +91,11 @@ var _ = It("ProviderRefForRejectsBadInput", func() {
 		"config is null":     {Type: v1beta1.CredentialTypeCredentialProvider, CredentialProvider: arm(`null`)},
 		"config is a list":   {Type: v1beta1.CredentialTypeCredentialProvider, CredentialProvider: arm(`[1]`)},
 		"config is a string": {Type: v1beta1.CredentialTypeCredentialProvider, CredentialProvider: arm(`"x"`)},
+		// dec.More() is false before a closing bracket, so these slipped past the old check.
+		"trailing brace":            {Type: v1beta1.CredentialTypeCredentialProvider, CredentialProvider: arm(`{"a":1}}`)},
+		"trailing bracket":          {Type: v1beta1.CredentialTypeCredentialProvider, CredentialProvider: arm(`{"a":1}]`)},
+		"second object after brace": {Type: v1beta1.CredentialTypeCredentialProvider, CredentialProvider: arm(`{"a":1}}{"b":2}`)},
+		"second object":             {Type: v1beta1.CredentialTypeCredentialProvider, CredentialProvider: arm(`{"a":1} {"b":2}`)},
 	}
 	for name, cred := range cases {
 		By(name, func() {

@@ -266,9 +266,11 @@ func checkUniqueName(sc *v1beta1.SpokeCluster, list *v1beta1.SpokeClusterList) f
 		if other.Namespace == sc.Namespace {
 			continue
 		}
+		// The other SpokeCluster's namespace is left out: the requester may not be
+		// allowed to see that namespace, and a platform admin can find it with -A.
 		return field.ErrorList{field.Duplicate(field.NewPath("metadata", "name"),
-			fmt.Sprintf("SpokeCluster name %q is already used by %s/%s; names must be unique cluster-wide because the gateway Secret is keyed by name alone",
-				sc.Name, other.Namespace, other.Name))}
+			fmt.Sprintf("SpokeCluster name %q is already used in another namespace; names must be unique cluster-wide because the gateway Secret is keyed by name alone",
+				sc.Name))}
 	}
 	return nil
 }

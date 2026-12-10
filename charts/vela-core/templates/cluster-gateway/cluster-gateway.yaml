@@ -42,13 +42,14 @@ spec:
             {{- with .Values.multicluster.clusterGateway.credentialProviders }}
             {{- if .enabled }}
             {{- /* Hub defaults for provider spokes; a SpokeCluster annotation overrides each. */}}
-            {{- if ne (toString .tokenRefreshInterval) "" }}
+            {{- /* hasKey: helm upgrade --reuse-values can leave these keys unset. */}}
+            {{- if and (hasKey . "tokenRefreshInterval") (ne (toString .tokenRefreshInterval) "") }}
             - "--token-refresh-interval={{ .tokenRefreshInterval }}"
             {{- end }}
-            {{- if ne (toString .describeInterval) "" }}
+            {{- if and (hasKey . "describeInterval") (ne (toString .describeInterval) "") }}
             - "--describe-interval={{ .describeInterval }}"
             {{- end }}
-            {{- if ne (toString .caRetention) "" }}
+            {{- if and (hasKey . "caRetention") (ne (toString .caRetention) "") }}
             - "--ca-retention={{ .caRetention }}"
             {{- end }}
             {{- end }}

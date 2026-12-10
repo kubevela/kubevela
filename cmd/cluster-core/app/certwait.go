@@ -17,7 +17,10 @@ limitations under the License.
 package app
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -33,25 +36,40 @@ const (
 // immediately if these files are missing when the manager starts, and pod
 // start order relative to the cert-manager-issued Secret volume landing on
 // disk isn't guaranteed, so the manager must not start serving until the
-// cert is actually there.
-func waitForWebhookCert(certDir string, timeout, pollInterval time.Duration) error {
+// cert is actually there. It returns early when ctx is done, so a SIGTERM
+// during startup is not held up, and on any error other than a missing file.
+func waitForWebhookCert(ctx context.Context, certDir string, timeout, pollInterval time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
-		if certFilesExist(certDir) {
+		present, err := certFilesExist(certDir)
+		if err != nil {
+			return err
+		}
+		if present {
 			return nil
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("timed out after %s waiting for webhook serving certificate in %s", timeout, certDir)
 		}
-		time.Sleep(pollInterval)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(pollInterval):
+		}
 	}
 }
 
-func certFilesExist(certDir string) bool {
+// certFilesExist reports whether tls.crt and tls.key are both in certDir. A missing
+// file means not yet; any other error is returned with its path.
+func certFilesExist(certDir string) (bool, error) {
 	for _, name := range []string{"tls.crt", "tls.key"} {
-		if _, err := os.Stat(filepath.Join(certDir, name)); err != nil {
-			return false
+		path := filepath.Join(certDir, name)
+		if _, err := os.Stat(path); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return false, nil
+			}
+			return false, fmt.Errorf("failed to check webhook serving certificate file %s: %w", path, err)
 		}
 	}
-	return true
+	return true, nil
 }

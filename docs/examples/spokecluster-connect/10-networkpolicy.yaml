@@ -4,7 +4,9 @@
 #
 # Prefer the chart flag instead of this hand-applied example:
 #   --set clusterCore.networkPolicy.enabled=true
-# This file remains as a readable, install-agnostic reference.
+# This file remains as a readable reference. It targets the default install: the
+# selectors and namespace hard-code release vela-core in vela-system. For another
+# release name or namespace, edit them to match, or the policy selects no pods.
 #
 # Example only. Apply by hand when the CNI enforces NetworkPolicy.
 #

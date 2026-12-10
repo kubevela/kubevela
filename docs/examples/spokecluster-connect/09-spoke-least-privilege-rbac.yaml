@@ -7,7 +7,10 @@
 #   GET  /version                    Kubernetes version for status.clusterInfo
 #   GET  namespace kube-system       its UID is status.clusterInfo.clusterID
 #   LIST nodes                       node counts, zones, capacity, platform, region
-#   LIST pods                        running pod count (metadata only)
+#   LIST pods                        running pod count. The controller asks for
+#                                    metadata only, but RBAC cannot limit fields:
+#                                    this rule lets the hub identity read full Pod
+#                                    objects, specs included
 #   LIST nodes in metrics.k8s.io     CPU and memory usage
 #
 # Nothing calls /healthz, /livez or /readyz, so they are not granted. Most clusters
@@ -88,31 +91,32 @@ subjects:
     apiGroup: rbac.authorization.k8s.io
     name: vela:spoke-connect
 ---
-# OPTIONAL, separate from the status role: list Deployments through the proxy, for
-# example to check `kubectl get deployments -A` through cluster-gateway or a read-only
-# view in a tool. vela-cluster-core does not need it. Bind it to the same subjects
-# only if you want that read.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: kubevela-spoke-list-deployments
-rules:
-  - apiGroups: ["apps"]
-    resources: ["deployments"]
-    verbs: ["list"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: kubevela-spoke-list-deployments
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: kubevela-spoke-list-deployments
-subjects:
-  - kind: Group
-    apiGroup: rbac.authorization.k8s.io
-    name: vela:spoke-connect
-  - kind: ServiceAccount
-    name: kubevela-spoke-connect
-    namespace: kube-system
+# OPTIONAL, separate from the status role, and commented out so that applying this
+# file grants only the status role: list Deployments through the proxy, for example
+# to check `kubectl get deployments -A` through cluster-gateway or a read-only view in
+# a tool. vela-cluster-core does not need it. Uncomment it and keep only the subjects
+# you want to have that read.
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: ClusterRole
+# metadata:
+#   name: kubevela-spoke-list-deployments
+# rules:
+#   - apiGroups: ["apps"]
+#     resources: ["deployments"]
+#     verbs: ["list"]
+# ---
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: ClusterRoleBinding
+# metadata:
+#   name: kubevela-spoke-list-deployments
+# roleRef:
+#   apiGroup: rbac.authorization.k8s.io
+#   kind: ClusterRole
+#   name: kubevela-spoke-list-deployments
+# subjects:
+#   - kind: Group
+#     apiGroup: rbac.authorization.k8s.io
+#     name: vela:spoke-connect
+#   - kind: ServiceAccount
+#     name: kubevela-spoke-connect
+#     namespace: kube-system

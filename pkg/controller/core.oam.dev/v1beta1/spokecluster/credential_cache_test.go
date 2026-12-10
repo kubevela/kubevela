@@ -411,3 +411,28 @@ var _ = It("CredentialCacheSkipsUnwatchedSourceSecrets", func() {
 		}
 	}
 })
+
+var _ = It("CredentialCachePutIfCurrentDropsAStoreThatAnInvalidateOvertook", func() {
+	now := cacheEpoch
+	c := newTestCache(GinkgoT(), &now)
+	sc := cachedSpoke("epoch", 1, "uid-1")
+	key := client.ObjectKeyFromObject(sc)
+
+	epoch := c.Epoch(key)
+	c.Invalidate(key)
+	c.PutIfCurrent(sc, cacheableCredential(now.Add(10*time.Minute)), epoch)
+	if _, hit := c.Get(sc, time.Minute); hit {
+		GinkgoT().Error("a store that started before the invalidation must be dropped")
+	}
+
+	c.PutIfCurrent(sc, cacheableCredential(now.Add(10*time.Minute)), c.Epoch(key))
+	if _, hit := c.Get(sc, time.Minute); !hit {
+		GinkgoT().Error("a store with the current epoch must be kept")
+	}
+
+	var nilCache *credentialCache
+	if got := nilCache.Epoch(key); got != 0 {
+		GinkgoT().Errorf("nil cache Epoch = %d, want 0", got)
+	}
+	nilCache.PutIfCurrent(sc, cacheableCredential(now.Add(10*time.Minute)), 0)
+})

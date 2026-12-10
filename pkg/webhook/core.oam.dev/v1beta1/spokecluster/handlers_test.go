@@ -126,6 +126,8 @@ var _ = Describe("ValidatingHandler", func() {
 		resp := handler.Handle(context.Background(), req)
 		gomega.Expect(resp.Allowed).To(gomega.BeFalse())
 		gomega.Expect(resp.Result.Message).To(gomega.ContainSubstring("unique cluster-wide"))
+		gomega.Expect(resp.Result.Message).NotTo(gomega.ContainSubstring("team-a"),
+			"the denial must not disclose the other SpokeCluster's namespace")
 	})
 
 	It("allows update of an existing SpokeCluster in its own namespace", func() {
@@ -557,6 +559,27 @@ var _ = Describe("MutatingHandler", func() {
 			gomega.Expect(p.Path).NotTo(gomega.BeElementOf(
 				"/spec/mode", "/spec/probeIntervalSeconds", "/spec/probeTimeoutSeconds", "/spec/deletionPolicy"))
 		}
+	})
+
+	It("returns no patch for a kubeconfig arm without secretRef", func() {
+		handler := &MutatingHandler{Decoder: decoder}
+
+		// A patch for secretRef.key would name a parent the request does not have, so
+		// the apiserver could not apply it. With no patch, the schema reports the
+		// missing secretRef itself.
+		raw := []byte(`{"apiVersion":"core.oam.dev/v1beta1","kind":"SpokeCluster",` +
+			`"metadata":{"name":"sc","namespace":"default"},` +
+			`"spec":{"credential":{"type":"kubeconfig","kubeconfig":{}}}}`)
+		req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			Resource:  spokeClusterGVR,
+			Operation: admissionv1.Create,
+			Object:    runtime.RawExtension{Raw: raw},
+		}}
+
+		resp := handler.Handle(context.Background(), req)
+
+		gomega.Expect(resp.Allowed).To(gomega.BeTrue(), "response: %+v", resp.Result)
+		gomega.Expect(resp.Patches).To(gomega.BeEmpty())
 	})
 
 	It("preserves an explicitly set zero-value field instead of stripping it", func() {

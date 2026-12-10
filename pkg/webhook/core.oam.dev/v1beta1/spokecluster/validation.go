@@ -62,6 +62,8 @@ func Validate(sc *v1beta1.SpokeCluster) field.ErrorList {
 	}
 
 	errs = append(errs, validateCredential(sc.Namespace, sc.Spec.Credential)...)
+	// Checked for every credential type, although only provider spokes use them: a
+	// kubeconfig spoke that later moves to a provider then carries no invalid value.
 	errs = append(errs, ValidateSettingAnnotations(sc.Annotations)...)
 
 	// infraProvisioning belongs to mode: provision. blueprintRef and
@@ -226,7 +228,11 @@ func validateKubeconfigCredential(spokeNamespace string, kubePath *field.Path, k
 func Default(sc *v1beta1.SpokeCluster) {
 	// secretRef.namespace is intentionally left untouched: the fallback to the
 	// SpokeCluster's own namespace happens at credential resolve time, not here.
-	if sc.Spec.Credential.Type == v1beta1.CredentialTypeKubeconfig && sc.Spec.Credential.Kubeconfig != nil {
+	// An empty secretRef.name may mean the request has no secretRef at all. A patch that
+	// adds secretRef.key would then name a parent that does not exist and fail to apply,
+	// hiding the schema's "secretRef: Required value" behind a patch error.
+	if sc.Spec.Credential.Type == v1beta1.CredentialTypeKubeconfig && sc.Spec.Credential.Kubeconfig != nil &&
+		sc.Spec.Credential.Kubeconfig.SecretRef.Name != "" {
 		if sc.Spec.Credential.Kubeconfig.SecretRef.Key == "" {
 			sc.Spec.Credential.Kubeconfig.SecretRef.Key = credential.DefaultKubeconfigSecretKey
 		}

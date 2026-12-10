@@ -126,8 +126,9 @@ type Materialized struct {
 	ClientCertData []byte
 	// ClientKeyData is the mTLS client key paired with ClientCertData.
 	ClientKeyData []byte
-	// NextRefresh is when the credential must be reminted; zero means never. See
-	// the refresh semantics contract in the package doc.
+	// NextRefresh is when the credential must be reminted. Zero means "do not
+	// cache" (re-read the source every pass), never "cache forever". See the
+	// refresh semantics contract in the package doc.
 	NextRefresh time.Time
 	// ProxyURL is an optional HTTP(S) proxy cluster-gateway should use to reach
 	// the spoke (kubeconfig proxy-url). Empty means dial the endpoint directly.

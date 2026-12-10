@@ -17,6 +17,7 @@ limitations under the License.
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"time"
@@ -38,7 +39,7 @@ var _ = It("WaitForWebhookCert AlreadyPresent", func() {
 	dir := t.TempDir()
 	require.NoError(t, writeCertFiles(dir))
 
-	err := waitForWebhookCert(dir, 2*time.Second, 10*time.Millisecond)
+	err := waitForWebhookCert(context.Background(), dir, 2*time.Second, 10*time.Millisecond)
 	assert.NoError(t, err)
 })
 
@@ -46,7 +47,7 @@ var _ = It("WaitForWebhookCert TimesOut", func() {
 	t := GinkgoT()
 	dir := t.TempDir()
 
-	err := waitForWebhookCert(dir, 50*time.Millisecond, 10*time.Millisecond)
+	err := waitForWebhookCert(context.Background(), dir, 50*time.Millisecond, 10*time.Millisecond)
 	assert.Error(t, err)
 })
 
@@ -60,7 +61,41 @@ var _ = It("WaitForWebhookCert AppearsLater", func() {
 		writeErr <- writeCertFiles(dir)
 	}()
 
-	err := waitForWebhookCert(dir, 2*time.Second, 10*time.Millisecond)
+	err := waitForWebhookCert(context.Background(), dir, 2*time.Second, 10*time.Millisecond)
 	assert.NoError(t, err)
 	require.NoError(t, <-writeErr)
+})
+
+var _ = It("WaitForWebhookCert waits for both files", func() {
+	t := GinkgoT()
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tls.crt"), []byte("cert"), 0o600))
+
+	err := waitForWebhookCert(context.Background(), dir, 50*time.Millisecond, 10*time.Millisecond)
+	assert.ErrorContains(t, err, "timed out")
+})
+
+var _ = It("WaitForWebhookCert returns when the context is done", func() {
+	t := GinkgoT()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	start := time.Now()
+	err := waitForWebhookCert(ctx, t.TempDir(), time.Minute, time.Second)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Less(t, time.Since(start), 5*time.Second)
+})
+
+var _ = It("WaitForWebhookCert reports an error other than a missing file", func() {
+	t := GinkgoT()
+	dir := t.TempDir()
+	// A regular file where the directory should be: Stat of a path below it fails
+	// with ENOTDIR, not ENOENT.
+	notDir := filepath.Join(dir, "certs")
+	require.NoError(t, os.WriteFile(notDir, []byte("x"), 0o600))
+
+	start := time.Now()
+	err := waitForWebhookCert(context.Background(), notDir, time.Minute, 10*time.Millisecond)
+	assert.ErrorContains(t, err, filepath.Join(notDir, "tls.crt"))
+	assert.Less(t, time.Since(start), 5*time.Second)
 })

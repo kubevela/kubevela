@@ -138,5 +138,7 @@ var _ = Describe("Gateway Secret ownership labels", func() {
 		Expect(secret.Labels).To(HaveKeyWithValue(multicluster.SpokeClusterManagedByLabel, multicluster.SpokeClusterManagedByValue))
 		Expect(secret.Labels).To(HaveKeyWithValue(multicluster.SpokeClusterNamespaceLabel, sc.Namespace))
 		Expect(secret.Labels).NotTo(HaveKey(multicluster.SpokeClusterNameLabel))
+		Expect(secret.Annotations).To(HaveKeyWithValue(secretOwnerAnnotation, sc.Namespace+"/"+sc.Name),
+			"the owner annotation is then the only record of the name")
 	})
 })

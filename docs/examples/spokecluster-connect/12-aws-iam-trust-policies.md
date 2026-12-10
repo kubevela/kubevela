@@ -183,4 +183,33 @@ So the account role trusts the hub role and requires the external ID:
 
 The `sts:TagSession` statement is needed with Pod Identity: the hub session carries session tags, and AWS passes them on to the roles assumed from it. The account-role chain has not yet been tested against real AWS.
 
-The account role's permission policy allows `sts:AssumeRole` and `sts:TagSession` on the spoke roles. The spoke role's trust policy names the account role (`arn:aws:iam::222222222222:role/vela-account-entry`) as its principal instead of the hub role, with the same two statements as above. The hub role then needs `sts:AssumeRole` (and `sts:TagSession`) only on the account role.
+The account role's permission policy allows `sts:AssumeRole` and `sts:TagSession` on the spoke roles. The spoke role keeps the statements from [Spoke role trust](#spoke-role-trust), external ID and `vela-cluster` tag conditions included, but names the account role as its principal instead of the hub role:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::222222222222:role/vela-account-entry" },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "sts:ExternalId": "us-west-2/111111111111/hub1/vela-system/credential-provider-aws",
+          "aws:RequestTag/vela-cluster": "spoke-a"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::222222222222:role/vela-account-entry" },
+      "Action": "sts:TagSession",
+      "Condition": {
+        "StringEquals": { "aws:RequestTag/vela-cluster": "spoke-a" }
+      }
+    }
+  ]
+}
+```
+
+In the [hub role permission policy](#hub-role-permission-policy), `Resource` becomes the account role ARN (`arn:aws:iam::222222222222:role/vela-account-entry`) instead of the spoke roles: the hub role needs `sts:AssumeRole` and `sts:TagSession` only on the account role.

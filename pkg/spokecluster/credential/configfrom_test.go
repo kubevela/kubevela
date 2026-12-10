@@ -161,6 +161,24 @@ var _ = It("MergedConfigRejectsAValueThatIsNotAnObject", func() {
 		require.Error(t, err)
 		var notFound *ConfigRefNotFoundError
 		require.False(t, errors.As(err, &notFound))
+		var invalid *ConfigValueError
+		require.True(t, errors.As(err, &invalid), "a value that is not an object is a ConfigValueError")
 		require.NotContains(t, err.Error(), secretValue, "a parse error must not echo the value")
 	}
+})
+
+var _ = It("MergedConfigRejectsMultiDocumentYAML", func() {
+	t := GinkgoT()
+	reader := readerWith(
+		configMap("team-a", "multi", map[string]string{"config": "a: 1\n---\nb: 2\n"}),
+		// A leading separator, a comment-only document and a trailing separator are not extra documents.
+		configMap("team-a", "framed", map[string]string{"config": "# header\n---\na: 1\n---\n"}),
+	)
+	_, err := MergedConfig(context.Background(), reader, configFromSpoke("", cmRef("multi", "config")))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "must hold a JSON or YAML object")
+
+	got, err := MergedConfig(context.Background(), reader, configFromSpoke("", cmRef("framed", "config")))
+	require.NoError(t, err)
+	require.Equal(t, `{"a":1}`, string(got))
 })

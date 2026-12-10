@@ -50,7 +50,7 @@ const (
 var (
 	spokeConnectionTransitions = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "vela_cluster_connection_transitions_total",
-		Help: "SpokeCluster connection state transitions observed by the controller.",
+		Help: "SpokeCluster connection state transitions to Connected or Disconnected observed by the controller. A move to Unknown (not probed) is not counted.",
 	}, []string{metricLabelNamespace, metricLabelName, "to"})
 
 	spokeConditionFailures = prometheus.NewCounterVec(prometheus.CounterOpts{

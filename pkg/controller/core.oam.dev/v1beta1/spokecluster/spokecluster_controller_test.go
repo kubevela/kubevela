@@ -272,6 +272,8 @@ var _ = It("LastSyncedTimeFreezesWhileInventoryIsStale", func() {
 			}
 		},
 		"probe succeeds but discovery fails": func(r *Reconciler) {
+			// Inventory due at once, so the failing discovery really runs on this pass.
+			r.inventoryInterval = 0
 			r.discoverFn = func(context.Context, *v1beta1.SpokeCluster, *credential.Materialized, time.Duration) (*v1beta1.SpokeClusterInfo, error) {
 				return nil, errors.New("nodes is forbidden")
 			}
@@ -307,6 +309,10 @@ var _ = It("LastSyncedTimeFreezesWhileInventoryIsStale", func() {
 			if !latest.Status.ClusterInfo.LastSyncedTime.Equal(&stamped) {
 				t.Errorf("lastSyncedTime advanced to %v from %v; it must only move on a successful discovery",
 					latest.Status.ClusterInfo.LastSyncedTime, stamped)
+			}
+			if name == "probe succeeds but discovery fails" {
+				// Proves the failure path ran rather than discovery being skipped.
+				wantCondition(t, latest, v1beta1.SpokeClusterConditionInfoSynced, metav1.ConditionFalse, reasonDiscoveryFailed)
 			}
 		})
 	}
@@ -1152,5 +1158,116 @@ var _ = It("ReconcileFailedFinalizerAddWritesNoSecret", func() {
 
 	if secretExists(t, r.Client, sc.Name) {
 		t.Error("gateway secret was written although the finalizer was never persisted")
+	}
+})
+
+// A materialize failure tries to revoke the gateway Secret. When that delete fails, the
+// Registered condition must not claim the Secret is gone: cluster-gateway may still serve it.
+var _ = It("ReconcileCredentialFailureReportsAFailedRevoke", func() {
+	t := GinkgoT()
+	sc := connectableSpoke("spoke-revoke")
+	r := connectedReconciler(t, sc)
+	if _, err := reconcileOnce(t, r, sc); err != nil {
+		t.Fatalf("first reconcile: %v", err)
+	}
+	readGatewaySecret(t, r.Client, sc.Name)
+
+	r.credentials.Invalidate(client.ObjectKeyFromObject(sc))
+	r.Providers = kubeconfigRegistry(nil, errors.New("kubeconfig is malformed"))
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, ok := obj.(*corev1.Secret); ok {
+				return errors.New("etcd timeout")
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+	if _, err := reconcileOnce(t, r, sc); err == nil || !strings.Contains(err.Error(), "etcd timeout") {
+		t.Fatalf("Reconcile error = %v, want the failed revoke surfaced", err)
+	}
+	latest := readSpoke(t, r, sc)
+	wantCondition(t, latest, v1beta1.SpokeClusterConditionRegistered, metav1.ConditionFalse, reasonMaterializeFailed)
+	msg := meta.FindStatusCondition(latest.Status.Conditions, v1beta1.SpokeClusterConditionRegistered).Message
+	if strings.Contains(msg, "gateway secret revoked") || !strings.Contains(msg, "etcd timeout") {
+		t.Errorf("Registered message = %q, want a failed-revoke message naming the error", msg)
+	}
+})
+
+// racingProvider is a mockProvider whose Materialize runs a hook after it read the
+// credential, standing in for a source-Secret event that lands while it runs.
+type racingProvider struct {
+	*mockProvider
+	during func()
+}
+
+func (p *racingProvider) Materialize(ctx context.Context, rd client.Reader, sc *v1beta1.SpokeCluster) (*credential.Materialized, error) {
+	m, err := p.mockProvider.Materialize(ctx, rd, sc)
+	if p.during != nil {
+		p.during()
+	}
+	return m, err
+}
+
+// A source-Secret change invalidates the spoke while a reconcile is in Materialize. That
+// reconcile read the old Secret, so it must not cache what it read: the requeued pass has
+// to read the Secret again instead of serving the pre-change credential from the cache.
+var _ = It("ReconcileDoesNotCacheACredentialInvalidatedDuringMaterialize", func() {
+	t := GinkgoT()
+	sc := connectableSpoke("racing")
+	r, provider := cachingReconciler(t, sc, refreshingCredential(13*time.Minute))
+	racing := &racingProvider{mockProvider: provider}
+	racing.during = func() {
+		r.credentials.Invalidate(client.ObjectKeyFromObject(sc))
+		racing.during = nil
+	}
+	r.Providers = credential.Registry{v1beta1.CredentialTypeKubeconfig: racing}
+
+	for pass := 1; pass <= 2; pass++ {
+		if _, err := reconcileOnce(t, r, sc); err != nil {
+			t.Fatalf("pass %d: %v", pass, err)
+		}
+	}
+	if provider.calls != 2 {
+		t.Errorf("Materialize ran %d times, want 2: the credential read before the invalidation must not be served from cache", provider.calls)
+	}
+
+	// Without a racing event the cache works as before.
+	if _, err := reconcileOnce(t, r, sc); err != nil {
+		t.Fatalf("pass 3: %v", err)
+	}
+	if provider.calls != 2 {
+		t.Errorf("Materialize ran %d times after pass 3, want 2 (a cache hit)", provider.calls)
+	}
+})
+
+var _ = It("RevokesACachedCredentialWhoseProxyURLBecomesPrivateUnderDenyPrivate", func() {
+	t := GinkgoT()
+	sc := connectableSpoke("cached-private-proxy")
+	m := refreshingCredential(13 * time.Minute)
+	m.ProxyURL = "http://10.20.0.5:3128"
+	r, provider := cachingReconciler(t, sc, m)
+
+	if _, err := reconcileOnce(t, r, sc); err != nil {
+		t.Fatalf("seed pass: %v", err)
+	}
+	gw := &corev1.Secret{}
+	if err := r.Get(context.Background(), gatewayKey(sc.Name), gw); err != nil {
+		t.Fatalf("gateway Secret after seed pass: %v", err)
+	}
+
+	prev := credential.DenyPrivateEndpoints
+	credential.DenyPrivateEndpoints = true
+	DeferCleanup(func() { credential.DenyPrivateEndpoints = prev })
+
+	_, _ = reconcileOnce(t, r, sc)
+	if provider.calls != 1 {
+		t.Fatalf("Materialize calls = %d, want 1: the second pass must be a cache hit", provider.calls)
+	}
+	cond := meta.FindStatusCondition(readSpoke(t, r, sc).Status.Conditions, v1beta1.SpokeClusterConditionCredentialValid)
+	if cond == nil || cond.Status != metav1.ConditionFalse || !strings.Contains(cond.Message, "proxy-url") {
+		t.Fatalf("CredentialValid = %+v, want False naming the proxy-url", cond)
+	}
+	if err := r.Get(context.Background(), gatewayKey(sc.Name), &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("gateway Secret after revalidation failure: err = %v, want NotFound", err)
 	}
 })

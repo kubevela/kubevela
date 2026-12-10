@@ -18,6 +18,7 @@ package spokecluster
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	pkgcache "github.com/kubevela/pkg/cache"
@@ -74,6 +75,15 @@ type credentialCache struct {
 	// now is the clock seam. Refresh math is the whole point of this type, so it has to
 	// be assertable without sleeping.
 	now func() time.Time
+
+	// mu guards epochs. epochs counts the invalidations of each spoke. A reconcile reads
+	// the count before Materialize and stores its result only if the count is unchanged,
+	// so a source-Secret event that lands while Materialize runs cannot be undone by that
+	// reconcile caching the credential it read before the change. One counter per spoke
+	// name ever seen is kept; it is never removed, because a removed counter would read
+	// as zero and let a racing store through.
+	mu     sync.Mutex
+	epochs map[apitypes.NamespacedName]uint64
 }
 
 // newCredentialCache builds a cache whose sweeper goroutine lives as long as ctx, and
@@ -87,10 +97,22 @@ func newCredentialCache(ctx context.Context, ttl time.Duration) *credentialCache
 		return nil
 	}
 	return &credentialCache{
-		store: pkgcache.NewMemoryCacheStore[apitypes.NamespacedName](ctx),
-		ttl:   ttl,
-		now:   time.Now,
+		store:  pkgcache.NewMemoryCacheStore[apitypes.NamespacedName](ctx),
+		ttl:    ttl,
+		now:    time.Now,
+		epochs: map[apitypes.NamespacedName]uint64{},
 	}
+}
+
+// Epoch returns the number of times key was invalidated. Read it before Materialize and
+// pass it to PutIfCurrent.
+func (c *credentialCache) Epoch(key apitypes.NamespacedName) uint64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.epochs[key]
 }
 
 // Get returns the cached credential for sc when it is still safe to reuse.
@@ -133,6 +155,12 @@ func (c *credentialCache) Get(sc *v1beta1.SpokeCluster, margin time.Duration) (*
 // An unwatched source Secret is the second refusal, and it is the one that is easy to get
 // wrong. See sourceSecretIsWatched.
 func (c *credentialCache) Put(sc *v1beta1.SpokeCluster, m *credential.Materialized) {
+	c.PutIfCurrent(sc, m, c.Epoch(client.ObjectKeyFromObject(sc)))
+}
+
+// PutIfCurrent is Put, except that it stores nothing when the spoke was invalidated after
+// epoch was read: the credential may then come from a source Secret that has changed since.
+func (c *credentialCache) PutIfCurrent(sc *v1beta1.SpokeCluster, m *credential.Materialized, epoch uint64) {
 	if c == nil || m == nil || m.NextRefresh.IsZero() {
 		return
 	}
@@ -148,7 +176,13 @@ func (c *credentialCache) Put(sc *v1beta1.SpokeCluster, m *credential.Materializ
 		// Already past due. Storing it would only guarantee a miss.
 		return
 	}
-	c.store.Put(client.ObjectKeyFromObject(sc), credentialCacheEntry{
+	key := client.ObjectKeyFromObject(sc)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.epochs[key] != epoch {
+		return
+	}
+	c.store.Put(key, credentialCacheEntry{
 		m:          m.DeepCopy(),
 		generation: sc.Generation,
 		uid:        sc.UID,
@@ -186,11 +220,15 @@ func sourceSecretIsWatched(sc *v1beta1.SpokeCluster) bool {
 	return namespace == multicluster.ClusterGatewaySecretNamespace
 }
 
-// Invalidate drops a spoke's entry. It is idempotent, so any path may call it
+// Invalidate drops a spoke's entry and moves its epoch, so a Materialize already in
+// flight cannot store its result. It is idempotent, so any path may call it
 // unconditionally.
 func (c *credentialCache) Invalidate(key apitypes.NamespacedName) {
 	if c == nil {
 		return
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epochs[key]++
 	c.store.Delete(key)
 }
