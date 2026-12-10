@@ -21,10 +21,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/pkg/errors"
 	"helm.sh/helm/v3/pkg/chart"
@@ -144,6 +146,12 @@ func classifyCatalogListStatus(host string, status int, statusText string) error
 // usually a real credential problem and rebuilding a catalog from a misread
 // empty list would drop every addon already published.
 func classifyCatalogAuthFailure(host string, err error) error {
+	// A timeout says nothing about whether a catalog exists, so it is never
+	// read as an absence, whichever registry it came from.
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return errors.Wrapf(err, "failed to list OCI catalog at %s", host)
+	}
 	if component.IsDockerHubHost(host) {
 		return errors.Wrapf(ErrOCICatalogAbsent,
 			"OCI catalog enumeration is unsupported at %s: Docker Hub does not issue a catalog-scoped token to any credential: %v", host, err)
@@ -165,9 +173,14 @@ func listOCIRepositoriesWithPlainHTTP(ctx context.Context, registryURL, username
 // ociCatalogHTTPClient supplies the HTTP client the /v2/_catalog probe runs
 // on. It is a seam so tests can point the probe at an httptest server without
 // mutating http.DefaultClient, which is process-global and shared with every
-// other caller in the binary. Production leaves it nil, meaning
-// http.DefaultClient.
+// other caller in the binary. Production leaves it nil, which gets a client
+// bounded by ociCatalogRequestTimeout.
 var ociCatalogHTTPClient *http.Client
+
+// ociCatalogRequestTimeout bounds each request of the catalog probe (the token
+// exchange and every catalog page). http.DefaultClient has no timeout, so a
+// registry that accepts the connection and never answers would hang the caller.
+var ociCatalogRequestTimeout = 30 * time.Second
 
 // newOCICatalogAuthClient wraps the catalog HTTP client in the same authorizer
 // helm and ORAS use, so the probe completes whichever challenge the registry
@@ -182,8 +195,12 @@ var ociCatalogHTTPClient *http.Client
 // schemes, and the anonymous exchange for a registry that issues a Bearer
 // challenge without credentials.
 func newOCICatalogAuthClient(username, password string) *registryauth.Client {
+	httpClient := ociCatalogHTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: ociCatalogRequestTimeout}
+	}
 	client := &registryauth.Client{
-		Client: ociCatalogHTTPClient,
+		Client: httpClient,
 		Cache:  registryauth.NewCache(),
 	}
 	if username != "" || password != "" {
@@ -196,6 +213,13 @@ func newOCICatalogAuthClient(username, password string) *registryauth.Client {
 
 func listOCIRepositoriesWithScheme(ctx context.Context, registryURL, username, password, scheme string) ([]string, error) {
 	host, prefix := component.OCIRegistryLocation(registryURL)
+	// GHCR's /v2/_catalog lists every repository on ghcr.io, not only the ones
+	// under this registry's path, and always links to a next page. Following it
+	// never finishes, and anonymous callers are refused outright. There is
+	// nothing useful to enumerate, so treat it as unsupported without asking.
+	if component.IsGHCRHost(host) {
+		return nil, errors.Wrapf(ErrOCICatalogAbsent, "OCI catalog enumeration is unsupported at %s: its /v2/_catalog lists every repository on the registry, not only this one", host)
+	}
 	next := &url.URL{
 		Scheme:   scheme,
 		Host:     host,
@@ -468,6 +492,13 @@ func (b *ociHelmBackend) listUIDataWithOrigin(ctx context.Context) ([]*UIData, c
 	names, err := list(ctx, b.url, b.username, b.token)
 	if err != nil {
 		if indexErr != nil {
+			// The enumeration error is only quoted, not wrapped: it is an
+			// ErrOCICatalogAbsent, and carrying that in the chain would make
+			// callers read this unverified result as a confirmed absence.
+			if b.username == "" && b.token == "" &&
+				errors.Is(indexErr, errGHCRPortableCatalogDenied) && errors.Is(err, ErrOCICatalogAbsent) {
+				return nil, catalogOriginRegistryEnumeration, fmt.Errorf("%w: portable catalog (%w) and registry catalog (%s)", ErrGHCRCatalogUnverified, indexErr, err.Error())
+			}
 			// Only a genuine absence on BOTH sides means there is no catalog. If
 			// either failure was a read error, callers must not treat the result as
 			// an empty catalog.
