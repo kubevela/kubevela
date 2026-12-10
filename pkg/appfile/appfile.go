@@ -975,6 +975,9 @@ func evalWorkloadWithContext(pCtx process.Context, comp *Component, ns, appName 
 	if err := confineTenantOutputs(pCtx, comp, ns, compManifest, assists); err != nil {
 		return nil, err
 	}
+	if err := confineSystemOutputs(pCtx, comp, compManifest, assists); err != nil {
+		return nil, err
+	}
 	return compManifest, nil
 }
 

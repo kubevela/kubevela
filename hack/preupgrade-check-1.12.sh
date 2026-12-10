@@ -128,6 +128,14 @@ collect() {
 			exit 2
 		fi
 	done
+	# Only where each tracked object is: a tracker can hold whole manifests.
+	if ! kubectl get resourcetrackers.core.oam.dev -o json 2>"$tmp/err" | jq '{items: [.items[] | {
+		metadata: {name: .metadata.name, labels: (.metadata.labels // {})},
+		spec: {managedResources: [(.spec.managedResources // [])[] | {cluster, apiVersion, kind, namespace, name, deleted}]}}]}' \
+		>"$tmp/resourcetrackers.json"; then
+		echo "error: cannot list resourcetrackers: $(cat "$tmp/err")" >&2
+		exit 2
+	fi
 	if ! kubectl get configmaps -A -l config.oam.dev/catalog=velacore-config -o json >"$tmp/configmaps.json" 2>"$tmp/err"; then
 		echo "error: cannot list config template ConfigMaps: $(cat "$tmp/err")" >&2
 		exit 2
@@ -267,7 +275,8 @@ fi
 
 # Lists that are absent are empty; the helm files stay absent, which the analysis reports.
 for f in applications workflows componentdefinitions traitdefinitions policydefinitions workflowstepdefinitions \
-	definitionrevisions namespaces configmaps deny-configmaps secrets secret-hosts deployment argocd-applications packages; do
+	definitionrevisions namespaces configmaps deny-configmaps secrets secret-hosts deployment argocd-applications packages \
+	resourcetrackers; do
 	[ -s "$tmp/$f.json" ] || echo '{"items":[]}' >"$tmp/$f.json"
 done
 if $resolve; then
@@ -1324,7 +1333,60 @@ else [
           | f("error"; "packages"; "Package \($p | nn)";
               "its name or import path is also Package \($before[0] | nn)'s, which the controller loads first, so 1.12 does not load this one";
               "give the Package a name and import path of its own, and update the definitions that use it";
-              guide("packages")) ) ) )
+              guide("packages")) ) ) ),
+
+# 27. Applications outside the system namespace: never into it, and cluster-scoped objects only for
+# kinds their Namespace allows. Judged from what each Application's ResourceTrackers record.
+    ( def legacyset($k): ($vals.legacy[$k] // "off" | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
+      def gkof: (.apiVersion // "" | if test("/") then split("/")[0] else "" end) as $g
+          | {group: ($g | ascii_downcase), kind: ((.kind // "") | ascii_downcase)};
+      def describe: (.apiVersion // "" | if test("/") then "." + split("/")[0] else "" end) as $g
+          | "\(.kind)\($g)";
+      def where: if (.cluster // "local") == "local" or (.cluster // "") == "" then "" else " on cluster \(.cluster)" end;
+      def allowed($ns): (byname(items($nss) | map(.metadata.namespace = "")) as $n
+          | ($n["/" + $ns].metadata.annotations["app.oam.dev/allowed-cluster-scoped-types"] // "")
+          | split(",") | map(trim | select(. != "") | split(".")
+              | {kind: (.[0] | ascii_downcase), group: (if length > 2 then (.[2:] | join(".")) else "" end | ascii_downcase)}
+              | if .group == "core" then .group = "" else . end));
+      items($rts)
+      | map(select((.metadata.labels["app.oam.dev/namespace"] // "") as $o | $o != "" and $o != $sysns))
+      | group_by([.metadata.labels["app.oam.dev/namespace"], .metadata.labels["app.oam.dev/name"]])[]
+      | (.[0].metadata.labels | "\(.["app.oam.dev/namespace"])/\(.["app.oam.dev/name"])") as $app
+      | (.[0].metadata.labels["app.oam.dev/namespace"]) as $appns
+      | [.[].spec.managedResources[]? | select(.deleted != true)] as $objs
+      | ( ($objs | map(select((.namespace // "") == $sysns)) | unique_by([.cluster, .kind, .name])) as $insys
+          | select($insys | length > 0)
+          | ($insys | map("\(describe) \(.namespace)/\(.name)\(where)") | .[:5] | join(", ")
+              + (if ($insys | length) > 5 then " and \(($insys | length) - 5) more" else "" end)) as $list
+          | if legacyset("crossNamespaceWrites") then
+              f("info"; "system-namespace-writes"; "Application \($app)";
+                "it wrote \($list); legacy.crossNamespaceWrites keeps that working for now, and reports each write";
+                "move these objects out of \($sysns), or the Application into \($sysns), before the setting is removed";
+                guide("system-namespace"))
+            else
+              f("error"; "system-namespace-writes"; "Application \($app)";
+                "it wrote \($list); in 1.12 an Application outside \($sysns) never writes into it, whatever definition renders the object or policy places it";
+                "move these objects out of \($sysns), or the Application into \($sysns), or set legacy.crossNamespaceWrites: audit while you move them";
+                guide("system-namespace"))
+            end ),
+        ( allowed($appns) as $ok
+          | ($objs | map(select((.namespace // "") == "" and (gkof as $k | $ok | index($k) | not)))
+              | unique_by([.cluster, .kind, .name])) as $cs
+          | select($cs | length > 0)
+          | ($cs | map("\(describe) \(.name)\(where)") | .[:5] | join(", ")
+              + (if ($cs | length) > 5 then " and \(($cs | length) - 5) more" else "" end)) as $list
+          | ($cs | map(describe) | unique | join(", ")) as $kinds
+          | if legacyset("clusterScopedWrites") then
+              f("info"; "cluster-scoped-writes"; "Application \($app)";
+                "it wrote cluster-scoped \($list); legacy.clusterScopedWrites keeps that working for now, and reports each write";
+                "allow the kinds it needs with the app.oam.dev/allowed-cluster-scoped-types annotation on Namespace \($appns), before the setting is removed";
+                guide("cluster-scoped-writes"))
+            else
+              f("error"; "cluster-scoped-writes"; "Application \($app)";
+                "it wrote cluster-scoped \($list); in 1.12 an Application outside \($sysns) writes a cluster-scoped kind only when its Namespace allows it";
+                "annotate Namespace \($appns) with app.oam.dev/allowed-cluster-scoped-types listing the kinds it needs (\($kinds), as Kind.version.group), or set legacy.clusterScopedWrites: audit while you decide";
+                guide("cluster-scoped-writes"))
+            end ) )
 ] end)
 | map(select(. != null))
 | unique_by([.level, .check, .object, .problem])
@@ -1342,7 +1404,7 @@ findings="$(jq -n \
 	--slurpfile argo "$tmp/argocd-applications.json" --slurpfile revs "$tmp/definitionrevisions.json" \
 	--slurpfile nss "$tmp/namespaces.json" --slurpfile deny "$tmp/deny-configmaps.json" --slurpfile nodes "$tmp/nodes.json" \
 	--slurpfile pcs "$tmp/priorityclasses.json" --slurpfile hobjs "$tmp/helm-objects.json" \
-	--slurpfile hman "$tmp/helm-manifest.json" --slurpfile pkgs "$tmp/packages.json" \
+	--slurpfile hman "$tmp/helm-manifest.json" --slurpfile pkgs "$tmp/packages.json" --slurpfile rts "$tmp/resourcetrackers.json" \
 	--slurpfile shosts "$tmp/secret-hosts.json" --slurpfile resolved "$tmp/resolved.json" \
 	--slurpfile values "$tmp/helm-values.json" --slurpfile release "$tmp/helm-release.json" \
 	"$lib$analysis")" || { echo "error: the analysis failed (see jq's message above)" >&2; exit 2; }

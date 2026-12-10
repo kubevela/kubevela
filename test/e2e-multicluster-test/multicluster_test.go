@@ -50,6 +50,7 @@ import (
 	kubevelatypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/scopeconfine"
 )
 
 func initializeContext() (hubCtx context.Context, workerCtx context.Context) {
@@ -75,6 +76,22 @@ func cleanUpNamespace(hubCtx context.Context, workerCtx context.Context, namespa
 	workerNs := &corev1.Namespace{}
 	Expect(k8sClient.Get(workerCtx, types.NamespacedName{Name: namespace}, workerNs)).Should(Succeed())
 	Expect(k8sClient.Delete(workerCtx, workerNs)).Should(Succeed())
+}
+
+// allowClusterScoped grants Applications in the hub Namespace namespace the
+// given cluster-scoped kinds (Kind.version[.group]) through
+// app.oam.dev/allowed-cluster-scoped-types.
+func allowClusterScoped(ctx context.Context, namespace string, kinds ...string) {
+	patch, err := json.Marshal(map[string]interface{}{
+		"metadata": map[string]interface{}{
+			"annotations": map[string]string{
+				scopeconfine.AnnotationAllowedClusterScopedTypes: strings.Join(kinds, ","),
+			},
+		},
+	})
+	Expect(err).Should(Succeed())
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}
+	Expect(k8sClient.Patch(ctx, ns, client.RawPatch(types.MergePatchType, patch))).Should(Succeed())
 }
 
 var _ = Describe("Test multicluster scenario", func() {
@@ -365,6 +382,9 @@ var _ = Describe("Test multicluster scenario", func() {
 			app := &v1beta1.Application{}
 			Expect(yaml.Unmarshal([]byte(appYaml), app)).Should(Succeed())
 			ctx := context.Background()
+			// Grant the APIService so scope confinement admits it and the API
+			// server's own validation is what rejects it.
+			allowClusterScoped(ctx, testNamespace, "APIService.v1.apiregistration.k8s.io")
 			Expect(k8sClient.Create(ctx, app)).Should(Succeed())
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.Get(hubCtx, client.ObjectKeyFromObject(app), app)).Should(Succeed())

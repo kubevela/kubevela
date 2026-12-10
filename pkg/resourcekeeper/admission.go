@@ -40,9 +40,13 @@ func (h *resourceKeeper) AdmissionCheck(ctx context.Context, manifests []*unstru
 	return CheckAdmission(ctx, h.owner.Namespace(), manifests)
 }
 
-// AdmissionRestricted reports whether either admission flag confines what an Application may own.
+// AdmissionRestricted reports whether anything confines what an Application may own: either
+// admission flag, or a check set with SetAdmissionCheck.
 func AdmissionRestricted() bool {
-	return !AllowCrossNamespaceResource || AllowResourceTypes != ""
+	admissionCheckMu.RLock()
+	installed := admissionCheck != nil
+	admissionCheckMu.RUnlock()
+	return installed || !AllowCrossNamespaceResource || AllowResourceTypes != ""
 }
 
 // CheckAdmission applies the admission flags to manifests owned by an Application in
@@ -57,7 +61,50 @@ func CheckAdmission(ctx context.Context, ownerNamespace string, manifests []*uns
 			return err
 		}
 	}
+	admissionCheckMu.RLock()
+	check := admissionCheck
+	admissionCheckMu.RUnlock()
+	if check != nil {
+		return check(ctx, ownerNamespace, manifests)
+	}
 	return nil
+}
+
+// RunAdmissionCheck runs only the check set with SetAdmissionCheck, if any, without the flags'
+// handlers: for an object a caller must check that the owner does not dispatch itself, such as
+// the record Helm stores a release in.
+func RunAdmissionCheck(ctx context.Context, ownerNamespace string, manifests []*unstructured.Unstructured) error {
+	admissionCheckMu.RLock()
+	check := admissionCheck
+	admissionCheckMu.RUnlock()
+	if check == nil {
+		return nil
+	}
+	return check(ctx, ownerNamespace, manifests)
+}
+
+// AdmissionCheckFunc decides whether an owner in ownerNamespace may dispatch or delete
+// manifests. It may change the manifests, to remove what must not reach the cluster.
+type AdmissionCheckFunc func(ctx context.Context, ownerNamespace string, manifests []*unstructured.Unstructured) error
+
+var (
+	admissionCheckMu sync.RWMutex
+	admissionCheck   AdmissionCheckFunc
+)
+
+// SetAdmissionCheck adds check to the end of the admission chain, replacing any set before,
+// and returns a function that restores the previous one. The controller sets the checks that
+// need more than this package may import.
+func SetAdmissionCheck(check AdmissionCheckFunc) (restore func()) {
+	admissionCheckMu.Lock()
+	prev := admissionCheck
+	admissionCheck = check
+	admissionCheckMu.Unlock()
+	return func() {
+		admissionCheckMu.Lock()
+		admissionCheck = prev
+		admissionCheckMu.Unlock()
+	}
 }
 
 // ResourceAdmissionHandler defines the handler to validate the admission of resource operation

@@ -41,9 +41,10 @@ func AddRenderFlags(fs *pflag.FlagSet) {
 		"Keeps kube get and list calls from definition templates, sources and workflow steps reaching any namespace, cluster-scoped objects and other clusters.",
 		"With off, a read must be in the Application's namespace, or in a namespace whose definition.oam.dev/readable-from annotation lists it; Secrets are never readable across namespaces.")
 	legacy.Register(fs, renderscope.FlagCrossNamespaceWrites, &renderscope.LegacyCrossNamespaceWrites, Defaults[renderscope.FlagCrossNamespaceWrites],
-		"Keeps definitions installed outside the system definition namespace writing to any namespace, to cluster-scoped objects and to other clusters.",
+		"Keeps definitions installed outside the system definition namespace writing to any namespace, to cluster-scoped objects and to other clusters, and keeps Applications outside the system definition namespace writing into it.",
 		"With off, such a definition's writes must be in the Application's namespace, or in a namespace whose definition.oam.dev/writable-from annotation lists it, and never RBAC, ServiceAccount, NetworkPolicy, ResourceQuota, LimitRange or Secret objects across namespaces.",
-		"It only lifts that rule: where system definitions and the Application's topology may place objects stays governed by --allow-cross-namespace-resource.")
+		"Whatever definition renders an object and whatever topology or override policy places it, an Application outside the system definition namespace never writes into that namespace.",
+		"Where else system definitions and the Application's topology may place objects stays governed by --allow-cross-namespace-resource.")
 	legacy.Register(fs, velacuex.FlagWorkloadReadProviders, &velacuex.LegacyWorkloadReadProviders, Defaults[velacuex.FlagWorkloadReadProviders],
 		"Keeps vela/kube #Get and #List and vela/velaconfig #Read callable from component, trait and policy templates; reads stay confined as --legacy-cross-namespace-reads says.",
 		velacuex.WorkloadReadProvidersHelp)

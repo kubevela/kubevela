@@ -63,14 +63,23 @@ func provenanceOf(def renderscope.DefinitionRef, patchers []renderscope.Patcher,
 	}
 }
 
-// patchers are the component's traits whose templates can patch the
-// component's other objects. A trait's patch can change any field, the
-// namespace included, so a tenant-tier trait that patches makes every object
-// it may patch tenant tier.
-func (comp *Component) patchers() []renderscope.Patcher {
+// patchers are the component's traits whose templates can patch one object
+// the component rendered: its workload when workload is true, and
+// otherwise an output of the component (owner nil) or of the trait owner. A
+// trait's patch can change any field of the workload, the namespace included,
+// and its patchOutputs any field of an output it names, so a tenant-tier
+// trait that can patch an object makes it tenant tier.
+//
+// patchOutputs reaches every output rendered before it by name, those of
+// earlier traits included, so a trait's own outputs still count the other
+// traits that patch outputs. They never count a trait that only patches the
+// workload, and a trait's patch of its own outputs adds nothing to its tier.
+func (comp *Component) patchers(workload bool, owner *Trait) []renderscope.Patcher {
 	var out []renderscope.Patcher
 	for _, tr := range comp.Traits {
-		if !templatePatches(tr.Template) {
+		patch, patchOutputs := templatePatchTargets(tr.Template)
+		switch {
+		case tr == owner, workload && !patch, !workload && !patchOutputs:
 			continue
 		}
 		ref := definitionRef(tr.FullTemplate)
@@ -80,6 +89,15 @@ func (comp *Component) patchers() []renderscope.Patcher {
 		out = append(out, renderscope.Patcher{DefinitionRef: ref, Tier: renderscope.TierOf(ref.Namespace)})
 	}
 	return out
+}
+
+// outputTrait is the trait that rendered the i-th of assists, or nil for one
+// of the component's own outputs.
+func (comp *Component) outputTrait(i int, assists []process.Auxiliary) *Trait {
+	if i < len(assists) {
+		return comp.traitOfType(assists[i].Type)
+	}
+	return nil
 }
 
 // confineTenantOutputs refuses objects that a definition installed outside
@@ -95,7 +113,6 @@ func confineTenantOutputs(pCtx process.Context, comp *Component, placementNamesp
 	if s, ok := renderscope.From(pCtx.GetCtx()); ok && s.AppNamespace != "" {
 		appNamespace = s.AppNamespace
 	}
-	patchers := comp.patchers()
 	compRef := definitionRef(comp.FullTemplate)
 	if compRef.Name == "" {
 		compRef.Name = comp.Type
@@ -140,20 +157,19 @@ func confineTenantOutputs(pCtx process.Context, comp *Component, placementNamesp
 		}
 		return renderscope.CheckWriteFor(ctx, appNamespace, who, t)
 	}
-	if err := check(m.ComponentOutput, provenanceOf(compRef, patchers, objOrEmpty(m.ComponentOutput))); err != nil {
+	if err := check(m.ComponentOutput, provenanceOf(compRef, comp.patchers(true, nil), objOrEmpty(m.ComponentOutput))); err != nil {
 		return err
 	}
 	for i, obj := range m.ComponentOutputsAndTraits {
 		def := compRef
-		if i < len(assists) {
-			if tr := comp.traitOfType(assists[i].Type); tr != nil {
-				def = definitionRef(tr.FullTemplate)
-				if def.Name == "" {
-					def.Name = tr.Name
-				}
+		tr := comp.outputTrait(i, assists)
+		if tr != nil {
+			def = definitionRef(tr.FullTemplate)
+			if def.Name == "" {
+				def.Name = tr.Name
 			}
 		}
-		if err := check(obj, provenanceOf(def, patchers, objOrEmpty(obj))); err != nil {
+		if err := check(obj, provenanceOf(def, comp.patchers(false, tr), objOrEmpty(obj))); err != nil {
 			return err
 		}
 	}
@@ -167,27 +183,33 @@ func objOrEmpty(obj *unstructured.Unstructured) *unstructured.Unstructured {
 	return obj
 }
 
-// templatePatches reports whether a trait template declares a top-level patch or patchOutputs
-// field, through which it changes the component's other objects. A template that does not
-// parse is treated as patching. So is one whose top level could produce such a field without
+// templatePatchTargets reports whether a trait template declares a top-level patch field,
+// through which it changes the component's workload, and a top-level patchOutputs field,
+// through which it changes the component's outputs. A template that does not parse is
+// treated as declaring both. So is one whose top level could produce either field without
 // naming it: a field whose label is decided at evaluation (interpolated, computed or a
 // pattern), an embedding, or a comprehension. Telling those apart would mean evaluating the
 // template, and a wrong "no" would let a tenant-tier trait patch without being counted.
-func templatePatches(tmpl string) bool {
+func templatePatchTargets(tmpl string) (patch, patchOutputs bool) {
 	f, err := parser.ParseFile("trait", tmpl)
 	if err != nil {
-		return true
+		return true, true
 	}
 	for _, d := range f.Decls {
 		switch d := d.(type) {
 		case *ast.Field:
 			name, _, err := ast.LabelName(d.Label)
-			if err != nil || name == "patch" || name == "patchOutputs" {
-				return true
+			switch {
+			case err != nil:
+				return true, true
+			case name == "patch":
+				patch = true
+			case name == "patchOutputs":
+				patchOutputs = true
 			}
 		case *ast.EmbedDecl, *ast.Comprehension:
-			return true
+			return true, true
 		}
 	}
-	return false
+	return patch, patchOutputs
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/legacy/legacyflags"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
+	"github.com/oam-dev/kubevela/pkg/scopeconfine"
 )
 
 // AddOptimizeFlags add optimize flags
@@ -54,6 +55,12 @@ func AddAdmissionFlags(fs *pflag.FlagSet) {
 	fs.BoolVar(&resourcekeeper.AllowCrossNamespaceResource, "allow-cross-namespace-resource", true, "If set to false, application can only apply resources within its namespace. Default to be true.")
 	fs.StringVar(&resourcekeeper.AllowResourceTypes, "allow-resource-types", "", "If not empty, application can only apply resources with specified types. For example, --allow-resource-types=whitelist:Deployment.v1.apps,Job.v1.batch")
 	legacyflags.AddRenderFlags(fs)
+	legacy.Register(fs, scopeconfine.FlagClusterScopedWrites, &scopeconfine.LegacyClusterScopedWrites, legacy.Off,
+		"Keeps Applications outside the system definition namespace writing cluster-scoped objects, and objects of kinds no cluster reports, without a grant.",
+		"With off, such an Application writes a cluster-scoped kind only when its Namespace lists the kind in the app.oam.dev/allowed-cluster-scoped-types annotation (Kind.version[.group], comma separated, no wildcard), or a system definition granted it.",
+		"Applications in the system definition namespace are not confined.")
+	fs.BoolVar(&scopeconfine.EnableDefinitionGrants, "enable-definition-cluster-scoped-types", false,
+		"If set to true, a ComponentDefinition or TraitDefinition in the system definition namespace may list in its definition.oam.dev/allowed-cluster-scoped-types annotation the cluster-scoped kinds it renders for Applications in any namespace.")
 	fs.StringVar(&component.RefObjectsAvailableScope, "ref-objects-available-scope", component.RefObjectsAvailableScopeGlobal, "The available scope for ref-objects component to refer objects. Should be one of `namespace`, `cluster`, `global`")
 	legacy.Register(fs, "ref-objects-cluster-scoped", &component.LegacyRefObjectsClusterScoped, legacy.Off,
 		"Lets ref-objects components refer to cluster-scoped kinds when --ref-objects-available-scope=namespace.")

@@ -407,6 +407,8 @@ spec:
             - "--allow-skip-global-policies={{ .Values.controllerArgs.allowSkipGlobalPolicies }}"
             - "--legacy-cross-namespace-reads={{ include "kubevela.legacyMode" .Values.legacy.crossNamespaceReads }}"
             - "--legacy-cross-namespace-writes={{ include "kubevela.legacyMode" .Values.legacy.crossNamespaceWrites }}"
+            - "--legacy-cluster-scoped-writes={{ include "kubevela.legacyMode" .Values.legacy.clusterScopedWrites }}"
+            - "--enable-definition-cluster-scoped-types={{ .Values.controllerArgs.enableDefinitionClusterScopedTypes }}"
             - "--legacy-workload-read-providers={{ include "kubevela.legacyMode" .Values.legacy.workloadReadProviders }}"
             - "--legacy-namespaced-packages={{ include "kubevela.legacyMode" .Values.legacy.namespacedPackages }}"
             - "--legacy-package-provider-insecure-tls={{ include "kubevela.legacyMode" .Values.legacy.packageProviderInsecureTLS }}"

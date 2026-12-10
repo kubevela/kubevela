@@ -149,3 +149,27 @@ func TestTenantDefinitionsCannotChooseWhereObjectsGo(t *testing.T) {
 	t.Cleanup(func() { renderscope.LegacyCrossNamespaceWrites = prev })
 	require.NoError(t, renderIn(t, "c", nil, tenantCompDef("c", "team-a", cmIn("vela-system"))), "--legacy-cross-namespace-writes=audit")
 }
+
+// A trait's patch reaches the component's workload and its patchOutputs the
+// outputs, so each object counts only the traits that can reach it: a tenant
+// trait that only patches the workload leaves a platform trait's own output
+// platform tier, and a tenant trait that only patches outputs leaves the
+// workload platform tier.
+func TestTraitPatchersReachOnlyWhatTheyPatch(t *testing.T) {
+	platformComp := tenantCompDef("c", "vela-system", cmIn("vela-system"))
+	platformTrait := tenantTraitDef("p", "vela-system", `outputs: q: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "q", namespace: "vela-system"}}`)
+
+	require.NoError(t, renderIn(t, "c", []string{"p", "t"}, tenantCompDef("c", "vela-system", cmIn("")), platformTrait,
+		tenantTraitDef("t", "team-a", `patch: metadata: labels: a: "b"`)), "a patch-only tenant trait beside a platform trait's output")
+	require.ErrorContains(t, renderIn(t, "c", []string{"p", "t"}, tenantCompDef("c", "vela-system", cmIn("")), platformTrait,
+		tenantTraitDef("t", "team-a", `patch: metadata: namespace: "vela-system"`)), "TraitDefinition t", "the patch still makes the workload tenant tier")
+
+	require.NoError(t, renderIn(t, "c", []string{"t"}, platformComp,
+		tenantTraitDef("t", "team-a", `patchOutputs: q: metadata: labels: a: "b"`)), "a patchOutputs-only tenant trait beside a platform workload")
+	require.ErrorContains(t, renderIn(t, "c", []string{"t"},
+		tenantCompDef("c", "vela-system", cmIn("")+"\n"+`outputs: q: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "q", namespace: "vela-system"}}`),
+		tenantTraitDef("t", "team-a", `patchOutputs: q: metadata: labels: a: "b"`)), "TraitDefinition t", "patchOutputs makes the component's outputs tenant tier")
+	require.ErrorContains(t, renderIn(t, "c", []string{"p", "t"}, tenantCompDef("c", "vela-system", cmIn("")), platformTrait,
+		tenantTraitDef("t", "team-a", `patchOutputs: q: metadata: labels: a: "b"`)), "TraitDefinition t",
+		"patchOutputs reaches an earlier trait's outputs by name")
+}

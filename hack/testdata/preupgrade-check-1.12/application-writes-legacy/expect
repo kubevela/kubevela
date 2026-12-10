@@ -1,0 +1,4 @@
+info system-namespace-writes Application team-a/web
+info cluster-scoped-writes Application team-b/rbac
+match legacy.crossNamespaceWrites keeps
+match legacy.clusterScopedWrites keeps

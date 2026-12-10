@@ -41,6 +41,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
+	framework "github.com/oam-dev/kubevela/test/e2e-framework"
 )
 
 var _ = Describe("Test application cross namespace resource", Label("core-application"), func() {
@@ -94,6 +95,9 @@ var _ = Describe("Test application cross namespace resource", Label("core-applic
 		if created := err == nil; created {
 			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, traitDef))).Should(Succeed()) })
 		}
+
+		By("Grant the namespace the PersistentVolume kind the trait outputs")
+		framework.AllowClusterScopedIn(ctx, k8sClient, namespace, "PersistentVolume.v1")
 
 		By("Create Application")
 		var (

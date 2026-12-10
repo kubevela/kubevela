@@ -38,6 +38,7 @@ import (
 
 	common2 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/scopeconfine"
 )
 
 type HelmTestContext struct {
@@ -69,6 +70,32 @@ func (h *HelmTestContext) CreateNamespace() {
 	ginkgo.By("Creating target namespace for Helm release: " + h.Namespace)
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: h.Namespace}}
 	gomega.Expect(h.Framework.Client.Create(h.Ctx, ns)).Should(gomega.Succeed())
+}
+
+// AllowClusterScoped moves the Application into the per-test namespace (created
+// by CreateNamespace) and grants that Namespace the given cluster-scoped kinds
+// (Kind.version[.group]) through app.oam.dev/allowed-cluster-scoped-types.
+// The shared "default" namespace is never annotated, since specs run in parallel.
+func (h *HelmTestContext) AllowClusterScoped(kinds ...string) {
+	gomega.Expect(h.Namespace).ShouldNot(gomega.BeEmpty(), "call CreateNamespace first")
+	h.AppNamespace = h.Namespace
+	AllowClusterScopedIn(h.Ctx, h.Framework.Client, h.Namespace, kinds...)
+}
+
+// AllowClusterScopedIn annotates Namespace ns so that its Applications may
+// write the given cluster-scoped kinds (Kind.version[.group]).
+func AllowClusterScopedIn(ctx context.Context, c client.Client, ns string, kinds ...string) {
+	ginkgo.By("Granting cluster-scoped kinds " + strings.Join(kinds, ",") + " to namespace " + ns)
+	patch, err := json.Marshal(map[string]interface{}{
+		"metadata": map[string]interface{}{
+			"annotations": map[string]string{
+				scopeconfine.AnnotationAllowedClusterScopedTypes: strings.Join(kinds, ","),
+			},
+		},
+	})
+	gomega.Expect(err).Should(gomega.Succeed())
+	target := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
+	gomega.Expect(c.Patch(ctx, target, client.RawPatch(types.MergePatchType, patch))).Should(gomega.Succeed())
 }
 
 func (h *HelmTestContext) Cleanup() {
