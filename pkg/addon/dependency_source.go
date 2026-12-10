@@ -26,6 +26,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/oam-dev/kubevela/pkg/registry/component"
+	"github.com/oam-dev/kubevela/pkg/utils"
 )
 
 // A dependency is installed from one registry, at a version that registry
@@ -64,7 +65,7 @@ func listDependencySources(own *Registry, others []Registry, deps []*Dependency,
 		if !isSkippableRegistryError(listErr) {
 			return nil, errors.Wrapf(listErr, "failed to list addons in registry %s", own.Name)
 		}
-		klog.Warningf("skip registry %s: failed to list addons: %v", own.Name, listErr)
+		klog.Warningf("skip registry %s: failed to list addons: %s", own.Name, utils.RedactURLUserinfo(listErr.Error()))
 		ownAddons = itemInfoMap{}
 		if errors.Is(listErr, ErrNotExist) || errors.Is(listErr, ErrOCICatalogAbsent) {
 			// It answered: it has no addons, or no catalog to list them from.
@@ -116,7 +117,7 @@ func versionsServedBy(r *Registry, name string) ([]string, error) {
 	}
 	chartVersions, err := versioned.GetAddonAvailableVersion(name)
 	if err != nil {
-		klog.V(2).Infof("registry %s: cannot read the versions of %s: %v", r.Name, name, err)
+		klog.V(2).Infof("registry %s: cannot read the versions of %s: %s", r.Name, name, utils.RedactURLUserinfo(err.Error()))
 		return nil, err
 	}
 	versions := make([]string, 0, len(chartVersions))

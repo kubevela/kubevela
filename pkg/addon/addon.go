@@ -1155,8 +1155,13 @@ func (h *Installer) installDependency(ctx context.Context, addon *InstallPackage
 				Registry: source.from.reg.Name, OwnRegistry: h.r.Name, AlsoIn: alsoIn(dep.Name, candidates, source),
 			}
 			if readErr := listings[0].unread[dep.Name]; readErr != nil {
-				ds.OwnRegistryUnread = readErr.Error()
-				klog.Warningf("registry %s could not be read, so it is not known whether it has dependency %s: %v", h.r.Name, dep.Name, readErr)
+				ds.OwnRegistryUnread = utils.RedactURLUserinfo(readErr.Error())
+				klog.Warningf("registry %s could not be read, so it is not known whether it has dependency %s: %s", h.r.Name, dep.Name, ds.OwnRegistryUnread)
+				if h.confirmDependencySource == nil {
+					// Nobody can be asked, so it does not come from another registry.
+					return fmt.Errorf("dependency %s of addon %s: registry %s could not be asked whether it has it (%s), so it is not installed from registry %s",
+						dep.Name, addon.Name, h.r.Name, ds.OwnRegistryUnread, source.from.reg.Name)
+				}
 			}
 			klog.Infof("dependency %s %s of addon %s comes from registry %s; registry %s does not have it",
 				dep.Name, source.version, addon.Name, source.from.reg.Name, h.r.Name)

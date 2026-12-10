@@ -422,6 +422,31 @@ func TestDependencyWhenTheOwnRegistryCannotBeAsked(t *testing.T) {
 	assert.Contains(t, asked[0].OwnRegistryUnread, "503")
 }
 
+// With no confirmer, as for VelaUX, a dependency the own registry could not be
+// asked about is not installed from another registry. The reason given carries
+// no credentials from the registry URL.
+func TestDependencyWhenTheOwnRegistryCannotBeAskedAndNobodyConfirms(t *testing.T) {
+	listed := false
+	own := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/index.yaml" || listed {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		listed = true
+		_, _ = w.Write([]byte("apiVersion: v1\nentries: {}\n"))
+	}))
+	t.Cleanup(own.Close)
+	ownReg := depHelmRegistry("own", strings.Replace(own.URL, "http://", "http://kit:PW-DEP@", 1))
+	other := depHelmRegistry("a-other", newDepHelmRepo(t, depChart{name: "dep-d", version: "1.0.0"}).URL)
+	h, cli := depInstaller(t, &ownReg, []Registry{other})
+
+	err := h.installDependency(context.Background(), depParent(&Dependency{Name: "dep-d"}))
+
+	require.ErrorContains(t, err, "dependency dep-d of addon parent: registry own could not be asked whether it has it")
+	assert.NotContains(t, err.Error(), "PW-DEP")
+	notInstalled(t, cli, "dep-d")
+}
+
 // The own listing names the dependency with no version that parses, as an OCI
 // catalog does for v-prefixed tags: its versions are asked for by name, and it
 // is installed from the own registry.
