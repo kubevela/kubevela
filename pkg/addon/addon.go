@@ -1070,20 +1070,16 @@ func (h *Installer) installDependency(ctx context.Context, addon *InstallPackage
 		return err
 	}
 
-	var registries []ItemInfoLister
-	registries = append(registries, registryLister{h.r})
-	for _, registry := range h.registries {
-		r := registry
-		registries = append(registries, registryLister{&r})
-	}
-	availableAddons, err := listAvailableAddons(registries)
+	// Each registry is listed on its own, so a dependency's version is one its
+	// source offers (see dependency_source.go).
+	listings, err := listDependencySources(h.r, h.registries, addon.Dependencies, installedAddons)
 	if err != nil {
 		return err
 	}
 
-	err = validateAddonDependencies(addon, installedAddons, availableAddons)
+	err = validateAddonDependencies(addon, installedAddons, dependencyView(addon.Dependencies, listings))
 	if err != nil {
-		return err
+		return multierr.Append(err, otherRegistryHints(addon, installedAddons, listings))
 	}
 
 	var dependencies []string
@@ -1110,30 +1106,51 @@ func (h *Installer) installDependency(ctx context.Context, addon *InstallPackage
 
 		depHandler.args = depArgs
 
-		depVersion, err := calculateDependencyVersionToInstall(*dep, installedAddons, availableAddons)
+		var installedFrom string
+		if _, ok := installedAddons[dep.Name]; ok {
+			if app, err := FetchAddonRelatedApp(h.ctx, h.cli, dep.Name); err == nil {
+				installedFrom = app.GetLabels()[oam.LabelAddonRegistry]
+			}
+		}
+		candidates, err := dependencyCandidates(*dep, installedAddons, installedFrom, listings)
 		if err != nil {
 			return err
 		}
-		// try to install the dependent addon from the same registry with the current addon
-		depAddon, err := h.loadInstallPackage(dep.Name, depVersion)
-		if isSkippableRegistryError(err) {
-			for _, registry := range h.registries {
-				// try to install dependent addon from other registries
+		// When the own registry has the dependency it is the only candidate, so
+		// a failure there is reported rather than taken elsewhere.
+		var depAddon *InstallPackage
+		var source sourceCandidate
+		for _, c := range candidates {
+			source = c
+			if c.from.own {
+				depAddon, err = h.loadInstallPackage(dep.Name, c.version)
+			} else {
+				registry := c.from.reg
 				depHandler.r = &Registry{
 					Name: registry.Name, Helm: registry.Helm, OSS: registry.OSS, Git: registry.Git, Gitee: registry.Gitee, Gitlab: registry.Gitlab,
 				}
 				depHandler.registryMeta = nil
-				depAddon, err = depHandler.loadInstallPackage(dep.Name, depVersion)
-				if err == nil || !isSkippableRegistryError(err) {
-					break
-				}
+				depAddon, err = depHandler.loadInstallPackage(dep.Name, c.version)
+			}
+			if err == nil || !isSkippableRegistryError(err) {
+				break
 			}
 		}
 		if err != nil {
 			if isSkippableRegistryError(err) {
-				return fmt.Errorf("dependency addon: %s with version: %s cannot be found from all registries", dep.Name, depVersion)
+				return fmt.Errorf("dependency addon: %s with version: %s cannot be found from all registries", dep.Name, source.version)
 			}
 			return err
+		}
+		if !source.from.own {
+			// The dependency's registry is its own registry from here on, for its
+			// own dependencies too.
+			depHandler.registries = withoutRegistry(h.registries, source.from.reg.Name)
+			if readErr := listings[0].unread[dep.Name]; readErr != nil {
+				klog.Warningf("registry %s could not be read, so it is not known whether it has dependency %s: %v", h.r.Name, dep.Name, readErr)
+			}
+			klog.Infof("dependency %s %s of addon %s comes from registry %s; registry %s does not have it",
+				dep.Name, source.version, addon.Name, source.from.reg.Name, h.r.Name)
 		}
 		additionalInfo, err := depHandler.enableAddon(ctx, depAddon)
 		if err != nil {
@@ -1212,6 +1229,10 @@ func calculateDependencyVersionToInstall(dependency Dependency, installedAddons 
 
 	// if no version is specified, return the latest version
 	if dependency.Version == "" {
+		if len(sortedVersions) == 0 {
+			// None of the listed versions parses.
+			return "", fmt.Errorf("no available addon with name %s", dependency.Name)
+		}
 		return sortedVersions[0], nil
 	}
 
