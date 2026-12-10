@@ -342,13 +342,54 @@ func (r registryImpl) AddRegistry(ctx context.Context, registry Registry) error 
 		return err
 	}
 
+	orphan := r.orphanedCredentialSecret(registries, registry)
 	registries[registry.Name] = registry
 	b, err := json.Marshal(registries)
 	if err != nil {
 		return err
 	}
 	cm.Data[registriesKey] = string(b)
-	return r.client.Update(ctx, cm)
+	if err := r.client.Update(ctx, cm); err != nil {
+		return err
+	}
+	return r.deleteOwnSecret(ctx, orphan)
+}
+
+// orphanedCredentialSecret returns the Secret that saving next over the stored
+// record of the same name leaves unreferenced, or "". Only a Helm password or
+// crate OCI token is considered, and only the store's own Secret: when the new
+// record drops that credential, nothing else would ever delete it.
+func (r registryImpl) orphanedCredentialSecret(stored map[string]Registry, next Registry) string {
+	prev, ok := stored[next.Name]
+	if !ok {
+		return ""
+	}
+	prev.addedAs = r.list
+	if !prev.keepsCredentialOutsideTokenSource() {
+		return ""
+	}
+	ref := prev.credentialSource().GetTokenSecretRef()
+	if ref == "" || ref != r.ownTokenSecretName(next.Name) {
+		return ""
+	}
+	if source := next.credentialSource(); source != nil && (source.GetToken() != "" || source.GetTokenSecretRef() != "") {
+		return ""
+	}
+	return ref
+}
+
+// deleteOwnSecret deletes the named Secret, if any, once the registry has been
+// saved without the credential it held. The save has already happened, so a
+// failure is reported, not returned.
+func (r registryImpl) deleteOwnSecret(ctx context.Context, name string) error {
+	if name == "" {
+		return nil
+	}
+	secret := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: velatypes.DefaultKubeVelaNS}}
+	if err := r.client.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
+		_, _ = fmt.Fprintf(os.Stderr, "Warning: the registry was saved without its credential, but Secret %s could not be deleted: %v\n", name, err)
+	}
+	return nil
 }
 
 // createOrUpdateTokenSecret will create or update a secret to store registry token
@@ -454,13 +495,17 @@ func (r registryImpl) UpdateRegistry(ctx context.Context, registry Registry) err
 	if _, ok := registries[registry.Name]; !ok {
 		return fmt.Errorf("addon registry %s not exist", registry.Name)
 	}
+	orphan := r.orphanedCredentialSecret(registries, registry)
 	registries[registry.Name] = registry
 	b, err := json.Marshal(registries)
 	if err != nil {
 		return err
 	}
 	cm.Data[registriesKey] = string(b)
-	return r.client.Update(ctx, cm)
+	if err := r.client.Update(ctx, cm); err != nil {
+		return err
+	}
+	return r.deleteOwnSecret(ctx, orphan)
 }
 
 func (r registryImpl) GetRegistry(ctx context.Context, name string) (Registry, error) {

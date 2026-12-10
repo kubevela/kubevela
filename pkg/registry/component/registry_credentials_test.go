@@ -259,3 +259,41 @@ func TestInlineCredentialIsReportedOnce(t *testing.T) {
 	})
 	assert.ElementsMatch(t, []string{"crate/ecr", "crate/helm"}, warned)
 }
+
+// Saving a registry without its Helm password or crate OCI token removes the
+// Secret the store kept it in; saving with one keeps it, and a Secret the
+// registry does not own is never touched.
+func TestSavingWithoutTheCredentialRemovesItsSecret(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		list RegistryList
+		with HelmSource
+		bare HelmSource
+	}{
+		"addon list, Helm password":    {AddonRegistries, HelmSource{URL: "https://charts.example.com", Username: "u", Password: "PW"}, HelmSource{URL: "https://charts.example.com"}},
+		"crate list, bare-host OCI":    {CrateRegistries, HelmSource{URL: "ecr.example.com/crates", Username: "AWS", Token: "TK"}, HelmSource{URL: "ecr.example.com/crates"}},
+		"crate list, https chart repo": {CrateRegistries, HelmSource{URL: "https://charts.example.com", Username: "u", Password: "PW"}, HelmSource{URL: "https://charts.example.com"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cli, _ := recordingRegistryClient(t, tokenSecret(otherSecret, "MARKER"))
+			store := listStore(cli, tc.list)
+			own := store.secretNamePrefix + "r"
+			with, bare := tc.with, tc.bare
+
+			require.NoError(t, store.AddRegistry(ctx, Registry{Name: "r", Helm: &with}))
+			with2 := tc.with
+			require.NoError(t, store.UpdateRegistry(ctx, Registry{Name: "r", Helm: &with2}))
+			assert.True(t, secretExists(t, cli, own), "saved with its credential: kept")
+
+			require.NoError(t, store.UpdateRegistry(ctx, Registry{Name: "r", Helm: &bare}))
+			assert.False(t, secretExists(t, cli, own), "saved without its credential: removed")
+
+			with3 := tc.with
+			require.NoError(t, store.AddRegistry(ctx, Registry{Name: "r", Helm: &with3}))
+			bare2 := tc.bare
+			require.NoError(t, store.AddRegistry(ctx, Registry{Name: "r", Helm: &bare2}))
+			assert.False(t, secretExists(t, cli, own), "overwritten by add without it: removed")
+			assert.True(t, secretExists(t, cli, otherSecret))
+		})
+	}
+}
