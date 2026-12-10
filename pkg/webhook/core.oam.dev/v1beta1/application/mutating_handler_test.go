@@ -18,7 +18,11 @@ limitations under the License.
 package application
 
 import (
+	"encoding/json"
 	"fmt"
+
+	jsonpatchv5 "github.com/evanphx/json-patch/v5"
+	workflowv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -27,6 +31,7 @@ import (
 	authv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -34,8 +39,11 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/auth"
+	"github.com/oam-dev/kubevela/pkg/auth/signature"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 var _ = Describe("Test Application Mutator", func() {
@@ -239,5 +247,226 @@ var _ = Describe("The identity an Application runs as", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationUsername, "carol"))
 		Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationGroup, "kubevela:team-c"))
+	})
+})
+
+var _ = Describe("The signature on the identity an Application runs as", func() {
+	const vouched = "kubevela:team-a"
+
+	var (
+		handler *MutatingHandler
+		keyring *signature.Keyring
+	)
+
+	BeforeEach(func() {
+		handler = &MutatingHandler{skipUsers: []string{types.VelaCoreName}, Decoder: decoder}
+		Expect(utilfeature.DefaultMutableFeatureGate.Set(fmt.Sprintf("%s=true", features.AuthenticateApplication))).To(Succeed())
+		withUser, sign := auth.AuthenticationWithUser, auth.SignIdentity
+		auth.AuthenticationWithUser = true
+		DeferCleanup(func() { auth.AuthenticationWithUser, auth.SignIdentity = withUser, sign })
+
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		var err error
+		keyring, err = signature.New(fake.NewClientBuilder().WithScheme(scheme).Build(), "vela-system", true)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(keyring.Publish(ctx)).To(Succeed())
+		auth.SignIdentity = keyring.Sign
+	})
+
+	written := func(annotations map[string]string) *v1beta1.Application {
+		return &v1beta1.Application{
+			ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "team-a", Annotations: annotations},
+			Spec:       v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{{Name: "web", Type: "webservice"}}},
+		}
+	}
+	request := func(operation admissionv1.Operation, username string, groups ...string) admission.Request {
+		return admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			Operation: operation, UserInfo: authv1.UserInfo{Username: username, Groups: groups}}}
+	}
+	// created is an Application alice created through the webhook: stamped and signed.
+	created := func() *v1beta1.Application {
+		app := written(nil)
+		_, err := handler.handleIdentity(ctx, request(admissionv1.Create, "alice", vouched), nil, app)
+		Expect(err).NotTo(HaveOccurred())
+		return app
+	}
+
+	It("is made for the requester the webhook stamps", func() {
+		app := created()
+		Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationUsername, "alice"))
+		Expect(keyring.Verify(ctx, &app.ObjectMeta)).To(BeTrue())
+	})
+
+	It("replaces one the requester wrote, along with the identity they wrote", func() {
+		app := written(map[string]string{
+			oam.AnnotationApplicationUsername:          "system:admin",
+			oam.AnnotationApplicationGroup:             "system:masters",
+			oam.AnnotationApplicationIdentitySignature: "0123456789abcdef.AAAA",
+		})
+		_, err := handler.handleIdentity(ctx, request(admissionv1.Create, "mallory", "kubevela:team-b"), nil, app)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationUsername, "mallory"))
+		Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationGroup, "kubevela:team-b"))
+		Expect(keyring.Verify(ctx, &app.ObjectMeta)).To(BeTrue())
+	})
+
+	It("is made again for the requester when the update changes what the Application runs", func() {
+		oldApp := created()
+		app := oldApp.DeepCopy()
+		app.Spec.Components[0].Type = "worker"
+		_, err := handler.handleIdentity(ctx, request(admissionv1.Update, "bob", "kubevela:team-b"), oldApp, app)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationUsername, "bob"))
+		Expect(keyring.Verify(ctx, &app.ObjectMeta)).To(BeTrue())
+	})
+
+	DescribeTable("stays as it was when the update leaves what the Application runs alone",
+		func(change func(app *v1beta1.Application)) {
+			oldApp := created()
+			app := oldApp.DeepCopy()
+			change(app)
+			_, err := handler.handleIdentity(ctx, request(admissionv1.Update, "mallory", "kubevela:team-b"), oldApp, app)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(app.Annotations).To(Equal(oldApp.Annotations))
+			Expect(keyring.Verify(ctx, &app.ObjectMeta)).To(BeTrue())
+		},
+		Entry("a finalizer is added", func(app *v1beta1.Application) { app.Finalizers = []string{"backup.example/hold"} }),
+		Entry("the requester writes a signature", func(app *v1beta1.Application) {
+			app.Annotations[oam.AnnotationApplicationIdentitySignature] = "0123456789abcdef.AAAA"
+		}),
+		Entry("the requester removes the signature", func(app *v1beta1.Application) {
+			delete(app.Annotations, oam.AnnotationApplicationIdentitySignature)
+		}),
+	)
+
+	It("is not added by an update that leaves alone an identity stamped before identities were signed", func() {
+		oldApp := written(map[string]string{oam.AnnotationApplicationUsername: "alice", oam.AnnotationApplicationGroup: vouched})
+		app := oldApp.DeepCopy()
+		app.Finalizers = []string{"backup.example/hold"}
+		_, err := handler.handleIdentity(ctx, request(admissionv1.Update, "mallory"), oldApp, app)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(app.Annotations).NotTo(HaveKey(oam.AnnotationApplicationIdentitySignature))
+	})
+
+	It("is not made for the identity a request under vela-core's own account gives an Application it creates", func() {
+		app := written(map[string]string{oam.AnnotationApplicationUsername: "alice", oam.AnnotationApplicationGroup: vouched})
+		modified, err := handler.handleIdentity(ctx, request(admissionv1.Create, types.VelaCoreName), nil, app)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(modified).To(BeFalse())
+		Expect(app.Annotations).NotTo(HaveKey(oam.AnnotationApplicationIdentitySignature))
+	})
+
+	It("is not made for whatever identity is there when vela-core updates an Application", func() {
+		oldApp := written(map[string]string{oam.AnnotationApplicationUsername: "system:admin", oam.AnnotationApplicationGroup: "system:masters"})
+		app := oldApp.DeepCopy()
+		app.Finalizers = []string{"resourceTracker.core.oam.dev"}
+		modified, err := handler.handleIdentity(ctx, request(admissionv1.Update, types.VelaCoreName), oldApp, app)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(modified).To(BeFalse())
+		Expect(app.Annotations).NotTo(HaveKey(oam.AnnotationApplicationIdentitySignature))
+	})
+
+	It("is left out, and a written one removed, by a webhook that cannot sign", func() {
+		auth.SignIdentity = nil
+		app := written(map[string]string{oam.AnnotationApplicationIdentitySignature: "0123456789abcdef.AAAA"})
+		_, err := handler.handleIdentity(ctx, request(admissionv1.Create, "alice", vouched), nil, app)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationUsername, "alice"))
+		Expect(app.Annotations).NotTo(HaveKey(oam.AnnotationApplicationIdentitySignature))
+	})
+
+	Describe("bound to the Application and its spec", func() {
+		BeforeEach(func() {
+			gate := utilfeature.DefaultMutableFeatureGate.Enabled(features.VerifyApplicationIdentity)
+			Expect(utilfeature.DefaultMutableFeatureGate.Set(fmt.Sprintf("%s=true", features.VerifyApplicationIdentity))).To(Succeed())
+			DeferCleanup(func() {
+				Expect(utilfeature.DefaultMutableFeatureGate.Set(fmt.Sprintf("%s=%t", features.VerifyApplicationIdentity, gate))).To(Succeed())
+			})
+		})
+
+		// admit runs app through Handle as req, and returns it as the API server would store
+		// it: the webhook's patch applied, then uid given to it.
+		admit := func(req admission.Request, oldApp, app *v1beta1.Application, uid k8stypes.UID) *v1beta1.Application {
+			raw, err := json.Marshal(app)
+			Expect(err).NotTo(HaveOccurred())
+			req.Object = runtime.RawExtension{Raw: raw}
+			if oldApp != nil {
+				old, err := json.Marshal(oldApp)
+				Expect(err).NotTo(HaveOccurred())
+				req.OldObject = runtime.RawExtension{Raw: old}
+			}
+			resp := handler.Handle(ctx, req)
+			Expect(resp.Allowed).To(BeTrue(), "%v", resp.Result)
+			if len(resp.Patches) > 0 {
+				ops, err := json.Marshal(resp.Patches)
+				Expect(err).NotTo(HaveOccurred())
+				patch, err := jsonpatchv5.DecodePatch(ops)
+				Expect(err).NotTo(HaveOccurred())
+				raw, err = patch.Apply(raw)
+				Expect(err).NotTo(HaveOccurred())
+			}
+			stored := &v1beta1.Application{}
+			Expect(json.Unmarshal(raw, stored)).To(Succeed())
+			stored.UID = uid
+			return stored
+		}
+		// readBack is what the controller acts as for app.
+		readBack := func(app *v1beta1.Application) string {
+			app = app.DeepCopy()
+			auth.DropUnboundIdentity(app)
+			if !keyring.Verify(ctx, &app.ObjectMeta) {
+				return "unsigned"
+			}
+			return app.Annotations[oam.AnnotationApplicationUsername]
+		}
+		withSteps := func() *v1beta1.Application {
+			app := written(nil)
+			app.Spec.Workflow = &v1beta1.Workflow{Steps: []workflowv1alpha1.WorkflowStep{{WorkflowStepBase: workflowv1alpha1.WorkflowStepBase{Type: "deploy"}}}}
+			return app
+		}
+
+		It("is made over the spec as the webhook leaves it, unnamed steps named", func() {
+			stored := admit(request(admissionv1.Create, "alice", vouched), nil, withSteps(), "uid-1")
+			Expect(stored.Spec.Workflow.Steps[0].Name).To(Equal("step-0"))
+			Expect(keyring.VerifyApplication(ctx, stored)).To(BeTrue())
+			Expect(readBack(stored)).To(Equal("alice"))
+		})
+
+		It("binds the UID of the stored Application on an honest edit", func() {
+			stored := admit(request(admissionv1.Create, "alice", vouched), nil, withSteps(), "uid-1")
+			edited := stored.DeepCopy()
+			edited.Spec.Components[0].Type = "worker"
+			again := admit(request(admissionv1.Update, "bob", vouched), stored, edited, "uid-1")
+			Expect(readBack(again)).To(Equal("bob"))
+
+			recreated := again.DeepCopy()
+			recreated.UID = "uid-2"
+			Expect(readBack(recreated)).To(Equal("unsigned"), "pasted on an Application of the same name created again")
+		})
+
+		It("still holds after a label or annotation edit by anyone", func() {
+			stored := admit(request(admissionv1.Create, "alice", vouched), nil, withSteps(), "uid-1")
+			edited := stored.DeepCopy()
+			edited.Labels = map[string]string{"team": "a"}
+			Expect(readBack(admit(request(admissionv1.Update, "bob", vouched), stored, edited, "uid-1"))).To(Equal("bob"))
+			byCore := stored.DeepCopy()
+			byCore.Annotations["app.oam.dev/note"] = "written by the controller"
+			Expect(readBack(admit(request(admissionv1.Update, types.VelaCoreName), stored, byCore, "uid-1"))).To(Equal("alice"))
+		})
+
+		It("no longer holds once a write the webhook does not stamp changes the spec", func() {
+			stored := admit(request(admissionv1.Create, "alice", vouched), nil, withSteps(), "uid-1")
+			edited := stored.DeepCopy()
+			edited.Spec.Components[0].Type = "privileged-job"
+			byCore := admit(request(admissionv1.Update, types.VelaCoreName), stored, edited, "uid-1")
+			Expect(byCore.Annotations[oam.AnnotationApplicationIdentitySignature]).
+				To(Equal(stored.Annotations[oam.AnnotationApplicationIdentitySignature]), "kept as it was")
+			Expect(readBack(byCore)).To(Equal("unsigned"))
+
+			bypassed := stored.DeepCopy() // written with the webhook out of the way
+			bypassed.Spec.Components[0].Type = "privileged-job"
+			Expect(readBack(bypassed)).To(Equal("unsigned"))
+		})
 	})
 })

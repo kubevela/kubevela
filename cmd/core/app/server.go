@@ -37,6 +37,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/apimachinery/pkg/util/wait"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
@@ -62,6 +63,7 @@ import (
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	addonservice "github.com/oam-dev/kubevela/pkg/addon/service"
 	"github.com/oam-dev/kubevela/pkg/auth"
+	"github.com/oam-dev/kubevela/pkg/auth/signature"
 	"github.com/oam-dev/kubevela/pkg/cache"
 	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
 	configv1alpha1 "github.com/oam-dev/kubevela/pkg/controller/config.oam.dev/v1alpha1"
@@ -133,8 +135,9 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 	klog.V(2).InfoS("Syncing configurations to global variables")
 	syncConfigurations(ctx, coreOptions)
 	// A worker shard serves no webhook, whatever --use-webhook says: the master shard does.
+	workerShard := sharding.EnableSharding && !sharding.IsMaster()
 	if err := checkAuthentication(utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication),
-		sharding.EnableSharding && !sharding.IsMaster(), coreOptions.Webhook); err != nil {
+		workerShard, coreOptions.Webhook); err != nil {
 		klog.ErrorS(err, "Refusing to start")
 		return err
 	}
@@ -268,6 +271,12 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 	}
 
 	controllerNamespace := resolveControllerNamespace(coreOptions.Server.LeaderElectionNamespace)
+	if utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
+		if err := setupIdentitySignature(ctx, kubeConfig, manager, controllerNamespace, coreOptions.Webhook.UseWebhook && !workerShard); err != nil {
+			klog.ErrorS(err, "Failed to set up identity signing")
+			return fmt.Errorf("failed to set up identity signing: %w", err)
+		}
+	}
 	httpguard.SetEnhancer(controllerHTTPPolicy)
 	// Use APIReader: GetClient() is cache-backed and is not ready before mgr.Start.
 	if err := loadHTTPDenyConfigMaps(ctx, manager.GetAPIReader(), coreOptions.Workflow.HTTPDenyConfigTemplateName, controllerNamespace); err != nil {
@@ -477,6 +486,43 @@ func checkAuthentication(authenticate, workerShard bool, webhook *config.Webhook
 	return auth.CheckGroupPattern()
 }
 
+// identityVerifyTimeout bounds reading the published keys when a signature names one this
+// process has not loaded.
+const identityVerifyTimeout = 10 * time.Second
+
+// setupIdentitySignature gives the webhook a key to sign the identities it stamps with, and the
+// controller the published keys to verify them against. The private key is made here and kept
+// in memory only; its public half goes to a ConfigMap in namespace. A process that serves no
+// webhook (signing false) makes no key, writes nothing and only verifies.
+func setupIdentitySignature(ctx context.Context, kubeConfig *rest.Config, mgr ctrl.Manager, namespace string, signing bool) error {
+	// Uncached: the keys are read before the manager's cache starts, and a cache would watch
+	// every ConfigMap in the cluster.
+	c, err := ctrlclient.New(kubeConfig, ctrlclient.Options{Scheme: common.Scheme})
+	if err != nil {
+		return errors.Wrap(err, "failed to create client for the identity signing keys")
+	}
+	keyring, err := signature.New(c, namespace, signing)
+	if err != nil {
+		return err
+	}
+	if err := retryStartup(ctx, "identity signing key", keyring.Publish); err != nil {
+		return errors.Wrapf(err, "failed to publish the identity signing key to ConfigMap %s/%s", namespace, signature.KeysConfigMapName)
+	}
+	auth.VerifyIdentity = func(obj *metav1.ObjectMeta) bool {
+		verifyCtx, cancel := context.WithTimeout(context.Background(), identityVerifyTimeout)
+		defer cancel()
+		return keyring.Verify(verifyCtx, obj)
+	}
+	if err := mgr.Add(keyring.Renewer()); err != nil {
+		return err
+	}
+	if !signing {
+		return nil
+	}
+	auth.SignIdentity = keyring.Sign
+	return mgr.Add(keyring.Resigner())
+}
+
 // publishFeatureGatesTimeout bounds publishFeatureGates, retries included.
 const publishFeatureGatesTimeout = 30 * time.Second
 
@@ -525,7 +571,7 @@ func retryStartup(ctx context.Context, name string, fn func(context.Context) err
 	err := wait.PollUntilContextTimeout(ctx, startupRetryInterval, startupRetryTimeout, true, func(ctx context.Context) (bool, error) {
 		lastErr = fn(ctx)
 		if lastErr != nil {
-			klog.InfoS("Waiting to set up serving cert", "for", name, "reason", lastErr.Error())
+			klog.InfoS("Waiting to finish a startup step", "step", name, "reason", lastErr.Error())
 		}
 		// A failed attempt is retried, not returned: the poll ends only on
 		// success or at the timeout.
