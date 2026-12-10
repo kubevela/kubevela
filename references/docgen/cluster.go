@@ -717,13 +717,16 @@ type versionNotFound struct{ msg string }
 func (e *versionNotFound) Error() string { return e.msg }
 
 func versionNotFoundError(defName, version, ns string) error {
-	// findDefinitionRevision searches vela-system as well only when ns is default, so name it
-	// only then (and never twice).
-	where := ns
+	return &versionNotFound{msg: fmt.Sprintf("no %s with version %s found in namespace %s", defName, version, searchedNamespaces(ns))}
+}
+
+// searchedNamespaces names the namespaces findDefinitionRevision searched for ns. It searches
+// vela-system as well only when ns is default, so it names vela-system only then (and never twice).
+func searchedNamespaces(ns string) string {
 	if ns == "default" {
-		where = ns + " or " + types.DefaultKubeVelaNS
+		return ns + " or " + types.DefaultKubeVelaNS
 	}
-	return &versionNotFound{msg: fmt.Sprintf("no %s with version %s found in namespace %s", defName, version, where)}
+	return ns
 }
 
 // VersionsMarkdown returns the "## Versions" section for the main page of the definition: a link
@@ -784,11 +787,11 @@ func findDefinitionRevision(ctx context.Context, k8sClient client.Client, ns, de
 	case version != "":
 		return nil, versionNotFoundError(defName, version, ns)
 	case versioned && unversioned:
-		return nil, fmt.Errorf("no %s with revision %d or version %d found in namespace %s or %s", defName, rev, rev, ns, types.DefaultKubeVelaNS)
+		return nil, fmt.Errorf("no %s with revision %d or version %d found in namespace %s", defName, rev, rev, searchedNamespaces(ns))
 	case versioned:
 		return nil, versionNotFoundError(defName, strconv.FormatInt(rev, 10), ns)
 	default:
-		return nil, fmt.Errorf("no %s with revision %d found in namespace %s or %s", defName, rev, ns, types.DefaultKubeVelaNS)
+		return nil, fmt.Errorf("no %s with revision %d found in namespace %s", defName, rev, searchedNamespaces(ns))
 	}
 }
 

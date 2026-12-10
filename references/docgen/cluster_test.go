@@ -896,6 +896,33 @@ func TestVersionNotFoundErrorNamesNamespaceOnce(t *testing.T) {
 		versionNotFoundError("semver-demo", "4", "my-team").Error())
 }
 
+func TestFindDefinitionRevisionNamesSearchedNamespaces(t *testing.T) {
+	ctx := context.Background()
+	plain := newTraitRevision("vela-system", "plain", "", "plainRev1", 1)
+	plain.Name = "plain-v1"
+	mixedPlain := newTraitRevision("vela-system", "mixed", "", "mixedRev1", 1)
+	mixedPlain.Name = "mixed-v1"
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(
+		plain,
+		newTraitRevision("default", "mixed", "1.0.0", "mixedVer", 2),
+		mixedPlain,
+	).Build()
+
+	for _, tc := range []struct{ name, ns, def, want string }{
+		{"unversioned in vela-system", "vela-system", "plain", "no plain with revision 99 found in namespace vela-system"},
+		{"unversioned in default", "default", "plain", "no plain with revision 99 found in namespace default or vela-system"},
+		// vela-system is not searched for any other namespace, so it is not named.
+		{"unversioned in another namespace", "my-team", "plain", "no plain with revision 99 found in namespace my-team"},
+		{"mixed in default", "default", "mixed", "no mixed with revision 99 or version 99 found in namespace default or vela-system"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := findDefinitionRevision(ctx, cli, tc.ns, tc.def, 99, "")
+			require.Error(t, err)
+			assert.Equal(t, tc.want, err.Error())
+		})
+	}
+}
+
 func TestVersionsMarkdown(t *testing.T) {
 	docs := &VersionDocs{Name: "semver-demo", Type: types.TypeComponentDefinition, Versions: []string{"2.0.0", "1.0.0"}}
 	assert.Equal(t, "\n## Versions\n\n- [2.0.0](componentDefinition/semver-demo-v2.0.0.md)\n- [1.0.0](componentDefinition/semver-demo-v1.0.0.md)\n", docs.VersionsMarkdown())
