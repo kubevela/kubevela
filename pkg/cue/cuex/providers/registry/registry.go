@@ -36,6 +36,7 @@ import (
 	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
 	"github.com/kubevela/pkg/util/runtime"
 
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/readbudget"
 	di "github.com/oam-dev/kubevela/pkg/registry"
 	velaerrors "github.com/oam-dev/kubevela/pkg/utils/errors"
 )
@@ -128,6 +129,11 @@ func ReadFile(ctx context.Context, params *ReadFileParams) (*ReadFileReturns, er
 		return nil, fmt.Errorf("registry %q: reading %q%s: %w", in.Registry, in.Path, at, err)
 	}
 
+	// Charged before CUE is handed the file, as an HTTP response is: a caller that bounds what
+	// CUE parses (a source resolution) refuses it here.
+	if err := readbudget.Reserve(ctx, int64(len(content))); err != nil {
+		return nil, err
+	}
 	return &ReadFileReturns{Returns: ReadFileResult{Content: content, Found: true}}, nil
 }
 
