@@ -215,7 +215,7 @@ func (r registryImpl) ListRegistries(ctx context.Context) ([]Registry, error) {
 	res := make([]Registry, 0, len(names))
 	for _, name := range names {
 		registry := registries[name]
-		if err := loadTokenFromSecret(ctx, r.client, &registry); err != nil {
+		if err := loadTokenFromSecret(ctx, r.client, &registry, r.ownTokenSecretName(name)); err != nil {
 			return nil, err
 		}
 		res = append(res, registry.AddedTo(r.list))
@@ -237,7 +237,8 @@ func (r registryImpl) ListRegistries(ctx context.Context) ([]Registry, error) {
 func listRegistryRecordsFrom(ctx context.Context, cli client.Client, cmName string) (map[string]Registry, error) {
 	// secretNamePrefix is deliberately left zero: getRegistries, the only
 	// method reached from here, reads the ConfigMap and never the token
-	// Secrets, which is the whole point of these functions.
+	// Secrets, which is the whole point of these functions. Loading a token
+	// must go through a store from listStore, which carries the list's prefix.
 	store := registryImpl{client: cli, cmName: cmName}
 	registries, _, err := store.getRegistries(ctx)
 	if err != nil {
@@ -352,7 +353,9 @@ func (r registryImpl) DeleteRegistry(ctx context.Context, name string) error {
 	}
 
 	if source := reg.GetTokenSource(); source != nil {
-		if secretName := source.GetTokenSecretRef(); secretName != "" {
+		// Only the Secret the store created for this registry is deleted with
+		// it; a ref naming any other Secret is left alone.
+		if secretName := source.GetTokenSecretRef(); secretName != "" && secretName == r.ownTokenSecretName(name) {
 			secret := &v1.Secret{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      secretName,
@@ -403,15 +406,26 @@ func (r registryImpl) GetRegistry(ctx context.Context, name string) (Registry, e
 	if !ok {
 		return res, apierrors.NewNotFound(schema.GroupResource{Group: "addons.kubevela.io", Resource: "Registry"}, name)
 	}
-	if err := loadTokenFromSecret(ctx, r.client, &res); err != nil {
+	if err := loadTokenFromSecret(ctx, r.client, &res, r.ownTokenSecretName(name)); err != nil {
 		return res, err
 	}
 	return res.AddedTo(r.list), nil
 }
 
+// ownTokenSecretName is the name of the Secret the store creates for the
+// registry stored under key, the only Secret it reads or deletes for it. A
+// store without a prefix creates no Secrets, so it owns none.
+func (r registryImpl) ownTokenSecretName(key string) string {
+	if r.secretNamePrefix == "" {
+		return ""
+	}
+	return r.secretNamePrefix + key
+}
+
 // loadTokenFromSecret will load token from secret if exists
-// and set it to the source of the registry object
-func loadTokenFromSecret(ctx context.Context, cli client.Client, registry *Registry) error {
+// and set it to the source of the registry object. ownSecret is the Secret the
+// store created for this registry; a ref naming any other Secret is ignored.
+func loadTokenFromSecret(ctx context.Context, cli client.Client, registry *Registry, ownSecret string) error {
 	source := registry.GetTokenSource()
 	if source == nil {
 		return nil
@@ -424,6 +438,13 @@ func loadTokenFromSecret(ctx context.Context, cli client.Client, registry *Regis
 			// The upgrade can be done by editing and saving the addon registry again.
 			fmt.Printf("Warning: addon registry %s is using an insecure token stored in ConfigMap. Please edit and save this addon registry again to migrate the token to a secret.\n", registry.Name)
 		}
+		return nil
+	}
+	if secretName != ownSecret {
+		// Only a hand-edited record carries such a ref. Treat it like a missing
+		// Secret: no token, and the ref cleared with it.
+		fmt.Printf("Warning: a registry refers to token Secret %q, which is not its own (%q); the reference is ignored.\n", secretName, ownSecret)
+		source.SetToken("")
 		return nil
 	}
 	secret := &v1.Secret{}
