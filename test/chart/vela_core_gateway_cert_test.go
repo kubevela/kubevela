@@ -24,22 +24,52 @@ import (
 const direct = "multicluster.clusterGateway.direct=true"
 
 var _ = Describe("vela-core and the cluster-gateway serving cert", func() {
-	It("does not manage the cluster-gateway cert any more", func() {
-		for _, sets := range [][]string{nil, {direct}, {certManagerOn}} {
-			args := podSpecOf(get(objects("kubevela", sets...), "Deployment", ns, velaCoreDeploy)).Containers[0].Args
+	Describe("by default", func() {
+		It("issues the cluster-gateway cert and sets the APIService caBundle at startup", func() {
+			for _, sets := range [][]string{nil, {direct}} {
+				args := podSpecOf(get(objects("kubevela", sets...), "Deployment", ns, velaCoreDeploy)).Containers[0].Args
+				Expect(args).To(ContainElements(
+					"--cluster-gateway-tls-secret="+ns+"/"+gatewayTLSSecret,
+					"--cluster-gateway-service="+ns+"/kubevela-cluster-gateway-service",
+				), "%v", sets)
+			}
+		})
+
+		It("may update APIServices", func() {
+			cr := get(objects("kubevela", "authentication.enabled=true"), "ClusterRole", "", "kubevela-vela-core:manager")
+			Expect(rulesFor(cr, "apiservices")).To(ContainElement(HaveField("Verbs", ContainElement("update"))))
+		})
+
+		It("writes the CA for direct mode into a writable emptyDir, since it cannot mount a Secret it creates", func() {
+			spec := podSpecOf(get(objects("kubevela", direct), "Deployment", ns, velaCoreDeploy))
+			Expect(spec.Containers[0].Args).To(ContainElement("--cluster-gateway-ca-file=/cluster-gateway-tls-cert/ca"))
+			var name string
+			for _, m := range spec.Containers[0].VolumeMounts {
+				if m.MountPath == "/cluster-gateway-tls-cert" {
+					name = m.Name
+					Expect(m.ReadOnly).To(BeFalse())
+				}
+			}
+			Expect(name).NotTo(BeEmpty(), "the cluster-gateway CA directory is not mounted")
+			Expect(spec.Volumes).To(ContainElement(And(HaveField("Name", name), HaveField("EmptyDir", Not(BeNil())))))
+		})
+	})
+
+	DescribeTable("leaves the cert alone when another party issues it",
+		func(sets ...string) {
+			objs := objects("kubevela", append(sets, "authentication.enabled=true")...)
+			args := podSpecOf(get(objs, "Deployment", ns, velaCoreDeploy)).Containers[0].Args
 			Expect(hasArgPrefix(args, "--cluster-gateway-tls-secret")).To(BeFalse(), "%v", sets)
 			Expect(hasArgPrefix(args, "--cluster-gateway-service")).To(BeFalse(), "%v", sets)
-		}
-	})
+			for _, r := range rulesFor(get(objs, "ClusterRole", "", "kubevela-vela-core:manager"), "apiservices") {
+				Expect(r.Verbs).NotTo(ContainElement("update"), "%v", sets)
+			}
+		},
+		Entry("cluster-gateway", selfManagedOn),
+		Entry("cert-manager", certManagerOn),
+	)
 
-	It("may no longer update APIServices", func() {
-		cr := get(objects("kubevela", "authentication.enabled=true"), "ClusterRole", "", "kubevela-vela-core:manager")
-		for _, r := range rulesFor(cr, "apiservices") {
-			Expect(r.Verbs).NotTo(ContainElement("update"))
-		}
-	})
-
-	DescribeTable("mounts only the CA of the gateway Secret in direct mode",
+	DescribeTable("mounts only the CA of the gateway Secret in direct mode when another party issues the cert",
 		func(caKey string, sets ...string) {
 			spec := podSpecOf(get(objects("kubevela", append(sets, direct)...), "Deployment", ns, velaCoreDeploy))
 			Expect(spec.Containers[0].Args).To(ContainElement("--cluster-gateway-ca-file=/cluster-gateway-tls-cert/" + caKey))
@@ -52,7 +82,7 @@ var _ = Describe("vela-core and the cluster-gateway serving cert", func() {
 			}
 			Expect(found).To(BeTrue(), "the gateway Secret is not mounted")
 		},
-		Entry("cluster-gateway manages the cert", "ca"),
+		Entry("cluster-gateway manages the cert", "ca", selfManagedOn),
 		Entry("cert-manager manages the cert", "ca.crt", certManagerOn),
 	)
 })

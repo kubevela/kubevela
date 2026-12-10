@@ -62,11 +62,17 @@ SECURITY RECOMMENDATION: Both authentication and definition validation are disab
    Without these protections, users can leverage KubeVela's permissions to deploy
    resources beyond their intended access level.
 {{- end }}
-{{- if and (include "kubevela.clusterGatewayRuntimeCerts" .) (hasPrefix "v1.10.0-alpha.1" .Values.multicluster.clusterGateway.image.tag) }}
+{{- $gatewayNeeds := list }}
+{{- if include "kubevela.clusterGatewaySelfManagedCerts" . }}{{ $gatewayNeeds = append $gatewayNeeds "multicluster.clusterGateway.manageServingCert (flag --cluster-gateway-tls-secret)" }}{{ end }}
+{{- if and .Values.multicluster.enabled .Values.multicluster.clusterGateway.credentialProviders.enabled }}{{ $gatewayNeeds = append $gatewayNeeds "multicluster.clusterGateway.credentialProviders.enabled (feature gate ClusterCredentialProviders)" }}{{ end }}
+{{- if and $gatewayNeeds (hasPrefix "v1.10.0-alpha.1" .Values.multicluster.clusterGateway.image.tag) }}
 
 WARNING: multicluster.clusterGateway.image.tag is still {{ regexReplaceAll "@.*" .Values.multicluster.clusterGateway.image.tag "" }}.
-   This chart needs a cluster-gateway release that manages its own serving certificate.
-   With this tag the cluster-gateway exits on an unknown flag (--cluster-gateway-tls-secret)
-   and vela-core does not become ready. Set a tag built with that support:
+   That cluster-gateway does not support what these values turn on:
+{{- range $gatewayNeeds }}
+      - {{ . }}
+{{- end }}
+   With this tag cluster-gateway exits at startup and vela-core does not become
+   ready. Set a tag built with that support, or turn the values off:
       --set multicluster.clusterGateway.image.tag=<tag>
 {{- end }}

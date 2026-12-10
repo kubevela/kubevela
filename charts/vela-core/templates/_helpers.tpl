@@ -173,11 +173,23 @@ not touch it.
 {{- end -}}
 
 {{/*
-Returns "true" when cluster-gateway manages its serving cert itself
-(--cluster-gateway-tls-secret). The alternative is cert-manager.
+Returns "true" when vela-core manages the cluster-gateway serving cert itself
+(--cluster-gateway-tls-secret on vela-core). This is the default. The
+alternatives are cert-manager and, with
+multicluster.clusterGateway.manageServingCert, cluster-gateway itself.
 */}}
 {{- define "kubevela.clusterGatewayRuntimeCerts" -}}
-{{- if and .Values.multicluster.enabled .Values.multicluster.clusterGateway.secureTLS.enabled (not .Values.multicluster.clusterGateway.secureTLS.certManager.enabled) -}}true{{- end -}}
+{{- if and .Values.multicluster.enabled .Values.multicluster.clusterGateway.secureTLS.enabled (not .Values.multicluster.clusterGateway.secureTLS.certManager.enabled) (not .Values.multicluster.clusterGateway.manageServingCert) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Returns "true" when cluster-gateway manages its serving cert itself
+(--cluster-gateway-tls-secret on cluster-gateway), which
+multicluster.clusterGateway.manageServingCert turns on. It needs a
+cluster-gateway build that has that flag.
+*/}}
+{{- define "kubevela.clusterGatewaySelfManagedCerts" -}}
+{{- if and .Values.multicluster.enabled .Values.multicluster.clusterGateway.secureTLS.enabled (not .Values.multicluster.clusterGateway.secureTLS.certManager.enabled) .Values.multicluster.clusterGateway.manageServingCert -}}true{{- end -}}
 {{- end -}}
 
 {{/*

@@ -23,7 +23,7 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "list", "watch"]
-  {{- if include "kubevela.clusterGatewayRuntimeCerts" . }}
+  {{- if include "kubevela.clusterGatewaySelfManagedCerts" . }}
   # Its serving cert. The chart creates the Secret empty, so the gateway never needs create.
   - apiGroups: [""]
     resources: ["secrets"]
@@ -77,7 +77,7 @@ rules:
   - apiGroups: ["cluster.open-cluster-management.io"]
     resources: ["managedclusters"]
     verbs: ["get", "list", "watch"]
-  {{- if include "kubevela.clusterGatewayRuntimeCerts" . }}
+  {{- if include "kubevela.clusterGatewaySelfManagedCerts" . }}
   # The caBundle of its APIService, which it keeps in sync with its serving cert.
   - apiGroups: ["apiregistration.k8s.io"]
     resources: ["apiservices"]

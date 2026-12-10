@@ -410,18 +410,19 @@ builtinDefinitions:
 ## @param multicluster.clusterGateway.replicaCount ClusterGateway replica count
 ## @param multicluster.clusterGateway.port ClusterGateway port
 ## @param multicluster.clusterGateway.image.repository ClusterGateway image repository
-## @param multicluster.clusterGateway.image.tag ClusterGateway image tag, optionally with an @sha256 digest to pin the image. With secure TLS on and cert-manager off, the chart starts cluster-gateway with --cluster-gateway-tls-secret, which needs a cluster-gateway release that manages its own serving cert; the default tag predates it and must be moved when that release exists
+## @param multicluster.clusterGateway.image.tag ClusterGateway image tag, optionally with an @sha256 digest to pin the image
 ## @param multicluster.clusterGateway.image.pullPolicy ClusterGateway image pull policy
 ## @param multicluster.clusterGateway.resources.requests.cpu ClusterGateway cpu request
 ## @param multicluster.clusterGateway.resources.requests.memory ClusterGateway memory request
 ## @param multicluster.clusterGateway.resources.limits.cpu ClusterGateway cpu limit
 ## @param multicluster.clusterGateway.resources.limits.memory ClusterGateway memory limit
-## @param multicluster.clusterGateway.secureTLS.enabled Whether to enable secure TLS. When secure TLS and multicluster.enabled are on and cert-manager is off, the chart starts cluster-gateway with --cluster-gateway-tls-secret, so cluster-gateway generates its serving cert at startup and sets the APIService caBundle when the APIService points at the chart's cluster-gateway Service
+## @param multicluster.clusterGateway.secureTLS.enabled Whether to enable secure TLS. When secure TLS and multicluster.enabled are on and cert-manager is off, the chart starts vela-core with --cluster-gateway-tls-secret, so vela-core generates the cluster-gateway serving cert at startup and sets the APIService caBundle when the APIService points at the chart's cluster-gateway Service. multicluster.clusterGateway.manageServingCert moves that job to cluster-gateway
 ## @param multicluster.clusterGateway.secureTLS.certPath Path to the certificate file
 ## @param multicluster.clusterGateway.secureTLS.certManager.enabled Whether to enable cert-manager
 ## @param multicluster.clusterGateway.serviceMonitor.enabled Whether to enable service monitor
 ## @param multicluster.clusterGateway.serviceMonitor.additionalLabels Additional labels for service monitor
-## @param multicluster.clusterGateway.credentialProviders.enabled Start cluster-gateway with the ClusterCredentialProviders feature gate, which lets it serve gateway Secrets of type Provider by calling a registered credential provider. A provider is installed from its own chart. Needs a cluster-gateway image that knows the gate; an older image refuses to start on an unknown feature gate.
+## @param multicluster.clusterGateway.credentialProviders.enabled Start cluster-gateway with the ClusterCredentialProviders feature gate, which lets it serve gateway Secrets of type Provider by calling a registered credential provider. A provider is installed from its own chart. Independent of multicluster.clusterGateway.manageServingCert. Needs a cluster-gateway image that knows the gate, which the default tag does not; an image without it refuses to start on an unknown feature gate.
+## @param multicluster.clusterGateway.manageServingCert Let cluster-gateway create and renew its own serving cert and set the APIService caBundle (--cluster-gateway-tls-secret, --cluster-gateway-service and --cluster-gateway-cert-dir on cluster-gateway) instead of vela-core. Applies only with secure TLS on and cert-manager off. Needs a cluster-gateway image that has those flags, which the default tag does not; an image without them exits on an unknown flag.
 multicluster:
   enabled: true
   metrics:
@@ -435,11 +436,9 @@ multicluster:
     port: 9443
     image:
       repository: oamdev/cluster-gateway
-      # This chart starts cluster-gateway with --cluster-gateway-tls-secret and
-      # --cluster-gateway-cert-dir (secure TLS on, cert-manager off), so cluster-gateway
-      # manages its own serving cert. This tag predates that: move it to the first
-      # cluster-gateway release with self-managed serving certs once it exists. Until
-      # then, set a tag built with it, or the gateway exits on an unknown flag.
+      # This tag has neither the serving-cert flags that manageServingCert passes
+      # nor the ClusterCredentialProviders feature gate. Set a tag that has them
+      # before turning either of those values on.
       tag: v1.10.0-alpha.1@sha256:a5c092758b77aead90e05142e465796e4a65ec38d66b1a3cbc12f8593bb9063b
       pullPolicy: IfNotPresent
     resources:
@@ -451,6 +450,7 @@ multicluster:
         memory: 200Mi
     credentialProviders:
       enabled: false
+    manageServingCert: false
     secureTLS:
       enabled: true
       certManager:

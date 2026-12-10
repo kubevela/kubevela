@@ -9,6 +9,17 @@ by helm instead of by a pod that never becomes useful.
 {{- if and .Values.multicluster.clusterGateway.credentialProviders.enabled (not .Values.multicluster.enabled) -}}
 {{- fail "multicluster.clusterGateway.credentialProviders.enabled is true but multicluster.enabled is false, so there is no cluster-gateway to turn the ClusterCredentialProviders feature gate on for. Set multicluster.enabled=true." -}}
 {{- end -}}
+{{- if .Values.multicluster.clusterGateway.manageServingCert -}}
+{{- if not .Values.multicluster.enabled -}}
+{{- fail "multicluster.clusterGateway.manageServingCert is true but multicluster.enabled is false, so there is no cluster-gateway to manage a serving cert. Set multicluster.enabled=true, or turn manageServingCert off." -}}
+{{- end -}}
+{{- if not .Values.multicluster.clusterGateway.secureTLS.enabled -}}
+{{- fail "multicluster.clusterGateway.manageServingCert is true but multicluster.clusterGateway.secureTLS.enabled is false, so cluster-gateway serves without a trusted cert and there is nothing to manage. Set secureTLS.enabled=true, or turn manageServingCert off." -}}
+{{- end -}}
+{{- if .Values.multicluster.clusterGateway.secureTLS.certManager.enabled -}}
+{{- fail "multicluster.clusterGateway.manageServingCert and multicluster.clusterGateway.secureTLS.certManager.enabled are both true. Only one of cert-manager and cluster-gateway can issue the cluster-gateway serving cert. Turn one of them off." -}}
+{{- end -}}
+{{- end -}}
 {{- if dig "aws" "serviceAccountRoleArn" "" .Values.clusterCore -}}
 {{- fail "clusterCore.aws.serviceAccountRoleArn is no longer used: vela-cluster-core holds no AWS identity. The identity belongs to the aws credential provider, which is installed from its own chart. Remove the value and bind the identity to the provider's ServiceAccount." -}}
 {{- end -}}

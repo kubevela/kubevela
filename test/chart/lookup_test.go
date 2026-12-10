@@ -92,9 +92,23 @@ var _ = Describe("chart against a live cluster", func() {
 	const gatewayManifest = "vela-core/templates/cluster-gateway/cluster-gateway.yaml"
 	const certManifest = "vela-core/templates/cluster-gateway/serving-cert.yaml"
 
-	It("does not copy a caBundle that the live APIService carries, so the gateway's own stays", func() {
+	selfManaged := map[string]interface{}{"multicluster": map[string]interface{}{"clusterGateway": map[string]interface{}{
+		"manageServingCert": true}}}
+
+	It("keeps a valid live caBundle by default, so an upgrade does not remove the one vela-core set (#7214)", func() {
 		bundle := base64.StdEncoding.EncodeToString([]byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"))
 		out := renderUpgrade(nil, liveGatewayAPIService(bundle))
+		svc := get(decode(out[gatewayManifest]), "APIService", "", gatewayAPIService)
+		Expect(svc["spec"]).To(HaveKeyWithValue("caBundle", bundle))
+		Expect(svc["spec"]).To(HaveKeyWithValue("insecureSkipTLSVerify", false))
+
+		placeholder := renderUpgrade(nil, liveGatewayAPIService("Cg=="))
+		Expect(get(decode(placeholder[gatewayManifest]), "APIService", "", gatewayAPIService)["spec"]).NotTo(HaveKey("caBundle"))
+	})
+
+	It("does not copy a caBundle that the live APIService carries with manageServingCert, so the gateway's own stays", func() {
+		bundle := base64.StdEncoding.EncodeToString([]byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"))
+		out := renderUpgrade(selfManaged, liveGatewayAPIService(bundle))
 		svc := get(decode(out[gatewayManifest]), "APIService", "", gatewayAPIService)
 		Expect(svc["spec"]).NotTo(HaveKey("caBundle"))
 		Expect(svc["spec"]).To(HaveKeyWithValue("insecureSkipTLSVerify", false))
@@ -108,8 +122,12 @@ var _ = Describe("chart against a live cluster", func() {
 		Expect(svc["spec"]).To(HaveKeyWithValue("caBundle", bundle))
 	})
 
-	It("renders the empty TLS Secret only while it does not exist", func() {
-		fresh := renderUpgrade(nil)
+	It("never renders the TLS Secret by default: vela-core creates it, as before", func() {
+		Expect(find(decode(renderUpgrade(nil)[certManifest]), "Secret", ns, gatewayTLSSecret)).To(BeNil())
+	})
+
+	It("renders the empty TLS Secret with manageServingCert only while it does not exist", func() {
+		fresh := renderUpgrade(selfManaged)
 		Expect(find(decode(fresh[certManifest]), "Secret", ns, gatewayTLSSecret)).NotTo(BeNil())
 
 		existing := &corev1.Secret{
@@ -117,18 +135,37 @@ var _ = Describe("chart against a live cluster", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: gatewayTLSSecret, Namespace: ns},
 			Data:       map[string][]byte{"ca": []byte("CA")},
 		}
-		upgraded := renderUpgrade(nil, existing)
+		upgraded := renderUpgrade(selfManaged, existing)
 		Expect(find(decode(upgraded[certManifest]), "Secret", ns, gatewayTLSSecret)).To(BeNil())
 	})
 
-	It("warns in the notes while the gateway image tag is still the chart's old default", func() {
-		const notes = "vela-core/templates/NOTES.txt"
-		Expect(renderUpgrade(nil)[notes]).To(ContainSubstring("--set multicluster.clusterGateway.image.tag=<tag>"))
-
-		override := func(tag string) map[string]interface{} {
-			return map[string]interface{}{"multicluster": map[string]interface{}{"clusterGateway": map[string]interface{}{
-				"image": map[string]interface{}{"tag": tag}}}}
-		}
-		Expect(renderUpgrade(override("v1.11.0"))[notes]).NotTo(ContainSubstring("multicluster.clusterGateway.image.tag"))
-	})
+	DescribeTable("warns in the notes only when the values need a newer gateway than the default tag",
+		func(gateway map[string]interface{}, want []string) {
+			const notes = "vela-core/templates/NOTES.txt"
+			values := func(tag string) map[string]interface{} {
+				g := map[string]interface{}{}
+				for k, v := range gateway {
+					g[k] = v
+				}
+				if tag != "" {
+					g["image"] = map[string]interface{}{"tag": tag}
+				}
+				return map[string]interface{}{"multicluster": map[string]interface{}{"clusterGateway": g}}
+			}
+			out := renderUpgrade(values(""))[notes]
+			if len(want) == 0 {
+				Expect(out).NotTo(ContainSubstring("multicluster.clusterGateway.image.tag"))
+			} else {
+				Expect(out).To(ContainSubstring("--set multicluster.clusterGateway.image.tag=<tag>"))
+				for _, w := range want {
+					Expect(out).To(ContainSubstring(w))
+				}
+			}
+			Expect(renderUpgrade(values("v1.11.0"))[notes]).NotTo(ContainSubstring("multicluster.clusterGateway.image.tag"))
+		},
+		Entry("default values", map[string]interface{}{}, nil),
+		Entry("manageServingCert", map[string]interface{}{"manageServingCert": true}, []string{"--cluster-gateway-tls-secret"}),
+		Entry("credential providers", map[string]interface{}{"credentialProviders": map[string]interface{}{"enabled": true}},
+			[]string{"ClusterCredentialProviders"}),
+	)
 })

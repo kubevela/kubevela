@@ -29,75 +29,156 @@ const (
 	gatewayCertDir    = "/var/run/cluster-gateway/serving-cert"
 	gatewayRole       = "kubevela-vela-core:cluster-gateway"
 	certManagerOn     = "multicluster.clusterGateway.secureTLS.certManager.enabled=true"
+	selfManagedOn     = "multicluster.clusterGateway.manageServingCert=true"
 )
 
 var readSecrets = rule{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get", "list", "watch"}}
 
+// expectNoSelfManagedCert checks that cluster-gateway gets none of the flags, the Secret or the
+// RBAC that it needs only to manage its own serving cert.
+func expectNoSelfManagedCert(objs []object) {
+	GinkgoHelper()
+	args := podSpecOf(get(objs, "Deployment", ns, gatewayDeploy)).Containers[0].Args
+	Expect(hasArgPrefix(args, "--cluster-gateway-tls-secret")).To(BeFalse(), "%v", args)
+	Expect(hasArgPrefix(args, "--cluster-gateway-service")).To(BeFalse(), "%v", args)
+	Expect(hasArgPrefix(args, "--cluster-gateway-cert-dir")).To(BeFalse(), "%v", args)
+	Expect(find(objs, "Secret", ns, gatewayTLSSecret)).To(BeNil())
+	Expect(rulesFor(get(objs, "Role", ns, gatewayRole), "secrets")).To(ConsistOf(readSecrets))
+	Expect(rulesFor(get(objs, "ClusterRole", "", gatewayRole), "apiservices")).To(BeEmpty())
+}
+
+func readinessProbeOf(deploy object) map[string]interface{} {
+	var d struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Containers []struct {
+						ReadinessProbe map[string]interface{} `json:"readinessProbe"`
+					} `json:"containers"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	convert(deploy, &d)
+	return d.Spec.Template.Spec.Containers[0].ReadinessProbe
+}
+
 var _ = Describe("cluster-gateway serving cert", func() {
-	It("is managed by cluster-gateway itself by default, in a certificate directory on an emptyDir", func() {
-		spec := podSpecOf(get(objects("kubevela"), "Deployment", ns, gatewayDeploy))
-		args := spec.Containers[0].Args
-		Expect(args).To(ContainElements(
-			"--cluster-gateway-tls-secret="+ns+"/"+gatewayTLSSecret,
-			"--cluster-gateway-service="+ns+"/kubevela-cluster-gateway-service",
-			"--cluster-gateway-cert-dir="+gatewayCertDir,
+	It("is issued by vela-core by default and mounted from its Secret, so a released cluster-gateway runs", func() {
+		objs := objects("kubevela")
+		expectNoSelfManagedCert(objs)
+		spec := podSpecOf(get(objs, "Deployment", ns, gatewayDeploy))
+		Expect(spec.Containers[0].Args).To(ContainElements(
+			"--tls-cert-file=/etc/k8s-cluster-gateway-certs/tls.crt",
+			"--tls-private-key-file=/etc/k8s-cluster-gateway-certs/tls.key",
 		))
-		Expect(hasArgPrefix(args, "--tls-cert-file")).To(BeFalse())
-		Expect(spec.Containers[0].VolumeMounts).To(ContainElement(HaveField("MountPath", gatewayCertDir)))
-		for _, m := range spec.Containers[0].VolumeMounts {
-			if m.MountPath == gatewayCertDir {
-				Expect(spec.Volumes).To(ContainElement(And(HaveField("Name", m.Name), HaveField("EmptyDir", Not(BeNil())))))
+		var found bool
+		for _, v := range spec.Volumes {
+			if v.Secret != nil && v.Secret.SecretName == gatewayTLSSecret {
+				found = true
+				Expect(v.Secret.Items).To(ConsistOf(keyPath{Key: "tls.crt", Path: "tls.crt"}, keyPath{Key: "tls.key", Path: "tls.key"}))
 			}
 		}
+		Expect(found).To(BeTrue(), "the gateway TLS Secret is not mounted")
+		Expect(readinessProbeOf(get(objs, "Deployment", ns, gatewayDeploy))).To(BeEmpty())
 	})
 
-	It("may get and update only its own TLS Secret and its APIService, and may not create Secrets", func() {
-		objs := objects("kubevela")
-		Expect(rulesFor(get(objs, "Role", ns, gatewayRole), "secrets")).To(ConsistOf(
-			readSecrets,
-			rule{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{gatewayTLSSecret}, Verbs: []string{"get", "update"}},
-		))
-		Expect(rulesFor(get(objs, "ClusterRole", "", gatewayRole), "apiservices")).To(ConsistOf(
-			rule{APIGroups: []string{"apiregistration.k8s.io"}, Resources: []string{"apiservices"}, ResourceNames: []string{gatewayAPIService}, Verbs: []string{"get", "update"}},
-		))
+	Describe("with manageServingCert", func() {
+		It("is managed by cluster-gateway itself, in a certificate directory on an emptyDir", func() {
+			spec := podSpecOf(get(objects("kubevela", selfManagedOn), "Deployment", ns, gatewayDeploy))
+			args := spec.Containers[0].Args
+			Expect(args).To(ContainElements(
+				"--cluster-gateway-tls-secret="+ns+"/"+gatewayTLSSecret,
+				"--cluster-gateway-service="+ns+"/kubevela-cluster-gateway-service",
+				"--cluster-gateway-cert-dir="+gatewayCertDir,
+			))
+			Expect(hasArgPrefix(args, "--tls-cert-file")).To(BeFalse())
+			Expect(spec.Containers[0].VolumeMounts).To(ContainElement(HaveField("MountPath", gatewayCertDir)))
+			for _, m := range spec.Containers[0].VolumeMounts {
+				if m.MountPath == gatewayCertDir {
+					Expect(spec.Volumes).To(ContainElement(And(HaveField("Name", m.Name), HaveField("EmptyDir", Not(BeNil())))))
+				}
+			}
+			for _, v := range spec.Volumes {
+				Expect(v.Secret).To(BeNil(), "cluster-gateway mounts no Secret when it manages its own cert")
+			}
+		})
+
+		It("may get and update only its own TLS Secret and its APIService, and may not create Secrets", func() {
+			objs := objects("kubevela", selfManagedOn)
+			Expect(rulesFor(get(objs, "Role", ns, gatewayRole), "secrets")).To(ConsistOf(
+				readSecrets,
+				rule{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{gatewayTLSSecret}, Verbs: []string{"get", "update"}},
+			))
+			Expect(rulesFor(get(objs, "ClusterRole", "", gatewayRole), "apiservices")).To(ConsistOf(
+				rule{APIGroups: []string{"apiregistration.k8s.io"}, Resources: []string{"apiservices"}, ResourceNames: []string{gatewayAPIService}, Verbs: []string{"get", "update"}},
+			))
+		})
+
+		It("finds its TLS Secret created empty by the chart and kept on upgrade and uninstall", func() {
+			secret := get(objects("kubevela", selfManagedOn), "Secret", ns, gatewayTLSSecret)
+			Expect(secret).To(HaveKeyWithValue("type", "Opaque"))
+			Expect(secret).NotTo(HaveKey("data"))
+			Expect(secret["metadata"]).To(HaveKeyWithValue("annotations", HaveKeyWithValue("helm.sh/resource-policy", "keep")))
+		})
+
+		It("is Ready only once it serves /readyz over HTTPS", func() {
+			var probe struct {
+				HTTPGet struct {
+					Path   string      `json:"path"`
+					Port   interface{} `json:"port"`
+					Scheme string      `json:"scheme"`
+				} `json:"httpGet"`
+			}
+			convert(readinessProbeOf(get(objects("kubevela", selfManagedOn), "Deployment", ns, gatewayDeploy)), &probe)
+			Expect(probe.HTTPGet.Path).To(Equal("/readyz"))
+			Expect(probe.HTTPGet.Scheme).To(Equal("HTTPS"))
+			Expect(probe.HTTPGet.Port).To(BeNumerically("==", 9443))
+		})
+
+		DescribeTable("refuses values it cannot work with",
+			func(message string, sets ...string) {
+				out, err := render("kubevela", append(sets, selfManagedOn)...)
+				Expect(err).To(HaveOccurred())
+				Expect(out).To(ContainSubstring(message))
+			},
+			Entry("cert-manager on as well", "Only one of cert-manager and cluster-gateway", certManagerOn),
+			Entry("secure TLS off", "secureTLS.enabled is false", "multicluster.clusterGateway.secureTLS.enabled=false"),
+			Entry("multicluster off", "multicluster.enabled is false", "multicluster.enabled=false"),
+		)
 	})
 
-	It("finds its TLS Secret created empty by the chart and kept on upgrade and uninstall", func() {
-		secret := get(objects("kubevela"), "Secret", ns, gatewayTLSSecret)
-		Expect(secret).To(HaveKeyWithValue("type", "Opaque"))
-		Expect(secret).NotTo(HaveKey("data"))
-		Expect(secret["metadata"]).To(HaveKeyWithValue("annotations", HaveKeyWithValue("helm.sh/resource-policy", "keep")))
+	It("is independent of the credential provider gate", func() {
+		objs := objects("kubevela", "multicluster.clusterGateway.credentialProviders.enabled=true")
+		expectNoSelfManagedCert(objs)
+		Expect(podSpecOf(get(objs, "Deployment", ns, gatewayDeploy)).Containers[0].Args).
+			To(ContainElement("--feature-gates=ClientIdentityPenetration=false,ClusterCredentialProviders=true"))
 	})
 
 	It("is left to cert-manager when cert-manager is on", func() {
 		objs := objects("kubevela", certManagerOn)
+		expectNoSelfManagedCert(objs)
 		args := podSpecOf(get(objs, "Deployment", ns, gatewayDeploy)).Containers[0].Args
-		Expect(hasArgPrefix(args, "--cluster-gateway-tls-secret")).To(BeFalse(), "%v", args)
-		Expect(hasArgPrefix(args, "--cluster-gateway-cert-dir")).To(BeFalse(), "%v", args)
 		Expect(args).To(ContainElement("--tls-cert-file=/etc/k8s-cluster-gateway-certs/tls.crt"))
-		Expect(find(objs, "Secret", ns, gatewayTLSSecret)).To(BeNil())
-		Expect(rulesFor(get(objs, "Role", ns, gatewayRole), "secrets")).To(ConsistOf(readSecrets))
-		Expect(rulesFor(get(objs, "ClusterRole", "", gatewayRole), "apiservices")).To(BeEmpty())
 	})
 
 	It("is not set up at all without secure TLS", func() {
-		objs := objects("kubevela", "multicluster.clusterGateway.secureTLS.enabled=false")
-		spec := podSpecOf(get(objs, "Deployment", ns, gatewayDeploy))
-		Expect(hasArgPrefix(spec.Containers[0].Args, "--cluster-gateway-tls-secret")).To(BeFalse())
-		Expect(hasArgPrefix(spec.Containers[0].Args, "--cluster-gateway-cert-dir")).To(BeFalse())
-		Expect(find(objs, "Secret", ns, gatewayTLSSecret)).To(BeNil())
-		Expect(rulesFor(get(objs, "Role", ns, gatewayRole), "secrets")).To(ConsistOf(readSecrets))
-		Expect(rulesFor(get(objs, "ClusterRole", "", gatewayRole), "apiservices")).To(BeEmpty())
+		expectNoSelfManagedCert(objects("kubevela", "multicluster.clusterGateway.secureTLS.enabled=false"))
 	})
-	It("renders the APIService without a caBundle and without skipping TLS verification", func() {
-		out, err := render("kubevela")
-		Expect(err).NotTo(HaveOccurred(), out)
-		Expect(out).NotTo(ContainSubstring("insecureSkipTLSVerify: true"))
-		svc := get(objects("kubevela"), "APIService", "", gatewayAPIService)
-		Expect(svc["spec"]).To(HaveKeyWithValue("insecureSkipTLSVerify", false))
-		Expect(svc["spec"]).NotTo(HaveKey("caBundle"))
-		Expect(svc["metadata"]).To(HaveKeyWithValue("annotations", Or(BeNil(), Not(HaveKey("cert-manager.io/inject-ca-from")))))
-	})
+
+	DescribeTable("renders the APIService on a fresh install without a caBundle and without skipping TLS verification",
+		func(sets ...string) {
+			out, err := render("kubevela", sets...)
+			Expect(err).NotTo(HaveOccurred(), out)
+			Expect(out).NotTo(ContainSubstring("insecureSkipTLSVerify: true"))
+			svc := get(objects("kubevela", sets...), "APIService", "", gatewayAPIService)
+			Expect(svc["spec"]).To(HaveKeyWithValue("insecureSkipTLSVerify", false))
+			Expect(svc["spec"]).NotTo(HaveKey("caBundle"))
+			Expect(svc["metadata"]).To(HaveKeyWithValue("annotations", Or(BeNil(), Not(HaveKey("cert-manager.io/inject-ca-from")))))
+		},
+		Entry("vela-core sets it at startup"),
+		Entry("cluster-gateway sets it before it serves", selfManagedOn),
+	)
 
 	It("leaves the APIService caBundle to cert-manager's cainjector when cert-manager is on", func() {
 		svc := get(objects("kubevela", certManagerOn), "APIService", "", gatewayAPIService)
@@ -105,33 +186,6 @@ var _ = Describe("cluster-gateway serving cert", func() {
 		Expect(svc["spec"]).To(HaveKeyWithValue("caBundle", "Cg=="))
 		Expect(svc["metadata"]).To(HaveKeyWithValue("annotations",
 			HaveKeyWithValue("cert-manager.io/inject-ca-from", ns+"/"+gatewayTLSSecret)))
-	})
-
-	It("is Ready only once it serves /readyz over HTTPS", func() {
-		for _, sets := range [][]string{nil, {certManagerOn}} {
-			var d struct {
-				Spec struct {
-					Template struct {
-						Spec struct {
-							Containers []struct {
-								ReadinessProbe struct {
-									HTTPGet struct {
-										Path   string      `json:"path"`
-										Port   interface{} `json:"port"`
-										Scheme string      `json:"scheme"`
-									} `json:"httpGet"`
-								} `json:"readinessProbe"`
-							} `json:"containers"`
-						} `json:"spec"`
-					} `json:"template"`
-				} `json:"spec"`
-			}
-			convert(get(objects("kubevela", sets...), "Deployment", ns, gatewayDeploy), &d)
-			probe := d.Spec.Template.Spec.Containers[0].ReadinessProbe.HTTPGet
-			Expect(probe.Path).To(Equal("/readyz"), "%v", sets)
-			Expect(probe.Scheme).To(Equal("HTTPS"), "%v", sets)
-			Expect(probe.Port).To(BeNumerically("==", 9443), "%v", sets)
-		}
 	})
 
 	It("rolls out without a gap: a new pod is Ready before the old one goes", func() {
