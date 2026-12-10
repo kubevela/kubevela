@@ -19,11 +19,30 @@ spec:
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .spec.mode
-      name: MODE
+    - jsonPath: .status.connection
+      name: STATUS
       type: string
+    - jsonPath: .status.cloud.phase
+      name: CLOUD
+      priority: 1
+      type: string
+    - jsonPath: .status.clusterInfo.latencyMillis
+      name: LATENCY
+      priority: 1
+      type: integer
+    - jsonPath: .status.lastProbeTime
+      name: LAST PROBE
+      priority: 1
+      type: date
     - jsonPath: .status.clusterInfo.kubernetesVersion
       name: VERSION
+      type: string
+    - jsonPath: .status.clusterInfo.platform
+      name: PLATFORM
+      type: string
+    - jsonPath: .status.clusterInfo.region
+      name: REGION
+      priority: 1
       type: string
     - jsonPath: .status.clusterInfo.nodes.ready
       name: READY
@@ -34,61 +53,34 @@ spec:
     - jsonPath: .status.clusterInfo.cpu.usagePercent
       name: CPU%
       type: integer
+    - jsonPath: .status.clusterInfo.cpu.allocatable
+      name: CPU
+      priority: 1
+      type: string
     - jsonPath: .status.clusterInfo.memory.usagePercent
       name: MEM%
       type: integer
-    - jsonPath: .status.clusterInfo.platform
-      name: PLATFORM
+    - jsonPath: .status.clusterInfo.memory.allocatable
+      name: MEMORY
+      priority: 1
       type: string
-    - jsonPath: .status.connection
-      name: STATUS
-      type: string
-    - jsonPath: .metadata.creationTimestamp
-      name: AGE
+    - jsonPath: .status.clusterInfo.lastSyncedTime
+      name: SYNCED
+      priority: 1
       type: date
-    - jsonPath: .status.clusterInfo.region
-      name: REGION
+    - jsonPath: .spec.mode
+      name: MODE
+      type: string
+    - jsonPath: .spec.credential.type
+      name: AUTH
       priority: 1
       type: string
     - jsonPath: .status.clusterInfo.apiServerEndpoint
       name: ENDPOINT
       priority: 1
       type: string
-    - jsonPath: .status.clusterInfo.cpu.usage
-      name: CPU USED
-      priority: 1
-      type: string
-    - jsonPath: .status.clusterInfo.cpu.allocatable
-      name: CPU
-      priority: 1
-      type: string
-    - jsonPath: .status.clusterInfo.memory.usage
-      name: MEM USED
-      priority: 1
-      type: string
-    - jsonPath: .status.clusterInfo.memory.allocatable
-      name: MEMORY
-      priority: 1
-      type: string
-    - jsonPath: .status.clusterInfo.latencyMillis
-      name: LATENCY
-      priority: 1
-      type: integer
-    - jsonPath: .status.clusterInfo.lastSyncedTime
-      name: SYNCED
-      priority: 1
-      type: date
-    - jsonPath: .spec.credential.type
-      name: AUTH
-      priority: 1
-      type: string
-    - jsonPath: .status.cloud.phase
-      name: CLOUD
-      priority: 1
-      type: string
-    - jsonPath: .status.lastProbeTime
-      name: LAST PROBE
-      priority: 1
+    - jsonPath: .metadata.creationTimestamp
+      name: AGE
       type: date
     name: v1beta1
     schema:

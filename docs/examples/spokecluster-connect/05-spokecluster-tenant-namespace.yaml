@@ -41,11 +41,12 @@ spec:
 # Expected result:
 #
 #   kubectl get spokecluster tenant-spoke -n team-a
-#   NAME           MODE      VERSION        READY   NODES   CPU%   MEM%   PLATFORM   STATUS      AGE
-#   tenant-spoke   connect   v1.31.5+k3s1   1       1       4      23     k3s        Connected   40s
+#   NAME           STATUS      VERSION        PLATFORM   READY   NODES   CPU%   MEM%   MODE      AGE
+#   tenant-spoke   Connected   v1.31.5+k3s1   k3s        1       1       4      23     connect   40s
 #
 #   kubectl get spokecluster tenant-spoke -n team-a -o wide
-#   adds REGION ENDPOINT CPU USED CPU MEM USED MEMORY LATENCY SYNCED AUTH CLOUD LAST PROBE.
+#   adds CLOUD LATENCY LAST PROBE after STATUS, REGION after PLATFORM, CPU after CPU%,
+#   MEMORY and SYNCED after MEM%, and AUTH ENDPOINT after MODE.
 #   AUTH is spec.credential.type (kubeconfig here); CLOUD stays empty for a kubeconfig
 #   spoke.
 #

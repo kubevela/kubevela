@@ -82,31 +82,33 @@ var _ = It("SpokeClusterCRD PrinterColumns", func() {
 	}
 	r.NotNil(version)
 
-	var defaultCols []string
-	wideCols := map[string]bool{}
+	var all, defaultCols []string
 	paths := map[string]string{}
 	for _, c := range version.AdditionalPrinterColumns {
 		paths[c.Name] = c.JSONPath
+		name := c.Name
 		if c.Priority == 0 {
 			defaultCols = append(defaultCols, c.Name)
 		} else {
-			wideCols[c.Name] = true
+			name += "*"
 		}
+		all = append(all, name)
 	}
 
-	// NAME is implicit; AGE is an explicit column here.
-	r.Equal([]string{"MODE", "VERSION", "READY", "NODES", "CPU%", "MEM%", "PLATFORM", "STATUS", "AGE"}, defaultCols)
-	for _, name := range []string{"REGION", "ENDPOINT", "CPU USED", "CPU", "MEM USED", "MEMORY", "LATENCY", "SYNCED", "AUTH", "CLOUD", "LAST PROBE"} {
-		r.Truef(wideCols[name], "expected wide (priority>0) column %q", name)
-	}
+	// NAME is implicit; AGE is an explicit column here. "*" marks a wide (priority 1)
+	// column. The groups: health, what it is, size and load, how the hub reaches it, AGE.
+	r.Equal([]string{"STATUS", "CLOUD*", "LATENCY*", "LAST PROBE*", "VERSION", "PLATFORM", "REGION*",
+		"READY", "NODES", "CPU%", "CPU*", "MEM%", "MEMORY*", "SYNCED*", "MODE", "AUTH*", "ENDPOINT*", "AGE"}, all)
+	r.Equal([]string{"STATUS", "VERSION", "PLATFORM", "READY", "NODES", "CPU%", "MEM%", "MODE", "AGE"}, defaultCols)
+	// The used amounts stay in the status for spokes show, but are no column.
+	r.NotContains(paths, "CPU USED")
+	r.NotContains(paths, "MEM USED")
 	r.Equal(".status.clusterInfo.nodes.ready", paths["READY"])
 	r.Equal(".status.clusterInfo.nodes.total", paths["NODES"])
 	r.Equal(".status.clusterInfo.cpu.usagePercent", paths["CPU%"])
 	r.Equal(".status.clusterInfo.memory.usagePercent", paths["MEM%"])
 	r.Equal(".status.clusterInfo.cpu.allocatable", paths["CPU"])
 	r.Equal(".status.clusterInfo.memory.allocatable", paths["MEMORY"])
-	r.Equal(".status.clusterInfo.cpu.usage", paths["CPU USED"])
-	r.Equal(".status.clusterInfo.memory.usage", paths["MEM USED"])
 	r.Equal(".status.cloud.phase", paths["CLOUD"])
 })
 

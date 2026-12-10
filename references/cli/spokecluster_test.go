@@ -226,8 +226,8 @@ var _ = Describe("vela cluster spokes list", func() {
 		out := buf.String()
 
 		Expect(strings.Fields(strings.SplitN(out, "\n", 2)[0])).To(Equal([]string{
-			"NAME", "NAMESPACE", "MODE", "AUTH", "VERSION", "READY", "NODES", "CPU%", "MEM%", "PLATFORM", "STATUS"}))
-		Expect(out).To(MatchRegexp(`beta\s+vela-system\s+connect\s+\S+\s+v1\.29\.0\s+2\s+3\s+7\s+15\s+eks\s+Connected`))
+			"NAME", "NAMESPACE", "STATUS", "VERSION", "PLATFORM", "READY", "NODES", "CPU%", "MEM%", "MODE", "AUTH"}))
+		Expect(out).To(MatchRegexp(`beta\s+vela-system\s+Connected\s+v1\.29\.0\s+eks\s+2\s+3\s+7\s+15\s+connect\s+\S+`))
 		Expect(out).To(ContainSubstring("v1.29.0"))
 		Expect(out).To(ContainSubstring("eks"))
 		Expect(out).To(ContainSubstring("Connected"))
@@ -252,7 +252,7 @@ var _ = Describe("vela cluster spokes list", func() {
 		}
 		buf.Reset()
 		Expect(runSpokeClusterList(ctx, fakeClientWith(noneReady), "vela-system", false, &buf, "table")).To(Succeed())
-		Expect(buf.String()).To(MatchRegexp(`v1\.30\.0\s+0\s+2\s+-\s+-`))
+		Expect(buf.String()).To(MatchRegexp(`v1\.30\.0\s+-\s+0\s+2\s+-\s+-\s+connect`))
 	})
 
 	It("restricts results when a namespace is given", func() {
@@ -511,15 +511,18 @@ var _ = Describe("vela cluster spokes output formats", func() {
 			Expect(buf.String()).To(ContainSubstring("beta"))
 		})
 
-		It("wide appends the discovered columns", func() {
+		It("wide adds the CRD's wide columns in the CRD's order, without the used CPU and memory", func() {
 			var buf bytes.Buffer
 			Expect(runSpokeClusterList(ctx, cli, "", true, &buf, "wide")).To(Succeed())
-			for _, header := range []string{"REGION", "ENDPOINT", "CPU USED", "CPU", "MEM USED", "MEMORY", "LATENCY", "CLOUD", "LAST PROBE"} {
-				Expect(buf.String()).To(ContainSubstring(header))
-			}
-			Expect(buf.String()).To(ContainSubstring("us-west-2"))
-			// Usage sits next to its total so the absolute load reads without a describe.
-			Expect(buf.String()).To(MatchRegexp(`https://a\s+412m\s+7900m\s+3\.2Gi\s+30Gi\s+12ms\s+Updating`))
+			out := buf.String()
+			Expect(strings.Fields(strings.SplitN(out, "\n", 2)[0])).To(Equal([]string{
+				"NAME", "NAMESPACE", "STATUS", "CLOUD", "LATENCY", "LAST", "PROBE", "VERSION", "PLATFORM", "REGION",
+				"READY", "NODES", "CPU%", "CPU", "MEM%", "MEMORY", "SYNCED", "MODE", "AUTH", "ENDPOINT"}))
+			Expect(out).To(MatchRegexp(
+				`alpha\s+vela-system\s+\S+\s+Updating\s+12ms\s+-\s+-\s+-\s+us-west-2\s+-\s+-\s+-\s+7900m\s+-\s+30Gi\s+-\s+connect\s+\S+\s+https://a`))
+			// The used amounts are for spokes show; the list shows percent and total.
+			Expect(out).NotTo(ContainSubstring("412m"))
+			Expect(out).NotTo(ContainSubstring("3.2Gi"))
 		})
 
 		It("name prints spokecluster/<name> per row without a header", func() {
@@ -849,8 +852,8 @@ var _ = Describe("vela cluster spokes create", func() {
 
 		buf.Reset()
 		Expect(runSpokeClusterList(ctx, fakeClientWith(kc, sc), "vela-system", false, &buf, "table")).To(Succeed())
-		Expect(buf.String()).To(MatchRegexp(`demo\s+vela-system\s+connect\s+provider:aws\s`))
-		Expect(buf.String()).To(MatchRegexp(`kc\s+vela-system\s+connect\s+kubeconfig\s`))
+		Expect(buf.String()).To(MatchRegexp(`(?m)^demo\s+vela-system\s.*\sconnect\s+provider:aws\s*$`))
+		Expect(buf.String()).To(MatchRegexp(`(?m)^kc\s+vela-system\s.*\sconnect\s+kubeconfig\s*$`))
 	})
 
 	It("rejects an unknown deletion policy", func() {

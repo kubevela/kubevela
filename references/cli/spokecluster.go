@@ -173,41 +173,67 @@ func runSpokeClusterList(ctx context.Context, k8sClient client.Client, namespace
 	return nil
 }
 
+// spokeClusterColumn is one column of the spokes list table. A wide column is printed
+// only with -o wide.
+type spokeClusterColumn struct {
+	header string
+	wide   bool
+	value  func(sc *v1beta1.SpokeCluster, ci *v1beta1.SpokeClusterInfo) any
+}
+
+// spokeClusterColumns follows the order of the SpokeCluster CRD printer columns, after
+// NAME and NAMESPACE: the default view is the CRD's default view plus AUTH, and -o wide adds
+// the CRD's wide columns in place. AGE is left out, and the used CPU and memory are shown by
+// spokes show only.
+var spokeClusterColumns = []spokeClusterColumn{
+	{header: "NAME", value: func(sc *v1beta1.SpokeCluster, _ *v1beta1.SpokeClusterInfo) any { return sc.Name }},
+	{header: "NAMESPACE", value: func(sc *v1beta1.SpokeCluster, _ *v1beta1.SpokeClusterInfo) any { return sc.Namespace }},
+	// Health.
+	{header: "STATUS", value: func(sc *v1beta1.SpokeCluster, _ *v1beta1.SpokeClusterInfo) any { return connectionString(sc) }},
+	{header: "CLOUD", wide: true, value: func(sc *v1beta1.SpokeCluster, _ *v1beta1.SpokeClusterInfo) any { return cloudPhase(sc) }},
+	{header: "LATENCY", wide: true, value: func(sc *v1beta1.SpokeCluster, _ *v1beta1.SpokeClusterInfo) any { return latencyField(sc) }},
+	{header: "LAST PROBE", wide: true, value: func(sc *v1beta1.SpokeCluster, _ *v1beta1.SpokeClusterInfo) any { return lastProbeAge(sc) }},
+	// What it is.
+	{header: "VERSION", value: func(_ *v1beta1.SpokeCluster, ci *v1beta1.SpokeClusterInfo) any { return orDash(ci.KubernetesVersion) }},
+	{header: "PLATFORM", value: func(_ *v1beta1.SpokeCluster, ci *v1beta1.SpokeClusterInfo) any { return orDash(ci.Platform) }},
+	{header: "REGION", wide: true, value: func(_ *v1beta1.SpokeCluster, ci *v1beta1.SpokeClusterInfo) any { return orDash(ci.Region) }},
+	// Size and load.
+	{header: "READY", value: func(_ *v1beta1.SpokeCluster, ci *v1beta1.SpokeClusterInfo) any {
+		return nodeCount(ci.Nodes, func(n *v1beta1.SpokeNodesInfo) int { return n.Ready })
+	}},
+	{header: "NODES", value: func(_ *v1beta1.SpokeCluster, ci *v1beta1.SpokeClusterInfo) any {
+		return nodeCount(ci.Nodes, func(n *v1beta1.SpokeNodesInfo) int { return n.Total })
+	}},
+	{header: "CPU%", value: func(_ *v1beta1.SpokeCluster, ci *v1beta1.SpokeClusterInfo) any { return usagePercent(ci.CPU) }},
+	{header: "CPU", wide: true, value: func(_ *v1beta1.SpokeCluster, ci *v1beta1.SpokeClusterInfo) any { return allocatable(ci.CPU) }},
+	{header: "MEM%", value: func(_ *v1beta1.SpokeCluster, ci *v1beta1.SpokeClusterInfo) any { return usagePercent(ci.Memory) }},
+	{header: "MEMORY", wide: true, value: func(_ *v1beta1.SpokeCluster, ci *v1beta1.SpokeClusterInfo) any { return allocatable(ci.Memory) }},
+	{header: "SYNCED", wide: true, value: func(_ *v1beta1.SpokeCluster, ci *v1beta1.SpokeClusterInfo) any { return lastSyncedAge(ci) }},
+	// How the hub reaches it.
+	{header: "MODE", value: func(sc *v1beta1.SpokeCluster, _ *v1beta1.SpokeClusterInfo) any { return string(sc.Spec.Mode) }},
+	{header: "AUTH", value: func(sc *v1beta1.SpokeCluster, _ *v1beta1.SpokeClusterInfo) any { return authField(sc.Spec.Credential) }},
+	{header: "ENDPOINT", wide: true, value: func(_ *v1beta1.SpokeCluster, ci *v1beta1.SpokeClusterInfo) any { return orDash(ci.APIServerEndpoint) }},
+}
+
 // renderSpokeClusterTable prints the default (and, when wide, extended) table.
 func renderSpokeClusterTable(list *v1beta1.SpokeClusterList, out io.Writer, wide bool) {
-	headers := []any{"NAME", "NAMESPACE", "MODE", "AUTH", "VERSION", "READY", "NODES", "CPU%", "MEM%", "PLATFORM", "STATUS"}
-	if wide {
-		headers = append(headers, "REGION", "ENDPOINT", "CPU USED", "CPU", "MEM USED", "MEMORY", "LATENCY", "CLOUD", "LAST PROBE")
+	var columns []spokeClusterColumn
+	for _, c := range spokeClusterColumns {
+		if wide || !c.wide {
+			columns = append(columns, c)
+		}
+	}
+	headers := make([]any, 0, len(columns))
+	for _, c := range columns {
+		headers = append(headers, c.header)
 	}
 	table := newUITable().AddRow(headers...)
 	for i := range list.Items {
 		sc := &list.Items[i]
 		ci := clusterInfo(sc)
-		row := []any{
-			sc.Name,
-			sc.Namespace,
-			string(sc.Spec.Mode),
-			authField(sc.Spec.Credential),
-			orDash(ci.KubernetesVersion),
-			nodeCount(ci.Nodes, func(n *v1beta1.SpokeNodesInfo) int { return n.Ready }),
-			nodeCount(ci.Nodes, func(n *v1beta1.SpokeNodesInfo) int { return n.Total }),
-			usagePercent(ci.CPU),
-			usagePercent(ci.Memory),
-			orDash(ci.Platform),
-			connectionString(sc),
-		}
-		if wide {
-			row = append(row,
-				orDash(ci.Region),
-				orDash(ci.APIServerEndpoint),
-				usage(ci.CPU),
-				allocatable(ci.CPU),
-				usage(ci.Memory),
-				allocatable(ci.Memory),
-				latencyField(sc),
-				cloudPhase(sc),
-				lastProbeAge(sc),
-			)
+		row := make([]any, 0, len(columns))
+		for _, c := range columns {
+			row = append(row, c.value(sc, ci))
 		}
 		table.AddRow(row...)
 	}
@@ -389,13 +415,6 @@ func allocatable(r *v1beta1.SpokeResourceInfo) string {
 		return dash
 	}
 	return orDash(r.Allocatable)
-}
-
-func usage(r *v1beta1.SpokeResourceInfo) string {
-	if r == nil {
-		return dash
-	}
-	return orDash(r.Usage)
 }
 
 // resourceSummary renders allocatable, capacity and usage in one line.

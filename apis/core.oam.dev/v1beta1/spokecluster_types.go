@@ -529,26 +529,29 @@ type SpokePodsInfo struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:categories={oam},shortName=spc
-// +kubebuilder:printcolumn:name="MODE",type=string,JSONPath=`.spec.mode`
+// Printer columns, in groups. Health:
+// +kubebuilder:printcolumn:name="STATUS",type=string,JSONPath=`.status.connection`
+// +kubebuilder:printcolumn:name="CLOUD",type=string,JSONPath=`.status.cloud.phase`,priority=1
+// +kubebuilder:printcolumn:name="LATENCY",type=integer,JSONPath=`.status.clusterInfo.latencyMillis`,priority=1
+// +kubebuilder:printcolumn:name="LAST PROBE",type=date,JSONPath=`.status.lastProbeTime`,priority=1
+// What it is:
 // +kubebuilder:printcolumn:name="VERSION",type=string,JSONPath=`.status.clusterInfo.kubernetesVersion`
+// +kubebuilder:printcolumn:name="PLATFORM",type=string,JSONPath=`.status.clusterInfo.platform`
+// +kubebuilder:printcolumn:name="REGION",type=string,JSONPath=`.status.clusterInfo.region`,priority=1
+// Size and load:
 // +kubebuilder:printcolumn:name="READY",type=integer,JSONPath=`.status.clusterInfo.nodes.ready`
 // +kubebuilder:printcolumn:name="NODES",type=integer,JSONPath=`.status.clusterInfo.nodes.total`
 // +kubebuilder:printcolumn:name="CPU%",type=integer,JSONPath=`.status.clusterInfo.cpu.usagePercent`
-// +kubebuilder:printcolumn:name="MEM%",type=integer,JSONPath=`.status.clusterInfo.memory.usagePercent`
-// +kubebuilder:printcolumn:name="PLATFORM",type=string,JSONPath=`.status.clusterInfo.platform`
-// +kubebuilder:printcolumn:name="STATUS",type=string,JSONPath=`.status.connection`
-// +kubebuilder:printcolumn:name="AGE",type=date,JSONPath=`.metadata.creationTimestamp`
-// +kubebuilder:printcolumn:name="REGION",type=string,JSONPath=`.status.clusterInfo.region`,priority=1
-// +kubebuilder:printcolumn:name="ENDPOINT",type=string,JSONPath=`.status.clusterInfo.apiServerEndpoint`,priority=1
-// +kubebuilder:printcolumn:name="CPU USED",type=string,JSONPath=`.status.clusterInfo.cpu.usage`,priority=1
 // +kubebuilder:printcolumn:name="CPU",type=string,JSONPath=`.status.clusterInfo.cpu.allocatable`,priority=1
-// +kubebuilder:printcolumn:name="MEM USED",type=string,JSONPath=`.status.clusterInfo.memory.usage`,priority=1
+// +kubebuilder:printcolumn:name="MEM%",type=integer,JSONPath=`.status.clusterInfo.memory.usagePercent`
 // +kubebuilder:printcolumn:name="MEMORY",type=string,JSONPath=`.status.clusterInfo.memory.allocatable`,priority=1
-// +kubebuilder:printcolumn:name="LATENCY",type=integer,JSONPath=`.status.clusterInfo.latencyMillis`,priority=1
 // +kubebuilder:printcolumn:name="SYNCED",type=date,JSONPath=`.status.clusterInfo.lastSyncedTime`,priority=1
+// How the hub reaches it:
+// +kubebuilder:printcolumn:name="MODE",type=string,JSONPath=`.spec.mode`
 // +kubebuilder:printcolumn:name="AUTH",type=string,JSONPath=`.spec.credential.type`,priority=1
-// +kubebuilder:printcolumn:name="CLOUD",type=string,JSONPath=`.status.cloud.phase`,priority=1
-// +kubebuilder:printcolumn:name="LAST PROBE",type=date,JSONPath=`.status.lastProbeTime`,priority=1
+// +kubebuilder:printcolumn:name="ENDPOINT",type=string,JSONPath=`.status.clusterInfo.apiServerEndpoint`,priority=1
+// Then AGE. A column with priority=1 is shown only with -o wide.
+// +kubebuilder:printcolumn:name="AGE",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name != 'local'",message="name must not be the reserved local cluster name"
 // +kubebuilder:validation:XValidation:rule="!self.metadata.name.startsWith('cluster-credential-provider-')",message="name must not start with cluster-credential-provider-, which is reserved for credential provider registrations"
 // +kubebuilder:validation:XValidation:rule="self.spec.mode == 'connect'",message="mode must be 'connect' in Phase 1 (provision and adopt are not supported yet)"
