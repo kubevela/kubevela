@@ -52,6 +52,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
+	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/config"
 	common2 "github.com/oam-dev/kubevela/pkg/controller/common"
 	"github.com/oam-dev/kubevela/pkg/crate/naming"
@@ -491,6 +492,13 @@ func (h *AppHandler) UpdateApplicationMetadata(ctx monitorContext.Context, app *
 
 	base := currentApp.DeepCopy()
 	hasActualChanges := false
+	// With authentication the identity the Application runs as is the webhook's to write. The
+	// copy this reconcile holds may be older than the last stamp, and writing it back would put
+	// a former author's identity, signature and all, on what the present one wrote.
+	webhookOwned := func(key string) bool {
+		return utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) &&
+			slices.Contains(auth.IdentityAnnotations, key)
+	}
 
 	for k, rec := range removed.labels {
 		if got, ok := currentApp.Labels[k]; ok && got == rec.value {
@@ -499,6 +507,9 @@ func (h *AppHandler) UpdateApplicationMetadata(ctx monitorContext.Context, app *
 		}
 	}
 	for k, rec := range removed.annotations {
+		if webhookOwned(k) {
+			continue
+		}
 		if got, ok := currentApp.Annotations[k]; ok && got == rec.value {
 			delete(currentApp.Annotations, k)
 			hasActualChanges = true
@@ -522,6 +533,9 @@ func (h *AppHandler) UpdateApplicationMetadata(ctx monitorContext.Context, app *
 			currentApp.Annotations = make(map[string]string)
 		}
 		for k, v := range app.Annotations {
+			if webhookOwned(k) {
+				continue
+			}
 			if existingValue, exists := currentApp.Annotations[k]; !exists || existingValue != v {
 				currentApp.Annotations[k] = v
 				hasActualChanges = true

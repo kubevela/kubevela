@@ -93,6 +93,7 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 				renderParams.Context.PublishVersion = pin
 			}
 			// Act as the Application's user, as the controller dispatches its resources.
+			auth.DropUnboundIdentity(&app)
 			ctx = auth.ContextWithUserInfo(ctx, &app)
 		case apierrors.IsNotFound(getErr):
 			// App is gone (deletion in flight). Proceed without a pin.

@@ -154,7 +154,9 @@ func (h *ValidatingHandler) ValidateComponents(ctx context.Context, app *v1beta1
 	ctx = velaconfig.WithConsumerNamespace(ctx, app.Namespace)
 	// Under authentication the user it runs as, which a cross-namespace config read is reviewed for.
 	if utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
-		ctx = velaconfig.WithConsumerUser(ctx, auth.GetUserInfoInAnnotation(&app.ObjectMeta))
+		bound := app.DeepCopy()
+		auth.DropUnboundIdentity(bound)
+		ctx = velaconfig.WithConsumerUser(ctx, auth.GetUserInfoInAnnotation(&bound.ObjectMeta))
 	}
 	// try to generate an app file
 	cli := &appRevBypassCacheClient{Client: h.Client}

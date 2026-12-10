@@ -37,6 +37,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/client-go/util/workqueue"
@@ -156,6 +157,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		return r.result(client.IgnoreNotFound(err)).ret()
 	}
 	app = fresh
+	// The identity's signature must be for this Application and this spec. Checked here, on
+	// the spec as stored, before policy transforms or a pinned revision change it in memory.
+	if auth.DropUnboundIdentity(app) {
+		if err := r.removeUnboundSignature(ctx, app); err != nil {
+			logCtx.Error(err, "remove an identity signature that is not for the Application")
+			return r.result(err).ret()
+		}
+	}
 	defer r.recordOwnWrite(app)
 	defer func() {
 		logCtx.Info("Reconciled application", "phase", app.Status.Phase,
@@ -1367,7 +1376,7 @@ func (r *Reconciler) generateAppFile(logCtx monitorContext.Context, parser *appf
 	r.Recorder.Event(app, event.Warning("GlobalPolicyHeld", errors.Errorf("held at revision %s: %s",
 		rev.Name, app.Status.GetCondition(globalPoliciesCondition).Message)))
 	app.Spec = rev.Spec.Application.Spec
-	af, err := parser.GenerateAppFileFromRevision(logCtx, rev)
+	af, err := parser.GenerateAppFileFromRevisionAs(logCtx, rev, app)
 	if err != nil {
 		return nil, err
 	}
@@ -1802,4 +1811,22 @@ func applyComponentHealthToServices(ctx monitorContext.Context, handler *AppHand
 			}
 		}
 	}
+}
+
+// removeUnboundSignature removes from the stored Application the identity signature that
+// auth.DropUnboundIdentity found not to be for it, and has already removed from app. Removing it
+// from app alone does not last: a status write later in the reconcile decodes the stored object
+// into app and brings the signature back, and the workflow would then act as the identity. The
+// patch is made on app's resource version, so an Application written meanwhile is left to the
+// next reconcile, which checks it again. The webhook does not stamp vela-core's own writes, and
+// only the webhook can sign the Application again.
+func (r *Reconciler) removeUnboundSignature(ctx context.Context, app *v1beta1.Application) error {
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
+		"resourceVersion": app.ResourceVersion,
+		"annotations":     map[string]any{oam.AnnotationApplicationIdentitySignature: nil},
+	}})
+	if err != nil {
+		return err
+	}
+	return r.Client.Patch(ctx, app, client.RawPatch(k8stypes.MergePatchType, patch))
 }
