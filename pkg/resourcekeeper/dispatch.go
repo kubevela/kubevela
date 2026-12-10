@@ -123,10 +123,10 @@ func (h *resourceKeeper) record(ctx context.Context, manifests []*unstructured.U
 			return errors.Wrapf(err, "failed to get resourcetracker")
 		}
 		if err = resourcetracker.RecordManifestsInResourceTracker(multicluster.ContextInLocalCluster(ctx), h.Client, rt, rootManifests, cfg.metaOnly, false, cfg.creator); err != nil {
-			return errors.Wrapf(err, "failed to record resources in resourcetracker %s", rt.Name)
+			return errors.Wrapf(h.noteRefusal(ctx, err), "failed to record resources in resourcetracker %s", rt.Name)
 		}
 		if err = resourcetracker.RecordManifestsInResourceTracker(multicluster.ContextInLocalCluster(ctx), h.Client, rt, skipGCManifests, cfg.metaOnly, true, cfg.creator); err != nil {
-			return errors.Wrapf(err, "failed to record resources (skip-gc) in resourcetracker %s", rt.Name)
+			return errors.Wrapf(h.noteRefusal(ctx, err), "failed to record resources (skip-gc) in resourcetracker %s", rt.Name)
 		}
 	}
 
@@ -135,9 +135,31 @@ func (h *resourceKeeper) record(ctx context.Context, manifests []*unstructured.U
 		return errors.Wrapf(err, "failed to get resourcetracker")
 	}
 	if err = resourcetracker.RecordManifestsInResourceTracker(multicluster.ContextInLocalCluster(ctx), h.Client, rt, versionManifests, cfg.metaOnly, false, cfg.creator); err != nil {
-		return errors.Wrapf(err, "failed to record resources in resourcetracker %s", rt.Name)
+		return errors.Wrapf(h.noteRefusal(ctx, err), "failed to record resources in resourcetracker %s", rt.Name)
 	}
 	return nil
+}
+
+// noteRefusal notes a record err refused at the decode ceiling on the current tracker, whichever
+// tracker refused it, so the garbage collection of a failed run of this generation collects no
+// older generation: the refused resources were never recorded, though older generations may hold
+// them (see currentRecordsGeneration). The note goes on the current tracker because it belongs to
+// the generation, and a new generation starts without it. It returns err, with any failure to
+// write the note added; the refusal stays typed in it (*resourcetracker.RecordRefusedError), so
+// the owner can keep it with its run's state for the reconciles after (WithRecordRefused).
+func (h *resourceKeeper) noteRefusal(ctx context.Context, err error) error {
+	var refusal *resourcetracker.RecordRefusedError
+	if !errors.As(err, &refusal) {
+		return err
+	}
+	rt, getErr := h.getCurrentRT(ctx)
+	if getErr == nil {
+		getErr = resourcetracker.NoteRecordRefused(multicluster.ContextInLocalCluster(ctx), h.Client, rt, refusal)
+	}
+	if getErr != nil {
+		return fmt.Errorf("%w (and the refusal could not be noted on the current resourcetracker: %w)", err, getErr)
+	}
+	return err
 }
 
 func (h *resourceKeeper) dispatch(ctx context.Context, manifests []*unstructured.Unstructured, applyOpts []apply.ApplyOption) error {
