@@ -230,6 +230,47 @@ output: labels: "team": "platform"
 		Expect(persisted.Labels).Should(HaveKeyWithValue("team", "platform"))
 	})
 
+	// With AuthenticateApplication on the webhook refuses any write that carries the service
+	// account annotation, so one a policy set earlier must still come off once the policy stops
+	// setting it: otherwise no user can update the Application again.
+	It("takes off a service account annotation an older record says a policy set", func() {
+		createPolicyDefAndIndex(ctx, applicationScopedPolicy("ordinary-sa", namespace, `
+parameter: {}
+output: labels: "team": "platform"
+`, false))
+		app := identityApp("recorded-sa", namespace, v1beta1.AppPolicy{Name: "ordinary-sa", Type: "ordinary-sa"})
+		app.Annotations[oam.AnnotationApplicationServiceAccountName] = "admin"
+		Expect(k8sClient.Create(ctx, app)).Should(Succeed())
+		record := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: policyConfigMapName(namespace, app.Name), Namespace: namespace,
+				Labels: map[string]string{oam.LabelAppUID: string(app.UID)},
+			},
+			Data: map[string]string{
+				"metadata": `{"annotations":{"app.oam.dev/username":"tenant","app.oam.dev/group":"kubevela:team-a",` +
+					`"app.oam.dev/service-account-name":"admin"}}`,
+				"001-ordinary-sa": `{"name":"ordinary-sa","type":"ordinary-sa","output":{"annotations":` +
+					`{"app.oam.dev/username":"tenant","app.oam.dev/group":"kubevela:team-a",` +
+					`"app.oam.dev/service-account-name":"admin"}}}`,
+			},
+		}
+		Expect(k8sClient.Create(ctx, record)).Should(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(context.Background(), record) })
+
+		handler := &AppHandler{Client: k8sClient}
+		monCtx, err := handler.ApplyApplicationScopeTransforms(monitorContext.NewTraceContext(ctx, "recorded-sa"), app)
+		Expect(err).Should(BeNil())
+		Expect(handler.metadataRemovedFromApp.annotations).Should(HaveKey(oam.AnnotationApplicationServiceAccountName))
+		Expect(handler.metadataRemovedFromApp.annotations).ShouldNot(HaveKey(oam.AnnotationApplicationUsername))
+		Expect(handler.metadataRemovedFromApp.annotations).ShouldNot(HaveKey(oam.AnnotationApplicationGroup))
+
+		Expect(handler.UpdateApplicationMetadata(monCtx, app)).Should(Succeed())
+		persisted := &v1beta1.Application{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), persisted)).Should(Succeed())
+		expectStampedIdentity(persisted.Annotations)
+		Expect(persisted.Labels).Should(HaveKeyWithValue("team", "platform"))
+	})
+
 	It("keeps the webhook's identity on the stored Application when the reconcile's copy is older", func() {
 		createPolicyDefAndIndex(ctx, applicationScopedPolicy("add-team-label", namespace, `
 parameter: {}

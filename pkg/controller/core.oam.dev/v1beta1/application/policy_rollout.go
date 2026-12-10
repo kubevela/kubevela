@@ -633,7 +633,7 @@ func removedPolicyMetadata(app *v1beta1.Application, record policyMetadataRecord
 	}
 	removedAnnotations := removed(record.annotations, annotations, app.Annotations)
 	for k := range removedAnnotations {
-		if isIdentityAnnotation(k) {
+		if !identityRemovable(k) {
 			delete(removedAnnotations, k)
 		}
 	}

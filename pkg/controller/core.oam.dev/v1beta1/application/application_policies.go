@@ -504,7 +504,7 @@ func (h *AppHandler) UpdateApplicationMetadata(ctx monitorContext.Context, app *
 		}
 	}
 	for k, rec := range removed.annotations {
-		if isIdentityAnnotation(k) {
+		if !identityRemovable(k) {
 			continue
 		}
 		if got, ok := currentApp.Annotations[k]; ok && got == rec.value {
@@ -847,6 +847,15 @@ func identityProtected() bool {
 // runs as is read from, and policies can neither set nor remove it (see identityProtected).
 func isIdentityAnnotation(key string) bool {
 	return identityProtected() && slices.Contains(auth.IdentityAnnotations, key)
+}
+
+// identityRemovable reports whether the policies' record may take key off the Application.
+// The service account annotation may always come off: with AuthenticateApplication on the
+// webhook refuses it, so it is only there from a policy or from before the gate, and an
+// Application that carries it cannot be updated until it is gone. Taking it off can only drop
+// the identity to the stamped user or the default user.
+func identityRemovable(key string) bool {
+	return !isIdentityAnnotation(key) || key == oam.AnnotationApplicationServiceAccountName
 }
 
 // dropIdentityAnnotations deletes the identity annotations from annotations and returns the keys
