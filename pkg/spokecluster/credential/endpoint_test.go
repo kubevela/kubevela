@@ -249,6 +249,25 @@ var _ = Describe("ValidateSpokeEndpoint", func() {
 	})
 })
 
+var _ = Describe("ValidateSpokeProxyURL error text", func() {
+	It("does not echo the password of a malformed, refused or not permitted proxy-url", func() {
+		for _, proxy := range []string{
+			"http://admin:s3cret@proxy.example.com:bad-port",
+			"ftp://admin:s3cret@proxy.example.com:3128",
+			"http://admin:s3cret@127.0.0.1:3128",
+			"http://admin:s3cret@kubernetes.default.svc:3128",
+		} {
+			err := ValidateSpokeProxyURL(proxy)
+			Expect(err).To(HaveOccurred(), proxy)
+			Expect(err.Error()).NotTo(ContainSubstring("s3cret"), proxy)
+		}
+	})
+
+	It("still accepts an authenticating proxy", func() {
+		Expect(ValidateSpokeProxyURL("http://admin:s3cret@203.0.113.7:3128")).To(Succeed())
+	})
+})
+
 var _ = Describe("ValidateSpokeEndpoint error text", func() {
 	It("does not echo userinfo from a malformed or credential-bearing endpoint", func() {
 		for _, ep := range []string{

@@ -17,6 +17,8 @@ limitations under the License.
 package chart_test
 
 import (
+	"strings"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -209,5 +211,46 @@ var _ = Describe("cluster-gateway provider schedule defaults", func() {
 		for _, flag := range scheduleFlags {
 			Expect(hasArgPrefix(args, flag)).To(BeFalse(), flag)
 		}
+	})
+})
+
+var _ = Describe("cluster-gateway spoke dial policy", func() {
+	const (
+		denyPrivate = "clusterCore.spokeEndpoint.denyPrivate=true"
+		providersOn = "multicluster.clusterGateway.credentialProviders.enabled=true"
+		selfCerts   = "multicluster.clusterGateway.manageServingCert=true"
+	)
+	policyArgs := func(sets ...string) []string {
+		GinkgoHelper()
+		var out []string
+		for _, a := range podSpecOf(get(objects("kubevela", sets...), "Deployment", ns, "kubevela-cluster-gateway")).Containers[0].Args {
+			if strings.HasPrefix(a, "--spoke-dial-policy") {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+
+	It("renders no flag by default and with denyPrivate alone, so the default gateway image still starts", func() {
+		Expect(policyArgs()).To(BeEmpty())
+		Expect(policyArgs(denyPrivate)).To(BeEmpty())
+		Expect(policyArgs(providersOn)).To(BeEmpty())
+		Expect(policyArgs(selfCerts)).To(BeEmpty())
+	})
+
+	It("passes private when denyPrivate is on together with an opt-in feature that needs a newer gateway", func() {
+		Expect(policyArgs(denyPrivate, providersOn)).To(Equal([]string{"--spoke-dial-policy=private"}))
+		Expect(policyArgs(denyPrivate, selfCerts)).To(Equal([]string{"--spoke-dial-policy=private"}))
+	})
+
+	It("renders an explicit value, which wins over denyPrivate", func() {
+		Expect(policyArgs("multicluster.clusterGateway.spokeDialPolicy=metadata")).To(Equal([]string{"--spoke-dial-policy=metadata"}))
+		Expect(policyArgs(denyPrivate, providersOn, "multicluster.clusterGateway.spokeDialPolicy=none")).To(Equal([]string{"--spoke-dial-policy=none"}))
+	})
+
+	It("fails the render on an unknown value", func() {
+		out, err := render("kubevela", "multicluster.clusterGateway.spokeDialPolicy=strict")
+		Expect(err).To(HaveOccurred())
+		Expect(out).To(ContainSubstring("spokeDialPolicy must be none, metadata or private"))
 	})
 })

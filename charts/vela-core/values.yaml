@@ -267,7 +267,7 @@ clusterCore:
   credentialCacheTTLSeconds: 900
   ## @param clusterCore.inventoryInterval How often vela-cluster-core reads the inventory of a connected spoke (status.clusterInfo: nodes, CPU, memory, pods) from the spoke, as a Go duration. Usage comes from metrics.k8s.io, so metrics-server is required on every spoke. "0s" reads it on every probe.
   inventoryInterval: 5m
-  ## @param clusterCore.spokeEndpoint.denyPrivate When true, cluster-core refuses spoke API endpoints and kubeconfig proxy-url values that resolve to RFC1918 or CGNAT. Off by default so k3d/kind, VPC-peered private APIs and in-VPC proxies work; enable on hubs that should only dial public spoke endpoints.
+  ## @param clusterCore.spokeEndpoint.denyPrivate When true, cluster-core refuses spoke API endpoints and kubeconfig proxy-url values that resolve to RFC1918 or CGNAT. Off by default so k3d/kind, VPC-peered private APIs and in-VPC proxies work; enable on hubs that should only dial public spoke endpoints. With credentialProviders.enabled or manageServingCert on, it also starts cluster-gateway with --spoke-dial-policy=private unless multicluster.clusterGateway.spokeDialPolicy is set.
   spokeEndpoint:
     denyPrivate: false
   ## @param clusterCore.kubeconfigSecretNamespaces Namespaces where cluster-core may Get Secrets a SpokeCluster refers to (kubeconfig source Secrets, for reconcile and the admission webhook, and configFrom secretRef) when set. Empty (default) keeps cluster-wide secrets get on the ClusterRole so any tenant-ns SpokeCluster works. Non-empty drops that ClusterRole verb and installs Role/RoleBinding gets only in the listed namespaces (the release namespace already has secrets get via the gateway Role). ID-01 hardening for multi-tenant hubs.
@@ -425,7 +425,8 @@ builtinDefinitions:
 ## @param multicluster.clusterGateway.credentialProviders.tokenRefreshInterval Hub default for how often cluster-gateway renews the credential of a provider spoke (--token-refresh-interval), as a Go duration. Empty leaves the gateway default, 80% of the credential's life; a longer value is capped there. Otherwise at least 1m. The SpokeCluster annotation cluster.core.oam.dev/token-refresh-interval overrides it. Rendered only with credential providers enabled
 ## @param multicluster.clusterGateway.credentialProviders.describeInterval Hub default for how often cluster-gateway asks the provider for the endpoint, CA and cloud status of a provider spoke (--describe-interval), as a Go duration of at least 1m. Empty leaves the gateway default, 5m. The SpokeCluster annotation cluster.core.oam.dev/describe-interval overrides it. Rendered only with credential providers enabled
 ## @param multicluster.clusterGateway.credentialProviders.caRetention Hub default for how long cluster-gateway still trusts a CA the provider stopped returning (--ca-retention), as a Go duration; 0 drops it at once. Empty leaves the gateway default, 168h. The SpokeCluster annotation cluster.core.oam.dev/ca-retention overrides it. Rendered only with credential providers enabled
-## @param multicluster.clusterGateway.manageServingCert Let cluster-gateway create and renew its own serving cert and set the APIService caBundle when the APIService points at the chart's cluster-gateway Service (otherwise it leaves the caBundle unchanged) (--cluster-gateway-tls-secret, --cluster-gateway-service and --cluster-gateway-cert-dir on cluster-gateway) instead of vela-core. Applies only with secure TLS on and cert-manager off. Needs a cluster-gateway image that has those flags, which the default tag does not; an image without them exits on an unknown flag.
+## @param multicluster.clusterGateway.manageServingCert Let cluster-gateway create and renew its own serving cert and set the APIService caBundle when the APIService points at the chart's cluster-gateway Service (otherwise it leaves the caBundle unchanged) (--cluster-gateway-tls-secret, --cluster-gateway-service and --cluster-gateway-cert-dir on cluster-gateway) instead of vela-core. Requires multicluster.enabled, secure TLS on and cert-manager off; the install fails otherwise. Needs a cluster-gateway image that has those flags, which the default tag does not; an image without them exits on an unknown flag.
+## @param multicluster.clusterGateway.spokeDialPolicy cluster-gateway --spoke-dial-policy: none, metadata or private. The gateway checks the IP address it connects to, so a spoke host name that later resolves into a refused range (DNS rebinding) is refused at the dial. Empty renders no flag, except that with clusterCore.spokeEndpoint.denyPrivate on and multicluster.clusterGateway.credentialProviders.enabled or multicluster.clusterGateway.manageServingCert in use the chart passes private. Any other value needs a cluster-gateway image that has the flag, which the default tag does not; an image without it exits on an unknown flag.
 multicluster:
   enabled: true
   metrics:
@@ -457,6 +458,7 @@ multicluster:
       describeInterval: ""
       caRetention: ""
     manageServingCert: false
+    spokeDialPolicy: ""
     secureTLS:
       enabled: true
       certManager:

@@ -265,8 +265,8 @@ func (r *Reconciler) reconcileConnect(ctx context.Context, sc *v1beta1.SpokeClus
 		// SSRF-02: DNS can rebind after the point-in-time check inside Materialize.
 		// Re-resolve on every reconcile (including cache hits) and revoke the gateway
 		// Secret so cluster-gateway stops dialing a newly blocked address. cluster-gateway
-		// has no dial-time denylist and cannot pin ServerName separately from the
-		// endpoint host, so this reconcile-time revoke is the available control point.
+		// checks the dial itself only with --spoke-dial-policy, so without it this
+		// reconcile-time revoke is the only control point.
 		r.credentials.Invalidate(client.ObjectKeyFromObject(sc))
 		delErr := r.deleteGatewaySecret(ctx, sc)
 		msg := "spoke endpoint or proxy-url failed revalidation (possible DNS rebinding): " + err.Error()

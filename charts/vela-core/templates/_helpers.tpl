@@ -188,6 +188,24 @@ Returns "true" when cluster-gateway manages its serving cert itself
 multicluster.clusterGateway.manageServingCert turns on. It needs a
 cluster-gateway build that has that flag.
 */}}
+{{/*
+The --spoke-dial-policy value for cluster-gateway, or empty to render no flag. An explicit value wins.
+Without one, denyPrivate passes private only when an opt-in feature that already needs a newer gateway
+image is on, so the released image, which lacks the flag, is never started with it.
+*/}}
+{{- define "kubevela.clusterGatewayDialPolicy" -}}
+{{- $gw := .Values.multicluster.clusterGateway -}}
+{{- $policy := toString ($gw.spokeDialPolicy | default "") -}}
+{{- if and $policy (not (has $policy (list "none" "metadata" "private"))) -}}
+{{- fail (printf "multicluster.clusterGateway.spokeDialPolicy must be none, metadata or private, got %q" $policy) -}}
+{{- end -}}
+{{- if $policy -}}
+{{- $policy -}}
+{{- else if and .Values.clusterCore.spokeEndpoint.denyPrivate (or (and $gw.credentialProviders $gw.credentialProviders.enabled) (include "kubevela.clusterGatewaySelfManagedCerts" .)) -}}
+private
+{{- end -}}
+{{- end -}}
+
 {{- define "kubevela.clusterGatewaySelfManagedCerts" -}}
 {{- if and .Values.multicluster.enabled .Values.multicluster.clusterGateway.secureTLS.enabled (not .Values.multicluster.clusterGateway.secureTLS.certManager.enabled) .Values.multicluster.clusterGateway.manageServingCert -}}true{{- end -}}
 {{- end -}}

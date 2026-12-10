@@ -39,6 +39,9 @@ spec:
             - "--enable-priority-and-fairness=false"
             - "--feature-gates=ClientIdentityPenetration={{ .Values.authentication.enabled }}{{ if .Values.multicluster.clusterGateway.credentialProviders.enabled }},ClusterCredentialProviders=true{{ end }}"
             - "--cluster-gateway-proxy-config=/etc/proxy-config/config.yaml"
+            {{- with include "kubevela.clusterGatewayDialPolicy" . }}
+            - "--spoke-dial-policy={{ . }}"
+            {{- end }}
             {{- with .Values.multicluster.clusterGateway.credentialProviders }}
             {{- if .enabled }}
             {{- /* Hub defaults for provider spokes; a SpokeCluster annotation overrides each. */}}

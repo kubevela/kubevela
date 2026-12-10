@@ -37,11 +37,12 @@ import (
 //
 // Hostnames are resolved and every returned address is checked against the same
 // IP deny-list, so spellings like 169.254.169.254.nip.io cannot bypass the
-// literal-IP checks. DNS rebinding after this check remains a residual risk for
-// the dial that cluster-gateway performs (validation is point-in-time and the
-// gateway has no dial-time denylist). The SpokeCluster reconciler re-runs this
-// check on every pass, including credential-cache hits, and revokes the gateway
-// Secret when revalidation fails.
+// literal-IP checks. This check is point-in-time: DNS can rebind before
+// cluster-gateway dials. The SpokeCluster reconciler re-runs it on every pass,
+// including credential-cache hits, and revokes the gateway Secret when
+// revalidation fails. The dial itself is checked only when cluster-gateway runs
+// with --spoke-dial-policy (chart value multicluster.clusterGateway.spokeDialPolicy),
+// which refuses a refused address at connect time.
 func ValidateSpokeEndpoint(endpoint string) error {
 	return validateSpokeEndpoint(context.Background(), endpoint)
 }
@@ -63,20 +64,29 @@ func validateSpokeProxyURL(ctx context.Context, proxy string) error {
 	}
 	u, err := url.Parse(proxy)
 	if err != nil {
-		return fmt.Errorf("spoke proxy-url %q is not a valid URL: %w", proxy, err)
+		// Neither the proxy-url nor the *url.Error (which repeats it) is echoed: an
+		// authenticating proxy carries user:password@, and the message reaches status
+		// conditions and logs.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return fmt.Errorf("spoke proxy-url is not a valid URL: %w", err)
 	}
+	// Userinfo stays allowed (an authenticating proxy needs it); only its password is hidden.
+	shown := u.Redacted()
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("spoke proxy-url %q must use http or https (got %q)", proxy, u.Scheme)
+		return fmt.Errorf("spoke proxy-url %q must use http or https (got %q)", shown, u.Scheme)
 	}
 	if u.Host == "" {
-		return fmt.Errorf("spoke proxy-url %q has no host", proxy)
+		return fmt.Errorf("spoke proxy-url %q has no host", shown)
 	}
 	host := u.Hostname()
 	if host == "" {
-		return fmt.Errorf("spoke proxy-url %q has no host", proxy)
+		return fmt.Errorf("spoke proxy-url %q has no host", shown)
 	}
 	if err := denyHubOrMetadataHost(ctx, host, DenyPrivateEndpoints); err != nil {
-		return fmt.Errorf("spoke proxy-url %q is not permitted: %w", proxy, err)
+		return fmt.Errorf("spoke proxy-url %q is not permitted: %w", shown, err)
 	}
 	return nil
 }
