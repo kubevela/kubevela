@@ -342,6 +342,43 @@ func TestResponsesBeingDecodedAreBoundedAcrossTheProcess(t *testing.T) {
 	assert.Zero(t, g.used, "everything was given back")
 }
 
+// gateWatchingStore records what the evaluation gate holds while each value is written. The
+// persistent store renders a value through its Config template on write, a CUE evaluation that
+// costs more than the parse did.
+type gateWatchingStore struct {
+	countingStore
+	g          *evalGate
+	heldAtLast atomic.Int64
+}
+
+func (s *gateWatchingStore) Write(ctx context.Context, key, sourceType string, data map[string]interface{}, meta process.SourceCacheWriteMeta) error {
+	s.g.mu.Lock()
+	s.heldAtLast.Store(s.g.used)
+	s.g.mu.Unlock()
+	return s.countingStore.Write(ctx, key, sourceType, data, meta)
+}
+
+// A resolution keeps its room in the evaluation gate until its value is written to the source
+// cache, and only then gives it back. The persistent write renders the value through CUE again,
+// at more heap than the parse (a 700 KiB value peaks near 120 MiB); it ran after the room was
+// given back, so prefetch's bindings could all be writing at once, unbounded, which is what
+// took the controller past its memory limit with 32 large bindings.
+func TestTheCacheWriteHoldsTheEvalGate(t *testing.T) {
+	forgetRefreshBackoffs()
+	t.Cleanup(forgetRefreshBackoffs)
+	g := withEvalGate(t)
+	body := structuredBody(16 << 10)
+	srv := jsonServer(t, body)
+	store := &gateWatchingStore{g: g}
+	pCtx, _ := httpBindingsContext(t, 1, srv, store)
+	r := newTestResolver(pCtx)
+	_, err := r.resolve("big0")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), store.writes.Load())
+	assert.GreaterOrEqual(t, store.heldAtLast.Load(), int64(evalBytesPerReadByte*len(body)), "the write runs inside the gate")
+	assert.Zero(t, g.used, "and the room is given back once it is written")
+}
+
 // The gate's rules, step by step: a reservation that holds nothing waits for room; one whose
 // resolution already holds some takes what it needs when it fits beside the others, as long as
 // its own total fits the budget (TestEvalGateNeverRunsPastItsLimit has it waiting when it does not

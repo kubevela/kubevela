@@ -42,8 +42,9 @@ import (
 //   - against a process-wide gate, at what parsing it costs (evalBytesPerReadByte per byte
 //     read), so the responses being parsed at once, across every render, stay within
 //     evalBudget, strictly. A response waits for room rather than failing, and gives it back
-//     when its value has been decoded; a second response of a resolution that already holds
-//     room fails instead when another such resolution is already waiting (see evalGate).
+//     when its value has been decoded and written to the source cache; a second response of
+//     a resolution that already holds room fails instead when another such resolution is
+//     already waiting (see evalGate).
 const (
 	// decodedBytesPerReadByte is what one byte of a response is reserved at against the render's
 	// budget: estimateSize of the decoded value per byte of JSON for typical structured JSON
@@ -53,16 +54,21 @@ const (
 	// values that fit.
 	decodedBytesPerReadByte = 8
 	// evalBytesPerReadByte is what one byte of a response is reserved at in the evaluation gate:
-	// the heap CUE holds per byte while it parses the response and evaluates the template, about
-	// 100 for structured JSON, with headroom.
-	evalBytesPerReadByte = 128
+	// the most heap CUE holds per byte while the value is resolved and stored. Parsing the
+	// response and evaluating the template holds about 100 per byte of structured JSON; the
+	// persistent cache write that follows renders the value through its Config template, a
+	// second CUE evaluation of its JSON, at about 170 (a 700 KiB value peaks near 120 MiB of
+	// heap and allocates about 420 MiB). The reservation is held through both, at the larger
+	// with headroom.
+	evalBytesPerReadByte = 192
 	// evalBudgetShare sizes the gate as a multiple of resolvedBytesBudget, so the one flag
 	// (--source-cache-max-bytes) raises it too.
 	evalBudgetShare = 4
 	// minEvalBudget is the least the gate allows, whatever the flag: 256 MiB, a quarter of the
-	// chart's 1Gi limit and the default (4 times 64 MiB). Two 700 KiB responses, or one at the
-	// 1 MiB HTTP response limit, are parsed at once. Lowering the flag to save memory in the
-	// caches does not start refusing responses the controller parsed before.
+	// chart's 1Gi limit and the default (4 times 64 MiB). Two responses of up to about 680 KiB
+	// are resolved at once, or one up to the 1 MiB HTTP response limit. Lowering the flag to
+	// save memory in the caches does not start refusing responses the controller parsed
+	// before.
 	minEvalBudget int64 = 256 << 20
 )
 
@@ -150,8 +156,8 @@ func (fr *fetchReservation) refusal() error {
 	return fr.refused
 }
 
-// decoded gives back the evaluation gate's room: the value is decoded and the evaluation's
-// garbage is no longer held. It may be called more than once.
+// decoded gives back the evaluation gate's room: the value is decoded and stored, and the
+// evaluations' garbage is no longer held. It may be called more than once.
 func (fr *fetchReservation) decoded() {
 	sourceEvalGate.release(&fr.eval)
 }

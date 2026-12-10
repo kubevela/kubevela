@@ -564,8 +564,6 @@ func (r *sourceResolver) resolve(sourceName string) (values map[string]interface
 		return r.fail(sourceName, sourceType, cachePolicy.Key, reported,
 			fmt.Sprintf("validate output against schema for source definition %s", sourceType))
 	}
-	// Decoded: the evaluation's garbage is no longer held, whatever the write below costs.
-	fetch.decoded()
 	clearRefreshBackoff(cachePolicy.Key)
 	clearRefreshBackoff(budgetHold)
 	r.resolved[sourceName] = output
@@ -579,6 +577,10 @@ func (r *sourceResolver) resolve(sourceName string) (values map[string]interface
 			klog.Warningf("write source cache failed for %s: %v", sourceName, err)
 		}
 	}
+	// Only now is the gate's room given back: the persistent cache write renders the value
+	// through its Config template, a CUE evaluation of the value's JSON that costs more than
+	// the parse did (see evalBytesPerReadByte).
+	fetch.decoded()
 	r.setSourceStatus(sourceName, sourceType, PhaseResolved, "", cachePolicy.Key, expiresAt)
 	return output, nil
 }
