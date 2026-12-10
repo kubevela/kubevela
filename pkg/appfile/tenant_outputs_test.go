@@ -31,6 +31,7 @@ import (
 
 	oamcommon "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
@@ -54,6 +55,15 @@ func tenantTraitDef(name, ns, tmpl string) *v1beta1.TraitDefinition {
 // renderIn renders an Application in team-a with one component of type
 // compType and the traits named, against defs.
 func renderIn(t *testing.T, compType string, traits []string, defs ...client.Object) error {
+	t.Helper()
+	return renderPlacedIn(t, "", compType, traits, defs...)
+}
+
+// renderPlacedIn is renderIn with the render placed into placement, as a
+// topology placing the component into another namespace does: context.namespace
+// is placement while the Application stays in team-a. An empty placement
+// renders into the Application's namespace.
+func renderPlacedIn(t *testing.T, placement, compType string, traits []string, defs ...client.Object) error {
 	t.Helper()
 	mapper := meta.NewDefaultRESTMapper(nil)
 	for _, k := range []string{"ConfigMap", "ResourceQuota", "Secret"} {
@@ -83,8 +93,16 @@ func renderIn(t *testing.T, compType string, traits []string, defs ...client.Obj
 	ctx := util.SetNamespaceInCtx(context.Background(), "team-a")
 	af, err := NewApplicationParser(cli).GenerateAppFile(ctx, app)
 	require.NoError(t, err)
-	_, err = af.GenerateComponentManifests()
-	return err
+	if placement == "" {
+		_, err = af.GenerateComponentManifests()
+		return err
+	}
+	for _, c := range af.ParsedComponents {
+		if _, err := af.GenerateComponentManifest(c, func(d *velaprocess.ContextData) { d.Namespace = placement }); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func cmIn(ns string) string {
@@ -98,7 +116,9 @@ func cmIn(ns string) string {
 func TestTenantDefinitionsCannotChooseWhereObjectsGo(t *testing.T) {
 	require.NoError(t, renderIn(t, "c", nil, tenantCompDef("c", "team-a", cmIn(""))), "no namespace")
 	require.NoError(t, renderIn(t, "c", nil, tenantCompDef("c", "team-a", cmIn("team-a"))), "the Application's namespace")
-	require.NoError(t, renderIn(t, "c", nil, tenantCompDef("c", "team-a", `output: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "cm", namespace: context.namespace}}`)), "the render's namespace")
+	require.NoError(t, renderPlacedIn(t, "placed", "c", nil, tenantCompDef("c", "team-a", `output: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "cm", namespace: context.namespace}}`)), "the render's namespace")
+	require.ErrorContains(t, renderIn(t, "c", nil, tenantCompDef("c", "team-a", cmIn("placed"))), "writable-from",
+		"the same namespace when the render is not placed there")
 	require.NoError(t, renderIn(t, "c", nil, tenantCompDef("c", "team-a", cmIn("shared"))), "a namespace whose write grant lists team-a")
 	require.ErrorContains(t, renderIn(t, "c", nil, tenantCompDef("c", "team-a", cmIn("vela-system"))), "writable-from")
 	require.ErrorContains(t, renderIn(t, "c", nil, tenantCompDef("c", "team-a",
@@ -130,27 +150,26 @@ func TestTenantDefinitionsCannotChooseWhereObjectsGo(t *testing.T) {
 	require.NoError(t, renderIn(t, "c", nil, tenantCompDef("c", "team-a", cmIn("vela-system"))), "--legacy-cross-namespace-writes=audit")
 }
 
-// A trait's patch changes the component's workload only. Its patchOutputs changes the
-// outputs already rendered, by name: the component's and those of traits before it.
-// Patchers attach to what they can change.
-func TestTraitPatchersAttachToWhatTheyChange(t *testing.T) {
-	platformComp := tenantCompDef("c", "vela-system", cmIn("")+`
-outputs: o: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "o", namespace: "vela-system"}}`)
+// A trait's patch reaches the component's workload and its patchOutputs the
+// outputs, so each object counts only the traits that can reach it: a tenant
+// trait that only patches the workload leaves a platform trait's own output
+// platform tier, and a tenant trait that only patches outputs leaves the
+// workload platform tier.
+func TestTraitPatchersReachOnlyWhatTheyPatch(t *testing.T) {
+	platformComp := tenantCompDef("c", "vela-system", cmIn("vela-system"))
 	platformTrait := tenantTraitDef("p", "vela-system", `outputs: q: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "q", namespace: "vela-system"}}`)
-	patchOnly := tenantTraitDef("t", "team-a", `patch: metadata: labels: tenant: "yes"`)
 
-	require.NoError(t, renderIn(t, "c", []string{"p", "t"}, platformComp, platformTrait, patchOnly),
-		"a tenant patch leaves a platform trait's own outputs and the component's outputs platform tier")
-	require.ErrorContains(t, renderIn(t, "c", []string{"t"}, platformComp,
-		tenantTraitDef("t", "team-a", `patch: metadata: namespace: "vela-system"`)), "TraitDefinition t",
-		"the tenant patch still makes the workload tenant tier")
-	require.ErrorContains(t, renderIn(t, "c", []string{"t"}, platformComp,
-		tenantTraitDef("t", "team-a", `patchOutputs: o: metadata: labels: tenant: "yes"`)), "TraitDefinition t",
-		"a tenant patchOutputs makes the component's outputs tenant tier")
-	require.ErrorContains(t, renderIn(t, "c", []string{"t"}, platformComp,
-		tenantTraitDef("t", "team-a", `if true {patch: metadata: labels: tenant: "yes"}`)), "TraitDefinition t",
-		"a trait whose patch fields cannot be decided counts for the component's outputs too")
+	require.NoError(t, renderIn(t, "c", []string{"p", "t"}, tenantCompDef("c", "vela-system", cmIn("")), platformTrait,
+		tenantTraitDef("t", "team-a", `patch: metadata: labels: a: "b"`)), "a patch-only tenant trait beside a platform trait's output")
 	require.ErrorContains(t, renderIn(t, "c", []string{"p", "t"}, tenantCompDef("c", "vela-system", cmIn("")), platformTrait,
-		tenantTraitDef("t", "team-a", `patchOutputs: q: metadata: labels: tenant: "yes"`)), "TraitDefinition t",
-		"a tenant patchOutputs can change another trait's outputs")
+		tenantTraitDef("t", "team-a", `patch: metadata: namespace: "vela-system"`)), "TraitDefinition t", "the patch still makes the workload tenant tier")
+
+	require.NoError(t, renderIn(t, "c", []string{"t"}, platformComp,
+		tenantTraitDef("t", "team-a", `patchOutputs: q: metadata: labels: a: "b"`)), "a patchOutputs-only tenant trait beside a platform workload")
+	require.ErrorContains(t, renderIn(t, "c", []string{"t"},
+		tenantCompDef("c", "vela-system", cmIn("")+"\n"+`outputs: q: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "q", namespace: "vela-system"}}`),
+		tenantTraitDef("t", "team-a", `patchOutputs: q: metadata: labels: a: "b"`)), "TraitDefinition t", "patchOutputs makes the component's outputs tenant tier")
+	require.ErrorContains(t, renderIn(t, "c", []string{"p", "t"}, tenantCompDef("c", "vela-system", cmIn("")), platformTrait,
+		tenantTraitDef("t", "team-a", `patchOutputs: q: metadata: labels: a: "b"`)), "TraitDefinition t",
+		"patchOutputs reaches an earlier trait's outputs by name")
 }

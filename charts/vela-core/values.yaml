@@ -17,9 +17,10 @@ definitionRevisionLimit: 2
 concurrentReconciles: 4
 
 ## @param controllerArgs.reSyncPeriod The period for resync the applications
+## @param controllerArgs.enableDefinitionClusterScopedTypes Whether a component or trait definition in the system definition namespace may grant, in its definition.oam.dev/allowed-cluster-scoped-types annotation, cluster-scoped kinds to Applications in other namespaces
 controllerArgs:
   reSyncPeriod: 5m
-
+  enableDefinitionClusterScopedTypes: false
 
 ## @section KubeVela workflow parameters
 
@@ -190,13 +191,15 @@ featureGates:
 ## release. Quote the values: YAML reads a bare off as false.
 ##
 ## @param legacy.crossNamespaceReads Keep kube get and list from templates and workflow steps reaching any namespace (--legacy-cross-namespace-reads)
-## @param legacy.crossNamespaceWrites Keep definitions installed outside the system definition namespace writing to any namespace, cluster-scoped objects and other clusters (--legacy-cross-namespace-writes)
+## @param legacy.clusterScopedWrites Keep Applications outside the system definition namespace writing cluster-scoped objects their Namespace does not allow (--legacy-cluster-scoped-writes)
+## @param legacy.crossNamespaceWrites Keep definitions installed outside the system definition namespace writing to any namespace, cluster-scoped objects and other clusters, and Applications outside the system definition namespace writing into it (--legacy-cross-namespace-writes)
 ## @param legacy.namespacedPackages Keep loading CueX Packages from every namespace, not only the system definition namespace (--legacy-namespaced-packages)
 ## @param legacy.packageProviderInsecureTLS Keep calling CueX Package providers over HTTPS without verifying their certificate (--legacy-package-provider-insecure-tls)
 ## @param legacy.refObjectsClusterScoped Keep letting ref-objects refer to cluster-scoped kinds when --ref-objects-available-scope=namespace (--legacy-ref-objects-cluster-scoped)
 ## @param legacy.revisionWrites Keep letting users other than vela-core and revisionWriters create ApplicationRevisions or change what they render from (--legacy-revision-writes)
 ## @param legacy.workloadReadProviders Keep vela/kube #Get and #List callable from component, trait and policy templates; not recommended and never documented (--legacy-workload-read-providers)
 legacy:
+  clusterScopedWrites: "off"
   crossNamespaceReads: "off"
   crossNamespaceWrites: "off"
   namespacedPackages: "off"
