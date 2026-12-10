@@ -435,6 +435,35 @@ type ociPullBudget struct {
 	mu       sync.Mutex
 	held     int64
 	released bool
+	// failure is the first bound the pull ran into (fail), for explain.
+	failure error
+}
+
+// fail records err as the bound the pull ran into, unless one was recorded before, and returns it.
+func (b *ociPullBudget) fail(err error) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.failure == nil {
+		b.failure = err
+	}
+	return err
+}
+
+// explain is the error a failed pull reports: err, or the bound the pull ran into when there is
+// one. The registry client does not always pass a read's error on: when the bound is reached on
+// the read that checks a blob has ended, oras reports "trailing data" instead, so which message
+// the caller saw depended on which of the concurrent blob copies hit the bound first.
+func (b *ociPullBudget) explain(err error) error {
+	if err == nil {
+		return nil
+	}
+	b.mu.Lock()
+	failure := b.failure
+	b.mu.Unlock()
+	if failure == nil || errors.Is(err, failure) {
+		return err
+	}
+	return fmt.Errorf("%w (the registry client reported: %w)", failure, err)
 }
 
 // errOCIPullReleased fails a read that comes after the pull's share of the download budget was
@@ -485,7 +514,7 @@ func (b *ociPullBudget) RoundTrip(req *http.Request) (*http.Response, error) {
 	// as a malformed blob.
 	if resp.ContentLength > 0 && req.Method != http.MethodHead && b.declared.Add(resp.ContentLength) > b.budget {
 		_ = resp.Body.Close()
-		return nil, b.overBudget()
+		return nil, b.fail(b.overBudget())
 	}
 	resp.Body = &ociPullBody{ReadCloser: resp.Body, b: b}
 	if req.Method != http.MethodGet || !strings.Contains(req.URL.Path, "/manifests/") || resp.StatusCode != http.StatusOK {
@@ -545,7 +574,7 @@ type ociPullBody struct {
 func (r *ociPullBody) Read(p []byte) (int, error) {
 	room := r.b.budget - r.b.read.Load()
 	if room < 0 {
-		return 0, r.b.overBudget()
+		return 0, r.b.fail(r.b.overBudget())
 	}
 	// Read at most one byte past the budget: enough to tell a pull of exactly the budget from a
 	// longer one.
@@ -555,13 +584,13 @@ func (r *ociPullBody) Read(p []byte) (int, error) {
 	n, err := r.ReadCloser.Read(p)
 	if n > 0 {
 		if serr := r.b.chargeShared(int64(n)); serr != nil {
-			return 0, serr
+			return 0, r.b.fail(serr)
 		}
 	}
 	if r.b.read.Add(int64(n)) > r.b.budget {
 		// The bytes are dropped with the error: a reader that is handed both may keep the bytes
 		// and ignore the error (io.ReadFull does once its buffer is full).
-		return 0, r.b.overBudget()
+		return 0, r.b.fail(r.b.overBudget())
 	}
 	return n, err
 }
@@ -587,6 +616,7 @@ func (p *Provider) fetchOCIChart(ctx context.Context, params *ChartSourceParams,
 	// Released by awaitOCIPull once the pull has ended: the chart is then the caller's (as in
 	// fetchURLChart).
 	httpClient, releaseDownload := ociPullHTTPClient(pullCtx, chartMaxBytes)
+	pullBudget := httpClient.Transport.(*ociPullBudget)
 	clientOpts := []registry.ClientOption{registry.ClientOptHTTPClient(httpClient)}
 	if httpOpts != nil || rawDockerCfg != nil {
 		host := extractRegistryHost(params.Source, params.RepoURL)
@@ -611,7 +641,7 @@ func (p *Provider) fetchOCIChart(ctx context.Context, params *ChartSourceParams,
 		ref = fmt.Sprintf("%s:%s", ref, params.Version)
 	}
 	result, err := awaitOCIPull(pullCtx, func() (*registry.PullResult, error) { return registryClient.Pull(ref) }, releaseDownload)
-	if err != nil {
+	if err = pullBudget.explain(err); err != nil {
 		return nil, errors.Wrapf(err, "failed to pull OCI chart %s", ref)
 	}
 	// return loader.LoadArchive(bytes.NewReader(result.Chart.Data))
