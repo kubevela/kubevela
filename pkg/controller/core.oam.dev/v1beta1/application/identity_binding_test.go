@@ -18,11 +18,13 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
@@ -113,4 +115,44 @@ var _ = Describe("An identity signature that is not bound to the stored Applicat
 		Expect(keyring.VerifyApplication(ctx, got)).To(BeTrue())
 		Expect(auth.GetUserInfoInAnnotation(&got.ObjectMeta).GetName()).To(Equal("alice"))
 	})
+
+	// patchFailing is the API server refusing the patch that removes the signature with err.
+	patchFailing := func(err error) *Reconciler {
+		return &Reconciler{Client: failingPatch{Client: k8sClient, err: err}, Scheme: reconciler.Scheme, Recorder: reconciler.Recorder}
+	}
+
+	It("is removed again on the reconcile after one that lost a conflict on the patch", func() {
+		app := signed("conflict")
+		app.Spec.Components[0].Properties.Raw = []byte(`{"image":"attacker/miner"}`)
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+
+		conflict := kerrors.NewConflict(v1beta1.SchemeGroupVersion.WithResource("applications").GroupResource(), app.Name, errors.New("changed"))
+		_, err := patchFailing(conflict).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		Expect(kerrors.IsConflict(err)).To(BeTrue(), "returned, so that the reconcile is requeued")
+		still := &v1beta1.Application{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), still)).To(Succeed())
+		Expect(still.Annotations).To(HaveKey(oam.AnnotationApplicationIdentitySignature))
+
+		Expect(reconciled(app).Annotations).NotTo(HaveKey(oam.AnnotationApplicationIdentitySignature))
+	})
+
+	It("ends the reconcile without an error for an Application deleted before the patch", func() {
+		app := signed("deleted")
+		app.Spec.Components[0].Properties.Raw = []byte(`{"image":"attacker/miner"}`)
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+
+		gone := kerrors.NewNotFound(v1beta1.SchemeGroupVersion.WithResource("applications").GroupResource(), app.Name)
+		_, err := patchFailing(gone).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		Expect(err).NotTo(HaveOccurred())
+	})
 })
+
+// failingPatch is c with every patch refused with err.
+type failingPatch struct {
+	client.Client
+	err error
+}
+
+func (c failingPatch) Patch(context.Context, client.Object, client.Patch, ...client.PatchOption) error {
+	return c.err
+}

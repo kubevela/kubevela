@@ -497,7 +497,7 @@ kubeClient:
 ## @param authentication.defaultUser Application authentication will impersonate as the User if no user provided or withUser is false
 ## @param authentication.groupPattern Application authentication will impersonate as the request Group that matches the pattern
 ## @param authentication.verifyIdentity Act as an Application's recorded identity only if the webhook's signature verifies, else as defaultUser. Turn on once older Applications were written again
-## @param authentication.protectIdentityKeys Let only vela-core write the ConfigMap that holds the public keys identity signatures are verified with (needs Kubernetes 1.30 or later)
+## @param authentication.protectIdentityKeys Add a policy so only vela-core's ServiceAccount writes the identity keys ConfigMap. Only the policy needs Kubernetes 1.30+, older clusters skip it
 authentication:
   enabled: false
   withUser: true

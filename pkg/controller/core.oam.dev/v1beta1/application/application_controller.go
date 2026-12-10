@@ -161,7 +161,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	// the spec as stored, before policy transforms or a pinned revision change it in memory.
 	if auth.DropUnboundIdentity(app) {
 		if err := r.removeUnboundSignature(ctx, app); err != nil {
-			logCtx.Error(err, "remove an identity signature that is not for the Application")
+			switch {
+			case kerrors.IsNotFound(err):
+				// Deleted meanwhile: as for an Application that is gone.
+				if r.ownWrites != nil {
+					r.ownWrites.Delete(req.NamespacedName)
+				}
+				return r.result(nil).ret()
+			case kerrors.IsConflict(err):
+				// Written meanwhile: the reconcile that follows checks the new version.
+				logDebug(logCtx, "Application changed before its unbound identity signature was removed, retrying")
+			default:
+				logCtx.Error(err, "remove an identity signature that is not for the Application")
+			}
 			return r.result(err).ret()
 		}
 	}

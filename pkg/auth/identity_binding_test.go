@@ -18,7 +18,6 @@ package auth
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -26,7 +25,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
@@ -40,16 +38,12 @@ var _ = Describe("An Application whose identity signature is not bound to it", f
 	var keyring *signature.Keyring
 
 	BeforeEach(func() {
-		for _, feature := range []string{string(features.AuthenticateApplication), string(features.VerifyApplicationIdentity)} {
-			Expect(utilfeature.DefaultMutableFeatureGate.Set(feature + "=true")).To(Succeed())
-		}
+		gate(features.AuthenticateApplication, true)
+		gate(features.VerifyApplicationIdentity, true)
 		withUser, defaultUser, verify := AuthenticationWithUser, AuthenticationDefaultUser, VerifyIdentity
 		AuthenticationWithUser, AuthenticationDefaultUser = true, "kubevela:vela-core"
 		DeferCleanup(func() {
 			AuthenticationWithUser, AuthenticationDefaultUser, VerifyIdentity = withUser, defaultUser, verify
-			for _, feature := range []string{string(features.AuthenticateApplication), string(features.VerifyApplicationIdentity)} {
-				Expect(utilfeature.DefaultMutableFeatureGate.Set(feature + "=false")).To(Succeed())
-			}
 		})
 		scheme := runtime.NewScheme()
 		Expect(corev1.AddToScheme(scheme)).To(Succeed())
@@ -99,11 +93,12 @@ var _ = Describe("An Application whose identity signature is not bound to it", f
 		Expect(runsAs(app)).To(Equal("kubevela:vela-core"))
 	})
 
-	It("is left alone with VerifyApplicationIdentity off", func() {
-		Expect(utilfeature.DefaultMutableFeatureGate.Set(fmt.Sprintf("%s=false", features.VerifyApplicationIdentity))).To(Succeed())
+	It("is left alone with VerifyApplicationIdentity off, and the identity still applies", func() {
+		gate(features.VerifyApplicationIdentity, false)
 		app := signed()
 		app.Spec.Components[0].Type = "privileged-job"
-		DropUnboundIdentity(app)
+		Expect(DropUnboundIdentity(app)).To(BeFalse())
 		Expect(app.Annotations).To(HaveKey(oam.AnnotationApplicationIdentitySignature))
+		Expect(GetUserInfoInAnnotation(&app.ObjectMeta).GetName()).To(Equal("alice"))
 	})
 })

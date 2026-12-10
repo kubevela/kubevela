@@ -284,12 +284,39 @@ var _ = Describe("The signature on the identity an Application runs as", func() 
 		return admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
 			Operation: operation, UserInfo: authv1.UserInfo{Username: username, Groups: groups}}}
 	}
+	// admitted runs app through Handle as req, and returns it as the API server would store it:
+	// the webhook's patch applied, then uid given to it. patched is whether there was a patch.
+	admitted := func(req admission.Request, oldApp, app *v1beta1.Application, uid k8stypes.UID) (stored *v1beta1.Application, patched bool) {
+		raw, err := json.Marshal(app)
+		Expect(err).NotTo(HaveOccurred())
+		req.Object = runtime.RawExtension{Raw: raw}
+		if oldApp != nil {
+			old, err := json.Marshal(oldApp)
+			Expect(err).NotTo(HaveOccurred())
+			req.OldObject = runtime.RawExtension{Raw: old}
+		}
+		resp := handler.Handle(ctx, req)
+		Expect(resp.Allowed).To(BeTrue(), "%v", resp.Result)
+		if len(resp.Patches) > 0 {
+			ops, err := json.Marshal(resp.Patches)
+			Expect(err).NotTo(HaveOccurred())
+			patch, err := jsonpatchv5.DecodePatch(ops)
+			Expect(err).NotTo(HaveOccurred())
+			raw, err = patch.Apply(raw)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		stored = &v1beta1.Application{}
+		Expect(json.Unmarshal(raw, stored)).To(Succeed())
+		stored.UID = uid
+		return stored, len(resp.Patches) > 0
+	}
+	admit := func(req admission.Request, oldApp, app *v1beta1.Application, uid k8stypes.UID) *v1beta1.Application {
+		stored, _ := admitted(req, oldApp, app, uid)
+		return stored
+	}
 	// created is an Application alice created through the webhook: stamped and signed.
 	created := func() *v1beta1.Application {
-		app := written(nil)
-		_, err := handler.handleIdentity(ctx, request(admissionv1.Create, "alice", vouched), nil, app)
-		Expect(err).NotTo(HaveOccurred())
-		return app
+		return admit(request(admissionv1.Create, "alice", vouched), nil, written(nil), "")
 	}
 
 	It("is made for the requester the webhook stamps", func() {
@@ -304,8 +331,7 @@ var _ = Describe("The signature on the identity an Application runs as", func() 
 			oam.AnnotationApplicationGroup:             "system:masters",
 			oam.AnnotationApplicationIdentitySignature: "0123456789abcdef.AAAA",
 		})
-		_, err := handler.handleIdentity(ctx, request(admissionv1.Create, "mallory", "kubevela:team-b"), nil, app)
-		Expect(err).NotTo(HaveOccurred())
+		app = admit(request(admissionv1.Create, "mallory", "kubevela:team-b"), nil, app, "")
 		Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationUsername, "mallory"))
 		Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationGroup, "kubevela:team-b"))
 		Expect(keyring.Verify(ctx, &app.ObjectMeta)).To(BeTrue())
@@ -315,8 +341,7 @@ var _ = Describe("The signature on the identity an Application runs as", func() 
 		oldApp := created()
 		app := oldApp.DeepCopy()
 		app.Spec.Components[0].Type = "worker"
-		_, err := handler.handleIdentity(ctx, request(admissionv1.Update, "bob", "kubevela:team-b"), oldApp, app)
-		Expect(err).NotTo(HaveOccurred())
+		app = admit(request(admissionv1.Update, "bob", "kubevela:team-b"), oldApp, app, "")
 		Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationUsername, "bob"))
 		Expect(keyring.Verify(ctx, &app.ObjectMeta)).To(BeTrue())
 	})
@@ -326,8 +351,7 @@ var _ = Describe("The signature on the identity an Application runs as", func() 
 			oldApp := created()
 			app := oldApp.DeepCopy()
 			change(app)
-			_, err := handler.handleIdentity(ctx, request(admissionv1.Update, "mallory", "kubevela:team-b"), oldApp, app)
-			Expect(err).NotTo(HaveOccurred())
+			app = admit(request(admissionv1.Update, "mallory", "kubevela:team-b"), oldApp, app, "")
 			Expect(app.Annotations).To(Equal(oldApp.Annotations))
 			Expect(keyring.Verify(ctx, &app.ObjectMeta)).To(BeTrue())
 		},
@@ -344,16 +368,14 @@ var _ = Describe("The signature on the identity an Application runs as", func() 
 		oldApp := written(map[string]string{oam.AnnotationApplicationUsername: "alice", oam.AnnotationApplicationGroup: vouched})
 		app := oldApp.DeepCopy()
 		app.Finalizers = []string{"backup.example/hold"}
-		_, err := handler.handleIdentity(ctx, request(admissionv1.Update, "mallory"), oldApp, app)
-		Expect(err).NotTo(HaveOccurred())
+		app = admit(request(admissionv1.Update, "mallory"), oldApp, app, "")
 		Expect(app.Annotations).NotTo(HaveKey(oam.AnnotationApplicationIdentitySignature))
 	})
 
 	It("is not made for the identity a request under vela-core's own account gives an Application it creates", func() {
 		app := written(map[string]string{oam.AnnotationApplicationUsername: "alice", oam.AnnotationApplicationGroup: vouched})
-		modified, err := handler.handleIdentity(ctx, request(admissionv1.Create, types.VelaCoreName), nil, app)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(modified).To(BeFalse())
+		app, patched := admitted(request(admissionv1.Create, types.VelaCoreName), nil, app, "")
+		Expect(patched).To(BeFalse())
 		Expect(app.Annotations).NotTo(HaveKey(oam.AnnotationApplicationIdentitySignature))
 	})
 
@@ -361,17 +383,15 @@ var _ = Describe("The signature on the identity an Application runs as", func() 
 		oldApp := written(map[string]string{oam.AnnotationApplicationUsername: "system:admin", oam.AnnotationApplicationGroup: "system:masters"})
 		app := oldApp.DeepCopy()
 		app.Finalizers = []string{"resourceTracker.core.oam.dev"}
-		modified, err := handler.handleIdentity(ctx, request(admissionv1.Update, types.VelaCoreName), oldApp, app)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(modified).To(BeFalse())
+		app, patched := admitted(request(admissionv1.Update, types.VelaCoreName), oldApp, app, "")
+		Expect(patched).To(BeFalse())
 		Expect(app.Annotations).NotTo(HaveKey(oam.AnnotationApplicationIdentitySignature))
 	})
 
 	It("is left out, and a written one removed, by a webhook that cannot sign", func() {
 		auth.SignIdentity = nil
 		app := written(map[string]string{oam.AnnotationApplicationIdentitySignature: "0123456789abcdef.AAAA"})
-		_, err := handler.handleIdentity(ctx, request(admissionv1.Create, "alice", vouched), nil, app)
-		Expect(err).NotTo(HaveOccurred())
+		app = admit(request(admissionv1.Create, "alice", vouched), nil, app, "")
 		Expect(app.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationUsername, "alice"))
 		Expect(app.Annotations).NotTo(HaveKey(oam.AnnotationApplicationIdentitySignature))
 	})
@@ -385,32 +405,6 @@ var _ = Describe("The signature on the identity an Application runs as", func() 
 			})
 		})
 
-		// admit runs app through Handle as req, and returns it as the API server would store
-		// it: the webhook's patch applied, then uid given to it.
-		admit := func(req admission.Request, oldApp, app *v1beta1.Application, uid k8stypes.UID) *v1beta1.Application {
-			raw, err := json.Marshal(app)
-			Expect(err).NotTo(HaveOccurred())
-			req.Object = runtime.RawExtension{Raw: raw}
-			if oldApp != nil {
-				old, err := json.Marshal(oldApp)
-				Expect(err).NotTo(HaveOccurred())
-				req.OldObject = runtime.RawExtension{Raw: old}
-			}
-			resp := handler.Handle(ctx, req)
-			Expect(resp.Allowed).To(BeTrue(), "%v", resp.Result)
-			if len(resp.Patches) > 0 {
-				ops, err := json.Marshal(resp.Patches)
-				Expect(err).NotTo(HaveOccurred())
-				patch, err := jsonpatchv5.DecodePatch(ops)
-				Expect(err).NotTo(HaveOccurred())
-				raw, err = patch.Apply(raw)
-				Expect(err).NotTo(HaveOccurred())
-			}
-			stored := &v1beta1.Application{}
-			Expect(json.Unmarshal(raw, stored)).To(Succeed())
-			stored.UID = uid
-			return stored
-		}
 		// readBack is what the controller acts as for app.
 		readBack := func(app *v1beta1.Application) string {
 			app = app.DeepCopy()

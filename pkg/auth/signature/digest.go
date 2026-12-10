@@ -175,7 +175,9 @@ func fields(v reflect.Value, out map[string]any) error {
 }
 
 // marshaled is what v encodes itself as, decoded the way the API server decodes the JSON of a
-// custom resource: integers as int64, other numbers as float64.
+// custom resource: integers as int64, other numbers as float64. An integer past int64 is a
+// float64 here as it is in what the API server stores, so integers it stores alike digest alike;
+// keeping the number as written would make the webhook's digest differ from the controller's.
 func marshaled(v any) (any, bool, error) {
 	bs, err := json.Marshal(v)
 	if err != nil {

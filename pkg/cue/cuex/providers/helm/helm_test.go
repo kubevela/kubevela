@@ -28,6 +28,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apiserver/pkg/endpoints/request"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	featuregatetesting "k8s.io/component-base/featuregate/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -36,6 +39,9 @@ import (
 	"github.com/kubevela/pkg/util/singleton"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/auth"
+	"github.com/oam-dev/kubevela/pkg/auth/signature"
+	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -384,6 +390,69 @@ metadata:
 			})
 			Expect(err).ShouldNot(HaveOccurred(),
 				"dry-run must not exercise the App lookup path")
+		})
+
+		Describe("with authentication and identity verification on", func() {
+			var keyring *signature.Keyring
+
+			BeforeEach(func() {
+				featuregatetesting.SetFeatureGateDuringTest(GinkgoT(), utilfeature.DefaultFeatureGate, features.AuthenticateApplication, true)
+				featuregatetesting.SetFeatureGateDuringTest(GinkgoT(), utilfeature.DefaultFeatureGate, features.VerifyApplicationIdentity, true)
+				withUser, defaultUser, verify := auth.AuthenticationWithUser, auth.AuthenticationDefaultUser, auth.VerifyIdentity
+				auth.AuthenticationWithUser, auth.AuthenticationDefaultUser = true, "kubevela:vela-core"
+				DeferCleanup(func() {
+					auth.AuthenticationWithUser, auth.AuthenticationDefaultUser, auth.VerifyIdentity = withUser, defaultUser, verify
+				})
+				var err error
+				keyring, err = signature.New(fake.NewClientBuilder().WithScheme(scheme).Build(), "vela-system", true)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(keyring.Publish(context.Background())).To(Succeed())
+				auth.VerifyIdentity = func(m *metav1.ObjectMeta) bool { return keyring.Verify(context.Background(), m) }
+			})
+
+			// renderAs renders a chart of app's that needs its auth Secret, and returns who the
+			// Secret is read as: the user the render acts as.
+			renderAs := func(app *v1beta1.Application) string {
+				readAs := ""
+				c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(app,
+					&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "chart-creds", Namespace: "tenant-a"}}).
+					WithInterceptorFuncs(interceptor.Funcs{
+						Get: func(ctx context.Context, kc client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+							if _, ok := obj.(*corev1.Secret); ok {
+								if who, ok := request.UserFrom(ctx); ok {
+									readAs = who.GetName()
+								}
+							}
+							return kc.Get(ctx, key, obj, opts...)
+						},
+					}).Build()
+				singleton.KubeClient.Set(c)
+				_, _ = Render(context.Background(), &providers.Params[RenderParams]{
+					Params: RenderParams{
+						Chart: ChartSourceParams{Source: "render-defense-identity-xyz", Version: "9.9.9",
+							Auth: &AuthParams{SecretRef: &SecretRefParams{Name: "chart-creds"}}},
+						Release: &ReleaseParams{Name: "rel", Namespace: "tenant-a"},
+						Context: &ContextParams{AppName: app.Name, AppNamespace: "tenant-a", Name: "my-comp", Namespace: "tenant-a"},
+					},
+				})
+				return readAs
+			}
+			signed := func() *v1beta1.Application {
+				app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "signed-app", Namespace: "tenant-a", UID: "uid-1",
+					Annotations: map[string]string{oam.AnnotationApplicationUsername: "alice", oam.AnnotationApplicationGroup: "kubevela:team-a"}}}
+				keyring.Sign(&app.ObjectMeta, &app.Spec, app.UID)
+				return app
+			}
+
+			It("renders as the Application's identity when its signature is bound to it", func() {
+				Expect(renderAs(signed())).To(Equal("alice"))
+			})
+
+			It("renders as the default user when the Application carries a signature not bound to it", func() {
+				app := signed()
+				app.UID = "uid-2" // the signature pasted on an Application of the same name created again
+				Expect(renderAs(app)).To(Equal("kubevela:vela-core"))
+			})
 		})
 	})
 })

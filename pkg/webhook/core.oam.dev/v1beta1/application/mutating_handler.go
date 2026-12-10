@@ -82,8 +82,9 @@ func (h *MutatingHandler) handleIdentity(_ context.Context, req admission.Reques
 		return keepIdentity(oldApp, app), nil
 	}
 	klog.Infof("[ApplicationMutatingHandler] Setting UserInfo into Application, UserInfo: %v, Application: %s/%s", req.UserInfo, app.GetNamespace(), app.GetName())
+	// Handle signs the identity once every mutator has run: the signature covers the spec, and
+	// the mutators after this one may still change it.
 	auth.SetUserInfoInAnnotation(&app.ObjectMeta, req.UserInfo)
-	signIdentity(req, oldApp, app)
 	return true, nil
 }
 

@@ -38,9 +38,10 @@ var (
 	// AuthenticationGroupPattern pattern for the authentication of Group in requests
 	AuthenticationGroupPattern = DefaultAuthenticateGroupPattern
 
-	// SignIdentity records the mutating webhook's signature over the identity an Application
-	// carries, for the Application of UID uid (empty at a create, which has none yet) and the
-	// spec spec. It is nil in a process that does not sign.
+	// SignIdentity records, on obj, the mutating webhook's signature over the identity obj
+	// carries. The signature is bound to obj's namespace and name, to spec, the Application's
+	// spec, and to uid, the Application's UID (empty at a create, which has none yet: the time of
+	// signing is bound instead). It is nil in a process that does not sign.
 	SignIdentity func(obj *metav1.ObjectMeta, spec *v1beta1.ApplicationSpec, uid k8stypes.UID)
 	// VerifyIdentity reports whether the identity an Application carries bears a signature of
 	// the mutating webhook, for an Application of its namespace and name. That the signature

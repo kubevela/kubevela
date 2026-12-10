@@ -31,14 +31,16 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
+// gate sets feature to on for the spec it is called in, and puts back what it was after.
+func gate(feature featuregate.Feature, on bool) {
+	was := utilfeature.DefaultMutableFeatureGate.Enabled(feature)
+	Expect(utilfeature.DefaultMutableFeatureGate.Set(fmt.Sprintf("%s=%t", feature, on))).To(Succeed())
+	DeferCleanup(func() {
+		Expect(utilfeature.DefaultMutableFeatureGate.Set(fmt.Sprintf("%s=%t", feature, was))).To(Succeed())
+	})
+}
+
 var _ = Describe("The identity read from an Application, with signatures", func() {
-	gate := func(feature featuregate.Feature, on bool) {
-		was := utilfeature.DefaultMutableFeatureGate.Enabled(feature)
-		Expect(utilfeature.DefaultMutableFeatureGate.Set(fmt.Sprintf("%s=%t", feature, on))).To(Succeed())
-		DeferCleanup(func() {
-			Expect(utilfeature.DefaultMutableFeatureGate.Set(fmt.Sprintf("%s=%t", feature, was))).To(Succeed())
-		})
-	}
 	stored := func(username, groups string) *metav1.ObjectMeta {
 		return &metav1.ObjectMeta{Name: "example", Namespace: "team-a", Annotations: map[string]string{
 			oam.AnnotationApplicationUsername: username,

@@ -152,11 +152,15 @@ func (h *ValidatingHandler) ValidateComponents(ctx context.Context, app *v1beta1
 	var componentErrs field.ErrorList
 	// The render runs the Application's definitions, so what they read keeps to its namespace.
 	ctx = velaconfig.WithConsumerNamespace(ctx, app.Namespace)
-	// Under authentication the user it runs as, which a cross-namespace config read is reviewed for.
+	// Under authentication the render runs as the user the Application runs as: the one a
+	// cross-namespace config read is reviewed for, and the one ref-objects are read as. A
+	// signature not bound to the Application is dropped from a copy first, so no part of the
+	// render acts as an identity the controller would not, and the admitted object is left as is.
+	rendered := app
 	if utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
-		bound := app.DeepCopy()
-		auth.DropUnboundIdentity(bound)
-		ctx = velaconfig.WithConsumerUser(ctx, auth.GetUserInfoInAnnotation(&bound.ObjectMeta))
+		rendered = app.DeepCopy()
+		auth.DropUnboundIdentity(rendered)
+		ctx = velaconfig.WithConsumerUser(ctx, auth.GetUserInfoInAnnotation(&rendered.ObjectMeta))
 	}
 	// try to generate an app file
 	cli := &appRevBypassCacheClient{Client: h.Client}
@@ -166,13 +170,13 @@ func (h *ValidatingHandler) ValidateComponents(ctx context.Context, app *v1beta1
 	// Application, which the provider would otherwise fetch from a remote
 	// registry while the apiserver holds this request open. See
 	// validation.WithValidationOnly.
-	af, err := appParser.GenerateAppFile(validation.WithValidationOnly(ctx), app)
+	af, err := appParser.GenerateAppFile(validation.WithValidationOnly(ctx), rendered)
 	if err != nil {
 		componentErrs = append(componentErrs, field.Invalid(field.NewPath("spec"), app, err.Error()))
 		// cannot generate appfile, no need to validate further
 		return componentErrs
 	}
-	af.PolicyContext = h.policyContextView(ctx, app, af)
+	af.PolicyContext = h.policyContextView(ctx, rendered, af)
 	if err := appParser.ValidateCUESchematicAppfile(ctx, af); err != nil {
 		componentErrs = append(componentErrs, field.Invalid(field.NewPath("schematic"), app, conciseSchematicError(err)))
 	}

@@ -161,4 +161,53 @@ var _ = Describe("Signing again through an API server", Ordered, func() {
 		Expect(cli.Get(ctx, client.ObjectKeyFromObject(got), got)).To(Succeed())
 		Expect(leader.VerifyApplication(ctx, got)).To(BeFalse())
 	})
+
+	// The API server decodes the numbers in a custom resource as int64 when they fit and as
+	// float64 otherwise, and stores them so. Integers past int64 that differ only beyond float64
+	// precision are then stored alike, and so they digest alike: a digest of the number as written
+	// would not match the spec as stored, and the signature would never hold.
+	It("keeps a spec with integers past int64 verifying, and digests it as the API server stores it", func() {
+		keyring, err := New(cli, systemNamespace, true)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(keyring.Publish(ctx)).To(Succeed())
+
+		written := func(name, number string) []byte {
+			return []byte(`{"apiVersion":"core.oam.dev/v1beta1","kind":"Application",
+				"metadata":{"name":"` + name + `","namespace":"team-a"},
+				"spec":{"components":[{"type":"webservice","name":"web","properties":{"n":` + number + `}}]}}`)
+		}
+		stored := func(name, number string) *v1beta1.Application {
+			request := written(name, number)
+			obj, _, err := serializer.NewCodecFactory(newScheme()).UniversalDeserializer().Decode(request, nil, nil)
+			Expect(err).NotTo(HaveOccurred())
+			admitted := obj.(*v1beta1.Application)
+			metav1.SetMetaDataAnnotation(&admitted.ObjectMeta, oam.AnnotationApplicationUsername, "alice")
+			keyring.Sign(&admitted.ObjectMeta, &admitted.Spec, "")
+			u := &unstructured.Unstructured{}
+			Expect(u.UnmarshalJSON(request)).To(Succeed())
+			u.SetAnnotations(admitted.Annotations)
+			Expect(cli.Create(ctx, u)).To(Succeed())
+			got := &v1beta1.Application{}
+			Expect(cli.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: name}, got)).To(Succeed())
+			Expect(Bound(got)).To(Succeed(), number)
+			Expect(keyring.VerifyApplication(ctx, got)).To(BeTrue(), number)
+			return got
+		}
+
+		maxInt := stored("max-int64", "9223372036854775807")
+		past := stored("past-int64", "9223372036854775808")
+		next := stored("past-int64-next", "9223372036854775809")
+		huge := stored("huge", "123456789012345678901234567890")
+
+		digest := func(app *v1beta1.Application) string {
+			d, err := SpecDigest(&app.Spec)
+			Expect(err).NotTo(HaveOccurred())
+			return d
+		}
+		Expect(string(next.Spec.Components[0].Properties.Raw)).To(Equal(string(past.Spec.Components[0].Properties.Raw)),
+			"the API server stores the two alike")
+		Expect(digest(next)).To(Equal(digest(past)))
+		Expect(digest(maxInt)).NotTo(Equal(digest(past)))
+		Expect(digest(huge)).NotTo(Equal(digest(past)))
+	})
 })

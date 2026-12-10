@@ -1,8 +1,12 @@
 {{- /*
 The controller trusts an Application's identity when a key in this ConfigMap verifies the
 webhook's signature over it, so a key written there by anyone else would be trusted too. RBAC
-cannot keep out those who may write ConfigMaps in this namespace; this policy does. Deletes are
-left alone: without the keys no signature verifies, which takes rights away and gives none.
+grants ConfigMap writes for a whole namespace; this policy narrows creates and updates of this
+one ConfigMap to requests made as vela-core's ServiceAccount. It does not tell vela-core from
+another pod that runs as the same ServiceAccount: keep other workloads off it. With
+serviceAccount.create=false and no serviceAccount.name, that is the namespace's "default"
+ServiceAccount, which other pods use unless told otherwise. Deletes are left alone: without the
+keys no signature verifies, which takes rights away and gives none.
 */ -}}
 {{- $served := .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" -}}
 {{- /* On unless set to false: values kept from a release older than this setting do not have it. */ -}}
@@ -33,7 +37,7 @@ spec:
       expression: object.metadata.name == "vela-core-identity-keys"
   validations:
     - expression: request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ include "kubevela.serviceAccountName" . }}"
-      message: only vela-core writes the keys that identity signatures are verified with
+      message: only vela-core's ServiceAccount writes the keys that identity signatures are verified with
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
