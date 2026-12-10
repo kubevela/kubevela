@@ -313,21 +313,66 @@ var _ = Describe("vela-core and vela-cluster-core pod selection", func() {
 			"the vela-core pods must carry the labels the webhook Service selects")
 	})
 
-	It("keeps the vela-cluster-core name label valid and distinct from vela-core with a long nameOverride", func() {
-		long := strings.Repeat("a", 60)
-		objs := objects("kubevela", clusterInfraOn, "nameOverride="+long)
-		var clusterCore object
+	// deploymentOf returns the Deployment whose metadata carries controller.oam.dev/name=controller.
+	deploymentOf := func(objs []object, controller string) object {
+		GinkgoHelper()
 		for _, o := range objs {
-			if o.kind() == "Deployment" && strings.HasSuffix(o.meta("name"), "-cluster-core") {
-				clusterCore = o
+			if o.kind() != "Deployment" {
+				continue
+			}
+			var m struct {
+				Metadata struct {
+					Labels map[string]interface{} `json:"labels"`
+				} `json:"metadata"`
+			}
+			convert(o, &m)
+			if m.Metadata.Labels["controller.oam.dev/name"] == controller {
+				return o
 			}
 		}
-		Expect(clusterCore).NotTo(BeNil())
-		name, _ := selectorOf(clusterCore)["app.kubernetes.io/name"].(string)
-		Expect(len(name)).To(BeNumerically("<=", 63), name)
-		Expect(name).To(HaveSuffix("-cluster-core"))
-		Expect(name).NotTo(Equal(long))
-	})
+		Fail("no Deployment for " + controller)
+		return nil
+	}
+
+	DescribeTable("keeps the vela-core and vela-cluster-core selectors apart for any nameOverride",
+		func(nameOverride string) {
+			sets := []string{clusterInfraOn}
+			if nameOverride != "" {
+				sets = append(sets, "nameOverride="+nameOverride)
+			}
+			objs := objects("kubevela", sets...)
+			corePods := podLabels(deploymentOf(objs, "vela-core"))
+			clusterCorePods := podLabels(deploymentOf(objs, "vela-cluster-core"))
+
+			Expect(corePods["app.kubernetes.io/name"]).NotTo(Equal(clusterCorePods["app.kubernetes.io/name"]))
+			name, _ := clusterCorePods["app.kubernetes.io/name"].(string)
+			Expect(len(name)).To(BeNumerically("<=", 63), name)
+			Expect(name).To(HaveSuffix("-cluster-core"))
+			Expect(matches(selectorOf(deploymentOf(objs, "vela-core")), corePods)).To(BeTrue())
+			Expect(matches(selectorOf(deploymentOf(objs, "vela-cluster-core")), clusterCorePods)).To(BeTrue())
+			// No Deployment, Service or PodDisruptionBudget of the chart may select both kinds of pod.
+			for _, o := range objs {
+				switch o.kind() {
+				case "Deployment", "Service", "PodDisruptionBudget":
+				default:
+					continue
+				}
+				sel := selectorOf(o)
+				if len(sel) == 0 {
+					continue
+				}
+				Expect(matches(sel, corePods) && matches(sel, clusterCorePods)).To(BeFalse(),
+					"%s %s selects both vela-core and vela-cluster-core pods", o.kind(), o.meta("name"))
+			}
+		},
+		Entry("the default name", ""),
+		Entry("a short name", "vela"),
+		Entry("a 60-character name", strings.Repeat("c", 60)),
+		Entry("a 63-character name ending in -cluster-core", strings.Repeat("a", 50)+"-cluster-core"),
+		Entry("a 62-character name ending in -cluster-core", strings.Repeat("b", 49)+"-cluster-core"),
+		Entry("a longer name whose first 63 characters end in -cluster-core", strings.Repeat("d", 50)+"-cluster-core-extra"),
+		Entry("a name of only -cluster-core repeats", strings.TrimPrefix(strings.Repeat("-cluster-core", 5), "-")+"x"),
+	)
 
 	It("never selects a vela-cluster-core pod for vela-core, nor a vela-core pod for vela-cluster-core", func() {
 		objs := objects("kubevela", clusterInfraOn)

@@ -57,9 +57,24 @@ on purpose: the vela-core Deployment, its webhook Service and anything else that
 vela-core pods must not match vela-cluster-core, which runs from the same image.
 */}}
 {{- define "kubevela-cluster-core.selectorLabels" -}}
-{{- /* Truncated before the suffix, so the label fits 63 characters and never equals the vela-core name. */}}
-app.kubernetes.io/name: {{ include "kubevela.name" . | trunc 50 | trimSuffix "-" }}-cluster-core
+app.kubernetes.io/name: {{ include "kubevela-cluster-core.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{/*
+The app.kubernetes.io/name label of the vela-cluster-core pods: kubevela.name, cut so the label fits 63
+characters, plus -cluster-core. It never equals kubevela.name, which the vela-core selectors match (they
+stay as on master, so upgrades keep working), so those selectors never match a vela-cluster-core pod.
+The first form can equal kubevela.name only when that name is 62 or 63 characters long and ends in
+-cluster-core; the second form is shorter than such a name, so it cannot equal it.
+*/}}
+{{- define "kubevela-cluster-core.name" -}}
+{{- $name := include "kubevela.name" . -}}
+{{- $label := printf "%s-cluster-core" ($name | trunc 50 | trimSuffix "-") -}}
+{{- if eq $label $name -}}
+{{- $label = printf "%s-cluster-core" ($name | trunc 48 | trimSuffix "-") -}}
+{{- end -}}
+{{- $label -}}
 {{- end -}}
 
 {{- define "kubevela-cluster-gateway.selectorLabels" -}}
