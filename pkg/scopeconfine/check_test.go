@@ -81,9 +81,9 @@ func checker(t *testing.T, namespaces ...*corev1.Namespace) *Checker {
 
 func withModes(t *testing.T, crossNS, clusterScoped legacy.Mode) {
 	t.Helper()
-	prevNS, prevCS := renderscope.LegacyCrossNamespaceWrites, LegacyClusterScopedWrites
-	renderscope.LegacyCrossNamespaceWrites, LegacyClusterScopedWrites = crossNS, clusterScoped
-	t.Cleanup(func() { renderscope.LegacyCrossNamespaceWrites, LegacyClusterScopedWrites = prevNS, prevCS })
+	prevNS, prevCS := renderscope.LegacyCrossNamespaceWrites, renderscope.LegacyClusterScopedWrites
+	renderscope.LegacyCrossNamespaceWrites, renderscope.LegacyClusterScopedWrites = crossNS, clusterScoped
+	t.Cleanup(func() { renderscope.LegacyCrossNamespaceWrites, renderscope.LegacyClusterScopedWrites = prevNS, prevCS })
 }
 
 func check(c *Checker, owner string, objs ...*unstructured.Unstructured) error {

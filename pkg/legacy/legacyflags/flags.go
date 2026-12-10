@@ -30,6 +30,8 @@ import (
 
 // Defaults are each flag's default on this release line.
 var Defaults = map[string]legacy.Mode{
+	renderscope.FlagClusterScopedReads:   legacy.Off,
+	renderscope.FlagClusterScopedWrites:  legacy.Off,
 	renderscope.FlagCrossNamespaceReads:  legacy.Off,
 	renderscope.FlagCrossNamespaceWrites: legacy.Off,
 	// audit on this release line: existing definitions keep working, and
@@ -39,11 +41,17 @@ var Defaults = map[string]legacy.Mode{
 
 // AddRenderFlags adds the render --legacy-* flags to fs.
 func AddRenderFlags(fs *pflag.FlagSet) {
+	legacy.Register(fs, renderscope.FlagClusterScopedReads, &renderscope.LegacyClusterScopedReads, Defaults[renderscope.FlagClusterScopedReads],
+		"Keeps kube get and list from templates and workflow steps reaching cluster-scoped objects.",
+		"With off, a read of a cluster-scoped object, or a list of a cluster-scoped kind, is refused; reading the Application's own Namespace object, or one whose definition.oam.dev/readable-from annotation lists it, is a namespaced read. --legacy-cross-namespace-reads does not lift this.")
+	legacy.Register(fs, renderscope.FlagClusterScopedWrites, &renderscope.LegacyClusterScopedWrites, Defaults[renderscope.FlagClusterScopedWrites],
+		"Keeps cluster-scoped writes: by definitions installed outside the system definition namespace, and by Applications outside the system definition namespace whatever definition renders the object.",
+		"With off, such an Application writes a cluster-scoped kind only when its Namespace lists the kind in the app.oam.dev/allowed-cluster-scoped-types annotation (Kind.version[.group], comma separated, no wildcard), or a system definition granted it; a tenant-tier definition never does. Applications in the system definition namespace are not confined. --legacy-cross-namespace-writes does not lift this.")
 	legacy.Register(fs, renderscope.FlagCrossNamespaceReads, &renderscope.LegacyCrossNamespaceReads, Defaults[renderscope.FlagCrossNamespaceReads],
-		"Keeps kube get and list calls from definition templates and workflow steps reaching any namespace, cluster-scoped objects and other clusters.",
+		"Keeps kube get and list calls from definition templates and workflow steps reaching any namespace and other clusters. Cluster-scoped objects have their own flag, --legacy-cluster-scoped-reads.",
 		"With off, a read must be in the Application's namespace, or in a namespace whose definition.oam.dev/readable-from annotation lists it; Secrets are never readable across namespaces.")
 	legacy.Register(fs, renderscope.FlagCrossNamespaceWrites, &renderscope.LegacyCrossNamespaceWrites, Defaults[renderscope.FlagCrossNamespaceWrites],
-		"Keeps definitions installed outside the system definition namespace writing to any namespace, to cluster-scoped objects and to other clusters, and keeps Applications outside the system definition namespace writing into it.",
+		"Keeps definitions installed outside the system definition namespace writing to any namespace and to other clusters, and keeps Applications outside the system definition namespace writing into it. Cluster-scoped objects have their own flag, --legacy-cluster-scoped-writes.",
 		"With off, such a definition's writes must be in the Application's namespace, or in a namespace whose definition.oam.dev/writable-from annotation lists it, and never RBAC, ServiceAccount, NetworkPolicy, ResourceQuota, LimitRange or Secret objects across namespaces.",
 		"Whatever definition renders an object and whatever topology or override policy places it, an Application outside the system definition namespace never writes into that namespace.",
 		"Where else system definitions and the Application's topology may place objects stays governed by --allow-cross-namespace-resource.")

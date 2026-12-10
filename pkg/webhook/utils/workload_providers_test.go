@@ -25,10 +25,10 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 )
 
-// Component, trait and policy templates may not write to the cluster or reach
-// the network: a template that tries is refused when its definition is
-// applied, not on its first render.
-func TestWorkloadTemplatesCannotWriteOrReachTheNetwork(t *testing.T) {
+// Component and trait templates, and default-scope and tenant policies, may
+// not write to the cluster or reach the network: a template that tries is
+// refused when its definition is applied, not on its first render.
+func TestWorkloadAndTenantPolicyTemplatesCannotWriteOrReachTheNetwork(t *testing.T) {
 	ctx := context.Background()
 	const out = "\noutput: {apiVersion: \"v1\", kind: \"ConfigMap\", metadata: name: \"x\"}\nparameter: {}\n"
 	for name, tmpl := range map[string]string{

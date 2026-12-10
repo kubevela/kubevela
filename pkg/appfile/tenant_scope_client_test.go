@@ -123,7 +123,7 @@ func TestATenantPolicyObjectOfUnknownScopeIsRefused(t *testing.T) {
 	af := appfileFor(t, cli, tenantPolicyApp())
 	_, err := af.GeneratePolicyManifests(context.Background(), cli)
 	require.ErrorContains(t, err, "cannot tell whether ClusterRole")
-	require.ErrorContains(t, err, "--legacy-cross-namespace-writes")
+	require.ErrorContains(t, err, "--legacy-cluster-scoped-writes")
 
 	// a template that names the namespace keeps the namespace rule
 	cli = scopeTestClient(false, tenantPolicyDef(`output: {apiVersion: "rbac.authorization.k8s.io/v1", kind: "Role", metadata: {name: "r", namespace: "team-a"}}`))

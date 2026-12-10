@@ -46,16 +46,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
 const (
-	// FlagClusterScopedWrites keeps Applications outside the system namespace
-	// writing cluster-scoped objects without a grant.
-	FlagClusterScopedWrites = "cluster-scoped-writes"
-
 	// AnnotationAllowedClusterScopedTypes on a Namespace lists the
 	// cluster-scoped kinds its Applications may write, comma separated, in
 	// the --allow-resource-types format (Kind.version[.group]), matched on
@@ -73,8 +68,6 @@ const (
 const AnnotationDefinitionAllowedClusterScopedTypes = "definition.oam.dev/allowed-cluster-scoped-types"
 
 var (
-	// LegacyClusterScopedWrites is --legacy-cluster-scoped-writes.
-	LegacyClusterScopedWrites = legacy.Off
 	// EnableDefinitionGrants is --enable-definition-cluster-scoped-types.
 	EnableDefinitionGrants = false
 	// Default is the Checker the controller installed, nil elsewhere (the CLI,
@@ -241,7 +234,7 @@ func (c *Checker) checkOne(ctx context.Context, owner string, m *unstructured.Un
 	}
 	detail := fmt.Sprintf("an Application in namespace %s may not write %s %s%s: %s, and %v; an administrator can allow the kind with the annotation %s on Namespace %s",
 		owner, describe(gk), m.GetName(), where, reason, err, AnnotationAllowedClusterScopedTypes, owner)
-	return LegacyClusterScopedWrites.Check(ctx, nil, nil, FlagClusterScopedWrites, detail)
+	return renderscope.LegacyClusterScopedWrites.Check(ctx, nil, nil, renderscope.FlagClusterScopedWrites, detail)
 }
 
 // granted returns nil when owner's Namespace lists gk.

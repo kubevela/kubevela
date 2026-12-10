@@ -30,6 +30,8 @@ import (
 // initialModes are the flag variables' values as their packages declare them, captured when
 // the test binary starts, before any flag is registered or parsed.
 var initialModes = map[string]legacy.Mode{
+	renderscope.FlagClusterScopedReads:   renderscope.LegacyClusterScopedReads,
+	renderscope.FlagClusterScopedWrites:  renderscope.LegacyClusterScopedWrites,
 	renderscope.FlagCrossNamespaceReads:  renderscope.LegacyCrossNamespaceReads,
 	renderscope.FlagCrossNamespaceWrites: renderscope.LegacyCrossNamespaceWrites,
 	velacuex.FlagWorkloadReadProviders:   velacuex.LegacyWorkloadReadProviders,
