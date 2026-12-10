@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,8 +32,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/registry"
+	"oras.land/oras-go/v2/content"
 )
 
 // fakeOCIRegistry serves one repository, charts/c, from in-memory manifests and blobs, as an OCI
@@ -171,13 +175,15 @@ func pullWithBudget(t *testing.T, reg *fakeOCIRegistry, maxBytes int64) (*regist
 	t.Cleanup(cancel)
 	httpClient, release := ociPullHTTPClient(ctx, maxBytes)
 	t.Cleanup(release)
+	pullBudget := httpClient.Transport.(*ociPullBudget)
 	delivered := &deliveredCounter{base: httpClient.Transport}
 	httpClient.Transport = delivered
 	c, err := registry.NewClient(registry.ClientOptHTTPClient(httpClient), registry.ClientOptPlainHTTP(),
 		registry.ClientOptWriter(io.Discard))
 	require.NoError(t, err)
 	res, err := c.Pull(strings.TrimPrefix(srv.URL, "http://") + "/charts/c:1.0.0")
-	return res, &delivered.n, err
+	// As fetchOCIChart reports it.
+	return res, &delivered.n, pullBudget.explain(err)
 }
 
 func TestOCIChartPullWithinTheCapSucceeds(t *testing.T) {
@@ -364,4 +370,31 @@ func TestOCIPullNeverStartedReturnsTheDownloadBudget(t *testing.T) {
 	}, func() { released++ })
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, 1, released)
+}
+
+// A pull that reaches its bound on the read that checks a blob has ended is reported with the
+// bound, not with what the registry client makes of it. oras checks that a blob ends by reading
+// one more byte and reports any error from that read as "trailing data", so before explain the
+// error depended on which of the concurrent blob copies reached the bound first.
+func TestOCIPullReportsTheBoundItRanInto(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	httpClient, release := ociPullHTTPClient(ctx, 1024)
+	t.Cleanup(release)
+	b := httpClient.Transport.(*ociPullBudget)
+	// A blob of exactly the pull's budget, followed by one byte more.
+	blob := bytes.Repeat([]byte("c"), int(b.budget))
+	body := &ociPullBody{ReadCloser: io.NopCloser(bytes.NewReader(append(blob, 'c'))), b: b}
+	_, err := content.ReadAll(body, ocispec.Descriptor{MediaType: registry.ChartLayerMediaType, Digest: digest.FromBytes(blob), Size: int64(len(blob))})
+	require.ErrorIs(t, err, content.ErrTrailingData, "oras no longer drops the read's error; explain may be simpler now")
+	explained := b.explain(err)
+	require.ErrorContains(t, explained, "the OCI chart pull read more than")
+	require.ErrorContains(t, explained, "trailing data")
+
+	// A pull that ran into no bound reports the client's error as it is, and success as success.
+	require.NoError(t, b.explain(nil))
+	fresh, releaseFresh := ociPullHTTPClient(ctx, 1024)
+	t.Cleanup(releaseFresh)
+	plain := errors.New("manifest unknown")
+	require.Equal(t, plain, fresh.Transport.(*ociPullBudget).explain(plain))
 }
