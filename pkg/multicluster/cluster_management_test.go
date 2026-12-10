@@ -685,7 +685,7 @@ var _ = Describe("join over a credential provider registration Secret", func() {
 		cfg := makeBaseClusterConfig(reg.Name)
 		cfg.AuthInfo.Token = "tok"
 
-		err := cfg.createOrUpdateClusterSecret(context.Background(), cli, true)
+		err := cfg.createOrUpdateClusterSecret(context.Background(), cli)
 		Expect(err).To(MatchError(ContainSubstring("credential provider registration")))
 
 		var got corev1.Secret
@@ -714,7 +714,7 @@ var _ = Describe("join with a file-based certificate-authority", func() {
 		cfg.Cluster.CertificateAuthority = "ca.crt"
 		cfg.AuthInfo.Token = "tok"
 
-		Expect(cfg.createOrUpdateClusterSecret(context.Background(), cli, true)).To(Succeed())
+		Expect(cfg.createOrUpdateClusterSecret(context.Background(), cli)).To(Succeed())
 		var sec corev1.Secret
 		Expect(cli.Get(context.Background(), client.ObjectKey{Namespace: ClusterGatewaySecretNamespace, Name: "c-file-ca"}, &sec)).To(Succeed())
 		Expect(sec.Data["ca.crt"]).To(Equal([]byte("file-ca")))
@@ -727,7 +727,7 @@ var _ = Describe("join with a file-based certificate-authority", func() {
 		cfg.Cluster.CertificateAuthority = filepath.Join(GinkgoT().TempDir(), "absent.crt")
 		cfg.AuthInfo.Token = "tok"
 
-		Expect(cfg.createOrUpdateClusterSecret(context.Background(), cli, true)).To(MatchError(ContainSubstring("failed to read certificate-authority")))
+		Expect(cfg.createOrUpdateClusterSecret(context.Background(), cli)).To(MatchError(ContainSubstring("failed to read certificate-authority")))
 	})
 })
 
@@ -739,7 +739,7 @@ var _ = Describe("join with a malformed endpoint", func() {
 		cfg.Cluster.TLSServerName = "spoke.example"
 		cfg.AuthInfo.Token = "tok"
 
-		err := cfg.createOrUpdateClusterSecret(context.Background(), cli, true)
+		err := cfg.createOrUpdateClusterSecret(context.Background(), cli)
 		Expect(err).To(MatchError(ContainSubstring("endpoint is not a valid URL")))
 		Expect(err.Error()).NotTo(ContainSubstring("s3cret"))
 		Expect(err.Error()).NotTo(ContainSubstring("admin"))

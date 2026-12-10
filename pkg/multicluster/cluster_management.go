@@ -152,42 +152,40 @@ func (clusterConfig *KubeClusterConfig) PostRegistration(ctx context.Context, cl
 	return nil
 }
 
-func (clusterConfig *KubeClusterConfig) createOrUpdateClusterSecret(ctx context.Context, cli client.Client, withEndpoint bool) error {
+func (clusterConfig *KubeClusterConfig) createOrUpdateClusterSecret(ctx context.Context, cli client.Client) error {
 	var credentialType clusterv1alpha1.CredentialType
 	data := map[string][]byte{}
-	if withEndpoint {
-		// Align join TLS with SpokeCluster connect: cluster-gateway treats a
-		// missing ca.crt as skip-verify. OCM joins never reach this helper.
-		if clusterConfig.Cluster.InsecureSkipTLSVerify {
-			return fmt.Errorf("refusing to register cluster %q with insecure-skip-tls-verify; join requires TLS verification", clusterConfig.ClusterName)
-		}
-		caData, err := clusterConfig.certificateAuthorityData()
-		if err != nil {
-			return err
-		}
-		if len(caData) == 0 {
-			return fmt.Errorf("refusing to register cluster %q without a CA bundle; empty ca.crt would make cluster-gateway skip TLS verification", clusterConfig.ClusterName)
-		}
-		if sn := clusterConfig.Cluster.TLSServerName; sn != "" {
-			u, err := url.Parse(clusterConfig.Cluster.Server)
-			if err != nil {
-				// Neither the endpoint nor the *url.Error (which repeats it) goes into
-				// the message: a malformed URL can still carry user:password userinfo.
-				reason := err
-				var urlErr *url.Error
-				if errors.As(err, &urlErr) {
-					reason = urlErr.Err
-				}
-				return fmt.Errorf("refusing to register cluster %q: endpoint is not a valid URL: %w", clusterConfig.ClusterName, reason)
-			}
-			host := u.Hostname()
-			if !strings.EqualFold(sn, host) {
-				return fmt.Errorf("refusing to register cluster %q: kubeconfig tls-server-name %q differs from endpoint host %q; cluster-gateway always verifies against the endpoint host", clusterConfig.ClusterName, sn, host)
-			}
-		}
-		data["endpoint"] = []byte(clusterConfig.Cluster.Server)
-		data["ca.crt"] = caData
+	// Align join TLS with SpokeCluster connect: cluster-gateway treats a
+	// missing ca.crt as skip-verify. OCM joins never reach this helper.
+	if clusterConfig.Cluster.InsecureSkipTLSVerify {
+		return fmt.Errorf("refusing to register cluster %q with insecure-skip-tls-verify; join requires TLS verification", clusterConfig.ClusterName)
 	}
+	caData, err := clusterConfig.certificateAuthorityData()
+	if err != nil {
+		return err
+	}
+	if len(caData) == 0 {
+		return fmt.Errorf("refusing to register cluster %q without a CA bundle; empty ca.crt would make cluster-gateway skip TLS verification", clusterConfig.ClusterName)
+	}
+	if sn := clusterConfig.Cluster.TLSServerName; sn != "" {
+		u, err := url.Parse(clusterConfig.Cluster.Server)
+		if err != nil {
+			// Neither the endpoint nor the *url.Error (which repeats it) goes into
+			// the message: a malformed URL can still carry user:password userinfo.
+			reason := err
+			var urlErr *url.Error
+			if errors.As(err, &urlErr) {
+				reason = urlErr.Err
+			}
+			return fmt.Errorf("refusing to register cluster %q: endpoint is not a valid URL: %w", clusterConfig.ClusterName, reason)
+		}
+		host := u.Hostname()
+		if !strings.EqualFold(sn, host) {
+			return fmt.Errorf("refusing to register cluster %q: kubeconfig tls-server-name %q differs from endpoint host %q; cluster-gateway always verifies against the endpoint host", clusterConfig.ClusterName, sn, host)
+		}
+	}
+	data["endpoint"] = []byte(clusterConfig.Cluster.Server)
+	data["ca.crt"] = caData
 	switch {
 	case len(clusterConfig.AuthInfo.Token) > 0:
 		credentialType = clusterv1alpha1.CredentialTypeServiceAccountToken
@@ -311,7 +309,7 @@ func (clusterConfig *KubeClusterConfig) RegisterByVelaSecret(ctx context.Context
 		}
 	}
 
-	if err := clusterConfig.createOrUpdateClusterSecret(ctx, cli, true); err != nil {
+	if err := clusterConfig.createOrUpdateClusterSecret(ctx, cli); err != nil {
 		return errors.Wrapf(err, "failed to add cluster to kubernetes")
 	}
 	return clusterConfig.PostRegistration(ctx, cli)
