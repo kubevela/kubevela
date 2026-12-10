@@ -19,6 +19,9 @@ package component
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 
@@ -236,6 +239,21 @@ func TestListingWhenACredentialSecretIsForbidden(t *testing.T) {
 	assert.True(t, apierrors.IsForbidden(err), "git keeps failing the list: %v", err)
 }
 
+// captureOutput returns what fn writes to *stream (os.Stdout or os.Stderr).
+func captureOutput(t *testing.T, stream **os.File, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	saved := *stream
+	*stream = w
+	defer func() { *stream = saved }()
+	fn()
+	require.NoError(t, w.Close())
+	out, err := io.ReadAll(r)
+	require.NoError(t, err)
+	return string(out)
+}
+
 // An inline Helm password or crate OCI token is reported once per registry,
 // on stderr, not on the stdout the CLI prints its tables to.
 func TestInlineCredentialIsReportedOnce(t *testing.T) {
@@ -248,16 +266,19 @@ func TestInlineCredentialIsReportedOnce(t *testing.T) {
 			"anon": {Name: "anon", Helm: &HelmSource{URL: "https://public.example.com"}},
 		}))
 	store := listStore(cli, CrateRegistries)
-	for i := 0; i < 3; i++ {
-		_, err := store.ListRegistries(ctx)
-		require.NoError(t, err)
-	}
-	var warned []string
-	warnedInlineCredentials.Range(func(k, _ any) bool {
-		warned = append(warned, k.(string))
-		return true
+	var stdout string
+	stderr := captureOutput(t, &os.Stderr, func() {
+		stdout = captureOutput(t, &os.Stdout, func() {
+			for i := 0; i < 3; i++ {
+				_, err := store.ListRegistries(ctx)
+				require.NoError(t, err)
+			}
+		})
 	})
-	assert.ElementsMatch(t, []string{"crate/ecr", "crate/helm"}, warned)
+	assert.Equal(t, 1, strings.Count(stderr, "Warning: crate registry ecr keeps its credential in the registry ConfigMap"))
+	assert.Equal(t, 1, strings.Count(stderr, "Warning: crate registry helm keeps its credential in the registry ConfigMap"))
+	assert.Equal(t, 2, strings.Count(stderr, "keeps its credential in the registry ConfigMap"), "nothing for the registry without one")
+	assert.Empty(t, stdout)
 }
 
 // Saving a registry without its credential removes the Secret the store kept it
