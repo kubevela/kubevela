@@ -331,6 +331,97 @@ func TestDependencyCandidates(t *testing.T) {
 	}
 }
 
+// The confirmer is asked about a dependency from another registry, with the
+// registries that also have it; a refusal installs nothing.
+func TestDependencyFromAnotherRegistryIsConfirmed(t *testing.T) {
+	ownReg := depHelmRegistry("own", newDepHelmRepo(t, depChart{name: "unrelated", version: "1.0.0"}).URL)
+	others := []Registry{
+		depHelmRegistry("b", newDepHelmRepo(t, depChart{name: "dep-d", version: "1.0.0"}).URL),
+		depHelmRegistry("c", newDepHelmRepo(t, depChart{name: "dep-d", version: "1.2.0"}).URL),
+	}
+	var asked []DependencySource
+	refuse := ConfirmDependencySource(func(s DependencySource) (bool, error) {
+		asked = append(asked, s)
+		return false, nil
+	})
+	h, cli := depInstaller(t, &ownReg, others, refuse)
+
+	err := h.installDependency(context.Background(), depParent(&Dependency{Name: "dep-d"}))
+
+	require.EqualError(t, err, "dependency dep-d from registry c was not confirmed")
+	notInstalled(t, cli, "dep-d")
+	require.Len(t, asked, 1)
+	assert.Equal(t, DependencySource{Addon: "parent", Dependency: "dep-d", Version: "1.2.0", Registry: "c", OwnRegistry: "own", AlsoIn: []string{"b"}}, asked[0])
+}
+
+// A dependency from the own registry is not asked about.
+func TestDependencyFromTheOwnRegistryIsNotConfirmed(t *testing.T) {
+	ownReg := depHelmRegistry("own", newDepHelmRepo(t, depChart{name: "dep-d", version: "1.0.0"}).URL)
+	other := depHelmRegistry("a-other", newDepHelmRepo(t, depChart{name: "dep-d", version: "1.0.0"}).URL)
+	called := false
+	h, cli := depInstaller(t, &ownReg, []Registry{other}, ConfirmDependencySource(func(DependencySource) (bool, error) {
+		called = true
+		return false, nil
+	}))
+
+	require.NoError(t, h.installDependency(context.Background(), depParent(&Dependency{Name: "dep-d"})))
+	registry, _ := depInstalledFrom(t, cli, "dep-d")
+	assert.Equal(t, "own", registry)
+	assert.False(t, called)
+}
+
+// An own Helm index that cannot be read stops the enable, as before; no other
+// registry is asked.
+func TestDependencyStopsWhenTheOwnIndexCannotBeRead(t *testing.T) {
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(down.Close)
+	ownReg := depHelmRegistry("own", down.URL)
+	other := depHelmRegistry("a-other", newDepHelmRepo(t, depChart{name: "dep-d", version: "1.0.0"}).URL)
+	asked := false
+	h, cli := depInstaller(t, &ownReg, []Registry{other}, ConfirmDependencySource(func(DependencySource) (bool, error) {
+		asked = true
+		return true, nil
+	}))
+
+	err := h.installDependency(context.Background(), depParent(&Dependency{Name: "dep-d"}))
+
+	require.ErrorContains(t, err, "failed to list addons in registry own")
+	notInstalled(t, cli, "dep-d")
+	assert.False(t, asked)
+}
+
+// The own registry listed, but asking it for the dependency failed: it is not
+// known to lack it, so the confirmer is told, even when one registry has it.
+func TestDependencyWhenTheOwnRegistryCannotBeAsked(t *testing.T) {
+	listed := false
+	own := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/index.yaml" || listed {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		listed = true
+		_, _ = w.Write([]byte("apiVersion: v1\nentries: {}\n"))
+	}))
+	t.Cleanup(own.Close)
+	ownReg := depHelmRegistry("own", own.URL)
+	other := depHelmRegistry("a-other", newDepHelmRepo(t, depChart{name: "dep-d", version: "1.0.0"}).URL)
+	var asked []DependencySource
+	h, cli := depInstaller(t, &ownReg, []Registry{other}, ConfirmDependencySource(func(s DependencySource) (bool, error) {
+		asked = append(asked, s)
+		return false, nil
+	}))
+
+	err := h.installDependency(context.Background(), depParent(&Dependency{Name: "dep-d"}))
+
+	require.EqualError(t, err, "dependency dep-d from registry a-other was not confirmed")
+	notInstalled(t, cli, "dep-d")
+	require.Len(t, asked, 1)
+	assert.Empty(t, asked[0].AlsoIn)
+	assert.Contains(t, asked[0].OwnRegistryUnread, "503")
+}
+
 // The own listing names the dependency with no version that parses, as an OCI
 // catalog does for v-prefixed tags: its versions are asked for by name, and it
 // is installed from the own registry.

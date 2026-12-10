@@ -49,11 +49,15 @@ type UserInputOptions struct {
 	AssumeYes bool
 }
 
+// stdinReader is the one buffered reader on os.Stdin, so answers piped to
+// several prompts are not buffered away by an earlier one.
+var stdinReader = bufio.NewReader(os.Stdin)
+
 // NewUserInput new user input util
 func NewUserInput() *UserInput {
 	return &UserInput{
 		Writer: os.Stdout,
-		Reader: bufio.NewReader(os.Stdin),
+		Reader: stdinReader,
 	}
 }
 

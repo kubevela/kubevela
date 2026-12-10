@@ -874,6 +874,10 @@ type Installer struct {
 
 	// acknowledged are the breaking upgrade boundaries the user accepts.
 	acknowledged []string
+
+	// confirmDependencySource is asked before a dependency comes from a
+	// registry other than the addon's own; nil installs it.
+	confirmDependencySource DependencySourceConfirmer
 }
 
 // NewAddonInstaller will create an installer for addon
@@ -1146,11 +1150,25 @@ func (h *Installer) installDependency(ctx context.Context, addon *InstallPackage
 			// The dependency's registry is its own registry from here on, for its
 			// own dependencies too.
 			depHandler.registries = withoutRegistry(h.registries, source.from.reg.Name)
+			ds := DependencySource{
+				Addon: addon.Name, Dependency: dep.Name, Version: source.version,
+				Registry: source.from.reg.Name, OwnRegistry: h.r.Name, AlsoIn: alsoIn(dep.Name, candidates, source),
+			}
 			if readErr := listings[0].unread[dep.Name]; readErr != nil {
+				ds.OwnRegistryUnread = readErr.Error()
 				klog.Warningf("registry %s could not be read, so it is not known whether it has dependency %s: %v", h.r.Name, dep.Name, readErr)
 			}
 			klog.Infof("dependency %s %s of addon %s comes from registry %s; registry %s does not have it",
 				dep.Name, source.version, addon.Name, source.from.reg.Name, h.r.Name)
+			if h.confirmDependencySource != nil {
+				ok, err := h.confirmDependencySource(ds)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return fmt.Errorf("dependency %s from registry %s was not confirmed", dep.Name, source.from.reg.Name)
+				}
+			}
 		}
 		additionalInfo, err := depHandler.enableAddon(ctx, depAddon)
 		if err != nil {

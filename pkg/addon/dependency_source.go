@@ -257,6 +257,17 @@ func spelledAs(version string, available []string) string {
 	return version
 }
 
+// alsoIn names the candidates other than source that list the dependency.
+func alsoIn(name string, candidates []sourceCandidate, source sourceCandidate) []string {
+	var names []string
+	for _, c := range candidates {
+		if _, ok := c.from.addons[name]; ok && c.from != source.from {
+			names = append(names, c.from.reg.Name)
+		}
+	}
+	return names
+}
+
 // withoutRegistry returns registries without the one named name.
 func withoutRegistry(registries []Registry, name string) []Registry {
 	res := make([]Registry, 0, len(registries))
