@@ -17,34 +17,50 @@ limitations under the License.
 package app
 
 import (
-	"strings"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/engine"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	"sigs.k8s.io/yaml"
 
 	"github.com/oam-dev/kubevela/cmd/core/app/config"
 	"github.com/oam-dev/kubevela/pkg/auth"
 )
 
-// renderChart renders the vela-core chart with values.
-func renderChart(values map[string]interface{}) error {
-	_, err := renderedChart(values)
-	return err
-}
-
-// renderedChart renders the vela-core chart with values and returns the manifest of the
-// controller template.
-func renderedChart(values map[string]interface{}) (string, error) {
+// render renders the vela-core chart with values, as a tool without access to the cluster
+// renders it, and returns the manifests by template name.
+func render(values map[string]interface{}) (map[string]string, error) {
 	chart, err := loader.Load("../../../charts/vela-core")
 	Expect(err).NotTo(HaveOccurred())
 	vals, err := chartutil.ToRenderValues(chart, values,
 		chartutil.ReleaseOptions{Name: "kubevela", Namespace: "vela-system", IsInstall: true}, chartutil.DefaultCapabilities)
 	Expect(err).NotTo(HaveOccurred())
-	rendered, err := engine.Render(chart, vals)
-	return rendered["vela-core/templates/kubevela-controller.yaml"], err
+	return engine.Render(chart, vals)
+}
+
+// renderChart renders the vela-core chart with values.
+func renderChart(values map[string]interface{}) error {
+	_, err := render(values)
+	return err
+}
+
+// applicationWebhookPolicies renders the vela-core chart with values and returns the failure
+// policy of each mutating webhook.
+func applicationWebhookPolicies(values map[string]interface{}) (map[string]string, error) {
+	rendered, err := render(values)
+	if err != nil {
+		return nil, err
+	}
+	configuration := &admissionregistrationv1.MutatingWebhookConfiguration{}
+	Expect(yaml.Unmarshal([]byte(rendered["vela-core/templates/admission-webhooks/mutatingWebhookConfiguration.yaml"]), configuration)).To(Succeed())
+	policies := map[string]string{}
+	for _, hook := range configuration.Webhooks {
+		Expect(hook.FailurePolicy).NotTo(BeNil(), hook.Name)
+		policies[hook.Name] = string(*hook.FailurePolicy)
+	}
+	return policies, nil
 }
 
 var _ = Describe("Authentication needs the webhook that stamps identities", func() {
@@ -73,10 +89,8 @@ var _ = Describe("Authentication needs the webhook that stamps identities", func
 		Entry("authentication on, webhook off, in a worker shard, which serves no webhook", true, true,
 			func(c *config.WebhookConfig) { c.UseWebhook = false }, ""),
 		Entry("authentication on, in a worker shard", true, true, nil, ""),
-		Entry("authentication on, the registration of the webhook not named", true, false,
-			func(c *config.WebhookConfig) { c.ConfigurationName = "" }, "--webhook-configuration"),
-		Entry("authentication on, the registration not named, in a worker shard, which reads the same identities", true, true,
-			func(c *config.WebhookConfig) { c.UseWebhook, c.ConfigurationName = false, "" }, "--webhook-configuration"),
+		Entry("authentication on, no name of the webhook registration (cert-manager)", true, false,
+			func(c *config.WebhookConfig) { c.ConfigurationName, c.FailurePolicy = "", "" }, ""),
 		Entry("authentication on, the webhook letting Applications in when it cannot be reached", true, false,
 			func(c *config.WebhookConfig) { c.FailurePolicy = "Ignore" }, "--webhook-failure-policy=Ignore"),
 		Entry("authentication on, no failure policy for vela-core to set", true, false,
@@ -116,21 +130,30 @@ var _ = Describe("Authentication needs the webhook that stamps identities", func
 			Expect(renderChart(map[string]interface{}{"authentication": map[string]interface{}{"enabled": true}})).To(Succeed())
 		})
 
-		DescribeTable("names the webhook registration for the controller to watch, and lets it repair the entry",
-			func(admissionWebhooks map[string]interface{}, failurePolicyFlags int) {
-				manifest, err := renderedChart(map[string]interface{}{
+		DescribeTable("renders the webhook for Applications with failure policy Fail from the start",
+			func(admissionWebhooks map[string]interface{}) {
+				policies, err := applicationWebhookPolicies(map[string]interface{}{
 					"authentication":    map[string]interface{}{"enabled": true},
 					"admissionWebhooks": admissionWebhooks,
 				})
 				Expect(err).NotTo(HaveOccurred())
-				Expect(strings.Count(manifest, `--webhook-configuration=kubevela-vela-core-admission`)).To(Equal(1))
-				Expect(strings.Count(manifest, `--webhook-failure-policy=`)).To(Equal(failurePolicyFlags))
-				Expect(manifest).To(MatchRegexp(`resources: \["mutatingwebhookconfigurations"[^\n]*\n\s+resourceNames: \["kubevela-vela-core-admission"\]\n\s+verbs: \["update"`))
+				Expect(policies).To(HaveKeyWithValue("mutating.core.oam.dev.v1beta1.applications", "Fail"))
 			},
-			Entry("with the serving cert vela-core makes, where vela-core also sets the failure policy", map[string]interface{}{}, 1),
-			Entry("with a serving cert from cert-manager", map[string]interface{}{"certManager": map[string]interface{}{"enabled": true}}, 0),
-			Entry("with a serving cert the operator supplies", map[string]interface{}{"patch": map[string]interface{}{"enabled": false}}, 0),
+			Entry("with the serving cert vela-core makes, rendered without the cluster as GitOps tools render it", map[string]interface{}{}),
+			Entry("with a serving cert from cert-manager", map[string]interface{}{"certManager": map[string]interface{}{"enabled": true}}),
+			Entry("with a serving cert the operator supplies", map[string]interface{}{"patch": map[string]interface{}{"enabled": false}}),
 		)
+
+		It("leaves the other webhooks, and the webhook for Applications without authentication, as they were", func() {
+			policies, err := applicationWebhookPolicies(map[string]interface{}{"authentication": map[string]interface{}{"enabled": true}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(policies).To(HaveKeyWithValue("mutating.core.oam-dev.v1beta1.componentdefinitions", "Ignore"),
+				"vela-core sets it once its webhook server serves")
+
+			policies, err = applicationWebhookPolicies(nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(policies).To(HaveKeyWithValue("mutating.core.oam.dev.v1beta1.applications", "Ignore"))
+		})
 
 		It("refuses authentication with a failure policy that lets Applications in when the webhook cannot be reached", func() {
 			err := renderChart(map[string]interface{}{

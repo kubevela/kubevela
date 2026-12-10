@@ -34,10 +34,4 @@ var (
 	AuthenticationDefaultUser = user.Anonymous
 	// AuthenticationGroupPattern pattern for the authentication of Group in requests
 	AuthenticationGroupPattern = DefaultAuthenticateGroupPattern
-
-	// IdentityWebhookRegistered reports whether the mutating webhook that stamps the identity of
-	// Applications is registered for them. While it is not, an identity found on an Application
-	// may be one its author wrote, and is not acted as. It is nil in a process that does not
-	// watch the registration, where identities are taken as stamped.
-	IdentityWebhookRegistered func() bool
 )

@@ -62,7 +62,6 @@ import (
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	addonservice "github.com/oam-dev/kubevela/pkg/addon/service"
 	"github.com/oam-dev/kubevela/pkg/auth"
-	"github.com/oam-dev/kubevela/pkg/auth/webhookguard"
 	"github.com/oam-dev/kubevela/pkg/cache"
 	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
 	configv1alpha1 "github.com/oam-dev/kubevela/pkg/controller/config.oam.dev/v1alpha1"
@@ -269,12 +268,6 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 	}
 
 	controllerNamespace := resolveControllerNamespace(coreOptions.Server.LeaderElectionNamespace)
-	if utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
-		if err := guardIdentityWebhook(ctx, kubeConfig, manager, coreOptions.Webhook.ConfigurationName, controllerNamespace); err != nil {
-			klog.ErrorS(err, "Failed to watch the registration of the webhook that stamps identities")
-			return fmt.Errorf("failed to watch the registration of the webhook that stamps identities: %w", err)
-		}
-	}
 	httpguard.SetEnhancer(controllerHTTPPolicy)
 	// Use APIReader: GetClient() is cache-backed and is not ready before mgr.Start.
 	if err := loadHTTPDenyConfigMaps(ctx, manager.GetAPIReader(), coreOptions.Workflow.HTTPDenyConfigTemplateName, controllerNamespace); err != nil {
@@ -463,11 +456,9 @@ func configureFeatureGates(coreOptions *options.CoreOptions) {
 //
 // The controller acts as the identity an Application's annotations name, and only the mutating
 // webhook makes those annotations the requester's: without it they are whatever the author of
-// the Application wrote. So the webhook must be on, it must not let an Application in when it
-// cannot be reached, and vela-core must know its registration to keep it in place. A worker
-// shard need not serve the webhook, since the master shard does for every shard, but it reads
-// the same identities and so watches the same registration. The group pattern must be one
-// groups can be matched against.
+// the Application wrote. So the webhook must be on, and it must not let an Application in when
+// it cannot be reached. A worker shard need not serve the webhook, since the master shard does
+// for every shard. The group pattern must be one groups can be matched against.
 func checkAuthentication(authenticate, workerShard bool, webhook *config.WebhookConfig) error {
 	if !authenticate {
 		return nil
@@ -478,32 +469,12 @@ func checkAuthentication(authenticate, workerShard bool, webhook *config.Webhook
 	case !webhook.UseWebhook && !workerShard:
 		return errors.New("the AuthenticateApplication feature gate needs --use-webhook" + why +
 			". Turn the webhook on (admissionWebhooks.enabled in the chart) or the gate off (authentication.enabled)")
-	case webhook.ConfigurationName == "":
-		return errors.New("the AuthenticateApplication feature gate needs --webhook-configuration, the name of the " +
-			"MutatingWebhookConfiguration that registers the webhook, so that vela-core can keep it registered for Applications" + why)
 	case webhook.FailurePolicy == string(admissionregistrationv1.Ignore):
 		return errors.New("the AuthenticateApplication feature gate does not go with --webhook-failure-policy=Ignore, which admits an " +
 			"Application whenever the webhook cannot be reached" + why +
 			". Set the failure policy to Fail (admissionWebhooks.failurePolicy in the chart) or turn the gate off (authentication.enabled)")
 	}
 	return auth.CheckGroupPattern()
-}
-
-// guardIdentityWebhook keeps the webhook that stamps the identity of Applications registered for
-// them, in the MutatingWebhookConfiguration called name: an entry edited so that the webhook
-// misses Applications is repaired, and while the registration is gone no stored identity is
-// acted as. The webhook Service is in namespace, where vela-core runs.
-func guardIdentityWebhook(ctx context.Context, kubeConfig *rest.Config, mgr ctrl.Manager, name, namespace string) error {
-	// Uncached: the registration is read before the manager's cache starts.
-	c, err := ctrlclient.NewWithWatch(kubeConfig, ctrlclient.Options{Scheme: common.Scheme})
-	if err != nil {
-		return errors.Wrap(err, "failed to create client for the webhook registration")
-	}
-	guard := webhookguard.New(c, name, namespace)
-	// Before anything reconciles, so that the first reconciles do not find it unread.
-	guard.Check(ctx)
-	auth.IdentityWebhookRegistered = guard.Enforcing
-	return mgr.Add(guard)
 }
 
 // publishFeatureGatesTimeout bounds publishFeatureGates, retries included.
