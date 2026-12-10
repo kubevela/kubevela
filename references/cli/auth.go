@@ -121,7 +121,8 @@ var (
 		kubernetes.io/service-account-token secret issued for this ServiceAccount, in its own
 		namespace, is used. Other secret types and missing secrets are skipped. If no listed
 		secret can be used, or none is listed, a new token is requested with the TokenRequest
-		API (this needs permission to create serviceaccounts/token). The command stops with an
+		API (this needs permission to create serviceaccounts/token and to get the configmap
+		kube-root-ca.crt in the namespace of the ServiceAccount). The command stops with an
 		error if a listed secret is in another namespace or is a token for another
 		ServiceAccount.`))
 
