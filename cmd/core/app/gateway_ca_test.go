@@ -29,28 +29,39 @@ import (
 	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 )
 
+// writeCA replaces the CA file atomically, as the kubelet updates a mounted Secret.
+// os.WriteFile truncates first, so a poll in between would read an empty, changed CA.
+func writeCA(file, data string) {
+	GinkgoHelper()
+	tmp := file + ".tmp"
+	Expect(os.WriteFile(tmp, []byte(data), 0o600)).To(Succeed())
+	Expect(os.Rename(tmp, file)).To(Succeed())
+}
+
 var _ = Describe("watchCAFile", func() {
 	var (
 		file     string
-		restarts atomic.Int32
+		restarts *atomic.Int32
+		restart  func()
 		ctx      context.Context
 		cancel   context.CancelFunc
 	)
 
 	BeforeEach(func() {
 		file = filepath.Join(GinkgoT().TempDir(), "ca")
-		Expect(os.WriteFile(file, []byte("old CA"), 0o600)).To(Succeed())
-		restarts.Store(0)
+		writeCA(file, "old CA")
+		// A fresh counter per spec: a watcher of an earlier spec may still be inside its
+		// last poll after its context is cancelled, and must not count here.
+		counter := &atomic.Int32{}
+		restarts, restart = counter, func() { counter.Add(1) }
 		ctx, cancel = context.WithCancel(context.Background())
 		DeferCleanup(cancel)
 	})
 
-	restart := func() { restarts.Add(1) }
-
 	It("restarts when the CA file changes", func() {
 		Expect(watchCAFile(ctx, file, time.Millisecond, restart)).To(Succeed())
 		Consistently(restarts.Load).WithTimeout(50 * time.Millisecond).Should(BeZero())
-		Expect(os.WriteFile(file, []byte("new CA"), 0o600)).To(Succeed())
+		writeCA(file, "new CA")
 		Eventually(restarts.Load).Should(BeNumerically(">=", 1))
 	})
 
@@ -58,13 +69,13 @@ var _ = Describe("watchCAFile", func() {
 		Expect(watchCAFile(ctx, file, time.Millisecond, restart)).To(Succeed())
 		Expect(os.Remove(file)).To(Succeed())
 		Consistently(restarts.Load).WithTimeout(50 * time.Millisecond).Should(BeZero())
-		Expect(os.WriteFile(file, []byte("new CA"), 0o600)).To(Succeed())
+		writeCA(file, "new CA")
 		Eventually(restarts.Load).Should(BeNumerically(">=", 1))
 	})
 
 	It("does not restart when the same bytes are written again", func() {
 		Expect(watchCAFile(ctx, file, time.Millisecond, restart)).To(Succeed())
-		Expect(os.WriteFile(file, []byte("old CA"), 0o600)).To(Succeed())
+		writeCA(file, "old CA")
 		Consistently(restarts.Load).WithTimeout(100 * time.Millisecond).Should(BeZero())
 	})
 
@@ -76,15 +87,19 @@ var _ = Describe("watchCAFile", func() {
 var _ = Describe("startGatewayCAWatcher", func() {
 	var (
 		file     string
-		restarts atomic.Int32
+		restarts *atomic.Int32
+		restart  func()
 		ctx      context.Context
 		cancel   context.CancelFunc
 	)
 
 	BeforeEach(func() {
 		file = filepath.Join(GinkgoT().TempDir(), "ca")
-		Expect(os.WriteFile(file, []byte("old CA"), 0o600)).To(Succeed())
-		restarts.Store(0)
+		writeCA(file, "old CA")
+		// A fresh counter per spec: a watcher of an earlier spec may still be inside its
+		// last poll after its context is cancelled, and must not count here.
+		counter := &atomic.Int32{}
+		restarts, restart = counter, func() { counter.Add(1) }
 		ctx, cancel = context.WithCancel(context.Background())
 		DeferCleanup(cancel)
 		orig := servingCertResyncPeriod
@@ -92,13 +107,11 @@ var _ = Describe("startGatewayCAWatcher", func() {
 		DeferCleanup(func() { servingCertResyncPeriod = orig })
 	})
 
-	restart := func() { restarts.Add(1) }
-
 	It("watches the CA file in direct mode and stops the process when it changes", func() {
 		started, err := startGatewayCAWatcher(ctx, pkgmulticluster.ClusterGatewayClientOptions{URL: "https://gateway", CAFile: file}, restart)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(started).To(BeTrue())
-		Expect(os.WriteFile(file, []byte("new CA"), 0o600)).To(Succeed())
+		writeCA(file, "new CA")
 		Eventually(restarts.Load).Should(BeNumerically(">=", 1))
 	})
 
@@ -111,7 +124,7 @@ var _ = Describe("startGatewayCAWatcher", func() {
 		started, err := startGatewayCAWatcher(ctx, opts, restart)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(started).To(BeFalse())
-		Expect(os.WriteFile(file, []byte("new CA"), 0o600)).To(Succeed())
+		writeCA(file, "new CA")
 		Consistently(restarts.Load).WithTimeout(50 * time.Millisecond).Should(BeZero())
 	},
 		Entry("through the aggregator, with no gateway URL", pkgmulticluster.ClusterGatewayClientOptions{CAFile: "unused"}),
