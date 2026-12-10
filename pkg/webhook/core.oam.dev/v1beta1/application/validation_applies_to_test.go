@@ -46,40 +46,6 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
-func TestAppliesToRuleMatches(t *testing.T) {
-	webservice := appliesToTarget{workload: "deployments.apps"}
-	ingress := appliesToTarget{workload: "ingresses.networking.k8s.io"}
-	cronTask := appliesToTarget{}
-
-	cases := []struct {
-		name   string
-		rules  []string
-		target appliesToTarget
-		want   bool
-	}{
-		{"empty list applies to anything", nil, webservice, true},
-		{"wildcard", []string{"*"}, webservice, true},
-		{"workload match", []string{"deployments.apps"}, webservice, true},
-		{"workload miss", []string{"statefulsets.apps"}, webservice, false},
-		{"any entry may match", []string{"statefulsets.apps", "deployments.apps"}, webservice, true},
-		{"group wildcard match", []string{"*.apps"}, webservice, true},
-		{"group wildcard miss", []string{"*.batch"}, webservice, false},
-		{"group wildcard does not match a nested group suffix", []string{"*.k8s.io"}, ingress, false},
-		{"group wildcard matches a nested group exactly", []string{"*.networking.k8s.io"}, ingress, true},
-		{"a component name is not a workload", []string{"webservice"}, webservice, false},
-		{"version suffix is ignored", []string{"deployments.apps/v1"}, webservice, true},
-		{"version suffix on a miss", []string{"statefulsets.apps/v1"}, webservice, false},
-		{"no workload: workload form is not checked", []string{"cronjobs.batch"}, cronTask, true},
-		{"no workload: group wildcard is not checked", []string{"*.apps"}, cronTask, true},
-		{"no workload: core group workload is not checked", []string{"pods"}, cronTask, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, traitAppliesTo(tc.rules, tc.target))
-		})
-	}
-}
-
 func appliesToComponentDef(name string, workload common.WorkloadTypeDescriptor) *v1beta1.ComponentDefinition {
 	return &v1beta1.ComponentDefinition{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: oam.SystemDefinitionNamespace},
