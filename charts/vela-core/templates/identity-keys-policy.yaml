@@ -1,0 +1,47 @@
+{{- /*
+The controller trusts an Application's identity when a key in this ConfigMap verifies the
+webhook's signature over it, so a key written there by anyone else would be trusted too. RBAC
+cannot keep out those who may write ConfigMaps in this namespace; this policy does. Deletes are
+left alone: without the keys no signature verifies, which takes rights away and gives none.
+*/ -}}
+{{- $served := .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" -}}
+{{- /* On unless set to false: values kept from a release older than this setting do not have it. */ -}}
+{{- $protect := ne (toString .Values.authentication.protectIdentityKeys) "false" -}}
+{{- if and .Values.authentication.enabled .Values.authentication.verifyIdentity $protect (not $served) }}
+{{- fail "authentication.verifyIdentity trusts the keys in a ConfigMap, and authentication.protectIdentityKeys guards it with a ValidatingAdmissionPolicy that this cluster does not serve (it needs Kubernetes 1.30 or later; when rendering without a cluster, pass --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy). Set authentication.protectIdentityKeys=false to go without the policy and guard the ConfigMap with RBAC alone" }}
+{{- end }}
+{{- if and .Values.authentication.enabled $protect $served }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "kubevela.fullname" . }}-identity-keys
+  labels:
+    {{- include "kubevela.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["configmaps"]
+  matchConditions:
+    - name: identity-keys
+      expression: object.metadata.name == "vela-core-identity-keys"
+  validations:
+    - expression: request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ include "kubevela.serviceAccountName" . }}"
+      message: only vela-core writes the keys that identity signatures are verified with
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "kubevela.fullname" . }}-identity-keys
+  labels:
+    {{- include "kubevela.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "kubevela.fullname" . }}-identity-keys
+  validationActions: ["Deny"]
+{{- end }}

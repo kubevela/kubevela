@@ -42,6 +42,15 @@ WARNING: Authentication is enabled but withUser is disabled.
      --set authentication.withUser=true
 {{- end }}
 
+{{- if and .Values.authentication.enabled (ne (toString .Values.authentication.protectIdentityKeys) "false") (not (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy")) }}
+
+NOTE: The ConfigMap {{ .Release.Namespace }}/vela-core-identity-keys holds the public keys that
+   Application identity signatures are verified with. The policy that lets only vela-core write
+   it was not installed, because this cluster does not serve ValidatingAdmissionPolicy
+   (Kubernetes 1.30 or later). Only RBAC guards it: make sure that nobody but vela-core can
+   create or update ConfigMaps in this namespace.
+{{- end }}
+
 {{- if and (not .Values.authorization.definitionValidationEnabled) (not .Values.authentication.enabled) }}
 
 SECURITY RECOMMENDATION: Both authentication and definition validation are disabled.
