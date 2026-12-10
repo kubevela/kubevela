@@ -315,6 +315,11 @@ const (
 	// AnnotationApplicationGroup indicates the group of the Application to use to apply resources
 	AnnotationApplicationGroup = "app.oam.dev/group"
 
+	// AnnotationApplicationIdentitySignature is the mutating webhook's signature over the username
+	// and group it stamped, naming the key that made it. It shows the controller that the identity
+	// came from the webhook and not from whoever wrote the Application.
+	AnnotationApplicationIdentitySignature = "app.oam.dev/identity-signature"
+
 	// AnnotationAppSharedBy records who share the application
 	AnnotationAppSharedBy = "app.oam.dev/shared-by"
 
