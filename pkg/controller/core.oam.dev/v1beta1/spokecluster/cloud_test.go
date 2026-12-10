@@ -260,7 +260,7 @@ var _ = Describe("Cloud status", func() {
 	})
 
 	It("is copied when the probe fails, and kept when the gateway shows none", func() {
-		var answer *v1beta1.SpokeClusterCloudStatus = updating
+		answer := updating
 		var readErr error
 		getGatewayCloud = func(context.Context, string, *rest.Config) (*v1beta1.SpokeClusterCloudStatus, error) {
 			return answer.DeepCopy(), readErr
@@ -289,7 +289,7 @@ var _ = Describe("Cloud status", func() {
 
 	It("is dropped and read again on a spec change", func() {
 		var reads int
-		var answer *v1beta1.SpokeClusterCloudStatus = updating
+		answer := updating
 		getGatewayCloud = func(context.Context, string, *rest.Config) (*v1beta1.SpokeClusterCloudStatus, error) {
 			reads++
 			return answer.DeepCopy(), nil

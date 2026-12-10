@@ -604,7 +604,7 @@ func (r *Reconciler) deleteGatewaySecret(ctx context.Context, sc *v1beta1.SpokeC
 	if err := r.Get(ctx, gatewaySecretKey(sc), secret); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	if verifyAdoptable(sc, secret) != nil {
+	if adoptable := verifyAdoptable(sc, secret) == nil; !adoptable {
 		return nil
 	}
 	// UID and resourceVersion, as the janitor does: what is deleted is exactly the Secret

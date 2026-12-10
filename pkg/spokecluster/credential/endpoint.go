@@ -151,8 +151,8 @@ func denyHubOrMetadataHost(ctx context.Context, host string, denyPrivate bool) e
 	return nil
 }
 
-// DenyPrivateEndpoints, when true, also refuses RFC1918 and CGNAT destinations
-// so a SpokeCluster cannot coerce cluster-gateway into dialing hub-LAN or
+// DenyPrivateEndpoints makes the check also refuse RFC1918 and CGNAT destinations
+// when true, so a SpokeCluster cannot coerce cluster-gateway into dialing hub-LAN or
 // cloud-private API addresses from a public hub. Off by default: k3d, kind,
 // and many VPC-peered installs publish private spoke API endpoints that must
 // keep working. Enable via --spoke-endpoint-deny-private on cluster-core when

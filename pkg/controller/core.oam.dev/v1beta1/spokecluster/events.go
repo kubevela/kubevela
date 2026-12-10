@@ -81,6 +81,8 @@ func (r *Reconciler) emitStatusEvents(sc *v1beta1.SpokeCluster, prev, next *v1be
 			msg := conditionMessage(next, v1beta1.SpokeClusterConditionConnected)
 			r.emit(sc, event.Warning(event.Reason(reason), fmt.Errorf("%s", msg)))
 			countConnectionTransition(sc, v1beta1.ConnectionStateDisconnected)
+		case v1beta1.ConnectionStateUnknown:
+			// Not probed yet: nothing to report.
 		}
 	}
 
@@ -132,7 +134,7 @@ func conditionMessage(status *v1beta1.SpokeClusterStatus, condType string) strin
 	}
 	cond := meta.FindStatusCondition(status.Conditions, condType)
 	if cond == nil || cond.Message == "" {
-		return string(condType)
+		return condType
 	}
 	return cond.Message
 }

@@ -241,7 +241,7 @@ func (r *Reconciler) reconcileConnect(ctx context.Context, sc *v1beta1.SpokeClus
 				"gateway secret revoked after materialize failure")
 			markConnectionUnobserved(status, reasonMaterializeFailed, msg)
 			if delErr != nil {
-				return r.finish(ctx, sc, status, 0, fmt.Errorf("materialize failed (%v); also failed revoking gateway Secret: %w", err, delErr))
+				return r.finish(ctx, sc, status, 0, fmt.Errorf("materialize failed (%w); also failed revoking gateway Secret: %w", err, delErr))
 			}
 			return r.finish(ctx, sc, status, 0, err)
 		}
@@ -265,7 +265,7 @@ func (r *Reconciler) reconcileConnect(ctx context.Context, sc *v1beta1.SpokeClus
 		markConnectionUnobserved(status, reasonMaterializeFailed, msg)
 		if delErr != nil {
 			return r.finish(ctx, sc, status, probeInterval(sc),
-				fmt.Errorf("endpoint revalidation failed (%v); also failed revoking gateway Secret: %w", err, delErr))
+				fmt.Errorf("endpoint revalidation failed (%w); also failed revoking gateway Secret: %w", err, delErr))
 		}
 		return r.finish(ctx, sc, status, probeInterval(sc), nil)
 	}
