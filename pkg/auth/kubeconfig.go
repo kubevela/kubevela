@@ -364,15 +364,11 @@ func generateServiceAccountKubeConfig(ctx context.Context, cli kubernetes.Interf
 		}
 		CA = []byte(CAConfigMap.Data["ca.crt"])
 	} else {
-		secretKey := sa.Secrets[0]
-		if secretKey.Namespace == "" {
-			secretKey.Namespace = sa.Namespace
-		}
-		secret, err := cli.CoreV1().Secrets(secretKey.Namespace).Get(ctx, secretKey.Name, metav1.GetOptions{})
+		secret, err := getServiceAccountTokenSecret(ctx, cli, sa)
 		if err != nil {
 			return nil, err
 		}
-		_, _ = fmt.Fprintf(writer, "ServiceAccount secret %s/%s found.\n", secretKey.Namespace, secret.Name)
+		_, _ = fmt.Fprintf(writer, "ServiceAccount secret %s/%s found.\n", secret.Namespace, secret.Name)
 		if len(secret.Data["token"]) == 0 {
 			return nil, errors.Errorf("no token found in secret %s/%s", secret.Namespace, secret.Name)
 		}
@@ -383,6 +379,33 @@ func generateServiceAccountKubeConfig(ctx context.Context, cli kubernetes.Interf
 	return genKubeConfig(cfg, &clientcmdapi.AuthInfo{
 		Token: token,
 	}, CA)
+}
+
+// getServiceAccountTokenSecret returns the legacy token Secret that the first
+// entry of sa.Secrets refers to. Anyone who can edit the ServiceAccount can
+// change that entry, so the Secret is accepted only when it is a
+// service-account-token Secret in the ServiceAccount's namespace that was
+// issued for this ServiceAccount. A reference to another namespace is refused
+// before any Secret is read.
+func getServiceAccountTokenSecret(ctx context.Context, cli kubernetes.Interface, sa *corev1.ServiceAccount) (*corev1.Secret, error) {
+	ref := sa.Secrets[0]
+	if ref.Namespace != "" && ref.Namespace != sa.Namespace {
+		return nil, errors.Errorf("ServiceAccount %s/%s refers to secret %s in namespace %s; only a secret in the ServiceAccount's own namespace can be used", sa.Namespace, sa.Name, ref.Name, ref.Namespace)
+	}
+	secret, err := cli.CoreV1().Secrets(sa.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if secret.Type != corev1.SecretTypeServiceAccountToken {
+		return nil, errors.Errorf("secret %s/%s has type %q, expected %q", secret.Namespace, secret.Name, secret.Type, corev1.SecretTypeServiceAccountToken)
+	}
+	if owner := secret.Annotations[corev1.ServiceAccountNameKey]; owner != sa.Name {
+		return nil, errors.Errorf("secret %s/%s is a token for ServiceAccount %q, not %q", secret.Namespace, secret.Name, owner, sa.Name)
+	}
+	if uid, ok := secret.Annotations[corev1.ServiceAccountUIDKey]; ok && uid != string(sa.UID) {
+		return nil, errors.Errorf("secret %s/%s has ServiceAccount uid %q, expected %q", secret.Namespace, secret.Name, uid, sa.UID)
+	}
+	return secret, nil
 }
 
 // ReadIdentityFromKubeConfig extract identity from kubeconfig
