@@ -353,15 +353,19 @@ func warnInlineCredentialOnce(name, ownSecret string) {
 }
 
 // orphanedCredentialSecret returns the Secret that saving next over the stored
-// record of the same name leaves unreferenced, or "". Only a Helm password is
-// considered, and only the store's own Secret: when the new record drops the
-// password, nothing else would ever delete it.
+// record of the same name leaves unreferenced, or "". Only the store's own
+// Secret is considered: when the new record drops the credential it held,
+// nothing else would ever delete it.
 func orphanedCredentialSecret(stored map[string]Registry, next Registry) string {
 	prev, ok := stored[next.Name]
-	if !ok || prev.Helm == nil || prev.GetTokenSource() != nil {
+	if !ok {
 		return ""
 	}
-	ref := prev.Helm.TokenSecretRef
+	source := prev.credentialSource()
+	if source == nil {
+		return ""
+	}
+	ref := source.GetTokenSecretRef()
 	if ref == "" || ref != tokenSecretNamePrefix+next.Name {
 		return ""
 	}

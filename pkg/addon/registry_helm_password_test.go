@@ -19,6 +19,9 @@ package addon
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 
@@ -78,13 +81,20 @@ func TestInlineHelmPasswordIsStillRead(t *testing.T) {
 	cli, _ := recordingRegistryClient(t, registryConfigMap(t, map[string]Registry{
 		"h": {Name: "h", Helm: &HelmSource{URL: "https://charts.example.com", Username: "u", Password: "PW"}},
 	}))
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	saved := os.Stderr
+	os.Stderr = w
 	for i := 0; i < 3; i++ {
 		got, err := NewRegistryDataStore(cli).GetRegistry(ctx, "h")
 		require.NoError(t, err)
 		assert.Equal(t, "PW", got.Helm.Password)
 	}
-	_, warned := warnedInlineCredentials.Load("h")
-	assert.True(t, warned)
+	os.Stderr = saved
+	require.NoError(t, w.Close())
+	out, err := io.ReadAll(r)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(out), "Warning: addon registry h keeps its password in the registry ConfigMap"))
 }
 
 // A Helm record that names another Secret is not given its value.
@@ -138,16 +148,32 @@ func TestListingWhenTheHelmPasswordSecretIsForbidden(t *testing.T) {
 	assert.True(t, apierrors.IsForbidden(err))
 }
 
-// Saving a Helm registry without its password removes the Secret it was kept
-// in; a Secret it does not own is never touched.
-func TestSavingWithoutTheHelmPasswordRemovesItsSecret(t *testing.T) {
+// Saving a registry without its credential removes the Secret it was kept in,
+// for a Helm password and a git token; saving with a new one replaces the
+// value, and a Secret the registry does not own is never touched.
+func TestSavingWithoutTheCredentialRemovesItsSecret(t *testing.T) {
 	ctx := context.Background()
-	cli, _ := recordingRegistryClient(t, tokenSecret(otherSecret, "MARKER"))
-	store := NewRegistryDataStore(cli)
-	require.NoError(t, store.AddRegistry(ctx, Registry{Name: "h", Helm: &HelmSource{URL: "https://charts.example.com", Username: "u", Password: "PW"}}))
-	require.NoError(t, store.UpdateRegistry(ctx, Registry{Name: "h", Helm: &HelmSource{URL: "https://charts.example.com", Username: "u", Password: "PW2"}}))
-	assert.True(t, secretExists(t, cli, "addon-registry-h"))
-	require.NoError(t, store.UpdateRegistry(ctx, Registry{Name: "h", Helm: &HelmSource{URL: "https://charts.example.com"}}))
-	assert.False(t, secretExists(t, cli, "addon-registry-h"))
-	assert.True(t, secretExists(t, cli, otherSecret))
+	helm := func(user, password string) Registry {
+		return Registry{Name: "r", Helm: &HelmSource{URL: "https://charts.example.com", Username: user, Password: password}}
+	}
+	git := func(token string) Registry {
+		return Registry{Name: "r", Git: &GitAddonSource{URL: "https://git.example.com/o/r", Token: token}}
+	}
+	for name, tc := range map[string]struct{ with, with2, bare func() Registry }{
+		"Helm password": {func() Registry { return helm("u", "PW") }, func() Registry { return helm("u", "PW2") }, func() Registry { return helm("", "") }},
+		"git token":     {func() Registry { return git("PW") }, func() Registry { return git("PW2") }, func() Registry { return git("") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cli, _ := recordingRegistryClient(t, tokenSecret(otherSecret, "MARKER"))
+			store := NewRegistryDataStore(cli)
+			require.NoError(t, store.AddRegistry(ctx, tc.with()))
+			require.NoError(t, store.UpdateRegistry(ctx, tc.with2()))
+			s := &v1.Secret{}
+			require.NoError(t, cli.Get(ctx, types.NamespacedName{Namespace: velatypes.DefaultKubeVelaNS, Name: "addon-registry-r"}, s))
+			assert.Equal(t, "PW2", string(s.Data["token"]), "saved with a new credential: replaced")
+			require.NoError(t, store.UpdateRegistry(ctx, tc.bare()))
+			assert.False(t, secretExists(t, cli, "addon-registry-r"))
+			assert.True(t, secretExists(t, cli, otherSecret))
+		})
+	}
 }
