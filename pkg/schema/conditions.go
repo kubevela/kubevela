@@ -341,15 +341,30 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 	}
 
 	shapes := map[string]int{}
+	produced := map[string]int{}
 	for _, key := range order {
 		shapes[variants[key].name]++
+		produced[variants[key].name] += len(variants[key].in)
 	}
+	// unconditional are the fields read before the split with no condition;
+	// matched, those a variant updates.
+	unconditional := map[*Field]bool{}
+	for _, f := range fields {
+		if len(f.Conditions) == 0 {
+			unconditional[f] = true
+		}
+	}
+	matched := map[*Field]bool{}
+	split := map[string]bool{}
 	conditional := false
 	var found []*discriminator
 	for _, key := range order {
 		vr := variants[key]
 		everywhere := len(vr.in) == evaluated && shapes[vr.name] == 1
 		existing := findField(fields, vr.name, vr.shape, shapes[vr.name] == 1)
+		if existing != nil {
+			matched[existing] = true
+		}
 		if everywhere && existing != nil {
 			continue
 		}
@@ -363,12 +378,11 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 			conds = append(conds, d.condition(in))
 		}
 		if existing == nil {
-			fl := w.field(vr.name, vr.value, appendPath(path, vr.sel), refs, depth+1)
+			fl := w.branchField(vr.sub, vr.sel, vr.value, path, refs, depth)
 			fl.pos = vr.value.Pos()
-			w.placeInClause(fl, vr.sub)
-			fl.Optional = vr.sel.ConstraintType() == cue.OptionalConstraint || fl.HasDefault
 			fl.Conditions = addConditions(append([]Condition(nil), own...), conds...)
 			fields = insertAfter(fields, fl, vr.prev)
+			split[fl.Name] = true
 			if w.condNames[fl.Name] {
 				fp := pathJoin(path, fl.Name)
 				if values := fl.values(); values != nil {
@@ -384,7 +398,17 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 		}
 		conditional = conditional || !everywhere
 	}
-	return fields, found, conditional
+	// A field declared outside the bodies and refined in each of them is read
+	// first with every body's constraints at once. Once every outcome gives
+	// it a field of its own, that read stands for no outcome.
+	kept := fields[:0]
+	for _, f := range fields {
+		if unconditional[f] && !matched[f] && split[f.Name] && produced[f.Name] == evaluated {
+			continue
+		}
+		kept = append(kept, f)
+	}
+	return kept, found, conditional
 }
 
 // outcomes are the evaluations of a discriminator: each of its values, or
@@ -576,10 +600,16 @@ func (w *walker) scalarKey(parent cue.Value, sel cue.Selector, v cue.Value, path
 	if k, _ := effectiveKind(v); k&(cue.StructKind|cue.ListKind) != 0 {
 		return ""
 	}
+	return w.branchField(parent, sel, v, path, refs, depth).scalarKey()
+}
+
+// branchField reads the field one outcome's struct parent gives sel, with the
+// help, hints and requiredness of the `if` body that declares it.
+func (w *walker) branchField(parent cue.Value, sel cue.Selector, v cue.Value, path cue.Path, refs []string, depth int) *Field {
 	f := w.field(labelName(sel), v, appendPath(path, sel), refs, depth+1)
 	w.placeInClause(f, parent)
 	f.Optional = sel.ConstraintType() == cue.OptionalConstraint || f.HasDefault
-	return f.scalarKey()
+	return f
 }
 
 // scalarKey is the key walker.scalarKey gives the value a scalar field was
@@ -701,6 +731,9 @@ type clause struct {
 	// and those of the bodies enclosing it, when every one of those clauses
 	// is a conjunction.
 	reads []string
+	// outside are the names the struct holding the comprehension declares
+	// itself, whose comment is theirs wherever a body refines them.
+	outside map[string]bool
 }
 
 func (c clause) index(name string) int {
@@ -781,14 +814,16 @@ func (w *walker) clauseOf(v cue.Value, name string) (string, clauseField, bool) 
 }
 
 // placeInClause records which `if` body a field came from, and takes its
-// description from that body's comment, since Doc() gives every body's.
+// description and hints from that body's comment, since Doc() gives every
+// body's. A body with no comment gives none, unless the name is declared
+// outside the bodies too, where its comment is.
 func (w *walker) placeInClause(f *Field, parent cue.Value) {
 	key, cf, ok := w.clauseOf(parent, f.Name)
 	if !ok {
 		return
 	}
 	f.clause = key
-	if cf.doc != "" {
+	if cf.doc != "" || !w.clauses[key].outside[f.Name] {
 		f.apply(parseDoc(cf.doc))
 	}
 }
@@ -811,7 +846,30 @@ func scanSource(src string) (map[string]bool, map[string]clause) {
 		mixed bool
 	}
 	var stack []guards
+	// declared are the names each comprehension's enclosing struct declares.
+	declared := map[*ast.Comprehension]map[string]bool{}
+	note := func(elts []ast.Decl) {
+		names := map[string]bool{}
+		for _, el := range elts {
+			if fd, ok := el.(*ast.Field); ok {
+				if name, _, err := ast.LabelName(fieldLabel(fd.Label)); err == nil {
+					names[name] = true
+				}
+			}
+		}
+		for _, el := range elts {
+			if c, ok := el.(*ast.Comprehension); ok {
+				declared[c] = names
+			}
+		}
+	}
 	ast.Walk(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.File:
+			note(n.Decls)
+		case *ast.StructLit:
+			note(n.Elts)
+		}
 		c, ok := n.(*ast.Comprehension)
 		if !ok {
 			return true
@@ -852,7 +910,7 @@ func scanSource(src string) (map[string]bool, map[string]clause) {
 		}
 		stack = append(stack, g)
 		if body, ok := c.Value.(*ast.StructLit); ok && len(c.Clauses) > 0 {
-			cl := clause{offset: c.Clauses[0].Pos().Offset()}
+			cl := clause{offset: c.Clauses[0].Pos().Offset(), outside: declared[c]}
 			if !g.mixed {
 				cl.reads = g.reads
 			}
