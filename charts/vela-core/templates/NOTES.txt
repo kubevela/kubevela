@@ -48,7 +48,18 @@ NOTE: The ConfigMap {{ .Release.Namespace }}/vela-core-identity-keys holds the p
    Application identity signatures are verified with. The policy that lets only vela-core's
    ServiceAccount write it was not installed, because this cluster does not serve
    ValidatingAdmissionPolicy (Kubernetes 1.30 or later). Only RBAC guards it: make sure that
-   nobody but vela-core can create or update ConfigMaps in this namespace.
+   nobody but vela-core can create, update or delete ConfigMaps in this namespace.
+{{- end }}
+
+{{- if .Values.authentication.enabled }}
+
+NOTE: vela-core creates the ConfigMap {{ .Release.Namespace }}/vela-core-identity-keys at run time.
+   It is not part of this release, so "helm uninstall" leaves it behind. Remove it after the
+   uninstall with: kubectl -n {{ .Release.Namespace }} delete configmap vela-core-identity-keys
+{{- if not .Values.authentication.verifyIdentity }}
+   Before you set authentication.verifyIdentity=true, check the metric
+   kubevela_application_identity_unverified: turn it on when the count is zero.
+{{- end }}
 {{- end }}
 
 {{- if and (not .Values.authorization.definitionValidationEnabled) (not .Values.authentication.enabled) }}

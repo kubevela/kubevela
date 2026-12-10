@@ -78,6 +78,7 @@ var _ = Describe("The chart's identity signature settings", func() {
 		Expect(out).To(ContainSubstring("kind: ValidatingAdmissionPolicy\n"))
 		Expect(out).To(ContainSubstring("kind: ValidatingAdmissionPolicyBinding\n"))
 		Expect(out).To(ContainSubstring("vela-core-identity-keys"))
+		Expect(out).To(ContainSubstring(`operations: ["CREATE", "UPDATE", "DELETE"]`))
 		Expect(out).To(ContainSubstring("system:serviceaccount:vela-system:kubevela-vela-core"))
 	})
 
@@ -111,5 +112,16 @@ var _ = Describe("The chart's identity signature settings", func() {
 		out, err = manifests(authentication(map[string]interface{}{"protectIdentityKeys": false}), withPolicies)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(out).NotTo(ContainSubstring("kind: ValidatingAdmissionPolicy\n"))
+	})
+	It("says in the notes, with authentication on, that an uninstall leaves the keys behind and when to turn verification on", func() {
+		rendered, err := renderFor(authentication(nil), withPolicies)
+		Expect(err).NotTo(HaveOccurred())
+		notes := rendered["vela-core/templates/NOTES.txt"]
+		Expect(notes).To(ContainSubstring("kubectl -n vela-system delete configmap vela-core-identity-keys"))
+		Expect(notes).To(ContainSubstring("kubevela_application_identity_unverified"))
+
+		rendered, err = renderFor(nil, withPolicies)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rendered["vela-core/templates/NOTES.txt"]).NotTo(ContainSubstring("vela-core-identity-keys"))
 	})
 })
