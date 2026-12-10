@@ -30,6 +30,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -52,6 +53,9 @@ type DefinitionInfo struct {
 	FilePath string
 	// PackageName is the Go package name
 	PackageName string
+	// DeclaredName is the name the function passes to defkit.NewComponent and its siblings,
+	// when that is a string literal: the definition's name, read without running the function.
+	DeclaredName string
 	// Placement contains the definition-level placement constraints (if any)
 	Placement *DefinitionPlacement
 }
@@ -466,10 +470,137 @@ func AnalyzeGoFile(filePath string) ([]DefinitionInfo, error) {
 			FunctionName: fn.Name.Name,
 			FilePath:     filePath,
 			PackageName:  packageName,
+			DeclaredName: declaredName(fn, defType),
 		})
 	}
 
 	return definitions, nil
+}
+
+// definitionConstructors are the defkit functions that name a definition, by the type of
+// definition each makes.
+var definitionConstructors = map[string]string{
+	"NewComponent": "component", "NewTrait": "trait", "NewPolicy": "policy", "NewWorkflowStep": "workflow-step",
+}
+
+// declaredName is the string literal passed to the defkit constructor that makes the definition
+// fn returns. It is "" unless the source leaves no doubt: every return must lead to one
+// constructor of defType, called with a literal, either directly (return defkit.NewX("n")...)
+// or through a variable assigned from one constructor only. The caller then falls back to the
+// name derived from the function.
+func declaredName(fn *ast.FuncDecl, defType string) string {
+	if fn.Body == nil {
+		return ""
+	}
+	var returned []ast.Expr
+	constructed := map[string][]*ast.CallExpr{} // variable name -> constructor calls assigned to it
+	record := func(lhs, rhs ast.Expr) {
+		ident, ok := lhs.(*ast.Ident)
+		if !ok {
+			return
+		}
+		if call := constructorCall(chainRoot(rhs)); call != nil {
+			constructed[ident.Name] = append(constructed[ident.Name], call)
+		}
+	}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.FuncLit:
+			return false // a nested function returns for itself
+		case *ast.ReturnStmt:
+			if len(node.Results) > 0 {
+				returned = append(returned, node.Results[0])
+			}
+		case *ast.AssignStmt:
+			if len(node.Lhs) == len(node.Rhs) {
+				for i := range node.Lhs {
+					record(node.Lhs[i], node.Rhs[i])
+				}
+			}
+		case *ast.ValueSpec:
+			if len(node.Names) == len(node.Values) {
+				for i := range node.Names {
+					record(node.Names[i], node.Values[i])
+				}
+			}
+		}
+		return true
+	})
+	if len(returned) == 0 {
+		return ""
+	}
+	name := ""
+	for _, expr := range returned {
+		root := chainRoot(expr)
+		call := constructorCall(root)
+		if ident, ok := root.(*ast.Ident); ok && len(constructed[ident.Name]) == 1 {
+			call = constructed[ident.Name][0]
+		}
+		got := constructorName(call, defType)
+		if got == "" || (name != "" && got != name) {
+			return ""
+		}
+		name = got
+	}
+	return name
+}
+
+// chainRoot is what a chain of method calls starts from: defkit.NewComponent("n") for
+// defkit.NewComponent("n").Description("d").Workload(w), and c for c.Description("d").
+func chainRoot(expr ast.Expr) ast.Expr {
+	for {
+		switch e := expr.(type) {
+		case *ast.ParenExpr:
+			expr = e.X
+		case *ast.CallExpr:
+			sel, ok := e.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return expr
+			}
+			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "defkit" {
+				return expr
+			}
+			expr = sel.X
+		default:
+			return expr
+		}
+	}
+}
+
+// constructorCall is expr when it calls a defkit constructor, nil otherwise.
+func constructorCall(expr ast.Expr) *ast.CallExpr {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok {
+		return nil
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "defkit" {
+		return nil
+	}
+	if _, ok := definitionConstructors[sel.Sel.Name]; !ok {
+		return nil
+	}
+	return call
+}
+
+// constructorName is the literal name a constructor of defType is called with, "" for any
+// other call.
+func constructorName(call *ast.CallExpr, defType string) string {
+	if call == nil || len(call.Args) == 0 || definitionConstructors[call.Fun.(*ast.SelectorExpr).Sel.Name] != defType {
+		return ""
+	}
+	lit, ok := call.Args[0].(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return ""
+	}
+	name, err := strconv.Unquote(lit.Value)
+	if err != nil {
+		return ""
+	}
+	return name
 }
 
 // getDefinitionType extracts the definition type from a return type AST

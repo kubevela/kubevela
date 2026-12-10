@@ -17,14 +17,17 @@ limitations under the License.
 package cli
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/mattn/go-isatty"
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 	errors2 "k8s.io/apimachinery/pkg/api/errors"
@@ -91,6 +94,10 @@ func NewDefinitionApplyModuleCommand(c common.Args, streams util.IOStreams) *cob
 		Use:   "apply-module",
 		Short: "Apply all definitions from a Go module.",
 		Long: `Apply all definitions from a Go module to kubernetes cluster.
+
+This builds and runs the module's Go code on this machine, as you. For a
+module downloaded from elsewhere the command asks first, at a terminal;
+pass --yes to answer in advance, as a script, a pipe or a CI job must.
 
 Supports both local paths and remote Go modules:
   - Local path: ./my-definitions, /path/to/definitions
@@ -308,6 +315,9 @@ func applyModule(ctx context.Context, c common.Args, streams util.IOStreams, mod
 		loadOpts.NamePrefix = opts.prefix
 	}
 
+	if err := confirmModuleCodeRuns(streams, moduleRef, opts.version); err != nil {
+		return err
+	}
 	streams.Infof("Loading module from %s...\n", moduleRef)
 
 	// Load the module (with timing)
@@ -764,6 +774,10 @@ func NewDefinitionListModuleCommand(c common.Args, streams util.IOStreams) *cobr
 		Short: "List all definitions in a Go module.",
 		Long: `List all definitions in a Go module without applying them.
 
+The list is read from the module's Go source: nothing in the module is
+compiled or run, so it is safe on a module you do not trust yet. A name
+the source computes at run time is shown as derived from its function name.
+
 Supports both local paths and remote Go modules:
   - Local path: ./my-definitions, /path/to/definitions
   - Go module: github.com/myorg/definitions@v1.0.0`,
@@ -814,54 +828,93 @@ Supports both local paths and remote Go modules:
 	return cmd
 }
 
+// confirmModuleCodeRuns is called before a command loads a module, which builds and runs the
+// module's Go code as the caller. It says so, naming the module. For a module downloaded from
+// elsewhere it also asks first: the answer is --yes, or the prompt's when the input is a
+// terminal; with neither (a script, a pipe, a CI job) the command stops before anything is run.
+func confirmModuleCodeRuns(streams util.IOStreams, moduleRef, version string) error {
+	shown := moduleRef
+	if version != "" {
+		shown += " (version " + version + ")"
+	}
+	if goloader.IsLocalModule(moduleRef) {
+		streams.Infof("Running the Go code of module %s to generate its definitions.\n", shown)
+		return nil
+	}
+	streams.Infof("Module %s will be downloaded and its Go code, and that of the modules it depends on, run on this machine with your access: your files, environment and kubeconfig.\n", shown)
+	streams.Infof("`vela def list-module` shows what a module declares without running it.\n")
+	if assumeYes {
+		return nil
+	}
+	// Only a person at a terminal is asked. Input that is not one (a pipe, a file, none) is a
+	// script: it gets no prompt to hang on and cannot answer for anyone, so it needs --yes.
+	if !isTerminal(streams.In) {
+		return errors.Errorf("the code of remote module %s was not run: there is no terminal to ask at, pass --yes to run it", shown)
+	}
+	// Not UserInput.AskBool: it exits the process when there is nothing to read.
+	streams.Infof("Run this module's code? (y/n) ")
+	line, _ := bufio.NewReader(streams.In).ReadString('\n')
+	streams.Infof("\n")
+	if answer := strings.ToLower(strings.TrimSpace(line)); answer != "y" && answer != "yes" {
+		return errors.Errorf("the code of remote module %s was not run: answer y at the prompt, or pass --yes", shown)
+	}
+	return nil
+}
+
+// isTerminal reports whether in is a terminal someone can answer at. A variable so that tests
+// can stand in for one.
+var isTerminal = func(in io.Reader) bool {
+	file, ok := in.(*os.File)
+	if !ok || file == nil {
+		return false
+	}
+	// IsCygwinTerminal covers Git Bash, MSYS2 and Cygwin on Windows, whose terminals are pipes
+	// to the console API.
+	return isatty.IsTerminal(file.Fd()) || isatty.IsCygwinTerminal(file.Fd())
+}
+
 // listModuleOptions contains options for listing module contents
 type listModuleOptions struct {
 	version string
 	types   []string
 }
 
-// listModule lists all definitions in a module
+// listModule lists the definitions a module declares, read from its Go source. Listing is what
+// one does to a module before trusting it, so nothing of the module is compiled or run.
 func listModule(ctx context.Context, streams util.IOStreams, moduleRef string, opts listModuleOptions) error {
-	// Load module options
 	loadOpts := goloader.DefaultModuleLoadOptions()
 	loadOpts.Version = opts.version
 	if len(opts.types) > 0 {
 		loadOpts.Types = opts.types
 	}
 
-	streams.Infof("Loading module from %s...\n", moduleRef)
-
-	// Load the module
-	module, err := goloader.LoadModule(ctx, moduleRef, loadOpts)
+	listing, err := goloader.ListModule(ctx, moduleRef, loadOpts)
 	if err != nil {
-		return errors.Wrapf(err, "failed to load module from %s", moduleRef)
+		return errors.Wrapf(err, "failed to list module %s", moduleRef)
+	}
+	defs := listing.Definitions
+
+	streams.Infof("Module: %s\n", moduleRef)
+	if opts.version != "" {
+		streams.Infof("Version: %s\n", opts.version)
+	}
+	if listing.Metadata != nil && listing.Metadata.Spec.Description != "" {
+		streams.Infof("Description: %s\n", listing.Metadata.Spec.Description)
+	}
+	streams.Infof("Read from source; the module's code was not run. `vela def validate-module` compiles the definitions.\n\n")
+
+	if len(defs) == 0 {
+		streams.Infof("No definitions found.\n")
+		return nil
 	}
 
-	// Print module info
-	streams.Infof("\n%s\n", module.Summary())
-
-	// Print definitions in table format
-	if len(module.Definitions) > 0 {
-		streams.Infof("Definitions:\n")
-		w := tabwriter.NewWriter(streams.Out, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "NAME\tTYPE\tFILE\tSTATUS")
-		for _, def := range module.Definitions {
-			status := "OK"
-			if def.Error != nil {
-				status = fmt.Sprintf("Error: %v", def.Error)
-			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",
-				def.Definition.Name,
-				def.Definition.Type,
-				def.Definition.FilePath,
-				status)
-		}
-		if err := w.Flush(); err != nil {
-			return err
-		}
+	streams.Infof("Definitions:\n")
+	w := tabwriter.NewWriter(streams.Out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "NAME\tTYPE\tFILE")
+	for _, def := range defs {
+		fmt.Fprintf(w, "%s\t%s\t%s\n", def.Name, def.Type, def.FilePath)
 	}
-
-	return nil
+	return w.Flush()
 }
 
 // NewDefinitionValidateModuleCommand creates the `vela def validate-module` command
@@ -871,6 +924,10 @@ func NewDefinitionValidateModuleCommand(c common.Args, streams util.IOStreams) *
 		Use:   "validate-module",
 		Short: "Validate all definitions in a Go module.",
 		Long: `Validate all definitions in a Go module without applying them.
+
+This builds and runs the module's Go code on this machine, as you. For a
+module downloaded from elsewhere the command asks first, at a terminal;
+pass --yes to answer in advance, as a script, a pipe or a CI job must.
 
 Checks:
   - All Go definition files can be parsed
@@ -910,6 +967,9 @@ func validateModule(ctx context.Context, c common.Args, streams util.IOStreams, 
 	loadOpts := goloader.DefaultModuleLoadOptions()
 	loadOpts.Version = version
 
+	if err := confirmModuleCodeRuns(streams, moduleRef, version); err != nil {
+		return err
+	}
 	streams.Infof("Loading module from %s...\n", moduleRef)
 
 	// Load the module
@@ -1980,6 +2040,10 @@ func NewDefinitionGenModuleCommand(_ common.Args, streams util.IOStreams) *cobra
 		Short: "Generate CUE code from Go definitions in a module.",
 		Long: `Generate CUE code from all Go definitions in a module.
 
+This builds and runs the module's Go code on this machine, as you. For a
+module downloaded from elsewhere the command asks first, at a terminal;
+pass --yes to answer in advance, as a script, a pipe or a CI job must.
+
 This command loads a Go definition module, compiles all definitions to CUE,
 and writes the generated CUE files to an output directory organized by type.
 
@@ -2091,6 +2155,9 @@ func genModule(ctx context.Context, streams util.IOStreams, moduleRef string, op
 		loadOpts.Version = opts.version
 	}
 
+	if err := confirmModuleCodeRuns(streams, moduleRef, opts.version); err != nil {
+		return err
+	}
 	streams.Infof("Loading module from %s...\n", moduleRef)
 
 	// Load the module
