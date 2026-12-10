@@ -77,6 +77,26 @@ func (r *Registry) credentialSource() TokenSource {
 	return nil
 }
 
+// keepsCredentialOutsideTokenSource reports whether the registry's credential
+// is a Helm repository's password, which GetTokenSource does not return.
+func (r *Registry) keepsCredentialOutsideTokenSource() bool {
+	return r.GetTokenSource() == nil && r.credentialSource() != nil
+}
+
+// credentialKindAnnotation marks the store's Secret for a credential that an
+// older client drops the ref to, so the Secret is only read back for the same
+// kind of credential.
+const credentialKindAnnotation = "addons.oam.dev/registry-credential"
+
+// droppableCredentialKind names the registry's credential when an older client
+// may drop its ref, and is empty otherwise.
+func (r *Registry) droppableCredentialKind() string {
+	if !r.keepsCredentialOutsideTokenSource() {
+		return ""
+	}
+	return "helm-password"
+}
+
 // helmPasswordSource is a Helm repository's password seen as a TokenSource,
 // so the store keeps it in a Secret the way it keeps a token.
 type helmPasswordSource struct{ h *HelmSource }
@@ -153,15 +173,9 @@ func (r registryImpl) ListRegistries(ctx context.Context) ([]Registry, error) {
 	var res []Registry
 	for name, registry := range registries {
 		if err := loadTokenFromSecret(ctx, r.client, &registry, tokenSecretNamePrefix+name); err != nil {
-			if !apierrors.IsForbidden(err) || registry.Helm == nil || registry.GetTokenSource() != nil {
+			if !readWithoutCredential(&registry, name, err) {
 				return nil, err
 			}
-			// A reader that may not get the Secret still lists the registry, as it
-			// could while the password sat in the ConfigMap, only without it.
-			if _, warned := warnedInlineCredentials.LoadOrStore("forbidden/"+name, true); !warned {
-				_, _ = fmt.Fprintf(os.Stderr, "Warning: registry %s is listed without its credential: %v\n", name, err)
-			}
-			registry.credentialSource().SetToken("")
 		}
 		res = append(res, registry)
 	}
@@ -239,6 +253,9 @@ func migrateInlineTokenToSecret(ctx context.Context, cli client.Client, registry
 			"token": []byte(token),
 		},
 	}
+	if kind := registry.droppableCredentialKind(); kind != "" {
+		secret.Annotations = map[string]string{credentialKindAnnotation: kind}
+	}
 
 	err := cli.Create(ctx, secret)
 	if err != nil {
@@ -248,6 +265,11 @@ func migrateInlineTokenToSecret(ctx context.Context, cli client.Client, registry
 				return err
 			}
 			existingSecret.Data = secret.Data
+			if kind := registry.droppableCredentialKind(); kind != "" {
+				metav1.SetMetaDataAnnotation(&existingSecret.ObjectMeta, credentialKindAnnotation, kind)
+			} else {
+				delete(existingSecret.Annotations, credentialKindAnnotation)
+			}
 			if err := cli.Update(ctx, existingSecret); err != nil {
 				return err
 			}
@@ -274,20 +296,26 @@ func (r registryImpl) DeleteRegistry(ctx context.Context, name string) error {
 		return nil
 	}
 
-	if source := reg.credentialSource(); source != nil {
-		// Only the Secret the store created for this registry is deleted with
-		// it; a ref naming any other Secret is left alone.
-		if secretName := source.GetTokenSecretRef(); secretName != "" && secretName == tokenSecretNamePrefix+name {
-			secret := &v1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      secretName,
-					Namespace: velatypes.DefaultKubeVelaNS,
-				},
-			}
-			if err := r.client.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
-				return err
-			}
+	// Only the Secret the store created for this registry is deleted with it;
+	// a ref naming any other Secret is left alone.
+	ownSecret := ""
+	if source := reg.credentialSource(); source != nil && source.GetTokenSecretRef() != "" && source.GetTokenSecretRef() == tokenSecretNamePrefix+name {
+		ownSecret = source.GetTokenSecretRef()
+	}
+	// A git token's Secret goes first, as before. A Helm password had no Secret
+	// before, so deleting a Helm registry needed no Secret access: its Secret
+	// goes after the record, as best effort.
+	if ownSecret != "" && !reg.keepsCredentialOutsideTokenSource() {
+		secret := &v1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      ownSecret,
+				Namespace: velatypes.DefaultKubeVelaNS,
+			},
 		}
+		if err := r.client.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+		ownSecret = ""
 	}
 
 	delete(registries, name)
@@ -296,7 +324,10 @@ func (r registryImpl) DeleteRegistry(ctx context.Context, name string) error {
 		return err
 	}
 	cm.Data[registriesKey] = string(b)
-	return r.client.Update(ctx, cm)
+	if err := r.client.Update(ctx, cm); err != nil {
+		return err
+	}
+	return r.deleteOwnSecret(ctx, ownSecret)
 }
 
 func (r registryImpl) UpdateRegistry(ctx context.Context, registry Registry) error {
@@ -333,9 +364,27 @@ func (r registryImpl) GetRegistry(ctx context.Context, name string) (Registry, e
 		return res, apierrors.NewNotFound(schema.GroupResource{Group: "addons.kubevela.io", Resource: "Registry"}, name)
 	}
 	if err := loadTokenFromSecret(ctx, r.client, &res, tokenSecretNamePrefix+name); err != nil {
-		return res, err
+		if !readWithoutCredential(&res, name, err) {
+			return res, err
+		}
 	}
 	return res, nil
+}
+
+// readWithoutCredential handles a failure to read the registry's credential
+// Secret. A reader that may not get the Secret still reads a Helm registry
+// whose password it cannot get, as it could while the password sat in the
+// ConfigMap, only without it; it reports false for any other failure, and for
+// git tokens, which fail as before.
+func readWithoutCredential(registry *Registry, name string, err error) bool {
+	if !apierrors.IsForbidden(err) || !registry.keepsCredentialOutsideTokenSource() {
+		return false
+	}
+	if _, warned := warnedInlineCredentials.LoadOrStore("forbidden/"+name, true); !warned {
+		_, _ = fmt.Fprintf(os.Stderr, "Warning: registry %s is read without its credential: %v\n", name, err)
+	}
+	registry.credentialSource().SetToken("")
+	return true
 }
 
 // warnedInlineCredentials holds the registries already warned about, so a
@@ -369,24 +418,44 @@ func orphanedCredentialSecret(stored map[string]Registry, next Registry) string 
 	if ref == "" || ref != tokenSecretNamePrefix+next.Name {
 		return ""
 	}
-	if source := next.credentialSource(); source != nil && (source.GetToken() != "" || source.GetTokenSecretRef() != "") {
+	// A ref naming any other Secret is ignored on read, so it keeps nothing.
+	if source := next.credentialSource(); source != nil && (source.GetToken() != "" || source.GetTokenSecretRef() == ref) {
 		return ""
 	}
 	return ref
 }
 
 // deleteOwnSecret deletes the named Secret, if any, once the registry has been
-// saved without the password it held. The save has already happened, so a
-// failure is reported, not returned.
+// saved without the credential it held, or deleted. The ConfigMap has already
+// been updated, so a failure is reported, not returned.
 func (r registryImpl) deleteOwnSecret(ctx context.Context, name string) error {
 	if name == "" {
 		return nil
 	}
 	secret := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: velatypes.DefaultKubeVelaNS}}
 	if err := r.client.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
-		_, _ = fmt.Fprintf(os.Stderr, "Warning: the registry was saved without its password, but Secret %s could not be deleted: %v\n", name, err)
+		_, _ = fmt.Fprintf(os.Stderr, "Warning: Secret %s is no longer used by its registry, but could not be deleted: %v\n", name, err)
 	}
 	return nil
+}
+
+// loadDroppedRef reads a Helm password from the
+// registry's own Secret when the record names no Secret and holds no password.
+// A client from before the password moved to a Secret drops the ref when it
+// saves any registry, as its HelmSource has no such field. The store deletes
+// its own Secret whenever the password is removed, and marks it with the kind of
+// credential it holds, so a Secret still there with the same mark holds this
+// registry's password. Any failure leaves the registry without one, as before.
+func loadDroppedRef(ctx context.Context, cli client.Client, registry *Registry, source TokenSource, ownSecret string) {
+	secret := &v1.Secret{}
+	if err := cli.Get(ctx, types.NamespacedName{Namespace: velatypes.DefaultKubeVelaNS, Name: ownSecret}, secret); err != nil || len(secret.Data["token"]) == 0 ||
+		secret.Annotations[credentialKindAnnotation] != registry.droppableCredentialKind() {
+		return
+	}
+	if _, warned := warnedInlineCredentials.LoadOrStore("dropped/"+registry.Name, true); !warned {
+		_, _ = fmt.Fprintf(os.Stderr, "Warning: registry %s lost its reference to Secret %s, probably saved by an older client; the Secret is used. Save the registry again to restore the reference.\n", registry.Name, ownSecret)
+	}
+	source.SetToken(string(secret.Data["token"]))
 }
 
 // loadTokenFromSecret will load token from secret if exists
@@ -400,20 +469,25 @@ func loadTokenFromSecret(ctx context.Context, cli client.Client, registry *Regis
 	helmPassword := registry.GetTokenSource() == nil
 	secretName := source.GetTokenSecretRef()
 	if secretName == "" {
-		if source.GetToken() != "" && helmPassword {
+		switch {
+		case source.GetToken() != "" && helmPassword:
 			warnInlineCredentialOnce(registry.Name, ownSecret)
-		} else if source.GetToken() != "" {
+		case source.GetToken() != "":
 			// For backward compatibility, token can be stored in configmap directly.
 			// This is not secure, so we print a warning and recommend user to upgrade.
 			// The upgrade can be done by editing and saving the addon registry again.
 			fmt.Printf("Warning: addon registry %s is using an insecure token stored in ConfigMap. Please edit and save this addon registry again to migrate the token to a secret.\n", registry.Name)
+		case helmPassword:
+			loadDroppedRef(ctx, cli, registry, source, ownSecret)
 		}
 		return nil
 	}
 	if secretName != ownSecret {
 		// Only a hand-edited record carries such a ref. Treat it like a missing
 		// Secret: no token, and the ref cleared with it.
-		fmt.Printf("Warning: a registry refers to token Secret %q, which is not its own (%q); the reference is ignored.\n", secretName, ownSecret)
+		if _, warned := warnedInlineCredentials.LoadOrStore("foreign/"+registry.Name, true); !warned {
+			_, _ = fmt.Fprintf(os.Stderr, "Warning: registry %s refers to token Secret %q, which is not its own (%q); the reference is ignored.\n", registry.Name, secretName, ownSecret)
+		}
 		source.SetToken("")
 		return nil
 	}
