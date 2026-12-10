@@ -1091,6 +1091,7 @@ else [
 # spec.version, as its releases N.y.z, where 1.11 loaded the revision <type>-vN if one existed.
 # An Application that auto-updates moves at the upgrade; any other at its next spec change.
   # Both settings are new in 1.12, so a 1.11 controller has neither: only the release values can set them.
+  # Sources are not read: SourceDefinitions are new in 1.12, so a 1.11 Application cannot pin one.
   ( select(($vals.controllerArgs.legacyDefinitionRevisionPins // false) != true)
     | items($apps)[] as $a | $a.metadata.namespace as $appns
     | ($a.metadata.annotations // {}) as $ann
