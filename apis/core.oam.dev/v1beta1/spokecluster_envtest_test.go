@@ -89,9 +89,11 @@ var _ = Describe("SpokeClusterCRD envtest", Ordered, ContinueOnFailure, func() {
 
 		k8sClient, err = client.New(cfg, client.Options{Scheme: k8sscheme.Scheme})
 		r.NoError(err)
-		r.NoError(k8sClient.Create(context.Background(), &corev1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{Name: "vela-system"},
-		}))
+		for _, ns := range []string{"vela-system", "team-a", "tenant-a"} {
+			r.NoError(k8sClient.Create(context.Background(), &corev1.Namespace{
+				ObjectMeta: metav1.ObjectMeta{Name: ns},
+			}))
+		}
 	})
 
 	AfterAll(func() {
@@ -122,46 +124,52 @@ var _ = Describe("SpokeClusterCRD envtest", Ordered, ContinueOnFailure, func() {
 		}
 		r.True(found, "spokeclusters resource must be registered with the API server")
 
-		// Static kubeconfig example: a source Secret plus the SpokeCluster that
-		// references it.
-		kubeconfigDocs := splitYAMLDocuments(t, "../../../docs/examples/spokecluster-connect/spokecluster-kubeconfig.yaml")
-		r.Len(kubeconfigDocs, 2)
+		const dir = "../../../docs/examples/spokecluster-connect/"
 
-		secret := &corev1.Secret{}
-		r.NoError(yaml.Unmarshal([]byte(kubeconfigDocs[0]), secret))
-		r.NoError(k8sClient.Create(ctx, secret))
+		// Static kubeconfig example: the source Secrets plus the minimal
+		// SpokeCluster that references the first of them.
+		for _, doc := range splitYAMLDocuments(t, dir+"00-credential-secret-kubeconfig.yaml") {
+			secret := &corev1.Secret{}
+			r.NoError(yaml.Unmarshal([]byte(doc), secret))
+			r.NoError(k8sClient.Create(ctx, secret))
+		}
 
+		kubeconfigDocs := splitYAMLDocuments(t, dir+"01-spokecluster-kubeconfig-minimal.yaml")
+		r.Len(kubeconfigDocs, 1)
 		kubeconfigCluster := &SpokeCluster{}
-		r.NoError(yaml.Unmarshal([]byte(kubeconfigDocs[1]), kubeconfigCluster))
+		r.NoError(yaml.Unmarshal([]byte(kubeconfigDocs[0]), kubeconfigCluster))
 		r.NoError(k8sClient.Create(ctx, kubeconfigCluster))
 
 		gotKubeconfig := &SpokeCluster{}
-		r.NoError(k8sClient.Get(ctx, types.NamespacedName{Name: "dev-spoke", Namespace: "vela-system"}, gotKubeconfig))
+		r.NoError(k8sClient.Get(ctx, types.NamespacedName{Name: "spoke-minimal", Namespace: "team-a"}, gotKubeconfig))
 		r.Equal(CredentialTypeKubeconfig, gotKubeconfig.Spec.Credential.Type)
-		r.Equal("dev-spoke-kubeconfig", gotKubeconfig.Spec.Credential.Kubeconfig.SecretRef.Name)
+		r.Equal("spoke-kubeconfig", gotKubeconfig.Spec.Credential.Kubeconfig.SecretRef.Name)
 
-		// Provider examples: AWS, and the test provider used on k3d. Their configs
-		// have different fields, and both must come back as written: the schema
-		// keeps unknown fields under credentialProvider.config.
+		// Provider examples: the two AWS spokes, and the fake provider used on k3d.
+		// Their configs have different fields, and all must come back as written:
+		// the schema keeps unknown fields under credentialProvider.config.
 		for file, want := range map[string]struct {
-			name, provider, field string
+			names           []string
+			provider, field string
 		}{
-			"spokecluster-provider-aws.yaml":      {"spoke-b", "aws", "roleArn"},
-			"spokecluster-provider-test-k3d.yaml": {"k3d-spoke", "test", "caData"},
+			"03-spokecluster-aws.yaml":               {[]string{"spoke-a", "spoke-b"}, "aws", "roleArn"},
+			"90-spokecluster-provider-test-k3d.yaml": {[]string{"k3d-fake-spoke"}, "fake", "clusterName"},
 		} {
-			docs := splitYAMLDocuments(t, "../../../docs/examples/spokecluster-connect/"+file)
-			r.Len(docs, 1, file)
-			providerCluster := &SpokeCluster{}
-			r.NoError(yaml.Unmarshal([]byte(docs[0]), providerCluster), file)
-			r.NoError(k8sClient.Create(ctx, providerCluster), file)
+			docs := splitYAMLDocuments(t, dir+file)
+			r.Len(docs, len(want.names), file)
+			for i, doc := range docs {
+				providerCluster := &SpokeCluster{}
+				r.NoError(yaml.Unmarshal([]byte(doc), providerCluster), file)
+				r.NoError(k8sClient.Create(ctx, providerCluster), file)
 
-			got := &SpokeCluster{}
-			r.NoError(k8sClient.Get(ctx, types.NamespacedName{Name: want.name, Namespace: "vela-system"}, got))
-			r.Equal(CredentialTypeCredentialProvider, got.Spec.Credential.Type)
-			r.Equal(want.provider, got.Spec.Credential.CredentialProvider.Name)
-			config := map[string]interface{}{}
-			r.NoError(json.Unmarshal(got.Spec.Credential.CredentialProvider.Config.Raw, &config))
-			r.Contains(config, want.field, "%s: credentialProvider.config must not be pruned", file)
+				got := &SpokeCluster{}
+				r.NoError(k8sClient.Get(ctx, types.NamespacedName{Name: want.names[i], Namespace: "vela-system"}, got), file)
+				r.Equal(CredentialTypeCredentialProvider, got.Spec.Credential.Type)
+				r.Equal(want.provider, got.Spec.Credential.CredentialProvider.Name)
+				config := map[string]interface{}{}
+				r.NoError(json.Unmarshal(got.Spec.Credential.CredentialProvider.Config.Raw, &config))
+				r.Contains(config, want.field, "%s: credentialProvider.config must not be pruned", file)
+			}
 		}
 
 		// kubectl get spokeclusters must list all of them, cluster-wide retrieval
@@ -179,11 +187,14 @@ var _ = Describe("SpokeClusterCRD envtest", Ordered, ContinueOnFailure, func() {
 		t := GinkgoT()
 		r := require.New(t)
 		ctx := context.Background()
-		r.NoError(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}))
-		r.NoError(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a"}}))
-
-		// Cases 7 and 11 are refused by the webhook only.
-		webhookOnly := map[string]bool{"invalid-cross-ns-secret": true, "invalid-provider-config": true}
+		// Cases 7, 11 and 16 to 18 are refused by the webhook only.
+		webhookOnly := map[string]bool{
+			"invalid-cross-ns-secret":            true,
+			"invalid-provider-config":            true,
+			"invalid-setting-not-duration":       true,
+			"invalid-setting-too-short":          true,
+			"invalid-setting-negative-retention": true,
+		}
 		const dir = "../../../docs/examples/spokecluster-connect/"
 		files, err := os.ReadDir(dir)
 		r.NoError(err)
@@ -199,9 +210,15 @@ var _ = Describe("SpokeClusterCRD envtest", Ordered, ContinueOnFailure, func() {
 					continue
 				}
 				name := obj.GetName()
-				obj.SetName("example-" + name)
+				invalid := f.Name() == "08-invalid-examples.yaml"
+				// Valid examples get a prefix so they cannot clash with the objects
+				// InstallAndApply created. Invalid ones keep their names: cases 12
+				// and 13 are about the name itself, and a prefix would make them valid.
+				if !invalid {
+					obj.SetName("example-" + name)
+				}
 				err := k8sClient.Create(ctx, obj, client.DryRunAll)
-				if f.Name() == "08-invalid-examples.yaml" && !webhookOnly[name] {
+				if invalid && !webhookOnly[name] {
 					r.Error(err, "%s: %s must be refused by the API server", f.Name(), name)
 					rejected++
 					continue
@@ -210,7 +227,7 @@ var _ = Describe("SpokeClusterCRD envtest", Ordered, ContinueOnFailure, func() {
 				accepted++
 			}
 		}
-		r.Equal(9, rejected, "08-invalid-examples.yaml cases refused by the API server")
+		r.Equal(13, rejected, "08-invalid-examples.yaml cases refused by the API server")
 		r.Positive(accepted)
 	})
 

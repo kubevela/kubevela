@@ -190,7 +190,7 @@ status:
 
 ## What the kubeconfig must look like
 
-vela-cluster-core is stricter than `kubectl`. The admission webhook and the controller apply the same checks. From `pkg/spokecluster/credential/kubeconfig.go`:
+vela-cluster-core is stricter than `kubectl`. The controller applies every check below when it registers the spoke. The admission webhook, when it can read the referenced Secret, checks only the user of the current context (no `exec` block, no pasted EKS token, an embedded token or client certificate and key); it does not run the cluster checks (CA, `tls-server-name`, `insecure-skip-tls-verify`, endpoint and proxy URL), so those failures show up on the SpokeCluster status, not at admission. From `pkg/spokecluster/credential/kubeconfig.go`:
 
 - The `current-context` is used. It must exist, and its cluster and user must resolve.
 - `certificate-authority-data` must be **inline**. A file-path `certificate-authority` is rejected, because the path refers to the machine that produced the kubeconfig, not the hub controller.
