@@ -89,6 +89,25 @@ var _ = Describe("Whether the keeper applies over a live object", func() {
 		Expect(keeper(Policies{TakeOver: &v1alpha1.TakeOverPolicySpec{Rules: []v1alpha1.TakeOverPolicyRule{{Selector: allConfigMaps}}}}).AppliesOver(mr, live(nil, nil))).Should(BeTrue())
 	})
 
+	It("matches a policy against what the record says of the manifest, not against the live object's labels", func() {
+		webservices := v1alpha1.ResourcePolicyRuleSelector{CompTypes: []string{"webservice"}}
+		foreign := map[string]string{oam.WorkloadTypeLabel: "webservice", oam.LabelAppComponent: "other"}
+		readOnly := func(selector v1alpha1.ResourcePolicyRuleSelector) Policies {
+			return Policies{ReadOnly: &v1alpha1.ReadOnlyPolicySpec{Rules: []v1alpha1.ReadOnlyPolicyRule{{Selector: selector}}}}
+		}
+		takeOver := func(selector v1alpha1.ResourcePolicyRuleSelector) Policies {
+			return Policies{TakeOver: &v1alpha1.TakeOverPolicySpec{Rules: []v1alpha1.TakeOverPolicyRule{{Selector: selector}}}}
+		}
+		By("a rule the live object's own labels would match does not let it through")
+		Expect(keeper(readOnly(webservices)).AppliesOver(mr, live(foreign, nil))).Should(BeFalse())
+		Expect(keeper(takeOver(webservices)).AppliesOver(mr, live(foreign, nil))).Should(BeFalse())
+		otherComponent := v1alpha1.ResourcePolicyRuleSelector{CompNames: []string{"other"}}
+		Expect(keeper(readOnly(otherComponent)).AppliesOver(mr, live(foreign, nil))).Should(BeFalse())
+		By("a rule on the recorded component does")
+		recorded := v1alpha1.ResourcePolicyRuleSelector{CompNames: []string{"db"}}
+		Expect(keeper(readOnly(recorded)).AppliesOver(mr, live(foreign, nil))).Should(BeTrue())
+	})
+
 	It("accepts another owner's object only when it is shared and the policy shares it", func() {
 		shared := Policies{SharedResource: &v1alpha1.SharedResourcePolicySpec{Rules: []v1alpha1.SharedResourcePolicyRule{{Selector: allConfigMaps}}}}
 		sharedBy := map[string]string{oam.AnnotationAppSharedBy: "ns/other"}

@@ -68,14 +68,28 @@ func (h *resourceKeeper) mustBeControlled() apply.ApplyOption {
 // dispatch. With the pre-dispatch dry run on, this check keeps a refused manifest out of the
 // trackers; with it off a manifest is recorded before it is applied, so being recorded does
 // not show the owner manages the object. The policies are matched against the manifest
-// recorded for mr, as dispatch matched them, or against live when none is stored.
+// recorded for mr, as dispatch matched them. When none is stored (apply-once records the
+// metadata only), they are matched against what the record itself says of the manifest: its
+// kind, name, namespace, component and trait. They are never matched against live, whose
+// labels are not the owner's to vouch for.
 func (h *resourceKeeper) AppliesOver(mr v1beta1.ManagedResource, live *unstructured.Unstructured) bool {
 	desired := h.recordedManifestOf(mr)
 	if desired == nil {
-		desired = live.DeepCopy()
+		desired = recordedMetadataOf(mr)
 	}
 	opts := append(h.policyApplyOptions(desired), h.mustBeControlled())
 	return apply.CheckApplyOptions(live, desired, opts...) == nil
+}
+
+// recordedMetadataOf is the manifest mr records, as far as a record with no stored manifest
+// tells: its kind, name and namespace, and the component and trait labels.
+func recordedMetadataOf(mr v1beta1.ManagedResource) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(mr.GroupVersionKind())
+	obj.SetName(mr.Name)
+	obj.SetNamespace(mr.Namespace)
+	mr.OAMObjectReference.AddLabelsToObject(obj)
+	return obj
 }
 
 // recordedManifestOf returns a copy of the manifest a tracker stores for mr, or nil when none
