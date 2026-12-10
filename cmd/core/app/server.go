@@ -73,6 +73,7 @@ import (
 	helmprovider "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/logging"
+	velametrics "github.com/oam-dev/kubevela/pkg/monitor/metrics"
 	"github.com/oam-dev/kubevela/pkg/monitor/watcher"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -276,7 +277,7 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 
 	controllerNamespace := resolveControllerNamespace(coreOptions.Server.LeaderElectionNamespace)
 	if utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
-		if err := setupIdentitySignature(ctx, kubeConfig, manager, controllerNamespace, coreOptions.Webhook.UseWebhook && !workerShard); err != nil {
+		if _, err := setupIdentitySignature(ctx, kubeConfig, manager, controllerNamespace, coreOptions.Webhook.UseWebhook && !workerShard); err != nil {
 			klog.ErrorS(err, "Failed to set up identity signing")
 			return fmt.Errorf("failed to set up identity signing: %w", err)
 		}
@@ -491,40 +492,49 @@ func checkAuthentication(authenticate, workerShard bool, webhook *config.Webhook
 }
 
 // identityVerifyTimeout bounds reading the published keys when a signature names one this
-// process has not loaded.
-const identityVerifyTimeout = 10 * time.Second
+// process has not loaded. Identities are verified in admission too, where the webhook has about
+// ten seconds and fails closed, so the read is kept short; a read that times out is not
+// remembered, and the next verification reads again.
+const identityVerifyTimeout = 2 * time.Second
+
+// verifier is what auth.VerifyIdentity is in a process with keyring: a verification against
+// the keys keyring holds, with a read of the published keys bounded by identityVerifyTimeout.
+func verifier(keyring *signature.Keyring) func(obj *metav1.ObjectMeta) bool {
+	return func(obj *metav1.ObjectMeta) bool {
+		verifyCtx, cancel := context.WithTimeout(context.Background(), identityVerifyTimeout)
+		defer cancel()
+		return keyring.Verify(verifyCtx, obj)
+	}
+}
 
 // setupIdentitySignature gives the webhook a key to sign the identities it stamps with, and the
 // controller the published keys to verify them against. The private key is made here and kept
 // in memory only; its public half goes to a ConfigMap in namespace. A process that serves no
 // webhook (signing false) makes no key, writes nothing and only verifies.
-func setupIdentitySignature(ctx context.Context, kubeConfig *rest.Config, mgr ctrl.Manager, namespace string, signing bool) error {
+func setupIdentitySignature(ctx context.Context, kubeConfig *rest.Config, mgr ctrl.Manager, namespace string, signing bool) (*signature.Keyring, error) {
 	// Uncached: the keys are read before the manager's cache starts, and a cache would watch
 	// every ConfigMap in the cluster.
 	c, err := ctrlclient.New(kubeConfig, ctrlclient.Options{Scheme: common.Scheme})
 	if err != nil {
-		return errors.Wrap(err, "failed to create client for the identity signing keys")
+		return nil, errors.Wrap(err, "failed to create client for the identity signing keys")
 	}
 	keyring, err := signature.New(c, namespace, signing)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := retryStartup(ctx, "identity signing key", keyring.Publish); err != nil {
-		return errors.Wrapf(err, "failed to publish the identity signing key to ConfigMap %s/%s", namespace, signature.KeysConfigMapName)
+		return nil, errors.Wrapf(err, "failed to publish the identity signing key to ConfigMap %s/%s", namespace, signature.KeysConfigMapName)
 	}
-	auth.VerifyIdentity = func(obj *metav1.ObjectMeta) bool {
-		verifyCtx, cancel := context.WithTimeout(context.Background(), identityVerifyTimeout)
-		defer cancel()
-		return keyring.Verify(verifyCtx, obj)
-	}
+	auth.VerifyIdentity = verifier(keyring)
 	if err := mgr.Add(keyring.Renewer()); err != nil {
-		return err
+		return nil, err
 	}
 	if !signing {
-		return nil
+		return keyring, nil
 	}
 	auth.SignIdentity = keyring.Sign
-	return mgr.Add(keyring.Resigner())
+	keyring.ReportUnverified = func(count int) { velametrics.ApplicationIdentityUnverified.Set(float64(count)) }
+	return keyring, mgr.Add(keyring.Resigner())
 }
 
 // publishFeatureGatesTimeout bounds publishFeatureGates, retries included.
