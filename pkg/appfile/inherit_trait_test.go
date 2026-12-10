@@ -125,6 +125,7 @@ func TestTraitAttributesAreInheritedWhereTheChildIsSilent(t *testing.T) {
 
 	parent := traitDef("gateway", "", "patch: {}")
 	parent.Spec.AppliesToWorkloads = []string{"deployments.apps"}
+	parent.Spec.AppliesToComponents = []string{"webservice"}
 	parent.Spec.ConflictsWith = []string{"ingress"}
 	parent.Spec.WorkloadRefPath = "spec.workloadRef"
 	parent.Spec.Stage = v1beta1.PostDispatch
@@ -139,6 +140,7 @@ func TestTraitAttributesAreInheritedWhereTheChildIsSilent(t *testing.T) {
 			traitFetcherOver(map[string]*v1beta1.TraitDefinition{"gateway": parent})))
 
 		require.Equal(t, []string{"deployments.apps"}, child.Spec.AppliesToWorkloads)
+		require.Equal(t, []string{"webservice"}, child.Spec.AppliesToComponents)
 		require.Equal(t, []string{"ingress"}, child.Spec.ConflictsWith)
 		require.Equal(t, "spec.workloadRef", child.Spec.WorkloadRefPath)
 		require.Equal(t, v1beta1.PostDispatch, child.Spec.Stage)
@@ -150,12 +152,14 @@ func TestTraitAttributesAreInheritedWhereTheChildIsSilent(t *testing.T) {
 		tmpl := &Template{}
 		child := traitDef("tenant-gateway", "gateway", "$super: properties: {}")
 		child.Spec.AppliesToWorkloads = []string{"statefulsets.apps"}
+		child.Spec.AppliesToComponents = []string{"statefulset"}
 		child.Spec.WorkloadRefPath = "spec.other"
 
 		require.NoError(t, resolveTraitChain(context.Background(), tmpl, child,
 			traitFetcherOver(map[string]*v1beta1.TraitDefinition{"gateway": parent})))
 
 		require.Equal(t, []string{"statefulsets.apps"}, child.Spec.AppliesToWorkloads)
+		require.Equal(t, []string{"statefulset"}, child.Spec.AppliesToComponents)
 		require.Equal(t, "spec.other", child.Spec.WorkloadRefPath)
 	})
 
@@ -244,6 +248,26 @@ func TestInheritedDefinitionHelpers(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "deployments.apps", got.Spec.Workload.Type)
 		require.Empty(t, child.Spec.Workload.Type, "the caller's definition must not be modified")
+	})
+
+	t.Run("component ancestors come back nearest first", func(t *testing.T) {
+		grandparent := definitionIn("team-a", "base", "", "output: {}")
+		parent := definitionIn("team-a", "web", "base", "$super: properties: {}")
+		child := definitionIn("team-a", "child", "web", "$super: properties: {}")
+		cli := fakeClientWith(grandparent, parent, child).Build()
+
+		got, ancestors, err := InheritedComponentDefinitionAndAncestors(context.Background(), cli, child, nil)
+		require.NoError(t, err)
+		require.Equal(t, "child", got.Name)
+		require.Equal(t, []string{"web", "base"}, ancestors)
+	})
+
+	t.Run("a component that extends nothing has no ancestors", func(t *testing.T) {
+		plain := definitionIn("team-a", "plain", "", "output: {}")
+
+		_, ancestors, err := InheritedComponentDefinitionAndAncestors(context.Background(), fakeClientWith(plain).Build(), plain, nil)
+		require.NoError(t, err)
+		require.Empty(t, ancestors)
 	})
 
 	t.Run("trait inherits appliesToWorkloads", func(t *testing.T) {

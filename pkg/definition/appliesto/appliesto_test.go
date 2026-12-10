@@ -60,3 +60,30 @@ func TestAllows(t *testing.T) {
 		})
 	}
 }
+
+func TestAllowsComponent(t *testing.T) {
+	cases := []struct {
+		name       string
+		components []string
+		definition string
+		ancestors  []string
+		want       bool
+	}{
+		{"empty list applies to any component", nil, "worker", nil, true},
+		{"listed definition", []string{"webservice"}, "webservice", nil, true},
+		{"unlisted definition", []string{"webservice"}, "worker", nil, false},
+		{"any entry may match", []string{"worker", "webservice"}, "webservice", nil, true},
+		{"a listed parent counts", []string{"webservice"}, "team-web", []string{"webservice"}, true},
+		{"a listed grandparent counts", []string{"webservice"}, "team-web", []string{"base-web", "webservice"}, true},
+		{"unlisted chain", []string{"webservice"}, "team-web", []string{"base-web"}, false},
+		{"a parent pinned to a revision counts as the parent", []string{"webservice"}, "team-web", []string{"webservice@v3"}, true},
+		{"an @vN suffix on the definition name is ignored too", []string{"webservice"}, "webservice@v1", nil, true},
+		{"a workload kind is not a component name", []string{"deployments.apps"}, "webservice", nil, false},
+		{"names are matched whole", []string{"web"}, "webservice", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, AllowsComponent(tc.components, tc.definition, tc.ancestors))
+		})
+	}
+}

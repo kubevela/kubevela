@@ -15,8 +15,9 @@ limitations under the License.
 */
 
 // Package appliesto matches a TraitDefinition's appliesToWorkloads against a
-// component's workload. Admission and the trait list both use it, so the same
-// workload gets the same answer from each.
+// component's workload, and its appliesToComponents against the component's
+// definition. Admission uses both checks; filters.ByAppliedWorkload is given
+// only a workload, so it checks appliesToWorkloads alone.
 package appliesto
 
 import (
@@ -39,6 +40,28 @@ func Allows(rules []string, workload string) bool {
 	return slices.ContainsFunc(rules, func(rule string) bool {
 		return ruleMatches(rule, workload)
 	})
+}
+
+// AllowsComponent reports whether components, a trait's appliesToComponents,
+// allow it on a component whose ComponentDefinition is definition and which
+// extends ancestors (nearest first, as written in spec.extends). An empty
+// list allows anything. A pinned revision ("webservice@v3") counts as its
+// definition.
+func AllowsComponent(components []string, definition string, ancestors []string) bool {
+	if len(components) == 0 {
+		return true
+	}
+	return slices.ContainsFunc(append([]string{definition}, ancestors...), func(name string) bool {
+		return slices.Contains(components, unpinned(name))
+	})
+}
+
+// unpinned strips a pinned revision: "webservice@v3" is "webservice".
+func unpinned(name string) string {
+	if i := strings.LastIndex(name, "@"); i > 0 {
+		return name[:i]
+	}
+	return name
 }
 
 // ruleMatches checks one appliesToWorkloads entry against a workload.

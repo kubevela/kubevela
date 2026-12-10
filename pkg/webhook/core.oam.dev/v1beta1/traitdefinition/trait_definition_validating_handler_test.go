@@ -460,3 +460,60 @@ func TestHandleValidatesConflictsWith(t *testing.T) {
 		require.Contains(t, resp.Result.Message, `invalid spec.conflictsWith rule "labelSelector:@@@"`)
 	})
 }
+
+func TestHandleValidatesAppliesToComponents(t *testing.T) {
+	sc := runtime.NewScheme()
+	require.NoError(t, v1beta1.SchemeBuilder.AddToScheme(sc))
+	h := &ValidatingHandler{
+		Decoder: admission.NewDecoder(sc),
+		Client:  fake.NewClientBuilder().WithScheme(sc).Build(),
+	}
+
+	build := func(op admissionv1.Operation, components []string) admission.Request {
+		def := &v1beta1.TraitDefinition{
+			TypeMeta:   metav1.TypeMeta{Kind: "TraitDefinition", APIVersion: "core.oam.dev/v1beta1"},
+			ObjectMeta: metav1.ObjectMeta{Name: "web-ingress", Namespace: "vela-system"},
+			Spec:       v1beta1.TraitDefinitionSpec{AppliesToComponents: components},
+		}
+		raw, err := json.Marshal(def)
+		require.NoError(t, err)
+		return admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			UID:       "test-uid",
+			Operation: op,
+			Resource: metav1.GroupVersionResource{
+				Group: traitDefGVR.Group, Version: traitDefGVR.Version, Resource: traitDefGVR.Resource,
+			},
+			Object: runtime.RawExtension{Raw: raw},
+		}}
+	}
+
+	t.Run("allows definition names", func(t *testing.T) {
+		resp := h.Handle(context.Background(), build(admissionv1.Create, []string{"webservice", "team-web"}))
+		require.True(t, resp.Allowed, "%v", resp.Result)
+	})
+
+	t.Run("refuses a pinned revision", func(t *testing.T) {
+		resp := h.Handle(context.Background(), build(admissionv1.Create, []string{"webservice@v1"}))
+		require.False(t, resp.Allowed)
+		require.Contains(t, resp.Result.Message,
+			`invalid spec.appliesToComponents entry "webservice@v1": list the ComponentDefinition name without a revision`)
+	})
+
+	t.Run("refuses an entry that cannot name a definition", func(t *testing.T) {
+		resp := h.Handle(context.Background(), build(admissionv1.Create, []string{"Web Service"}))
+		require.False(t, resp.Allowed)
+		require.Contains(t, resp.Result.Message, `invalid spec.appliesToComponents entry "Web Service": not a ComponentDefinition name`)
+	})
+
+	t.Run("refuses a crate-qualified type", func(t *testing.T) {
+		resp := h.Handle(context.Background(), build(admissionv1.Create, []string{"s3/v1/bucket"}))
+		require.False(t, resp.Allowed)
+		require.Contains(t, resp.Result.Message, `invalid spec.appliesToComponents entry "s3/v1/bucket"`)
+	})
+
+	t.Run("is checked on update too", func(t *testing.T) {
+		resp := h.Handle(context.Background(), build(admissionv1.Update, []string{"webservice@v1"}))
+		require.False(t, resp.Allowed)
+		require.Contains(t, resp.Result.Message, `invalid spec.appliesToComponents entry "webservice@v1"`)
+	})
+}
