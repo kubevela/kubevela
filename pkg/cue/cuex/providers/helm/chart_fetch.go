@@ -421,11 +421,12 @@ const ociPullMetadataBytes int64 = 1 << 20
 
 // ociPullHTTPClient is the HTTP client one OCI chart pull uses: every request is made with ctx,
 // and the responses are held to maxBytes (see ociPullBudget). What the pull reads is also
-// charged to helmDownloads, with the chart downloads over HTTP(S), until the returned release
-// is called.
+// charged to helmDownloads, with the chart downloads over HTTP(S), and to the share of the
+// namespace recorded on ctx (withDownloadNamespace), until the returned release is called.
 func ociPullHTTPClient(ctx context.Context, maxBytes int64) (*http.Client, func()) {
 	c := boundToContext(common.GuardedHTTPClient(), ctx)
-	b := &ociPullBudget{base: c.Transport, maxBytes: maxBytes, budget: maxBytes + ociPullMetadataBytes, shared: helmDownloads}
+	b := &ociPullBudget{base: c.Transport, maxBytes: maxBytes, budget: maxBytes + ociPullMetadataBytes,
+		shared: helmDownloads.forOCIPull(downloadNamespaceOf(ctx))}
 	c.Transport = b
 	return c, b.releaseShared
 }
@@ -589,6 +590,7 @@ func (b *ociPullBudget) overBudget() error {
 
 // fetchOCIChart fetches a chart from an OCI registry.
 func (p *Provider) fetchOCIChart(ctx context.Context, params *ChartSourceParams, appNamespace, releaseNamespace string) ([]byte, error) {
+	ctx = withDownloadNamespace(ctx, downloadNamespace(ctx, appNamespace, releaseNamespace))
 	httpOpts, rawDockerCfg, err := resolveHTTPOptions(ctx, params, appNamespace, releaseNamespace, sourceTypeOCI)
 	if err != nil {
 		return nil, errors.Wrap(err, "auth resolution failed")
@@ -652,6 +654,7 @@ func awaitOCIPull(ctx context.Context, pull func() (*registry.PullResult, error)
 
 // fetchURLChart fetches a chart from a direct URL.
 func (p *Provider) fetchURLChart(ctx context.Context, params *ChartSourceParams, appNamespace, releaseNamespace string) ([]byte, error) {
+	ctx = withDownloadNamespace(ctx, downloadNamespace(ctx, appNamespace, releaseNamespace))
 	httpOpts, _, err := resolveHTTPOptions(ctx, params, appNamespace, releaseNamespace, sourceTypeURL)
 	if err != nil {
 		return nil, errors.Wrap(err, "auth resolution failed")
@@ -660,7 +663,7 @@ func (p *Provider) fetchURLChart(ctx context.Context, params *ChartSourceParams,
 		httpOpts = &common.HTTPOption{}
 	}
 
-	chartBytes, release, err := common.HTTPGetWithBudget(ctx, params.Source, httpOpts, chartHTTPGetLimits(), helmDownloads)
+	chartBytes, release, err := common.HTTPGetWithBudget(ctx, params.Source, httpOpts, chartHTTPGetLimits(), downloadsOf(ctx))
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to download chart from %s", redactURL(params.Source))
 	}
@@ -672,6 +675,7 @@ func (p *Provider) fetchURLChart(ctx context.Context, params *ChartSourceParams,
 
 // fetchRepoChart fetches a chart from a Helm repository.
 func (p *Provider) fetchRepoChart(ctx context.Context, params *ChartSourceParams, appNamespace, releaseNamespace string) ([]byte, error) {
+	ctx = withDownloadNamespace(ctx, downloadNamespace(ctx, appNamespace, releaseNamespace))
 	if params.RepoURL == "" {
 		return nil, fmt.Errorf("repoURL is required for repository-based charts")
 	}
@@ -725,7 +729,7 @@ func (p *Provider) fetchRepoChart(ctx context.Context, params *ChartSourceParams
 	if !common.SameOrigin(downloadURL, params.RepoURL) {
 		downloadOpts = withoutIdentity(httpOpts)
 	}
-	chartBytes, release, err := common.HTTPGetWithBudget(ctx, downloadURL, downloadOpts, chartHTTPGetLimits(), helmDownloads)
+	chartBytes, release, err := common.HTTPGetWithBudget(ctx, downloadURL, downloadOpts, chartHTTPGetLimits(), downloadsOf(ctx))
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to download chart from %s", redactURL(downloadURL))
 	}
@@ -735,28 +739,49 @@ func (p *Provider) fetchRepoChart(ctx context.Context, params *ChartSourceParams
 
 // helmDownloads is the memory budget of every chart archive and repository index download in
 // progress, and of every index from its download until its parse ends: twice the cap on one
-// (chartMaxBytes), 64 MiB. It bounds what downloads hold in memory, not how
-// many run, so a repository that trickles its response holds only about twice what it has sent
-// and delays nobody else. A download that would pass the budget fails at once with a message to
-// retry (common.HTTPGetWithBudget): none waits while holding part of it.
+// (chartMaxBytes), plus the metadata one OCI pull may read beside a chart at the cap
+// (ociPullMetadataBytes), 65 MiB. It bounds what downloads hold in memory, not how many run, so
+// a repository that trickles its response holds only about twice what it has sent. A download
+// that would pass the budget fails at once with a message to retry (common.HTTPGetWithBudget):
+// none waits while holding part of it.
+//
+// Each download is also charged to its Application's namespace (forNamespace), and the downloads
+// of one namespace hold at most the cap together (namespaceLimit), or the cap plus
+// ociPullMetadataBytes for an OCI pull (forOCIPull), so one pull of a chart at the cap fits. A
+// download is not interrupted when the render that started it gives up (a shared fetch keeps
+// going for the other renders waiting on it, and fills the cache for the next try), so without
+// the share the Applications of one namespace could keep the whole budget held with
+// repositories that stall, and refuse every other namespace's downloads until their fetch
+// timeouts.
 var helmDownloads = &downloadBudget{}
 
-// downloadBudget is a common.ReadBudget of twice chartMaxBytes, read when bytes are reserved so
-// that a test that shortens chartMaxBytes applies to it.
+// downloadBudget is a common.ReadBudget of twice chartMaxBytes plus ociPullMetadataBytes, read
+// when bytes are reserved so that a test that shortens chartMaxBytes applies to it. Its own
+// Reserve and Release charge no namespace; downloads use the views forNamespace and forOCIPull
+// return.
 type downloadBudget struct {
 	mu   sync.Mutex
 	used int64
+	// byNamespace is what each namespace's downloads hold; a namespace holding nothing has no
+	// entry, so the map is bounded by the downloads in progress.
+	byNamespace map[string]int64
 }
 
-func (b *downloadBudget) limit() int64 { return 2 * chartMaxBytes }
+func (b *downloadBudget) limit() int64 { return 2*chartMaxBytes + ociPullMetadataBytes }
+
+// namespaceLimit is what the downloads of one namespace may hold together: one download at the
+// cap. An OCI pull may take ociPullMetadataBytes more (forOCIPull), so the namespace's
+// downloads then hold at most the cap plus that. Whatever one namespace does, the cap stays for
+// the others, enough for any download of up to two thirds of the cap (its last growth holds the
+// old buffer beside the new one while it copies).
+func (b *downloadBudget) namespaceLimit() int64 { return chartMaxBytes }
 
 // Reserve implements common.ReadBudget.
 func (b *downloadBudget) Reserve(n int64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.used+n > b.limit() {
-		return fmt.Errorf("the Helm chart and repository index downloads in progress already hold %d of the %d bytes they may hold together "+
-			"(twice the limit on one chart); retry shortly", b.used, b.limit())
+	if err := b.sharedRoom(n); err != nil {
+		return err
 	}
 	b.used += n
 	return nil
@@ -769,11 +794,158 @@ func (b *downloadBudget) Release(n int64) {
 	b.used -= n
 }
 
+// sharedRoom fails when n more bytes would pass the budget. b.mu is held.
+func (b *downloadBudget) sharedRoom(n int64) error {
+	if b.used+n > b.limit() {
+		return fmt.Errorf("the Helm chart and repository index downloads in progress already hold %d of the %d bytes they may hold together "+
+			"(twice the limit on one chart, plus %d bytes for OCI manifests and metadata); retry shortly", b.used, b.limit(), ociPullMetadataBytes)
+	}
+	return nil
+}
+
+// namespaceRoom fails when namespace ns would hold more than its share, plus allowance, once it
+// holds after bytes. b.mu is held.
+func (b *downloadBudget) namespaceRoom(ns string, after, allowance int64) error {
+	limit := b.namespaceLimit() + allowance
+	if after <= limit {
+		return nil
+	}
+	what := "the limit on one chart"
+	if allowance > 0 {
+		what = fmt.Sprintf("the limit on one chart, plus %d bytes for an OCI pull's manifests and metadata", allowance)
+	}
+	return fmt.Errorf("the Helm chart and repository index downloads of namespace %q in progress already hold %d of the %d bytes one namespace may hold "+
+		"(%s); retry shortly", ns, b.byNamespace[ns], limit, what)
+}
+
+// charge adds n bytes to the budget and to namespace ns. b.mu is held.
+func (b *downloadBudget) charge(ns string, n int64) {
+	b.used += n
+	if b.byNamespace == nil {
+		b.byNamespace = map[string]int64{}
+	}
+	b.byNamespace[ns] += n
+}
+
 // inUse is how many bytes downloads hold now.
 func (b *downloadBudget) inUse() int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.used
+}
+
+// inUseBy is how many bytes the downloads of namespace ns hold now.
+func (b *downloadBudget) inUseBy(ns string) int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.byNamespace[ns]
+}
+
+// forNamespace is the budget the downloads of namespace ns are charged to: helmDownloads, and
+// ns's share of it.
+func (b *downloadBudget) forNamespace(ns string) *namespaceDownloads {
+	return &namespaceDownloads{budget: b, namespace: ns}
+}
+
+// forOCIPull is forNamespace for an OCI pull, which reads up to ociPullMetadataBytes of
+// manifests and metadata beside the chart: the namespace's share is that much larger for it.
+// The budget leaves room for it (limit), so the others keep the cap.
+func (b *downloadBudget) forOCIPull(ns string) *namespaceDownloads {
+	return &namespaceDownloads{budget: b, namespace: ns, allowance: ociPullMetadataBytes}
+}
+
+// namespaceDownloads charges downloads to downloadBudget and to one namespace's share of it.
+type namespaceDownloads struct {
+	budget    *downloadBudget
+	namespace string
+	// allowance is what this view may hold over namespaceLimit (forOCIPull).
+	allowance int64
+}
+
+var _ common.ReadBudgetGrower = &namespaceDownloads{}
+
+// Reserve implements common.ReadBudget.
+func (d *namespaceDownloads) Reserve(n int64) error {
+	b := d.budget
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.namespaceRoom(d.namespace, b.byNamespace[d.namespace]+n, d.allowance); err != nil {
+		return err
+	}
+	if err := b.sharedRoom(n); err != nil {
+		return err
+	}
+	b.charge(d.namespace, n)
+	return nil
+}
+
+// Grow implements common.ReadBudgetGrower. The shared budget is charged both buffers while the
+// old one is copied, as Reserve would be; the namespace's share is checked against what it holds
+// once the old buffer is released, so a namespace may grow one download to the cap.
+func (d *namespaceDownloads) Grow(from, to int64) error {
+	b := d.budget
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.namespaceRoom(d.namespace, b.byNamespace[d.namespace]-from+to, d.allowance); err != nil {
+		return err
+	}
+	if err := b.sharedRoom(to); err != nil {
+		return err
+	}
+	b.charge(d.namespace, to)
+	return nil
+}
+
+// Release implements common.ReadBudget. Releasing nothing (an OCI pull that read no byte) is a
+// no-op, so it adds no entry and needs no map yet.
+func (d *namespaceDownloads) Release(n int64) {
+	if n == 0 {
+		return
+	}
+	b := d.budget
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.used -= n
+	if b.byNamespace[d.namespace] -= n; b.byNamespace[d.namespace] <= 0 {
+		delete(b.byNamespace, d.namespace)
+	}
+}
+
+// downloadNamespaceKey is the context key of the namespace whose share of helmDownloads a
+// render's downloads take.
+type downloadNamespaceKey struct{}
+
+// withDownloadNamespace records on ctx the namespace whose share of helmDownloads its downloads
+// take. A shared fetch runs on a context that keeps the values of its first caller's, so it is
+// charged to that caller's namespace.
+func withDownloadNamespace(ctx context.Context, ns string) context.Context {
+	return context.WithValue(ctx, downloadNamespaceKey{}, ns)
+}
+
+// downloadNamespaceOf is the namespace withDownloadNamespace recorded on ctx, or "".
+func downloadNamespaceOf(ctx context.Context) string {
+	ns, _ := ctx.Value(downloadNamespaceKey{}).(string)
+	return ns
+}
+
+// downloadsOf is the budget the downloads made with ctx are charged to.
+func downloadsOf(ctx context.Context) *namespaceDownloads {
+	return helmDownloads.forNamespace(downloadNamespaceOf(ctx))
+}
+
+// downloadNamespace is the namespace a chart fetch's downloads are charged to: the Application's,
+// as the controller or webhook recorded it, and otherwise the one the template's context names or
+// the release's (a CLI render, which records nothing), as for the dry-run slots
+// (dryRunSlotNamespace). Not the release's first: where cross-namespace releases are allowed the
+// author chooses it, and could spread downloads over namespaces to take more than one share.
+func downloadNamespace(ctx context.Context, appNamespace, releaseNamespace string) string {
+	if app, err := renderApplication(ctx, nil); err == nil && app.namespace != "" {
+		return app.namespace
+	}
+	if appNamespace != "" {
+		return appNamespace
+	}
+	return releaseNamespace
 }
 
 const (
@@ -782,7 +954,7 @@ const (
 	// for a 32.9 MiB index of 1000 charts with 40 versions each, sigs.k8s.io/yaml into
 	// repo.IndexFile), so the indexes parsed at once are bounded by their total size: one at the
 	// cap (some 580 MiB at 32 MiB) or several smaller ones that add up to it. With
-	// the downloads' 64 MiB (helmDownloads) and the chart cache's 256 MiB that is about 900 MiB
+	// the downloads' 65 MiB (helmDownloads) and the chart cache's 256 MiB that is about 900 MiB
 	// at the worst, within the controller's default 1Gi limit; two parses at the cap would not be.
 	repoIndexParseUnits = 1 << 10
 	// repoIndexTTL is how long one chart's entries from an index are reused. Short: a repository
@@ -1038,7 +1210,7 @@ func (c *repoIndexCache) put(key string, versions repo.ChartVersions) {
 // gate for room for its size. The parsed index is dropped on return.
 func (c *repoIndexCache) fetchChartVersions(ctx context.Context, repoURL string, opts *common.HTTPOption, chart string) (repo.ChartVersions, error) {
 	indexURL := fmt.Sprintf("%s/index.yaml", repoURL)
-	indexBytes, release, err := common.HTTPGetWithBudget(ctx, indexURL, opts, chartHTTPGetLimits(), helmDownloads)
+	indexBytes, release, err := common.HTTPGetWithBudget(ctx, indexURL, opts, chartHTTPGetLimits(), downloadsOf(ctx))
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to fetch repository index from %s", redactURL(indexURL))
 	}

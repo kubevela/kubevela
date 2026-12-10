@@ -144,6 +144,38 @@ func TestHTTPGetWithBudgetFailsWhenTheBudgetIsSpent(t *testing.T) {
 	release()
 }
 
+// growBudget is a testBudget that also records the Grow calls it gets.
+type growBudget struct {
+	testBudget
+	grows [][2]int64
+}
+
+func (b *growBudget) Grow(from, to int64) error {
+	b.mu.Lock()
+	b.grows = append(b.grows, [2]int64{from, to})
+	b.mu.Unlock()
+	return b.Reserve(to)
+}
+
+// A budget that implements ReadBudgetGrower is told each growth as the buffer it replaces and the
+// new one, the first buffer still being a plain reservation.
+func TestHTTPGetWithBudgetTellsAGrowerEachGrowth(t *testing.T) {
+	body := strings.Repeat("x", 200<<10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	b := &growBudget{testBudget: testBudget{max: 4 << 20}}
+	got, release, err := HTTPGetWithBudget(context.Background(), srv.URL, &HTTPOption{}, HTTPGetLimits{MaxBytes: 1 << 20}, b)
+	require.NoError(t, err)
+	require.Equal(t, body, string(got))
+	require.Equal(t, [][2]int64{{32 << 10, 64 << 10}, {64 << 10, 128 << 10}, {128 << 10, 200 << 10}}, b.grows)
+	require.Equal(t, int64(cap(got)), b.held())
+	release()
+	require.Zero(t, b.held())
+}
+
 // The cap and the status check apply as they do to HTTPGetWithLimits.
 func TestHTTPGetWithBudgetKeepsTheLimits(t *testing.T) {
 	srv, _ := endlessServer(t, strings.Repeat("y", 4096))

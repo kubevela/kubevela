@@ -387,17 +387,18 @@ func reserveDownloads(t *testing.T, n int64) func() {
 	return release
 }
 
-// Downloads in progress share one byte budget, twice the chart cap: a download that would pass
+// Downloads in progress share one byte budget, twice the chart cap plus an OCI pull's metadata
+// allowance: a download that would pass
 // it fails at once, saying to retry, and works again once the budget has room.
 func TestChartAndIndexDownloadsShareAByteBudget(t *testing.T) {
 	withFreshIndexCache(t)
 	withChartMaxBytes(t, 256<<10)
-	require.Equal(t, int64(512<<10), helmDownloads.limit())
+	require.Equal(t, int64(512<<10)+ociPullMetadataBytes, helmDownloads.limit())
 	srv, _, _ := repoServer(t, 0)
 	p := NewProviderWithConfig(nil)
 	release := reserveDownloads(t, helmDownloads.limit())
 	_, err := p.fetchRepoChart(context.Background(), &ChartSourceParams{Source: "app", Version: "1.0.0", RepoURL: srv.URL}, "", "")
-	require.ErrorContains(t, err, "the Helm chart and repository index downloads in progress already hold 524288 of the 524288 bytes")
+	require.ErrorContains(t, err, "the Helm chart and repository index downloads in progress already hold 1572864 of the 1572864 bytes")
 	require.ErrorContains(t, err, "retry shortly")
 	_, err = p.fetchURLChart(context.Background(), &ChartSourceParams{Source: srv.URL + "/c.tgz"}, "", "")
 	require.ErrorContains(t, err, "retry shortly")
