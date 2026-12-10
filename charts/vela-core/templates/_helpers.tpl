@@ -57,7 +57,8 @@ on purpose: the vela-core Deployment, its webhook Service and anything else that
 vela-core pods must not match vela-cluster-core, which runs from the same image.
 */}}
 {{- define "kubevela-cluster-core.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "kubevela.name" . }}-cluster-core
+{{- /* Truncated before the suffix, so the label fits 63 characters and never equals the vela-core name. */}}
+app.kubernetes.io/name: {{ include "kubevela.name" . | trunc 50 | trimSuffix "-" }}-cluster-core
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 

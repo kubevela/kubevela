@@ -309,6 +309,24 @@ var _ = Describe("vela-core and vela-cluster-core pod selection", func() {
 		want := map[string]interface{}{"app.kubernetes.io/name": "vela-core", "app.kubernetes.io/instance": "kubevela"}
 		Expect(selectorOf(get(objs, "Service", ns, "vela-core-webhook"))).To(Equal(want))
 		Expect(selectorOf(get(objs, "Deployment", ns, "kubevela-vela-core"))).To(Equal(want))
+		Expect(matches(want, podLabels(get(objs, "Deployment", ns, "kubevela-vela-core")))).To(BeTrue(),
+			"the vela-core pods must carry the labels the webhook Service selects")
+	})
+
+	It("keeps the vela-cluster-core name label valid and distinct from vela-core with a long nameOverride", func() {
+		long := strings.Repeat("a", 60)
+		objs := objects("kubevela", clusterInfraOn, "nameOverride="+long)
+		var clusterCore object
+		for _, o := range objs {
+			if o.kind() == "Deployment" && strings.HasSuffix(o.meta("name"), "-cluster-core") {
+				clusterCore = o
+			}
+		}
+		Expect(clusterCore).NotTo(BeNil())
+		name, _ := selectorOf(clusterCore)["app.kubernetes.io/name"].(string)
+		Expect(len(name)).To(BeNumerically("<=", 63), name)
+		Expect(name).To(HaveSuffix("-cluster-core"))
+		Expect(name).NotTo(Equal(long))
 	})
 
 	It("never selects a vela-cluster-core pod for vela-core, nor a vela-core pod for vela-cluster-core", func() {
