@@ -46,6 +46,8 @@ package config
 		password?: string
 		// +usage=The ca certificate of helm repository. Please encode this data with base64.
 		caFile?: string
+		// +usage=Skip verification of the repository's TLS certificate. Off by default; the credentials are then sent to an unverified server.
+		insecureSkipTLSVerify?: bool
 	}
 	// +usage=The result of this action, will be filled with the validation response after the action is executed
 	$returns?: {

@@ -200,6 +200,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	// Providers that read on the Application's behalf, vela/velaconfig among them, keep to its
 	// namespace by this, whichever definition calls them.
 	ctx = velaconfig.WithConsumerNamespace(ctx, app.Namespace)
+	// Providers that act for the Application (vela/helm installs as its user) take it from here,
+	// never from a template's parameters.
+	ctx = auth.WithApplicationIdentity(ctx, app)
 	// Under authentication the user it runs as, which a cross-namespace config read is reviewed for.
 	if feature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
 		ctx = velaconfig.WithConsumerUser(ctx, auth.GetUserInfoInAnnotation(&app.ObjectMeta))

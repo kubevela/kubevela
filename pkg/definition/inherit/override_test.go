@@ -139,6 +139,18 @@ var _ = Describe("a child only adds to what its parent set", func() {
 		Expect(err).To(MatchError(ContainSubstring("component child sets output.spec.replicas, which base already sets")))
 	})
 
+	It("refuses a change written under a condition on $super", func() {
+		_, err := renderComponent(child("output: {\n\tif $super.output.kind == \"Deployment\" {\n\t\tspec: replicas: 5\n\t}\n}\n"), base)
+		Expect(err).To(MatchError(ContainSubstring(
+			"component child sets output.spec.replicas, which base already sets; " +
+				"pass a value to base through `$super: properties` instead")))
+	})
+
+	It("accepts a copy of the parent's output, fields from a defaulted parameter included", func() {
+		_, err := renderComponent(child("output: $super.output\n"), base)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
 	It("refuses a grandchild that changes the root's field through a silent middle", func() {
 		leaf := Level{Name: "leaf", Template: silentMiddle + "output: spec: replicas: 5\n"}
 		middle := Level{Name: "middle", Template: silentMiddle}

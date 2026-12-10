@@ -19,7 +19,11 @@ while ((SECONDS < deadline)); do
     sleep 10
     continue
   fi
-  listed=$(gh api "${runs}/artifacts?name=${artifact}" --jq '.artifacts[].id') || listed=""
+  # Only a finished or absent job can have an artifact to list, so a pending poll makes one call.
+  listed=""
+  if [[ "${state}" == success || -z "${state}" ]]; then
+    listed=$(gh api "${runs}/artifacts?name=${artifact}" --jq '.artifacts[].id') || listed=""
+  fi
   case "${state}" in
     success)
       # The job finishes only after its upload step has finalized the

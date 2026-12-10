@@ -162,6 +162,8 @@ func (h *ValidatingHandler) ValidateComponents(ctx context.Context, app *v1beta1
 		auth.DropUnboundIdentity(rendered)
 		ctx = velaconfig.WithConsumerUser(ctx, auth.GetUserInfoInAnnotation(&rendered.ObjectMeta))
 	}
+	// The Application the render is for, which a template may not substitute (vela/helm).
+	ctx = auth.WithApplicationIdentity(ctx, rendered)
 	// try to generate an app file
 	cli := &appRevBypassCacheClient{Client: h.Client}
 	appParser := appfile.NewApplicationParser(cli)
@@ -823,19 +825,36 @@ func (h *ValidatingHandler) ValidateCreate(ctx context.Context, app *v1beta1.App
 //
 // Nothing here evaluates a template or resolves a source, so it is cheap and has
 // no side effects.
+//
+// A requester refused the definitions the Application uses gets only the refusals. The content
+// checks read definitions with the webhook's own identity and quote them, so run for someone who
+// may not use those definitions they would say what the definitions are, and whether they exist.
 func (h *ValidatingHandler) validateSoundness(ctx context.Context, app, oldApp *v1beta1.Application, req admission.Request) (field.ErrorList, []string) {
-	errs := h.validateRequester(ctx, app, oldApp, req)
+	errs, refusedDefinitions := h.validateRequester(ctx, app, oldApp, req)
+	if refusedDefinitions {
+		return errs, nil
+	}
 	contentErrs, warnings := h.validateContent(ctx, app, oldApp)
 	return append(errs, contentErrs...), warnings
 }
 
 // validateRequester runs the soundness checks that turn on who is asking: whether they may set
 // the annotations they set, use the definitions the Application names, and install the addons
-// its addon components name.
-func (h *ValidatingHandler) validateRequester(ctx context.Context, app, oldApp *v1beta1.Application, req admission.Request) field.ErrorList {
-	errs := h.ValidateAnnotations(ctx, app, oldApp, req)
-	errs = append(errs, h.ValidateDefinitionPermissions(ctx, app, req)...)
-	return append(errs, h.ValidateAddonInstallers(ctx, app, req)...)
+// and crates its components name. refusedDefinitions reports that the definition-permission check
+// refused the requester (a definition, or an object it reaches the definitions through); the
+// installer check is then skipped, since whether a refused definition installs anything is
+// itself something about it. Only a Forbidden error is a refusal; after any other, such as a
+// type that does not resolve, the other checks still run.
+func (h *ValidatingHandler) validateRequester(ctx context.Context, app, oldApp *v1beta1.Application, req admission.Request) (errs field.ErrorList, refusedDefinitions bool) {
+	errs = h.ValidateAnnotations(ctx, app, oldApp, req)
+	permissionErrs := h.ValidateDefinitionPermissions(ctx, app, req)
+	errs = append(errs, permissionErrs...)
+	for _, e := range permissionErrs {
+		if e.Type == field.ErrorTypeForbidden {
+			return errs, true
+		}
+	}
+	return append(errs, h.ValidateInstallers(ctx, app, oldApp, req)...), false
 }
 
 // validateContent runs the soundness checks on what the Application says.
@@ -885,7 +904,10 @@ func (h *ValidatingHandler) ValidateUpdate(ctx context.Context, newApp, oldApp *
 	// A definition removed since is no rule that changed: the Application can no longer render,
 	// so its update is validated in full.
 	specUnchanged := apiequality.Semantic.DeepEqual(newApp.Spec, oldApp.Spec) && !h.usesMissingDefinition(ctx, newApp)
-	errs := h.validateRequester(ctx, newApp, oldApp, req)
+	errs, refusedDefinitions := h.validateRequester(ctx, newApp, oldApp, req)
+	if refusedDefinitions {
+		return errs, nil // only the refusals, as on create
+	}
 	errs = append(errs, h.ValidateImmutableFields(ctx, newApp, oldApp)...)
 	contentErrs, warnings := h.validateContent(ctx, newApp, oldApp)
 	contentErrs, stored := withoutStoredProblems(contentErrs, specUnchanged, func() field.ErrorList {

@@ -107,7 +107,9 @@ type Field struct {
 func BuildField(v cue.Value, src string) *Field {
 	w := &walker{root: v}
 	w.condNames, w.clauses = scanSource(src)
-	return w.field("", v, cue.Path{}, nil, 0)
+	f := w.field("", v, cue.Path{}, nil, 0)
+	f.checkHints()
+	return f
 }
 
 type walker struct {
