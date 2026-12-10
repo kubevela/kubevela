@@ -166,6 +166,10 @@ type sourceResolver struct {
 	reservedFor map[string]int64
 	// budgetRefused is set when a response a binding read was refused for the budget.
 	budgetRefused bool
+	// prefetching marks a prefetch sub-resolver. A budget refusal there depends on the order
+	// concurrent bindings arrived in, so it records no hold; the lazy path that follows
+	// resolves in evaluation order and records the one that counts.
+	prefetching bool
 	// resolvedSizes holds the sizes the cache reported with the values it served, so charging
 	// them does not walk them again.
 	resolvedSizes map[string]int64
@@ -374,6 +378,17 @@ func newSourceResolver(goCtx context.Context, ctxValues map[string]interface{}, 
 	}
 }
 
+// owner names the Application this render is for, as its namespace and name, for a hold that
+// is its own (see budgetHoldKey).
+func (r *sourceResolver) owner() string {
+	ns, _ := r.ctxValues[velaprocess.ContextAppNamespace].(string)
+	if ns == "" {
+		ns, _ = r.ctxValues[velaprocess.ContextNamespace].(string)
+	}
+	name, _ := r.ctxValues[velaprocess.ContextAppName].(string)
+	return ns + "/" + name
+}
+
 // bindingProperties are a binding's properties with their expressions
 // substituted, as the binding resolves with them.
 func (r *sourceResolver) bindingProperties(sourceName, sourceType string) (map[string]interface{}, error) {
@@ -460,7 +475,7 @@ func (r *sourceResolver) resolve(sourceName string) (values map[string]interface
 		}
 	}
 	// What a failed refresh below may fall back on.
-	fallback := staleFallback{name: sourceName, sourceType: sourceType, policy: cachePolicy, stored: stored}
+	fallback := staleFallback{name: sourceName, sourceType: sourceType, policy: cachePolicy, stored: stored, started: time.Now()}
 
 	// A refresh that failed recently is not asked again until its hold expires.
 	// Putting the template's fetch to a dead upstream on every reconcile asks it
@@ -477,6 +492,14 @@ func (r *sourceResolver) resolve(sourceName string) (values map[string]interface
 		}
 	}
 
+	// A budget refusal holds this Application's refresh of the entry the same way: the next
+	// render does not fetch again what the last one could not take, and reports why.
+	budgetHold := budgetHoldKey(cachePolicy.Key, r.owner())
+	if hold, held := heldRefresh(budgetHold, time.Now()); held {
+		return r.fail(sourceName, sourceType, cachePolicy.Key, hold.cause,
+			fmt.Sprintf("refused for the budget; next attempt in %s", time.Until(hold.retryAt).Round(time.Second)))
+	}
+
 	// A source is compiled against the context the cache-key rules make readable,
 	// not the component's - so it cannot depend on anything the key ignores.
 	c, err := sourceContext(r.ctxValues, sourceName, r.surface)
@@ -491,9 +514,15 @@ func (r *sourceResolver) resolve(sourceName string) (values map[string]interface
 	}, "\n"))
 	if err != nil {
 		// A response refused for the budget is this render's limit, not the upstream's
-		// failure: no stale value stands in for it, and no hold delays other renders.
+		// failure: no stale value stands in for it, and no hold on the entry delays other
+		// Applications. It backs off like any failed refresh, though, under a hold of this
+		// Application's own: without one, every reconcile fetched the response again only to
+		// refuse it.
 		if refused := fetch.refusal(); refused != nil {
 			r.budgetRefused = true
+			if !r.prefetching {
+				recordRefreshFailureSince(budgetHold, cachePolicy.TTL, fallback.started, time.Now(), refused, false)
+			}
 			return r.fail(sourceName, sourceType, cachePolicy.Key, refused, "")
 		}
 		if v, ok := r.refreshFailed(fallback, "refresh failed; serving stale cached value", err); ok {
@@ -538,6 +567,7 @@ func (r *sourceResolver) resolve(sourceName string) (values map[string]interface
 	// Decoded: the evaluation's garbage is no longer held, whatever the write below costs.
 	fetch.decoded()
 	clearRefreshBackoff(cachePolicy.Key)
+	clearRefreshBackoff(budgetHold)
 	r.resolved[sourceName] = output
 	expiresAt := time.Now().Add(cachePolicy.TTL).Format(time.RFC3339)
 	if err := r.writeSourceCache(cachePolicy.Key, sourceType, output, cachePolicy.TTL,

@@ -227,6 +227,67 @@ func TestBudgetRefusalHoldsNoRefresh(t *testing.T) {
 	assert.Zero(t, r.budget.used)
 }
 
+// A budget refusal backs off like any failed refresh, for the Application it refused: the next
+// render reports the refusal without fetching the response again (each reconcile fetched it,
+// about once a second). Another Application reading the same entry is not held by it, and a
+// prefetch, whose refusals depend on the order its bindings arrived in, records no hold.
+func TestBudgetRefusalBacksOffForItsApplication(t *testing.T) {
+	forgetRefreshBackoffs()
+	t.Cleanup(forgetRefreshBackoffs)
+	withEvalGate(t)
+	body := structuredBody(32 << 10)
+	var gets atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		gets.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	withResolvedBytesBudget(t, int64(len(body)))
+
+	render := func(app string) error {
+		pCtx, _ := httpBindingsContext(t, 1, srv, &countingStore{})
+		pCtx.PushData(process.ContextAppName, app)
+		_, err := newTestResolver(pCtx).resolve("big0")
+		return err
+	}
+
+	err := render("app")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "read fewer or smaller sources")
+	require.Equal(t, int64(1), gets.Load())
+
+	for i := 0; i < 3; i++ {
+		err = render("app")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "read fewer or smaller sources", "the held render reports the refusal")
+		assert.Contains(t, err.Error(), "next attempt in")
+	}
+	assert.Equal(t, int64(1), gets.Load(), "the refused Application does not fetch again while held")
+
+	require.Error(t, render("other"))
+	assert.Equal(t, int64(2), gets.Load(), "another Application is not held by it")
+
+	t.Run("prefetch records no hold", func(t *testing.T) {
+		forgetRefreshBackoffs()
+		gets.Store(0)
+		pCtx, props := httpBindingsContext(t, 2, srv, &countingStore{})
+		pCtx.PushData(process.ContextAppName, "prefetched")
+		r := newTestResolver(pCtx)
+		r.prefetch(props)
+		// Once the first response is refused prefetch starts nothing more, so whether the
+		// second worker fetched first is the scheduler's choice.
+		prefetched := gets.Load()
+		require.GreaterOrEqual(t, prefetched, int64(1))
+		require.LessOrEqual(t, prefetched, int64(2))
+		assert.Zero(t, refreshBackoffs.Len(), "a prefetch refusal holds nothing")
+		_, err := resolveSourceNode(props, r)
+		require.Error(t, err)
+		assert.Equal(t, prefetched+1, gets.Load(), "the lazy path fetches the binding it refuses once")
+		assert.Equal(t, 1, refreshBackoffs.Len(), "and holds it")
+	})
+}
+
 // Parsing a response in CUE costs about a hundred times its size while it runs, and a render
 // parses up to eight at once. The process-wide gate bounds the responses being parsed at once,
 // across every render: the others wait for room instead of all running together.
@@ -455,4 +516,43 @@ func TestAGateWaitCancelledByTheContextServesStale(t *testing.T) {
 	assert.False(t, r.budgetRefused, "a cancelled wait is not a budget refusal")
 	assert.Equal(t, r.reservedFor["cfg"], r.budget.used, "what was reserved is left for the served value's charge to settle")
 	assert.Equal(t, int64(evalBytesPerReadByte), g.used, "the gate holds only the other resolution's room")
+}
+
+// A response the evaluation gate refused because other renders held its room depends on the
+// process's load, which changes within seconds, so the Application's hold lasts only while the
+// gate could not grant what was refused: the next render asks again once it could. While the
+// gate stays full it does not, so the Application is not fetching on every reconcile. A
+// refusal for the render's own budget is held for the whole wait, whatever the gate holds.
+func TestAGateBusyRefusalIsHeldOnlyWhileTheGateIsFull(t *testing.T) {
+	forgetRefreshBackoffs()
+	t.Cleanup(forgetRefreshBackoffs)
+	g := withEvalGate(t)
+	g.limit = func() int64 { return 1000 }
+	ctx := context.Background()
+
+	var a, b evalHolder
+	require.NoError(t, g.acquire(ctx, &a, 600))
+	require.NoError(t, g.acquire(ctx, &b, 100))
+	g.mu.Lock()
+	g.upgrading = &evalHolder{held: 1} // another render waiting for room while it holds some
+	g.mu.Unlock()
+	err := g.acquire(ctx, &b, 400)
+	var busy *evalGateBusyError
+	require.ErrorAs(t, err, &busy, "b's second response is refused for the others' load")
+	require.Equal(t, int64(500), busy.needs, "what b needed in all")
+
+	now := time.Now()
+	recordRefreshFailureSince("busy", time.Hour, now, now, fmt.Errorf("source %q: %w", "big0", err), false)
+	recordRefreshFailureSince("over", time.Hour, now, now, errors.New("over the render's budget"), false)
+	require.True(t, backoffHoldsRefresh("busy", now), "held while the gate is full")
+
+	g.release(&b)
+	g.mu.Lock()
+	g.upgrading = nil
+	g.mu.Unlock()
+	require.True(t, backoffHoldsRefresh("busy", now), "600 held, so 500 more still does not fit")
+
+	g.release(&a)
+	require.False(t, backoffHoldsRefresh("busy", now), "the gate could grant it now, so the next render asks")
+	require.True(t, backoffHoldsRefresh("over", now), "a refusal for the render's budget waits out its hold")
 }

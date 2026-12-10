@@ -118,6 +118,34 @@ func TestASuccessfulRefreshClearsTheHold(t *testing.T) {
 	require.False(t, backoffHoldsRefresh("demo-abc", time.Now()))
 }
 
+// A refresh that failed is not recorded over one that succeeded after it started: a resolution
+// that cleared the hold while another, begun before it, was still failing must not have that
+// failure put the hold back, or a working source is held for a failure older than its success.
+// A failure that starts after the success is recorded as the first.
+func TestAFailureOlderThanASuccessDoesNotRestoreTheHold(t *testing.T) {
+	forgetRefreshBackoffs()
+	t.Cleanup(forgetRefreshBackoffs)
+	ttl := 30 * time.Minute
+	recordRefreshFailure("entry", ttl, time.Now(), errors.New("unreachable"), true)
+	recordRefreshFailure("entry", ttl, time.Now(), errors.New("unreachable"), true)
+
+	started := time.Now()
+	clearRefreshBackoff("entry")
+	recordRefreshFailureSince("entry", ttl, started, time.Now(), errors.New("unreachable"), true)
+	require.False(t, backoffHoldsRefresh("entry", time.Now()), "the older failure did not put the hold back")
+
+	later := time.Now().Add(time.Millisecond)
+	recordRefreshFailureSince("entry", ttl, later, later, errors.New("unreachable again"), true)
+	hold, held := heldRefresh("entry", later)
+	require.True(t, held, "a failure begun after the success is recorded")
+	require.Equal(t, 1, hold.failures, "as the first, not on top of the cleared ones")
+
+	// A key with no hold is not marked when it refreshes: the marks would evict holds.
+	clearRefreshBackoff("never-failed")
+	_, found := refreshBackoffs.Get("never-failed")
+	require.False(t, found)
+}
+
 // The wait grows with consecutive failures so a long outage is not polled at
 // the rate of a brief one, and never past the freshness the author asked for.
 func TestTheHoldGrowsAndIsCappedByTheDeclaredTTL(t *testing.T) {
@@ -195,7 +223,8 @@ func TestARecoveredSourceForgetsItsFailures(t *testing.T) {
 			return 0, false
 		}
 		hold, ok := hit.(refreshHold)
-		return hold.failures, ok
+		// a refresh that worked leaves a mark with no failures in place of the hold
+		return hold.failures, ok && hold.clearedAt.IsZero()
 	}
 
 	var cacheKey string
