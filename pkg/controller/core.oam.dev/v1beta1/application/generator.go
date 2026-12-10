@@ -498,7 +498,13 @@ func (h *AppHandler) prepareWorkloadAndManifests(ctx context.Context,
 
 		if utilfeature.DefaultMutableFeatureGate.Enabled(features.MultiStageComponentApply) {
 			// inject the main workload output as "output" in the context
-			if object, err := h.liveWorkloadOutput(ctx, wl, ctxData); err == nil && object != nil {
+			object, err := h.liveWorkloadOutput(ctx, wl, ctxData)
+			if err != nil {
+				// The traits render without context.output. Say why, so a requester
+				// who may not read the workload is not left with a silent gap.
+				klog.V(common2.LogDebug).InfoS("failed to fetch workload output resource", "app", klog.KObj(h.app),
+					"component", comp.Name, "err", err.Error())
+			} else if object != nil {
 				ctxData.Output = object
 			}
 		}

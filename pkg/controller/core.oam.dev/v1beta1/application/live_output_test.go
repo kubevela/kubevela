@@ -69,6 +69,10 @@ func TestReadTrackedWorkload(t *testing.T) {
 			tracked:      []v1beta1.ManagedResource{trackedConfigMap("shop", "", "team-a", "shop")},
 			wantNoOutput: true,
 		},
+		"tracked object of another kind with the same name is not read": {
+			tracked:      []v1beta1.ManagedResource{trackedKind("Secret", "shop", "", "team-b", "shop")},
+			wantNoOutput: true,
+		},
 		"cluster named on the rendered workload must match the tracked one": {
 			tracked:      []v1beta1.ManagedResource{trackedConfigMap("shop", "", "team-b", "shop")},
 			clusterLabel: "east",
@@ -128,4 +132,11 @@ func TestReadTrackedWorkload(t *testing.T) {
 			require.Equal(t, []liveRead{*tc.wantRead}, reads)
 		})
 	}
+}
+
+// trackedKind is trackedConfigMap for an object of another kind.
+func trackedKind(kind, component, cluster, ns, name string) v1beta1.ManagedResource {
+	mr := trackedConfigMap(component, cluster, ns, name)
+	mr.Kind = kind
+	return mr
 }
