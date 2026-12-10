@@ -81,7 +81,8 @@ var _ = Describe("The chart's policy for the identity keys, on an API server", O
 		Eventually(func() bool {
 			err := as("mallory").Create(ctx, keys("vela-core-identity-keys"))
 			if err == nil {
-				Expect(admin.Delete(ctx, keys("vela-core-identity-keys"))).To(Succeed())
+				// The policy may have loaded since the create: only vela-core may delete the keys.
+				Expect(client.IgnoreNotFound(as(velaCore).Delete(ctx, keys("vela-core-identity-keys")))).To(Succeed())
 			}
 			return denied(err)
 		}).WithTimeout(30 * time.Second).Should(BeTrue())
@@ -178,7 +179,8 @@ var _ = Describe("The chart's policy for the identity keys, on a namespace being
 		Eventually(func() bool {
 			err := as("mallory").Create(ctx, keys())
 			if err == nil {
-				Expect(admin.Delete(ctx, keys())).To(Succeed())
+				// The policy may have loaded since the create: only vela-core may delete the keys.
+				Expect(client.IgnoreNotFound(as(velaCore).Delete(ctx, keys()))).To(Succeed())
 			}
 			return err != nil && strings.Contains(err.Error(), "only vela-core's ServiceAccount")
 		}).WithTimeout(30 * time.Second).Should(BeTrue())
