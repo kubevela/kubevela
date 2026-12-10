@@ -353,7 +353,7 @@ func (r registryImpl) AddRegistry(ctx context.Context, registry Registry) error 
 		return err
 	}
 
-	orphan := r.orphanedCredentialSecret(registries, registry)
+	orphan, referenced := r.orphanedCredentialSecret(registries, registry)
 	registries[registry.Name] = registry
 	b, err := json.Marshal(registries)
 	if err != nil {
@@ -363,42 +363,59 @@ func (r registryImpl) AddRegistry(ctx context.Context, registry Registry) error 
 	if err := r.client.Update(ctx, cm); err != nil {
 		return err
 	}
-	return r.deleteOwnSecret(ctx, orphan)
+	return r.deleteOwnSecret(ctx, orphan, referenced)
 }
 
 // orphanedCredentialSecret returns the Secret that saving next over the stored
 // record of the same name leaves unreferenced, or "". Only the store's own
 // Secret is considered: when the new record drops the credential it held,
 // nothing else would ever delete it.
-func (r registryImpl) orphanedCredentialSecret(stored map[string]Registry, next Registry) string {
+func (r registryImpl) orphanedCredentialSecret(stored map[string]Registry, next Registry) (string, bool) {
 	prev, ok := stored[next.Name]
 	if !ok {
-		return ""
+		return "", false
 	}
 	prev.addedAs = r.list
-	if prev.credentialSource() == nil {
-		return ""
-	}
-	ref := prev.credentialSource().GetTokenSecretRef()
-	if ref == "" || ref != r.ownTokenSecretName(next.Name) {
-		return ""
+	own, referenced := r.ownSecretOf(prev, next.Name)
+	if own == "" {
+		return "", false
 	}
 	// A ref naming any other Secret is ignored on read, so it keeps nothing.
-	if source := next.credentialSource(); source != nil && (source.GetToken() != "" || source.GetTokenSecretRef() == ref) {
-		return ""
+	if source := next.credentialSource(); source != nil && (source.GetToken() != "" || source.GetTokenSecretRef() == own) {
+		return "", false
 	}
-	return ref
+	return own, referenced
+}
+
+// ownSecretOf returns the store's own Secret that the stored record uses, and
+// whether the record refers to it. A record whose ref an older client dropped
+// still uses it (loadDroppedRef reads it), so it is returned unreferenced: it
+// may not exist.
+func (r registryImpl) ownSecretOf(reg Registry, key string) (string, bool) {
+	source := reg.credentialSource()
+	if source == nil {
+		return "", false
+	}
+	own := r.ownTokenSecretName(key)
+	switch ref := source.GetTokenSecretRef(); {
+	case ref == own:
+		return own, true
+	case ref == "" && source.GetToken() == "" && reg.droppableCredentialKind() != "":
+		return own, false
+	}
+	return "", false
 }
 
 // deleteOwnSecret deletes the named Secret, if any, once the registry has been
 // saved without the credential it held, or deleted. The ConfigMap has already
-// been updated, so a failure is reported, not returned.
-func (r registryImpl) deleteOwnSecret(ctx context.Context, name string) error {
+// been updated, so a failure is reported, not returned; a refusal is reported
+// only when the record referred to the Secret, as otherwise it may not exist.
+func (r registryImpl) deleteOwnSecret(ctx context.Context, name string, referenced bool) error {
 	if name == "" {
 		return nil
 	}
 	secret := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: velatypes.DefaultKubeVelaNS}}
-	if err := r.client.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
+	if err := r.client.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) && (referenced || !apierrors.IsForbidden(err)) {
 		_, _ = fmt.Fprintf(os.Stderr, "Warning: Secret %s is no longer used by its registry, but could not be deleted: %v\n", name, err)
 	}
 	return nil
@@ -480,10 +497,7 @@ func (r registryImpl) DeleteRegistry(ctx context.Context, name string) error {
 
 	// Only the Secret the store created for this registry is deleted with it;
 	// a ref naming any other Secret is left alone.
-	ownSecret := ""
-	if source := reg.credentialSource(); source != nil && source.GetTokenSecretRef() != "" && source.GetTokenSecretRef() == r.ownTokenSecretName(name) {
-		ownSecret = source.GetTokenSecretRef()
-	}
+	ownSecret, referenced := r.ownSecretOf(reg, name)
 	// A git or oci:// token's Secret goes first, as before. A Helm password or
 	// crate OCI token had no Secret before, so deleting such a registry needed
 	// no Secret access: its Secret goes after the record, as best effort.
@@ -509,7 +523,7 @@ func (r registryImpl) DeleteRegistry(ctx context.Context, name string) error {
 	if err := r.client.Update(ctx, cm); err != nil {
 		return err
 	}
-	return r.deleteOwnSecret(ctx, ownSecret)
+	return r.deleteOwnSecret(ctx, ownSecret, referenced)
 }
 
 func (r registryImpl) UpdateRegistry(ctx context.Context, registry Registry) error {
@@ -524,7 +538,7 @@ func (r registryImpl) UpdateRegistry(ctx context.Context, registry Registry) err
 	if _, ok := registries[registry.Name]; !ok {
 		return fmt.Errorf("addon registry %s not exist", registry.Name)
 	}
-	orphan := r.orphanedCredentialSecret(registries, registry)
+	orphan, referenced := r.orphanedCredentialSecret(registries, registry)
 	registries[registry.Name] = registry
 	b, err := json.Marshal(registries)
 	if err != nil {
@@ -534,7 +548,7 @@ func (r registryImpl) UpdateRegistry(ctx context.Context, registry Registry) err
 	if err := r.client.Update(ctx, cm); err != nil {
 		return err
 	}
-	return r.deleteOwnSecret(ctx, orphan)
+	return r.deleteOwnSecret(ctx, orphan, referenced)
 }
 
 func (r registryImpl) GetRegistry(ctx context.Context, name string) (Registry, error) {

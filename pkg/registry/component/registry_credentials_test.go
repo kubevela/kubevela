@@ -279,6 +279,14 @@ func TestDeletingWhenTheCredentialSecretCannotBeDeleted(t *testing.T) {
 		})
 	}
 
+	// A registry without a credential may have no Secret: a refused delete is not reported.
+	quiet := listStore(fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(forbidDelete).Build(), AddonRegistries)
+	require.NoError(t, quiet.AddRegistry(ctx, Registry{Name: "anon", Helm: &HelmSource{URL: "https://public.example.com"}}))
+	stderr := captureOutput(t, &os.Stderr, func() {
+		require.NoError(t, quiet.DeleteRegistry(ctx, "anon"))
+	})
+	assert.Empty(t, stderr)
+
 	cli := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(forbidDelete).Build()
 	store := listStore(cli, AddonRegistries)
 	require.NoError(t, store.AddRegistry(ctx, Registry{Name: "g", Git: &GitAddonSource{URL: "https://git.example.com/o/r", Token: "PW"}}))
@@ -561,4 +569,54 @@ func TestOwnSecretIsMarkedWithItsCredentialKind(t *testing.T) {
 	require.NoError(t, crates.AddRegistry(ctx, Registry{Name: "c", Helm: &HelmSource{URL: "123.dkr.ecr.example.com/crates", Username: "AWS", Token: "PW"}}))
 	v, _ = mark(crates.secretNamePrefix + "c")
 	assert.Equal(t, "oci-token", v)
+}
+
+// The own Secret of a record whose ref an older client dropped still goes with
+// the credential: deleting the registry, or saving it without the credential,
+// removes it, so a registry added again under the name does not get it back.
+func TestDroppedRefSecretGoesWithTheRegistry(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		list    RegistryList
+		helm    func(cred string) *HelmSource
+		inToken bool
+	}{
+		"addon list, Helm password": {list: AddonRegistries, helm: func(c string) *HelmSource {
+			return &HelmSource{URL: "https://charts.example.com", Username: "u", Password: c}
+		}},
+		"crate list, bare-host OCI": {list: CrateRegistries, inToken: true, helm: func(c string) *HelmSource {
+			return &HelmSource{URL: "123.dkr.ecr.example.com/crates", Username: "AWS", Token: c}
+		}},
+	} {
+		value := func(r Registry) string {
+			if tc.inToken {
+				return r.Helm.Token
+			}
+			return r.Helm.Password
+		}
+		for _, how := range []string{"delete and add again", "save without the credential"} {
+			t.Run(name+", "+how, func(t *testing.T) {
+				warnedInlineCredentials = sync.Map{}
+				cli, _ := recordingRegistryClient(t)
+				store := listStore(cli, tc.list)
+				own := store.secretNamePrefix + "r"
+				require.NoError(t, store.AddRegistry(ctx, Registry{Name: "r", Helm: tc.helm("PW")}))
+				rewriteAsOlderClient(t, cli, tc.list, func(map[string]Registry) {})
+				require.Empty(t, storedRecord(t, cli, tc.list, "r").Helm.TokenSecretRef)
+
+				_ = captureOutput(t, &os.Stderr, func() {
+					if how == "delete and add again" {
+						require.NoError(t, store.DeleteRegistry(ctx, "r"))
+						require.NoError(t, store.AddRegistry(ctx, Registry{Name: "r", Helm: tc.helm("")}))
+					} else {
+						require.NoError(t, store.UpdateRegistry(ctx, Registry{Name: "r", Helm: tc.helm("")}))
+					}
+				})
+				assert.False(t, secretExists(t, cli, own), "the Secret outlived its credential")
+				got, err := store.GetRegistry(ctx, "r")
+				require.NoError(t, err)
+				assert.Empty(t, value(got), "the old credential came back")
+			})
+		}
+	}
 }
