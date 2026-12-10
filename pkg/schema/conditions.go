@@ -732,8 +732,8 @@ type clause struct {
 	// is a conjunction.
 	reads []string
 	// outside are the names the struct holding the comprehension declares
-	// itself, whose comment is theirs wherever a body refines them.
-	outside map[string]bool
+	// itself, with their comments there.
+	outside map[string]string
 }
 
 func (c clause) index(name string) int {
@@ -815,17 +815,30 @@ func (w *walker) clauseOf(v cue.Value, name string) (string, clauseField, bool) 
 
 // placeInClause records which `if` body a field came from, and takes its
 // description and hints from that body's comment, since Doc() gives every
-// body's. A body with no comment gives none, unless the name is declared
-// outside the bodies too, where its comment is.
+// body's. A body with no comment takes the comment of the name's declaration
+// outside the bodies, or none.
 func (w *walker) placeInClause(f *Field, parent cue.Value) {
 	key, cf, ok := w.clauseOf(parent, f.Name)
 	if !ok {
 		return
 	}
 	f.clause = key
-	if cf.doc != "" || !w.clauses[key].outside[f.Name] {
-		f.apply(parseDoc(cf.doc))
+	text := cf.doc
+	if text == "" {
+		text = w.clauses[key].outside[f.Name]
 	}
+	f.apply(parseDoc(text))
+}
+
+// fieldComment is the comment written above a field.
+func fieldComment(fd *ast.Field) string {
+	var doc []string
+	for _, cg := range ast.Comments(fd) {
+		if cg.Doc {
+			doc = append(doc, cg.Text())
+		}
+	}
+	return strings.Join(doc, "\n")
 }
 
 // scanSource collects every identifier an `if` clause reads, which bounds the
@@ -847,13 +860,13 @@ func scanSource(src string) (map[string]bool, map[string]clause) {
 	}
 	var stack []guards
 	// declared are the names each comprehension's enclosing struct declares.
-	declared := map[*ast.Comprehension]map[string]bool{}
+	declared := map[*ast.Comprehension]map[string]string{}
 	note := func(elts []ast.Decl) {
-		names := map[string]bool{}
+		names := map[string]string{}
 		for _, el := range elts {
 			if fd, ok := el.(*ast.Field); ok {
 				if name, _, err := ast.LabelName(fieldLabel(fd.Label)); err == nil {
-					names[name] = true
+					names[name] = fieldComment(fd)
 				}
 			}
 		}
@@ -928,13 +941,7 @@ func scanSource(src string) (map[string]bool, map[string]clause) {
 					key = name
 					continue
 				}
-				var doc []string
-				for _, cg := range ast.Comments(fd) {
-					if cg.Doc {
-						doc = append(doc, cg.Text())
-					}
-				}
-				cl.fields = append(cl.fields, clauseField{name: name, doc: strings.Join(doc, "\n")})
+				cl.fields = append(cl.fields, clauseField{name: name, doc: fieldComment(fd)})
 			}
 			clauses[key] = cl
 		}

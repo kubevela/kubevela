@@ -392,3 +392,26 @@ func TestGenerateSplitFieldAcceptsEachBranchValue(t *testing.T) {
 	assert.Empty(t, name.OneOf)
 	require.NoError(t, name.VisitJSON("x"))
 }
+
+func TestGenerateUncommentedBranchKeepsOutsideHelp(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b"
+	agent?: string
+	// +usage=The query
+	// +ui:label=Query
+	query?: string
+	if kind == "a" {
+		// +usage=The Alpha query
+		// +ui:label=Alpha Query
+		// +ui:showWhen=agent == null
+		query?: =~"^a"
+	}
+	if kind == "b" {query?: =~"^b"}
+}`)
+	got := fieldsNamed(ps.UI, "query")
+	require.Len(t, got, 2)
+	assert.Equal(t, "Alpha Query", got[0].Label)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Value: "b"}}, got[1].Conditions, "b's copy is not hidden by a's showWhen")
+	assert.Equal(t, "The query", got[1].Description, "b's copy takes the outside help, not a's")
+	assert.Equal(t, "Query", got[1].Label)
+}
