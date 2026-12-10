@@ -495,6 +495,19 @@ type ReadBudget interface {
 	Release(n int64)
 }
 
+// ReadBudgetGrower is a ReadBudget that is told when a reservation is for a buffer replacing one
+// still held. HTTPGetWithBudget grows its buffer by reserving the new one, copying into it and then
+// releasing the old one; a budget that implements Grow is called for the new buffer instead of
+// Reserve, so it can tell what the download holds once the copy is done (to) from the moment both
+// buffers are live (from plus to).
+type ReadBudgetGrower interface {
+	ReadBudget
+	// Grow takes to bytes for a buffer that replaces one of from bytes already reserved, or
+	// returns an error saying why it cannot. The caller releases from (Release) once it has
+	// copied the old buffer.
+	Grow(from, to int64) error
+}
+
 // budgetedReadFirstChunk is the first buffer HTTPGetWithBudget reserves and allocates.
 const budgetedReadFirstChunk = 32 << 10
 
@@ -534,8 +547,13 @@ func readAllBudgeted(r io.Reader, declared, limit int64, budget ReadBudget) ([]b
 		return nil, 0, err
 	}
 	// grow moves buf to a new buffer of size bytes, reserved before it is allocated.
+	grower, _ := budget.(ReadBudgetGrower)
 	grow := func(size int64) error {
-		if err := budget.Reserve(size); err != nil {
+		reserve := budget.Reserve
+		if grower != nil && held > 0 {
+			reserve = func(n int64) error { return grower.Grow(held, n) }
+		}
+		if err := reserve(size); err != nil {
 			return err
 		}
 		grown := make([]byte, len(buf), size)
