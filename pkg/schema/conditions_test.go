@@ -415,3 +415,30 @@ func TestGenerateUncommentedBranchKeepsOutsideHelp(t *testing.T) {
 	assert.Equal(t, "The query", got[1].Description, "b's copy takes the outside help, not a's")
 	assert.Equal(t, "Query", got[1].Label)
 }
+
+func TestGenerateNestedBranchKeepsOutsideHelp(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b"
+	mode: "x" | "y"
+	// +usage=The query
+	// +ui:label=Query
+	query?: string
+	if kind == "a" {
+		if mode == "x" {
+			// +usage=The Alpha query
+			// +ui:label=Alpha Query
+			query?: =~"^a"
+		}
+		if mode == "y" {query?: =~"^b"}
+	}
+}`)
+	var labels []string
+	for _, f := range fieldsNamed(ps.UI, "query") {
+		labels = append(labels, f.Label)
+		if f.Label != "Alpha Query" {
+			assert.Equal(t, "The query", f.Description, "a nested body with no comment takes the help from two levels up")
+		}
+	}
+	assert.Contains(t, labels, "Alpha Query")
+	assert.Contains(t, labels, "Query")
+}

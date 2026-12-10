@@ -731,8 +731,9 @@ type clause struct {
 	// and those of the bodies enclosing it, when every one of those clauses
 	// is a conjunction.
 	reads []string
-	// outside are the names the struct holding the comprehension declares
-	// itself, with their comments there.
+	// outside are the names declared around the body, by the struct holding
+	// the comprehension and by every `if` body enclosing it, with their
+	// comments there. The nearest declaration wins.
 	outside map[string]string
 }
 
@@ -860,9 +861,15 @@ func scanSource(src string) (map[string]bool, map[string]clause) {
 	}
 	var stack []guards
 	// declared are the names each comprehension's enclosing struct declares.
+	// An `if` body also carries the names its own comprehension sees, so a
+	// declaration reaches bodies nested at any depth.
 	declared := map[*ast.Comprehension]map[string]string{}
-	note := func(elts []ast.Decl) {
+	inherited := map[*ast.StructLit]map[string]string{}
+	note := func(elts []ast.Decl, base map[string]string) {
 		names := map[string]string{}
+		for name, doc := range base {
+			names[name] = doc
+		}
 		for _, el := range elts {
 			if fd, ok := el.(*ast.Field); ok {
 				if name, _, err := ast.LabelName(fieldLabel(fd.Label)); err == nil {
@@ -879,13 +886,16 @@ func scanSource(src string) (map[string]bool, map[string]clause) {
 	ast.Walk(f, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.File:
-			note(n.Decls)
+			note(n.Decls, nil)
 		case *ast.StructLit:
-			note(n.Elts)
+			note(n.Elts, inherited[n])
 		}
 		c, ok := n.(*ast.Comprehension)
 		if !ok {
 			return true
+		}
+		if body, ok := c.Value.(*ast.StructLit); ok {
+			inherited[body] = declared[c]
 		}
 		var g guards
 		if len(stack) > 0 {
