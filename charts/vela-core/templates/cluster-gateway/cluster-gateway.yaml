@@ -73,14 +73,15 @@ spec:
           ports:
             - containerPort: {{ .Values.multicluster.clusterGateway.port }}
           {{- $selfManaged := include "kubevela.clusterGatewaySelfManagedCerts" . }}
-          {{- if $selfManaged }}
-          # Not Ready before it serves, so not before its serving cert is prepared.
+          # Not Ready before it serves, and not before its post-start hooks are done, which
+          # include the sync of its cluster Secret cache: without this a rollout replaces the
+          # old pod before the new one knows any cluster. Every mode serves HTTPS on this
+          # port (a self-signed cert without secureTLS), and /readyz needs no credentials.
           readinessProbe:
             httpGet:
               path: /readyz
               port: {{ .Values.multicluster.clusterGateway.port }}
               scheme: HTTPS
-          {{- end }}
           volumeMounts:
             - mountPath: /etc/proxy-config
               name: proxy-config

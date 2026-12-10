@@ -80,7 +80,6 @@ var _ = Describe("cluster-gateway serving cert", func() {
 			}
 		}
 		Expect(found).To(BeTrue(), "the gateway TLS Secret is not mounted")
-		Expect(readinessProbeOf(get(objs, "Deployment", ns, gatewayDeploy))).To(BeEmpty())
 	})
 
 	Describe("with manageServingCert", func() {
@@ -122,20 +121,6 @@ var _ = Describe("cluster-gateway serving cert", func() {
 			Expect(secret["metadata"]).To(HaveKeyWithValue("annotations", HaveKeyWithValue("helm.sh/resource-policy", "keep")))
 		})
 
-		It("is Ready only once it serves /readyz over HTTPS", func() {
-			var probe struct {
-				HTTPGet struct {
-					Path   string      `json:"path"`
-					Port   interface{} `json:"port"`
-					Scheme string      `json:"scheme"`
-				} `json:"httpGet"`
-			}
-			convert(readinessProbeOf(get(objects("kubevela", selfManagedOn), "Deployment", ns, gatewayDeploy)), &probe)
-			Expect(probe.HTTPGet.Path).To(Equal("/readyz"))
-			Expect(probe.HTTPGet.Scheme).To(Equal("HTTPS"))
-			Expect(probe.HTTPGet.Port).To(BeNumerically("==", 9443))
-		})
-
 		DescribeTable("refuses values it cannot work with",
 			func(message string, sets ...string) {
 				out, err := render("kubevela", append(sets, selfManagedOn)...)
@@ -147,6 +132,31 @@ var _ = Describe("cluster-gateway serving cert", func() {
 			Entry("multicluster off", "multicluster.enabled is false", "multicluster.enabled=false"),
 		)
 	})
+
+	// Every mode, also the released gateway image of the default mode, serves HTTPS on its
+	// port and answers /readyz without credentials. /readyz turns ready only after the
+	// post-start hooks, which sync the cluster Secret cache, so a rollout never swaps in a
+	// gateway that does not know the clusters yet.
+	DescribeTable("is Ready only once it serves /readyz over HTTPS",
+		func(port int, sets ...string) {
+			var probe struct {
+				HTTPGet struct {
+					Path   string      `json:"path"`
+					Port   interface{} `json:"port"`
+					Scheme string      `json:"scheme"`
+				} `json:"httpGet"`
+			}
+			convert(readinessProbeOf(get(objects("kubevela", sets...), "Deployment", ns, gatewayDeploy)), &probe)
+			Expect(probe.HTTPGet.Path).To(Equal("/readyz"))
+			Expect(probe.HTTPGet.Scheme).To(Equal("HTTPS"))
+			Expect(probe.HTTPGet.Port).To(BeNumerically("==", port))
+		},
+		Entry("vela-core issues the cert (default)", 9443),
+		Entry("cluster-gateway manages the cert", 9443, selfManagedOn),
+		Entry("cert-manager issues the cert", 9443, certManagerOn),
+		Entry("without secure TLS, on the gateway's self-signed cert", 9443, "multicluster.clusterGateway.secureTLS.enabled=false"),
+		Entry("on another port", 8443, "multicluster.clusterGateway.port=8443"),
+	)
 
 	It("is independent of the credential provider gate", func() {
 		objs := objects("kubevela", "multicluster.clusterGateway.credentialProviders.enabled=true")
