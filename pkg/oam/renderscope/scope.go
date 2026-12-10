@@ -22,14 +22,21 @@ limitations under the License.
 // reach depends on two things the template must never choose: the namespace of
 // the hub Application it renders for, and the namespace the definition itself
 // was installed in. Both travel in the Go context (With, From), which CUE
-// cannot see, and the definition that produced an object travels on the object
-// as an annotation stamped after the template has been evaluated (Stamp), so a
-// template cannot forge it either.
+// cannot see.
+//
+// Which definition produced a rendered object (its Provenance) is computed at
+// render time in pkg/appfile (provenanceOf), from the definitions the render
+// loaded rather than from anything the template writes, and checked before the
+// object is placed. Stamp, FromObject and Strip, which carry provenance on an
+// object as an annotation, are kept for later use and are not called yet.
 package renderscope
 
 import (
 	"context"
 	"encoding/json"
+	"slices"
+
+	"github.com/kubevela/pkg/multicluster"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -95,6 +102,11 @@ type Scope struct {
 	Definition DefinitionRef
 	// Tier is the tier of Definition.
 	Tier Tier
+	// Placements are, for each managed cluster, the namespaces the
+	// Application's topology places it into there. On that cluster they count
+	// as the Application's own namespace. The hub is never listed: there the
+	// Application's namespace is its own, wherever placement puts it.
+	Placements map[string][]string
 }
 
 type scopeKey struct{}
@@ -120,6 +132,27 @@ func WithAppNamespace(ctx context.Context, appNamespace string) context.Context 
 	s, _ := From(ctx)
 	s.AppNamespace = appNamespace
 	return With(ctx, s)
+}
+
+// WithPlacements records, keeping the rest of the scope, the namespaces the
+// Application's topology places it into on each managed cluster. Entries for
+// the hub are ignored.
+func WithPlacements(ctx context.Context, placements map[string][]string) context.Context {
+	s, _ := From(ctx)
+	s.Placements = map[string][]string{}
+	for cluster, namespaces := range placements {
+		if multicluster.IsLocal(cluster) {
+			continue
+		}
+		s.Placements[cluster] = append([]string(nil), namespaces...)
+	}
+	return With(ctx, s)
+}
+
+// placedIn reports whether the Application's topology places it into
+// namespace on the managed cluster.
+func (s Scope) placedIn(cluster, namespace string) bool {
+	return namespace != "" && !multicluster.IsLocal(cluster) && slices.Contains(s.Placements[cluster], namespace)
 }
 
 // WithDefinition records def, and its tier, in ctx, keeping the Application

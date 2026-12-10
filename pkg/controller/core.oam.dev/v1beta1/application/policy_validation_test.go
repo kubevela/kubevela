@@ -670,8 +670,8 @@ output: {
 
 })
 
-// utilImportTemplate calls a provider only the upstream default compiler,
-// which renders Application-scoped policies, registers.
+// utilImportTemplate calls a provider that the policy compilers, which render
+// Application-scoped policies, register.
 const utilImportTemplate = `
 import "vela/util"
 

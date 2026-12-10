@@ -25,8 +25,11 @@ import (
 
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -112,13 +115,18 @@ func ParseGroupKinds(list string) (map[schema.GroupKind]struct{}, error) {
 		}
 		// an entry that matches nothing would leave its type allowed
 		parts := strings.SplitN(t, ".", 3)
-		if len(parts) < 2 || parts[0] == "" || strings.Contains(parts[0], ":") || !isVersion(parts[1]) ||
-			(len(parts) == 3 && strings.ContainsAny(parts[2], ":/")) {
-			return nil, errors.Errorf("entry %q must be Kind.version[.group]", t)
+		invalid := errors.Errorf("entry %q must be Kind.version[.group]", t)
+		// kind and group are checked as the API server checks a CRD's kind and group
+		if len(parts) < 2 || len(validation.IsDNS1035Label(strings.ToLower(parts[0]))) > 0 || !isVersion(parts[1]) {
+			return nil, invalid
 		}
 		var group string
 		if len(parts) == 3 && !strings.EqualFold(parts[2], "core") {
 			group = parts[2]
+			// an empty group (a trailing dot) is refused here too
+			if len(validation.IsDNS1123Subdomain(strings.ToLower(group))) > 0 {
+				return nil, invalid
+			}
 		}
 		out[GroupKindKey(group, parts[0])] = struct{}{}
 	}
@@ -320,6 +328,12 @@ func (g *Grants) SecretAllowed(ctx context.Context, consumer, namespace, name st
 		meta := &metav1.PartialObjectMetadata{}
 		meta.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
 		if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, meta); err != nil {
+			if kerrors.IsNotFound(err) {
+				// Refused as an unlisted Secret is, so a refusal does not tell whether a
+				// Secret exists. Not cached, so a Secret created later is read.
+				klog.V(4).InfoS("Secret read refused: the Secret does not exist", "namespace", namespace, "name", name, "consumer", consumer)
+				return secretNotGranted(consumer)
+			}
 			// Not cached, so a transient error does not stick.
 			return errors.Wrap(err, "cannot read the Secret's grant")
 		}
@@ -337,9 +351,16 @@ func (g *Grants) SecretAllowed(ctx context.Context, consumer, namespace, name st
 		g.mu.Unlock()
 	}
 	if !e.from[consumer] {
-		return errors.Errorf("the Secret's %s annotation does not list namespace %s", AnnotationReadableFrom, consumer)
+		klog.V(4).InfoS("Secret read refused: its grant annotation does not list the namespace", "namespace", namespace, "name", name,
+			"consumer", consumer, "annotation", AnnotationReadableFrom)
+		return secretNotGranted(consumer)
 	}
 	return nil
+}
+
+// secretNotGranted is the one refusal for a Secret that is missing or does not list consumer.
+func secretNotGranted(consumer string) error {
+	return errors.Errorf("the Secret does not exist or its %s annotation does not list namespace %s", AnnotationReadableFrom, consumer)
 }
 
 func describeGK(gk schema.GroupKind) string {

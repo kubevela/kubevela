@@ -50,7 +50,8 @@ func TestRegisterParsesOnlyTheThreeModes(t *testing.T) {
 	require.Equal(t, "off|audit|on", f.Value.Type())
 	require.True(t, strings.HasPrefix(f.Usage, "Lets Applications outside vela-system write cluster-scoped objects. off enforces"), f.Usage)
 	require.True(t, strings.HasSuffix(f.Usage, "Not recommended."), f.Usage)
-	require.Contains(t, f.Usage, "kubevela_legacy_behaviour_total")
+	require.Contains(t, f.Usage, "audit keeps the old behaviour and reports each use as a metric (kubevela_legacy_behaviour_total) "+
+		"and a log line, and as a Warning Event where the use concerns an object;")
 
 	for in, want := range map[string]Mode{"audit": Audit, "ON": On, " off ": Off} {
 		require.NoError(t, fs.Parse([]string{"--legacy-cluster-scoped-writes=" + in}))

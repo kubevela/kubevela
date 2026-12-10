@@ -699,9 +699,11 @@ func (h *AppHandler) renderPolicyCUETemplate(ctx monitorContext.Context, app *v1
 		baseContext,
 	}, "\n")
 
-	// In the system definition namespace, cluster reads and guarded http,
-	// which these policies are documented to use; anywhere else the packages
-	// of component and trait templates with confined reads (pkg/cue/cuex).
+	// A policy in the system definition namespace compiles with cluster reads
+	// and guarded http, which these policies are documented to use; a policy in
+	// any other namespace compiles with the packages of component and trait
+	// templates, its reads confined to the Application's namespace
+	// (pkg/cue/cuex).
 	goCtx := renderscope.WithDefinition(pCtx.GetCtx(), renderscope.DefinitionRef{
 		Kind: v1beta1.PolicyDefinitionKind, Name: policyDef.Name, Namespace: policyDef.Namespace})
 	val, err := velacuex.ApplicationPolicyCompilerFor(goCtx, policyDef.Namespace).CompileString(goCtx, cueSource)

@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -55,6 +56,8 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
+	pkgpolicy "github.com/oam-dev/kubevela/pkg/policy"
+	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
 	"github.com/oam-dev/kubevela/pkg/workflow/providers"
 	oamprovidertypes "github.com/oam-dev/kubevela/pkg/workflow/providers/types"
@@ -111,6 +114,13 @@ func (h *AppHandler) GenerateApplicationSteps(ctx monitorContext.Context,
 	// Application's namespace plus read grants; a tenant-tier step's writes
 	// to the Application's namespace plus write grants.
 	ctxWithRuntimeParams = renderscope.WithAppNamespace(ctxWithRuntimeParams, app.Namespace)
+	// On a managed cluster, the namespaces the Application's topology places it into are its
+	// own; a deploy step records its own, exact placements for what it renders.
+	if placements, err := pkgpolicy.GetPlacementsFromTopologyPolicies(ctx, h.Client, app.Namespace, af.Policies, resourcekeeper.AllowCrossNamespaceResource); err == nil {
+		ctxWithRuntimeParams = renderscope.WithPlacements(ctxWithRuntimeParams, pkgpolicy.PlacementNamespaces(placements, app.Namespace))
+	} else {
+		klog.V(4).InfoS("no topology placements recorded for the render scope", "app", klog.KObj(app), "err", err)
+	}
 	ctxWithRuntimeParams = providers.WithStepDefinitions(ctxWithRuntimeParams,
 		providers.NewStepDefinitions(af.WorkflowSteps, appRev.Spec.WorkflowStepDefinitions))
 	ctx.SetContext(ctxWithRuntimeParams)

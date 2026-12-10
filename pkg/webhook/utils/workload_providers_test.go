@@ -36,6 +36,8 @@ func TestWorkloadTemplatesCannotWriteOrReachTheNetwork(t *testing.T) {
 		"kube.#Patch": "import \"vela/kube\"\n_w: kube.#Patch & {$params: {resource: {apiVersion: \"v1\", kind: \"ConfigMap\", metadata: name: \"x\"}, patch: {}}}" + out,
 		"vela/http":   "import \"vela/http\"\n_h: http.#Do & {$params: {method: \"GET\", url: \"https://example.com\"}}" + out,
 		"vela/config": "import \"vela/config\"\n_c: config.#ImageRegistry & {}" + out,
+		// refused at import, so the body does not matter
+		"vela/registry": "import \"vela/registry\"\n_r: registry" + out,
 	} {
 		err := ValidateCuexTemplate(ctx, tmpl)
 		require.Error(t, err, name)
