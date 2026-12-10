@@ -186,8 +186,8 @@ func (r *Reconciler) reconcileConnect(ctx context.Context, sc *v1beta1.SpokeClus
 		if len(sc.Spec.Credential.CredentialProvider.ConfigFrom) > 0 {
 			// Nothing is written until the whole config can be built; an existing provider
 			// gateway Secret keeps its last config. A missing object or key waits for the
-			// ConfigMap watch or the next pass; a failed read or a bad value is retried with
-			// backoff.
+			// ConfigMap or Secret watch or the next pass; a failed read or a bad value is
+			// retried with backoff.
 			if ref.Config, err = credential.MergedConfig(ctx, r.secretReader(), sc); err != nil {
 				setCondition(status, v1beta1.SpokeClusterConditionCredentialValid, metav1.ConditionFalse, reasonConfigRefNotFound, err.Error())
 				markConnectionUnobserved(status, reasonConfigRefNotFound, err.Error())
@@ -678,16 +678,19 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1beta1.SpokeCluster{}, configMapRefIndex, configMapRefIndexKeys); err != nil {
 		return fmt.Errorf("unable to index SpokeClusters by configFrom ConfigMap: %w", err)
 	}
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1beta1.SpokeCluster{}, configSecretRefIndex, configSecretRefIndexKeys); err != nil {
+		return fmt.Errorf("unable to index SpokeClusters by configFrom Secret: %w", err)
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(controller.Options{
 			MaxConcurrentReconciles: r.concurrentReconciles,
 		}).
 		For(&v1beta1.SpokeCluster{}, builder.WithPredicates(ignoreOwnStatusWrites)).
-		// Source kubeconfig Secrets in the gateway namespace already sit in the
-		// RBAC-01 informer. A cluster-wide Secret watch would need ClusterRole
-		// list/watch, which that change removed on purpose. Tenant-namespace
-		// rotations still wait for the next probe (APIReader re-reads them).
-		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.mapKubeconfigSecret),
+		// Source kubeconfig Secrets and configFrom Secrets in the gateway namespace
+		// already sit in the RBAC-01 informer. A cluster-wide Secret watch would need
+		// ClusterRole list/watch, which that change removed on purpose. Tenant-namespace
+		// changes still wait for the next probe (APIReader re-reads them).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.mapSourceSecret),
 			builder.WithPredicates(sourceKubeconfigSecretPredicate)).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.mapConfigMap), builder.OnlyMetadata).
 		Complete(r)

@@ -70,6 +70,7 @@ func newTestReconciler(t GinkgoTInterface, objs ...client.Object) *Reconciler {
 		WithObjects(objs...).
 		WithStatusSubresource(&v1beta1.SpokeCluster{}).
 		WithIndex(&v1beta1.SpokeCluster{}, configMapRefIndex, configMapRefIndexKeys).
+		WithIndex(&v1beta1.SpokeCluster{}, configSecretRefIndex, configSecretRefIndexKeys).
 		Build()
 	// Deliberately a second, distinct client. Spoke reads must go through SpokeReader, so
 	// any code that reaches for the hub client instead fails identity checks rather than

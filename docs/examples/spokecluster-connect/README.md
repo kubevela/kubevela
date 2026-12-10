@@ -127,7 +127,7 @@ credentialProvider:
 - vela-cluster-core merges the `configFrom` items in order, then the inline `config`. Objects merge key by key; lists and scalars are replaced. The value under each key is a YAML or JSON object.
 - The schema check and `provider-config` use the merged result. cluster-gateway reads only the gateway Secret and never follows a reference.
 - References stay in the SpokeCluster's namespace. A missing object or key gives `CredentialValid=False` with reason `ConfigRefNotFound`; the webhook admits the SpokeCluster with a warning.
-- A changed ConfigMap is picked up at once for every SpokeCluster that refers to it. A changed Secret is picked up at the next probe (every `probeIntervalSeconds`, 30 s by default), because vela-cluster-core does not watch Secrets outside the cluster-gateway namespace and re-reads a referenced Secret on every pass.
+- A changed ConfigMap is picked up at once for every SpokeCluster that refers to it. So is a changed Secret in the cluster-gateway namespace. In any other namespace a changed Secret is picked up at the next probe (every `probeIntervalSeconds`, 30 s by default): vela-cluster-core does not watch Secrets outside the cluster-gateway namespace, and re-reads a referenced Secret on every pass.
 - A `secretRef` is for teams that keep shared settings in Secrets. Its values still end up in `provider-config`, so the merged config must not hold a credential.
 
 ## Probe and inventory

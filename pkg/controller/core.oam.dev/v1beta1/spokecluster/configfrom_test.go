@@ -22,11 +22,13 @@ import (
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 )
@@ -198,4 +200,85 @@ var _ = It("HoldGatewaySecretMessages", func() {
 	if cond == nil || cond.Status != metav1.ConditionTrue || !strings.Contains(cond.Message, `provider "gcp"`) {
 		t.Errorf("kept provider secret: Registered = %+v, want True naming provider gcp", cond)
 	}
+})
+
+// secretConfigSpoke is a provider spoke that takes its shared settings from a Secret.
+func secretConfigSpoke(name, secret string) *v1beta1.SpokeCluster {
+	sc := providerSpoke(name)
+	sc.Spec.Credential.CredentialProvider.Config = &runtime.RawExtension{Raw: []byte(`{"clusterName":"` + name + `"}`)}
+	sc.Spec.Credential.CredentialProvider.ConfigFrom = []v1beta1.ConfigSource{
+		{SecretRef: &v1beta1.ConfigKeyRef{Name: secret, Key: "config"}},
+	}
+	return sc
+}
+
+var _ = Describe("configFrom Secret watch", func() {
+	names := func(reqs []reconcile.Request) []string {
+		out := make([]string, 0, len(reqs))
+		for _, req := range reqs {
+			out = append(out, req.Namespace+"/"+req.Name)
+		}
+		return out
+	}
+	secretMeta := func(namespace, name string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+	}
+
+	It("indexes the Secrets a provider spoke's configFrom refers to, and nothing else", func() {
+		sc := secretConfigSpoke("cf-index", "shared")
+		sc.Spec.Credential.CredentialProvider.ConfigFrom = append(sc.Spec.Credential.CredentialProvider.ConfigFrom,
+			v1beta1.ConfigSource{ConfigMapRef: &v1beta1.ConfigKeyRef{Name: "account", Key: "config"}})
+		Expect(configSecretRefIndexKeys(sc)).To(ConsistOf(sc.Namespace + "/shared"))
+		Expect(configMapRefIndexKeys(sc)).To(ConsistOf(sc.Namespace + "/account"))
+		Expect(configSecretRefIndexKeys(connectableSpoke("kubeconfig-spoke"))).To(BeEmpty())
+	})
+
+	It("enqueues every SpokeCluster whose configFrom refers to the Secret", func() {
+		a := secretConfigSpoke("cfs-a", "shared")
+		b := secretConfigSpoke("cfs-b", "shared")
+		other := secretConfigSpoke("cfs-other", "different")
+		byConfigMap := configFromSpoke("cfs-configmap", "shared")
+		r := newTestReconciler(GinkgoT(), a, b, other, byConfigMap)
+
+		Expect(names(r.mapConfigFromSecret(context.Background(), secretMeta(a.Namespace, "shared")))).
+			To(ConsistOf(a.Namespace+"/cfs-a", b.Namespace+"/cfs-b"), "a ConfigMap of the same name is not the Secret")
+		Expect(r.mapConfigFromSecret(context.Background(), secretMeta("elsewhere", "shared"))).
+			To(BeEmpty(), "a Secret of the same name in another namespace is not referenced")
+	})
+
+	It("enqueues the readers of a source Secret through either arm, each once", func() {
+		kube := connectableSpoke("src-kube")
+		provider := secretConfigSpoke("src-provider", kube.Spec.Credential.Kubeconfig.SecretRef.Name)
+		twice := secretConfigSpoke("src-twice", kube.Spec.Credential.Kubeconfig.SecretRef.Name)
+		twice.Spec.Credential.CredentialProvider.ConfigFrom = append(twice.Spec.Credential.CredentialProvider.ConfigFrom,
+			twice.Spec.Credential.CredentialProvider.ConfigFrom[0])
+		r := newTestReconciler(GinkgoT(), kube, provider, twice)
+
+		reqs := r.mapSourceSecret(context.Background(), secretMeta(kube.Namespace, kube.Spec.Credential.Kubeconfig.SecretRef.Name))
+		Expect(names(reqs)).To(ConsistOf(
+			kube.Namespace+"/src-kube", provider.Namespace+"/src-provider", twice.Namespace+"/src-twice"))
+	})
+
+	It("merges a changed Secret again on the pass the watch triggers", func() {
+		t := GinkgoT()
+		sc := secretConfigSpoke("spoke-cfs", "shared")
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "shared", Namespace: sc.Namespace},
+			Data:       map[string][]byte{"config": []byte("region: us-east-1\nroleArn: arn:aws:iam::1:role/r\n")},
+		}
+		r := providerReconciler(t, sc, nil, secret)
+		_, err := reconcileOnce(t, r, sc)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(readGatewaySecret(t, r.Client, sc.Name).Data["provider-config"])).
+			To(Equal(`{"clusterName":"spoke-cfs","region":"us-east-1","roleArn":"arn:aws:iam::1:role/r"}`))
+
+		secret.Data["config"] = []byte("region: eu-west-1\nroleArn: arn:aws:iam::1:role/r\n")
+		Expect(r.Update(context.Background(), secret)).To(Succeed())
+		reqs := r.mapSourceSecret(context.Background(), secret)
+		Expect(names(reqs)).To(ConsistOf(sc.Namespace + "/spoke-cfs"))
+		_, err = reconcileOnce(t, r, sc)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(readGatewaySecret(t, r.Client, sc.Name).Data["provider-config"])).
+			To(Equal(`{"clusterName":"spoke-cfs","region":"eu-west-1","roleArn":"arn:aws:iam::1:role/r"}`))
+	})
 })
