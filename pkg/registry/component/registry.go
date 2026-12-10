@@ -356,16 +356,16 @@ func (r registryImpl) AddRegistry(ctx context.Context, registry Registry) error 
 }
 
 // orphanedCredentialSecret returns the Secret that saving next over the stored
-// record of the same name leaves unreferenced, or "". Only a Helm password or
-// crate OCI token is considered, and only the store's own Secret: when the new
-// record drops that credential, nothing else would ever delete it.
+// record of the same name leaves unreferenced, or "". Only the store's own
+// Secret is considered: when the new record drops the credential it held,
+// nothing else would ever delete it.
 func (r registryImpl) orphanedCredentialSecret(stored map[string]Registry, next Registry) string {
 	prev, ok := stored[next.Name]
 	if !ok {
 		return ""
 	}
 	prev.addedAs = r.list
-	if !prev.keepsCredentialOutsideTokenSource() {
+	if prev.credentialSource() == nil {
 		return ""
 	}
 	ref := prev.credentialSource().GetTokenSecretRef()

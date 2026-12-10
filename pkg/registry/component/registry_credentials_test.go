@@ -260,40 +260,71 @@ func TestInlineCredentialIsReportedOnce(t *testing.T) {
 	assert.ElementsMatch(t, []string{"crate/ecr", "crate/helm"}, warned)
 }
 
-// Saving a registry without its Helm password or crate OCI token removes the
-// Secret the store kept it in; saving with one keeps it, and a Secret the
-// registry does not own is never touched.
+// Saving a registry without its credential removes the Secret the store kept it
+// in, whatever the kind; saving with a new one replaces the value, and a Secret
+// the registry does not own is never touched.
 func TestSavingWithoutTheCredentialRemovesItsSecret(t *testing.T) {
 	ctx := context.Background()
+	helm := func(url, user, password, token string) Registry {
+		return Registry{Name: "r", Helm: &HelmSource{URL: url, Username: user, Password: password, Token: token}}
+	}
+	git := func(token string) Registry {
+		return Registry{Name: "r", Git: &GitAddonSource{URL: "https://git.example.com/o/r", Token: token}}
+	}
 	for name, tc := range map[string]struct {
-		list RegistryList
-		with HelmSource
-		bare HelmSource
+		list              RegistryList
+		with, with2, bare func() Registry
 	}{
-		"addon list, Helm password":    {AddonRegistries, HelmSource{URL: "https://charts.example.com", Username: "u", Password: "PW"}, HelmSource{URL: "https://charts.example.com"}},
-		"crate list, bare-host OCI":    {CrateRegistries, HelmSource{URL: "ecr.example.com/crates", Username: "AWS", Token: "TK"}, HelmSource{URL: "ecr.example.com/crates"}},
-		"crate list, https chart repo": {CrateRegistries, HelmSource{URL: "https://charts.example.com", Username: "u", Password: "PW"}, HelmSource{URL: "https://charts.example.com"}},
+		"addon list, Helm password": {AddonRegistries,
+			func() Registry { return helm("https://charts.example.com", "u", "PW", "") },
+			func() Registry { return helm("https://charts.example.com", "u", "PW2", "") },
+			func() Registry { return helm("https://charts.example.com", "", "", "") }},
+		"crate list, bare-host OCI": {CrateRegistries,
+			func() Registry { return helm("ecr.example.com/crates", "AWS", "", "PW") },
+			func() Registry { return helm("ecr.example.com/crates", "AWS", "", "PW2") },
+			func() Registry { return helm("ecr.example.com/crates", "", "", "") }},
+		"crate list, https chart repo": {CrateRegistries,
+			func() Registry { return helm("https://charts.example.com", "u", "PW", "") },
+			func() Registry { return helm("https://charts.example.com", "u", "PW2", "") },
+			func() Registry { return helm("https://charts.example.com", "", "", "") }},
+		"addon list, oci:// token": {AddonRegistries,
+			func() Registry { return helm("oci://registry.example.com/addons", "u", "", "PW") },
+			func() Registry { return helm("oci://registry.example.com/addons", "u", "", "PW2") },
+			func() Registry { return helm("oci://registry.example.com/addons", "", "", "") }},
+		"addon list, git token": {AddonRegistries,
+			func() Registry { return git("PW") }, func() Registry { return git("PW2") }, func() Registry { return git("") }},
+		"crate list, git token": {CrateRegistries,
+			func() Registry { return git("PW") }, func() Registry { return git("PW2") }, func() Registry { return git("") }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cli, _ := recordingRegistryClient(t, tokenSecret(otherSecret, "MARKER"))
 			store := listStore(cli, tc.list)
 			own := store.secretNamePrefix + "r"
-			with, bare := tc.with, tc.bare
 
-			require.NoError(t, store.AddRegistry(ctx, Registry{Name: "r", Helm: &with}))
-			with2 := tc.with
-			require.NoError(t, store.UpdateRegistry(ctx, Registry{Name: "r", Helm: &with2}))
-			assert.True(t, secretExists(t, cli, own), "saved with its credential: kept")
+			require.NoError(t, store.AddRegistry(ctx, tc.with()))
+			require.NoError(t, store.UpdateRegistry(ctx, tc.with2()))
+			assert.Equal(t, "PW2", secretToken(t, cli, own), "saved with a new credential: replaced")
 
-			require.NoError(t, store.UpdateRegistry(ctx, Registry{Name: "r", Helm: &bare}))
+			require.NoError(t, store.UpdateRegistry(ctx, tc.bare()))
 			assert.False(t, secretExists(t, cli, own), "saved without its credential: removed")
 
-			with3 := tc.with
-			require.NoError(t, store.AddRegistry(ctx, Registry{Name: "r", Helm: &with3}))
-			bare2 := tc.bare
-			require.NoError(t, store.AddRegistry(ctx, Registry{Name: "r", Helm: &bare2}))
+			require.NoError(t, store.AddRegistry(ctx, tc.with()))
+			require.NoError(t, store.AddRegistry(ctx, tc.bare()))
 			assert.False(t, secretExists(t, cli, own), "overwritten by add without it: removed")
 			assert.True(t, secretExists(t, cli, otherSecret))
 		})
 	}
+}
+
+// A record whose ref names another Secret keeps that Secret when it is saved
+// without a credential.
+func TestSavingWithoutTheCredentialKeepsAForeignSecret(t *testing.T) {
+	ctx := context.Background()
+	cli, _ := recordingRegistryClient(t,
+		registryConfigMap(t, registryConfigMapName, map[string]Registry{
+			"r": {Name: "r", Git: &GitAddonSource{URL: "https://git.example.com/o/r", TokenSecretRef: otherSecret}},
+		}),
+		tokenSecret(otherSecret, "MARKER"))
+	require.NoError(t, listStore(cli, AddonRegistries).UpdateRegistry(ctx, Registry{Name: "r", Git: &GitAddonSource{URL: "https://git.example.com/o/r"}}))
+	assert.True(t, secretExists(t, cli, otherSecret))
 }
