@@ -93,6 +93,8 @@ var _ = Describe("Authentication needs the webhook that stamps identities", func
 			func(c *config.WebhookConfig) { c.ConfigurationName, c.FailurePolicy = "", "" }, ""),
 		Entry("authentication on, the webhook letting Applications in when it cannot be reached", true, false,
 			func(c *config.WebhookConfig) { c.FailurePolicy = "Ignore" }, "--webhook-failure-policy=Ignore"),
+		Entry("authentication on, failure policy Ignore, in a worker shard, which sets no failure policy", true, true,
+			func(c *config.WebhookConfig) { c.UseWebhook, c.FailurePolicy = false, "Ignore" }, ""),
 		Entry("authentication on, no failure policy for vela-core to set", true, false,
 			func(c *config.WebhookConfig) { c.FailurePolicy = "" }, ""),
 		Entry("authentication off, webhook off", false, false,

@@ -59,6 +59,11 @@ var _ = Describe("The groups read from an Application's identity", func() {
 			Expect(got.GetGroups()).To(Equal([]string{"kubevela:team-a"}))
 		})
 
+		It("are read without the spaces around them", func() {
+			got := GetUserInfoInAnnotation(stored("alice", "kubevela:team-a, kubevela:team-b ,, system:masters"))
+			Expect(got.GetGroups()).To(Equal([]string{"kubevela:team-a", "kubevela:team-b"}))
+		})
+
 		It("are all of them when the pattern admits every group", func() {
 			AuthenticationGroupPattern = "*"
 			got := GetUserInfoInAnnotation(stored("alice", "kubevela:team-a,system:masters"))

@@ -28,7 +28,6 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/endpoints/request"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
-	"k8s.io/utils/strings/slices"
 
 	monitorContext "github.com/kubevela/pkg/monitor/context"
 
@@ -121,15 +120,23 @@ func groupAdmitter() func(group string) bool {
 	defer groupMatcher.Unlock()
 	if groupMatcher.matches == nil || groupMatcher.pattern != AuthenticationGroupPattern {
 		groupMatcher.pattern = AuthenticationGroupPattern
-		groupMatcher.matches = regexp.MustCompile(strings.ReplaceAll(AuthenticationGroupPattern, "*", ".*")).MatchString
+		// CheckGroupPattern refuses, at start, a pattern that does not compile.
+		groupMatcher.matches = regexp.MustCompile(groupPatternExpr(AuthenticationGroupPattern)).MatchString
 	}
 	return groupMatcher.matches
+}
+
+// groupPatternExpr is the regular expression a group pattern stands for: each * is any run of
+// characters, and the pattern is matched anywhere in a group. The start-up check and the match
+// both compile this one expression, so a pattern that passes the check is one that matches.
+func groupPatternExpr(pattern string) string {
+	return strings.ReplaceAll(pattern, "*", ".*")
 }
 
 // CheckGroupPattern reports a group pattern that cannot be matched against. The pattern is
 // read on every reconcile, so one that does not compile is refused at start instead.
 func CheckGroupPattern() error {
-	if _, err := regexp.Compile(strings.ReplaceAll(AuthenticationGroupPattern, "*", ".*")); err != nil {
+	if _, err := regexp.Compile(groupPatternExpr(AuthenticationGroupPattern)); err != nil {
 		return fmt.Errorf("--authentication-group-pattern %q is not a pattern groups can be matched against: %w", AuthenticationGroupPattern, err)
 	}
 	return nil
@@ -154,8 +161,10 @@ func RecordedUser(obj *metav1.ObjectMeta) (authv1.UserInfo, bool) {
 // user: the webhook keeps no username in that mode, so one found here was not stamped by it.
 //
 // With AuthenticateApplication on the groups are held to the group pattern again, as the webhook
-// holds them when it stamps. The webhook does not see every write: it may be unreachable, or the
-// annotation may be older than the gate, and a group it would never have stamped is not acted as.
+// holds them when it stamps. This only drops a group the pattern in force excludes, such as one
+// stamped before the pattern was narrowed. It does not show that the webhook stamped the
+// identity: for a write the webhook did not see, the username and any group the pattern admits
+// are still the writer's to choose.
 func GetUserInfoInAnnotation(obj *metav1.ObjectMeta) user.Info {
 	annotations := obj.GetAnnotations()
 	if annotations == nil {
@@ -179,13 +188,13 @@ func GetUserInfoInAnnotation(obj *metav1.ObjectMeta) user.Info {
 	if authenticated {
 		admitted = groupAdmitter()
 	}
-	return &user.DefaultInfo{
-		Name: name,
-		Groups: slices.Filter(
-			[]string{},
-			strings.Split(annotations[oam.AnnotationApplicationGroup], groupSeparator),
-			func(s string) bool {
-				return len(strings.TrimSpace(s)) > 0 && admitted(s)
-			}),
+	groups := []string{}
+	for _, group := range strings.Split(annotations[oam.AnnotationApplicationGroup], groupSeparator) {
+		// Trimmed before it is matched and kept: a group acted as with a space around it is one
+		// no RoleBinding names.
+		if group = strings.TrimSpace(group); group != "" && admitted(group) {
+			groups = append(groups, group)
+		}
 	}
+	return &user.DefaultInfo{Name: name, Groups: groups}
 }
