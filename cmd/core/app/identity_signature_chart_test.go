@@ -119,6 +119,7 @@ var _ = Describe("The chart's identity signature settings", func() {
 		notes := rendered["vela-core/templates/NOTES.txt"]
 		Expect(notes).To(ContainSubstring("kubectl -n vela-system delete configmap vela-core-identity-keys"))
 		Expect(notes).To(ContainSubstring("kubevela_application_identity_unverified"))
+		Expect(notes).To(ContainSubstring("read the maximum across the vela-core pods"))
 
 		rendered, err = renderFor(nil, withPolicies)
 		Expect(err).NotTo(HaveOccurred())

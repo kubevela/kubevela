@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
@@ -129,6 +130,25 @@ var _ = Describe("The leader's pass over the Applications", func() {
 
 		Expect(leader.Resign(ctx)).To(Succeed())
 		Expect(counts).To(Equal([]int{3}))
+	})
+
+	It("checks the spec only of a signature not bound to the UID yet, and counts it at every pass while it does not match", func() {
+		leader := process()
+		bound := stored("bound", "1", signedAt(leader, "bound", "1", false))
+		created := stored("created", "2", signedAt(leader, "created", "2", true))
+		for _, app := range []*v1beta1.Application{bound, created} {
+			app.Spec = v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{{Name: "web", Type: "worker"}}}
+			Expect(cli.Update(ctx, app)).To(Succeed(), "a spec changed past the webhook")
+		}
+
+		Expect(leader.Resign(ctx)).To(Succeed())
+		Expect(leader.Resign(ctx)).To(Succeed())
+		Expect(counts).To(Equal([]int{1, 1}), "only created, at both passes")
+		Expect(Bound(bound)).To(HaveOccurred(), "the controller refuses bound when it reconciles it")
+		got := &v1beta1.Application{}
+		Expect(cli.Get(ctx, client.ObjectKeyFromObject(created), got)).To(Succeed())
+		_, c, _, _ := signedWith(&got.ObjectMeta)
+		Expect(c.UID).To(BeEmpty(), "not bound to its UID")
 	})
 
 	Describe("when due", func() {

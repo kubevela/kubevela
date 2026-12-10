@@ -216,10 +216,8 @@ var _ = Describe("The signature bound to the Application it was made for", func(
 
 	Describe("with the version of the digest it names", func() {
 		// withDigestVersion signs app as a release whose digest rules are version, digested by
-		// digest, would.
+		// digest, would. It leaves digesters alone: a spec registers the version it verifies with.
 		withDigestVersion := func(app *v1beta1.Application, version string, digest func(*v1beta1.ApplicationSpec) (string, error)) {
-			digesters[version] = digest
-			defer delete(digesters, version)
 			c := claims{NamedBy: namedByName, UID: string(app.UID), SignedAt: time.Now().Unix(), Digest: version}
 			var err error
 			c.Spec, err = digest(&app.Spec)

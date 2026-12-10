@@ -81,15 +81,30 @@ var (
 			"-1=unknown)",
 	}, []string{"app_name", "namespace"})
 
-	// ApplicationIdentityUnverified reports, from the leader's last pass over the Applications'
-	// identity signatures, how many Applications record an identity (a username, groups or a
-	// service account) without a signature that verifies against a published key and names
-	// that Application (its UID, or at a create its creation time). With
-	// VerifyApplicationIdentity on these run as the default user. A spec changed past the webhook
-	// is not counted: it shows when the controller reconciles the Application.
+	// ApplicationIdentityUnverified is the count, at the leader's last pass over the
+	// Applications of every namespace and shard, of the Applications that record an identity (a
+	// username, groups or a service account) that the controller would not act as with
+	// VerifyApplicationIdentity on. The pass reads metadata only, and counts an Application when
+	// it has no signature, a signature that does not verify against a published key, or one that
+	// names another object (another UID, or, made at a create, a creation time more than
+	// signature.CreationSkew away). It reads in full, and digests the spec of, only the
+	// Applications whose signature it may sign again: one made at the create and not yet bound
+	// to the UID, or one by a key whose process has gone. Of these it also counts a spec that
+	// does not match the signature; such a signature is not bound to the UID, so it is checked
+	// and counted again at every pass until the spec matches. A spec changed past the webhook
+	// after the signature was bound to the UID is not counted: the controller refuses that
+	// identity when it reconciles the Application. The pass does not use the controller's
+	// verdicts, and it runs whether VerifyApplicationIdentity is on or off.
+	//
+	// Only the leader, with AuthenticateApplication on, sets this gauge: every other replica, and
+	// every process with AuthenticateApplication off, exports 0. Read the maximum across the
+	// vela-core replicas. The leader passes when a replica signed at a create, when a key lost
+	// its process, and at least every 30 minutes.
 	ApplicationIdentityUnverified = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "kubevela_application_identity_unverified",
-		Help: "Applications that record an identity without a signature that verifies and names them (from the leader's last pass).",
+		Help: "Applications that record an identity the controller would not act as with VerifyApplicationIdentity on, " +
+			"from the leader's last pass (metadata, and the spec only of signatures not yet bound to the UID). " +
+			"Set by the leader only; other replicas export 0, so read the maximum across replicas.",
 	})
 
 	// WorkflowPhase reports the numeric phase of each workflow

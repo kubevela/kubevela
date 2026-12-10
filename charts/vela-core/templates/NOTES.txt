@@ -58,7 +58,8 @@ NOTE: vela-core creates the ConfigMap {{ .Release.Namespace }}/vela-core-identit
    uninstall with: kubectl -n {{ .Release.Namespace }} delete configmap vela-core-identity-keys
 {{- if not .Values.authentication.verifyIdentity }}
    Before you set authentication.verifyIdentity=true, check the metric
-   kubevela_application_identity_unverified: turn it on when the count is zero.
+   kubevela_application_identity_unverified: turn it on when the count is zero. Only the leader
+   replica sets it and the others export 0, so read the maximum across the vela-core pods.
 {{- end }}
 {{- end }}
 

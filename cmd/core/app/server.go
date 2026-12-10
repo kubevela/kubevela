@@ -276,11 +276,9 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 	}
 
 	controllerNamespace := resolveControllerNamespace(coreOptions.Server.LeaderElectionNamespace)
-	if utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
-		if _, err := setupIdentitySignature(ctx, kubeConfig, manager, controllerNamespace, coreOptions.Webhook.UseWebhook && !workerShard); err != nil {
-			klog.ErrorS(err, "Failed to set up identity signing")
-			return fmt.Errorf("failed to set up identity signing: %w", err)
-		}
+	if err := setupAuthentication(ctx, kubeConfig, manager, controllerNamespace, coreOptions.Webhook.UseWebhook && !workerShard); err != nil {
+		klog.ErrorS(err, "Failed to set up identity signing")
+		return fmt.Errorf("failed to set up identity signing: %w", err)
 	}
 	httpguard.SetEnhancer(controllerHTTPPolicy)
 	// Use APIReader: GetClient() is cache-backed and is not ready before mgr.Start.
@@ -505,6 +503,18 @@ func verifier(keyring *signature.Keyring) func(obj *metav1.ObjectMeta) bool {
 		defer cancel()
 		return keyring.Verify(verifyCtx, obj)
 	}
+}
+
+// setupAuthentication sets up the identity signatures when the AuthenticateApplication gate is
+// on, and does nothing when it is off. VerifyApplicationIdentity does not change what is set up:
+// with it off the webhook still signs and the leader still passes over the Applications and sets
+// kubevela_application_identity_unverified, which is what an operator reads before turning it on.
+func setupAuthentication(ctx context.Context, kubeConfig *rest.Config, mgr ctrl.Manager, namespace string, signing bool) error {
+	if !utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
+		return nil
+	}
+	_, err := setupIdentitySignature(ctx, kubeConfig, mgr, namespace, signing)
+	return err
 }
 
 // setupIdentitySignature gives the webhook a key to sign the identities it stamps with, and the

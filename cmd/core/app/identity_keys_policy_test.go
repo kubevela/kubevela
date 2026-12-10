@@ -56,7 +56,11 @@ var _ = Describe("The chart's policy for the identity keys, on an API server", O
 	keys := func(name string) *corev1.ConfigMap {
 		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Data: map[string]string{"k": "v"}}
 	}
-	denied := func(err error) bool { return apierrors.IsInvalid(err) || apierrors.IsForbidden(err) }
+	// denied reports whether err is the policy's own refusal, not some other rejection.
+	denied := func(err error) bool {
+		return (apierrors.IsInvalid(err) || apierrors.IsForbidden(err)) &&
+			strings.Contains(err.Error(), "only vela-core's ServiceAccount writes or deletes the keys that identity signatures are verified with")
+	}
 
 	BeforeAll(func() {
 		var err error

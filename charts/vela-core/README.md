@@ -248,16 +248,22 @@ Application and its spec; otherwise the Application runs as `authentication.defa
   can create, update or delete ConfigMaps in its namespace.
 - Before you turn `authentication.verifyIdentity` on, check the metric
   `kubevela_application_identity_unverified` (also logged by the leader when it changes). It
-  counts the Applications that record an identity without a signature that verifies and names
-  the Application: those that nobody has written since signing began, and those vela-core
-  creates with its own account. Turn verification on when the count is zero. A spec changed
-  past the webhook is not in the count; the controller logs it when it reconciles the
-  Application.
+  counts the Applications that record an identity the controller would not act as: those with
+  no signature (nobody has written them since signing began, or vela-core created them with its
+  own account), with a signature that does not verify, or with one made for another Application
+  of the same name. Turn verification on when the count is zero.
+  - Only the leader replica sets the metric; every other replica exports 0. Read the maximum
+    across the vela-core pods, for example `max(kubevela_application_identity_unverified)`, not
+    the value of one pod or an average.
+  - The leader checks the spec only of an Application whose signature is not yet bound to its
+    UID (shortly after its create). A spec changed past the webhook after that is not in the
+    count; the controller refuses the identity when it reconciles the Application, and logs it.
+  - The leader counts again at least every 30 minutes, and sooner after a create.
 - vela-core creates the ConfigMap at run time, so `helm uninstall` leaves it behind. Remove it
-  after the uninstall:
+  after the uninstall, from the namespace the chart was installed into:
 
   ```shell
-  kubectl -n vela-system delete configmap vela-core-identity-keys
+  kubectl -n <release-namespace> delete configmap vela-core-identity-keys
   ```
 
 ## Uninstallation
