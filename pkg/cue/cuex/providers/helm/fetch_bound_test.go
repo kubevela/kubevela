@@ -54,11 +54,32 @@ func endlessChartServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
+// waitForDetachedFetches waits until no shared chart or index fetch and no OCI pull is running
+// (detachedFetches), so that a test may change a package variable they read: a fetch an earlier
+// test left running after its caller stopped waiting would otherwise read it at the same time.
+// Each such fetch ends within its own deadline, which tests shorten or end by closing the server.
+func waitForDetachedFetches(t *testing.T) {
+	t.Helper()
+	require.Eventually(t, func() bool { return detachedFetches.Load() == 0 }, time.Minute, 5*time.Millisecond,
+		"%d chart or index fetches are still running", detachedFetches.Load())
+}
+
+// swapForTest sets *v to n until the test ends, each time once no detached fetch could be reading
+// it (waitForDetachedFetches).
+func swapForTest[T any](t *testing.T, v *T, n T) {
+	t.Helper()
+	waitForDetachedFetches(t)
+	old := *v
+	*v = n
+	t.Cleanup(func() {
+		waitForDetachedFetches(t)
+		*v = old
+	})
+}
+
 func withChartMaxBytes(t *testing.T, n int64) {
 	t.Helper()
-	old := chartMaxBytes
-	chartMaxBytes = n
-	t.Cleanup(func() { chartMaxBytes = old })
+	swapForTest(t, &chartMaxBytes, n)
 }
 
 func TestFetchURLChartCapsAnEndlessBody(t *testing.T) {
@@ -114,9 +135,7 @@ func TestInitChartFetchCapsAHugeValue(t *testing.T) {
 // its own: a server that never finishes must not hold the flight, its goroutine and its
 // connection forever once every caller has stopped waiting.
 func TestChartFlightHasItsOwnDeadline(t *testing.T) {
-	old := chartFlightTimeout
-	chartFlightTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { chartFlightTimeout = old })
+	swapForTest(t, &chartFlightTimeout, 300*time.Millisecond)
 
 	released := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -219,10 +238,9 @@ entries:
 
 func withFreshIndexCache(t *testing.T) {
 	t.Helper()
-	old := repoIndexes
 	ctx, cancel := context.WithCancel(context.Background())
-	repoIndexes = newRepoIndexCache(ctx)
-	t.Cleanup(func() { cancel(); repoIndexes = old })
+	swapForTest(t, &repoIndexes, newRepoIndexCache(ctx))
+	t.Cleanup(cancel) // runs before the swap is undone; the cache's fetches do not use ctx
 }
 
 // Within the TTL, charts of one repository and credentials resolve against the chart's entries
@@ -365,9 +383,7 @@ func TestASlowRepositoryDoesNotDelayAnother(t *testing.T) {
 // own deadline starts with that turn: the wait does not use it up.
 func TestRepoIndexDeadlineStartsWithTheRepositorysTurn(t *testing.T) {
 	withFreshIndexCache(t)
-	old := repoIndexFetchTimeout
-	repoIndexFetchTimeout = 3 * time.Second
-	t.Cleanup(func() { repoIndexFetchTimeout = old })
+	swapForTest(t, &repoIndexFetchTimeout, 3*time.Second)
 	// The first index request stalls until the client gives up; the others are answered at once.
 	var hits atomic.Int64
 	first := make(chan struct{})
@@ -501,9 +517,7 @@ func bigIndexServer(t *testing.T, versions, descBytes int) (*httptest.Server, *a
 // tenant-chosen keys cannot make it hold many large version lists, and one chart's entries too
 // large for it are not cached at all.
 func TestRepoIndexCacheIsBoundedInBytes(t *testing.T) {
-	old := repoIndexCacheMaxBytes
-	repoIndexCacheMaxBytes = 256 << 10
-	t.Cleanup(func() { repoIndexCacheMaxBytes = old })
+	swapForTest(t, &repoIndexCacheMaxBytes, 256<<10)
 	withFreshIndexCache(t)
 	ctx := context.Background()
 
