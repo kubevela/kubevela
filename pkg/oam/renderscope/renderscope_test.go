@@ -333,3 +333,33 @@ func TestSecretGrantsLegacyReads(t *testing.T) {
 	require.NoError(t, CheckRead(tenant, get), "an ungranted Secret")
 	require.NoError(t, CheckRead(tenant, Target{Namespace: "vault", GroupKind: secret, Namespaced: true, List: true}), "a list of Secrets")
 }
+
+// Cluster-scoped access has its own legacy switch, apart from cross-namespace access: lifting
+// one never lifts the other.
+func TestClusterScopedAccessHasItsOwnLegacyFlag(t *testing.T) {
+	withGrants(t, nsWith("vela-system", nil))
+	tenant := WithDefinition(WithAppNamespace(context.Background(), "team-a"), DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "team-a"})
+	pv := Target{Name: "pv", GroupKind: schema.GroupKind{Kind: "PersistentVolume"}}
+	crb := Target{Name: "x", GroupKind: schema.GroupKind{Group: "rbac.authorization.k8s.io", Kind: "ClusterRoleBinding"}}
+	other := Target{Namespace: "vela-system", Name: "x", GroupKind: configMap, Namespaced: true}
+
+	require.ErrorContains(t, CheckRead(tenant, pv), "--legacy-cluster-scoped-reads=audit or on")
+	require.ErrorContains(t, CheckWrite(tenant, crb), "--legacy-cluster-scoped-writes=audit or on")
+
+	t.Run("cross-namespace lifted", func(t *testing.T) {
+		withMode(t, &LegacyCrossNamespaceReads, legacy.On)
+		withMode(t, &LegacyCrossNamespaceWrites, legacy.On)
+		require.NoError(t, CheckRead(tenant, other))
+		require.NoError(t, CheckWrite(tenant, other))
+		require.Error(t, CheckRead(tenant, pv), "cluster-scoped reads stay refused")
+		require.Error(t, CheckWrite(tenant, crb), "cluster-scoped writes stay refused")
+	})
+	t.Run("cluster-scoped lifted", func(t *testing.T) {
+		withMode(t, &LegacyClusterScopedReads, legacy.Audit)
+		withMode(t, &LegacyClusterScopedWrites, legacy.Audit)
+		require.NoError(t, CheckRead(tenant, pv))
+		require.NoError(t, CheckWrite(tenant, crb))
+		require.Error(t, CheckRead(tenant, other), "cross-namespace reads stay refused")
+		require.Error(t, CheckWrite(tenant, other), "cross-namespace writes stay refused")
+	})
+}

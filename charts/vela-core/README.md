@@ -178,17 +178,24 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 
 ### Legacy behaviour parameters
 
-| Name                                | Description                                                                                                                                                                                                                                        | Value |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
-| `legacy.clusterScopedWrites`        | Keep Applications outside the system definition namespace writing cluster-scoped objects their Namespace does not allow (--legacy-cluster-scoped-writes)                                                                                           | `off` |
-| `legacy.crossNamespaceReads`        | Keep kube get and list from templates, sources and workflow steps reaching any namespace (--legacy-cross-namespace-reads)                                                                                                                          | `off` |
-| `legacy.crossNamespaceWrites`       | Keep definitions installed outside the system definition namespace writing to any namespace, cluster-scoped objects and other clusters, and Applications outside the system definition namespace writing into it (--legacy-cross-namespace-writes) | `off` |
-| `legacy.namespacedPackages`         | Keep loading CueX Packages from every namespace, not only the system definition namespace (--legacy-namespaced-packages)                                                                                                                           | `off` |
-| `legacy.packageProviderInsecureTLS` | Keep calling CueX Package providers over HTTPS without verifying their certificate (--legacy-package-provider-insecure-tls)                                                                                                                        | `off` |
-| `legacy.refObjectsClusterScoped`    | Keep letting ref-objects refer to cluster-scoped kinds when --ref-objects-available-scope=namespace (--legacy-ref-objects-cluster-scoped)                                                                                                          | `off` |
-| `legacy.revisionWrites`             | Keep letting users other than vela-core and revisionWriters create ApplicationRevisions or change what they render from (--legacy-revision-writes)                                                                                                 | `off` |
-| `legacy.workloadReadProviders`      | Keep vela/kube #Get and #List and vela/velaconfig #Read callable from component, trait and policy templates; not recommended and never documented (--legacy-workload-read-providers)                                                               | `off` |
-| `revisionWriters`                   | Users, or groups as group:<name>, besides vela-core that may create ApplicationRevisions or change their spec, owner references or app.oam.dev/* labels, such as a backup tool that restores them (--revision-writers)                             | `[]`  |
+Each setting keeps, for a while, a behaviour a security fix removed:
+"off" applies the new rule, "audit" keeps the old behaviour and reports
+each use as a Warning Event, a kubevela_legacy_behaviour_total metric and
+a log line, "on" keeps it silently. All are temporary and will be removed
+in a later release. Quote the values: YAML reads a bare off as false.
+
+| Name                                | Description                                                                                                                                                                                                                | Value |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| `legacy.clusterScopedReads`         | Keep kube get and list from templates, sources and workflow steps reaching cluster-scoped objects (--legacy-cluster-scoped-reads)                                                                                          | `off` |
+| `legacy.clusterScopedWrites`        | Keep cluster-scoped writes by definitions outside the system definition namespace, and by Applications outside it that their Namespace does not allow (--legacy-cluster-scoped-writes)                                     | `off` |
+| `legacy.crossNamespaceReads`        | Keep kube get and list from templates, sources and workflow steps reaching any namespace and other clusters (--legacy-cross-namespace-reads)                                                                               | `off` |
+| `legacy.crossNamespaceWrites`       | Keep definitions installed outside the system definition namespace writing to any namespace and other clusters, and Applications outside the system definition namespace writing into it (--legacy-cross-namespace-writes) | `off` |
+| `legacy.namespacedPackages`         | Keep loading CueX Packages from every namespace, not only the system definition namespace (--legacy-namespaced-packages)                                                                                                   | `off` |
+| `legacy.packageProviderInsecureTLS` | Keep calling CueX Package providers over HTTPS without verifying their certificate (--legacy-package-provider-insecure-tls)                                                                                                | `off` |
+| `legacy.refObjectsClusterScoped`    | Keep letting ref-objects refer to cluster-scoped kinds when --ref-objects-available-scope=namespace (--legacy-ref-objects-cluster-scoped)                                                                                  | `off` |
+| `legacy.revisionWrites`             | Keep letting users other than vela-core and revisionWriters create ApplicationRevisions or change what they render from (--legacy-revision-writes)                                                                         | `off` |
+| `legacy.workloadReadProviders`      | Keep vela/kube #Get and #List and vela/velaconfig #Read callable from component, trait and default-scope policy templates; not recommended and never documented (--legacy-workload-read-providers)                         | `off` |
+| `revisionWriters`                   | Users, or groups as group:<name>, besides vela-core that may create ApplicationRevisions or change their spec, owner references or app.oam.dev/* labels, such as a backup tool that restores them (--revision-writers)     | `[]`  |
 
 ### Builtin definitions parameters
 

@@ -39,7 +39,7 @@ output: {apiVersion: "v1", kind: "ConfigMap", metadata: name: "copy", data: v: _
 	platformSettings := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "settings", Namespace: "vela-system"}, Data: map[string]string{"v": "platform"}}
 
 	err := renderIn(t, "c", nil, tenantCompDef("c", "vela-system", reader("team-a")), settings)
-	require.ErrorContains(t, err, "kube.#Get is not available in component, trait or policy templates")
+	require.ErrorContains(t, err, "kube.#Get is not available in component, trait or default-scope policy templates")
 	require.ErrorContains(t, err, "--legacy-workload-read-providers=audit or on")
 
 	prev := velacuex.LegacyWorkloadReadProviders

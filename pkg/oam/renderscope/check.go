@@ -31,15 +31,26 @@ import (
 
 // The --legacy-* flags that keep the behaviour before confinement.
 const (
+	// FlagClusterScopedReads keeps template and workflow-step reads of
+	// cluster-scoped objects.
+	FlagClusterScopedReads = "cluster-scoped-reads"
+	// FlagClusterScopedWrites keeps cluster-scoped writes: by tenant-tier
+	// definitions here, and by any Application outside the system namespace
+	// at dispatch (pkg/scopeconfine).
+	FlagClusterScopedWrites = "cluster-scoped-writes"
 	// FlagCrossNamespaceReads keeps template and workflow-step reads in any
 	// namespace, without grants.
 	FlagCrossNamespaceReads = "cross-namespace-reads"
 	// FlagCrossNamespaceWrites keeps tenant-tier definitions' writes to any
-	// namespace, to cluster-scoped kinds and to other clusters.
+	// namespace and to other clusters.
 	FlagCrossNamespaceWrites = "cross-namespace-writes"
 )
 
 var (
+	// LegacyClusterScopedReads is --legacy-cluster-scoped-reads.
+	LegacyClusterScopedReads = legacy.Off
+	// LegacyClusterScopedWrites is --legacy-cluster-scoped-writes.
+	LegacyClusterScopedWrites = legacy.Off
 	// LegacyCrossNamespaceReads is --legacy-cross-namespace-reads.
 	LegacyCrossNamespaceReads = legacy.Off
 	// LegacyCrossNamespaceWrites is --legacy-cross-namespace-writes.
@@ -90,7 +101,7 @@ func (t Target) describe() string {
 // recorded is refused. --legacy-cross-namespace-reads can keep the old
 // behaviour.
 func CheckRead(ctx context.Context, t Target) error {
-	return check(ctx, DefaultGrants, Read, t, LegacyCrossNamespaceReads, FlagCrossNamespaceReads)
+	return check(ctx, DefaultGrants, Read, t)
 }
 
 // CheckWrite decides a write by the definition in ctx. Platform-tier
@@ -103,7 +114,7 @@ func CheckWrite(ctx context.Context, t Target) error {
 	if s, ok := From(ctx); ok && s.Tier == TierPlatform {
 		return nil
 	}
-	return check(ctx, DefaultGrants, Write, t, LegacyCrossNamespaceWrites, FlagCrossNamespaceWrites)
+	return check(ctx, DefaultGrants, Write, t)
 }
 
 // CheckWriteFor decides a write of an object rendered by a definition of
@@ -113,19 +124,40 @@ func CheckWriteFor(ctx context.Context, appNamespace string, p Provenance, t Tar
 		return nil
 	}
 	ctx = With(ctx, Scope{AppNamespace: appNamespace, Definition: p.Definition, Tier: TierTenant})
-	return check(ctx, DefaultGrants, Write, t, LegacyCrossNamespaceWrites, FlagCrossNamespaceWrites)
+	return check(ctx, DefaultGrants, Write, t)
 }
 
-func check(ctx context.Context, g *Grants, access Access, t Target, mode legacy.Mode, flag string) error {
-	reason := refusal(ctx, g, access, t)
+// check refuses the access unless the legacy flag for what it reaches keeps
+// the old behaviour: cluster-scoped objects and other namespaces have a flag
+// each, so lifting one never lifts the other.
+func check(ctx context.Context, g *Grants, access Access, t Target) error {
+	reason, clusterScoped := refusal(ctx, g, access, t)
 	if reason == "" {
 		return nil
+	}
+	mode, flag := LegacyCrossNamespaceReads, FlagCrossNamespaceReads
+	switch {
+	case clusterScoped && access == Read:
+		mode, flag = LegacyClusterScopedReads, FlagClusterScopedReads
+	case clusterScoped:
+		mode, flag = LegacyClusterScopedWrites, FlagClusterScopedWrites
+	case access == Write:
+		mode, flag = LegacyCrossNamespaceWrites, FlagCrossNamespaceWrites
 	}
 	return mode.Check(ctx, nil, nil, flag, reason)
 }
 
-// refusal is why the access is refused, or empty when it is allowed.
-func refusal(ctx context.Context, g *Grants, access Access, t Target) string {
+// refusal is why the access is refused, or empty when it is allowed, and
+// whether it was refused for reaching a cluster-scoped object.
+func refusal(ctx context.Context, g *Grants, access Access, t Target) (string, bool) {
+	r := refusalReason(ctx, g, access, t)
+	t = namespaceObjectRead(access, t)
+	s, ok := From(ctx)
+	scoped := ok && s.AppNamespace != ""
+	return r, r != "" && scoped && multicluster.IsLocal(t.Cluster) && !t.Namespaced
+}
+
+func refusalReason(ctx context.Context, g *Grants, access Access, t Target) string {
 	t = namespaceObjectRead(access, t)
 	s, ok := From(ctx)
 	who := "a definition"

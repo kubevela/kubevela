@@ -36,13 +36,14 @@ import (
 const FlagWorkloadReadProviders = "workload-read-providers"
 
 // LegacyWorkloadReadProviders is --legacy-workload-read-providers: whether
-// component, trait and policy templates may still call vela/kube #Get and
-// #List and vela/velaconfig #Read.
+// component, trait and default-scope policy templates may still call vela/kube
+// #Get and #List and vela/velaconfig #Read. Application-scoped and global
+// policies in vela-system keep their reads whatever this says.
 var LegacyWorkloadReadProviders = legacy.Off
 
 // WorkloadReadProvidersHelp is the flag's help after the uniform legacy text,
 // and what the documentation says about it.
-const WorkloadReadProvidersHelp = "Calling providers such as vela/kube from component, trait or policy templates is not " +
+const WorkloadReadProvidersHelp = "Calling providers such as vela/kube from component, trait or default-scope policy templates is not " +
 	"recommended and has never been documented. This flag is a temporary way to keep existing definitions working " +
 	"while that use is removed. Workload-safe functionality for these templates will be added in a future release."
 
@@ -54,7 +55,7 @@ const WorkloadReadProvidersHelp = "Calling providers such as vela/kube from comp
 // the flag.
 func gatedRead(pkg, fn string, call cuexruntime.ProviderFn) cuexruntime.ProviderFn {
 	return cuexruntime.NativeProviderFn(func(ctx context.Context, v cue.Value) (cue.Value, error) {
-		detail := fmt.Sprintf("%s.%s is not available in component, trait or policy templates", pkg, fn)
+		detail := fmt.Sprintf("%s.%s is not available in component, trait or default-scope policy templates", pkg, fn)
 		if s, ok := renderscope.From(ctx); ok && (s.Definition.Name != "" || s.AppNamespace != "") {
 			who := "the template"
 			if d := s.Definition; d.Name != "" {

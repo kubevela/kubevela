@@ -1213,15 +1213,20 @@ else [
 # write, stays in the Application's namespace unless the target namespace grants write access.
     ( ($wdefs + $stepdefs) | map(select(.d.metadata.namespace != $sysns)) | select(length > 0)
       | (map(defname) | unique) as $names
+      | (if legacyset("clusterScopedWrites") then
+           "legacy.clusterScopedWrites keeps their cluster-scoped writes working for now, and reports each use"
+         else
+           "a cluster-scoped object they render or write is refused unless the Application's Namespace lists its kind in app.oam.dev/allowed-cluster-scoped-types, or legacy.clusterScopedWrites is set"
+         end) as $cs
       | if legacyset("crossNamespaceWrites") then
           f("info"; "tenant-definitions"; "Definitions outside \($sysns)";
-            "\($names | join(", ")): legacy.crossNamespaceWrites keeps their writes to other namespaces, cluster-scoped objects and other clusters working for now, and reports each use";
-            "grant what they need with definition.oam.dev/writable-from on the target namespaces before the flag is removed";
+            "\($names | join(", ")): legacy.crossNamespaceWrites keeps their writes to other namespaces and other clusters working for now, and reports each use; \($cs)";
+            "grant what they need with definition.oam.dev/writable-from on the target namespaces before the flags are removed";
             guide("definition-confinement"))
         else
           f("warn"; "tenant-definitions"; "Definitions outside \($sysns)";
-            "\($names | join(", ")): in 1.12 an object they render, or a step of theirs writes, must be in the Application's namespace (or the namespace the topology places it in), never cluster-scoped, another cluster, or another namespace without a grant";
-            "if one writes elsewhere, annotate the target Namespace with definition.oam.dev/writable-from: <application namespace>, or set legacy.crossNamespaceWrites: audit while you move it";
+            "\($names | join(", ")): in 1.12 an object they render, or a step of theirs writes, must be in the Application's namespace (or the namespace the topology places it in), never another cluster or another namespace without a grant; \($cs)";
+            "if one writes elsewhere, annotate the target Namespace with definition.oam.dev/writable-from: <application namespace>, or set legacy.crossNamespaceWrites: audit (and legacy.clusterScopedWrites: audit for cluster-scoped objects) while you move it";
             guide("definition-confinement"))
         end ),
 
@@ -1229,12 +1234,23 @@ else [
     ( ($wdefs + $stepdefs)[] | select(platformpolicy | not) | defname as $o | .d as $d | ($d | tmpl) as $t
       | [ ($t | calls("vela/kube"; "Get|List|Read")[]), ($t | calls("vela/op"; "Get|List|Read")[]) ] | unique
       | select(length > 0)
-      | select(legacyset("crossNamespaceReads") | not)
-      | f("warn"; "cross-namespace-reads"; $o;
-          "the template calls \(join(", ")): in 1.12 a read must be in the Application's namespace, or in a namespace whose definition.oam.dev/readable-from annotation lists it; Secrets are never readable across namespaces, and lists across every namespace are refused";
-          "for a read in another namespace, annotate that Namespace with definition.oam.dev/readable-from: <application namespace>, or set legacy.crossNamespaceReads: audit while you move it";
-          guide("definition-confinement")) ),
-# A read-object step on the hub is allowed in the Application's namespace and in one whose
+      | (if legacyset("clusterScopedReads") then
+           "legacy.clusterScopedReads keeps its reads of cluster-scoped objects working for now, and reports each use"
+         else
+           "a read of a cluster-scoped object is refused unless legacy.clusterScopedReads is set"
+         end) as $cs
+      | if legacyset("crossNamespaceReads") then
+          f("info"; "cross-namespace-reads"; $o;
+            "the template calls \(join(", ")); legacy.crossNamespaceReads keeps its reads in other namespaces working for now, and reports each use; \($cs)";
+            "grant what it needs with definition.oam.dev/readable-from on the namespaces it reads before the flags are removed";
+            guide("definition-confinement"))
+        else
+          f("warn"; "cross-namespace-reads"; $o;
+            "the template calls \(join(", ")): in 1.12 a read must be in the Application's namespace, or in a namespace whose definition.oam.dev/readable-from annotation lists it; Secrets are never readable across namespaces, and lists across every namespace are refused; \($cs)";
+            "for a read in another namespace, annotate that Namespace with definition.oam.dev/readable-from: <application namespace>, or set legacy.crossNamespaceReads: audit (and legacy.clusterScopedReads: audit for cluster-scoped objects) while you move it";
+            guide("definition-confinement"))
+        end ),
+# A read-object or depends-on-app step on the hub is allowed in the Application's namespace and in one whose
 # Namespace grants it read access (definition.oam.dev/readable-from listing it or *, the kind not
 # in definition.oam.dev/readable-except); a Secret needs a grant on the Secret itself, which is not
 # read here, so a Secret in another namespace is always reported. On another cluster it is allowed
@@ -1251,8 +1267,10 @@ else [
       | [($a.spec.policies // [])[] | select(.type == "topology") | .properties // {}
           | (.namespace // $appns) as $tns | (.clusters // [])[] | {cluster: ., namespace: $tns}] as $placed
       | ($a | appsteps(byname(items($wfs)); $sysns)) as $st
-      | select(($st | steptype) == "read-object")
-      | ($st.properties // {}) as $p
+      | ($st | steptype) as $stype
+      | select($stype == "read-object" or $stype == "depends-on-app")
+      | ($st.properties // {}
+         | if $stype == "depends-on-app" then {kind: "Application", apiVersion: "core.oam.dev/v1beta1", name, namespace} else . end) as $p
       | ($p.namespace // $appns) as $rns
       | (($p.cluster // "") | . != "" and . != "local") as $remote
       | ({kind: ($p.kind // "Application" | ascii_downcase),
@@ -1261,11 +1279,11 @@ else [
                else $rns != $appns and ($gk == {kind: "secret", group: ""} or (nsreads($rns; $appns; $gk) | not)) end)
       | f("warn"; "cross-namespace-reads"; "Application \($a | nn)";
           if $remote then
-            "step \($st.name) (read-object) reads namespace \($rns) on cluster \($p.cluster): 1.12 refuses a read on another cluster outside the namespaces the Application's topology places it into there"
+            "step \($st.name) (\($stype)) reads namespace \($rns) on cluster \($p.cluster): 1.12 refuses a read on another cluster outside the namespaces the Application's topology places it into there"
           elif $gk == {kind: "secret", group: ""} then
-            "step \($st.name) (read-object) reads Secret \($rns)/\($p.name // ""): 1.12 reads a Secret in another namespace only when the Secret itself lists \($appns) in definition.oam.dev/readable-from, which this check cannot see"
+            "step \($st.name) (\($stype)) reads Secret \($rns)/\($p.name // ""): 1.12 reads a Secret in another namespace only when the Secret itself lists \($appns) in definition.oam.dev/readable-from, which this check cannot see"
           else
-            "step \($st.name) (read-object) reads namespace \($rns): 1.12 refuses a read outside the Application's namespace without a grant"
+            "step \($st.name) (\($stype)) reads namespace \($rns): 1.12 refuses a read outside the Application's namespace without a grant"
           end;
           if $remote then
             "read in a namespace the Application's topology policy places it into on cluster \($p.cluster), or set legacy.crossNamespaceReads: audit while you move it"

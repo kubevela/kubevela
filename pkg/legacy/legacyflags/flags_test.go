@@ -44,3 +44,20 @@ func TestAddRenderFlags(t *testing.T) {
 	require.Equal(t, legacy.Off, renderscope.LegacyCrossNamespaceWrites)
 	require.Error(t, fs.Parse([]string{"--legacy-cross-namespace-writes=yes"}))
 }
+
+// initialModes are the legacy variables' values before any flag set registers them, taken when
+// the test binary starts.
+var initialModes = map[string]legacy.Mode{
+	renderscope.FlagClusterScopedReads:   renderscope.LegacyClusterScopedReads,
+	renderscope.FlagClusterScopedWrites:  renderscope.LegacyClusterScopedWrites,
+	renderscope.FlagCrossNamespaceReads:  renderscope.LegacyCrossNamespaceReads,
+	renderscope.FlagCrossNamespaceWrites: renderscope.LegacyCrossNamespaceWrites,
+	velacuex.FlagWorkloadReadProviders:   velacuex.LegacyWorkloadReadProviders,
+}
+
+// A process that never registers the flags (a library caller, a test) runs with the variables'
+// initial values, so they must match the defaults the flags declare: changing one without the
+// other would make the flag's help lie about what an unflagged render does.
+func TestDefaultsMatchInitialValues(t *testing.T) {
+	require.Equal(t, initialModes, Defaults)
+}
