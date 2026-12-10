@@ -72,6 +72,16 @@ func TestOCIClientCacheIsBounded(t *testing.T) {
 	assert.LessOrEqual(t, size, ociClientCacheLimit, "the cache must stay bounded as credentials rotate")
 }
 
+// TestIsGHCRHost pins the host match, including port-stripping and case-folding.
+func TestIsGHCRHost(t *testing.T) {
+	for _, host := range []string{"ghcr.io", "GHCR.IO", "ghcr.io:443"} {
+		assert.True(t, IsGHCRHost(host), "%q should be GHCR", host)
+	}
+	for _, host := range []string{"", "docker.io", "notghcr.io", "ghcr.io.evil.com", "localhost:5000"} {
+		assert.False(t, IsGHCRHost(host), "%q should not be GHCR", host)
+	}
+}
+
 // TestIsDockerHubHost pins the alias list, including the port-stripping and
 // case-folding, since a miss here silently turns Docker Hub's deterministic
 // catalog 401 back into a hard failure.
