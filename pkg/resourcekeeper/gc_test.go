@@ -341,12 +341,39 @@ func TestCheckDependentComponent(t *testing.T) {
 }
 
 func TestEnableMarkStageGCOnWorkflowFailure(t *testing.T) {
-	h := &resourceKeeper{garbageCollectPolicy: &v1alpha1.GarbageCollectPolicySpec{ContinueOnFailure: true}}
+	recorded := func() *v1beta1.ResourceTracker {
+		rt := &v1beta1.ResourceTracker{}
+		rt.Spec.ManagedResources = []v1beta1.ManagedResource{{ClusterObjectReference: apicommon.ClusterObjectReference{ObjectReference: corev1.ObjectReference{Kind: "ConfigMap", Name: "cm"}}}}
+		return rt
+	}
+	refused := func() *v1beta1.ResourceTracker {
+		rt := recorded()
+		rt.SetAnnotations(map[string]string{oam.AnnotationRecordRefused: "1 bytes"})
+		return rt
+	}
+	deletedOnly := recorded()
+	deletedOnly.Spec.ManagedResources[0].Deleted = true
+	failed := WithPhase(context.Background(), apicommon.ApplicationWorkflowFailed)
 	options := []GCOption{DisableMarkStageGCOption{}}
-	cfg := h.buildGCConfig(context.Background(), options...)
-	require.True(t, cfg.disableMark)
-	cfg = h.buildGCConfig(WithPhase(context.Background(), apicommon.ApplicationWorkflowFailed), options...)
-	require.False(t, cfg.disableMark)
+	policy := &v1alpha1.GarbageCollectPolicySpec{ContinueOnFailure: true}
+
+	h := &resourceKeeper{garbageCollectPolicy: policy, _currentRT: recorded()}
+	require.True(t, h.buildGCConfig(context.Background(), options...).disableMark, "a run that did not fail keeps the mark stage off")
+	require.False(t, h.buildGCConfig(failed, options...).disableMark, "a failed run collects older generations")
+
+	for name, h := range map[string]*resourceKeeper{
+		"no current tracker":                  {garbageCollectPolicy: policy},
+		"a current tracker recording nothing": {garbageCollectPolicy: policy, _currentRT: &v1beta1.ResourceTracker{}},
+		"only deleted records":                {garbageCollectPolicy: policy, _currentRT: deletedOnly},
+		"a refused current record":            {garbageCollectPolicy: policy, _currentRT: refused()},
+	} {
+		require.True(t, h.buildGCConfig(failed, options...).disableMark, name)
+	}
+	// The owner kept a refusal of this run that the tracker does not carry (its note could not
+	// be written): the mark stage stays off.
+	h = &resourceKeeper{garbageCollectPolicy: policy, _currentRT: recorded()}
+	require.True(t, h.buildGCConfig(WithRecordRefused(failed, true), options...).disableMark, "a refusal the owner kept")
+	require.False(t, h.buildGCConfig(WithRecordRefused(failed, false), options...).disableMark)
 }
 
 func TestUpdateSharedManagedResourceOwner(t *testing.T) {
