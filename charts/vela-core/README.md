@@ -246,6 +246,9 @@ Application and its spec; otherwise the Application runs as `authentication.defa
   needs Kubernetes 1.30 or later: the keys are guarded by a ValidatingAdmissionPolicy. On an
   older cluster, set `authentication.protectIdentityKeys=false` and make sure that only vela-core
   can create, update or delete ConfigMaps in its namespace.
+- The policy also refuses a DELETECOLLECTION request for ConfigMaps in vela-core's namespace from
+  anyone but vela-core, since it would remove the keys. `kubectl delete configmaps --all` deletes
+  them one by one and is not affected, and neither is deleting the namespace.
 - Before you turn `authentication.verifyIdentity` on, check the metric
   `kubevela_application_identity_unverified` (also logged by the leader when it changes). It
   counts the Applications that record an identity the controller would not act as: those with

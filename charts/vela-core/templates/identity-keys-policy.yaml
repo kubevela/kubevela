@@ -8,6 +8,10 @@ serviceAccount.create=false and no serviceAccount.name, that is the namespace's 
 ServiceAccount, which other pods use unless told otherwise. Deletes are held to the same: a
 running vela-core publishes its key again, but the keys of processes that have stopped are gone
 for good, and every Application they signed runs as the default user until it is written again.
+A collection delete names no object, so it is held to the same rule: it may take the keys with
+it. The one exception is a namespace being deleted, which the namespace controller empties with
+collection deletes; refusing those would leave the namespace Terminating while the chart is
+installed, and the keys go with the namespace anyway.
 
 vela-core creates the ConfigMap at run time, so it is not part of the release: an uninstall
 leaves it behind (the chart README says how to remove it).
@@ -37,11 +41,14 @@ spec:
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["configmaps"]
   matchConditions:
-    # request.name, not object: a delete has no object.
+    # request.name, not object: a delete has no object. A collection delete has no name at all,
+    # and has() keeps it from failing the expression (and, with failurePolicy Fail, the request).
     - name: identity-keys
-      expression: request.name == "vela-core-identity-keys"
+      expression: '!has(request.name) || request.name == "vela-core-identity-keys"'
   validations:
-    - expression: request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ include "kubevela.serviceAccountName" . }}"
+    - expression: >-
+        request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ include "kubevela.serviceAccountName" . }}" ||
+        (request.operation == "DELETE" && has(namespaceObject.metadata.deletionTimestamp))
       message: only vela-core's ServiceAccount writes or deletes the keys that identity signatures are verified with
 ---
 apiVersion: admissionregistration.k8s.io/v1
