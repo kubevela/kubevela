@@ -192,6 +192,13 @@ func TestDeletingWhenTheCredentialSecretCannotBeDeleted(t *testing.T) {
 	assert.True(t, secretExists(t, cli, "addon-registry-r"), "its Secret is left")
 	assert.Contains(t, stderr, "Warning: Secret addon-registry-r is no longer used by its registry, but could not be deleted")
 
+	// A registry without a password may have no Secret: a refused delete is not reported.
+	require.NoError(t, store.AddRegistry(ctx, Registry{Name: "anon", Helm: &HelmSource{URL: "https://public.example.com"}}))
+	quiet := captureOutput(t, &os.Stderr, func() {
+		require.NoError(t, store.DeleteRegistry(ctx, "anon"))
+	})
+	assert.Empty(t, quiet)
+
 	require.NoError(t, store.AddRegistry(ctx, Registry{Name: "g", Git: &GitAddonSource{URL: "https://git.example.com/o/r", Token: "PW"}}))
 	err = store.DeleteRegistry(ctx, "g")
 	assert.True(t, apierrors.IsForbidden(err), "git fails as before: %v", err)
@@ -357,4 +364,37 @@ func TestOwnSecretIsMarkedWithItsCredentialKind(t *testing.T) {
 	require.NoError(t, store.UpdateRegistry(ctx, Registry{Name: "r", Git: &GitAddonSource{URL: "https://git.example.com/o/r", Token: "PW3"}}))
 	_, ok = mark()
 	assert.False(t, ok, "the mark goes when the Secret holds a git token again")
+}
+
+// The own Secret of a Helm record whose ref an older client dropped still goes
+// with the password: deleting the registry, or saving it without the password,
+// removes it, so a registry added again under the name does not get it back.
+func TestDroppedRefSecretGoesWithTheRegistry(t *testing.T) {
+	ctx := context.Background()
+	helm := func(password string) *HelmSource {
+		return &HelmSource{URL: "https://charts.example.com", Username: "u", Password: password}
+	}
+	for _, how := range []string{"delete and add again", "save without the password"} {
+		t.Run(how, func(t *testing.T) {
+			warnedInlineCredentials = sync.Map{}
+			cli, _ := recordingRegistryClient(t)
+			store := NewRegistryDataStore(cli)
+			require.NoError(t, store.AddRegistry(ctx, Registry{Name: "r", Helm: helm("PW")}))
+			rewriteAsOlderClient(t, cli, func(map[string]Registry) {})
+			require.Empty(t, storedHelm(t, cli, "r").TokenSecretRef)
+
+			_ = captureOutput(t, &os.Stderr, func() {
+				if how == "delete and add again" {
+					require.NoError(t, store.DeleteRegistry(ctx, "r"))
+					require.NoError(t, store.AddRegistry(ctx, Registry{Name: "r", Helm: helm("")}))
+				} else {
+					require.NoError(t, store.UpdateRegistry(ctx, Registry{Name: "r", Helm: helm("")}))
+				}
+			})
+			assert.False(t, secretExists(t, cli, "addon-registry-r"), "the Secret outlived its password")
+			got, err := store.GetRegistry(ctx, "r")
+			require.NoError(t, err)
+			assert.Empty(t, got.Helm.Password, "the old password came back")
+		})
+	}
 }
