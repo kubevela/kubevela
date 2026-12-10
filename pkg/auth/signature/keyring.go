@@ -72,7 +72,13 @@ const (
 
 	// payloadVersion changes when what is signed changes, so an older signature never verifies
 	// against a newer payload by accident.
-	payloadVersion = "kubevela-identity-v2"
+	payloadVersion = "kubevela-identity-v3"
+
+	// digestVersion names the rules SpecDigest follows. A signature records the version it was
+	// made with and is checked with that version's rules, so a release that changes the rules
+	// (or the ApplicationSpec types in a way that changes the digest) adds a version and keeps
+	// the older ones in digesters: signatures made by the release before still bind.
+	digestVersion = "1"
 
 	// CreationSkew is how far apart the time a signature made at a create says it was made and
 	// the creation time the API server gives the Application may be, for the signature to be
@@ -227,6 +233,13 @@ func parsePublishedKey(value string) (publishedKey, bool) {
 	return entry, true
 }
 
+// digesters are the spec digests a signature may name, by version. A signature that names a
+// version not here (made by a later release, say) binds no spec in this one; it is left as it
+// is, and verifies again under a release that knows its version.
+var digesters = map[string]func(spec *v1beta1.ApplicationSpec) (string, error){
+	digestVersion: SpecDigest,
+}
+
 // claims is what a signature says about the Application object it was made for besides its
 // namespace, name and identity. They are carried in the annotation, so that the signature
 // verifies on a copy of the metadata alone (a revision's copy of the Application, say); Bound
@@ -239,8 +252,10 @@ type claims struct {
 	UID string `json:"u,omitempty"`
 	// SignedAt is when the signature was made, in Unix seconds.
 	SignedAt int64 `json:"t"`
-	// Spec is the SpecDigest of the spec the identity was stamped for.
+	// Spec is the digest of the spec the identity was stamped for, by the rules of Digest.
 	Spec string `json:"s"`
+	// Digest is the version of the rules Spec was taken by (digestVersion when it was made).
+	Digest string `json:"d"`
 }
 
 // payload is what a signature covers: the Application the identity is for, the claims, and
@@ -254,7 +269,7 @@ func payload(meta *metav1.ObjectMeta, c claims) []byte {
 		name = meta.GetGenerateName()
 	}
 	bs, _ := json.Marshal([]string{payloadVersion, meta.GetNamespace(), c.NamedBy, name,
-		c.UID, strconv.FormatInt(c.SignedAt, 10), c.Spec,
+		c.UID, strconv.FormatInt(c.SignedAt, 10), c.Digest, c.Spec,
 		annotations[oam.AnnotationApplicationUsername], annotations[oam.AnnotationApplicationGroup],
 		annotations[oam.AnnotationApplicationServiceAccountName]})
 	return bs
@@ -273,13 +288,13 @@ func (k *Keyring) Sign(meta *metav1.ObjectMeta, spec *v1beta1.ApplicationSpec, u
 	if k.private == nil {
 		return
 	}
-	digest, err := SpecDigest(spec)
+	digest, err := digesters[digestVersion](spec)
 	if err != nil {
 		klog.ErrorS(err, "Cannot sign the identity of an Application: its spec cannot be digested",
 			"application", klog.KRef(meta.GetNamespace(), meta.GetName()))
 		return
 	}
-	c := claims{NamedBy: namedByName, UID: string(uid), SignedAt: k.now().Unix(), Spec: digest}
+	c := claims{NamedBy: namedByName, UID: string(uid), SignedAt: k.now().Unix(), Spec: digest, Digest: digestVersion}
 	if meta.GetName() == "" {
 		c.NamedBy = namedByGenerateName
 	}
@@ -325,7 +340,7 @@ func (k *Keyring) VerifyApplication(ctx context.Context, app *v1beta1.Applicatio
 
 // Bound reports why app's signature is not one made for app as it is now, or nil when it is:
 // it must name app's UID, or, made at a create, a time within CreationSkew of app's creation,
-// and the spec it was made for must be app's. It does not check the signature itself: Verify
+// and the spec it was made for must be app's, digested by the rules of the version it names. It does not check the signature itself: Verify
 // does. An Application not stored yet (no creation time) is taken to be the one a signature
 // made at a create is for.
 func Bound(app *v1beta1.Application) error {
@@ -343,7 +358,11 @@ func Bound(app *v1beta1.Application) error {
 			return errors.New("the identity was signed at the creation of another Application of this name, since deleted")
 		}
 	}
-	digest, err := SpecDigest(&app.Spec)
+	digester, known := digesters[c.Digest]
+	if !known {
+		return errors.Errorf("the identity was signed with spec digest version %q, which this release does not know", c.Digest)
+	}
+	digest, err := digester(&app.Spec)
 	if err != nil {
 		return err
 	}

@@ -213,6 +213,66 @@ var _ = Describe("The signature bound to the Application it was made for", func(
 		Expect(cli.Get(ctx, client.ObjectKeyFromObject(app), got)).To(Succeed())
 		Expect(got.Annotations[oam.AnnotationApplicationIdentitySignature]).To(Equal(old))
 	})
+
+	Describe("with the version of the digest it names", func() {
+		// withDigestVersion signs app as a release whose digest rules are version, digested by
+		// digest, would.
+		withDigestVersion := func(app *v1beta1.Application, version string, digest func(*v1beta1.ApplicationSpec) (string, error)) {
+			digesters[version] = digest
+			defer delete(digesters, version)
+			c := claims{NamedBy: namedByName, UID: string(app.UID), SignedAt: time.Now().Unix(), Digest: version}
+			var err error
+			c.Spec, err = digest(&app.Spec)
+			Expect(err).NotTo(HaveOccurred())
+			encoded, _ := json.Marshal(c)
+			metav1.SetMetaDataAnnotation(&app.ObjectMeta, oam.AnnotationApplicationIdentitySignature, keyring.keyID+"."+
+				base64.RawURLEncoding.EncodeToString(encoded)+"."+base64.RawURLEncoding.EncodeToString(ed25519.Sign(keyring.private, payload(&app.ObjectMeta, c))))
+		}
+
+		It("is signed with the current version", func() {
+			app := updated(stored(admitted(webservice("nginx")), "uid-1", created))
+			_, c, _, ok := signedWith(&app.ObjectMeta)
+			Expect(ok).To(BeTrue())
+			Expect(c.Digest).To(Equal(digestVersion))
+		})
+
+		It("is checked by the rules of an older version this release still knows", func() {
+			older := func(spec *v1beta1.ApplicationSpec) (string, error) {
+				return "older-rules:" + spec.Components[0].Type, nil
+			}
+			app := stored(&v1beta1.Application{ObjectMeta: *stamped(), Spec: webservice("nginx")}, "uid-1", created)
+			withDigestVersion(app, "0", older)
+			digesters["0"] = older
+			DeferCleanup(func() { delete(digesters, "0") })
+			Expect(keyring.VerifyApplication(ctx, app)).To(BeTrue())
+			app.Spec.Components[0].Type = "worker"
+			Expect(keyring.VerifyApplication(ctx, app)).To(BeFalse())
+		})
+
+		It("does not verify with a version this release does not know, and is not destroyed", func() {
+			app := stored(&v1beta1.Application{ObjectMeta: *stamped(), Spec: webservice("nginx")}, "uid-1", created)
+			withDigestVersion(app, "99", SpecDigest)
+			Expect(keyring.Verify(ctx, &app.ObjectMeta)).To(BeTrue(), "the signature itself is intact")
+			Expect(Bound(app)).To(MatchError(ContainSubstring(`spec digest version "99"`)))
+			Expect(keyring.VerifyApplication(ctx, app)).To(BeFalse())
+			signedBefore := app.Annotations[oam.AnnotationApplicationIdentitySignature]
+			Expect(cli.Create(ctx, app)).To(Succeed())
+
+			at := time.Now().Add(2 * HolderTimeout)
+			leader, err := New(cli, systemNamespace, true)
+			Expect(err).NotTo(HaveOccurred())
+			leader.now = func() time.Time { return at }
+			Expect(leader.Publish(ctx)).To(Succeed())
+			Expect(leader.Resign(ctx)).To(Succeed())
+			got := &v1beta1.Application{}
+			Expect(cli.Get(ctx, client.ObjectKeyFromObject(app), got)).To(Succeed())
+			Expect(got.Annotations[oam.AnnotationApplicationIdentitySignature]).To(Equal(signedBefore))
+
+			digesters["99"] = SpecDigest
+			DeferCleanup(func() { delete(digesters, "99") })
+			Expect(keyring.VerifyApplication(ctx, got)).To(BeTrue(), "a release that knows the version verifies it")
+		})
+	})
 })
 
 var _ = Describe("The digest of an Application spec", func() {
