@@ -17,6 +17,8 @@ limitations under the License.
 package credential
 
 import (
+	"context"
+	"net"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -27,3 +29,11 @@ func TestCredential(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "SpokeCluster Credential Suite")
 }
+
+// Unit specs must not depend on ambient DNS. Hostnames resolve to TEST-NET-3 unless
+// a spec overrides lookupIPs (for rebinding coverage).
+var _ = BeforeSuite(func() {
+	lookupIPs = func(context.Context, string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("203.0.113.10")}, nil
+	}
+})

@@ -17,8 +17,6 @@ limitations under the License.
 package spokecluster
 
 import (
-	"testing"
-
 	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -38,7 +36,7 @@ func (r *recordingRecorder) Event(_ runtime.Object, e event.Event) {
 
 func (r *recordingRecorder) WithAnnotations(_ ...string) event.Recorder { return r }
 
-func TestEmitStatusEventsTransitions(t *testing.T) {
+var _ = It("EmitStatusEventsTransitions", func() {
 	rec := &recordingRecorder{}
 	r := &Reconciler{record: rec}
 	sc := &v1beta1.SpokeCluster{ObjectMeta: metav1.ObjectMeta{Name: "spoke", Namespace: "ns"}}
@@ -47,25 +45,22 @@ func TestEmitStatusEventsTransitions(t *testing.T) {
 	next := &v1beta1.SpokeClusterStatus{Connection: v1beta1.ConnectionStateConnected}
 	setCondition(next, v1beta1.SpokeClusterConditionConnected, metav1.ConditionTrue, reasonProbeSucceeded, "spoke answered the authenticated probe")
 	r.emitStatusEvents(sc, prev, next)
-	if len(rec.events) != 1 || rec.events[0].Reason != reasonProbeSucceeded {
-		t.Fatalf("want one ProbeSucceeded event, got %#v", rec.events)
-	}
+	Expect(rec.events).To(HaveLen(1), "want one ProbeSucceeded event, got %#v", rec.events)
+	Expect(string(rec.events[0].Reason)).To(Equal(string(reasonProbeSucceeded)))
 
 	rec.events = nil
 	r.emitStatusEvents(sc, next, next)
-	if len(rec.events) != 0 {
-		t.Fatalf("steady Connected must not re-emit, got %#v", rec.events)
-	}
+	Expect(rec.events).To(BeEmpty(), "steady Connected must not re-emit")
 
 	down := &v1beta1.SpokeClusterStatus{Connection: v1beta1.ConnectionStateDisconnected}
 	setCondition(down, v1beta1.SpokeClusterConditionConnected, metav1.ConditionFalse, reasonProbeFailed, "timeout")
 	r.emitStatusEvents(sc, next, down)
-	if len(rec.events) != 1 || rec.events[0].Type != event.TypeWarning || rec.events[0].Reason != reasonProbeFailed {
-		t.Fatalf("want ProbeFailed warning, got %#v", rec.events)
-	}
-}
+	Expect(rec.events).To(HaveLen(1), "want ProbeFailed warning, got %#v", rec.events)
+	Expect(rec.events[0].Type).To(Equal(event.TypeWarning))
+	Expect(string(rec.events[0].Reason)).To(Equal(string(reasonProbeFailed)))
+})
 
-func TestEmitStatusEventsConditionFailures(t *testing.T) {
+var _ = It("EmitStatusEventsConditionFailures", func() {
 	rec := &recordingRecorder{}
 	r := &Reconciler{record: rec}
 	sc := &v1beta1.SpokeCluster{ObjectMeta: metav1.ObjectMeta{Name: "spoke", Namespace: "ns"}}
@@ -73,16 +68,13 @@ func TestEmitStatusEventsConditionFailures(t *testing.T) {
 	next := &v1beta1.SpokeClusterStatus{}
 	setCondition(next, v1beta1.SpokeClusterConditionCredentialValid, metav1.ConditionFalse, reasonMaterializeFailed, "bad kubeconfig")
 	r.emitStatusEvents(sc, &v1beta1.SpokeClusterStatus{}, next)
-	if len(rec.events) != 1 || string(rec.events[0].Reason) != reasonMaterializeFailed {
-		t.Fatalf("want MaterializeFailed, got %#v", rec.events)
-	}
+	Expect(rec.events).To(HaveLen(1), "want MaterializeFailed, got %#v", rec.events)
+	Expect(string(rec.events[0].Reason)).To(Equal(string(reasonMaterializeFailed)))
 
 	rec.events = nil
 	r.emitStatusEvents(sc, next, next)
-	if len(rec.events) != 0 {
-		t.Fatalf("unchanged False condition must not re-emit, got %#v", rec.events)
-	}
-}
+	Expect(rec.events).To(BeEmpty(), "unchanged False condition must not re-emit")
+})
 
 // Requirement 6.1. Before this, a discovery failure moved InfoSynced to False with
 // nothing in `kubectl describe` to explain it.

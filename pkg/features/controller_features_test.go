@@ -17,24 +17,19 @@ limitations under the License.
 package features
 
 import (
-	"testing"
-
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 	"k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/component-base/featuregate"
 )
 
-func TestEnableClusterInfrastructureIsOffAndAlpha(t *testing.T) {
-	spec, ok := feature.DefaultMutableFeatureGate.GetAll()[EnableClusterInfrastructure]
-	if !ok {
-		t.Fatalf("%s is not registered on the default feature gate", EnableClusterInfrastructure)
-	}
-	if spec.Default {
-		t.Errorf("%s defaults to on, want off", EnableClusterInfrastructure)
-	}
-	if spec.PreRelease != featuregate.Alpha {
-		t.Errorf("%s stage = %s, want %s", EnableClusterInfrastructure, spec.PreRelease, featuregate.Alpha)
-	}
-	if feature.DefaultMutableFeatureGate.Enabled(EnableClusterInfrastructure) {
-		t.Errorf("%s is enabled without being set", EnableClusterInfrastructure)
-	}
-}
+var _ = Describe("EnableClusterInfrastructure feature gate", func() {
+	It("is registered, off by default, alpha, and not enabled unless set", func() {
+		spec, ok := feature.DefaultMutableFeatureGate.GetAll()[EnableClusterInfrastructure]
+		Expect(ok).To(BeTrue(), "%s is not registered on the default feature gate", EnableClusterInfrastructure)
+		Expect(spec.Default).To(BeFalse(), "%s defaults to on, want off", EnableClusterInfrastructure)
+		Expect(spec.PreRelease).To(Equal(featuregate.Alpha), "%s stage, want %s", EnableClusterInfrastructure, featuregate.Alpha)
+		Expect(feature.DefaultMutableFeatureGate.Enabled(EnableClusterInfrastructure)).To(BeFalse(),
+			"%s is enabled without being set", EnableClusterInfrastructure)
+	})
+})

@@ -24,6 +24,8 @@ import (
 
 	clusterv1alpha1 "github.com/oam-dev/cluster-gateway/pkg/apis/cluster/v1alpha1"
 	clustercommon "github.com/oam-dev/cluster-gateway/pkg/common"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -622,10 +624,12 @@ func TestDetachCluster(t *testing.T) {
 	}
 }
 
-func TestDetachClusterProvider(t *testing.T) {
-	ctx := context.Background()
-	scheme := newTestScheme()
-	ClusterGatewaySecretNamespace = "vela-system"
+var _ = Describe("DetachCluster with a provider spoke", func() {
+	var (
+		ctx    context.Context
+		scheme *runtime.Scheme
+		oldNS  string
+	)
 	newSecret := func(name string, extra map[string]string) *corev1.Secret {
 		labels := map[string]string{
 			clustercommon.LabelKeyClusterCredentialType: "Provider",
@@ -637,20 +641,31 @@ func TestDetachClusterProvider(t *testing.T) {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ClusterGatewaySecretNamespace, Labels: labels}}
 	}
 
-	t.Run("deletes the provider spoke secret", func(t *testing.T) {
-		cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(newSecret("spoke", nil)).Build()
-		require.NoError(t, DetachCluster(ctx, cli, "spoke"))
-		err := cli.Get(ctx, client.ObjectKey{Namespace: ClusterGatewaySecretNamespace, Name: "spoke"}, &corev1.Secret{})
-		require.True(t, apierrors.IsNotFound(err), "secret still present: %v", err)
+	BeforeEach(func() {
+		ctx = context.Background()
+		scheme = newTestScheme()
+		oldNS = ClusterGatewaySecretNamespace
+		ClusterGatewaySecretNamespace = "vela-system"
 	})
 
-	t.Run("refuses a provider registration secret", func(t *testing.T) {
+	AfterEach(func() {
+		ClusterGatewaySecretNamespace = oldNS
+	})
+
+	It("deletes the provider spoke secret", func() {
+		cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(newSecret("spoke", nil)).Build()
+		Expect(DetachCluster(ctx, cli, "spoke")).To(Succeed())
+		err := cli.Get(ctx, client.ObjectKey{Namespace: ClusterGatewaySecretNamespace, Name: "spoke"}, &corev1.Secret{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "secret still present: %v", err)
+	})
+
+	It("refuses a provider registration secret", func() {
 		reg := newSecret("cluster-credential-provider-aws", map[string]string{"cluster.core.oam.dev/cluster-credential-provider": "aws"})
 		cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(reg).Build()
-		require.Error(t, DetachCluster(ctx, cli, reg.Name))
-		require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(reg), &corev1.Secret{}))
+		Expect(DetachCluster(ctx, cli, reg.Name)).NotTo(Succeed())
+		Expect(cli.Get(ctx, client.ObjectKeyFromObject(reg), &corev1.Secret{})).To(Succeed())
 	})
-}
+})
 
 func TestRenameCluster(t *testing.T) {
 	ctx := context.Background()
