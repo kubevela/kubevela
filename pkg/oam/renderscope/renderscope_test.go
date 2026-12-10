@@ -401,7 +401,8 @@ func TestUnmappedTargets(t *testing.T) {
 	ctx := WithDefinition(WithAppNamespace(context.Background(), "team-a"), DefinitionRef{Kind: "SourceDefinition", Name: "s", Namespace: "team-a"})
 	err := CheckRead(ctx, ListTargetOf(cli, "", obj("Widget", ""), ""))
 	require.ErrorContains(t, err, "cannot tell whether Widget.example.com is namespaced")
-	require.NotContains(t, err.Error(), "cluster-scoped")
+	require.NotContains(t, err.Error(), "cluster-scoped objects")
+	require.ErrorContains(t, CheckWrite(ctx, TargetOf(cli, "", obj("Widget", ""))), "cannot tell whether Widget.example.com is namespaced")
 }
 
 // A refusal about a Namespace object names it once.
@@ -435,4 +436,34 @@ func TestPlacementSystemNamespacesStaySystem(t *testing.T) {
 	system := WithDefinition(WithPlacements(WithAppNamespace(context.Background(), "vela-system"), placements),
 		DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "vela-system"})
 	require.NoError(t, CheckRead(system, on("vela-system")), "an Application in vela-system placed into vela-system")
+}
+
+// Cluster-scoped access has its own legacy switch, apart from cross-namespace access: lifting
+// one never lifts the other.
+func TestClusterScopedAccessHasItsOwnLegacyFlag(t *testing.T) {
+	withGrants(t, nsWith("vela-system", nil))
+	tenant := WithDefinition(WithAppNamespace(context.Background(), "team-a"), DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "team-a"})
+	pv := Target{Name: "pv", GroupKind: schema.GroupKind{Kind: "PersistentVolume"}}
+	crb := Target{Name: "x", GroupKind: schema.GroupKind{Group: "rbac.authorization.k8s.io", Kind: "ClusterRoleBinding"}}
+	other := Target{Namespace: "vela-system", Name: "x", GroupKind: configMap, Namespaced: true}
+
+	require.ErrorContains(t, CheckRead(tenant, pv), "--legacy-cluster-scoped-reads=audit or on")
+	require.ErrorContains(t, CheckWrite(tenant, crb), "--legacy-cluster-scoped-writes=audit or on")
+
+	t.Run("cross-namespace lifted", func(t *testing.T) {
+		withMode(t, &LegacyCrossNamespaceReads, legacy.On)
+		withMode(t, &LegacyCrossNamespaceWrites, legacy.On)
+		require.NoError(t, CheckRead(tenant, other))
+		require.NoError(t, CheckWrite(tenant, other))
+		require.Error(t, CheckRead(tenant, pv), "cluster-scoped reads stay refused")
+		require.Error(t, CheckWrite(tenant, crb), "cluster-scoped writes stay refused")
+	})
+	t.Run("cluster-scoped lifted", func(t *testing.T) {
+		withMode(t, &LegacyClusterScopedReads, legacy.Audit)
+		withMode(t, &LegacyClusterScopedWrites, legacy.Audit)
+		require.NoError(t, CheckRead(tenant, pv))
+		require.NoError(t, CheckWrite(tenant, crb))
+		require.Error(t, CheckRead(tenant, other), "cross-namespace reads stay refused")
+		require.Error(t, CheckWrite(tenant, other), "cross-namespace writes stay refused")
+	})
 }

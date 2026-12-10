@@ -48,6 +48,8 @@ func TestAddRenderFlags(t *testing.T) {
 // initialModes are the flag variables' values before any flag set is
 // registered or parsed (package initialisation runs before any test).
 var initialModes = map[string]legacy.Mode{
+	renderscope.FlagClusterScopedReads:   renderscope.LegacyClusterScopedReads,
+	renderscope.FlagClusterScopedWrites:  renderscope.LegacyClusterScopedWrites,
 	renderscope.FlagCrossNamespaceReads:  renderscope.LegacyCrossNamespaceReads,
 	renderscope.FlagCrossNamespaceWrites: renderscope.LegacyCrossNamespaceWrites,
 	velacuex.FlagWorkloadReadProviders:   velacuex.LegacyWorkloadReadProviders,

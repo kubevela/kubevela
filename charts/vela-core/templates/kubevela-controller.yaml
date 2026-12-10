@@ -379,6 +379,7 @@ spec:
             - "--application-re-sync-period={{ .Values.controllerArgs.reSyncPeriod }}"
             - "--legacy-cross-namespace-reads={{ include "kubevela.legacyMode" .Values.legacy.crossNamespaceReads }}"
             - "--legacy-cross-namespace-writes={{ include "kubevela.legacyMode" .Values.legacy.crossNamespaceWrites }}"
+            - "--legacy-cluster-scoped-reads={{ include "kubevela.legacyMode" .Values.legacy.clusterScopedReads }}"
             - "--legacy-cluster-scoped-writes={{ include "kubevela.legacyMode" .Values.legacy.clusterScopedWrites }}"
             - "--enable-definition-cluster-scoped-types={{ .Values.controllerArgs.enableDefinitionClusterScopedTypes }}"
             - "--legacy-workload-read-providers={{ include "kubevela.legacyMode" .Values.legacy.workloadReadProviders }}"
