@@ -23,6 +23,7 @@ import (
 	"github.com/pkg/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/auth"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
@@ -55,7 +56,8 @@ func (h *AppHandler) liveWorkloadOutput(ctx context.Context, wl *appfile.Compone
 }
 
 // readTrackedWorkload reads workload, as rendered for ctxData, from the cluster:
-// as the Application's requester, and only when the resource tracker records it.
+// as the Application's requester, and only when the resource tracker records it
+// and the object read is one the Application's ownership check accepts.
 func (h *AppHandler) readTrackedWorkload(ctx context.Context, pctx process.Context, workload *unstructured.Unstructured, ctxData *velaprocess.ContextData) (map[string]interface{}, error) {
 	if workload.GetName() == "" {
 		workload.SetName(ctxData.CompName)
@@ -64,32 +66,44 @@ func (h *AppHandler) readTrackedWorkload(ctx context.Context, pctx process.Conte
 	if cluster == "" {
 		cluster = ctxData.Cluster
 	}
-	if !h.tracksWorkload(ctxData.CompName, workload, cluster, ctxData.Namespace) {
+	mr, tracked := h.trackedWorkload(ctxData.CompName, workload, cluster, ctxData.Namespace)
+	if !tracked {
 		return nil, nil
 	}
 	readCtx := multicluster.ContextWithClusterName(auth.ContextWithUserInfo(ctx, h.app), cluster)
-	return util.GetResourceFromObj(readCtx, pctx, workload, h.Client, ctxData.Namespace, map[string]string{
+	object, err := util.GetResourceFromObj(readCtx, pctx, workload, h.Client, ctxData.Namespace, map[string]string{
 		oam.LabelOAMResourceType: oam.ResourceTypeWorkload,
 		oam.LabelAppComponent:    ctxData.CompName,
 		oam.LabelAppName:         ctxData.AppName,
 	}, "")
+	if err != nil {
+		return nil, err
+	}
+	// Being recorded is not enough: without the pre-dispatch dry run a manifest is
+	// recorded before its apply, so an object the apply then refused as not this
+	// Application's is recorded too.
+	if !h.resourceKeeper.AppliesOver(mr, &unstructured.Unstructured{Object: object}) {
+		return nil, nil
+	}
+	return object, nil
 }
 
-// tracksWorkload reports whether the resource tracker records obj, read from
-// cluster and ns, as applied for component. A cluster-scoped object is recorded
+// trackedWorkload returns the resource tracker entry for obj, read from cluster
+// and ns, as applied for component, by this or an earlier revision of the
+// Application, and whether there is one. A cluster-scoped object is recorded
 // with no namespace.
-func (h *AppHandler) tracksWorkload(component string, obj *unstructured.Unstructured, cluster, ns string) bool {
+func (h *AppHandler) trackedWorkload(component string, obj *unstructured.Unstructured, cluster, ns string) (v1beta1.ManagedResource, bool) {
 	if h.resourceKeeper == nil {
-		return false
+		return v1beta1.ManagedResource{}, false
 	}
 	gk := obj.GroupVersionKind().GroupKind()
-	for _, mr := range h.resourceKeeper.ComponentResources(component) {
+	for _, mr := range h.resourceKeeper.RecordedComponentResources(component) {
 		if mr.Name == obj.GetName() &&
 			mr.GroupVersionKind().GroupKind() == gk &&
 			normaliseCluster(mr.Cluster) == normaliseCluster(cluster) &&
 			(mr.Namespace == "" || mr.Namespace == ns) {
-			return true
+			return mr, true
 		}
 	}
-	return false
+	return v1beta1.ManagedResource{}, false
 }

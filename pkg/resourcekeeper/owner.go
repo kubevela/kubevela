@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/resourcetracker"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
 )
@@ -59,6 +60,48 @@ func New(ctx context.Context, cli client.Client, tracked resourcetracker.Tracked
 // mustBeControlled is the ownership check applied to every dispatched resource.
 func (h *resourceKeeper) mustBeControlled() apply.ApplyOption {
 	return apply.MustBeControlledBy(h.owner)
+}
+
+// AppliesOver reports whether the apply-time ownership check would let the keeper apply mr
+// over live, the object as read back from the cluster: live is controlled by the owner, or a
+// policy that applies to it (take-over, read-only, shared-resource) lets it through, as in
+// dispatch. With the pre-dispatch dry run on, this check keeps a refused manifest out of the
+// trackers; with it off a manifest is recorded before it is applied, so being recorded does
+// not show the owner manages the object. The policies are matched against the manifest
+// recorded for mr, as dispatch matched them, or against live when none is stored.
+func (h *resourceKeeper) AppliesOver(mr v1beta1.ManagedResource, live *unstructured.Unstructured) bool {
+	desired := h.recordedManifestOf(mr)
+	if desired == nil {
+		desired = live.DeepCopy()
+	}
+	opts := append(h.policyApplyOptions(desired), h.mustBeControlled())
+	return apply.CheckApplyOptions(live, desired, opts...) == nil
+}
+
+// recordedManifestOf returns a copy of the manifest a tracker stores for mr, or nil when none
+// is stored.
+func (h *resourceKeeper) recordedManifestOf(mr v1beta1.ManagedResource) *unstructured.Unstructured {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	key := mr.ResourceKey()
+	for _, rt := range append([]*v1beta1.ResourceTracker{h._currentRT, h._rootRT}, h._historyRTs...) {
+		if rt == nil {
+			continue
+		}
+		for i := range rt.Spec.ManagedResources {
+			rec := &rt.Spec.ManagedResources[i]
+			if rec.Deleted || rec.Data == nil || rec.ResourceKey() != key {
+				continue
+			}
+			if obj, ok := rec.Data.Object.(*unstructured.Unstructured); ok {
+				return obj.DeepCopy()
+			}
+			if obj, err := rec.ToUnstructuredWithData(); err == nil {
+				return obj
+			}
+		}
+	}
+	return nil
 }
 
 // policyApplyOptions are the options the owner's policies imply for this manifest, in the
