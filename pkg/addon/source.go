@@ -187,6 +187,9 @@ type HelmSource struct {
 	InsecureSkipTLS bool   `json:"insecureSkipTLS,omitempty"`
 	Username        string `json:"username,omitempty"`
 	Password        string `json:"password,omitempty"`
+	// TokenSecretRef names the Secret holding Password once the registry
+	// store has moved it out of the ConfigMap.
+	TokenSecretRef string `json:"tokenSecretRef,omitempty"`
 }
 
 // SafeCopier is an interface to copy struct without sensitive fields, such as Token, Username, Password
