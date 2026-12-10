@@ -471,8 +471,8 @@ func Run(ctx context.Context, op string, payload []byte, limits Limits) error {
 	if w := waitStart.Add(maxSlotWait(limits)); w.Before(waitUntil) {
 		waitUntil = w
 	}
-	if slotWaitHook != nil {
-		slotWaitHook(waitUntil.Sub(waitStart))
+	if hook, ok := ctx.Value(slotWaitHookKey{}).(func(time.Duration)); ok {
+		hook(waitUntil.Sub(waitStart))
 	}
 	waitCtx, cancelWait := context.WithDeadline(ctx, waitUntil)
 	sem := slotOf(op)
@@ -614,8 +614,10 @@ func runInChild(ctx context.Context, op string, payload []byte, limits Limits, t
 // most, and a kill is usually seen in milliseconds) and the next to start.
 const slotWaitSlack = time.Second
 
-// slotWaitHook, if set (by tests), is called with how long Run will wait for a slot.
-var slotWaitHook func(wait time.Duration)
+// slotWaitHookKey is the context key of a func(time.Duration) that Run calls, if the request's
+// context carries one (tests set it), with how long it will wait for a slot. On the context, not
+// in a package variable, so a test setting it does not race with a Run of another request.
+type slotWaitHookKey struct{}
 
 // maxSlotWait is the longest Run waits for a slot under limits: one child's
 // time budget and slotWaitSlack, so a request finds its turn if at most one
