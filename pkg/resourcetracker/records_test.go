@@ -36,7 +36,42 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
+
+// NoteRecordRefused writes the note with a patch of the annotation alone, once, and keeps it in
+// memory when the patch fails.
+func TestNoteRecordRefused(t *testing.T) {
+	ctx := context.Background()
+	refusal := &RecordRefusedError{Tracker: "rt-root", Size: 20, Records: 2, Limit: 16}
+	r := require.New(t)
+	var patches int
+	fail := false
+	cli := fake.NewClientBuilder().WithScheme(testScheme).WithInterceptorFuncs(interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			patches++
+			if fail {
+				return errors.New("patch refused")
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	}).Build()
+	rt := &v1beta1.ResourceTracker{ObjectMeta: v1.ObjectMeta{Name: "rt"}}
+	r.NoError(cli.Create(ctx, rt))
+	r.NoError(NoteRecordRefused(ctx, cli, rt, refusal))
+	r.NoError(NoteRecordRefused(ctx, cli, rt, refusal))
+	r.Equal(1, patches, "noted once")
+	got := &v1beta1.ResourceTracker{}
+	r.NoError(cli.Get(ctx, client.ObjectKeyFromObject(rt), got))
+	r.Contains(got.GetAnnotations()[oam.AnnotationRecordRefused], "rt-root would have recorded 20 bytes, more than the 16 bytes")
+	r.Equal(got.ResourceVersion, rt.ResourceVersion, "the tracker in memory is the stored one")
+
+	fail = true
+	other := &v1beta1.ResourceTracker{ObjectMeta: v1.ObjectMeta{Name: "rt-other"}}
+	r.NoError(cli.Create(ctx, other))
+	r.ErrorContains(NoteRecordRefused(ctx, cli, other, refusal), "patch refused")
+	r.Contains(other.GetAnnotations(), oam.AnnotationRecordRefused, "kept in memory for this reconcile")
+}
 
 func TestRecordAndDeleteManifestsInResourceTracker(t *testing.T) {
 	r := require.New(t)
@@ -105,6 +140,10 @@ func TestRecordRefusesATrackerPastTheCeiling(t *testing.T) {
 			got := &v1beta1.ResourceTracker{}
 			r.NoError(cli.Get(ctx, client.ObjectKeyFromObject(rt), got))
 			r.Len(got.Spec.ManagedResources, 1, "nothing is written")
+
+			var refusal *RecordRefusedError
+			r.True(errors.As(err, &refusal), "the refusal is typed")
+			r.Equal(int64(len(stored))+1, refusal.Limit)
 		})
 	}
 	t.Run("uncompressed", func(t *testing.T) {
