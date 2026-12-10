@@ -34,6 +34,8 @@ var (
 	prefetchResolvedHook func(binding string)
 	// prefetchRetainedHook is called with the bytes prefetch has kept each time it keeps a value.
 	prefetchRetainedHook func(held int64)
+	// prefetchCompilerHook is called with the compiler a binding is resolved with.
+	prefetchCompilerHook func(binding string, compiler SourceCompiler)
 )
 
 // prefetch resolves, concurrently, the bindings this render needs that do not
@@ -44,8 +46,9 @@ var (
 // values already in hand. Restricting it to them keeps the concurrent phase free
 // of ordering concerns rather than making the resolver safe to share.
 //
-// Each binding resolves in its own resolver, so nothing mutable is shared while
-// the goroutines run; results merge afterwards.
+// Each binding resolves in its own resolver, with a compiler of its worker's
+// own (see compilerPool), so nothing mutable is shared while the goroutines
+// run; results merge afterwards.
 //
 // Each value is charged against what is left of the render's byte budget as it
 // arrives, not once all have: a render reads up to maxSourcesPerApplication
@@ -105,7 +108,21 @@ func (r *sourceResolver) prefetch(properties interface{}) {
 			// The sub-resolver charges the render's own budget, so each response it reads is
 			// reserved against what is left of it, together with what the others have read
 			// and kept.
-			sub := newSourceResolver(r.goCtx, r.ctxValues, r.surface, r.inputs())
+			// Each worker compiles with a compiler of its own: compiles on one compiler race on
+			// its shared import instances.
+			in := r.inputs()
+			compiler, giveBack, ok := prefetchCompilers.get(r.compiler)
+			if !ok {
+				// The process's workers hold every compiler they may; the lazy path resolves
+				// this binding.
+				return
+			}
+			defer giveBack()
+			in.Compiler = compiler
+			if prefetchCompilerHook != nil {
+				prefetchCompilerHook(binding, compiler)
+			}
+			sub := newSourceResolver(r.goCtx, r.ctxValues, r.surface, in)
 			sub.budget = budget
 			sub.prefetching = true
 			values, err := sub.resolve(binding)
