@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -106,15 +107,68 @@ func (r *Registry) GetTokenSource() TokenSource {
 	if r.Gitlab != nil {
 		return r.Gitlab
 	}
-	// Only an oci:// Helm source is secret backed. An http(s):// Helm repository
-	// keeps its password in the ConfigMap, which is the behaviour released
-	// versions already have; returning it here would start rewriting those
-	// records into Secrets as a side effect of this refactor.
+	// Only an oci:// Helm source is returned here. The store also keeps an
+	// http(s):// repository's password and a crate OCI token spelled without
+	// oci:// in a Secret, through credentialSource; callers outside the store
+	// rely on this narrower set.
 	if oci := r.OCISource(); oci != nil {
 		return oci
 	}
 	return nil
 }
+
+// credentialSource returns where the store keeps the registry's credential:
+// GetTokenSource's token for git, gitee, gitlab and an oci:// registry; the
+// token of a crate-list OCI registry spelled as a bare host or http://; and
+// the password of an http(s) Helm repository in either list. The store tells
+// the record its list first, since an http:// URL is an OCI registry in the
+// crate list and a chart repository in the addon list.
+func (r *Registry) credentialSource() TokenSource {
+	if source := r.GetTokenSource(); source != nil {
+		return source
+	}
+	if r.addedAs == CrateRegistries && r.OCIChartSource() != nil {
+		return r.Helm
+	}
+	if r.addedAs != "" && r.ChartRepositorySource() != nil {
+		return helmPasswordSource{h: r.Helm}
+	}
+	return nil
+}
+
+// cannotUseCredential reports whether the registry is a crate OCI registry
+// served over http://, which refuses any credential when it is used
+// (pkg/crate ResolveRegistry). The store keeps such a credential in the Secret
+// like any other, but leaves its ref unresolved on read, so that refusal still
+// sees it.
+func (r *Registry) cannotUseCredential() bool {
+	return r.addedAs == CrateRegistries && r.OCISource() == nil && r.OCIChartSource() != nil && ociURLIsPlainHTTP(r.Helm.URL)
+}
+
+// keepsCredentialOutsideTokenSource reports whether the registry's credential
+// is one GetTokenSource does not return: a Helm password, or the token of a
+// crate OCI registry not spelled oci://.
+func (r *Registry) keepsCredentialOutsideTokenSource() bool {
+	return r.GetTokenSource() == nil && r.credentialSource() != nil
+}
+
+// helmPasswordSource is a Helm chart repository's password seen as a
+// TokenSource, so the store keeps it in a Secret the way it keeps a token.
+type helmPasswordSource struct{ h *HelmSource }
+
+func (s helmPasswordSource) GetToken() string { return s.h.Password }
+
+func (s helmPasswordSource) SetToken(password string) {
+	s.h.Password = password
+	s.h.TokenSecretRef = ""
+}
+
+func (s helmPasswordSource) SetTokenSecretRef(secretName string) {
+	s.h.Password = ""
+	s.h.TokenSecretRef = secretName
+}
+
+func (s helmPasswordSource) GetTokenSecretRef() string { return s.h.TokenSecretRef }
 
 // Registry represent a addon registry model
 type Registry struct {
@@ -214,11 +268,17 @@ func (r registryImpl) ListRegistries(ctx context.Context) ([]Registry, error) {
 
 	res := make([]Registry, 0, len(names))
 	for _, name := range names {
-		registry := registries[name]
+		registry := registries[name].AddedTo(r.list)
 		if err := loadTokenFromSecret(ctx, r.client, &registry, r.ownTokenSecretName(name)); err != nil {
-			return nil, err
+			if !apierrors.IsForbidden(err) || !registry.keepsCredentialOutsideTokenSource() {
+				return nil, err
+			}
+			// A reader that may not get the Secret still lists the registry, as it
+			// could while the credential sat in the ConfigMap, only without it.
+			_, _ = fmt.Fprintf(os.Stderr, "Warning: registry %s is listed without its credential: %v\n", name, err)
+			registry.credentialSource().SetToken("")
 		}
-		res = append(res, registry.AddedTo(r.list))
+		res = append(res, registry)
 	}
 	return res, nil
 }
@@ -251,6 +311,7 @@ func listRegistryRecordsFrom(ctx context.Context, cli client.Client, cmName stri
 }
 
 func (r registryImpl) AddRegistry(ctx context.Context, registry Registry) error {
+	registry.addedAs = r.list
 	if err := createOrUpdateTokenSecret(ctx, r.client, &registry, r.secretNamePrefix); err != nil {
 		return err
 	}
@@ -289,7 +350,7 @@ func (r registryImpl) AddRegistry(ctx context.Context, registry Registry) error 
 
 // createOrUpdateTokenSecret will create or update a secret to store registry token
 func createOrUpdateTokenSecret(ctx context.Context, cli client.Client, registry *Registry, secretNamePrefix string) error {
-	source := registry.GetTokenSource()
+	source := registry.credentialSource()
 	if source == nil {
 		return nil
 	}
@@ -351,8 +412,9 @@ func (r registryImpl) DeleteRegistry(ctx context.Context, name string) error {
 	if !ok {
 		return nil
 	}
+	reg.addedAs = r.list
 
-	if source := reg.GetTokenSource(); source != nil {
+	if source := reg.credentialSource(); source != nil {
 		// Only the Secret the store created for this registry is deleted with
 		// it; a ref naming any other Secret is left alone.
 		if secretName := source.GetTokenSecretRef(); secretName != "" && secretName == r.ownTokenSecretName(name) {
@@ -378,6 +440,7 @@ func (r registryImpl) DeleteRegistry(ctx context.Context, name string) error {
 }
 
 func (r registryImpl) UpdateRegistry(ctx context.Context, registry Registry) error {
+	registry.addedAs = r.list
 	if err := createOrUpdateTokenSecret(ctx, r.client, &registry, r.secretNamePrefix); err != nil {
 		return err
 	}
@@ -406,10 +469,11 @@ func (r registryImpl) GetRegistry(ctx context.Context, name string) (Registry, e
 	if !ok {
 		return res, apierrors.NewNotFound(schema.GroupResource{Group: "addons.kubevela.io", Resource: "Registry"}, name)
 	}
+	res = res.AddedTo(r.list)
 	if err := loadTokenFromSecret(ctx, r.client, &res, r.ownTokenSecretName(name)); err != nil {
 		return res, err
 	}
-	return res.AddedTo(r.list), nil
+	return res, nil
 }
 
 // ownTokenSecretName is the name of the Secret the store creates for the
@@ -426,13 +490,13 @@ func (r registryImpl) ownTokenSecretName(key string) string {
 // and set it to the source of the registry object. ownSecret is the Secret the
 // store created for this registry; a ref naming any other Secret is ignored.
 func loadTokenFromSecret(ctx context.Context, cli client.Client, registry *Registry, ownSecret string) error {
-	source := registry.GetTokenSource()
-	if source == nil {
+	source := registry.credentialSource()
+	if source == nil || registry.cannotUseCredential() {
 		return nil
 	}
 	secretName := source.GetTokenSecretRef()
 	if secretName == "" {
-		if source.GetToken() != "" {
+		if source.GetToken() != "" && !registry.keepsCredentialOutsideTokenSource() {
 			// For backward compatibility, token can be stored in configmap directly.
 			// This is not secure, so we print a warning and recommend user to upgrade.
 			// The upgrade can be done by editing and saving the addon registry again.
