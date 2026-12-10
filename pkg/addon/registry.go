@@ -118,8 +118,8 @@ func (r registryImpl) ListRegistries(ctx context.Context) ([]Registry, error) {
 	}
 
 	var res []Registry
-	for _, registry := range registries {
-		if err := loadTokenFromSecret(ctx, r.client, &registry); err != nil {
+	for name, registry := range registries {
+		if err := loadTokenFromSecret(ctx, r.client, &registry, tokenSecretNamePrefix+name); err != nil {
 			return nil, err
 		}
 		res = append(res, registry)
@@ -230,7 +230,9 @@ func (r registryImpl) DeleteRegistry(ctx context.Context, name string) error {
 	}
 
 	if source := reg.GetTokenSource(); source != nil {
-		if secretName := source.GetTokenSecretRef(); secretName != "" {
+		// Only the Secret the store created for this registry is deleted with
+		// it; a ref naming any other Secret is left alone.
+		if secretName := source.GetTokenSecretRef(); secretName != "" && secretName == tokenSecretNamePrefix+name {
 			secret := &v1.Secret{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      secretName,
@@ -281,15 +283,16 @@ func (r registryImpl) GetRegistry(ctx context.Context, name string) (Registry, e
 	if !ok {
 		return res, apierrors.NewNotFound(schema.GroupResource{Group: "addons.kubevela.io", Resource: "Registry"}, name)
 	}
-	if err := loadTokenFromSecret(ctx, r.client, &res); err != nil {
+	if err := loadTokenFromSecret(ctx, r.client, &res, tokenSecretNamePrefix+name); err != nil {
 		return res, err
 	}
 	return res, nil
 }
 
 // loadTokenFromSecret will load token from secret if exists
-// and set it to the source of the registry object
-func loadTokenFromSecret(ctx context.Context, cli client.Client, registry *Registry) error {
+// and set it to the source of the registry object. ownSecret is the Secret the
+// store created for this registry; a ref naming any other Secret is ignored.
+func loadTokenFromSecret(ctx context.Context, cli client.Client, registry *Registry, ownSecret string) error {
 	source := registry.GetTokenSource()
 	if source == nil {
 		return nil
@@ -302,6 +305,13 @@ func loadTokenFromSecret(ctx context.Context, cli client.Client, registry *Regis
 			// The upgrade can be done by editing and saving the addon registry again.
 			fmt.Printf("Warning: addon registry %s is using an insecure token stored in ConfigMap. Please edit and save this addon registry again to migrate the token to a secret.\n", registry.Name)
 		}
+		return nil
+	}
+	if secretName != ownSecret {
+		// Only a hand-edited record carries such a ref. Treat it like a missing
+		// Secret: no token, and the ref cleared with it.
+		fmt.Printf("Warning: a registry refers to token Secret %q, which is not its own (%q); the reference is ignored.\n", secretName, ownSecret)
+		source.SetToken("")
 		return nil
 	}
 	secret := &v1.Secret{}
