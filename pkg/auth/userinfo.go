@@ -161,10 +161,14 @@ func CheckGroupPattern() error {
 }
 
 // identityTrusted reports whether the identity obj records may be acted as: always, unless the
-// VerifyApplicationIdentity gate asks for the webhook's signature and none verifies.
+// VerifyApplicationIdentity gate asks for the webhook's signature and none verifies, or the one
+// obj carries was found not bound to the Application (CheckIdentityBinding).
 func identityTrusted(obj *metav1.ObjectMeta) bool {
 	if !utilfeature.DefaultMutableFeatureGate.Enabled(features.VerifyApplicationIdentity) {
 		return true
+	}
+	if foundUnbound(obj.GetAnnotations(), obj.GetNamespace(), obj.GetName()) {
+		return false
 	}
 	return VerifyIdentity != nil && VerifyIdentity(obj)
 }
@@ -179,8 +183,9 @@ func identityTrusted(obj *metav1.ObjectMeta) bool {
 // the Application runs as the default user. It reports whether it removed one.
 //
 // The removal holds only for this copy: any write whose response is decoded into app (a status
-// update, say) brings the stored signature back. Code that writes app and then acts as its
-// identity must remove the signature from the stored Application too, as the controller does.
+// update, say) brings the stored signature back. It is for a copy that is only read, as in
+// admission; code that writes app and then acts as its identity uses CheckIdentityBinding, whose
+// verdict holds for every copy.
 func DropUnboundIdentity(app *v1beta1.Application) bool {
 	if !utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) ||
 		!utilfeature.DefaultMutableFeatureGate.Enabled(features.VerifyApplicationIdentity) {

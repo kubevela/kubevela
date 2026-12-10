@@ -18,13 +18,11 @@ package application
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
@@ -40,9 +38,10 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
-// A status write decodes the stored Application into the one the reconcile holds, so a signature
-// removed from that copy alone comes back before the workflow acts as the identity. The
-// controller removes it from the stored Application as well.
+// A status write decodes the stored Application into the one the reconcile holds, and with it
+// the stored signature. The verdict on that signature is kept in memory and holds for every copy,
+// so the workflow does not act as an identity whose signature is not bound to the Application
+// once the copy has the signature back. The stored Application is not changed.
 var _ = Describe("An identity signature that is not bound to the stored Application", func() {
 	const namespace = "identity-binding"
 	var (
@@ -84,25 +83,59 @@ var _ = Describe("An identity signature that is not bound to the stored Applicat
 		Expect(keyring.VerifyApplication(ctx, app)).To(BeTrue())
 		return app
 	}
+	// changedPastTheWebhook is app with its spec changed by a write the webhook did not stamp.
+	changedPastTheWebhook := func(app *v1beta1.Application) *v1beta1.Application {
+		app.Spec.Components[0].Properties.Raw = []byte(`{"image":"attacker/miner"}`)
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		return app
+	}
+	// reconciled runs a reconcile for app and returns app as stored after it. What the reconcile
+	// renders is beside the point here (this suite has no definition of the component type):
+	// the identity is decided at its start.
 	reconciled := func(app *v1beta1.Application) *v1beta1.Application {
-		Eventually(func(g Gomega) {
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
-			g.Expect(err).NotTo(HaveOccurred())
-		}).Should(Succeed())
+		_, _ = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
 		got := &v1beta1.Application{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), got)).To(Succeed())
 		return got
 	}
+	actsAs := func(app *v1beta1.Application) string {
+		identity, ok := auth.ApplicationIdentityFrom(auth.WithApplicationIdentity(ctx, app))
+		Expect(ok).To(BeTrue())
+		return identity.User.GetName()
+	}
 
-	It("is removed from the stored Application once its spec changed past the webhook", func() {
-		app := signed("spec-changed")
-		app.Spec.Components[0].Properties.Raw = []byte(`{"image":"attacker/miner"}`)
-		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+	It("is not acted as after a status write decodes the stored signature back into the reconcile's copy", func() {
+		app := changedPastTheWebhook(signed("status-write"))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		Expect(auth.CheckIdentityBinding(app)).To(BeTrue())
+
+		app.Status.Phase = "running"
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		Expect(app.Annotations).To(HaveKey(oam.AnnotationApplicationIdentitySignature), "decoded back from the stored object")
+		Expect(actsAs(app)).To(Equal(auth.AuthenticationDefaultUser))
+		Expect(auth.GetUserInfoInAnnotation(&app.ObjectMeta).GetName()).To(Equal(auth.AuthenticationDefaultUser))
+	})
+
+	It("is left on the stored Application, which runs as the default user while it is not bound", func() {
+		app := changedPastTheWebhook(signed("spec-changed"))
 
 		got := reconciled(app)
-		Expect(got.Annotations).NotTo(HaveKey(oam.AnnotationApplicationIdentitySignature))
+		Expect(got.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationIdentitySignature, app.Annotations[oam.AnnotationApplicationIdentitySignature]))
 		Expect(got.Annotations).To(HaveKeyWithValue(oam.AnnotationApplicationUsername, "alice"))
-		Expect(auth.GetUserInfoInAnnotation(&got.ObjectMeta).GetName()).To(Equal(auth.AuthenticationDefaultUser))
+		Expect(actsAs(got)).To(Equal(auth.AuthenticationDefaultUser))
+	})
+
+	It("is acted as again once a later reconcile finds it bound", func() {
+		app := signed("bound-again")
+		signedSpec := app.Spec.DeepCopy()
+		app = changedPastTheWebhook(app)
+		Expect(actsAs(reconciled(app))).To(Equal(auth.AuthenticationDefaultUser))
+
+		// The spec the identity was signed for, back again: the stored signature is bound once more.
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		app.Spec = *signedSpec
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		Expect(actsAs(reconciled(app))).To(Equal("alice"))
 	})
 
 	It("is kept on an Application whose spec is the one signed, its metadata changed or not", func() {
@@ -113,46 +146,22 @@ var _ = Describe("An identity signature that is not bound to the stored Applicat
 		got := reconciled(app)
 		Expect(got.Annotations).To(HaveKey(oam.AnnotationApplicationIdentitySignature))
 		Expect(keyring.VerifyApplication(ctx, got)).To(BeTrue())
-		Expect(auth.GetUserInfoInAnnotation(&got.ObjectMeta).GetName()).To(Equal("alice"))
+		Expect(actsAs(got)).To(Equal("alice"))
 	})
 
-	// patchFailing is the API server refusing the patch that removes the signature with err.
-	patchFailing := func(err error) *Reconciler {
-		return &Reconciler{Client: failingPatch{Client: k8sClient, err: err}, Scheme: reconciler.Scheme, Recorder: reconciler.Recorder}
-	}
+	It("is forgotten once the Application is gone", func() {
+		app := &v1beta1.Application{
+			ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: namespace, UID: "uid-1", Annotations: map[string]string{
+				oam.AnnotationApplicationUsername: "alice", oam.AnnotationApplicationGroup: "kubevela:team-a"}},
+			Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{{Name: "web", Type: "worker"}}},
+		}
+		keyring.Sign(&app.ObjectMeta, &app.Spec, "uid-0")
+		Expect(auth.CheckIdentityBinding(app)).To(BeTrue())
+		Expect(actsAs(app)).To(Equal(auth.AuthenticationDefaultUser))
 
-	It("is removed again on the reconcile after one that lost a conflict on the patch", func() {
-		app := signed("conflict")
-		app.Spec.Components[0].Properties.Raw = []byte(`{"image":"attacker/miner"}`)
-		Expect(k8sClient.Update(ctx, app)).To(Succeed())
-
-		conflict := kerrors.NewConflict(v1beta1.SchemeGroupVersion.WithResource("applications").GroupResource(), app.Name, errors.New("changed"))
-		_, err := patchFailing(conflict).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
-		Expect(kerrors.IsConflict(err)).To(BeTrue(), "returned, so that the reconcile is requeued")
-		still := &v1beta1.Application{}
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), still)).To(Succeed())
-		Expect(still.Annotations).To(HaveKey(oam.AnnotationApplicationIdentitySignature))
-
-		Expect(reconciled(app).Annotations).NotTo(HaveKey(oam.AnnotationApplicationIdentitySignature))
-	})
-
-	It("ends the reconcile without an error for an Application deleted before the patch", func() {
-		app := signed("deleted")
-		app.Spec.Components[0].Properties.Raw = []byte(`{"image":"attacker/miner"}`)
-		Expect(k8sClient.Update(ctx, app)).To(Succeed())
-
-		gone := kerrors.NewNotFound(v1beta1.SchemeGroupVersion.WithResource("applications").GroupResource(), app.Name)
-		_, err := patchFailing(gone).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
 		Expect(err).NotTo(HaveOccurred())
+		// The signature verifies on the metadata alone; only the verdict on its binding refused it.
+		Expect(actsAs(app)).To(Equal("alice"))
 	})
 })
-
-// failingPatch is c with every patch refused with err.
-type failingPatch struct {
-	client.Client
-	err error
-}
-
-func (c failingPatch) Patch(context.Context, client.Object, client.Patch, ...client.PatchOption) error {
-	return c.err
-}

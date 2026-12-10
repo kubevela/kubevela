@@ -44,6 +44,7 @@ var _ = Describe("An Application whose identity signature is not bound to it", f
 		AuthenticationWithUser, AuthenticationDefaultUser = true, "kubevela:vela-core"
 		DeferCleanup(func() {
 			AuthenticationWithUser, AuthenticationDefaultUser, VerifyIdentity = withUser, defaultUser, verify
+			ForgetIdentityBinding("team-a", "example")
 		})
 		scheme := runtime.NewScheme()
 		Expect(corev1.AddToScheme(scheme)).To(Succeed())
@@ -100,5 +101,42 @@ var _ = Describe("An Application whose identity signature is not bound to it", f
 		Expect(DropUnboundIdentity(app)).To(BeFalse())
 		Expect(app.Annotations).To(HaveKey(oam.AnnotationApplicationIdentitySignature))
 		Expect(GetUserInfoInAnnotation(&app.ObjectMeta).GetName()).To(Equal("alice"))
+	})
+	Describe("as CheckIdentityBinding decides it", func() {
+		It("refuses the identity in every copy that carries the signature, and leaves the Application as it is", func() {
+			app := signed()
+			app.Spec.Components[0].Type = "privileged-job"
+			before := app.DeepCopy()
+			Expect(CheckIdentityBinding(app)).To(BeTrue())
+			Expect(app).To(Equal(before), "the Application is not changed")
+			Expect(GetUserInfoInAnnotation(&app.DeepCopy().ObjectMeta).GetName()).To(Equal("kubevela:vela-core"))
+		})
+
+		It("trusts the identity again once a check finds the signature bound", func() {
+			app := signed()
+			spec := app.Spec.DeepCopy()
+			app.Spec.Components[0].Type = "privileged-job"
+			Expect(CheckIdentityBinding(app)).To(BeTrue())
+			app.Spec = *spec
+			Expect(CheckIdentityBinding(app)).To(BeFalse())
+			Expect(GetUserInfoInAnnotation(&app.ObjectMeta).GetName()).To(Equal("alice"))
+		})
+
+		It("does not refuse another signature, such as one the webhook made since", func() {
+			app := signed()
+			app.Spec.Components[0].Type = "privileged-job"
+			Expect(CheckIdentityBinding(app)).To(BeTrue())
+			keyring.Sign(&app.ObjectMeta, &app.Spec, app.UID)
+			Expect(GetUserInfoInAnnotation(&app.ObjectMeta).GetName()).To(Equal("alice"))
+		})
+
+		It("decides nothing with VerifyApplicationIdentity off", func() {
+			app := signed()
+			app.Spec.Components[0].Type = "privileged-job"
+			gate(features.VerifyApplicationIdentity, false)
+			Expect(CheckIdentityBinding(app)).To(BeFalse())
+			gate(features.VerifyApplicationIdentity, true)
+			Expect(GetUserInfoInAnnotation(&app.ObjectMeta).GetName()).To(Equal("alice"))
+		})
 	})
 })
