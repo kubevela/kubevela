@@ -395,6 +395,17 @@ func IsDockerHubHost(host string) bool {
 	return false
 }
 
+// IsGHCRHost reports whether host is GitHub Container Registry. GHCR's
+// /v2/_catalog lists every repository on the host and never finishes paging,
+// so callers treat it like Docker Hub and skip catalog enumeration.
+func IsGHCRHost(host string) bool {
+	h := strings.ToLower(host)
+	if i := strings.IndexByte(h, ':'); i >= 0 {
+		h = h[:i]
+	}
+	return h == "ghcr.io"
+}
+
 // resolveOCITag returns the tag to pull. A pinned version is used as-is; an
 // empty version resolves to the highest semver tag published in the repository.
 func resolveOCITag(ctx context.Context, repoRef, host, username, password, version string) (string, error) {

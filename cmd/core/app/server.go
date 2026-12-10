@@ -470,7 +470,7 @@ func configureFeatureGates(coreOptions *options.CoreOptions) {
 // webhook makes those annotations the requester's: without it they are whatever the author of
 // the Application wrote. So the webhook must be on, and it must not let an Application in when
 // it cannot be reached. A worker shard need not serve the webhook, since the master shard does
-// for every shard. The group pattern must be one groups can be matched against.
+// for every shard, so neither rule applies to one. The group pattern must be one groups can be matched against.
 func checkAuthentication(authenticate, workerShard bool, webhook *config.WebhookConfig) error {
 	if !authenticate {
 		return nil
@@ -481,7 +481,7 @@ func checkAuthentication(authenticate, workerShard bool, webhook *config.Webhook
 	case !webhook.UseWebhook && !workerShard:
 		return errors.New("the AuthenticateApplication feature gate needs --use-webhook" + why +
 			". Turn the webhook on (admissionWebhooks.enabled in the chart) or the gate off (authentication.enabled)")
-	case webhook.FailurePolicy == string(admissionregistrationv1.Ignore):
+	case webhook.FailurePolicy == string(admissionregistrationv1.Ignore) && !workerShard:
 		return errors.New("the AuthenticateApplication feature gate does not go with --webhook-failure-policy=Ignore, which admits an " +
 			"Application whenever the webhook cannot be reached" + why +
 			". Set the failure policy to Fail (admissionWebhooks.failurePolicy in the chart) or turn the gate off (authentication.enabled)")

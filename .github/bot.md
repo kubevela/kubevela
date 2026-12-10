@@ -7,8 +7,8 @@ the [userlist](https://github.com/kubevela/kubevela/blob/master/.github/comment.
 file is for adding additional members who do not have access and want to contribute to the issue triage.
 
 Comment commands:
-* Write the word `/needsInvestigation` in a comment, and the bot will add the corresponding label.
-* Write the word `/needsMoreInfo` in a comment, and the bot will add the correct label and standard message.
+* Write the word `/needsInvestigation` in a comment, and the bot will add the `needs-investigation` label.
+* Write the word `/needsMoreInfo` in a comment, and the bot will add the `needs-info` label.
 * Write the word `/duplicate #<number>` to have `type/duplicate` label, the issue number is required for remind where is the other issue.
 * Write the word `/type/*` in a comment, and the bot will add the corresponding label `/type/*`.
 * Write the word `/area/*` in a comment, and the bot will add the corresponding label `/area/*`.
