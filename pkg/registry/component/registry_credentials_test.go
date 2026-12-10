@@ -200,9 +200,9 @@ func TestTheListDecidesWhichCredentialIsMoved(t *testing.T) {
 	assert.Empty(t, storedRecord(t, cli, CrateRegistries, "o").Helm.Token)
 }
 
-// A reader that may not get the Secret still lists the registries: a Helm
-// password or crate OCI token it cannot read is left out. Get stays strict,
-// and git keeps failing the list, as before.
+// A reader that may not get the Secret still lists and gets the registries: a
+// Helm password or crate OCI token it cannot read is left out. Git keeps
+// failing both, as before.
 func TestListingWhenACredentialSecretIsForbidden(t *testing.T) {
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
@@ -229,14 +229,113 @@ func TestListingWhenACredentialSecretIsForbidden(t *testing.T) {
 	assert.Len(t, regs, 3)
 	assert.Empty(t, findRegistry(t, regs, "helm").Helm.Password)
 	assert.Empty(t, findRegistry(t, regs, "ecr").Helm.Token)
-	_, err = store.GetRegistry(ctx, "helm")
-	assert.True(t, apierrors.IsForbidden(err), "get stays strict: %v", err)
+	helm, err := store.GetRegistry(ctx, "helm")
+	require.NoError(t, err)
+	assert.Empty(t, helm.Helm.Password)
+	assert.Equal(t, "https://charts.example.com", helm.Helm.URL)
 
 	cli = build(map[string]Registry{
 		"git": {Name: "git", Git: &GitAddonSource{URL: "https://git.example.com/o/r", TokenSecretRef: "crate-registry-git"}},
 	})
 	_, err = listStore(cli, CrateRegistries).ListRegistries(ctx)
 	assert.True(t, apierrors.IsForbidden(err), "git keeps failing the list: %v", err)
+	_, err = listStore(cli, CrateRegistries).GetRegistry(ctx, "git")
+	assert.True(t, apierrors.IsForbidden(err), "git keeps failing get: %v", err)
+}
+
+// A caller that may not delete Secrets can still delete a registry whose Helm
+// password or crate OCI token is in its own Secret, as it could before; the
+// Secret is left, with a warning. A git token's Secret still has to go first.
+func TestDeletingWhenTheCredentialSecretCannotBeDeleted(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1.AddToScheme(scheme))
+	forbidDelete := interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		if _, ok := obj.(*v1.Secret); ok {
+			return apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, obj.GetName(), nil)
+		}
+		return c.Delete(ctx, obj, opts...)
+	}}
+	for name, tc := range map[string]struct {
+		list RegistryList
+		reg  Registry
+	}{
+		"addon list, Helm password": {AddonRegistries, Registry{Name: "r", Helm: &HelmSource{URL: "https://charts.example.com", Username: "u", Password: "PW"}}},
+		"crate list, bare-host OCI": {CrateRegistries, Registry{Name: "r", Helm: &HelmSource{URL: "ecr.example.com/crates", Username: "AWS", Token: "PW"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(forbidDelete).Build()
+			store := listStore(cli, tc.list)
+			own := store.secretNamePrefix + "r"
+			require.NoError(t, store.AddRegistry(ctx, tc.reg))
+			stderr := captureOutput(t, &os.Stderr, func() {
+				require.NoError(t, store.DeleteRegistry(ctx, "r"))
+			})
+			regs, err := store.ListRegistries(ctx)
+			require.NoError(t, err)
+			assert.Empty(t, regs, "the registry is deleted")
+			assert.True(t, secretExists(t, cli, own), "its Secret is left")
+			assert.Contains(t, stderr, "Warning: Secret "+own+" is no longer used by its registry, but could not be deleted")
+		})
+	}
+
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(forbidDelete).Build()
+	store := listStore(cli, AddonRegistries)
+	require.NoError(t, store.AddRegistry(ctx, Registry{Name: "g", Git: &GitAddonSource{URL: "https://git.example.com/o/r", Token: "PW"}}))
+	err := store.DeleteRegistry(ctx, "g")
+	assert.True(t, apierrors.IsForbidden(err), "git fails as before: %v", err)
+	_, err = store.GetRegistry(ctx, "g")
+	assert.NoError(t, err, "the git registry is kept")
+}
+
+// A ref to a Secret that is not the registry's own is reported once per
+// registry, by name, on stderr.
+func TestForeignSecretRefIsReportedOnce(t *testing.T) {
+	warnedInlineCredentials = sync.Map{}
+	ctx := context.Background()
+	cli, _ := recordingRegistryClient(t,
+		registryConfigMap(t, registryConfigMapName, map[string]Registry{
+			"probe": {Name: "probe", Gitlab: &GitlabAddonSource{URL: "https://gitlab.example.com", Repo: "r", TokenSecretRef: otherSecret}},
+		}),
+		tokenSecret(otherSecret, "MARKER"))
+	store := listStore(cli, AddonRegistries)
+	var stdout string
+	stderr := captureOutput(t, &os.Stderr, func() {
+		stdout = captureOutput(t, &os.Stdout, func() {
+			for i := 0; i < 3; i++ {
+				_, err := store.ListRegistries(ctx)
+				require.NoError(t, err)
+			}
+		})
+	})
+	assert.Equal(t, 1, strings.Count(stderr, `Warning: registry probe refers to token Secret "cluster-probe", which is not its own ("addon-registry-probe")`))
+	assert.Empty(t, stdout)
+}
+
+// Saving a record over its own Secret with a ref to another Secret, which is
+// never read, removes the own Secret and keeps the other.
+func TestSavingWithAForeignRefRemovesTheOwnSecret(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		with, foreign Registry
+	}{
+		"Helm password": {
+			Registry{Name: "r", Helm: &HelmSource{URL: "https://charts.example.com", Username: "u", Password: "PW"}},
+			Registry{Name: "r", Helm: &HelmSource{URL: "https://charts.example.com", Username: "u", TokenSecretRef: otherSecret}}},
+		"git token": {
+			Registry{Name: "r", Git: &GitAddonSource{URL: "https://git.example.com/o/r", Token: "PW"}},
+			Registry{Name: "r", Git: &GitAddonSource{URL: "https://git.example.com/o/r", TokenSecretRef: otherSecret}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cli, _ := recordingRegistryClient(t, tokenSecret(otherSecret, "MARKER"))
+			store := listStore(cli, AddonRegistries)
+			require.NoError(t, store.AddRegistry(ctx, tc.with))
+			require.True(t, secretExists(t, cli, "addon-registry-r"))
+			require.NoError(t, store.UpdateRegistry(ctx, tc.foreign))
+			assert.False(t, secretExists(t, cli, "addon-registry-r"), "own Secret removed")
+			assert.True(t, secretExists(t, cli, otherSecret), "other Secret kept")
+		})
+	}
 }
 
 // captureOutput returns what fn writes to *stream (os.Stdout or os.Stderr).
@@ -246,7 +345,12 @@ func captureOutput(t *testing.T, stream **os.File, fn func()) string {
 	require.NoError(t, err)
 	saved := *stream
 	*stream = w
-	defer func() { *stream = saved }()
+	// Restored and closed even when fn stops the test.
+	defer func() {
+		*stream = saved
+		_ = w.Close()
+		_ = r.Close()
+	}()
 	fn()
 	require.NoError(t, w.Close())
 	out, err := io.ReadAll(r)
@@ -348,4 +452,113 @@ func TestSavingWithoutTheCredentialKeepsAForeignSecret(t *testing.T) {
 		tokenSecret(otherSecret, "MARKER"))
 	require.NoError(t, listStore(cli, AddonRegistries).UpdateRegistry(ctx, Registry{Name: "r", Git: &GitAddonSource{URL: "https://git.example.com/o/r"}}))
 	assert.True(t, secretExists(t, cli, otherSecret))
+}
+
+// rewriteAsOlderClient saves the list the way a client from before the
+// credential moved to a Secret would: its HelmSource has no ref.
+func rewriteAsOlderClient(t *testing.T, cli client.Client, list RegistryList, edit func(map[string]Registry)) {
+	t.Helper()
+	ctx := context.Background()
+	cm := &v1.ConfigMap{}
+	require.NoError(t, cli.Get(ctx, types.NamespacedName{Namespace: velatypes.DefaultKubeVelaNS, Name: listStore(nil, list).cmName}, cm))
+	registries := map[string]Registry{}
+	require.NoError(t, json.Unmarshal([]byte(cm.Data[registriesKey]), &registries))
+	for _, r := range registries {
+		if r.Helm != nil {
+			r.Helm.TokenSecretRef = ""
+		}
+	}
+	edit(registries)
+	b, err := json.Marshal(registries)
+	require.NoError(t, err)
+	cm.Data[registriesKey] = string(b)
+	require.NoError(t, cli.Update(ctx, cm))
+}
+
+// A record whose ref an older client dropped still gets its credential from
+// the registry's own Secret, reported once, and saving it again restores the
+// ref. A Secret holding another kind of credential under the same name, such
+// as a git token, is not used.
+func TestDroppedRefIsReadFromTheOwnSecret(t *testing.T) {
+	cases := map[string]struct {
+		list    RegistryList
+		helm    HelmSource
+		inToken bool
+	}{
+		"addon list, https Helm repository":  {list: AddonRegistries, helm: HelmSource{URL: "https://charts.example.com", Username: "u", Password: "PW"}},
+		"crate list, https chart repository": {list: CrateRegistries, helm: HelmSource{URL: "https://charts.example.com", Username: "u", Password: "PW"}},
+		"crate list, bare-host OCI registry": {list: CrateRegistries, helm: HelmSource{URL: "123.dkr.ecr.example.com/crates", Username: "AWS", Token: "PW"}, inToken: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			warnedInlineCredentials = sync.Map{}
+			ctx := context.Background()
+			cli, _ := recordingRegistryClient(t)
+			store := listStore(cli, tc.list)
+			helm := tc.helm
+			require.NoError(t, store.AddRegistry(ctx, Registry{Name: "r", Helm: &helm}))
+			require.NoError(t, store.AddRegistry(ctx, Registry{Name: "g", Git: &GitAddonSource{URL: "https://git.example.com/o/r", Token: "GIT-TOKEN"}}))
+			other := HelmSource{URL: "https://catch.example.com"}
+			if tc.inToken {
+				other = HelmSource{URL: "catch.example.com/crates"}
+			}
+			rewriteAsOlderClient(t, cli, tc.list, func(registries map[string]Registry) {
+				registries["g"] = Registry{Name: "g", Helm: &other}
+			})
+			require.Empty(t, storedRecord(t, cli, tc.list, "r").Helm.TokenSecretRef)
+
+			value := func(r Registry) string {
+				if tc.inToken {
+					return r.Helm.Token
+				}
+				return r.Helm.Password
+			}
+			stderr := captureOutput(t, &os.Stderr, func() {
+				for i := 0; i < 3; i++ {
+					regs, err := store.ListRegistries(ctx)
+					require.NoError(t, err)
+					assert.Equal(t, "PW", value(findRegistry(t, regs, "r")))
+					assert.Empty(t, value(findRegistry(t, regs, "g")), "a git token is not sent to a Helm or OCI host")
+				}
+				got, err := store.GetRegistry(ctx, "r")
+				require.NoError(t, err)
+				assert.Equal(t, "PW", value(got))
+			})
+			assert.Equal(t, 1, strings.Count(stderr, "Warning: registry r lost its reference to Secret "+store.secretNamePrefix+"r"))
+			assert.NotContains(t, stderr, "registry g ")
+
+			got, err := store.GetRegistry(ctx, "r")
+			require.NoError(t, err)
+			require.NoError(t, store.UpdateRegistry(ctx, got))
+			assert.Equal(t, store.secretNamePrefix+"r", storedRecord(t, cli, tc.list, "r").Helm.TokenSecretRef, "saving again restores the ref")
+		})
+	}
+}
+
+// The own Secret is marked with the kind of credential an older client may
+// drop the ref to, only while it holds one.
+func TestOwnSecretIsMarkedWithItsCredentialKind(t *testing.T) {
+	ctx := context.Background()
+	cli, _ := recordingRegistryClient(t)
+	mark := func(name string) (string, bool) {
+		s := &v1.Secret{}
+		require.NoError(t, cli.Get(ctx, types.NamespacedName{Namespace: velatypes.DefaultKubeVelaNS, Name: name}, s))
+		v, ok := s.Annotations[credentialKindAnnotation]
+		return v, ok
+	}
+	addons := listStore(cli, AddonRegistries)
+	require.NoError(t, addons.AddRegistry(ctx, Registry{Name: "r", Git: &GitAddonSource{URL: "https://git.example.com/o/r", Token: "PW"}}))
+	_, ok := mark("addon-registry-r")
+	assert.False(t, ok, "a git token is not marked")
+	require.NoError(t, addons.UpdateRegistry(ctx, Registry{Name: "r", Helm: &HelmSource{URL: "https://charts.example.com", Password: "PW2"}}))
+	v, _ := mark("addon-registry-r")
+	assert.Equal(t, "helm-password", v)
+	require.NoError(t, addons.UpdateRegistry(ctx, Registry{Name: "r", Git: &GitAddonSource{URL: "https://git.example.com/o/r", Token: "PW3"}}))
+	_, ok = mark("addon-registry-r")
+	assert.False(t, ok, "the mark goes when the Secret holds a git token again")
+
+	crates := listStore(cli, CrateRegistries)
+	require.NoError(t, crates.AddRegistry(ctx, Registry{Name: "c", Helm: &HelmSource{URL: "123.dkr.ecr.example.com/crates", Username: "AWS", Token: "PW"}}))
+	v, _ = mark(crates.secretNamePrefix + "c")
+	assert.Equal(t, "oci-token", v)
 }
