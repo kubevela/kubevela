@@ -241,9 +241,13 @@ func (g *evalGate) acquire(ctx context.Context, h *evalHolder, n int64) error {
 		}
 		if h.held > 0 && g.upgrading != h {
 			if g.upgrading != nil {
+				err := &evalGateBusyError{
+					needs: h.held + n,
+					message: fmt.Sprintf("parsing another response needs about %d more bytes (%d times the bytes read), and the responses the controller parses at once already hold %d of the limit of %d bytes, with another render waiting for room as this one would; retry, or read fewer or smaller sources",
+						n, evalBytesPerReadByte, g.used, limit),
+				}
 				g.mu.Unlock()
-				return fmt.Errorf("parsing another response needs about %d more bytes (%d times the bytes read), and the responses the controller parses at once already hold %d of the limit of %d bytes, with another render waiting for room as this one would; retry, or read fewer or smaller sources",
-					n, evalBytesPerReadByte, g.used, limit)
+				return err
 			}
 			g.upgrading = h
 		}
@@ -261,6 +265,25 @@ func (g *evalGate) acquire(ctx context.Context, h *evalHolder, n int64) error {
 			return ctx.Err()
 		}
 	}
+}
+
+// evalGateBusyError refuses a response because of what other renders hold in the gate at the
+// moment, not because of its own size: the resolution needed needs bytes in all, which fit the
+// limit but not what was free. A hold on the refused binding lapses once the gate could grant
+// that (see wouldAdmit).
+type evalGateBusyError struct {
+	needs   int64
+	message string
+}
+
+func (e *evalGateBusyError) Error() string { return e.message }
+
+// wouldAdmit reports whether a resolution needing n bytes would be granted them now, with no
+// holder waiting ahead of it.
+func (g *evalGate) wouldAdmit(n int64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.upgrading == nil && g.used+n <= g.limit()
 }
 
 // doneUpgrading clears h as the waiting holder, if it is, and wakes the reservations waiting

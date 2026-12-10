@@ -107,6 +107,7 @@ func (r *sourceResolver) prefetch(properties interface{}) {
 			// and kept.
 			sub := newSourceResolver(r.goCtx, r.ctxValues, r.surface, r.inputs())
 			sub.budget = budget
+			sub.prefetching = true
 			values, err := sub.resolve(binding)
 			if err != nil {
 				if sub.budgetRefused {
