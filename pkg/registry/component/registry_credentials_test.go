@@ -19,6 +19,7 @@ package component
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -233,4 +234,28 @@ func TestListingWhenACredentialSecretIsForbidden(t *testing.T) {
 	})
 	_, err = listStore(cli, CrateRegistries).ListRegistries(ctx)
 	assert.True(t, apierrors.IsForbidden(err), "git keeps failing the list: %v", err)
+}
+
+// An inline Helm password or crate OCI token is reported once per registry,
+// on stderr, not on the stdout the CLI prints its tables to.
+func TestInlineCredentialIsReportedOnce(t *testing.T) {
+	warnedInlineCredentials = sync.Map{}
+	ctx := context.Background()
+	cli, _ := recordingRegistryClient(t,
+		registryConfigMap(t, CrateRegistryConfigMap, map[string]Registry{
+			"ecr":  {Name: "ecr", Helm: &HelmSource{URL: "123.dkr.ecr.example.com/crates", Username: "AWS", Token: "TK"}},
+			"helm": {Name: "helm", Helm: &HelmSource{URL: "https://charts.example.com", Username: "u", Password: "PW"}},
+			"anon": {Name: "anon", Helm: &HelmSource{URL: "https://public.example.com"}},
+		}))
+	store := listStore(cli, CrateRegistries)
+	for i := 0; i < 3; i++ {
+		_, err := store.ListRegistries(ctx)
+		require.NoError(t, err)
+	}
+	var warned []string
+	warnedInlineCredentials.Range(func(k, _ any) bool {
+		warned = append(warned, k.(string))
+		return true
+	})
+	assert.ElementsMatch(t, []string{"crate/ecr", "crate/helm"}, warned)
 }

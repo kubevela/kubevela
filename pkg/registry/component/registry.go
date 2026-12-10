@@ -23,6 +23,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -275,7 +276,9 @@ func (r registryImpl) ListRegistries(ctx context.Context) ([]Registry, error) {
 			}
 			// A reader that may not get the Secret still lists the registry, as it
 			// could while the credential sat in the ConfigMap, only without it.
-			_, _ = fmt.Fprintf(os.Stderr, "Warning: registry %s is listed without its credential: %v\n", name, err)
+			if _, warned := warnedInlineCredentials.LoadOrStore("forbidden/"+string(r.list)+"/"+name, true); !warned {
+				_, _ = fmt.Fprintf(os.Stderr, "Warning: registry %s is listed without its credential: %v\n", name, err)
+			}
 			registry.credentialSource().SetToken("")
 		}
 		res = append(res, registry)
@@ -476,6 +479,20 @@ func (r registryImpl) GetRegistry(ctx context.Context, name string) (Registry, e
 	return res, nil
 }
 
+// warnedInlineCredentials holds the (list, registry) pairs already warned
+// about, so a long-running reader (vela-core, VelaUX) says it once.
+var warnedInlineCredentials sync.Map
+
+// warnInlineCredentialOnce says, once per process for each registry, that a
+// Helm password or crate OCI token is still in the registry ConfigMap. It goes
+// to stderr, so the CLI's tables on stdout do not change.
+func warnInlineCredentialOnce(list RegistryList, name, ownSecret string) {
+	if _, warned := warnedInlineCredentials.LoadOrStore(string(list)+"/"+name, true); warned {
+		return
+	}
+	_, _ = fmt.Fprintf(os.Stderr, "Warning: %s registry %s keeps its credential in the registry ConfigMap; save the registry again (or, for a record you manage yourself, put it in Secret %s under key token and set tokenSecretRef) to move it out\n", list, name, ownSecret)
+}
+
 // ownTokenSecretName is the name of the Secret the store creates for the
 // registry stored under key, the only Secret it reads or deletes for it. A
 // store without a prefix creates no Secrets, so it owns none.
@@ -496,7 +513,9 @@ func loadTokenFromSecret(ctx context.Context, cli client.Client, registry *Regis
 	}
 	secretName := source.GetTokenSecretRef()
 	if secretName == "" {
-		if source.GetToken() != "" && !registry.keepsCredentialOutsideTokenSource() {
+		if source.GetToken() != "" && registry.keepsCredentialOutsideTokenSource() {
+			warnInlineCredentialOnce(registry.addedAs, registry.Name, ownSecret)
+		} else if source.GetToken() != "" {
 			// For backward compatibility, token can be stored in configmap directly.
 			// This is not secure, so we print a warning and recommend user to upgrade.
 			// The upgrade can be done by editing and saving the addon registry again.
