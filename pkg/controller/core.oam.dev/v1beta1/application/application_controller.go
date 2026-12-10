@@ -400,6 +400,7 @@ func (r *Reconciler) gcResourceTrackers(logCtx monitorContext.Context, handler *
 		handler.app.Status.SetConditions(cond)
 		return r.result(statusUpdater(logCtx, handler.app, phase)).ret()
 	}
+	clearStaleSyncedError(&handler.app.Status)
 	if !finished {
 		logCtx.Info("GarbageCollecting resourcetrackers unfinished")
 		cond := condition.Deleting()
@@ -411,6 +412,17 @@ func (r *Reconciler) gcResourceTrackers(logCtx monitorContext.Context, handler *
 	}
 	logCtx.Info("GarbageCollected resourcetrackers")
 	return r.result(statusUpdater(logCtx, handler.app, phase)).ret()
+}
+
+// clearStaleSyncedError replaces a Synced=False an earlier reconcile left with Synced=True. Every
+// error that sets Synced=False (a tracker past the decode ceiling among them) ends its reconcile
+// before the trackers are collected, so a reconcile that has collected them is past it, and the
+// old message would say the Application is still stuck. An Application with no Synced condition
+// gains none.
+func clearStaleSyncedError(status *common.AppStatus) {
+	if status.GetCondition(condition.TypeSynced).Status == corev1.ConditionFalse {
+		status.SetConditions(condition.ReconcileSuccess())
+	}
 }
 
 type reconcileResult struct {
