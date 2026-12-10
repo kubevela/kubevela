@@ -106,7 +106,7 @@ func (h *AppHandler) GenerateApplicationSteps(ctx monitorContext.Context,
 			for _, res := range resources {
 				res.SetLabels(util.MergeMapOverrideWithDst(res.GetLabels(), appLabels))
 			}
-			return h.resourceKeeper.Dispatch(ctx, resources, applyOptions)
+			return h.keepRecordRefusal(h.resourceKeeper.Dispatch(ctx, resources, applyOptions))
 		}),
 		KubeClient: h.Client,
 	})

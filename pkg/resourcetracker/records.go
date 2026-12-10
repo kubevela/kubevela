@@ -24,10 +24,12 @@ import (
 	"slices"
 
 	"github.com/kubevela/pkg/util/compression"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 const (
@@ -64,6 +66,29 @@ func RecordManifestsInResourceTracker(
 		return nil // nothing recorded changed, so the tracker does not need writing
 	}
 	return updateOrRestore(ctx, cli, rt, before)
+}
+
+// NoteRecordRefused notes refusal on rt (oam.AnnotationRecordRefused) with a merge patch of the
+// annotation alone, so the garbage collection of a failed run, in this reconcile and the ones
+// after it, knows rt does not record all its generation dispatched. The note is set in memory even
+// when the patch fails, which covers the collection in the same reconcile; the patch error is
+// returned. The reconciles after a failed patch load rt without the note, so the owner keeps the
+// refusal with its run's state as well (resourcekeeper.WithRecordRefused). It is never removed:
+// it lives as long as the tracker, which is its generation's.
+func NoteRecordRefused(ctx context.Context, cli client.Client, rt *v1beta1.ResourceTracker, refusal *RecordRefusedError) error {
+	if _, noted := rt.GetAnnotations()[oam.AnnotationRecordRefused]; noted {
+		return nil
+	}
+	base := rt.DeepCopy()
+	value := fmt.Sprintf("ResourceTracker %s would have recorded %d bytes, more than the %d bytes a tracker may decode to",
+		refusal.Tracker, refusal.Size, refusal.Limit)
+	metav1.SetMetaDataAnnotation(&rt.ObjectMeta, oam.AnnotationRecordRefused, value)
+	patched := rt.DeepCopy()
+	if err := Patch(ctx, cli, patched, client.MergeFrom(base)); err != nil {
+		return err
+	}
+	patched.DeepCopyInto(rt)
+	return nil
 }
 
 // DeletedManifestInResourceTracker marks resources as deleted in resourcetracker, if remove is true, resources will be removed from resourcetracker
@@ -127,11 +152,24 @@ func CheckRecordable(rt *v1beta1.ResourceTracker) error {
 	}
 	limit := v1beta1.MaxDecompressedSpecBytes()
 	if size := int64(len(plain)); size > limit {
-		return fmt.Errorf("ResourceTracker %s would record %d bytes of resources (%d of them), more than the %d bytes "+
-			"a tracker may decode to, so it is not written and the resources are not dispatched; raise vela-core's %s "+
-			"above %d, or split the Application", rt.Name, size, len(rt.Spec.ManagedResources), limit, MaxDecompressedSpecBytesFlag, size)
+		return &RecordRefusedError{Tracker: rt.Name, Size: size, Records: len(rt.Spec.ManagedResources), Limit: limit}
 	}
 	return nil
+}
+
+// RecordRefusedError is CheckRecordable's refusal: the tracker would decode to Size bytes of
+// Records records, more than the Limit a tracker may decode to.
+type RecordRefusedError struct {
+	Tracker string
+	Size    int64
+	Records int
+	Limit   int64
+}
+
+func (e *RecordRefusedError) Error() string {
+	return fmt.Sprintf("ResourceTracker %s would record %d bytes of resources (%d of them), more than the %d bytes "+
+		"a tracker may decode to, so it is not written and the resources are not dispatched; raise vela-core's %s "+
+		"above %d, or split the Application", e.Tracker, e.Size, e.Records, e.Limit, MaxDecompressedSpecBytesFlag, e.Size)
 }
 
 // CheckDecoded fails for a tracker whose compressed records could not be decoded when it was

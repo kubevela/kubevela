@@ -264,6 +264,14 @@ const (
 	// a policy with apply-data-changes on re-applies the components without a new revision.
 	AnnotationPolicyContextHash = "app.oam.dev/policy-context-hash"
 
+	// AnnotationRecordRefused is set on an owner's current (versioned) ResourceTracker when a
+	// dispatch of its generation could not record resources because a tracker would pass the
+	// decode ceiling (--max-decompressed-spec-bytes); its value says which tracker and by how
+	// much. The tracker then does not record everything its generation dispatched, so the garbage
+	// collection of a failed run (garbage-collect policy continueOnFailure) collects no older
+	// generation for as long as the tracker lives; a successful run collects them as before.
+	AnnotationRecordRefused = "app.oam.dev/record-refused"
+
 	// AnnotationAppGeneration records, on an ApplicationRevision, the generation of the Application
 	// it was last written for. A revision stores the spec after policy transforms, so this tells an
 	// author edit apart from a spec-rewriting policy.

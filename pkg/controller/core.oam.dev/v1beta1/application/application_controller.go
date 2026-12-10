@@ -352,6 +352,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	tBeginWorkflowExecution := time.Now()
 	workflowState, err := workflowExecutor.ExecuteRunners(authCtx, runners)
 	metrics.AppReconcileStageDurationHistogram.WithLabelValues("execute-workflow").Observe(time.Since(tBeginWorkflowExecution).Seconds())
+	// Before any status write that follows, so the run's failure is never written without it.
+	handler.reportRecordRefusal(&app.Status)
 	if err != nil {
 		logCtx.Error(err, "[handle workflow]")
 		r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedWorkflow, err))
@@ -877,7 +879,9 @@ func (r *Reconciler) gcResourceTrackers(logCtx monitorContext.Context, handler *
 		)
 	}
 
-	finished, waiting, err := handler.resourceKeeper.GarbageCollect(resourcekeeper.WithFailedRun(logCtx, phase == common.ApplicationWorkflowFailed), options...)
+	gcCtx := resourcekeeper.WithFailedRun(logCtx, phase == common.ApplicationWorkflowFailed)
+	gcCtx = resourcekeeper.WithRecordRefused(gcCtx, recordRefusedIn(&handler.app.Status))
+	finished, waiting, err := handler.resourceKeeper.GarbageCollect(gcCtx, options...)
 	if err != nil {
 		logCtx.Error(err, "Failed to gc resourcetrackers")
 		cond := condition.Deleting()
