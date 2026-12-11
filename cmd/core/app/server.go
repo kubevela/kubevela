@@ -452,9 +452,9 @@ func configureFeatureGates(coreOptions *options.CoreOptions) {
 // publishFeatureGatesTimeout bounds publishFeatureGates, retries included.
 const publishFeatureGatesTimeout = 30 * time.Second
 
-// publishFeatureGates writes KubeVela's feature gates, as the controller has
-// them, to a ConfigMap in the system namespace, so other processes running KubeVela code can match
-// them. Failing to is logged, not fatal: the controller does not need it, so
+// publishFeatureGates writes KubeVela's feature gates, and the settings resolving a type depends
+// on, as the controller has them, to ConfigMaps in the system namespace, so other processes
+// running KubeVela code can match them. Failing to is logged, not fatal: the controller does not need it, so
 // startup waits for it no longer than publishFeatureGatesTimeout.
 func publishFeatureGates(ctx context.Context, kubeConfig *rest.Config) {
 	ctx, cancel := context.WithTimeout(ctx, publishFeatureGatesTimeout)
@@ -468,6 +468,11 @@ func publishFeatureGates(ctx context.Context, kubeConfig *rest.Config) {
 		return
 	}
 	klog.InfoS("Published feature gates", "configMap", klog.KRef(oam.SystemDefinitionNamespace, features.FeatureGatesConfigMapName))
+	if err := features.PublishSettings(ctx, cli, oam.SystemDefinitionNamespace, version.VelaVersion, oam.Settings()); err != nil {
+		klog.ErrorS(err, "Failed to publish controller settings", "configMap", features.SettingsConfigMapName)
+		return
+	}
+	klog.InfoS("Published controller settings", "configMap", klog.KRef(oam.SystemDefinitionNamespace, features.SettingsConfigMapName))
 }
 
 var (

@@ -108,7 +108,8 @@ const (
 	// TriggerApplicationRestart is a restart of that Application's workflow.
 	TriggerApplicationRestart RenderTriggerKind = "ApplicationRestart"
 	// TriggerDefinitionChange is the next change to a definition that
-	// Application uses, which reruns it since it has app.oam.dev/autoUpdate.
+	// Application uses, which reruns it since it follows definition changes
+	// (util.IsAutoUpdate).
 	TriggerDefinitionChange RenderTriggerKind = "DefinitionChange"
 )
 

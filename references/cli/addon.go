@@ -810,6 +810,10 @@ func statusAddon(name string, ioStreams cmdutil.IOStreams, cmd *cobra.Command, c
 		return err
 	}
 	ctx := context.Background()
+	// Whether the addon's Application follows definition changes depends on vela-core's default.
+	if err := useControllerSettings(ctx, k8sClient, nil); err != nil {
+		ioStreams.Errorf("Warning: %v; render triggers assume vela-core's defaults\n", err)
+	}
 	statusString, status, err := generateAddonInfo(k8sClient, name, pkgaddon.WithRenderDrift(pkgaddon.DriftInputs{
 		Hub: pkgaddon.NewCLIHubReader(ctx, k8sClient, config)}))
 	if err != nil {
@@ -1637,7 +1641,7 @@ func describeRenderTrigger(name string, t pkgaddon.RenderTrigger) string {
 	case pkgaddon.TriggerApplicationRestart:
 		return fmt.Sprintf("a restart of Application %s (`vela workflow restart %s -n %s`)", owner, app, ns)
 	case pkgaddon.TriggerDefinitionChange:
-		return fmt.Sprintf("the next change to a definition Application %s uses, since it has %s, such as a vela-core upgrade that ships a new addon ComponentDefinition", owner, oam.AnnotationAutoUpdate)
+		return fmt.Sprintf("the next change to a definition Application %s uses, since it follows definition changes (%s, or vela-core's --application-default-auto-update), such as a vela-core upgrade that ships a new addon ComponentDefinition", owner, oam.AnnotationAutoUpdate)
 	default:
 		return string(t.Kind)
 	}
