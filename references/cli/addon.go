@@ -17,6 +17,7 @@ limitations under the License.
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/fatih/color"
 	"github.com/getkin/kin-openapi/openapi3"
@@ -71,6 +73,7 @@ var (
 	acknowledged        []string
 	dryRun              bool
 	yes2all             bool
+	upgradeYes          bool
 	addonNodeSelector   map[string]string
 	addonSchedulingFile string
 )
@@ -286,6 +289,8 @@ non-empty new arg
 	vela addon upgrade <addon-name> --scheduling-file scheduling.yaml
   Upgrade addon across a breaking boundary it names:
 	vela addon upgrade <addon-name> --version <addon-version> --acknowledge <boundary>
+  Upgrade addon without being asked which registry a new dependency comes from:
+	vela addon upgrade <addon-name> --yes
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) < 1 {
@@ -378,6 +383,7 @@ non-empty new arg
 	cmd.Flags().BoolVarP(&skipValidate, "skip-version-validating", "s", false, "skip validating system version requirement")
 	cmd.Flags().BoolVarP(&overrideDefs, "override-definitions", "", false, "override existing definitions if conflict with those contained in this addon")
 	cmd.Flags().StringArrayVar(&acknowledged, "acknowledge", nil, "accept crossing a breaking upgrade boundary the addon names; repeat for more than one")
+	cmd.Flags().BoolVarP(&upgradeYes, "yes", "y", false, "answer yes to the prompt that asks before a dependency is installed from a registry other than the addon's own")
 	cmd.Flags().StringToStringVar(&addonNodeSelector, "nodeSelector", nil, "pod nodeSelector key=value pairs (affinity trait (overlays chart values))")
 	cmd.Flags().StringVar(&addonSchedulingFile, "scheduling-file", "", "YAML file with Kubernetes pod scheduling fields (nodeSelector, affinity, tolerations, ...)")
 	return cmd
@@ -712,7 +718,7 @@ func enableAddon(ctx context.Context, k8sClient client.Client, dc *discovery.Dis
 	// addon does not exist.
 	var unreadable []string
 	for i, registry := range registries {
-		opts := addonOptions()
+		opts := append(addonOptions(), dependencySourceOption())
 		if len(registryName) != 0 && registryName != registry.Name {
 			continue
 		}
@@ -733,7 +739,7 @@ func enableAddon(ctx context.Context, k8sClient client.Client, dc *discovery.Dis
 			}
 			input := NewUserInput()
 			if input.AskBool(unMatchErr.Error(), &UserInputOptions{AssumeYes: false}) {
-				return pkgaddon.EnableAddon(ctx, addonName, availableVersion, k8sClient, dc, apply.NewAPIApplicator(k8sClient), config, registry, args, nil, pkgaddon.FilterDependencyRegistries(i, registries))
+				return pkgaddon.EnableAddon(ctx, addonName, availableVersion, k8sClient, dc, apply.NewAPIApplicator(k8sClient), config, registry, args, nil, pkgaddon.FilterDependencyRegistries(i, registries), dependencySourceOption())
 			}
 			// The user does not agree to use the version provided by us
 			return "", fmt.Errorf("you can try another version by command: \"vela addon enable %s --version <version> \" ", addonName)
@@ -781,9 +787,68 @@ func addonOptions() []pkgaddon.InstallOption {
 	return opts
 }
 
+// dependencySourceOption names the registry a dependency comes from when it is
+// not the addon's own, and asks when another registry has it too.
+func dependencySourceOption() pkgaddon.InstallOption {
+	return pkgaddon.ConfirmDependencySource(dependencySourceConfirmer(os.Stdout, stdinReader(), yes2all || upgradeYes))
+}
+
+// dependencySourceConfirmer prints where a dependency comes from. When more
+// than one registry has it, or the addon's own registry could not be asked, it
+// asks, unless assumeYes; no answer is a no.
+func dependencySourceConfirmer(out io.Writer, in io.Reader, assumeYes bool) pkgaddon.DependencySourceConfirmer {
+	var reader *bufio.Reader
+	return func(s pkgaddon.DependencySource) (bool, error) {
+		if s.OwnRegistryUnread != "" {
+			_, _ = fmt.Fprintf(out, "Registry %s could not be asked for dependency %s of addon %s (%s); it comes from registry %s.\n",
+				printable(s.OwnRegistry), printable(s.Dependency), printable(s.Addon), printable(s.OwnRegistryUnread), printable(s.Registry))
+		} else {
+			_, _ = fmt.Fprintf(out, "Dependency %s %s of addon %s is not in registry %s; it comes from registry %s.\n",
+				printable(s.Dependency), printable(s.Version), printable(s.Addon), printable(s.OwnRegistry), printable(s.Registry))
+		}
+		if len(s.AlsoIn) == 0 && s.OwnRegistryUnread == "" {
+			return true, nil
+		}
+		if len(s.AlsoIn) > 0 {
+			also := make([]string, 0, len(s.AlsoIn))
+			for _, r := range s.AlsoIn {
+				also = append(also, printable(r))
+			}
+			_, _ = fmt.Fprintf(out, "Also in: %s.\n", strings.Join(also, ", "))
+		}
+		_, _ = fmt.Fprintf(out, "Install %s from registry %s? (y/n)", printable(s.Dependency), printable(s.Registry))
+		if assumeYes {
+			_, _ = fmt.Fprintln(out, "y")
+			return true, nil
+		}
+		if reader == nil {
+			// NewReader returns in itself when it is already a *bufio.Reader, so
+			// the CLI's prompts share stdinReader() and no answer is buffered away.
+			reader = bufio.NewReader(in)
+		}
+		line, err := reader.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return false, err
+		}
+		answer := strings.ToLower(strings.TrimSpace(line))
+		return answer == "y" || answer == "yes", nil
+	}
+}
+
+// printable replaces control characters, so names and versions a registry
+// supplies cannot drive the terminal.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
 // enableAddonByLocal enable addon in local dir and return the addon name
 func enableAddonByLocal(ctx context.Context, name string, dir string, k8sClient client.Client, dc *discovery.DiscoveryClient, config *rest.Config, args map[string]interface{}) (string, error) {
-	opts := addonOptions()
+	opts := append(addonOptions(), dependencySourceOption())
 	// overrideDefs flag also allows Go definitions to override CUE definitions within the same addon
 	info, err := pkgaddon.EnableAddonByLocalDir(ctx, name, dir, k8sClient, dc, apply.NewAPIApplicator(k8sClient), config, args, overrideDefs, opts...)
 	if err != nil {

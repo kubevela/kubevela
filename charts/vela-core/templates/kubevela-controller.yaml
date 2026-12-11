@@ -449,10 +449,20 @@ spec:
             - "--feature-gates=ValidateUndeclaredParameters={{- .Values.featureGates.validateUndeclaredParameters | toString -}}"
             - "--feature-gates=EnableDefinitionInheritance={{- .Values.featureGates.enableDefinitionInheritance | toString -}}"
             - "--feature-gates=AutoMigrateLegacyConfigs={{- .Values.featureGates.autoMigrateLegacyConfigs | toString -}}"
+            {{- if .Values.configMigration.grandfatherUnverified }}
+            - "--config-migration-grandfather-unverified=true"
+            {{- end }}
             - "--feature-gates=DisableWorkflowHTTP={{- .Values.featureGates.disableWorkflowHTTP | toString -}}"
             - "--feature-gates=BlockPrivateHTTPAddresses={{- .Values.featureGates.blockPrivateHTTPAddresses | toString -}}"
             - "--feature-gates=ValidateDefinitionPermissions={{ .Values.authorization.definitionValidationEnabled | toString -}}"
             {{ if .Values.authentication.enabled }}
+            {{- if not .Values.admissionWebhooks.enabled }}
+            {{- fail "authentication.enabled needs admissionWebhooks.enabled: the mutating webhook records who wrote an Application, and without it anyone who can write an Application chooses the identity it runs as" }}
+            {{- end }}
+            {{- if and (include "kubevela.webhookRuntimeCerts" .) (eq (toString .Values.admissionWebhooks.failurePolicy) "Ignore") }}
+            {{- fail "authentication.enabled does not go with admissionWebhooks.failurePolicy=Ignore: an Application is then admitted whenever the webhook cannot be reached, with whatever identity its author wrote. Set admissionWebhooks.failurePolicy to Fail" }}
+            {{- end }}
+            - "--feature-gates=VerifyApplicationIdentity={{ .Values.authentication.verifyIdentity | default false | toString }}"
             {{ if .Values.authentication.withUser }}
             - "--authentication-with-user"
             {{ end }}

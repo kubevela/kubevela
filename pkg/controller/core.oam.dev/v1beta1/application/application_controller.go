@@ -144,8 +144,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	}, app); err != nil {
 		if !kerrors.IsNotFound(err) {
 			logCtx.Error(err, "get application")
-		} else if r.ownWrites != nil {
-			r.ownWrites.Delete(req.NamespacedName)
+		} else {
+			auth.ForgetIdentityBinding(req.Namespace, req.Name)
+			if r.ownWrites != nil {
+				r.ownWrites.Delete(req.NamespacedName)
+			}
 		}
 		return r.result(client.IgnoreNotFound(err)).ret()
 	}
@@ -157,6 +160,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		return r.result(client.IgnoreNotFound(err)).ret()
 	}
 	app = fresh
+	// The identity's signature must be for this Application and this spec. Checked here, on
+	// the spec as stored, before policy transforms or a pinned revision change it in memory. The
+	// verdict holds for every identity read until the next reconcile checks again, also once a
+	// status write has decoded the stored signature back into app; the stored Application is
+	// not changed.
+	auth.CheckIdentityBinding(app)
 	defer r.recordOwnWrite(app)
 	defer func() {
 		logCtx.Info("Reconciled application", "phase", app.Status.Phase,
@@ -180,6 +189,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	// Providers that read on the Application's behalf, vela/velaconfig among them, keep to its
 	// namespace by this, whichever definition calls them.
 	ctx = velaconfig.WithConsumerNamespace(ctx, app.Namespace)
+	// Providers that act for the Application (vela/helm installs as its user) take it from here,
+	// never from a template's parameters.
+	ctx = auth.WithApplicationIdentity(ctx, app)
 	// Under authentication the user it runs as, which a cross-namespace config read is reviewed for.
 	if feature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
 		ctx = velaconfig.WithConsumerUser(ctx, auth.GetUserInfoInAnnotation(&app.ObjectMeta))
@@ -257,6 +269,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	r.emitIgnoredGlobalSkip(app)
 	for _, warning := range policyConfigWarnings(handler.policyResults) {
 		r.Recorder.Event(app, event.Warning("PolicySettingIgnored", errors.New(warning)))
+	}
+	for _, warning := range policyOutputWarnings(handler.policyResults) {
+		r.Recorder.Event(app, event.Warning("PolicyOutputIgnored", errors.New(warning)))
 	}
 
 	appFile, err := r.generateAppFile(logCtx, appParser, app, handler)
@@ -1378,7 +1393,8 @@ func (r *Reconciler) generateAppFile(logCtx monitorContext.Context, parser *appf
 			rev.Name, app.Status.GetCondition(globalPoliciesCondition).Message)))
 		app.Spec = rev.Spec.Application.Spec
 	}
-	af, err := parser.GenerateAppFileFromRevision(logCtx, rev)
+	// Render as the live Application's identity, never the one stored with the revision.
+	af, err := parser.GenerateAppFileFromRevisionAs(logCtx, rev, app)
 	if err != nil {
 		return nil, err
 	}

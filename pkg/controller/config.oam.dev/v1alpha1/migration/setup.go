@@ -30,21 +30,30 @@ import (
 // recorderName is the Event source the sweep's Events carry.
 const recorderName = "ConfigMigration"
 
-// Setup adds the startup sweep to the manager when AutoMigrateLegacyConfigs is on
-// and does nothing otherwise. It runs through the same loop as the config
-// controllers, so the gate decides at startup and nothing is wired for an off gate.
+// GrandfatherUnverified is the operator's opt-in (--config-migration-grandfather-unverified)
+// for the sweep to grandfather bindings no ResourceTracker records, as
+// config.MigrationOptions.GrandfatherUnverified does for vela config-template migrate. The
+// sweep adopts templates on its own, so without it an operator has no run of the command
+// before adoption in which to pass the flag.
+var GrandfatherUnverified bool
+
+// Setup adds the startup sweep to the manager when AutoMigrateLegacyConfigs is on. It runs
+// through the same loop as the config controllers, so the gate decides at startup.
 //
 // The sweep waits for the webhook server only when the webhooks are enabled
 // (args.UseWebhook). mgr.GetWebhookServer is not a plain getter: its first call adds
 // the server to the manager, and with --use-webhook=false no certificates are
 // mounted, so that server would fail to start and take the manager down with it.
+//
+// The config upgrade record is written either way: by the sweep before it runs, or, with the
+// gate off, by an UpgradeRecorder, so a later vela config migrate has it.
 func Setup(mgr ctrl.Manager, args controller.Args) error {
-	if !feature.DefaultMutableFeatureGate.Enabled(features.AutoMigrateLegacyConfigs) {
-		return nil
-	}
 	cli, err := client.New(mgr.GetConfig(), client.Options{Scheme: mgr.GetScheme()})
 	if err != nil {
 		return err
+	}
+	if !feature.DefaultMutableFeatureGate.Enabled(features.AutoMigrateLegacyConfigs) {
+		return mgr.Add(&UpgradeRecorder{Client: cli})
 	}
 	var ready healthz.Checker
 	if args.UseWebhook {
@@ -54,8 +63,9 @@ func Setup(mgr ctrl.Manager, args controller.Args) error {
 	}
 	klog.InfoS("AutoMigrateLegacyConfigs is on; the legacy config migration sweep will run on the leader", "waitForWebhook", ready != nil)
 	return mgr.Add(&StartupSweep{
-		Client:   cli,
-		Recorder: mgr.GetEventRecorderFor(recorderName),
-		Ready:    ready,
+		Client:                cli,
+		Recorder:              mgr.GetEventRecorderFor(recorderName),
+		Ready:                 ready,
+		GrandfatherUnverified: GrandfatherUnverified,
 	})
 }

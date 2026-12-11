@@ -64,7 +64,7 @@ func (c *WebhookConfig) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&c.ConfigurationName, "webhook-configuration", c.ConfigurationName,
 		"The name of the MutatingWebhookConfiguration and the ValidatingWebhookConfiguration. vela-core sets their caBundle. Use with --webhook-tls-secret.")
 	fs.StringVar(&c.FailurePolicy, "webhook-failure-policy", c.FailurePolicy,
-		"The failurePolicy (Fail or Ignore) that vela-core sets on every webhook when its webhook server serves requests. Use with --webhook-tls-secret. If it is empty, vela-core does not change the failurePolicy.")
+		"The failurePolicy (Fail or Ignore) that vela-core sets on every webhook when its webhook server serves requests. Use with --webhook-tls-secret. If it is empty, vela-core does not change the failurePolicy. The AuthenticateApplication feature gate does not go with Ignore.")
 	fs.StringSliceVar(&c.ConversionCRDs, "webhook-conversion-crds", c.ConversionCRDs,
 		"The CRDs whose conversion webhook vela-core points at its webhook Service. Use with --webhook-tls-secret.")
 }

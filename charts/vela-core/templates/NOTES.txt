@@ -42,6 +42,27 @@ WARNING: Authentication is enabled but withUser is disabled.
      --set authentication.withUser=true
 {{- end }}
 
+{{- if and .Values.authentication.enabled (ne (toString .Values.authentication.protectIdentityKeys) "false") (not (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy")) }}
+
+NOTE: The ConfigMap {{ .Release.Namespace }}/vela-core-identity-keys holds the public keys that
+   Application identity signatures are verified with. The policy that lets only vela-core's
+   ServiceAccount write it was not installed, because this cluster does not serve
+   ValidatingAdmissionPolicy (Kubernetes 1.30 or later). Only RBAC guards it: make sure that
+   nobody but vela-core can create, update or delete ConfigMaps in this namespace.
+{{- end }}
+
+{{- if .Values.authentication.enabled }}
+
+NOTE: vela-core creates the ConfigMap {{ .Release.Namespace }}/vela-core-identity-keys at run time.
+   It is not part of this release, so "helm uninstall" leaves it behind. Remove it after the
+   uninstall with: kubectl -n {{ .Release.Namespace }} delete configmap vela-core-identity-keys
+{{- if not .Values.authentication.verifyIdentity }}
+   Before you set authentication.verifyIdentity=true, check the metric
+   kubevela_application_identity_unverified: turn it on when the count is zero. Only the leader
+   replica sets it and the others export 0, so read the maximum across the vela-core pods.
+{{- end }}
+{{- end }}
+
 {{- if and (not .Values.authorization.definitionValidationEnabled) (not .Values.authentication.enabled) }}
 
 SECURITY RECOMMENDATION: Both authentication and definition validation are disabled.

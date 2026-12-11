@@ -58,6 +58,8 @@ type StartupSweep struct {
 	Client client.Client
 	// Recorder receives the migration Events on the legacy objects; nil records nothing.
 	Recorder record.EventRecorder
+	// GrandfatherUnverified is passed to every run (config.MigrationOptions).
+	GrandfatherUnverified bool
 	// Ready is the webhook server's StartedChecker. Every Config create goes through
 	// the validating webhook served by this process, so the sweep waits for it. nil
 	// skips the wait.
@@ -137,8 +139,7 @@ func (s *StartupSweep) waitForWebhook(ctx context.Context) {
 // run performs the attempts. A repeat only touches what failed: adoption is
 // idempotent and everything adopted earlier comes back skipped.
 func (s *StartupSweep) run(ctx context.Context) {
-	migrator := config.NewMigrator(s.Client)
-	opts := config.MigrationOptions{Recorder: s.Recorder}
+	opts := config.MigrationOptions{Recorder: s.Recorder, GrandfatherUnverified: s.GrandfatherUnverified}
 	var report config.MigrationReport
 	attempt := 0
 	for attempt < s.Attempts && ctx.Err() == nil {
@@ -150,8 +151,16 @@ func (s *StartupSweep) run(ctx context.Context) {
 			}
 		}
 		started := s.Now()
+		// the record first: it is the evidence the run takes, and a run without it would fail
+		// every config it is needed for (config.RecordUpgrade writes it once)
+		if err := config.RecordUpgrade(ctx, s.Client); err != nil {
+			klog.ErrorS(err, "legacy config migration sweep attempt could not record the legacy configs", "attempt", attempt)
+			continue
+		}
 		var err error
-		report, err = migrator.MigrateAll(ctx, opts)
+		// a Migrator per attempt: it caches what it reads for the run (the trackers that prove a
+		// binding), and a retry must see what has changed since
+		report, err = config.NewMigrator(s.Client).MigrateAll(ctx, opts)
 		if err != nil {
 			klog.ErrorS(err, "legacy config migration sweep attempt could not list legacy objects", "attempt", attempt)
 			continue
@@ -186,6 +195,42 @@ func logProblems(report *config.MigrationReport) {
 		default:
 		}
 	}
+}
+
+// UpgradeRecorder writes the config upgrade record (config.RecordUpgrade) at controller startup
+// when the migration sweep, which writes it first, is off. It runs on the leader only, retries
+// until it succeeds or the manager stops, and never fails the manager.
+type UpgradeRecorder struct {
+	// Client reads and writes directly (see StartupSweep.Client).
+	Client client.Client
+	// Interval is the pause between attempts; 0 means DefaultInterval.
+	Interval time.Duration
+}
+
+// NeedLeaderElection makes the manager start the recorder on the leader only.
+func (u *UpgradeRecorder) NeedLeaderElection() bool { return true }
+
+// Start writes the record. It returns nil in every case.
+func (u *UpgradeRecorder) Start(ctx context.Context) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			klog.ErrorS(fmt.Errorf("%v", r), "config upgrade record panicked", "stack", string(debug.Stack()))
+		}
+		err = nil
+	}()
+	interval := u.Interval
+	if interval <= 0 {
+		interval = DefaultInterval
+	}
+	for ctx.Err() == nil {
+		rerr := config.RecordUpgrade(ctx, u.Client)
+		if rerr == nil {
+			return nil
+		}
+		klog.ErrorS(rerr, "could not record the legacy configs for migration; retrying", "interval", interval)
+		sleepContext(ctx, interval)
+	}
+	return nil
 }
 
 func sleepContext(ctx context.Context, d time.Duration) {

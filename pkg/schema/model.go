@@ -453,17 +453,44 @@ func constraintParts(v cue.Value, depth int) []cue.Value {
 	return []cue.Value{v}
 }
 
-// unwrap strips the NoOp layers Expr puts around a value.
+// unwrap strips the NoOp layers Expr puts around a value, and the conjuncts
+// that evaluate to top. Expr lists a field's declaration from every `if` body
+// that declares it, and the declaration of a body whose condition fails is top.
 func unwrap(v cue.Value) (cue.Op, []cue.Value) {
 	op, args := v.Expr()
-	for i := 0; i < maxDepth && op == cue.NoOp && len(args) == 1; i++ {
-		nop, nargs := args[0].Expr()
-		if nop == cue.NoOp && len(nargs) == 1 && reflect.DeepEqual(nargs, args) {
-			break
+	for i := 0; i < maxDepth; i++ {
+		switch {
+		case op == cue.NoOp && len(args) == 1:
+			nop, nargs := args[0].Expr()
+			if nop == cue.NoOp && len(nargs) == 1 && reflect.DeepEqual(nargs, args) {
+				return op, args
+			}
+			op, args = nop, nargs
+		case op == cue.AndOp:
+			kept := withoutTop(args)
+			if len(kept) != 1 {
+				if len(kept) > 0 {
+					args = kept
+				}
+				return op, args
+			}
+			op, args = kept[0].Expr()
+		default:
+			return op, args
 		}
-		op, args = nop, nargs
 	}
 	return op, args
+}
+
+// withoutTop drops the conjuncts that add no constraint.
+func withoutTop(args []cue.Value) []cue.Value {
+	var out []cue.Value
+	for _, a := range args {
+		if a.IncompleteKind() != cue.TopKind {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 func flattenAnd(args []cue.Value) []cue.Value {

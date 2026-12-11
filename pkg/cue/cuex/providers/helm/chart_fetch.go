@@ -25,6 +25,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	neturl "net/url"
 	"strings"
 	"time"
 
@@ -421,7 +422,7 @@ func (p *Provider) fetchURLChart(ctx context.Context, params *ChartSourceParams,
 
 	chartBytes, err := common.HTTPGetWithOption(ctx, params.Source, httpOpts)
 	if err != nil {
-		return nil, errors.Wrapf(err, "failed to download chart from %s", params.Source)
+		return nil, errors.Wrapf(err, "failed to download chart from %s", redactURL(params.Source))
 	}
 	return chartBytes, nil
 }
@@ -443,7 +444,7 @@ func (p *Provider) fetchRepoChart(ctx context.Context, params *ChartSourceParams
 	indexURL := fmt.Sprintf("%s/index.yaml", params.RepoURL)
 	indexBytes, err := common.HTTPGetWithOption(ctx, indexURL, httpOpts)
 	if err != nil {
-		return nil, errors.Wrapf(err, "failed to fetch repository index from %s", indexURL)
+		return nil, errors.Wrapf(err, "failed to fetch repository index from %s", redactURL(indexURL))
 	}
 
 	var index repo.IndexFile
@@ -454,7 +455,7 @@ func (p *Provider) fetchRepoChart(ctx context.Context, params *ChartSourceParams
 
 	chartVersion, err := index.Get(params.Source, params.Version)
 	if err != nil {
-		return nil, fmt.Errorf("version %q of chart %s not found in repository %s: %w", params.Version, params.Source, params.RepoURL, err)
+		return nil, fmt.Errorf("version %q of chart %s not found in repository %s: %w", params.Version, params.Source, redactURL(params.RepoURL), err)
 	}
 
 	var downloadURL string
@@ -467,16 +468,33 @@ func (p *Provider) fetchRepoChart(ctx context.Context, params *ChartSourceParams
 		return nil, fmt.Errorf("no download URL found for chart %s", params.Source)
 	}
 
+	// The index is untrusted content: an https repository whose index sends the download to
+	// plain http would fetch the chart (and, on the same host, could send the credentials) in
+	// cleartext, where anyone on the path can read or replace it. Refuse the downgrade.
+	if strings.EqualFold(schemeOf(params.RepoURL), "https") && !strings.EqualFold(schemeOf(downloadURL), "https") {
+		return nil, fmt.Errorf("the index of https repository %s lists chart %s at a plain http URL; refusing to download it over an unencrypted connection",
+			redactURL(params.RepoURL), params.Source)
+	}
+
 	// Credentials are for the repository, so an absolute chart URL in the
 	// index that points at another host gets the request without them, as
 	// Helm does without --pass-credentials.
 	downloadOpts := httpOpts
-	if !sameOrigin(downloadURL, params.RepoURL) {
+	if !common.SameOrigin(downloadURL, params.RepoURL) {
 		downloadOpts = withoutIdentity(httpOpts)
 	}
 	chartBytes, err := common.HTTPGetWithOption(ctx, downloadURL, downloadOpts)
 	if err != nil {
-		return nil, errors.Wrapf(err, "failed to download chart from %s", downloadURL)
+		return nil, errors.Wrapf(err, "failed to download chart from %s", redactURL(downloadURL))
 	}
 	return chartBytes, nil
+}
+
+// schemeOf is the scheme of rawURL, or "" when it does not parse.
+func schemeOf(rawURL string) string {
+	u, err := neturl.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return u.Scheme
 }

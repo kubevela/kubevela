@@ -26,7 +26,9 @@ import (
 	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	"github.com/pkg/errors"
 	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage/driver"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/klog/v2"
@@ -34,6 +36,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/auth"
+	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 )
 
 // releaseSecretPrefix is the name prefix of every Helm release Secret.
@@ -114,16 +117,72 @@ func (p *Provider) sweepHubReleases(ctx context.Context, app *v1beta1.Applicatio
 			errs = append(errs, err)
 			continue
 		}
-		p.releaseMu.Lock()
-		_, err = action.NewUninstall(cfg).Run(r.name)
-		p.releaseMu.Unlock()
+		err = p.uninstallLocked(ctx, cfg, r.namespace, r.name, appNamespace)
 		if err != nil && !errors.Is(err, driver.ErrReleaseNotFound) {
 			errs = append(errs, errors.Wrapf(err, "failed to uninstall hub release %s/%s", r.namespace, r.name))
 			continue
 		}
-		p.InvalidateRelease(pkgmulticluster.Local, r.name, r.namespace)
 		klog.Infof("Helm provider [app=%s/%s component=%s]: Uninstalled hub release %s/%s, which the component no longer places on the hub",
 			appNamespace, appName, r.component, r.namespace, r.name)
 	}
 	return kerrors.NewAggregate(errs)
+}
+
+// uninstallLocked uninstalls a hub release under its release lock and an operation slot, as an
+// install or upgrade runs: the sweep stops waiting when its context ends, and an uninstall that
+// is still running (a stuck hook, say) keeps the release locked and its slot taken until it
+// finishes, a panic included.
+//
+// Under the admission flags a release installed before they were tightened can carry delete
+// hooks they refuse; its uninstall then runs without hooks rather than create those objects.
+func (p *Provider) uninstallLocked(ctx context.Context, cfg *action.Configuration, namespace, name, ownerNamespace string) error {
+	key := releaseCacheKey(pkgmulticluster.Local, namespace, name)
+	unlock, err := p.releaseLocks.acquire(ctx, key)
+	if err != nil {
+		return err
+	}
+	freeSlot, err := acquireSlot(ctx, helmOperationSlots, "helm uninstall of release "+key)
+	if err != nil {
+		unlock()
+		return err
+	}
+	uninstall := action.NewUninstall(cfg)
+	if uninstall.DisableHooks, err = p.uninstallHooks(cfg, namespace, name, ownerNamespace); err != nil {
+		freeSlot()
+		unlock()
+		return err
+	}
+	_, err = runBounded(ctx, "helm uninstall of release "+key, func() { freeSlot(); unlock() }, func() (*release.UninstallReleaseResponse, error) {
+		return uninstall.Run(name)
+	})
+	return err
+}
+
+// uninstallHooks reports whether an uninstall of a release must run without its delete hooks:
+// under the admission flags, when they refuse one of those hooks, or when the release cannot be
+// read to check them (fail closed). An error means the flags could not be evaluated (the
+// cluster's kinds could not be read); the uninstall then waits for a later sweep rather than
+// skip hooks that may be allowed.
+func (p *Provider) uninstallHooks(cfg *action.Configuration, namespace, name, ownerNamespace string) (bool, error) {
+	if !resourcekeeper.AdmissionRestricted() {
+		return false, nil
+	}
+	rel, err := cfg.Releases.Last(name)
+	if err != nil {
+		klog.Warningf("Helm provider: uninstalling release %s/%s without its delete hooks, as it cannot be read to check them: %v", namespace, name, err)
+		return true, nil
+	}
+	admission := &releaseAdmission{ownerNamespace: ownerNamespace, releaseNamespace: namespace,
+		mapper: func() (meta.RESTMapper, error) { return p.restMapperFor(cfg) }}
+	err = admission.checkDeleteHooks(rel)
+	var unavailable *admissionUnavailableError
+	switch {
+	case err == nil:
+		return false, nil
+	case errors.As(err, &unavailable):
+		return false, errors.Wrapf(err, "not uninstalling release %s/%s yet", namespace, name)
+	default:
+		klog.Warningf("Helm provider: uninstalling release %s/%s without its delete hooks, which the admission flags refuse: %v", namespace, name, err)
+		return true, nil
+	}
 }
