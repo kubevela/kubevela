@@ -333,13 +333,21 @@ jobs:
             }
             for (let i = 0; i < workflow_ids.length; i++) {
               const workflow_id = workflow_ids[i]
-              const {data: runs} = await github.rest.actions.listWorkflowRuns({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                workflow_id: workflow_id,
-                event: "pull_request",
-                head_sha: pr.head.sha,
-              })
+              // Some listed workflows exist only on release branches; a name GitHub
+              // cannot resolve is skipped rather than failing the other names.
+              let runs
+              try {
+                ({data: runs} = await github.rest.actions.listWorkflowRuns({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  workflow_id: workflow_id,
+                  event: "pull_request",
+                  head_sha: pr.head.sha,
+                }))
+              } catch (err) {
+                console.log("skip " + workflow_id + ": " + err.message)
+                continue
+              }
               // Only consider the newest completed run per workflow. Skip queued/
               // in_progress/requested/waiting/pending so we do not call re-run APIs
               // on unfinished runs (4xx, now swallowed) and still fall back to an
