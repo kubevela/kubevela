@@ -76,10 +76,13 @@ func (f *Field) ownFields() []*Field {
 // check prunes h, the hints of f, a field shown among shown.
 func (h *UIHints) check(f *Field, shown []*Field, scopes [][]*Field) {
 	required := !f.Optional
-	for _, s := range shown {
-		if s.Name == f.Name {
-			required = !s.Optional
-			break
+	if !containsField(shown, f) {
+		// The form shows a copy of the field, such as the union of a choice's.
+		for _, s := range shown {
+			if s.Name == f.Name {
+				required = !s.Optional
+				break
+			}
 		}
 	}
 	var keep []string
@@ -96,6 +99,15 @@ func (h *UIHints) check(f *Field, shown []*Field, scopes [][]*Field) {
 	choices := choicesOf(f)
 	h.OptionLabels = onlyChoices(h.OptionLabels, choices)
 	h.OptionsRequireAddon = onlyChoices(h.OptionsRequireAddon, choices)
+}
+
+func containsField(fields []*Field, f *Field) bool {
+	for _, x := range fields {
+		if x == f {
+			return true
+		}
+	}
+	return false
 }
 
 // resolves says whether a showWhen path names a field: a sibling, a child of
