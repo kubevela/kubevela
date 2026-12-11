@@ -47,10 +47,10 @@ func Settings() map[string]string {
 // set by a flag. A setting published as other than "true" or "false" is left as it is.
 func UseSettings(published map[string]string, keep func(name string) bool) {
 	for name, v := range settingVars() {
-		on, err := strconv.ParseBool(published[name])
-		if err != nil || (keep != nil && keep(name)) {
+		value := published[name]
+		if (value != "true" && value != "false") || (keep != nil && keep(name)) {
 			continue
 		}
-		*v = on
+		*v = value == "true"
 	}
 }

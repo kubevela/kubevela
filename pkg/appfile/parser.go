@@ -658,8 +658,11 @@ func (p *Parser) convertTemplate2Component(name, typ string, capType types.CapTy
 		return nil, errors.WithMessagef(err, "fail to parse settings for %s", name)
 	}
 	var version string
-	if cd := templ.ComponentDefinition; cd != nil {
-		version = cd.Spec.Version
+	switch {
+	case templ.ComponentDefinition != nil:
+		version = templ.ComponentDefinition.Spec.Version
+	case templ.PolicyDefinition != nil:
+		version = templ.PolicyDefinition.Spec.Version
 	}
 	cpType, err := util.RenderedTypeName(typ, version)
 	if err != nil {

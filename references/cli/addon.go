@@ -876,7 +876,7 @@ func statusAddon(name string, ioStreams cmdutil.IOStreams, cmd *cobra.Command, c
 	}
 	ctx := context.Background()
 	// Whether the addon's Application follows definition changes depends on vela-core's default.
-	if err := useControllerSettings(ctx, k8sClient, nil); err != nil {
+	if err := useControllerSettings(ctx, k8sClient, "", nil); err != nil {
 		ioStreams.Errorf("Warning: %v; render triggers assume vela-core's defaults\n", err)
 	}
 	statusString, status, err := generateAddonInfo(k8sClient, name, pkgaddon.WithRenderDrift(pkgaddon.DriftInputs{

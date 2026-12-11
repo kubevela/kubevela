@@ -30,10 +30,13 @@ import (
 // controllerSettingDefault ends the help of a flag that defaults to vela-core's setting.
 const controllerSettingDefault = "Defaults to vela-core's setting, which it publishes from 1.12"
 
-// useControllerSettings resolves types with the settings vela-core publishes, except any that a
-// flag in fs sets. fs may be nil.
-func useControllerSettings(ctx context.Context, cli client.Reader, fs *pflag.FlagSet) error {
-	published, err := features.ReadSettings(ctx, cli, oam.SystemDefinitionNamespace)
+// useControllerSettings resolves types with the settings vela-core publishes in its system
+// namespace, vela-system when namespace is empty, except any that a flag in fs sets. fs may be nil.
+func useControllerSettings(ctx context.Context, cli client.Reader, namespace string, fs *pflag.FlagSet) error {
+	if namespace == "" {
+		namespace = oam.SystemDefinitionNamespace
+	}
+	published, err := features.ReadSettings(ctx, cli, namespace)
 	if err != nil {
 		return err
 	}
@@ -48,10 +51,10 @@ func useControllerSettings(ctx context.Context, cli client.Reader, fs *pflag.Fla
 }
 
 // syncControllerSettings is useControllerSettings with the client of c.
-func syncControllerSettings(ctx context.Context, c common.Args, fs *pflag.FlagSet) error {
+func syncControllerSettings(ctx context.Context, c common.Args, namespace string, fs *pflag.FlagSet) error {
 	cli, err := c.GetClient()
 	if err != nil {
 		return err
 	}
-	return useControllerSettings(ctx, cli, fs)
+	return useControllerSettings(ctx, cli, namespace, fs)
 }

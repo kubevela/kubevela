@@ -115,7 +115,8 @@ vela dry-run -f app.yaml -f policy.yaml -f workflow.yaml
 			}
 
 			if !o.OfflineMode {
-				if err := syncControllerSettings(cmd.Context(), c, cmd.Flags()); err != nil {
+				// A vela-core with another system namespace keeps its definitions, and publishes its settings, there.
+				if err := syncControllerSettings(cmd.Context(), c, o.DefinitionNamespace, cmd.Flags()); err != nil {
 					o.Errorf("Warning: %v; dry-run uses its flags' defaults\n", err)
 				}
 			}

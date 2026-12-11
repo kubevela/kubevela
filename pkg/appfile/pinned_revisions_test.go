@@ -148,6 +148,11 @@ func TestVersionPinsNameTheRenderedRelease(t *testing.T) {
 	require.Equal(t, "scaler-v1.4.0", tr.Name)
 	require.Equal(t, "scaler-v1.4.0", tr.TypeLabel)
 
+	policy, err := p.convertTemplate2Component("p", "custom-policy@v1", types.TypePolicy, nil, &Template{PolicyDefinition: &v1beta1.PolicyDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: "custom-policy"}, Spec: v1beta1.PolicyDefinitionSpec{Version: "1.2.3"}}})
+	require.NoError(t, err)
+	require.Equal(t, "custom-policy-v1.2.3", policy.Type)
+
 	orig := oam.LegacyDefinitionRevisionPins
 	t.Cleanup(func() { oam.LegacyDefinitionRevisionPins = orig })
 	oam.LegacyDefinitionRevisionPins = true

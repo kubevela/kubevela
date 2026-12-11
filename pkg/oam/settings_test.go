@@ -43,6 +43,10 @@ func TestSettings(t *testing.T) {
 	assert.True(t, AllowCrateRevisionPins, "a kept setting stays")
 	assert.False(t, ApplicationDefaultAutoUpdate, "a value that is not a bool is ignored")
 
+	UseSettings(map[string]string{SettingApplicationDefaultAutoUpdate: "1", SettingLegacyDefinitionRevisionPins: "F"}, nil)
+	assert.False(t, ApplicationDefaultAutoUpdate, "only \"true\" and \"false\" are settings")
+	assert.True(t, LegacyDefinitionRevisionPins, "only \"true\" and \"false\" are settings")
+
 	UseSettings(nil, nil)
 	assert.True(t, LegacyDefinitionRevisionPins, "nothing published changes nothing")
 }

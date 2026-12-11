@@ -69,7 +69,7 @@ func TestUseControllerSettings(t *testing.T) {
 	t.Run("a flag set by hand wins over vela-core's setting", func(t *testing.T) {
 		cmd := NewDryRunCommand(common.Args{}, "", cmdutil.IOStreams{})
 		require.NoError(t, cmd.Flags().Parse([]string{"--allow-crate-revision-pins=false"}))
-		require.NoError(t, useControllerSettings(ctx, cluster, cmd.Flags()))
+		require.NoError(t, useControllerSettings(ctx, cluster, "", cmd.Flags()))
 		require.False(t, oam.AllowCrateRevisionPins)
 		require.True(t, oam.LegacyDefinitionRevisionPins, "the others follow vela-core")
 		require.True(t, oam.ApplicationDefaultAutoUpdate)
@@ -77,15 +77,23 @@ func TestUseControllerSettings(t *testing.T) {
 
 	t.Run("without flags, vela-core's settings", func(t *testing.T) {
 		oam.AllowCrateRevisionPins, oam.LegacyDefinitionRevisionPins, oam.ApplicationDefaultAutoUpdate = false, false, false
-		require.NoError(t, useControllerSettings(ctx, cluster, nil))
+		require.NoError(t, useControllerSettings(ctx, cluster, "", nil))
 		require.True(t, oam.AllowCrateRevisionPins)
 		require.True(t, oam.ApplicationDefaultAutoUpdate)
 	})
 
 	t.Run("a controller that publishes none leaves the defaults", func(t *testing.T) {
 		oam.AllowCrateRevisionPins, oam.LegacyDefinitionRevisionPins, oam.ApplicationDefaultAutoUpdate = false, false, false
-		require.NoError(t, useControllerSettings(ctx, fake.NewClientBuilder().Build(), nil))
+		require.NoError(t, useControllerSettings(ctx, fake.NewClientBuilder().Build(), "", nil))
 		require.False(t, oam.ApplicationDefaultAutoUpdate)
+	})
+
+	t.Run("a vela-core with another system namespace publishes there", func(t *testing.T) {
+		oam.AllowCrateRevisionPins, oam.LegacyDefinitionRevisionPins, oam.ApplicationDefaultAutoUpdate = false, false, false
+		moved := published.DeepCopy()
+		moved.Namespace = "platform-system"
+		require.NoError(t, useControllerSettings(ctx, fake.NewClientBuilder().WithObjects(moved).Build(), "platform-system", nil))
+		require.True(t, oam.ApplicationDefaultAutoUpdate)
 	})
 
 	t.Run("a failed read", func(t *testing.T) {
@@ -94,6 +102,6 @@ func TestUseControllerSettings(t *testing.T) {
 				return errors.New("forbidden")
 			},
 		}).Build()
-		require.ErrorContains(t, useControllerSettings(ctx, failing, nil), "forbidden")
+		require.ErrorContains(t, useControllerSettings(ctx, failing, "", nil), "forbidden")
 	})
 }

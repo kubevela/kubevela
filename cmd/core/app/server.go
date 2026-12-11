@@ -552,25 +552,34 @@ const publishFeatureGatesTimeout = 30 * time.Second
 
 // publishFeatureGates writes KubeVela's feature gates, and the settings resolving a type depends
 // on, as the controller has them, to ConfigMaps in the system namespace, so other processes
-// running KubeVela code can match them. Failing to is logged, not fatal: the controller does not need it, so
-// startup waits for it no longer than publishFeatureGatesTimeout.
+// running KubeVela code can match them. Failing to is logged, not fatal: the controller does not
+// need them, so startup waits for them no longer than publishFeatureGatesTimeout.
 func publishFeatureGates(ctx context.Context, kubeConfig *rest.Config) {
 	ctx, cancel := context.WithTimeout(ctx, publishFeatureGatesTimeout)
 	defer cancel()
 	cli, err := ctrlclient.New(kubeConfig, ctrlclient.Options{})
-	if err == nil {
-		err = features.Publish(ctx, cli, oam.SystemDefinitionNamespace, version.VelaVersion, utilfeature.DefaultFeatureGate, features.KubeVelaFeatures())
-	}
 	if err != nil {
-		klog.ErrorS(err, "Failed to publish feature gates", "configMap", features.FeatureGatesConfigMapName)
+		klog.ErrorS(err, "Failed to publish feature gates and controller settings")
 		return
 	}
-	klog.InfoS("Published feature gates", "configMap", klog.KRef(oam.SystemDefinitionNamespace, features.FeatureGatesConfigMapName))
+	publishControllerFacts(ctx, cli)
+}
+
+// publishControllerFacts publishes the feature gates and the settings, each whether or not the
+// other could be.
+func publishControllerFacts(ctx context.Context, cli ctrlclient.Client) {
+	ref := klog.KRef(oam.SystemDefinitionNamespace, features.FeatureGatesConfigMapName)
+	if err := features.Publish(ctx, cli, oam.SystemDefinitionNamespace, version.VelaVersion, utilfeature.DefaultFeatureGate, features.KubeVelaFeatures()); err != nil {
+		klog.ErrorS(err, "Failed to publish feature gates", "configMap", ref)
+	} else {
+		klog.InfoS("Published feature gates", "configMap", ref)
+	}
+	ref = klog.KRef(oam.SystemDefinitionNamespace, features.SettingsConfigMapName)
 	if err := features.PublishSettings(ctx, cli, oam.SystemDefinitionNamespace, version.VelaVersion, oam.Settings()); err != nil {
-		klog.ErrorS(err, "Failed to publish controller settings", "configMap", features.SettingsConfigMapName)
-		return
+		klog.ErrorS(err, "Failed to publish controller settings", "configMap", ref)
+	} else {
+		klog.InfoS("Published controller settings", "configMap", ref)
 	}
-	klog.InfoS("Published controller settings", "configMap", klog.KRef(oam.SystemDefinitionNamespace, features.SettingsConfigMapName))
 }
 
 var (
