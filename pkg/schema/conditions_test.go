@@ -442,3 +442,66 @@ func TestGenerateNestedBranchKeepsOutsideHelp(t *testing.T) {
 	assert.Contains(t, labels, "Alpha Query")
 	assert.Contains(t, labels, "Query")
 }
+
+func TestGenerateEnumNarrowedInAnIfBody(t *testing.T) {
+	src := `parameter: {kind: "a" | "b", mode?: "x" | "y" | "z", if kind == "a" {mode?: "x" | "y"}}`
+	ps := generate(t, src)
+
+	mode := ps.OpenAPI.Properties["mode"].Value
+	require.NotNil(t, mode)
+	require.Len(t, mode.AnyOf, 2, "the two branches offer different choices")
+
+	byCondition := map[any][]any{}
+	for _, s := range mode.AnyOf {
+		conds, ok := s.Value.Extensions[ExtensionConditions].([]map[string]any)
+		require.True(t, ok, "each copy carries its condition")
+		require.Len(t, conds, 1)
+		byCondition[conds[0]["value"]] = s.Value.Enum
+	}
+	assert.Equal(t, []any{"x", "y", "z"}, byCondition["b"], "the branch that does not narrow keeps every value")
+	assert.Equal(t, []any{"x", "y"}, byCondition["a"], "the narrowed branch offers only its values")
+
+	var modeUI []*uischema.UIParameter
+	for _, p := range ps.UI {
+		if p.JSONKey == "mode" {
+			modeUI = append(modeUI, p)
+		}
+	}
+	require.Len(t, modeUI, 2, "one parameter per branch")
+	for _, p := range modeUI {
+		assert.Equal(t, "Select", p.UIType, "a narrowed enum is still a select, not a text box")
+	}
+}
+
+func TestGenerateEnumNarrowedInAnIfBodySkipsNull(t *testing.T) {
+	src := `parameter: {kind: "a" | "b", mode?: "x" | "y" | null, if kind == "a" {mode?: "x" | "y"}}`
+	ps := generate(t, src)
+
+	mode := ps.OpenAPI.Properties["mode"].Value
+	require.NotNil(t, mode)
+	require.Len(t, mode.AnyOf, 2)
+	for _, s := range mode.AnyOf {
+		assert.NotContains(t, s.Value.Enum, nil, "null makes the field optional, it is not a choice")
+	}
+	for _, p := range ps.UI {
+		if p.JSONKey == "mode" {
+			assert.Equal(t, "Select", p.UIType)
+		}
+	}
+}
+
+func TestGenerateEnumNarrowedInAnIfBodyByAPattern(t *testing.T) {
+	src := `parameter: {kind: "a" | "b", mode?: "px" | "qx", if kind == "a" {mode?: =~"^p"}}`
+	ps := generate(t, src)
+
+	mode := ps.OpenAPI.Properties["mode"].Value
+	require.NotNil(t, mode)
+	var narrowed []any
+	for _, s := range mode.AnyOf {
+		conds, ok := s.Value.Extensions[ExtensionConditions].([]map[string]any)
+		if ok && len(conds) == 1 && conds[0]["value"] == "a" {
+			narrowed = s.Value.Enum
+		}
+	}
+	assert.Equal(t, []any{"px"}, narrowed, "the pattern rules out the other choice")
+}
