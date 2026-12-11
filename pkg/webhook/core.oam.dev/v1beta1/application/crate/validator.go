@@ -74,11 +74,13 @@ func NewValidator(cli client.Client) *Validator {
 // componentProperties is the subset of a type: crate component's properties
 // this validator can check without contacting the registry.
 //
-// Crate is decoded only so that a value that is not a string fails to decode
-// and is rejected, as for Registry and Version. The name itself is read from
-// the exact "crate" key (checkCrateName): when set, even to "", it must be a
-// crate name; when it is not set, the crate is the component's name, which
-// must be one instead. Version must be empty, exact or a range.
+// Crate, Registry and Version are decoded only so that a value that is not a
+// string fails to decode and is rejected. Their values are read from the exact
+// keys (exactString), as the crate definition reads them: encoding/json also
+// fills these fields from a key such as "Version", which the definition
+// ignores. A crate, when set (even to ""), must be a crate name; when it is
+// not set, the crate is the component's name, which must be one instead
+// (checkCrateName). Version must be empty, exact or a range.
 //
 // Namespace is decoded but not otherwise inspected. It stays on the
 // struct, rather than being checked only through the raw map below, because
@@ -94,22 +96,30 @@ type componentProperties struct {
 	Version   string  `json:"version"`
 }
 
+// exactString is the value of the exact key, as the crate definition reads it,
+// and whether the key is set. Decoding componentProperties already refused a
+// value that is not a string.
+func exactString(raw map[string]json.RawMessage, key string) (string, bool) {
+	value, set := raw[key]
+	s := ""
+	if set {
+		_ = json.Unmarshal(value, &s)
+	}
+	return s, set
+}
+
 // crateNameDetail explains a refused crate name; the name itself is in the field value.
 const crateNameDetail = "must be a lowercase DNS label, as a crate's name (the crate field of its _crate.cue) is: "
 
 // checkCrateName refuses the name the component installs: crate when the key is
 // set, even to "", and otherwise the component's name, which the crate
 // definition defaults it to. The provider leaves this to admission, so it is
-// reported once, at the field that sets it. The name is read from the exact
-// "crate" key, as the definition reads it, not from componentProperties, which
-// a key such as "Crate" also sets.
+// reported once, at the field that sets it.
 func checkCrateName(index int, componentName string, raw map[string]json.RawMessage) field.ErrorList {
 	path := field.NewPath("spec", "components").Index(index)
 	name, at := componentName, path.Child("name")
-	if value, set := raw["crate"]; set {
-		// Decoding componentProperties already refused a value that is not a string.
-		name, at = "", path.Child("properties", "crate")
-		_ = json.Unmarshal(value, &name)
+	if crateName, set := exactString(raw, "crate"); set {
+		name, at = crateName, path.Child("properties", "crate")
 	}
 	if problems := naming.CrateNameProblems(name); problems != "" {
 		return field.ErrorList{field.Invalid(at, naming.CapName(name), crateNameDetail+problems)}
@@ -186,15 +196,17 @@ func (v *Validator) ValidateComponents(ctx context.Context, app *v1beta1.Applica
 				addressed = true
 			}
 		}
-		if err := naming.CheckRegistryRef(properties.Registry, "the component"); err != nil {
-			errs = append(errs, field.Invalid(path.Child("registry"), properties.Registry, err.Error()))
+		registry, _ := exactString(rawProperties, "registry")
+		version, _ := exactString(rawProperties, "version")
+		if err := naming.CheckRegistryRef(registry, "the component"); err != nil {
+			errs = append(errs, field.Invalid(path.Child("registry"), registry, err.Error()))
 			addressed = true
 		}
-		if err := naming.CheckVersion(properties.Version, "the component"); err != nil {
-			errs = append(errs, field.Invalid(path.Child("version"), properties.Version, err.Error()))
+		if err := naming.CheckVersion(version, "the component"); err != nil {
+			errs = append(errs, field.Invalid(path.Child("version"), version, err.Error()))
 		}
 		errs = append(errs, checkCrateName(i, comp.Name, rawProperties)...)
-		if addressed || properties.Registry == "" {
+		if addressed || registry == "" {
 			continue
 		}
 		if !registriesRead {
@@ -213,11 +225,11 @@ func (v *Validator) ValidateComponents(ctx context.Context, app *v1beta1.Applica
 		if !registriesKnown {
 			continue
 		}
-		if !slices.Contains(registryNames, properties.Registry) {
+		if !slices.Contains(registryNames, registry) {
 			// field.NotFound would render as `Not found: "typo"`, which leaves
 			// the author guessing what the right value was. Registry names are
 			// not sensitive, and the list is exactly what they need to see.
-			errs = append(errs, field.Invalid(path.Child("registry"), properties.Registry,
+			errs = append(errs, field.Invalid(path.Child("registry"), registry,
 				fmt.Sprintf("is not a configured crate or addon registry; configured: %v", registryNames)))
 		}
 	}
