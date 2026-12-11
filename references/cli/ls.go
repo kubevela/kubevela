@@ -134,6 +134,8 @@ func buildApplicationListTable(ctx context.Context, c client.Reader, namespace s
 		applist.Items = objectsToApps(utils.FilterObjectsByFieldSelector(objects, fieldSelector))
 	}
 
+	// Every cell below comes from the cluster: escape control characters so a
+	// name or message cannot rewrite the terminal or add rows.
 	for _, a := range applist.Items {
 		service := map[string]commontypes.ApplicationComponentStatus{}
 		for _, s := range a.Status.Services {
@@ -156,9 +158,9 @@ func buildApplicationListTable(ctx context.Context, c client.Reader, namespace s
 
 		if len(specComponents) == 0 {
 			if AllNamespace {
-				table.AddRow(a.Namespace, a.Name, "", "", "", a.Status.Phase, "", "", a.CreationTimestamp)
+				table.AddRow(cmdutil.SanitizeTerminalArgs(a.Namespace, a.Name, "", "", "", string(a.Status.Phase), "", "", a.CreationTimestamp)...)
 			} else {
-				table.AddRow(a.Name, "", "", "", a.Status.Phase, "", "", a.CreationTimestamp)
+				table.AddRow(cmdutil.SanitizeTerminalArgs(a.Name, "", "", "", string(a.Status.Phase), "", "", a.CreationTimestamp)...)
 			}
 			continue
 		}
@@ -183,9 +185,9 @@ func buildApplicationListTable(ctx context.Context, c client.Reader, namespace s
 				traits = append(traits, tr.Type)
 			}
 			if AllNamespace {
-				table.AddRow(a.Namespace, appName, cmp.Name, cmp.Type, strings.Join(traits, ","), a.Status.Phase, healthy, status, a.CreationTimestamp)
+				table.AddRow(cmdutil.SanitizeTerminalArgs(a.Namespace, appName, cmp.Name, cmp.Type, strings.Join(traits, ","), string(a.Status.Phase), healthy, status, a.CreationTimestamp)...)
 			} else {
-				table.AddRow(appName, cmp.Name, cmp.Type, strings.Join(traits, ","), a.Status.Phase, healthy, status, a.CreationTimestamp)
+				table.AddRow(cmdutil.SanitizeTerminalArgs(appName, cmp.Name, cmp.Type, strings.Join(traits, ","), string(a.Status.Phase), healthy, status, a.CreationTimestamp)...)
 			}
 		}
 	}

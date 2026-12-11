@@ -21,9 +21,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
@@ -323,6 +327,19 @@ func LoadModule(ctx context.Context, moduleRef string, opts ModuleLoadOptions) (
 		return loadModuleFromPath(ctx, moduleRef, opts)
 	}
 	return loadModuleFromGoMod(ctx, moduleRef, opts)
+}
+
+// IsRemoteModuleRef reports whether LoadModule treats ref as a remote Go
+// module, fetched with `go mod download`, rather than a local directory.
+func IsRemoteModuleRef(ref string) bool {
+	return !isLocalPath(ref)
+}
+
+// RemoteModulePath returns the module path of a remote module reference,
+// without its @version suffix.
+func RemoteModulePath(ref string) string {
+	path, _ := parseModuleRef(ref)
+	return path
 }
 
 // isLocalPath checks if a reference is a local filesystem path
@@ -760,68 +777,193 @@ func discoverAndLoadDefinitionsFallback(ctx context.Context, modulePath string, 
 	return allResults, nil
 }
 
-// ListModuleDefinitions returns information about definitions in a module without loading them
+// ListModuleDefinitions returns information about definitions in a module
+// without loading them: the module's Go files are parsed, never built or
+// run. A remote reference is downloaded with `go mod download`.
 func ListModuleDefinitions(ctx context.Context, moduleRef string, opts ModuleLoadOptions) ([]DefinitionInfo, error) {
-	// Determine path
-	var modulePath string
+	module, err := ListModule(ctx, moduleRef, opts)
+	if err != nil {
+		return nil, err
+	}
+	defs := make([]DefinitionInfo, 0, len(module.Definitions))
+	for _, d := range module.Definitions {
+		if d.Error == nil {
+			defs = append(defs, d.Definition)
+		}
+	}
+	return defs, nil
+}
+
+// ListModule describes a definition module (metadata, Go module path,
+// version and the definitions it declares) without running any of its code.
+// Unlike LoadModule, which builds and runs the module to generate CUE, it
+// only parses the module's Go files, so the returned definitions carry no
+// CUE. Names are taken from the defkit constructor's string literal
+// (defkit.NewComponent("web")) where there is one, and otherwise derived
+// from the function name. A file that cannot be parsed is listed with its
+// Error set. Remote references are downloaded with `go mod download`, which
+// does not run module code.
+func ListModule(ctx context.Context, moduleRef string, opts ModuleLoadOptions) (*LoadedModule, error) {
+	var (
+		modulePath string
+		module     = &LoadedModule{}
+	)
 	if isLocalPath(moduleRef) {
 		absPath, err := filepath.Abs(moduleRef)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("failed to resolve absolute path for %s: %w", moduleRef, err)
+		}
+		info, err := os.Stat(absPath)
+		if err != nil {
+			return nil, fmt.Errorf("module path does not exist %s: %w", absPath, err)
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("module path must be a directory: %s", absPath)
 		}
 		modulePath = absPath
+		if name, err := getModuleNameFromRoot(absPath); err == nil {
+			module.ModulePath = name
+		} else if _, importPath, err := findModuleInfo(absPath); err == nil {
+			module.ModulePath = importPath
+		}
+		module.Version = deriveVersionFromGit(absPath)
 	} else {
 		path, version := parseModuleRef(moduleRef)
 		if opts.Version != "" {
 			version = opts.Version
 		}
-		var err error
-		modulePath, err = downloadGoModule(ctx, path, version)
+		dir, err := downloadGoModule(ctx, path, version)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("failed to download module %s: %w", moduleRef, err)
 		}
+		modulePath = dir
+		module.ModulePath = path
+		module.Version = version
+	}
+	module.Path = modulePath
+
+	metadata, err := loadModuleMetadata(modulePath)
+	if err == nil {
+		module.Metadata = *metadata
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("failed to load module metadata: %w", err)
 	}
 
-	// Find all definition files
-	var allDefs []DefinitionInfo
-	seenFiles := make(map[string]bool) // Track files to avoid duplicates from overlapping scans
+	wanted := func(defType string) bool {
+		if len(opts.Types) == 0 {
+			return true
+		}
+		for _, t := range opts.Types {
+			if t == defType {
+				return true
+			}
+		}
+		return false
+	}
 
-	conventionalDirs := []string{"components", "traits", "policies", "sources", "workflowsteps", "workflows", "."}
-	for _, dir := range conventionalDirs {
-		dirPath := filepath.Join(modulePath, dir)
+	seenFiles := make(map[string]bool)
+	for _, conv := range conventionalDirs {
+		dirPath := filepath.Join(modulePath, conv.dir)
 		if _, err := os.Stat(dirPath); os.IsNotExist(err) {
 			continue
 		}
-
 		files, err := DiscoverDefinitions(dirPath)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("failed to discover definitions in %s: %w", dirPath, err)
 		}
-
 		for _, file := range files {
 			// Per-file precedence: the workflowsteps/ copy wins on collision,
 			// legacy-only steps still load.
 			if supersededByWorkflowSteps(modulePath, file) {
 				continue
 			}
-			if seenFiles[file] {
+			if seenFiles[file] || (!opts.IncludeTests && strings.HasSuffix(file, "_test.go")) {
 				continue
 			}
 			seenFiles[file] = true
-
-			if strings.HasSuffix(file, "_test.go") {
-				continue
-			}
-
-			defs, err := AnalyzeGoFile(file)
+			defs, err := analyzeGoFileStatic(file)
 			if err != nil {
+				module.Definitions = append(module.Definitions, LoadResult{
+					Definition: DefinitionInfo{FilePath: file},
+					Error:      err,
+				})
 				continue
 			}
-			allDefs = append(allDefs, defs...)
+			for _, def := range defs {
+				if !wanted(def.Type) {
+					continue
+				}
+				if opts.NamePrefix != "" && def.Name != "" {
+					def.Name = opts.NamePrefix + def.Name
+				}
+				module.Definitions = append(module.Definitions, LoadResult{Definition: def})
+			}
 		}
 	}
+	return module, nil
+}
 
-	return allDefs, nil
+// definitionConstructors maps the defkit constructors to the definition type
+// they create.
+var definitionConstructors = map[string]string{
+	"NewComponent":    "component",
+	"NewTrait":        "trait",
+	"NewPolicy":       "policy",
+	"NewWorkflowStep": "workflow-step",
+	"NewSource":       "source",
+}
+
+// analyzeGoFileStatic is AnalyzeGoFile with each definition's name taken
+// from the string literal passed to its defkit constructor, when the
+// function body has one; that is the name the definition is generated with.
+func analyzeGoFileStatic(filePath string) ([]DefinitionInfo, error) {
+	defs, err := AnalyzeGoFile(filePath)
+	if err != nil || len(defs) == 0 {
+		return defs, err
+	}
+	fset := token.NewFileSet()
+	node, err := parser.ParseFile(fset, filePath, nil, 0)
+	if err != nil {
+		return defs, nil //nolint:nilerr // AnalyzeGoFile parsed it; keep its result
+	}
+	literal := map[string]string{}
+	for _, decl := range node.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Body == nil {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if _, done := literal[fn.Name.Name]; done {
+				return false
+			}
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "defkit" {
+				return true
+			}
+			if _, ok := definitionConstructors[sel.Sel.Name]; !ok {
+				return true
+			}
+			if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				if v, err := strconv.Unquote(lit.Value); err == nil && v != "" {
+					literal[fn.Name.Name] = v
+				}
+			}
+			return true
+		})
+	}
+	for i := range defs {
+		if v, ok := literal[defs[i].FunctionName]; ok {
+			defs[i].Name = v
+		}
+	}
+	return defs, nil
 }
 
 // ValidateModule validates a module for correctness and compatibility

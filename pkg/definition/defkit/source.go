@@ -234,9 +234,18 @@ func (s *SourceDefinition) validateDefinition() error {
 // ToCue generates the complete CUE definition string for this source.
 func (s *SourceDefinition) ToCue() string {
 	if s.HasRawCUE() {
-		return s.GetRawCUEWithName()
+		return s.mustRawCUEWithSettings(s.rawCUEAttributes())
 	}
 	return NewSourceCUEGenerator().GenerateFullDefinition(s)
+}
+
+// checkRawCUE reports builder settings that conflict with the raw CUE.
+func (s *SourceDefinition) checkRawCUE() error {
+	if !s.HasRawCUE() {
+		return nil
+	}
+	_, err := s.rawCUEWithSettings(s.rawCUEAttributes())
+	return err
 }
 
 // ToYAML generates the Kubernetes YAML representation of the SourceDefinition,
@@ -281,6 +290,10 @@ func NewSourceCUEGenerator() *SourceCUEGenerator {
 func (g *SourceCUEGenerator) imports(s *SourceDefinition) []string {
 	scan := NewCUEGenerator()
 	for _, param := range append(append([]Param{}, s.GetParams()...), s.schema...) {
+		scan.collectImportsFromValue(param)
+		scan.collectImportsFromParamValidators(param)
+	}
+	for _, param := range helperParams(s.GetHelperDefinitions()) {
 		scan.collectImportsFromValue(param)
 		scan.collectImportsFromParamValidators(param)
 	}
