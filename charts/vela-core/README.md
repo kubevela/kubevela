@@ -224,6 +224,8 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 | `authentication.withUser`                      | Application authentication will impersonate as the request User (must be true for security)                                                                        | `true`               |
 | `authentication.defaultUser`                   | Application authentication will impersonate as the User if no user provided or withUser is false                                                                   | `kubevela:vela-core` |
 | `authentication.groupPattern`                  | Application authentication will impersonate as the request Group that matches the pattern                                                                          | `kubevela:*`         |
+| `authentication.verifyIdentity`                | Act as an Application's identity only if the webhook's signature verifies, else as defaultUser. See "Application identity signatures"                              | `false`              |
+| `authentication.protectIdentityKeys`           | Add a policy so only vela-core's ServiceAccount writes the identity keys ConfigMap. Only the policy needs Kubernetes 1.30+, older clusters skip it                 | `true`               |
 | `authorization.definitionValidationEnabled`    | Enable definition permission validation for RBAC checks on definitions                                                                                             | `false`              |
 | `sharding.enabled`                             | When sharding enabled, the controller will run as master mode. Refer to https://github.com/kubevela/kubevela/blob/master/design/vela-core/sharding.md for details. | `false`              |
 | `sharding.schedulableShards`                   | The shards available for scheduling. If empty, dynamic discovery will be used.                                                                                     | `""`                 |
@@ -231,6 +233,42 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 | `core.metrics.serviceMonitor.enabled`          | Enable service monitor for metrics                                                                                                                                 | `false`              |
 | `core.metrics.serviceMonitor.additionalLabels` | Additional labels for service monitor                                                                                                                              | `{}`                 |
 
+
+## Application identity signatures
+
+With `authentication.enabled`, the mutating webhook signs the identity it records on an
+Application, and vela-core publishes the public keys in the ConfigMap
+`vela-core-identity-keys` in its namespace. `authentication.verifyIdentity` makes the controller
+act as an Application's identity only when that signature verifies and is bound to the
+Application and its spec; otherwise the Application runs as `authentication.defaultUser`.
+
+- With the default `authentication.protectIdentityKeys=true`, `authentication.verifyIdentity`
+  needs Kubernetes 1.30 or later: the keys are guarded by a ValidatingAdmissionPolicy. On an
+  older cluster, set `authentication.protectIdentityKeys=false` and make sure that only vela-core
+  can create, update or delete ConfigMaps in its namespace.
+- The policy also refuses a DELETECOLLECTION request for ConfigMaps in vela-core's namespace from
+  anyone but vela-core, since it would remove the keys. `kubectl delete configmaps --all` deletes
+  them one by one. For a caller other than vela-core, that removes every other ConfigMap and
+  refuses only the keys ConfigMap. Deleting the namespace is not affected.
+- Before you turn `authentication.verifyIdentity` on, check the metric
+  `kubevela_application_identity_unverified` (also logged by the leader when it changes). It
+  counts the Applications that record an identity the controller would not act as: those with
+  no signature (nobody has written them since signing began, or vela-core created them with its
+  own account), with a signature that does not verify, or with one made for another Application
+  of the same name. Turn verification on when the count is zero.
+  - Only the leader replica sets the metric; every other replica exports 0. Read the maximum
+    across the vela-core pods, for example `max(kubevela_application_identity_unverified)`, not
+    the value of one pod or an average.
+  - The leader checks the spec only of an Application whose signature is not yet bound to its
+    UID (shortly after its create). A spec changed past the webhook after that is not in the
+    count; the controller refuses the identity when it reconciles the Application, and logs it.
+  - The leader counts again at least every 30 minutes, and sooner after a create.
+- vela-core creates the ConfigMap at run time, so `helm uninstall` leaves it behind. Remove it
+  after the uninstall, from the namespace the chart was installed into:
+
+  ```shell
+  kubectl -n <release-namespace> delete configmap vela-core-identity-keys
+  ```
 
 ## Uninstallation
 

@@ -143,8 +143,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	}, app); err != nil {
 		if !kerrors.IsNotFound(err) {
 			logCtx.Error(err, "get application")
-		} else if r.ownWrites != nil {
-			r.ownWrites.Delete(req.NamespacedName)
+		} else {
+			auth.ForgetIdentityBinding(req.Namespace, req.Name)
+			if r.ownWrites != nil {
+				r.ownWrites.Delete(req.NamespacedName)
+			}
 		}
 		return r.result(client.IgnoreNotFound(err)).ret()
 	}
@@ -156,6 +159,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		return r.result(client.IgnoreNotFound(err)).ret()
 	}
 	app = fresh
+	// The identity's signature must be for this Application and this spec. Checked here, on
+	// the spec as stored, before policy transforms or a pinned revision change it in memory. The
+	// verdict holds for every identity read until the next reconcile checks again, also once a
+	// status write has decoded the stored signature back into app; the stored Application is
+	// not changed.
+	auth.CheckIdentityBinding(app)
 	defer r.recordOwnWrite(app)
 	defer func() {
 		logCtx.Info("Reconciled application", "phase", app.Status.Phase,
@@ -1373,7 +1382,7 @@ func (r *Reconciler) generateAppFile(logCtx monitorContext.Context, parser *appf
 	r.Recorder.Event(app, event.Warning("GlobalPolicyHeld", errors.Errorf("held at revision %s: %s",
 		rev.Name, app.Status.GetCondition(globalPoliciesCondition).Message)))
 	app.Spec = rev.Spec.Application.Spec
-	af, err := parser.GenerateAppFileFromRevision(logCtx, rev)
+	af, err := parser.GenerateAppFileFromRevisionAs(logCtx, rev, app)
 	if err != nil {
 		return nil, err
 	}
