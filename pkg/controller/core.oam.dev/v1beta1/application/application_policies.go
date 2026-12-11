@@ -531,7 +531,8 @@ func (h *AppHandler) UpdateApplicationMetadata(ctx monitorContext.Context, app *
 		}
 		for k, v := range app.Annotations {
 			// The identity is the webhook's to write. This reconcile's copy may be older than its
-			// last stamp, and writing it back would put a former author's identity over it.
+			// last stamp, and writing it back would put a former author's identity, signature and
+			// all, over it.
 			if isIdentityAnnotation(k) {
 				continue
 			}

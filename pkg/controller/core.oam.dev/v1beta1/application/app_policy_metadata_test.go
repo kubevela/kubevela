@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	featuregatetesting "k8s.io/component-base/featuregate/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
@@ -33,6 +34,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 )
@@ -594,6 +596,73 @@ output: {
 		Expect(persistedApp.Annotations["existing-annotation"]).Should(Equal("existing-value"))
 		Expect(persistedApp.Annotations["policy-added-annotation"]).Should(Equal("annotation-value"))
 	})
+
+	DescribeTable("Test UpdateApplicationMetadata and the identity the Application runs as",
+		func(authenticate bool, name string) {
+			featuregatetesting.SetFeatureGateDuringTest(GinkgoT(), utilfeature.DefaultFeatureGate, features.AuthenticateApplication, authenticate)
+			policyDef := &v1beta1.PolicyDefinition{
+				ObjectMeta: metav1.ObjectMeta{Name: "add-team-label", Namespace: namespace},
+				Spec: v1beta1.PolicyDefinitionSpec{
+					Scope: v1beta1.ApplicationScope,
+					Schematic: &common.Schematic{CUE: &common.CUE{Template: `
+parameter: {}
+
+output: labels: team: "platform"
+`}},
+				},
+			}
+			Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, policyDef))).Should(Succeed())
+
+			// The Application as its first author left it: their identity, with its signature.
+			app := &v1beta1.Application{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: name, Namespace: namespace,
+					Annotations: map[string]string{
+						oam.AnnotationApplicationUsername:          "alice",
+						oam.AnnotationApplicationGroup:             "kubevela:team-a",
+						oam.AnnotationApplicationIdentitySignature: "0123456789abcdef.alice",
+					},
+				},
+				Spec: v1beta1.ApplicationSpec{
+					Components: []common.ApplicationComponent{{Name: "test-comp", Type: "webservice",
+						Properties: &runtime.RawExtension{Raw: []byte(`{"image": "nginx"}`)}}},
+					Policies: []v1beta1.AppPolicy{{Name: "add-team-label", Type: "add-team-label"}},
+				},
+			}
+			Expect(k8sClient.Create(ctx, app)).Should(Succeed())
+
+			handler := &AppHandler{Client: k8sClient}
+			monCtx := monitorContext.NewTraceContext(ctx, "test-metadata-identity")
+			monCtx, err := handler.ApplyApplicationScopeTransforms(monCtx, app)
+			Expect(err).Should(BeNil())
+
+			// While this reconcile holds the first author's copy, someone else writes the
+			// Application and the webhook stamps them.
+			live := &v1beta1.Application{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), live)).Should(Succeed())
+			live.Annotations[oam.AnnotationApplicationUsername] = "bob"
+			live.Annotations[oam.AnnotationApplicationGroup] = "kubevela:team-b"
+			live.Annotations[oam.AnnotationApplicationIdentitySignature] = "0123456789abcdef.bob"
+			Expect(k8sClient.Update(ctx, live)).Should(Succeed())
+
+			Expect(handler.UpdateApplicationMetadata(monCtx, app)).Should(Succeed())
+
+			persisted := &v1beta1.Application{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), persisted)).Should(Succeed())
+			Expect(persisted.Labels).Should(HaveKeyWithValue("team", "platform"), "the policy's label is written")
+			if authenticate {
+				Expect(persisted.Annotations).Should(HaveKeyWithValue(oam.AnnotationApplicationUsername, "bob"))
+				Expect(persisted.Annotations).Should(HaveKeyWithValue(oam.AnnotationApplicationGroup, "kubevela:team-b"))
+				Expect(persisted.Annotations).Should(HaveKeyWithValue(oam.AnnotationApplicationIdentitySignature, "0123456789abcdef.bob"))
+				return
+			}
+			// Without authentication the identity annotations are written back like any other.
+			Expect(persisted.Annotations).Should(HaveKeyWithValue(oam.AnnotationApplicationUsername, "alice"))
+			Expect(persisted.Annotations).Should(HaveKeyWithValue(oam.AnnotationApplicationIdentitySignature, "0123456789abcdef.alice"))
+		},
+		Entry("with AuthenticateApplication on, leaves it to the webhook", true, "identity-app"),
+		Entry("with AuthenticateApplication off, writes it back as before", false, "identity-app-unauthenticated"),
+	)
 
 	It("Test UpdateApplicationMetadata skips when no metadata changes", func() {
 		// Create a PolicyDefinition that only modifies spec (no labels/annotations)

@@ -32,10 +32,17 @@ import (
 // render renders the vela-core chart with values, as a tool without access to the cluster
 // renders it, and returns the manifests by template name.
 func render(values map[string]interface{}) (map[string]string, error) {
+	return renderFor(values, chartutil.DefaultCapabilities.APIVersions)
+}
+
+// renderFor is render for a cluster that serves apiVersions.
+func renderFor(values map[string]interface{}, apiVersions chartutil.VersionSet) (map[string]string, error) {
 	chart, err := loader.Load("../../../charts/vela-core")
 	Expect(err).NotTo(HaveOccurred())
+	capabilities := *chartutil.DefaultCapabilities
+	capabilities.APIVersions = apiVersions
 	vals, err := chartutil.ToRenderValues(chart, values,
-		chartutil.ReleaseOptions{Name: "kubevela", Namespace: "vela-system", IsInstall: true}, chartutil.DefaultCapabilities)
+		chartutil.ReleaseOptions{Name: "kubevela", Namespace: "vela-system", IsInstall: true}, &capabilities)
 	Expect(err).NotTo(HaveOccurred())
 	return engine.Render(chart, vals)
 }

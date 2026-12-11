@@ -28,10 +28,12 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/endpoints/request"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	"k8s.io/klog/v2"
 
 	monitorContext "github.com/kubevela/pkg/monitor/context"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/auth/signature"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
@@ -40,13 +42,28 @@ const (
 	groupSeparator = ","
 )
 
-// IdentityAnnotations are the annotations the identity an Application runs as is read from.
-// They are the mutating webhook's to write, from the request: nothing else that writes an
-// Application's metadata, such as policy output, may set or remove them.
+// IdentityAnnotations are the annotations the identity an Application runs as is read from,
+// and the signature over them. They are the mutating webhook's to write, from the request:
+// nothing else that writes an Application's metadata, such as policy output, may set or remove
+// them, or carry them along.
 var IdentityAnnotations = []string{
 	oam.AnnotationApplicationUsername,
 	oam.AnnotationApplicationGroup,
 	oam.AnnotationApplicationServiceAccountName,
+	oam.AnnotationApplicationIdentitySignature,
+}
+
+// CarryIdentity makes to run as what from runs as: it sets to's identity annotations to
+// from's, absent ones included. A copy of an Application, such as the one a revision holds,
+// keeps the identity of the day it was made; the live Application has the one it runs as now.
+func CarryIdentity(from, to *metav1.ObjectMeta) {
+	for _, key := range IdentityAnnotations {
+		if value, ok := from.GetAnnotations()[key]; ok {
+			metav1.SetMetaDataAnnotation(to, key, value)
+		} else {
+			delete(to.Annotations, key)
+		}
+	}
 }
 
 // ContextWithUserInfo inject username & group from app annotations into context
@@ -151,9 +168,55 @@ func CheckGroupPattern() error {
 	return nil
 }
 
+// identityTrusted reports whether the identity obj records may be acted as: always, unless the
+// VerifyApplicationIdentity gate asks for the webhook's signature and none verifies, or the one
+// obj carries was found not bound to the Application (CheckIdentityBinding).
+func identityTrusted(obj *metav1.ObjectMeta) bool {
+	if !utilfeature.DefaultMutableFeatureGate.Enabled(features.VerifyApplicationIdentity) {
+		return true
+	}
+	if foundUnbound(obj.GetAnnotations(), obj.GetNamespace(), obj.GetName()) {
+		return false
+	}
+	return VerifyIdentity != nil && VerifyIdentity(obj)
+}
+
+// DropUnboundIdentity removes, from app as this process holds it, an identity signature that is
+// not for app as it is: one made for an earlier Application of its name, or for another spec
+// than app's, as when the spec was changed by a write the webhook did not stamp. The signature
+// itself, and so the identity, is checked wherever the identity is read; that it is bound to
+// the object and its spec can be checked only where the spec is the one stored, so call this on
+// an Application as read from the API server, before anything changes its spec in memory
+// (policy transforms, a pinned revision). Without the signature the identity is not trusted and
+// the Application runs as the default user. It reports whether it removed one.
+//
+// The removal holds only for this copy: any write whose response is decoded into app (a status
+// update, say) brings the stored signature back. It is for a copy that is only read, as in
+// admission; code that writes app and then acts as its identity uses CheckIdentityBinding, whose
+// verdict holds for every copy.
+func DropUnboundIdentity(app *v1beta1.Application) bool {
+	if !utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) ||
+		!utilfeature.DefaultMutableFeatureGate.Enabled(features.VerifyApplicationIdentity) {
+		return false
+	}
+	if _, signed := app.GetAnnotations()[oam.AnnotationApplicationIdentitySignature]; !signed {
+		return false
+	}
+	err := signature.Bound(app)
+	if err == nil {
+		return false
+	}
+	klog.InfoS("Not acting as the identity an Application records: its signature is not for the Application as it is",
+		"application", klog.KObj(app), "reason", err.Error())
+	delete(app.Annotations, oam.AnnotationApplicationIdentitySignature)
+	return true
+}
+
 // RecordedUser is the author obj records, as a SubjectAccessReview asks about them: its username
-// and groups. ok is true when AuthenticateApplication is on, the username is stamped
-// (authentication.withUser) and obj records one. The mutating webhook then stamps it from the
+// and groups. A recorded identity that is not trusted is not the author: the Application runs as
+// the default user, and that is who is reported, so a check is still made against it. ok is true
+// when AuthenticateApplication is on, the username is stamped (authentication.withUser) and obj
+// records one. The mutating webhook then stamps it from the
 // request for every writer but KubeVela's own, whose Applications keep the annotations it wrote.
 func RecordedUser(obj *metav1.ObjectMeta) (authv1.UserInfo, bool) {
 	if !utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) || !AuthenticationWithUser ||
@@ -174,12 +237,17 @@ func RecordedUser(obj *metav1.ObjectMeta) (authv1.UserInfo, bool) {
 // stamped before the pattern was narrowed. It does not show that the webhook stamped the
 // identity: for a write the webhook did not see, the username and any group the pattern admits
 // are still the writer's to choose.
+// With VerifyApplicationIdentity on as well, an identity that does not bear the webhook's
+// signature is not acted as at all: the Application runs as the default user.
 func GetUserInfoInAnnotation(obj *metav1.ObjectMeta) user.Info {
 	annotations := obj.GetAnnotations()
 	if annotations == nil {
 		annotations = map[string]string{}
 	}
 	authenticated := utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication)
+	if authenticated && !identityTrusted(obj) {
+		return &user.DefaultInfo{Name: AuthenticationDefaultUser}
+	}
 
 	name := annotations[oam.AnnotationApplicationUsername]
 	if serviceAccountName := annotations[oam.AnnotationApplicationServiceAccountName]; serviceAccountName != "" && name == "" {
