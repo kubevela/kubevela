@@ -22,6 +22,8 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 // --- parseTypeRef ---
@@ -42,6 +44,46 @@ func TestParseTypeRef_Form3(t *testing.T) {
 	assert.Equal(t, "s3", crateName)
 	assert.Equal(t, "v1", av)
 	assert.Equal(t, "bucket", name)
+}
+
+// allowCrateRevisionPins lets a crate type pin a revision for the rest of the test.
+func allowCrateRevisionPins(t *testing.T) {
+	t.Helper()
+	orig := oam.AllowCrateRevisionPins
+	oam.AllowCrateRevisionPins = true
+	t.Cleanup(func() { oam.AllowCrateRevisionPins = orig })
+}
+
+func TestParseTypeRef_CrateRevisionPins(t *testing.T) {
+	orig := oam.AllowCrateRevisionPins
+	t.Cleanup(func() { oam.AllowCrateRevisionPins = orig })
+
+	require.False(t, oam.AllowCrateRevisionPins, "a crate type takes no revision pin by default")
+	_, _, _, _, err := parseTypeRef("s3/v1/bucket@v3")
+	require.Error(t, err)
+	assert.True(t, IsTypeReferenceError(err))
+	assert.EqualError(t, err, `type "s3/v1/bucket@v3" pins a revision of a crate type: s3/v1/bucket names API line v1, `+
+		`and the crate's version is set by the Application that installs it; write s3/v1/bucket`)
+	for _, typ := range []string{"s3/v1/bucket", "webservice@v3", "webservice"} {
+		_, _, _, _, err = parseTypeRef(typ)
+		assert.NoError(t, err, typ)
+	}
+
+	oam.AllowCrateRevisionPins = true
+	for typ, want := range map[string]string{
+		"s3/v1/@v3":          `type "s3/v1/@v3": the crate and name must not be empty; write <crate>/<line>/<name>`,
+		"s3/v1/bucket@":      `type "s3/v1/bucket@": "" is not a revision pin; write s3/v1/bucket@v<n>`,
+		"s3/v1/bucket@three": `type "s3/v1/bucket@three": "three" is not a revision pin; write s3/v1/bucket@v<n>`,
+		"s3/v1/bucket@v":     `type "s3/v1/bucket@v": "v" is not a revision pin; write s3/v1/bucket@v<n>`,
+	} {
+		_, _, _, _, err := parseTypeRef(typ)
+		assert.EqualError(t, err, want, typ)
+	}
+	form, _, av, name, err := parseTypeRef("s3/v1/bucket@v3")
+	require.NoError(t, err, "allowed with --allow-crate-revision-pins")
+	assert.Equal(t, 3, form)
+	assert.Equal(t, "v1", av)
+	assert.Equal(t, "bucket@v3", name)
 }
 
 func TestParseTypeRef_InvalidTwoSegment(t *testing.T) {

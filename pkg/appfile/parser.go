@@ -674,7 +674,14 @@ func (p *Parser) convertTemplate2Component(name, typ string, capType types.CapTy
 	if err != nil {
 		return nil, errors.WithMessagef(err, "fail to parse settings for %s", name)
 	}
-	cpType, err := util.ConvertDefinitionRevName(typ)
+	var version string
+	switch {
+	case templ.ComponentDefinition != nil:
+		version = templ.ComponentDefinition.Spec.Version
+	case templ.PolicyDefinition != nil:
+		version = templ.PolicyDefinition.Spec.Version
+	}
+	cpType, err := util.RenderedTypeName(typ, version)
 	if err != nil {
 		cpType = typ
 	}
@@ -898,7 +905,11 @@ func (p *Parser) convertTemplate2Trait(name string, properties map[string]interf
 	if td := templ.TraitDefinition; td != nil && td.Spec.Abstract && !p.allowAbstract {
 		return nil, abstractTypeError(name, "trait")
 	}
-	traitName, err := util.ConvertDefinitionRevName(name)
+	var version string
+	if td := templ.TraitDefinition; td != nil {
+		version = td.Spec.Version
+	}
+	traitName, err := util.RenderedTypeName(name, version)
 	if err != nil {
 		traitName = name
 	}

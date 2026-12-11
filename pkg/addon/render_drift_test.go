@@ -186,6 +186,20 @@ func TestRenderDriftAppliesAt(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, append(componentAppliesAt, RenderTrigger{Kind: TriggerDefinitionChange, Application: platform}), d.AppliesAt)
 
+	origDefault := oam.ApplicationDefaultAutoUpdate
+	t.Cleanup(func() { oam.ApplicationDefaultAutoUpdate = origDefault })
+	oam.ApplicationDefaultAutoUpdate = true
+	d, err = CheckRenderDrift(ctx, icClient(interceptor.Funcs{}, owner), owned(t), DriftInputs{Hub: driftHub("v1.32.0", "v1.12.0", gates)})
+	require.NoError(t, err)
+	assert.Equal(t, append(componentAppliesAt, RenderTrigger{Kind: TriggerDefinitionChange, Application: platform}), d.AppliesAt,
+		"an owner without the annotation, auto-updating by default")
+	optedOut := owner.DeepCopy()
+	optedOut.Annotations = map[string]string{oam.AnnotationAutoUpdate: "false"}
+	d, err = CheckRenderDrift(ctx, icClient(interceptor.Funcs{}, optedOut), owned(t), DriftInputs{Hub: driftHub("v1.32.0", "v1.12.0", gates)})
+	require.NoError(t, err)
+	assert.Equal(t, componentAppliesAt, d.AppliesAt, "an owner that opts out of the default")
+	oam.ApplicationDefaultAutoUpdate = origDefault
+
 	d, err = CheckRenderDrift(ctx, icClient(interceptor.Funcs{}), owned(t), DriftInputs{Hub: driftHub("v1.32.0", "v1.12.0", gates)})
 	require.NoError(t, err)
 	assert.Equal(t, componentAppliesAt, d.AppliesAt, "an owner that is gone")
