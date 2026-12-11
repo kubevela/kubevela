@@ -93,6 +93,7 @@ func TestPinnedTypeIsNotReplayedFromAnotherDefinitionsCopy(t *testing.T) {
 // A crate type "<crate>/<line>/<name>@v<version>" is recorded under its definition's installed
 // name, "<crate>-<line>-<name>@v<version>". The copy there must be of "<crate>-<line>-<name>".
 func TestPinnedCrateTypeIsNotReplayedFromAnotherDefinitionsCopy(t *testing.T) {
+	allowCrateRevisionPins(t)
 	comp := func(name string) *v1beta1.ComponentDefinition { return namedDef(name, "output: {}") }
 	apprev := &v1beta1.ApplicationRevision{ObjectMeta: metav1.ObjectMeta{Name: "app-v1"}}
 	apprev.Spec.ComponentDefinitions = map[string]*v1beta1.ComponentDefinition{

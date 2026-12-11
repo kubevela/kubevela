@@ -118,6 +118,7 @@ func TestResolveTypeFollowsOneHop(t *testing.T) {
 }
 
 func TestResolveTypeNeverRedirectsAPin(t *testing.T) {
+	allowCrateRevisionPins(t)
 	cli := resolutionClient(t,
 		claiming(t, definitionOf(types.TypeTrait, oam.SystemDefinitionNamespace, "scaler-next", nil), "scaler"),
 		claiming(t, crateDefinitionOf(types.TypeTrait, oam.SystemDefinitionNamespace, "kit", "v2", "scaler"), "kit/v1/scaler"),

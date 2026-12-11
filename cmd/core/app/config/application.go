@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/pflag"
 
 	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/sources"
 )
 
@@ -31,6 +32,7 @@ type ApplicationConfig struct {
 	DefaultAutoRevision       bool
 	DefaultApplyPolicyUpdates bool
 	DefaultApplyDataChanges   bool
+	DefaultAutoUpdate         bool
 	// AllowNamespaceGlobalPolicies lets global policies outside vela-system apply.
 	AllowNamespaceGlobalPolicies bool
 	// AllowSkipGlobalPolicies lets an Application opt out of global policies (skip-global).
@@ -46,6 +48,7 @@ func NewApplicationConfig() *ApplicationConfig {
 		DefaultAutoRevision:       commonconfig.ApplicationDefaultAutoRevision,
 		DefaultApplyPolicyUpdates: commonconfig.ApplicationDefaultApplyPolicyUpdates,
 		DefaultApplyDataChanges:   commonconfig.ApplicationDefaultApplyDataChanges,
+		DefaultAutoUpdate:         oam.ApplicationDefaultAutoUpdate,
 
 		AllowNamespaceGlobalPolicies: commonconfig.AllowNamespaceGlobalPolicies,
 		AllowSkipGlobalPolicies:      commonconfig.AllowSkipGlobalPolicies,
@@ -78,6 +81,14 @@ func (c *ApplicationConfig) AddFlags(fs *pflag.FlagSet) {
 		"Default for a policy's applyDataChanges setting, used when the application has no valid policy.oam.dev/apply-data-changes "+
 			"annotation and the policy template sets no config.applyDataChanges. When true, "+
 			"applications take changed output from an unchanged Application-scoped policy version.")
+	fs.BoolVar(&c.DefaultAutoUpdate,
+		"application-default-auto-update",
+		c.DefaultAutoUpdate,
+		"Default for the app.oam.dev/autoUpdate annotation, used when an application does not set it and has no "+
+			"app.oam.dev/publishVersion. When true, applications follow new definition revisions: applying a new "+
+			"version of a definition re-renders and redeploys every application that uses it. Turning it on "+
+			"cuts a new revision and redeploys each such application whose definitions changed since its last "+
+			"revision. An application can opt out with the annotation set to \"false\".")
 	fs.BoolVar(&c.AllowNamespaceGlobalPolicies,
 		"allow-namespace-global-policies",
 		c.AllowNamespaceGlobalPolicies,
@@ -101,14 +112,15 @@ func (c *ApplicationConfig) AddFlags(fs *pflag.FlagSet) {
 // This should be called after flag parsing to ensure the application controller uses the configured values.
 //
 // NOTE: This method exists for backward compatibility with legacy code that depends on global
-// variables in the commonconfig package. Ideally, configuration should be injected rather than using globals.
+// variables in the commonconfig and oam packages. Ideally, configuration should be injected rather than using globals.
 //
-// The flow is: CLI flags -> ApplicationConfig struct fields -> commonconfig globals (via this method)
+// The flow is: CLI flags -> ApplicationConfig struct fields -> commonconfig and oam globals (via this method)
 func (c *ApplicationConfig) SyncToApplicationGlobals() {
 	commonconfig.ApplicationReSyncPeriod = c.ReSyncPeriod
 	commonconfig.ApplicationDefaultAutoRevision = c.DefaultAutoRevision
 	commonconfig.ApplicationDefaultApplyPolicyUpdates = c.DefaultApplyPolicyUpdates
 	commonconfig.ApplicationDefaultApplyDataChanges = c.DefaultApplyDataChanges
+	oam.ApplicationDefaultAutoUpdate = c.DefaultAutoUpdate
 	commonconfig.AllowNamespaceGlobalPolicies = c.AllowNamespaceGlobalPolicies
 	commonconfig.AllowSkipGlobalPolicies = c.AllowSkipGlobalPolicies
 	sources.SetSharedSourceCacheMaxBytes(c.SourceCacheMaxBytes)
