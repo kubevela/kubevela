@@ -38,6 +38,7 @@ import (
 	velatypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	controller "github.com/oam-dev/kubevela/pkg/controller/core.oam.dev"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
 	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 	"github.com/oam-dev/kubevela/pkg/definition/nsrestrict"
@@ -143,6 +144,11 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 
 		if err := ValidateConflictsWith(ctx, *obj); err != nil {
 			logger.WithStep("validate-conflicts-with").WithError(err).Error(err, "TraitDefinition conflictsWith contains invalid labelSelector rule")
+			return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+		}
+
+		if err := ValidateAppliesToComponents(ctx, *obj); err != nil {
+			logger.WithStep("validate-applies-to-components").WithError(err).Error(err, "TraitDefinition appliesToComponents has an entry that is not a definition name")
 			return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
 		}
 
@@ -284,6 +290,24 @@ func ValidateConflictsWith(_ context.Context, td v1beta1.TraitDefinition) error 
 		}
 		if _, err := labels.Parse(expr); err != nil {
 			return fmt.Errorf("invalid spec.conflictsWith rule %q: %w", rule, err)
+		}
+	}
+	return nil
+}
+
+// ValidateAppliesToComponents checks that each spec.appliesToComponents entry
+// names a ComponentDefinition the way a component type does: a definition
+// name, or a crate reference <crate>/<line>/<name>. It is the rule a
+// definition's replaces list follows. A pinned revision ("webservice@v1") is
+// refused rather than ignored: the entry matches every revision anyway, and a
+// pin would read as a restriction admission does not apply.
+func ValidateAppliesToComponents(_ context.Context, td v1beta1.TraitDefinition) error {
+	for _, name := range td.Spec.AppliesToComponents {
+		if strings.Contains(name, "@") {
+			return fmt.Errorf("invalid spec.appliesToComponents entry %q: list the ComponentDefinition without a revision", name)
+		}
+		if naming.CheckReplacedName(name) != nil {
+			return fmt.Errorf("invalid spec.appliesToComponents entry %q: write a ComponentDefinition name, or <crate>/<line>/<name>", name)
 		}
 	}
 	return nil

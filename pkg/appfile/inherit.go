@@ -425,6 +425,9 @@ func inheritTraitAttributes(tmpl *Template, child, parent *v1beta1.TraitDefiniti
 	if len(child.Spec.AppliesToWorkloads) == 0 {
 		child.Spec.AppliesToWorkloads = parent.Spec.AppliesToWorkloads
 	}
+	if len(child.Spec.AppliesToComponents) == 0 {
+		child.Spec.AppliesToComponents = parent.Spec.AppliesToComponents
+	}
 	if len(child.Spec.ConflictsWith) == 0 {
 		child.Spec.ConflictsWith = parent.Spec.ConflictsWith
 	}
@@ -601,11 +604,26 @@ func TraitAncestors(ctx context.Context, cli client.Client, td *v1beta1.TraitDef
 // inherits through spec.extends filled in. annotations are the Application's:
 // they pick the revision of a pinned parent such as "webservice@v1", as at render.
 func InheritedComponentDefinition(ctx context.Context, cli client.Client, cd *v1beta1.ComponentDefinition, annotations map[string]string) (*v1beta1.ComponentDefinition, error) {
+	merged, _, err := InheritedComponentDefinitionAndAncestors(ctx, cli, cd, annotations)
+	return merged, err
+}
+
+// InheritedComponentDefinitionAndAncestors is InheritedComponentDefinition that
+// also returns the names cd extends, nearest first, as each spec.extends wrote
+// them, so a pinned parent keeps its "@vN". Unlike ComponentAncestors it
+// fetches parents the way rendering does, honouring the Application's
+// annotations, so admission checks the chain the component will render with.
+func InheritedComponentDefinitionAndAncestors(ctx context.Context, cli client.Client, cd *v1beta1.ComponentDefinition, annotations map[string]string) (*v1beta1.ComponentDefinition, []string, error) {
 	merged := cd.DeepCopy()
-	if err := resolveComponentChain(ctx, &Template{}, merged, clusterComponentFetcher(cli, cd.Namespace, annotations)); err != nil {
-		return nil, err
+	tmpl := &Template{}
+	if err := resolveComponentChain(ctx, tmpl, merged, clusterComponentFetcher(cli, cd.Namespace, annotations)); err != nil {
+		return nil, nil, err
 	}
-	return merged, nil
+	ancestors := make([]string, 0, len(tmpl.Ancestors))
+	for _, level := range tmpl.Ancestors {
+		ancestors = append(ancestors, level.Name)
+	}
+	return merged, ancestors, nil
 }
 
 // InheritedTraitDefinition is InheritedComponentDefinition for a TraitDefinition.
