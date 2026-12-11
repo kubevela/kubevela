@@ -196,22 +196,43 @@ var _ = Describe("explain_definition", func() {
 		Expect(out.Meta.Warnings).To(ContainElement(ContainSubstring("extends another")))
 	})
 
-	It("warns that a child trait takes the attributes it leaves empty from its parent", func() {
+	It("warns that a child trait takes the attributes it leaves open from its parent", func() {
 		child := &v1beta1.TraitDefinition{
 			ObjectMeta: metav1.ObjectMeta{Name: "expose-team", Namespace: types.DefaultKubeVelaNS},
 			Spec: v1beta1.TraitDefinitionSpec{
 				Extends:       "expose",
 				ConflictsWith: []string{"gateway-team"},
+				PodDisruptive: true,
 				Schematic:     &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: "$super: properties: {}\n"}},
 			},
 		}
-		h = startHarness(Options{Namespaces: []string{"team-a"}}, append(explainFixtures(), child)...)
+		full := &v1beta1.TraitDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: "expose-pinned", Namespace: types.DefaultKubeVelaNS},
+			Spec: v1beta1.TraitDefinitionSpec{
+				Extends:             "expose",
+				AppliesToWorkloads:  []string{"deployments.apps"},
+				AppliesToComponents: []string{"webservice"},
+				ConflictsWith:       []string{"gateway-team"},
+				WorkloadRefPath:     "spec.workloadRef",
+				Stage:               "PostDispatch",
+				PodDisruptive:       true,
+				ManageWorkload:      true,
+				ControlPlaneOnly:    true,
+				Schematic:           &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: "$super: properties: {}\n"}},
+			},
+		}
+		h = startHarness(Options{Namespaces: []string{"team-a"}}, append(explainFixtures(), child, full)...)
 		var out ExplainDefinitionOutput
 		res := h.call("explain_definition", map[string]any{"name": "expose-team", "type": "trait"}, &out)
 		Expect(res.IsError).To(BeFalse(), toJSON(res))
 		Expect(out.Trait.AppliesToComponents).To(BeEmpty())
 		Expect(out.Meta.Warnings).To(ContainElement(
-			`this trait extends "expose" and leaves appliesToWorkloads, appliesToComponents, workloadRefPath, stage empty, so it takes them from its parent; explain the parent for their values`))
+			`this trait extends "expose" and leaves appliesToWorkloads, appliesToComponents, workloadRefPath, stage, manageWorkload, controlPlaneOnly empty or false; when definition inheritance is enabled it takes them from its parent, so explain the parent for their values`))
+
+		var pinned ExplainDefinitionOutput
+		res = h.call("explain_definition", map[string]any{"name": "expose-pinned", "type": "trait"}, &pinned)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(pinned.Meta.Warnings).NotTo(ContainElement(ContainSubstring("takes them from its parent")))
 
 		var parent ExplainDefinitionOutput
 		h.call("explain_definition", map[string]any{"name": "expose", "type": "trait"}, &parent)

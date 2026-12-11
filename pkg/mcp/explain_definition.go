@@ -181,12 +181,12 @@ func (d *deps) explainDefinition(ctx context.Context, _ *sdk.CallToolRequest, in
 	out.Workload = facts.workload
 	out.Trait = facts.trait
 	if facts.trait != nil && facts.extends != "" {
-		if empty := inheritableTraitFieldsLeftEmpty(facts.trait); len(empty) > 0 {
-			// A child trait inherits these from its parent when it leaves them
-			// empty (appfile.inheritTraitAttributes); trait shows only its own.
+		if open := inheritableTraitFieldsLeftOpen(facts.trait); len(open) > 0 {
+			// With inheritance on, a child trait takes these from its parent
+			// (appfile.inheritTraitAttributes); trait shows only its own spec.
 			out.Meta.Warnings = append(out.Meta.Warnings, fmt.Sprintf(
-				"this trait extends %q and leaves %s empty, so it takes them from its parent; explain the parent for their values",
-				facts.extends, strings.Join(empty, ", ")))
+				"this trait extends %q and leaves %s empty or false; when definition inheritance is enabled it takes them from its parent, so explain the parent for their values",
+				facts.extends, strings.Join(open, ", ")))
 		}
 	}
 	out.RestrictedToNamespaces = facts.restricted
@@ -387,10 +387,10 @@ func restrictionsOf(r *oamcommon.DefinitionRestrictions) ([]string, string) {
 	return r.Namespaces, text(selector)
 }
 
-// inheritableTraitFieldsLeftEmpty names the attributes a child trait inherits
-// from its parent because it leaves them empty; see
-// appfile.inheritTraitAttributes.
-func inheritableTraitFieldsLeftEmpty(t *TraitBehaviour) []string {
+// inheritableTraitFieldsLeftOpen names the attributes a child trait takes from
+// its parent: lists and strings it leaves empty, and flags it leaves false,
+// which inheritance ORs with the parent's. See appfile.inheritTraitAttributes.
+func inheritableTraitFieldsLeftOpen(t *TraitBehaviour) []string {
 	var empty []string
 	if len(t.AppliesToWorkloads) == 0 {
 		empty = append(empty, "appliesToWorkloads")
@@ -406,6 +406,15 @@ func inheritableTraitFieldsLeftEmpty(t *TraitBehaviour) []string {
 	}
 	if t.Stage == "" {
 		empty = append(empty, "stage")
+	}
+	if !t.PodDisruptive {
+		empty = append(empty, "podDisruptive")
+	}
+	if !t.ManageWorkload {
+		empty = append(empty, "manageWorkload")
+	}
+	if !t.ControlPlaneOnly {
+		empty = append(empty, "controlPlaneOnly")
 	}
 	return empty
 }
