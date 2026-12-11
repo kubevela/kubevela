@@ -627,6 +627,17 @@ func ConvertDefinitionRevName(definitionName string) (string, error) {
 	return defRevName, nil
 }
 
+// RenderedTypeName is the name a type that loaded a definition of the given spec.version renders
+// as: for a version pin, <name>-v<version>, the release that rendered, which a range such as
+// worker@v1 does not name; otherwise as ConvertDefinitionRevName.
+func RenderedTypeName(definitionName, version string) (string, error) {
+	defName, pin, pinned := strings.Cut(definitionName, "@v")
+	if !pinned || version == "" || defName == "" || pin == "" || strings.Contains(defName, "/") || oam.LegacyDefinitionRevisionPins {
+		return ConvertDefinitionRevName(definitionName)
+	}
+	return ConvertDefinitionRevName(defName + "@v" + version)
+}
+
 // when get a namespaced scope object without namespace, would get an error request namespace
 func checkRequestNamespaceError(err error) bool {
 	return err != nil && err.Error() == "an empty namespace may not be set when a resource name is provided"
