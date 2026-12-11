@@ -248,7 +248,8 @@ Application and its spec; otherwise the Application runs as `authentication.defa
   can create, update or delete ConfigMaps in its namespace.
 - The policy also refuses a DELETECOLLECTION request for ConfigMaps in vela-core's namespace from
   anyone but vela-core, since it would remove the keys. `kubectl delete configmaps --all` deletes
-  them one by one and is not affected, and neither is deleting the namespace.
+  them one by one. For a caller other than vela-core, that removes every other ConfigMap and
+  refuses only the keys ConfigMap. Deleting the namespace is not affected.
 - Before you turn `authentication.verifyIdentity` on, check the metric
   `kubevela_application_identity_unverified` (also logged by the leader when it changes). It
   counts the Applications that record an identity the controller would not act as: those with
