@@ -44,6 +44,9 @@ var _ = Describe("Trait conflict validation", func() {
 				Reference: common.DefinitionReference{Name: "services.k8s.io"},
 			},
 		}
+		crateTrait := &v1beta1.TraitDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: "keda-v1alpha1-autoscaler"},
+		}
 		nestedGroupTrait := &v1beta1.TraitDefinition{
 			ObjectMeta: metav1.ObjectMeta{Name: "ingress"},
 			Spec: v1beta1.TraitDefinitionSpec{
@@ -58,6 +61,8 @@ var _ = Describe("Trait conflict validation", func() {
 			Entry("wildcard", "*", cueTrait, true),
 			Entry("definition name match", "scaler", cueTrait, true),
 			Entry("definition name miss", "ingress", cueTrait, false),
+			Entry("crate reference match", "keda/v1alpha1/autoscaler", crateTrait, true),
+			Entry("crate reference miss", "keda/v1alpha1/scaler", crateTrait, false),
 			Entry("crd name match", "services.k8s.io", crdTrait, true),
 			Entry("crd name ignored for empty reference", "services.k8s.io", cueTrait, false),
 			Entry("group wildcard match", "*.k8s.io", crdTrait, true),
