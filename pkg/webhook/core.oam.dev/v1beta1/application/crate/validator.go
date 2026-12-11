@@ -74,11 +74,12 @@ func NewValidator(cli client.Client) *Validator {
 // componentProperties is the subset of a type: crate component's properties
 // this validator can check without contacting the registry.
 //
-// Crate is decoded but not otherwise inspected. It stays on the struct because
-// decoding is itself the check: a component that writes a map for crate fails
-// to decode and is rejected. Version must be empty, exact or a range.
+// Crate, when set, must be a crate name (naming.CheckCrateName); a component
+// that writes a map for it fails to decode and is rejected. When it is empty
+// the crate is the component's name, which the provider checks. Version must
+// be empty, exact or a range.
 //
-// Namespace is decoded but not otherwise inspected either. It stays on the
+// Namespace is decoded but not otherwise inspected. It stays on the
 // struct, rather than being checked only through the raw map below, because
 // encoding/json's struct-field matching is case-insensitive ("Namespace",
 // "NAMESPACE", ... all bind to it) while a map[string]json.RawMessage key
@@ -98,7 +99,8 @@ const namespaceRemovedDetail = "namespace is no longer accepted: a crate's defin
 // ValidateComponents rejects type: crate components that cannot resolve for a
 // reason visible locally: properties that do not decode, a namespace property,
 // an address in place of a registry name, a version that is neither exact nor
-// a range, or a registry that is not configured on this cluster.
+// a range, a crate name that cannot name a crate, or a registry that is not
+// configured on this cluster.
 //
 // A component that names no registry is not checked. Resolving which registry
 // an empty name selects is crate.ResolveRegistry's policy, and duplicating that
