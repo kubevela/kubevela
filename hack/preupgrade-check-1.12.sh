@@ -1089,7 +1089,8 @@ else [
 
 # 20. Revision pins on a versioned definition: 1.12 reads <type>@vN, on a definition that sets
 # spec.version, as its releases N.y.z, where 1.11 loaded the revision <type>-vN if one existed.
-# An Application that auto-updates moves at the upgrade; any other at its next spec change.
+# An Application that auto-updates moves at the upgrade, and stops rendering there if no release
+# matches; any other runs on its current revision until its next spec change.
   # Both settings are new in 1.12, so a 1.11 controller has neither: only the release values can set them.
   # Sources are not read: SourceDefinitions are new in 1.12, so a 1.11 Application cannot pin one.
   ( select(($vals.controllerArgs.legacyDefinitionRevisionPins // false) != true)
@@ -1116,8 +1117,12 @@ else [
          | sort_by(split(".") | map(tonumber)) | last) as $to
       | "\($u.type) (revision \($major) of \($name), which now sets spec.version; 1.12 \(if $to == null then "finds no \($major).y.z release and refuses it" else "loads release \($to)" end))" ] | unique as $uses
     | select(($uses | length) > 0)
-    | f("warn"; "definition-revision-pins"; "Application \($a | nn)";
-        "pins numbered revisions: \($uses | join(", ")); \(if $auto then "it auto-updates, so it changes at the upgrade" else "it changes at its next spec change" end)";
+    | any($uses[]; endswith("refuses it)")) as $refused
+    | f(if $auto and $refused then "error" else "warn" end; "definition-revision-pins"; "Application \($a | nn)";
+        "pins numbered revisions: \($uses | join(", ")); \(if $auto then (if $refused then "it auto-updates, so it stops rendering at the upgrade"
+          else "it auto-updates, so it changes at the upgrade" end)
+          elif $refused then "it runs on its current revision, and 1.12 refuses its next spec change"
+          else "it changes at its next spec change" end)";
         "pin a release, \($uses | map(split(" ")[0] | split("@")[0] + "@v<version>") | unique | join(", ")), after releasing that revision's template as a version if no release has it; or set controllerArgs.legacyDefinitionRevisionPins: true while you migrate";
         guide("definition-version-pins")) )
 ] end)

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1358,21 +1359,48 @@ func keptOnRestart(cond condition.Condition) bool {
 	return err == nil && condType <= common.RenderCondition
 }
 
-// generateAppFile parses app, or the revision a failing mandatory global holds it at.
+// generateAppFile parses app, or the revision a failing mandatory global holds it at. An app
+// whose version pin no release matches runs on from its current revision until its spec changes.
 func (r *Reconciler) generateAppFile(logCtx monitorContext.Context, parser *appfile.Parser, app *v1beta1.Application, handler *AppHandler) (*appfile.Appfile, error) {
 	rev := handler.heldByGlobalPolicy
 	if rev == nil {
-		return parser.GenerateAppFile(logCtx, app)
+		af, err := parser.GenerateAppFile(logCtx, app)
+		if err == nil || !oamutil.IsNoReleaseError(err) {
+			return af, err
+		}
+		if rev = r.unchangedRevision(logCtx, app); rev == nil {
+			return nil, err
+		}
+		r.Recorder.Event(app, event.Warning("DefinitionPinRefused", errors.Errorf(
+			"running on revision %s until the spec changes: %s", rev.Name, err)))
+	} else {
+		r.Recorder.Event(app, event.Warning("GlobalPolicyHeld", errors.Errorf("held at revision %s: %s",
+			rev.Name, app.Status.GetCondition(globalPoliciesCondition).Message)))
+		app.Spec = rev.Spec.Application.Spec
 	}
-	r.Recorder.Event(app, event.Warning("GlobalPolicyHeld", errors.Errorf("held at revision %s: %s",
-		rev.Name, app.Status.GetCondition(globalPoliciesCondition).Message)))
-	app.Spec = rev.Spec.Application.Spec
 	af, err := parser.GenerateAppFileFromRevision(logCtx, rev)
 	if err != nil {
 		return nil, err
 	}
 	af.Context = logCtx.GetContext()
 	return af, nil
+}
+
+// unchangedRevision returns app's latest revision when it was cut from the app's current spec and
+// publish version, and the app does not auto-update, so it can render what the app already runs.
+func (r *Reconciler) unchangedRevision(ctx monitorContext.Context, app *v1beta1.Application) *v1beta1.ApplicationRevision {
+	if app.Status.LatestRevision == nil || app.Status.LatestRevision.Name == "" || oamutil.IsAutoUpdate(app.Annotations) {
+		return nil
+	}
+	rev := &v1beta1.ApplicationRevision{}
+	if err := r.Get(ctx, client.ObjectKey{Name: app.Status.LatestRevision.Name, Namespace: app.Namespace}, rev); err != nil {
+		return nil
+	}
+	if rev.GetAnnotations()[oam.AnnotationAppGeneration] != strconv.FormatInt(app.Generation, 10) ||
+		oam.GetPublishVersion(rev) != oam.GetPublishVersion(app) {
+		return nil
+	}
+	return rev
 }
 
 // emitIgnoredNamespaceGlobals warns about global policies in the app's namespace that do not apply

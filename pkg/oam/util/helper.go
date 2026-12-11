@@ -384,9 +384,25 @@ func versionRevisionName(ctx context.Context, cli client.Reader, definition clie
 		}
 	}
 	if latest == nil {
-		return "", false, errors.Errorf("%s: no release of %s matches %s", definitionName, defName, written)
+		return "", false, &NoReleaseError{Type: definitionName, Definition: defName, Version: written}
 	}
 	return latestName, true, nil
+}
+
+// NoReleaseError is a version pin, such as cm@v3, that no release of a definition setting
+// spec.version matches.
+type NoReleaseError struct {
+	Type, Definition, Version string
+}
+
+func (e *NoReleaseError) Error() string {
+	return fmt.Sprintf("%s: no release of %s matches %s", e.Type, e.Definition, e.Version)
+}
+
+// IsNoReleaseError reports whether err, or an error it wraps, is a NoReleaseError.
+func IsNoReleaseError(err error) bool {
+	var noRelease *NoReleaseError
+	return errors.As(err, &noRelease)
 }
 
 // versionParts parses the numbers of a written version, "v1", "v1.2" or "v1.2.3" with an optional
