@@ -81,7 +81,7 @@ func TestAllowsComponent(t *testing.T) {
 		{"a crate entry matches the installed name", []string{"kit/v1/bucket"}, []string{"kit-v1-bucket"}, true},
 		{"an installed-name entry matches a crate reference", []string{"kit-v1-bucket"}, []string{"kit/v1/bucket"}, true},
 		{"a pinned crate reference counts as its definition", []string{"kit/v1/bucket"}, []string{"kit/v1/bucket@v2"}, true},
-		{"a parent written as a crate reference counts", []string{"kit-v1-base"}, []string{"team-bucket", "kit/v1/base"}, true},
+		{"a crate-form name anywhere in the names counts", []string{"kit-v1-base"}, []string{"team-bucket", "kit/v1/base"}, true},
 		{"another crate line is another definition", []string{"kit/v1/bucket"}, []string{"kit/v2/bucket"}, false},
 		{"a workload kind is not a component name", []string{"deployments.apps"}, []string{"webservice"}, false},
 		{"names are matched whole", []string{"web"}, []string{"webservice"}, false},

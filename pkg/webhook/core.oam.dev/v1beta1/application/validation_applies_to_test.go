@@ -717,8 +717,20 @@ func TestValidateTraitAppliesToComponents(t *testing.T) {
 		errs := appliesToErrs(h, app)
 
 		require.Len(t, errs, 1)
-		assert.Contains(t, errs[0].Detail, `appliesToWorkloads: ["statefulsets.apps"]`)
-		assert.Contains(t, errs[0].Detail, `appliesToComponents: ["webservice"]`)
+		assert.Equal(t, `trait "sts-on-web" cannot apply to component "db" of type "statefulset" (workload "statefulsets.apps"); `+
+			`appliesToWorkloads: ["statefulsets.apps"]; appliesToComponents: ["webservice"]`, errs[0].Detail)
+	})
+
+	t.Run("an update that keeps a trait failing both fields only warns, on that component only", func(t *testing.T) {
+		oldApp := appliesToApp(component("web", "webservice", "sts-on-web"))
+		newApp := appliesToApp(component("web", "webservice", "sts-on-web"), component("api", "webservice", "sts-on-web"))
+
+		errs, warnings := h.ValidateTraitAppliesTo(context.Background(), newApp, oldApp)
+
+		require.Len(t, errs, 1, "the trait is new on api")
+		assert.Equal(t, "spec.components[1].traits[0].type", errs[0].Field)
+		assert.Equal(t, []string{`trait "sts-on-web" cannot apply to component "web" of type "webservice" (workload "deployments.apps"); ` +
+			`appliesToWorkloads: ["statefulsets.apps"]; appliesToComponents: ["webservice"]; allowed because the Application already had it`}, warnings)
 	})
 
 	t.Run("a pinned component type counts as its definition", func(t *testing.T) {
@@ -810,9 +822,8 @@ func TestValidateTraitAppliesToComponents(t *testing.T) {
 
 		require.Len(t, errs, 1, "web-or-objects is new and does not list worker")
 		assert.Equal(t, "spec.components[0].traits[1].type", errs[0].Field)
-		require.Len(t, warnings, 1)
-		assert.Contains(t, warnings[0], `trait "web-only" cannot apply to component "jobs"`)
-		assert.Contains(t, warnings[0], "allowed because the Application already had it")
+		assert.Equal(t, []string{`trait "web-only" cannot apply to component "jobs" of type "worker"; ` +
+			`appliesToComponents: ["webservice"]; allowed because the Application already had it`}, warnings)
 	})
 }
 
