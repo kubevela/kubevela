@@ -449,7 +449,6 @@ template: {
 
 		// +ignore
 		// +usage=Specify what kind of Service you want. options: "ClusterIP", "NodePort", "LoadBalancer"
-		// +ui:advanced
 		exposeType: *"ClusterIP" | "NodePort" | "LoadBalancer"
 
 		// +ignore
@@ -494,7 +493,6 @@ template: {
 		// +usage=Specifies the attributes of the memory resource required for the container.
 		memory?: string
 
-		// +ui:advanced
 		limit?: {
 			cpu?:    string
 			memory?: string
