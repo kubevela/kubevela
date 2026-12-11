@@ -40,6 +40,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/cue/process"
+	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 )
 
@@ -1918,4 +1919,56 @@ func TestRepruneAuxiliaryReplacesTheOpenLeaf(t *testing.T) {
 		"and what was concrete stays")
 	_, err = got.MarshalJSON()
 	require.NoError(t, err)
+}
+
+func TestContextComponentsPreservedAcrossSharedProcessContext(t *testing.T) {
+	ctx := wfprocess.NewContext(wfprocess.ContextData{Name: "web", Namespace: "default"})
+	ctx.PushData(process.ContextAppName, "app")
+	ctx.PushData(process.ContextAppRevision, "app-v1")
+	ctx.PushData(process.ContextComponents, []map[string]any{{"name": "crd-bundle", "type": "k8s-objects"}})
+
+	// Component does not read context.components; trait sharing ctx does.
+	wd := NewWorkloadAbstractEngine("web")
+	require.NoError(t, wd.Complete(ctx, `
+		output: {
+			apiVersion: "v1"
+			kind: "ConfigMap"
+			metadata: name: context.name
+		}
+	`, nil))
+	compiled, ok := ctx.GetData(GetWorkloadTemplateKey("web")).(cue.Value)
+	require.True(t, ok)
+	require.False(t, compiled.LookupPath(cue.MakePath(cue.Str("context"), cue.Str(process.ContextComponents))).Exists())
+
+	td := NewTraitAbstractEngine("annotator")
+	require.NoError(t, td.Complete(ctx, `
+		patch: metadata: annotations: count: "\(len(context.components))"
+	`, nil))
+
+	base, _ := ctx.Output()
+	u, err := base.Unstructured()
+	require.NoError(t, err)
+	require.Equal(t, "1", u.GetAnnotations()["count"])
+
+	// Ancestor reading context.components still receives it when child does not.
+	inherited := NewWorkloadAbstractEngine("child", inherit.Level{
+		Name: "parent",
+		Template: `
+			output: {
+				apiVersion: "v1"
+				kind: "ConfigMap"
+				metadata: annotations: first: context.components[0].name
+			}
+		`,
+	})
+	childCtx := wfprocess.NewContext(wfprocess.ContextData{Name: "child", Namespace: "default"})
+	childCtx.PushData(process.ContextComponents, []map[string]any{{"name": "crd-bundle", "type": "k8s-objects"}})
+	require.NoError(t, inherited.Complete(childCtx, `
+		$super: properties: {}
+		output: $super.output
+	`, nil))
+	childBase, _ := childCtx.Output()
+	childU, err := childBase.Unstructured()
+	require.NoError(t, err)
+	require.Equal(t, "crd-bundle", childU.GetAnnotations()["first"])
 }

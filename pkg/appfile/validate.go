@@ -209,6 +209,18 @@ func rendersPlaceholderDuringValidation(wl *Component) bool {
 	return false
 }
 
+func componentTemplateSources(wl *Component, tmpl string) []string {
+	if wl == nil || wl.FullTemplate == nil || len(wl.FullTemplate.Ancestors) == 0 {
+		return []string{tmpl}
+	}
+	out := make([]string, 0, 1+len(wl.FullTemplate.Ancestors))
+	out = append(out, tmpl)
+	for _, a := range wl.FullTemplate.Ancestors {
+		out = append(out, a.Template)
+	}
+	return out
+}
+
 // ValidateComponentParams performs CUE‑level validation for a Component’s
 // parameters and emits helpful, context‑rich errors.
 //
@@ -232,11 +244,6 @@ func (p *Parser) ValidateComponentParams(ctxData velaprocess.ContextData, wl *Co
 	// Application.
 	ctx.PushData(velaprocess.ContextComponentName, wl.Name)
 	ctx.PushData(velaprocess.ContextComponentType, wl.Type)
-
-	baseCtx, err := ctx.BaseContextFile()
-	if err != nil {
-		return errors.WithStack(err)
-	}
 
 	// Under the type-only marker this types expressions from their schema
 	// instead of resolving them.
@@ -262,6 +269,10 @@ func (p *Parser) ValidateComponentParams(ctxData velaprocess.ContextData, wl *Co
 
 	// Apply the cue compatibility upgrades so that the render path applies
 	templateStr, _ := upgrade.EnsureCueVersionCompatibility(wl.FullTemplate.TemplateStr, wl.Name, upgrade.ComponentKind, upgrade.TemplateAreaMain)
+	baseCtx, err := velaprocess.BaseContextFileFor(ctx, componentTemplateSources(wl, templateStr)...)
+	if err != nil {
+		return errors.WithStack(err)
+	}
 	if view := app.PolicyContext; view != nil {
 		if len(wl.FullTemplate.Ancestors) > 0 {
 			baseCtx += "\n" + view.SourceWithoutImports()
@@ -927,10 +938,6 @@ func getTypeDefault(kind cue.Kind) any {
 func (p *Parser) augmentComponentParamsForValidation(wl *Component, workflowParams map[string]bool, ctxData velaprocess.ContextData) (bool, map[string]any) {
 	// Build CUE value to inspect the component's parameter schema
 	ctx := velaprocess.NewContext(ctxData)
-	baseCtx, err := ctx.BaseContextFile()
-	if err != nil {
-		return false, wl.Params // Can't inspect, proceed normally
-	}
 
 	paramSnippet, err := cueParamBlock(wl.Params)
 	if err != nil {
@@ -938,6 +945,10 @@ func (p *Parser) augmentComponentParamsForValidation(wl *Component, workflowPara
 	}
 
 	templateStr, _ := upgrade.EnsureCueVersionCompatibility(wl.FullTemplate.TemplateStr, wl.Name, upgrade.ComponentKind, upgrade.TemplateAreaMain)
+	baseCtx, err := velaprocess.BaseContextFileFor(ctx, componentTemplateSources(wl, templateStr)...)
+	if err != nil {
+		return false, wl.Params // Can't inspect, proceed normally
+	}
 	cueSrc := strings.Join([]string{
 		renderTemplate(templateStr),
 		paramSnippet,
