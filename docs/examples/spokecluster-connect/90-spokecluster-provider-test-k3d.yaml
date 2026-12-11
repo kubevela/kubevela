@@ -1,0 +1,45 @@
+# FOR TESTS ONLY. Never use this provider on a real hub.
+#
+# A credentialProvider SpokeCluster for the fake credential provider of cluster-gateway.
+# The provider lives in the cluster-gateway repository, on branch
+# feat/provider-credential-type, in credential-providers/examples/fake (command
+# credential-providers/examples/fake/cmd/fake-provider). It needs no cloud: it serves
+# a token it makes up, and describes every cluster with the endpoint
+# https://<clusterName>.fake.invalid and a CA of its own. It ships no manifests and is
+# never in a release chart; you build the image and deploy it by hand.
+#
+# What it exercises on a k3d hub: the provider registration Secret, the webhook's
+# schema check (its schema allows only clusterName), the caller check, the gateway's
+# credential cache and refresh, and the CredentialValid reasons. It does NOT connect to
+# a real spoke: the endpoint does not resolve, so every probe fails. Expect
+# Connected=False with reason ProbeFailed and CredentialValid=Unknown with reason
+# ProviderPending, because only a probe the spoke answers sets ProviderResolved. A
+# refusal from the provider shows instead as CredentialValid=False with its reason
+# (for example AccessDenied or ConfigInvalid).
+#
+# Before this works:
+#   - vela-core runs with featureGates.enableClusterInfrastructure=true and
+#     multicluster.clusterGateway.credentialProviders.enabled=true, with a
+#     cluster-gateway image that has the Provider credential type
+#   - fake-provider runs in vela-system, with RBAC to write Secrets and Leases there
+#     and the env DEPLOYMENT_NAME set to its Deployment, started with
+#       --name=fake
+#       --allowed-caller=system:serviceaccount:vela-system:kubevela-cluster-gateway
+#     and has written its registration Secret cluster-credential-provider-fake,
+#     labelled cluster.core.oam.dev/cluster-credential-provider=fake
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: k3d-fake-spoke
+  namespace: vela-system
+spec:
+  mode: connect
+  credential:
+    type: credentialProvider
+    credentialProvider:
+      name: fake
+      config:
+        # The only key the fake provider accepts. Any other key is refused by the
+        # webhook (once the provider is registered) with the schema error.
+        clusterName: k3d-fake-spoke
+  probeIntervalSeconds: 10

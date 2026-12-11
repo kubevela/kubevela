@@ -51,6 +51,32 @@ app.kubernetes.io/name: {{ include "kubevela.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
+{{/*
+Selector labels of the vela-cluster-core pods. They differ from kubevela.selectorLabels
+on purpose: the vela-core Deployment, its webhook Service and anything else that selects
+vela-core pods must not match vela-cluster-core, which runs from the same image.
+*/}}
+{{- define "kubevela-cluster-core.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "kubevela-cluster-core.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{/*
+The app.kubernetes.io/name label of the vela-cluster-core pods: kubevela.name, cut so the label fits 63
+characters, plus -cluster-core. It never equals kubevela.name, which the vela-core selectors match (they
+stay as on master, so upgrades keep working), so those selectors never match a vela-cluster-core pod.
+The first form can equal kubevela.name only when that name is 62 or 63 characters long and ends in
+-cluster-core; the second form is shorter than such a name, so it cannot equal it.
+*/}}
+{{- define "kubevela-cluster-core.name" -}}
+{{- $name := include "kubevela.name" . -}}
+{{- $label := printf "%s-cluster-core" ($name | trunc 50 | trimSuffix "-") -}}
+{{- if eq $label $name -}}
+{{- $label = printf "%s-cluster-core" ($name | trunc 48 | trimSuffix "-") -}}
+{{- end -}}
+{{- $label -}}
+{{- end -}}
+
 {{- define "kubevela-cluster-gateway.selectorLabels" -}}
 app.kubernetes.io/name: {{ include "kubevela.name" . }}-cluster-gateway
 app.kubernetes.io/instance: {{ .Release.Name }}-cluster-gateway
@@ -76,6 +102,21 @@ systemDefinitionNamespace value defaulter
 {{- else -}}
     {{ .Release.Namespace }}
 {{- end -}}
+{{- end -}}
+
+{{/*
+Credential cache TTL for vela-cluster-core, in seconds, as an integer.
+
+There is no upper limit. The cache only holds kubeconfig credentials, and one is reused
+until the earlier of this value and its own expiry, so a larger value takes effect for a
+credential with a distant expiry, such as a long-lived client certificate. The earlier
+limit of 900 came from the EKS token lifetime, which no longer passes through
+vela-cluster-core.
+
+Zero and below disable caching, which restores per-reconcile materialization.
+*/}}
+{{- define "kubevela.clusterCore.credentialCacheTTLSeconds" -}}
+{{- int .Values.clusterCore.credentialCacheTTLSeconds -}}
 {{- end -}}
 
 {{/*
@@ -159,10 +200,44 @@ not touch it.
 
 {{/*
 Returns "true" when vela-core manages the cluster-gateway serving cert itself
-(--cluster-gateway-tls-secret). The alternative is cert-manager.
+(--cluster-gateway-tls-secret on vela-core). This is the default. The
+alternatives are cert-manager and, with
+multicluster.clusterGateway.manageServingCert, cluster-gateway itself.
 */}}
 {{- define "kubevela.clusterGatewayRuntimeCerts" -}}
-{{- if and .Values.multicluster.enabled .Values.multicluster.clusterGateway.secureTLS.enabled (not .Values.multicluster.clusterGateway.secureTLS.certManager.enabled) -}}true{{- end -}}
+{{- if and .Values.multicluster.enabled .Values.multicluster.clusterGateway.secureTLS.enabled (not .Values.multicluster.clusterGateway.secureTLS.certManager.enabled) (not .Values.multicluster.clusterGateway.manageServingCert) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The --spoke-dial-policy value for cluster-gateway, or empty to render no flag. An explicit value wins.
+Without one, denyPrivate passes private only when an opt-in feature that already needs a newer gateway
+image is on, so the released image, which lacks the flag, is never started with it.
+*/}}
+{{- define "kubevela.clusterGatewayDialPolicy" -}}
+{{- $gw := .Values.multicluster.clusterGateway -}}
+{{- $raw := $gw.spokeDialPolicy -}}
+{{- if not (or (kindIs "invalid" $raw) (kindIs "string" $raw)) -}}
+{{- fail (printf "multicluster.clusterGateway.spokeDialPolicy must be none, metadata or private, got %v" $raw) -}}
+{{- end -}}
+{{- $policy := toString ($raw | default "") -}}
+{{- if and $policy (not (has $policy (list "none" "metadata" "private"))) -}}
+{{- fail (printf "multicluster.clusterGateway.spokeDialPolicy must be none, metadata or private, got %q" $policy) -}}
+{{- end -}}
+{{- if $policy -}}
+{{- $policy -}}
+{{- else if and .Values.clusterCore.spokeEndpoint.denyPrivate (or (and $gw.credentialProviders $gw.credentialProviders.enabled) (include "kubevela.clusterGatewaySelfManagedCerts" .)) -}}
+private
+{{- end -}}
+{{- end -}}
+
+{{/*
+Returns "true" when cluster-gateway manages its serving cert itself
+(--cluster-gateway-tls-secret on cluster-gateway), which
+multicluster.clusterGateway.manageServingCert turns on. It needs a
+cluster-gateway build that has that flag.
+*/}}
+{{- define "kubevela.clusterGatewaySelfManagedCerts" -}}
+{{- if and .Values.multicluster.enabled .Values.multicluster.clusterGateway.secureTLS.enabled (not .Values.multicluster.clusterGateway.secureTLS.certManager.enabled) .Values.multicluster.clusterGateway.manageServingCert -}}true{{- end -}}
 {{- end -}}
 
 {{/*
@@ -179,15 +254,27 @@ webhook name. Takes a dict of "kind" and "name" (the configuration).
 {{- end -}}
 
 {{/*
+Returns "true" when vela-cluster-core manages the SpokeCluster webhook serving
+cert itself (--webhook-tls-secret), the same way vela-core does for its own
+webhooks. The alternatives are cert-manager and a Secret that the user supplies.
+*/}}
+{{- define "kubevela.clusterCoreWebhookRuntimeCerts" -}}
+{{- if and .Values.featureGates.enableClusterInfrastructure .Values.clusterCore.webhook.enabled .Values.admissionWebhooks.patch.enabled (not .Values.admissionWebhooks.certManager.enabled) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
 Renders the caBundle line of one webhook. Takes a dict of "root", "hooks"
-(from kubevela.existingWebhooks) and "name" (the webhook). It keeps a valid
+(from kubevela.existingWebhooks) and "name" (the webhook), and optionally
+"runtime", which says whether the serving process manages the cert; it
+defaults to kubevela.webhookRuntimeCerts. It keeps a valid
 caBundle that is already in the cluster, so that an upgrade does not break
-admission. When vela-core manages the cert, it renders no placeholder, because
-vela-core sets the caBundle at startup.
+admission. When the serving process manages the cert, it renders no
+placeholder, because that process sets the caBundle at startup.
 */}}
 {{- define "kubevela.webhookCABundle" -}}
 {{- $ca := dig .name "clientConfig" "caBundle" "" .hooks -}}
-{{- if include "kubevela.webhookRuntimeCerts" .root -}}
+{{- $runtime := ternary .runtime (include "kubevela.webhookRuntimeCerts" .root) (hasKey . "runtime") -}}
+{{- if $runtime -}}
 {{- if and $ca (ne $ca "Cg==") }}caBundle: {{ $ca }}{{ end -}}
 {{- else -}}
 caBundle: {{ default "Cg==" $ca }}
@@ -196,16 +283,18 @@ caBundle: {{ default "Cg==" $ca }}
 
 {{/*
 Renders the failurePolicy line of one webhook. Takes a dict of "root", "hooks",
-"name" and "policy". When vela-core manages the cert, webhooks start as Ignore
-until it serves and sets admissionWebhooks.failurePolicy itself, and the chart
-keeps the live policy on upgrade. With cert-manager or a supplied cert nothing
+"name" and "policy", and optionally "runtime" as for kubevela.webhookCABundle.
+When the serving process manages the cert, webhooks start as Ignore until it
+serves and sets admissionWebhooks.failurePolicy itself, and the chart keeps the
+live policy on upgrade. With cert-manager or a supplied cert nothing
 else sets it, so "policy" applies from the start.
 */}}
 {{- define "kubevela.webhookFailurePolicy" -}}
 {{- $live := dig .name "failurePolicy" "" .hooks -}}
-{{- if and (include "kubevela.webhookRuntimeCerts" .root) $live -}}
+{{- $runtime := ternary .runtime (include "kubevela.webhookRuntimeCerts" .root) (hasKey . "runtime") -}}
+{{- if and $runtime $live -}}
 failurePolicy: {{ $live }}
-{{- else if include "kubevela.webhookRuntimeCerts" .root -}}
+{{- else if $runtime -}}
 failurePolicy: Ignore
 {{- else -}}
 failurePolicy: {{ .policy }}

@@ -242,6 +242,86 @@ featureGates:
   autoMigrateLegacyConfigs: false
   disableWorkflowHTTP: false
   blockPrivateHTTPAddresses: false
+  ## @param featureGates.enableClusterInfrastructure Enable the cluster-infrastructure surface (Cluster Connect Phase 1): the SpokeCluster controller and webhook, their RBAC, and the separate vela-cluster-core pod that hosts them. The CRDs install either way (Helm applies crds/ unconditionally); with this off they are simply inert.
+  enableClusterInfrastructure: false
+
+## @section vela-cluster-core parameters
+## vela-cluster-core is a separate controller-manager pod that reconciles cluster-infrastructure
+## resources (SpokeCluster, and later Cluster/ClusterBlueprint). It only runs when
+## featureGates.enableClusterInfrastructure is true.
+clusterCore:
+  ## @param clusterCore.replicaCount Replicas for the vela-cluster-core deployment. Defaults to 2 so leader election and the SpokeCluster admission webhook survive a node drain; set to 1 for constrained single-node installs (for example local k3d). When replicaCount > 1 the chart default affinity is required hostname anti-affinity (not preferred), so a second node is needed for both pods to become Ready.
+  replicaCount: 2
+  ## @param clusterCore.affinity Affinity for vela-cluster-core pods. When empty, falls back to the top-level affinity value, then to required hostname podAntiAffinity when replicaCount > 1 (preferred when replicaCount is 1).
+  affinity: {}
+  ## @param clusterCore.topologySpreadConstraints Topology spread for vela-cluster-core pods. Leave unset for the chart default (hostname DoNotSchedule plus soft zone spread when replicaCount > 1; soft hostname only when replicaCount is 1). Set to [] to disable, or provide a full list to override.
+  topologySpreadConstraints:
+  ## @param clusterCore.podDisruptionBudget.enabled Create a PodDisruptionBudget when replicaCount > 1 so voluntary disruptions keep at least one webhook/controller pod.
+  ## @param clusterCore.podDisruptionBudget.minAvailable Minimum available pods during voluntary disruptions
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  ## @param clusterCore.concurrentReconciles Concurrent reconciles for cluster-infrastructure controllers
+  concurrentReconciles: 5
+  ## @param clusterCore.credentialCacheTTLSeconds The longest a materialized kubeconfig credential may be reused before vela-cluster-core re-reads its source Secret, in seconds. Only kubeconfig spokes are affected: a provider spoke's credential is resolved and cached by cluster-gateway. A credential is reused only until its own expiry in any case, and only when its source Secret is in the release namespace, where a change to it is watched; this value is a ceiling for a credential with a distant expiry, such as a long-lived client certificate. Set to 0 to disable caching and re-read the Secret on every reconcile.
+  credentialCacheTTLSeconds: 900
+  ## @param clusterCore.inventoryInterval How often vela-cluster-core reads the inventory of a connected spoke (status.clusterInfo: nodes, CPU, memory, pods) from the spoke, as a Go duration. Usage comes from metrics.k8s.io, so metrics-server is required on every spoke. "0s" reads it on every probe.
+  inventoryInterval: 5m
+  ## @param clusterCore.spokeEndpoint.denyPrivate When true, cluster-core refuses spoke API endpoints and kubeconfig proxy-url values that resolve to RFC1918 or CGNAT. Off by default so k3d/kind, VPC-peered private APIs and in-VPC proxies work; enable on hubs that should only dial public spoke endpoints. With credentialProviders.enabled or manageServingCert on, it also starts cluster-gateway with --spoke-dial-policy=private unless multicluster.clusterGateway.spokeDialPolicy is set.
+  spokeEndpoint:
+    denyPrivate: false
+  ## @param clusterCore.kubeconfigSecretNamespaces Namespaces where cluster-core may Get Secrets a SpokeCluster refers to (kubeconfig source Secrets, for reconcile and the admission webhook, and configFrom secretRef) when set. Empty (default) keeps cluster-wide secrets get on the ClusterRole so any tenant-ns SpokeCluster works. Non-empty drops that ClusterRole verb and installs Role/RoleBinding gets only in the listed namespaces (the release namespace already has secrets get via the gateway Role). ID-01 hardening for multi-tenant hubs.
+  kubeconfigSecretNamespaces: []
+  ## @param clusterCore.webhook.enabled Serve the SpokeCluster admission webhooks from vela-cluster-core. Defaults to true so turning on featureGates.enableClusterInfrastructure also enables admission; set false only to opt out. Templates still require the feature gate, so this flag alone does not deploy webhook resources. Certs are provisioned the same way as the main admission webhook: with admissionWebhooks.patch.enabled on and cert-manager off (the default), vela-cluster-core is started with --webhook-tls-secret and creates the serving cert in the Secret <fullname>-cluster-core-admission at startup, sets the caBundle of its webhook configurations, and raises failurePolicy from Ignore to admissionWebhooks.failurePolicy once its webhook server serves; with admissionWebhooks.certManager.enabled, cert-manager issues it and failurePolicy is admissionWebhooks.failurePolicy from the first apply; with patch.enabled false and cert-manager off, supply that Secret and the caBundle yourself. When false, CRD CEL plus the controller's SpecInvalid re-check are the admission backstops.
+  ## @param clusterCore.webhook.port Port the SpokeCluster admission webhook server listens on
+  webhook:
+    enabled: true
+    port: 9445
+  ## @param clusterCore.resources.limits.cpu vela-cluster-core cpu limit
+  ## @param clusterCore.resources.limits.memory vela-cluster-core memory limit
+  ## @param clusterCore.resources.requests.cpu vela-cluster-core cpu request
+  ## @param clusterCore.resources.requests.memory vela-cluster-core memory request
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 50m
+      memory: 64Mi
+  ## @param clusterCore.healthCheck.port Health probe port for vela-cluster-core
+  healthCheck:
+    port: 9441
+  ## @param clusterCore.metricsPort Metrics port for vela-cluster-core
+  metricsPort: 8080
+  ## @param clusterCore.networkPolicy.enabled Create a NetworkPolicy that limits who can scrape cluster-core /metrics and constrains egress. Off by default, because the same object restricts egress as well as ingress and an egress allowlist has to name everything the controller talks to: an outbound proxy or a non-standard API server port needs rules the chart cannot infer. Getting it wrong fails closed. Turn it on once the egress rules match your environment, and see docs/examples/spokecluster-connect/10-networkpolicy.yaml for an equivalent to adapt.
+  ## @skip clusterCore.networkPolicy.metricsScraperLabels
+  ## Pod labels that may scrape :metricsPort. Default matches common Prometheus operator labels.
+  ## @param clusterCore.networkPolicy.extraIngress Extra ingress rules appended after health/webhook/metrics (for example node CIDR pins for kubelet).
+  ## @param clusterCore.networkPolicy.extraEgress Extra egress rules appended after DNS/API/gateway.
+  networkPolicy:
+    enabled: false
+    metricsScraperLabels:
+      app.kubernetes.io/name: prometheus
+    extraIngress: []
+    extraEgress: []
+  ## @skip clusterCore.podSecurityContext
+  ## Pod-level security context for vela-cluster-core. Defaults match the Kubernetes restricted Pod Security Standard. Override BOTH clusterCore.podSecurityContext and clusterCore.securityContext to {} together when the runtime image cannot run as non-root. Clearing only one leaves the other restricted and the pod fails to start.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  ## @skip clusterCore.securityContext
+  ## Container security context for vela-cluster-core. Defaults match restricted PSS (drop ALL, no privilege escalation, read-only root). Must be cleared together with podSecurityContext (see above).
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 65532
 
 ## @section Definition restriction parameters
 
@@ -336,11 +416,17 @@ builtinDefinitions:
 ## @param multicluster.clusterGateway.resources.requests.memory ClusterGateway memory request
 ## @param multicluster.clusterGateway.resources.limits.cpu ClusterGateway cpu limit
 ## @param multicluster.clusterGateway.resources.limits.memory ClusterGateway memory limit
-## @param multicluster.clusterGateway.secureTLS.enabled Whether to enable secure TLS. When secure TLS and multicluster.enabled are on and cert-manager is off, the chart starts vela-core with --cluster-gateway-tls-secret, so vela-core generates the cluster-gateway serving cert at startup and sets the APIService caBundle when the APIService points at the chart's cluster-gateway Service
+## @param multicluster.clusterGateway.secureTLS.enabled Whether to enable secure TLS. When secure TLS and multicluster.enabled are on and cert-manager is off, the chart starts vela-core with --cluster-gateway-tls-secret, so vela-core generates the cluster-gateway serving cert at startup and sets the APIService caBundle when the APIService points at the chart's cluster-gateway Service. multicluster.clusterGateway.manageServingCert moves that job to cluster-gateway
 ## @param multicluster.clusterGateway.secureTLS.certPath Path to the certificate file
 ## @param multicluster.clusterGateway.secureTLS.certManager.enabled Whether to enable cert-manager
 ## @param multicluster.clusterGateway.serviceMonitor.enabled Whether to enable service monitor
 ## @param multicluster.clusterGateway.serviceMonitor.additionalLabels Additional labels for service monitor
+## @param multicluster.clusterGateway.credentialProviders.enabled Start cluster-gateway with the ClusterCredentialProviders feature gate, which lets it serve gateway Secrets of type Provider by calling a registered credential provider. A provider is installed from its own chart. Independent of multicluster.clusterGateway.manageServingCert. Needs a cluster-gateway image that knows the gate, which the default tag does not; an image without it refuses to start on an unknown feature gate.
+## @param multicluster.clusterGateway.credentialProviders.tokenRefreshInterval Hub default for how often cluster-gateway renews the credential of a provider spoke (--token-refresh-interval), as a Go duration. Empty leaves the gateway default, 80% of the credential's life; a longer value is capped there. Otherwise at least 1m. The SpokeCluster annotation cluster.core.oam.dev/token-refresh-interval overrides it. Rendered only with credential providers enabled
+## @param multicluster.clusterGateway.credentialProviders.describeInterval Hub default for how often cluster-gateway asks the provider for the endpoint, CA and cloud status of a provider spoke (--describe-interval), as a Go duration of at least 1m. Empty leaves the gateway default, 5m. The SpokeCluster annotation cluster.core.oam.dev/describe-interval overrides it. Rendered only with credential providers enabled
+## @param multicluster.clusterGateway.credentialProviders.caRetention Hub default for how long cluster-gateway still trusts a CA the provider stopped returning (--ca-retention), as a Go duration; 0 drops it at once. Empty leaves the gateway default, 168h. The SpokeCluster annotation cluster.core.oam.dev/ca-retention overrides it. Rendered only with credential providers enabled
+## @param multicluster.clusterGateway.manageServingCert Let cluster-gateway create and renew its own serving cert and set the APIService caBundle when the APIService points at the chart's cluster-gateway Service (otherwise it leaves the caBundle unchanged) (--cluster-gateway-tls-secret, --cluster-gateway-service and --cluster-gateway-cert-dir on cluster-gateway) instead of vela-core. Requires multicluster.enabled, secure TLS on and cert-manager off; the install fails otherwise. Needs a cluster-gateway image that has those flags, which the default tag does not; an image without them exits on an unknown flag.
+## @param multicluster.clusterGateway.spokeDialPolicy cluster-gateway --spoke-dial-policy: none, metadata or private. The gateway checks the IP address it connects to, so a spoke host name that later resolves into a refused range (DNS rebinding) is refused at the dial. Empty renders no flag, except that with clusterCore.spokeEndpoint.denyPrivate on and multicluster.clusterGateway.credentialProviders.enabled or multicluster.clusterGateway.manageServingCert in use the chart passes private. Any other value needs a cluster-gateway image that has the flag, which the default tag does not; an image without it exits on an unknown flag.
 multicluster:
   enabled: true
   metrics:
@@ -354,6 +440,9 @@ multicluster:
     port: 9443
     image:
       repository: oamdev/cluster-gateway
+      # This tag has neither the serving-cert flags that manageServingCert passes
+      # nor the ClusterCredentialProviders feature gate. Set a tag that has them
+      # before turning either of those values on.
       tag: v1.10.0-alpha.1@sha256:a5c092758b77aead90e05142e465796e4a65ec38d66b1a3cbc12f8593bb9063b
       pullPolicy: IfNotPresent
     resources:
@@ -363,6 +452,13 @@ multicluster:
       limits:
         cpu: 500m
         memory: 200Mi
+    credentialProviders:
+      enabled: false
+      tokenRefreshInterval: ""
+      describeInterval: ""
+      caRetention: ""
+    manageServingCert: false
+    spokeDialPolicy: ""
     secureTLS:
       enabled: true
       certManager:

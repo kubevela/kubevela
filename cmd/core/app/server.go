@@ -17,6 +17,7 @@ limitations under the License.
 package app
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
@@ -226,7 +227,16 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 		klog.InfoS("Multi-cluster gateway enabled, setting up multi-cluster capability",
 			"enableMetrics", coreOptions.MultiCluster.EnableClusterMetrics,
 			"metricsInterval", coreOptions.MultiCluster.ClusterMetricsInterval)
-		if err := setupMultiCluster(ctx, kubeConfig, coreOptions.MultiCluster, certClient, restartForNewCA(stop)); err != nil {
+		restart := restartForNewCA(stop)
+		if coreOptions.MultiCluster.ClusterGatewayTLSSecret == "" {
+			// vela-core does not manage the cluster-gateway serving cert, so it cannot tell when
+			// the CA changes: cert-manager or cluster-gateway itself replaces it. The direct-mode
+			// client reads the CA file once, so restart when that file changes.
+			if _, err := startGatewayCAWatcher(ctx, pkgmulticluster.DefaultClusterGatewayClientOptions, restart); err != nil {
+				return err
+			}
+		}
+		if err := setupMultiCluster(ctx, kubeConfig, coreOptions.MultiCluster, certClient, restart); err != nil {
 			klog.ErrorS(err, "Failed to setup multi-cluster")
 			return fmt.Errorf("failed to setup multi-cluster: %w", err)
 		}
@@ -638,6 +648,41 @@ func restartForNewCA(stop context.CancelFunc) func() {
 			time.AfterFunc(delay, stop)
 		})
 	}
+}
+
+// startGatewayCAWatcher calls restart when the CA file of the direct-mode
+// cluster-gateway client changes. It reports whether it started: only a client
+// with both a gateway URL and a CA file reads the CA. Use it when vela-core does
+// not manage the cluster-gateway serving cert (no --cluster-gateway-tls-secret).
+func startGatewayCAWatcher(ctx context.Context, opts pkgmulticluster.ClusterGatewayClientOptions, restart func()) (bool, error) {
+	if opts.URL == "" || opts.CAFile == "" {
+		return false, nil
+	}
+	if err := watchCAFile(ctx, opts.CAFile, servingCertResyncPeriod, restart); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// watchCAFile reads file now and calls restart when its content changes later.
+// A file that cannot be read is logged and checked again at the next period.
+func watchCAFile(ctx context.Context, file string, period time.Duration, restart func()) error {
+	initial, err := os.ReadFile(file)
+	if err != nil {
+		return errors.Wrap(err, "failed to read the cluster-gateway CA file")
+	}
+	go wait.UntilWithContext(ctx, func(context.Context) {
+		current, err := os.ReadFile(file)
+		if err != nil {
+			klog.ErrorS(err, "Failed to read the cluster-gateway CA file", "file", file)
+			return
+		}
+		if !bytes.Equal(current, initial) {
+			klog.InfoS("The cluster-gateway CA changed, restarting so the direct-mode client trusts it", "file", file)
+			restart()
+		}
+	}, period)
+	return nil
 }
 
 // webhookTLSOptions checks the webhook TLS flags and converts them into the

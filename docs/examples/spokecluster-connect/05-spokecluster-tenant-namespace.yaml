@@ -1,0 +1,61 @@
+# A detach SpokeCluster declared OUTSIDE vela-system.
+#
+# The gateway Secret always lives in vela-system, and Kubernetes forbids owner
+# references across namespaces. So the controller sets no owner reference on that
+# Secret, and the finalizer alone carries the cleanup on an ordinary delete.
+#
+# The controller marks the Secret with the SpokeCluster that wrote it:
+#   annotations
+#     spokecluster.core.oam.dev/owner            <namespace>/<name>; the key the adopt
+#                                                guard and the janitor read
+#     spokecluster.core.oam.dev/deletion-policy  detach or orphan
+#   labels
+#     app.kubernetes.io/managed-by               vela-cluster-core
+#     spokecluster.core.oam.dev/name             <name> (left off for a name over 63
+#                                                characters)
+#     spokecluster.core.oam.dev/namespace        <namespace>
+#
+# If the SpokeCluster is force-deleted (its finalizer patched off) while the policy is
+# detach, the gateway-secret janitor in vela-cluster-core finds the owner gone and
+# deletes the Secret within about 30 seconds.
+#
+# The kubeconfig Secret this one reads (team-a/spoke-kubeconfig) is in
+# 00-credential-secret-kubeconfig.yaml. vela-cluster-core reads tenant-namespace
+# Secrets with an uncached Get, so a rotated Secret is picked up at the next probe.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: tenant-spoke
+  namespace: team-a
+spec:
+  mode: connect
+  credential:
+    type: kubeconfig
+    kubeconfig:
+      secretRef:
+        # Resolves to team-a/spoke-kubeconfig.
+        name: spoke-kubeconfig
+  deletionPolicy: detach
+  probeIntervalSeconds: 10
+---
+# Expected result:
+#
+#   kubectl get spokecluster tenant-spoke -n team-a
+#   NAME           STATUS      VERSION        PLATFORM   READY   NODES   CPU%   MEM%   MODE      AGE
+#   tenant-spoke   Connected   v1.31.5+k3s1   k3s        1       1       4      23     connect   40s
+#
+#   kubectl get spokecluster tenant-spoke -n team-a -o wide
+#   adds CLOUD LATENCY LAST PROBE after STATUS, REGION after PLATFORM, CPU after CPU%,
+#   MEMORY and SYNCED after MEM%, and AUTH ENDPOINT after MODE.
+#   AUTH is spec.credential.type (kubeconfig here); CLOUD stays empty for a kubeconfig
+#   spoke.
+#
+#   kubectl get secret tenant-spoke -n vela-system -o jsonpath='{.metadata.ownerReferences}'
+#   (empty, by design)
+#
+#   kubectl get secret tenant-spoke -n vela-system -o jsonpath='{.metadata.annotations}'
+#   {"spokecluster.core.oam.dev/deletion-policy":"detach","spokecluster.core.oam.dev/owner":"team-a/tenant-spoke"}
+#
+#   kubectl get secrets -n vela-system -l spokecluster.core.oam.dev/namespace=team-a
+#   NAME           TYPE     DATA   AGE
+#   tenant-spoke   Opaque   3      40s

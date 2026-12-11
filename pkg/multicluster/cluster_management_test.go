@@ -24,6 +24,8 @@ import (
 
 	clusterv1alpha1 "github.com/oam-dev/cluster-gateway/pkg/apis/cluster/v1alpha1"
 	clustercommon "github.com/oam-dev/cluster-gateway/pkg/common"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -85,33 +87,63 @@ func TestKubeClusterConfig_SetCreateNamespace(t *testing.T) {
 
 func TestKubeClusterConfig_Validate(t *testing.T) {
 	testCases := []struct {
-		name        string
-		clusterName string
-		expectErr   bool
+		name      string
+		cfg       *KubeClusterConfig
+		expectErr bool
+		wantSub   string
 	}{
 		{
-			name:        "Empty name",
-			clusterName: "",
-			expectErr:   true,
+			name:      "Empty name",
+			cfg:       &KubeClusterConfig{ClusterName: ""},
+			expectErr: true,
 		},
 		{
-			name:        "Local name",
-			clusterName: ClusterLocalName,
-			expectErr:   true,
+			name:      "Local name",
+			cfg:       &KubeClusterConfig{ClusterName: ClusterLocalName},
+			expectErr: true,
 		},
 		{
-			name:        "Valid name",
-			clusterName: "prod",
-			expectErr:   false,
+			name: "Valid name with CA",
+			cfg: &KubeClusterConfig{
+				ClusterName: "prod",
+				Cluster: &clientcmdapi.Cluster{
+					Server:                   "https://example:6443",
+					CertificateAuthorityData: []byte("ca"),
+				},
+			},
+			expectErr: false,
+		},
+		{
+			name: "Insecure skip TLS allowed in Validate (gateway path refuses later)",
+			cfg: &KubeClusterConfig{
+				ClusterName: "prod",
+				Cluster: &clientcmdapi.Cluster{
+					Server:                "https://example:6443",
+					InsecureSkipTLSVerify: true,
+				},
+			},
+			expectErr: false,
+		},
+		{
+			name: "Empty CA allowed in Validate (gateway path refuses later)",
+			cfg: &KubeClusterConfig{
+				ClusterName: "prod",
+				Cluster: &clientcmdapi.Cluster{
+					Server: "https://example:6443",
+				},
+			},
+			expectErr: false,
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := &KubeClusterConfig{ClusterName: tc.clusterName}
-			err := cfg.Validate()
+			err := tc.cfg.Validate()
 			if tc.expectErr {
 				require.Error(t, err)
+				if tc.wantSub != "" {
+					require.Contains(t, err.Error(), tc.wantSub)
+				}
 			} else {
 				require.NoError(t, err)
 			}
@@ -202,6 +234,10 @@ func TestRegisterByVelaSecret(t *testing.T) {
 	ClusterGatewaySecretNamespace = "vela-system"
 	t.Cleanup(func() { ClusterGatewaySecretNamespace = oldNS })
 
+	// Records whether the already-exists prompt was consulted, so the ownership case
+	// below can assert the refusal short-circuits ahead of it.
+	var ownedSecretPrompted bool
+
 	testCases := []struct {
 		name      string
 		cfg       *KubeClusterConfig
@@ -227,19 +263,26 @@ func TestRegisterByVelaSecret(t *testing.T) {
 			},
 		},
 		{
-			name: "Token no CA when insecure",
+			name: "Token insecure skip TLS refused",
 			cfg: func() *KubeClusterConfig {
 				cfg := makeBaseClusterConfig("c-token-insecure")
 				cfg.Cluster.InsecureSkipTLSVerify = true
 				cfg.AuthInfo.Token = "tok"
 				return cfg
 			}(),
-			cli: fake.NewClientBuilder().WithScheme(scheme).Build(),
-			verify: func(t *testing.T, cli client.Client, cfg *KubeClusterConfig) {
-				var sec corev1.Secret
-				require.NoError(t, cli.Get(ctx, client.ObjectKey{Name: cfg.ClusterName, Namespace: ClusterGatewaySecretNamespace}, &sec))
-				require.Nil(t, sec.Data["ca.crt"])
-			},
+			cli:       fake.NewClientBuilder().WithScheme(scheme).Build(),
+			expectErr: true,
+		},
+		{
+			name: "Token empty CA refused",
+			cfg: func() *KubeClusterConfig {
+				cfg := makeBaseClusterConfig("c-token-empty-ca")
+				cfg.Cluster.CertificateAuthorityData = nil
+				cfg.AuthInfo.Token = "tok"
+				return cfg
+			}(),
+			cli:       fake.NewClientBuilder().WithScheme(scheme).Build(),
+			expectErr: true,
 		},
 		{
 			name: "Exec success",
@@ -288,6 +331,80 @@ func TestRegisterByVelaSecret(t *testing.T) {
 				require.Equal(t, []byte("key"), sec.Data["tls.key"])
 				require.Equal(t, []byte("http://proxy.example:8080"), sec.Data["proxy-url"])
 				require.Equal(t, string(clusterv1alpha1.CredentialTypeX509Certificate), sec.Labels[clustercommon.LabelKeyClusterCredentialType])
+			},
+		},
+		{
+			name: "Refuse overwrite of SpokeCluster-managed Secret",
+			cfg: func() *KubeClusterConfig {
+				cfg := makeBaseClusterConfig("c-owned")
+				cfg.AuthInfo.Token = "new-token"
+				cfg.ClusterAlreadyExistCallback = func(string) bool { return true }
+				return cfg
+			}(),
+			cli: func() client.Client {
+				pre := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "c-owned",
+						Namespace: ClusterGatewaySecretNamespace,
+						Labels: map[string]string{
+							clustercommon.LabelKeyClusterCredentialType: string(clusterv1alpha1.CredentialTypeServiceAccountToken),
+						},
+						Annotations: map[string]string{
+							SpokeClusterOwnerAnnotation: "vela-system/c-owned",
+						},
+						ResourceVersion: "1",
+					},
+					Data: map[string][]byte{"token": []byte("old-token"), "endpoint": []byte("https://example:6443")},
+				}
+				return fake.NewClientBuilder().WithScheme(scheme).WithObjects(pre).Build()
+			}(),
+			expectErr: true,
+			verify: func(t *testing.T, cli client.Client, cfg *KubeClusterConfig) {
+				var sec corev1.Secret
+				require.NoError(t, cli.Get(ctx, client.ObjectKey{Name: cfg.ClusterName, Namespace: ClusterGatewaySecretNamespace}, &sec))
+				require.Equal(t, []byte("old-token"), sec.Data["token"], "join must not overwrite a SpokeCluster-managed Secret")
+			},
+		},
+		{
+			// The refusal must come before the overwrite prompt. A caller without --yes
+			// answers false, and a script reading EOF answers false too; if the prompt ran
+			// first, that path returned without ever saying the Secret belongs to a
+			// SpokeCluster. ownedSecretPrompted records whether the prompt was consulted.
+			name: "Refuse SpokeCluster-managed Secret without consulting the overwrite prompt",
+			cfg: func() *KubeClusterConfig {
+				cfg := makeBaseClusterConfig("c-owned-noyes")
+				cfg.AuthInfo.Token = "new-token"
+				cfg.ClusterAlreadyExistCallback = func(string) bool {
+					ownedSecretPrompted = true
+					return false
+				}
+				return cfg
+			}(),
+			cli: func() client.Client {
+				pre := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "c-owned-noyes",
+						Namespace: ClusterGatewaySecretNamespace,
+						Labels: map[string]string{
+							clustercommon.LabelKeyClusterCredentialType: string(clusterv1alpha1.CredentialTypeServiceAccountToken),
+						},
+						Annotations: map[string]string{
+							SpokeClusterOwnerAnnotation: "tenant-a/c-owned-noyes",
+						},
+						ResourceVersion: "1",
+					},
+					Data: map[string][]byte{"token": []byte("old-token"), "endpoint": []byte("https://example:6443")},
+				}
+				return fake.NewClientBuilder().WithScheme(scheme).WithObjects(pre).Build()
+			}(),
+			expectErr: true,
+			verify: func(t *testing.T, cli client.Client, cfg *KubeClusterConfig) {
+				require.False(t, ownedSecretPrompted,
+					"ownership is not the operator's decision, so join must refuse without asking")
+				var sec corev1.Secret
+				require.NoError(t, cli.Get(ctx, client.ObjectKey{Name: cfg.ClusterName, Namespace: ClusterGatewaySecretNamespace}, &sec))
+				require.Equal(t, []byte("old-token"), sec.Data["token"])
+				require.Equal(t, "1", sec.ResourceVersion, "a refused join must not write at all")
 			},
 		},
 		{
@@ -506,6 +623,128 @@ func TestDetachCluster(t *testing.T) {
 		})
 	}
 }
+
+var _ = Describe("DetachCluster with a provider spoke", func() {
+	var (
+		ctx    context.Context
+		scheme *runtime.Scheme
+		oldNS  string
+	)
+	newSecret := func(name string, extra map[string]string) *corev1.Secret {
+		labels := map[string]string{
+			clustercommon.LabelKeyClusterCredentialType: "Provider",
+			clustercommon.LabelKeyClusterEndpointType:   "Const",
+		}
+		for k, v := range extra {
+			labels[k] = v
+		}
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ClusterGatewaySecretNamespace, Labels: labels}}
+	}
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		scheme = newTestScheme()
+		oldNS = ClusterGatewaySecretNamespace
+		ClusterGatewaySecretNamespace = "vela-system"
+	})
+
+	AfterEach(func() {
+		ClusterGatewaySecretNamespace = oldNS
+	})
+
+	It("deletes the provider spoke secret", func() {
+		cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(newSecret("spoke", nil)).Build()
+		Expect(DetachCluster(ctx, cli, "spoke")).To(Succeed())
+		err := cli.Get(ctx, client.ObjectKey{Namespace: ClusterGatewaySecretNamespace, Name: "spoke"}, &corev1.Secret{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "secret still present: %v", err)
+	})
+
+	It("refuses a provider registration secret", func() {
+		reg := newSecret("cluster-credential-provider-aws", map[string]string{"cluster.core.oam.dev/cluster-credential-provider": "aws"})
+		cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(reg).Build()
+		Expect(DetachCluster(ctx, cli, reg.Name)).NotTo(Succeed())
+		Expect(cli.Get(ctx, client.ObjectKeyFromObject(reg), &corev1.Secret{})).To(Succeed())
+	})
+})
+
+var _ = Describe("join over a credential provider registration Secret", func() {
+	It("refuses to overwrite the registration and leaves its data intact", func() {
+		oldNS := ClusterGatewaySecretNamespace
+		ClusterGatewaySecretNamespace = "vela-system"
+		DeferCleanup(func() { ClusterGatewaySecretNamespace = oldNS })
+
+		reg := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "cluster-credential-provider-aws",
+				Namespace: ClusterGatewaySecretNamespace,
+				Labels:    map[string]string{"cluster.core.oam.dev/cluster-credential-provider": "aws"},
+			},
+			Data: map[string][]byte{"schema.json": []byte("{}"), "identities": []byte("[]")},
+		}
+		cli := fake.NewClientBuilder().WithScheme(newTestScheme()).WithObjects(reg).Build()
+		cfg := makeBaseClusterConfig(reg.Name)
+		cfg.AuthInfo.Token = "tok"
+
+		err := cfg.createOrUpdateClusterSecret(context.Background(), cli)
+		Expect(err).To(MatchError(ContainSubstring("credential provider registration")))
+
+		var got corev1.Secret
+		Expect(cli.Get(context.Background(), client.ObjectKeyFromObject(reg), &got)).To(Succeed())
+		Expect(got.Data).To(HaveKey("schema.json"))
+		Expect(got.Data).To(HaveKey("identities"))
+		Expect(got.Data).NotTo(HaveKey("token"))
+	})
+})
+
+var _ = Describe("join with a file-based certificate-authority", func() {
+	var oldNS string
+	BeforeEach(func() {
+		oldNS = ClusterGatewaySecretNamespace
+		ClusterGatewaySecretNamespace = "vela-system"
+	})
+	AfterEach(func() { ClusterGatewaySecretNamespace = oldNS })
+
+	It("reads a CA path relative to the kubeconfig into ca.crt", func() {
+		dir := GinkgoT().TempDir()
+		Expect(os.WriteFile(filepath.Join(dir, "ca.crt"), []byte("file-ca"), 0o600)).To(Succeed())
+		cli := fake.NewClientBuilder().WithScheme(newTestScheme()).Build()
+		cfg := makeBaseClusterConfig("c-file-ca")
+		cfg.FilePath = filepath.Join(dir, "kubeconfig")
+		cfg.Cluster.CertificateAuthorityData = nil
+		cfg.Cluster.CertificateAuthority = "ca.crt"
+		cfg.AuthInfo.Token = "tok"
+
+		Expect(cfg.createOrUpdateClusterSecret(context.Background(), cli)).To(Succeed())
+		var sec corev1.Secret
+		Expect(cli.Get(context.Background(), client.ObjectKey{Namespace: ClusterGatewaySecretNamespace, Name: "c-file-ca"}, &sec)).To(Succeed())
+		Expect(sec.Data["ca.crt"]).To(Equal([]byte("file-ca")))
+	})
+
+	It("refuses when the CA file cannot be read", func() {
+		cli := fake.NewClientBuilder().WithScheme(newTestScheme()).Build()
+		cfg := makeBaseClusterConfig("c-missing-ca")
+		cfg.Cluster.CertificateAuthorityData = nil
+		cfg.Cluster.CertificateAuthority = filepath.Join(GinkgoT().TempDir(), "absent.crt")
+		cfg.AuthInfo.Token = "tok"
+
+		Expect(cfg.createOrUpdateClusterSecret(context.Background(), cli)).To(MatchError(ContainSubstring("failed to read certificate-authority")))
+	})
+})
+
+var _ = Describe("join with a malformed endpoint", func() {
+	It("does not echo the endpoint or its userinfo in the error", func() {
+		cli := fake.NewClientBuilder().WithScheme(newTestScheme()).Build()
+		cfg := makeBaseClusterConfig("c-bad-url")
+		cfg.Cluster.Server = "https://admin:s3cret@spoke.example:bad-port"
+		cfg.Cluster.TLSServerName = "spoke.example"
+		cfg.AuthInfo.Token = "tok"
+
+		err := cfg.createOrUpdateClusterSecret(context.Background(), cli)
+		Expect(err).To(MatchError(ContainSubstring("endpoint is not a valid URL")))
+		Expect(err.Error()).NotTo(ContainSubstring("s3cret"))
+		Expect(err.Error()).NotTo(ContainSubstring("admin"))
+	})
+})
 
 func TestRenameCluster(t *testing.T) {
 	ctx := context.Background()

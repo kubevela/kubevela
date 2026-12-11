@@ -18,6 +18,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -136,5 +137,54 @@ var _ = Describe("webhook serving cert", func() {
 		serving.Store(true)
 		Eventually(func() admissionregistrationv1.FailurePolicyType { return *getWebhook().FailurePolicy }).
 			Should(Equal(admissionregistrationv1.Fail))
+	})
+})
+
+var _ = Describe("parseNamespacedName", func() {
+	It("splits <namespace>/<name>", func() {
+		namespace, name, err := parseNamespacedName("some-flag", "vela-system/my-secret")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(namespace).To(Equal("vela-system"))
+		Expect(name).To(Equal("my-secret"))
+	})
+
+	DescribeTable("rejects malformed references", func(ref string) {
+		_, _, err := parseNamespacedName("some-flag", ref)
+		Expect(err).To(MatchError(ContainSubstring("--some-flag")))
+	},
+		Entry("no namespace", "my-secret"),
+		Entry("empty namespace", "/my-secret"),
+		Entry("empty name", "vela-system/"),
+		Entry("empty", ""),
+		Entry("extra segment", "vela-system/my-secret/extra"),
+	)
+})
+
+var _ = Describe("retryStartup", func() {
+	BeforeEach(func() {
+		orig := startupRetryInterval
+		startupRetryInterval = time.Millisecond
+		DeferCleanup(func() { startupRetryInterval = orig })
+	})
+
+	It("retries until fn succeeds", func() {
+		calls := 0
+		Expect(retryStartup(context.Background(), "test", func(context.Context) error {
+			calls++
+			if calls < 3 {
+				return errors.New("webhook configuration not found yet")
+			}
+			return nil
+		})).To(Succeed())
+		Expect(calls).To(Equal(3))
+	})
+
+	It("returns the last error after the timeout", func() {
+		orig := startupRetryTimeout
+		startupRetryTimeout = 20 * time.Millisecond
+		DeferCleanup(func() { startupRetryTimeout = orig })
+
+		Expect(retryStartup(context.Background(), "test", func(context.Context) error { return errors.New("never") })).
+			To(MatchError("never"))
 	})
 })

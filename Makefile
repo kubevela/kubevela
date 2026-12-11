@@ -12,7 +12,7 @@ all: build
 # Targets
 
 ## test: Run tests
-test: envtest unit-test-core test-cli-gen test-hack-scripts
+test: envtest unit-test-core unit-test-chart test-cli-gen test-hack-scripts
 	@$(OK) unit-tests pass
 
 ## test-hack-scripts: Run the tests of the scripts in hack/ (needs jq)
@@ -40,6 +40,10 @@ test-definitions: envtest
 ## update-definition-goldens: Rewrite the shipped definitions' golden renders after an intended change; note it for the release
 update-definition-goldens: envtest
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" VELA_SHIPPED_DEFINITION_TESTS=1 UPDATE_GOLDEN=1 go test ./pkg/definition/cuetest/ -run TestShippedDefinitionsMatchTheirGoldenRenders
+
+## unit-test-chart: Run the helm render tests for the vela-core chart (needs helm on PATH; CI installs it in env-setup)
+unit-test-chart:
+	go test ./test/chart/...
 
 ## build: Build vela cli binary
 build: vela-cli kubectl-vela
@@ -143,6 +147,10 @@ core-test:
 ## manager: Build vela core manager binary
 manager:
 	$(GOBUILD_ENV) go build -o bin/manager -a -ldflags $(LDFLAGS) ./cmd/core/main.go
+
+## cluster-manager: Build vela-cluster-core manager binary (cluster-infrastructure controllers)
+cluster-manager:
+	$(GOBUILD_ENV) go build -o bin/cluster-manager -a -ldflags $(LDFLAGS) ./cmd/cluster-core/main.go
 
 ## manifests: Generate manifests e.g. CRD, RBAC etc.
 manifests: tidy installcue kustomize sync-crds

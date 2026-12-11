@@ -1,0 +1,137 @@
+{{- if .Values.multicluster.enabled }}
+# cluster-gateway runs under its own ServiceAccount, not vela-core's. The name is fixed
+# because a credential provider accepts calls only from this ServiceAccount, and the
+# provider chart names it by default. It is created whatever serviceAccount.create says.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kubevela-cluster-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubevela.labels" . | nindent 4 }}
+---
+# The gateway's Secret namespace (--secret-namespace) is the release namespace. It reads the
+# cluster Secrets and the credential provider registration Secrets there through an informer.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "kubevela.fullname" . }}:cluster-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubevela.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch"]
+  {{- if include "kubevela.clusterGatewaySelfManagedCerts" . }}
+  # Its serving cert. The chart creates the Secret empty, so the gateway never needs create.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["{{ include "kubevela.fullname" . }}-cluster-gateway-tls-v2"]
+    verbs: ["get", "update"]
+  {{- end }}
+  {{- if .Values.multicluster.clusterGateway.credentialProviders.enabled }}
+  # A token of its own ServiceAccount, with an audience that names the provider it calls.
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    resourceNames: ["kubevela-cluster-gateway"]
+    verbs: ["create"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "kubevela.fullname" . }}:cluster-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubevela.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "kubevela.fullname" . }}:cluster-gateway
+subjects:
+  - kind: ServiceAccount
+    name: kubevela-cluster-gateway
+    namespace: {{ .Release.Namespace }}
+---
+# What the generic aggregated API server reads to serve requests: namespaces for the
+# NamespaceLifecycle admission plugin, the admission webhook and policy configurations,
+# and OCM ManagedClusters, which it caches when the ManagedCluster CRD is installed.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "kubevela.fullname" . }}:cluster-gateway
+  labels:
+    {{- include "kubevela.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources:
+      - mutatingwebhookconfigurations
+      - validatingwebhookconfigurations
+      - validatingadmissionpolicies
+      - validatingadmissionpolicybindings
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["cluster.open-cluster-management.io"]
+    resources: ["managedclusters"]
+    verbs: ["get", "list", "watch"]
+  {{- if include "kubevela.clusterGatewaySelfManagedCerts" . }}
+  # The caBundle of its APIService, which it keeps in sync with its serving cert.
+  - apiGroups: ["apiregistration.k8s.io"]
+    resources: ["apiservices"]
+    resourceNames: ["v1alpha1.cluster.core.oam.dev"]
+    verbs: ["get", "update"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "kubevela.fullname" . }}:cluster-gateway
+  labels:
+    {{- include "kubevela.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "kubevela.fullname" . }}:cluster-gateway
+subjects:
+  - kind: ServiceAccount
+    name: kubevela-cluster-gateway
+    namespace: {{ .Release.Namespace }}
+---
+# Delegated authentication and authorization (TokenReview, SubjectAccessReview), as for any
+# aggregated API server.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "kubevela.fullname" . }}:cluster-gateway:auth-delegator
+  labels:
+    {{- include "kubevela.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: kubevela-cluster-gateway
+    namespace: {{ .Release.Namespace }}
+---
+# The extension-apiserver-authentication ConfigMap in kube-system (client CA and
+# request-header settings).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "kubevela.fullname" . }}:cluster-gateway:auth-reader
+  namespace: kube-system
+  labels:
+    {{- include "kubevela.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: extension-apiserver-authentication-reader
+subjects:
+  - kind: ServiceAccount
+    name: kubevela-cluster-gateway
+    namespace: {{ .Release.Namespace }}
+{{- end }}

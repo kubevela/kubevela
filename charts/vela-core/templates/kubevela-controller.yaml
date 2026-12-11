@@ -47,7 +47,14 @@ rules:
     verbs: ["get", "list", "watch"]
   - apiGroups: ["apiregistration.k8s.io"]
     resources: ["apiservices"]
-    verbs: ["get", "list", "watch", "update"]
+    verbs: ["get", "list", "watch"]
+  {{- if include "kubevela.clusterGatewayRuntimeCerts" . }}
+  # vela-core sets the caBundle of the cluster-gateway APIService, and of no other.
+  - apiGroups: ["apiregistration.k8s.io"]
+    resources: ["apiservices"]
+    resourceNames: ["v1alpha1.cluster.core.oam.dev"]
+    verbs: ["update"]
+  {{- end }}
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["*"]
@@ -492,11 +499,12 @@ spec:
                  mount it. It writes the files into an emptyDir at startup. */}}
           {{- $webhookRuntime := include "kubevela.webhookRuntimeCerts" . }}
           {{- $gatewayRuntime := include "kubevela.clusterGatewayRuntimeCerts" . }}
-          {{ if .Values.admissionWebhooks.enabled }}
           ports:
+          {{ if .Values.admissionWebhooks.enabled }}
             - containerPort: {{ .Values.webhookService.port }}
               name: webhook-server
               protocol: TCP
+          {{ end }}
             - containerPort: {{ .Values.healthCheck.port }}
               name: healthz
               protocol: TCP
@@ -518,7 +526,6 @@ spec:
             timeoutSeconds: {{ .Values.livenessProbe.timeoutSeconds }}
             failureThreshold: {{ .Values.livenessProbe.failureThreshold }}
             successThreshold: {{ .Values.livenessProbe.successThreshold }}
-          {{ end }}
           {{ if or $needAdmissionTLS $needClusterGatewayTLS }}
           volumeMounts:
             {{ if $needAdmissionTLS }}
@@ -556,8 +563,13 @@ spec:
           secret:
             defaultMode: 420
             secretName: {{ template "kubevela.fullname" . }}-cluster-gateway-tls-v2
+            # Only the CA: the Secret also holds the gateway's private keys.
+            {{- $caKey := ternary "ca.crt" "ca" .Values.multicluster.clusterGateway.secureTLS.certManager.enabled }}
+            items:
+              - key: {{ $caKey }}
+                path: {{ $caKey }}
           {{- end }}
-      {{ end }}
+        {{ end }}
       {{ end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

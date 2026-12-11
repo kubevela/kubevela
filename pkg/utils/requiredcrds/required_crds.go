@@ -112,6 +112,8 @@ var Optional = []CRD{
 		Plural:           "packages",
 		GroupVersionKind: schema.GroupVersionKind{Group: "cue.oam.dev", Version: "v1alpha1", Kind: "Package"},
 	},
+	// vela-core never watches SpokeCluster; vela-cluster-core reconciles it.
+	core("spokeclusters", "SpokeCluster", "v1beta1"),
 }
 
 // Verify reports every required CRD the cluster does not serve.

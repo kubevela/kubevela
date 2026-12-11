@@ -1,0 +1,99 @@
+# Two EKS spokes through the aws credential provider. You create no Secret for them.
+#
+# spoke-a uses the provider's Pod Identity, spoke-b its IRSA identity. Both run
+# through the same provider pod: one pod can hold both identities at once, and each
+# spoke picks one with `identity`. Install the provider first, see
+# 04-credential-provider-aws-install.yaml; the IAM roles are in
+# 12-aws-iam-trust-policies.md and the spoke-side Kubernetes identity in
+# 13-eks-spoke-authorization.yaml.
+#
+# What happens for each spoke:
+#   1. vela-cluster-core writes a gateway Secret in vela-system with only the provider
+#      name "aws" and this config as JSON (see 99-gateway-secret-reference.yaml). No
+#      credential, endpoint or CA is stored on the hub.
+#   2. When cluster-gateway proxies a request, it calls the provider over gRPC. The
+#      provider takes the hub identity that `identity` names, checks roleArn (and
+#      accountRoleArn, if set) against its allowedRoles, calls sts:AssumeRole with
+#      externalId and the session tag vela-cluster=<SpokeCluster name>, reads the
+#      endpoint and CA with eks:DescribeCluster, and presigns an EKS token.
+#   3. cluster-gateway keeps the answer in memory and asks again before the token
+#      expires.
+#
+# externalId is a value you choose and write into the spoke role's trust policy
+# (condition sts:ExternalId). The provider sends it unchanged and does not build or
+# check it, so AWS refuses AssumeRole when the two differ. The convention is to name
+# the identity that calls, so a value copied to another hub does not work there:
+#
+#   <hub region>/<hub account>/<hub cluster>/<namespace>/<provider ServiceAccount>
+#
+# The ServiceAccount is the provider's own, credential-provider-aws, not the one of
+# vela-cluster-core or cluster-gateway. The value is the same for every spoke of one hub.
+#
+# identity is optional. Without it the provider's defaultIdentity applies. The chart
+# default for defaultIdentity is "", which means irsa when irsa.roleArn is set and
+# podIdentity otherwise. A spoke that names an identity the pod does not have gets
+# CredentialValid=False with reason ConfigInvalid ("identity ... is not available in
+# this pod"). The registration Secret lists the identities the pod has, under the key
+# identities.
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: spoke-a
+  namespace: vela-system
+  labels:
+    # Free-form, for your own selectors. The controller does not read them.
+    provider: aws
+    region: us-west-2
+spec:
+  mode: connect
+  credential:
+    type: credentialProvider
+    credentialProvider:
+      name: aws
+      config:
+        # The EKS cluster name in AWS. It can differ from the SpokeCluster name.
+        clusterName: spoke-a
+        region: us-west-2
+        # A role in the spoke's account. It must be on the provider's allowedRoles
+        # (here through the entry arn:aws:iam::222222222222:role/vela-{cluster}).
+        roleArn: arn:aws:iam::222222222222:role/vela-spoke-a
+        externalId: us-west-2/111111111111/hub1/vela-system/credential-provider-aws
+        identity: podIdentity
+        # Optional: a role to assume first, before roleArn, when the spoke role trusts
+        # a role in its own account rather than the hub role. It must also be on
+        # allowedRoles. See 12-aws-iam-trust-policies.md.
+        # accountRoleArn: arn:aws:iam::222222222222:role/vela-account-entry
+  probeIntervalSeconds: 30
+  deletionPolicy: detach
+---
+apiVersion: core.oam.dev/v1beta1
+kind: SpokeCluster
+metadata:
+  name: spoke-b
+  namespace: vela-system
+  labels:
+    provider: aws
+    region: us-west-2
+spec:
+  mode: connect
+  credential:
+    type: credentialProvider
+    credentialProvider:
+      name: aws
+      config:
+        clusterName: spoke-b
+        region: us-west-2
+        roleArn: arn:aws:iam::222222222222:role/vela-spoke-b
+        externalId: us-west-2/111111111111/hub1/vela-system/credential-provider-aws
+        # The IRSA identity comes from irsa.roleArn in the provider chart. The chart
+        # does more than annotate the ServiceAccount: it also mounts a projected
+        # sts.amazonaws.com token and sets AWS_ROLE_ARN and
+        # AWS_WEB_IDENTITY_TOKEN_FILE on the pod. That is required when the
+        # ServiceAccount also has a Pod Identity association, because EKS then skips
+        # the IRSA injection and the annotation alone gives the pod no IRSA identity.
+        identity: irsa
+  # The probe interval has nothing to do with token freshness: cluster-gateway asks
+  # the provider for a new token before the old one expires, whether or not anything
+  # probes the spoke.
+  probeIntervalSeconds: 60
+  deletionPolicy: detach

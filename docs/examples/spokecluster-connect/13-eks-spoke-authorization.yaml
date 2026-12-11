@@ -1,0 +1,75 @@
+# Give the spoke role a Kubernetes identity on an EKS spoke, then bind that identity to
+# the least-privilege ClusterRole from 09-spoke-least-privilege-rbac.yaml.
+#
+# The EKS token the provider mints authenticates as the spoke role
+# (arn:aws:iam::222222222222:role/vela-spoke-a). EKS maps it to a username and to
+# groups; RBAC on the spoke decides what that identity may do. Map it to a group of
+# your own (here vela:spoke-connect) and bind only that group. Never map it to
+# system:masters.
+#
+# Pick ONE of the two ways, by the spoke's authentication mode:
+#   aws eks describe-cluster --name spoke-a --query cluster.accessConfig.authenticationMode
+#
+# ---------------------------------------------------------------------------------
+# Way 1: aws-auth ConfigMap (mode CONFIG_MAP, or API_AND_CONFIG_MAP)
+#
+# Add one entry to mapRoles in kube-system/aws-auth on the spoke. Edit the ConfigMap
+# in place; do not apply a whole aws-auth ConfigMap from a file, because that replaces
+# every existing entry, including the node role, and the nodes leave the cluster.
+#
+#   kubectl --context spoke-a -n kube-system edit configmap aws-auth
+#
+#   mapRoles: |
+#     ...existing entries, unchanged...
+#     - rolearn: arn:aws:iam::222222222222:role/vela-spoke-a
+#       username: vela-hub
+#       groups:
+#         - vela:spoke-connect
+#
+# The rolearn is the role ARN without a path. A role with a path
+# (role/team/vela-spoke-a) is written here as role/vela-spoke-a.
+#
+# ---------------------------------------------------------------------------------
+# Way 2: EKS access entry (mode API or API_AND_CONFIG_MAP)
+#
+# Switching from CONFIG_MAP to API_AND_CONFIG_MAP keeps aws-auth working. The switch
+# cannot be reversed: a cluster never goes back to CONFIG_MAP.
+#
+#   aws eks update-cluster-config --name spoke-a \
+#     --access-config authenticationMode=API_AND_CONFIG_MAP
+#
+#   aws eks create-access-entry --cluster-name spoke-a \
+#     --principal-arn arn:aws:iam::222222222222:role/vela-spoke-a \
+#     --type STANDARD --username vela-hub --kubernetes-groups vela:spoke-connect
+#
+# Associate NO access policy. With --kubernetes-groups the entry only gives the role
+# its username and group, and the ClusterRoleBinding below grants exactly what the hub
+# reads. AmazonEKSViewPolicy is not needed and grants far more: read access to most
+# objects in every namespace.
+#
+#   aws eks list-associated-access-policies --cluster-name spoke-a \
+#     --principal-arn arn:aws:iam::222222222222:role/vela-spoke-a
+#   -> "associatedAccessPolicies": []
+#
+# ---------------------------------------------------------------------------------
+# Then, for either way: apply the ClusterRole from 09-spoke-least-privilege-rbac.yaml
+# and this binding on the spoke. It is the same Group binding as in 09.
+#
+# Check what the identity may do:
+#   kubectl --context spoke-a auth can-i list nodes --as vela-hub --as-group vela:spoke-connect
+#   kubectl --context spoke-a auth can-i get secrets -n kube-system --as vela-hub --as-group vela:spoke-connect
+# The first answers yes, the second no.
+#
+# metrics-server must run on the spoke too (on EKS, the metrics-server add-on).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kubevela-spoke-connect-group
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kubevela-spoke-connect
+subjects:
+  - kind: Group
+    apiGroup: rbac.authorization.k8s.io
+    name: vela:spoke-connect
