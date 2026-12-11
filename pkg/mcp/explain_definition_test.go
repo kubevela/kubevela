@@ -218,6 +218,7 @@ var _ = Describe("explain_definition", func() {
 				PodDisruptive:       true,
 				ManageWorkload:      true,
 				ControlPlaneOnly:    true,
+				RevisionEnabled:     true,
 				Schematic:           &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: "$super: properties: {}\n"}},
 			},
 		}
@@ -227,7 +228,7 @@ var _ = Describe("explain_definition", func() {
 		Expect(res.IsError).To(BeFalse(), toJSON(res))
 		Expect(out.Trait.AppliesToComponents).To(BeEmpty())
 		Expect(out.Meta.Warnings).To(ContainElement(
-			`this trait extends "expose" and leaves appliesToWorkloads, appliesToComponents, workloadRefPath, stage, manageWorkload, controlPlaneOnly empty or false; when definition inheritance is enabled it takes them from its parent, so explain the parent for their values`))
+			`this trait extends "expose" and leaves appliesToWorkloads, appliesToComponents, workloadRefPath, stage, manageWorkload, controlPlaneOnly, revisionEnabled empty or false; when definition inheritance is enabled it takes them from its parent, so explain the parent for their values`))
 
 		var pinned ExplainDefinitionOutput
 		res = h.call("explain_definition", map[string]any{"name": "expose-pinned", "type": "trait"}, &pinned)

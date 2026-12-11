@@ -61,6 +61,7 @@ type TraitBehaviour struct {
 	PodDisruptive       bool     `json:"podDisruptive"`
 	ManageWorkload      bool     `json:"manageWorkload,omitempty"`
 	ControlPlaneOnly    bool     `json:"controlPlaneOnly,omitempty"`
+	RevisionEnabled     bool     `json:"revisionEnabled,omitempty"`
 	Stage               string   `json:"stage,omitempty"`
 	WorkloadRefPath     string   `json:"workloadRefPath,omitempty"`
 }
@@ -332,6 +333,7 @@ func loadDefinitionFacts(ctx context.Context, cli client.Client, defType, ns, na
 				PodDisruptive:       o.Spec.PodDisruptive,
 				ManageWorkload:      o.Spec.ManageWorkload,
 				ControlPlaneOnly:    o.Spec.ControlPlaneOnly,
+				RevisionEnabled:     o.Spec.RevisionEnabled,
 				Stage:               string(o.Spec.Stage),
 				WorkloadRefPath:     o.Spec.WorkloadRefPath,
 			},
@@ -415,6 +417,9 @@ func inheritableTraitFieldsLeftOpen(t *TraitBehaviour) []string {
 	}
 	if !t.ControlPlaneOnly {
 		empty = append(empty, "controlPlaneOnly")
+	}
+	if !t.RevisionEnabled {
+		empty = append(empty, "revisionEnabled")
 	}
 	return empty
 }
