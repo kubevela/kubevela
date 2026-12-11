@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -46,6 +47,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/config"
+	common2 "github.com/oam-dev/kubevela/pkg/controller/common"
 	"github.com/oam-dev/kubevela/pkg/controller/core.oam.dev/v1beta1/application/assemble"
 	ctrlutil "github.com/oam-dev/kubevela/pkg/controller/utils"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
@@ -442,28 +444,16 @@ func (h *AppHandler) prepareWorkloadAndManifests(ctx context.Context,
 
 		if utilfeature.DefaultMutableFeatureGate.Enabled(features.MultiStageComponentApply) {
 			// inject the main workload output as "output" in the context
-			tempCtx := appfile.NewBasicContext(*ctxData, wl.Params)
-			if err := wl.EvalContext(tempCtx); err != nil {
-				return
-			}
-			base, _ := tempCtx.Output()
-			componentWorkload, err := base.Unstructured()
+			// A refusal is logged where it is made.
+			object, _, err := h.liveWorkloadOutput(ctx, wl, ctxData)
 			if err != nil {
-				return
+				// The traits render without context.output. Say why, so a requester
+				// who may not read the workload is not left with a silent gap.
+				klog.V(common2.LogDebug).InfoS("failed to fetch workload output resource", "app", klog.KObj(h.app),
+					"component", comp.Name, "err", err.Error())
+			} else if object != nil {
+				ctxData.Output = object
 			}
-			if componentWorkload.GetName() == "" {
-				componentWorkload.SetName(ctxData.CompName)
-			}
-			_ctx := util.WithCluster(tempCtx.GetCtx(), componentWorkload)
-			object, err := util.GetResourceFromObj(_ctx, tempCtx, componentWorkload, h.Client, ctxData.Namespace, map[string]string{
-				oam.LabelOAMResourceType: oam.ResourceTypeWorkload,
-				oam.LabelAppComponent:    ctxData.CompName,
-				oam.LabelAppName:         ctxData.AppName,
-			}, "")
-			if err != nil {
-				return
-			}
-			ctxData.Output = object
 		}
 	})
 	if err != nil {

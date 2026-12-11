@@ -1,0 +1,16 @@
+apiVersion: core.oam.dev/v1beta1
+kind: TraitDefinition
+metadata:
+  name: live-output-broken-post
+  namespace: vela-system
+spec:
+  stage: PostDispatch
+  schematic:
+    cue:
+      template: |
+        outputs: broken: {
+          apiVersion: "v1"
+          kind:       "ConfigMap"
+          metadata: name: context.name + "-broken"
+          data: value: "\(context.output.status.neverSet)"
+        }
