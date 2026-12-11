@@ -792,7 +792,7 @@ func TestDescribeRenderTrigger(t *testing.T) {
 		{Kind: pkgaddon.TriggerAddonEnableChangedParameters}:              "the next `vela addon enable kit` with changed parameters",
 		{Kind: pkgaddon.TriggerComponentChange, Application: platform}:    "the next change to the addon component of Application default/platform, such as a version upgrade or a parameter change",
 		{Kind: pkgaddon.TriggerApplicationRestart, Application: platform}: "a restart of Application default/platform (`vela workflow restart platform -n default`)",
-		{Kind: pkgaddon.TriggerDefinitionChange, Application: platform}:   "the next change to a definition Application default/platform uses, since it has app.oam.dev/autoUpdate, such as a vela-core upgrade that ships a new addon ComponentDefinition",
+		{Kind: pkgaddon.TriggerDefinitionChange, Application: platform}:   "the next change to a definition Application default/platform uses, since it follows definition changes (app.oam.dev/autoUpdate, or vela-core's --application-default-auto-update), such as a vela-core upgrade that ships a new addon ComponentDefinition",
 	} {
 		assert.Equal(t, want, describeRenderTrigger("kit", trigger))
 	}

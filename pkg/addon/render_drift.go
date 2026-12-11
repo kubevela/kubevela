@@ -27,6 +27,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/util"
 )
 
 // RenderedFacts are the cluster facts an addon's templates rendered with,
@@ -107,7 +108,8 @@ const (
 	// TriggerApplicationRestart is a restart of that Application's workflow.
 	TriggerApplicationRestart RenderTriggerKind = "ApplicationRestart"
 	// TriggerDefinitionChange is the next change to a definition that
-	// Application uses, which reruns it since it has app.oam.dev/autoUpdate.
+	// Application uses, which reruns it since it follows definition changes
+	// (util.IsAutoUpdate).
 	TriggerDefinitionChange RenderTriggerKind = "DefinitionChange"
 )
 
@@ -246,7 +248,7 @@ func appliesAt(ctx context.Context, cli client.Client, app *v1beta1.Application,
 	case err != nil:
 		return nil, fmt.Errorf("read Application %s/%s, which installs addon %s: %w", ownerNamespace, ownerName, name, err)
 	}
-	if o.GetAnnotations()[oam.AnnotationAutoUpdate] == "true" {
+	if util.IsAutoUpdate(o.GetAnnotations()) {
 		out = append(out, RenderTrigger{Kind: TriggerDefinitionChange, Application: ref})
 	}
 	return out, nil
