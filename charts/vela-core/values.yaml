@@ -259,6 +259,10 @@ featureGates:
   disableWorkflowHTTP: false
   blockPrivateHTTPAddresses: false
 
+## @param configMigration.grandfatherUnverified with featureGates.autoMigrateLegacyConfigs, keep the cross-namespace template bindings of legacy configs that no Application's ResourceTracker records (configs the 1.11 CLI wrote), as vela config-template migrate --grandfather-unverified does. Check those bindings first; the sweep reports each one it does not keep with a Warning event
+configMigration:
+  grandfatherUnverified: false
+
 ## @section Definition restriction parameters
 
 ## Restrictions stamped onto the builtin definitions this chart installs.
