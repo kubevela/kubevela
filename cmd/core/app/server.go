@@ -140,7 +140,9 @@ func checkAuthentication(authenticate, workerShard bool, s *options.CoreOptions)
 	return auth.CheckGroupPattern()
 }
 
-func run(ctx context.Context, s *options.CoreOptions) error {
+// checkStartup runs the checks vela-core must pass before anything starts. It is apart from run
+// to keep run's cyclomatic complexity within the linter's bound.
+func checkStartup(s *options.CoreOptions) error {
 	if err := checkStartupBounds(); err != nil {
 		return err
 	}
@@ -148,6 +150,13 @@ func run(ctx context.Context, s *options.CoreOptions) error {
 	if err := checkAuthentication(utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication),
 		sharding.EnableSharding && !sharding.IsMaster(), s); err != nil {
 		klog.ErrorS(err, "Refusing to start")
+		return err
+	}
+	return nil
+}
+
+func run(ctx context.Context, s *options.CoreOptions) error {
+	if err := checkStartup(s); err != nil {
 		return err
 	}
 	s.AdmissionEval.SyncToAdmissionEvalGlobals(s.UseWebhook)
