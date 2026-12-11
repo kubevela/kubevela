@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	kstatus "sigs.k8s.io/cli-utils/pkg/kstatus/status"
 
+	"github.com/oam-dev/kubevela/pkg/cue/nesting"
 	"github.com/oam-dev/kubevela/pkg/resourcehealth"
 )
 
@@ -135,8 +136,13 @@ func kstatusChain(templateContext map[string]interface{}, snippets []Snippets, p
 }
 
 // kstatusBlockOf evaluates a policy for its kstatus block, nil when it has
-// none.
+// none. A policy nested deeper than nesting.MaxDepth is refused before it is
+// compiled, so a definition stored before admission checked its depth cannot
+// overflow the controller's stack: the level reports unhealthy with the error.
 func kstatusBlockOf(runtimeContextBuff, policy string) (*KStatusPolicy, error) {
+	if err := nesting.Check(policy, nesting.MaxDepth); err != nil {
+		return nil, fmt.Errorf("%s: %w", KStatusField, err)
+	}
 	own := stripDirectives(policy)
 	if strings.Contains(own, SuperField) {
 		// The verdict $super carries is not known yet, and the block does
@@ -286,9 +292,18 @@ func kstatusExposed(verdicts []*kstatusVerdict) map[string]interface{} {
 // literally, so a definition with a typo in one is refused on apply. A block
 // built from a parameter is checked when it is evaluated. A policy that does
 // not parse is left to the template check.
+//
+// It evaluates the literal blocks, which may be arbitrarily expensive, so
+// admission runs it in its isolated evaluator (webhookutils.ValidateKStatus).
+// A policy nested deeper than nesting.MaxDepth is refused before it is
+// parsed: CUE's parser recurses once per level, and a deep enough policy
+// would overflow the stack.
 func ValidateKStatusPolicy(policy string) error {
 	if !strings.Contains(policy, KStatusField) {
 		return nil
+	}
+	if err := nesting.Check(policy, nesting.MaxDepth); err != nil {
+		return err
 	}
 	file, err := parser.ParseFile("healthPolicy", policy)
 	if err != nil {

@@ -28,6 +28,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/definition/inherit"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/sources"
 )
 
@@ -294,4 +295,115 @@ parameter: [string]: string | null
 		map[string]interface{}{"team": "x-acme-billing"}))
 	base, _ := ctx.Output()
 	require.Equal(t, "x-acme-billing", marshalled(t, base).GetLabels()["team"])
+}
+
+// A validation whose properties hold no expression renders nothing open, so
+// its resources are not pruned: walking and decoding every leaf of each one was
+// over a third of the memory validating a large Application held, with nothing
+// to prune. A defaulted field, which the prune leaves out as unknowable, is
+// kept, as a real render keeps it.
+func TestTypeOnlyValidationWithNothingTypedIsNotPruned(t *testing.T) {
+	ctx := openCtx(sources.WithTypeOnly)
+	require.NoError(t, NewWorkloadAbstractEngine("webservice").Complete(ctx, openWorkload,
+		map[string]interface{}{"image": "acme/billing:1.4.2"}))
+	const trait = `
+outputs: svc: {
+	apiVersion: "v1"
+	kind:       "Service"
+	metadata: name: context.name
+	spec: ports: [{port: parameter.port}]
+}
+parameter: port: *80 | int
+`
+	require.NoError(t, NewTraitAbstractEngine("expose").Complete(ctx, trait, map[string]interface{}{}))
+	base, assists := ctx.Output()
+	replicas, found, _ := unstructured.NestedInt64(marshalled(t, base).Object, "spec", "replicas")
+	require.True(t, found, "the workload's defaulted field is kept")
+	require.Equal(t, int64(1), replicas)
+	require.Len(t, assists, 1)
+	ports, found, _ := unstructured.NestedSlice(marshalled(t, assists[0].Ins).Object, "spec", "ports")
+	require.True(t, found, "the auxiliary's defaulted field is kept")
+	require.Len(t, ports, 1)
+}
+
+// Once a trait's properties carry a type, the render is open from then on: the
+// base it patches is pruned again, as before.
+func TestTypeOnlyValidationIsPrunedOnceATraitIsTyped(t *testing.T) {
+	const trait = `
+patch: metadata: labels: tier: parameter.tier
+parameter: tier: string
+`
+	ctx := openCtx(sources.WithTypeOnly)
+	require.NoError(t, NewWorkloadAbstractEngine("webservice").Complete(ctx, openWorkload,
+		map[string]interface{}{"image": "acme/billing:1.4.2", "replicas": 3}))
+	require.NoError(t, NewTraitAbstractEngine("tier").Complete(ctx, trait,
+		map[string]interface{}{"tier": unknown()}))
+	base, _ := ctx.Output()
+	w := marshalled(t, base)
+	require.NotContains(t, w.GetLabels(), "tier", "the patched-in unknowable field is left out")
+	replicas, _, _ := unstructured.NestedInt64(w.Object, "spec", "replicas")
+	require.Equal(t, int64(3), replicas)
+}
+
+const customReadingWorkload = `
+output: {
+	apiVersion: "apps/v1"
+	kind:       "Deployment"
+	metadata: {
+		name: context.name
+		labels: team: context.custom.team
+	}
+	spec: replicas: parameter.replicas
+}
+parameter: replicas: *1 | int
+`
+
+// A template that reads context.custom, which admission has only when the
+// Application's policies declare a context. Without one the read is not
+// knowable, the resource is not concrete, and the validation prunes it even
+// with nothing typed: the read is left out and the Application admitted, as
+// before the gate. With the context declared the resource is concrete and
+// handed on whole.
+func TestTypeOnlyValidationOfAContextCustomRead(t *testing.T) {
+	t.Run("no context declared: pruned, the read left out", func(t *testing.T) {
+		ctx := openCtx(sources.WithTypeOnly)
+		require.NoError(t, NewWorkloadAbstractEngine("webservice").Complete(ctx, customReadingWorkload, map[string]interface{}{}))
+		base, _ := ctx.Output()
+		w := marshalled(t, base)
+		require.NotContains(t, w.GetLabels(), "team")
+		_, found, _ := unstructured.NestedInt64(w.Object, "spec", "replicas")
+		require.False(t, found, "a pruned resource leaves its defaulted fields out too")
+	})
+	t.Run("context declared: concrete, kept whole", func(t *testing.T) {
+		ctx := process.NewContext(process.ContextData{
+			AppName: "acme-billing", CompName: "billing-api", Namespace: "acme",
+			Ctx: context.WithValue(sources.WithTypeOnly(context.Background()), oam.PolicyAdditionalContextKey, map[string]interface{}{"team": "payments"}),
+		})
+		require.NoError(t, NewWorkloadAbstractEngine("webservice").Complete(ctx, customReadingWorkload, map[string]interface{}{}))
+		base, _ := ctx.Output()
+		w := marshalled(t, base)
+		require.Equal(t, "payments", w.GetLabels()["team"])
+		replicas, found, _ := unstructured.NestedInt64(w.Object, "spec", "replicas")
+		require.True(t, found)
+		require.Equal(t, int64(1), replicas)
+	})
+}
+
+// ForcePruneForTest restores the prune of every resource, for tests comparing
+// the gated and ungated renders.
+func TestForcePruneForTest(t *testing.T) {
+	render := func() *unstructured.Unstructured {
+		ctx := openCtx(sources.WithTypeOnly)
+		require.NoError(t, NewWorkloadAbstractEngine("webservice").Complete(ctx, openWorkload,
+			map[string]interface{}{"image": "acme/billing:1.4.2"}))
+		base, _ := ctx.Output()
+		return marshalled(t, base)
+	}
+	restore := ForcePruneForTest()
+	t.Cleanup(restore) // a failed render below must not leave the override set
+	_, found, _ := unstructured.NestedInt64(render().Object, "spec", "replicas")
+	restore()
+	require.False(t, found, "forced: the defaulted field is pruned")
+	_, found, _ = unstructured.NestedInt64(render().Object, "spec", "replicas")
+	require.True(t, found, "restored: the gate keeps it")
 }

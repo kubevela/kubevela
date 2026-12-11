@@ -21,16 +21,22 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/cue/nesting"
 )
 
 // ValidateCUEDepth refuses an Application whose workflow conditions or data passing carry CUE
-// nested deeper than nesting.MaxDepth: the controller compiles them on every reconcile.
+// nested deeper than nesting.MaxDepth: the controller compiles them on every reconcile. So are
+// the parameter keys its override policies supply, which validation looks up as CUE paths.
 func ValidateCUEDepth(app *v1beta1.Application) field.ErrorList {
 	var errs field.ErrorList
 	components := field.NewPath("spec", "components")
 	for i, comp := range app.Spec.Components {
 		errs = append(errs, dataPassingDepth(components.Index(i), comp.Inputs, comp.Outputs)...)
+	}
+	policies := field.NewPath("spec", "policies")
+	for i, policy := range app.Spec.Policies {
+		errs = append(errs, policyKeysDepth(policies.Index(i).Child("properties"), policy)...)
 	}
 	if app.Spec.Workflow != nil {
 		errs = append(errs, StepsCUEDepth(field.NewPath("spec", "workflow", "steps"), app.Spec.Workflow.Steps)...)
@@ -67,6 +73,15 @@ func dataPassingDepth(path *field.Path, inputs wfTypesv1alpha1.StepInputs, outpu
 		errs = append(errs, cueDepth(path.Child("outputs").Index(i).Child("name"), out.Name)...)
 	}
 	return errs
+}
+
+// policyKeysDepth refuses an override policy that supplies a parameter key nested too deeply,
+// once: every such key is the same mistake.
+func policyKeysDepth(path *field.Path, policy v1beta1.AppPolicy) field.ErrorList {
+	if err := appfile.CheckOverridePolicyParamKeys(policy); err != nil {
+		return field.ErrorList{field.Forbidden(path, err.Error())}
+	}
+	return nil
 }
 
 // cueDepth refuses src at path when it nests too deeply. The value itself is not repeated in the

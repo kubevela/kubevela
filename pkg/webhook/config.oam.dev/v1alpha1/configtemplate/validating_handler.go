@@ -40,6 +40,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/config/writer"
 	"github.com/oam-dev/kubevela/pkg/cue/script"
 	"github.com/oam-dev/kubevela/pkg/utils"
+	webhookutils "github.com/oam-dev/kubevela/pkg/webhook/utils"
 )
 
 var configTemplateGVR = configv1alpha1.ConfigTemplateGVR
@@ -122,6 +123,19 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 	// One parse of the template serves every check on its nacos block. A template that
 	// does not compile is admitted, as before: the ConfigTemplate controller reports that
 	// through status.phase=Error.
+	// Bounded first: the parse and the reads below evaluate the
+	// submitted CUE in-process, which nothing else bounds.
+	//
+	// A metadata-only update leaves the template as it was judged when it was
+	// admitted; everything below judges only the spec, so none of it runs:
+	// not the child, which would cost a spawn, and not the in-process parse,
+	// where a template stored without the guard would run unbounded.
+	if old != nil && reflect.DeepEqual(old.Spec, obj.Spec) {
+		return admission.ValidationResponse(true, "")
+	}
+	if err := webhookutils.GuardConfigTemplate(ctx, obj.Spec.Template); err != nil {
+		return admission.Denied(fmt.Sprintf("config template %s/%s: %s", obj.Namespace, obj.Name, err.Error()))
+	}
 	v, err := script.CUE(obj.Spec.Template).ParseToValueWithCueX(ctx)
 	if err != nil {
 		return admission.ValidationResponse(true, "")

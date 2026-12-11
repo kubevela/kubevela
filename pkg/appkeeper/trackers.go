@@ -136,6 +136,11 @@ func ListApplicationResourceTrackers(ctx context.Context, cli client.Client, app
 		if uid := rt.GetLabels()[oam.LabelAppUID]; uid != "" && uid != string(app.UID) {
 			return nil, nil, nil, nil, foreignTrackerError(rt.Name, uid, app)
 		}
+		// Taken as is, a tracker whose compressed resources could not be decoded would look like
+		// one that manages nothing, and garbage collection would act on that.
+		if err := resourcetracker.CheckDecoded(rt); err != nil {
+			return nil, nil, nil, nil, err
+		}
 		switch rt.Spec.Type {
 		case v1beta1.ResourceTrackerTypeRoot:
 			rootRT = rt

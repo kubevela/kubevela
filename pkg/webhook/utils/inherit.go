@@ -19,6 +19,7 @@ package utils
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"cuelang.org/go/cue"
 	"github.com/kubevela/pkg/cue/cuex"
@@ -29,6 +30,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/definition/health"
 	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/utils/subproc"
 )
 
 // ValidateInheritedTemplate validates a definition that extends another. It
@@ -108,11 +110,24 @@ func StatusSources(status *common.Status) []string {
 
 // ValidateKStatus refuses a health policy whose kstatus block is written
 // wrongly, since a typo there would read as kstatus switched off.
-func ValidateKStatus(status *common.Status) error {
-	if status == nil {
+//
+// Checking a literal block evaluates it, and the policy is submitted CUE like
+// a template: with admission evaluation isolation on (subproc.Enabled) it is
+// evaluated in the child only, under the definition guard's budget, and its
+// result is the child's; a block that exceeds the budget is refused with the
+// budget error. With isolation off it is evaluated in-process, as templates
+// are.
+func ValidateKStatus(ctx context.Context, status *common.Status) error {
+	if status == nil || !strings.Contains(status.HealthPolicy, health.KStatusField) {
 		return nil
 	}
-	if err := health.ValidateKStatusPolicy(status.HealthPolicy); err != nil {
+	var err error
+	if subproc.Enabled() {
+		err = evaluateIsolated(ctx, opKStatusPolicy, guardPayload{Template: status.HealthPolicy})
+	} else {
+		err = health.ValidateKStatusPolicy(status.HealthPolicy)
+	}
+	if err != nil {
 		return fmt.Errorf("healthPolicy: %w", err)
 	}
 	return nil

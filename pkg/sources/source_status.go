@@ -227,6 +227,9 @@ type staleFallback struct {
 	sourceType string
 	policy     sourceCachePolicy
 	stored     velaprocess.SourceCacheRead
+	// started is when the refresh began, so its failure is not recorded over a refresh that
+	// succeeded after it began (see recordRefreshFailureSince). Zero is when it is recorded.
+	started time.Time
 }
 
 // serveStale returns the stored value when a refresh has failed and the
@@ -252,7 +255,12 @@ func (r *sourceResolver) serveStale(f staleFallback, reason string) (map[string]
 // to record.
 func (r *sourceResolver) refreshFailed(f staleFallback, reason string, cause error) (map[string]interface{}, bool) {
 	v, servingStale := r.serveStale(f, reason)
-	recordRefreshFailure(f.policy.Key, f.policy.TTL, time.Now(), cause, servingStale)
+	now := time.Now()
+	started := f.started
+	if started.IsZero() {
+		started = now
+	}
+	recordRefreshFailureSince(f.policy.Key, f.policy.TTL, started, now, cause, servingStale)
 	return v, servingStale
 }
 

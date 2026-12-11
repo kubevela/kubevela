@@ -213,6 +213,9 @@ func (p *Parser) isLatestPublishVersion(ctx context.Context, app *v1beta1.Applic
 		}
 		return false, nil, errors.Wrapf(err, "failed to load latest application revision")
 	}
+	if err := appRev.Spec.DecodeError(); err != nil {
+		return false, nil, errors.Wrapf(err, "latest application revision %s", appRev.Name)
+	}
 	if !metav1.HasAnnotation(appRev.ObjectMeta, oam.AnnotationPublishVersion) {
 		return false, nil, nil
 	}
@@ -261,6 +264,11 @@ func (p *Parser) GenerateAppFileFromRevisionAs(ctx context.Context, appRev *v1be
 }
 
 func (p *Parser) generateAppFileFromRevision(ctx context.Context, appRev *v1beta1.ApplicationRevision, runsAs *metav1.ObjectMeta) (*Appfile, error) {
+	// Read as is, a revision whose compressed spec could not be decoded has no components and
+	// would render as an Application that runs nothing.
+	if err := appRev.Spec.DecodeError(); err != nil {
+		return nil, errors.Wrapf(err, "application revision %s", appRev.Name)
+	}
 	// The revision's spec is what this path parses, so it is judged here as
 	// GenerateAppFileFromApp judges a live one: a pinned Application takes this
 	// path on every reconcile and would otherwise reach the workflow and wait
@@ -352,6 +360,10 @@ func (p *Parser) parseReferredObjectsFromRevision(ctx context.Context, af *Appfi
 
 func (p *Parser) parseReferredObjects(ctx context.Context, af *Appfile) error {
 	ctx = auth.ContextWithUserInfo(ctx, af.app)
+	// The Application's URLs share one budget, and each is fetched once however often it is named:
+	// the number of components and URLs is not bounded, so neither would their cost be.
+	budget := utilscommon.NewRefObjectsBudget()
+	fetched := map[string][]*unstructured.Unstructured{}
 	for _, comp := range af.Components {
 		if comp.Type != v1alpha1.RefObjectsComponentType {
 			continue
@@ -371,12 +383,17 @@ func (p *Parser) parseReferredObjects(ctx context.Context, af *Appfile) error {
 			return fmt.Errorf("referring objects from url is disabled")
 		}
 		for _, url := range spec.URLs {
-			objs, err := utilscommon.HTTPGetKubernetesObjects(ctx, url)
-			if err != nil {
-				return fmt.Errorf("failed to load Kubernetes objects from url %s: %w", url, err)
-			}
-			for _, obj := range objs {
-				util.AddAnnotations(obj, map[string]string{oam.AnnotationResourceURL: url})
+			objs, ok := fetched[url]
+			if !ok {
+				var err error
+				objs, err = utilscommon.HTTPGetKubernetesObjectsWithBudget(ctx, url, budget)
+				if err != nil {
+					return fmt.Errorf("failed to load Kubernetes objects from url %s: %w", url, err)
+				}
+				for _, obj := range objs {
+					util.AddAnnotations(obj, map[string]string{oam.AnnotationResourceURL: url})
+				}
+				fetched[url] = objs
 			}
 			af.ReferredObjects = component.AppendUnstructuredObjects(af.ReferredObjects, objs...)
 		}
