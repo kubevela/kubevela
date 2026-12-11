@@ -157,9 +157,9 @@ func removesOwnersOnly(prev, next []metav1.OwnerReference) bool {
 
 // copiesAControllerRevision reports whether rev, created by someone other than the controller,
 // is a copy of a revision the controller made for the same Application, as vela revision
-// rollback creates: controlled by that Application, labelled with its name, and with exactly
-// the spec of an existing revision that Application's UID controls. The copy renders only what
-// the controller already rendered.
+// rollback creates: controlled by that Application, labelled with its name, and with the spec
+// of an existing revision that Application's UID controls (see copiesSpec). The copy renders
+// only what the controller already rendered.
 func (h *ValidatingHandler) copiesAControllerRevision(ctx context.Context, rev *v1beta1.ApplicationRevision) bool {
 	owner := metav1.GetControllerOf(rev)
 	if h.Reader == nil || owner == nil || owner.Kind != v1beta1.ApplicationKind ||
@@ -173,12 +173,78 @@ func (h *ValidatingHandler) copiesAControllerRevision(ctx context.Context, rev *
 	}
 	for i := range revs.Items {
 		r := &revs.Items[i]
-		if c := metav1.GetControllerOf(r); r.Name != rev.Name && c != nil && c.UID == owner.UID &&
-			apiequality.Semantic.DeepEqual(r.Spec, rev.Spec) {
+		if c := metav1.GetControllerOf(r); r.Name != rev.Name && c != nil && c.UID == owner.UID && copiesSpec(r.Spec, rev.Spec) {
 			return true
 		}
 	}
 	return false
+}
+
+// copiesSpec reports whether cp is the stored revision spec, either as it is or as the API
+// server stores it when it is written uncompressed. The controller compresses a revision's spec
+// (featureGates.zstdApplicationRevision), and a compressed spec keeps the metadata the
+// controller read the Application and definitions with (uid, resourceVersion, managedFields...).
+// A copy written uncompressed has that embedded metadata pruned to the CRD schema before it
+// reaches this webhook, so it is compared with the stored spec pruned the same way. Whether
+// either is compressed is not compared; everything else, the embedded names, namespaces, labels
+// and annotations included, must be equal. Only the stored spec is pruned: a copy that is not
+// pruned (one written compressed) must carry the stored metadata as it is.
+func copiesSpec(stored, cp v1beta1.ApplicationRevisionSpec) bool {
+	if apiequality.Semantic.DeepEqual(stored, cp) {
+		return true
+	}
+	if stored.DecodeError() != nil || cp.DecodeError() != nil {
+		return false
+	}
+	cp.Compression = v1beta1.ApplicationRevisionCompression{}
+	return apiequality.Semantic.DeepEqual(asServerPrunes(stored), cp)
+}
+
+// asServerPrunes returns spec uncompressed, with the metadata of every object embedded in it
+// cut to what the ApplicationRevision CRD schema keeps of an embedded object's metadata.
+func asServerPrunes(spec v1beta1.ApplicationRevisionSpec) v1beta1.ApplicationRevisionSpec {
+	s := spec.DeepCopy()
+	s.Compression = v1beta1.ApplicationRevisionCompression{}
+	prune := func(m *metav1.ObjectMeta) {
+		*m = metav1.ObjectMeta{Name: m.Name, Namespace: m.Namespace, Labels: m.Labels, Annotations: m.Annotations, Finalizers: m.Finalizers}
+	}
+	prune(&s.Application.ObjectMeta)
+	for _, d := range s.ComponentDefinitions {
+		if d != nil {
+			prune(&d.ObjectMeta)
+		}
+	}
+	for k, d := range s.WorkloadDefinitions {
+		prune(&d.ObjectMeta)
+		s.WorkloadDefinitions[k] = d
+	}
+	for _, d := range s.TraitDefinitions {
+		if d != nil {
+			prune(&d.ObjectMeta)
+		}
+	}
+	for k, d := range s.PolicyDefinitions {
+		prune(&d.ObjectMeta)
+		s.PolicyDefinitions[k] = d
+	}
+	for _, d := range s.WorkflowStepDefinitions {
+		if d != nil {
+			prune(&d.ObjectMeta)
+		}
+	}
+	for _, d := range s.SourceDefinitions {
+		if d != nil {
+			prune(&d.ObjectMeta)
+		}
+	}
+	for k, p := range s.Policies {
+		prune(&p.ObjectMeta)
+		s.Policies[k] = p
+	}
+	if s.Workflow != nil {
+		prune(&s.Workflow.ObjectMeta)
+	}
+	return *s
 }
 
 func appLabels(labels map[string]string) map[string]string {
@@ -193,7 +259,14 @@ func appLabels(labels map[string]string) map[string]string {
 
 // RegisterValidatingHandler registers the handler with the manager's webhook server.
 func RegisterValidatingHandler(mgr manager.Manager) {
-	h := &ValidatingHandler{Decoder: admission.NewDecoder(mgr.GetScheme()), Reader: mgr.GetClient(),
+	mgr.GetWebhookServer().Register("/validating-core-oam-dev-v1beta1-applicationrevisions", &webhook.Admission{Handler: newValidatingHandler(mgr)})
+}
+
+// newValidatingHandler reads the revisions a copy is checked against from the API server, not
+// the manager's cache: with sharding the cache holds only this shard's revisions, while the
+// webhook admits the copies of every shard's.
+func newValidatingHandler(mgr manager.Manager) *ValidatingHandler {
+	h := &ValidatingHandler{Decoder: admission.NewDecoder(mgr.GetScheme()), Reader: mgr.GetAPIReader(),
 		Recorder: event.NewAPIRecorder(mgr.GetEventRecorderFor("ApplicationRevision"))}
 	if userInfo := utils.GetUserInfoFromConfig(mgr.GetConfig()); userInfo != nil {
 		h.controllerUser = userInfo.Username
@@ -201,5 +274,5 @@ func RegisterValidatingHandler(mgr manager.Manager) {
 		klog.Warning("[ApplicationRevisionValidatingHandler] could not resolve vela-core's own identity; " +
 			"only --revision-writers may write ApplicationRevisions")
 	}
-	mgr.GetWebhookServer().Register("/validating-core-oam-dev-v1beta1-applicationrevisions", &webhook.Admission{Handler: h})
+	return h
 }
