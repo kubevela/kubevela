@@ -48,6 +48,8 @@ type MigrateCommandOptions struct {
 	Namespace string
 	All       bool
 	DryRun    bool
+	// GrandfatherUnverified is config-template migrate's --grandfather-unverified.
+	GrandfatherUnverified bool
 }
 
 // validate applies the name-or-all rule. what names the object kind in messages.
@@ -82,10 +84,22 @@ template in the namespace, then for the legacy configs left there. Objects that 
 Helm marker are adopted too, and the report lists them. Keep their new ConfigTemplate and Config
 CRs where the legacy objects come from: for a GitOps source, commit them to its repository next to
 the legacy objects; for a Helm chart or release, add them to the chart. Otherwise the tool's next
-sync or upgrade reapplies the legacy objects.`),
+sync or upgrade reapplies the legacy objects.
+
+A template outside vela-system is namespace-scoped: a config in another namespace may use it only
+if its author can get the ConfigTemplate. Bindings from other namespaces that exist when the
+template is adopted are recorded on it and keep working without that grant, but only those an
+Application dispatched (the create-config step), since the template namespace a legacy config
+claims is written by whoever may write its Secret. The report names the bindings it did not
+record, and a binding counts only as the 1.12 controller recorded it when it first started (the
+upgrade record, ConfigMap vela-system/config-upgrade-record): one written or rebound since then,
+or in a Secret created after the Config CRD, is not recorded. If you have checked them
+(configs the CLI wrote, say), --grandfather-unverified records them too; it has to be given when
+the template is adopted, since the list cannot grow afterwards.`),
 		Example: `  vela config-template migrate my-template -n vela-system
   vela config-template migrate my-template -n vela-system --dry-run
-  vela config-template migrate --all -n vela-system`,
+  vela config-template migrate --all -n vela-system
+  vela config-template migrate team-template -n team-b --grandfather-unverified`,
 		Annotations: map[string]string{
 			types.TagCommandType: types.TypeExtension,
 		},
@@ -103,6 +117,8 @@ sync or upgrade reapplies the legacy objects.`),
 		},
 	}
 	addMigrateFlags(cmd, &options, "template")
+	cmd.Flags().BoolVarP(&options.GrandfatherUnverified, "grandfather-unverified", "", false,
+		"take legacy configs at their word where migration has no evidence: record every binding from another namespace a legacy config claims, not only those an Application dispatched before the upgrade, and adopt output objects listed or created after the upgrade; use only after checking them")
 	return cmd
 }
 
@@ -121,10 +137,20 @@ every legacy config in the namespace, with or without a template. Secrets that c
 Helm marker are adopted too, and the report lists them. Keep their new Config CRs where the
 legacy Secrets come from: for a GitOps source, commit them to its repository next to the legacy
 Secrets; for a Helm chart or release, add them to the chart. Otherwise the tool's next sync or
-upgrade reapplies the legacy Secrets.`),
+upgrade reapplies the legacy Secrets.
+
+The output objects a legacy config lists (objects-reference) are adopted only while the Secret is
+as the 1.12 controller recorded it when it first started (the upgrade record, ConfigMap
+vela-system/config-upgrade-record), and only objects created after the config Secret and before
+the upgrade (the Config CRD's creation dates it): anyone who may write the Secret writes the
+list. A config whose Secret changed since, or whose list names a newer object, is a conflict; if
+you have checked them, --grandfather-unverified adopts them. An object older than the Secret is
+never adopted. Without the upgrade record, a config whose list names an existing object fails
+until the controller has written it, or until --grandfather-unverified is given.`),
 		Example: `  vela config migrate my-config -n my-team
   vela config migrate my-config -n my-team --dry-run
-  vela config migrate --all -n my-team`,
+  vela config migrate --all -n my-team
+  vela config migrate my-config -n my-team --grandfather-unverified`,
 		Annotations: map[string]string{
 			types.TagCommandType: types.TypeCD,
 		},
@@ -142,6 +168,8 @@ upgrade reapplies the legacy Secrets.`),
 		},
 	}
 	addMigrateFlags(cmd, &options, "config")
+	cmd.Flags().BoolVarP(&options.GrandfatherUnverified, "grandfather-unverified", "", false,
+		"adopt the output objects a legacy config lists even where the list, or an object on it, is newer than the upgrade; objects older than the config Secret are still refused; use only after checking them")
 	return cmd
 }
 
@@ -179,7 +207,7 @@ func runMigration(ctx context.Context, f velacmd.Factory, streams util.IOStreams
 			return probe.missing
 		}
 	}
-	opts := config.MigrationOptions{DryRun: options.DryRun}
+	opts := config.MigrationOptions{DryRun: options.DryRun, GrandfatherUnverified: options.GrandfatherUnverified}
 	if !options.DryRun {
 		opts.Recorder = &syncEventRecorder{ctx: ctx, cli: f.Client()}
 	}
