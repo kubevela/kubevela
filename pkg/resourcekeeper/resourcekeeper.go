@@ -43,6 +43,13 @@ type ResourceKeeper interface {
 	PolicyContextHash() (string, bool)
 	SetPolicyContextHash(ctx context.Context, hash string) error
 	ComponentResources(component string) []v1beta1.ManagedResource
+	// RecordedComponentResources adds what earlier revisions recorded. See the
+	// implementation.
+	RecordedComponentResources(component string) []v1beta1.ManagedResource
+	// AppliesOver reports whether the apply-time ownership check accepts a live
+	// object. rendered is the owner's manifest for mr, used for the policies when
+	// the tracker stores none; it may be nil. See the implementation.
+	AppliesOver(mr v1beta1.ManagedResource, rendered, live *unstructured.Unstructured) bool
 	// PruneComponentResources deletes what a component no longer renders. See
 	// the implementation for why this is not part of Dispatch.
 	PruneComponentResources(context.Context, string, []*unstructured.Unstructured) ([]v1beta1.ManagedResource, error)
