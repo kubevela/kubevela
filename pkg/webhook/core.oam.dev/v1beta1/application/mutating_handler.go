@@ -27,6 +27,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/strings/slices"
@@ -51,8 +52,10 @@ var _ admission.Handler = &MutatingHandler{}
 
 type appMutator func(ctx context.Context, req admission.Request, oldApp *v1beta1.Application, newApp *v1beta1.Application) (bool, error)
 
-// identityAnnotations name the identity an Application runs as. Only this handler writes them.
-var identityAnnotations = []string{oam.AnnotationApplicationUsername, oam.AnnotationApplicationGroup}
+// identityAnnotations name the identity an Application runs as, and the signature that shows
+// this handler stamped it. Only this handler writes them.
+var identityAnnotations = []string{oam.AnnotationApplicationUsername, oam.AnnotationApplicationGroup,
+	oam.AnnotationApplicationIdentitySignature}
 
 func (h *MutatingHandler) handleIdentity(_ context.Context, req admission.Request, oldApp *v1beta1.Application, app *v1beta1.Application) (bool, error) {
 	if !utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
@@ -60,6 +63,10 @@ func (h *MutatingHandler) handleIdentity(_ context.Context, req admission.Reques
 	}
 
 	if slices.Contains(h.skipUsers, req.UserInfo.Username) {
+		// vela-core's own writes keep the identity they carry, and get no signature for it:
+		// other workloads run under its ServiceAccount, and a signature here would vouch for
+		// whatever identity such a request names. A signature it keeps is bound to the spec,
+		// so it no longer holds should such a write change the spec.
 		return false, nil
 	}
 
@@ -71,12 +78,43 @@ func (h *MutatingHandler) handleIdentity(_ context.Context, req admission.Reques
 	// alone, such as the garbage collector dropping an owner reference or a controller
 	// adding a finalizer, is not that: the identity stays as it was, whatever the request
 	// carries for it.
-	if req.Operation == admissionv1.Update && !changesWhatRuns(oldApp, app) {
+	if !h.stampsIdentity(req, oldApp, app) {
 		return keepIdentity(oldApp, app), nil
 	}
 	klog.Infof("[ApplicationMutatingHandler] Setting UserInfo into Application, UserInfo: %v, Application: %s/%s", req.UserInfo, app.GetNamespace(), app.GetName())
+	// Handle signs the identity once every mutator has run: the signature covers the spec, and
+	// the mutators after this one may still change it.
 	auth.SetUserInfoInAnnotation(&app.ObjectMeta, req.UserInfo)
 	return true, nil
+}
+
+// stampsIdentity reports whether handleIdentity stamps the requester's identity on app: with
+// AuthenticateApplication on, for a requester other than vela-core, on a create, and on an
+// update that changes what the Application runs.
+func (h *MutatingHandler) stampsIdentity(req admission.Request, oldApp, app *v1beta1.Application) bool {
+	return utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) &&
+		!slices.Contains(h.skipUsers, req.UserInfo.Username) &&
+		(req.Operation != admissionv1.Update || changesWhatRuns(oldApp, app))
+}
+
+// signIdentity replaces whatever signature app carries with this webhook's over the identity
+// app now has, for app's spec as it is and, on an update, the UID of the Application stored. A
+// create has no UID yet: its signature names the time it was made instead, which the creation
+// time the API server gives the Application must be close to. It reports whether that changed
+// app. A webhook that cannot sign leaves none, so a signature never outlives the identity it was
+// made for.
+func signIdentity(req admission.Request, oldApp, app *v1beta1.Application) bool {
+	was, had := app.Annotations[oam.AnnotationApplicationIdentitySignature]
+	delete(app.Annotations, oam.AnnotationApplicationIdentitySignature)
+	if auth.SignIdentity != nil {
+		var uid k8stypes.UID
+		if req.Operation == admissionv1.Update && oldApp != nil {
+			uid = oldApp.UID
+		}
+		auth.SignIdentity(&app.ObjectMeta, &app.Spec, uid)
+	}
+	is, has := app.Annotations[oam.AnnotationApplicationIdentitySignature]
+	return had != has || was != is
 }
 
 // changesWhatRuns is true for an update to the spec, the labels or the annotations, the
@@ -169,6 +207,7 @@ func (h *MutatingHandler) Handle(ctx context.Context, req admission.Request) adm
 	}
 
 	modified := false
+	stamped := h.stampsIdentity(req, oldApp, newApp)
 	for _, handler := range []appMutator{h.handleIdentity, h.handleSharding, h.handleWorkflow} {
 		m, err := handler(ctx, req, oldApp, newApp)
 		if err != nil {
@@ -177,6 +216,11 @@ func (h *MutatingHandler) Handle(ctx context.Context, req admission.Request) adm
 		if m {
 			modified = true
 		}
+	}
+	// The signature covers the spec, so it is made again over the spec as the mutators above
+	// leave it (handleWorkflow names unnamed steps): that is the spec the API server stores.
+	if stamped && signIdentity(req, oldApp, newApp) {
+		modified = true
 	}
 	if !modified {
 		return admission.Patched("")

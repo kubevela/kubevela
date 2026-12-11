@@ -114,7 +114,7 @@ func (p *Parser) GenerateAppFile(ctx context.Context, app *v1beta1.Application) 
 		return nil, err
 	} else if isLatest {
 		app.Spec = appRev.Spec.Application.Spec
-		return p.GenerateAppFileFromRevision(ctx, appRev)
+		return p.GenerateAppFileFromRevisionAs(ctx, appRev, app)
 	}
 	return p.GenerateAppFileFromApp(ctx, app)
 }
@@ -249,6 +249,18 @@ func inheritLabelAndAnnotationFromAppRev(appRev *v1beta1.ApplicationRevision) {
 
 // GenerateAppFileFromRevision converts an application revision to an Appfile
 func (p *Parser) GenerateAppFileFromRevision(ctx context.Context, appRev *v1beta1.ApplicationRevision) (*Appfile, error) {
+	return p.generateAppFileFromRevision(ctx, appRev, nil)
+}
+
+// GenerateAppFileFromRevisionAs is GenerateAppFileFromRevision for an Application pinned to or
+// held at appRev: the revision decides what runs, and, with AuthenticateApplication on, app, the
+// live Application, who it runs as. The Application a revision holds keeps the identity
+// annotations of the day the revision was made, and the signature of a key that may be gone since.
+func (p *Parser) GenerateAppFileFromRevisionAs(ctx context.Context, appRev *v1beta1.ApplicationRevision, app *v1beta1.Application) (*Appfile, error) {
+	return p.generateAppFileFromRevision(ctx, appRev, &app.ObjectMeta)
+}
+
+func (p *Parser) generateAppFileFromRevision(ctx context.Context, appRev *v1beta1.ApplicationRevision, runsAs *metav1.ObjectMeta) (*Appfile, error) {
 	// The revision's spec is what this path parses, so it is judged here as
 	// GenerateAppFileFromApp judges a live one: a pinned Application takes this
 	// path on every reconcile and would otherwise reach the workflow and wait
@@ -260,6 +272,9 @@ func (p *Parser) GenerateAppFileFromRevision(ctx context.Context, appRev *v1beta
 	inheritLabelAndAnnotationFromAppRev(appRev)
 
 	appfile := newAppFile(appRev.Spec.Application.DeepCopy())
+	if runsAs != nil && utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
+		auth.CarryIdentity(runsAs, &appfile.app.ObjectMeta)
+	}
 	appfile.KubeClient = p.client
 	appfile.AppRevision = appRev
 	appfile.AppRevisionName = appRev.Name

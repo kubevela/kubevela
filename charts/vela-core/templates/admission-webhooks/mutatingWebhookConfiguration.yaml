@@ -31,6 +31,12 @@ webhooks:
       - v1beta1
       - v1
     sideEffects: None
+    {{- if .Values.authentication.enabled }}
+    {{- /* The identity signature covers the spec as this webhook leaves it. A webhook after this one
+    that changes the spec would leave the signature for another spec; called again, this one
+    signs the spec that is stored. */}}
+    reinvocationPolicy: IfNeeded
+    {{- end }}
     rules:
       - apiGroups:
           - core.oam.dev
