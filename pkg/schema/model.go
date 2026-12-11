@@ -17,6 +17,7 @@ limitations under the License.
 package schema
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -104,15 +105,41 @@ type Field struct {
 
 // BuildField reads a value of a compiled template, such as its parameter. src
 // is the template's source, used only to find which fields an `if` reads.
+//
+// Past the walk's budget (see BuildFieldContext) it returns a partial Field:
+// the conditional fields read before the walk stopped, and none after. A
+// caller that needs to know uses BuildFieldContext, whose error says so.
 func BuildField(v cue.Value, src string) *Field {
-	w := &walker{root: v}
-	w.condNames, w.clauses = scanSource(src)
-	f := w.field("", v, cue.Path{}, nil, 0)
-	f.checkHints()
+	f, _ := BuildFieldContext(context.Background(), v, src)
 	return f
 }
 
+// BuildFieldContext is BuildField that stops when ctx is done or the walk runs
+// past its budget (see maxDiscriminatorCombinations and maxSchemaFills),
+// returning the error; the field is then incomplete and is not to be used.
+func BuildFieldContext(ctx context.Context, v cue.Value, src string) (*Field, error) {
+	w := newWalker(ctx, v, src)
+	f := w.field("", v, cue.Path{}, nil, 0)
+	f.checkHints()
+	return f, w.err
+}
+
+func newWalker(ctx context.Context, v cue.Value, src string) *walker {
+	w := &walker{root: v, ctx: ctx, fillCost: 1 + len(src)/fillCostBytes}
+	w.condNames, w.clauses = scanSource(src)
+	w.scopeReach, w.gated = scanScopes(src)
+	return w
+}
+
 type walker struct {
+	// ctx stops the walk; err is why it stopped, and fills counts the
+	// re-evaluations of root the walk has made against maxSchemaFills, each
+	// charged fillCost.
+	ctx      context.Context
+	err      error
+	fills    int
+	fillCost int
+
 	root      cue.Value
 	condNames map[string]bool
 	// clauses are the `if` bodies of the template, keyed by their marker
@@ -121,10 +148,32 @@ type walker struct {
 	// scopes are the discriminators of the objects enclosing the one being
 	// walked, innermost last.
 	scopes []scope
+	// scopeReach is where the comprehensions of each marked struct write
+	// (see scanScopes); gated is set when every comprehension is in one, so
+	// an object without a marker holds none.
+	scopeReach map[string]reach
+	gated      bool
+}
+
+// cancelled reports whether ctx is done, recording why as the walk's error.
+func (w *walker) cancelled() bool {
+	if w.ctx == nil {
+		return false
+	}
+	if err := w.ctx.Err(); err != nil {
+		if w.err == nil {
+			w.err = err
+		}
+		return true
+	}
+	return false
 }
 
 func (w *walker) field(name string, v cue.Value, path cue.Path, refs []string, depth int) *Field {
 	f := &Field{Name: name}
+	if w.cancelled() {
+		return f
+	}
 	if depth > maxDepth {
 		f.Kind, f.Recursive = KindObject, true
 		return f
@@ -161,6 +210,18 @@ func (w *walker) field(name string, v cue.Value, path cue.Path, refs []string, d
 	if op == cue.OrOp {
 		w.disjunction(f, v, args, path, refs, depth)
 		return f
+	}
+
+	// A field declared outside an `if` body and narrowed inside it has both
+	// declarations live, so its value is a conjunction of their disjunctions.
+	// The values every disjunction allows are the field's choices.
+	if op == cue.AndOp {
+		if enum, k := narrowedEnum(args); len(enum) > 0 {
+			f.Enum = enum
+			f.Kind = k
+			constraints(f, v)
+			return f
+		}
 	}
 
 	switch kind {
@@ -453,17 +514,126 @@ func constraintParts(v cue.Value, depth int) []cue.Value {
 	return []cue.Value{v}
 }
 
-// unwrap strips the NoOp layers Expr puts around a value.
+// unwrap strips the NoOp layers Expr puts around a value, and the conjuncts
+// that evaluate to top. Expr lists a field's declaration from every `if` body
+// that declares it, and the declaration of a body whose condition fails is top.
 func unwrap(v cue.Value) (cue.Op, []cue.Value) {
 	op, args := v.Expr()
-	for i := 0; i < maxDepth && op == cue.NoOp && len(args) == 1; i++ {
-		nop, nargs := args[0].Expr()
-		if nop == cue.NoOp && len(nargs) == 1 && reflect.DeepEqual(nargs, args) {
-			break
+	for i := 0; i < maxDepth; i++ {
+		switch {
+		case op == cue.NoOp && len(args) == 1:
+			nop, nargs := args[0].Expr()
+			if nop == cue.NoOp && len(nargs) == 1 && reflect.DeepEqual(nargs, args) {
+				return op, args
+			}
+			op, args = nop, nargs
+		case op == cue.AndOp:
+			kept := withoutTop(args)
+			if len(kept) != 1 {
+				if len(kept) > 0 {
+					args = kept
+				}
+				return op, args
+			}
+			op, args = kept[0].Expr()
+		default:
+			return op, args
 		}
-		op, args = nop, nargs
 	}
 	return op, args
+}
+
+// withoutTop drops the conjuncts that add no constraint.
+func withoutTop(args []cue.Value) []cue.Value {
+	var out []cue.Value
+	for _, a := range args {
+		if a.IncompleteKind() != cue.TopKind {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// narrowedEnum is the enum a value constrained by several conjuncts offers:
+// the values every disjunction among them allows and every other conjunct
+// accepts, or nil when none of them is a disjunction.
+func narrowedEnum(args []cue.Value) ([]any, Kind) {
+	var enum []any
+	var kinds []cue.Kind
+	var others []cue.Value
+	found := false
+	for _, a := range flattenAnd(args) {
+		op, inner := unwrap(a)
+		if op != cue.OrOp {
+			// A conjunct that is not a disjunction, such as a bound or a
+			// pattern, can rule out some of the choices.
+			others = append(others, a)
+			continue
+		}
+		var vals []any
+		var ks []cue.Kind
+		allConcrete := true
+		for _, arm := range inner {
+			// A null arm makes the field optional, it is not a choice.
+			if arm.IncompleteKind() == cue.NullKind {
+				continue
+			}
+			if !arm.IsConcrete() || arm.IncompleteKind()&(cue.StructKind|cue.ListKind) != 0 {
+				allConcrete = false
+				break
+			}
+			var x any
+			if err := arm.Decode(&x); err != nil {
+				allConcrete = false
+				break
+			}
+			if !containsValue(vals, x) {
+				vals = append(vals, x)
+				ks = append(ks, arm.IncompleteKind())
+			}
+		}
+		if !allConcrete || len(vals) == 0 {
+			continue
+		}
+		if !found {
+			enum, kinds, found = vals, ks, true
+			continue
+		}
+		enum, kinds = intersect(enum, kinds, func(any) bool { return true }, vals)
+	}
+	if !found || len(enum) == 0 {
+		return nil, KindUnknown
+	}
+	for _, a := range others {
+		enum, kinds = intersect(enum, kinds, func(v any) bool { return accepts(a, v) }, nil)
+	}
+	if len(enum) == 0 {
+		return nil, KindUnknown
+	}
+	return enum, kindOf(kinds)
+}
+
+// intersect keeps the values of enum that are in vals, when vals is set, and
+// that keep reports true for, along with the kind of each.
+func intersect(enum []any, kinds []cue.Kind, keep func(any) bool, vals []any) ([]any, []cue.Kind) {
+	var kept []any
+	var keptKinds []cue.Kind
+	for i, v := range enum {
+		if vals != nil && !containsValue(vals, v) {
+			continue
+		}
+		if keep(v) {
+			kept = append(kept, v)
+			keptKinds = append(keptKinds, kinds[i])
+		}
+	}
+	return kept, keptKinds
+}
+
+// accepts reports whether the conjunct a allows the value v.
+func accepts(a cue.Value, v any) bool {
+	lit := a.Context().Encode(v)
+	return lit.Err() == nil && lit.Unify(a).Err() == nil
 }
 
 func flattenAnd(args []cue.Value) []cue.Value {

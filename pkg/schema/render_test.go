@@ -211,7 +211,7 @@ func TestGenerateSameNameDifferentShapes(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []string{"Input", "Number"}, shapes)
-	assert.Len(t, ps.OpenAPI.Properties["v"].Value.OneOf, 2)
+	assert.Len(t, ps.OpenAPI.Properties["v"].Value.AnyOf, 2)
 }
 
 func TestGenerateConditionalFieldOrder(t *testing.T) {

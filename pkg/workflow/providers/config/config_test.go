@@ -18,6 +18,7 @@ package config
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -29,6 +30,7 @@ import (
 	. "github.com/onsi/gomega"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -817,6 +819,42 @@ var _ = Describe("Test the config provider", func() {
 		exists, err = config.ConfigCRExists(ctx, k8sClient, "default", "not-dispatched")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(exists).Should(BeFalse())
+	})
+
+	It("delete-config of a legacy config deletes only its outputs in its own namespace, through the application's delete handler", func() {
+		ensureNamespace(ctx, "victim-ns")
+		victimCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "victim-cm", Namespace: "victim-ns"}}
+		Expect(k8sClient.Create(ctx, victimCM)).Should(Succeed())
+		victimRole := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "victim-role"}}
+		Expect(k8sClient.Create(ctx, victimRole)).Should(Succeed())
+		ownCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "forged-output", Namespace: "default"}}
+		Expect(k8sClient.Create(ctx, ownCM)).Should(Succeed())
+		DeferCleanup(func() {
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, victimCM))).Should(Succeed())
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, victimRole))).Should(Succeed())
+		})
+		refs, err := json.Marshal([]corev1.ObjectReference{
+			{APIVersion: "v1", Kind: "ConfigMap", Namespace: "victim-ns", Name: "victim-cm"},
+			{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole", Name: "victim-role"},
+			{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole", Namespace: "default", Name: "victim-role"},
+			{APIVersion: "v1", Kind: "ConfigMap", Namespace: "default", Name: "forged-output"},
+		})
+		Expect(err).ToNot(HaveOccurred())
+		// a tenant who may write Secrets in default writes this by hand: nothing about it is trusted
+		forged := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "forged-config", Namespace: "default", Labels: map[string]string{types.LabelConfigCatalog: types.VelaCoreConfig}},
+			Data:       map[string][]byte{config.SaveObjectReferenceKey: refs},
+		}
+		Expect(k8sClient.Create(ctx, forged)).Should(Succeed())
+
+		dispatcher := &recordingDispatcher{}
+		Expect(Delete(ctx, depsOfApp(dispatcher, &mock.Action{}), config.NamespacedName{Namespace: "default", Name: "forged-config"})).Should(Succeed())
+		Expect(dispatcher.deleted).Should(Equal([]string{"ConfigMap/forged-output", "Secret/forged-config"}),
+			"the output in the config's own namespace and the Secret go through the handler, which holds them to the admission flags and the requester")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(victimCM), &corev1.ConfigMap{})).Should(Succeed(), "an object in another namespace survives")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(victimRole), &rbacv1.ClusterRole{})).Should(Succeed(), "a cluster-scoped object survives")
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(forged), &corev1.Secret{}))).Should(BeTrue())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(ownCM), &corev1.ConfigMap{}))).Should(BeTrue())
 	})
 
 	It("a Config of that name nobody manages and migration did not create is refused by the dispatcher", func() {

@@ -169,10 +169,7 @@ func (h *AppHandler) generateDispatcher(appRev *v1beta1.ApplicationRevision, pre
 		dispatcher.run = func(ctx context.Context, comp *appfile.Component, appRev *v1beta1.ApplicationRevision, clusterName string) (bool, error) {
 			skipWorkload, dispatchManifests := assembleManifestFn(comp.SkipApplyWorkload)
 
-			var isAutoUpdateEnabled bool
-			if annotations[oam.AnnotationAutoUpdate] == "true" {
-				isAutoUpdateEnabled = true
-			}
+			isAutoUpdateEnabled := oamutil.IsAutoUpdate(annotations)
 
 			isHealth, err := dispatcher.healthCheck(ctx, comp, appRev)
 

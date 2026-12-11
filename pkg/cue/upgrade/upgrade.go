@@ -22,6 +22,7 @@ package upgrade
 import (
 	"context"
 	"fmt"
+	"hash/maphash"
 	"sync"
 	"time"
 
@@ -108,7 +109,7 @@ func RequiresUpgrade(cueStr string, targetVersion ...Version) (bool, []string, e
 // without the webhook's check can be, is never parsed: in its place is a template that fails to
 // compile with the reason, so its render fails rather than the controller.
 func EnsureCueVersionCompatibility(cueStr, defName string, defKind DefinitionKind, area TemplateArea) (string, bool) {
-	if err := nesting.Check(cueStr, nesting.MaxDepth); err != nil {
+	if err := checkNesting(cueStr); err != nil {
 		// The render fails with the same reason, so this is for tracing, not reporting.
 		klog.V(4).InfoS("Refusing to parse a definition template", "definition", defName, "kind", defKind, "area", area, "err", err)
 		return fmt.Sprintf("%q & false\n", defName+": "+err.Error()), false
@@ -117,6 +118,46 @@ func EnsureCueVersionCompatibility(cueStr, defName string, defKind DefinitionKin
 	defer syncLocalFlagsMu.Unlock()
 	syncLocalFlagsLocked()
 	return pkgupgrade.EnsureCueVersionCompatibility(cueStr, defName, defKind, area)
+}
+
+// maxCheckedTemplates bounds how many templates' nesting checks are remembered: more than a
+// cluster's definitions have templates, few enough to cost little.
+const maxCheckedTemplates = 4096
+
+// checkedTemplates remembers the nesting check of each template longer than the limit a render
+// has seen, by a hash of its text: the same templates render on every reconcile, and scanning one
+// costs about as much as the rest of this function.
+var checkedTemplates = struct {
+	sync.Mutex
+	seed    maphash.Seed
+	results map[checkedTemplate]error
+}{seed: maphash.MakeSeed(), results: map[checkedTemplate]error{}}
+
+type checkedTemplate struct {
+	hash uint64
+	size int
+}
+
+func checkNesting(cueStr string) error {
+	if len(cueStr) <= nesting.MaxDepth {
+		// Check accepts it without reading it; remembering it would only cost a slot.
+		return nil
+	}
+	key := checkedTemplate{hash: maphash.String(checkedTemplates.seed, cueStr), size: len(cueStr)}
+	checkedTemplates.Lock()
+	err, ok := checkedTemplates.results[key]
+	checkedTemplates.Unlock()
+	if ok {
+		return err
+	}
+	err = nesting.Check(cueStr, nesting.MaxDepth)
+	checkedTemplates.Lock()
+	defer checkedTemplates.Unlock()
+	if len(checkedTemplates.results) >= maxCheckedTemplates {
+		clear(checkedTemplates.results)
+	}
+	checkedTemplates.results[key] = err
+	return err
 }
 
 func InitCompatibilityCache(ctx context.Context, size int) {

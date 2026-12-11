@@ -1072,7 +1072,18 @@ func getParameterSchemas(ctx context.Context, capability types.Capability) ([]by
 		openAPI, err := getOpenAPISchema(ctx, capability)
 		return openAPI, nil, err
 	}
+	logFlattened(capability.Name, ps)
 	return marshalSchemas(ps)
+}
+
+// logFlattened says when a definition's schema was read with its conditions
+// flattened: it lists every conditional field, but without the oneOf branches
+// and UI conditions the author wrote.
+func logFlattened(name string, ps *schema.ParameterSchemas) {
+	if ps != nil && ps.Flattened != nil {
+		klog.InfoS("parameter schema generated with its conditions flattened: every field is listed, but not its oneOf branches or UI conditions (the schema is marked "+schema.ExtensionConditionsFlattened+")",
+			"capability", name, "err", ps.Flattened.Error())
+	}
 }
 
 // marshalSchemas encodes the generated schemas; a parameter with no fields

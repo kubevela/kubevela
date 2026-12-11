@@ -31,6 +31,7 @@ import (
 
 	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/config"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/readbudget"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
 )
 
@@ -70,6 +71,13 @@ func (r Config) ReadConfig(ctx context.Context, namespace, name string) (*velaco
 	// Config's template and output references through.
 	props, err := factory.ReadConfig(ctx, namespace, name)
 	if err != nil {
+		return nil, err
+	}
+	// Charged here, before anything compiles them: renderedOutputNames below hands the
+	// properties to the ConfigTemplate's CUE, so a caller that bounds what CUE parses (a source
+	// resolution) must refuse them before that, as it refuses an HTTP response before parsing
+	// it. The provider charges the rest of the result.
+	if err := readbudget.Reserve(ctx, readbudget.JSONSize(props)); err != nil {
 		return nil, err
 	}
 

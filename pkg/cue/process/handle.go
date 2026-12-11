@@ -108,6 +108,10 @@ type SourceCacheRead struct {
 	Stale bool
 	// ExpiresAt is when the entry stops being fresh.
 	ExpiresAt time.Time
+	// Size is the estimated in-memory size of Data when the store already knows it (the
+	// in-memory layer computes it once, when it stores the value), so a reader charging it
+	// need not walk Data again; 0 when unknown.
+	Size int64
 }
 
 // SourceCacheStore abstracts source cache persistence operations.

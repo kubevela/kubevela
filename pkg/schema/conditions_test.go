@@ -126,3 +126,382 @@ func TestGenerateAtAClosedBranchCarriesNoConditionOfItsOwn(t *testing.T) {
 	assert.Empty(t, gitops.Conditions, "an unpruned template reads output's if as well")
 	assert.Empty(t, uiParam(t, gitops.SubParameters, "repoURL").Conditions)
 }
+
+func TestGenerateChoicesSeveralBranchesDeclare(t *testing.T) {
+	const owner = `
+	// +ui:optionLabel=pod:The workload's own identity
+	// +ui:optionLabel=operator:The KEDA operator's identity
+	owner?: "pod" | "operator"`
+	cases := map[string]struct {
+		src   string
+		conds []uischema.Condition
+	}{
+		"in one branch": {
+			src:   `parameter: {kind: "a" | "b" | "c", if kind == "a" {` + owner + `}}`,
+			conds: []uischema.Condition{{JSONKey: "kind", Value: "a"}},
+		},
+		"in some branches": {
+			src:   `parameter: {kind: "a" | "b" | "c", if kind == "a" {` + owner + `}, if kind == "b" {` + owner + `}}`,
+			conds: []uischema.Condition{{JSONKey: "kind", Op: "in", Value: []any{"a", "b"}}},
+		},
+		"in every branch": {
+			src: `parameter: {kind: "a" | "b", if kind == "a" {` + owner + `}, if kind == "b" {` + owner + `}}`,
+		},
+		"in every branch, with a default": {
+			src: `parameter: {kind: *"a" | "b", if kind == "a" {` + owner + `}, if kind == "b" {` + owner + `}}`,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			ps := generate(t, tc.src)
+			require.Contains(t, ps.OpenAPI.Properties, "owner")
+			assert.Equal(t, []any{"pod", "operator"}, ps.OpenAPI.Properties["owner"].Value.Enum)
+			p := uiParam(t, ps.UI, "owner")
+			assert.Equal(t, "Select", p.UIType)
+			assert.Equal(t, []uischema.Option{{Label: "Pod", Value: "pod"}, {Label: "Operator", Value: "operator"}}, p.Validate.Options)
+			assert.Equal(t, tc.conds, p.Conditions)
+			require.NotNil(t, p.Style)
+			assert.Equal(t, map[string]string{"pod": "The workload's own identity", "operator": "The KEDA operator's identity"}, p.Style.OptionLabels)
+		})
+	}
+}
+
+func TestGenerateDifferentChoicesInEachBranch(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b" | "c"
+	if kind == "a" {
+		// +ui:optionLabel=pod:Pod
+		owner?: "pod" | "operator"
+	}
+	if kind == "b" {
+		// +ui:optionLabel=x:X
+		owner?: "x" | "y"
+	}
+}`)
+	var got []*uischema.UIParameter
+	for _, p := range ps.UI {
+		if p.JSONKey == "owner" {
+			got = append(got, p)
+		}
+	}
+	require.Len(t, got, 2, "one field per set of choices, each shown where it applies")
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Value: "a"}}, got[0].Conditions)
+	assert.Equal(t, []uischema.Option{{Label: "Pod", Value: "pod"}, {Label: "Operator", Value: "operator"}}, got[0].Validate.Options)
+	assert.Equal(t, map[string]string{"pod": "Pod"}, got[0].Style.OptionLabels)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Value: "b"}}, got[1].Conditions)
+	assert.Equal(t, []uischema.Option{{Label: "X", Value: "x"}, {Label: "Y", Value: "y"}}, got[1].Validate.Options)
+	assert.Equal(t, map[string]string{"x": "X"}, got[1].Style.OptionLabels)
+
+	prop := ps.OpenAPI.Properties["owner"].Value
+	require.Len(t, prop.AnyOf, 2)
+	assert.Equal(t, []any{"pod", "operator"}, prop.AnyOf[0].Value.Enum)
+	assert.Equal(t, []any{"x", "y"}, prop.AnyOf[1].Value.Enum)
+}
+
+// fieldsNamed are the UI parameters with the given key, one per field the
+// branches split a name into.
+func fieldsNamed(ps uischema.UISchema, key string) []*uischema.UIParameter {
+	var out []*uischema.UIParameter
+	for _, p := range ps {
+		if p.JSONKey == key {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func TestGenerateTextAndChoicesInDifferentBranches(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: *"c" | "a" | "b"
+	metadata: close({
+		if kind == "a" {c?: string}
+		if kind == "b" {c?: "parallel" | "single"}
+		if kind == "c" {c?: number}
+	})
+}`)
+	got := fieldsNamed(uiParam(t, ps.UI, "metadata").SubParameters, "c")
+	require.Len(t, got, 3)
+	assert.Equal(t, "Input", got[0].UIType)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "../kind", Value: "a"}}, got[0].Conditions)
+	assert.Equal(t, "Select", got[1].UIType)
+	assert.Equal(t, []uischema.Option{{Label: "Parallel", Value: "parallel"}, {Label: "Single", Value: "single"}}, got[1].Validate.Options)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "../kind", Value: "b"}}, got[1].Conditions)
+	assert.Equal(t, "Number", got[2].UIType)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "../kind", Value: "c"}}, got[2].Conditions)
+}
+
+func TestGenerateRequiredInSomeBranchesOnly(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b" | "c"
+	agent?: string
+	if kind == "a" {
+		// +ui:showWhen=agent == null
+		query?: string
+	}
+	if kind == "b" {query: string}
+	if kind == "c" {query: string}
+}`)
+	got := fieldsNamed(ps.UI, "query")
+	require.Len(t, got, 2, "one field per branch's requiredness")
+	assert.False(t, got[0].Validate.Required)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Value: "a"}, {JSONKey: "agent", Value: nil}}, got[0].Conditions,
+		"the optional branch keeps its showWhen")
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Op: "in", Value: []any{"b", "c"}}}, got[1].Conditions)
+	assert.True(t, got[1].Validate.Required)
+
+	require.Len(t, ps.OpenAPI.OneOf, 3, "one schema per value of kind")
+	assert.Empty(t, ps.OpenAPI.OneOf[0].Value.Required)
+	assert.Equal(t, []string{"query"}, ps.OpenAPI.OneOf[1].Value.Required)
+	assert.Equal(t, []string{"query"}, ps.OpenAPI.OneOf[2].Value.Required)
+}
+
+func TestGenerateConstraintsStayWithTheirBranch(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b" | "c"
+	if kind == "a" {name: =~"^a"}
+	if kind == "b" {name: =~"^b"}
+	if kind == "c" {name: =~"^a"}
+}`)
+	got := fieldsNamed(ps.UI, "name")
+	require.Len(t, got, 2)
+	assert.Equal(t, "^a", got[0].Validate.Pattern)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Op: "in", Value: []any{"a", "c"}}}, got[0].Conditions)
+	assert.Equal(t, "^b", got[1].Validate.Pattern)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Value: "b"}}, got[1].Conditions)
+
+	name := ps.OpenAPI.Properties["name"].Value
+	require.Len(t, name.AnyOf, 2, "one schema per branch's pattern, not every pattern at once")
+	assert.Equal(t, "^a", name.AnyOf[0].Value.Pattern)
+	assert.Equal(t, "^b", name.AnyOf[1].Value.Pattern)
+}
+
+func TestGenerateChoicesKeyedByValueNotText(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b"
+	if kind == "a" {mode?: "x y" | "z"}
+	if kind == "b" {mode?: "x" | "y z"}
+}`)
+	got := fieldsNamed(ps.UI, "mode")
+	require.Len(t, got, 2, "choices that print alike are still different choices")
+	assert.Equal(t, []uischema.Option{{Label: "X y", Value: "x y"}, {Label: "Z", Value: "z"}}, got[0].Validate.Options)
+	assert.Equal(t, []uischema.Option{{Label: "X", Value: "x"}, {Label: "Y z", Value: "y z"}}, got[1].Validate.Options)
+}
+
+func TestGenerateDefaultsStayWithTheirBranch(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b" | "c"
+	if kind == "a" {size: *1 | int}
+	if kind == "b" {size: *2 | int}
+	if kind == "c" {size: *null | int}
+}`)
+	got := fieldsNamed(ps.UI, "size")
+	require.Len(t, got, 3)
+	assert.EqualValues(t, 1, got[0].Validate.DefaultValue)
+	assert.EqualValues(t, 2, got[1].Validate.DefaultValue)
+	assert.Nil(t, got[2].Validate.DefaultValue)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Value: "c"}}, got[2].Conditions)
+}
+
+func TestGenerateHintsStayWithTheirBranch(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b" | "c"
+	if kind == "a" {
+		// +usage=The Alpha host
+		// +ui:label=Alpha Host
+		host?: string
+	}
+	if kind == "b" {
+		// +usage=The Beta host
+		// +ui:label=Beta Host
+		host?: string
+	}
+	if kind == "c" {
+		// +usage=The Alpha host
+		// +ui:label=Alpha Host
+		host?: string
+	}
+}`)
+	got := fieldsNamed(ps.UI, "host")
+	require.Len(t, got, 2, "one field per branch's label and help")
+	assert.Equal(t, "Alpha Host", got[0].Label)
+	assert.Equal(t, "The Alpha host", got[0].Description)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Op: "in", Value: []any{"a", "c"}}}, got[0].Conditions)
+	assert.Equal(t, "Beta Host", got[1].Label)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Value: "b"}}, got[1].Conditions)
+}
+
+func TestGenerateFieldRefinedInEveryBranch(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b"
+	// Port to use
+	port?: int
+	if kind == "a" {port?: >=1}
+	if kind == "b" {port?: <=100}
+}`)
+	got := fieldsNamed(ps.UI, "port")
+	require.Len(t, got, 2, "one field per branch, and no unconditional copy with both branches' constraints")
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Value: "a"}}, got[0].Conditions)
+	assert.Equal(t, "Port to use", got[0].Description, "a field declared outside keeps its outside help")
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Value: "b"}}, got[1].Conditions)
+	assert.Len(t, ps.OpenAPI.Properties["port"].Value.AnyOf, 2)
+}
+
+func TestGenerateFieldRefinedInSomeBranches(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b" | "c"
+	host?: string
+	if kind == "a" {host?: =~"^a"}
+	if kind == "b" {host?: =~"^b"}
+}`)
+	got := fieldsNamed(ps.UI, "host")
+	require.Len(t, got, 3)
+	for _, f := range got {
+		assert.NotEmpty(t, f.Conditions, "every copy is shown only where it applies")
+	}
+}
+
+func TestGenerateUncommentedBranchTakesNoOtherBranchHints(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b"
+	agent?: string
+	if kind == "a" {
+		// +usage=The Alpha query
+		// +ui:label=Alpha Query
+		// +ui:showWhen=agent == null
+		query?: string
+	}
+	if kind == "b" {query?: =~"^x"}
+}`)
+	got := fieldsNamed(ps.UI, "query")
+	require.Len(t, got, 2)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Value: "a"}, {JSONKey: "agent", Value: nil}}, got[0].Conditions)
+	assert.Equal(t, "Alpha Query", got[0].Label)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Value: "b"}}, got[1].Conditions, "b's copy is not hidden by a's showWhen")
+	assert.Empty(t, got[1].Description)
+	assert.NotEqual(t, "Alpha Query", got[1].Label)
+}
+
+func TestGenerateSplitFieldAcceptsEachBranchValue(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b"
+	if kind == "a" {name: string}
+	if kind == "b" {name?: string}
+}`)
+	name := ps.OpenAPI.Properties["name"].Value
+	require.Len(t, name.AnyOf, 2, "copies that differ only in requiredness overlap, so any of them may match")
+	assert.Empty(t, name.OneOf)
+	require.NoError(t, name.VisitJSON("x"))
+}
+
+func TestGenerateUncommentedBranchKeepsOutsideHelp(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b"
+	agent?: string
+	// +usage=The query
+	// +ui:label=Query
+	query?: string
+	if kind == "a" {
+		// +usage=The Alpha query
+		// +ui:label=Alpha Query
+		// +ui:showWhen=agent == null
+		query?: =~"^a"
+	}
+	if kind == "b" {query?: =~"^b"}
+}`)
+	got := fieldsNamed(ps.UI, "query")
+	require.Len(t, got, 2)
+	assert.Equal(t, "Alpha Query", got[0].Label)
+	assert.Equal(t, []uischema.Condition{{JSONKey: "kind", Value: "b"}}, got[1].Conditions, "b's copy is not hidden by a's showWhen")
+	assert.Equal(t, "The query", got[1].Description, "b's copy takes the outside help, not a's")
+	assert.Equal(t, "Query", got[1].Label)
+}
+
+func TestGenerateNestedBranchKeepsOutsideHelp(t *testing.T) {
+	ps := generate(t, `parameter: {
+	kind: "a" | "b"
+	mode: "x" | "y"
+	// +usage=The query
+	// +ui:label=Query
+	query?: string
+	if kind == "a" {
+		if mode == "x" {
+			// +usage=The Alpha query
+			// +ui:label=Alpha Query
+			query?: =~"^a"
+		}
+		if mode == "y" {query?: =~"^b"}
+	}
+}`)
+	var labels []string
+	for _, f := range fieldsNamed(ps.UI, "query") {
+		labels = append(labels, f.Label)
+		if f.Label != "Alpha Query" {
+			assert.Equal(t, "The query", f.Description, "a nested body with no comment takes the help from two levels up")
+		}
+	}
+	assert.Contains(t, labels, "Alpha Query")
+	assert.Contains(t, labels, "Query")
+}
+
+func TestGenerateEnumNarrowedInAnIfBody(t *testing.T) {
+	src := `parameter: {kind: "a" | "b", mode?: "x" | "y" | "z", if kind == "a" {mode?: "x" | "y"}}`
+	ps := generate(t, src)
+
+	mode := ps.OpenAPI.Properties["mode"].Value
+	require.NotNil(t, mode)
+	require.Len(t, mode.AnyOf, 2, "the two branches offer different choices")
+
+	byCondition := map[any][]any{}
+	for _, s := range mode.AnyOf {
+		conds, ok := s.Value.Extensions[ExtensionConditions].([]map[string]any)
+		require.True(t, ok, "each copy carries its condition")
+		require.Len(t, conds, 1)
+		byCondition[conds[0]["value"]] = s.Value.Enum
+	}
+	assert.Equal(t, []any{"x", "y", "z"}, byCondition["b"], "the branch that does not narrow keeps every value")
+	assert.Equal(t, []any{"x", "y"}, byCondition["a"], "the narrowed branch offers only its values")
+
+	var modeUI []*uischema.UIParameter
+	for _, p := range ps.UI {
+		if p.JSONKey == "mode" {
+			modeUI = append(modeUI, p)
+		}
+	}
+	require.Len(t, modeUI, 2, "one parameter per branch")
+	for _, p := range modeUI {
+		assert.Equal(t, "Select", p.UIType, "a narrowed enum is still a select, not a text box")
+	}
+}
+
+func TestGenerateEnumNarrowedInAnIfBodySkipsNull(t *testing.T) {
+	src := `parameter: {kind: "a" | "b", mode?: "x" | "y" | null, if kind == "a" {mode?: "x" | "y"}}`
+	ps := generate(t, src)
+
+	mode := ps.OpenAPI.Properties["mode"].Value
+	require.NotNil(t, mode)
+	require.Len(t, mode.AnyOf, 2)
+	for _, s := range mode.AnyOf {
+		assert.NotContains(t, s.Value.Enum, nil, "null makes the field optional, it is not a choice")
+	}
+	for _, p := range ps.UI {
+		if p.JSONKey == "mode" {
+			assert.Equal(t, "Select", p.UIType)
+		}
+	}
+}
+
+func TestGenerateEnumNarrowedInAnIfBodyByAPattern(t *testing.T) {
+	src := `parameter: {kind: "a" | "b", mode?: "px" | "qx", if kind == "a" {mode?: =~"^p"}}`
+	ps := generate(t, src)
+
+	mode := ps.OpenAPI.Properties["mode"].Value
+	require.NotNil(t, mode)
+	var narrowed []any
+	for _, s := range mode.AnyOf {
+		conds, ok := s.Value.Extensions[ExtensionConditions].([]map[string]any)
+		if ok && len(conds) == 1 && conds[0]["value"] == "a" {
+			narrowed = s.Value.Enum
+		}
+	}
+	assert.Equal(t, []any{"px"}, narrowed, "the pattern rules out the other choice")
+}

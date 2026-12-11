@@ -276,6 +276,11 @@ func (d *deps) loadBase(ctx context.Context, cli client.Client, app *v1beta1.App
 	if !revisionOf(rev, app.Name) {
 		return nil, "", nil, nil, fmt.Errorf("ApplicationRevision %s/%s belongs to another Application, not %s", app.Namespace, revision, app.Name)
 	}
+	// Read as is, a revision whose compressed spec could not be decoded has no components, and
+	// every running object would show as removed.
+	if err := rev.Spec.DecodeError(); err != nil {
+		return nil, "", nil, nil, fmt.Errorf("ApplicationRevision %s/%s: %w", app.Namespace, revision, err)
+	}
 	defs, err := revisionDefinitions(rev)
 	if err != nil {
 		return nil, "", nil, nil, fmt.Errorf("read definitions recorded in ApplicationRevision %s/%s: %w", app.Namespace, revision, err)

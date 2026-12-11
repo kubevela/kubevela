@@ -18,6 +18,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -527,6 +528,19 @@ spec:
 			h = startHarness(Options{}, append(append(platformFixtures(), shopRunning()...), other)...)
 			res := h.call("diff_application", map[string]any{"application": shopDoc("nginx:1.27", 2, ""), "revision": "billing-v4"}, nil)
 			Expect(errorText(res)).To(ContainSubstring("belongs to another Application"))
+		})
+
+		It("refuses a revision whose compressed spec could not be decoded instead of diffing against nothing", func() {
+			// Read as is, such a revision has no components: every running object would show as
+			// removed and the diff would issue a token for that.
+			objs := shopRunning()
+			bad := &v1beta1.ApplicationRevision{}
+			Expect(json.Unmarshal([]byte(`{"metadata":{"name":"shop-v1","namespace":"team-a"},"spec":{"compression":{"type":"gzip","data":"eHh4"}}}`), bad)).To(Succeed())
+			Expect(bad.Spec.DecodeError()).To(HaveOccurred())
+			objs[1] = bad
+			h = startHarness(Options{}, append(platformFixtures(), objs...)...)
+			res := h.call("diff_application", map[string]any{"application": shopDoc("nginx:1.26", 2, "")}, nil)
+			Expect(errorText(res)).To(ContainSubstring("compressed spec of this ApplicationRevision cannot be used"))
 		})
 
 		It("does not take an unlabelled revision of a longer-named Application as its own", func() {

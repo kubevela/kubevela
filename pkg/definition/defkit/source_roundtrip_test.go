@@ -120,8 +120,13 @@ _placed: [for s in _services {
 	namespace: *s.namespace | ""
 }]
 
-_names: [for n in {for p in _placed {"\(p.name)": p.name}} {n}]
-_clusters: [for c in {for p in _placed {"\(p.cluster)": p.cluster}} {c}]
+// Each component's placements in order, keyed by name and then position, so a
+// component's are found without scanning every placement.
+_placedByName: {for i, p in _placed {"\(p.name)": "\(i)": p}}
+_names: [for n, _ in _placedByName {n}]
+// Keyed to true, not to p.cluster: a key every placement in a cluster sets to a
+// computed value costs the evaluator quadratic time in their number.
+_clusters: [for c, _ in {for p in _placed {"\(p.cluster)": true}} {c}]
 
 output: {
 	name:      parameter.name
@@ -167,11 +172,11 @@ output: {
 	components: _names
 	clusters:   _clusters
 	services: {
-		for n in _names {
+		for n, placements in _placedByName {
 			"\(n)": {
-				healthy: len([for p in _placed if p.name == n if !p.healthy {p}]) == 0
+				healthy: len([for _, p in placements if !p.healthy {p}]) == 0
 				clusters: {
-					for p in _placed if p.name == n {
+					for _, p in placements {
 						"\(p.cluster)": {
 							healthy:   p.healthy
 							message:   p.message

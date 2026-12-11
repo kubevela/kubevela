@@ -19,6 +19,7 @@ package config
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -33,6 +34,7 @@ import (
 
 	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
 	apitypes "github.com/oam-dev/kubevela/apis/types"
+	icontext "github.com/oam-dev/kubevela/pkg/config/context"
 	"github.com/oam-dev/kubevela/pkg/config/writer"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 )
@@ -176,6 +178,23 @@ func TestResolveConfigTemplate(t *testing.T) {
 		r.Equal("system", tmpl.Scope)
 		r.True(tmpl.Sensitive)
 		r.Equal("template: {}", string(tmpl.CUE))
+	})
+
+	t.Run("a legacy ConfigMap template nested past the parser's limit is refused, not parsed", func(t *testing.T) {
+		// about the size that overflows the parser's stack and kills the process when it is parsed
+		const depth = 300000
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: TemplateConfigMapNamePrefix + "deep", Namespace: "tenant"},
+			Data:       map[string]string{SaveTemplateKey: "template: {parameter: {}, x: " + strings.Repeat("[", depth) + strings.Repeat("]", depth) + "}"},
+		}
+		cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(cm).Build()
+
+		tmpl, waiting, err := ResolveConfigTemplate(context.Background(), cli, &configv1alpha1.ConfigTemplateReference{Name: "deep", Namespace: "tenant"})
+		r.NoError(err)
+		r.False(waiting)
+		r.Nil(tmpl.ExpandedWriter.Nacos)
+		_, err = RenderTemplate(context.Background(), tmpl.CUE, tmpl.ExpandedWriter, icontext.ConfigRenderContext{Name: "c", Namespace: "tenant"}, map[string]interface{}{})
+		r.ErrorContains(err, "nested deeper than")
 	})
 
 	t.Run("a template without a nacos block has no expanded writer", func(t *testing.T) {
