@@ -658,7 +658,7 @@ func TestDefinitionVersionMatching(t *testing.T) {
 
 		_, err = show("vtrait", 4)
 		require.Error(t, err)
-		assert.Equal(t, "failed to get revision 4 of capability vtrait: no vtrait with version 4 found in namespace default or vela-system", err.Error())
+		assert.Equal(t, "failed to get version 4 of capability vtrait: no vtrait with version 4 found in namespace default or vela-system", err.Error())
 	})
 
 	t.Run("bare number on an unversioned definition is the revision number", func(t *testing.T) {
@@ -884,4 +884,69 @@ func TestVersionPagesRejectUnsafeVersions(t *testing.T) {
 	for v, safe := range map[string]bool{"1.2.3": true, "1.2.3-beta.1+build.5": true, "12": true, "../x": false, "a/b": false, `a\b`: false, "": false} {
 		assert.Equal(t, safe, isSafePageVersion(v), v)
 	}
+}
+
+func TestVersionNotFoundErrorNamesNamespaceOnce(t *testing.T) {
+	assert.Equal(t, "no semver-demo with version 4 found in namespace vela-system",
+		versionNotFoundError("semver-demo", "4", "vela-system").Error())
+	assert.Equal(t, "no semver-demo with version 4 found in namespace default or vela-system",
+		versionNotFoundError("semver-demo", "4", "default").Error())
+	// vela-system is not searched for any other namespace, so it is not named.
+	assert.Equal(t, "no semver-demo with version 4 found in namespace my-team",
+		versionNotFoundError("semver-demo", "4", "my-team").Error())
+}
+
+func TestFindDefinitionRevisionNamesSearchedNamespaces(t *testing.T) {
+	ctx := context.Background()
+	plain := newTraitRevision("vela-system", "plain", "", "plainRev1", 1)
+	plain.Name = "plain-v1"
+	mixedPlain := newTraitRevision("vela-system", "mixed", "", "mixedRev1", 1)
+	mixedPlain.Name = "mixed-v1"
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(
+		plain,
+		newTraitRevision("default", "mixed", "1.0.0", "mixedVer", 2),
+		mixedPlain,
+	).Build()
+
+	for _, tc := range []struct{ name, ns, def, want string }{
+		{"unversioned in vela-system", "vela-system", "plain", "no plain with revision 99 found in namespace vela-system"},
+		{"unversioned in default", "default", "plain", "no plain with revision 99 found in namespace default or vela-system"},
+		// vela-system is not searched for any other namespace, so it is not named.
+		{"unversioned in another namespace", "my-team", "plain", "no plain with revision 99 found in namespace my-team"},
+		{"mixed in default", "default", "mixed", "no mixed with revision 99 or version 99 found in namespace default or vela-system"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := findDefinitionRevision(ctx, cli, tc.ns, tc.def, 99, "")
+			require.Error(t, err)
+			assert.Equal(t, tc.want, err.Error())
+		})
+	}
+}
+
+func TestNotFoundErrorsNameSearchedNamespaces(t *testing.T) {
+	ctx := context.Background()
+	c := common.Args{}
+	c.SetClient(fake.NewClientBuilder().WithScheme(common.Scheme).Build())
+
+	// GetNamespacedCapabilitiesFromCluster always searches vela-system as well, so it names it
+	// unless the namespace already is vela-system.
+	_, err := GetNamespacedCapabilitiesFromCluster(ctx, "vela-system", c, labels.Everything())
+	require.Error(t, err)
+	assert.Equal(t, "could not find any components, traits, workflowSteps, policies or sources from namespace vela-system", err.Error())
+	_, err = GetNamespacedCapabilitiesFromCluster(ctx, "my-team", c, labels.Everything())
+	require.Error(t, err)
+	assert.Equal(t, "could not find any components, traits, workflowSteps, policies or sources from namespace my-team and vela-system", err.Error())
+
+	_, err = GetCapabilityFromDefinitionRevision(ctx, c, "vela-system", "webservice", 99)
+	require.Error(t, err)
+	assert.Equal(t, "no webservice with revision 99 found in namespace vela-system", err.Error())
+	_, err = GetCapabilityFromDefinitionRevision(ctx, c, "my-team", "webservice", 99)
+	require.Error(t, err)
+	assert.Equal(t, "no webservice with revision 99 found in namespace my-team", err.Error())
+}
+
+func TestVersionsMarkdown(t *testing.T) {
+	docs := &VersionDocs{Name: "semver-demo", Type: types.TypeComponentDefinition, Versions: []string{"2.0.0", "1.0.0"}}
+	assert.Equal(t, "\n## Versions\n\n- [2.0.0](componentDefinition/semver-demo-v2.0.0.md)\n- [1.0.0](componentDefinition/semver-demo-v1.0.0.md)\n", docs.VersionsMarkdown())
+	assert.Empty(t, (&VersionDocs{Name: "plain-demo"}).VersionsMarkdown())
 }
