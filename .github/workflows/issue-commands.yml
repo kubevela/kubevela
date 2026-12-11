@@ -207,9 +207,88 @@ jobs:
               content: "eyes",
             })
 
-  backport:
+  backport-check:
     runs-on: ubuntu-22.04
     if: github.event.issue.pull_request && contains(github.event.comment.body, '/backport')
+    # pull-requests: write is for the reaction, label and replies on the PR; no contents: write.
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    outputs:
+      label: ${{ steps.check.outputs.label }}
+      merged: ${{ steps.check.outputs.merged }}
+    steps:
+      # Checks who asked, for which branch and whether the PR is merged, before
+      # the backport job (which can push) runs.
+      - name: Check /backport (write access, an existing release branch, a merged PR)
+        id: check
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            // Same command pattern the slash-command action matches: the first "/word" line.
+            const body = context.payload.comment.body || ""
+            const command = body.match(/^\/([\w]+)\b *(.*)?$/m)
+            if (!command || command[1] !== "backport") return
+
+            const user = context.payload.comment.user.login
+            const { owner, repo } = context.repo
+            const issue_number = context.issue.number
+
+            // Write access, as the backport job's command step requires (permission-level: write).
+            let allowed = false
+            try {
+              const { data: perm } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: user })
+              allowed = perm.permission === "admin" || perm.permission === "write"
+            } catch (err) {
+              console.log("could not read collaborator permission for " + user + ": " + err.message)
+            }
+            if (!allowed) {
+              console.log(user + " may not use /backport on #" + issue_number)
+              return
+            }
+
+            await github.rest.reactions.createForIssueComment({ owner, repo, comment_id: context.payload.comment.id, content: "eyes" })
+
+            // One existing release branch, written "x.y" or "release-x.y".
+            const version = (command[2] || "").trim().match(/^(?:release-)?(\d+\.\d+)$/)
+            let branch = version ? "release-" + version[1] : ""
+            if (branch) {
+              try {
+                await github.rest.repos.getBranch({ owner, repo, branch })
+              } catch (err) {
+                if (err.status !== 404) throw err
+                branch = ""
+              }
+            }
+            if (!branch) {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body: "`/backport` takes one release branch that exists, written `x.y` or `release-x.y`, for example `/backport 1.12`. No label was added.",
+              })
+              return
+            }
+
+            const label = "backport " + branch
+            await github.rest.issues.addLabels({ owner, repo, issue_number, labels: [label] })
+            console.log("Added '" + label + "' label.")
+
+            // An open PR keeps the label and is backported when it is merged (back-port.yml).
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: issue_number })
+            if (!pr.merged) {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body: "Only merged pull requests can be backported." })
+              return
+            }
+            core.setOutput("label", label)
+            core.setOutput("merged", "true")
+
+  backport:
+    runs-on: ubuntu-22.04
+    needs: backport-check
+    if: github.event.issue.pull_request && needs.backport-check.outputs.merged == 'true'
     permissions:
       contents: write
       pull-requests: write
@@ -228,17 +307,13 @@ jobs:
       - name: Handle Command
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
-          VERSION: ${{ steps.command.outputs.command-arguments }}
+          LABEL: ${{ needs.backport-check.outputs.label }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
-            const version = process.env.VERSION
-            let label = "backport release-" + version
-            if (version.includes("release")) {
-              label = "backport " + version
-            }
-            // Add our backport label.
-            github.rest.issues.addLabels({
+            // The label backport-check validated and added; adding it again is a no-op.
+            const label = process.env.LABEL
+            await github.rest.issues.addLabels({
               // Every pull request is an issue, but not every issue is a pull request.
               issue_number: context.issue.number,
               owner: context.repo.owner,
