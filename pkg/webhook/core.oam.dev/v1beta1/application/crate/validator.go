@@ -167,6 +167,12 @@ func (v *Validator) ValidateComponents(ctx context.Context, app *v1beta1.Applica
 		if err := naming.CheckVersion(properties.Version, "the component"); err != nil {
 			errs = append(errs, field.Invalid(path.Child("version"), properties.Version, err.Error()))
 		}
+		// An absent crate defaults to the component's name; the provider checks that.
+		if properties.Crate != "" {
+			if err := naming.CheckCrateName(properties.Crate, "the component"); err != nil {
+				errs = append(errs, field.Invalid(path.Child("crate"), properties.Crate, err.Error()))
+			}
+		}
 		if addressed || properties.Registry == "" {
 			continue
 		}

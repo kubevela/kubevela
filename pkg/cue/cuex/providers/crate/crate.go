@@ -116,6 +116,9 @@ func Render(ctx context.Context, params *RenderParams) (*RenderReturns, error) {
 	if err := naming.CheckVersion(p.Version, "the crate component"); err != nil {
 		return nil, err
 	}
+	if err := naming.CheckCrateName(p.Crate, "the crate component"); err != nil {
+		return nil, err
+	}
 	if validation.IsValidationOnly(ctx) {
 		return placeholderReturns(p), nil
 	}

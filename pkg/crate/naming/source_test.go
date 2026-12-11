@@ -17,6 +17,7 @@ limitations under the License.
 package naming
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -63,4 +64,19 @@ func TestResolveRange(t *testing.T) {
 	_, err = ResolveRange("~1.0.0", nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no versions are published")
+}
+
+// Every name a crate can be published under is a lowercase DNS label; the
+// rest are refused, naming where they were written.
+func TestCheckCrateName(t *testing.T) {
+	for _, name := range []string{"s3", "widget", "aws-s3", "e2e-widget", "a", "kit-inline", strings.Repeat("a", 63)} {
+		assert.NoError(t, CheckCrateName(name, "the component"), name)
+	}
+	for _, name := range []string{"", "Widget", "Widget-Kit", "Bad_Name", "a.b", "a/b", "..", "widget kit",
+		"x too many requests", "-widget", "widget-", strings.Repeat("a", 64)} {
+		err := CheckCrateName(name, "the component")
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "in the component")
+		assert.Contains(t, err.Error(), "lowercase DNS label")
+	}
 }

@@ -370,3 +370,18 @@ func TestValidateComponentsChecksTheVersion(t *testing.T) {
 	assert.Equal(t, "spec.components[2].properties.version", errs[0].Field)
 	assert.Contains(t, errs[0].Detail, "exact version or a range")
 }
+
+// An explicit crate name that is not a lowercase DNS label is refused on the
+// field; an absent one (the component's name) is left to the provider.
+func TestValidateComponentsChecksTheCrateName(t *testing.T) {
+	v := NewValidator(nil)
+	app := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{
+		crateComponent(t, "a", map[string]interface{}{"crate": "widget"}),
+		crateComponent(t, "b", map[string]interface{}{"crate": "x too many requests"}),
+		crateComponent(t, "c", map[string]interface{}{"version": "1.0.0"}),
+	}}}
+	errs := v.ValidateComponents(context.Background(), app)
+	require.Len(t, errs, 1)
+	assert.Equal(t, "spec.components[1].properties.crate", errs[0].Field)
+	assert.Contains(t, errs[0].Detail, "lowercase DNS label")
+}
