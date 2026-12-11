@@ -108,6 +108,25 @@ func TestValidateComponents(t *testing.T) {
 			},
 			wantFields: []string{"spec.components[0].properties"},
 		},
+		// The definition reads only the exact keys; encoding/json fills the struct
+		// from the last key in any case, so these check the exact one.
+		"a version is checked under its exact key": {
+			components: []common.ApplicationComponent{{Name: "kit", Type: ComponentType, Properties: &runtime.RawExtension{
+				Raw: []byte(`{"crate":"widget-kit","version":"bad","Version":"1.0.0"}`)}}},
+			wantFields: []string{"spec.components[0].properties.version"},
+		},
+		"a registry is checked under its exact key": {
+			components: []common.ApplicationComponent{{Name: "kit", Type: ComponentType, Properties: &runtime.RawExtension{
+				Raw: []byte(`{"crate":"widget-kit","registry":"no-such-registry","Registry":"my-git"}`)}}},
+			lister:     func(calls *int) registryLister { return registries(calls, "my-git") },
+			wantFields: []string{"spec.components[0].properties.registry"},
+			wantReads:  1,
+		},
+		"a differently-cased version or registry is not what the definition reads": {
+			components: []common.ApplicationComponent{
+				crateComponent(t, "kit", map[string]interface{}{"crate": "widget-kit", "Version": "bad", "Registry": "oci://example.com/x"}),
+			},
+		},
 		"a namespace property is forbidden": {
 			components: []common.ApplicationComponent{
 				crateComponent(t, "kit", map[string]interface{}{"crate": "widget-kit", "namespace": "kit-tenant"}),
