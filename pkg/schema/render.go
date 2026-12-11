@@ -727,8 +727,9 @@ func (f *Field) allObjects() bool {
 }
 
 // properties renders an object's fields. Fields that share a name, because
-// the name takes a different shape under different conditions, become one
-// property that is one of those shapes.
+// the name differs under different conditions, become one property that is
+// any of them: copies can differ only in requiredness, a default or help, so
+// a value can match more than one.
 func properties(fields []*Field) openapi3.Schemas {
 	out := openapi3.Schemas{}
 	for _, c := range fields {
@@ -753,12 +754,12 @@ func properties(fields []*Field) openapi3.Schemas {
 			out[c.Name] = openapi3.NewSchemaRef("", s)
 			continue
 		}
-		if len(prior.Value.OneOf) == 0 || prior.Value.Title != "" {
+		if len(prior.Value.AnyOf) == 0 || prior.Value.Title != "" {
 			first := prior.Value
-			prior = openapi3.NewSchemaRef("", &openapi3.Schema{OneOf: openapi3.SchemaRefs{openapi3.NewSchemaRef("", first)}})
+			prior = openapi3.NewSchemaRef("", &openapi3.Schema{AnyOf: openapi3.SchemaRefs{openapi3.NewSchemaRef("", first)}})
 			out[c.Name] = prior
 		}
-		prior.Value.OneOf = append(prior.Value.OneOf, openapi3.NewSchemaRef("", s))
+		prior.Value.AnyOf = append(prior.Value.AnyOf, openapi3.NewSchemaRef("", s))
 	}
 	return out
 }
