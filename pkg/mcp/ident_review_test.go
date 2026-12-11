@@ -142,6 +142,7 @@ var _ = Describe("identifier cleaning", func() {
 		base := &rendered{app: app("1"), objects: map[string]*unstructured.Unstructured{key: obj("1")}, resources: res}
 		target := &rendered{app: app("2"), objects: map[string]*unstructured.Unstructured{key: obj("2")}, resources: res}
 		cs := buildChangeSet(base, target)
+		Expect(cs.ComponentsChanged).To(Equal([]string{"web"}))
 		Expect(cs.Resources).To(HaveLen(1))
 		Expect(cs.Resources[0].Component).To(Equal("web"))
 		for _, rule := range classify(cs).Rules {
@@ -157,5 +158,30 @@ var _ = Describe("identifier cleaning", func() {
 		labels := componentLabels(app)
 		Expect(labels).To(HaveLen(1))
 		Expect(labels).To(HaveKeyWithValue("web", map[string]string{"app.oam.dev/name": "app", "app.oam.dev/component": "web"}))
+	})
+
+	It("does not count a policy's changed objects as a component's of the same name", func() {
+		obj := func(v string) *unstructured.Unstructured {
+			return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+				"metadata": map[string]any{"name": "p", "namespace": "team-a"}, "data": map[string]any{"k": v}}}
+		}
+		app := func(v string) *v1beta1.Application {
+			return &v1beta1.Application{Spec: v1beta1.ApplicationSpec{
+				Components: []oamcommon.ApplicationComponent{{Name: "web", Type: "webservice", Properties: &runtime.RawExtension{Raw: []byte(`{"v":"` + v + `"}`)}}},
+				Policies:   []v1beta1.AppPolicy{{Name: "web", Type: "custom"}},
+			}}
+		}
+		key := resourceKey("v1", "ConfigMap", "team-a", "p")
+		pol := []RenderedResource{{Component: "web", Source: "policy", APIVersion: "v1", Kind: "ConfigMap", Namespace: "team-a", Name: "p"}}
+		base := &rendered{app: app("1"), objects: map[string]*unstructured.Unstructured{key: obj("1")}, policyResources: pol}
+		target := &rendered{app: app("2"), objects: map[string]*unstructured.Unstructured{key: obj("2")}, policyResources: pol}
+		cs := buildChangeSet(base, target)
+		Expect(cs.ComponentsChanged).To(Equal([]string{"web"}))
+		Expect(cs.Resources).To(HaveLen(1))
+		var rules []string
+		for _, rule := range classify(cs).Rules {
+			rules = append(rules, rule.Rule)
+		}
+		Expect(rules).To(ContainElement("component-spec"))
 	})
 })

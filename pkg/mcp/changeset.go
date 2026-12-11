@@ -60,6 +60,9 @@ type ResourceChange struct {
 	Fields     []FieldChange `json:"fields,omitempty" jsonschema:"Leaves that differ, for MODIFY only."`
 	// FieldsTruncated is set when more than maxFieldChanges leaves differ.
 	FieldsTruncated bool `json:"fieldsTruncated,omitempty" jsonschema:"True when more leaves differ than are listed."`
+	// byPolicy is set when a policy renders the object; Component then
+	// holds the policy's name.
+	byPolicy bool
 	// examined is every leaf the classifier judges: all differing leaves
 	// of a MODIFY, past the cap on Fields, and all leaves of an ADD. It is
 	// never part of a result.
@@ -122,19 +125,22 @@ func buildChangeSet(base, target *rendered) ChangeSet {
 		cs.NewApplication = true
 	}
 	owner, namespace := map[string]string{}, map[string]string{}
-	note := func(rs []RenderedResource) {
+	// byPolicy marks the objects a policy renders: their owner is a policy
+	// name, which can equal a component's.
+	byPolicy := map[string]bool{}
+	note := func(rs []RenderedResource, policy bool) {
 		for _, r := range rs {
 			key := resourceKey(r.APIVersion, r.Kind, r.Namespace, r.Name)
 			if _, ok := owner[key]; !ok {
-				owner[key], namespace[key] = r.Component, r.Namespace
+				owner[key], namespace[key], byPolicy[key] = r.Component, r.Namespace, policy
 			}
 		}
 	}
-	note(target.resources)
-	note(target.policyResources)
+	note(target.resources, false)
+	note(target.policyResources, true)
 	if base != nil {
-		note(base.resources)
-		note(base.policyResources)
+		note(base.resources, false)
+		note(base.policyResources, true)
 	}
 	keys := map[string]bool{}
 	for k := range target.objects {
@@ -160,7 +166,7 @@ func buildChangeSet(base, target *rendered) ChangeSet {
 		if rc == nil {
 			continue
 		}
-		rc.Component = owner[key]
+		rc.Component, rc.byPolicy = owner[key], byPolicy[key]
 		// The namespace the render and the apply use, which a definition
 		// that leaves it blank does not carry on the object itself.
 		if ns := namespace[key]; ns != "" {
@@ -207,12 +213,11 @@ func buildChangeSet(base, target *rendered) ChangeSet {
 	// Each resource names its owner the same way, so the risk rules match
 	// a changed render to its changed component.
 	for i := range cs.Resources {
-		n := cs.Resources[i].Component
-		if d, ok := compNames[n]; ok {
-			cs.Resources[i].Component = d
-		} else {
-			cs.Resources[i].Component = displayEach(policyNames, []string{n})[0]
+		names := compNames
+		if cs.Resources[i].byPolicy {
+			names = policyNames
 		}
+		cs.Resources[i].Component = displayEach(names, []string{cs.Resources[i].Component})[0]
 	}
 	return cs
 }

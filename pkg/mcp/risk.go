@@ -102,7 +102,9 @@ func classify(cs ChangeSet) Risk {
 		}
 		rendersChanged := map[string]bool{}
 		for _, rc := range cs.Resources {
-			rendersChanged[rc.Component] = true
+			if !rc.byPolicy {
+				rendersChanged[rc.Component] = true
+			}
 		}
 		for _, name := range cs.ComponentsChanged {
 			if !rendersChanged[name] {
