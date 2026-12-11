@@ -82,8 +82,9 @@ func (c *ApplicationConfig) AddFlags(fs *pflag.FlagSet) {
 		c.DefaultAutoUpdate,
 		"Default for the app.oam.dev/autoUpdate annotation, used when an application does not set it and has no "+
 			"app.oam.dev/publishVersion. When true, applications follow new definition revisions: applying a new "+
-			"version of a definition re-renders and redeploys every application that uses it. An application can "+
-			"opt out with the annotation set to \"false\".")
+			"version of a definition re-renders and redeploys every application that uses it. Turning it on "+
+			"cuts a new revision, and redeploys, each such application whose definitions changed since its last "+
+			"revision. An application can opt out with the annotation set to \"false\".")
 	fs.BoolVar(&c.AllowNamespaceGlobalPolicies,
 		"allow-namespace-global-policies",
 		c.AllowNamespaceGlobalPolicies,
