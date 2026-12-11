@@ -19,6 +19,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -55,7 +56,9 @@ import (
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
+	"github.com/oam-dev/kubevela/pkg/policy/envbinding"
 	"github.com/oam-dev/kubevela/pkg/sources"
+	webhookutils "github.com/oam-dev/kubevela/pkg/webhook/utils"
 	"github.com/oam-dev/kubevela/pkg/workflow/step"
 )
 
@@ -179,6 +182,25 @@ func (h *ValidatingHandler) ValidateComponents(ctx context.Context, app *v1beta1
 		return componentErrs
 	}
 	af.PolicyContext = h.policyContextView(ctx, rendered, af)
+	// An Application with large parameters is rendered first in the bounded
+	// evaluator; the render below then runs as before.
+	if err := webhookutils.GuardApplication(ctx, rendered, af); err != nil {
+		msg := "rendering the components with their properties: " + err.Error()
+		// A budget refusal says what was rendered itself.
+		var budget *webhookutils.ApplicationBudgetError
+		if stderrors.As(err, &budget) {
+			msg = err.Error()
+		}
+		return append(componentErrs, field.Invalid(field.NewPath("spec"), app.Name, msg))
+	}
+	// The render takes memory in proportion to the parameters, so how many run
+	// at once is bounded too. Only the components it renders count.
+	release, err := webhookutils.AcquireApplicationRender(ctx, rendered, af)
+	if err != nil {
+		return append(componentErrs, field.Invalid(field.NewPath("spec"), app.Name,
+			"rendering the components with their properties: "+err.Error()))
+	}
+	defer release()
 	if err := appParser.ValidateCUESchematicAppfile(ctx, af); err != nil {
 		componentErrs = append(componentErrs, field.Invalid(field.NewPath("schematic"), app, conciseSchematicError(err)))
 	}
@@ -546,6 +568,22 @@ func (h *ValidatingHandler) ValidateAnnotations(ctx context.Context, app, oldApp
 			"global platform policies are mandatory; applications cannot opt out of them"))
 	}
 
+	// app.oam.dev/restart-workflow: a recurring interval below oam.MinWorkflowRestartInterval
+	// changed or added on update is refused here, where the author sees why. A value already
+	// stored is carried forward, so an Application admitted before this check stays updatable
+	// (by the controller as well); the controller treats it as the minimum. On create it is
+	// admitted with a warning (workflowRestartWarnings) for the same reason: a create cannot be
+	// told from the restore or GitOps replace of an Application stored with that value. A
+	// malformed value is admitted with a warning; the controller ignores it.
+	if v, changed := workflowRestartChanged(app, oldApp); changed && oldApp != nil {
+		if restart, err := oam.ParseWorkflowRestart(v); err == nil {
+			if err := restart.CheckMinimum(); err != nil {
+				annotationsErrs = append(annotationsErrs, field.Invalid(
+					field.NewPath("metadata", "annotations").Key(oam.AnnotationWorkflowRestart), v, err.Error()))
+			}
+		}
+	}
+
 	hasPublishVersion := app.Annotations[oam.AnnotationPublishVersion]
 	hasAutoUpdate := app.Annotations[oam.AnnotationAutoUpdate]
 	if hasAutoUpdate == "true" && hasPublishVersion != "" {
@@ -624,6 +662,125 @@ func (h *ValidatingHandler) dispatcherInstallsInto(ctx context.Context, obj meta
 	return dispatcher.Annotations[oam.AnnotationCrateInstallNamespace]
 }
 
+// maxTraitsPerComponent bounds the traits on one component. Every check and render that walks
+// traits does work per trait (conflict checks, permission checks, expression plans, and a render
+// whose context grows with them), so a component with 30,000 plain traits ran the whole webhook
+// timeout and failed as an InternalError. Components carry a handful of traits; at the default
+// admission budgets about 800 property-less traits already exceed the render's 5s time budget
+// (their render is quadratic: 2,000 took 34s in-process), so 1,000 refuses nothing admission
+// could admit at its defaults, and fails fast with a clear message instead. The traits a policy
+// patch adds count too (validatePatchedTraitCounts), and the controller's deploy step refuses a
+// patch past it (envbinding.PatchComponents), so the cap holds for the rendered component.
+const maxTraitsPerComponent = envbinding.MaxTraitsPerComponent
+
+// validateTraitCounts refuses a component with more than maxTraitsPerComponent traits. Ratcheted
+// on update: a component stored with more (before the cap existed) may still be updated as long
+// as it gains no trait, so its Application does not become frozen.
+func validateTraitCounts(app, oldApp *v1beta1.Application) field.ErrorList {
+	var errs field.ErrorList
+	for i, comp := range app.Spec.Components {
+		n := len(comp.Traits)
+		if n <= maxTraitsPerComponent {
+			continue
+		}
+		if oldApp != nil && n <= storedTraitCount(oldApp, comp.Name) {
+			continue
+		}
+		errs = append(errs, field.TooMany(field.NewPath("spec", "components").Index(i).Child("traits"), n, maxTraitsPerComponent))
+	}
+	return errs
+}
+
+// patchedTraitRefusal is a policy patch of an Application that takes a component past
+// maxTraitsPerComponent: where it is, its key (policy, env and component names) and the refusal.
+type patchedTraitRefusal struct {
+	path *field.Path
+	key  string
+	err  *envbinding.TraitCountError
+}
+
+// patchedTraitRefusals applies app's inline override policies, in order and each to what the
+// ones before it made, and each env of its env-binding policies to its components, as the
+// controller's deploy step does, and returns the patches refused for the traits they add. A
+// deploy step applies a subset of the override policies, or ones the workflow names, and the
+// controller refuses a patch past the cap on its own; this tells the author at admission. A
+// policy whose properties do not decode, or whose patch fails for another reason, is left to the
+// policy's own validation.
+func patchedTraitRefusals(app *v1beta1.Application) []patchedTraitRefusal {
+	var out []patchedTraitRefusal
+	comps := app.Spec.Components
+	for i, p := range app.Spec.Policies {
+		if p.Properties == nil {
+			continue
+		}
+		path := field.NewPath("spec", "policies").Index(i).Child("properties")
+		switch p.Type {
+		case v1alpha1.OverridePolicyType:
+			spec := &v1alpha1.OverridePolicySpec{}
+			if err := json.Unmarshal(p.Properties.Raw, spec); err != nil {
+				continue
+			}
+			patched, err := envbinding.PatchComponents(comps, spec.Components, nil)
+			var tooMany *envbinding.TraitCountError
+			if stderrors.As(err, &tooMany) {
+				out = append(out, patchedTraitRefusal{path: path, key: p.Name + "/" + tooMany.Component, err: tooMany})
+				continue
+			}
+			if err == nil {
+				comps = patched
+			}
+		case v1alpha1.EnvBindingPolicyType:
+			spec := &v1alpha1.EnvBindingSpec{}
+			if err := json.Unmarshal(p.Properties.Raw, spec); err != nil {
+				continue
+			}
+			for j, env := range spec.Envs {
+				_, err := envbinding.PatchComponents(app.Spec.Components, env.Patch.Components, nil)
+				var tooMany *envbinding.TraitCountError
+				if stderrors.As(err, &tooMany) {
+					out = append(out, patchedTraitRefusal{path: path.Child("envs").Index(j), key: p.Name + "/" + env.Name + "/" + tooMany.Component, err: tooMany})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// validatePatchedTraitCounts refuses an Application whose policy patches take a component past
+// maxTraitsPerComponent (patchedTraitRefusals). Ratcheted on update as validateTraitCounts is: a
+// refusal the stored Application has too, for the same policy and component and with as many
+// traits or more, is let through, so an Application stored with such a policy is not frozen.
+func validatePatchedTraitCounts(app, oldApp *v1beta1.Application) field.ErrorList {
+	refusals := patchedTraitRefusals(app)
+	if len(refusals) == 0 {
+		return nil
+	}
+	stored := map[string]int{}
+	if oldApp != nil {
+		for _, r := range patchedTraitRefusals(oldApp) {
+			stored[r.key] = max(stored[r.key], r.err.Count)
+		}
+	}
+	var errs field.ErrorList
+	for _, r := range refusals {
+		if n, ok := stored[r.key]; ok && r.err.Count <= n {
+			continue
+		}
+		errs = append(errs, field.Invalid(r.path, r.err.Count, r.err.Error()))
+	}
+	return errs
+}
+
+// storedTraitCount is how many traits app's component name has, 0 if it has none.
+func storedTraitCount(app *v1beta1.Application, name string) int {
+	for _, c := range app.Spec.Components {
+		if c.Name == name {
+			return len(c.Traits)
+		}
+	}
+	return 0
+}
+
 // ValidateTraitConflicts validates TraitDefinition.spec.conflictsWith for traits
 // attached to the same component. Kept outside ValidateComponents so it still
 // runs when sharding skips component schematic validation.
@@ -650,25 +807,60 @@ func (h *ValidatingHandler) ValidateTraitConflicts(ctx context.Context, app *v1b
 		return def, nil
 	}
 
+	// Resolve each distinct type string and definition once: a component may repeat one trait
+	// type many times, and every copy resolves to the same definition.
+	type resolvedType struct {
+		name string
+		err  error
+	}
+	resolveCache := make(map[string]resolvedType)
+	inheritedCache := make(map[string]*v1beta1.TraitDefinition)
+
 	for compIdx, comp := range app.Spec.Components {
 		if len(comp.Traits) < 2 {
 			continue
 		}
 
-		type attachedTrait struct {
-			traitIdx int
-			def      *v1beta1.TraitDefinition
+		// Group the component's traits by resolved definition, in order of first appearance.
+		// Conflicts are a property of definitions, so comparing each distinct pair of
+		// definitions once (and each definition with itself when it appears twice) finds
+		// every conflict the trait pairs would, in time linear in the trait count.
+		type traitGroup struct {
+			def    *v1beta1.TraitDefinition
+			first  int // index of the group's first trait
+			second int // index of its second trait, or -1
 		}
-		var attached []attachedTrait
+		var groups []*traitGroup
+		groupOf := make(map[string]*traitGroup)
 		for i, trait := range comp.Traits {
+			if err := ctx.Err(); err != nil {
+				return append(errs, field.InternalError(
+					field.NewPath("spec", "components").Index(compIdx).Child("traits"),
+					fmt.Errorf("trait conflict validation stopped: %w", err)))
+			}
 			// Resolve Form 1/2/3 type strings to the installed Kubernetes name before
 			// looking up the TraitDefinition. On resolution error (invalid syntax,
 			// ambiguous) we skip this trait: type existence is validated elsewhere and
 			// we must not block admission solely because conflict detection can't run.
-			resolved, err := appfile.ResolveCrateType(defCtx, h.Client, trait.Type, types.TypeTrait)
-			if err != nil {
+			r, ok := resolveCache[trait.Type]
+			if !ok {
+				r.name, r.err = appfile.ResolveCrateType(defCtx, h.Client, trait.Type, types.TypeTrait)
+				resolveCache[trait.Type] = r
+			}
+			if r.err != nil {
 				continue
 			}
+			resolved := r.name
+			if g, ok := groupOf[resolved]; ok {
+				if g.second < 0 {
+					g.second = i
+				}
+				continue
+			}
+			// Later copies of this definition join its group; one that fails to resolve
+			// or is missing is reported (or skipped) once, by its first copy.
+			g := &traitGroup{first: i, second: -1}
+			groupOf[resolved] = g
 			def, err := getTraitDefinition(resolved)
 			if err != nil {
 				// Fail closed so unresolved definitions cannot bypass conflict checks, but
@@ -679,24 +871,41 @@ func (h *ValidatingHandler) ValidateTraitConflicts(ctx context.Context, app *v1b
 					err))
 				continue
 			}
-			if def != nil {
-				def, err = withInheritedConflicts(def, getTraitDefinition)
+			if def == nil {
+				continue
+			}
+			inherited, ok := inheritedCache[resolved]
+			if !ok {
+				inherited, err = withInheritedConflicts(def, getTraitDefinition)
 				if err != nil {
 					errs = append(errs, field.InternalError(
 						field.NewPath("spec", "components").Index(compIdx).Child("traits").Index(i).Child("type"), err))
 					continue
 				}
-				attached = append(attached, attachedTrait{traitIdx: i, def: def})
+				inheritedCache[resolved] = inherited
 			}
+			g.def = inherited
+			groups = append(groups, g)
 		}
 
-		for i := 0; i < len(attached); i++ {
-			for j := i + 1; j < len(attached); j++ {
-				first, second := attached[i], attached[j]
+		for i, first := range groups {
+			if err := ctx.Err(); err != nil {
+				return append(errs, field.InternalError(
+					field.NewPath("spec", "components").Index(compIdx).Child("traits"),
+					fmt.Errorf("trait conflict validation stopped: %w", err)))
+			}
+			// A definition that matches its own rules conflicts with a second copy of itself.
+			if first.second >= 0 && traitConflictsWith(first.def, first.def) {
+				errs = append(errs, field.Invalid(
+					field.NewPath("spec", "components").Index(compIdx).Child("traits").Index(first.second).Child("type"),
+					first.def.Name,
+					fmt.Sprintf("trait %q conflicts with trait %q on component %q", first.def.Name, first.def.Name, comp.Name)))
+			}
+			for _, second := range groups[i+1:] {
 				// Matching is unidirectional: either side declaring the other is enough.
 				if traitConflictsWith(first.def, second.def) || traitConflictsWith(second.def, first.def) {
 					errs = append(errs, field.Invalid(
-						field.NewPath("spec", "components").Index(compIdx).Child("traits").Index(second.traitIdx).Child("type"),
+						field.NewPath("spec", "components").Index(compIdx).Child("traits").Index(second.first).Child("type"),
 						second.def.Name,
 						fmt.Sprintf("trait %q conflicts with trait %q on component %q", first.def.Name, second.def.Name, comp.Name)))
 				}
@@ -803,7 +1012,14 @@ func traitConflictRuleMatches(rule string, target *v1beta1.TraitDefinition) bool
 // the reason the phases are named in the errors they produce.
 func (h *ValidatingHandler) ValidateCreate(ctx context.Context, app *v1beta1.Application, req admission.Request) (field.ErrorList, []string) {
 	// First, before anything reads or compiles the Application's CUE.
+	if errs := validateTraitCounts(app, nil); len(errs) > 0 {
+		return errs, nil
+	}
 	if errs := ValidateCUEDepth(app); len(errs) > 0 {
+		return errs, nil
+	}
+	// After the depth check, since it merges the policies' JSON.
+	if errs := validatePatchedTraitCounts(app, nil); len(errs) > 0 {
 		return errs, nil
 	}
 	h = h.withCarriedDefinitions(app)
@@ -833,7 +1049,42 @@ func (h *ValidatingHandler) validateSoundness(ctx context.Context, app, oldApp *
 		return errs, nil
 	}
 	contentErrs, warnings := h.validateContent(ctx, app, oldApp)
-	return append(errs, contentErrs...), warnings
+	return append(errs, contentErrs...), append(workflowRestartWarnings(app, oldApp), warnings...)
+}
+
+// workflowRestartChanged returns app's app.oam.dev/restart-workflow value and whether it is set and
+// new on create, or added or changed on update.
+func workflowRestartChanged(app, oldApp *v1beta1.Application) (string, bool) {
+	v, ok := app.Annotations[oam.AnnotationWorkflowRestart]
+	if !ok {
+		return "", false
+	}
+	if oldApp == nil {
+		return v, true
+	}
+	oldV, hadOld := oldApp.Annotations[oam.AnnotationWorkflowRestart]
+	return v, !hadOld || oldV != v
+}
+
+// workflowRestartWarnings warns about a new or changed app.oam.dev/restart-workflow value the
+// controller cannot parse and so ignores, and, on create, about a recurring interval below the
+// minimum, which the controller raises to it. They are warnings, not refusals, so a typo does
+// not block an otherwise valid write, nor a short interval the restore or GitOps replace of a
+// stored Application.
+func workflowRestartWarnings(app, oldApp *v1beta1.Application) []string {
+	v, changed := workflowRestartChanged(app, oldApp)
+	if !changed {
+		return nil
+	}
+	restart, err := oam.ParseWorkflowRestart(v)
+	if err != nil {
+		return []string{fmt.Sprintf("metadata.annotations[%s]: %v; the controller will ignore it", oam.AnnotationWorkflowRestart, err)}
+	}
+	if oldApp == nil && restart.BelowMinimum() {
+		return []string{fmt.Sprintf("metadata.annotations[%s]: %v; the controller raises it to %s",
+			oam.AnnotationWorkflowRestart, restart.CheckMinimum(), oam.MinWorkflowRestartInterval)}
+	}
+	return nil
 }
 
 // validateRequester runs the soundness checks that turn on who is asking: whether they may set
@@ -858,7 +1109,7 @@ func (h *ValidatingHandler) validateRequester(ctx context.Context, app, oldApp *
 // validateContent runs the soundness checks on what the Application says.
 func (h *ValidatingHandler) validateContent(ctx context.Context, app, oldApp *v1beta1.Application) (field.ErrorList, []string) {
 	errs, warnings := h.ValidateDefinitionRestrictions(ctx, app, oldApp)
-	errs = append(errs, h.ValidateSources(ctx, app)...)
+	errs = append(errs, h.validateSources(ctx, app, oldApp)...)
 	errs = append(errs, h.ValidatePolicyPatchTypes(ctx, app)...)
 	errs = append(errs, h.ValidateAbstractTypes(ctx, app)...)
 	errs = append(errs, h.ValidatePendingDefinitions(ctx, app)...)
@@ -893,9 +1144,16 @@ func (h *ValidatingHandler) validateRendering(ctx context.Context, app *v1beta1.
 // problem is returned as a warning. The checks on who is asking, and any spec change, are
 // enforced in full.
 func (h *ValidatingHandler) ValidateUpdate(ctx context.Context, newApp, oldApp *v1beta1.Application, req admission.Request) (field.ErrorList, []string) {
+	// First, with the allowance validateTraitCounts makes for a stored component.
+	if errs := validateTraitCounts(newApp, oldApp); len(errs) > 0 {
+		return errs, nil
+	}
 	// First, and with no allowance for an unchanged spec: the controller compiles this CUE on
 	// every reconcile, so it is never let through.
 	if errs := ValidateCUEDepth(newApp); len(errs) > 0 {
+		return errs, nil
+	}
+	if errs := validatePatchedTraitCounts(newApp, oldApp); len(errs) > 0 {
 		return errs, nil
 	}
 	h = h.withCarriedDefinitions(newApp)
@@ -908,6 +1166,7 @@ func (h *ValidatingHandler) ValidateUpdate(ctx context.Context, newApp, oldApp *
 	}
 	errs = append(errs, h.ValidateImmutableFields(ctx, newApp, oldApp)...)
 	contentErrs, warnings := h.validateContent(ctx, newApp, oldApp)
+	warnings = append(workflowRestartWarnings(newApp, oldApp), warnings...)
 	contentErrs, stored := withoutStoredProblems(contentErrs, specUnchanged, func() field.ErrorList {
 		storedErrs, _ := h.validateContent(ctx, oldApp, oldApp)
 		return storedErrs
@@ -916,6 +1175,12 @@ func (h *ValidatingHandler) ValidateUpdate(ctx context.Context, newApp, oldApp *
 	warnings = append(warnings, stored...)
 	if len(errs) > 0 {
 		return errs, warnings
+	}
+	if specUnchanged {
+		// The stored Application below has the same spec, so the bounded
+		// child's answer for the new one serves for it too when it renders
+		// the same payload (its labels and annotations are the same).
+		ctx = webhookutils.WithApplicationGuardMemo(ctx)
 	}
 	renderErrs, stored := withoutStoredProblems(h.validateRendering(ctx, newApp), specUnchanged, func() field.ErrorList {
 		return h.validateRendering(ctx, oldApp)

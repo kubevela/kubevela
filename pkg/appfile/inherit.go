@@ -588,6 +588,43 @@ func ComponentAncestors(ctx context.Context, cli client.Client, cd *v1beta1.Comp
 	return tmpl.Ancestors, nil
 }
 
+// ComponentAncestorNames resolves the names of what a ComponentDefinition extends, checking
+// only that each level exists, is a CUE definition and keeps the chain free of cycles and within
+// MaxInheritanceDepth. Unlike ComponentAncestors it compiles nothing (no rendered-workload
+// check), so admission can use it on a metadata-only update, whose template was judged against
+// its ancestors when it was admitted.
+func ComponentAncestorNames(ctx context.Context, cli client.Client, cd *v1beta1.ComponentDefinition) ([]string, error) {
+	if cd == nil || cd.Spec.Extends == "" {
+		return nil, nil
+	}
+	if err := inheritanceEnabled(cd.Name, cd.Spec.Extends); err != nil {
+		return nil, err
+	}
+	fetch := clusterComponentFetcher(cli, cd.Namespace, cd.Annotations)
+	seen := []string{cd.Name}
+	var names []string
+	current := cd
+	for depth := 0; current.Spec.Extends != ""; depth++ {
+		name := current.Spec.Extends
+		if err := checkChain(seen, name, depth, current.Name); err != nil {
+			return nil, err
+		}
+		parent, err := fetch(ctx, name)
+		if err != nil {
+			return nil, fmt.Errorf("component definition %s extends %s: %w", current.Name, name, err)
+		}
+		if parent.Spec.Schematic == nil || parent.Spec.Schematic.CUE == nil {
+			return nil, fmt.Errorf(
+				"component definition %s extends %s, which has no CUE template; only CUE definitions can be extended",
+				current.Name, name)
+		}
+		names = append(names, name)
+		seen = append(seen, name)
+		current = parent
+	}
+	return names, nil
+}
+
 // TraitAncestors is ComponentAncestors for a TraitDefinition.
 func TraitAncestors(ctx context.Context, cli client.Client, td *v1beta1.TraitDefinition) ([]inherit.Level, error) {
 	tmpl := &Template{}

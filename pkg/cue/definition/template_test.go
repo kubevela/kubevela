@@ -18,7 +18,11 @@ package definition
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"cuelang.org/go/cue"
@@ -1884,9 +1888,18 @@ func TestConcreteForRenderOnlyTouchesAValidation(t *testing.T) {
 	render := wfprocess.NewContext(wfprocess.ContextData{Ctx: context.Background()})
 	require.Equal(t, v, concreteForRender(render, v), "a real render is handed back its own value")
 
-	validation := wfprocess.NewContext(wfprocess.ContextData{
+	untyped := wfprocess.NewContext(wfprocess.ContextData{
 		Ctx: sources.WithTypeOnly(context.Background()),
 	})
+	concrete := cuectx.CompileString(`{image: "acme/billing:1.4.2", replicas: *2 | int}`)
+	require.Equal(t, concrete, concreteForRender(untyped, concrete),
+		"a validation that typed nothing is handed back a concrete value as it is, defaults and all")
+	require.False(t, concreteForRender(untyped, v).LookupPath(cue.ParsePath("image")).Exists(),
+		"and still prunes a value that is not concrete, such as one reading a context field admission lacks")
+
+	typedCtx := sources.WithTypeOnly(context.Background())
+	sources.MarkTyped(typedCtx)
+	validation := wfprocess.NewContext(wfprocess.ContextData{Ctx: typedCtx})
 	pruned := concreteForRender(validation, v)
 	require.False(t, pruned.LookupPath(cue.ParsePath("image")).Exists(),
 		"an unknowable leaf is pruned so the value can be marshalled")
@@ -1906,7 +1919,9 @@ func TestRepruneAuxiliaryReplacesTheOpenLeaf(t *testing.T) {
 	other, err := model.NewOther(v)
 	require.NoError(t, err)
 
-	validation := wfprocess.NewContext(wfprocess.ContextData{Ctx: sources.WithTypeOnly(context.Background())})
+	typedCtx := sources.WithTypeOnly(context.Background())
+	sources.MarkTyped(typedCtx)
+	validation := wfprocess.NewContext(wfprocess.ContextData{Ctx: typedCtx})
 	require.NoError(t, validation.AppendAuxiliaries(wfprocess.Auxiliary{Ins: other, Name: "svc"}))
 	_, auxiliaries := validation.Output()
 	require.NoError(t, repruneAuxiliary(validation, auxiliaries, 0))
@@ -1918,4 +1933,34 @@ func TestRepruneAuxiliaryReplacesTheOpenLeaf(t *testing.T) {
 		"and what was concrete stays")
 	_, err = got.MarshalJSON()
 	require.NoError(t, err)
+}
+
+// A trait's processing.http request is a side effect: under
+// WithoutProviderFunctions (the bounded admission child, which must make no
+// requests) it is not made. Otherwise it is.
+func TestTraitProcessingIsSkippedWithoutProviderFunctions(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"token":"t"}`))
+	}))
+	defer srv.Close()
+	traitTemplate := fmt.Sprintf(`
+processing: {
+	output: token?: string
+	http: {method: "GET", url: %q}
+}
+patch: metadata: annotations: token: processing.output.token
+parameter: {}
+`, srv.URL)
+	render := func(ctx context.Context) {
+		pCtx := process.NewContext(process.ContextData{AppName: "myapp", CompName: "test", Namespace: "default", AppRevisionName: "myapp-v1", Ctx: ctx})
+		require.NoError(t, NewWorkloadAbstractEngine("-").Complete(pCtx, `output: {apiVersion: "v1", kind: "ConfigMap"}
+parameter: {}`, map[string]interface{}{}))
+		_ = NewTraitAbstractEngine("token").Complete(pCtx, traitTemplate, map[string]interface{}{})
+	}
+	render(WithoutProviderFunctions(context.Background()))
+	require.Zero(t, hits.Load(), "the trait's processing request was made without provider functions")
+	render(context.Background())
+	require.Equal(t, int32(1), hits.Load(), "the trait's processing request was not made")
 }

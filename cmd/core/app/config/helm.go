@@ -25,8 +25,9 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
 )
 
-// HelmConfig contains configuration for the Helm chart cache.
+// HelmConfig contains configuration for the Helm chart cache and chart downloads.
 type HelmConfig struct {
+	ChartMaxBytes           int64
 	ChartCacheMaxBytes      int64
 	ChartCacheSweepInterval time.Duration
 	ChartCacheImmutableTTL  time.Duration
@@ -36,6 +37,7 @@ type HelmConfig struct {
 // NewHelmConfig creates a new HelmConfig with defaults.
 func NewHelmConfig() *HelmConfig {
 	return &HelmConfig{
+		ChartMaxBytes:           helm.DefaultChartMaxBytes,
 		ChartCacheMaxBytes:      helm.DefaultChartCacheMaxBytes,
 		ChartCacheSweepInterval: helm.DefaultChartCacheSweepInterval,
 		ChartCacheImmutableTTL:  helm.DefaultImmutableVersionTTL,
@@ -45,6 +47,10 @@ func NewHelmConfig() *HelmConfig {
 
 // AddFlags registers Helm configuration flags.
 func (c *HelmConfig) AddFlags(fs *pflag.FlagSet) {
+	fs.Int64Var(&c.ChartMaxBytes,
+		"helm-chart-max-bytes",
+		c.ChartMaxBytes,
+		"Set the largest chart archive or repository index.yaml, in bytes, the controller downloads over HTTP(S) or pulls from an OCI registry for a helmchart component, at most 1 GiB. Set to 0 to use the default.")
 	fs.Int64Var(&c.ChartCacheMaxBytes,
 		"helm-cache-max-bytes",
 		c.ChartCacheMaxBytes,
@@ -72,4 +78,5 @@ func (c *HelmConfig) AddFlags(fs *pflag.FlagSet) {
 func (c *HelmConfig) SyncToHelmGlobals(ctx context.Context) {
 	helm.InitChartCache(ctx, c.ChartCacheMaxBytes, c.ChartCacheSweepInterval)
 	helm.InitCacheTTL(c.ChartCacheImmutableTTL, c.ChartCacheMutableTTL)
+	helm.InitChartFetch(c.ChartMaxBytes)
 }

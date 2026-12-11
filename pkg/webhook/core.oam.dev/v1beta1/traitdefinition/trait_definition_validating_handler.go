@@ -80,6 +80,8 @@ func (fn TraitDefValidatorFn) Validate(ctx context.Context, td v1beta1.TraitDefi
 var _ admission.Handler = &ValidatingHandler{}
 
 // Handle validate trait definition
+//
+//nolint:gocyclo // a flat sequence of independent admission checks
 func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) admission.Response {
 	// CUE's parser recurses once per level of nesting, and a deep enough template overflows the
 	// stack, which no recover catches: refuse one before anything parses it.
@@ -123,6 +125,23 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 				return admission.Allowed("")
 			}
 		}
+		// A metadata-only update (keep.sh and GitOps relabel every built-in
+		// definition) leaves the template as it was evaluated when it was
+		// admitted, so the template is not evaluated again: not in the child,
+		// which would cost a spawn each, and not in-process, where a template
+		// stored without the guard (before it existed, or with it off) would
+		// run unbounded. The checks that read metadata still run. A change to
+		// app.oam.dev/autoUpdate, which picks the parent revision of an extends
+		// chain, counts as a spec change.
+		specUnchanged := false
+		var old *v1beta1.TraitDefinition
+		if req.Operation == admissionv1.Update {
+			stored := &v1beta1.TraitDefinition{}
+			if err := h.Decoder.DecodeRaw(req.OldObject, stored); err == nil {
+				old = stored
+				specUnchanged = apiequality.Semantic.DeepEqual(old.Spec, obj.Spec) && webhookutils.SameParentSelection(old, obj)
+			}
+		}
 		if obj.Spec.Version != "" {
 			logger = logger.WithValues("version", obj.Spec.Version)
 		}
@@ -148,13 +167,38 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 			return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
 		}
 
-		if err := webhookutils.ValidateKStatus(obj.Spec.Status); err != nil {
-			logger.WithStep("validate-kstatus").WithError(err).Error(err, "TraitDefinition health policy has a malformed kstatus block")
-			return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+		// Evaluated like the template, so skipped with it on a metadata-only
+		// update.
+		if !specUnchanged {
+			if err := webhookutils.ValidateKStatus(ctx, obj.Spec.Status); err != nil {
+				logger.WithStep("validate-kstatus").WithError(err).Error(err, "TraitDefinition health policy has a malformed kstatus block")
+				return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+			}
 		}
 
 		// validate cueTemplate
-		if obj.Spec.Schematic != nil && obj.Spec.Schematic.CUE != nil {
+		// A metadata-only update evaluates no template, but a definition that
+		// extends another must still name one that exists: the chain is only
+		// read, never evaluated, so this costs no evaluation.
+		if specUnchanged && obj.Spec.Extends != "" && obj.Spec.Schematic != nil && obj.Spec.Schematic.CUE != nil {
+			if err := webhookutils.ReadWithLiveRetry(h.Client, h.Live, func(cli client.Client) error {
+				_, e := appfile.TraitAncestors(ctx, cli, obj)
+				return e
+			}); err != nil {
+				logger.WithStep("validate-extends").WithError(err).Error(err, "TraitDefinition extends a definition that cannot be resolved")
+				return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+			}
+		}
+		// Removing the addon marker takes away the exemption from the output-resource
+		// check, so that metadata change runs it; it only parses the template.
+		if specUnchanged && obj.Spec.Schematic != nil && obj.Spec.Schematic.CUE != nil {
+			if err := webhookutils.CheckOutputResourcesOnAddonMarkerRemoval(old, obj, obj.Spec.Schematic.CUE.Template, upgrade.TraitKind, h.Client.RESTMapper()); err != nil {
+				logger.WithStep("validate-output-resources").WithError(err).Error(err, "CUE template references output resources that don't exist in cluster - unknown resource types detected")
+				return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+			}
+		}
+
+		if obj.Spec.Schematic != nil && obj.Spec.Schematic.CUE != nil && !specUnchanged {
 			logger.WithStep("validate-cue").Debug("Validating CUE template syntax and semantics for TraitDefinition schematic")
 
 			// Validate against the effective template; with auto-upgrade is enabled
@@ -186,6 +230,12 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 					logger.WithStep("validate-extends").WithError(err).Error(err, "TraitDefinition extends a definition that cannot be resolved")
 					return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
 				}
+				if err := webhookutils.GuardInheritedTemplate(
+					ctx, obj.Name, cueTemplate, ancestors, inherit.TraitSurface,
+					webhookutils.StatusSources(obj.Spec.Status)...); err != nil {
+					logger.WithStep("validate-extends").WithError(err).Error(err, "TraitDefinition template refused by the admission guard")
+					return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+				}
 				warns, err := webhookutils.ValidateInheritedTemplate(
 					ctx, obj.Name, cueTemplate, ancestors, inherit.TraitSurface,
 					webhookutils.StatusSources(obj.Spec.Status)...)
@@ -195,6 +245,9 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 				}
 				warnings = append(warnings, warns...)
 				logger.WithStep("validate-extends").WithSuccess(true).Debug("TraitDefinition inheritance validated", "extends", obj.Spec.Extends, "chainLength", len(ancestors))
+			} else if err := webhookutils.GuardCuexTemplate(ctx, cueTemplate); err != nil {
+				logger.WithStep("validate-cue").WithError(err).Error(err, "CUE template refused by the admission guard")
+				return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
 			} else if err := webhookutils.ValidateCuexTemplate(ctx, cueTemplate); err != nil {
 				logger.WithStep("validate-cue").WithError(err).Error(err, "CUE template contains syntax errors or invalid constructs - template compilation failed")
 				return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))

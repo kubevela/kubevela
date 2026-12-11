@@ -40,13 +40,18 @@ import (
 	"github.com/oam-dev/kubevela/pkg/controller/core.oam.dev/v1beta1/core"
 	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/logging"
+	"github.com/oam-dev/kubevela/pkg/utils/subproc"
 )
 
 // TestMain disables external package loading so these tests run without a
 // cluster. The loader reaches singleton.KubeConfig -> config.GetConfigOrDie(),
 // which os.Exit(1)s instead of returning an error when no kubeconfig is
 // reachable. Admission still loads external packages in a real deployment.
+//
+// It also serves as the child for the guard tests: subproc re-execs this test
+// binary, and MaybeRunChild runs the guarded op and exits.
 func TestMain(m *testing.M) {
+	subproc.MaybeRunChild()
 	cuex.EnableExternalPackageForDefaultCompiler = false
 	cuex.EnableExternalPackageWatchForDefaultCompiler = false
 	os.Exit(m.Run())

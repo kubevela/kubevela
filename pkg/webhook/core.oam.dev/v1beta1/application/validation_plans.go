@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/cuecontext"
@@ -80,7 +81,7 @@ func planApplication(app *v1beta1.Application, appScoped func(string) bool) []bl
 		if raw == nil || len(raw.Raw) == 0 {
 			return
 		}
-		bp.leafPlan = planLeaves(raw.Raw, bp.base)
+		bp.leafPlan = planLeaves(raw.Raw, bp.base, bp.sourceIndex >= 0)
 		bp.raw = raw.Raw
 		out = append(out, bp)
 	}
@@ -183,21 +184,108 @@ type refusal struct {
 
 func (r *refusal) Error() string { return r.msg }
 
+// maxFaultsPerBlob and maxFaultsPerApplication cap the expression faults
+// admission reports: past them the rest are counted in one closing error. Each
+// fault costs its author a few bytes, so without a cap a blob of S bytes yields
+// S/8 errors. 20 per blob and 100 per Application are more than anyone fixes
+// in one pass and keep the admission response a few tens of KiB.
+const (
+	maxFaultsPerBlob        = 20
+	maxFaultsPerApplication = 100
+)
+
+// maxBadValueBytes caps the value shown beside an admission error: a fault names
+// the expression or leaf at fault, never the whole blob, and a long one is cut
+// to this many bytes, enough to recognise any expression a person writes.
+const maxBadValueBytes = 256
+
+// truncatedSuffix marks a value cut to maxBadValueBytes.
+const truncatedSuffix = "...(truncated)"
+
+// boundedValue is v for an error beside it, a string cut to maxBadValueBytes.
+func boundedValue(v interface{}) interface{} {
+	s, ok := v.(string)
+	if !ok || len(s) <= maxBadValueBytes {
+		return v
+	}
+	cut := maxBadValueBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + truncatedSuffix
+}
+
+// badValue is the blob as the value beside an error about all of it, bounded
+// without copying more of it than is shown.
+func (bp blobPlan) badValue() interface{} {
+	return boundedValue(string(bp.raw[:min(len(bp.raw), maxBadValueBytes+1)]))
+}
+
+// moreFaults is the closing error counting the faults past a cap.
+func moreFaults(at *field.Path, n, shown int) *field.Error {
+	return &field.Error{Type: field.ErrorTypeInvalid, Field: at.String(), BadValue: field.OmitValueType{},
+		Detail: fmt.Sprintf("and %d more expression faults; only the first %d are reported", n, shown)}
+}
+
+// faultCap counts the faults one pass over an Application reports: at most
+// maxFaultsPerBlob of each blob's and maxFaultsPerApplication in all, the rest
+// counted in one closing error.
+type faultCap struct{ shown, hidden int }
+
+// take is how many of a blob's n faults are reported, counting the rest.
+func (c *faultCap) take(n int) int {
+	shown := min(n, maxFaultsPerBlob, maxFaultsPerApplication-c.shown)
+	c.shown += shown
+	c.hidden += n - shown
+	return shown
+}
+
+// keep is the part of a blob's errors that is reported.
+func (c *faultCap) keep(errs field.ErrorList) field.ErrorList {
+	return errs[:c.take(len(errs))]
+}
+
+// closing is the error counting the faults past the caps, if there are any.
+func (c *faultCap) closing() field.ErrorList {
+	if c.hidden == 0 {
+		return nil
+	}
+	return field.ErrorList{moreFaults(field.NewPath("spec"), c.hidden, c.shown)}
+}
+
 // fieldErrors turns a plan's faults into admission errors at their leaves,
-// recording settled refusals in reported when it is given.
-func (bp blobPlan) fieldErrors(faults []celengine.CheckError, reported map[string]bool) field.ErrorList {
+// recording settled refusals in reported when it is given, past the cap too, so
+// a later pass does not restate them. capped is the pass's Application-wide
+// cap; without one, at most maxFaultsPerBlob are reported and the rest counted
+// in a closing error of the blob's. Each is reported beside the expression at
+// fault.
+func (bp blobPlan) fieldErrors(faults []celengine.CheckError, reported map[string]bool, capped *faultCap) field.ErrorList {
+	shown := min(len(faults), maxFaultsPerBlob)
+	if capped != nil {
+		shown = capped.take(len(faults))
+	}
 	var errs field.ErrorList
-	for _, f := range faults {
-		fp := bp.fieldPath(f.Property, bp.base)
+	for i, f := range faults {
 		var r *refusal
-		if errors.As(f.Err, &r) {
-			errs = append(errs, field.Invalid(fp, r.value, r.msg))
-			if r.settled && reported != nil {
-				reported[fp.String()] = true
-			}
+		isRefusal := errors.As(f.Err, &r)
+		if i >= shown && (!isRefusal || !r.settled || reported == nil) {
 			continue
 		}
-		errs = append(errs, field.Invalid(fp, string(bp.raw), f.Err.Error()))
+		fp := bp.fieldPath(f.Property, bp.base)
+		if isRefusal && r.settled && reported != nil {
+			reported[fp.String()] = true
+		}
+		if i >= shown {
+			continue
+		}
+		if isRefusal {
+			errs = append(errs, field.Invalid(fp, boundedValue(r.value), r.msg))
+			continue
+		}
+		errs = append(errs, field.Invalid(fp, boundedValue(bp.leafText(f.Property)), f.Err.Error()))
+	}
+	if capped == nil && shown < len(faults) {
+		errs = append(errs, moreFaults(bp.base, len(faults)-shown, maxFaultsPerBlob))
 	}
 	return errs
 }
@@ -207,13 +295,19 @@ func (bp blobPlan) fieldErrors(faults []celengine.CheckError, reported map[strin
 // so a typo is reported even when the rest of admission cannot run.
 func (bp blobPlan) syntaxAndRoots() field.ErrorList {
 	if bp.malformed != nil {
-		return field.ErrorList{field.Invalid(bp.base, string(bp.raw), fmt.Sprintf("invalid properties: %v", bp.malformed))}
+		return field.ErrorList{field.Invalid(bp.base, bp.badValue(), fmt.Sprintf("invalid properties: %v", bp.malformed))}
 	}
-	errs := bp.fieldErrors(bp.faults, nil)
-	if bp.plan != nil {
-		errs = append(errs, bp.fieldErrors(bp.plan.Check(sources.RootsFor(bp.surface), nil), nil)...)
+	return bp.fieldErrors(bp.syntaxAndRootFaults(), nil, nil)
+}
+
+// syntaxAndRootFaults is the faults syntaxAndRoots reports, before they are
+// worded: the expressions that do not compile, then the reads of a root the
+// surface does not offer.
+func (bp blobPlan) syntaxAndRootFaults() []celengine.CheckError {
+	if bp.plan == nil {
+		return bp.faults
 	}
-	return errs
+	return append(append([]celengine.CheckError(nil), bp.faults...), bp.plan.Check(sources.RootsFor(bp.surface), nil)...)
 }
 
 // refFor is a source read as the reference records effectiveSurfaces works on.
@@ -373,11 +467,11 @@ func (bp blobPlan) target(param *cueStruct) celengine.Target {
 		if !ok {
 			return cue.Value{}, false, false
 		}
-		v, ok := param.valueAt(lf.segments)
+		v, ok := param.valueAt(lf.segments())
 		if !ok {
 			return cue.Value{}, false, false
 		}
-		return v, param.requiredAt(lf.segments), true
+		return v, param.requiredAt(lf.segments()), true
 	})
 }
 
@@ -390,11 +484,19 @@ type typing struct {
 	envs         map[string]*cel.Env
 	loadProduced func() map[string]schema.Produced
 	produced     map[string]schema.Produced
+	// loops are the forEach items read so far, by their text; loopNodes totals the literal
+	// nodes their schemas were inferred from, against schema.MaxLoopItemNodesPerRequest.
+	loops     map[string]schema.LoopItems
+	loopNodes int
+	// ctx is the admission request's. The engine's type-check callbacks carry
+	// no context, so the typing holds it to stop inferring loop items once the
+	// request is done.
+	ctx context.Context
 }
 
-func newTyping(schemas map[string]string, loadProduced func() map[string]schema.Produced) *typing {
+func newTyping(ctx context.Context, schemas map[string]string, loadProduced func() map[string]schema.Produced) *typing {
 	compiled := propexpr.CompileSchemas(schemas)
-	return &typing{schemas: schemas, compiled: compiled, envs: map[string]*cel.Env{}, loadProduced: loadProduced}
+	return &typing{schemas: schemas, compiled: compiled, envs: map[string]*cel.Env{}, loadProduced: loadProduced, ctx: ctx}
 }
 
 func (t *typing) env(ctxSchema propexpr.ContextSchema) (*cel.Env, error) {
@@ -498,9 +600,9 @@ func (w wording) fieldError(lf inputLeaf, f celengine.CheckError) *field.Error {
 	var absent *celengine.MayBeAbsent
 	switch {
 	case errors.As(f.Err, &mismatch):
-		return field.Invalid(lf.fieldPath, lf.path, w.mismatch(lf, mismatch))
+		return field.Invalid(lf.fieldPath, lf.path(), w.mismatch(lf, mismatch))
 	case errors.As(f.Err, &absent):
-		return field.Invalid(lf.fieldPath, lf.path, w.absent(lf, absent.Read.String()))
+		return field.Invalid(lf.fieldPath, lf.path(), w.absent(lf, absent.Read.String()))
 	default:
 		return field.Invalid(lf.fieldPath, lf.literal, f.Err.Error())
 	}
@@ -523,11 +625,11 @@ func sourceParameterWording(sourceType string) wording {
 	return wording{
 		mismatch: func(lf inputLeaf, m *celengine.TypeMismatch) string {
 			return fmt.Sprintf("type mismatch for parameter %q of SourceDefinition %q: expected %s, got %s",
-				lf.path, sourceType, m.Want, m.Got)
+				lf.path(), sourceType, m.Want, m.Got)
 		},
 		absent: func(lf inputLeaf, read string) string {
 			return fmt.Sprintf("%s may be absent and feeds required parameter %q of SourceDefinition %q; %s",
-				read, lf.path, sourceType, defaultHint(read))
+				read, lf.path(), sourceType, defaultHint(read))
 		},
 	}
 }

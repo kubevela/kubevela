@@ -192,8 +192,13 @@ func merge(a, b *openapi3.Schema) *openapi3.Schema {
 			}
 			obj.Properties[k] = p
 		}
+		// A set, not slices.Contains: objects of K keys each cost K, not K^2.
+		inB := make(map[string]struct{}, len(b.Required))
+		for _, k := range b.Required {
+			inB[k] = struct{}{}
+		}
 		for _, k := range a.Required {
-			if slices.Contains(b.Required, k) {
+			if _, ok := inB[k]; ok {
 				obj.Required = append(obj.Required, k)
 			}
 		}

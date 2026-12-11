@@ -87,6 +87,9 @@ func CreateTracker(ctx context.Context, cli client.Client, t Tracked, rtType v1b
 	if err := cli.Create(ctx, rt); err != nil {
 		return nil, err
 	}
+	if err := CheckDecoded(rt); err != nil {
+		return nil, err
+	}
 	return rt, nil
 }
 
@@ -236,6 +239,11 @@ func (b *Base) LoadTrackers(ctx context.Context, cli client.Client) (Trackers, e
 		rt := _rt.DeepCopy()
 		if uid := rt.GetLabels()[oam.LabelOwnerUID]; uid != "" && uid != string(b.uid) {
 			return Trackers{}, errors.Errorf("resourcetracker %s exists but is controlled by another %s %s (uid: %s)", rt.Name, b.kind, b.Key(), uid)
+		}
+		// Taken as is, a tracker whose compressed resources could not be decoded would look like
+		// one that manages nothing.
+		if err := CheckDecoded(rt); err != nil {
+			return Trackers{}, err
 		}
 		switch rt.Spec.Type {
 		case v1beta1.ResourceTrackerTypeRoot:

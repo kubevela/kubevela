@@ -151,6 +151,10 @@ func checkHealthChain(templateContext map[string]interface{}, snippets []Snippet
 		if strings.TrimSpace(policy) == "" {
 			continue
 		}
+		// Refused before it is compiled (checkDepth).
+		if err := checkDepth("healthPolicy", policy); err != nil {
+			return false, err
+		}
 		own := stripDirectives(policy)
 		if seen {
 			own = withSuper(own, superHealth(healthy))
@@ -223,6 +227,10 @@ func messageFrom(runtimeContextBuff string, snippets []Snippets) (string, error)
 	for i, s := range snippets {
 		if strings.TrimSpace(s.Custom) == "" {
 			continue
+		}
+		// Refused before readsSuper parses it (checkDepth).
+		if err := checkDepth("customStatus", s.Custom); err != nil {
+			return "", err
 		}
 		own := stripDirectives(s.Custom)
 		if readsSuper(own) && anyCustom(snippets[i+1:]) {
