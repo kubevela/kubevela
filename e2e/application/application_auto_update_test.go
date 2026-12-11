@@ -219,7 +219,7 @@ metadata:
     app.oam.dev/name: app-with-auto-update
     app.oam.dev/namespace: %[1]s
     app.oam.dev/resourceType: WORKLOAD
-    workload.oam.dev/type: configmap-component-v1
+    workload.oam.dev/type: configmap-component-v1.2.0
   name: comptest
   namespace: %[1]s
 
@@ -242,7 +242,7 @@ metadata:
     app.oam.dev/name: app-with-auto-update
     app.oam.dev/namespace: %[1]s
     app.oam.dev/resourceType: WORKLOAD
-    workload.oam.dev/type: configmap-component-v1
+    workload.oam.dev/type: configmap-component-v1.4.0
   name: comptest
   namespace: %[1]s
 

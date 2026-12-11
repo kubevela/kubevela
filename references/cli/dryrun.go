@@ -114,6 +114,12 @@ vela dry-run -f app.yaml -f policy.yaml -f workflow.yaml
 				}
 			}
 
+			if !o.OfflineMode {
+				// A vela-core with another system namespace keeps its definitions, and publishes its settings, there.
+				if err := syncControllerSettings(cmd.Context(), c, o.DefinitionNamespace, cmd.Flags()); err != nil {
+					o.Errorf("Warning: %v; dry-run uses its flags' defaults\n", err)
+				}
+			}
 			buff, err := DryRunApplication(o, c, namespace, namespaceEnv)
 			if err != nil {
 				return err
@@ -128,6 +134,10 @@ vela dry-run -f app.yaml -f policy.yaml -f workflow.yaml
 	cmd.Flags().BoolVar(&o.OfflineMode, "offline", false, "Run `dry-run` in offline / local mode, all validation steps will be skipped. Without a usable kubeconfig, what a source or template reads with vela/kube comes from the objects given with -d")
 	cmd.Flags().BoolVar(&o.MergeStandaloneFiles, "merge", false, "Merge standalone files to produce dry-run results")
 	cmd.Flags().StringVarP(&o.DefinitionNamespace, "definition-namespace", "x", "", "Specify which namespace the definition locates. (default \"vela-system\")")
+	cmd.Flags().BoolVar(&oam.LegacyDefinitionRevisionPins, oam.SettingLegacyDefinitionRevisionPins, false, "Read <name>@v<n> on a definition that sets spec.version as the revision <name>-v<n> where one exists, as vela-core does with --legacy-definition-revision-pins. "+controllerSettingDefault)
+	_ = cmd.Flags().MarkDeprecated(oam.SettingLegacyDefinitionRevisionPins, "it is a migration aid and will be removed; pin a release with <name>@v<version> instead")
+	cmd.Flags().BoolVar(&oam.AllowCrateRevisionPins, oam.SettingAllowCrateRevisionPins, false, "Allow a crate type, <crate>/<line>/<name>, to pin a revision with @v<n>, as vela-core does with --allow-crate-revision-pins. "+controllerSettingDefault+"; the server-side check always uses vela-core's")
+	cmd.Flags().BoolVar(&oam.ApplicationDefaultAutoUpdate, oam.SettingApplicationDefaultAutoUpdate, false, "Default for app.oam.dev/autoUpdate, as vela-core's --application-default-auto-update. "+controllerSettingDefault)
 	addNamespaceAndEnvArg(cmd)
 	cmd.SetOut(ioStreams.Out)
 	return cmd
