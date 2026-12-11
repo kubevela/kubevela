@@ -163,6 +163,18 @@ func (w *walker) field(name string, v cue.Value, path cue.Path, refs []string, d
 		return f
 	}
 
+	// A field declared outside an `if` body and narrowed inside it has both
+	// declarations live, so its value is a conjunction of their disjunctions.
+	// The values every disjunction allows are the field's choices.
+	if op == cue.AndOp {
+		if enum, k := narrowedEnum(args); len(enum) > 0 {
+			f.Enum = enum
+			f.Kind = k
+			constraints(f, v)
+			return f
+		}
+	}
+
 	switch kind {
 	case cue.StringKind:
 		f.Kind = KindString
@@ -491,6 +503,88 @@ func withoutTop(args []cue.Value) []cue.Value {
 		}
 	}
 	return out
+}
+
+// narrowedEnum is the enum a value constrained by several conjuncts offers:
+// the values every disjunction among them allows and every other conjunct
+// accepts, or nil when none of them is a disjunction.
+func narrowedEnum(args []cue.Value) ([]any, Kind) {
+	var enum []any
+	var kinds []cue.Kind
+	var others []cue.Value
+	found := false
+	for _, a := range flattenAnd(args) {
+		op, inner := unwrap(a)
+		if op != cue.OrOp {
+			// A conjunct that is not a disjunction, such as a bound or a
+			// pattern, can rule out some of the choices.
+			others = append(others, a)
+			continue
+		}
+		var vals []any
+		var ks []cue.Kind
+		allConcrete := true
+		for _, arm := range inner {
+			// A null arm makes the field optional, it is not a choice.
+			if arm.IncompleteKind() == cue.NullKind {
+				continue
+			}
+			if !arm.IsConcrete() || arm.IncompleteKind()&(cue.StructKind|cue.ListKind) != 0 {
+				allConcrete = false
+				break
+			}
+			var x any
+			if err := arm.Decode(&x); err != nil {
+				allConcrete = false
+				break
+			}
+			if !containsValue(vals, x) {
+				vals = append(vals, x)
+				ks = append(ks, arm.IncompleteKind())
+			}
+		}
+		if !allConcrete || len(vals) == 0 {
+			continue
+		}
+		if !found {
+			enum, kinds, found = vals, ks, true
+			continue
+		}
+		enum, kinds = intersect(enum, kinds, func(any) bool { return true }, vals)
+	}
+	if !found || len(enum) == 0 {
+		return nil, KindUnknown
+	}
+	for _, a := range others {
+		enum, kinds = intersect(enum, kinds, func(v any) bool { return accepts(a, v) }, nil)
+	}
+	if len(enum) == 0 {
+		return nil, KindUnknown
+	}
+	return enum, kindOf(kinds)
+}
+
+// intersect keeps the values of enum that are in vals, when vals is set, and
+// that keep reports true for, along with the kind of each.
+func intersect(enum []any, kinds []cue.Kind, keep func(any) bool, vals []any) ([]any, []cue.Kind) {
+	var kept []any
+	var keptKinds []cue.Kind
+	for i, v := range enum {
+		if vals != nil && !containsValue(vals, v) {
+			continue
+		}
+		if keep(v) {
+			kept = append(kept, v)
+			keptKinds = append(keptKinds, kinds[i])
+		}
+	}
+	return kept, keptKinds
+}
+
+// accepts reports whether the conjunct a allows the value v.
+func accepts(a cue.Value, v any) bool {
+	lit := a.Context().Encode(v)
+	return lit.Err() == nil && lit.Unify(a).Err() == nil
 }
 
 func flattenAnd(args []cue.Value) []cue.Value {
