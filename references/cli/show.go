@@ -19,6 +19,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -58,12 +59,17 @@ const (
 const (
 	// Port is the port for reference docs website
 	Port = ":18081"
+	// DefaultWebAddress is the address the reference docs website listens on
+	// unless --address says otherwise: loopback only, since the site is for
+	// the local browser.
+	DefaultWebAddress = "127.0.0.1"
 )
 
 var (
 	webSite         bool
 	generateDocOnly bool
 	showFormat      string
+	webAddress      string
 )
 
 // getShowCommandType returns the appropriate command type based on context.
@@ -160,6 +166,7 @@ func NewCapabilityShowCommand(c common.Args, order string, ioStreams cmdutil.IOS
 	}
 
 	cmd.Flags().BoolVarP(&webSite, "web", "", false, "start web doc site")
+	cmd.Flags().StringVarP(&webAddress, "address", "", DefaultWebAddress, "the address the --web doc site listens on (port 18081). Defaults to loopback; use 0.0.0.0 to serve every network interface")
 	cmd.Flags().StringVarP(&showFormat, "format", "", "", "specify format of output data, by default it's a pretty human readable format, you can specify markdown(md)")
 	cmd.Flags().StringVarP(&revision, "revision", "r", "", "Get the specified revision of a definition: a revision number (2, v2) or a semantic version from spec.version (1.2.3, v1.2.3). "+
 		"A partial version (3, 3.1) selects the highest matching version; for a definition that sets spec.version, a bare number is its major version. "+
@@ -271,9 +278,10 @@ func startReferenceDocsSite(ctx context.Context, ns string, c common.Args, ioStr
 	if suffix != "" {
 		suffix = "/" + suffix
 	}
-	url := fmt.Sprintf("http://127.0.0.1%s/#/%s%s", Port, pageType, suffix)
+	listenAddr, browseAddr := referenceDocsAddr(webAddress)
+	url := fmt.Sprintf("http://%s/#/%s%s", browseAddr, pageType, suffix)
 	server := &http.Server{
-		Addr:         Port,
+		Addr:         listenAddr,
 		Handler:      http.FileServer(http.Dir(docsPath)),
 		ReadTimeout:  5 * time.Second,
 		WriteTimeout: 10 * time.Second,
@@ -301,10 +309,35 @@ func startReferenceDocsSite(ctx context.Context, ns string, c common.Args, ioStr
 	return server.Shutdown(ctx)
 }
 
+// referenceDocsAddr returns the address the docs server listens on for host
+// (loopback when host is empty) and the address the browser is pointed at
+// (loopback of the same IP family when host is a wildcard address). A
+// bracketed IPv6 host such as [::1] is accepted.
+func referenceDocsAddr(host string) (listen, browse string) {
+	port := strings.TrimPrefix(Port, ":")
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	if host == "" {
+		host = DefaultWebAddress
+	}
+	listen = net.JoinHostPort(host, port)
+	browse = listen
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		loopback := DefaultWebAddress
+		if ip.To4() == nil {
+			// An IPv6 wildcard may be an IPv6-only listener.
+			loopback = net.IPv6loopback.String()
+		}
+		browse = net.JoinHostPort(loopback, port)
+	}
+	return listen, browse
+}
+
 func launch(server *http.Server, errChan chan<- error) {
 	go func() {
 		err := server.ListenAndServe()
-		if err != nil && errors.Is(err, http.ErrServerClosed) {
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errChan <- err
 		}
 	}()

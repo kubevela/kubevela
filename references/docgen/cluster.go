@@ -551,7 +551,7 @@ func GetCapabilityFromDefinitionRevision(ctx context.Context, c common.Args, ns,
 		return nil, fmt.Errorf("no %s with revision %d found in namespace %s or %s", defName, r, ns, types.DefaultKubeVelaNS)
 	}
 
-	return capabilityFromDefinitionRevision(revs[0], k8sClient.RESTMapper())
+	return capabilityFromDefinitionRevision(revs[0], defName, k8sClient.RESTMapper())
 }
 
 // GetCapabilityFromDefinitionVersion gets capabilities from the underlying Definition of the
@@ -579,7 +579,7 @@ func getCapabilityFromRevisionFlag(ctx context.Context, c common.Args, ns, defNa
 	if err != nil {
 		return nil, err
 	}
-	return capabilityFromDefinitionRevision(*best, k8sClient.RESTMapper())
+	return capabilityFromDefinitionRevision(*best, defName, k8sClient.RESTMapper())
 }
 
 // VersionPageName is the docs site page of one version (or revision number) of a definition,
@@ -635,7 +635,7 @@ func (ref *MarkdownReference) CreateVersionMarkdown(ctx context.Context, c commo
 		return nil, err
 	}
 	write := func(r v1beta1.DefinitionRevision, pageType types.CapType, page string) error {
-		capability, err := capabilityFromDefinitionRevision(r, k8sClient.RESTMapper())
+		capability, err := capabilityFromDefinitionRevision(r, defName, k8sClient.RESTMapper())
 		if err != nil {
 			return err
 		}
@@ -647,7 +647,7 @@ func (ref *MarkdownReference) CreateVersionMarkdown(ctx context.Context, c commo
 		if err := os.MkdirAll(dir, 0750); err != nil {
 			return err
 		}
-		return os.WriteFile(filepath.Join(dir, page+".md"), []byte(doc), 0600)
+		return writeFileReplacing(filepath.Join(dir, page+".md"), doc)
 	}
 
 	for _, v := range definitionVersions(revs) {
@@ -925,8 +925,41 @@ func compareDefinitionVersions(a, b string) int {
 	return strings.Compare(strings.TrimPrefix(a, "v"), strings.TrimPrefix(b, "v"))
 }
 
+// embeddedDefinitionName returns a pointer to metadata.name of the definition embedded in rev.
+func embeddedDefinitionName(rev *v1beta1.DefinitionRevision) *string {
+	switch rev.Spec.DefinitionType {
+	case commontypes.ComponentType:
+		return &rev.Spec.ComponentDefinition.Name
+	case commontypes.TraitType:
+		return &rev.Spec.TraitDefinition.Name
+	case commontypes.WorkflowStepType:
+		return &rev.Spec.WorkflowStepDefinition.Name
+	case commontypes.PolicyType:
+		return &rev.Spec.PolicyDefinition.Name
+	case commontypes.SourceType:
+		return &rev.Spec.SourceDefinition.Name
+	default:
+		return nil
+	}
+}
+
 // capabilityFromDefinitionRevision converts the definition embedded in rev to a capability.
-func capabilityFromDefinitionRevision(rev v1beta1.DefinitionRevision, mapper meta.RESTMapper) (*types.Capability, error) {
+// defName is the definition name the revision was looked up by. The embedded definition's
+// metadata.name is not validated by the CRD and becomes the capability name (and so a file
+// name and a link), so it must equal defName; an embedded definition with no name takes defName.
+// A crate reference (crate/v<N>/name) is compared as the installed name it stands for, the
+// name SearchDefinitionRevisions looks it up by.
+func capabilityFromDefinitionRevision(rev v1beta1.DefinitionRevision, defName string, mapper meta.RESTMapper) (*types.Capability, error) {
+	defName = naming.DefinitionNameOf(defName)
+	if name := embeddedDefinitionName(&rev); name != nil {
+		switch *name {
+		case defName:
+		case "":
+			*name = defName
+		default:
+			return nil, fmt.Errorf("DefinitionRevision %s/%s embeds definition %q, not %q", rev.Namespace, rev.Name, *name, defName)
+		}
+	}
 	switch rev.Spec.DefinitionType {
 	case commontypes.ComponentType:
 		var refName string
