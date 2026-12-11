@@ -57,7 +57,7 @@ func runWithin(t *testing.T, f func(ctx context.Context) error) error {
 	}
 }
 
-func accepts(t *testing.T, s *openapi3.Schema, v map[string]any) {
+func schemaAccepts(t *testing.T, s *openapi3.Schema, v map[string]any) {
 	t.Helper()
 	require.NoError(t, s.VisitJSON(v), "the schema refuses %v", v)
 }
@@ -90,8 +90,8 @@ func TestOverBudgetConditionalFieldsKeepTheirTypes(t *testing.T) {
 	}
 	met := all(true)
 	met["x"] = "set"
-	accepts(t, s, met)
-	accepts(t, s, all(false))
+	schemaAccepts(t, s, met)
+	schemaAccepts(t, s, all(false))
 	require.Error(t, s.VisitJSON(map[string]any{"b0": "not a bool"}), "declared types still apply")
 }
 
@@ -125,7 +125,7 @@ func TestOverBudgetFallbackIsPermissive(t *testing.T) {
 		for k, x := range extra {
 			v[k] = x
 		}
-		accepts(t, s, v)
+		schemaAccepts(t, s, v)
 	}
 }
 
