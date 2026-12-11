@@ -28,6 +28,16 @@ import (
 // someone else's service, and several bindings may share a registry.
 const prefetchConcurrency = 8
 
+// Test hooks into the prefetch phase; nil outside tests.
+var (
+	// prefetchResolvedHook is called after a binding resolves, before prefetch keeps it.
+	prefetchResolvedHook func(binding string)
+	// prefetchRetainedHook is called with the bytes prefetch has kept each time it keeps a value.
+	prefetchRetainedHook func(held int64)
+	// prefetchCompilerHook is called with the compiler a binding is resolved with.
+	prefetchCompilerHook func(binding string, compiler SourceCompiler)
+)
+
 // prefetch resolves, concurrently, the bindings this render needs that do not
 // themselves read another binding.
 //
@@ -36,8 +46,23 @@ const prefetchConcurrency = 8
 // values already in hand. Restricting it to them keeps the concurrent phase free
 // of ordering concerns rather than making the resolver safe to share.
 //
-// Each binding resolves in its own resolver, so nothing mutable is shared while
-// the goroutines run; results merge afterwards.
+// Each binding resolves in its own resolver, with a compiler of its worker's
+// own (see compilerPool), so nothing mutable is shared while the goroutines
+// run; results merge afterwards.
+//
+// Each value is charged against what is left of the render's byte budget as it
+// arrives, not once all have: a render reads up to maxSourcesPerApplication
+// bindings, and keeping every value until the last arrived would hold all of
+// them at once whatever the budget. Before that, each response a binding reads
+// is reserved against the same budget before CUE parses it (fetchReservation),
+// so the bindings in flight are bounded by what is left too, and the response
+// that does not fit is refused before it is parsed. The parse itself waits for
+// room in the process-wide evaluation gate. A value or response that does not
+// fit stops prefetch: no binding starts after it, and prefetch then keeps
+// nothing and gives back what it charged. The lazy path resolves the bindings
+// and charges them in evaluation order, so which binding fails over the budget
+// does not depend on which call finished first. Prefetch holds at most the
+// budget.
 //
 // A binding that fails here is left out, and the ordinary lazy path resolves it
 // again and reports the failure with its proper context. Prefetching must never
@@ -52,14 +77,19 @@ func (r *sourceResolver) prefetch(properties interface{}) {
 	type result struct {
 		name     string
 		values   map[string]interface{}
+		size     int64
 		statuses map[string]SourceResolutionStatus
 	}
 
+	budget := r.charges()
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex
 		out  = make([]result, 0, len(names))
 		gate = make(chan struct{}, prefetchConcurrency)
+		// kept is what the values in out are charged at in the render's budget.
+		kept     int64
+		overflow bool
 	)
 	for _, name := range names {
 		wg.Add(1)
@@ -68,20 +98,77 @@ func (r *sourceResolver) prefetch(properties interface{}) {
 			gate <- struct{}{}
 			defer func() { <-gate }()
 
-			sub := newSourceResolver(r.goCtx, r.ctxValues, r.surface, r.inputs())
-			values, err := sub.resolve(binding)
-			if err != nil {
+			mu.Lock()
+			stop := overflow
+			mu.Unlock()
+			if stop {
 				return
 			}
+
+			// The sub-resolver charges the render's own budget, so each response it reads is
+			// reserved against what is left of it, together with what the others have read
+			// and kept.
+			// Each worker compiles with a compiler of its own: compiles on one compiler race on
+			// its shared import instances.
+			in := r.inputs()
+			compiler, giveBack, ok := prefetchCompilers.get(r.compiler)
+			if !ok {
+				// The process's workers hold every compiler they may; the lazy path resolves
+				// this binding.
+				return
+			}
+			defer giveBack()
+			in.Compiler = compiler
+			if prefetchCompilerHook != nil {
+				prefetchCompilerHook(binding, compiler)
+			}
+			sub := newSourceResolver(r.goCtx, r.ctxValues, r.surface, in)
+			sub.budget = budget
+			sub.prefetching = true
+			values, err := sub.resolve(binding)
+			if err != nil {
+				if sub.budgetRefused {
+					mu.Lock()
+					overflow = true
+					mu.Unlock()
+				}
+				return
+			}
+			if prefetchResolvedHook != nil {
+				prefetchResolvedHook(binding)
+			}
+			size := sub.resolvedSizes[binding]
+			if size <= 0 {
+				size = estimateSize(values)
+			}
+			reserved := sub.reservedFor[binding]
 			mu.Lock()
-			out = append(out, result{name: binding, values: values, statuses: sub.statuses})
-			mu.Unlock()
+			defer mu.Unlock()
+			if overflow || !budget.settle(reserved, size) {
+				if overflow {
+					budget.release(reserved)
+				}
+				overflow = true
+				return
+			}
+			kept += size
+			out = append(out, result{name: binding, values: values, size: size, statuses: sub.statuses})
+			if prefetchRetainedHook != nil {
+				prefetchRetainedHook(kept)
+			}
 		}(name)
 	}
 	wg.Wait()
 
+	if overflow {
+		budget.release(kept)
+		return
+	}
 	for _, res := range out {
+		// Charged above, when it was kept.
+		r.markCharged(res.name)
 		r.resolved[res.name] = res.values
+		r.noteResolvedSize(res.name, res.size)
 		r.statuses = mergeStatuses(r.statuses, res.statuses)
 	}
 }

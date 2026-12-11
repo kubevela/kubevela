@@ -22,7 +22,16 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/oam-dev/kubevela/pkg/utils/subproc"
 )
+
+// TestMain lets this test binary, which CI's e2e image runs as vela-core, serve as the admission
+// evaluator's child as main does: the evaluator re-executes the running binary.
+func TestMain(m *testing.M) {
+	subproc.MaybeRunChild()
+	os.Exit(m.Run())
+}
 
 func TestE2EMain(t *testing.T) {
 	fmt.Println("this is e2e test")

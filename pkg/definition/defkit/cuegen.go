@@ -1195,21 +1195,8 @@ func (g *CUEGenerator) writeConcatHelper(sb *strings.Builder, helper *ConcatHelp
 		indent, helper.HelperName(), strings.Join(refs, ", ")))
 }
 
-// writeDedupeHelper writes a deduplication helper.
-// This generates the pattern:
-//
-//	deDupVolumesArray: [
-//	    for val in [
-//	        for i, vi in volumesList {
-//	            for j, vj in volumesList if j < i && vi.name == vj.name {
-//	                _ignore: true
-//	            }
-//	            vi
-//	        },
-//	    ] if val._ignore == _|_ {
-//	        val
-//	    },
-//	]
+// writeDedupeHelper writes a deduplication helper: the first item of each key, in order.
+// See dedupeByKeyCUE for the generated form.
 func (g *CUEGenerator) writeDedupeHelper(sb *strings.Builder, helper *DedupeHelper, depth int) {
 	indent := strings.Repeat(g.indent, depth)
 
@@ -1226,21 +1213,30 @@ func (g *CUEGenerator) writeDedupeHelper(sb *strings.Builder, helper *DedupeHelp
 		sourceName = g.valueToCUE(helper.Source())
 	}
 
-	keyField := helper.KeyField()
+	sb.WriteString(fmt.Sprintf("%s%s: %s\n", indent, helper.HelperName(), dedupeByKeyCUE(sourceName, "", helper.KeyField())))
+}
 
-	sb.WriteString(fmt.Sprintf("%s%s: [\n", indent, helper.HelperName()))
-	sb.WriteString(fmt.Sprintf("%s\tfor val in [\n", indent))
-	sb.WriteString(fmt.Sprintf("%s\t\tfor i, vi in %s {\n", indent, sourceName))
-	sb.WriteString(fmt.Sprintf("%s\t\t\tfor j, vj in %s if j < i && vi.%s == vj.%s {\n",
-		indent, sourceName, keyField, keyField))
-	sb.WriteString(fmt.Sprintf("%s\t\t\t\t_ignore: true\n", indent))
-	sb.WriteString(fmt.Sprintf("%s\t\t\t}\n", indent))
-	sb.WriteString(fmt.Sprintf("%s\t\t\tvi\n", indent))
-	sb.WriteString(fmt.Sprintf("%s\t\t},\n", indent))
-	sb.WriteString(fmt.Sprintf("%s\t] if val._ignore == _|_ {\n", indent))
-	sb.WriteString(fmt.Sprintf("%s\t\tval\n", indent))
-	sb.WriteString(fmt.Sprintf("%s\t},\n", indent))
-	sb.WriteString(fmt.Sprintf("%s]\n", indent))
+// dedupeByKeyCUE renders the items of source (those that pass filter, a condition on "vi", when
+// it is set) with only the first item of each key kept, in the order the keys first appear.
+//
+// The items are keyed in a struct by key, then by position, and the first item under each key
+// is taken:
+//
+//	[for _, byPosition in {for i, vi in source if filter {"\([if (vi.key & string) != _|_ {"s"}, "v"][0]):\(vi.key)": "\(i)": vi}} {[for _, v in byPosition {v}][0]}]
+//
+// This is linear in the number of items. The form it replaces compared each item with every
+// earlier one, so a tenant's list of a few thousand items kept the evaluator busy for minutes.
+// Struct fields keep the order they were first declared in, so the result is the
+// same: the first item of each key, in order. The key is interpolated so numeric and boolean keys
+// work as they did with ==, behind a prefix saying whether it is a string ("s:") or not ("v:"),
+// so a number or bool and a string with the same text stay two keys, as with ==.
+func dedupeByKeyCUE(source, filter, key string) string {
+	filterClause := ""
+	if filter != "" {
+		filterClause = " if " + filter
+	}
+	return fmt.Sprintf(`[for _, byPosition in {for i, vi in %s%s {"\([if (vi.%s & string) != _|_ {"s"}, "v"][0]):\(vi.%s)": "\(i)": vi}} {[for _, v in byPosition {v}][0]}]`,
+		source, filterClause, key, key)
 }
 
 // writeHelper writes a helper definition at the template level.
@@ -1435,8 +1431,7 @@ func (g *CUEGenerator) writeCollectionOpHelper(sb *strings.Builder, col *Collect
 	// Check for deduplication
 	for _, op := range ops {
 		if dedup, ok := op.(*dedupeOp); ok {
-			// For dedupe, use the elegant CUE pattern with _ignore marker
-			// This pattern checks if any earlier item has the same key
+			// The first item of each key, in order (see dedupeByKeyCUE).
 			var sourceName string
 			if helperRef, ok := col.Source().(*HelperVar); ok {
 				sourceName = helperRef.Name()
@@ -1444,19 +1439,7 @@ func (g *CUEGenerator) writeCollectionOpHelper(sb *strings.Builder, col *Collect
 				sourceName = ref.Path()
 			}
 			if sourceName != "" {
-				keyField := dedup.keyField
-				sb.WriteString(fmt.Sprintf(`[
-		for val in [
-			for i, vi in %s {
-				for j, vj in %s if j < i && vi.%s == vj.%s {
-					_ignore: true
-				}
-				vi
-			},
-		] if val._ignore == _|_ {
-			val
-		},
-	]`, sourceName, sourceName, keyField, keyField))
+				sb.WriteString(dedupeByKeyCUE(sourceName, "", dedup.keyField))
 				return
 			}
 		}
@@ -3016,7 +2999,7 @@ func (g *CUEGenerator) collectionOpToCUE(col *CollectionOp) string {
 		}
 	}
 
-	// Dedupe: render the nested-comprehension pattern.
+	// Dedupe: keep the first item of each key (see dedupeByKeyCUE), then map.
 	//
 	// When Filter and/or Map are also present in the chain, we have to thread
 	// them through the dedupe template — otherwise both stages were silently
@@ -3031,30 +3014,12 @@ func (g *CUEGenerator) collectionOpToCUE(col *CollectionOp) string {
 			sb.WriteString(fmt.Sprintf("if %s ", guardStr))
 		}
 
-		// Render the filter twice — once for the i-loop and once for the
-		// j-loop — so we only ever compare items inside the filtered set.
-		// Without filtering both, an unfiltered earlier vj could mark the
-		// first FILTERED occurrence as a duplicate and drop it.
-		filterVi, filterVj := g.collectFilterCondition(ops, "vi"), g.collectFilterCondition(ops, "vj")
-		iFilterClause := ""
-		if filterVi != "" {
-			iFilterClause = " if " + filterVi
-		}
-		jFilterClause := ""
-		if filterVj != "" {
-			jFilterClause = filterVj + " && "
-		}
-
+		// Filter before keying, so only items inside the filtered set are
+		// compared: an unfiltered earlier item must not hide the first
+		// FILTERED item of its key.
 		sb.WriteString(fmt.Sprintf(`[
-		for val in [
-			for i, vi in %s%s {
-				for j, vj in %s if j < i && %svi.%s == vj.%s {
-					_ignore: true
-				}
-				vi
-			},
-		] if val._ignore == _|_ {
-`, sourceStr, iFilterClause, sourceStr, jFilterClause, dedupeKeyField, dedupeKeyField))
+		for val in %s {
+`, dedupeByKeyCUE(sourceStr, g.collectFilterCondition(ops, "vi"), dedupeKeyField)))
 
 		// Apply Map / MapVariant if present, otherwise pass the deduped
 		// element through unchanged. The outer iteration variable is "val",

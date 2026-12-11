@@ -30,8 +30,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strings"
+	"sync"
+	"time"
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/cuecontext"
@@ -166,8 +169,69 @@ func GuardedHTTPClient() *http.Client {
 	}
 }
 
-// HTTPGetResponse use HTTP option and default client to send request and get raw response
+const (
+	// DefaultHTTPGetTimeout bounds one HTTPGetResponse or HTTPGetWithOption exchange, from the dial
+	// to the last body byte. These helpers also serve the CLI and addon downloads, which can be
+	// several MiB over a slow link, so the bound is generous; it exists so that a server that never
+	// finishes its response cannot hold a goroutine and a connection forever.
+	DefaultHTTPGetTimeout = 5 * time.Minute
+	// DefaultHTTPGetMaxBytes is the largest body HTTPGetWithOption reads. It matches Helm's own
+	// ceiling on a decompressed chart (loader.MaxDecompressedChartSize, 100 MiB), the largest
+	// artifact these helpers legitimately fetch, so no real download is refused while an endless
+	// response can no longer exhaust the process's memory. Callers that know their payload is
+	// smaller use HTTPGetWithLimits with a tighter cap.
+	DefaultHTTPGetMaxBytes int64 = 100 << 20
+	// MaxKubernetesObjectsPerURL is the most YAML documents HTTPGetKubernetesObjects decodes from
+	// one URL. A ref-objects URL names a manifest bundle; the largest common bundles (an operator
+	// with its CRDs and RBAC) hold a few hundred objects. Each decoded document costs far more
+	// memory than its bytes, so the count is bounded as well as the size.
+	MaxKubernetesObjectsPerURL = 1000
+	// MaxRefObjectsResponseBytes is the largest body HTTPGetKubernetesObjects reads from one
+	// ref-objects URL. Such a URL names a manifest bundle, and real bundles (an operator's CRDs,
+	// whose OpenAPI schemas are large, with its RBAC and Deployments) commonly pass the 1 MiB
+	// default of --max-workflow-http-response-bytes, the cap workflow HTTP steps use, so ref-objects
+	// does not share it. The CRDs of one large operator alone can run to several MiB; 16 MiB holds
+	// such bundles with room to spare while keeping what one URL can make the controller or the
+	// webhook buffer and decode bounded (with at most MaxKubernetesObjectsPerURL objects).
+	MaxRefObjectsResponseBytes int64 = 16 << 20
+	// MaxRefObjectsBytesPerApplication is the most body all the ref-objects URLs of one Application
+	// may fetch together, and MaxRefObjectsPerApplication the most objects they may hold together.
+	// They equal the per-URL bounds: an Application may split a bundle across URLs, but not
+	// multiply what one URL may cost by naming more of them.
+	MaxRefObjectsBytesPerApplication = MaxRefObjectsResponseBytes
+	MaxRefObjectsPerApplication      = MaxKubernetesObjectsPerURL
+)
+
+// HTTPGetLimits bounds one GET made through HTTPGetWithLimits.
+type HTTPGetLimits struct {
+	// Timeout bounds the whole exchange, from the dial to the last body byte. Zero or negative
+	// means DefaultHTTPGetTimeout.
+	Timeout time.Duration
+	// MaxBytes is the largest response body read; a longer body fails rather than being
+	// truncated. Zero or negative means DefaultHTTPGetMaxBytes.
+	MaxBytes int64
+	// MaxBytesHint, if set, follows the limit in the over-cap error, in parentheses: how to raise
+	// it, for a cap an operator can configure.
+	MaxBytesHint string
+}
+
+func (l HTTPGetLimits) withDefaults() HTTPGetLimits {
+	if l.Timeout <= 0 {
+		l.Timeout = DefaultHTTPGetTimeout
+	}
+	if l.MaxBytes <= 0 {
+		l.MaxBytes = DefaultHTTPGetMaxBytes
+	}
+	return l
+}
+
+// HTTPGetResponse use HTTP option and default client to send request and get raw response.
+// The whole exchange, including reading the returned body, is bounded by DefaultHTTPGetTimeout.
 func HTTPGetResponse(ctx context.Context, url string, opts *HTTPOption) (*http.Response, error) {
+	return httpGetResponse(ctx, url, opts, DefaultHTTPGetTimeout)
+}
+
+func httpGetResponse(ctx context.Context, url string, opts *HTTPOption, timeout time.Duration) (*http.Response, error) {
 	// Change NewRequest to NewRequestWithContext and pass context it
 	if _, err := neturl.ParseRequestURI(url); err != nil {
 		return nil, err
@@ -189,6 +253,8 @@ func HTTPGetResponse(ctx context.Context, url string, opts *HTTPOption) (*http.R
 	if opts != nil && opts.UserAgent != "" {
 		req.Header.Set("User-Agent", opts.UserAgent)
 	}
+	// Client.Timeout keeps running after Do returns, so it also bounds reading the body.
+	httpClient.Timeout = timeout
 	if opts != nil && len(opts.Username) != 0 && len(opts.Password) != 0 {
 		req.SetBasicAuth(opts.Username, opts.Password)
 	}
@@ -297,6 +363,12 @@ func rejectCrossOriginRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
+// displayURL renders u for an error message without its userinfo or query, either of which can
+// carry a credential.
+func displayURL(u *neturl.URL) string {
+	return redactedOrigin(u) + u.Path
+}
+
 func redactedOrigin(u *neturl.URL) string {
 	return u.Scheme + "://" + u.Host
 }
@@ -338,38 +410,296 @@ func normalizedHostPort(u *neturl.URL) string {
 
 // HTTPGetWithOption use HTTP option and default client to send get request.
 // Non-2xx responses are surfaced as an error including the status line plus a
-// truncated body excerpt. Without this guard, registry 401/403 bodies (HTML
+// truncated body excerpt, with any credentials the server echoed redacted (redactCredentials).
+// Without this guard, registry 401/403 bodies (HTML
 // or short text) would be returned as raw bytes and later parsed as YAML or
 // gzip-tar, producing misleading "no chart name found" / "cannot unmarshal
 // string into Go value of type repo.IndexFile" failures instead of a clear
 // "HTTP 401 Unauthorized" message.
+// The exchange is bounded by DefaultHTTPGetTimeout and the body by DefaultHTTPGetMaxBytes; use
+// HTTPGetWithLimits for other bounds.
 func HTTPGetWithOption(ctx context.Context, url string, opts *HTTPOption) ([]byte, error) {
-	resp, err := HTTPGetResponse(ctx, url, opts)
-	if err != nil {
-		return nil, err
-	}
-	//nolint:errcheck
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		excerpt := strings.TrimSpace(string(body))
-		if excerpt == "" {
-			return nil, fmt.Errorf("HTTP %s", resp.Status)
-		}
-		return nil, fmt.Errorf("HTTP %s: %s", resp.Status, excerpt)
-	}
-	return io.ReadAll(resp.Body)
+	return HTTPGetWithLimits(ctx, url, opts, HTTPGetLimits{})
 }
 
-// HTTPGetKubernetesObjects use HTTP requests to load resources from remote url
-func HTTPGetKubernetesObjects(ctx context.Context, url string) ([]*unstructured.Unstructured, error) {
-	resp, err := HTTPGetResponse(ctx, url, nil)
+// HTTPGetWithLimits is HTTPGetWithOption with the given deadline and body cap. A body longer than
+// limits.MaxBytes fails with an error naming the limit; it is never buffered past the cap.
+func HTTPGetWithLimits(ctx context.Context, url string, opts *HTTPOption, limits HTTPGetLimits) ([]byte, error) {
+	resp, body, err := httpGetLimited(ctx, url, opts, limits)
 	if err != nil {
 		return nil, err
 	}
 	//nolint:errcheck
 	defer resp.Body.Close()
-	decoder := yamlv3.NewDecoder(resp.Body)
+	if cl := resp.ContentLength; cl > 0 && cl <= body.max {
+		return readAllSized(body, cl)
+	}
+	return io.ReadAll(body)
+}
+
+// httpGetLimited makes the GET of HTTPGetWithLimits and returns the response, once its status is
+// a success, with its body capped at limits.MaxBytes. The caller closes resp.Body.
+func httpGetLimited(ctx context.Context, url string, opts *HTTPOption, limits HTTPGetLimits) (*http.Response, *cappedReader, error) {
+	limits = limits.withDefaults()
+	resp, err := httpGetResponse(ctx, url, opts, limits.Timeout)
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		//nolint:errcheck
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		excerpt := redactCredentials(strings.TrimSpace(string(body)))
+		if excerpt == "" {
+			return nil, nil, fmt.Errorf("HTTP %s", resp.Status)
+		}
+		return nil, nil, fmt.Errorf("HTTP %s: %s", resp.Status, excerpt)
+	}
+	body := newCappedReader(resp.Body, limits.MaxBytes, resp.Request.URL)
+	if limits.MaxBytesHint != "" {
+		body.limit = fmt.Sprintf("the %d-byte limit (%s)", limits.MaxBytes, limits.MaxBytesHint)
+	}
+	return resp, body, nil
+}
+
+// Credential patterns redactCredentials removes from an error body excerpt.
+var (
+	// credentialHeaderPattern is an Authorization or Proxy-Authorization header (or key) and
+	// everything after it on the line.
+	credentialHeaderPattern = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization)\s*([:=])\s*[^\r\n]*`)
+	// credentialSchemePattern is a Basic or Bearer credential: the scheme and one token, ended
+	// by a space, quote, comma, semicolon or the end, so a challenge such as Basic realm=x is
+	// left alone.
+	credentialSchemePattern = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/-]+=*($|[\s",;])`)
+	// credentialUserinfoPattern is the user:password@ part of a URL.
+	credentialUserinfoPattern = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@`)
+	// credentialFieldPattern is an authorization, password, secret, token or API key field and
+	// its value, in a form, a query or JSON. The key may have a prefix (auth_token, x-api-key,
+	// client_secret) and be quoted, also with escaped quotes inside a JSON string. The value is
+	// an escaped JSON string (\"...\"), a JSON string (its escaped quotes included), or a bare
+	// word; a string the excerpt cut off runs to the end.
+	credentialFieldPattern = regexp.MustCompile(`(?i)(\b[a-z0-9_-]*(?:authorization|password|passwd|pwd|secret|token|api[_-]?key)(?:\\?")?\s*[:=]\s*)` +
+		`(\\"(?:[^\\"]|\\[^"])*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|[^\s,&;"}\\]+)`)
+)
+
+// redactCredentials removes the credentials a server may echo in an error body (an
+// Authorization header, a Basic or Bearer token, URL userinfo, and authorization, password,
+// secret, token or API key fields, JSON ones included), so the excerpt HTTPGetWithLimits puts in its error, which callers log, carries
+// none of them.
+func redactCredentials(s string) string {
+	s = credentialHeaderPattern.ReplaceAllString(s, "${1}${2} [REDACTED]")
+	s = credentialSchemePattern.ReplaceAllString(s, "${1} [REDACTED]${2}")
+	s = credentialUserinfoPattern.ReplaceAllString(s, "${1}[REDACTED]@")
+	return credentialFieldPattern.ReplaceAllString(s, "${1}[REDACTED]")
+}
+
+// ReadBudget is a number of bytes shared by concurrent downloads (HTTPGetWithBudget), so that
+// together they hold no more than it in memory.
+type ReadBudget interface {
+	// Reserve takes n bytes from the budget, or returns an error saying why it cannot.
+	Reserve(n int64) error
+	// Release gives back n bytes taken by Reserve.
+	Release(n int64)
+}
+
+// ReadBudgetGrower is a ReadBudget that is told when a reservation is for a buffer replacing one
+// still held. HTTPGetWithBudget grows its buffer by reserving the new one, copying into it and then
+// releasing the old one; a budget that implements Grow is called for the new buffer instead of
+// Reserve, so it can tell what the download holds once the copy is done (to) from the moment both
+// buffers are live (from plus to).
+type ReadBudgetGrower interface {
+	ReadBudget
+	// Grow takes to bytes for a buffer that replaces one of from bytes already reserved, or
+	// returns an error saying why it cannot. The caller releases from (Release) once it has
+	// copied the old buffer.
+	Grow(from, to int64) error
+}
+
+// budgetedReadFirstChunk is the first buffer HTTPGetWithBudget reserves and allocates.
+const budgetedReadFirstChunk = 32 << 10
+
+// HTTPGetWithBudget is HTTPGetWithLimits whose body buffer is charged to budget. The buffer
+// grows only as bytes arrive, doubling, and each new buffer is reserved before it is allocated
+// (the old one is released once copied); a declared Content-Length only stops the last doubling
+// from overshooting it, never reserves ahead. So a body that trickles holds about twice what it
+// has sent, not its declared size or the cap, and downloads that together would pass the budget
+// fail at once with the budget's error rather than wait for each other: no download waits while
+// holding part of the budget. On success the caller holds the returned slice's capacity and calls
+// release once it drops the body; on error nothing is held.
+func HTTPGetWithBudget(ctx context.Context, url string, opts *HTTPOption, limits HTTPGetLimits, budget ReadBudget) (body []byte, release func(), err error) {
+	resp, capped, err := httpGetLimited(ctx, url, opts, limits)
+	if err != nil {
+		return nil, nil, err
+	}
+	//nolint:errcheck
+	defer resp.Body.Close()
+	buf, held, err := readAllBudgeted(capped, resp.ContentLength, capped.max, budget)
+	if err != nil {
+		return nil, nil, err
+	}
+	var once sync.Once
+	return buf, func() { once.Do(func() { budget.Release(held) }) }, nil
+}
+
+// readAllBudgeted reads r to its end into a buffer of at most limit bytes, charging each
+// buffer's capacity to budget before allocating it, and returns the buffer and the bytes still
+// reserved for it. declared, when not negative, is the size the body says it has. r must fail a
+// read past limit bytes (a cappedReader does), so a full buffer at the limit is only checked for
+// the end of the body, never grown.
+func readAllBudgeted(r io.Reader, declared, limit int64, budget ReadBudget) ([]byte, int64, error) {
+	var buf []byte
+	var held int64
+	fail := func(err error) ([]byte, int64, error) {
+		budget.Release(held)
+		return nil, 0, err
+	}
+	// grow moves buf to a new buffer of size bytes, reserved before it is allocated.
+	grower, _ := budget.(ReadBudgetGrower)
+	grow := func(size int64) error {
+		reserve := budget.Reserve
+		if grower != nil && held > 0 {
+			reserve = func(n int64) error { return grower.Grow(held, n) }
+		}
+		if err := reserve(size); err != nil {
+			return err
+		}
+		grown := make([]byte, len(buf), size)
+		copy(grown, buf)
+		budget.Release(held)
+		held, buf = size, grown
+		return nil
+	}
+	first := min(int64(budgetedReadFirstChunk), limit)
+	if declared >= 0 {
+		first = min(first, max(declared, 1))
+	}
+	if err := grow(first); err != nil {
+		return fail(err)
+	}
+	for {
+		if len(buf) == cap(buf) {
+			if c := int64(cap(buf)); c == limit || c == declared {
+				// Full at the limit or the declared size: one more byte tells whether it ended.
+				var one [1]byte
+				n, err := r.Read(one[:])
+				switch {
+				case n == 0 && err == io.EOF:
+					return buf, held, nil
+				case err != nil && err != io.EOF:
+					return fail(err)
+				case n == 0:
+					continue
+				}
+				// Longer than it declared (r refuses a byte past limit): grow as for no declaration.
+				declared = -1
+				if err := grow(min(2*c, limit)); err != nil {
+					return fail(err)
+				}
+				buf = append(buf, one[0])
+				if err == io.EOF {
+					return buf, held, nil
+				}
+				continue
+			}
+			next := 2 * int64(cap(buf))
+			if declared > int64(len(buf)) {
+				next = min(next, declared)
+			}
+			if err := grow(min(next, limit)); err != nil {
+				return fail(err)
+			}
+		}
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err == io.EOF {
+			return buf, held, nil
+		}
+		if err != nil {
+			return fail(err)
+		}
+	}
+}
+
+// readAllSizedFirstChunk is what readAllSized allocates before the body has shown it is as long as
+// it declares; a declared size alone must not reserve the whole cap.
+const readAllSizedFirstChunk = 1 << 20
+
+// readAllSized is io.ReadAll for a body that declares its size. It reads into a buffer of at most
+// readAllSizedFirstChunk and, once that is full, into one of the declared size (plus the byte that
+// lets the final read report EOF without growing it), where io.ReadAll would grow a buffer step by
+// step and allocate about twice the body. A declared length alone therefore reserves no more than
+// the first chunk. A body longer than it declared is still read in full, by growing.
+func readAllSized(r io.Reader, size int64) ([]byte, error) {
+	buf := make([]byte, 0, min(size, readAllSizedFirstChunk)+1)
+	for {
+		if len(buf) == cap(buf) {
+			if int64(cap(buf)) < size+1 {
+				grown := make([]byte, len(buf), size+1)
+				copy(grown, buf)
+				buf = grown
+				continue
+			}
+			rest, err := io.ReadAll(r)
+			return append(buf, rest...), err
+		}
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err == io.EOF {
+			return buf, nil
+		}
+		if err != nil {
+			return buf, err
+		}
+	}
+}
+
+// HTTPGetKubernetesObjects use HTTP requests to load resources from remote url.
+// It runs inside a reconcile and in the admission webhook, so it is bounded: by the workflow HTTP
+// timeout the controller is configured with (httpguard.MaxRequestTimeout, set by
+// --max-workflow-http-timeout), by MaxRefObjectsResponseBytes of body (not the workflow response
+// cap, which is sized for API responses rather than manifest bundles), and by
+// MaxKubernetesObjectsPerURL decoded objects. An Application's URLs are fetched through
+// HTTPGetKubernetesObjectsWithBudget, which bounds them together as well.
+func HTTPGetKubernetesObjects(ctx context.Context, url string) ([]*unstructured.Unstructured, error) {
+	return HTTPGetKubernetesObjectsWithBudget(ctx, url, nil)
+}
+
+// RefObjectsBudget is what the ref-objects URLs of one Application may still fetch together. The
+// per-URL bounds alone let an Application multiply its cost by naming more URLs, and the decoded
+// objects of every URL stay in memory for the whole parse (a 16 MiB body of small YAML keys
+// decodes to some 20 times its size), so the URLs of an Application share one budget of the same
+// size as one URL's cap. It is not safe for concurrent use.
+type RefObjectsBudget struct {
+	bytes   int64
+	objects int
+}
+
+// NewRefObjectsBudget returns the budget for the ref-objects URLs of one Application:
+// MaxRefObjectsBytesPerApplication of body and MaxRefObjectsPerApplication objects.
+func NewRefObjectsBudget() *RefObjectsBudget {
+	return &RefObjectsBudget{bytes: MaxRefObjectsBytesPerApplication, objects: MaxRefObjectsPerApplication}
+}
+
+// HTTPGetKubernetesObjectsWithBudget is HTTPGetKubernetesObjects within budget, which it charges
+// with the bytes read and the objects decoded. A nil budget applies the per-URL bounds only.
+func HTTPGetKubernetesObjectsWithBudget(ctx context.Context, url string, budget *RefObjectsBudget) ([]*unstructured.Unstructured, error) {
+	resp, err := httpGetResponse(ctx, url, nil, httpguard.MaxRequestTimeout)
+	if err != nil {
+		return nil, err
+	}
+	//nolint:errcheck
+	defer resp.Body.Close()
+	body := newCappedReader(resp.Body, MaxRefObjectsResponseBytes, resp.Request.URL)
+	maxObjects := MaxKubernetesObjectsPerURL
+	if budget != nil {
+		if budget.bytes < body.max {
+			body.max = budget.bytes
+			body.limit = fmt.Sprintf("the %d bytes left of the %d bytes all ref-objects URLs of one Application may fetch together",
+				budget.bytes, MaxRefObjectsBytesPerApplication)
+		}
+		maxObjects = min(maxObjects, budget.objects)
+	}
+	decoder := yamlv3.NewDecoder(body)
 	var uns []*unstructured.Unstructured
 	for {
 		obj := &unstructured.Unstructured{Object: map[string]interface{}{}}
@@ -379,9 +709,64 @@ func HTTPGetKubernetesObjects(ctx context.Context, url string) ([]*unstructured.
 			}
 			return nil, fmt.Errorf("failed to decode object: %w", err)
 		}
+		if len(uns) == maxObjects {
+			if maxObjects < MaxKubernetesObjectsPerURL {
+				return nil, fmt.Errorf("%s brings all ref-objects URLs of one Application to more than %d objects, the most they may hold together",
+					displayURL(resp.Request.URL), MaxRefObjectsPerApplication)
+			}
+			return nil, fmt.Errorf("%s holds more than %d objects, the most one URL may hold", displayURL(resp.Request.URL), MaxKubernetesObjectsPerURL)
+		}
 		uns = append(uns, obj)
 	}
+	if budget != nil {
+		budget.bytes -= body.n
+		budget.objects -= len(uns)
+	}
 	return uns, nil
+}
+
+// cappedReader reads at most max bytes from r and fails, rather than reporting EOF, once the
+// stream goes past them, so a capped body is never mistaken for a complete one.
+type cappedReader struct {
+	r   io.Reader
+	n   int64
+	max int64
+	url *neturl.URL
+	// limit describes max in the error, when "the <max>-byte limit" does not say enough.
+	limit string
+}
+
+func newCappedReader(r io.Reader, maxBytes int64, url *neturl.URL) *cappedReader {
+	return &cappedReader{r: r, max: maxBytes, url: url}
+}
+
+func (c *cappedReader) Read(p []byte) (int, error) {
+	if c.n > c.max {
+		return 0, c.tooLarge()
+	}
+	// Read at most one byte past the cap: enough to tell a body of exactly max bytes from a
+	// longer one.
+	if room := c.max - c.n + 1; int64(len(p)) > room {
+		p = p[:room]
+	}
+	k, err := c.r.Read(p)
+	c.n += int64(k)
+	if c.n > c.max {
+		return k - int(c.n-c.max), c.tooLarge()
+	}
+	return k, err
+}
+
+func (c *cappedReader) tooLarge() error {
+	from := "the response"
+	if c.url != nil {
+		from = displayURL(c.url)
+	}
+	limit := c.limit
+	if limit == "" {
+		limit = fmt.Sprintf("the %d-byte limit", c.max)
+	}
+	return fmt.Errorf("response body from %s exceeds %s", from, limit)
 }
 
 // GetCUEParameterValue converts definitions to cue format

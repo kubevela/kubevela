@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/pflag"
 
 	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
+	"github.com/oam-dev/kubevela/pkg/sources"
 )
 
 // ApplicationConfig contains application-specific configuration.
@@ -34,6 +35,8 @@ type ApplicationConfig struct {
 	AllowNamespaceGlobalPolicies bool
 	// AllowSkipGlobalPolicies lets an Application opt out of global policies (skip-global).
 	AllowSkipGlobalPolicies bool
+	// SourceCacheMaxBytes is the byte budget of the shared in-memory source cache.
+	SourceCacheMaxBytes int64
 }
 
 // NewApplicationConfig creates a new ApplicationConfig with defaults.
@@ -46,6 +49,7 @@ func NewApplicationConfig() *ApplicationConfig {
 
 		AllowNamespaceGlobalPolicies: commonconfig.AllowNamespaceGlobalPolicies,
 		AllowSkipGlobalPolicies:      commonconfig.AllowSkipGlobalPolicies,
+		SourceCacheMaxBytes:          sources.DefaultSourceCacheMaxBytes,
 	}
 }
 
@@ -85,6 +89,12 @@ func (c *ApplicationConfig) AddFlags(fs *pflag.FlagSet) {
 		c.AllowSkipGlobalPolicies,
 		"Whether an application may opt out of global policies with the policy.oam.dev/skip-global annotation. "+
 			"When false, global policies are mandatory: the webhook rejects the annotation and the controller ignores it.")
+	fs.Int64Var(&c.SourceCacheMaxBytes,
+		"source-cache-max-bytes",
+		c.SourceCacheMaxBytes,
+		"Maximum number of bytes of resolved SourceDefinition values to keep in the in-memory cache shared by all "+
+			"Applications, estimated from the decoded values. Two separate limits decide where a value is cached: the in-memory cache holds one whose decoded size is up to an eighth of it, for up to 30s, and the persistent cache keeps one up to 960KiB as JSON (one Secret). A value within only one limit is cached only there, and one past both is fetched again on every render. It also bounds the source values one render may hold, a response reserved at 8 times its size before it is parsed; a render reading more fails. Four times it, and at least 256MiB, bounds the responses being parsed and stored at once across the controller, each reserved at 192 times its size, and never more: the others wait for room (a render reading a further response while another such render waits fails at once instead, and may be retried). Sizes are estimates that err high (a structured value counts about 4 to 7 times its JSON size). "+
+			"Set to 0 to use the default.")
 }
 
 // SyncToApplicationGlobals syncs the parsed configuration values to application package global variables.
@@ -101,4 +111,5 @@ func (c *ApplicationConfig) SyncToApplicationGlobals() {
 	commonconfig.ApplicationDefaultApplyDataChanges = c.DefaultApplyDataChanges
 	commonconfig.AllowNamespaceGlobalPolicies = c.AllowNamespaceGlobalPolicies
 	commonconfig.AllowSkipGlobalPolicies = c.AllowSkipGlobalPolicies
+	sources.SetSharedSourceCacheMaxBytes(c.SourceCacheMaxBytes)
 }

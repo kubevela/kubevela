@@ -156,6 +156,23 @@ type sourceResolver struct {
 	compiler        SourceCompiler
 	resolved        map[string]map[string]interface{}
 	resolving       map[string]bool
+	// memoBudget records the bindings resolved has been charged for (see chargeResolved).
+	memoBudget resolvedBudget
+	// budget is what this render has charged against resolvedBytesBudget, shared with the
+	// sub-resolvers of its prefetch.
+	budget *renderBudget
+	// reservedFor is what each binding reserved for the responses it read, not yet settled
+	// into its value's charge (see fetchReservation).
+	reservedFor map[string]int64
+	// budgetRefused is set when a response a binding read was refused for the budget.
+	budgetRefused bool
+	// prefetching marks a prefetch sub-resolver. A budget refusal there depends on the order
+	// concurrent bindings arrived in, so it records no hold; the lazy path that follows
+	// resolves in evaluation order and records the one that counts.
+	prefetching bool
+	// resolvedSizes holds the sizes the cache reported with the values it served, so charging
+	// them does not walk them again.
+	resolvedSizes map[string]int64
 	// componentReads is the delivered `component` scope.
 	componentReads map[string]interface{}
 }
@@ -361,6 +378,17 @@ func newSourceResolver(goCtx context.Context, ctxValues map[string]interface{}, 
 	}
 }
 
+// owner names the Application this render is for, as its namespace and name, for a hold that
+// is its own (see budgetHoldKey).
+func (r *sourceResolver) owner() string {
+	ns, _ := r.ctxValues[velaprocess.ContextAppNamespace].(string)
+	if ns == "" {
+		ns, _ = r.ctxValues[velaprocess.ContextNamespace].(string)
+	}
+	name, _ := r.ctxValues[velaprocess.ContextAppName].(string)
+	return ns + "/" + name
+}
+
 // bindingProperties are a binding's properties with their expressions
 // substituted, as the binding resolves with them.
 func (r *sourceResolver) bindingProperties(sourceName, sourceType string) (map[string]interface{}, error) {
@@ -391,7 +419,7 @@ func (r *sourceResolver) bindingProperties(sourceName, sourceType string) (map[s
 
 // resolve returns a binding's value, resolving it if this render has not
 // already, and memoising the result for the rest of the render.
-func (r *sourceResolver) resolve(sourceName string) (map[string]interface{}, error) {
+func (r *sourceResolver) resolve(sourceName string) (values map[string]interface{}, err error) {
 	if v, ok := r.resolved[sourceName]; ok {
 		return v, nil
 	}
@@ -441,12 +469,13 @@ func (r *sourceResolver) resolve(sourceName string) (map[string]interface{}, err
 		stored.Data = r.typeToSchema(sourceTemplate, stored.Data)
 		if !stored.Stale {
 			r.resolved[sourceName] = stored.Data
+			r.noteResolvedSize(sourceName, stored.Size)
 			r.setSourceStatus(sourceName, sourceType, PhaseResolved, "", cachePolicy.Key, formatExpiry(stored.ExpiresAt))
 			return stored.Data, nil
 		}
 	}
 	// What a failed refresh below may fall back on.
-	fallback := staleFallback{name: sourceName, sourceType: sourceType, policy: cachePolicy, stored: stored}
+	fallback := staleFallback{name: sourceName, sourceType: sourceType, policy: cachePolicy, stored: stored, started: time.Now()}
 
 	// A refresh that failed recently is not asked again until its hold expires.
 	// Putting the template's fetch to a dead upstream on every reconcile asks it
@@ -463,16 +492,39 @@ func (r *sourceResolver) resolve(sourceName string) (map[string]interface{}, err
 		}
 	}
 
+	// A budget refusal holds this Application's refresh of the entry the same way: the next
+	// render does not fetch again what the last one could not take, and reports why.
+	budgetHold := budgetHoldKey(cachePolicy.Key, r.owner())
+	if hold, held := heldRefresh(budgetHold, time.Now()); held {
+		return r.fail(sourceName, sourceType, cachePolicy.Key, hold.cause,
+			fmt.Sprintf("refused for the budget; next attempt in %s", time.Until(hold.retryAt).Round(time.Second)))
+	}
+
 	// A source is compiled against the context the cache-key rules make readable,
 	// not the component's - so it cannot depend on anything the key ignores.
 	c, err := sourceContext(r.ctxValues, sourceName, r.surface)
 	if err != nil {
 		return r.fail(sourceName, sourceType, cachePolicy.Key, err, "")
 	}
-	val, err := r.compiler.CompileString(r.goCtx, strings.Join([]string{
+	// What the template reads is reserved before CUE parses it (see fetchReservation).
+	fetch, fetchCtx := r.beginFetch(sourceName)
+	defer func() { fetch.finish(values, err) }()
+	val, err := r.compiler.CompileString(fetchCtx, strings.Join([]string{
 		render.Template(sourceTemplate), paramFile, c,
 	}, "\n"))
 	if err != nil {
+		// A response refused for the budget is this render's limit, not the upstream's
+		// failure: no stale value stands in for it, and no hold on the entry delays other
+		// Applications. It backs off like any failed refresh, though, under a hold of this
+		// Application's own: without one, every reconcile fetched the response again only to
+		// refuse it.
+		if refused := fetch.refusal(); refused != nil {
+			r.budgetRefused = true
+			if !r.prefetching {
+				recordRefreshFailureSince(budgetHold, cachePolicy.TTL, fallback.started, time.Now(), refused, false)
+			}
+			return r.fail(sourceName, sourceType, cachePolicy.Key, refused, "")
+		}
 		if v, ok := r.refreshFailed(fallback, "refresh failed; serving stale cached value", err); ok {
 			return v, nil
 		}
@@ -513,12 +565,22 @@ func (r *sourceResolver) resolve(sourceName string) (map[string]interface{}, err
 			fmt.Sprintf("validate output against schema for source definition %s", sourceType))
 	}
 	clearRefreshBackoff(cachePolicy.Key)
+	clearRefreshBackoff(budgetHold)
 	r.resolved[sourceName] = output
 	expiresAt := time.Now().Add(cachePolicy.TTL).Format(time.RFC3339)
 	if err := r.writeSourceCache(cachePolicy.Key, sourceType, output, cachePolicy.TTL,
 		cachePolicy.KeyInputs, identity); err != nil {
-		klog.Warningf("write source cache failed for %s: %v", sourceName, err)
+		if errors.Is(err, ErrSourceCacheNotPersisted) {
+			// A limit, not a fault: the in-memory layer still holds the value.
+			klog.V(2).Infof("source cache entry for %s not persisted: %v", sourceName, err)
+		} else {
+			klog.Warningf("write source cache failed for %s: %v", sourceName, err)
+		}
 	}
+	// Only now is the gate's room given back: the persistent cache write renders the value
+	// through its Config template, a CUE evaluation of the value's JSON that costs more than
+	// the parse did (see evalBytesPerReadByte).
+	fetch.decoded()
 	r.setSourceStatus(sourceName, sourceType, PhaseResolved, "", cachePolicy.Key, expiresAt)
 	return output, nil
 }

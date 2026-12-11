@@ -68,6 +68,113 @@ Create the name of the service account to use
 {{- end -}}
 
 {{/*
+kubevela.byteQuantity renders the byte count .value (at values key .key) as its flag takes it, or
+fails with the reason. It takes a whole number of bytes, or a string in the Kubernetes quantity
+grammar the controller parses with resource.ParseQuantity (1.5Gi, 512Mi, 1e9, 1e+9, 2k, .5Ki). It
+must be positive, or with .allowZero non-negative, a whole number of bytes (stricter than the
+controller, which rounds 256m, a quarter of a byte, up to 1: that is a typo for 256M or 256Mi), at
+most 9223372036854775807 (the controller's int64), and at least .min when given. A number renders as
+a whole number; a string renders as given.
+*/}}
+{{- define "kubevela.byteQuantity" -}}
+{{- $v := .value -}}
+{{- $msg := printf "%s must be a %s whole number of bytes or a quantity such as %s" .key (ternary "non-negative" "positive" .allowZero) .example -}}
+{{- $maxMsg := printf "%s must be at most 9223372036854775807 bytes, the most the controller can hold" .key -}}
+{{- $bytes := 0.0 -}}
+{{- $out := "" -}}
+{{- if or (kindIs "float64" $v) (kindIs "int" $v) (kindIs "int64" $v) -}}
+{{- if or (lt (float64 $v) 0.0) (and (not .allowZero) (eq (float64 $v) 0.0)) (ne (float64 $v) (floor $v)) -}}
+{{- fail (printf "%s; got %v" $msg $v) -}}
+{{- end -}}
+{{- /* A float64 of 2^63 or more does not fit an int64; an int or int64 always does. */ -}}
+{{- if and (kindIs "float64" $v) (ge $v 9223372036854775807.0) -}}
+{{- fail (printf "%s; got %v" $maxMsg $v) -}}
+{{- end -}}
+{{- $bytes = float64 $v -}}
+{{- $out = toString (int64 $v) -}}
+{{- else -}}
+{{- $s := toString $v -}}
+{{- $re := "^[+]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(Ki|Mi|Gi|Ti|Pi|Ei|n|u|m|k|M|G|T|P|E|[eE][+-]?[0-9]+)?$" -}}
+{{- if not (regexMatch $re $s) -}}
+{{- fail (printf "%s; got %q" $msg $s) -}}
+{{- end -}}
+{{- $num := regexReplaceAll $re $s "${1}" -}}
+{{- $suffix := regexReplaceAll $re $s "${3}" -}}
+{{- $nonZero := regexMatch "[1-9]" $num -}}
+{{- if and (not .allowZero) (not $nonZero) -}}
+{{- fail (printf "%s; got %q" $msg $s) -}}
+{{- end -}}
+{{- if $nonZero -}}
+{{- $binary := dict "Ki" 1024.0 "Mi" 1048576.0 "Gi" 1073741824.0 "Ti" 1099511627776.0 "Pi" 1125899906842624.0 "Ei" 1152921504606846976.0 -}}
+{{- $decimal := dict "" "0" "n" "-9" "u" "-6" "m" "-3" "k" "3" "M" "6" "G" "9" "T" "12" "P" "15" "E" "18" -}}
+{{- $exp := "" -}}
+{{- if hasKey $binary $suffix -}}
+{{- /* A power of two scales a float exactly. */ -}}
+{{- $bytes = mulf (float64 $num) (index $binary $suffix) -}}
+{{- else -}}
+{{- /* Parsed as one decimal float, so 1.1k is exactly 1100. */ -}}
+{{- $exp = ternary (index $decimal $suffix) (regexReplaceAll "^[eE]" $suffix "") (hasKey $decimal $suffix) -}}
+{{- $bytes = float64 (printf "%se%s" $num $exp) -}}
+{{- end -}}
+{{- if eq $bytes 0.0 -}}
+{{- /* Past the float range: a huge exponent overflows, a tiny one is a fraction of a byte. */ -}}
+{{- if hasPrefix "-" $exp -}}
+{{- fail (printf "%s; got %q" $msg $s) -}}
+{{- end -}}
+{{- fail (printf "%s; got %q" $maxMsg $s) -}}
+{{- end -}}
+{{- if ne $bytes (floor $bytes) -}}
+{{- fail (printf "%s; got %q" $msg $s) -}}
+{{- end -}}
+{{- $digits := regexReplaceAll "^0+" $num "" -}}
+{{- if and (eq $suffix "") (regexMatch "^[0-9]+$" $num) -}}
+{{- /* A plain whole number is compared exactly, digit by digit, not as a float. */ -}}
+{{- if or (gt (len $digits) 19) (and (eq (len $digits) 19) (gt $digits "9223372036854775807")) -}}
+{{- fail (printf "%s; got %q" $maxMsg $s) -}}
+{{- end -}}
+{{- else if ge $bytes 9223372036854775807.0 -}}
+{{- fail (printf "%s; got %q" $maxMsg $s) -}}
+{{- end -}}
+{{- end -}}
+{{- $out = $s -}}
+{{- end -}}
+{{- if and .min (lt $bytes (float64 .min)) -}}
+{{- fail (printf "%s must be at least %s; got %v" .key .minText $v) -}}
+{{- end -}}
+{{- $out -}}
+{{- end -}}
+
+{{/*
+kubevela.goDuration renders the duration .value (at values key .key) as its flag takes it, or fails
+with the reason. It takes the grammar the controller parses with time.ParseDuration (5s, 1m30s,
+1.5s, .5s, 500ms, 10us), must be positive, and at most 2562047h47m16.854775807s, the largest
+time.Duration (a value within a microsecond of it may be refused, as it is summed as a float).
+*/}}
+{{- define "kubevela.goDuration" -}}
+{{- $s := toString .value -}}
+{{- $msg := printf "%s must be a positive Go duration with a unit, such as %s; got %q" .key .example $s -}}
+{{- $part := "([0-9]+\\.?[0-9]*|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)" -}}
+{{- if not (regexMatch (printf "^[+]?(%s)+$" $part) $s) -}}
+{{- fail $msg -}}
+{{- end -}}
+{{- $units := dict "ns" 1.0 "us" 1000.0 "µs" 1000.0 "μs" 1000.0 "ms" 1000000.0 "s" 1000000000.0 "m" 60000000000.0 "h" 3600000000000.0 -}}
+{{- $ns := 0.0 -}}
+{{- range regexFindAll $part $s -1 -}}
+{{- $n := regexReplaceAll "^([0-9.]+).*$" . "${1}" -}}
+{{- $u := regexReplaceAll "^[0-9.]+" . "" -}}
+{{- /* time.ParseDuration drops each part's fraction of a nanosecond. */ -}}
+{{- $ns = addf $ns (floor (mulf (float64 $n) (index $units $u))) -}}
+{{- end -}}
+{{- if lt $ns 1.0 -}}
+{{- fail $msg -}}
+{{- end -}}
+{{- if ge $ns 9223372036854775807.0 -}}
+{{- fail (printf "%s must be at most 2562047h47m16.854775807s, the largest Go duration; got %q" .key $s) -}}
+{{- end -}}
+{{- $s -}}
+{{- end -}}
+
+{{/*
 systemDefinitionNamespace value defaulter
 */}}
 {{- define "systemDefinitionNamespace" -}}

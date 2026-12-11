@@ -18,6 +18,7 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 
@@ -77,6 +78,23 @@ var _ = Describe("RollbackApplicationWithRevision", func() {
 		v3 := &v1beta1.ApplicationRevision{}
 		Expect(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp-v3"}, v3)).To(Succeed())
 		Expect(v3.Spec.Application.Spec).To(Equal(spec("c")), "an existing revision is never overwritten")
+	})
+
+	It("refuses a revision whose compressed spec could not be decoded instead of rolling back to an empty spec", func() {
+		// Read as is, such a revision has no components; rolling back to it would empty the
+		// Application and delete everything it runs.
+		bad := &v1beta1.ApplicationRevision{}
+		Expect(json.Unmarshal([]byte(`{"apiVersion":"core.oam.dev/v1beta1","kind":"ApplicationRevision","metadata":{"name":"myapp-v2","namespace":"default","labels":{"app.oam.dev/name":"myapp"}},"spec":{"compression":{"type":"gzip","data":"eHh4"}}}`), bad)).To(Succeed())
+		Expect(bad.Spec.DecodeError()).To(HaveOccurred())
+		cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(appAtV1(), revision(1, spec("a")), bad).WithStatusSubresource(&v1beta1.Application{}).Build()
+		_, _, err := apputil.RollbackApplicationWithRevision(ctx, cli, "myapp", ns, "myapp-v2", "rollback-1")
+		Expect(err).To(MatchError(ContainSubstring("compressed spec of this ApplicationRevision cannot be used")))
+
+		got := &v1beta1.Application{}
+		Expect(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp"}, got)).To(Succeed())
+		Expect(got.Spec).To(Equal(spec("a")), "the Application is left as it was")
+		rev := &v1beta1.ApplicationRevision{}
+		Expect(apierrors.IsNotFound(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp-v3"}, rev))).To(BeTrue(), "no revision is created")
 	})
 
 	It("removes the new revision and keeps the rollback spec when its status cannot be updated", func() {

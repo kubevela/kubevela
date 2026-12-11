@@ -23,6 +23,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
@@ -52,6 +53,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
+	"github.com/oam-dev/kubevela/pkg/resourcetracker"
 	"github.com/oam-dev/kubevela/pkg/sources"
 	velaerrors "github.com/oam-dev/kubevela/pkg/utils/errors"
 )
@@ -81,6 +83,9 @@ type AppHandler struct {
 	// render in this reconcile. Keyed by binding name, because a binding is
 	// declared once for the whole Application even though many surfaces read it.
 	sourceStatuses map[string]*common.ApplicationSourceStatus
+	// recordRefusal is a dispatch's refusal at the tracker decode ceiling in this reconcile
+	// (keepRecordRefusal), reported as resourcesRecordedCondition.
+	recordRefusal atomic.Pointer[resourcetracker.RecordRefusedError]
 	// lastReportedSources is what the Application arrived with, captured before
 	// this reconcile reports anything over it.
 	lastReportedSources []common.ApplicationSourceStatus
@@ -165,7 +170,7 @@ func NewAppHandler(ctx context.Context, r *Reconciler, app *v1beta1.Application)
 func (h *AppHandler) Dispatch(ctx context.Context, _ client.Client, cluster string, owner string, manifests ...*unstructured.Unstructured) error {
 	manifests = multicluster.ResourcesWithClusterName(cluster, manifests...)
 	if err := h.resourceKeeper.Dispatch(ctx, manifests, nil); err != nil {
-		return err
+		return h.keepRecordRefusal(err)
 	}
 	for _, mf := range manifests {
 		if mf == nil {
