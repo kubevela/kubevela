@@ -54,8 +54,32 @@ func (h *resourceKeeper) ContainsResources(resources []*unstructured.Unstructure
 func (h *resourceKeeper) ComponentResources(component string) []v1beta1.ManagedResource {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return componentResourcesIn(component, h._currentRT, h._rootRT)
+}
+
+// RecordedComponentResources is ComponentResources together with what the
+// tracked Application's earlier revisions recorded for the component. A new
+// revision's tracker holds nothing until the revision first dispatches, so on the
+// first render after an edit the component's live objects are recorded only in a
+// history tracker. A history tracker already marked for deletion is being garbage
+// collected: what only it records is going away, so it is left out.
+func (h *resourceKeeper) RecordedComponentResources(component string) []v1beta1.ManagedResource {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	rts := []*v1beta1.ResourceTracker{h._currentRT, h._rootRT}
+	for _, rt := range h._historyRTs {
+		if rt != nil && rt.GetDeletionTimestamp() == nil {
+			rts = append(rts, rt)
+		}
+	}
+	return componentResourcesIn(component, rts...)
+}
+
+// componentResourcesIn is what rts record, not since deleted, for component. The
+// caller holds the keeper's lock.
+func componentResourcesIn(component string, rts ...*v1beta1.ResourceTracker) []v1beta1.ManagedResource {
 	var out []v1beta1.ManagedResource
-	for _, rt := range []*v1beta1.ResourceTracker{h._currentRT, h._rootRT} {
+	for _, rt := range rts {
 		if rt == nil {
 			continue
 		}
