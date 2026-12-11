@@ -99,12 +99,16 @@ const crateNameDetail = "must be a lowercase DNS label, as a crate's name (the c
 // checkCrateName refuses the name the component installs: crate when the key is
 // set, even to "", and otherwise the component's name, which the crate
 // definition defaults it to. The provider leaves this to admission, so it is
-// reported once, at the field that sets it.
-func checkCrateName(index int, componentName, crateName string, raw map[string]json.RawMessage) field.ErrorList {
+// reported once, at the field that sets it. The name is read from the exact
+// "crate" key, as the definition reads it, not from componentProperties, which
+// a key such as "Crate" also sets.
+func checkCrateName(index int, componentName string, raw map[string]json.RawMessage) field.ErrorList {
 	path := field.NewPath("spec", "components").Index(index)
-	name, at := crateName, path.Child("properties", "crate")
-	if _, set := raw["crate"]; !set && crateName == "" {
-		name, at = componentName, path.Child("name")
+	name, at := componentName, path.Child("name")
+	if value, set := raw["crate"]; set {
+		// Decoding componentProperties already refused a value that is not a string.
+		name, at = "", path.Child("properties", "crate")
+		_ = json.Unmarshal(value, &name)
 	}
 	if problems := naming.CrateNameProblems(name); problems != "" {
 		return field.ErrorList{field.Invalid(at, naming.CapName(name), crateNameDetail+problems)}
@@ -188,7 +192,7 @@ func (v *Validator) ValidateComponents(ctx context.Context, app *v1beta1.Applica
 		if err := naming.CheckVersion(properties.Version, "the component"); err != nil {
 			errs = append(errs, field.Invalid(path.Child("version"), properties.Version, err.Error()))
 		}
-		errs = append(errs, checkCrateName(i, comp.Name, properties.Crate, rawProperties)...)
+		errs = append(errs, checkCrateName(i, comp.Name, rawProperties)...)
 		if addressed || properties.Registry == "" {
 			continue
 		}
