@@ -74,10 +74,11 @@ func NewValidator(cli client.Client) *Validator {
 // componentProperties is the subset of a type: crate component's properties
 // this validator can check without contacting the registry.
 //
-// Crate, when set (even to ""), must be a crate name; when it is not set, the
-// crate is the component's name, which must be one instead (checkCrateName). A
-// component that writes a map for it fails to decode and is rejected. Version
-// must be empty, exact or a range.
+// Crate is decoded only so that a value that is not a string fails to decode
+// and is rejected, as for Registry and Version. The name itself is read from
+// the exact "crate" key (checkCrateName): when set, even to "", it must be a
+// crate name; when it is not set, the crate is the component's name, which
+// must be one instead. Version must be empty, exact or a range.
 //
 // Namespace is decoded but not otherwise inspected. It stays on the
 // struct, rather than being checked only through the raw map below, because
