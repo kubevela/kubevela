@@ -23,6 +23,7 @@
 			revision:  string
 			object: {...}
 		}]
+		err?: string
 	}
 	...
 }
@@ -64,6 +65,7 @@
 				...
 			}
 		}]
+		err?: string
 	}
 	...
 }
@@ -88,6 +90,7 @@
 	}
 	$returns: {
 		list: [...{...}]
+		err?: string
 	}
 	...
 }
@@ -111,6 +114,7 @@
 	}
 	$returns: {
 		list: [...{...}]
+		err?: string
 	}
 	...
 }
@@ -125,6 +129,7 @@
 	}
 	$returns: {
 		list: [...{...}]
+		err?: string
 	}
 	...
 }
