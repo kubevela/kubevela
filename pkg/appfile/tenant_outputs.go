@@ -25,6 +25,7 @@ import (
 	"github.com/kubevela/pkg/util/singleton"
 	"github.com/kubevela/workflow/pkg/cue/process"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
@@ -107,8 +108,9 @@ func (comp *Component) outputTrait(i int, assists []process.Auxiliary) *Trait {
 // Application's namespace; a cluster-scoped object; or another cluster. The
 // check runs on the render output, before placement, so it holds whatever
 // --allow-cross-namespace-resource says; placement then applies under the
-// usual rules. --legacy-cross-namespace-writes keeps the old behaviour.
-func confineTenantOutputs(pCtx process.Context, comp *Component, placementNamespace string, m *types.ComponentManifest, assists []process.Auxiliary) error {
+// usual rules. --legacy-cross-namespace-writes keeps the old behaviour. cli,
+// the caller's client, tells namespaced types from cluster-scoped ones.
+func confineTenantOutputs(pCtx process.Context, cli client.Client, comp *Component, placementNamespace string, m *types.ComponentManifest, assists []process.Auxiliary) error {
 	appNamespace, _ := pCtx.GetData(velaprocess.ContextAppNamespace).(string)
 	if s, ok := renderscope.From(pCtx.GetCtx()); ok && s.AppNamespace != "" {
 		appNamespace = s.AppNamespace
@@ -117,6 +119,7 @@ func confineTenantOutputs(pCtx process.Context, comp *Component, placementNamesp
 	if compRef.Name == "" {
 		compRef.Name = comp.Type
 	}
+	cli = scopeClient(cli)
 	check := func(obj *unstructured.Unstructured, prov renderscope.Provenance) error {
 		if obj == nil || !prov.Tenant() {
 			return nil
@@ -129,7 +132,7 @@ func confineTenantOutputs(pCtx process.Context, comp *Component, placementNamesp
 				return err
 			}
 		}
-		t := renderscope.TargetOf(singleton.KubeClient.Get(), "", obj)
+		t := renderscope.TargetOf(cli, "", obj)
 		if t.Unmapped {
 			// A type the client cannot map fails at dispatch whatever this says
 			// (and in an offline dry-run there is no cluster to ask), so it
@@ -169,6 +172,18 @@ func confineTenantOutputs(pCtx process.Context, comp *Component, placementNamesp
 		}
 	}
 	return nil
+}
+
+// scopeClient is the client the tenant write check asks whether a type is
+// namespaced: the caller's, which talks to the cluster the render is for, and
+// the process-wide one only when the caller has none. The process-wide one is
+// built from the ambient kubeconfig, which in the CLI and vela mcp may name
+// another cluster or one that cannot be reached.
+func scopeClient(cli client.Client) client.Client {
+	if cli != nil {
+		return cli
+	}
+	return singleton.KubeClient.Get()
 }
 
 func objOrEmpty(obj *unstructured.Unstructured) *unstructured.Unstructured {

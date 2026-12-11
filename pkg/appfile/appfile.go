@@ -35,7 +35,6 @@ import (
 
 	"cuelang.org/go/cue"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/fieldpath"
-	"github.com/kubevela/pkg/util/singleton"
 	"github.com/kubevela/pkg/util/slices"
 	terraformapi "github.com/oam-dev/terraform-controller/api/v1beta2"
 	"github.com/pkg/errors"
@@ -278,7 +277,7 @@ func (af *Appfile) GeneratePolicyManifests(ctx context.Context, cli client.Clien
 			continue
 		}
 
-		un, err := af.generatePolicyUnstructured(policy)
+		un, err := af.generatePolicyUnstructured(policy, cli)
 		if err != nil {
 			return nil, err
 		}
@@ -287,8 +286,11 @@ func (af *Appfile) GeneratePolicyManifests(ctx context.Context, cli client.Clien
 	return manifests, nil
 }
 
-func (af *Appfile) generatePolicyUnstructured(workload *Component) ([]*unstructured.Unstructured, error) {
-	r, err := af.RenderPolicy(workload)
+func (af *Appfile) generatePolicyUnstructured(workload *Component, cli client.Client) ([]*unstructured.Unstructured, error) {
+	if cli == nil {
+		cli = af.KubeClient
+	}
+	r, err := af.renderPolicy(workload, cli)
 	if err != nil {
 		return nil, err
 	}
@@ -313,6 +315,12 @@ type RenderedPolicy struct {
 
 // RenderPolicy renders a policy's template as it is dispatched.
 func (af *Appfile) RenderPolicy(workload *Component) (*RenderedPolicy, error) {
+	return af.renderPolicy(workload, af.KubeClient)
+}
+
+// renderPolicy is RenderPolicy with cli, the caller's client, telling the
+// tenant write check namespaced types from cluster-scoped ones.
+func (af *Appfile) renderPolicy(workload *Component, cli client.Client) (*RenderedPolicy, error) {
 	ctxData := GenerateContextDataFromAppFile(af, workload.Name)
 	// A policy's manifests are rendered once and dispatched to the hub - Dispatch
 	// is called with an empty cluster, which means local. GenerateContextDataFromAppFile
@@ -337,18 +345,29 @@ func (af *Appfile) RenderPolicy(workload *Component) (*RenderedPolicy, error) {
 	if ref.Name == "" {
 		ref.Name = workload.Type
 	}
-	cli := singleton.KubeClient.Get()
+	cli = scopeClient(cli)
 	for _, un := range all {
 		if len(un.GetName()) == 0 {
 			un.SetName(workload.Name)
 		}
+		// A policy's outputs are dispatched for the Application like a component's, so a
+		// policy installed outside the system namespace follows the tenant write rule.
+		// The target is taken before the Application's namespace is stamped on the
+		// object: when the client cannot tell the type's scope, a namespace stamped
+		// here would make a cluster-scoped object look namespaced.
+		prov := provenanceOf(ref, nil, un)
+		var target renderscope.Target
+		if prov.Tenant() {
+			target = renderscope.TargetOf(cli, "", un)
+			if target.Namespace == "" {
+				target.Namespace = af.Namespace
+			}
+		}
 		if len(un.GetNamespace()) == 0 {
 			un.SetNamespace(af.Namespace)
 		}
-		// A policy's outputs are dispatched for the Application like a component's, so a
-		// policy installed outside the system namespace follows the tenant write rule.
-		if prov := provenanceOf(ref, nil, un); prov.Tenant() {
-			if err := renderscope.CheckWriteFor(policyContext(ctxData), af.Namespace, prov, renderscope.TargetOf(cli, "", un)); err != nil {
+		if prov.Tenant() {
+			if err := renderscope.CheckWriteFor(policyContext(ctxData), af.Namespace, prov, target); err != nil {
 				return nil, err
 			}
 		}
@@ -481,9 +500,9 @@ func (af *Appfile) GenerateComponentManifest(comp *Component, mutate func(*velap
 	comp.Ctx = NewBasicContext(ctxData, comp.Params)
 	switch comp.CapabilityCategory {
 	case types.TerraformCategory:
-		return generateComponentFromTerraformModule(comp, af.Name, af.Namespace)
+		return generateComponentFromTerraformModule(comp, af.KubeClient, af.Name, af.Namespace)
 	default:
-		return generateComponentFromCUEModule(comp, ctxData)
+		return generateComponentFromCUEModule(comp, af.KubeClient, ctxData)
 	}
 }
 
@@ -838,19 +857,21 @@ func NewBasicContext(contextData velaprocess.ContextData, params map[string]inte
 	return pCtx
 }
 
-func generateComponentFromCUEModule(comp *Component, ctxData velaprocess.ContextData) (*types.ComponentManifest, error) {
+func generateComponentFromCUEModule(comp *Component, cli client.Client, ctxData velaprocess.ContextData) (*types.ComponentManifest, error) {
 	pCtx, err := PrepareProcessContext(comp, ctxData)
 	if err != nil {
 		return nil, err
 	}
-	return baseGenerateComponent(pCtx, comp, ctxData.AppName, ctxData.Namespace)
+	return baseGenerateComponent(pCtx, cli, comp, ctxData.AppName, ctxData.Namespace)
 }
 
-func generateComponentFromTerraformModule(comp *Component, appName, ns string) (*types.ComponentManifest, error) {
-	return baseGenerateComponent(comp.Ctx, comp, appName, ns)
+func generateComponentFromTerraformModule(comp *Component, cli client.Client, appName, ns string) (*types.ComponentManifest, error) {
+	return baseGenerateComponent(comp.Ctx, cli, comp, appName, ns)
 }
 
-func baseGenerateComponent(pCtx process.Context, comp *Component, appName, ns string) (*types.ComponentManifest, error) {
+// baseGenerateComponent renders comp. cli is the caller's client, which tells
+// the tenant write check namespaced types from cluster-scoped ones.
+func baseGenerateComponent(pCtx process.Context, cli client.Client, comp *Component, appName, ns string) (*types.ComponentManifest, error) {
 	var err error
 	// The component identity is already in place from PrepareProcessContext; a
 	// trait inherits it and adds its own type.
@@ -879,7 +900,7 @@ func baseGenerateComponent(pCtx process.Context, comp *Component, appName, ns st
 			}
 		}
 	}
-	compManifest, err := evalWorkloadWithContext(pCtx, comp, ns, appName)
+	compManifest, err := evalWorkloadWithContext(pCtx, cli, comp, ns, appName)
 	if err != nil {
 		return nil, err
 	}
@@ -945,7 +966,7 @@ func (comp *Component) WorkloadTypeLabel() string {
 }
 
 // evalWorkloadWithContext evaluate the workload's template to generate component manifest
-func evalWorkloadWithContext(pCtx process.Context, comp *Component, ns, appName string) (*types.ComponentManifest, error) {
+func evalWorkloadWithContext(pCtx process.Context, cli client.Client, comp *Component, ns, appName string) (*types.ComponentManifest, error) {
 	compManifest := &types.ComponentManifest{}
 	workload, err := makeWorkloadWithContext(pCtx, comp, ns, appName)
 	if err != nil {
@@ -972,7 +993,7 @@ func evalWorkloadWithContext(pCtx process.Context, comp *Component, ns, appName 
 		util.AddLabels(tr, labels)
 		compManifest.ComponentOutputsAndTraits[i] = tr
 	}
-	if err := confineTenantOutputs(pCtx, comp, ns, compManifest, assists); err != nil {
+	if err := confineTenantOutputs(pCtx, cli, comp, ns, compManifest, assists); err != nil {
 		return nil, err
 	}
 	if err := confineSystemOutputs(pCtx, comp, compManifest, assists); err != nil {

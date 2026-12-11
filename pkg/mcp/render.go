@@ -148,6 +148,9 @@ type rendered struct {
 	// notRendered maps each component vela mcp could not render, because the
 	// sandbox or a definition confinement rule refused it, to why.
 	notRendered map[string]string
+	// policiesNotRendered maps each policy whose objects vela mcp could not
+	// render, in the per-component fallback, to why.
+	policiesNotRendered map[string]string
 }
 
 // refusedHere reports whether err is a render refused by the sandbox or by
@@ -166,12 +169,15 @@ type renderFunc func(ctx context.Context, app *v1beta1.Application) ([]*types.Co
 
 // renderEach renders app one component at a time, so a component that is
 // refused here does not take the others with it. It returns what rendered
-// and, per refused component, why.
+// and, per refused component and per policy whose objects did not render, why.
 //
-// Policies read context.artifacts, every component's output, so they are rendered once more
-// with every component that rendered, not taken from a one-component render. If that render
-// fails too, no policies are returned.
-func renderEach(ctx context.Context, render renderFunc, app *v1beta1.Application) ([]*types.ComponentManifest, []*unstructured.Unstructured, map[string]string, error) {
+// The components are rendered without the policies, so a refused policy is
+// reported as itself rather than as every component. Policies read
+// context.artifacts, every component's output, so they are rendered once more
+// with every component that rendered, not taken from a one-component render.
+// If that render fails, each policy is rendered alone with those components,
+// so one refused policy does not hide the others.
+func renderEach(ctx context.Context, render renderFunc, app *v1beta1.Application) ([]*types.ComponentManifest, []*unstructured.Unstructured, map[string]string, map[string]string, error) {
 	var comps []*types.ComponentManifest
 	notRendered := map[string]string{}
 	for _, c := range app.Spec.Components {
@@ -179,19 +185,28 @@ func renderEach(ctx context.Context, render renderFunc, app *v1beta1.Application
 		one.Spec.Components = []common.ApplicationComponent{c}
 		// steps name components this copy no longer has
 		one.Spec.Workflow = nil
+		// policies are rendered below, with every component that rendered
+		one.Spec.Policies = nil
 		got, _, err := render(ctx, one)
 		if err != nil {
 			if !refusedHere(err) {
-				return nil, nil, nil, fmt.Errorf("render component %s: %w", c.Name, err)
+				return nil, nil, nil, nil, fmt.Errorf("render component %s: %w", c.Name, err)
 			}
 			notRendered[c.Name] = err.Error() + sandboxHint(err)
 			continue
 		}
 		comps = append(comps, got...)
 	}
-	if len(notRendered) == 0 || len(notRendered) == len(app.Spec.Components) {
-		// The whole app is what already failed, or nothing rendered to give policies context.
-		return comps, nil, notRendered, nil
+	policiesNotRendered := map[string]string{}
+	if len(app.Spec.Policies) == 0 {
+		return comps, nil, notRendered, policiesNotRendered, nil
+	}
+	if len(notRendered) > 0 && len(notRendered) == len(app.Spec.Components) {
+		// nothing rendered to give policies context
+		for _, p := range app.Spec.Policies {
+			policiesNotRendered[policyName(p)] = "no component rendered to give it context.artifacts"
+		}
+		return comps, nil, notRendered, policiesNotRendered, nil
 	}
 	rest := app.DeepCopy()
 	rest.Spec.Components = nil
@@ -202,9 +217,28 @@ func renderEach(ctx context.Context, render renderFunc, app *v1beta1.Application
 	}
 	rest.Spec.Workflow = nil
 	if _, policies, err := render(ctx, rest); err == nil {
-		return comps, policies, notRendered, nil
+		return comps, policies, notRendered, policiesNotRendered, nil
 	}
-	return comps, nil, notRendered, nil
+	var policies []*unstructured.Unstructured
+	for _, p := range app.Spec.Policies {
+		one := rest.DeepCopy()
+		one.Spec.Policies = []v1beta1.AppPolicy{p}
+		_, got, err := render(ctx, one)
+		if err != nil {
+			policiesNotRendered[policyName(p)] = err.Error() + sandboxHint(err)
+			continue
+		}
+		policies = append(policies, got...)
+	}
+	return comps, policies, notRendered, policiesNotRendered, nil
+}
+
+// policyName is how a warning names p: its name, or its type when it has none.
+func policyName(p v1beta1.AppPolicy) string {
+	if p.Name != "" {
+		return p.Name
+	}
+	return p.Type
 }
 
 // drop removes the objects of the named components.
@@ -220,7 +254,7 @@ func (r *rendered) drop(components map[string]bool) {
 	r.resources = keep
 }
 
-// notRenderedWarnings say which components a plan leaves out, and why.
+// notRenderedWarnings say which components and policies a plan leaves out, and why.
 func notRenderedWarnings(rs ...*rendered) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -234,6 +268,18 @@ func notRenderedWarnings(rs ...*rendered) []string {
 			}
 			seen[name] = true
 			out = append(out, fmt.Sprintf("component %s was not rendered in vela mcp, so its objects are not shown: %s", name, r.notRendered[name]))
+		}
+	}
+	for _, r := range rs {
+		if r == nil {
+			continue
+		}
+		for _, name := range sortedReasons(r.policiesNotRendered) {
+			if seen["policy/"+name] {
+				continue
+			}
+			seen["policy/"+name] = true
+			out = append(out, fmt.Sprintf("policy %s was not rendered: %s", name, r.policiesNotRendered[name]))
 		}
 	}
 	return out
@@ -486,16 +532,16 @@ func (d *deps) render(ctx context.Context, app *v1beta1.Application, defs []*uns
 	opt := dryrun.NewDryRunOption(cli, d.f.Config(), defs, false)
 	rctx := velacuex.WithSandbox(oamutil.SetNamespaceInCtx(ctx, app.Namespace))
 	comps, policies, err := opt.ExecuteDryRun(rctx, app.DeepCopy())
-	var notRendered map[string]string
+	var notRendered, policiesNotRendered map[string]string
 	if refusedHere(err) {
 		// A helmchart, a source-using component or a definition reaching
 		// outside its namespace cannot render here; show the rest.
-		comps, policies, notRendered, err = renderEach(rctx, opt.ExecuteDryRun, app)
+		comps, policies, notRendered, policiesNotRendered, err = renderEach(rctx, opt.ExecuteDryRun, app)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("render %s/%s: %w%s", app.Namespace, app.Name, err, sandboxHint(err))
 	}
-	r := &rendered{app: app, objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}, policies: []RenderedPolicy{}, cli: cli, notRendered: notRendered}
+	r := &rendered{app: app, objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}, policies: []RenderedPolicy{}, cli: cli, notRendered: notRendered, policiesNotRendered: policiesNotRendered}
 	for _, comp := range comps {
 		if comp.ComponentOutput != nil {
 			r.add(comp.Name, "output", app.Namespace, comp.ComponentOutput)

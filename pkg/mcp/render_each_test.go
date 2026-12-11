@@ -19,6 +19,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -31,11 +32,17 @@ import (
 )
 
 // fakeRender renders each component it is given, except "bad", which the sandbox refuses, and
-// returns one policy object per call that names the components it saw.
+// returns one policy object per call that names the components it saw. A render that carries
+// the policy "badpol" is refused by the tenant write rule.
 func fakeRender(calls *[][]string) renderFunc {
 	return func(_ context.Context, app *v1beta1.Application) ([]*types.ComponentManifest, []*unstructured.Unstructured, error) {
 		var names []string
 		var comps []*types.ComponentManifest
+		for _, p := range app.Spec.Policies {
+			if p.Name == "badpol" {
+				return nil, nil, errors.New("PolicyDefinition badpol may not write ClusterRole x: cluster-scoped objects are outside every namespace; --legacy-cluster-scoped-writes keeps the old behaviour")
+			}
+		}
 		for _, c := range app.Spec.Components {
 			if c.Name == "bad" {
 				return nil, nil, errors.New(velacuex.SandboxDenied + ": vela/http")
@@ -74,18 +81,45 @@ func appWith(names ...string) *v1beta1.Application {
 // with every component that rendered, never with one alone.
 func TestRenderEachRendersPoliciesWithEveryRenderedComponent(t *testing.T) {
 	var calls [][]string
-	comps, policies, notRendered, err := renderEach(context.Background(), fakeRender(&calls), appWith("a", "bad", "b"))
+	app := appWith("a", "bad", "b")
+	app.Spec.Policies = []v1beta1.AppPolicy{{Name: "p", Type: "p"}}
+	comps, policies, notRendered, policiesNotRendered, err := renderEach(context.Background(), fakeRender(&calls), app)
 	require.NoError(t, err)
 	require.Len(t, comps, 2)
 	require.Contains(t, notRendered, "bad")
 	require.Len(t, policies, 1)
 	require.Equal(t, "a,b", policies[0].GetAnnotations()["components"])
+	require.Empty(t, policiesNotRendered)
 }
 
 func TestRenderEachReturnsNoPoliciesWhenNothingElseRendered(t *testing.T) {
 	var calls [][]string
-	_, policies, notRendered, err := renderEach(context.Background(), fakeRender(&calls), appWith("bad"))
+	app := appWith("bad")
+	app.Spec.Policies = []v1beta1.AppPolicy{{Name: "p", Type: "p"}}
+	_, policies, notRendered, policiesNotRendered, err := renderEach(context.Background(), fakeRender(&calls), app)
 	require.NoError(t, err)
 	require.Contains(t, notRendered, "bad")
 	require.Empty(t, policies)
+	require.Contains(t, policiesNotRendered, "p", "a policy left out is reported, not dropped silently")
+}
+
+// A refused policy is reported as itself: the components render without it,
+// and the policies beside it still render.
+func TestRenderEachReportsARefusedPolicyAsThePolicy(t *testing.T) {
+	var calls [][]string
+	app := appWith("a", "b")
+	app.Spec.Policies = []v1beta1.AppPolicy{{Name: "badpol", Type: "reader"}, {Name: "good", Type: "quota"}}
+	comps, policies, notRendered, policiesNotRendered, err := renderEach(context.Background(), fakeRender(&calls), app)
+	require.NoError(t, err)
+	require.Len(t, comps, 2)
+	require.Empty(t, notRendered, "no component is blamed for the policy")
+	require.Len(t, policies, 1, "the other policy still renders")
+	require.Equal(t, "a,b", policies[0].GetAnnotations()["components"])
+	require.Len(t, policiesNotRendered, 1)
+	require.Contains(t, policiesNotRendered["badpol"], "cluster-scoped objects are outside every namespace")
+
+	r := &rendered{policiesNotRendered: policiesNotRendered}
+	warnings := notRenderedWarnings(r)
+	require.Len(t, warnings, 1)
+	require.True(t, strings.HasPrefix(warnings[0], "policy badpol was not rendered: "), warnings[0])
 }
