@@ -32,6 +32,7 @@ import (
 	"helm.sh/helm/v3/pkg/chart/loader"
 
 	"github.com/oam-dev/kubevela/pkg/crate"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/registry/component"
 	"github.com/oam-dev/kubevela/pkg/utils"
 )
@@ -83,6 +84,9 @@ func (s *Service) FetchCrate(ctx context.Context, registry, crateName, version s
 }
 
 func (s *Service) fetchCrate(ctx context.Context, registry, crateName, version string) (*crate.Crate, error) {
+	if err := naming.CheckCrateName(crateName, "the crate request"); err != nil {
+		return nil, err
+	}
 	reg, err := crate.ResolveRegistry(ctx, s.store, registry)
 	if err != nil {
 		return nil, err
@@ -178,6 +182,9 @@ func (s *Service) FetchModule(ctx context.Context, registry, name, version strin
 }
 
 func (s *Service) fetchModule(ctx context.Context, registry, name, version string) (*crate.Module, error) {
+	if err := naming.CheckCrateName(name, "the module request"); err != nil {
+		return nil, err
+	}
 	reg, err := crate.ResolveRegistry(ctx, s.store, registry)
 	if err != nil {
 		return nil, err
