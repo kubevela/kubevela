@@ -189,8 +189,8 @@ var _ = Describe("helm release locking", func() {
 		defer p.Close()
 		p.helmClient.KubeAPIServer = apiServer.URL
 		var started atomic.Bool
-		DeferCleanup(func() { dryRunRenderStarted = func() {} })
-		dryRunRenderStarted = func() { started.Store(true) }
+		DeferCleanup(func() { dryRunRenderStarted = func(string) {} })
+		dryRunRenderStarted = func(string) { started.Store(true) }
 
 		_, _, err := p.dryRunRender(ctx, minimalChart("c", "1.0.0"), "r", "ns", map[string]interface{}{}, nil, nil)
 		Expect(err).To(MatchError(ContainSubstring("not starting the dry-run render")))
@@ -208,8 +208,9 @@ var _ = Describe("helm release locking", func() {
 		defer cancel()
 		// The caller gives up once the render has really started.
 		started := make(chan struct{})
-		DeferCleanup(func() { dryRunRenderStarted = func() {} })
-		dryRunRenderStarted = sync.OnceFunc(func() { close(started) })
+		DeferCleanup(func() { dryRunRenderStarted = func(string) {} })
+		once := sync.OnceFunc(func() { close(started) })
+		dryRunRenderStarted = func(string) { once() }
 		go func() {
 			defer GinkgoRecover()
 			Eventually(started, 30*time.Second).Should(BeClosed())

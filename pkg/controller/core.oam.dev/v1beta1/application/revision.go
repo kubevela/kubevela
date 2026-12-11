@@ -19,6 +19,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strconv"
 
@@ -53,6 +54,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/monitor/metrics"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
+	"github.com/oam-dev/kubevela/pkg/resourcetracker"
 )
 
 type contextKey int
@@ -266,6 +268,10 @@ func (h *AppHandler) getLatestAppRevision(ctx context.Context) error {
 	if err := h.Get(ctx, client.ObjectKey{Name: latestRevName, Namespace: h.app.Namespace}, latestAppRev); err != nil {
 		klog.ErrorS(err, "Failed to get latest app revision", "appRevisionName", latestRevName)
 		return errors.Wrapf(err, "fail to get latest app revision %s", latestRevName)
+	}
+	if err := latestAppRev.Spec.DecodeError(); err != nil {
+		return fmt.Errorf("latest app revision %s: %w. The Application is not reconciled until it is dealt with: %s",
+			latestRevName, err, resourcetracker.DecodeRemedy(err))
 	}
 	h.latestAppRev = latestAppRev
 	return nil

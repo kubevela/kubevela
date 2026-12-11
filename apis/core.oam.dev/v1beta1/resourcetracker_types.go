@@ -73,6 +73,24 @@ type ResourceTrackerSpec struct {
 	ApplicationGeneration int64                      `json:"applicationGeneration"`
 	ManagedResources      []ManagedResource          `json:"managedResources,omitempty"`
 	Compression           ResourceTrackerCompression `json:"compression,omitempty"`
+
+	// UndecodedReason records why Compression could not be decoded on read, or is empty; see
+	// DecodeError. It is set only by UnmarshalJSON and never serialized (json:"-", so it is in
+	// no CRD schema either). It is exported because apiequality.Semantic.DeepEqual, which
+	// compares specs in the controller and in controller-runtime, panics on an unexported field;
+	// an undecodable spec therefore compares unequal to a decoded one. The "-" tag also keeps
+	// client-go's jsonpath from taking it for the inline field (it reads the last untagged field
+	// as the inline one), which would hide every field kubectl-style paths read.
+	UndecodedReason string `json:"-"`
+}
+
+// DecodeError reports why the compressed managed resources of this tracker could not be decoded
+// when it was read, or nil when they were decoded or the tracker is not compressed. Such a
+// tracker reads with its compressed form kept and no managed resources, rather than failing the
+// whole list or watch it arrived in, so whoever uses it must check this first: taken as is, it
+// would look like a tracker that manages nothing.
+func (in *ResourceTrackerSpec) DecodeError() error {
+	return undecodedCompressionError("ResourceTracker", in.UndecodedReason)
 }
 
 // ResourceTrackerCompression represents the compressed components in ResourceTracker.
@@ -87,7 +105,9 @@ func (in *ResourceTrackerSpec) MarshalJSON() ([]byte, error) {
 	type Alias ResourceTrackerSpec
 	tmp := &struct{ *Alias }{}
 
-	if in.Compression.Type == compression.Uncompressed {
+	// A tracker whose compressed form could not be decoded is written back as it was read, so an
+	// update does not replace its payload with an empty list.
+	if in.Compression.Type == compression.Uncompressed || in.UndecodedReason != "" {
 		tmp.Alias = (*Alias)(in)
 	} else {
 		cpy := in.DeepCopy()
@@ -112,13 +132,18 @@ func (in *ResourceTrackerSpec) UnmarshalJSON(src []byte) error {
 		return err
 	}
 
+	// The decode is bounded by MaxDecompressedSpecBytes(). A failure does not fail the read: one
+	// bad tracker would otherwise fail every list and watch of trackers that includes it. The
+	// tracker keeps its compressed form instead, and DecodeError reports the failure.
+	tmp.UndecodedReason = ""
 	if tmp.Compression.Type != compression.Uncompressed {
 		tmp.ManagedResources = []ManagedResource{}
-		err := tmp.Compression.DecodeTo(&tmp.ManagedResources)
-		if err != nil {
-			return err
+		if err := decodeCompressedText(tmp.Compression.CompressedText, &tmp.ManagedResources); err != nil {
+			tmp.ManagedResources = nil
+			tmp.UndecodedReason = err.Error()
+		} else {
+			tmp.Compression.Clean()
 		}
-		tmp.Compression.Clean()
 	}
 
 	(*ResourceTrackerSpec)(tmp.Alias).DeepCopyInto(in)

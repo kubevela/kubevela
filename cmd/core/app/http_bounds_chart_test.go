@@ -39,13 +39,15 @@ func renderWorkflowHTTP(t *testing.T, http map[string]interface{}) error {
 // The chart refuses HTTP bounds the controller would reject at start, so a bad value fails the
 // install or upgrade instead of leaving vela-core crash-looping.
 func TestChartRefusesHTTPBoundsTheControllerRejects(t *testing.T) {
-	for _, timeout := range []interface{}{"60s", "1m30s", "1.5s"} {
+	for _, timeout := range []interface{}{"60s", "1m30s", "1.5s", ".5s", "500ms"} {
 		require.NoError(t, renderWorkflowHTTP(t, map[string]interface{}{"maxTimeout": timeout}), "maxTimeout %v", timeout)
 	}
-	for _, timeout := range []interface{}{60, "60", "0s", "0"} {
+	for _, timeout := range []interface{}{60, "60", "0s", "0", "0.1ns"} {
 		err := renderWorkflowHTTP(t, map[string]interface{}{"maxTimeout": timeout})
 		require.ErrorContains(t, err, "workflow.http.maxTimeout must be a positive Go duration", "maxTimeout %v", timeout)
 	}
+	err := renderWorkflowHTTP(t, map[string]interface{}{"maxTimeout": "2562048h"})
+	require.ErrorContains(t, err, "workflow.http.maxTimeout must be at most 2562047h47m16.854775807s")
 	for _, size := range []interface{}{2048, "4096", float64(1048576)} {
 		require.NoError(t, renderWorkflowHTTP(t, map[string]interface{}{"maxResponseBytes": size}), "maxResponseBytes %v", size)
 	}

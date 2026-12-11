@@ -87,6 +87,12 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 | `helmCache.immutableTTL`  | Cluster-wide default cache TTL for immutable (semver) chart versions. Used only when a component does not set options.cache.immutableTTL. Set to 0 to use the built-in default (24h).                     | `24h`       |
 | `helmCache.mutableTTL`    | Cluster-wide default cache TTL for mutable chart tags. Used only when a component does not set options.cache.mutableTTL. Set to 0 to use the built-in default (5m).                                       | `5m`        |
 
+### KubeVela compressed spec parameters
+
+| Name                                  | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Value  |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ |
+| `compressedSpec.maxDecompressedBytes` | The most the compressed spec of one ResourceTracker or ApplicationRevision may decode to, a whole number of bytes or a quantity such as 128Mi, of at least 8Mi (the zstd decoder works in an 8MiB window whatever the limit, so a lower one would not lower its memory). A larger one is not decoded: its Application stops with an error naming this limit, and a ResourceTracker that would grow past it is not written, so its resources are not dispatched. Raise it for an Application whose trackers or revisions need more (the error states the size); each decode may hold this much memory. Do not delete such a ResourceTracker instead: that leaves the resources it records untracked. The vela CLI reads them with its own limit, raised with the environment variable VELA_MAX_DECOMPRESSED_SPEC_BYTES (same form); without it, commands that read such an object (vela cluster detach, vela delete --interactive) refuse and change nothing. | `64Mi` |
+
 ### KubeVela controller parameters
 
 | Name                        | Description                                                                  | Value              |
@@ -211,6 +217,113 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 | `core.metrics.serviceMonitor.enabled`          | Enable service monitor for metrics                                                                                                                                 | `false`              |
 | `core.metrics.serviceMonitor.additionalLabels` | Additional labels for service monitor                                                                                                                              | `{}`                 |
 
+
+## Admission webhook access
+
+By default any client that can reach the webhook Service (any pod in the cluster) can POST
+AdmissionReviews to vela-core directly, bypassing the API server's authentication and RBAC, and
+drive the admission evaluation. Both controls below are off by default; turn on one or both to keep
+callers to the kube-apiserver.
+
+| Name                                          | Description                                                                                                                                                       | Value    |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| `admissionWebhooks.clientAuth.enabled`        | Require every webhook caller to present a client cert signed by the CA in `caSecretName` (mutual TLS); vela-core gets `--webhook-client-ca-file`. Not with `admissionWebhooks.appConversion.enabled`. | `false`  |
+| `admissionWebhooks.clientAuth.caSecretName`   | Secret in the release namespace holding the PEM CA that signs the kube-apiserver's admission client cert. Required with `clientAuth.enabled`.                       | `""`     |
+| `admissionWebhooks.clientAuth.caSecretKey`    | Key of that Secret holding the CA.                                                                                                                                 | `ca.crt` |
+| `admissionWebhooks.networkPolicy.enabled`     | Render a NetworkPolicy that admits only the peers in `from` to the webhook port of vela-core's pods; every other TCP port stays open. Needs `admissionWebhooks.enabled`, Kubernetes 1.25 or later and a CNI that enforces NetworkPolicy. | `false`  |
+| `admissionWebhooks.networkPolicy.from`        | NetworkPolicyPeer list (`ipBlock`, `namespaceSelector`, `podSelector`) allowed to reach the webhook port. Must not be empty when enabled.                           | `[]`     |
+
+**Mutual TLS (`clientAuth`).** The kube-apiserver presents a client cert to admission webhooks only
+when its AdmissionConfiguration tells it to, so this needs control of the API server flags
+(self-managed control planes, kubeadm, kind). Issue a client cert from a CA you keep, store the CA in
+the Secret named by `caSecretName` (create it before installing or enabling `clientAuth`; the pod
+cannot start without it), and start the API server with
+`--admission-control-config-file` pointing at:
+
+```yaml
+apiVersion: apiserver.config.k8s.io/v1
+kind: AdmissionConfiguration
+plugins:
+  - name: ValidatingAdmissionWebhook
+    configuration:
+      apiVersion: apiserver.config.k8s.io/v1
+      kind: WebhookAdmissionConfiguration
+      kubeConfigFile: /etc/kubernetes/admission/webhook-kubeconfig.yaml
+  - name: MutatingAdmissionWebhook
+    configuration:
+      apiVersion: apiserver.config.k8s.io/v1
+      kind: WebhookAdmissionConfiguration
+      kubeConfigFile: /etc/kubernetes/admission/webhook-kubeconfig.yaml
+```
+
+where the kubeconfig has a user entry named after the webhook Service host
+(`vela-core-webhook.vela-system.svc` for a release in `vela-system`; the Service listens on 443,
+so the name carries no port):
+
+```yaml
+apiVersion: v1
+kind: Config
+users:
+  - name: vela-core-webhook.vela-system.svc
+    user:
+      client-certificate: /etc/kubernetes/admission/vela-webhook-client.crt
+      client-key: /etc/kubernetes/admission/vela-webhook-client.key
+```
+
+vela-core reads the CA at startup, so restart it after rotating the CA. The API server calls CRD
+conversion webhooks without this client cert, so `clientAuth` cannot be combined with
+`admissionWebhooks.appConversion.enabled`; the chart and vela-core both refuse the combination.
+
+**NetworkPolicy (`networkPolicy`).** Works where the API server flags are out of reach. The API
+server is usually not a pod, so express it as an `ipBlock`: on most managed clusters the control
+plane reaches the nodes from a fixed private range (for example the GKE control-plane CIDR, or the
+VPC/subnet range on EKS and AKS), and on self-managed clusters the API server endpoints are listed
+by `kubectl get endpoints kubernetes -n default`. With a webhook `failurePolicy` of `Fail`, a `from`
+that leaves the API server out blocks every write the webhooks cover, so verify it on a test
+cluster first. The rule that keeps vela-core's other ports open uses port ranges (`endPort`), which
+need Kubernetes 1.25 or later and a CNI that supports `endPort`; where it is ignored, only the
+first port of each range stays open, which can cut off metrics and health probes. The chart refuses
+to render it below Kubernetes 1.25 (pass `--kube-version` to `helm template`). It is only rendered
+with `admissionWebhooks.enabled`.
+
+```yaml
+admissionWebhooks:
+  networkPolicy:
+    enabled: true
+    from:
+      - ipBlock:
+          cidr: 172.16.0.0/28
+```
+
+**Control planes that reach nodes through konnectivity.** On clusters whose control plane talks to
+the nodes through a konnectivity (apiserver-network-proxy) tunnel, which includes recent GKE and AKS
+versions and many hosted control planes, the API server's webhook call arrives at vela-core from the
+konnectivity agent running on a node, not from the control-plane range, so an `ipBlock` for the
+control plane blocks every admission. Check with `kubectl get pods -A -o wide | grep konnectivity`:
+
+- Agent pods on the pod network: allow them by namespace and labels (the label differs between
+  providers; read it from `kubectl get pods -n kube-system --show-labels | grep konnectivity`):
+
+  ```yaml
+  admissionWebhooks:
+    networkPolicy:
+      enabled: true
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: konnectivity-agent
+  ```
+
+- Agent pods with `hostNetwork: true`: their source address is the node's, so allow the nodes'
+  range as an `ipBlock` (which admits anything else running on the nodes' network too).
+
+How the API server reaches the webhook depends on the provider and can change with an upgrade, so a
+NetworkPolicy has to be checked again after control-plane upgrades. Mutual TLS (`clientAuth`) does
+not depend on the network path at all: where the API server flags can be set, it is the robust
+option, and the NetworkPolicy can be added beside it.
 
 ## Uninstallation
 

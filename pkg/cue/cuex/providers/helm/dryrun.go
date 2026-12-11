@@ -58,7 +58,8 @@ func (p *Provider) dryRunRender(ctx context.Context, ch *chart.Chart, releaseNam
 	// The wait for a slot has its own bound, as some callers pass a context with no deadline;
 	// the render's time starts once it has a slot.
 	slotCtx, cancelSlot := context.WithTimeout(ctx, dryRunRenderTimeout)
-	freeSlot, err := acquireSlot(slotCtx, dryRunSlots, "a dry-run render of chart "+ch.Name())
+	slotNamespace := dryRunSlotNamespace(ctx, releaseNamespace, velaCtx)
+	freeSlot, err := acquireDryRunSlot(slotCtx, slotNamespace, "a dry-run render of chart "+ch.Name())
 	cancelSlot()
 	if err != nil {
 		return "", "", err
@@ -83,7 +84,7 @@ func (p *Provider) dryRunRender(ctx context.Context, ch *chart.Chart, releaseNam
 		if err := context.Cause(ctx); err != nil {
 			return nil, err
 		}
-		dryRunRenderStarted()
+		dryRunRenderStarted(slotNamespace)
 		return install.Run(ch, values)
 	})
 	if err != nil {
@@ -91,6 +92,21 @@ func (p *Provider) dryRunRender(ctx context.Context, ch *chart.Chart, releaseNam
 	}
 
 	return rel.Manifest, rel.Info.Notes, nil
+}
+
+// dryRunSlotNamespace is the namespace whose share of the dry-run slots a render takes: the
+// Application's, as the controller or webhook recorded it, and otherwise the one the template's
+// context names or the release's (a CLI dry-run, which records nothing). Not the release's first:
+// where cross-namespace releases are allowed the author chooses it, and could spread renders
+// over namespaces to take more than one share.
+func dryRunSlotNamespace(ctx context.Context, releaseNamespace string, velaCtx *ContextParams) string {
+	if app, err := renderApplication(ctx, nil); err == nil && app.namespace != "" {
+		return app.namespace
+	}
+	if velaCtx != nil && velaCtx.AppNamespace != "" {
+		return velaCtx.AppNamespace
+	}
+	return releaseNamespace
 }
 
 // getKubeVersion queries the cluster's Kubernetes version for use in dry-run

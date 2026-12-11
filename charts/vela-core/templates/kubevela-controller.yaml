@@ -302,10 +302,31 @@ spec:
             {{ if .Values.logDebug }}
             - "--log-debug=true"
             {{ end }}
+            {{- /* Values from before evalIsolation existed (helm upgrade --reuse-values) lack it: use the values.yaml defaults. hasKey, not default, so that a set false or 0 is kept. Passed with the webhooks off too, so the controller gets the isolation setting whatever admissionWebhooks.enabled is (as on later releases, where the Helm post-render follows it). */}}
+            {{- $ei := .Values.admissionWebhooks.evalIsolation | default dict }}
+            {{- $evalEnabled := ternary $ei.enabled true (hasKey $ei "enabled") }}
+            {{- if not (kindIs "bool" $evalEnabled) }}
+            {{- fail (printf "admissionWebhooks.evalIsolation.enabled must be true or false, not a string or number; got %v" $evalEnabled) }}
+            {{- end }}
+            - "--admission-eval-isolation={{ $evalEnabled }}"
+            {{- /* Each value is checked as its flag checks it, so a bad one fails the install or upgrade instead of the controller's start. */}}
+            - "--admission-eval-memory={{ include "kubevela.byteQuantity" (dict "key" "admissionWebhooks.evalIsolation.memory" "value" (ternary $ei.memory "256Mi" (hasKey $ei "memory")) "allowZero" false "example" "256Mi") }}"
+            - "--admission-eval-timeout={{ include "kubevela.goDuration" (dict "key" "admissionWebhooks.evalIsolation.timeout" "value" (ternary $ei.timeout "5s" (hasKey $ei "timeout")) "example" "5s or 1m30s") }}"
+            - "--admission-eval-application-threshold={{ include "kubevela.byteQuantity" (dict "key" "admissionWebhooks.evalIsolation.applicationThreshold" "value" (ternary $ei.applicationThreshold "64Ki" (hasKey $ei "applicationThreshold")) "allowZero" true "example" "64Ki") }}"
+            - "--admission-render-budget={{ include "kubevela.byteQuantity" (dict "key" "admissionWebhooks.evalIsolation.renderBudget" "value" (ternary $ei.renderBudget 0 (hasKey $ei "renderBudget")) "allowZero" true "example" "256Ki") }}"
             {{ if .Values.admissionWebhooks.enabled }}
             - "--use-webhook=true"
             - "--webhook-port={{ .Values.webhookService.port }}"
             - "--webhook-cert-dir={{ .Values.admissionWebhooks.certificate.mountPath }}"
+            {{- if dig "admissionWebhooks" "clientAuth" "enabled" false .Values.AsMap }}
+            {{- if not .Values.admissionWebhooks.clientAuth.caSecretName }}
+            {{- fail "admissionWebhooks.clientAuth.caSecretName must name the Secret that holds the CA of the kube-apiserver's admission client cert" }}
+            {{- end }}
+            {{- if .Values.admissionWebhooks.appConversion.enabled }}
+            {{- fail "admissionWebhooks.clientAuth cannot be used with admissionWebhooks.appConversion: the API server calls conversion webhooks without a client cert" }}
+            {{- end }}
+            - "--webhook-client-ca-file=/etc/k8s-webhook-client-ca/{{ .Values.admissionWebhooks.clientAuth.caSecretKey | default "ca.crt" }}"
+            {{- end }}
             {{ if include "kubevela.webhookRuntimeCerts" . }}
             - "--webhook-tls-secret={{ .Release.Namespace }}/{{ template "kubevela.fullname" . }}-admission"
             - "--webhook-configuration={{ template "kubevela.fullname" . }}-admission"
@@ -372,10 +393,6 @@ spec:
             - "--max-workflow-wait-backoff-time={{ .Values.workflow.backoff.maxTime.waitState }}"
             - "--max-workflow-failed-backoff-time={{ .Values.workflow.backoff.maxTime.failedState }}"
             - "--max-workflow-step-error-retry-times={{ .Values.workflow.step.errorRetryTimes }}"
-            {{- $maxTimeout := toString .Values.workflow.http.maxTimeout }}
-            {{- if or (not (regexMatch "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$" $maxTimeout)) (regexMatch "^([0.]+(ns|us|µs|ms|s|m|h))+$" $maxTimeout) }}
-            {{- fail (printf "workflow.http.maxTimeout must be a positive Go duration with a unit, such as 60s or 1m30s; got %q" $maxTimeout) }}
-            {{- end }}
             {{- $maxBytes := .Values.workflow.http.maxResponseBytes }}
             {{- $wholeBytes := false }}
             {{- if kindIs "float64" $maxBytes }}
@@ -386,7 +403,7 @@ spec:
             {{- if or (not $wholeBytes) (le (int64 $maxBytes) 0) }}
             {{- fail (printf "workflow.http.maxResponseBytes must be a positive whole number of bytes, such as 1048576; got %v" $maxBytes) }}
             {{- end }}
-            - "--max-workflow-http-timeout={{ .Values.workflow.http.maxTimeout }}"
+            - "--max-workflow-http-timeout={{ include "kubevela.goDuration" (dict "key" "workflow.http.maxTimeout" "value" .Values.workflow.http.maxTimeout "example" "60s or 1m30s") }}"
             - "--max-workflow-http-response-bytes={{ .Values.workflow.http.maxResponseBytes | int64 }}"
             - "--workflow-http-deny-config-template-name={{ .Values.workflow.httpDeny.configTemplateName | default "" }}"
             - "--enable-external-package-for-default-compiler={{ .Values.workflow.enableExternalPackageForDefaultCompiler }}"
@@ -403,6 +420,10 @@ spec:
             - "--helm-cache-sweep-interval={{ .Values.helmCache.sweepInterval }}"
             - "--helm-cache-immutable-ttl={{ .Values.helmCache.immutableTTL }}"
             - "--helm-cache-mutable-ttl={{ .Values.helmCache.mutableTTL }}"
+            {{- /* Values from before compressedSpec existed (helm upgrade --reuse-values) lack it: use the values.yaml default. */}}
+            {{- $cs := .Values.compressedSpec | default dict }}
+            {{- /* At least 8Mi, as the flag requires: the zstd decoder works in an 8 MiB window whatever the ceiling, so a lower one would not bound the decode's memory. */}}
+            - "--max-decompressed-spec-bytes={{ include "kubevela.byteQuantity" (dict "key" "compressedSpec.maxDecompressedBytes" "value" (ternary $cs.maxDecompressedBytes "64Mi" (hasKey $cs "maxDecompressedBytes")) "allowZero" false "example" "128Mi" "min" 8388608 "minText" "8Mi (8388608 bytes), the zstd decoder's window") }}"
             - "--feature-gates=EnableSuspendOnFailure={{- .Values.workflow.enableSuspendOnFailure | toString -}}"
             - "--feature-gates=GzipResourceTracker={{- .Values.featureGates.gzipResourceTracker | toString -}}"
             - "--feature-gates=AuthenticateApplication={{- .Values.authentication.enabled | toString -}}"
@@ -461,6 +482,7 @@ spec:
                  mount it. It writes the files into an emptyDir at startup. */}}
           {{- $webhookRuntime := include "kubevela.webhookRuntimeCerts" . }}
           {{- $gatewayRuntime := include "kubevela.clusterGatewayRuntimeCerts" . }}
+          {{- $webhookClientCA := and .Values.admissionWebhooks.enabled (dig "admissionWebhooks" "clientAuth" "enabled" false .Values.AsMap) }}
           {{ if .Values.admissionWebhooks.enabled }}
           ports:
             - containerPort: {{ .Values.webhookService.port }}
@@ -488,7 +510,7 @@ spec:
             failureThreshold: {{ .Values.livenessProbe.failureThreshold }}
             successThreshold: {{ .Values.livenessProbe.successThreshold }}
           {{ end }}
-          {{ if or $needAdmissionTLS $needClusterGatewayTLS }}
+          {{ if or $needAdmissionTLS $needClusterGatewayTLS $webhookClientCA }}
           volumeMounts:
             {{ if $needAdmissionTLS }}
             - mountPath: {{ .Values.admissionWebhooks.certificate.mountPath }}
@@ -504,8 +526,13 @@ spec:
               readOnly: true
               {{- end }}
             {{ end }}
+            {{- if $webhookClientCA }}
+            - mountPath: /etc/k8s-webhook-client-ca
+              name: webhook-client-ca
+              readOnly: true
+            {{- end }}
           {{ end }}
-      {{ if or $needAdmissionTLS $needClusterGatewayTLS }}
+      {{ if or $needAdmissionTLS $needClusterGatewayTLS $webhookClientCA }}
       volumes:
         {{ if $needAdmissionTLS }}
         - name: tls-cert-vol
@@ -527,6 +554,12 @@ spec:
             secretName: {{ template "kubevela.fullname" . }}-cluster-gateway-tls-v2
           {{- end }}
       {{ end }}
+        {{- if $webhookClientCA }}
+        - name: webhook-client-ca
+          secret:
+            defaultMode: 420
+            secretName: {{ .Values.admissionWebhooks.clientAuth.caSecretName }}
+        {{- end }}
       {{ end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

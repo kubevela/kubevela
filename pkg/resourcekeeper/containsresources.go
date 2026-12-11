@@ -25,6 +25,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/resourcetracker"
 )
 
 // ContainsResources check if resources all exist
@@ -145,10 +146,15 @@ func (h *resourceKeeper) RefreshRecordedMetadata(ctx context.Context, labels, an
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	changed := false
-	for _, rt := range []*v1beta1.ResourceTracker{h._currentRT, h._rootRT} {
-		if rt == nil || rt.GetDeletionTimestamp() != nil {
+	for _, live := range []*v1beta1.ResourceTracker{h._currentRT, h._rootRT} {
+		if live == nil || live.GetDeletionTimestamp() != nil {
 			continue
 		}
+		// The change is made on a copy, and the keeper's tracker replaced by it only once it is
+		// written: a write refused (resourcetracker.Update refuses one grown past the decode
+		// ceiling before writing it) leaves the tracker as the API server has it, and the
+		// caller, which goes on after the error, never acts on records that were not saved.
+		rt := live.DeepCopy()
 		updated := false
 		for i := range rt.Spec.ManagedResources {
 			mr := &rt.Spec.ManagedResources[i]
@@ -183,9 +189,10 @@ func (h *resourceKeeper) RefreshRecordedMetadata(ctx context.Context, labels, an
 			updated = true
 		}
 		if updated {
-			if err := h.Client.Update(multicluster.ContextInLocalCluster(ctx), rt); err != nil {
+			if err := resourcetracker.Update(multicluster.ContextInLocalCluster(ctx), h.Client, rt); err != nil {
 				return changed, err
 			}
+			*live = *rt
 			changed = true
 		}
 	}

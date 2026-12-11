@@ -30,8 +30,6 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/definition/health"
 	"github.com/oam-dev/kubevela/pkg/features"
 
-	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
-
 	"cuelang.org/go/cue"
 	cueerrors "cuelang.org/go/cue/errors"
 	"github.com/kubevela/pkg/multicluster"
@@ -136,7 +134,7 @@ func (wd *workloadDef) Complete(ctx process.Context, abstractTemplate string, pa
 
 	abstractTemplate, _ = upgrade.EnsureCueVersionCompatibility(abstractTemplate, wd.name, upgrade.ComponentKind, upgrade.TemplateAreaMain)
 
-	val, err := velacuex.WorkloadCompiler.Get().CompileString(ctx.GetCtx(), strings.Join([]string{
+	val, err := compileWorkload(ctx.GetCtx(), strings.Join([]string{
 		renderTemplate(abstractTemplate), paramFile, c,
 	}, "\n"))
 	if err != nil {
@@ -336,7 +334,7 @@ func (td *traitDef) Complete(ctx process.Context, abstractTemplate string, param
 
 	buff += c
 
-	val, err := velacuex.WorkloadCompiler.Get().CompileString(ctx.GetCtx(), buff)
+	val, err := compileWorkload(ctx.GetCtx(), buff)
 
 	if err != nil {
 		return errors.WithMessagef(err, "failed to compile trait %s after merge parameter and context", td.name)
@@ -373,8 +371,11 @@ func (td *traitDef) Complete(ctx process.Context, abstractTemplate string, param
 		return errors.New(strings.TrimRight(result.String(), "\n"))
 	}
 
+	// processing.http makes a request, which a render without provider
+	// functions (the bounded admission child) must not: processing.output is
+	// then left unfilled.
 	processing := val.LookupPath(value.FieldPath("processing"))
-	if processing.Exists() {
+	if processing.Exists() && !withoutProviders(ctx.GetCtx()) {
 		if val, err = task.Process(ctx.GetCtx(), val); err != nil {
 			return errors.WithMessagef(err, "invalid process of trait %s", td.name)
 		}

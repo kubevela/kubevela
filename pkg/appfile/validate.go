@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"cuelang.org/go/cue"
@@ -42,6 +43,7 @@ import (
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
 	"github.com/oam-dev/kubevela/pkg/cue/definition"
+	"github.com/oam-dev/kubevela/pkg/cue/nesting"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
 	"github.com/oam-dev/kubevela/pkg/features"
 
@@ -364,29 +366,11 @@ func enforceRequiredParams(root cue.Value, params map[string]any, app *Appfile) 
 			}
 		}
 
+		// The keys an override policy supplies come from the same bounded walk admission uses;
+		// flattening its properties would build every prefix of every key.
 		for _, p := range app.Policies {
-			if p.Type != "override" {
-				continue
-			}
-
-			var spec overrideSpec
-			if err := json.Unmarshal(p.Properties.Raw, &spec); err != nil {
-				return fmt.Errorf("override policy %q: parse properties: %w", p.Name, err)
-			}
-
-			for _, c := range spec.Components {
-				if len(c.Properties) == 0 {
-					continue
-				}
-
-				flat, err := flatten.Flatten(c.Properties, "", flatten.DotStyle)
-				if err != nil {
-					return fmt.Errorf("override policy %q: flatten properties: %w", p.Name, err)
-				}
-
-				for k := range flat {
-					wfInitParams[k] = true // idempotent set-style insert
-				}
+			for _, k := range OverridePolicyParamKeys(p) {
+				wfInitParams[k] = true
 			}
 		}
 
@@ -553,32 +537,155 @@ func getWorkflowAndPolicySuppliedParams(app *Appfile) map[string]bool {
 
 	// Collect from override policies
 	for _, p := range app.Policies {
-		if p.Type != "override" {
-			continue
-		}
-
-		var spec overrideSpec
-		if err := json.Unmarshal(p.Properties.Raw, &spec); err != nil {
-			continue // Skip if we can't parse
-		}
-
-		for _, c := range spec.Components {
-			if len(c.Properties) == 0 {
-				continue
-			}
-
-			flat, err := flatten.Flatten(c.Properties, "", flatten.DotStyle)
-			if err != nil {
-				continue // Skip if we can't flatten
-			}
-
-			for k := range flat {
-				result[k] = true
-			}
+		for _, k := range OverridePolicyParamKeys(p) {
+			result[k] = true
 		}
 	}
 
 	return result
+}
+
+// OverridePolicyParamKeys returns the component parameter keys an override policy supplies: its
+// components' properties, flattened with dots. Anything else, and a policy whose properties do
+// not decode, supplies none. A key that could nest deeper than nesting.MaxDepth is left out, and
+// collection stops once the keys reach maxCollectedKeyBytes: building every key of a deeply
+// nested policy costs the square of its size. A level's scalar keys are collected before the
+// keys below it, each in sorted order, so a policy past the budget loses its deepest keys first,
+// and always the same ones.
+func OverridePolicyParamKeys(p v1beta1.AppPolicy) []string {
+	w := &paramKeyWalker{collect: true}
+	w.walkPolicy(p)
+	return w.keys
+}
+
+// CheckOverridePolicyParamKeys refuses an override policy that supplies a parameter key nested
+// deeper than nesting.MaxDepth. Only a key whose bound could exceed the limit is joined and
+// checked, so a deeply nested policy costs its size, not the square of it.
+func CheckOverridePolicyParamKeys(p v1beta1.AppPolicy) error {
+	w := &paramKeyWalker{}
+	w.walkPolicy(p)
+	return w.err
+}
+
+// maxCheckedKeyBytes caps the bytes of the keys whose bound passes the limit that one policy
+// may have checked; past it such a key is refused unread, as no real policy comes near it.
+const maxCheckedKeyBytes = 1 << 20
+
+// maxCollectedKeyBytes caps the bytes of the keys OverridePolicyParamKeys returns for one policy.
+const maxCollectedKeyBytes = 1 << 20
+
+// paramKeyWalker flattens an override policy's properties as flatten.DotStyle does, keeping the
+// key being built in one buffer and its nesting bound beside it.
+type paramKeyWalker struct {
+	collect bool
+	keys    []string
+	key     []byte
+	checked int
+	// collected counts the bytes of keys; full is set once the next key would pass
+	// maxCollectedKeyBytes, and stops the walk.
+	collected int
+	full      bool
+	err       error
+}
+
+func (w *paramKeyWalker) walkPolicy(p v1beta1.AppPolicy) {
+	if p.Type != "override" || p.Properties == nil {
+		return
+	}
+	var spec overrideSpec
+	if err := json.Unmarshal(p.Properties.Raw, &spec); err != nil {
+		return // Skip if we can't parse
+	}
+	for _, c := range spec.Components {
+		// As at every level below: the scalar keys first, so a policy past the budget loses its
+		// deepest keys rather than a top-level one, each group in sorted order, so which keys a
+		// policy past the budget keeps does not depend on map order.
+		keys := sortedKeys(c.Properties)
+		for _, nested := range []bool{false, true} {
+			for _, k := range keys {
+				if v := c.Properties[k]; composite(v) == nested {
+					w.child(k, v, nesting.PathBound{}, true)
+				}
+			}
+		}
+	}
+}
+
+// sortedKeys returns m's keys in sorted order.
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// child walks the value at segment below the key built so far.
+func (w *paramKeyWalker) child(segment string, v any, bound nesting.PathBound, top bool) {
+	if w.err != nil || w.full {
+		return
+	}
+	mark := len(w.key)
+	if !top {
+		w.key = append(w.key, '.')
+	}
+	w.key = append(w.key, segment...)
+	bound = bound.Join(segment)
+	switch val := v.(type) {
+	case map[string]any:
+		keys := sortedKeys(val)
+		for _, nested := range []bool{false, true} {
+			for _, k := range keys {
+				if child := val[k]; composite(child) == nested {
+					w.child(k, child, bound, false)
+				}
+			}
+		}
+	case []any:
+		for _, nested := range []bool{false, true} {
+			for i, child := range val {
+				if composite(child) == nested {
+					w.child(strconv.Itoa(i), child, bound, false)
+				}
+			}
+		}
+	default:
+		w.leaf(bound)
+	}
+	w.key = w.key[:mark]
+}
+
+// composite reports whether v is walked further: a map or a list.
+func composite(v any) bool {
+	switch v.(type) {
+	case map[string]any, []any:
+		return true
+	}
+	return false
+}
+
+func (w *paramKeyWalker) leaf(bound nesting.PathBound) {
+	within := bound.Within(nesting.MaxDepth)
+	if w.collect {
+		if !within {
+			return
+		}
+		if w.collected += len(w.key); w.collected > maxCollectedKeyBytes {
+			w.full = true
+			return
+		}
+		w.keys = append(w.keys, string(w.key))
+		return
+	}
+	if within {
+		return
+	}
+	if w.checked += len(w.key); w.checked > maxCheckedKeyBytes {
+		w.err = fmt.Errorf("component parameter key: CUE could be nested deeper than %d levels", nesting.MaxDepth)
+		return
+	}
+	w.err = nesting.CheckField("component parameter key", string(w.key))
 }
 
 // getDefaultForMissingParameter checks if a parameter can be defaulted for validation
@@ -675,7 +782,9 @@ func (p *Parser) augmentComponentParamsForValidation(wl *Component, workflowPara
 		baseCtx,
 	}, "\n")
 
-	val, err := velacuex.WorkloadCompiler.Get().CompileString(ctx.GetCtx(), cueSrc)
+	// Without provider functions under the bounded admission child's marker
+	// (definition.WithoutProviderFunctions), which must make no requests.
+	val, err := definition.CompileWorkload(ctx.GetCtx(), cueSrc)
 	if err != nil {
 		return false, wl.Params // Can't compile, proceed normally
 	}
@@ -693,7 +802,10 @@ func (p *Parser) augmentComponentParamsForValidation(wl *Component, workflowPara
 		}
 
 		// Check the field in the schema
-		fieldVal := paramVal.LookupPath(cue.ParsePath(paramKey))
+		fieldVal, err := suppliedParam(paramVal, paramKey)
+		if err != nil {
+			continue // Not a path CUE can parse safely, so not a parameter field
+		}
 		if !fieldVal.Exists() {
 			continue // Not a parameter field
 		}
@@ -726,6 +838,16 @@ func (p *Parser) augmentComponentParamsForValidation(wl *Component, workflowPara
 		wl.Name, getMapKeys(workflowParamDefaults))
 
 	return false, augmented
+}
+
+// suppliedParam looks up a parameter a workflow step or an override policy supplies by its key.
+// The key is the Application's data, not CUE: it is refused, not parsed, when it nests deeper
+// than CUE's parser can recurse through safely.
+func suppliedParam(params cue.Value, key string) (cue.Value, error) {
+	if err := nesting.CheckField("parameter key", key); err != nil {
+		return cue.Value{}, err
+	}
+	return params.LookupPath(cue.ParsePath(key)), nil
 }
 
 // getMapKeys returns the keys from a map as a slice

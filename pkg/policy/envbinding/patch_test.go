@@ -17,10 +17,12 @@
 package envbinding
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
@@ -567,4 +569,65 @@ var baseApp = &v1beta1.Application{
 			}},
 		}},
 	},
+}
+
+// traitsOfTypes is one trait of each type prefix-0 .. prefix-(n-1).
+func traitsOfTypes(prefix string, n int) []v1alpha1.EnvTraitPatch {
+	out := make([]v1alpha1.EnvTraitPatch, n)
+	for i := range out {
+		out[i] = v1alpha1.EnvTraitPatch{Type: fmt.Sprintf("%s-%d", prefix, i)}
+	}
+	return out
+}
+
+func appTraitsOfTypes(prefix string, n int) []common.ApplicationTrait {
+	out := make([]common.ApplicationTrait, n)
+	for i := range out {
+		out[i] = common.ApplicationTrait{Type: fmt.Sprintf("%s-%d", prefix, i)}
+	}
+	return out
+}
+
+// An override or env-binding patch cannot take a component past MaxTraitsPerComponent: the
+// render that follows does work per trait, and admission's cap counts only the traits written on
+// the component. A patch that carries more than the cap is refused before it is merged, so the
+// patched set is never built; a patch that adds traits is refused once the component it patches
+// or adds would pass the cap. A component stored with more traits than the cap may still be
+// patched as long as the patch adds none.
+func TestPatchComponentsCapsThePatchedTraits(t *testing.T) {
+	base := []common.ApplicationComponent{{Name: "web", Type: "webservice", Traits: appTraitsOfTypes("t", 10)}}
+	var tooMany *TraitCountError
+
+	// A patch adding a component with more traits than the cap.
+	_, err := PatchComponents(base, []v1alpha1.EnvComponentPatch{{Name: "extra", Type: "webservice", Traits: traitsOfTypes("p", MaxTraitsPerComponent+1)}}, nil)
+	require.ErrorAs(t, err, &tooMany)
+	require.Equal(t, "extra", tooMany.Component)
+	require.Equal(t, MaxTraitsPerComponent+1, tooMany.Count)
+
+	// A patch of one component carrying more than the cap, even of traits it would merge.
+	_, err = PatchComponents(base, []v1alpha1.EnvComponentPatch{{Name: "web", Traits: append(traitsOfTypes("t", 10), traitsOfTypes("t", MaxTraitsPerComponent)...)}}, nil)
+	require.ErrorAs(t, err, &tooMany)
+
+	// Patches that each fit, but together take the component past the cap.
+	patches := []v1alpha1.EnvComponentPatch{
+		{Name: "web", Traits: traitsOfTypes("a", 600)},
+		{Name: "", Traits: traitsOfTypes("b", 600)},
+	}
+	_, err = PatchComponents(base, patches, nil)
+	require.ErrorAs(t, err, &tooMany)
+	require.Equal(t, "web", tooMany.Component)
+	require.Contains(t, err.Error(), "more than the 1000")
+
+	// Up to the cap is fine.
+	got, err := PatchComponents(base, []v1alpha1.EnvComponentPatch{{Name: "web", Traits: traitsOfTypes("a", MaxTraitsPerComponent-10)}}, nil)
+	require.NoError(t, err)
+	require.Len(t, got[0].Traits, MaxTraitsPerComponent)
+
+	// Ratcheted: a component stored over the cap may be patched when the patch adds no trait.
+	stored := []common.ApplicationComponent{{Name: "web", Type: "webservice", Traits: appTraitsOfTypes("t", MaxTraitsPerComponent+5)}}
+	got, err = PatchComponents(stored, []v1alpha1.EnvComponentPatch{{Name: "web", Traits: []v1alpha1.EnvTraitPatch{{Type: "t-0", Properties: &runtime.RawExtension{Raw: []byte(`{"a":1}`)}}}}}, nil)
+	require.NoError(t, err)
+	require.Len(t, got[0].Traits, MaxTraitsPerComponent+5)
+	_, err = PatchComponents(stored, []v1alpha1.EnvComponentPatch{{Name: "web", Traits: traitsOfTypes("new", 1)}}, nil)
+	require.ErrorAs(t, err, &tooMany)
 }
