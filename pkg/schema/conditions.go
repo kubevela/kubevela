@@ -281,6 +281,22 @@ func (w *walker) childDiscriminators(fields []*Field, path cue.Path, prefix stri
 	return out
 }
 
+// combinations lists every combination of the discriminators' outcomes, one
+// outcome of each in order.
+func combinations(ds []*discriminator) [][]outcome {
+	outcomes := [][]outcome{nil}
+	for _, d := range ds {
+		var next [][]outcome
+		for _, prefix := range outcomes {
+			for _, o := range d.outcomes() {
+				next = append(next, append(append([]outcome(nil), prefix...), o))
+			}
+		}
+		outcomes = next
+	}
+	return outcomes
+}
+
 // branch evaluates the object for each outcome of the discriminators, every
 // combination of them when there are several. A field every outcome produces
 // is left as it is, or added without a condition when only the `if` bodies
@@ -293,16 +309,7 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 	if !w.budget(ds) {
 		return fields, nil, false
 	}
-	outcomes := [][]outcome{nil}
-	for _, d := range ds {
-		var next [][]outcome
-		for _, prefix := range outcomes {
-			for _, o := range d.outcomes() {
-				next = append(next, append(append([]outcome(nil), prefix...), o))
-			}
-		}
-		outcomes = next
-	}
+	outcomes := combinations(ds)
 	var own []Condition
 	for _, d := range ds {
 		own = addConditions(own, d.conds...)
