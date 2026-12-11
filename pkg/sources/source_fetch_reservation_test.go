@@ -593,3 +593,33 @@ func TestAGateBusyRefusalIsHeldOnlyWhileTheGateIsFull(t *testing.T) {
 	require.False(t, backoffHoldsRefresh("busy", now), "the gate could grant it now, so the next render asks")
 	require.True(t, backoffHoldsRefresh("over", now), "a refusal for the render's budget waits out its hold")
 }
+
+// A binding this Application's last render could not take is held for the budget, and the
+// render it is part of fails on it. Prefetch keeps nothing for that render: holding the other
+// values until it fails is memory the budget refused it.
+func TestPrefetchKeepsNothingWhenABindingIsHeldForTheBudget(t *testing.T) {
+	forgetRefreshBackoffs()
+	t.Cleanup(forgetRefreshBackoffs)
+	withEvalGate(t)
+	body := structuredBody(32 << 10)
+	srv := jsonServer(t, body)
+	decoded := decodedSizeOf(t, srv)
+	read := int64(len(body))
+	pCtx, props := httpBindingsContext(t, 8, srv, &countingStore{})
+
+	// The last render took seven values and was refused the eighth, which is now held.
+	withResolvedBytesBudget(t, 7*decoded+4*read)
+	_, err := resolveSourceNode(props, newTestResolver(pCtx))
+	require.Error(t, err)
+
+	// This render's budget holds every value, so the held one is all that stops it.
+	withResolvedBytesBudget(t, 100*decoded)
+	r := newTestResolver(pCtx)
+	r.prefetch(props)
+	assert.Empty(t, r.resolved, "a prefetch with a binding held for the budget keeps nothing")
+	assert.Zero(t, r.budget.held(), "and gives back everything it reserved")
+
+	_, err = resolveSourceNode(props, r)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "refused for the budget")
+}
