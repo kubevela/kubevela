@@ -387,6 +387,9 @@ func TestValidateComponentsChecksTheCrateName(t *testing.T) {
 		crateComponent(t, "My_App", map[string]interface{}{"version": "1.0.0"}),
 		crateComponent(t, "My_Other", map[string]interface{}{"crate": "widget"}),
 		crateComponent(t, "f", map[string]interface{}{"crate": long}),
+		// The definition reads only "crate"; "Crate" leaves the default, the component's name.
+		crateComponent(t, "g", map[string]interface{}{"Crate": "Bad_Name"}),
+		crateComponent(t, "My_Third", map[string]interface{}{"Crate": "widget"}),
 	}}}
 	errs := v.ValidateComponents(context.Background(), app)
 	fields := []string{}
@@ -401,5 +404,6 @@ func TestValidateComponentsChecksTheCrateName(t *testing.T) {
 		"spec.components[3].properties.crate",
 		"spec.components[4].name",
 		"spec.components[6].properties.crate",
+		"spec.components[8].name",
 	}, fields)
 }
