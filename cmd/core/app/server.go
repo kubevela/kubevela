@@ -65,6 +65,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/utils/util"
 	webhookcerts "github.com/oam-dev/kubevela/pkg/webhook/certs"
 	oamwebhook "github.com/oam-dev/kubevela/pkg/webhook/core.oam.dev"
+	webhookutils "github.com/oam-dev/kubevela/pkg/webhook/utils"
 	"github.com/oam-dev/kubevela/version"
 )
 
@@ -103,13 +104,20 @@ func NewCoreCommand() *cobra.Command {
 	return cmd
 }
 
-func run(ctx context.Context, s *options.CoreOptions) error {
+// checkStartupBounds refuses the HTTP bounds and resource-type lists vela-core cannot run with,
+// before anything starts.
+func checkStartupBounds() error {
 	if err := httpguard.CheckBounds(); err != nil {
 		return err
 	}
-	if err := resourcekeeper.ValidateAllowResourceTypes(); err != nil {
+	return resourcekeeper.ValidateAllowResourceTypes()
+}
+
+func run(ctx context.Context, s *options.CoreOptions) error {
+	if err := checkStartupBounds(); err != nil {
 		return err
 	}
+	s.AdmissionEval.SyncToAdmissionEvalGlobals(s.UseWebhook)
 	// restartForNewCA cancels this context to restart vela-core.
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -199,6 +207,11 @@ func run(ctx context.Context, s *options.CoreOptions) error {
 
 	leaderElectionID := util.GenerateLeaderElectionID(types.KubeVelaName, s.ControllerArgs.IgnoreAppWithoutControllerRequirement)
 	leaderElectionID += sharding.GetShardIDSuffix()
+	webhookOpts, err := webhookServerOptions(s)
+	if err != nil {
+		klog.ErrorS(err, "Unable to configure the webhook server")
+		return err
+	}
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme: scheme,
 		Metrics: metricsserver.Options{
@@ -207,15 +220,12 @@ func run(ctx context.Context, s *options.CoreOptions) error {
 		LeaderElection:          s.EnableLeaderElection,
 		LeaderElectionNamespace: s.LeaderElectionNamespace,
 		LeaderElectionID:        leaderElectionID,
-		WebhookServer: ctrlwebhook.NewServer(ctrlwebhook.Options{
-			Port:    s.WebhookPort,
-			CertDir: s.CertDir,
-		}),
-		HealthProbeBindAddress: s.HealthAddr,
-		LeaseDuration:          &s.LeaseDuration,
-		RenewDeadline:          &s.RenewDeadLine,
-		RetryPeriod:            &s.RetryPeriod,
-		NewClient:              velaclient.DefaultNewControllerClient,
+		WebhookServer:           webhookutils.ServerWithAPIServerTimeout(ctrlwebhook.NewServer(webhookOpts)),
+		HealthProbeBindAddress:  s.HealthAddr,
+		LeaseDuration:           &s.LeaseDuration,
+		RenewDeadline:           &s.RenewDeadLine,
+		RetryPeriod:             &s.RetryPeriod,
+		NewClient:               velaclient.DefaultNewControllerClient,
 		NewCache: cache.BuildCache(ctx,
 			ctrlcache.Options{
 				Scheme:     scheme,

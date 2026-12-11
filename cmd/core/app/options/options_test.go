@@ -147,3 +147,18 @@ func TestWorkflowHTTPBoundsFlags(t *testing.T) {
 	assert.Equal(t, 10*time.Second, httpguard.MaxRequestTimeout)
 	assert.Equal(t, int64(2048), httpguard.MaxResponseBytes)
 }
+
+// Client cert verification is off unless asked for, so existing installs keep working.
+func TestWebhookClientCAFileFlag(t *testing.T) {
+	parse := func(args ...string) *CoreOptions {
+		opt := NewCoreOptions()
+		fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+		for _, f := range opt.Flags().FlagSets {
+			fs.AddFlagSet(f)
+		}
+		assert.NoError(t, fs.Parse(args))
+		return opt
+	}
+	assert.Empty(t, parse().WebhookClientCAFile)
+	assert.Equal(t, "/etc/k8s-webhook-client-ca/ca.crt", parse("--webhook-client-ca-file=/etc/k8s-webhook-client-ca/ca.crt").WebhookClientCAFile)
+}

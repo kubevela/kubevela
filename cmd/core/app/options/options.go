@@ -83,6 +83,15 @@ type CoreOptions struct {
 	// WebhookConversionCRDs are the CRDs whose conversion webhook vela-core
 	// points at its webhook Service.
 	WebhookConversionCRDs []string
+	// WebhookClientCAFile, if set, is a PEM bundle of CAs. The webhook server
+	// then requires every caller to present a client cert one of them signed,
+	// so only a kube-apiserver configured with an admission kubeconfig holding
+	// such a cert reaches the admission handlers, not any pod that can reach
+	// the webhook Service.
+	WebhookClientCAFile string
+	// AdmissionEval bounds the admission webhooks' evaluation of submitted CUE
+	// in a child process (--admission-eval-* and --admission-render-budget).
+	AdmissionEval AdmissionEvalOptions
 	// ClusterGatewayTLSSecret is the <namespace>/<name> of the Secret that holds
 	// the cluster-gateway serving cert. If it is set and EnableClusterGateway is
 	// true, vela-core creates or renews the cert at startup. vela-core writes
@@ -133,6 +142,7 @@ func NewCoreOptions() *CoreOptions {
 		ClusterMetricsInterval: 15 * time.Second,
 
 		WorkflowHTTPDenyConfigTemplateName: VelaCoreHTTPDenyConfigTemplate,
+		AdmissionEval:                      NewAdmissionEvalOptions(),
 	}
 	return s
 }
@@ -152,7 +162,10 @@ func (s *CoreOptions) Flags() cliflag.NamedFlagSets {
 		"The failurePolicy (Fail or Ignore) that vela-core sets on every webhook when its webhook server serves requests. Use with --webhook-tls-secret. If it is empty, vela-core does not change the failurePolicy.")
 	gfs.StringSliceVar(&s.WebhookConversionCRDs, "webhook-conversion-crds", s.WebhookConversionCRDs,
 		"The CRDs whose conversion webhook vela-core points at its webhook Service. Use with --webhook-tls-secret.")
+	gfs.StringVar(&s.WebhookClientCAFile, "webhook-client-ca-file", s.WebhookClientCAFile,
+		"A PEM file of CAs. If set, the webhook server requires every caller to present a client cert signed by one of them (mutual TLS), so only a kube-apiserver given such a cert in its AdmissionConfiguration kubeconfig can call the admission webhooks. Read at startup. Cannot be used with --webhook-conversion-crds: the API server calls conversion webhooks without a client cert. If it is empty (the default), any caller that can reach the webhook port is served.")
 	gfs.IntVar(&s.WebhookPort, "webhook-port", s.WebhookPort, "admission webhook listen address")
+	s.AdmissionEval.AddFlags(gfs)
 	gfs.StringVar(&s.MetricsAddr, "metrics-addr", s.MetricsAddr, "The address the metric endpoint binds to.")
 	gfs.BoolVar(&s.EnableLeaderElection, "enable-leader-election", s.EnableLeaderElection,
 		"Enable leader election for controller manager. Enabling this will ensure there is only one active controller manager.")
@@ -198,6 +211,12 @@ func (s *CoreOptions) Flags() cliflag.NamedFlagSets {
 
 	rfs := fss.FlagSet("resourcekeeper")
 	rfs.IntVar(&resourcekeeper.MaxDispatchConcurrent, "max-dispatch-concurrent", 10, "Set the max dispatch concurrent number, default is 10")
+	rfs.Var(decompressedSpecCeiling{}, "max-decompressed-spec-bytes",
+		"The most bytes the compressed spec of one ResourceTracker or ApplicationRevision may decode to, a quantity of at "+
+			"least 8Mi (e.g. 128Mi). A larger one is not decoded: its Application stops with an error naming this flag, and a "+
+			"tracker that would grow past it is not written, so its resources are not dispatched. Each decode may hold this "+
+			"much memory, so raise it only as far as such an object needs. It cannot be set lower than 8Mi: the zstd decoder "+
+			"works in an 8MiB window whatever the ceiling, so a lower one would not lower what a decode may hold.")
 
 	wfs := fss.FlagSet("wfTypes")
 	wfs.StringVar(&s.WorkflowHTTPDenyConfigTemplateName, "workflow-http-deny-config-template-name", s.WorkflowHTTPDenyConfigTemplateName, "Discover and merge ConfigMaps produced by this ConfigTemplate in the controller namespace")

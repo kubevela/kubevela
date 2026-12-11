@@ -19,6 +19,7 @@ package application
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
@@ -42,6 +43,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
+	"github.com/oam-dev/kubevela/pkg/resourcetracker"
 )
 
 // AppHandler handles application reconcile
@@ -59,6 +61,10 @@ type AppHandler struct {
 	services         []common.ApplicationComponentStatus
 	appliedResources []common.ClusterObjectReference
 	deletedResources []common.ClusterObjectReference
+
+	// recordRefusal is a dispatch's refusal at the tracker decode ceiling in this reconcile
+	// (keepRecordRefusal), reported as resourcesRecordedCondition.
+	recordRefusal atomic.Pointer[resourcetracker.RecordRefusedError]
 
 	mu sync.Mutex
 }
@@ -86,7 +92,7 @@ func NewAppHandler(ctx context.Context, r *Reconciler, app *v1beta1.Application)
 func (h *AppHandler) Dispatch(ctx context.Context, _ client.Client, cluster string, owner string, manifests ...*unstructured.Unstructured) error {
 	manifests = multicluster.ResourcesWithClusterName(cluster, manifests...)
 	if err := h.resourceKeeper.Dispatch(ctx, manifests, nil); err != nil {
-		return err
+		return h.keepRecordRefusal(err)
 	}
 	for _, mf := range manifests {
 		if mf == nil {
