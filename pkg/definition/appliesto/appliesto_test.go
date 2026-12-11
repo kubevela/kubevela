@@ -60,3 +60,35 @@ func TestAllows(t *testing.T) {
 		})
 	}
 }
+
+func TestAllowsComponent(t *testing.T) {
+	cases := []struct {
+		name       string
+		components []string
+		names      []string
+		want       bool
+	}{
+		{"empty list applies to any component", nil, []string{"worker"}, true},
+		{"listed definition", []string{"webservice"}, []string{"webservice"}, true},
+		{"unlisted definition", []string{"webservice"}, []string{"worker"}, false},
+		{"any entry may match", []string{"worker", "webservice"}, []string{"webservice"}, true},
+		{"a listed parent counts", []string{"webservice"}, []string{"team-web", "webservice"}, true},
+		{"a listed grandparent counts", []string{"webservice"}, []string{"team-web", "base-web", "webservice"}, true},
+		{"unlisted chain", []string{"webservice"}, []string{"team-web", "base-web"}, false},
+		{"the type as written counts when it resolved to another definition", []string{"oldweb"}, []string{"oldweb", "web-next"}, true},
+		{"a parent pinned to a revision counts as the parent", []string{"webservice"}, []string{"team-web", "webservice@v3"}, true},
+		{"a type pinned to a revision counts as its definition", []string{"webservice"}, []string{"webservice@v1"}, true},
+		{"a crate entry matches the installed name", []string{"kit/v1/bucket"}, []string{"kit-v1-bucket"}, true},
+		{"an installed-name entry matches a crate reference", []string{"kit-v1-bucket"}, []string{"kit/v1/bucket"}, true},
+		{"a pinned crate reference counts as its definition", []string{"kit/v1/bucket"}, []string{"kit/v1/bucket@v2"}, true},
+		{"a crate-form name anywhere in the names counts", []string{"kit-v1-base"}, []string{"team-bucket", "kit/v1/base"}, true},
+		{"another crate line is another definition", []string{"kit/v1/bucket"}, []string{"kit/v2/bucket"}, false},
+		{"a workload kind is not a component name", []string{"deployments.apps"}, []string{"webservice"}, false},
+		{"names are matched whole", []string{"web"}, []string{"webservice"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, AllowsComponent(tc.components, tc.names...))
+		})
+	}
+}

@@ -15,8 +15,9 @@ limitations under the License.
 */
 
 // Package appliesto matches a TraitDefinition's appliesToWorkloads against a
-// component's workload. Admission and the trait list both use it, so the same
-// workload gets the same answer from each.
+// component's workload, and its appliesToComponents against the component's
+// definition. Admission uses both checks; filters.ByAppliedWorkload is given
+// only a workload, so it checks appliesToWorkloads alone.
 package appliesto
 
 import (
@@ -26,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 )
 
 // Allows reports whether rules allow a trait on a component whose workload is
@@ -39,6 +41,35 @@ func Allows(rules []string, workload string) bool {
 	return slices.ContainsFunc(rules, func(rule string) bool {
 		return ruleMatches(rule, workload)
 	})
+}
+
+// AllowsComponent reports whether components, a trait's appliesToComponents,
+// allow it on a component known by names: its type as the Application wrote
+// it, the definition that type resolved to, and the definitions it extends.
+// One listed name is enough. An empty list allows anything.
+//
+// Names and entries are compared by the definition they name, so a pinned
+// revision ("webservice@v3") counts as its definition, and a crate reference
+// ("kit/v1/bucket") matches its installed name ("kit-v1-bucket").
+func AllowsComponent(components []string, names ...string) bool {
+	if len(components) == 0 {
+		return true
+	}
+	listed := make(map[string]bool, len(components))
+	for _, c := range components {
+		listed[definitionKey(c)] = true
+	}
+	return slices.ContainsFunc(names, func(name string) bool {
+		return listed[definitionKey(name)]
+	})
+}
+
+// definitionKey is the installed definition name a type or entry refers to.
+func definitionKey(name string) string {
+	if i := strings.LastIndex(name, "@"); i > 0 {
+		name = name[:i]
+	}
+	return naming.DefinitionNameOf(name)
 }
 
 // ruleMatches checks one appliesToWorkloads entry against a workload.
