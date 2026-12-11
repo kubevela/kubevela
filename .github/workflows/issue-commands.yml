@@ -304,26 +304,51 @@ jobs:
               repo: context.repo.repo,
               pull_number: pull_request_id,
             })
-            console.log("pr: " + JSON.stringify(pr))
+            // The workflows that run on pull_request, on master and the release
+            // branches. Add a new pull request workflow here to make it retestable.
+            const pull_request_workflows = new Set([
+              "commit-lint", "core-api-test", "definition-lint", "definition-reference",
+              "definition-test", "e2e-multicluster-test", "e2e-test", "go", "license",
+              "sdk-test", "trivy-scan", "unit-test", "upgrade-e2e-multicluster-test",
+              "upgrade-e2e-test", "upgrade-unit-test", "webhook-upgrade-validation",
+            ])
             const action = comment_body.split(" ")[0]
-            let workflow_ids = comment_body.split(" ").slice(1).filter(line => line.length > 0).map(line => line + ".yml")
-            if (workflow_ids.length == 0) workflow_ids = ["go.yml", "unit-test.yml", "e2e-test.yml"]
+            const names = comment_body.split(" ").slice(1).filter(line => line.length > 0)
+            let workflow_ids = names.filter((name) => {
+              if (pull_request_workflows.has(name)) return true
+              console.log("not a pull request workflow, skipped: " + name)
+              return false
+            }).map(line => line + ".yml")
+            if (names.length == 0) workflow_ids = ["go.yml", "unit-test.yml", "e2e-test.yml"]
+            // A run of this pull request: a pull_request run of its head commit,
+            // branch and repository. For a branch in this repository, GitHub also
+            // lists the pull request on the run; for a fork it lists none.
+            const isOwnRun = (run) => {
+              if (run.event !== "pull_request" || run.head_sha !== pr.head.sha || run.head_branch !== pr.head.ref) return false
+              // A deleted fork: its runs are not this repository's.
+              if (!pr.head.repo) return !run.head_repository || run.head_repository.full_name !== pr.base.repo.full_name
+              if (!run.head_repository || run.head_repository.full_name !== pr.head.repo.full_name) return false
+              if (run.head_repository.full_name !== pr.base.repo.full_name) return true
+              return (run.pull_requests || []).some((p) => p.number === pr.number)
+            }
             for (let i = 0; i < workflow_ids.length; i++) {
               const workflow_id = workflow_ids[i]
               const {data: runs} = await github.rest.actions.listWorkflowRuns({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 workflow_id: workflow_id,
+                event: "pull_request",
                 head_sha: pr.head.sha,
               })
-              console.log("runs for " + workflow_id + ": ", JSON.stringify(runs))
               // Only consider the newest completed run per workflow. Skip queued/
               // in_progress/requested/waiting/pending so we do not call re-run APIs
               // on unfinished runs (4xx, now swallowed) and still fall back to an
               // older completed failed run. Soft-fail "cannot be retried" so a
               // stale/success run does not fail the whole issue-commands workflow.
               const candidates = runs.workflow_runs
-                .filter((workflow_run) => workflow_run.status === "completed")
+                // A run waiting for a maintainer's approval reports completed with
+                // conclusion action_required; a re-run would run it unapproved.
+                .filter((workflow_run) => workflow_run.status === "completed" && workflow_run.conclusion !== "action_required" && isOwnRun(workflow_run))
                 .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
               const workflow_run = candidates[0]
               if (!workflow_run) {
@@ -338,7 +363,8 @@ jobs:
                   repo: context.repo.repo,
                   run_id: workflow_run.id
                 })
-                console.log("re-ran " + workflow_id + " run " + workflow_run.id)
+                console.log("re-ran " + workflow_id + " run " + workflow_run.id + " (" + workflow_run.event + ", " +
+                  (workflow_run.head_repository ? workflow_run.head_repository.full_name : "no head repository") + ")")
               } catch (err) {
                 console.log("skip re-run of " + workflow_id + " run " + workflow_run.id + ": " + err.message)
               }
