@@ -365,7 +365,8 @@ func IsOCIRepositoryAbsentError(err error) bool {
 // oras-go v2, which the Helm registry client is built on, reports a refused
 // request as an *errcode.ErrorResponse with the status code and the
 // distribution spec's error codes. An error that was turned into text on the
-// way up no longer has it, which is why callers also match on the message.
+// way up no longer has it. IsOCIThrottledError deliberately does not fall back
+// to the message: it carries the reference the caller asked for.
 func OCIErrorResponse(err error) (*errcode.ErrorResponse, bool) {
 	var resp *errcode.ErrorResponse
 	if errors.As(err, &resp) && resp != nil {
