@@ -20,6 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -371,17 +373,33 @@ func TestValidateComponentsChecksTheVersion(t *testing.T) {
 	assert.Contains(t, errs[0].Detail, "exact version or a range")
 }
 
-// An explicit crate name that is not a lowercase DNS label is refused on the
-// field; an absent one (the component's name) is left to the provider.
+// The name a crate component installs must be a lowercase DNS label: crate
+// when it is set, even to "", and otherwise the component's name. Each is
+// refused once, on the field that sets it, with the name capped.
 func TestValidateComponentsChecksTheCrateName(t *testing.T) {
 	v := NewValidator(nil)
+	long := strings.Repeat("y", 5000)
 	app := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{
 		crateComponent(t, "a", map[string]interface{}{"crate": "widget"}),
 		crateComponent(t, "b", map[string]interface{}{"crate": "x too many requests"}),
 		crateComponent(t, "c", map[string]interface{}{"version": "1.0.0"}),
+		crateComponent(t, "d", map[string]interface{}{"crate": ""}),
+		crateComponent(t, "My_App", map[string]interface{}{"version": "1.0.0"}),
+		crateComponent(t, "My_Other", map[string]interface{}{"crate": "widget"}),
+		crateComponent(t, "f", map[string]interface{}{"crate": long}),
 	}}}
 	errs := v.ValidateComponents(context.Background(), app)
-	require.Len(t, errs, 1)
-	assert.Equal(t, "spec.components[1].properties.crate", errs[0].Field)
-	assert.Contains(t, errs[0].Detail, "lowercase DNS label")
+	fields := []string{}
+	for _, e := range errs {
+		fields = append(fields, e.Field)
+		assert.Contains(t, e.Detail, "lowercase DNS label")
+		assert.Less(t, len(fmt.Sprint(e.BadValue)), 100, "the name is capped")
+		assert.NotContains(t, e.Detail, "yyyy", "the detail does not repeat the name")
+	}
+	assert.Equal(t, []string{
+		"spec.components[1].properties.crate",
+		"spec.components[3].properties.crate",
+		"spec.components[4].name",
+		"spec.components[6].properties.crate",
+	}, fields)
 }

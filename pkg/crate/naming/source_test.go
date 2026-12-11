@@ -78,5 +78,10 @@ func TestCheckCrateName(t *testing.T) {
 		require.Error(t, err, name)
 		assert.Contains(t, err.Error(), "in the component")
 		assert.Contains(t, err.Error(), "lowercase DNS label")
+		assert.NotContains(t, err.Error(), "_crate.cue", "a module name is checked too")
 	}
+	long := strings.Repeat("x", 10000)
+	err := CheckCrateName(long, "the component")
+	require.Error(t, err)
+	assert.Less(t, len(err.Error()), 1000, "the refused name is repeated capped")
 }

@@ -275,7 +275,8 @@ func TestRender_PassesAuxiliary(t *testing.T) {
 }
 
 // A crate name that is not a lowercase DNS label could never resolve: it is
-// refused before the renderer, at admission too, so it never reaches a registry.
+// refused before the renderer. At admission the crate webhook reports it on its
+// field, so the provider does not report it a second time.
 func TestRender_RefusesANameThatIsNotACrateName(t *testing.T) {
 	enableCrateComponent(t)
 
@@ -285,15 +286,14 @@ func TestRender_RefusesANameThatIsNotACrateName(t *testing.T) {
 	api.SetDefaultRenderer(fake)
 
 	// "My_App" stands for the default: the component's own name.
-	for _, name := range []string{"x too many requests", "Widget", "My_App"} {
-		for ctxName, ctx := range map[string]context.Context{
-			"reconcile": context.Background(),
-			"admission": validation.WithValidationOnly(context.Background()),
-		} {
-			_, err := Render(ctx, &RenderParams{Params: RenderVars{Crate: name}})
-			require.ErrorContains(t, err, "lowercase DNS label", "%s at %s", name, ctxName)
-			assert.Empty(t, fake.req.Crate, "the renderer was called for %q", name)
-		}
+	for _, name := range []string{"x too many requests", "Widget", "My_App", ""} {
+		_, err := Render(context.Background(), &RenderParams{Params: RenderVars{Crate: name}})
+		require.ErrorContains(t, err, "lowercase DNS label", name)
+		assert.Empty(t, fake.req.Crate, "the renderer was called for %q", name)
+
+		_, err = Render(validation.WithValidationOnly(context.Background()), &RenderParams{Params: RenderVars{Crate: name}})
+		require.NoError(t, err, "admission is the webhook's to report, for %q", name)
+		assert.Empty(t, fake.req.Crate, "the renderer was called at admission for %q", name)
 	}
 	_, err := Render(context.Background(), &RenderParams{Params: RenderVars{Crate: "s3"}})
 	require.NoError(t, err)

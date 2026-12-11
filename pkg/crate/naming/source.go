@@ -49,15 +49,31 @@ func CheckRegistryRef(registry, where string) error {
 }
 
 // CheckCrateName refuses a crate or module name that is not a lowercase DNS
-// label, naming where it was written. A crate is published under the crate
-// field of its _crate.cue, which must be one, so no other name can resolve;
-// refusing it here keeps free text away from the registry and its errors.
+// label, naming where it was written. Crates and modules are published under
+// such a name, so no other name can resolve; refusing it here keeps free text
+// away from the registry and its errors.
 func CheckCrateName(name, where string) error {
-	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
-		return fmt.Errorf("name %q in %s must be a lowercase DNS label, as a crate's name (the crate field of its _crate.cue) is: %s",
-			name, where, strings.Join(errs, "; "))
+	if problems := CrateNameProblems(name); problems != "" {
+		return fmt.Errorf("name %q in %s must be a lowercase DNS label: %s", CapName(name), where, problems)
 	}
 	return nil
+}
+
+// CrateNameProblems says why name is not a lowercase DNS label, or "" when it is one.
+func CrateNameProblems(name string) string {
+	return strings.Join(validation.IsDNS1123Label(name), "; ")
+}
+
+// maxNameShown caps how much of a refused name an error repeats: a valid one is
+// at most 63 characters.
+const maxNameShown = 64
+
+// CapName shortens a refused name to what an error repeats of it.
+func CapName(name string) string {
+	if len(name) <= maxNameShown {
+		return name
+	}
+	return name[:maxNameShown] + "..."
 }
 
 // maxVersionsShown caps how many published versions a failed range names.
