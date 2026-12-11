@@ -23,22 +23,52 @@ import (
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	apicommon "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 )
 
 func TestEnableMarkStageGCOnWorkflowFailure(t *testing.T) {
-	h := &resourceKeeper{policies: Policies{GarbageCollect: &v1alpha1.GarbageCollectPolicySpec{ContinueOnFailure: true}}}
+	recorded := func() *v1beta1.ResourceTracker {
+		rt := &v1beta1.ResourceTracker{}
+		rt.Spec.ManagedResources = []v1beta1.ManagedResource{{ClusterObjectReference: apicommon.ClusterObjectReference{ObjectReference: corev1.ObjectReference{Kind: "ConfigMap", Name: "cm"}}}}
+		return rt
+	}
+	refused := func() *v1beta1.ResourceTracker {
+		rt := recorded()
+		rt.SetAnnotations(map[string]string{oam.AnnotationRecordRefused: "1 bytes"})
+		return rt
+	}
+	deletedOnly := recorded()
+	deletedOnly.Spec.ManagedResources[0].Deleted = true
+	failed := WithFailedRun(context.Background(), true)
 	options := []GCOption{DisableMarkStageGCOption{}}
-	cfg := h.buildGCConfig(context.Background(), options...)
-	require.True(t, cfg.disableMark)
-	cfg = h.buildGCConfig(WithFailedRun(context.Background(), true), options...)
-	require.False(t, cfg.disableMark)
+	policies := Policies{GarbageCollect: &v1alpha1.GarbageCollectPolicySpec{ContinueOnFailure: true}}
+
+	h := &resourceKeeper{policies: policies, _currentRT: recorded()}
+	require.True(t, h.buildGCConfig(context.Background(), options...).disableMark, "a run that did not fail keeps the mark stage off")
+	require.False(t, h.buildGCConfig(failed, options...).disableMark, "a failed run collects older generations")
+
+	for name, h := range map[string]*resourceKeeper{
+		"no current tracker":                  {policies: policies},
+		"a current tracker recording nothing": {policies: policies, _currentRT: &v1beta1.ResourceTracker{}},
+		"only deleted records":                {policies: policies, _currentRT: deletedOnly},
+		"a refused current record":            {policies: policies, _currentRT: refused()},
+	} {
+		require.True(t, h.buildGCConfig(failed, options...).disableMark, name)
+	}
+	// The owner kept a refusal of this run that the tracker does not carry (its note could not
+	// be written): the mark stage stays off.
+	h = &resourceKeeper{policies: policies, _currentRT: recorded()}
+	require.True(t, h.buildGCConfig(WithRecordRefused(failed, true), options...).disableMark, "a refusal the owner kept")
+	require.False(t, h.buildGCConfig(WithRecordRefused(failed, false), options...).disableMark)
 }
 
 func TestUpdateSharedManagedResourceOwner(t *testing.T) {

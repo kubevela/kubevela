@@ -19,7 +19,10 @@ package utils
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -140,4 +143,46 @@ parameter: {
 
 	require.JSONEq(t, string(wantOpenAPI), string(openAPI))
 	require.JSONEq(t, string(wantUI), string(ui))
+}
+
+// An extending definition whose conditions are too wide for the generator keeps its parameters
+// through the same flatten fallback as any other, rather than the encoder's bare object.
+func TestAnExtendingDefinitionPastTheGeneratorBudgetIsFlattened(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("$super: parameter: {}\nparameter: {\n")
+	terms := make([]string, 32)
+	for i := range terms {
+		fmt.Fprintf(&b, "\tb%d: bool\n", i)
+		terms[i] = fmt.Sprintf("b%d", i)
+	}
+	fmt.Fprintf(&b, "\tif %s {x: string}\n}\n", strings.Join(terms, " && "))
+
+	type result struct {
+		openAPI, ui []byte
+		err         error
+	}
+	done := make(chan result, 1)
+	go func() {
+		openAPI, ui, err := inheritedSchemas(context.Background(), "wide-child", b.String(), inherit.ComponentSurface)
+		done <- result{openAPI, ui, err}
+	}()
+	var r result
+	select {
+	case r = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the schema of a wide extending definition took more than 10s")
+	}
+	require.NoError(t, r.err)
+	var got struct {
+		Properties map[string]map[string]string `json:"properties"`
+		Required   []string                     `json:"required"`
+	}
+	require.NoError(t, json.Unmarshal(r.openAPI, &got))
+	require.Equal(t, "string", got.Properties["x"]["type"], "%s", r.openAPI)
+	require.NotContains(t, got.Required, "x")
+	for _, term := range terms {
+		require.Equal(t, "boolean", got.Properties[term]["type"])
+		require.Contains(t, got.Required, term)
+	}
+	require.NotEmpty(t, r.ui, "a generated schema has a UI schema")
 }

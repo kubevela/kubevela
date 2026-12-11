@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 )
 
@@ -52,12 +53,21 @@ var methodPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(?:caller|func|function|method)\s*[:=]\s*"?([a-zA-Z0-9_./()*-]+)`),
 }
 
-var srcIdx = newSourceIndex()
+var srcIdx = newSourceIndex(sourceRoots)
+
+// klogHeader matches the header klog writes at the start of an entry:
+// severity, MMDD, time, thread id, then file:line and "]".
+var klogHeader = regexp.MustCompile(`^[IWEFD]\d{4} \d{2}:\d{2}:\d{2}\.\d+ +\d+ [^\s\]]+:\d+\]`)
 
 type colorWriter struct {
 	dst io.Writer
 	mu  sync.Mutex
 	buf bytes.Buffer
+	// header is whether the line in buf began an entry. klog and textlogger
+	// write each entry with one Write, so only the first line of a Write can
+	// be a header; the lines after it are the entry's own text (a multi-line
+	// message or value), which whoever the log line quotes may control.
+	header bool
 }
 
 // NewColorWriter creates a new writer that adds ANSI color codes to klog output.
@@ -66,6 +76,9 @@ type colorWriter struct {
 // This is primarily intended for development mode (--dev-logs=true) to improve
 // log readability in terminal output.
 func NewColorWriter(dst io.Writer) io.Writer {
+	// Index the source files in the background, so function names can be
+	// looked up without ever walking the filesystem from a Write.
+	srcIdx.start()
 	return &colorWriter{dst: dst}
 }
 
@@ -73,6 +86,9 @@ func (w *colorWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
+	if w.buf.Len() == 0 {
+		w.header = true
+	}
 	written := 0
 	for len(p) > 0 {
 		idx := bytes.IndexByte(p, '\n')
@@ -92,6 +108,7 @@ func (w *colorWriter) Write(p []byte) (int, error) {
 		}
 		p = p[idx+1:]
 		written += idx + 1
+		w.header = false
 	}
 	return written, nil
 }
@@ -102,12 +119,18 @@ func (w *colorWriter) flushLineLocked() error {
 	}
 	line := w.buf.String()
 	w.buf.Reset()
+	if !w.header {
+		// A continuation line is message text: never parsed as a header, so
+		// it cannot name a source file to look up.
+		_, err := io.WriteString(w.dst, line)
+		return err
+	}
 	_, err := io.WriteString(w.dst, formatColoredLine(line))
 	return err
 }
 
 func formatColoredLine(line string) string {
-	if len(line) == 0 {
+	if len(line) == 0 || !klogHeader.MatchString(line) {
 		return line
 	}
 	severity := line[0]
@@ -420,21 +443,102 @@ type funcInfo struct {
 	endLine   int
 }
 
+// Limits on the source index. The writer only ever reads files the index
+// found under a source root, so log text cannot make it walk or read anything
+// else, and the index is bounded however long the process logs.
+const (
+	// maxIndexedEntries bounds the directory entries one index build visits.
+	maxIndexedEntries = 200000
+	// maxIndexedFiles bounds the Go files indexed.
+	maxIndexedFiles = 20000
+	// maxFilesPerName bounds the files parsed for one base name.
+	maxFilesPerName = 64
+	// maxSourceFileSize bounds the size of a file parsed for function names.
+	maxSourceFileSize = 2 << 20
+)
+
+// goSourceName is a base name a klog location can carry for a Go file.
+var goSourceName = regexp.MustCompile(`^[A-Za-z0-9_.-]+\.go$`)
+
 type fileCache struct {
 	once  sync.Once
 	funcs []funcInfo
 }
 
 type sourceIndex struct {
+	roots func() []string
+	once  sync.Once
+	ready atomic.Bool
+	// paths maps a base name to the Go files of that name under the roots.
+	// It is written once, before ready is set, and only read afterwards.
+	paths map[string][]string
+
 	mu    sync.Mutex
 	files map[string]*fileCache
 }
 
-func newSourceIndex() *sourceIndex {
-	return &sourceIndex{files: make(map[string]*fileCache)}
+func newSourceIndex(roots func() []string) *sourceIndex {
+	return &sourceIndex{roots: roots, files: make(map[string]*fileCache)}
 }
 
+// start builds the index once, in the background.
+func (s *sourceIndex) start() {
+	s.once.Do(func() { go s.build() })
+}
+
+// build walks the source roots once for Go files.
+func (s *sourceIndex) build() {
+	paths := make(map[string][]string)
+	entries, files := 0, 0
+	seen := make(map[string]struct{})
+	for _, root := range s.roots() {
+		if files >= maxIndexedFiles || entries >= maxIndexedEntries {
+			break
+		}
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				// Continue scanning on error.
+				//nolint:nilerr
+				return nil
+			}
+			entries++
+			if entries > maxIndexedEntries || files >= maxIndexedFiles {
+				return filepath.SkipAll
+			}
+			if d.IsDir() {
+				name := d.Name()
+				if path != root && (name == "vendor" || name == "node_modules" || strings.HasPrefix(name, ".")) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			name := d.Name()
+			if !d.Type().IsRegular() || !goSourceName.MatchString(name) || len(paths[name]) >= maxFilesPerName {
+				return nil
+			}
+			if _, ok := seen[path]; ok {
+				return nil
+			}
+			seen[path] = struct{}{}
+			paths[name] = append(paths[name], path)
+			files++
+			return nil
+		})
+	}
+	s.paths = paths
+	s.ready.Store(true)
+}
+
+// functionAt names the function at line of the Go file base, or "" when base
+// is not a Go file the index found, or the index is not built yet.
 func (s *sourceIndex) functionAt(base string, line int) string {
+	if !goSourceName.MatchString(base) || !s.ready.Load() {
+		return ""
+	}
+	paths := s.paths[base]
+	if len(paths) == 0 {
+		return ""
+	}
 	s.mu.Lock()
 	cache, ok := s.files[base]
 	if !ok {
@@ -444,7 +548,7 @@ func (s *sourceIndex) functionAt(base string, line int) string {
 	s.mu.Unlock()
 
 	cache.once.Do(func() {
-		cache.funcs = loadFunctionsFor(base)
+		cache.funcs = loadFunctions(paths)
 	})
 	for _, fn := range cache.funcs {
 		if line >= fn.startLine && line <= fn.endLine {
@@ -454,15 +558,15 @@ func (s *sourceIndex) functionAt(base string, line int) string {
 	return ""
 }
 
-func loadFunctionsFor(base string) []funcInfo {
-	paths := findSourceFiles(base)
-	if len(paths) == 0 {
-		return nil
-	}
+func loadFunctions(paths []string) []funcInfo {
 	infos := make([]funcInfo, 0, len(paths)*4)
 	for _, path := range paths {
+		fi, err := os.Lstat(path)
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxSourceFileSize {
+			continue
+		}
 		fset := token.NewFileSet()
-		fileAst, err := parser.ParseFile(fset, path, nil, 0)
+		fileAst, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
 		if err != nil {
 			continue
 		}
@@ -509,66 +613,34 @@ func typeString(expr ast.Expr) string {
 	}
 }
 
-var (
-	searchRootsOnce sync.Once
-	cachedRoots     []string
-)
-
-func findSourceFiles(base string) []string {
-	matches := make([]string, 0)
-	seen := make(map[string]struct{})
-	for _, root := range sourceRoots() {
-		if root == "" {
-			continue
-		}
-		lookupFilesInRoot(root, base, seen, &matches)
-	}
-	return matches
-}
-
+// sourceRoots are where function names are looked up: the directories in
+// VELA_SOURCE_ROOT, and the working directory when it is a Go module checkout
+// (it has a go.mod), as when vela-core runs from a source tree. A filesystem
+// root is never searched: in the vela-core image the working directory is /,
+// and walking it reaches /proc and /sys.
 func sourceRoots() []string {
-	searchRootsOnce.Do(func() {
-		roots := make([]string, 0, 4)
-		if env := os.Getenv("VELA_SOURCE_ROOT"); env != "" {
-			for _, item := range strings.Split(env, string(os.PathListSeparator)) {
-				if trimmed := strings.TrimSpace(item); trimmed != "" {
-					roots = append(roots, trimmed)
-				}
+	roots := make([]string, 0, 4)
+	if env := os.Getenv("VELA_SOURCE_ROOT"); env != "" {
+		for _, item := range strings.Split(env, string(os.PathListSeparator)) {
+			if trimmed := strings.TrimSpace(item); trimmed != "" && !isFilesystemRoot(trimmed) {
+				roots = append(roots, trimmed)
 			}
 		}
-		if cwd, err := os.Getwd(); err == nil {
+	}
+	if cwd, err := os.Getwd(); err == nil && !isFilesystemRoot(cwd) {
+		if fi, err := os.Stat(filepath.Join(cwd, "go.mod")); err == nil && fi.Mode().IsRegular() {
 			roots = append(roots, cwd)
 		}
-		cachedRoots = dedupeStrings(roots)
-	})
-	return cachedRoots
+	}
+	return dedupeStrings(roots)
 }
 
-func lookupFilesInRoot(root, base string, seen map[string]struct{}, matches *[]string) {
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			// Continue scanning on error.
-			//nolint:nilerr
-			return nil
-		}
-		if d.IsDir() {
-			name := d.Name()
-			if name == "vendor" || name == "node_modules" || strings.HasPrefix(name, ".") {
-				if root == path {
-					return nil
-				}
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.Name() == base {
-			if _, ok := seen[path]; !ok {
-				seen[path] = struct{}{}
-				*matches = append(*matches, path)
-			}
-		}
-		return nil
-	})
+func isFilesystemRoot(dir string) bool {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return true
+	}
+	return filepath.Dir(abs) == abs
 }
 
 func dedupeStrings(in []string) []string {

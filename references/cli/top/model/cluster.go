@@ -42,7 +42,7 @@ type ClusterList []Cluster
 func ListClusters(ctx context.Context, c client.Client) (ClusterList, error) {
 	name := ctx.Value(&CtxKeyAppName).(string)
 	ns := ctx.Value(&CtxKeyNamespace).(string)
-	app, err := LoadApplication(c, name, ns)
+	app, err := LoadApplication(ctx, c, name, ns)
 	if err != nil {
 		return ClusterList{}, err
 	}
@@ -62,7 +62,7 @@ func ListClusters(ctx context.Context, c client.Client) (ClusterList, error) {
 		clusterInfo := Cluster{
 			name: key,
 		}
-		cluster, err := multicluster.NewClusterClient(c).Get(context.Background(), key)
+		cluster, err := multicluster.NewClusterClient(c).Get(ctx, key)
 		if err != nil {
 			continue
 		}

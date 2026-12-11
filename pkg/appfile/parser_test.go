@@ -18,6 +18,7 @@ package appfile
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -1570,4 +1571,16 @@ func TestGenerateAppFileFromRevisionRefusesADeclaredCycle(t *testing.T) {
 	_, err := NewApplicationParser(nil).GenerateAppFileFromRevision(context.TODO(), appRev)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "components wait on each other in a cycle")
+}
+
+// A revision whose compressed spec could not be decoded reads with no components. Rendering it
+// would produce an Application that runs nothing (for vela live-diff, a diff that removes
+// everything), so the revision path refuses it.
+func TestGenerateAppFileFromRevisionRefusesAnUndecodedRevision(t *testing.T) {
+	appRev := &v1beta1.ApplicationRevision{}
+	require.NoError(t, json.Unmarshal([]byte(`{"metadata":{"name":"web-v1","namespace":"default"},"spec":{"compression":{"type":"gzip","data":"eHh4"}}}`), appRev))
+	require.Error(t, appRev.Spec.DecodeError())
+
+	_, err := NewApplicationParser(nil).GenerateAppFileFromRevision(context.TODO(), appRev)
+	require.ErrorContains(t, err, "compressed spec of this ApplicationRevision cannot be used")
 }

@@ -17,8 +17,10 @@ template: {
 		// +usage=Specify the resources to be allowed
 		resources?: [...string]
 		// +usage=Specify the resourceNames to be allowed
+		// +ui:advanced
 		resourceNames?: [...string]
 		// +usage=Specify the resource url to be allowed
+		// +ui:advanced
 		nonResourceURLs?: [...string]
 		// +usage=Specify the scope of the privileges, default to be namespace scope
 		scope: *"namespace" | "cluster"

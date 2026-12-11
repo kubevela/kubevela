@@ -111,6 +111,28 @@ func TestResourceKeeperAdmissionDispatchAndDelete(t *testing.T) {
 	r.Contains(err.Error(), "forbidden")
 }
 
+func TestResourceKeeperDeleteRefusesBlacklistedKindInAnyVersion(t *testing.T) {
+	r := require.New(t)
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+	_rk, err := newAppKeeper(context.Background(), cli, &v1beta1.Application{
+		ObjectMeta: v12.ObjectMeta{Name: "app", Namespace: "default", Generation: 1},
+	}, Policies{})
+	r.NoError(err)
+	rk := _rk.(*resourceKeeper)
+	AllowResourceTypes = "blacklist:HorizontalPodAutoscaler.v2.autoscaling"
+	defer func() {
+		AllowResourceTypes = ""
+	}()
+	hpa := &unstructured.Unstructured{}
+	hpa.SetAPIVersion("autoscaling/v1")
+	hpa.SetKind("HorizontalPodAutoscaler")
+	hpa.SetName("demo")
+	hpa.SetNamespace("default")
+	err = rk.Delete(context.Background(), []*unstructured.Unstructured{hpa})
+	r.NotNil(err)
+	r.Contains(err.Error(), "forbidden resource")
+}
+
 // TestApplyStrategiesNilReturnOnStateKeep verifies that ApplyStrategies returns nil
 // when called with ApplyOnceStrategyOnAppStateKeep and the resource is not found.
 // This is the precondition for the nil-guard in the dispatch path being correct:
@@ -186,6 +208,34 @@ func TestCleanupStaleEntriesUpdateError(t *testing.T) {
 	err := rk.cleanupStaleEntries(context.Background(), entries)
 	r.Error(err)
 	r.Contains(err.Error(), "failed to remove stale entries from resourcetracker test-rt")
+}
+
+// A stale-entry cleanup whose write fails leaves the tracker's records as they were, so the
+// tracker in memory still matches the stored one and the next StateKeep removes them again.
+func TestCleanupStaleEntriesKeepsTheRecordsAfterAFailedWrite(t *testing.T) {
+	cli := &test.MockClient{MockUpdate: test.NewMockUpdateFn(fmt.Errorf("simulated update failure"))}
+	app := &v1beta1.Application{ObjectMeta: v12.ObjectMeta{Name: "app", Namespace: "default"}}
+	rk := &resourceKeeper{Client: cli, owner: newAppOwner(app)}
+	cm := &unstructured.Unstructured{}
+	cm.SetGroupVersionKind(v1.SchemeGroupVersion.WithKind("ConfigMap"))
+	cm.SetName("stale-cm")
+	cm.SetNamespace("default")
+	rt := &v1beta1.ResourceTracker{ObjectMeta: v12.ObjectMeta{Name: "test-rt", UID: "test-uid"}}
+	rt.AddManagedResource(cm, true, false, "")
+	before := rt.DeepCopy()
+	require.Error(t, rk.cleanupStaleEntries(context.Background(), []staleEntry{{mr: rt.Spec.ManagedResources[0], rt: rt}}))
+	require.Equal(t, before.Spec.ManagedResources, rt.Spec.ManagedResources)
+}
+
+// A tracker whose finalizer removal is not written keeps its finalizer in memory, so nothing goes
+// on as if the API server could delete it.
+func TestRemovingATrackerFinalizerThatIsNotWrittenKeepsIt(t *testing.T) {
+	cli := &test.MockClient{MockUpdate: test.NewMockUpdateFn(fmt.Errorf("simulated update failure"))}
+	h := &gcHandler{resourceKeeper: &resourceKeeper{Client: cli}}
+	rt := &v1beta1.ResourceTracker{ObjectMeta: v12.ObjectMeta{Name: "test-rt", Finalizers: []string{resourcetracker.Finalizer}}}
+	_, _, err := h.checkAndRemoveResourceTrackerFinalizer(context.Background(), rt)
+	require.Error(t, err)
+	require.Equal(t, []string{resourcetracker.Finalizer}, rt.GetFinalizers())
 }
 
 // A caller's apply option runs before the keeper's ownership check, so an option that

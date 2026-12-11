@@ -17,8 +17,10 @@ limitations under the License.
 package goloader
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -26,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
+	"k8s.io/klog/v2"
 
 	"github.com/oam-dev/kubevela/pkg/definition/defkit/placement"
 )
@@ -921,4 +924,278 @@ func TestGetEffectivePlacement_ModuleUsedWhenDefinitionEmpty(t *testing.T) {
 	gcpLabels := map[string]string{"provider": "gcp"}
 	result = placement.Evaluate(effective, gcpLabels)
 	assert.False(t, result.Eligible)
+}
+
+// writeModuleDefinitionFile writes a minimal defkit definition file into a module.
+func writeModuleDefinitionFile(t *testing.T, modulePath, relPath, funcName, defType string) string {
+	t.Helper()
+	path := filepath.Join(modulePath, relPath)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	content := fmt.Sprintf(`package %s
+
+import "github.com/oam-dev/kubevela/pkg/definition/defkit"
+
+func %s() *defkit.%s { return nil }
+`, filepath.Base(filepath.Dir(path)), funcName, defType)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	return path
+}
+
+type moduleDefinitionFile struct {
+	rel      string
+	funcName string
+	defType  string
+}
+
+func TestDiscoverAndLoadDefinitionsWorkflowStepDirs(t *testing.T) {
+	tests := []struct {
+		name      string
+		files     []moduleDefinitionFile
+		wantPaths []string
+	}{
+		{
+			name:      "workflowsteps directory",
+			files:     []moduleDefinitionFile{{"workflowsteps/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"}},
+			wantPaths: []string{"workflowsteps/deploy.go"},
+		},
+		{
+			name:      "legacy workflows directory",
+			files:     []moduleDefinitionFile{{"workflows/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"}},
+			wantPaths: []string{"workflows/deploy.go"},
+		},
+		{
+			name: "workflowsteps wins when both exist",
+			files: []moduleDefinitionFile{
+				{"workflowsteps/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"},
+				{"workflows/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"},
+			},
+			wantPaths: []string{"workflowsteps/deploy.go"},
+		},
+		{
+			name: "partially migrated module keeps legacy-only step",
+			files: []moduleDefinitionFile{
+				{"workflowsteps/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"},
+				{"workflows/notify.go", "NotifyWorkflowStep", "WorkflowStepDefinition"},
+			},
+			wantPaths: []string{"workflowsteps/deploy.go", "workflows/notify.go"},
+		},
+		{
+			name:      "empty workflowsteps directory keeps legacy step",
+			files:     []moduleDefinitionFile{{"workflows/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"}},
+			wantPaths: []string{"workflows/deploy.go"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			modulePath := t.TempDir()
+			for _, f := range tt.files {
+				writeModuleDefinitionFile(t, modulePath, f.rel, f.funcName, f.defType)
+			}
+			if tt.name == "empty workflowsteps directory keeps legacy step" {
+				require.NoError(t, os.MkdirAll(filepath.Join(modulePath, "workflowsteps"), 0o755))
+			}
+
+			results, err := discoverAndLoadDefinitions(context.Background(), modulePath, DefaultModuleLoadOptions())
+			require.NoError(t, err)
+			require.Len(t, results, len(tt.wantPaths))
+			for i, rel := range tt.wantPaths {
+				assert.Equal(t, filepath.Join(modulePath, rel), results[i].Definition.FilePath)
+				assert.Equal(t, "workflow-step", results[i].Definition.Type)
+			}
+		})
+	}
+}
+
+func TestListModuleDefinitionsWorkflowStepAndSourceDirs(t *testing.T) {
+	tests := []struct {
+		name      string
+		files     []moduleDefinitionFile
+		wantPaths []string
+		wantTypes []string
+	}{
+		{
+			name:      "workflowsteps directory",
+			files:     []moduleDefinitionFile{{"workflowsteps/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"}},
+			wantPaths: []string{"workflowsteps/deploy.go"},
+			wantTypes: []string{"workflow-step"},
+		},
+		{
+			name:      "legacy workflows directory",
+			files:     []moduleDefinitionFile{{"workflows/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"}},
+			wantPaths: []string{"workflows/deploy.go"},
+			wantTypes: []string{"workflow-step"},
+		},
+		{
+			name: "workflowsteps wins when both exist",
+			files: []moduleDefinitionFile{
+				{"workflowsteps/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"},
+				{"workflows/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"},
+			},
+			wantPaths: []string{"workflowsteps/deploy.go"},
+			wantTypes: []string{"workflow-step"},
+		},
+		{
+			name: "partially migrated module keeps legacy-only step",
+			files: []moduleDefinitionFile{
+				{"workflowsteps/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition"},
+				{"workflows/notify.go", "NotifyWorkflowStep", "WorkflowStepDefinition"},
+			},
+			wantPaths: []string{"workflowsteps/deploy.go", "workflows/notify.go"},
+			wantTypes: []string{"workflow-step", "workflow-step"},
+		},
+		{
+			name:      "sources directory",
+			files:     []moduleDefinitionFile{{"sources/notify.go", "NotifySource", "SourceDefinition"}},
+			wantPaths: []string{"sources/notify.go"},
+			wantTypes: []string{"source"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			modulePath := t.TempDir()
+			for _, f := range tt.files {
+				writeModuleDefinitionFile(t, modulePath, f.rel, f.funcName, f.defType)
+			}
+
+			defs, err := ListModuleDefinitions(context.Background(), modulePath, DefaultModuleLoadOptions())
+			require.NoError(t, err)
+			require.Len(t, defs, len(tt.wantPaths))
+			for i, rel := range tt.wantPaths {
+				assert.Equal(t, filepath.Join(modulePath, rel), defs[i].FilePath)
+				assert.Equal(t, tt.wantTypes[i], defs[i].Type)
+			}
+		})
+	}
+}
+
+func TestListModuleDefinitionsNoDuplicateFiles(t *testing.T) {
+	modulePath := t.TempDir()
+	writeModuleDefinitionFile(t, modulePath, "components/webservice.go", "WebserviceComponent", "ComponentDefinition")
+
+	defs, err := ListModuleDefinitions(context.Background(), modulePath, DefaultModuleLoadOptions())
+	require.NoError(t, err)
+	assert.Len(t, defs, 1)
+}
+
+// captureKlogWarnings redirects klog output to a buffer for the duration of
+// the test and restores the default stderr logging afterwards.
+func captureKlogWarnings(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	klog.LogToStderr(false)
+	klog.SetOutput(&buf)
+	t.Cleanup(func() {
+		klog.SetOutput(os.Stderr)
+		klog.LogToStderr(true)
+	})
+	return &buf
+}
+
+func TestWorkflowStepCollisionWarning(t *testing.T) {
+	// Collision: the legacy workflows/ copy is superseded, a warning is logged.
+	modulePath := t.TempDir()
+	writeModuleDefinitionFile(t, modulePath, "workflowsteps/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition")
+	writeModuleDefinitionFile(t, modulePath, "workflows/deploy.go", "DeployWorkflowStep2", "WorkflowStepDefinition")
+
+	buf := captureKlogWarnings(t)
+	results, err := discoverAndLoadDefinitions(context.Background(), modulePath, DefaultModuleLoadOptions())
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Equal(t, filepath.Join(modulePath, "workflowsteps", "deploy.go"), results[0].Definition.FilePath)
+	assert.Contains(t, buf.String(), filepath.Join(modulePath, "workflows", "deploy.go"))
+	assert.Contains(t, buf.String(), filepath.Join(modulePath, "workflowsteps", "deploy.go"))
+
+	// No collision: legacy-only step loads, no warning is logged.
+	buf.Reset()
+	modulePath = t.TempDir()
+	writeModuleDefinitionFile(t, modulePath, "workflows/notify.go", "NotifyWorkflowStep", "WorkflowStepDefinition")
+	require.NoError(t, os.MkdirAll(filepath.Join(modulePath, "workflowsteps"), 0o755))
+
+	results, err = discoverAndLoadDefinitions(context.Background(), modulePath, DefaultModuleLoadOptions())
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Equal(t, filepath.Join(modulePath, "workflows", "notify.go"), results[0].Definition.FilePath)
+	assert.Empty(t, buf.String())
+}
+
+// writeRegistryMain writes a cmd/register/main.go that prints a registry JSON
+// payload, enough to exercise the registry-based loading path in tests.
+func writeRegistryMain(t *testing.T, modulePath, payload string) {
+	t.Helper()
+	dir := filepath.Join(modulePath, "cmd", "register")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	main := fmt.Sprintf(`package main
+
+import "fmt"
+
+func main() {
+	fmt.Println(%q)
+}
+`, payload)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte(main), 0o644))
+}
+
+func TestDiscoverAndLoadDefinitionsRegistryWorkflowStepPrecedence(t *testing.T) {
+	modulePath := t.TempDir()
+	writeModuleDefinitionFile(t, modulePath, "workflowsteps/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition")
+	writeModuleDefinitionFile(t, modulePath, "workflows/deploy.go", "DeployWorkflowStep2", "WorkflowStepDefinition")
+	writeModuleDefinitionFile(t, modulePath, "workflows/notify.go", "NotifyWorkflowStep", "WorkflowStepDefinition")
+	require.NoError(t, os.WriteFile(filepath.Join(modulePath, "go.mod"), []byte("module testmod\n\ngo 1.21\n"), 0o644))
+
+	// Registry output with both the legacy and the workflowsteps copies of
+	// "deploy", plus the legacy-only "notify" step.
+	writeRegistryMain(t, modulePath, `{"definitions":[`+
+		`{"name":"deploy","type":"workflow-step","cue":"legacy deploy"},`+
+		`{"name":"deploy","type":"workflow-step","cue":"new deploy"},`+
+		`{"name":"notify","type":"workflow-step","cue":"legacy notify"}]}`)
+
+	buf := captureKlogWarnings(t)
+	results, err := discoverAndLoadDefinitions(context.Background(), modulePath, DefaultModuleLoadOptions())
+	require.NoError(t, err)
+
+	var paths []string
+	for _, r := range results {
+		// The stub definitions return nil, so CUE generation may carry an
+		// error; the precedence rule under test is the discovered file path.
+		rel, err := filepath.Rel(modulePath, r.Definition.FilePath)
+		require.NoError(t, err)
+		paths = append(paths, rel)
+	}
+	assert.ElementsMatch(t, []string{filepath.Join("workflowsteps", "deploy.go"), filepath.Join("workflows", "notify.go")}, paths)
+	// The collision warning comes from the file-based precedence filter.
+	assert.Contains(t, buf.String(), filepath.Join(modulePath, "workflows", "deploy.go"))
+}
+
+func TestConventionalDirsIncludeWorkflowSteps(t *testing.T) {
+	var dirs []string
+	for _, d := range conventionalDirs {
+		dirs = append(dirs, d.dir)
+	}
+	assert.Contains(t, dirs, "workflowsteps")
+	assert.Contains(t, dirs, "workflows")
+	assert.Contains(t, dirs, "sources")
+}
+
+// ListModule reads a module statically and applies the same workflowsteps/
+// precedence as loading it: the workflowsteps/ copy wins on collision and a
+// legacy-only step still lists.
+func TestListModuleWorkflowStepsPrecedence(t *testing.T) {
+	modulePath := t.TempDir()
+	writeModuleDefinitionFile(t, modulePath, "workflowsteps/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition")
+	writeModuleDefinitionFile(t, modulePath, "workflows/deploy.go", "DeployWorkflowStep", "WorkflowStepDefinition")
+	writeModuleDefinitionFile(t, modulePath, "workflows/notify.go", "NotifyWorkflowStep", "WorkflowStepDefinition")
+
+	module, err := ListModule(context.Background(), modulePath, DefaultModuleLoadOptions())
+	require.NoError(t, err)
+	var paths []string
+	for _, d := range module.Definitions {
+		require.NoError(t, d.Error)
+		paths = append(paths, d.Definition.FilePath)
+	}
+	assert.ElementsMatch(t, []string{
+		filepath.Join(modulePath, "workflowsteps/deploy.go"),
+		filepath.Join(modulePath, "workflows/notify.go"),
+	}, paths)
 }

@@ -34,6 +34,8 @@ import (
 	workflowfeatures "github.com/kubevela/workflow/pkg/features"
 	"github.com/kubevela/workflow/pkg/utils/httpguard"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/readbudget"
 )
 
 // maxRedirects matches the redirect limit of net/http.
@@ -92,6 +94,12 @@ func Do(ctx context.Context, doParams *kvhttp.DoParams) (*kvhttp.DoReturns, erro
 	if err != nil {
 		return nil, err
 	}
+	// Charged before CUE is handed the response: parsing it costs many times its size, and a
+	// caller that bounds that cost (a source resolution) refuses it here instead. The headers
+	// and trailers are returned to CUE with the body, so they are charged with it.
+	if err := readbudget.Reserve(ctx, int64(len(b))+headerBytes(resp.Header)+headerBytes(resp.Trailer)); err != nil {
+		return nil, err
+	}
 	return &kvhttp.DoReturns{
 		Returns: kvhttp.ResponseVars{
 			Body:       string(b),
@@ -100,6 +108,17 @@ func Do(ctx context.Context, doParams *kvhttp.DoParams) (*kvhttp.DoReturns, erro
 			StatusCode: resp.StatusCode,
 		},
 	}, nil
+}
+
+// headerBytes is the size of the names and values of h.
+func headerBytes(h http.Header) int64 {
+	var n int64
+	for k, vs := range h {
+		for _, v := range vs {
+			n += int64(len(k) + len(v))
+		}
+	}
+	return n
 }
 
 // Package is vela/http with the upstream template and a guarded "do".

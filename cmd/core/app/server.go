@@ -18,6 +18,8 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"flag"
 	"fmt"
 	"io"
@@ -37,6 +39,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/apimachinery/pkg/util/wait"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
@@ -62,6 +65,7 @@ import (
 	pkgaddon "github.com/oam-dev/kubevela/pkg/addon"
 	addonservice "github.com/oam-dev/kubevela/pkg/addon/service"
 	"github.com/oam-dev/kubevela/pkg/auth"
+	"github.com/oam-dev/kubevela/pkg/auth/signature"
 	"github.com/oam-dev/kubevela/pkg/cache"
 	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
 	configv1alpha1 "github.com/oam-dev/kubevela/pkg/controller/config.oam.dev/v1alpha1"
@@ -71,9 +75,11 @@ import (
 	helmprovider "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/logging"
+	velametrics "github.com/oam-dev/kubevela/pkg/monitor/metrics"
 	"github.com/oam-dev/kubevela/pkg/monitor/watcher"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/pkg/utils/requiredcrds"
 	"github.com/oam-dev/kubevela/pkg/utils/servingcert"
@@ -81,6 +87,7 @@ import (
 	webhookcerts "github.com/oam-dev/kubevela/pkg/webhook/certs"
 	configwebhook "github.com/oam-dev/kubevela/pkg/webhook/config.oam.dev/v1alpha1"
 	oamwebhook "github.com/oam-dev/kubevela/pkg/webhook/core.oam.dev"
+	webhookutils "github.com/oam-dev/kubevela/pkg/webhook/utils"
 	"github.com/oam-dev/kubevela/version"
 )
 
@@ -132,7 +139,17 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 	// Sync configurations
 	klog.V(2).InfoS("Syncing configurations to global variables")
 	syncConfigurations(ctx, coreOptions)
+	// A worker shard serves no webhook, whatever --use-webhook says: the master shard does.
+	workerShard := sharding.EnableSharding && !sharding.IsMaster()
+	if err := checkAuthentication(utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication),
+		workerShard, coreOptions.Webhook); err != nil {
+		klog.ErrorS(err, "Refusing to start")
+		return err
+	}
 	if err := httpguard.CheckBounds(); err != nil {
+		return err
+	}
+	if err := resourcekeeper.ValidateAllowResourceTypes(); err != nil {
 		return err
 	}
 	klog.InfoS("Configuration sync completed successfully")
@@ -262,6 +279,10 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 	}
 
 	controllerNamespace := resolveControllerNamespace(coreOptions.Server.LeaderElectionNamespace)
+	if err := setupAuthentication(ctx, kubeConfig, manager, controllerNamespace, coreOptions.Webhook.UseWebhook && !workerShard); err != nil {
+		klog.ErrorS(err, "Failed to set up identity signing")
+		return fmt.Errorf("failed to set up identity signing: %w", err)
+	}
 	httpguard.SetEnhancer(controllerHTTPPolicy)
 	// Use APIReader: GetClient() is cache-backed and is not ready before mgr.Start.
 	if err := loadHTTPDenyConfigMaps(ctx, manager.GetAPIReader(), coreOptions.Workflow.HTTPDenyConfigTemplateName, controllerNamespace); err != nil {
@@ -340,6 +361,10 @@ func syncConfigurations(ctx context.Context, coreOptions *options.CoreOptions) {
 	if coreOptions.OAM != nil {
 		klog.V(3).InfoS("Syncing OAM configuration")
 		coreOptions.OAM.SyncToOAMGlobals()
+	}
+	if coreOptions.Webhook != nil {
+		klog.V(3).InfoS("Syncing admission evaluation configuration")
+		coreOptions.Webhook.SyncToAdmissionEvalGlobals()
 	}
 }
 
@@ -445,25 +470,123 @@ func configureFeatureGates(coreOptions *options.CoreOptions) {
 	}
 }
 
+// checkAuthentication refuses to run with AuthenticateApplication on when the identity an
+// Application runs as could not be relied on.
+//
+// The controller acts as the identity an Application's annotations name, and only the mutating
+// webhook makes those annotations the requester's: without it they are whatever the author of
+// the Application wrote. So the webhook must be on, and it must not let an Application in when
+// it cannot be reached. A worker shard need not serve the webhook, since the master shard does
+// for every shard, so neither rule applies to one. The group pattern must be one groups can be matched against.
+func checkAuthentication(authenticate, workerShard bool, webhook *config.WebhookConfig) error {
+	if !authenticate {
+		return nil
+	}
+	const why = ": the mutating webhook is what records who wrote an Application, and where it does not, " +
+		"anyone who can write an Application chooses the identity it runs as"
+	switch {
+	case !webhook.UseWebhook && !workerShard:
+		return errors.New("the AuthenticateApplication feature gate needs --use-webhook" + why +
+			". Turn the webhook on (admissionWebhooks.enabled in the chart) or the gate off (authentication.enabled)")
+	case webhook.FailurePolicy == string(admissionregistrationv1.Ignore) && !workerShard:
+		return errors.New("the AuthenticateApplication feature gate does not go with --webhook-failure-policy=Ignore, which admits an " +
+			"Application whenever the webhook cannot be reached" + why +
+			". Set the failure policy to Fail (admissionWebhooks.failurePolicy in the chart) or turn the gate off (authentication.enabled)")
+	}
+	return auth.CheckGroupPattern()
+}
+
+// identityVerifyTimeout bounds reading the published keys when a signature names one this
+// process has not loaded. Identities are verified in admission too, where the webhook has about
+// ten seconds and fails closed, so the read is kept short; a read that times out is not
+// remembered, and the next verification reads again.
+const identityVerifyTimeout = 2 * time.Second
+
+// verifier is what auth.VerifyIdentity is in a process with keyring: a verification against
+// the keys keyring holds, with a read of the published keys bounded by identityVerifyTimeout.
+func verifier(keyring *signature.Keyring) func(obj *metav1.ObjectMeta) bool {
+	return func(obj *metav1.ObjectMeta) bool {
+		verifyCtx, cancel := context.WithTimeout(context.Background(), identityVerifyTimeout)
+		defer cancel()
+		return keyring.Verify(verifyCtx, obj)
+	}
+}
+
+// setupAuthentication sets up the identity signatures when the AuthenticateApplication gate is
+// on, and does nothing when it is off. VerifyApplicationIdentity does not change what is set up:
+// with it off the webhook still signs and the leader still passes over the Applications and sets
+// kubevela_application_identity_unverified, which is what an operator reads before turning it on.
+func setupAuthentication(ctx context.Context, kubeConfig *rest.Config, mgr ctrl.Manager, namespace string, signing bool) error {
+	if !utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
+		return nil
+	}
+	_, err := setupIdentitySignature(ctx, kubeConfig, mgr, namespace, signing)
+	return err
+}
+
+// setupIdentitySignature gives the webhook a key to sign the identities it stamps with, and the
+// controller the published keys to verify them against. The private key is made here and kept
+// in memory only; its public half goes to a ConfigMap in namespace. A process that serves no
+// webhook (signing false) makes no key, writes nothing and only verifies.
+func setupIdentitySignature(ctx context.Context, kubeConfig *rest.Config, mgr ctrl.Manager, namespace string, signing bool) (*signature.Keyring, error) {
+	// Uncached: the keys are read before the manager's cache starts, and a cache would watch
+	// every ConfigMap in the cluster.
+	c, err := ctrlclient.New(kubeConfig, ctrlclient.Options{Scheme: common.Scheme})
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to create client for the identity signing keys")
+	}
+	keyring, err := signature.New(c, namespace, signing)
+	if err != nil {
+		return nil, err
+	}
+	if err := retryStartup(ctx, "identity signing key", keyring.Publish); err != nil {
+		return nil, errors.Wrapf(err, "failed to publish the identity signing key to ConfigMap %s/%s", namespace, signature.KeysConfigMapName)
+	}
+	auth.VerifyIdentity = verifier(keyring)
+	if err := mgr.Add(keyring.Renewer()); err != nil {
+		return nil, err
+	}
+	if !signing {
+		return keyring, nil
+	}
+	auth.SignIdentity = keyring.Sign
+	keyring.ReportUnverified = func(count int) { velametrics.ApplicationIdentityUnverified.Set(float64(count)) }
+	return keyring, mgr.Add(keyring.Resigner())
+}
+
 // publishFeatureGatesTimeout bounds publishFeatureGates, retries included.
 const publishFeatureGatesTimeout = 30 * time.Second
 
-// publishFeatureGates writes KubeVela's feature gates, as the controller has
-// them, to a ConfigMap in the system namespace, so other processes running KubeVela code can match
-// them. Failing to is logged, not fatal: the controller does not need it, so
-// startup waits for it no longer than publishFeatureGatesTimeout.
+// publishFeatureGates writes KubeVela's feature gates, and the settings resolving a type depends
+// on, as the controller has them, to ConfigMaps in the system namespace, so other processes
+// running KubeVela code can match them. Failing to is logged, not fatal: the controller does not
+// need them, so startup waits for them no longer than publishFeatureGatesTimeout.
 func publishFeatureGates(ctx context.Context, kubeConfig *rest.Config) {
 	ctx, cancel := context.WithTimeout(ctx, publishFeatureGatesTimeout)
 	defer cancel()
 	cli, err := ctrlclient.New(kubeConfig, ctrlclient.Options{})
-	if err == nil {
-		err = features.Publish(ctx, cli, oam.SystemDefinitionNamespace, version.VelaVersion, utilfeature.DefaultFeatureGate, features.KubeVelaFeatures())
-	}
 	if err != nil {
-		klog.ErrorS(err, "Failed to publish feature gates", "configMap", features.FeatureGatesConfigMapName)
+		klog.ErrorS(err, "Failed to publish feature gates and controller settings")
 		return
 	}
-	klog.InfoS("Published feature gates", "configMap", klog.KRef(oam.SystemDefinitionNamespace, features.FeatureGatesConfigMapName))
+	publishControllerFacts(ctx, cli)
+}
+
+// publishControllerFacts publishes the feature gates and the settings, each whether or not the
+// other could be.
+func publishControllerFacts(ctx context.Context, cli ctrlclient.Client) {
+	ref := klog.KRef(oam.SystemDefinitionNamespace, features.FeatureGatesConfigMapName)
+	if err := features.Publish(ctx, cli, oam.SystemDefinitionNamespace, version.VelaVersion, utilfeature.DefaultFeatureGate, features.KubeVelaFeatures()); err != nil {
+		klog.ErrorS(err, "Failed to publish feature gates", "configMap", ref)
+	} else {
+		klog.InfoS("Published feature gates", "configMap", ref)
+	}
+	ref = klog.KRef(oam.SystemDefinitionNamespace, features.SettingsConfigMapName)
+	if err := features.PublishSettings(ctx, cli, oam.SystemDefinitionNamespace, version.VelaVersion, oam.Settings()); err != nil {
+		klog.ErrorS(err, "Failed to publish controller settings", "configMap", ref)
+	} else {
+		klog.InfoS("Published controller settings", "configMap", ref)
+	}
 }
 
 var (
@@ -493,7 +616,7 @@ func retryStartup(ctx context.Context, name string, fn func(context.Context) err
 	err := wait.PollUntilContextTimeout(ctx, startupRetryInterval, startupRetryTimeout, true, func(ctx context.Context) (bool, error) {
 		lastErr = fn(ctx)
 		if lastErr != nil {
-			klog.InfoS("Waiting to set up serving cert", "for", name, "reason", lastErr.Error())
+			klog.InfoS("Waiting to finish a startup step", "step", name, "reason", lastErr.Error())
 		}
 		// A failed attempt is retried, not returned: the poll ends only on
 		// success or at the timeout.
@@ -604,6 +727,36 @@ func restartForNewCA(stop context.CancelFunc) func() {
 	}
 }
 
+// webhookServerOptions builds the options of the webhook server. With
+// --webhook-client-ca-file it requires and verifies a client cert from every
+// caller, so only a kube-apiserver given such a cert in its AdmissionConfiguration
+// kubeconfig reaches the admission handlers; without it any caller that can reach
+// the port is served, as before.
+func webhookServerOptions(cfg *config.WebhookConfig) (ctrlwebhook.Options, error) {
+	opts := ctrlwebhook.Options{Port: cfg.WebhookPort, CertDir: cfg.CertDir}
+	if cfg.ClientCAFile == "" {
+		return opts, nil
+	}
+	// The API server sends conversion requests without the admission kubeconfig's
+	// client cert, so they would all be refused and the converted CRD unreadable.
+	if len(cfg.ConversionCRDs) > 0 {
+		return opts, fmt.Errorf("--webhook-client-ca-file cannot be used with --webhook-conversion-crds: the API server calls conversion webhooks without a client cert")
+	}
+	caPEM, err := os.ReadFile(cfg.ClientCAFile)
+	if err != nil {
+		return opts, fmt.Errorf("failed to read --webhook-client-ca-file: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return opts, fmt.Errorf("--webhook-client-ca-file %s holds no PEM certificate", cfg.ClientCAFile)
+	}
+	opts.TLSOpts = []func(*tls.Config){func(c *tls.Config) {
+		c.ClientCAs = pool
+		c.ClientAuth = tls.RequireAndVerifyClientCert
+	}}
+	return opts, nil
+}
+
 // webhookTLSOptions checks the webhook TLS flags and converts them into the
 // options for webhookcerts.Ensure.
 func webhookTLSOptions(cfg *config.WebhookConfig) (webhookcerts.Options, error) {
@@ -691,10 +844,14 @@ func parseNamespacedName(flag, ref string) (namespace, name string, err error) {
 // buildManagerOptions constructs ctrl.Options from CoreOptions for creating a controller manager.
 // This function is extracted for testability - it contains the option construction logic
 // without the side effects of creating a manager or starting background processes.
-func buildManagerOptions(ctx context.Context, coreOptions *options.CoreOptions) ctrl.Options {
+func buildManagerOptions(ctx context.Context, coreOptions *options.CoreOptions) (ctrl.Options, error) {
 	leaderElectionID := util.GenerateLeaderElectionID(types.KubeVelaName, coreOptions.Controller.IgnoreAppWithoutControllerRequirement)
 	leaderElectionID += sharding.GetShardIDSuffix()
 
+	webhookOpts, err := webhookServerOptions(coreOptions.Webhook)
+	if err != nil {
+		return ctrl.Options{}, err
+	}
 	return ctrl.Options{
 		Scheme: scheme,
 		Metrics: metricsserver.Options{
@@ -703,15 +860,12 @@ func buildManagerOptions(ctx context.Context, coreOptions *options.CoreOptions) 
 		LeaderElection:          coreOptions.Server.EnableLeaderElection,
 		LeaderElectionNamespace: coreOptions.Server.LeaderElectionNamespace,
 		LeaderElectionID:        leaderElectionID,
-		WebhookServer: ctrlwebhook.NewServer(ctrlwebhook.Options{
-			Port:    coreOptions.Webhook.WebhookPort,
-			CertDir: coreOptions.Webhook.CertDir,
-		}),
-		HealthProbeBindAddress: coreOptions.Server.HealthAddr,
-		LeaseDuration:          &coreOptions.Server.LeaseDuration,
-		RenewDeadline:          &coreOptions.Server.RenewDeadline,
-		RetryPeriod:            &coreOptions.Server.RetryPeriod,
-		NewClient:              velaclient.DefaultNewControllerClient,
+		WebhookServer:           webhookutils.ServerWithAPIServerTimeout(ctrlwebhook.NewServer(webhookOpts)),
+		HealthProbeBindAddress:  coreOptions.Server.HealthAddr,
+		LeaseDuration:           &coreOptions.Server.LeaseDuration,
+		RenewDeadline:           &coreOptions.Server.RenewDeadline,
+		RetryPeriod:             &coreOptions.Server.RetryPeriod,
+		NewClient:               velaclient.DefaultNewControllerClient,
 		NewCache: cache.BuildCache(ctx,
 			ctrlcache.Options{
 				Scheme:     scheme,
@@ -729,7 +883,7 @@ func buildManagerOptions(ctx context.Context, coreOptions *options.CoreOptions) 
 				DisableFor: cache.NewResourcesToDisableCache(),
 			},
 		},
-	}
+	}, nil
 }
 
 // createControllerManager creates and configures the controller-runtime manager
@@ -744,7 +898,10 @@ func createControllerManager(ctx context.Context, kubeConfig *rest.Config, coreO
 		"leaseDuration", coreOptions.Server.LeaseDuration,
 		"renewDeadline", coreOptions.Server.RenewDeadline)
 
-	managerOptions := buildManagerOptions(ctx, coreOptions)
+	managerOptions, err := buildManagerOptions(ctx, coreOptions)
+	if err != nil {
+		return nil, err
+	}
 	manager, err := ctrl.NewManager(kubeConfig, managerOptions)
 
 	if err != nil {

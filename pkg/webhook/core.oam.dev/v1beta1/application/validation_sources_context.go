@@ -67,14 +67,15 @@ func (h *ValidatingHandler) requiredContext(ctx context.Context, appNamespace, s
 // Such a binding works only where every surface consuming it offers the field.
 func validateSourceContextReads(blobs []blobPlan, effective map[string][]string, reported map[string]bool) field.ErrorList {
 	var errs field.ErrorList
+	var capped faultCap
 	for _, bp := range blobs {
 		if bp.sourceIndex < 0 || bp.binding == "" || bp.plan == nil {
 			continue
 		}
 		faults := bp.plan.Check(everyRoot, map[string]celengine.Checker{propexpr.ContextIdent: contextChecker(bp, effective)})
-		errs = append(errs, bp.fieldErrors(faults, reported)...)
+		errs = append(errs, bp.fieldErrors(faults, reported, &capped)...)
 	}
-	return errs
+	return append(errs, capped.closing()...)
 }
 
 // contextUnavailableMessage states the field, the surface that lacks it, why that

@@ -198,12 +198,32 @@ var _ = Describe("Application AutoUpdate", Label("core-application"), func() {
 			componentType := "configmap-component"
 			createComponentVersion(ctx, namespace, componentType, "1.2.0")
 
-			By("Create application using configmap-component@v1")
-			app := updateAppComponent(appTemplate, "app1", namespace, componentType, "first-component", "1")
+			By("Create application using configmap-component@v2")
+			app := updateAppComponent(appTemplate, "app1", namespace, componentType, "first-component", "2")
 			app.ObjectMeta.Annotations[oam.AnnotationAutoUpdate] = "false"
 			err := k8sClient.Create(ctx, app)
 			Expect(err).Should(HaveOccurred())
-			Expect(err.Error()).Should(And(ContainSubstring("configmap-component@v1"), ContainSubstring("not found")))
+			Expect(err.Error()).Should(And(ContainSubstring("configmap-component@v2"), ContainSubstring("no release")))
+		})
+
+		It("When a version range is specified, app should use the highest release and stay on it", func() {
+			componentType := "configmap-component"
+			createComponentVersion(ctx, namespace, componentType, "1.2.0")
+
+			By("Create application using configmap-component@v1")
+			app := updateAppComponent(appTemplate, "app1", namespace, componentType, "first-component", "1")
+			app.ObjectMeta.Annotations[oam.AnnotationAutoUpdate] = "false"
+			createAppOnceRevisionVisible(ctx, app)
+			EventuallyReconciled(ctx, app, func(g Gomega) {
+				g.Expect(renderedVersion(g)).To(Equal("1.2.0"))
+			}).WithTimeout(30 * time.Second).Should(Succeed())
+
+			publishComponentVersion(ctx, namespace, componentType, "1.4.0")
+
+			By("The app stays on the release it rendered across reconciles")
+			ConsistentlyReconciled(ctx, app, func(g Gomega) {
+				g.Expect(renderedVersion(g)).To(Equal("1.2.0"))
+			}).Should(Succeed())
 		})
 
 		It("When specified trait version is available, app should specified trait version", func() {

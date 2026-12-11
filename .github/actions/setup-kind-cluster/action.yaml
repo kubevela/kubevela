@@ -20,7 +20,17 @@ runs:
     # ========================================================================
     - name: Setup KinD
       run: |
-        go install sigs.k8s.io/kind@v0.33.0
+        # The pinned release binary: nothing to compile, and nothing written to the Go cache env-setup restores.
+        if ! command -v kind >/dev/null || ! kind version | grep -q 'v0.33.0'; then
+          case $(uname -m) in
+            x86_64) arch=amd64 sum=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d ;;
+            aarch64) arch=arm64 sum=20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2 ;;
+            *) echo "No kind binary pinned for $(uname -m)" >&2; exit 1 ;;
+          esac
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kind" "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-${arch}"
+          echo "${sum}  $RUNNER_TEMP/kind" | sha256sum -c -
+          sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
+        fi
         if [ -n "${{ inputs.name }}" ]; then
           kind create cluster --name="${{ inputs.name }}" --image=kindest/node:${{ inputs.k8s-version }}
           kind export kubeconfig --internal --name="${{ inputs.name }}" --kubeconfig /tmp/${{ inputs.name }}.kubeconfig

@@ -32,7 +32,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"cuelang.org/go/cue/cuecontext"
 	"cuelang.org/go/encoding/gocode/gocodec"
@@ -1278,33 +1277,26 @@ func NewDefinitionEditCommand(c common.Args) *cobra.Command {
 			if err != nil {
 				return errors.Wrapf(err, "failed to get cue format definition")
 			}
-			cleanup := func(filePath string) {
-				if err := os.Remove(filePath); err != nil {
-					cmd.PrintErrf("failed to remove file %s: %v", filePath, err)
+			buf, err := newEditBuffer(def.GetName(), cueString)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				if err := buf.Close(); err != nil {
+					cmd.PrintErrf("failed to remove file %s: %v", buf.Path, err)
 				}
-			}
-			filename := fmt.Sprintf("vela-def-%d", time.Now().UnixNano())
-			tempFilePath := filepath.Join(os.TempDir(), filename+CUEExtension)
-			if err := os.WriteFile(tempFilePath, []byte(cueString), 0600); err != nil {
-				return errors.Wrapf(err, "failed to write temporary file")
-			}
-			defer cleanup(tempFilePath)
+			}()
+			tempFilePath := buf.Path
 			editor := os.Getenv("EDITOR")
 			if editor == "" {
 				editor = "vi"
 			}
-			scriptFilePath := filepath.Join(os.TempDir(), filename+".sh")
-			if err := os.WriteFile(scriptFilePath, []byte(editor+" "+tempFilePath), 0600); err != nil {
-				return errors.Wrapf(err, "failed to write temporary script file")
-			}
-			defer cleanup(scriptFilePath)
-
-			editCmd := exec.Command("sh", path.Clean(scriptFilePath)) //nolint:gosec
+			editCmd := editorCommand(editor, tempFilePath)
 			editCmd.Stdin = os.Stdin
 			editCmd.Stdout = os.Stdout
 			editCmd.Stderr = os.Stderr
 			if err = editCmd.Run(); err != nil {
-				return errors.Wrapf(err, "failed to run editor %s at path %s", editor, scriptFilePath)
+				return errors.Wrapf(err, "failed to run editor %s on %s", editor, tempFilePath)
 			}
 			newBuf, err := os.ReadFile(path.Clean(tempFilePath))
 			if err != nil {
@@ -1327,6 +1319,54 @@ func NewDefinitionEditCommand(c common.Args) *cobra.Command {
 	cmd.Flags().StringP(FlagType, "t", "", "Specify which definition type to get. If empty, all types will be searched. Valid types: "+strings.Join(pkgdef.ValidDefinitionTypes(), ", "))
 	cmd.Flags().StringP(Namespace, "n", types.DefaultKubeVelaNS, "Specify which namespace the definition locates.")
 	return cmd
+}
+
+// editBuffer is the file `vela def edit` hands to the editor. It lives in a
+// private directory created with os.MkdirTemp (mode 0700), so other local
+// users cannot pre-create, replace or read it in the shared temp directory.
+type editBuffer struct {
+	dir  string
+	Path string
+}
+
+func newEditBuffer(name, content string) (*editBuffer, error) {
+	dir, err := os.MkdirTemp("", "vela-def-edit-")
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to create temporary directory")
+	}
+	base := filepath.Base(filepath.Clean("/" + name))
+	if base == "/" || base == "." || base == "" {
+		base = "definition"
+	}
+	p := filepath.Join(dir, base+CUEExtension)
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600) //nolint:gosec // path is inside our private dir
+	if err == nil {
+		_, err = f.WriteString(content)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+	}
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, errors.Wrapf(err, "failed to write temporary file")
+	}
+	return &editBuffer{dir: dir, Path: p}, nil
+}
+
+// Close removes the buffer and its private directory.
+func (b *editBuffer) Close() error {
+	if b == nil || b.dir == "" {
+		return nil
+	}
+	return os.RemoveAll(b.dir)
+}
+
+// editorCommand runs EDITOR on file without writing a helper script. EDITOR is
+// still interpreted by sh, as before, so values such as "code --wait" keep
+// working, but the file path is passed as a positional argument ("$1") and is
+// never parsed by the shell.
+func editorCommand(editor, file string) *exec.Cmd {
+	return exec.Command("sh", "-c", editor+` "$1"`, "vela-def-edit", file) //nolint:gosec // EDITOR is the user's own setting
 }
 
 func prettyYAMLMarshal(obj map[string]interface{}) (string, error) {

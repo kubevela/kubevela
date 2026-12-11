@@ -87,8 +87,8 @@ func printAppSources(cli client.Client, namespace, appName string,
 	summary.SetHeader([]string{"NAME", "TYPE", "PHASE", "AUTO-UPDATE", "CLUSTERS", "EXPIRES", "STORAGE KEY"})
 	for _, src := range sources {
 		if len(src.Resolutions) == 0 {
-			summary.Append([]string{src.Name, orDash(src.Type), orDash(src.Phase),
-				formatAutoUpdate(src.AutoUpdate), "-", "-", "-"})
+			summary.Append(termCells([]string{src.Name, orDash(src.Type), orDash(src.Phase),
+				formatAutoUpdate(src.AutoUpdate), "-", "-", "-"}))
 			continue
 		}
 		for i, res := range src.Resolutions {
@@ -99,8 +99,8 @@ func printAppSources(cli client.Client, namespace, appName string,
 			if i == 0 {
 				name, typ, auto = src.Name, orDash(src.Type), formatAutoUpdate(src.AutoUpdate)
 			}
-			summary.Append([]string{name, typ, orDash(res.Phase), auto,
-				orDash(strings.Join(res.Clusters, ",")), orDash(res.ExpiresAt), orDash(res.StorageKey)})
+			summary.Append(termCells([]string{name, typ, orDash(res.Phase), auto,
+				orDash(strings.Join(res.Clusters, ",")), orDash(res.ExpiresAt), orDash(res.StorageKey)}))
 		}
 	}
 	summary.Render()
@@ -110,11 +110,11 @@ func printAppSources(cli client.Client, namespace, appName string,
 	// table's column width.
 	for _, src := range sources {
 		if src.Message != "" {
-			fmt.Fprintf(out, "\n%s: %s\n", src.Name, src.Message)
+			fmt.Fprintf(out, "\n%s: %s\n", tl(src.Name), tb(src.Message))
 		}
 		for _, res := range src.Resolutions {
 			if res.Message != "" {
-				fmt.Fprintf(out, "\n%s (%s): %s\n", src.Name, orDash(res.StorageKey), res.Message)
+				fmt.Fprintf(out, "\n%s (%s): %s\n", tl(src.Name), tl(orDash(res.StorageKey)), tb(res.Message))
 			}
 		}
 	}
@@ -127,7 +127,7 @@ func printAppSources(cli client.Client, namespace, appName string,
 	for _, src := range sources {
 		for _, by := range src.ConsumedBy {
 			for _, v := range by.Values {
-				reads.Append([]string{
+				reads.Append(termCells([]string{
 					src.Name,
 					formatReader(by),
 					formatCluster(by.Cluster),
@@ -135,7 +135,7 @@ func printAppSources(cli client.Client, namespace, appName string,
 					orDash(v.Property),
 					v.SourceAttr,
 					formatValue(v.Value),
-				})
+				}))
 				rows++
 			}
 		}
@@ -321,21 +321,21 @@ func printSourcesOverview(ioStreams cmdutil.IOStreams, app *v1beta1.Application)
 		if src.Type != "" {
 			shown = src.Type
 		}
-		ioStreams.Infof("  - Name: %s\n", declared.Name)
-		ioStreams.Infof("    Type: %s\n", orDash(shown))
+		ioStreams.Infof("  - Name: %s\n", tl(declared.Name))
+		ioStreams.Infof("    Type: %s\n", tl(orDash(shown)))
 		ioStreams.Infof("    Healthy: %s\n", sourceIndicator(src.Phase))
 		if src.Message != "" {
-			ioStreams.Infof("      Message: %s\n", src.Message)
+			ioStreams.Infof("      Message: %s\n", tb(src.Message))
 		}
 
 		if len(src.Resolutions) > 0 {
 			ioStreams.Infof("    Instances:\n")
 			for _, res := range src.Resolutions {
-				ioStreams.Infof("      - %s %s\n", orDash(res.StorageKey), sourceIndicator(res.Phase))
+				ioStreams.Infof("      - %s %s\n", tl(orDash(res.StorageKey)), sourceIndicator(res.Phase))
 				// A failing instance says why here, the way a component's Health does
 				// directly above. Without it the next step is always a second command.
 				if res.Message != "" {
-					ioStreams.Infof("          Message: %s\n", res.Message)
+					ioStreams.Infof("          Message: %s\n", tb(res.Message))
 				}
 			}
 		}
@@ -352,8 +352,8 @@ func printSourcesOverview(ioStreams cmdutil.IOStreams, app *v1beta1.Application)
 				ioStreams.Infof("      ... and %d more\n", len(readers)-maxConsumers)
 				break
 			}
-			ioStreams.Infof("      - Name: %s\n", by.Name)
-			ioStreams.Infof("        Type: %s\n", formatConsumerType(by))
+			ioStreams.Infof("      - Name: %s\n", tl(by.Name))
+			ioStreams.Infof("        Type: %s\n", tl(formatConsumerType(by)))
 		}
 	}
 	ioStreams.Infof("\n")

@@ -128,18 +128,11 @@ template: {
 		] | []
 	}
 	volumesList: list.Concat([volumesArray.pvc, volumesArray.configMap, volumesArray.secret, volumesArray.emptyDir, volumesArray.hostPath])
-	deDupVolumesArray: [
-		for val in [
-			for i, vi in volumesList {
-				for j, vj in volumesList if j < i && vi.name == vj.name {
-					_ignore: true
-				}
-				vi
-			},
-		] if val._ignore == _|_ {
-			val
-		},
-	]
+	// The first volume of each name, in the order the names first appear. Positions are grouped
+	// by name, so no pair of volumes is compared; each kept volume is read back from volumesList
+	// by index.
+	_volumesAtByName: {for i, v in volumesList {(v.name): "\(i)": i}}
+	deDupVolumesArray: [for _, at in _volumesAtByName {volumesList[[for _, i in at {i}][0]]}]
 	output: {
 		if context.clusterVersion.minor < 25 {
 			apiVersion: "batch/v1beta1"
@@ -292,15 +285,18 @@ template: {
 
 	parameter: {
 		// +usage=Specify the labels in the workload
+		// +ui:advanced
 		labels?: [string]: string
 
 		// +usage=Specify the annotations in the workload
+		// +ui:advanced
 		annotations?: [string]: string
 
 		// +usage=Specify the schedule in Cron format, see https://en.wikipedia.org/wiki/Cron
 		schedule: string
 
 		// +usage=Specify deadline in seconds for starting the job if it misses scheduled
+		// +ui:advanced
 		startingDeadlineSeconds?: int
 
 		// +usage=suspend subsequent executions
@@ -310,9 +306,11 @@ template: {
 		concurrencyPolicy: *"Allow" | "Allow" | "Forbid" | "Replace"
 
 		// +usage=The number of successful finished jobs to retain
+		// +ui:advanced
 		successfulJobsHistoryLimit: *3 | int
 
 		// +usage=The number of failed finished jobs to retain
+		// +ui:advanced
 		failedJobsHistoryLimit: *1 | int
 
 		// +usage=Specify number of tasks to run in parallel
@@ -324,9 +322,11 @@ template: {
 		image: string
 
 		// +usage=Specify image pull policy for your service
+		// +ui:advanced
 		imagePullPolicy?: "Always" | "Never" | "IfNotPresent"
 
 		// +usage=Specify image pull secrets for your service
+		// +ui:advanced
 		imagePullSecrets?: [...string]
 
 		// +usage=Define the job restart policy, the value can only be Never or OnFailure. By default, it's Never.
@@ -371,17 +371,21 @@ template: {
 			pvc?: [...{
 				name:      string
 				mountPath: string
-				subPath?:  string
+				// +ui:advanced
+				subPath?: string
 				// +usage=The name of the PVC
 				claimName: string
 			}]
 			// +usage=Mount ConfigMap type volume
 			configMap?: [...{
-				name:        string
-				mountPath:   string
-				subPath?:    string
+				name:      string
+				mountPath: string
+				// +ui:advanced
+				subPath?: string
+				// +ui:advanced
 				defaultMode: *420 | int
 				cmName:      string
+				// +ui:advanced
 				items?: [...{
 					key:  string
 					path: string
@@ -390,11 +394,14 @@ template: {
 			}]
 			// +usage=Mount Secret type volume
 			secret?: [...{
-				name:        string
-				mountPath:   string
-				subPath?:    string
+				name:      string
+				mountPath: string
+				// +ui:advanced
+				subPath?: string
+				// +ui:advanced
 				defaultMode: *420 | int
 				secretName:  string
+				// +ui:advanced
 				items?: [...{
 					key:  string
 					path: string
@@ -405,19 +412,22 @@ template: {
 			emptyDir?: [...{
 				name:      string
 				mountPath: string
-				subPath?:  string
-				medium:    *"" | "Memory"
+				// +ui:advanced
+				subPath?: string
+				medium:   *"" | "Memory"
 			}]
 			// +usage=Mount HostPath type volume
 			hostPath?: [...{
 				name:      string
 				mountPath: string
-				subPath?:  string
-				path:      string
+				// +ui:advanced
+				subPath?: string
+				path:     string
 			}]
 		}
 
 		// +usage=Deprecated field, use volumeMounts instead.
+		// +ui:advanced
 		volumes?: [...{
 			name:      string
 			mountPath: string
@@ -450,18 +460,22 @@ template: {
 		}]
 
 		// +usage=An optional list of hosts and IPs that will be injected into the pod's hosts file
+		// +ui:advanced
 		hostAliases?: [...{
 			ip: string
 			hostnames: [...string]
 		}]
 
 		// +usage=Limits the lifetime of a Job that has finished
+		// +ui:advanced
 		ttlSecondsAfterFinished?: int
 
 		// +usage=The duration in seconds relative to the startTime that the job may be continuously active before the system tries to terminate it
+		// +ui:advanced
 		activeDeadlineSeconds?: int
 
 		// +usage=The number of retries before marking this job failed
+		// +ui:advanced
 		backoffLimit: *6 | int
 
 		// +usage=Instructions for assessing whether the container is alive.
@@ -498,18 +512,23 @@ template: {
 		}
 
 		// +usage=Number of seconds after the container is started before the first probe is initiated.
+		// +ui:advanced
 		initialDelaySeconds: *0 | int
 
 		// +usage=How often, in seconds, to execute the probe.
+		// +ui:advanced
 		periodSeconds: *10 | int
 
 		// +usage=Number of seconds after which the probe times out.
+		// +ui:advanced
 		timeoutSeconds: *1 | int
 
 		// +usage=Minimum consecutive successes for the probe to be considered successful after having failed.
+		// +ui:advanced
 		successThreshold: *1 | int
 
 		// +usage=Number of consecutive failures required to determine the container is not alive (liveness probe) or not ready (readiness probe).
+		// +ui:advanced
 		failureThreshold: *3 | int
 	}
 }

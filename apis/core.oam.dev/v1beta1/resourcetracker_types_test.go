@@ -341,8 +341,12 @@ func TestResourceTrackerInvalidMarshal(t *testing.T) {
 	_, err := json.Marshal(rt)
 	r.ErrorIs(err, compression.NewUnsupportedCompressionTypeError("invalid"))
 	r.True(strings.Contains(err.Error(), "invalid"))
-	r.ErrorIs(json.Unmarshal([]byte(`{"spec":{"compression":{"type":"invalid"}}}`), rt), compression.NewUnsupportedCompressionTypeError("invalid"))
-	r.NotNil(json.Unmarshal([]byte(`{"spec":{"compression":{"type":"gzip","data":"xxx"}}}`), rt))
+	// Undecodable compressed data does not fail the read, so it cannot fail a whole list or
+	// watch; the tracker reports it instead.
+	r.NoError(json.Unmarshal([]byte(`{"spec":{"compression":{"type":"invalid","data":"eHh4"}}}`), rt))
+	r.ErrorContains(rt.Spec.DecodeError(), compression.NewUnsupportedCompressionTypeError("invalid").Error())
+	r.NoError(json.Unmarshal([]byte(`{"spec":{"compression":{"type":"gzip","data":"xxx"}}}`), rt))
+	r.Error(rt.Spec.DecodeError())
 	r.NotNil(json.Unmarshal([]byte(`{"spec":["invalid"]}`), rt))
 }
 

@@ -106,4 +106,15 @@ func TestPodView(t *testing.T) {
 	t.Run("hint", func(t *testing.T) {
 		assert.Equal(t, len(podView.Hint()), 7)
 	})
+
+	t.Run("yaml view targets the pod's cluster", func(t *testing.T) {
+		for j, text := range []string{"web-0", "prod", "cluster-a"} {
+			podView.Table.SetCell(1, j, tview.NewTableCell(text))
+		}
+		podView.Table.Select(1, 0)
+		assert.Nil(t, podView.yamlView(nil))
+		gvr, ok := yamlViewInstance.ctx.Value(&model.CtxKeyGVR).(*model.GVR)
+		assert.True(t, ok)
+		assert.Equal(t, model.Resource{Kind: "Pod", Name: "web-0", Namespace: "prod", Cluster: "cluster-a"}, gvr.R)
+	})
 }

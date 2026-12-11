@@ -56,18 +56,11 @@ template: {
 		},
 	]
 
-	deDupVolumesArray: [
-		for val in [
-			for i, vi in volumesList {
-				for j, vj in volumesList if j < i && vi.name == vj.name {
-					_ignore: true
-				}
-				vi
-			},
-		] if val._ignore == _|_ {
-			val
-		},
-	]
+	// The first volume of each name, in the order the names first appear. Positions are grouped
+	// by name, so no pair of volumes is compared; each kept volume is read back from volumesList
+	// by index.
+	_volumesAtByName: {for i, v in volumesList {(v.name): "\(i)": i}}
+	deDupVolumesArray: [for _, at in _volumesAtByName {volumesList[[for _, i in at {i}][0]]}]
 
 	// The Job runs as this account in the Application's namespace. Without it the Job creates no
 	// pod and never finishes, so the step fails at once instead. Any other read error (a requester
@@ -164,11 +157,14 @@ template: {
 		storage?: {
 			// +usage=Mount Secret type storage
 			secret?: [...{
-				name:        string
-				mountPath:   string
-				subPath?:    string
+				name:      string
+				mountPath: string
+				// +ui:advanced
+				subPath?: string
+				// +ui:advanced
 				defaultMode: *420 | int
 				secretName:  string
+				// +ui:advanced
 				items?: [...{
 					key:  string
 					path: string

@@ -21,13 +21,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
 	"gopkg.in/yaml.v3"
+	"k8s.io/klog/v2"
 
 	"github.com/oam-dev/kubevela/pkg/definition/defkit/placement"
 )
@@ -238,6 +243,11 @@ type ModuleLoadOptions struct {
 
 // conventionalDirs are the module directories scanned for definitions, with
 // the types each holds; the root is scanned for any type.
+// Workflow steps live in "workflowsteps/"; older modules may still keep them
+// in "workflows/". Both directories are scanned, and precedence is decided
+// per definition file: for the same relative path the "workflowsteps/" copy
+// wins and the legacy copy is skipped with a warning, while legacy-only steps
+// still load.
 var conventionalDirs = []struct {
 	dir      string
 	defTypes []string
@@ -245,9 +255,58 @@ var conventionalDirs = []struct {
 	{"components", []string{"component"}},
 	{"traits", []string{"trait"}},
 	{"policies", []string{"policy"}},
+	{"workflowsteps", []string{"workflow-step"}},
 	{"workflows", []string{"workflow-step"}},
 	{"sources", []string{"source"}},
 	{".", nil},
+}
+
+// workflowstepsCounterpart returns the "workflowsteps/" file that supersedes
+// the legacy "workflows/" file (same relative path), or "" when there is none.
+func workflowstepsCounterpart(modulePath, file string) string {
+	rel, err := filepath.Rel(filepath.Join(modulePath, "workflows"), file)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return ""
+	}
+	counterpart := filepath.Join(modulePath, "workflowsteps", rel)
+	if _, err := os.Stat(counterpart); err != nil {
+		return ""
+	}
+	return counterpart
+}
+
+// supersededByWorkflowSteps reports whether file is a legacy "workflows/"
+// definition that is superseded by a same-named "workflowsteps/" file, logging
+// a warning for the collision. Precedence is decided per definition file, so a
+// legacy step without a workflowsteps counterpart still loads.
+func supersededByWorkflowSteps(modulePath, file string) bool {
+	counterpart := workflowstepsCounterpart(modulePath, file)
+	if counterpart == "" {
+		return false
+	}
+	klog.Warningf("workflow definition %s collides with %s; loading only the workflowsteps/ copy", file, counterpart)
+	return true
+}
+
+// hasSupersededLegacyWorkflowSteps reports whether the module has any legacy
+// "workflows/" definition file superseded by a "workflowsteps/" counterpart.
+// Registry output carries no file paths, so modules with such collisions are
+// loaded through the file-based path, where the per-file precedence rule and
+// its warning can be applied.
+func hasSupersededLegacyWorkflowSteps(modulePath string) bool {
+	files, err := DiscoverDefinitions(filepath.Join(modulePath, "workflows"))
+	if err != nil {
+		return false
+	}
+	for _, file := range files {
+		if workflowstepsCounterpart(modulePath, file) != "" {
+			// The file-based pass warns about each collision and applies the
+			// workflowsteps/ precedence, so this check stays quiet to avoid
+			// logging the same collision twice.
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultModuleLoadOptions returns default options
@@ -268,6 +327,19 @@ func LoadModule(ctx context.Context, moduleRef string, opts ModuleLoadOptions) (
 		return loadModuleFromPath(ctx, moduleRef, opts)
 	}
 	return loadModuleFromGoMod(ctx, moduleRef, opts)
+}
+
+// IsRemoteModuleRef reports whether LoadModule treats ref as a remote Go
+// module, fetched with `go mod download`, rather than a local directory.
+func IsRemoteModuleRef(ref string) bool {
+	return !isLocalPath(ref)
+}
+
+// RemoteModulePath returns the module path of a remote module reference,
+// without its @version suffix.
+func RemoteModulePath(ref string) string {
+	path, _ := parseModuleRef(ref)
+	return path
 }
 
 // isLocalPath checks if a reference is a local filesystem path
@@ -492,7 +564,10 @@ func discoverAndLoadDefinitions(ctx context.Context, modulePath string, opts Mod
 	// This works when the module uses defkit.Register() in init() functions
 	if SupportsRegistry(modulePath) {
 		results, err := LoadFromModuleWithRegistry(modulePath)
-		if err == nil && len(results) > 0 {
+		// Registry output carries no file paths, so a module with legacy
+		// workflow collisions is loaded through the file-based path below,
+		// which applies the workflowsteps/ precedence rule.
+		if err == nil && len(results) > 0 && !hasSupersededLegacyWorkflowSteps(modulePath) {
 			// Filter results by type if specified
 			if len(opts.Types) > 0 {
 				var filtered []LoadResult
@@ -555,6 +630,12 @@ func discoverAndLoadDefinitions(ctx context.Context, modulePath string, opts Mod
 		}
 
 		for _, file := range files {
+			// Per-file precedence: the workflowsteps/ copy wins on collision,
+			// legacy-only steps still load.
+			if supersededByWorkflowSteps(modulePath, file) {
+				continue
+			}
+
 			// Skip files we've already processed (from overlapping directory scans)
 			if seenFiles[file] {
 				continue
@@ -650,6 +731,12 @@ func discoverAndLoadDefinitionsFallback(ctx context.Context, modulePath string, 
 			default:
 			}
 
+			// Per-file precedence: the workflowsteps/ copy wins on collision,
+			// legacy-only steps still load.
+			if supersededByWorkflowSteps(modulePath, file) {
+				continue
+			}
+
 			// Skip files we've already processed (from overlapping directory scans)
 			if seenFiles[file] {
 				continue
@@ -690,57 +777,193 @@ func discoverAndLoadDefinitionsFallback(ctx context.Context, modulePath string, 
 	return allResults, nil
 }
 
-// ListModuleDefinitions returns information about definitions in a module without loading them
+// ListModuleDefinitions returns information about definitions in a module
+// without loading them: the module's Go files are parsed, never built or
+// run. A remote reference is downloaded with `go mod download`.
 func ListModuleDefinitions(ctx context.Context, moduleRef string, opts ModuleLoadOptions) ([]DefinitionInfo, error) {
-	// Determine path
-	var modulePath string
+	module, err := ListModule(ctx, moduleRef, opts)
+	if err != nil {
+		return nil, err
+	}
+	defs := make([]DefinitionInfo, 0, len(module.Definitions))
+	for _, d := range module.Definitions {
+		if d.Error == nil {
+			defs = append(defs, d.Definition)
+		}
+	}
+	return defs, nil
+}
+
+// ListModule describes a definition module (metadata, Go module path,
+// version and the definitions it declares) without running any of its code.
+// Unlike LoadModule, which builds and runs the module to generate CUE, it
+// only parses the module's Go files, so the returned definitions carry no
+// CUE. Names are taken from the defkit constructor's string literal
+// (defkit.NewComponent("web")) where there is one, and otherwise derived
+// from the function name. A file that cannot be parsed is listed with its
+// Error set. Remote references are downloaded with `go mod download`, which
+// does not run module code.
+func ListModule(ctx context.Context, moduleRef string, opts ModuleLoadOptions) (*LoadedModule, error) {
+	var (
+		modulePath string
+		module     = &LoadedModule{}
+	)
 	if isLocalPath(moduleRef) {
 		absPath, err := filepath.Abs(moduleRef)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("failed to resolve absolute path for %s: %w", moduleRef, err)
+		}
+		info, err := os.Stat(absPath)
+		if err != nil {
+			return nil, fmt.Errorf("module path does not exist %s: %w", absPath, err)
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("module path must be a directory: %s", absPath)
 		}
 		modulePath = absPath
+		if name, err := getModuleNameFromRoot(absPath); err == nil {
+			module.ModulePath = name
+		} else if _, importPath, err := findModuleInfo(absPath); err == nil {
+			module.ModulePath = importPath
+		}
+		module.Version = deriveVersionFromGit(absPath)
 	} else {
 		path, version := parseModuleRef(moduleRef)
 		if opts.Version != "" {
 			version = opts.Version
 		}
-		var err error
-		modulePath, err = downloadGoModule(ctx, path, version)
+		dir, err := downloadGoModule(ctx, path, version)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("failed to download module %s: %w", moduleRef, err)
 		}
+		modulePath = dir
+		module.ModulePath = path
+		module.Version = version
+	}
+	module.Path = modulePath
+
+	metadata, err := loadModuleMetadata(modulePath)
+	if err == nil {
+		module.Metadata = *metadata
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("failed to load module metadata: %w", err)
 	}
 
-	// Find all definition files
-	var allDefs []DefinitionInfo
+	wanted := func(defType string) bool {
+		if len(opts.Types) == 0 {
+			return true
+		}
+		for _, t := range opts.Types {
+			if t == defType {
+				return true
+			}
+		}
+		return false
+	}
 
-	conventionalDirs := []string{"components", "traits", "policies", "workflows", "."}
-	for _, dir := range conventionalDirs {
-		dirPath := filepath.Join(modulePath, dir)
+	seenFiles := make(map[string]bool)
+	for _, conv := range conventionalDirs {
+		dirPath := filepath.Join(modulePath, conv.dir)
 		if _, err := os.Stat(dirPath); os.IsNotExist(err) {
 			continue
 		}
-
 		files, err := DiscoverDefinitions(dirPath)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("failed to discover definitions in %s: %w", dirPath, err)
 		}
-
 		for _, file := range files {
-			if strings.HasSuffix(file, "_test.go") {
+			// Per-file precedence: the workflowsteps/ copy wins on collision,
+			// legacy-only steps still load.
+			if supersededByWorkflowSteps(modulePath, file) {
 				continue
 			}
-
-			defs, err := AnalyzeGoFile(file)
+			if seenFiles[file] || (!opts.IncludeTests && strings.HasSuffix(file, "_test.go")) {
+				continue
+			}
+			seenFiles[file] = true
+			defs, err := analyzeGoFileStatic(file)
 			if err != nil {
+				module.Definitions = append(module.Definitions, LoadResult{
+					Definition: DefinitionInfo{FilePath: file},
+					Error:      err,
+				})
 				continue
 			}
-			allDefs = append(allDefs, defs...)
+			for _, def := range defs {
+				if !wanted(def.Type) {
+					continue
+				}
+				if opts.NamePrefix != "" && def.Name != "" {
+					def.Name = opts.NamePrefix + def.Name
+				}
+				module.Definitions = append(module.Definitions, LoadResult{Definition: def})
+			}
 		}
 	}
+	return module, nil
+}
 
-	return allDefs, nil
+// definitionConstructors maps the defkit constructors to the definition type
+// they create.
+var definitionConstructors = map[string]string{
+	"NewComponent":    "component",
+	"NewTrait":        "trait",
+	"NewPolicy":       "policy",
+	"NewWorkflowStep": "workflow-step",
+	"NewSource":       "source",
+}
+
+// analyzeGoFileStatic is AnalyzeGoFile with each definition's name taken
+// from the string literal passed to its defkit constructor, when the
+// function body has one; that is the name the definition is generated with.
+func analyzeGoFileStatic(filePath string) ([]DefinitionInfo, error) {
+	defs, err := AnalyzeGoFile(filePath)
+	if err != nil || len(defs) == 0 {
+		return defs, err
+	}
+	fset := token.NewFileSet()
+	node, err := parser.ParseFile(fset, filePath, nil, 0)
+	if err != nil {
+		return defs, nil //nolint:nilerr // AnalyzeGoFile parsed it; keep its result
+	}
+	literal := map[string]string{}
+	for _, decl := range node.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Body == nil {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if _, done := literal[fn.Name.Name]; done {
+				return false
+			}
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "defkit" {
+				return true
+			}
+			if _, ok := definitionConstructors[sel.Sel.Name]; !ok {
+				return true
+			}
+			if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				if v, err := strconv.Unquote(lit.Value); err == nil && v != "" {
+					literal[fn.Name.Name] = v
+				}
+			}
+			return true
+		})
+	}
+	for i := range defs {
+		if v, ok := literal[defs[i].FunctionName]; ok {
+			defs[i].Name = v
+		}
+	}
+	return defs, nil
 }
 
 // ValidateModule validates a module for correctness and compatibility

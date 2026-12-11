@@ -99,4 +99,4 @@ Security is a first priority thing for us at KubeVela. See [SECURITY.md](./SECUR
 
 ## Code of Conduct
 
-KubeVela adopts [CNCF Code of Conduct](https://github.com/cncf/foundation/blob/master/code-of-conduct.md).
+KubeVela adopts [CNCF Code of Conduct](https://github.com/cncf/foundation/blob/main/code-of-conduct.md).

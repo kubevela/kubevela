@@ -109,10 +109,15 @@ func (s *Stack) Empty() bool {
 	return len(s.views) == 0
 }
 
-// Clear out the stack
+// Clear out the stack. Each view is popped with no successor, so the views
+// underneath are not brought back (and restarted) just to be popped next.
 func (s *Stack) Clear() {
 	for !s.Empty() {
-		s.PopView()
+		s.mutex.Lock()
+		removeComponent := s.views[len(s.views)-1]
+		s.views = s.views[:len(s.views)-1]
+		s.mutex.Unlock()
+		s.notifyListener(StackPop, removeComponent, nil)
 	}
 }
 

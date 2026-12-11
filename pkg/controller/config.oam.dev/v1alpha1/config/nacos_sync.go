@@ -208,9 +208,24 @@ func (r *Reconciler) nacosFailed(cfg *configv1alpha1.Config, data *writer.NacosD
 		Status:             corev1.ConditionFalse,
 		LastTransitionTime: metav1.Now(),
 		Reason:             reason,
-		Message:            err.Error(),
+		Message:            nacosFailureMessage(cfg, data, err),
 	})
 	return err
+}
+
+// nacosFailureMessage is what the condition says about err. A failure the Nacos SDK reported
+// (writer.ServerError) says only what was attempted: the endpoint config's author chose where
+// the controller connects, and what the network or that server answered (connection refused,
+// a timeout, a TLS or HTTP error) would make the status a probe of the controller's network.
+// The SDK's static checks of the endpoint config are the exception (ServerError.Message). The
+// whole error goes to the controller's log.
+func nacosFailureMessage(cfg *configv1alpha1.Config, data *writer.NacosData, err error) string {
+	var serverErr *writer.ServerError
+	if !errors.As(err, &serverErr) {
+		return err.Error()
+	}
+	klog.ErrorS(err, "nacos sync failed", "config", klog.KObj(cfg), "endpoint", data.Endpoint.Namespace+"/"+data.Endpoint.Name)
+	return serverErr.Message()
 }
 
 func endpointReference(data *writer.NacosData) *configv1alpha1.NacosEndpointReference {

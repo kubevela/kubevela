@@ -52,6 +52,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
+	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/config"
 	common2 "github.com/oam-dev/kubevela/pkg/controller/common"
 	"github.com/oam-dev/kubevela/pkg/crate/naming"
@@ -79,7 +80,12 @@ const globalPoliciesCondition = "GlobalPolicies"
 // Application before it is parsed into an AppFile. Global policies are applied first,
 // then explicit spec.policies, in priority order. Results are cached (see ApplicationPolicyCache)
 // and recorded in the app's policy ConfigMap, which `vela policy view` reads.
+//
+//nolint:gocyclo // one step per transform kind, in order
 func (h *AppHandler) ApplyApplicationScopeTransforms(ctx monitorContext.Context, app *v1beta1.Application) (monitorContext.Context, error) {
+	// The reconcile runs as the identity the webhook stamped on the stored Application. Whatever
+	// the transforms below do to the in-memory copy, it leaves them with that identity.
+	defer restoreIdentity(app, identityOf(app))
 	appliedBefore := app.Status.AppliedApplicationPolicies
 	app.Status.AppliedApplicationPolicies = nil
 
@@ -88,8 +94,9 @@ func (h *AppHandler) ApplyApplicationScopeTransforms(ctx monitorContext.Context,
 		return ctx, nil
 	}
 
+	globals := applicableGlobalPolicyNames(app)
 	for _, policy := range app.Spec.Policies {
-		if err := validateNotGlobalPolicy(ctx, h.Client, policy.Type); err != nil {
+		if err := validateNotGlobalPolicy(ctx, h.Client, policy.Type, globals); err != nil {
 			return ctx, errors.Wrapf(err, "invalid policy reference: %s", policy.Type)
 		}
 	}
@@ -101,6 +108,9 @@ func (h *AppHandler) ApplyApplicationScopeTransforms(ctx monitorContext.Context,
 			Name:      app.Status.LatestRevision.Name,
 			Namespace: app.Namespace,
 		}, previousAppRev)
+		if err == nil {
+			err = previousAppRev.Spec.DecodeError()
+		}
 		if err != nil {
 			ctx.Info("Failed to fetch previous ApplicationRevision, will treat as new Application",
 				"revisionName", app.Status.LatestRevision.Name,
@@ -194,6 +204,9 @@ func (h *AppHandler) ApplyApplicationScopeTransforms(ctx monitorContext.Context,
 				Name:      revName,
 				Namespace: app.Namespace,
 			}, latestRev)
+			if err == nil {
+				err = latestRev.Spec.DecodeError()
+			}
 
 			if err == nil && latestRev.Spec.Application.Spec.Components != nil {
 				app.Spec.Components = latestRev.Spec.Application.Spec.Components
@@ -499,6 +512,9 @@ func (h *AppHandler) UpdateApplicationMetadata(ctx monitorContext.Context, app *
 		}
 	}
 	for k, rec := range removed.annotations {
+		if !identityRemovable(k) {
+			continue
+		}
 		if got, ok := currentApp.Annotations[k]; ok && got == rec.value {
 			delete(currentApp.Annotations, k)
 			hasActualChanges = true
@@ -522,6 +538,12 @@ func (h *AppHandler) UpdateApplicationMetadata(ctx monitorContext.Context, app *
 			currentApp.Annotations = make(map[string]string)
 		}
 		for k, v := range app.Annotations {
+			// The identity is the webhook's to write. This reconcile's copy may be older than its
+			// last stamp, and writing it back would put a former author's identity, signature and
+			// all, over it.
+			if isIdentityAnnotation(k) {
+				continue
+			}
 			if existingValue, exists := currentApp.Annotations[k]; !exists || existingValue != v {
 				currentApp.Annotations[k] = v
 				hasActualChanges = true
@@ -584,7 +606,7 @@ func (h *AppHandler) renderPolicy(ctx monitorContext.Context, app *v1beta1.Appli
 	}
 	result.Settings, result.SettingWarnings = extractPolicySettings(rendered)
 
-	output, err := h.extractOutput(rendered)
+	output, ignored, err := h.extractOutput(rendered)
 	if err != nil {
 		result.SkipReason = fmt.Sprintf("output extraction error: %s", err.Error())
 		result.IsError = true
@@ -609,6 +631,11 @@ func (h *AppHandler) renderPolicy(ctx monitorContext.Context, app *v1beta1.Appli
 		return result, err
 	}
 
+	if len(ignored) > 0 {
+		ctx.Info("Ignored policy output that would change the identity the Application runs as",
+			"policy", policyRef.Name, "type", policyRef.Type, "keys", ignored)
+	}
+	result.IgnoredOutput = ignored
 	result.Transforms = output
 	result.AdditionalContext = additionalContext
 	return result, nil
@@ -778,16 +805,18 @@ type PolicyOutput struct {
 	Ctx         map[string]interface{}        `json:"ctx,omitempty"`
 }
 
-// extractOutput decodes the output field from rendered CUE. Returns nil if absent.
-func (h *AppHandler) extractOutput(val cue.Value) (*PolicyOutput, error) {
+// extractOutput decodes the output field from rendered CUE, and returns nil if it is absent. The
+// identity annotations are dropped from it, and
+// returned as the output keys ignored.
+func (h *AppHandler) extractOutput(val cue.Value) (*PolicyOutput, []string, error) {
 	outputVal := val.LookupPath(cue.ParsePath("output"))
 	if !outputVal.Exists() {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	var output PolicyOutput
 	if err := outputVal.Decode(&output); err != nil {
-		return nil, errors.Wrap(err, "failed to decode output")
+		return nil, nil, errors.Wrap(err, "failed to decode output")
 	}
 
 	allowedFields := map[string]bool{
@@ -801,15 +830,82 @@ func (h *AppHandler) extractOutput(val cue.Value) (*PolicyOutput, error) {
 
 	iter, err := outputVal.Fields()
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to iterate output fields")
+		return nil, nil, errors.Wrap(err, "failed to iterate output fields")
 	}
 	for iter.Next() {
 		if fieldName := iter.Selector().String(); !allowedFields[fieldName] {
-			return nil, errors.Errorf("output.%s is not allowed; permitted fields: components, workflow, policies, labels, annotations, ctx", fieldName)
+			return nil, nil, errors.Errorf("output.%s is not allowed; permitted fields: components, workflow, policies, labels, annotations, ctx", fieldName)
 		}
 	}
 
-	return &output, nil
+	var ignored []string
+	for _, key := range dropIdentityAnnotations(output.Annotations) {
+		ignored = append(ignored, "annotations."+key)
+	}
+	return &output, ignored, nil
+}
+
+// identityProtected reports whether the identity annotations are the mutating webhook's alone to
+// write, which they are with AuthenticateApplication on. With it off no webhook stamps them, and
+// whoever writes the Application, a policy included, sets them as before.
+func identityProtected() bool {
+	return utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication)
+}
+
+// isIdentityAnnotation reports whether key is one of the annotations the identity an Application
+// runs as is read from, and policies can neither set nor remove it (see identityProtected).
+func isIdentityAnnotation(key string) bool {
+	return identityProtected() && slices.Contains(auth.IdentityAnnotations, key)
+}
+
+// identityRemovable reports whether the policies' record may take key off the Application.
+// The service account annotation may always come off: with AuthenticateApplication on the
+// webhook refuses it, so it is only there from a policy or from before the gate, and an
+// Application that carries it cannot be updated until it is gone. Taking it off can only drop
+// the identity to the stamped user or the default user.
+func identityRemovable(key string) bool {
+	return !isIdentityAnnotation(key) || key == oam.AnnotationApplicationServiceAccountName
+}
+
+// dropIdentityAnnotations deletes the identity annotations from annotations and returns the keys
+// it deleted, sorted.
+func dropIdentityAnnotations(annotations map[string]string) []string {
+	var dropped []string
+	for key := range annotations {
+		if isIdentityAnnotation(key) {
+			delete(annotations, key)
+			dropped = append(dropped, key)
+		}
+	}
+	sort.Strings(dropped)
+	return dropped
+}
+
+// identityOf and restoreIdentity save and put back the identity annotations of app, absent ones
+// included, when they are protected.
+func identityOf(app *v1beta1.Application) map[string]*string {
+	saved := map[string]*string{}
+	if !identityProtected() {
+		return saved
+	}
+	for _, key := range auth.IdentityAnnotations {
+		if value, ok := app.Annotations[key]; ok {
+			saved[key] = &value
+		} else {
+			saved[key] = nil
+		}
+	}
+	return saved
+}
+
+func restoreIdentity(app *v1beta1.Application, saved map[string]*string) {
+	for key, value := range saved {
+		if value != nil {
+			metav1.SetMetaDataAnnotation(&app.ObjectMeta, key, *value)
+		} else {
+			delete(app.Annotations, key)
+		}
+	}
 }
 
 // deepMerge recursively merges source into target (source wins on conflict).
@@ -866,19 +962,48 @@ func asksToSkipGlobalPolicies(app *v1beta1.Application) bool {
 	return appscope.AsksToSkipGlobals(app)
 }
 
-// validateNotGlobalPolicy returns an error if the named PolicyDefinition is marked Global.
+// applicableGlobalPolicyNames returns the names of the global policies that apply to app, or nil
+// when none do.
+func applicableGlobalPolicyNames(app *v1beta1.Application) map[string]bool {
+	if len(app.Spec.Policies) == 0 || shouldSkipGlobalPolicies(app) || !utilfeature.DefaultMutableFeatureGate.Enabled(features.EnableGlobalPolicies) {
+		return nil
+	}
+	names := make(map[string]bool)
+	for _, metadata := range policyScopeIndex.GetGlobalApplicationPoliciesDeduped(app.Namespace) {
+		names[metadata.Name] = true
+	}
+	return names
+}
+
+// validateNotGlobalPolicy returns an error if the named PolicyDefinition is marked Global, or
+// shares its name with one of globals, the global policies that apply to the Application.
 // Global policies are security enforcement controls and cannot be explicitly referenced.
 // NotFound is treated as a pass (the error surfaces later during render).
-func validateNotGlobalPolicy(ctx monitorContext.Context, cli client.Client, policyName string) error {
+func validateNotGlobalPolicy(ctx monitorContext.Context, cli client.Client, policyName string, globals map[string]bool) error {
 	templ, err := appfile.LoadTemplate(ctx.GetContext(), cli, policyName, types.TypePolicy, nil)
 	if err != nil {
 		if kerrors.IsNotFound(err) {
+			if globals[strings.SplitN(policyName, "@", 2)[0]] {
+				return errors.Errorf("policy '%s' has the same name as a global policy that applies to this Application, so it cannot be explicitly referenced in Application spec", policyName)
+			}
 			return nil
 		}
 		return errors.Wrapf(err, "failed to load PolicyDefinition '%s' for global-policy validation", policyName)
 	}
 	if templ.PolicyDefinition != nil && templ.PolicyDefinition.Spec.Global {
 		return errors.Errorf("policy '%s' is marked as Global and cannot be explicitly referenced in Application spec", policyName)
+	}
+	// Policy definitions are tracked by name, so a listed policy of a global's name would replace it.
+	if templ.PolicyDefinition != nil && globals[templ.PolicyDefinition.Name] {
+		return errors.Errorf("policy '%s' has the same name as a global policy that applies to this Application, so it cannot be explicitly referenced in Application spec", policyName)
+	}
+	return nil
+}
+
+// checkNotGlobalName returns an error if defs already holds a global policy named name.
+func checkNotGlobalName(defs map[string]*v1beta1.PolicyDefinition, name string) error {
+	if existing := defs[name]; existing != nil && existing.Spec.Global {
+		return errors.Errorf("explicit policy '%s' has the same name as a global policy and cannot be rendered with it", name)
 	}
 	return nil
 }
@@ -964,7 +1089,9 @@ func applyMetadataToApp(app *v1beta1.Application, metadata map[string]interface{
 			app.Annotations = make(map[string]string)
 		}
 		for k, v := range annotations {
-			app.Annotations[k] = v
+			if !isIdentityAnnotation(k) {
+				app.Annotations[k] = v
+			}
 		}
 	}
 }
@@ -1532,6 +1659,9 @@ func (h *AppHandler) renderPoliciesForNewRevision(ctx monitorContext.Context, ap
 		if h.policyVersions == nil {
 			h.policyVersions = make(map[string]v1beta1.PolicyVersionMetadata)
 		}
+		if err := checkNotGlobalName(h.applicationScopedPolicyDefs, policyDef.Name); err != nil {
+			return nil, err
+		}
 		h.applicationScopedPolicyDefs[policyDef.Name] = policyDef
 		policiesToRender = append(policiesToRender, policyToRender{
 			policyDef: policyDef,
@@ -1618,6 +1748,9 @@ func (h *AppHandler) renderPoliciesFromStoredRevision(ctx monitorContext.Context
 		}
 		if h.policyVersions == nil {
 			h.policyVersions = make(map[string]v1beta1.PolicyVersionMetadata)
+		}
+		if err := checkNotGlobalName(h.applicationScopedPolicyDefs, policyDefCopy.Name); err != nil {
+			return nil, err
 		}
 		h.applicationScopedPolicyDefs[policyDefCopy.Name] = policyDefCopy
 		if currentAppRev.Spec.PolicyVersions != nil {
@@ -1754,7 +1887,9 @@ func applyPolicyResult(app *v1beta1.Application, result RenderedPolicyResult) {
 			app.Annotations = make(map[string]string)
 		}
 		for k, v := range policyOutput.Annotations {
-			app.Annotations[k] = v
+			if !isIdentityAnnotation(k) {
+				app.Annotations[k] = v
+			}
 		}
 	}
 	if len(policyOutput.Components) > 0 {

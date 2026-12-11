@@ -80,10 +80,13 @@ var _ = Describe("registry errors from oras-go v2", func() {
 	DescribeTable("a registry that is throttling",
 		func(err error, throttled bool) {
 			Expect(IsOCIThrottledError(err)).To(Equal(throttled))
-			Expect(IsOCIThrottledError(flattened(err))).To(Equal(throttled))
+			// Only the registry's answer counts: once flattened to text, nothing does.
+			Expect(IsOCIThrottledError(flattened(err))).To(BeFalse())
 		},
 		Entry("429 with the spec's code", registryAnswer(http.StatusTooManyRequests, "TOOMANYREQUESTS", "pull rate limit"), true),
 		Entry("429 with no body", registryAnswer(http.StatusTooManyRequests, "", ""), true),
+		Entry("503 with the spec's code (a proxy)", registryAnswer(http.StatusServiceUnavailable, "TOOMANYREQUESTS", "slow down"), true),
+		Entry("a missing repository named throttle", registryAnswer(http.StatusNotFound, errcode.ErrorCodeNameUnknown, "repository throttle not known"), false),
 		Entry("a missing tag", registryAnswer(http.StatusNotFound, errcode.ErrorCodeManifestUnknown, "manifest unknown"), false),
 		Entry("a refused caller", registryAnswer(http.StatusUnauthorized, errcode.ErrorCodeUnauthorized, "authentication required"), false),
 	)

@@ -1,0 +1,7 @@
+exit 1
+warn definition-revision-pins Application default/follows
+warn definition-revision-pins Application default/refused
+error definition-revision-pins Application default/refused-auto
+match cm@v1 \(revision 1 of cm, which now sets spec.version; 1.12 loads release 1.2.0\).*it auto-updates, so it changes at the upgrade
+match cm@v3 \(revision 3 of cm.*finds no 3.y.z release and refuses it\); it runs on its current revision, and 1.12 refuses its next spec change
+match cm@v3 \(revision 3 of cm.*finds no 3.y.z release and refuses it\); it auto-updates, so it stops rendering at the upgrade

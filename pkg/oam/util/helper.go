@@ -297,15 +297,29 @@ func fetchDefinitionRevision(ctx context.Context, cli client.Reader, definition 
 		return true, nil, nil
 	}
 
+	defName := strings.Split(definitionName, "@")[0]
+	// On a definition that sets spec.version, @v names a version, never a revision number.
+	if !oam.LegacyDefinitionRevisionPins {
+		defRevName, versioned, err := versionRevisionName(ctx, cli, definition, defName, definitionName, definitionType)
+		if err != nil {
+			return false, nil, err
+		}
+		if versioned {
+			defRev, err := getRevisionOf(ctx, cli, definition, defName, defRevName)
+			if err != nil {
+				return false, nil, err
+			}
+			return false, defRev, nil
+		}
+	}
+
 	defRevName, err := ConvertDefinitionRevName(definitionName)
 	if err != nil {
 		return false, nil, err
 	}
 
-	defName := strings.Split(definitionName, "@")[0]
-	autoUpdate, ok := annotations[oam.AnnotationAutoUpdate]
-	if ok && autoUpdate == "true" {
-		latestRevisionName, err := GetLatestDefinitionRevisionName(ctx, cli.(client.Client), defName, defRevName, definitionType)
+	if IsAutoUpdate(annotations) {
+		latestRevisionName, err := GetLatestDefinitionRevisionName(ctx, cli, defName, defRevName, definitionType)
 		if err != nil {
 			return false, nil, err
 		}
@@ -317,6 +331,132 @@ func fetchDefinitionRevision(ctx context.Context, cli client.Reader, definition 
 		return false, nil, err
 	}
 	return false, defRev, nil
+}
+
+// versionRevisionName resolves "<defName>@v<version>" against the versions of defName, when the
+// definition sets spec.version: a whole version names that revision, and a partial one, such as
+// v1 or v1.2, the highest release it covers. It reports false for a definition that does not set
+// spec.version, or that cannot be found, whose "@v" names a revision number.
+func versionRevisionName(ctx context.Context, cli client.Reader, definition client.Object, defName, definitionName string, definitionType common.DefinitionType) (string, bool, error) {
+	live, ok := definition.DeepCopyObject().(client.Object)
+	if !ok {
+		return "", false, nil
+	}
+	if err := GetDefinition(ctx, cli, live, defName); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if definitionSpecVersion(live) == "" {
+		return "", false, nil
+	}
+	_, written, _ := strings.Cut(definitionName, "@")
+	parts, valid := versionParts(written)
+	if !valid {
+		return "", false, errors.Errorf("%s: %q is not a version of %s, which sets spec.version: write @v1, @v1.2 or @v1.2.3", definitionName, written, defName)
+	}
+	if len(parts) == 3 {
+		v, err := semver.NewVersion(strings.TrimPrefix(written, "v"))
+		if err != nil {
+			return "", false, errors.Wrapf(err, "%s: %q is not a version", definitionName, written)
+		}
+		return defName + "-v" + v.String(), true, nil
+	}
+	revisions, err := fetchAllRevisionsForDefinitionName(ctx, cli, live.GetNamespace(), defName, definitionType)
+	if err != nil {
+		return "", false, err
+	}
+	var latest *semver.Version
+	var latestName string
+	for _, rev := range revisions.Items {
+		version, isVersion := strings.CutPrefix(rev.Name, defName+"-v")
+		// A revision named by number, from before the definition set spec.version, is no release.
+		if !isVersion || strings.Count(version, ".") != 2 || (definitionType != "" && rev.Spec.DefinitionType != definitionType) {
+			continue
+		}
+		v, err := semver.NewVersion(version)
+		if err != nil || v.Prerelease() != "" || v.Major() != parts[0] || (len(parts) == 2 && v.Minor() != parts[1]) {
+			continue
+		}
+		if latest == nil || v.GreaterThan(latest) {
+			latest, latestName = v, rev.Name
+		}
+	}
+	if latest == nil {
+		return "", false, &NoReleaseError{Type: definitionName, Definition: defName, Version: written}
+	}
+	return latestName, true, nil
+}
+
+// NoReleaseError is a version pin, such as cm@v3, that no release of a definition setting
+// spec.version matches.
+type NoReleaseError struct {
+	Type, Definition, Version string
+}
+
+func (e *NoReleaseError) Error() string {
+	return fmt.Sprintf("%s: no release of %s matches %s", e.Type, e.Definition, e.Version)
+}
+
+// IsNoReleaseError reports whether err, or an error it wraps, is a NoReleaseError.
+func IsNoReleaseError(err error) bool {
+	var noRelease *NoReleaseError
+	return errors.As(err, &noRelease)
+}
+
+// versionParts parses the numbers of a written version, "v1", "v1.2" or "v1.2.3" with an optional
+// pre-release or build suffix on a whole version, and reports whether it is one.
+func versionParts(written string) ([]int64, bool) {
+	rest, ok := strings.CutPrefix(written, "v")
+	if !ok {
+		return nil, false
+	}
+	core := rest
+	if i := strings.IndexAny(rest, "-+"); i >= 0 {
+		core = rest[:i]
+	}
+	fields := strings.Split(core, ".")
+	if len(fields) > 3 || (core != rest && len(fields) != 3) {
+		return nil, false
+	}
+	parts := make([]int64, 0, len(fields))
+	for _, f := range fields {
+		n, err := strconv.ParseInt(f, 10, 64)
+		if err != nil {
+			return nil, false
+		}
+		parts = append(parts, n)
+	}
+	return parts, true
+}
+
+// definitionSpecVersion is the spec.version a definition sets, or "".
+func definitionSpecVersion(definition client.Object) string {
+	switch def := definition.(type) {
+	case *v1beta1.ComponentDefinition:
+		return def.Spec.Version
+	case *v1beta1.TraitDefinition:
+		return def.Spec.Version
+	case *v1beta1.PolicyDefinition:
+		return def.Spec.Version
+	case *v1beta1.WorkflowStepDefinition:
+		return def.Spec.Version
+	case *v1beta1.SourceDefinition:
+		return def.Spec.Version
+	}
+	return ""
+}
+
+// IsAutoUpdate reports whether an Application with these annotations follows new definition
+// revisions: app.oam.dev/autoUpdate when it is set, where only "true" is on, and otherwise the
+// controller default, which an Application pinned with app.oam.dev/publishVersion does not take.
+func IsAutoUpdate(annotations map[string]string) bool {
+	if v, ok := annotations[oam.AnnotationAutoUpdate]; ok {
+		return v == "true"
+	}
+	_, pinned := annotations[oam.AnnotationPublishVersion]
+	return oam.ApplicationDefaultAutoUpdate && !pinned
 }
 
 // getRevisionOf reads the revision defRevName of the definition defName. A revision's name is
@@ -398,7 +538,7 @@ func revisionOwner(defRev *v1beta1.DefinitionRevision) string {
 }
 
 // GetLatestDefinitionRevisionName returns the latest definition revision name in specified version range.
-func GetLatestDefinitionRevisionName(ctx context.Context, cli client.Client, definitionName, revisionName string, definitionType common.DefinitionType) (string, error) {
+func GetLatestDefinitionRevisionName(ctx context.Context, cli client.Reader, definitionName, revisionName string, definitionType common.DefinitionType) (string, error) {
 	for _, ns := range []string{GetDefinitionNamespaceWithCtx(ctx), oam.SystemDefinitionNamespace} {
 
 		revisionListForDefinition, err := fetchAllRevisionsForDefinitionName(ctx, cli, ns, definitionName, definitionType)
@@ -415,7 +555,7 @@ func GetLatestDefinitionRevisionName(ctx context.Context, cli client.Client, def
 
 }
 
-func fetchAllRevisionsForDefinitionName(ctx context.Context, cli client.Client, ns, definitionName string, definitionType common.DefinitionType) (*v1beta1.DefinitionRevisionList, error) {
+func fetchAllRevisionsForDefinitionName(ctx context.Context, cli client.Reader, ns, definitionName string, definitionType common.DefinitionType) (*v1beta1.DefinitionRevisionList, error) {
 	var listOptions []client.ListOption
 	listOptions = append(listOptions, client.InNamespace(ns),
 		client.MatchingLabels{
@@ -485,6 +625,17 @@ func ConvertDefinitionRevName(definitionName string) (string, error) {
 		return defRevName, errors.Errorf("invalid definitionRevision name %s:%s", defName, strings.Join(errs, ","))
 	}
 	return defRevName, nil
+}
+
+// RenderedTypeName is the name a type that loaded a definition of the given spec.version renders
+// as: for a version pin, <name>-v<version>, the release that rendered, which a range such as
+// worker@v1 does not name; otherwise as ConvertDefinitionRevName.
+func RenderedTypeName(definitionName, version string) (string, error) {
+	defName, pin, pinned := strings.Cut(definitionName, "@v")
+	if !pinned || version == "" || defName == "" || pin == "" || strings.Contains(defName, "/") || oam.LegacyDefinitionRevisionPins {
+		return ConvertDefinitionRevName(definitionName)
+	}
+	return ConvertDefinitionRevName(defName + "@v" + version)
 }
 
 // when get a namespaced scope object without namespace, would get an error request namespace

@@ -167,6 +167,51 @@ func CheckOverrides(ctx context.Context, at string, self Level, own cue.Value, a
 	return nil
 }
 
+// CheckSuperAdditions runs the +final, guarded and override checks, when a
+// definition is written, on what a level writes only once `$super` is filled,
+// such as a field under `if $super.output.kind == "Deployment"`. `$super` is
+// filled from the parent compiled with nothing bound, as render fills it from
+// the parent alone, so a condition on a constant is judged here and one on a
+// parameter is left to render. A parent that cannot be compiled or filled in is
+// skipped.
+func CheckSuperAdditions(ctx context.Context, at string, self Level, own cue.Value, ancestors []Level, s Surface, compile CompileFunc) error {
+	reads := superReads(self.Template)
+	for _, anc := range ancestors[:min(len(ancestors), 1)] {
+		val, err := compile(ctx, anc.Template+"\n"+SuperField+": _\n")
+		if err != nil || val.Err() != nil || !val.Exists() {
+			continue
+		}
+		filled := own
+		parent := map[string]cue.Value{}
+		for _, field := range s.Fields {
+			got := val.LookupPath(cue.ParsePath(field))
+			if !got.Exists() || !wants(reads, field) {
+				continue
+			}
+			moved, err := adopt(own, got)
+			if err != nil {
+				continue
+			}
+			parent[field] = moved
+			filled = filled.FillPath(superPath(field), moved)
+		}
+		if len(parent) == 0 || filled.Err() != nil {
+			continue
+		}
+		added, ok := superAdditions(own, filled, parent, s)
+		if !ok {
+			continue
+		}
+		if err := CheckFinal(at, self, added, ancestors, s); err != nil {
+			return err
+		}
+		if err := CheckOverrides(ctx, at, self, added, ancestors, s, compile); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // requiredBy reports whether any ancestor marks an entry, such as
 // outputs.ingress, +required, alone or through its whole block.
 func requiredBy(ancestors []Level, s Surface, entry string) bool {
