@@ -42,6 +42,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
@@ -630,5 +631,300 @@ var _ = Describe("Trait appliesToWorkloads admission", func() {
 		resp := handler.Handle(ctx, updateRequest("scaler", "sts-only-scaler"))
 		Expect(resp.Allowed).Should(BeFalse())
 		Expect(resp.Result.Message).Should(ContainSubstring(`trait "sts-only-scaler" cannot apply`))
+	})
+})
+
+// componentsTraitDef is a trait limited by appliesToComponents, and by
+// appliesToWorkloads when workloads is set.
+func componentsTraitDef(name string, workloads []string, components ...string) *v1beta1.TraitDefinition {
+	td := appliesToTraitDef(name, workloads...)
+	td.Spec.AppliesToComponents = components
+	return td
+}
+
+func TestValidateTraitAppliesToComponents(t *testing.T) {
+	deployment := common.WorkloadTypeDescriptor{Type: "deployments.apps"}
+	definitions := []client.Object{
+		appliesToComponentDef("webservice", deployment),
+		appliesToComponentDef("worker", deployment),
+		appliesToComponentDef("k8s-objects", common.WorkloadTypeDescriptor{Type: types.AutoDetectWorkloadDefinition}),
+		appliesToComponentDef("statefulset", common.WorkloadTypeDescriptor{Type: "statefulsets.apps"}),
+		componentsTraitDef("web-only", nil, "webservice"),
+		componentsTraitDef("web-or-objects", nil, "webservice", "k8s-objects"),
+		componentsTraitDef("web-deploy", []string{"deployments.apps"}, "webservice"),
+		componentsTraitDef("sts-on-web", []string{"statefulsets.apps"}, "webservice"),
+	}
+	h := appliesToHandler(definitions...)
+
+	t.Run("admits a trait on a listed component", func(t *testing.T) {
+		app := appliesToApp(component("web", "webservice", "web-only", "web-or-objects"))
+		assert.Empty(t, appliesToErrs(h, app))
+	})
+
+	t.Run("refuses a trait on a component it does not list, naming the field", func(t *testing.T) {
+		app := appliesToApp(component("jobs", "worker", "web-only"))
+
+		errs := appliesToErrs(h, app)
+
+		require.Len(t, errs, 1)
+		assert.Equal(t, field.ErrorTypeInvalid, errs[0].Type)
+		assert.Equal(t, "spec.components[0].traits[0].type", errs[0].Field)
+		assert.Equal(t, fmt.Sprintf(errFmtTraitNotAppliableToComponent, "web-only", "jobs", "worker", []string{"webservice"}), errs[0].Detail)
+	})
+
+	// appliesToWorkloads cannot restrict a component with no workload type;
+	// this field can, which is what it is for.
+	t.Run("restricts a component with no workload type", func(t *testing.T) {
+		app := appliesToApp(
+			component("ok", "k8s-objects", "web-or-objects"),
+			component("refused", "k8s-objects", "web-only"),
+		)
+
+		errs := appliesToErrs(h, app)
+
+		require.Len(t, errs, 1)
+		assert.Equal(t, "spec.components[1].traits[0].type", errs[0].Field)
+	})
+
+	t.Run("a trait that sets both fields must pass both", func(t *testing.T) {
+		app := appliesToApp(component("web", "webservice", "web-deploy"))
+		assert.Empty(t, appliesToErrs(h, app))
+	})
+
+	t.Run("when both are set and the workload does not match, the error names both", func(t *testing.T) {
+		app := appliesToApp(component("web", "webservice", "sts-on-web"))
+
+		errs := appliesToErrs(h, app)
+
+		require.Len(t, errs, 1)
+		assert.Equal(t, `trait "sts-on-web" cannot apply to component "web" of type "webservice" (workload "deployments.apps"); `+
+			`appliesToWorkloads: ["statefulsets.apps"]; appliesToComponents: ["webservice"]`, errs[0].Detail)
+	})
+
+	t.Run("a component with no workload type gets no workload clause", func(t *testing.T) {
+		app := appliesToApp(component("objs", "k8s-objects", "sts-on-web"))
+
+		errs := appliesToErrs(h, app)
+
+		require.Len(t, errs, 1)
+		assert.Equal(t, `trait "sts-on-web" cannot apply to component "objs" of type "k8s-objects"; `+
+			`appliesToWorkloads: ["statefulsets.apps"]; appliesToComponents: ["webservice"]`, errs[0].Detail)
+	})
+
+	t.Run("when both are set and the component does not match, the error names both", func(t *testing.T) {
+		app := appliesToApp(component("db", "statefulset", "sts-on-web"))
+
+		errs := appliesToErrs(h, app)
+
+		require.Len(t, errs, 1)
+		assert.Equal(t, `trait "sts-on-web" cannot apply to component "db" of type "statefulset" (workload "statefulsets.apps"); `+
+			`appliesToWorkloads: ["statefulsets.apps"]; appliesToComponents: ["webservice"]`, errs[0].Detail)
+	})
+
+	t.Run("an update that keeps a trait failing both fields only warns, on that component only", func(t *testing.T) {
+		oldApp := appliesToApp(component("web", "webservice", "sts-on-web"))
+		newApp := appliesToApp(component("web", "webservice", "sts-on-web"), component("api", "webservice", "sts-on-web"))
+
+		errs, warnings := h.ValidateTraitAppliesTo(context.Background(), newApp, oldApp)
+
+		require.Len(t, errs, 1, "the trait is new on api")
+		assert.Equal(t, "spec.components[1].traits[0].type", errs[0].Field)
+		assert.Equal(t, []string{`trait "sts-on-web" cannot apply to component "web" of type "webservice" (workload "deployments.apps"); ` +
+			`appliesToWorkloads: ["statefulsets.apps"]; appliesToComponents: ["webservice"]; allowed because the Application already had it`}, warnings)
+	})
+
+	t.Run("a pinned component type counts as its definition", func(t *testing.T) {
+		revision := func(name string) *v1beta1.DefinitionRevision {
+			return &v1beta1.DefinitionRevision{
+				ObjectMeta: metav1.ObjectMeta{Name: name + "-v1", Namespace: oam.SystemDefinitionNamespace},
+				Spec: v1beta1.DefinitionRevisionSpec{
+					Revision:            1,
+					DefinitionType:      common.ComponentType,
+					ComponentDefinition: *appliesToComponentDef(name, deployment),
+				},
+			}
+		}
+		app := appliesToApp(
+			component("web", "webservice@v1", "web-only"),
+			component("jobs", "worker@v1", "web-only"),
+		)
+
+		errs := appliesToErrs(appliesToHandler(append(definitions, revision("webservice"), revision("worker"))...), app)
+
+		// The refusal shows the pinned revisions were read, not skipped.
+		require.Len(t, errs, 1)
+		assert.Equal(t, "spec.components[1].traits[0].type", errs[0].Field)
+	})
+
+	t.Run("a crate type is matched by its installed name", func(t *testing.T) {
+		bucket := &v1beta1.ComponentDefinition{ObjectMeta: kitMeta("bucket"), Spec: v1beta1.ComponentDefinitionSpec{
+			Crate: "kit", APIVersion: "v1", Workload: deployment,
+			Schematic: &common.Schematic{CUE: &common.CUE{Template: "output: {}"}},
+		}}
+		bucketOnly := componentsTraitDef("bucket-only", nil, naming.DefinitionName("kit", "v1", "bucket"))
+		h := appliesToHandler(append(definitions, bucket, bucketOnly)...)
+
+		assert.Empty(t, appliesToErrs(h, appliesToApp(component("store", "kit/v1/bucket", "bucket-only"))))
+		// The refusal shows the crate reference was resolved, not skipped. Like
+		// the appliesToWorkloads message, it names the installed definition,
+		// which is the name a trait author would list.
+		errs := appliesToErrs(h, appliesToApp(component("store", "kit/v1/bucket", "web-only")))
+		require.Len(t, errs, 1)
+		assert.Equal(t, `trait "web-only" cannot apply to component "store" of type "kit-v1-bucket"; appliesToComponents: ["webservice"]`, errs[0].Detail)
+	})
+
+	t.Run("a replaced type matches by the name written or the definition that replaces it", func(t *testing.T) {
+		webNext := appliesToComponentDef("web-next", deployment)
+		labels, value, err := naming.ReplacesStamp([]string{"oldweb"})
+		require.NoError(t, err)
+		webNext.SetLabels(labels)
+		webNext.SetAnnotations(map[string]string{naming.AnnoReplacesKey: value})
+		h := appliesToHandler(append(definitions, webNext,
+			componentsTraitDef("c-oldweb", nil, "oldweb"),
+			componentsTraitDef("c-next", nil, "web-next"),
+			componentsTraitDef("c-worker", nil, "worker"),
+			componentsTraitDef("c-oldweb-sts", []string{"statefulsets.apps"}, "oldweb"),
+		)...)
+
+		// "oldweb" resolves to web-next, as it does when the component renders;
+		// a trait listing either name applies.
+		assert.Empty(t, appliesToErrs(h, appliesToApp(component("c", "oldweb", "c-oldweb", "c-next"))))
+
+		errs := appliesToErrs(h, appliesToApp(component("c", "oldweb", "c-worker", "c-oldweb-sts")))
+		require.Len(t, errs, 2)
+		// Errors name the resolved definition, as the appliesToWorkloads message does.
+		assert.Equal(t, `trait "c-worker" cannot apply to component "c" of type "web-next"; appliesToComponents: ["worker"]`, errs[0].Detail)
+		// The workload check still runs on the resolved definition.
+		assert.Contains(t, errs[1].Detail, `trait "c-oldweb-sts" cannot apply to component "c" of type "web-next" (workload "deployments.apps")`)
+	})
+
+	t.Run("crate references match in either spelling, on either side", func(t *testing.T) {
+		bucket := &v1beta1.ComponentDefinition{ObjectMeta: kitMeta("bucket"), Spec: v1beta1.ComponentDefinitionSpec{
+			Crate: "kit", APIVersion: "v1", Workload: deployment,
+			Schematic: &common.Schematic{CUE: &common.CUE{Template: "output: {}"}},
+		}}
+		h := appliesToHandler(append(definitions, bucket,
+			componentsTraitDef("by-reference", nil, "kit/v1/bucket"),
+			componentsTraitDef("by-installed-name", nil, "kit-v1-bucket"),
+		)...)
+
+		for _, compType := range []string{"kit/v1/bucket", "kit-v1-bucket"} {
+			app := appliesToApp(component("store", compType, "by-reference", "by-installed-name"))
+			assert.Empty(t, appliesToErrs(h, app), "component type %q", compType)
+		}
+	})
+
+	t.Run("an update that keeps the trait only warns", func(t *testing.T) {
+		oldApp := appliesToApp(component("jobs", "worker", "web-only"))
+		newApp := appliesToApp(component("jobs", "worker", "web-only", "web-or-objects"))
+
+		errs, warnings := h.ValidateTraitAppliesTo(context.Background(), newApp, oldApp)
+
+		require.Len(t, errs, 1, "web-or-objects is new and does not list worker")
+		assert.Equal(t, "spec.components[0].traits[1].type", errs[0].Field)
+		assert.Equal(t, []string{`trait "web-only" cannot apply to component "jobs" of type "worker"; ` +
+			`appliesToComponents: ["webservice"]; allowed because the Application already had it`}, warnings)
+	})
+}
+
+func TestValidateTraitAppliesToComponentsWithInheritance(t *testing.T) {
+	base := appliesToComponentDef("webservice", common.WorkloadTypeDescriptor{Type: "deployments.apps"})
+	team := appliesToComponentDef("team-web", common.WorkloadTypeDescriptor{Type: types.AutoDetectWorkloadDefinition})
+	team.Spec.Extends = "webservice"
+	tenant := appliesToComponentDef("tenant-web", common.WorkloadTypeDescriptor{Type: types.AutoDetectWorkloadDefinition})
+	tenant.Spec.Extends = "team-web"
+	worker := appliesToComponentDef("worker", common.WorkloadTypeDescriptor{Type: "deployments.apps"})
+	teamWorker := appliesToComponentDef("team-worker", common.WorkloadTypeDescriptor{Type: types.AutoDetectWorkloadDefinition})
+	teamWorker.Spec.Extends = "worker"
+
+	webOnly := componentsTraitDef("web-only", nil, "webservice")
+	workerOnly := componentsTraitDef("worker-only", nil, "worker")
+	// A child trait that says nothing about components inherits its parent's list.
+	childTrait := appliesToTraitDef("tenant-web-only")
+	childTrait.Spec.Extends = "web-only"
+
+	definitions := []client.Object{base, team, tenant, worker, teamWorker, webOnly, workerOnly, childTrait}
+
+	t.Run("a component that extends a listed one counts, however far down", func(t *testing.T) {
+		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.EnableDefinitionInheritance, true)
+		app := appliesToApp(
+			component("team", "team-web", "web-only"),
+			component("tenant", "tenant-web", "web-only"),
+			component("jobs", "team-worker", "web-only"),
+		)
+
+		errs := appliesToErrs(appliesToHandler(definitions...), app)
+
+		// team-worker extends an unlisted definition; its refusal shows the chains were walked.
+		require.Len(t, errs, 1)
+		assert.Equal(t, "spec.components[2].traits[0].type", errs[0].Field)
+	})
+
+	t.Run("a two-level chain is resolved, not skipped", func(t *testing.T) {
+		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.EnableDefinitionInheritance, true)
+		// A chain that failed to resolve would skip the component and admit
+		// everything, so a refusal here is what shows tenant-web -> team-web
+		// -> webservice was read.
+		app := appliesToApp(component("tenant", "tenant-web", "worker-only"))
+
+		errs := appliesToErrs(appliesToHandler(definitions...), app)
+
+		require.Len(t, errs, 1)
+		assert.Equal(t, `trait "worker-only" cannot apply to component "tenant" of type "tenant-web"; appliesToComponents: ["worker"]`, errs[0].Detail)
+	})
+
+	t.Run("a child trait inherits appliesToComponents", func(t *testing.T) {
+		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.EnableDefinitionInheritance, true)
+		app := appliesToApp(
+			component("web", "webservice", "tenant-web-only"),
+			component("jobs", "worker", "tenant-web-only"),
+		)
+
+		errs := appliesToErrs(appliesToHandler(definitions...), app)
+
+		require.Len(t, errs, 1)
+		assert.Equal(t, "spec.components[1].traits[0].type", errs[0].Field)
+		assert.Contains(t, errs[0].Detail, `appliesToComponents: ["webservice"]`)
+	})
+
+	t.Run("a component's chain is left to rendering while inheritance is off", func(t *testing.T) {
+		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.EnableDefinitionInheritance, false)
+		app := appliesToApp(component("team", "team-web", "web-only"))
+		assert.Empty(t, appliesToErrs(appliesToHandler(definitions...), app))
+	})
+}
+
+var _ = Describe("Trait appliesToComponents admission", func() {
+	var webOnly *v1beta1.TraitDefinition
+
+	BeforeEach(func() {
+		handler = &ValidatingHandler{Client: k8sClient, Decoder: decoder}
+		webOnly = &v1beta1.TraitDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: "webservice-only-scaler", Namespace: oam.SystemDefinitionNamespace},
+			Spec: v1beta1.TraitDefinitionSpec{
+				AppliesToComponents: []string{"webservice"},
+				Schematic: &common.Schematic{CUE: &common.CUE{
+					Template: "patch: spec: replicas: parameter.replicas\nparameter: replicas: *1 | int\n",
+				}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, webOnly)).Should(Succeed())
+		DeferCleanup(func() {
+			Expect(k8sClient.Delete(ctx, webOnly)).Should(Succeed())
+		})
+	})
+
+	It("rejects a trait on a component type it does not list", func() {
+		raw := []byte(`{"apiVersion":"core.oam.dev/v1beta1","kind":"Application","metadata":{"name":"applies-to-components-app"},
+"spec":{"components":[{"name":"web","type":"worker","properties":{"image":"busybox"},
+"traits":[{"type":"webservice-only-scaler","properties":{"replicas":3}}]}]}}`)
+		resp := handler.Handle(ctx, admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			Operation: admissionv1.Create,
+			Resource:  metav1.GroupVersionResource{Group: "core.oam.dev", Version: "v1beta1", Resource: "applications"},
+			Object:    runtime.RawExtension{Raw: raw},
+		}})
+		Expect(resp.Allowed).Should(BeFalse())
+		Expect(resp.Result.Message).Should(ContainSubstring(
+			`trait "webservice-only-scaler" cannot apply to component "web" of type "worker"; appliesToComponents: ["webservice"]`))
 	})
 })
