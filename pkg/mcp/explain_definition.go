@@ -55,13 +55,14 @@ type ExplainDefinitionInput = DescribeDefinitionInput
 
 // TraitBehaviour is what a trait definition declares about how it applies.
 type TraitBehaviour struct {
-	AppliesToWorkloads []string `json:"appliesToWorkloads,omitempty"`
-	ConflictsWith      []string `json:"conflictsWith,omitempty"`
-	PodDisruptive      bool     `json:"podDisruptive"`
-	ManageWorkload     bool     `json:"manageWorkload,omitempty"`
-	ControlPlaneOnly   bool     `json:"controlPlaneOnly,omitempty"`
-	Stage              string   `json:"stage,omitempty"`
-	WorkloadRefPath    string   `json:"workloadRefPath,omitempty"`
+	AppliesToWorkloads  []string `json:"appliesToWorkloads,omitempty"`
+	AppliesToComponents []string `json:"appliesToComponents,omitempty"`
+	ConflictsWith       []string `json:"conflictsWith,omitempty"`
+	PodDisruptive       bool     `json:"podDisruptive"`
+	ManageWorkload      bool     `json:"manageWorkload,omitempty"`
+	ControlPlaneOnly    bool     `json:"controlPlaneOnly,omitempty"`
+	Stage               string   `json:"stage,omitempty"`
+	WorkloadRefPath     string   `json:"workloadRefPath,omitempty"`
 }
 
 // WorkloadInfo is the workload a component definition declares it produces.
@@ -316,13 +317,14 @@ func loadDefinitionFacts(ctx context.Context, cli client.Client, defType, ns, na
 			revLabel:    oam.LabelTraitDefinitionName,
 			resourceVer: o.ResourceVersion,
 			trait: &TraitBehaviour{
-				AppliesToWorkloads: o.Spec.AppliesToWorkloads,
-				ConflictsWith:      o.Spec.ConflictsWith,
-				PodDisruptive:      o.Spec.PodDisruptive,
-				ManageWorkload:     o.Spec.ManageWorkload,
-				ControlPlaneOnly:   o.Spec.ControlPlaneOnly,
-				Stage:              string(o.Spec.Stage),
-				WorkloadRefPath:    o.Spec.WorkloadRefPath,
+				AppliesToWorkloads:  o.Spec.AppliesToWorkloads,
+				AppliesToComponents: o.Spec.AppliesToComponents,
+				ConflictsWith:       o.Spec.ConflictsWith,
+				PodDisruptive:       o.Spec.PodDisruptive,
+				ManageWorkload:      o.Spec.ManageWorkload,
+				ControlPlaneOnly:    o.Spec.ControlPlaneOnly,
+				Stage:               string(o.Spec.Stage),
+				WorkloadRefPath:     o.Spec.WorkloadRefPath,
 			},
 		}
 		f.restricted, f.selector = restrictionsOf(nsrestrict.Of(&o))
