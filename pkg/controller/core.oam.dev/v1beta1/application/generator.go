@@ -498,7 +498,8 @@ func (h *AppHandler) prepareWorkloadAndManifests(ctx context.Context,
 
 		if utilfeature.DefaultMutableFeatureGate.Enabled(features.MultiStageComponentApply) {
 			// inject the main workload output as "output" in the context
-			object, err := h.liveWorkloadOutput(ctx, wl, ctxData)
+			// A refusal is logged where it is made.
+			object, _, err := h.liveWorkloadOutput(ctx, wl, ctxData)
 			if err != nil {
 				// The traits render without context.output. Say why, so a requester
 				// who may not read the workload is not left with a silent gap.

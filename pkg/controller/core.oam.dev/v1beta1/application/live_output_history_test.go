@@ -69,7 +69,11 @@ var _ = Describe("Live workload handed to traits as context.output", func() {
 			cli   client.Client
 			app   *v1beta1.Application
 			reads []liveRead
+			// refused is why the last read handed nothing over, if it did not.
+			refused string
 		)
+
+		BeforeEach(func() { authenticateApplications(GinkgoT()) })
 
 		build := func(live *corev1.ConfigMap, policies ...v1beta1.AppPolicy) {
 			ctx = context.Background()
@@ -96,9 +100,16 @@ var _ = Describe("Live workload handed to traits as context.output", func() {
 			}, Spec: v1beta1.ApplicationSpec{Policies: policies}}
 		}
 
+		var recordAs func(metaOnly bool) *v1beta1.ResourceTracker
+
 		// record makes the tracker of the Application's current generation and
 		// records the component's workload in it, as a dispatch does.
-		record := func() *v1beta1.ResourceTracker {
+		record := func() *v1beta1.ResourceTracker { return recordAs(false) }
+
+		// recordMetaOnly records the workload as apply-once does: no manifest.
+		recordMetaOnly := func() *v1beta1.ResourceTracker { return recordAs(true) }
+
+		recordAs = func(metaOnly bool) *v1beta1.ResourceTracker {
 			rt, err := resourcetracker.CreateTracker(ctx, cli, appkeeper.NewAppResourceTracker(app), v1beta1.ResourceTrackerTypeVersioned)
 			Expect(err).Should(Succeed())
 			manifest := &unstructured.Unstructured{}
@@ -107,7 +118,7 @@ var _ = Describe("Live workload handed to traits as context.output", func() {
 			manifest.SetNamespace(ns)
 			manifest.SetName(name)
 			manifest.SetLabels(ownedBy(name))
-			rt.AddManagedResource(manifest, false, false, "")
+			rt.AddManagedResource(manifest, metaOnly, false, "")
 			Expect(cli.Update(ctx, rt)).Should(Succeed())
 			return rt
 		}
@@ -123,10 +134,13 @@ var _ = Describe("Live workload handed to traits as context.output", func() {
 			workload := &unstructured.Unstructured{}
 			workload.SetAPIVersion("v1")
 			workload.SetKind("ConfigMap")
+			// liveWorkloadOutput labels the rendered workload with its type.
+			workload.SetLabels(map[string]string{oam.WorkloadTypeLabel: "live-output-deployment"})
 			ctxData := &velaprocess.ContextData{AppName: name, CompName: name, Namespace: ns, Cluster: "local"}
 			reads = nil
-			out, err := h.readTrackedWorkload(ctx, appfile.NewBasicContext(*ctxData, nil), workload, ctxData)
+			out, why, err := h.readTrackedWorkload(ctx, appfile.NewBasicContext(*ctxData, nil), workload, ctxData)
 			Expect(err).Should(Succeed())
+			refused = why
 			return out
 		}
 
@@ -142,6 +156,7 @@ var _ = Describe("Live workload handed to traits as context.output", func() {
 			build(configMap(ns, name, ownedBy(name)))
 			edit()
 			Expect(read()).Should(BeNil())
+			Expect(refused).Should(Equal(liveOutputNotRecorded))
 			Expect(reads).Should(BeEmpty())
 		})
 
@@ -160,6 +175,7 @@ var _ = Describe("Live workload handed to traits as context.output", func() {
 			build(configMap(ns, name, nil))
 			record()
 			Expect(read()).Should(BeNil())
+			Expect(refused).Should(Equal(liveOutputNotOwned))
 		})
 
 		It("does not hand over a recorded object another Application manages", func() {
@@ -176,6 +192,17 @@ var _ = Describe("Live workload handed to traits as context.output", func() {
 			record()
 			Expect(read()).ShouldNot(BeNil())
 		})
+
+		// Apply-once records no manifest, so the rule is matched against the
+		// rendered workload, as dispatch matched it, not the bare record.
+		It("hands over an object a read-only policy selects by component type, when the tracker stores no manifest", func() {
+			build(configMap(ns, name, nil), v1beta1.AppPolicy{
+				Name: "ro", Type: v1alpha1.ReadOnlyPolicyType,
+				Properties: &runtime.RawExtension{Raw: []byte(`{"rules":[{"selector":{"componentTypes":["live-output-deployment"]}}]}`)},
+			})
+			recordMetaOnly()
+			Expect(read()).ShouldNot(BeNil())
+		})
 	})
 
 	Context("through the reconciler", func() {
@@ -184,7 +211,7 @@ var _ = Describe("Live workload handed to traits as context.output", func() {
 		BeforeEach(func() {
 			featuregatetesting.SetFeatureGateDuringTest(GinkgoT(), utilfeature.DefaultFeatureGate, features.MultiStageComponentApply, true)
 			_, file, _, _ := sysruntime.Caller(0)
-			for _, def := range []string{"live-output-deployment", "live-output-copy", "live-output-copy-post"} {
+			for _, def := range []string{"live-output-deployment", "live-output-copy", "live-output-copy-post", "live-output-broken-post"} {
 				Expect(testdef.InstallDefinitionFromYAML(ctx, k8sClient, filepath.Join(file, "../testdata/definitions/", def+".yaml"), nil)).
 					Should(SatisfyAny(Succeed(), &util.AlreadyExistMatcher{}))
 			}
@@ -282,6 +309,30 @@ var _ = Describe("Live workload handed to traits as context.output", func() {
 			mu.Lock()
 			defer mu.Unlock()
 			Expect(asController).Should(BeEmpty(), "the component's objects were read as the controller, not the requester")
+		})
+
+		It("applies a component's PostDispatch traits when another component's fail", func() {
+			namespace := "live-output-post-others"
+			app := newApp(namespace, "busybox:1", "live-output-broken-post")
+			app.Spec.Components[0].Name = "broken"
+			app.Spec.Components = append(app.Spec.Components, common.ApplicationComponent{
+				Name: name, Type: "live-output-deployment",
+				Properties: &runtime.RawExtension{Raw: []byte(`{"image":"busybox:1"}`)},
+				Traits:     []common.ApplicationTrait{{Type: "live-output-copy-post"}},
+			})
+			Expect(k8sClient.Create(ctx, app)).Should(Succeed())
+			key := client.ObjectKeyFromObject(app)
+
+			By("the component after the failing one still gets its PostDispatch trait")
+			var reconcileErr error
+			Eventually(func(g Gomega) {
+				_, reconcileErr = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				g.Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name + "-post"}, &corev1.ConfigMap{})).Should(Succeed())
+			}, 20*time.Second, 300*time.Millisecond).Should(Succeed())
+
+			By("the failing component is still reported")
+			Expect(reconcileErr).Should(HaveOccurred())
+			Expect(reconcileErr.Error()).Should(ContainSubstring("PostDispatch traits of component broken"))
 		})
 	})
 })

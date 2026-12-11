@@ -24,13 +24,17 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apiserver/pkg/endpoints/request"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	featuregatetesting "k8s.io/component-base/featuregate/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/appfile"
+	"github.com/oam-dev/kubevela/pkg/auth"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
+	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	common2 "github.com/oam-dev/kubevela/pkg/utils/common"
@@ -41,11 +45,22 @@ type liveRead struct {
 	user, cluster, namespace, name string
 }
 
-// The live workload handed to traits as context.output is read as the
-// Application's requester, and only when the Application's resource tracker
-// records it for the component. Its kind, name and cluster come from the
-// Application's author, so neither guard can be skipped.
+// authenticateApplications turns AuthenticateApplication on, with the recorded
+// user acting, for the length of the test.
+func authenticateApplications(tb featuregatetesting.TB) {
+	featuregatetesting.SetFeatureGateDuringTest(tb, utilfeature.DefaultFeatureGate, features.AuthenticateApplication, true)
+	old := auth.AuthenticationWithUser
+	auth.AuthenticationWithUser = true
+	tb.Cleanup(func() { auth.AuthenticationWithUser = old })
+}
+
+// With AuthenticateApplication on, the live workload handed to traits as
+// context.output is read as the Application's requester, and only when the
+// Application's resource tracker records it for the component. Its kind, name
+// and cluster come from the Application's author, so neither guard can be
+// skipped.
 func TestReadTrackedWorkload(t *testing.T) {
+	authenticateApplications(t)
 	cases := map[string]struct {
 		tracked      []v1beta1.ManagedResource
 		nilKeeper    bool
@@ -121,14 +136,16 @@ func TestReadTrackedWorkload(t *testing.T) {
 			ctxData := &velaprocess.ContextData{AppName: "shop", CompName: "shop", Namespace: "team-b", Cluster: "local"}
 
 			// The reconciler's own context names no user: that is the case the guard exists for.
-			out, err := h.readTrackedWorkload(context.Background(), appfile.NewBasicContext(*ctxData, nil), workload, ctxData)
+			out, refused, err := h.readTrackedWorkload(context.Background(), appfile.NewBasicContext(*ctxData, nil), workload, ctxData)
 			require.NoError(t, err)
 			if tc.wantNoOutput {
 				require.Nil(t, out)
+				require.Equal(t, liveOutputNotRecorded, refused, "the caller is told why there is no live workload")
 				require.Empty(t, reads, "an untracked object must not be read at all")
 				return
 			}
 			require.NotNil(t, out)
+			require.Empty(t, refused)
 			require.Equal(t, []liveRead{*tc.wantRead}, reads)
 		})
 	}

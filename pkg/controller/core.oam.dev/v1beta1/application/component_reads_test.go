@@ -328,7 +328,7 @@ func (k componentReadsKeeper) RecordedComponentResources(component string) []v1b
 }
 
 // AppliesOver accepts every object the fake records.
-func (k componentReadsKeeper) AppliesOver(v1beta1.ManagedResource, *unstructured.Unstructured) bool {
+func (k componentReadsKeeper) AppliesOver(_ v1beta1.ManagedResource, _, _ *unstructured.Unstructured) bool {
 	return true
 }
 

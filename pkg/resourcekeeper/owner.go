@@ -25,6 +25,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/resourcetracker"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
 )
@@ -69,11 +70,15 @@ func (h *resourceKeeper) mustBeControlled() apply.ApplyOption {
 // trackers; with it off a manifest is recorded before it is applied, so being recorded does
 // not show the owner manages the object. The policies are matched against the manifest
 // recorded for mr, as dispatch matched them. When none is stored (apply-once records the
-// metadata only), they are matched against what the record itself says of the manifest: its
-// kind, name, namespace, component and trait. They are never matched against live, whose
-// labels are not the owner's to vouch for.
-func (h *resourceKeeper) AppliesOver(mr v1beta1.ManagedResource, live *unstructured.Unstructured) bool {
+// metadata only), they are matched against rendered, the owner's own manifest for mr with
+// the labels dispatch sets, or, when that is nil, against what the record itself says of the
+// manifest. They are never matched against live, whose labels are not the owner's to vouch
+// for.
+func (h *resourceKeeper) AppliesOver(mr v1beta1.ManagedResource, rendered, live *unstructured.Unstructured) bool {
 	desired := h.recordedManifestOf(mr)
+	if desired == nil && rendered != nil {
+		desired = rendered.DeepCopy()
+	}
 	if desired == nil {
 		desired = recordedMetadataOf(mr)
 	}
@@ -82,13 +87,21 @@ func (h *resourceKeeper) AppliesOver(mr v1beta1.ManagedResource, live *unstructu
 }
 
 // recordedMetadataOf is the manifest mr records, as far as a record with no stored manifest
-// tells: its kind, name and namespace, and the component and trait labels.
+// tells: its kind, name and namespace, the component and trait labels, and whether it is a
+// workload or a trait.
 func recordedMetadataOf(mr v1beta1.ManagedResource) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{}
 	obj.SetGroupVersionKind(mr.GroupVersionKind())
 	obj.SetName(mr.Name)
 	obj.SetNamespace(mr.Namespace)
 	mr.OAMObjectReference.AddLabelsToObject(obj)
+	resourceType := oam.ResourceTypeWorkload
+	if mr.Trait != "" {
+		resourceType = oam.ResourceTypeTrait
+	}
+	labels := obj.GetLabels()
+	labels[oam.LabelOAMResourceType] = resourceType
+	obj.SetLabels(labels)
 	return obj
 }
 
