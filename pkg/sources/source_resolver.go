@@ -164,7 +164,8 @@ type sourceResolver struct {
 	// reservedFor is what each binding reserved for the responses it read, not yet settled
 	// into its value's charge (see fetchReservation).
 	reservedFor map[string]int64
-	// budgetRefused is set when a response a binding read was refused for the budget.
+	// budgetRefused is set when a response a binding read was refused for the budget, or the
+	// binding is held for an earlier refusal.
 	budgetRefused bool
 	// prefetching marks a prefetch sub-resolver. A budget refusal there depends on the order
 	// concurrent bindings arrived in, so it records no hold; the lazy path that follows
@@ -496,6 +497,9 @@ func (r *sourceResolver) resolve(sourceName string) (values map[string]interface
 	// render does not fetch again what the last one could not take, and reports why.
 	budgetHold := budgetHoldKey(cachePolicy.Key, r.owner())
 	if hold, held := heldRefresh(budgetHold, time.Now()); held {
+		// The render fails on this binding for the budget as surely as on a fresh refusal, so
+		// prefetch keeps none of its other values either.
+		r.budgetRefused = true
 		return r.fail(sourceName, sourceType, cachePolicy.Key, hold.cause,
 			fmt.Sprintf("refused for the budget; next attempt in %s", time.Until(hold.retryAt).Round(time.Second)))
 	}
