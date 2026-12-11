@@ -165,6 +165,7 @@ var _ = Describe("The startup migration sweep", func() {
 
 		sweep := &StartupSweep{Client: k8sClient, Recorder: rec, Interval: time.Millisecond, Sleep: noSleep}
 		Expect(sweep.Start(ctx)).Should(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "vela-system", Name: legacyconfig.UpgradeRecordName}, &corev1.ConfigMap{})).Should(Succeed(), "the sweep records the legacy configs first")
 
 		events := drain(rec)
 		Expect(withReason(events, legacyconfig.EventMigrationAdopted)).Should(HaveLen(2), "template and config adopted: %v", events)
@@ -192,6 +193,43 @@ var _ = Describe("The startup migration sweep", func() {
 		var secretAgain corev1.Secret
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "sw-cfg"}, &secretAgain)).Should(Succeed())
 		Expect(secretAgain.ResourceVersion).Should(Equal(secret.ResourceVersion))
+	})
+
+	// seedCrossNamespace writes a legacy template in tplNS and a config of it in cfgNS, as the
+	// 1.11 CLI did: nothing records the binding but the Secret.
+	seedCrossNamespace := func(tplNS, tpl, cfgNS, cfgName string) {
+		t, err := fac.ParseTemplate(ctx, tpl, []byte(sweepTemplateCUE(tpl)))
+		Expect(err).Should(Succeed())
+		Expect(fac.CreateOrUpdateConfigTemplate(ctx, tplNS, t)).Should(Succeed())
+		item, err := fac.ParseConfig(ctx, legacyconfig.NamespacedName{Namespace: tplNS, Name: tpl}, legacyconfig.Metadata{
+			NamespacedName: legacyconfig.NamespacedName{Namespace: cfgNS, Name: cfgName},
+			Properties:     map[string]interface{}{"value": "v-" + cfgName},
+		})
+		Expect(err).Should(Succeed())
+		Expect(fac.CreateOrUpdateConfig(ctx, item, cfgNS)).Should(Succeed())
+	}
+
+	It("warns about a cross-namespace binding it does not grandfather, and keeps it on the operator's word", func() {
+		for _, vouch := range []bool{false, true} {
+			tplNS, cfgNS := fmt.Sprintf("sweep-gt-%t", vouch), fmt.Sprintf("sweep-gc-%t", vouch)
+			ensureNamespace(tplNS)
+			ensureNamespace(cfgNS)
+			seedCrossNamespace(tplNS, "sw-x-tpl", cfgNS, "sw-x-cfg")
+			rec := record.NewFakeRecorder(200)
+			sweep := &StartupSweep{Client: k8sClient, Recorder: rec, GrandfatherUnverified: vouch, Interval: time.Millisecond, Sleep: noSleep}
+			Expect(sweep.Start(ctx)).Should(Succeed())
+
+			var ct configv1alpha1.ConfigTemplate
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: tplNS, Name: "sw-x-tpl"}, &ct)).Should(Succeed())
+			warnings := withReason(drain(rec), legacyconfig.EventBindingNotGrandfathered)
+			if vouch {
+				Expect(ct.Annotations).Should(HaveKeyWithValue(legacyconfig.AnnotationGrandfatheredConfigs, cfgNS+"/sw-x-cfg"))
+				Expect(warnings).ShouldNot(ContainElement(ContainSubstring(cfgNS)))
+				continue
+			}
+			Expect(ct.Annotations).ShouldNot(HaveKey(legacyconfig.AnnotationGrandfatheredConfigs))
+			Expect(warnings).Should(ContainElement(SatisfyAll(HavePrefix("Warning"), ContainSubstring(cfgNS+"/sw-x-cfg"))), "%v", warnings)
+		}
 	})
 
 	It("adopts on the second attempt what failed on the first", func() {
@@ -274,6 +312,14 @@ var _ = Describe("The startup migration sweep", func() {
 		sweep := &StartupSweep{Client: k8sClient, Recorder: rec, Ready: never, ReadyTimeout: 5 * time.Second, Now: clock, Sleep: noSleep}
 		Expect(sweep.Start(ctx)).Should(Succeed())
 		Expect(withReason(drain(rec), legacyconfig.EventMigrationAdopted)).Should(HaveLen(2))
+	})
+
+	It("records the legacy configs when the sweep is off", func() {
+		Expect(k8sClient.DeleteAllOf(ctx, &corev1.ConfigMap{}, client.InNamespace("vela-system"), client.HasLabels{legacyconfig.LabelUpgradeRecord})).Should(Succeed())
+		recorder := &UpgradeRecorder{Client: k8sClient, Interval: time.Millisecond}
+		Expect(recorder.NeedLeaderElection()).Should(BeTrue())
+		Expect(recorder.Start(ctx)).Should(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "vela-system", Name: legacyconfig.UpgradeRecordName}, &corev1.ConfigMap{})).Should(Succeed())
 	})
 
 	It("returns nil when the context ends before the sweep", func() {

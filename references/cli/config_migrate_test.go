@@ -149,6 +149,47 @@ var _ = Describe("Test the migrate commands of the config", func() {
 		Expect(out).Should(MatchRegexp(`(?m)^mig-cli\s.*\slegacy\s+\d{4}-`))
 	})
 
+	It("Test config-template migrate records a CLI-written binding from another namespace only with --grandfather-unverified", func() {
+		const other = "mig-cli-other"
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: other}}))).Should(Succeed())
+		inf := config.NewConfigFactory(k8sClient)
+		// a legacy template in default and a config in another namespace bound to it, as the CLI wrote them
+		seedBound := func(tpl, cfgName string) {
+			seedLegacyTemplate(k8sClient, ns, tpl)
+			item, err := inf.ParseConfig(ctx, config.NamespacedName{Name: tpl, Namespace: ns}, config.Metadata{
+				NamespacedName: config.NamespacedName{Name: cfgName, Namespace: other},
+				Properties:     map[string]interface{}{"registry": "docker.io", "auth": map[string]interface{}{"username": "u", "password": "p"}, "useHTTP": true},
+			})
+			Expect(err).Should(BeNil())
+			Expect(inf.CreateOrUpdateConfig(ctx, item, other)).Should(Succeed())
+			DeferCleanup(func() {
+				cleanup([]string{tpl}, nil)
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &configv1alpha1.Config{ObjectMeta: metav1.ObjectMeta{Namespace: other, Name: cfgName}}))).Should(Succeed())
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &v1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: other, Name: cfgName}}))).Should(Succeed())
+			})
+		}
+		templateOf := func(tpl string) configv1alpha1.ConfigTemplate {
+			var ct configv1alpha1.ConfigTemplate
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: tpl}, &ct)).Should(Succeed())
+			return ct
+		}
+
+		By("by default the binding is named in the report and not recorded")
+		seedBound("mig-gf", "gf-cfg")
+		out, _ := run(TemplateCommandGroup, "migrate", "mig-gf", "-n", ns, "--dry-run")
+		Expect(out).Should(ContainSubstring(other + "/gf-cfg"))
+		Expect(out).Should(ContainSubstring("--grandfather-unverified"))
+		out, _ = run(TemplateCommandGroup, "migrate", "mig-gf", "-n", ns)
+		Expect(out).Should(ContainSubstring(other + "/gf-cfg"))
+		Expect(templateOf("mig-gf").Annotations).ShouldNot(HaveKey(config.AnnotationGrandfatheredConfigs))
+
+		By("with the flag it is recorded")
+		seedBound("mig-gf2", "gf-cfg2")
+		_, err := run(TemplateCommandGroup, "migrate", "mig-gf2", "-n", ns, "--grandfather-unverified")
+		Expect(err).Should(Succeed())
+		Expect(templateOf("mig-gf2").Annotations).Should(HaveKeyWithValue(config.AnnotationGrandfatheredConfigs, other+"/gf-cfg2"))
+	})
+
 	It("Test migrate --dry-run prints the CRs and writes nothing", func() {
 		seedLegacyTemplate(k8sClient, ns, "mig-dry")
 		seedLegacyConfigFrom("mig-dry", "mig-dry-cfg")

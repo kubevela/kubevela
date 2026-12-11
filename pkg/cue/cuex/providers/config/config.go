@@ -83,7 +83,10 @@ func ImageRegistry(ctx context.Context, validationParams *ImageRegistryParams) (
 	var message string
 	ok, err := registryHelper.Auth(ctx, imageRegistry)
 	if err != nil {
-		message = err.Error()
+		// The message goes back to whoever wrote the config (a step's status, an admission
+		// denial, the Config's status): say which registry and what status it answered, never
+		// the body of its answer, which comes from wherever the config pointed the validator.
+		message = registries.DescribeAuthError(params.Registry, err)
 		// Not the whole registry: its Auth carries the password.
 		klog.Warningf("validate image-registry %q failed, err: %s", registryForLog(imageRegistry.Registry), redactedErr(err))
 	}

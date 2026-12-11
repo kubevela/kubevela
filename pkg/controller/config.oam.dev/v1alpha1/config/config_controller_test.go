@@ -20,12 +20,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -545,6 +547,55 @@ template: {
 		))
 	})
 
+	It("refuses a tenant template's cluster-scoped or privilege-bearing outputs and creates nothing", func() {
+		// a legacy ConfigMap template outside vela-system: anyone who may write ConfigMaps here authors it
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "config-template-escalate", Namespace: "default"},
+			Data: map[string]string{"template": `
+context: {
+	name:      string
+	namespace: string
+}
+template: {
+	parameter: value: string
+	output: {
+		apiVersion: "v1"
+		kind:       "Secret"
+		stringData: value: parameter.value
+	}
+	outputs: {
+		"crb": {
+			apiVersion: "rbac.authorization.k8s.io/v1"
+			kind:       "ClusterRoleBinding"
+			metadata: name: "\(context.name)-escalate"
+			roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "cluster-admin"}
+			subjects: [{kind: "User", name: "mallory", apiGroup: "rbac.authorization.k8s.io"}]
+		}
+	}
+}
+`},
+		}
+		Expect(k8sClient.Create(ctx, cm)).Should(Succeed())
+		cfg := &configv1alpha1.Config{
+			ObjectMeta: metav1.ObjectMeta{Name: "cfg-escalate", Namespace: "default"},
+			Spec: configv1alpha1.ConfigSpec{
+				TemplateRef: &configv1alpha1.ConfigTemplateReference{Name: "escalate", Namespace: "default"},
+				Properties:  rawExtension(map[string]string{"value": "x"}),
+			},
+		}
+		Expect(k8sClient.Create(ctx, cfg)).Should(Succeed())
+		var gotCfg configv1alpha1.Config
+		eventuallyConfigError(ctx, client.ObjectKeyFromObject(cfg), "cluster-scoped", &gotCfg)
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Name: "cfg-escalate-escalate"}, &rbacv1.ClusterRoleBinding{}))).Should(BeTrue())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: "cfg-escalate"}, &corev1.Secret{}))).Should(BeTrue())
+
+		// a namespaced RoleBinding is refused too: only a system template in vela-system may emit RBAC
+		cm.Data["template"] = strings.Replace(strings.Replace(cm.Data["template"], "ClusterRoleBinding", "RoleBinding", 1), `kind: "ClusterRole", name: "cluster-admin"`, `kind: "ClusterRole", name: "admin"`, 1)
+		Expect(k8sClient.Update(ctx, cm)).Should(Succeed())
+		eventuallyConfigError(ctx, client.ObjectKeyFromObject(cfg), "only a system template", &gotCfg)
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: "cfg-escalate-escalate"}, &rbacv1.RoleBinding{}))).Should(BeTrue())
+	})
+
 	It("denies materializing when a sensitive ConfigTemplate is used with inline spec.properties", func() {
 		ct := &configv1alpha1.ConfigTemplate{
 			ObjectMeta: metav1.ObjectMeta{Name: "ct-sensitive", Namespace: "default"},
@@ -565,9 +616,10 @@ template: {
 		}
 		Expect(k8sClient.Create(ctx, cfg)).Should(Succeed())
 
+		// the controller's cache may not have seen the template Available yet: that transient
+		// Error is not the one under test
 		var gotCfg configv1alpha1.Config
-		eventuallyConfigPhase(ctx, client.ObjectKeyFromObject(cfg), configv1alpha1.ConfigPhaseError, &gotCfg)
-		Expect(gotCfg.Status.GetCondition("Synced").Message).Should(ContainSubstring("is sensitive"))
+		eventuallyConfigError(ctx, client.ObjectKeyFromObject(cfg), "is sensitive", &gotCfg)
 
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: "leaky"}, &corev1.Secret{})).ShouldNot(Succeed())
 	})

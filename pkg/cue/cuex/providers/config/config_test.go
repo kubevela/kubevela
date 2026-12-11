@@ -17,9 +17,11 @@ limitations under the License.
 package config
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -27,6 +29,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"k8s.io/klog/v2"
 
 	"github.com/oam-dev/kubevela/pkg/utils/registries/registriestest"
 )
@@ -84,6 +87,46 @@ func TestImageRegistry(t *testing.T) {
 			require.Equal(t, testCase.expectResult, _v.Returns.Result)
 		})
 	}
+}
+
+func TestImageRegistryMessage(t *testing.T) {
+	const body = "internal-service-body-marker"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+	params := &ImageRegistryParams{Params: ImageRegistryVars{Registry: host, Insecure: true}}
+	v, err := ImageRegistry(context.Background(), params)
+	require.NoError(t, err)
+	require.False(t, v.Returns.Result)
+	require.NotContains(t, v.Returns.Message, body, "what the registry answered is not handed back to the config's author")
+	require.Contains(t, v.Returns.Message, "HTTP 500")
+}
+
+func TestImageRegistryLogsNoPassword(t *testing.T) {
+	const password = "pa55w0rd-marker"
+	var logged bytes.Buffer
+	klog.LogToStderr(false)
+	klog.SetOutput(&logged)
+	t.Cleanup(func() {
+		klog.SetOutput(io.Discard)
+		klog.LogToStderr(true)
+	})
+	host := registriestest.NewServer(t, "guest", "guest")
+	params := &ImageRegistryParams{Params: ImageRegistryVars{Registry: host, Insecure: true}}
+	params.Params.Auth.Username = "someone"
+	params.Params.Auth.Password = password
+	params.Params.Auth.Email = "someone@example.com"
+	v, err := ImageRegistry(context.Background(), params)
+	require.NoError(t, err)
+	require.False(t, v.Returns.Result, "precondition: the sign-in fails, so the failure is logged")
+	klog.Flush()
+	require.Contains(t, logged.String(), "validate image-registry")
+	require.Contains(t, logged.String(), host)
+	require.NotContains(t, logged.String(), password)
+	require.NotContains(t, v.Returns.Message, password)
 }
 
 func TestHelmRepository(t *testing.T) {

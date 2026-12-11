@@ -27,6 +27,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -65,6 +66,10 @@ const (
 	EventMigrationSkipped  = "MigrationSkipped"
 	EventMigrationConflict = "MigrationConflict"
 	EventMigrationFailed   = "MigrationFailed"
+	// EventBindingNotGrandfathered is a Warning, on the template's ConfigMap and on each config
+	// Secret, for a cross-namespace binding migration did not record (dispatchedSecrets): from
+	// then on that config needs the template access review.
+	EventBindingNotGrandfathered = "MigrationBindingNotGrandfathered"
 )
 
 // migrationFieldOwner is the field manager of every write migration makes, so a GitOps tool
@@ -129,6 +134,14 @@ type MigrationOptions struct {
 	DryRun bool
 	// Recorder receives Events on the legacy objects; nil records nothing.
 	Recorder record.EventRecorder
+	// GrandfatherUnverified takes a legacy config Secret at its word where migration has no
+	// evidence for it (evidence.go): when a template is adopted it records every binding from
+	// another namespace that a Secret claims, not only those an Application dispatched before
+	// the upgrade (dispatchedSecrets), and a config's outputs created, or listed, after the
+	// upgrade are adopted. Objects older than their config Secret are never adopted. Only an
+	// operator who has checked those configs sets it (vela config-template migrate
+	// --grandfather-unverified, or the sweep's --config-migration-grandfather-unverified).
+	GrandfatherUnverified bool
 }
 
 // Migrator adopts legacy config templates (config-template-* ConfigMaps) and
@@ -140,6 +153,27 @@ type MigrationOptions struct {
 // the annotation so a second run skips them.
 type Migrator struct {
 	cli client.Client
+	// dispatched caches dispatchedSecrets for the run. It is a snapshot, so a Migrator serves one
+	// run: a retry (the startup sweep's) makes a new one to see trackers written since
+	dispatched map[client.ObjectKey]bool
+	// evidence caches ReadUpgradeEvidence for the run
+	evidence     UpgradeEvidence
+	evidenceRead bool
+}
+
+// upgradeEvidence reads the upgrade's date and record once per run (ReadUpgradeEvidence). A
+// record that cannot be read fails the run, unless the operator vouched for what it would
+// verify: a run without it would drop every binding it cannot verify for good.
+func (m *Migrator) upgradeEvidence(ctx context.Context, vouched bool) (UpgradeEvidence, error) {
+	if m.evidenceRead {
+		return m.evidence, nil
+	}
+	evidence, err := ReadUpgradeEvidence(ctx, m.cli)
+	if err != nil && !vouched {
+		return UpgradeEvidence{}, err
+	}
+	m.evidence, m.evidenceRead = evidence, true
+	return evidence, nil
 }
 
 // NewMigrator returns a Migrator writing through cli.
@@ -444,6 +478,47 @@ func isLegacyConfig(secret *corev1.Secret) bool {
 	return true
 }
 
+// dispatchedSecrets lists the Secrets an Application's ResourceTracker records, part of the evidence
+// migration takes that a legacy config's binding to a template in another namespace was real. A
+// legacy config Secret names its template's namespace in an annotation whoever may write the
+// Secret writes, so a binding is grandfathered only when an Application dispatched the config
+// (the 1.11 create-config step), which the controller recorded in the Application's tracker; only
+// the controller writes trackers. A config the CLI wrote has no such record and is recorded only
+// on an operator's word (MigrationOptions.GrandfatherUnverified). Only a live record counts (not
+// one marked deleted), on the local cluster, and not a component's or a trait's: the step's
+// records name neither, and a k8s-objects component can dispatch a config-shaped Secret too. A
+// workflow step (apply-object) records the same way the config step does, so the record alone
+// does not tell them apart; the upgrade record does (SecretUnchanged): a step that wrote the
+// Secret after the upgrade created it then or changed what the record holds. The step
+// may write the config into another namespace than its Application's, so the tracker's owner
+// namespace is not compared. Trackers are listed once per Migrator (a run); a client refused the
+// list has no evidence.
+func (m *Migrator) dispatchedSecrets(ctx context.Context) (map[client.ObjectKey]bool, error) {
+	if m.dispatched != nil {
+		return m.dispatched, nil
+	}
+	var trackers v1beta1.ResourceTrackerList
+	if err := m.cli.List(ctx, &trackers); err != nil {
+		if apierrors.IsForbidden(err) || IsCRDTypeMissing(err) || meta.IsNoMatchError(err) {
+			m.dispatched = map[client.ObjectKey]bool{}
+			return m.dispatched, nil
+		}
+		return nil, fmt.Errorf("failed to list the resource trackers: %w", err)
+	}
+	dispatched := map[client.ObjectKey]bool{}
+	for _, rt := range trackers.Items {
+		for _, mr := range rt.Spec.ManagedResources {
+			if mr.Deleted || mr.APIVersion != "v1" || mr.Kind != "Secret" || mr.Component != "" || mr.Trait != "" ||
+				(mr.Cluster != "" && mr.Cluster != types.ClusterLocalName) {
+				continue
+			}
+			dispatched[client.ObjectKey{Namespace: mr.Namespace, Name: mr.Name}] = true
+		}
+	}
+	m.dispatched = dispatched
+	return dispatched, nil
+}
+
 func templateNamespaceOf(secret *corev1.Secret) string {
 	if ns := secret.Annotations[types.AnnotationConfigTemplateNamespace]; ns != "" {
 		return ns
@@ -546,12 +621,39 @@ func (m *Migrator) migrateTemplateConfigMap(ctx context.Context, cm *corev1.Conf
 		Spec:       spec,
 	}
 	applyTemplateLabels(ct, tmpl.Labels)
+	var unverified []string
+	var unverifiedSecrets []*corev1.Secret
 	if spec.Scope != configv1alpha1.ConfigTemplateScopeSystem {
 		var grandfathered []string
-		for _, secret := range bound {
-			if secret.Namespace != cm.Namespace {
-				grandfathered = append(grandfathered, secret.Namespace+"/"+secret.Name)
+		var dispatched map[client.ObjectKey]bool
+		var evidence UpgradeEvidence
+		for i := range bound {
+			secret := &bound[i]
+			if secret.Namespace == cm.Namespace {
+				continue
 			}
+			key := secret.Namespace + "/" + secret.Name
+			if !opts.GrandfatherUnverified {
+				if dispatched == nil {
+					if dispatched, err = m.dispatchedSecrets(ctx); err != nil {
+						finish(MigrationFailed, err.Error())
+						return
+					}
+					if evidence, err = m.upgradeEvidence(ctx, opts.GrandfatherUnverified); err != nil {
+						finish(MigrationFailed, err.Error())
+						return
+					}
+				}
+				// the tracker says an Application dispatched a Secret of the name; that it was
+				// this binding, a 1.11 step's, takes a Secret whose binding is as the upgrade
+				// record has it (SecretUnchanged)
+				if !dispatched[client.ObjectKeyFromObject(secret)] || !evidence.SecretUnchanged(secret) {
+					unverified = append(unverified, key)
+					unverifiedSecrets = append(unverifiedSecrets, secret)
+					continue
+				}
+			}
+			grandfathered = append(grandfathered, key)
 		}
 		if len(grandfathered) > 0 {
 			ct.Annotations = map[string]string{AnnotationGrandfatheredConfigs: strings.Join(grandfathered, ",")}
@@ -559,6 +661,10 @@ func (m *Migrator) migrateTemplateConfigMap(ctx context.Context, cm *corev1.Conf
 	}
 	res.Target = ct
 	reason := fmt.Sprintf("ConfigTemplate %s created", name)
+	if len(unverified) > 0 {
+		reason += fmt.Sprintf("; %d binding(s) from other namespaces not recorded, since no Application dispatched their config before the upgrade: %s. Those configs need the template access review from now on; an operator who has checked them can record them instead by running this migration with --grandfather-unverified before the template is adopted",
+			len(unverified), strings.Join(unverified, ", "))
+	}
 	if opts.DryRun {
 		finish(MigrationAdopted, reason)
 		return
@@ -572,6 +678,18 @@ func (m *Migrator) migrateTemplateConfigMap(ctx context.Context, cm *corev1.Conf
 		return
 	}
 	finish(MigrationAdopted, reason)
+	// The adoption is a Normal event; a binding it dropped is not, so it is reported apart, on
+	// the template and on each config, where whoever owns the config looks.
+	if len(unverified) > 0 {
+		m.event(opts, cm, corev1.EventTypeWarning, EventBindingNotGrandfathered, fmt.Sprintf(
+			"ConfigTemplate %s/%s does not grandfather %d config(s) from other namespaces, since no Application dispatched them before the upgrade: %s. They need the template access review from now on",
+			cm.Namespace, name, len(unverified), strings.Join(unverified, ", ")))
+		for _, secret := range unverifiedSecrets {
+			m.event(opts, secret, corev1.EventTypeWarning, EventBindingNotGrandfathered, fmt.Sprintf(
+				"the binding of this config to template %s/%s is not grandfathered, since no Application dispatched this config before the upgrade; it needs the template access review from now on",
+				cm.Namespace, name))
+		}
+	}
 }
 
 // migrateConfigSecret adopts one legacy config Secret into a Config CR of the same
@@ -626,7 +744,7 @@ func (m *Migrator) migrateConfigSecret(ctx context.Context, secret *corev1.Secre
 				finish(MigrationFailed, err.Error())
 				return
 			}
-			if err := m.adopt(ctx, existing, secret, refs); err != nil {
+			if err := m.adopt(ctx, existing, secret, refs, opts.GrandfatherUnverified); err != nil {
 				finish(MigrationFailed, err.Error())
 				return
 			}
@@ -647,6 +765,13 @@ func (m *Migrator) migrateConfigSecret(ctx context.Context, secret *corev1.Secre
 	if outside := outputsOutside(refs, secret.Namespace); len(outside) > 0 {
 		finish(MigrationConflict, fmt.Sprintf("%d output object(s) outside %s would be recreated there by the controller: %s",
 			len(outside), secret.Namespace, strings.Join(outside, ", ")))
+		return
+	}
+	if conflict, err := m.untrustedOutputs(ctx, secret, refs, opts.GrandfatherUnverified); err != nil {
+		finish(MigrationFailed, err.Error())
+		return
+	} else if conflict != "" {
+		finish(MigrationConflict, conflict)
 		return
 	}
 	cfg, propsSecret, block, err := m.buildConfig(ctx, secret)
@@ -701,7 +826,7 @@ func (m *Migrator) migrateConfigSecret(ctx context.Context, secret *corev1.Secre
 		finish(MigrationFailed, reason)
 		return
 	}
-	if err := m.adopt(ctx, cfg, secret, refs); err != nil {
+	if err := m.adopt(ctx, cfg, secret, refs, opts.GrandfatherUnverified); err != nil {
 		finish(MigrationFailed, fmt.Sprintf("Config %s created but adoption did not finish: %v", secret.Name, err))
 		return
 	}
@@ -1002,6 +1127,71 @@ func outputsOutside(refs []corev1.ObjectReference, namespace string) []string {
 	return names
 }
 
+// LegacyOutputPredates reports an object created before the legacy config Secret that lists it in
+// objects-reference. The legacy factory writes the Secret and then its outputs, so an output it
+// created is never older than the Secret. objects-reference is written by whoever may write the
+// Secret, so an entry is no evidence on its own: an older object was there before the config, an
+// administrator's quota or role binding say, and is not the config's to take over. The API server
+// sets creation timestamps, to the second; an object created in the Secret's second counts as
+// the config's.
+func LegacyOutputPredates(secret, obj metav1.Object) bool {
+	created, secretCreated := obj.GetCreationTimestamp(), secret.GetCreationTimestamp()
+	return created.Before(&secretCreated)
+}
+
+// untrustedOutputs is the conflict, if any, in adopting the objects refs lists in the Secret's
+// namespace that exist: objects-reference is written by whoever may write the Secret, so an
+// entry is no evidence on its own (evidence.go). Each object must be no older than the Secret,
+// and, unless the operator vouched, the list must be as the upgrade record has it
+// (SecretUnchanged) and each object created before the upgrade (LegacyOutputAdoptable). An entry
+// added after the upgrade, naming an administrator's quota or role binding created after the
+// Secret, would otherwise hand that object to the Config, and deleting the Config would delete it.
+func (m *Migrator) untrustedOutputs(ctx context.Context, secret *corev1.Secret, refs []corev1.ObjectReference, vouched bool) (string, error) {
+	var older, later []string
+	var evidence UpgradeEvidence
+	found := 0
+	for _, ref := range refs {
+		if ref.Namespace != secret.Namespace {
+			continue
+		}
+		obj := convertObjectReference2Unstructured(ref)
+		if err := m.cli.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+			if apierrors.IsNotFound(err) || IsCRDTypeMissing(err) || meta.IsNoMatchError(err) {
+				continue
+			}
+			return "", fmt.Errorf("output object %s %s: %w", ref.Kind, ref.Name, err)
+		}
+		if found == 0 {
+			// read only for a config whose list names an object, so a cluster without the
+			// record still migrates the configs that have none
+			var err error
+			if evidence, err = m.upgradeEvidence(ctx, vouched); err != nil {
+				return "", err
+			}
+		}
+		found++
+		name := fmt.Sprintf("%s %s", ref.Kind, ref.Name)
+		switch {
+		case LegacyOutputPredates(secret, obj):
+			older = append(older, name)
+		case !LegacyOutputAdoptable(secret, obj, evidence.Cutoff, vouched):
+			later = append(later, name)
+		}
+	}
+	if len(older) > 0 {
+		return fmt.Sprintf("%d object(s) that objects-reference lists existed before the config Secret, so the legacy config did not create them and migration does not adopt them: %s",
+			len(older), strings.Join(older, ", ")), nil
+	}
+	if len(later) > 0 {
+		return fmt.Sprintf("%d object(s) that objects-reference lists were created after the upgrade, so a 1.11 KubeVela did not create them for this config and migration does not adopt them: %s. An operator who has checked them can migrate with --grandfather-unverified",
+			len(later), strings.Join(later, ", ")), nil
+	}
+	if found > 0 && !vouched && !evidence.SecretUnchanged(secret) {
+		return "the config Secret's objects-reference or properties changed since the upgrade (or the upgrade record does not hold it), so migration does not take its list of outputs as the config's own. An operator who has checked them can migrate with --grandfather-unverified", nil
+	}
+	return "", nil
+}
+
 // adopt makes cfg the controller owner of everything the legacy config left
 // behind, patching in this order: output objects, the distribution Application,
 // the companion properties Secret, and the config Secret last. Outputs outside the
@@ -1011,12 +1201,27 @@ func outputsOutside(refs []corev1.ObjectReference, namespace string) []string {
 // update re-enqueues it, so the Secret patch has to be the final trigger. The
 // Secret also receives the migrated-to annotation. Every step is idempotent, so a
 // resumed run finishes whatever an earlier one left.
-func (m *Migrator) adopt(ctx context.Context, cfg *configv1alpha1.Config, secret *corev1.Secret, refs []corev1.ObjectReference) error {
+func (m *Migrator) adopt(ctx context.Context, cfg *configv1alpha1.Config, secret *corev1.Secret, refs []corev1.ObjectReference, vouched bool) error {
 	for _, ref := range refs {
 		if ref.Namespace != secret.Namespace {
 			continue
 		}
 		obj := convertObjectReference2Unstructured(ref)
+		if err := m.cli.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+			if apierrors.IsNotFound(err) || IsCRDTypeMissing(err) || meta.IsNoMatchError(err) {
+				continue
+			}
+			return fmt.Errorf("output object %s %s: %w", ref.Kind, ref.Name, err)
+		}
+		// a run that created the Config before these checks existed, resumed: never take over
+		// what was there before the config, or what was created after the upgrade
+		evidence, err := m.upgradeEvidence(ctx, vouched)
+		if err != nil {
+			return err
+		}
+		if !LegacyOutputAdoptable(secret, obj, evidence.Cutoff, vouched) {
+			continue
+		}
 		if err := m.own(ctx, cfg, obj, false); err != nil {
 			if apierrors.IsNotFound(err) || IsCRDTypeMissing(err) {
 				continue
