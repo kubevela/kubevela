@@ -112,7 +112,7 @@ type ExplainDefinitionOutput struct {
 	// Workload is set for component definitions.
 	Workload *WorkloadInfo `json:"workload,omitempty" jsonschema:"For components: the workload type, apiVersion and kind the template declares."`
 	// Trait is set for trait definitions.
-	Trait *TraitBehaviour `json:"trait,omitempty" jsonschema:"For traits: the workloads it applies to, what it conflicts with, and whether it restarts pods or manages the workload."`
+	Trait *TraitBehaviour `json:"trait,omitempty" jsonschema:"For traits: the workloads and component types it applies to, what it conflicts with, and whether it restarts pods or manages the workload."`
 	// RestrictedToNamespaces lists where the definition may be used when
 	// the platform restricts it.
 	RestrictedToNamespaces []string `json:"restrictedToNamespaces,omitempty" jsonschema:"Namespaces the definition may be used in, when the platform restricts it."`
@@ -180,6 +180,15 @@ func (d *deps) explainDefinition(ctx context.Context, _ *sdk.CallToolRequest, in
 	out.Abstract = facts.abstract
 	out.Workload = facts.workload
 	out.Trait = facts.trait
+	if facts.trait != nil && facts.extends != "" {
+		if empty := inheritableTraitFieldsLeftEmpty(facts.trait); len(empty) > 0 {
+			// A child trait inherits these from its parent when it leaves them
+			// empty (appfile.inheritTraitAttributes); trait shows only its own.
+			out.Meta.Warnings = append(out.Meta.Warnings, fmt.Sprintf(
+				"this trait extends %q and leaves %s empty, so it takes them from its parent; explain the parent for their values",
+				facts.extends, strings.Join(empty, ", ")))
+		}
+	}
 	out.RestrictedToNamespaces = facts.restricted
 	out.RestrictedBySelector = facts.selector
 	out.Health = facts.health
@@ -376,6 +385,29 @@ func restrictionsOf(r *oamcommon.DefinitionRestrictions) ([]string, string) {
 		selector = metav1.FormatLabelSelector(r.NamespaceSelector)
 	}
 	return r.Namespaces, text(selector)
+}
+
+// inheritableTraitFieldsLeftEmpty names the attributes a child trait inherits
+// from its parent because it leaves them empty; see
+// appfile.inheritTraitAttributes.
+func inheritableTraitFieldsLeftEmpty(t *TraitBehaviour) []string {
+	var empty []string
+	if len(t.AppliesToWorkloads) == 0 {
+		empty = append(empty, "appliesToWorkloads")
+	}
+	if len(t.AppliesToComponents) == 0 {
+		empty = append(empty, "appliesToComponents")
+	}
+	if len(t.ConflictsWith) == 0 {
+		empty = append(empty, "conflictsWith")
+	}
+	if t.WorkloadRefPath == "" {
+		empty = append(empty, "workloadRefPath")
+	}
+	if t.Stage == "" {
+		empty = append(empty, "stage")
+	}
+	return empty
 }
 
 func healthRules(s *oamcommon.Status) HealthRules {

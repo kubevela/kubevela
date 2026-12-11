@@ -196,6 +196,28 @@ var _ = Describe("explain_definition", func() {
 		Expect(out.Meta.Warnings).To(ContainElement(ContainSubstring("extends another")))
 	})
 
+	It("warns that a child trait takes the attributes it leaves empty from its parent", func() {
+		child := &v1beta1.TraitDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: "expose-team", Namespace: types.DefaultKubeVelaNS},
+			Spec: v1beta1.TraitDefinitionSpec{
+				Extends:       "expose",
+				ConflictsWith: []string{"gateway-team"},
+				Schematic:     &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: "$super: properties: {}\n"}},
+			},
+		}
+		h = startHarness(Options{Namespaces: []string{"team-a"}}, append(explainFixtures(), child)...)
+		var out ExplainDefinitionOutput
+		res := h.call("explain_definition", map[string]any{"name": "expose-team", "type": "trait"}, &out)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(out.Trait.AppliesToComponents).To(BeEmpty())
+		Expect(out.Meta.Warnings).To(ContainElement(
+			`this trait extends "expose" and leaves appliesToWorkloads, appliesToComponents, workloadRefPath, stage empty, so it takes them from its parent; explain the parent for their values`))
+
+		var parent ExplainDefinitionOutput
+		h.call("explain_definition", map[string]any{"name": "expose", "type": "trait"}, &parent)
+		Expect(parent.Meta.Warnings).NotTo(ContainElement(ContainSubstring("takes them from its parent")))
+	})
+
 	It("returns the definition's metadata and the inspection error for a template that does not parse", func() {
 		broken := &v1beta1.ComponentDefinition{
 			ObjectMeta: metav1.ObjectMeta{Name: "broken", Namespace: types.DefaultKubeVelaNS, Annotations: map[string]string{types.AnnoDefinitionDescription: "half written"}},
