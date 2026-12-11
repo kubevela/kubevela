@@ -109,7 +109,7 @@ jobs:
 
       - name: Generate SBOM for Vela Core Image
         id: generate_vela_core_sbom
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ghcr.io/${{ github.repository_owner }}/oamdev/vela-core:${{ steps.get_version.outputs.VERSION }}
           registry-username: ${{ github.actor }}
@@ -166,7 +166,7 @@ jobs:
 
       - name: Generate SBOM for Vela CLI Image
         id: generate_sbom
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ghcr.io/${{ github.repository_owner }}/oamdev/vela-cli:${{ steps.get_version.outputs.VERSION }}
           registry-username: ${{ github.actor }}
@@ -191,7 +191,7 @@ jobs:
           docker.io/oamdev/vela-cli@${{ steps.meta-vela-cli.outputs.digest }}
 
       - name: Publish SBOMs as release artifacts
-        uses: anchore/sbom-action/publish-sbom@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action/publish-sbom@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
 
   provenance-ghcr:
     name: Generate and Push Provenance to GCHR
