@@ -697,8 +697,18 @@ func TestValidateTraitAppliesToComponents(t *testing.T) {
 		errs := appliesToErrs(h, app)
 
 		require.Len(t, errs, 1)
-		assert.Equal(t, fmt.Sprintf(errFmtTraitNotAppliableToEither, "sts-on-web", "web", "webservice", "deployments.apps",
-			[]string{"statefulsets.apps"}, []string{"webservice"}), errs[0].Detail)
+		assert.Equal(t, `trait "sts-on-web" cannot apply to component "web" of type "webservice" (workload "deployments.apps"); `+
+			`appliesToWorkloads: ["statefulsets.apps"]; appliesToComponents: ["webservice"]`, errs[0].Detail)
+	})
+
+	t.Run("a component with no workload type gets no workload clause", func(t *testing.T) {
+		app := appliesToApp(component("objs", "k8s-objects", "sts-on-web"))
+
+		errs := appliesToErrs(h, app)
+
+		require.Len(t, errs, 1)
+		assert.Equal(t, `trait "sts-on-web" cannot apply to component "objs" of type "k8s-objects"; `+
+			`appliesToWorkloads: ["statefulsets.apps"]; appliesToComponents: ["webservice"]`, errs[0].Detail)
 	})
 
 	t.Run("when both are set and the component does not match, the error names both", func(t *testing.T) {
@@ -751,20 +761,45 @@ func TestValidateTraitAppliesToComponents(t *testing.T) {
 		assert.Equal(t, `trait "web-only" cannot apply to component "store" of type "kit-v1-bucket"; appliesToComponents: ["webservice"]`, errs[0].Detail)
 	})
 
-	t.Run("a replaced type is matched by the definition that replaces it", func(t *testing.T) {
+	t.Run("a replaced type matches by the name written or the definition that replaces it", func(t *testing.T) {
 		webNext := appliesToComponentDef("web-next", deployment)
-		labels, value, err := naming.ReplacesStamp([]string{"webservice"})
+		labels, value, err := naming.ReplacesStamp([]string{"oldweb"})
 		require.NoError(t, err)
 		webNext.SetLabels(labels)
 		webNext.SetAnnotations(map[string]string{naming.AnnoReplacesKey: value})
-		nextOnly := componentsTraitDef("next-only", nil, "web-next")
-		h := appliesToHandler(append(definitions, webNext, nextOnly)...)
+		h := appliesToHandler(append(definitions, webNext,
+			componentsTraitDef("c-oldweb", nil, "oldweb"),
+			componentsTraitDef("c-next", nil, "web-next"),
+			componentsTraitDef("c-worker", nil, "worker"),
+			componentsTraitDef("c-oldweb-sts", []string{"statefulsets.apps"}, "oldweb"),
+		)...)
 
-		// "webservice" resolves to web-next, as it does when the component renders.
-		assert.Empty(t, appliesToErrs(h, appliesToApp(component("web", "webservice", "next-only"))))
-		errs := appliesToErrs(h, appliesToApp(component("web", "webservice", "web-only")))
-		require.Len(t, errs, 1)
-		assert.Equal(t, "spec.components[0].traits[0].type", errs[0].Field)
+		// "oldweb" resolves to web-next, as it does when the component renders;
+		// a trait listing either name applies.
+		assert.Empty(t, appliesToErrs(h, appliesToApp(component("c", "oldweb", "c-oldweb", "c-next"))))
+
+		errs := appliesToErrs(h, appliesToApp(component("c", "oldweb", "c-worker", "c-oldweb-sts")))
+		require.Len(t, errs, 2)
+		// Errors name the resolved definition, as the appliesToWorkloads message does.
+		assert.Equal(t, `trait "c-worker" cannot apply to component "c" of type "web-next"; appliesToComponents: ["worker"]`, errs[0].Detail)
+		// The workload check still runs on the resolved definition.
+		assert.Contains(t, errs[1].Detail, `trait "c-oldweb-sts" cannot apply to component "c" of type "web-next" (workload "deployments.apps")`)
+	})
+
+	t.Run("crate references match in either spelling, on either side", func(t *testing.T) {
+		bucket := &v1beta1.ComponentDefinition{ObjectMeta: kitMeta("bucket"), Spec: v1beta1.ComponentDefinitionSpec{
+			Crate: "kit", APIVersion: "v1", Workload: deployment,
+			Schematic: &common.Schematic{CUE: &common.CUE{Template: "output: {}"}},
+		}}
+		h := appliesToHandler(append(definitions, bucket,
+			componentsTraitDef("by-reference", nil, "kit/v1/bucket"),
+			componentsTraitDef("by-installed-name", nil, "kit-v1-bucket"),
+		)...)
+
+		for _, compType := range []string{"kit/v1/bucket", "kit-v1-bucket"} {
+			app := appliesToApp(component("store", compType, "by-reference", "by-installed-name"))
+			assert.Empty(t, appliesToErrs(h, app), "component type %q", compType)
+		}
 	})
 
 	t.Run("an update that keeps the trait only warns", func(t *testing.T) {

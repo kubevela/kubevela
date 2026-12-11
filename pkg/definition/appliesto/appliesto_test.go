@@ -65,25 +65,30 @@ func TestAllowsComponent(t *testing.T) {
 	cases := []struct {
 		name       string
 		components []string
-		definition string
-		ancestors  []string
+		names      []string
 		want       bool
 	}{
-		{"empty list applies to any component", nil, "worker", nil, true},
-		{"listed definition", []string{"webservice"}, "webservice", nil, true},
-		{"unlisted definition", []string{"webservice"}, "worker", nil, false},
-		{"any entry may match", []string{"worker", "webservice"}, "webservice", nil, true},
-		{"a listed parent counts", []string{"webservice"}, "team-web", []string{"webservice"}, true},
-		{"a listed grandparent counts", []string{"webservice"}, "team-web", []string{"base-web", "webservice"}, true},
-		{"unlisted chain", []string{"webservice"}, "team-web", []string{"base-web"}, false},
-		{"a parent pinned to a revision counts as the parent", []string{"webservice"}, "team-web", []string{"webservice@v3"}, true},
-		{"an @vN suffix on the definition name is ignored too", []string{"webservice"}, "webservice@v1", nil, true},
-		{"a workload kind is not a component name", []string{"deployments.apps"}, "webservice", nil, false},
-		{"names are matched whole", []string{"web"}, "webservice", nil, false},
+		{"empty list applies to any component", nil, []string{"worker"}, true},
+		{"listed definition", []string{"webservice"}, []string{"webservice"}, true},
+		{"unlisted definition", []string{"webservice"}, []string{"worker"}, false},
+		{"any entry may match", []string{"worker", "webservice"}, []string{"webservice"}, true},
+		{"a listed parent counts", []string{"webservice"}, []string{"team-web", "webservice"}, true},
+		{"a listed grandparent counts", []string{"webservice"}, []string{"team-web", "base-web", "webservice"}, true},
+		{"unlisted chain", []string{"webservice"}, []string{"team-web", "base-web"}, false},
+		{"the type as written counts when it resolved to another definition", []string{"oldweb"}, []string{"oldweb", "web-next"}, true},
+		{"a parent pinned to a revision counts as the parent", []string{"webservice"}, []string{"team-web", "webservice@v3"}, true},
+		{"a type pinned to a revision counts as its definition", []string{"webservice"}, []string{"webservice@v1"}, true},
+		{"a crate entry matches the installed name", []string{"kit/v1/bucket"}, []string{"kit-v1-bucket"}, true},
+		{"an installed-name entry matches a crate reference", []string{"kit-v1-bucket"}, []string{"kit/v1/bucket"}, true},
+		{"a pinned crate reference counts as its definition", []string{"kit/v1/bucket"}, []string{"kit/v1/bucket@v2"}, true},
+		{"a parent written as a crate reference counts", []string{"kit-v1-base"}, []string{"team-bucket", "kit/v1/base"}, true},
+		{"another crate line is another definition", []string{"kit/v1/bucket"}, []string{"kit/v2/bucket"}, false},
+		{"a workload kind is not a component name", []string{"deployments.apps"}, []string{"webservice"}, false},
+		{"names are matched whole", []string{"web"}, []string{"webservice"}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, AllowsComponent(tc.components, tc.definition, tc.ancestors))
+			assert.Equal(t, tc.want, AllowsComponent(tc.components, tc.names...))
 		})
 	}
 }

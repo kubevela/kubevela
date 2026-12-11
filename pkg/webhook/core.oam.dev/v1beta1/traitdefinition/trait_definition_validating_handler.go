@@ -29,7 +29,6 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
@@ -39,6 +38,7 @@ import (
 	velatypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	controller "github.com/oam-dev/kubevela/pkg/controller/core.oam.dev"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
 	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 	"github.com/oam-dev/kubevela/pkg/definition/nsrestrict"
@@ -296,16 +296,18 @@ func ValidateConflictsWith(_ context.Context, td v1beta1.TraitDefinition) error 
 }
 
 // ValidateAppliesToComponents checks that each spec.appliesToComponents entry
-// is a plain ComponentDefinition name. A pinned revision ("webservice@v1") is
+// names a ComponentDefinition the way a component type does: a definition
+// name, or a crate reference <crate>/<line>/<name>. It is the rule a
+// definition's replaces list follows. A pinned revision ("webservice@v1") is
 // refused rather than ignored: the entry matches every revision anyway, and a
 // pin would read as a restriction admission does not apply.
 func ValidateAppliesToComponents(_ context.Context, td v1beta1.TraitDefinition) error {
 	for _, name := range td.Spec.AppliesToComponents {
 		if strings.Contains(name, "@") {
-			return fmt.Errorf("invalid spec.appliesToComponents entry %q: list the ComponentDefinition name without a revision", name)
+			return fmt.Errorf("invalid spec.appliesToComponents entry %q: list the ComponentDefinition without a revision", name)
 		}
-		if errs := validation.IsDNS1123Subdomain(name); len(errs) > 0 {
-			return fmt.Errorf("invalid spec.appliesToComponents entry %q: not a ComponentDefinition name: %s", name, strings.Join(errs, "; "))
+		if naming.CheckReplacedName(name) != nil {
+			return fmt.Errorf("invalid spec.appliesToComponents entry %q: write a ComponentDefinition name, or <crate>/<line>/<name>", name)
 		}
 	}
 	return nil

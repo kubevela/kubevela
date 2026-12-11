@@ -19,6 +19,7 @@ package traitdefinition
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -487,8 +488,8 @@ func TestHandleValidatesAppliesToComponents(t *testing.T) {
 		}}
 	}
 
-	t.Run("allows definition names", func(t *testing.T) {
-		resp := h.Handle(context.Background(), build(admissionv1.Create, []string{"webservice", "team-web"}))
+	t.Run("allows definition names and crate references", func(t *testing.T) {
+		resp := h.Handle(context.Background(), build(admissionv1.Create, []string{"webservice", "team-web", "kit/v1/bucket", "kit-v1-bucket"}))
 		require.True(t, resp.Allowed, "%v", resp.Result)
 	})
 
@@ -496,20 +497,17 @@ func TestHandleValidatesAppliesToComponents(t *testing.T) {
 		resp := h.Handle(context.Background(), build(admissionv1.Create, []string{"webservice@v1"}))
 		require.False(t, resp.Allowed)
 		require.Contains(t, resp.Result.Message,
-			`invalid spec.appliesToComponents entry "webservice@v1": list the ComponentDefinition name without a revision`)
+			`invalid spec.appliesToComponents entry "webservice@v1": list the ComponentDefinition without a revision`)
 	})
 
-	t.Run("refuses an entry that cannot name a definition", func(t *testing.T) {
-		resp := h.Handle(context.Background(), build(admissionv1.Create, []string{"Web Service"}))
-		require.False(t, resp.Allowed)
-		require.Contains(t, resp.Result.Message, `invalid spec.appliesToComponents entry "Web Service": not a ComponentDefinition name`)
-	})
-
-	t.Run("refuses a crate-qualified type", func(t *testing.T) {
-		resp := h.Handle(context.Background(), build(admissionv1.Create, []string{"s3/v1/bucket"}))
-		require.False(t, resp.Allowed)
-		require.Contains(t, resp.Result.Message, `invalid spec.appliesToComponents entry "s3/v1/bucket"`)
-	})
+	for _, entry := range []string{"Web Service", "kit/v1", "kit/x/bucket", "kit/v1/bucket/extra", ""} {
+		t.Run(fmt.Sprintf("refuses %q", entry), func(t *testing.T) {
+			resp := h.Handle(context.Background(), build(admissionv1.Create, []string{entry}))
+			require.False(t, resp.Allowed)
+			require.Contains(t, resp.Result.Message,
+				fmt.Sprintf(`invalid spec.appliesToComponents entry %q: write a ComponentDefinition name, or <crate>/<line>/<name>`, entry))
+		})
+	}
 
 	t.Run("is checked on update too", func(t *testing.T) {
 		resp := h.Handle(context.Background(), build(admissionv1.Update, []string{"webservice@v1"}))

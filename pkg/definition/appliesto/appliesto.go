@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 )
 
 // Allows reports whether rules allow a trait on a component whose workload is
@@ -43,25 +44,32 @@ func Allows(rules []string, workload string) bool {
 }
 
 // AllowsComponent reports whether components, a trait's appliesToComponents,
-// allow it on a component whose ComponentDefinition is definition and which
-// extends ancestors (nearest first, as written in spec.extends). An empty
-// list allows anything. A pinned revision ("webservice@v3") counts as its
-// definition.
-func AllowsComponent(components []string, definition string, ancestors []string) bool {
+// allow it on a component known by names: its type as the Application wrote
+// it, the definition that type resolved to, and the definitions it extends.
+// One listed name is enough. An empty list allows anything.
+//
+// Names and entries are compared by the definition they name, so a pinned
+// revision ("webservice@v3") counts as its definition, and a crate reference
+// ("kit/v1/bucket") matches its installed name ("kit-v1-bucket").
+func AllowsComponent(components []string, names ...string) bool {
 	if len(components) == 0 {
 		return true
 	}
-	return slices.ContainsFunc(append([]string{definition}, ancestors...), func(name string) bool {
-		return slices.Contains(components, unpinned(name))
+	listed := make(map[string]bool, len(components))
+	for _, c := range components {
+		listed[definitionKey(c)] = true
+	}
+	return slices.ContainsFunc(names, func(name string) bool {
+		return listed[definitionKey(name)]
 	})
 }
 
-// unpinned strips a pinned revision: "webservice@v3" is "webservice".
-func unpinned(name string) string {
+// definitionKey is the installed definition name a type or entry refers to.
+func definitionKey(name string) string {
 	if i := strings.LastIndex(name, "@"); i > 0 {
-		return name[:i]
+		name = name[:i]
 	}
-	return name
+	return naming.DefinitionNameOf(name)
 }
 
 // ruleMatches checks one appliesToWorkloads entry against a workload.

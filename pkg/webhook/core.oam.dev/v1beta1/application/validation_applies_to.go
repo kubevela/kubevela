@@ -40,13 +40,17 @@ import (
 const (
 	errFmtTraitNotAppliable            = "trait %q cannot apply to component %q of type %q (workload %q); appliesToWorkloads: %q"
 	errFmtTraitNotAppliableToComponent = "trait %q cannot apply to component %q of type %q; appliesToComponents: %q"
-	errFmtTraitNotAppliableToEither    = "trait %q cannot apply to component %q of type %q (workload %q); appliesToWorkloads: %q; appliesToComponents: %q"
+	// The %s is the workload clause, left out for a component with no
+	// workload type such as k8s-objects.
+	errFmtTraitNotAppliableToEither = "trait %q cannot apply to component %q of type %q%s; appliesToWorkloads: %q; appliesToComponents: %q"
 )
 
 // appliesToTarget is what a trait's appliesToWorkloads and appliesToComponents
 // are matched against.
 type appliesToTarget struct {
-	// definition is the ComponentDefinition name.
+	// written is the component type as the Application wrote it.
+	written string
+	// definition is the ComponentDefinition name the type resolved to.
 	definition string
 	// ancestors are the definitions it extends, nearest first, as written.
 	ancestors []string
@@ -124,8 +128,13 @@ func (h *ValidatingHandler) ValidateTraitAppliesTo(ctx context.Context, app, old
 
 // traitApplies reports whether def may go on a component resolved to target.
 func traitApplies(def *v1beta1.TraitDefinition, target appliesToTarget) bool {
+	// The type as written counts as well as the resolved definition: a
+	// definition that replaces a type keeps apps written for the old name
+	// working, traits included. The workload check still uses the resolved
+	// definition.
+	names := append([]string{target.written, target.definition}, target.ancestors...)
 	return appliesto.Allows(def.Spec.AppliesToWorkloads, target.workload) &&
-		appliesto.AllowsComponent(def.Spec.AppliesToComponents, target.definition, target.ancestors)
+		appliesto.AllowsComponent(def.Spec.AppliesToComponents, names...)
 }
 
 // traitNotAppliable says why def may not go on component comp. It names the
@@ -139,7 +148,11 @@ func traitNotAppliable(def *v1beta1.TraitDefinition, comp string, target applies
 	case len(workloads) == 0:
 		return fmt.Sprintf(errFmtTraitNotAppliableToComponent, def.Name, comp, target.definition, components)
 	default:
-		return fmt.Sprintf(errFmtTraitNotAppliableToEither, def.Name, comp, target.definition, target.workload, workloads, components)
+		workload := ""
+		if target.workload != "" {
+			workload = fmt.Sprintf(" (workload %q)", target.workload)
+		}
+		return fmt.Sprintf(errFmtTraitNotAppliableToEither, def.Name, comp, target.definition, workload, workloads, components)
 	}
 }
 
@@ -191,7 +204,7 @@ func (h *ValidatingHandler) resolveAppliesToTarget(ctx context.Context, app *v1b
 	if err != nil {
 		return nil, err
 	}
-	return &appliesToTarget{definition: cd.Name, ancestors: ancestors, workload: workload}, nil
+	return &appliesToTarget{written: compType, definition: cd.Name, ancestors: ancestors, workload: workload}, nil
 }
 
 // resolveAppliesToTrait resolves a trait type with its inherited fields. nil
