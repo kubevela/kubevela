@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kubevela/pkg/controller/sharding"
@@ -145,6 +146,15 @@ func TestARollbackCopyOfACompressedControllerRevisionIsAdmitted(t *testing.T) {
 	genuine.Spec.Application = *app.DeepCopy()
 	genuine.Spec.Application.Status = common.AppStatus{}
 	genuine.Spec.ComponentDefinitions = map[string]*v1beta1.ComponentDefinition{"webservice": def.DeepCopy()}
+	// A ref-objects component's object, recorded as the controller read it.
+	referred := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "settings", Namespace: ns, Labels: map[string]string{"team": "a"}},
+		Data: map[string]string{"k": "v"}}
+	require.NoError(t, cli.Create(ctx, referred))
+	referred.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("ConfigMap"))
+	require.NotEmpty(t, referred.ManagedFields, "the referred object carries server populated metadata")
+	referredRaw, err := json.Marshal(referred)
+	require.NoError(t, err)
+	genuine.Spec.ReferredObjects = []common.ReferredObject{{RawExtension: runtime.RawExtension{Raw: referredRaw}}}
 	genuine.Spec.Compression.SetType(compression.Zstd)
 	require.NoError(t, cli.Create(ctx, genuine))
 	// The Application has moved on from shop-v1, so the rollback is numbered after it.
@@ -195,6 +205,9 @@ func TestARollbackCopyOfACompressedControllerRevisionIsAdmitted(t *testing.T) {
 			extra.Name = "worker"
 			r.Spec.ComponentDefinitions["worker"] = extra
 		},
+		"a referred object": func(r *v1beta1.ApplicationRevision) {
+			r.Spec.ReferredObjects[0].Raw = []byte(strings.Replace(string(r.Spec.ReferredObjects[0].Raw), `"k":"v"`, `"k":"evil"`, 1))
+		},
 	} {
 		require.ErrorContains(t, admit(ctx, cli, copyOf("shop-v8", mutate)), refused, "a copy that changes %s", name)
 	}
@@ -206,6 +219,13 @@ func TestARollbackCopyOfACompressedControllerRevisionIsAdmitted(t *testing.T) {
 		r.Spec.Application.UID = "forged"
 	})
 	require.ErrorContains(t, admit(ctx, cli, forged), refused, "a compressed copy whose embedded metadata is not the controller's")
+	stored := &v1beta1.ApplicationRevision{}
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(genuine), stored))
+	stripped := copyOf("shop-v12", func(r *v1beta1.ApplicationRevision) {
+		r.Spec = asServerPrunes(stored.Spec)
+		r.Spec.Compression.SetType(compression.Zstd)
+	})
+	require.ErrorContains(t, admit(ctx, cli, stripped), refused, "a compressed copy with the embedded metadata cut as the API server prunes it")
 	require.NoError(t, admit(ctx, cli, copyOf("shop-v11", func(r *v1beta1.ApplicationRevision) {
 		r.Spec.Compression.SetType(compression.Zstd)
 	})), "a compressed copy of the stored payload")
