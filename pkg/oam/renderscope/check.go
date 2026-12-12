@@ -133,11 +133,16 @@ func CheckWriteFor(ctx context.Context, appNamespace string, p Provenance, t Tar
 	return check(ctx, DefaultGrants, Write, t)
 }
 
+// RestartAfterGrant ends a refusal that an administrator lifts with a grant. The
+// refusal fails the workflow step, and a failed workflow is terminal: granting
+// access alone changes nothing until the workflow runs again.
+const RestartAfterGrant = "once it is granted, run vela workflow restart if the workflow has already failed: a failed workflow does not retry on its own"
+
 // check refuses the access unless the legacy flag for what it reaches keeps
 // the old behaviour: cluster-scoped objects and other namespaces have a flag
 // each, so lifting one never lifts the other.
 func check(ctx context.Context, g *Grants, access Access, t Target) error {
-	reason, clusterScoped := refusal(ctx, g, access, t)
+	reason, clusterScoped, grantable := refusal(ctx, g, access, t)
 	if reason == "" {
 		return nil
 	}
@@ -150,20 +155,29 @@ func check(ctx context.Context, g *Grants, access Access, t Target) error {
 	case access == Write:
 		mode, flag = LegacyCrossNamespaceWrites, FlagCrossNamespaceWrites
 	}
-	return mode.Check(ctx, nil, nil, flag, reason)
+	if err := mode.Check(ctx, nil, nil, flag, reason); err != nil {
+		if grantable {
+			return fmt.Errorf("%w; %s", err, RestartAfterGrant)
+		}
+		return err
+	}
+	return nil
 }
 
-// refusal is why the access is refused, or empty when it is allowed, and
-// whether it was refused for reaching a cluster-scoped object.
-func refusal(ctx context.Context, g *Grants, access Access, t Target) (string, bool) {
-	r := refusalReason(ctx, g, access, t)
+// refusal is why the access is refused, or empty when it is allowed, whether
+// it was refused for reaching a cluster-scoped object, and whether a grant
+// would allow it.
+func refusal(ctx context.Context, g *Grants, access Access, t Target) (string, bool, bool) {
+	r, grantable := refusalReason(ctx, g, access, t)
 	t = namespaceObjectRead(access, t)
 	s, ok := From(ctx)
 	scoped := ok && s.AppNamespace != ""
-	return r, r != "" && scoped && !t.Namespaced
+	return r, r != "" && scoped && !t.Namespaced, grantable
 }
 
-func refusalReason(ctx context.Context, g *Grants, access Access, t Target) string {
+// refusalReason is why the access is refused, or empty when it is allowed, and
+// whether an annotation an administrator adds (a grant) would allow it.
+func refusalReason(ctx context.Context, g *Grants, access Access, t Target) (string, bool) {
 	t = namespaceObjectRead(access, t)
 	s, ok := From(ctx)
 	who := "a definition"
@@ -186,37 +200,37 @@ func refusalReason(ctx context.Context, g *Grants, access Access, t Target) stri
 	}
 	switch {
 	case !ok || s.AppNamespace == "":
-		return fmt.Sprintf("%s may not %s %s: the render records no Application namespace", who, verb, t.describe())
+		return fmt.Sprintf("%s may not %s %s: the render records no Application namespace", who, verb, t.describe()), false
 	case !multicluster.IsLocal(t.Cluster) && !t.Namespaced:
-		return fmt.Sprintf("%s may not %s %s: %s", who, verb, t.describe(), outside)
+		return fmt.Sprintf("%s may not %s %s: %s", who, verb, t.describe(), outside), false
 	case s.placedIn(t.Cluster, t.Namespace):
 		// A namespace the Application's topology places it into on this
 		// cluster is its own there, Secrets included.
-		return ""
+		return "", false
 	case !multicluster.IsLocal(t.Cluster):
-		return fmt.Sprintf("%s may not %s %s: definitions reach the hub cluster only, and on another cluster only the namespaces the Application's topology places it into there", who, verb, t.describe())
+		return fmt.Sprintf("%s may not %s %s: definitions reach the hub cluster only, and on another cluster only the namespaces the Application's topology places it into there", who, verb, t.describe()), false
 	case !t.Namespaced:
-		return fmt.Sprintf("%s may not %s %s: %s", who, verb, t.describe(), outside)
+		return fmt.Sprintf("%s may not %s %s: %s", who, verb, t.describe(), outside), false
 	case t.Namespace == "":
-		return fmt.Sprintf("%s may not %s %s: name the namespace", who, verb, t.describe())
+		return fmt.Sprintf("%s may not %s %s: name the namespace", who, verb, t.describe()), false
 	case t.Namespace == s.AppNamespace:
-		return ""
+		return "", false
 	case access == Read && !t.List && t.Name != "" && GroupKindKey(t.GroupKind.Group, t.GroupKind.Kind) == GroupKindKey("", secretKind.Kind):
 		// A Secret is read across namespaces only with its own grant.
 		if err := g.SecretAllowed(ctx, s.AppNamespace, t.Namespace, t.Name); err != nil {
 			return fmt.Sprintf("%s for an Application in %s may not %s %s: %v; a Namespace grant never covers Secrets: "+
-				"annotate the Secret itself with %s: %s", who, s.AppNamespace, verb, t.describe(), err, AnnotationReadableFrom, s.AppNamespace)
+				"annotate the Secret itself with %s: %s", who, s.AppNamespace, verb, t.describe(), err, AnnotationReadableFrom, s.AppNamespace), true
 		}
-		return ""
+		return "", false
 	case excludedBuiltin(access, t.GroupKind):
 		return fmt.Sprintf("%s for an Application in %s may not %s %s: %s is never granted across namespaces", who, s.AppNamespace, verb, t.describe(),
-			describeGK(t.GroupKind))
+			describeGK(t.GroupKind)), false
 	}
 	if err := g.Allowed(ctx, access, s.AppNamespace, t.Namespace, t.GroupKind); err != nil {
 		return fmt.Sprintf("%s for an Application in %s may not %s %s: %v; %s", who, s.AppNamespace, verb, t.describe(), err,
-			grantHint(access, s.AppNamespace, t.Namespace))
+			grantHint(access, s.AppNamespace, t.Namespace)), true
 	}
-	return ""
+	return "", false
 }
 
 // describe names d as a refusal does: its kind, name and, when known, the

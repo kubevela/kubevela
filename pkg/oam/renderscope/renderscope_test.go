@@ -474,7 +474,7 @@ func TestWithReader(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, TierPlatform, s.Tier, "the tier stays the consumer's")
 	cli := fake.NewClientBuilder().WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system"}}).Build()
-	reason := refusalReason(ctx, NewGrants(func() client.Reader { return cli }, 0), Read,
+	reason, _ := refusalReason(ctx, NewGrants(func() client.Reader { return cli }, 0), Read,
 		Target{Namespace: "kube-system", Name: "x", GroupKind: configMap, Namespaced: true})
 	require.True(t, strings.HasPrefix(reason, "SourceDefinition vela-addon, resolved for ComponentDefinition web (namespace vela-system), for an Application in team-a may not read ConfigMap kube-system/x"), reason)
 }

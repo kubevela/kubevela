@@ -193,3 +193,38 @@ var _ = Describe("Audited releases under the installed admission check", func() 
 		Expect(msgs[len(msgs)-1]).To(ContainSubstring("--legacy-cluster-scoped-writes=audit"))
 	})
 })
+
+// A release refused for a cluster-scoped kind fails the workflow, and the grant alone does not
+// run it again, so the refusal says to restart it.
+var _ = Describe("A release refused for a cluster-scoped kind", func() {
+	It("says to restart the workflow after the grant", func() {
+		cross, types := resourcekeeper.AllowCrossNamespaceResource, resourcekeeper.AllowResourceTypes
+		DeferCleanup(func() { resourcekeeper.AllowCrossNamespaceResource, resourcekeeper.AllowResourceTypes = cross, types })
+		resourcekeeper.AllowCrossNamespaceResource, resourcekeeper.AllowResourceTypes = true, ""
+		prevCS := renderscope.LegacyClusterScopedWrites
+		DeferCleanup(func() { renderscope.LegacyClusterScopedWrites = prevCS })
+		renderscope.LegacyClusterScopedWrites = legacy.Off
+		nsCli := fake.NewClientBuilder().WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}).Build()
+		scope := func(_ context.Context, _ string, gk schema.GroupKind) (bool, bool) {
+			switch gk {
+			case schema.GroupKind{Kind: "ConfigMap"}, schema.GroupKind{Kind: "Secret"}:
+				return true, true
+			case schema.GroupKind{Group: "rbac.authorization.k8s.io", Kind: "ClusterRoleBinding"}:
+				return false, true
+			}
+			return false, false
+		}
+		DeferCleanup(resourcekeeper.SetAdmissionCheck(scopeconfine.NewChecker(scope, func() client.Reader { return nsCli }, time.Second).Check))
+
+		cfg := fakeActionConfig()
+		cfg.KubeClient = &countingKube{PrintingKubeClient: &kubefake.PrintingKubeClient{Out: io.Discard}}
+		p := installProviderWithFake(cfg)
+		p.restMapperFor = func(*action.Configuration) (meta.RESTMapper, error) { return testRESTMapper(), nil }
+		noNamespace := false
+		_, _, _, err := p.installOrUpgradeChart(context.Background(), chartWith("refused", map[string]string{"crb.yaml": bindingYAML}, nil),
+			"rel", "team-a", map[string]interface{}{}, &RenderOptionsParams{CreateNamespace: &noNamespace},
+			&ContextParams{AppName: "shop", AppNamespace: "team-a", Name: "web"})
+		Expect(err).To(MatchError(ContainSubstring(scopeconfine.AnnotationAllowedClusterScopedTypes)))
+		Expect(err).To(MatchError(ContainSubstring("vela workflow restart")))
+	})
+})
