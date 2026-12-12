@@ -130,12 +130,15 @@ webhooks:
         path: /validating-core-oam-dev-v1beta1-applicationrevisions
     {{- include "kubevela.webhookFailurePolicy" (dict "root" $ "hooks" $hooks "name" "validating.core.oam.dev.v1beta1.applicationrevisions" "policy" "Fail") | nindent 4 }}
     name: validating.core.oam.dev.v1beta1.applicationrevisions
+    {{- if semverCompare ">=1.27-0" .Capabilities.KubeVersion.Version }}
     # vela-core writes every revision and the webhook always allows it, so the API server does not
     # call the webhook for it. This also keeps an older controller, which has no handler for this
-    # path, writing revisions while an upgrade rolls out or after one fails.
+    # path, writing revisions while an upgrade rolls out or after one fails. API servers before
+    # 1.27 have no matchConditions and call the webhook for vela-core too.
     matchConditions:
       - name: not-vela-core
         expression: 'request.userInfo.username != "system:serviceaccount:{{ .Release.Namespace }}:{{ include "kubevela.serviceAccountName" . | trim }}"'
+    {{- end }}
     sideEffects: None
     admissionReviewVersions:
       - v1beta1
