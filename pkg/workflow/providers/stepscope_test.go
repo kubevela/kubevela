@@ -513,3 +513,30 @@ func TestTreeReadAppliesTheGrantToEachObject(t *testing.T) {
 	legacyFns := confineQuery(map[string]cuexruntime.ProviderFn{"listResourcesInApp": returning("["+obj("ConfigMap", "shared")+"]")["legacy"]}, true)
 	require.ErrorContains(t, call(t, legacyFns, ctx, "listResourcesInApp", `app: {name: "shop", namespace: "shared"}`), "ConfigMap")
 }
+
+// A filtered delete removes whatever its list matches, so a step's filtered delete is also
+// checked as a list read of that namespace, whatever tier the step is: an Application outside
+// vela-system deletes only where it may read. An Application in vela-system deletes as before.
+func TestFilteredDeleteIsCheckedAsARead(t *testing.T) {
+	cli := scopeTestClient(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "vela-system"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shared", Annotations: map[string]string{renderscope.AnnotationReadableFrom: "team-a"}}})
+	prev := renderscope.DefaultGrants
+	renderscope.DefaultGrants = renderscope.NewGrants(func() client.Reader { return cli }, 0)
+	t.Cleanup(func() { renderscope.DefaultGrants = prev })
+	steps := []workflowv1alpha1.WorkflowStep{{WorkflowStepBase: workflowv1alpha1.WorkflowStepBase{Name: "clean", Type: "clean-jobs"}}}
+	defs := map[string]*v1beta1.WorkflowStepDefinition{"clean-jobs": stepDef("clean-jobs", "vela-system")}
+	var ran []string
+	fns := confineKube(recordingKube(&ran), false)
+	del := func(ns string) string {
+		return `$params: {value: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "x", namespace: "` + ns + `"}}, filter: {namespace: "` + ns + `", matchingLabels: a: "b"}}`
+	}
+	tenantApp := stepCtx(cli, "clean", steps, defs)
+	require.NoError(t, call(t, fns, tenantApp, "delete", del("team-a")), "its own namespace")
+	require.NoError(t, call(t, fns, tenantApp, "delete", del("shared")), "a namespace it may read")
+	require.ErrorContains(t, call(t, fns, tenantApp, "delete", del("vela-system")), "readable-from")
+	require.NoError(t, call(t, fns, tenantApp, "delete", `$params: value: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "x", namespace: "vela-system"}}`),
+		"a delete by name is a platform step's write, as before")
+
+	systemApp := renderscope.WithAppNamespace(tenantApp, "vela-system")
+	require.NoError(t, call(t, fns, systemApp, "delete", del("team-b")), "an Application in vela-system")
+}
