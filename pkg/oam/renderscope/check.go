@@ -133,10 +133,12 @@ func CheckWriteFor(ctx context.Context, appNamespace string, p Provenance, t Tar
 	return check(ctx, DefaultGrants, Write, t)
 }
 
-// RestartAfterGrant ends a refusal that an administrator lifts with a grant. The
-// refusal fails the workflow step, and a failed workflow is terminal: granting
-// access alone changes nothing until the workflow runs again.
-const RestartAfterGrant = "once it is granted, run vela workflow restart if the workflow has already failed: a failed workflow does not retry on its own"
+// RestartAfterGrant ends a refusal that a grant can lift. The same refusal also
+// covers a grant that could not be read and a Namespace or Secret that does not
+// exist, so it speaks of the cause, not only the grant. The refusal fails the
+// workflow step, and a failed workflow is terminal: fixing the cause alone
+// changes nothing until the workflow runs again.
+const RestartAfterGrant = "once it is granted (or whatever else refused it is fixed), run vela workflow restart if the workflow has already failed: a failed workflow does not retry on its own"
 
 // check refuses the access unless the legacy flag for what it reaches keeps
 // the old behaviour: cluster-scoped objects and other namespaces have a flag
