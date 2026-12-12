@@ -19,6 +19,7 @@ package utils
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,6 +55,7 @@ func TestATerraformCloneIsNotSharedAcrossNamespaces(t *testing.T) {
 	_, err = GetTerraformConfigurationFromRemoteFor("team-b", "db", url, "private", nil)
 	require.Error(t, err, "team-b must clone for itself, not read team-a's clone")
 	require.ErrorContains(t, err, "--legacy-terraform-shared-cache=audit or on")
+	require.NotContains(t, err.Error(), "team-a", "the refusal does not name another namespace's definition")
 
 	conf, err = GetTerraformConfigurationFromRemoteFor("team-a", "db", url, "private", nil)
 	require.NoError(t, err, "team-a's cached clone is unaffected")
@@ -101,7 +103,37 @@ func TestASharedCloneIsNotReadWhenOff(t *testing.T) {
 	}
 	_, err = GetTerraformConfigurationFromRemoteFor("team-b", "db", url, "private", nil)
 	require.ErrorContains(t, err, "--legacy-terraform-shared-cache=audit or on")
+	require.NotContains(t, err.Error(), "team-a", "the refusal does not name another namespace's definition")
 	require.Zero(t, reads, "team-a's clone is not read")
+}
+
+// In audit, a shared clone that cannot serve the module does not stop the search: the next
+// clone of the same repository is tried.
+func TestTheNextSharedCloneIsTried(t *testing.T) {
+	prev := LegacyTerraformSharedCache
+	t.Cleanup(func() { LegacyTerraformSharedCache = prev })
+	LegacyTerraformSharedCache = legacy.Audit
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	url := moduleRepo(t, map[string]string{"private/variables.tf": moduleVars}, nil)
+	for _, ns := range []string{"team-a", "team-c"} {
+		_, err := GetTerraformConfigurationFromRemoteFor(ns, "db", url, "private", nil)
+		require.NoError(t, err)
+	}
+	require.NoError(t, os.RemoveAll(strings.TrimPrefix(url, "file://")))
+	prevRead := readModuleConfig
+	t.Cleanup(func() { readModuleConfig = prevRead })
+	teamA := filepath.Join(home, ".vela", "terraform", "team-a") + string(filepath.Separator)
+	readModuleConfig = func(cachePath, remotePath string) (string, error) {
+		if strings.HasPrefix(cachePath, teamA) {
+			return "", errors.New("team-a's clone no longer has the module")
+		}
+		return prevRead(cachePath, remotePath)
+	}
+
+	conf, err := GetTerraformConfigurationFromRemoteFor("team-b", "db", url, "private", nil)
+	require.NoError(t, err, "team-c's clone serves it")
+	require.Equal(t, moduleVars, conf)
 }
 
 // A clone an earlier release left in ~/.vela/terraform/<name> is the old shared cache too.

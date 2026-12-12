@@ -262,21 +262,37 @@ func getTerraformConfigurationFromRemote(ctx context.Context, namespace, name, r
 	if !cloneFailed {
 		return conf, err
 	}
-	lockDir, cachePath, from, ok := findSharedModuleClone(userHome, namespace, name, remoteURL)
-	if !ok {
-		return "", err
+	if !LegacyTerraformSharedCache.Allows() {
+		// The refusal names no other definition: it reaches this definition's users.
+		detail := fmt.Sprintf("Terraform module %s for definition %s/%s is not read from another definition's clone, as its own clone failed",
+			logSafeURL(remoteURL), namespace, name)
+		return "", fmt.Errorf("%s: %w", LegacyTerraformSharedCache.Check(ctx, nil, nil, FlagTerraformSharedCache, detail).Error(), err)
 	}
-	detail := fmt.Sprintf("Terraform module %s for definition %s/%s is read from %s, as its own clone failed",
-		logSafeURL(remoteURL), namespace, name, from)
-	if checkErr := LegacyTerraformSharedCache.Check(ctx, nil, nil, FlagTerraformSharedCache, detail); checkErr != nil {
-		return "", fmt.Errorf("%s: %w", checkErr.Error(), err)
+	for _, c := range findSharedModuleClones(userHome, namespace, name, remoteURL) {
+		if conf, ok := readSharedModuleClone(c, remoteURL, remotePath); ok {
+			_ = LegacyTerraformSharedCache.Check(ctx, nil, nil, FlagTerraformSharedCache,
+				fmt.Sprintf("Terraform module %s for definition %s/%s is read from %s, as its own clone failed",
+					logSafeURL(remoteURL), namespace, name, c.from))
+			return conf, nil
+		}
 	}
-	unlock := lockModuleCache(lockDir)
+	return "", err
+}
+
+// sharedModuleClone is a clone of a module made for another definition: the directory whose
+// lock guards it, the clone, and what it is.
+type sharedModuleClone struct{ lockDir, cachePath, from string }
+
+// readSharedModuleClone reads the module from c under its lock, if c is still a clone of
+// remoteURL and holds the module.
+func readSharedModuleClone(c sharedModuleClone, remoteURL, remotePath string) (string, bool) {
+	unlock := lockModuleCache(c.lockDir)
 	defer unlock()
-	if !cacheMatchesRemote(cachePath, remoteURL) {
-		return "", err
+	if !cacheMatchesRemote(c.cachePath, remoteURL) {
+		return "", false
 	}
-	return readModuleConfig(cachePath, remotePath)
+	conf, err := readModuleConfig(c.cachePath, remotePath)
+	return conf, err == nil
 }
 
 // readModuleConfig reads a module's configuration from a clone.
@@ -318,17 +334,18 @@ func readOwnModuleClone(userHome, namespace, name, remoteURL, remotePath string,
 	return conf, false, nil
 }
 
-// findSharedModuleClone finds a clone of remoteURL made for a same-named definition in another
-// namespace, or left by an earlier release in ~/.vela/terraform/<name>. It returns the directory
-// whose lock guards the clone, the clone, and what it is, without reading it.
-func findSharedModuleClone(userHome, namespace, name, remoteURL string) (lockDir, cachePath, from string, ok bool) {
+// findSharedModuleClones finds the clones of remoteURL made for a same-named definition in
+// another namespace, after the one an earlier release left in ~/.vela/terraform/<name>, without
+// reading them.
+func findSharedModuleClones(userHome, namespace, name, remoteURL string) []sharedModuleClone {
 	root := filepath.Join(userHome, ".vela", "terraform")
+	var found []sharedModuleClone
 	if old := filepath.Join(root, name); cacheMatchesRemote(old, remoteURL) {
-		return old, old, "the clone an earlier release cached in " + old, true
+		found = append(found, sharedModuleClone{old, old, "the clone an earlier release cached in " + old})
 	}
 	namespaces, err := os.ReadDir(root)
 	if err != nil {
-		return "", "", "", false
+		return found
 	}
 	for _, ns := range namespaces {
 		if !ns.IsDir() || ns.Name() == moduleCacheNamespaceDir(namespace) {
@@ -341,11 +358,11 @@ func findSharedModuleClone(userHome, namespace, name, remoteURL string) (lockDir
 		}
 		for _, c := range clones {
 			if p := filepath.Join(defDir, c.Name()); c.IsDir() && cacheMatchesRemote(p, remoteURL) {
-				return defDir, p, fmt.Sprintf("the clone made for definition %s/%s", ns.Name(), name), true
+				found = append(found, sharedModuleClone{defDir, p, fmt.Sprintf("the clone made for definition %s/%s", ns.Name(), name)})
 			}
 		}
 	}
-	return "", "", "", false
+	return found
 }
 
 // moduleCacheNamespaceDir is the directory a definition's namespace keeps its clones under;
