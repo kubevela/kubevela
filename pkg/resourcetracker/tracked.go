@@ -140,13 +140,24 @@ func createTracker(ctx context.Context, cli client.Client, t Tracked, rtType v1b
 	return nil, errors.Errorf("ResourceTracker names %s and %s are both held by another owner (%s)", original, rt.Name, conflict)
 }
 
+// APIReader is a reader of the API server rather than a cache, when set.
+// vela-core sets it to the manager's API reader.
+var APIReader client.Reader
+
 // claimExisting looks at the tracker already holding want's name. It returns that tracker when
 // it is the owner's own (the create raced a cache that had not seen it), an error when it
 // belongs to an earlier owner of the same kind, namespace and name (listing reports that case,
 // with its remedy), and otherwise the key of the foreign owner holding the name.
+//
+// The holder is read with APIReader when it is set: a sharded cache does not
+// hold another shard's trackers.
 func claimExisting(ctx context.Context, cli client.Client, want *v1beta1.ResourceTracker, labels map[string]string) (*v1beta1.ResourceTracker, string, error) {
+	var reader client.Reader = cli
+	if APIReader != nil {
+		reader = APIReader
+	}
 	got := &v1beta1.ResourceTracker{}
-	if err := cli.Get(ctx, client.ObjectKey{Name: want.Name}, got); err != nil {
+	if err := reader.Get(ctx, client.ObjectKey{Name: want.Name}, got); err != nil {
 		if apierrors.IsNotFound(err) {
 			// The API server has the tracker but a cached client has not seen it yet. The
 			// error requeues the owner, and the next attempt reads it.

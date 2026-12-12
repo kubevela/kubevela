@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -112,4 +113,32 @@ func TestAFailedCreateReturnsNoTracker(t *testing.T) {
 	rt, err := CreateTracker(context.Background(), cli, owner, v1beta1.ResourceTrackerTypeRoot)
 	require.ErrorContains(t, err, "quota exceeded")
 	require.Nil(t, rt)
+}
+
+// A tracker holding the name that the owner's cached client cannot see (it is in another
+// shard's cache) is read from the API server, so the owner takes its fallback name.
+func TestATrackerNameHeldOutsideTheCacheIsReadUncached(t *testing.T) {
+	ctx := context.Background()
+	apiServer := fake.NewClientBuilder().WithScheme(testScheme).Build()
+	other := NewBase(Owner{Kind: "Component", Namespace: "team", Name: "a-backend", UID: "uid-other", Generation: 1})
+	_, err := CreateTracker(ctx, apiServer, other, v1beta1.ResourceTrackerTypeRoot)
+	require.NoError(t, err)
+	cached := interceptor.NewClient(apiServer, interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return apierrors.NewNotFound(v1beta1.SchemeGroupVersion.WithResource("resourcetrackers").GroupResource(), "")
+		},
+	})
+	prev := APIReader
+	t.Cleanup(func() { APIReader = prev })
+
+	owner := NewBase(Owner{Kind: "Component", Namespace: "team-a", Name: "backend", UID: "uid-1", Generation: 1})
+	APIReader = apiServer
+	rt, err := CreateTracker(ctx, cached, owner, v1beta1.ResourceTrackerTypeRoot)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(rt.Name, "team-a-backend-"), rt.Name)
+
+	// The owner's own tracker the cache has not seen yet is still adopted.
+	again, err := CreateTracker(ctx, cached, owner, v1beta1.ResourceTrackerTypeRoot)
+	require.NoError(t, err)
+	require.Equal(t, rt.Name, again.Name)
 }
