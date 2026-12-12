@@ -42,6 +42,9 @@ func fakeRender(calls *[][]string) renderFunc {
 			if p.Name == "badpol" {
 				return nil, nil, errors.New("PolicyDefinition badpol may not write ClusterRole x: cluster-scoped objects are outside every namespace; --legacy-cluster-scoped-writes keeps the old behaviour")
 			}
+			if p.Type == "leaky" {
+				return nil, nil, errors.New("policy render failed: password=hunter2")
+			}
 		}
 		for _, c := range app.Spec.Components {
 			if c.Name == "bad" {
@@ -122,4 +125,19 @@ func TestRenderEachReportsARefusedPolicyAsThePolicy(t *testing.T) {
 	warnings := notRenderedWarnings(r)
 	require.Len(t, warnings, 1)
 	require.True(t, strings.HasPrefix(warnings[0], "policy badpol was not rendered: "), warnings[0])
+}
+
+// Policies with no name are told apart by their place in the list, so two of one type that
+// both fail are both reported, and a failure's text is redacted like every other warning.
+func TestRenderEachReportsEachUnnamedPolicyRedacted(t *testing.T) {
+	var calls [][]string
+	app := appWith("a")
+	app.Spec.Policies = []v1beta1.AppPolicy{{Type: "leaky"}, {Type: "leaky"}}
+	_, _, _, policiesNotRendered, err := renderEach(context.Background(), fakeRender(&calls), app)
+	require.NoError(t, err)
+	require.Len(t, policiesNotRendered, 2, "each unnamed policy is reported")
+	for name, why := range policiesNotRendered {
+		require.Contains(t, name, "leaky")
+		require.NotContains(t, why, "hunter2", "the reason is redacted")
+	}
 }

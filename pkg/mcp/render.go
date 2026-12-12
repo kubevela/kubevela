@@ -176,7 +176,8 @@ type renderFunc func(ctx context.Context, app *v1beta1.Application) ([]*types.Co
 // context.artifacts, every component's output, so they are rendered once more
 // with every component that rendered, not taken from a one-component render.
 // If that render fails, each policy is rendered alone with those components,
-// so one refused policy does not hide the others.
+// so one refused policy does not hide the others: that costs one render of the
+// components per policy, and only when the combined render fails.
 func renderEach(ctx context.Context, render renderFunc, app *v1beta1.Application) ([]*types.ComponentManifest, []*unstructured.Unstructured, map[string]string, map[string]string, error) {
 	var comps []*types.ComponentManifest
 	notRendered := map[string]string{}
@@ -192,7 +193,7 @@ func renderEach(ctx context.Context, render renderFunc, app *v1beta1.Application
 			if !refusedHere(err) {
 				return nil, nil, nil, nil, fmt.Errorf("render component %s: %w", c.Name, err)
 			}
-			notRendered[c.Name] = err.Error() + sandboxHint(err)
+			notRendered[c.Name] = redactLine(err.Error()) + sandboxHint(err)
 			continue
 		}
 		comps = append(comps, got...)
@@ -203,8 +204,8 @@ func renderEach(ctx context.Context, render renderFunc, app *v1beta1.Application
 	}
 	if len(notRendered) > 0 && len(notRendered) == len(app.Spec.Components) {
 		// nothing rendered to give policies context
-		for _, p := range app.Spec.Policies {
-			policiesNotRendered[policyName(p)] = "no component rendered to give it context.artifacts"
+		for i, p := range app.Spec.Policies {
+			policiesNotRendered[policyName(p, i)] = "no component rendered to give it context.artifacts"
 		}
 		return comps, nil, notRendered, policiesNotRendered, nil
 	}
@@ -220,12 +221,12 @@ func renderEach(ctx context.Context, render renderFunc, app *v1beta1.Application
 		return comps, policies, notRendered, policiesNotRendered, nil
 	}
 	var policies []*unstructured.Unstructured
-	for _, p := range app.Spec.Policies {
+	for i, p := range app.Spec.Policies {
 		one := rest.DeepCopy()
 		one.Spec.Policies = []v1beta1.AppPolicy{p}
 		_, got, err := render(ctx, one)
 		if err != nil {
-			policiesNotRendered[policyName(p)] = err.Error() + sandboxHint(err)
+			policiesNotRendered[policyName(p, i)] = redactLine(err.Error()) + sandboxHint(err)
 			continue
 		}
 		policies = append(policies, got...)
@@ -233,12 +234,13 @@ func renderEach(ctx context.Context, render renderFunc, app *v1beta1.Application
 	return comps, policies, notRendered, policiesNotRendered, nil
 }
 
-// policyName is how a warning names p: its name, or its type when it has none.
-func policyName(p v1beta1.AppPolicy) string {
+// policyName is how a warning names p, the i-th policy: its name, or when it has none its
+// type and place in the list, so two unnamed policies of one type stay apart.
+func policyName(p v1beta1.AppPolicy, i int) string {
 	if p.Name != "" {
 		return p.Name
 	}
-	return p.Type
+	return fmt.Sprintf("%s (policy %d)", p.Type, i+1)
 }
 
 // drop removes the objects of the named components.
