@@ -65,6 +65,8 @@ read -r -d '' lib <<'JQ' || true
 def items($f): ($f[0] // {}) | (.items // []);
 def nn: "\(.metadata.namespace)/\(.metadata.name)";
 def trim: gsub("^\\s+|\\s+$"; "");
+# $v, or $d when $v is unset; unlike $v // $d, a false $v stays false.
+def orelse($v; $d): if $v == null then $d else $v end;
 def byname($l): reduce $l[] as $d ({}; .[$d | nn] = $d);
 
 # The steps an Application runs: its own, or those of the Workflow it references (its namespace,
@@ -703,7 +705,7 @@ def first_version: {
       | $text | split("\n")[] | sub("#.*$"; "") | trim | select(. != "") | ascii_downcase | rtrimstr(".")
       | (if (cidrof) != null then {cidr: cidrof} elif startswith("*.") then {suffix: ltrimstr("*.")} else {host: .} end)
         + {why: "in the deny list ConfigMap \($cm | nn)", now: $guardNow, after: true} ),
-    ( select($helmRead and ($vals.workflow.httpDeny.defaultConfig.enabled // true))
+    ( select($helmRead and orelse($vals.workflow.httpDeny.defaultConfig.enabled; true))
       | ($vals.workflow.httpDeny.defaultConfig.denyCIDRs // [])[], ($vals.workflow.httpDeny.defaultConfig.denyHosts // [])[]
       | ascii_downcase | rtrimstr(".")
       | (if (cidrof) != null then {cidr: cidrof} elif startswith("*.") then {suffix: ltrimstr("*.")} else {host: .} end)
@@ -1083,7 +1085,7 @@ else [
         guide("definitions-crates-and-addons")) ),
 
 # 11. Webhooks with cert-manager or a supplied Secret.
-  ( select(($vals.admissionWebhooks.certManager.enabled // false) == true or ($vals.admissionWebhooks.patch.enabled // true) == false)
+  ( select($vals.admissionWebhooks.certManager.enabled == true or $vals.admissionWebhooks.patch.enabled == false)
     | f("info"; "cert-manager"; "Release \($ns)/\($rel)";
         "the webhooks render with failurePolicy Fail from the first install, so writes are refused until the caBundle is in place";
         "make sure cert-manager's CA injector (or your own caBundle) is ready; raise builtinDefinitions.job.rolloutTimeoutSeconds (300) if injection takes longer";
