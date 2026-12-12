@@ -42,6 +42,7 @@ import (
 	"github.com/kubevela/pkg/multicluster"
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -125,7 +126,10 @@ type Checker struct {
 type grantEntry struct {
 	kinds map[schema.GroupKind]struct{}
 	err   error
-	at    time.Time
+	// unread is set when the Namespace could not be read, as opposed to a
+	// grant that does not parse, which grants nothing.
+	unread bool
+	at     time.Time
 }
 
 // NewChecker returns a Checker that tells namespaced kinds with scope and
@@ -213,6 +217,10 @@ func (c *Checker) checkOne(ctx context.Context, owner string, m *unstructured.Un
 	}
 
 	if known && namespaced {
+		if gk == applicationKind && multicluster.IsLocal(cluster) && m.GetNamespace() != "" && m.GetNamespace() != owner &&
+			m.GetNamespace() != oam.SystemDefinitionNamespace {
+			return c.noGrantGained(ctx, owner, m)
+		}
 		if m.GetNamespace() != oam.SystemDefinitionNamespace || marked.systemNamespace {
 			return nil
 		}
@@ -238,6 +246,32 @@ func (c *Checker) checkOne(ctx context.Context, owner string, m *unstructured.Un
 		// A dispatch or a Helm release refused here fails the workflow, which the
 		// grant alone does not run again.
 		return fmt.Errorf("%w; %s", err, renderscope.RestartAfterGrant)
+	}
+	return nil
+}
+
+var applicationKind = schema.GroupKind{Group: "core.oam.dev", Kind: "Application"}
+
+// noGrantGained refuses app, an Application an Application in owner writes
+// into another namespace, when that namespace allows a cluster-scoped kind
+// owner's does not: app is judged by the grant of the namespace it is in.
+func (c *Checker) noGrantGained(ctx context.Context, owner string, app *unstructured.Unstructured) error {
+	target := c.lookup(ctx, app.GetNamespace())
+	if target.unread {
+		return target.err
+	}
+	if len(target.kinds) == 0 {
+		// a Namespace that does not exist yet, or whose grant does not parse, grants nothing
+		return nil
+	}
+	own := c.lookup(ctx, owner)
+	for gk := range target.kinds {
+		if _, ok := own.kinds[gk]; ok && own.err == nil {
+			continue
+		}
+		detail := fmt.Sprintf("an Application in namespace %s may not write Application %s/%s: Namespace %s allows %s, which Namespace %s does not",
+			owner, app.GetNamespace(), app.GetName(), app.GetNamespace(), describe(gk), owner)
+		return renderscope.LegacyCrossNamespaceWrites.Check(ctx, nil, nil, renderscope.FlagCrossNamespaceWrites, detail)
 	}
 	return nil
 }
@@ -272,7 +306,7 @@ func (c *Checker) lookup(ctx context.Context, namespace string) grantEntry {
 	ns := &corev1.Namespace{}
 	if err := r.Get(multicluster.WithCluster(ctx, multicluster.Local), client.ObjectKey{Name: namespace}, ns); err != nil {
 		// not cached, so a transient error does not stick
-		return grantEntry{err: errors.Wrap(err, "its Namespace's grant cannot be read")}
+		return grantEntry{err: errors.Wrap(err, "its Namespace's grant cannot be read"), unread: !apierrors.IsNotFound(err)}
 	}
 	e := parseGrant(ns.GetAnnotations()[AnnotationAllowedClusterScopedTypes])
 	e.at = c.now()

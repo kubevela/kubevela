@@ -280,3 +280,28 @@ func TestKindsDefinedByTheCallerAreKnown(t *testing.T) {
 	require.Error(t, c.Check(ctx, "team-a", []*unstructured.Unstructured{obj("example.com/v1", "Widget", oam.SystemDefinitionNamespace, "w")}),
 		"the namespace rule still applies to them")
 }
+
+// An Application written into another namespace is judged there by that namespace's grant, so
+// one is refused where that grant allows a kind its writer's namespace does not.
+func TestAnApplicationIsNotWrittenWhereItGainsAGrant(t *testing.T) {
+	withModes(t, legacy.Off, legacy.Off)
+	grant := func(name, kinds string) *corev1.Namespace {
+		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: map[string]string{AnnotationAllowedClusterScopedTypes: kinds}}}
+	}
+	c := checker(t, grant("team-a", "ClusterRole.v1.rbac.authorization.k8s.io"),
+		grant("roles", "ClusterRole.v1.rbac.authorization.k8s.io"),
+		grant("crds", "CustomResourceDefinition.v1.apiextensions.k8s.io"),
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "plain"}})
+	app := func(ns string) *unstructured.Unstructured {
+		return obj("core.oam.dev/v1beta1", "Application", ns, "child")
+	}
+
+	require.NoError(t, check(c, "team-a", app("team-a")), "its own namespace")
+	require.NoError(t, check(c, "team-a", app("plain")), "a namespace that grants nothing")
+	require.NoError(t, check(c, "team-a", app("roles")), "a namespace that grants what the writer's does")
+	require.NoError(t, check(c, "team-a", deployment("crds")), "other kinds are unchanged")
+	err := check(c, "team-a", app("crds"))
+	require.ErrorContains(t, err, "customresourcedefinition")
+	require.NoError(t, check(c, "team-b", app("plain")))
+	require.Error(t, check(c, "team-b", app("roles")), "a writer whose namespace grants nothing")
+}
