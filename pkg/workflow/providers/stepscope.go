@@ -25,6 +25,7 @@ import (
 	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
 	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	"github.com/kubevela/pkg/util/singleton"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -265,8 +266,11 @@ var kubeChecks = map[string]kubeCheck{
 		if labelled == "" {
 			live := &unstructured.Unstructured{}
 			live.SetGroupVersionKind(obj.GroupVersionKind())
-			if err := cli.Get(pkgmulticluster.WithCluster(ctx, c.Cluster), client.ObjectKey{Namespace: t.Namespace, Name: t.Name}, live); err == nil {
+			switch err := cli.Get(pkgmulticluster.WithCluster(ctx, c.Cluster), client.ObjectKey{Namespace: t.Namespace, Name: t.Name}, live); {
+			case err == nil:
 				labelled = oam.GetCluster(live)
+			case !apierrors.IsNotFound(err):
+				return fmt.Errorf("cannot read %s %s/%s to learn the cluster it is dispatched to: %w", obj.GetKind(), t.Namespace, t.Name, err)
 			}
 		}
 		if labelled == "" || labelled == c.Cluster {
