@@ -53,6 +53,10 @@ func TestRevisionStatusCopiesOnlyTheApplicationsOwnContext(t *testing.T) {
 		cm("team-a", "workflow-shop-context-zz9zz", nil),
 		cm("team-a", "workflow-shop-context-qq1qq", ownedBy(other)),
 		cm("team-a", "workflow-other-context", ownedBy(app)),
+		cm("team-a", "workflow-shop-context-", ownedBy(app)),
+		cm("team-a", "workflow-shop-context-abc", ownedBy(app)),
+		cm("team-a", "workflow-shop-context-ab12xy", ownedBy(app)),
+		cm("team-a", "workflow-shop-contextxab12x", ownedBy(app)),
 	}
 	cases := []struct {
 		name, refNS, refName string
@@ -66,6 +70,10 @@ func TestRevisionStatusCopiesOnlyTheApplicationsOwnContext(t *testing.T) {
 		{"not controlled by the app", "team-a", "workflow-shop-context-zz9zz", nil},
 		{"controlled by another app UID", "team-a", "workflow-shop-context-qq1qq", nil},
 		{"another app's context name", "team-a", "workflow-other-context", nil},
+		{"suffix with no characters", "team-a", "workflow-shop-context-", nil},
+		{"suffix too short", "team-a", "workflow-shop-context-abc", nil},
+		{"suffix too long", "team-a", "workflow-shop-context-ab12xy", nil},
+		{"suffix without its dash", "team-a", "workflow-shop-contextxab12x", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
