@@ -233,7 +233,7 @@ func TestChartClusterGatewayRefusesAGatewayThatIgnoresPenetration(t *testing.T) 
 	for _, tag := range []string{"v1.9.2@sha256:7cc34439263689a4d11042db38ce54f5da893d8e533c01917f2450dcf11a0544",
 		"v1.9.2", "v1.9.3-alpha.1", "v1.10.0-alpha.1", "1.9.0"} {
 		err := renderClusterGatewayTag(t, tag, nil)
-		require.ErrorContains(t, err, "is older than cluster-gateway v1.9.3", "tag %s", tag)
+		require.ErrorContains(t, err, "is a cluster-gateway that ignores", "tag %s", tag)
 		require.NoError(t, renderClusterGatewayTag(t, tag, false), "tag %s with the setting off", tag)
 	}
 	for _, tag := range []string{"v1.9.3@sha256:65893ce462d3a5f325e16514c076466499ed666dd6c68f67c52970f510326dbe",

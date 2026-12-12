@@ -31,7 +31,7 @@ checked.
 {{- end -}}
 {{ if .Values.multicluster.enabled }}
 {{- if and (ne (toString .Values.multicluster.clusterGateway.clientGroupIdentityPenetration) "false") (include "kubevela-cluster-gateway.ignoresPenetration" .) }}
-{{- fail (printf "multicluster.clusterGateway.image.tag %s is older than cluster-gateway v1.9.3, which ignores multicluster.clusterGateway.clientGroupIdentityPenetration. Set the tag to v1.9.3 or later (an upgrade with --reuse-values keeps the previous chart's tag), or set multicluster.clusterGateway.clientGroupIdentityPenetration=false" (toString .Values.multicluster.clusterGateway.image.tag)) }}
+{{- fail (printf "multicluster.clusterGateway.image.tag %s is a cluster-gateway that ignores multicluster.clusterGateway.clientGroupIdentityPenetration (older than v1.9.3, or a v1.9.3 or v1.10.0 prerelease). Set the tag to v1.9.3, v1.10.0 or a later release (an upgrade with --reuse-values keeps the previous chart's tag), or set multicluster.clusterGateway.clientGroupIdentityPenetration=false" (toString .Values.multicluster.clusterGateway.image.tag)) }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
