@@ -16,6 +16,7 @@ limitations under the License.
 package application
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"reflect"
@@ -418,7 +419,8 @@ func unmarkForTenantStep(ctx context.Context, af *appfile.Appfile, comp common.A
 }
 
 // sameComponent is whether a and b are the same component as JSON values,
-// whatever their key order, with empty properties the same as none.
+// whatever their key order and with each number as written, with empty
+// properties the same as none.
 func sameComponent(a, b common.ApplicationComponent) bool {
 	norm := func(c common.ApplicationComponent) (interface{}, bool) {
 		raw, err := json.Marshal(c)
@@ -426,7 +428,9 @@ func sameComponent(a, b common.ApplicationComponent) bool {
 			return nil, false
 		}
 		var v map[string]interface{}
-		if err := json.Unmarshal(raw, &v); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber() // a number keeps its digits as written
+		if err := dec.Decode(&v); err != nil {
 			return nil, false
 		}
 		dropEmptyProperties(v)
