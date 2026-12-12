@@ -607,7 +607,8 @@ else [
   ( if $helmRead then
       ($release[0][0].chart // "" | ltrimstr("vela-core-")) as $chart
       | f("info"; "helm-values"; "Release \($ns)/\($rel)";
-          (if ($chart | test("^1\\.11\\.[01]$")) then "chart \($chart): helm upgrade --reuse-values fails to render the 1.12 chart with these values"
+          (if ($chart | test("^1\\.11\\.[01]$")) or (($vals.multicluster.clusterGateway.clientGroupIdentityPenetration | tostring) != "false")
+           then "chart \($chart): helm upgrade --reuse-values fails to render the 1.12 chart with these values"
            else "chart \($chart): helm upgrade --reuse-values keeps the \($chart) image values, so vela-core and cluster-gateway are not upgraded" end);
           "upgrade with your own values file (-f), or --reset-then-reuse-values (Helm 3.14 and later), never --reuse-values";
           guide("3-upgrade-the-chart")),

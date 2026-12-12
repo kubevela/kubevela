@@ -17,8 +17,8 @@ spec:
   {{- end }}
 {{- end -}}
 {{- /*
-"true" when the cluster-gateway image tag is a version older than the first gateway that reads
-clientIdentityPenetration (1.10.0): such a gateway ignores it. A tag that is not a version is not checked.
+"true" when the cluster-gateway image tag is a version older than v1.10.0 or a v1.10.0 prerelease, which
+this chart does not run with clientIdentityPenetration. A tag that is not a version is not checked.
 */ -}}
 {{- define "kubevela-cluster-gateway.ignoresPenetration" -}}
 {{- $tag := regexReplaceAll "@.*$" (toString .Values.multicluster.clusterGateway.image.tag) "" -}}
@@ -30,7 +30,7 @@ clientIdentityPenetration (1.10.0): such a gateway ignores it. A tag that is not
 {{- end -}}
 {{ if .Values.multicluster.enabled }}
 {{- if and (ne (toString .Values.multicluster.clusterGateway.clientGroupIdentityPenetration) "false") (include "kubevela-cluster-gateway.ignoresPenetration" .) }}
-{{- fail (printf "multicluster.clusterGateway.image.tag %s is older than cluster-gateway v1.10.0, which ignores multicluster.clusterGateway.clientGroupIdentityPenetration. Set the tag to v1.10.0 or later (an upgrade with --reuse-values keeps the previous chart's tag), or set multicluster.clusterGateway.clientGroupIdentityPenetration=false" (toString .Values.multicluster.clusterGateway.image.tag)) }}
+{{- fail (printf "multicluster.clusterGateway.image.tag %s: multicluster.clusterGateway.clientGroupIdentityPenetration needs cluster-gateway v1.10.0 or later. Set the tag to v1.10.0 or later (an upgrade with --reuse-values keeps the previous chart's tag), or set multicluster.clusterGateway.clientGroupIdentityPenetration=false" (toString .Values.multicluster.clusterGateway.image.tag)) }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment

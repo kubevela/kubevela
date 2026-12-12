@@ -226,14 +226,14 @@ func renderClusterGatewayTag(t *testing.T, tag string, penetration interface{}) 
 	return err
 }
 
-// A cluster-gateway older than v1.10.0 ignores clientIdentityPenetration, so the chart refuses it
+// The chart needs cluster-gateway v1.10.0 or later for clientIdentityPenetration, so it refuses an older tag
 // while the setting is on, for example after an upgrade with --reuse-values, which keeps the previous
 // chart's tag.
 func TestChartClusterGatewayRefusesAGatewayThatIgnoresPenetration(t *testing.T) {
 	for _, tag := range []string{"v1.10.0-alpha.1@sha256:a5c092758b77aead90e05142e465796e4a65ec38d66b1a3cbc12f8593bb9063b",
 		"v1.10.0-alpha.1", "v1.9.3", "1.9.0"} {
 		err := renderClusterGatewayTag(t, tag, nil)
-		require.ErrorContains(t, err, "is older than cluster-gateway v1.10.0", "tag %s", tag)
+		require.ErrorContains(t, err, "clientGroupIdentityPenetration needs cluster-gateway v1.10.0 or later", "tag %s", tag)
 		require.NoError(t, renderClusterGatewayTag(t, tag, false), "tag %s with the setting off", tag)
 	}
 	for _, tag := range []string{"v1.10.0@sha256:9431ea6028e5f3ff40e255fd88081c2bc19adba6be94593633c60f765e227ed2",

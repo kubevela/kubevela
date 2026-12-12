@@ -113,8 +113,9 @@ var (
 		as the generated identity, unless the chart value
 		multicluster.clusterGateway.clientGroupIdentityPenetration is false and
 		authentication.enabled is false, so grant it privileges there with
-		vela auth grant-privileges --user <name> --for-cluster <cluster>. The identity in the current kubeconfig should be
-		able to approve CertificateSigningRequest in the kubernetes cluster. See
+		vela auth grant-privileges --user <name> --for-cluster <cluster>. The identity in
+		the current kubeconfig should be able to approve CertificateSigningRequest in the
+		kubernetes cluster. See
 		https://kubernetes.io/docs/reference/access-authn-authz/certificate-signing-requests/
 		for details.
 
