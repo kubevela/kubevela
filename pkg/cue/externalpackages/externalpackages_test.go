@@ -146,8 +146,7 @@ func TestExternalProviderCallsAreGuarded(t *testing.T) {
 	req, err := http.NewRequest(http.MethodPost, srv.URL+"/do", strings.NewReader("{}"))
 	require.NoError(t, err)
 	_, err = cuexruntime.DefaultClient.Get().Do(req)
-	require.Error(t, err, "loopback is refused by the outbound guard")
-	require.Contains(t, err.Error(), "127.0.0.1")
+	require.ErrorContains(t, err, "blocked SSRF target: 127.0.0.1", "loopback is refused by the outbound guard")
 
 	client := cuexruntime.DefaultClient.Get()
 	require.Equal(t, httpguard.MaxRequestTimeout, client.Timeout)
@@ -219,8 +218,16 @@ func TestListenKeepsTheSystemNamespaceFirst(t *testing.T) {
 	dyn := fakeDynamic(pkgObj(t, "team-a", "shared", "ext/shared"))
 	c := internalCompiler()
 	c.StopCh = make(chan struct{})
-	defer close(c.StopCh)
-	go Listen(c, dyn, nil)
+	listening := make(chan struct{})
+	go func() {
+		defer close(listening)
+		Listen(c, dyn, nil)
+	}()
+	// Stopped and waited for before the deferred restore of the flag Listen reads.
+	defer func() {
+		close(c.StopCh)
+		<-listening
+	}()
 	loaded := func(want ...string) func() bool {
 		return func() bool {
 			got := append([]string(nil), c.Externals.Keys()...)
@@ -239,4 +246,40 @@ func TestListenKeepsTheSystemNamespaceFirst(t *testing.T) {
 	require.NoError(t, dyn.Resource(gvr).Namespace("vela-system").Delete(context.Background(), "shared", metav1.DeleteOptions{}))
 	require.Eventually(t, loaded("external://team-a/shared"), 5*time.Second, 20*time.Millisecond,
 		"the tenant's Package is loaded once the clash is gone")
+}
+
+// A resync replaces Packages in place: a render that imports one while the watch resyncs never
+// finds it missing.
+func TestAResyncNeverDropsALoadedPackage(t *testing.T) {
+	defer func(m legacy.Mode) { LegacyNamespacedPackages = m }(LegacyNamespacedPackages)
+	LegacyNamespacedPackages = legacy.Off
+	c := internalCompiler()
+	objs := []interface{}{pkgObj(t, "vela-system", "platform-ext", "ext/platform")}
+	resync(c, objs)
+	id := "external://vela-system/platform-ext"
+	_, ok := c.Externals.Get(id)
+	require.True(t, ok)
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				resync(c, objs)
+			}
+		}
+	}()
+	missing := 0
+	for i := 0; i < 200000; i++ {
+		if _, ok := c.Externals.Get(id); !ok {
+			missing++
+		}
+	}
+	close(stop)
+	<-done
+	require.Zero(t, missing, "the Package was missing during a resync")
 }

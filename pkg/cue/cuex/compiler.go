@@ -90,7 +90,8 @@ func loadExternalPackages(compiler *cuex.Compiler, what string) {
 		}
 	}
 	if cuex.EnableExternalPackageForDefaultCompiler {
-		if err := externalpackages.Load(context.Background(), compiler, nil); err != nil {
+		// A cluster without the Package API has none to load.
+		if err := externalpackages.Load(context.Background(), compiler, nil); err != nil && !kerrors.IsNotFound(err) {
 			klog.Errorf("failed to load external packages for %s: %v", what, err.Error())
 		}
 	}
