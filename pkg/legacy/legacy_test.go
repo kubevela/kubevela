@@ -170,7 +170,8 @@ func TestReportUsesTheSubjectInContext(t *testing.T) {
 	klog.Flush()
 	require.Contains(t, buf.String(), `detail="no recorder"`)
 	require.Equal(t, context.Background(), WithSubject(context.Background(), rec, nil), "no object, nothing recorded")
-	require.NotPanics(t, func() { Report(nil, nil, nil, "f", "nil context") }) //nolint:staticcheck // nil-safe on purpose
+	var nilCtx context.Context // Report is nil-safe on purpose
+	require.NotPanics(t, func() { Report(nilCtx, nil, nil, "f", "nil context") })
 }
 
 type objRecorder struct {
