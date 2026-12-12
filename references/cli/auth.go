@@ -111,8 +111,8 @@ var (
 		Multiple --group flags is allowed. The group kubevela:client is added to the groups by 
 		default. Requests in this group that go through cluster-gateway to a managed cluster run
 		as the generated identity, unless the chart value
-		multicluster.clusterGateway.clientGroupIdentityPenetration is false and authentication is
-		off, so grant it privileges there with
+		multicluster.clusterGateway.clientGroupIdentityPenetration is false and
+		authentication.enabled is false, so grant it privileges there with
 		vela auth grant-privileges --user <name> --for-cluster <cluster>. The identity in the current kubeconfig should be
 		able to approve CertificateSigningRequest in the kubernetes cluster. See
 		https://kubernetes.io/docs/reference/access-authn-authz/certificate-signing-requests/
@@ -430,7 +430,7 @@ var (
 		cluster-gateway sends as the caller: those of users in the group kubevela:client (the
 		kubeconfigs vela auth gen-kubeconfig generates for a user), unless the chart value
 		multicluster.clusterGateway.clientGroupIdentityPenetration is false, and all requests when
-		authentication is enabled.`))
+		authentication.enabled is true.`))
 
 	grantPrivilegesExample = templates.Examples(i18n.T(`
 		# Grant privileges for User alice in the namespace demo of the control plane

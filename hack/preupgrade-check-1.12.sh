@@ -616,8 +616,9 @@ else [
             "the values pin image.tag \(.), so the upgrade keeps that controller image";
             "remove image.tag from your values file, or set it to the 1.12 tag you are installing";
             guide("3-upgrade-the-chart")) ),
-      ( $vals.multicluster.clusterGateway.image.tag // empty
-        | select((startswith("v1.10") and (startswith("v1.10.0-") | not)) | not)
+      ( ($vals.multicluster.clusterGateway.clientGroupIdentityPenetration | tostring) as $penetration
+        | $vals.multicluster.clusterGateway.image.tag // empty
+        | select((startswith("v1.10") and ($penetration == "false" or (startswith("v1.10.0-") | not))) | not)
         | f("error"; "helm-values"; "Release \($ns)/\($rel)";
             "the values pin multicluster.clusterGateway.image.tag \(.); 1.12 ships v1.10.0";
             "remove multicluster.clusterGateway.image.tag from your values file";
