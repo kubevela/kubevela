@@ -75,6 +75,11 @@ rules:
     verbs: ["get", "update", "patch"]
   {{- end }}
   {{- end }}
+  # The config upgrade record is dated by when the Config CRD was created.
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    resourceNames: ["configs.config.oam.dev"]
+    verbs: ["get"]
   - apiGroups: ["flowcontrol.apiserver.k8s.io"]
     resources: ["prioritylevelconfigurations", "flowschemas"]
     verbs: ["get", "list", "watch"]
