@@ -26,21 +26,25 @@ package applicationrevision
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
+	"github.com/kubevela/pkg/util/compression"
 	admissionv1 "k8s.io/api/admission/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -185,26 +189,51 @@ func (h *ValidatingHandler) copiesAControllerRevision(ctx context.Context, rev *
 // (featureGates.zstdApplicationRevision), and a compressed spec keeps the metadata the
 // controller read the Application and definitions with (uid, resourceVersion, managedFields...).
 // A copy written uncompressed has that embedded metadata pruned to the CRD schema before it
-// reaches this webhook, so it is compared with the stored spec pruned the same way. Whether
-// either is compressed is not compared; everything else, the embedded names, namespaces, labels
-// and annotations included, must be equal. Only the stored spec is pruned: a copy that is not
-// pruned (one written compressed) must carry the stored metadata as it is.
+// reaches this webhook, and its referred objects re-serialized, so it is compared with the
+// stored spec prepared the same way. Everything else, the embedded names, namespaces, labels and
+// annotations included, must be equal. A copy written compressed is neither pruned nor
+// re-serialized, so it must carry the stored payload as it is.
 func copiesSpec(stored, cp v1beta1.ApplicationRevisionSpec) bool {
 	if apiequality.Semantic.DeepEqual(stored, cp) {
 		return true
 	}
-	if stored.DecodeError() != nil || cp.DecodeError() != nil {
+	if cp.Compression.Type != compression.Uncompressed || stored.DecodeError() != nil || cp.DecodeError() != nil {
 		return false
 	}
-	cp.Compression = v1beta1.ApplicationRevisionCompression{}
+	cp.ReferredObjects = canonicalReferredObjects(cp.ReferredObjects)
 	return apiequality.Semantic.DeepEqual(asServerPrunes(stored), cp)
 }
 
-// asServerPrunes returns spec uncompressed, with the metadata of every object embedded in it
-// cut to what the ApplicationRevision CRD schema keeps of an embedded object's metadata.
+// canonicalReferredObjects returns objs with each object's JSON re-encoded with its keys
+// sorted, as the API server serializes an object it stores. The CRD keeps a referred object
+// whole (x-kubernetes-preserve-unknown-fields), metadata included, but not its key order. An
+// object that does not decode is kept as it is.
+func canonicalReferredObjects(objs []common.ReferredObject) []common.ReferredObject {
+	if objs == nil {
+		return nil
+	}
+	out := make([]common.ReferredObject, len(objs))
+	for i, o := range objs {
+		out[i] = o
+		var v interface{}
+		if err := json.Unmarshal(o.Raw, &v); err != nil {
+			continue
+		}
+		if raw, err := json.Marshal(v); err == nil {
+			out[i] = common.ReferredObject{RawExtension: runtime.RawExtension{Raw: raw}}
+		}
+	}
+	return out
+}
+
+// asServerPrunes returns spec uncompressed, as the API server stores it when it is written
+// uncompressed: the metadata of every typed object embedded in it cut to what the
+// ApplicationRevision CRD schema keeps of an embedded object's metadata, and each referred
+// object re-serialized (canonicalReferredObjects).
 func asServerPrunes(spec v1beta1.ApplicationRevisionSpec) v1beta1.ApplicationRevisionSpec {
 	s := spec.DeepCopy()
 	s.Compression = v1beta1.ApplicationRevisionCompression{}
+	s.ReferredObjects = canonicalReferredObjects(s.ReferredObjects)
 	prune := func(m *metav1.ObjectMeta) {
 		*m = metav1.ObjectMeta{Name: m.Name, Namespace: m.Namespace, Labels: m.Labels, Annotations: m.Annotations, Finalizers: m.Finalizers}
 	}
