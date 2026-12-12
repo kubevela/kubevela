@@ -18,8 +18,8 @@ package component
 
 import (
 	"context"
-	"testing"
 
+	. "github.com/onsi/ginkgo/v2"
 	"github.com/stretchr/testify/require"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -50,7 +50,8 @@ func (c *readCounter) List(ctx context.Context, list client.ObjectList, opts ...
 // Application's namespace. A cluster-scoped kind (a ClusterRole here; a ResourceTracker, which
 // holds other tenants' rendered manifests, the same way) is refused before any read, by name
 // and by label, unless --legacy-ref-objects-cluster-scoped keeps the old behaviour.
-func TestNamespaceScopeRefusesClusterScopedKinds(t *testing.T) {
+var _ = It("refuses cluster-scoped kinds in namespace scope, by name and by label", func() {
+	t := GinkgoT()
 	ctx := context.Background()
 	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "scope-test-role", Labels: map[string]string{"scope-test": "yes"}}}
 	require.NoError(t, client.IgnoreAlreadyExists(k8sClient.Create(ctx, role)))
@@ -66,7 +67,8 @@ func TestNamespaceScopeRefusesClusterScopedKinds(t *testing.T) {
 	RefObjectsAvailableScope = RefObjectsAvailableScopeNamespace
 
 	for name, sel := range selectors {
-		t.Run(name+", off", func(t *testing.T) {
+		func() {
+			By(name + ", off")
 			LegacyRefObjectsClusterScoped = legacy.Off
 			cli := &readCounter{Client: k8sClient}
 			objs, err := SelectRefObjectsForDispatch(ctx, cli, "test", "comp", sel)
@@ -74,9 +76,10 @@ func TestNamespaceScopeRefusesClusterScopedKinds(t *testing.T) {
 			require.ErrorContains(t, err, "--legacy-ref-objects-cluster-scoped=audit")
 			require.Empty(t, objs)
 			require.Zero(t, cli.reads, "refused before any read")
-		})
+		}()
 		for _, mode := range []legacy.Mode{legacy.Audit, legacy.On} {
-			t.Run(name+", "+string(mode), func(t *testing.T) {
+			func() {
+				By(name + ", " + string(mode))
 				LegacyRefObjectsClusterScoped = mode
 				app := legacytest.Application("test", "app")
 				appCtx, rec := legacytest.WithApplication(ctx, app)
@@ -90,15 +93,16 @@ func TestNamespaceScopeRefusesClusterScopedKinds(t *testing.T) {
 				} else {
 					require.Empty(t, rec.On(app), "on is silent")
 				}
-			})
+			}()
 		}
 	}
 
-	t.Run("cluster scope is unchanged", func(t *testing.T) {
+	By("cluster scope is unchanged")
+	func() {
 		RefObjectsAvailableScope = RefObjectsAvailableScopeCluster
 		LegacyRefObjectsClusterScoped = legacy.Off
 		objs, err := SelectRefObjectsForDispatch(ctx, k8sClient, "test", "comp", selectors["by name"])
 		require.NoError(t, err)
 		require.Len(t, objs, 1)
-	})
-}
+	}()
+})
