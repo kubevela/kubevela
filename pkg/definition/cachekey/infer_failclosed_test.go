@@ -38,12 +38,23 @@ func TestInferRefusesContextItCannotAttribute(t *testing.T) {
 		"iterated":      "schema: {v: string}\noutput: {v: \"x\", for k, x in context {(k): x}}\n",
 		"interpolated":  "schema: {v: string}\noutput: {v: \"\\(context)\"}\n",
 		"in a list":     "schema: {v: string}\n_l: [context]\noutput: {v: _l[0].namespace}\n",
+		"label alias":   "schema: {v: string}\nC=\"context\": _\noutput: {v: C.namespace}\n",
+		"ident alias":   "schema: {v: string}\nC=context: _\noutput: {v: C.namespace}\n",
+		"dynamic alias": "schema: {v: string}\nC=(\"context\"): _\noutput: {v: C.namespace}\n",
+		"interpolated label": "schema: {v: string}\n_n: \"con\"\n\"\\(_n)text\": _\noutput: {v: \"x\"}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Infer(template, rules)
 			require.ErrorContains(t, err, "context must be read as context.<field>")
 		})
 	}
+
+	// A template may still name its own fields, aliased or computed, anywhere but at the top
+	// level, where a field unifies with the context.
+	_, err = Infer("schema: {v: string}\nout: {C=\"context\": \"x\", (\"k\"): C}\noutput: {v: context.namespace}\n", rules)
+	require.NoError(t, err)
+	_, err = Infer("schema: {v: string}\nO=out: {a: \"x\"}\noutput: {v: O.a + context.namespace}\n", rules)
+	require.NoError(t, err, "an alias of another top-level field")
 
 	// A field of a struct literal called context is the template's own, not the context.
 	dims, err := Infer("schema: {v: string}\nout: {context: \"x\"}\noutput: {v: context.namespace}\n", rules)

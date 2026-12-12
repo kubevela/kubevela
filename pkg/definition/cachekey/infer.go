@@ -252,7 +252,31 @@ func labelText(l ast.Label) string {
 // another name, indexing it directly, parenthesising it, iterating it, or
 // interpolating it would reach fields inference cannot see, and a missed dimension
 // lets two Applications share one cached value.
+//
+// A top-level field unifies with the context when it is named context, so one that
+// is aliased with that name, or whose name is computed, is refused too.
 func contextReadsAreAttributable(file *ast.File) error {
+	for _, decl := range file.Decls {
+		f, ok := decl.(*ast.Field)
+		if !ok {
+			continue
+		}
+		label, aliased := f.Label, false
+		if a, ok := label.(*ast.Alias); ok {
+			if label, ok = a.Expr.(ast.Label); !ok {
+				label = nil
+			}
+			aliased = true
+		}
+		name, err := "", fmt.Errorf("no label")
+		if label != nil {
+			name, _, err = ast.LabelName(label)
+		}
+		if err != nil || (aliased && name == contextIdent) {
+			return fmt.Errorf("context must be read as context.<field> (at %s), so the cache key "+
+				"can include what is read; a top-level field may not alias context or compute its name", f.Pos())
+		}
+	}
 	selected := map[*ast.Ident]bool{}
 	labels := map[*ast.Ident]bool{}
 	ast.Walk(file, func(n ast.Node) bool {
