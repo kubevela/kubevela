@@ -20,6 +20,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -80,6 +81,46 @@ func TestATerraformCloneIsSharedInAudit(t *testing.T) {
 
 	_, err = GetTerraformConfigurationFromRemoteFor("team-b", "other", url, "private", nil)
 	require.Error(t, err, "only a clone of the same definition name is shared")
+}
+
+// With --legacy-terraform-shared-cache=off, another definition's clone is not read at all.
+func TestASharedCloneIsNotReadWhenOff(t *testing.T) {
+	prev, prevRead := LegacyTerraformSharedCache, readModuleConfig
+	t.Cleanup(func() { LegacyTerraformSharedCache, readModuleConfig = prev, prevRead })
+	t.Setenv("HOME", t.TempDir())
+	url := moduleRepo(t, map[string]string{"private/variables.tf": moduleVars}, nil)
+	_, err := GetTerraformConfigurationFromRemoteFor("team-a", "db", url, "private", nil)
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(strings.TrimPrefix(url, "file://")))
+
+	LegacyTerraformSharedCache = legacy.Off
+	reads := 0
+	readModuleConfig = func(cachePath, remotePath string) (string, error) {
+		reads++
+		return prevRead(cachePath, remotePath)
+	}
+	_, err = GetTerraformConfigurationFromRemoteFor("team-b", "db", url, "private", nil)
+	require.ErrorContains(t, err, "--legacy-terraform-shared-cache=audit or on")
+	require.Zero(t, reads, "team-a's clone is not read")
+}
+
+// A clone an earlier release left in ~/.vela/terraform/<name> is the old shared cache too.
+func TestTheOldSharedCloneServesInAudit(t *testing.T) {
+	prev := LegacyTerraformSharedCache
+	t.Cleanup(func() { LegacyTerraformSharedCache = prev })
+	LegacyTerraformSharedCache = legacy.Audit
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	url := moduleRepo(t, map[string]string{"private/variables.tf": moduleVars}, nil)
+	old := filepath.Join(home, ".vela", "terraform", "db")
+	require.NoError(t, os.MkdirAll(filepath.Dir(old), 0o700))
+	require.NoError(t, cloneTerraformModule(old, url, nil))
+	recordCacheRemote(old, url)
+	require.NoError(t, os.RemoveAll(strings.TrimPrefix(url, "file://")))
+
+	conf, err := GetTerraformConfigurationFromRemoteFor("team-b", "db", url, "private", nil)
+	require.NoError(t, err)
+	require.Equal(t, moduleVars, conf)
 }
 
 func testSSHKey(t *testing.T) *gitssh.PublicKeys {
