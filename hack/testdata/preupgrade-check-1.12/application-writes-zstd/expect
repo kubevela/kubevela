@@ -1,0 +1,6 @@
+zstd needed
+error system-namespace-writes Application team-a/web
+error cluster-scoped-writes Application team-b/rbac
+match Deployment.apps vela-system/sneaky
+match Namespace team-b-edge on cluster edge
+exit 1

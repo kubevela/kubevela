@@ -1,0 +1,6 @@
+{"items": [
+  {"group": "", "kind": "Namespace"}, {"group": "", "kind": "PersistentVolume"},
+  {"group": "apiextensions.k8s.io", "kind": "CustomResourceDefinition"},
+  {"group": "rbac.authorization.k8s.io", "kind": "ClusterRole"}, {"group": "rbac.authorization.k8s.io", "kind": "ClusterRoleBinding"},
+  {"group": "example.com", "kind": "ClusterGizmo"}
+]}

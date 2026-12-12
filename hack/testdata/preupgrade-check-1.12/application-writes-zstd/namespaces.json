@@ -1,0 +1,3 @@
+{"items": [
+  {"metadata": {"name": "team-c", "annotations": {"app.oam.dev/allowed-cluster-scoped-types": "ClusterRole.v1.rbac.authorization.k8s.io"}}}
+]}
