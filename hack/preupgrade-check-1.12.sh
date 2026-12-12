@@ -201,6 +201,16 @@ collect() {
 		jq '{items: [.items[] | {metadata: {name: .metadata.name}, webhooks: [(.webhooks // [])[]
 			| {name, failurePolicy, namespaceSelector, objectSelector, clientConfig: {service: .clientConfig.service}}]}]}' \
 			>"$tmp/mutatingwebhookconfigurations.json" 2>/dev/null || rm -f "$tmp/mutatingwebhookconfigurations.json"
+	# The addon registries, each kept to its key, its name, the Secrets its credentials name and
+	# whether it holds a credential inline; no token or password reaches the temp dir. Without the
+	# ConfigMap, or permission to read it, the check runs without them.
+	kubectl get configmap -n vela-system vela-addon-registry -o json 2>/dev/null |
+		jq '{items: [(.data.registries // "{}") | fromjson | to_entries[] | .key as $k | .value as $r | {key: $k, name: ($r.name // $k),
+			refs: ({git: $r.git.tokenSecretRef?, gitee: $r.gitee.tokenSecretRef?, gitlab: $r.gitlab.tokenSecretRef?,
+				helm: $r.helm.tokenSecretRef?, oci: $r.oci.tokenSecretRef?} | with_entries(select((.value // "") != ""))),
+			inline: any($r.git.token?, $r.gitee.token?, $r.gitlab.token?, $r.helm.password?, $r.oci.token?; (. // "") != ""),
+			helmPassword: (($r.helm.password? // "") != "")}]}' >"$tmp/addon-registries.json" 2>/dev/null ||
+		rm -f "$tmp/addon-registries.json"
 	if kubectl get crd applications.argoproj.io >/dev/null 2>&1; then
 		kubectl get applications.argoproj.io -A -o json >"$tmp/argocd-applications.json" 2>"$tmp/err" ||
 			echo '{"items":[]}' >"$tmp/argocd-applications.json"
@@ -460,7 +470,7 @@ decode_trackers() {
 # Lists that are absent are empty; the helm files stay absent, which the analysis reports.
 for f in applications workflows componentdefinitions traitdefinitions policydefinitions workflowstepdefinitions \
 	definitionrevisions namespaces configmaps deny-configmaps secrets secret-hosts deployment argocd-applications packages \
-	resourcetrackers helm-releases cluster-scoped-kinds applicationrevisions; do
+	resourcetrackers helm-releases cluster-scoped-kinds applicationrevisions addon-registries; do
 	[ -s "$tmp/$f.json" ] || echo '{"items":[]}' >"$tmp/$f.json"
 done
 decode_trackers
@@ -1991,7 +2001,23 @@ else [
     | f("warn"; "policy-identity"; "PolicyDefinition \($d | nn)";
         "its template writes \($keys | join(", ")): with authentication on, 1.12 drops those keys from the policy's output, with a PolicyOutputIgnored event, so the Applications it applies to keep the identity the webhook stamped";
         "remove the identity annotations from the policy's output; an Application the policy gave another identity keeps it until it is written again, so write those again as their owners";
-        guide("policy-identity-annotations")) )
+        guide("policy-identity-annotations")) ),
+
+# 34. Addon registry credentials: 1.12 reads a registry's credential only from its own Secret,
+# addon-registry-<key> in vela-system (pkg/registry/component/registry.go loadTokenFromSecret),
+# and moves a Helm password there on the registry's next save.
+  ( items($regs)[] as $r
+    | ( $r.refs | to_entries[] | select(.value != "addon-registry-" + $r.key)
+        | fx("addon-registries"; "warn"; "addon-registries"; "Addon registry \($r.key)";
+            "its \(.key) credential names Secret \(.value), not the registry's own addon-registry-\($r.key)\(if $r.name != $r.key then " (1.11 named the Secret after the registry's name, \($r.name), not its key)" else "" end)";
+            "1.12 ignores the reference and reads the registry without a credential, and deleting the registry leaves that Secret";
+            "copy the token into Secret addon-registry-\($r.key) in vela-system (key token) and point tokenSecretRef at it, or after the upgrade save the registry again with its token (vela addon registry update \($r.key))";
+            guide("addon-registries")) ),
+      ( select($r.helmPassword and (($r.refs.helm // "") == ""))
+        | f("info"; "addon-registries"; "Addon registry \($r.key)";
+            "the Helm registry keeps its password in the vela-addon-registry ConfigMap; 1.12 moves it into Secret addon-registry-\($r.key) the next time the registry is saved, after which a 1.11 CLI or VelaUX reads the registry without a password";
+            "upgrade the vela CLI and VelaUX with the controller, then save the registry with the 1.12 CLI (vela addon registry update \($r.key)) so the password leaves the ConfigMap";
+            guide("addon-registries")) ) )
 ] end)
 | map(select(. != null))
 | unique_by([.level, .check, .object, .problem])
@@ -2002,7 +2028,7 @@ findings="$(jq -n \
 	--arg ns "$namespace" --arg rel "$release" --argjson helmRead "$helm_read" --argjson nodesRead "$nodes_read" --argjson pcsRead "$pcs_read" \
 	--argjson jobsRead "$jobs_read" --slurpfile jobs "$tmp/jobs.json" \
 	--argjson mwhRead "$mwh_read" --slurpfile mwhs "$tmp/mutatingwebhookconfigurations.json" \
-	--slurpfile apires "$tmp/api-resources.json" \
+	--slurpfile apires "$tmp/api-resources.json" --slurpfile regs "$tmp/addon-registries.json" \
 	--slurpfile apps "$tmp/applications.json" --slurpfile wfs "$tmp/workflows.json" \
 	--slurpfile cdefs "$tmp/componentdefinitions.json" --slurpfile tdefs "$tmp/traitdefinitions.json" \
 	--slurpfile pdefs "$tmp/policydefinitions.json" --slurpfile sdefs "$tmp/workflowstepdefinitions.json" \
@@ -2043,7 +2069,8 @@ else
 			tenant-definitions cross-namespace-reads helm-cross-namespace packages system-namespace-writes cluster-scoped-writes \
 			resourcetrackers-unread helm-cluster-scoped vela-addon-source pinned-revision-owner tenant-policy-packages \
 			authentication \
-			policy-identity; do
+			policy-identity \
+			addon-registries; do
 			incomplete=""
 			case "$check" in system-namespace-writes | cluster-scoped-writes)
 				[ "$unread_trackers" = 0 ] || incomplete=" (incomplete: $(count "$unread_trackers" ResourceTracker) not read)" ;;
