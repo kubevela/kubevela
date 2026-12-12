@@ -229,6 +229,19 @@ collect() {
 	collect_helm_releases
 	collect_pinned_revisions
 	collect_api_resources
+	# ResourceTrackers, only for a resource type blacklist: where each tracked object is, and not the
+	# manifests a tracker can hold. A compressed tracker (the chart's default,
+	# featureGates.zstdResourceTracker) keeps its list in spec.compression, which is not decoded.
+	if grep -q -- '--allow-resource-types' "$tmp/deployment.json"; then
+		if ! kubectl get resourcetrackers.core.oam.dev -o json 2>"$tmp/err" | jq '{items: [.items[] | {
+			metadata: {name: .metadata.name, labels: (.metadata.labels // {})},
+			spec: {managedResources: [(.spec.managedResources // [])[] | {cluster, apiVersion, kind, namespace, name, deleted}],
+				compression: (if (.spec.compression.type // "") != "" then {type: .spec.compression.type} else null end)}}]}' \
+			>"$tmp/resourcetrackers.json"; then
+			echo "error: cannot list resourcetrackers: $(cat "$tmp/err")" >&2
+			exit 2
+		fi
+	fi
 }
 
 # collect_api_resources writes the kinds the cluster serves, by group with their scope, and every
@@ -546,7 +559,10 @@ def first_version: {
 | ($ctr.args // []) as $args
 | ([$args[] | select(startswith("--feature-gates=")) | ltrimstr("--feature-gates=") | split(",")[]
     | select(contains("=")) | split("=") | {(.[0]): (.[1] == "true")}] | add // {}) as $now
-| def arg($n): [$args[] | select(startswith("--" + $n + "=")) | ltrimstr("--" + $n + "=")] | last;
+# A flag's value, as --name=value or as --name followed by the value.
+| def arg($n): [range($args | length) as $i | $args[$i]
+    | if startswith("--" + $n + "=") then ltrimstr("--" + $n + "=")
+      elif . == "--" + $n then ($args[$i + 1] // empty) else empty end] | last;
 
 # The controller version running now: its image tag, else its version label, else the chart's.
   ([($ctr.image // "" | sub("@.*$"; "") | if test(":") then split(":") | last else "" end),
@@ -2070,7 +2086,65 @@ else [
     | f("info"; "restart-interval"; "Application \($a | nn)";
         "app.oam.dev/restart-workflow is \($v | @json): 1.12 restarts the workflow at most every 10s, records a Warning event, and refuses a change of the annotation to another interval under 10s";
         "set the interval to at least 10s";
-        guide("restart-workflow-interval")) )
+        guide("restart-workflow-interval")) ),
+
+# 37. --allow-resource-types: 1.12 parses it at start and stops on a value that does not start with
+# whitelist: or blacklist:, or a blacklist entry that is not Kind.version[.group] (a DNS-1035 kind,
+# a v<digit> version, a DNS-1123 group, core for the core group); and a blacklist entry refuses its
+# kind in its group in every version and letter case, where 1.11 matched the entry as written
+# (pkg/resourcekeeper/admission.go parseAllowResourceTypes, blacklistKey).
+  ( (arg("allow-resource-types") // "") as $raw | ($raw | trim) as $v
+    | select($v != "")
+    | "Deployment \(items($deploy)[0] | nn)" as $where
+    | ($v | if startswith("blacklist:") then [ltrimstr("blacklist:") | split(",")[] | trim | select(. != "")] else [] end) as $entries
+    | [ $entries[] | . as $e | [splits("\\."; null)] | (if length > 2 then .[0:2] + [.[2:] | join(".")] else . end) as $p
+        | select(($p | length) < 2
+            or ($p[0] | ascii_downcase | test("^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$") | not)
+            or ($p[1] | test("^v[0-9][a-z0-9]*$") | not)
+            or (($p | length) == 3 and ($p[2] | ascii_downcase) != "core"
+                and (($p[2] | ascii_downcase) as $g | ($g | length) > 253 or ($g | test("^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$") | not))))
+        | $e ] as $badEntries
+    | if ($v | startswith("whitelist:") or startswith("blacklist:")) | not then
+        fx("resource-types"; "error"; "resource-types"; $where;
+          "--allow-resource-types is \($v | @json), which does not start with whitelist: or blacklist:, so it restricts nothing today";
+          "vela-core 1.12 refuses to start";
+          "set --allow-resource-types to whitelist:<types> or blacklist:<types> (lower case), or remove it";
+          guide("allow-resource-types"))
+      elif ($badEntries | length) > 0 then
+        fx("resource-types"; "error"; "resource-types"; $where;
+          "--allow-resource-types lists \($badEntries | map(@json) | join(", ")), not Kind.version[.group], so 1.11 blacklists nothing by them";
+          "vela-core 1.12 refuses to start";
+          "write each blacklist entry as Kind.version[.group], such as Deployment.v1.apps, or Secret.v1 (Secret.v1.core) for the core group";
+          guide("allow-resource-types"))
+      elif ($v | startswith("blacklist:")) then
+        # 1.11 compared the untrimmed entries with Kind.version[.group] as the object spells it.
+        ($raw | if startswith("blacklist:") then [ltrimstr("blacklist:") | split(",")[]] else [] end) as $literal
+        | ([$entries[] | split(".") | {g: (if length > 2 then .[2:] | join(".") | ascii_downcase else "" end | if . == "core" then "" else . end),
+             k: (.[0] | ascii_downcase)}] | map("\(.g)/\(.k)")) as $keys
+        | ( ( ( items($rts)[] | select((.spec.compression.type // "") == "" and .undecoded == null)
+            | (.metadata.labels["app.oam.dev/namespace"] // "") as $ans | (.metadata.labels["app.oam.dev/name"] // "") as $an
+            | select($an != "")
+            | [ (.spec.managedResources // [])[] | select(.deleted != true and .kind != null and .apiVersion != null)
+                | (.apiVersion | if contains("/") then split("/") else ["", .] end) as [$g, $ver]
+                | "\($g | ascii_downcase)/\(.kind | ascii_downcase)" as $key
+                | select(($keys | index($key)) != null)
+                | "\(.kind).\($ver)\(if $g != "" then "." + $g else "" end)" as $type
+                | select(($literal | index($type)) == null)
+                | "\(.kind) \(if (.namespace // "") != "" then .namespace + "/" else "" end)\(.name) (\($type))" ] | unique
+            | select(length > 0)
+            | {app: "\($ans)/\($an)", objects: .} )
+          | fx("resource-types"; "error"; "resource-types"; "Application \(.app)";
+              "it manages \(.objects | join(", ")), which the blacklist names, though not as 1.11 matched an entry (letter for letter, so another version, letter case, spacing or the core group spelled out let it through)";
+              "1.12 refuses the kind in every version, so the object's next apply or delete fails";
+              "remove the object from the Application, or drop its kind from the blacklist";
+              guide("allow-resource-types")) ),
+        ( [items($rts)[] | select((.spec.compression.type // "") != "" and ((.spec.managedResources // []) | length) == 0 or .undecoded != null)] | length
+          | select(. > 0)
+          | f("info"; "resource-types"; "ResourceTrackers (\(.) not read)";
+              "the blacklist refuses its kinds in every version from 1.12, and these trackers are compressed (featureGates.zstdResourceTracker or gzipResourceTracker) and were not read here, so the objects they record were not checked for a version or letter case the blacklist does not spell";
+              "check that no Application manages a blacklisted kind in another version or case, such as autoscaling/v1 for HorizontalPodAutoscaler.v2.autoscaling";
+              guide("allow-resource-types")) ) )
+      else empty end )
 ] end)
 | map(select(. != null))
 | unique_by([.level, .check, .object, .problem])
@@ -2082,6 +2156,7 @@ findings="$(jq -n \
 	--argjson jobsRead "$jobs_read" --slurpfile jobs "$tmp/jobs.json" \
 	--argjson mwhRead "$mwh_read" --slurpfile mwhs "$tmp/mutatingwebhookconfigurations.json" \
 	--slurpfile apires "$tmp/api-resources.json" --slurpfile regs "$tmp/addon-registries.json" \
+	--slurpfile rts "$tmp/resourcetrackers.json" \
 	--slurpfile apps "$tmp/applications.json" --slurpfile wfs "$tmp/workflows.json" \
 	--slurpfile cdefs "$tmp/componentdefinitions.json" --slurpfile tdefs "$tmp/traitdefinitions.json" \
 	--slurpfile pdefs "$tmp/policydefinitions.json" --slurpfile sdefs "$tmp/workflowstepdefinitions.json" \
@@ -2125,7 +2200,8 @@ else
 			policy-identity \
 			addon-registries \
 			helm-repositories \
-			restart-interval; do
+			restart-interval \
+			resource-types; do
 			incomplete=""
 			case "$check" in system-namespace-writes | cluster-scoped-writes)
 				[ "$unread_trackers" = 0 ] || incomplete=" (incomplete: $(count "$unread_trackers" ResourceTracker) not read)" ;;
