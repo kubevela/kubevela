@@ -847,6 +847,14 @@ var _ = Describe("apply_application direct mode and placement a new Application 
 		})
 	}
 
+	It("words the refusal of a topology naming only the local cluster for what it is", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
+		_, res := diffAndApply(shopDoc("nginx:1.27", 2, "  policies:\n  - name: where\n    type: topology\n    properties:\n      clusters: [local]\n"))
+		Expect(errorText(res)).To(ContainSubstring("the local cluster included"))
+		Expect(errorText(res)).NotTo(ContainSubstring("another cluster"))
+		Expect(prompt.messages).To(BeEmpty())
+	})
+
 	It("lists a new Application's policies in the change set and the prompt", func() {
 		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
 		d, res := diffAndApply(shopDoc("nginx:1.27", 2, "  policies:\n  - name: where\n    type: topology\n    properties:\n      namespace: team-a\n"))

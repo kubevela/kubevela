@@ -273,7 +273,7 @@ func (d *deps) directPlacement(p placement) error {
 		return fmt.Errorf("%s, so where it places resources cannot be determined; nothing was applied. Use mode gitops", strings.Join(p.unknown, "; "))
 	}
 	if len(p.clusters) > 0 {
-		return fmt.Errorf("%s, and a direct write never fans out to another cluster; nothing was applied. Use mode gitops", strings.Join(p.clusters, "; "))
+		return fmt.Errorf("%s, and a direct write takes no cluster selection, the local cluster included; nothing was applied. Use mode gitops", strings.Join(p.clusters, "; "))
 	}
 	for _, pn := range p.namespaces {
 		if d.namespaceAllowed(pn[1]) != nil || !d.directAllowed(pn[1]) {
