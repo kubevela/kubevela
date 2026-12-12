@@ -1,0 +1,20 @@
+apiVersion: core.oam.dev/v1beta1
+kind: TraitDefinition
+metadata:
+  name: live-output-copy
+  namespace: vela-system
+spec:
+  schematic:
+    cue:
+      template: |
+        // Only the live workload has a status: the rendered one has none.
+        _replicas: *"none" | string
+        if context.output.status.replicas != _|_ {
+          _replicas: "\(context.output.status.replicas)"
+        }
+        outputs: copy: {
+          apiVersion: "v1"
+          kind:       "ConfigMap"
+          metadata: name: context.name + "-copy"
+          data: replicas: _replicas
+        }

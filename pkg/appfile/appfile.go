@@ -715,8 +715,15 @@ func makeWorkloadWithContext(pCtx process.Context, comp *Component, ns, appName 
 		}
 	}
 	commonLabels := definition.GetCommonLabels(definition.GetBaseContextLabels(pCtx))
-	util.AddLabels(workload, util.MergeMapOverrideWithDst(commonLabels, map[string]string{oam.WorkloadTypeLabel: comp.Type}))
+	util.AddLabels(workload, util.MergeMapOverrideWithDst(commonLabels, map[string]string{oam.WorkloadTypeLabel: comp.WorkloadTypeLabel()}))
 	return workload, nil
+}
+
+// WorkloadTypeLabel is the value of the workload type label on the component's
+// workload: the component's type, as dispatch labels it. The live workload read
+// matches ownership policies on the same value.
+func (comp *Component) WorkloadTypeLabel() string {
+	return comp.Type
 }
 
 // evalWorkloadWithContext evaluate the workload's template to generate component manifest

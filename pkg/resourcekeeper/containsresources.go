@@ -44,6 +44,49 @@ func (h *resourceKeeper) ContainsResources(resources []*unstructured.Unstructure
 	return true
 }
 
+// RecordedComponentResources is every resource the tracked Application has
+// applied for a component and not since deleted, in the current and root
+// trackers, together with what its earlier revisions recorded for the
+// component. A new revision's tracker holds nothing until the revision first
+// dispatches, so on the first render after an edit the component's live objects
+// are recorded only in a history tracker. A history tracker already marked for
+// deletion is being garbage collected: what only it records is going away, so it
+// is left out. Only trackers already loaded are read.
+//
+// Held under the keeper's lock, since a deploy step records into the trackers
+// from parallel tasks; the entries are copied out, without the stored manifest.
+func (h *resourceKeeper) RecordedComponentResources(component string) []v1beta1.ManagedResource {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	rts := []*v1beta1.ResourceTracker{h._currentRT, h._rootRT}
+	for _, rt := range h._historyRTs {
+		if rt != nil && rt.GetDeletionTimestamp() == nil {
+			rts = append(rts, rt)
+		}
+	}
+	return componentResourcesIn(component, rts...)
+}
+
+// componentResourcesIn is what rts record, not since deleted, for component. The
+// caller holds the keeper's lock.
+func componentResourcesIn(component string, rts ...*v1beta1.ResourceTracker) []v1beta1.ManagedResource {
+	var out []v1beta1.ManagedResource
+	for _, rt := range rts {
+		if rt == nil {
+			continue
+		}
+		for _, mr := range rt.Spec.ManagedResources {
+			if !mr.Deleted && mr.Component == component {
+				// The stored manifest is shared with the tracker, and not needed to
+				// find the resource.
+				mr.Data = nil
+				out = append(out, mr)
+			}
+		}
+	}
+	return out
+}
+
 // MetadataRemoval names labels and annotations to take off resources: a key and the value it
 // must still have, so a key someone has changed since is left alone.
 type MetadataRemoval struct {
