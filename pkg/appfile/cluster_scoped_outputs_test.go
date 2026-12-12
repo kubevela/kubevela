@@ -213,3 +213,23 @@ func TestASystemDefinitionGrantsWritesIntoTheSystemNamespace(t *testing.T) {
 	_, err = renderClusterScoped(t, "team-a", "crate", nil, nil, annotated(tenantCompDef("crate", "vela-system", cmIn("vela-system")), grant))
 	require.ErrorContains(t, err, "reserved for the system", "only the kinds it lists")
 }
+
+// An object a system definition grants is marked only as that definition rendered it: an
+// output a trait patches is not, so dispatch decides it by the usual rules.
+func TestAGrantedOutputATraitPatchesIsNotMarked(t *testing.T) {
+	appOut := `output: {apiVersion: "core.oam.dev/v1beta1", kind: "Application", metadata: {name: "crate-widget", namespace: "vela-system"}}`
+	grant := map[string]string{scopeconfine.AnnotationDefinitionAllowedSystemNamespaceTypes: "Application.v1beta1.core.oam.dev"}
+	crate := annotated(tenantCompDef("crate", "vela-system", appOut), grant)
+	patching := tenantTraitDef("patching", "vela-system", `patch: spec: components: [{name: "x", type: "y"}]`)
+	ownOutput := tenantTraitDef("cm", "vela-system", `outputs: extra: {apiVersion: "v1", kind: "ConfigMap", metadata: name: "extra"}`)
+
+	_, err := renderClusterScoped(t, "team-a", "crate", []string{"patching"}, nil, crate, patching)
+	require.ErrorContains(t, err, "reserved for the system", "patched by a trait")
+
+	objs, err := renderClusterScoped(t, "team-a", "crate", []string{"cm"}, nil, crate, ownOutput)
+	require.NoError(t, err, "a trait that only adds outputs of its own")
+	require.NoError(t, dispatchAdmits("team-a", objs))
+
+	_, err = renderClusterScoped(t, "vela-system", "crate", []string{"patching"}, nil, crate, patching)
+	require.NoError(t, err, "an Application in vela-system")
+}
