@@ -31,6 +31,7 @@ import (
 
 	oamcommon "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
@@ -68,6 +69,12 @@ parameter: v: string
 
 func renderWithSource(t *testing.T, src *v1beta1.SourceDefinition, extra ...client.Object) (string, error) {
 	t.Helper()
+	return renderWithSourceType(t, "reader", src, extra...)
+}
+
+// renderWithSourceType renders an Application whose source s has type typ.
+func renderWithSourceType(t *testing.T, typ string, src *v1beta1.SourceDefinition, extra ...client.Object) (string, error) {
+	t.Helper()
 	objs := append([]client.Object{src, plainComponent,
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "vela-system"}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "platform-creds", Namespace: "vela-system"}, Data: map[string][]byte{"token": []byte("s3cr3t")}},
@@ -84,7 +91,7 @@ func renderWithSource(t *testing.T, src *v1beta1.SourceDefinition, extra ...clie
 	app := &v1beta1.Application{
 		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "team-a"},
 		Spec: v1beta1.ApplicationSpec{
-			Sources:    []v1beta1.ApplicationSource{{Name: "s", Type: "reader"}},
+			Sources:    []v1beta1.ApplicationSource{{Name: "s", Type: typ}},
 			Components: []oamcommon.ApplicationComponent{{Name: "app", Type: "plain", Properties: &runtime.RawExtension{Raw: []byte(`{"v":"$(source.s.v)"}`)}}},
 		},
 	}
@@ -130,4 +137,16 @@ func TestSourceReadsAreConfinedToTheApplicationNamespace(t *testing.T) {
 func TestSourceReadRefusalNamesTheSourceDefinition(t *testing.T) {
 	_, err := renderWithSource(t, readerSource("vela-system", "ConfigMap", "vela-system", "settings", "v"))
 	require.ErrorContains(t, err, "SourceDefinition reader, resolved for ComponentDefinition plain (namespace vela-system), for an Application in team-a may not read ConfigMap vela-system/settings")
+}
+
+// A crate's source is referred to as crate/v<N>/name and installed as crate-v<N>-name; a refusal
+// names the SourceDefinition as it is installed.
+func TestCrateSourceReadRefusalNamesTheInstalledSourceDefinition(t *testing.T) {
+	src := readerSource("vela-system", "ConfigMap", "vela-system", "settings", "v")
+	src.Name = "kit-v1-reader"
+	src.Labels = naming.IdentityLabels("kit", "v1", "reader")
+	src.Annotations = map[string]string{naming.AnnoFullNameKey: naming.FullName("kit", "v1", "reader")}
+	src.Spec.Crate, src.Spec.APIVersion = "kit", "v1"
+	_, err := renderWithSourceType(t, "kit/v1/reader", src)
+	require.ErrorContains(t, err, "SourceDefinition kit-v1-reader, resolved for ComponentDefinition plain")
 }

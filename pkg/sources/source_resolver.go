@@ -514,9 +514,9 @@ func (r *sourceResolver) resolve(sourceName string) (values map[string]interface
 	}
 	// What the template reads is reserved before CUE parses it (see fetchReservation).
 	fetch, fetchCtx := r.beginFetch(sourceName)
-	// A refused read names this SourceDefinition, not only the definition it
-	// is resolved for.
-	defName, _, _ := strings.Cut(sourceType, "@")
+	// A refused read names this SourceDefinition as it is installed, not only
+	// the definition it is resolved for.
+	defName := sourceDefinitionName(sourceType)
 	fetchCtx = renderscope.WithReader(fetchCtx, renderscope.DefinitionRef{Kind: v1beta1.SourceDefinitionKind, Name: defName})
 	defer func() { fetch.finish(values, err) }()
 	val, err := r.compiler.CompileString(fetchCtx, strings.Join([]string{
