@@ -40,6 +40,15 @@ const (
 	groupSeparator = ","
 )
 
+// IdentityAnnotations are the annotations the identity an Application runs as is read from.
+// They are the mutating webhook's to write, from the request: nothing else that writes an
+// Application's metadata, such as policy output, may set or remove them.
+var IdentityAnnotations = []string{
+	oam.AnnotationApplicationUsername,
+	oam.AnnotationApplicationGroup,
+	oam.AnnotationApplicationServiceAccountName,
+}
+
 // ContextWithUserInfo inject username & group from app annotations into context
 // If serviceAccount is set and username is empty, identity will user the serviceAccount
 func ContextWithUserInfo(ctx context.Context, app *v1beta1.Application) context.Context {
