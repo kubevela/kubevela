@@ -27,20 +27,56 @@ package kuberead
 import (
 	"context"
 	_ "embed"
+	"fmt"
 	"strings"
 
 	"github.com/kubevela/pkg/cue/cuex/providers/kube"
 	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
+	"github.com/kubevela/pkg/multicluster"
 	"github.com/kubevela/pkg/util/runtime"
 	"github.com/kubevela/pkg/util/singleton"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
+	"github.com/oam-dev/kubevela/pkg/utils/kubeconfig"
 )
 
 // ProviderName is the name a source template imports as `vela/kube`.
 const ProviderName = "kube"
+
+// ClusterClient is the client a read of a managed cluster goes through. A hub read uses
+// singleton.KubeClient, which in vela-core is a plain client on the hub's config: it ignores
+// the cluster a read names (multicluster.WithCluster), so a read of a managed cluster through
+// it is answered by the hub. This one routes a read that names a cluster through
+// cluster-gateway, as the controller's own client does (--cluster-gateway-url included). A
+// variable so a test harness can serve every cluster from its own client.
+var ClusterClient = singleton.NewSingletonE[client.Client](newClusterClient)
+
+// newClusterClient builds ClusterClient on the shared config. Without a usable kubeconfig (an
+// offline vela dry-run) the shared config exits the process, so such a render keeps reading
+// whatever singleton.KubeClient serves, as it did before.
+func newClusterClient() (client.Client, error) {
+	if !kubeconfig.Available() {
+		return singleton.KubeClient.Get(), nil
+	}
+	return multicluster.NewClient(singleton.KubeConfig.Get(), multicluster.ClientOptions{
+		Options:                    client.Options{Scheme: scheme.Scheme},
+		ClusterGateway:             multicluster.DefaultClusterGatewayClientOptions,
+		DisableRemoteClusterClient: multicluster.DefaultDisableRemoteClusterClient,
+	})
+}
+
+// clientFor is the client a read of cluster goes through: the shared hub client for the hub,
+// ClusterClient for any other.
+func clientFor(cluster string) client.Client {
+	if multicluster.IsLocal(cluster) {
+		return singleton.KubeClient.Get()
+	}
+	return ClusterClient.Get()
+}
 
 //go:embed kube.cue
 var template string
@@ -59,7 +95,7 @@ func Get(ctx context.Context, p *kube.ResourceParams) (*kube.ResourceReturns, er
 	if err := renderscope.CheckRead(ctx, renderscope.TargetOf(singleton.KubeClient.Get(), p.Params.Cluster, p.Params.Resource)); err != nil {
 		return nil, err
 	}
-	return kube.Get(ctx, p)
+	return GetOnCluster(ctx, p)
 }
 
 // List is kube.#List confined like Get. A list across every namespace is
@@ -72,7 +108,7 @@ func List(ctx context.Context, p *kube.ListParams) (*kube.ListReturns, error) {
 	if err := renderscope.CheckRead(ctx, renderscope.ListTargetOf(singleton.KubeClient.Get(), p.Params.Cluster, p.Params.Resource, ns)); err != nil {
 		return nil, err
 	}
-	return kube.List(ctx, p)
+	return ListOnCluster(ctx, p)
 }
 
 // getIfScoped and listIfScoped confine a read only when the call carries a
@@ -85,7 +121,7 @@ func getIfScoped(ctx context.Context, p *kube.ResourceParams) (*kube.ResourceRet
 		if err := renderscope.CheckUnscoped(ctx, renderscope.Read, describe(p.Params.Resource)); err != nil {
 			return nil, err
 		}
-		return kube.Get(ctx, p)
+		return GetOnCluster(ctx, p)
 	}
 	return Get(ctx, p)
 }
@@ -95,7 +131,7 @@ func listIfScoped(ctx context.Context, p *kube.ListParams) (*kube.ListReturns, e
 		if err := renderscope.CheckUnscoped(ctx, renderscope.Read, describe(p.Params.Resource)); err != nil {
 			return nil, err
 		}
-		return kube.List(ctx, p)
+		return ListOnCluster(ctx, p)
 	}
 	return List(ctx, p)
 }
@@ -150,3 +186,40 @@ var DefaultPackage = runtime.Must(cuexruntime.NewInternalPackage(ProviderName, s
 		"get":   cuexruntime.GenericProviderFn[kube.ResourceParams, kube.ResourceReturns](getIfScoped),
 		"list":  cuexruntime.GenericProviderFn[kube.ListParams, kube.ListReturns](listIfScoped),
 	}))
+
+// GetOnCluster is the upstream kube.#Get, unconfined, reading the cluster it names (see
+// ClusterClient). The upstream provider reads through singleton.KubeClient, which reaches only
+// the hub in vela-core.
+func GetOnCluster(ctx context.Context, p *kube.ResourceParams) (*kube.ResourceReturns, error) {
+	params := p.Params
+	if params.Resource == nil {
+		return nil, fmt.Errorf("resource is required")
+	}
+	ctx = multicluster.WithCluster(ctx, params.Cluster)
+	if err := clientFor(params.Cluster).Get(ctx, client.ObjectKeyFromObject(params.Resource), params.Resource); err != nil {
+		return nil, err
+	}
+	return &kube.ResourceReturns{Returns: params.Resource}, nil
+}
+
+// ListOnCluster is the upstream kube.#List, unconfined and unbounded, reading the cluster it
+// names, as GetOnCluster does.
+func ListOnCluster(ctx context.Context, p *kube.ListParams) (*kube.ListReturns, error) {
+	params := p.Params
+	if params.Resource == nil {
+		return nil, fmt.Errorf("resource is required")
+	}
+	ctx = multicluster.WithCluster(ctx, params.Cluster)
+	var opts []client.ListOption
+	if params.Filter != nil && params.Filter.Namespace != "" {
+		opts = append(opts, client.InNamespace(params.Filter.Namespace))
+	}
+	if params.Filter != nil && params.Filter.MatchingLabels != nil {
+		opts = append(opts, client.MatchingLabels(params.Filter.MatchingLabels))
+	}
+	ret := &kube.ListReturns{Returns: &unstructured.UnstructuredList{Object: params.Resource.Object}}
+	if err := clientFor(params.Cluster).List(ctx, ret.Returns, opts...); err != nil {
+		return ret, err
+	}
+	return ret, nil
+}
