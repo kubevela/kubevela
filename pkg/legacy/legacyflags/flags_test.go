@@ -22,7 +22,9 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oam-dev/kubevela/pkg/appfile"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
+	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
@@ -30,12 +32,14 @@ import (
 // initialModes are the flag variables' values as their packages declare them, captured when
 // the test binary starts, before any flag is registered or parsed.
 var initialModes = map[string]legacy.Mode{
-	renderscope.FlagClusterScopedReads:   renderscope.LegacyClusterScopedReads,
-	renderscope.FlagClusterScopedWrites:  renderscope.LegacyClusterScopedWrites,
-	renderscope.FlagCrossNamespaceReads:  renderscope.LegacyCrossNamespaceReads,
-	renderscope.FlagCrossNamespaceWrites: renderscope.LegacyCrossNamespaceWrites,
-	velacuex.FlagWorkloadReadProviders:   velacuex.LegacyWorkloadReadProviders,
-	velacuex.FlagPlatformPolicyHelm:      velacuex.LegacyPlatformPolicyHelm,
+	renderscope.FlagClusterScopedReads:     renderscope.LegacyClusterScopedReads,
+	renderscope.FlagClusterScopedWrites:    renderscope.LegacyClusterScopedWrites,
+	renderscope.FlagCrossNamespaceReads:    renderscope.LegacyCrossNamespaceReads,
+	renderscope.FlagCrossNamespaceWrites:   renderscope.LegacyCrossNamespaceWrites,
+	velacuex.FlagWorkloadReadProviders:     velacuex.LegacyWorkloadReadProviders,
+	velacuex.FlagPlatformPolicyHelm:        velacuex.LegacyPlatformPolicyHelm,
+	definition.FlagServiceAccountRoleVerbs: definition.LegacyServiceAccountRoleVerbs,
+	appfile.FlagPinnedRevisionOwner:        appfile.LegacyPinnedRevisionOwner,
 }
 
 // Code that never registers the flags (tests, library users) runs with the variables' declared

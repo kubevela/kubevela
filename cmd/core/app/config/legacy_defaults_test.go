@@ -37,7 +37,7 @@ import (
 // Every --legacy-* flag vela-core registers defaults to audit on this release line, and the
 // variable it sets starts at audit too, so code that never parses flags behaves the same.
 func TestEveryLegacyFlagDefaultsToAudit(t *testing.T) {
-	for name, v := range map[string]legacy.Mode{
+	variables := map[string]legacy.Mode{
 		"namespaced-packages":                    externalpackages.LegacyNamespacedPackages,
 		"package-provider-insecure-tls":          externalpackages.LegacyPackageProviderInsecureTLS,
 		"revision-writes":                        applicationrevision.LegacyRevisionWrites,
@@ -47,7 +47,8 @@ func TestEveryLegacyFlagDefaultsToAudit(t *testing.T) {
 		query.FlagFluxTreeLabels:                 query.LegacyFluxTreeLabels,
 		application.FlagWorkflowContextReference: application.LegacyWorkflowContextReference,
 		utils.FlagTerraformSharedCache:           utils.LegacyTerraformSharedCache,
-	} {
+	}
+	for name, v := range variables {
 		require.Equal(t, legacy.Audit, v, name)
 	}
 
@@ -55,12 +56,15 @@ func TestEveryLegacyFlagDefaultsToAudit(t *testing.T) {
 	NewCUEConfig().AddFlags(fs)
 	NewWebhookConfig().AddFlags(fs)
 	controller.AddAdmissionFlags(fs)
-	var n int
+	registered := map[string]bool{}
 	fs.VisitAll(func(f *pflag.Flag) {
 		if len(f.Name) > len(legacy.FlagPrefix) && f.Name[:len(legacy.FlagPrefix)] == legacy.FlagPrefix {
-			n++
+			registered[f.Name[len(legacy.FlagPrefix):]] = true
 			require.Equal(t, string(legacy.Audit), f.DefValue, f.Name)
 		}
 	})
-	require.GreaterOrEqual(t, n, 15, "every legacy flag is registered")
+	for name := range variables {
+		require.True(t, registered[name], "--%s%s is registered", legacy.FlagPrefix, name)
+	}
+	require.GreaterOrEqual(t, len(registered), 15, "every legacy flag is registered")
 }

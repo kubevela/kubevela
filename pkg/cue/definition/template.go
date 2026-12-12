@@ -84,7 +84,8 @@ var legacyErrsFlags = map[string]*legacy.Mode{
 
 // legacyErrors returns the errors in a template's legacyErrs that their flag does not let
 // through. An error under a flag set to audit or on renders, and audit reports it; one under a
-// name that is not a flag here is always an error.
+// name that is not a flag here is always an error, and so is a legacyErrs that is not a list
+// of strings under each name.
 func legacyErrors(ctx context.Context, val cue.Value, kind, name string) []string {
 	v := val.LookupPath(value.FieldPath(LegacyErrsFieldName))
 	if !v.Exists() {
@@ -92,8 +93,7 @@ func legacyErrors(ctx context.Context, val cue.Value, kind, name string) []strin
 	}
 	var byFlag map[string][]string
 	if err := v.Decode(&byFlag); err != nil {
-		klog.Warningf("%s definition '%s' has malformed '%s' field (expected a list of strings per flag): %v", kind, name, LegacyErrsFieldName, err)
-		return nil
+		return []string{fmt.Sprintf("%s definition %s has a malformed %s field: expected a list of strings under each flag name", kind, name, LegacyErrsFieldName)}
 	}
 	flags := make([]string, 0, len(byFlag))
 	for flag := range byFlag {

@@ -23,7 +23,9 @@ package legacyflags
 import (
 	"github.com/spf13/pflag"
 
+	"github.com/oam-dev/kubevela/pkg/appfile"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
+	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
@@ -32,12 +34,14 @@ import (
 // flag, so a patch upgrade keeps existing Applications and definitions working
 // and reports each use of an old behaviour; off enforces the new rule.
 var Defaults = map[string]legacy.Mode{
-	renderscope.FlagClusterScopedReads:   legacy.Audit,
-	renderscope.FlagClusterScopedWrites:  legacy.Audit,
-	renderscope.FlagCrossNamespaceReads:  legacy.Audit,
-	renderscope.FlagCrossNamespaceWrites: legacy.Audit,
-	velacuex.FlagWorkloadReadProviders:   legacy.Audit,
-	velacuex.FlagPlatformPolicyHelm:      legacy.Audit,
+	renderscope.FlagClusterScopedReads:     legacy.Audit,
+	renderscope.FlagClusterScopedWrites:    legacy.Audit,
+	renderscope.FlagCrossNamespaceReads:    legacy.Audit,
+	renderscope.FlagCrossNamespaceWrites:   legacy.Audit,
+	velacuex.FlagWorkloadReadProviders:     legacy.Audit,
+	velacuex.FlagPlatformPolicyHelm:        legacy.Audit,
+	definition.FlagServiceAccountRoleVerbs: legacy.Audit,
+	appfile.FlagPinnedRevisionOwner:        legacy.Audit,
 }
 
 // AddRenderFlags adds the render --legacy-* flags to fs.
@@ -62,4 +66,8 @@ func AddRenderFlags(fs *pflag.FlagSet) {
 	legacy.Register(fs, velacuex.FlagPlatformPolicyHelm, &velacuex.LegacyPlatformPolicyHelm, Defaults[velacuex.FlagPlatformPolicyHelm],
 		"Keeps Application-scoped and global policies installed in the system definition namespace importing vela/helm.",
 		"With off, such a policy is refused at admission and at render: its #Render installs or upgrades a Helm release on every render, with nothing to track or remove it. Deploy the chart with a helmchart component instead.")
+	legacy.Register(fs, definition.FlagServiceAccountRoleVerbs, &definition.LegacyServiceAccountRoleVerbs, Defaults[definition.FlagServiceAccountRoleVerbs],
+		"Lets the service-account trait grant escalate or bind on roles, impersonate on identities, or * on either, to a ServiceAccount outside vela-system.")
+	legacy.Register(fs, appfile.FlagPinnedRevisionOwner, &appfile.LegacyPinnedRevisionOwner, Defaults[appfile.FlagPinnedRevisionOwner],
+		"Lets an Application pinned with app.oam.dev/publishVersion render from an ApplicationRevision the controller did not create for it (not controlled by the Application, or without its app.oam.dev/name label).")
 }
