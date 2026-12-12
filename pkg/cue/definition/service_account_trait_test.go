@@ -68,11 +68,19 @@ func renderServiceAccount(t *testing.T, namespace string, privileges []interface
 
 func renderServiceAccountIn(t *testing.T, goCtx context.Context, namespace string, privileges []interface{}) error {
 	t.Helper()
+	return renderServiceAccountPlaced(t, goCtx, namespace, namespace, privileges)
+}
+
+// renderServiceAccountPlaced renders the trait for an Application in appNamespace whose
+// component is placed in namespace.
+func renderServiceAccountPlaced(t *testing.T, goCtx context.Context, appNamespace, namespace string, privileges []interface{}) error {
+	t.Helper()
 	ctx := process.NewContext(process.ContextData{
 		Ctx:             goCtx,
 		AppName:         "shop",
 		CompName:        "web",
 		Namespace:       namespace,
+		AppNamespace:    appNamespace,
 		AppRevisionName: "shop-v1",
 	})
 	workload := `
@@ -133,4 +141,15 @@ func TestLegacyErrsUnderAnUnknownFlagAreErrors(t *testing.T) {
 	require.NoError(t, NewWorkloadAbstractEngine("webservice").Complete(ctx, `output: {apiVersion: "v1", kind: "ConfigMap"}`, map[string]interface{}{}))
 	err := NewTraitAbstractEngine("t").Complete(ctx, `legacyErrs: "no-such-flag": ["refused as written"]`, map[string]interface{}{})
 	require.ErrorContains(t, err, "refused as written")
+}
+
+// The rule follows the Application's namespace, not where its component is placed.
+func TestServiceAccountTraitJudgesTheApplicationsNamespace(t *testing.T) {
+	bind := []interface{}{
+		map[string]interface{}{"verbs": []interface{}{"bind"}, "apiGroups": []interface{}{"*"}, "resources": []interface{}{"roles"}},
+	}
+	require.ErrorContains(t, renderServiceAccountPlaced(t, context.Background(), "shop", "vela-system", bind),
+		"the bind verb may not be granted", "a tenant Application placed into vela-system")
+	require.NoError(t, renderServiceAccountPlaced(t, context.Background(), "vela-system", "shop", bind),
+		"a vela-system Application placed elsewhere")
 }
