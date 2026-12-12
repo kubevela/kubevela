@@ -80,6 +80,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
+	"github.com/oam-dev/kubevela/pkg/resourcetracker"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/pkg/utils/requiredcrds"
 	"github.com/oam-dev/kubevela/pkg/utils/servingcert"
@@ -284,6 +285,7 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 		return fmt.Errorf("failed to set up identity signing: %w", err)
 	}
 	httpguard.SetEnhancer(controllerHTTPPolicy)
+	resourcetracker.APIReader = manager.GetAPIReader()
 	// Use APIReader: GetClient() is cache-backed and is not ready before mgr.Start.
 	if err := loadHTTPDenyConfigMaps(ctx, manager.GetAPIReader(), coreOptions.Workflow.HTTPDenyConfigTemplateName, controllerNamespace); err != nil {
 		klog.ErrorS(err, "Failed to load the built-in workflow HTTP deny list")

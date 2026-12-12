@@ -93,7 +93,8 @@ func velaAppSource() *defkit.SourceDefinition {
 		).
 		TemplateBody(`_ns: [
 	if parameter.namespace != _|_ {parameter.namespace},
-	context.namespace,
+	// The consuming Application's namespace, not the one its component is placed in.
+	context.appNamespace,
 ][0]
 
 _app: kube.#Get & {

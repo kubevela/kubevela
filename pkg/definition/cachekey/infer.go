@@ -81,7 +81,12 @@ func Infer(template string, rules *Rules) ([]Dimension, error) {
 	// scanning it would make a regenerated key depend on the previous key rather
 	// than on the resolution logic. Everything else, storage: included, is
 	// authored and is scanned normally.
-	stripGenerated(file)
+	if err := stripGenerated(file); err != nil {
+		return nil, err
+	}
+	if err := contextReadsAreAttributable(file); err != nil {
+		return nil, err
+	}
 
 	found := map[string]Dimension{}
 	// Reads of an indexed field, keyed by the selector node, so the pass below
@@ -194,21 +199,141 @@ func Infer(template string, rules *Rules) ([]Dimension, error) {
 	return dims, nil
 }
 
-// stripGeneratedKey removes storage.key from the tree before scanning.
 // stripGenerated removes the $internal block, so inference sees only what the
 // author wrote. Dropping the whole block is the point of having one: there is no
-// per-field list to keep in step with what Stamp writes.
-func stripGenerated(file *ast.File) {
+// per-field list to keep in step with what Stamp writes. For the same reason the
+// block may hold nothing but the generated key and keyInputs: anything else would be
+// authored content inference never scans, so it is refused.
+func stripGenerated(file *ast.File) error {
 	kept := make([]ast.Decl, 0, len(file.Decls))
 	for _, decl := range file.Decls {
 		if field, ok := decl.(*ast.Field); ok {
 			if name, _, err := ast.LabelName(field.Label); err == nil && name == InternalField {
+				if err := onlyGeneratedFields(field.Value); err != nil {
+					return err
+				}
 				continue
 			}
 		}
 		kept = append(kept, decl)
 	}
 	file.Decls = kept
+	return nil
+}
+
+// onlyGeneratedFields refuses an $internal block holding anything but key and keyInputs.
+func onlyGeneratedFields(v ast.Expr) error {
+	st, ok := v.(*ast.StructLit)
+	if !ok {
+		return fmt.Errorf("%s may hold only %s and %s, as a struct", InternalField, KeyField, KeyInputsField)
+	}
+	for _, elt := range st.Elts {
+		f, ok := elt.(*ast.Field)
+		if !ok {
+			return fmt.Errorf("%s may hold only %s and %s", InternalField, KeyField, KeyInputsField)
+		}
+		if name, _, err := ast.LabelName(f.Label); err != nil || (name != KeyField && name != KeyInputsField) {
+			return fmt.Errorf("%s may hold only %s and %s, not %s", InternalField, KeyField, KeyInputsField, labelText(f.Label))
+		}
+	}
+	return nil
+}
+
+func labelText(l ast.Label) string {
+	if name, _, err := ast.LabelName(l); err == nil {
+		return name
+	}
+	return "a computed field"
+}
+
+// contextReadsAreAttributable refuses any use of context other than a selector,
+// context.<field>, which the passes in Infer attribute to a dimension (an indexed
+// field's index is read from the IndexExpr around the selector). Binding context to
+// another name, indexing it directly, parenthesising it, iterating it, or
+// interpolating it would reach fields inference cannot see, and a missed dimension
+// lets two Applications share one cached value.
+//
+// A top-level field unifies with the context when it is named context, so one that
+// is aliased with that name, or whose name is computed, is refused too. That holds
+// for a field declared through a struct the top level embeds or a comprehension
+// there, which land at the top level as well.
+func contextReadsAreAttributable(file *ast.File) error {
+	for _, f := range topLevelFields(file.Decls) {
+		label, aliased := f.Label, false
+		if a, ok := label.(*ast.Alias); ok {
+			if label, ok = a.Expr.(ast.Label); !ok {
+				label = nil
+			}
+			aliased = true
+		}
+		name, err := "", fmt.Errorf("no label")
+		if label != nil {
+			name, _, err = ast.LabelName(label)
+		}
+		if err != nil || (aliased && name == contextIdent) {
+			return fmt.Errorf("context must be read as context.<field> (at %s), so the cache key "+
+				"can include what is read; a top-level field may not alias context or compute its name", f.Pos())
+		}
+	}
+	selected := map[*ast.Ident]bool{}
+	labels := map[*ast.Ident]bool{}
+	ast.Walk(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.SelectorExpr:
+			if id, ok := n.X.(*ast.Ident); ok && id.Name == contextIdent {
+				selected[id] = true
+			}
+			if id, ok := n.Sel.(*ast.Ident); ok {
+				labels[id] = true
+			}
+		case *ast.Field:
+			if id, ok := n.Label.(*ast.Ident); ok {
+				labels[id] = true
+			}
+		}
+		return true
+	}, nil)
+	var err error
+	ast.Walk(file, func(n ast.Node) bool {
+		if err != nil {
+			return false
+		}
+		if id, ok := n.(*ast.Ident); ok && id.Name == contextIdent && !selected[id] && !labels[id] {
+			err = fmt.Errorf("context must be read as context.<field> (at %s), so the cache key "+
+				"can include what is read; bind the field you need instead of the whole context", id.Pos())
+		}
+		return true
+	}, nil)
+	return err
+}
+
+// topLevelFields returns the fields decls declares at its own level: those
+// written there, and those of a struct literal it embeds or a comprehension
+// there yields, at any depth.
+func topLevelFields(decls []ast.Decl) []*ast.Field {
+	var out []*ast.Field
+	var fromExpr func(e ast.Expr)
+	fromExpr = func(e ast.Expr) {
+		switch e := e.(type) {
+		case *ast.StructLit:
+			out = append(out, topLevelFields(e.Elts)...)
+		case *ast.ParenExpr:
+			fromExpr(e.X)
+		case *ast.Comprehension:
+			fromExpr(e.Value)
+		}
+	}
+	for _, decl := range decls {
+		switch d := decl.(type) {
+		case *ast.Field:
+			out = append(out, d)
+		case *ast.EmbedDecl:
+			fromExpr(d.Expr)
+		case *ast.Comprehension:
+			fromExpr(d.Value)
+		}
+	}
+	return out
 }
 
 // unsupportedContext is the single rejection for context a source may not read.

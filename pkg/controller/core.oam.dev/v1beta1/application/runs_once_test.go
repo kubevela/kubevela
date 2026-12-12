@@ -301,7 +301,7 @@ func TestStatusWriteIsNotRetriedOntoAnotherApplication(t *testing.T) {
 // until the guard expires.
 func TestAFailedStatusWriteSetsTheStepGuardBack(t *testing.T) {
 	executor.InitStepStatusCache(context.Background())
-	key := "shop-default"
+	key := executor.StepStatusCacheKey("shop", "default")
 	stored := []workflowv1alpha1.WorkflowStepStatus{{StepStatus: workflowv1alpha1.StepStatus{Name: "warm-up", Phase: workflowv1alpha1.WorkflowStepPhaseSucceeded}}}
 	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "default"},
 		Status: common.AppStatus{Workflow: &common.WorkflowStatus{Steps: stored}}}
@@ -341,4 +341,32 @@ func TestReleasingAFrozenApplicationIsReconciled(t *testing.T) {
 	statusOnly.Status.Services = []common.ApplicationComponentStatus{{Name: "busybox"}}
 	require.False(t, applicationUpdateNeedsReconcile(ctrlEvent.UpdateEvent{ObjectOld: frozen, ObjectNew: statusOnly}),
 		"a status change while rendering is still left to the reconcile that made it")
+}
+
+// The step guard is shared with the workflow engine and keyed per Application.
+// Under the old name-namespace key, Application x-a in namespace b and
+// Application x in namespace a-b shared an entry, so one tenant's status
+// writes and finished workflows reset or cleared another's guard.
+func TestTheStepGuardIsPerApplication(t *testing.T) {
+	executor.InitStepStatusCache(context.Background())
+	victim := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "x-a", Namespace: "b"}}
+	other := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: "a-b"},
+		Status: common.AppStatus{Workflow: &common.WorkflowStatus{}}}
+	victimKey := executor.StepStatusCacheKey(victim.Name, victim.Namespace)
+	t.Cleanup(func() {
+		executor.StepStatusCache.Delete(victimKey)
+		executor.StepStatusCache.Delete(executor.StepStatusCacheKey(other.Name, other.Namespace))
+	})
+
+	// The engine holds two steps for the victim's run.
+	executor.StepStatusCache.Put(victimKey, 2, time.Minute)
+
+	resetStepGuard(other, &statusBaseline{status: *other.Status.DeepCopy()})
+	guard, ok := executor.StepStatusCache.Get(victimKey)
+	require.True(t, ok)
+	require.Equal(t, 2, guard, "another namespace's status write reset the victim's guard")
+
+	// resetStepGuard seeds the guard under the engine's key for its own Application.
+	_, ok = executor.StepStatusCache.Get(executor.StepStatusCacheKey(other.Name, other.Namespace))
+	require.True(t, ok, "resetStepGuard did not write the key the workflow engine reads")
 }

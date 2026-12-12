@@ -37,6 +37,7 @@ import (
 	"github.com/kubevela/pkg/util/singleton"
 
 	"github.com/oam-dev/kubevela/pkg/config"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/kuberead"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
 	velaconfigreader "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig/reader"
 	"github.com/oam-dev/kubevela/pkg/registry"
@@ -164,10 +165,13 @@ func (c *TestCluster) seed(ns string, objs []map[string]any, created *createdObj
 // runtimeContext is ctx carrying what the controller gives a step's
 // providers: this cluster's client and config, and a Config factory on it.
 // The providers otherwise read the process's kubeconfig, and exit without
-// one.
+// one. The test cluster stands in for every cluster, so a vela/kube read that
+// names a managed cluster is served by it too, rather than through a
+// cluster-gateway the test cluster does not run.
 func (c *TestCluster) runtimeContext(ctx context.Context) context.Context {
 	singleton.KubeClient.Set(c.Client)
 	singleton.KubeConfig.Set(c.Config)
+	kuberead.ClusterClient.Set(c.Client)
 	// The controller registers how vela/velaconfig reads a Config at startup.
 	if _, ok := registry.Get[velaconfig.Reader](); !ok {
 		registry.RegisterAs[velaconfig.Reader](velaconfigreader.Config{Client: c.Client})
@@ -292,10 +296,12 @@ func StopExecCluster() error {
 func saveProcessState() func() {
 	restoreClient := saveSingleton(singleton.KubeClient)
 	restoreConfig := saveSingleton(singleton.KubeConfig)
+	restoreClusterClient := saveSingleton(kuberead.ClusterClient)
 	providers := registry.Snapshot()
 	return func() {
 		restoreClient()
 		restoreConfig()
+		restoreClusterClient()
 		registry.Restore(providers)
 	}
 }

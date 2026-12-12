@@ -131,7 +131,7 @@ func CompileWorkload(ctx context.Context, src string) (cue.Value, error) {
 // functions unless ctx is marked by WithoutProviderFunctions.
 func compileWorkload(ctx context.Context, src string) (cue.Value, error) {
 	if withoutProviders(ctx) {
-		return velacuex.WorkloadCompiler.Get().CompileStringWithOptions(ctx, src, upstreamcuex.DisableResolveProviderFunctions{})
+		return velacuex.WorkloadCompilerFor(ctx).CompileStringWithOptions(ctx, src, upstreamcuex.DisableResolveProviderFunctions{})
 	}
-	return velacuex.WorkloadCompiler.Get().CompileString(ctx, src)
+	return velacuex.WorkloadCompilerFor(ctx).CompileString(ctx, src)
 }

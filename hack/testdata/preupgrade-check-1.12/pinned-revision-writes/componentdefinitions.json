@@ -1,0 +1,19 @@
+{
+ "items": [
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "ComponentDefinition",
+   "metadata": {
+    "name": "web2",
+    "namespace": "vela-system"
+   },
+   "spec": {
+    "schematic": {
+     "cue": {
+      "template": "output: {}\n"
+     }
+    }
+   }
+  }
+ ]
+}

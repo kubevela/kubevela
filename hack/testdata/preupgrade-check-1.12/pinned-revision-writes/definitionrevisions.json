@@ -1,0 +1,50 @@
+{
+ "items": [
+  {
+   "metadata": {
+    "namespace": "vela-system",
+    "name": "web2-v3"
+   },
+   "spec": {
+    "definitionType": "Component",
+    "revision": 3,
+    "componentDefinition": {
+     "metadata": {
+      "name": "web2",
+      "namespace": "vela-system"
+     },
+     "spec": {
+      "schematic": {
+       "cue": {
+        "template": "import \"vela/kube\"\n_w: kube.#Apply & {$params: resource: {}}\noutput: {}\n"
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "vela-system",
+    "name": "web2-v4"
+   },
+   "spec": {
+    "definitionType": "Component",
+    "revision": 4,
+    "componentDefinition": {
+     "metadata": {
+      "name": "web2",
+      "namespace": "vela-system"
+     },
+     "spec": {
+      "schematic": {
+       "cue": {
+        "template": "output: {}\n"
+       }
+      }
+     }
+    }
+   }
+  }
+ ]
+}

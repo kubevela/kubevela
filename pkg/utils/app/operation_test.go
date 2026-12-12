@@ -97,6 +97,24 @@ var _ = Describe("RollbackApplicationWithRevision", func() {
 		Expect(apierrors.IsNotFound(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp-v3"}, rev))).To(BeTrue(), "no revision is created")
 	})
 
+	It("makes the new revision the Application's, so a pinned Application renders from it", func() {
+		app := appAtV1()
+		app.UID = "uid-myapp"
+		cli := fake.NewClientBuilder().WithScheme(common.Scheme).
+			WithObjects(app, revision(1, spec("a")), revision(2, spec("b")), revision(3, spec("c"))).
+			WithStatusSubresource(&v1beta1.Application{}).Build()
+		_, _, err := apputil.RollbackApplicationWithRevision(ctx, cli, "myapp", ns, "myapp-v2", "rollback-1")
+		Expect(err).NotTo(HaveOccurred())
+
+		v4 := &v1beta1.ApplicationRevision{}
+		Expect(cli.Get(ctx, client.ObjectKey{Namespace: ns, Name: "myapp-v4"}, v4)).To(Succeed())
+		owner := metav1.GetControllerOf(v4)
+		Expect(owner).NotTo(BeNil(), "controlled by the Application")
+		Expect(owner.UID).To(BeEquivalentTo("uid-myapp"))
+		Expect(owner.Kind).To(Equal(v1beta1.ApplicationKind))
+		Expect(v4.Labels[oam.LabelAppName]).To(Equal("myapp"))
+	})
+
 	It("removes the new revision and keeps the rollback spec when its status cannot be updated", func() {
 		cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(objects()...).WithStatusSubresource(&v1beta1.Application{}).
 			WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {

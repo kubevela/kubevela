@@ -1,0 +1,21 @@
+{
+ "apiVersion": "v1",
+ "kind": "List",
+ "items": [
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "ComponentDefinition",
+   "metadata": {
+    "name": "tenant-web",
+    "namespace": "team-a"
+   },
+   "spec": {
+    "schematic": {
+     "cue": {
+      "template": "output: {}\n"
+     }
+    }
+   }
+  }
+ ]
+}

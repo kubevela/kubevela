@@ -1,0 +1,3 @@
+info vela-addon-source Application team-a/uses-addon
+info vela-addon-source Application team-b/pinned-type
+match legacy.crossNamespaceReads keeps

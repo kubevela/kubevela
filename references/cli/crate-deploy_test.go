@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	workflowv1alpha1 "github.com/kubevela/workflow/api/v1alpha1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -354,4 +355,28 @@ func TestWaitForCrateWaitsForOwnedApp(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "was not created")
 	assert.Contains(t, out.String(), "Rendering crate")
+}
+
+// A deploy Application whose workflow failed before its crate component
+// reported anything (in a tenant namespace, the deploy step's refusal) names
+// the failed step and its reason, not "no component message reported".
+func TestWaitForCrateReportsTheFailedDeployStep(t *testing.T) {
+	deployApp := &v1beta1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "crate-s3-deploy", Namespace: "team-a"},
+		Status: oamcommon.AppStatus{
+			Phase: oamcommon.ApplicationWorkflowFailed,
+			Workflow: &oamcommon.WorkflowStatus{Steps: []workflowv1alpha1.WorkflowStepStatus{{
+				StepStatus: workflowv1alpha1.StepStatus{Name: "deploy", Phase: workflowv1alpha1.WorkflowStepPhaseFailed,
+					Message: "an Application in namespace team-a may not write CustomResourceDefinition"},
+			}}},
+		},
+	}
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(deployApp).Build()
+	o := &crateDeployOptions{crate: "s3", namespace: "team-a", timeout: time.Minute, pollInterval: time.Millisecond}
+
+	err := o.waitForCrate(context.Background(), cli, &bytes.Buffer{})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "step deploy failed: an Application in namespace team-a may not write CustomResourceDefinition")
+	assert.NotContains(t, err.Error(), "no component message reported")
 }

@@ -636,12 +636,24 @@ var _ = Describe("Helmchart Destructive & Chaos", Label("core-helm"), func() {
 // Resource Ordering Scenarios
 // ============================================================================
 
+// crossplaneClusterScopedKinds are the cluster-scoped kinds the crossplane
+// 1.19.1 chart renders; an Application installing it needs them granted on its
+// Namespace (app.oam.dev/allowed-cluster-scoped-types).
+var crossplaneClusterScopedKinds = []string{
+	"ClusterRole.v1.rbac.authorization.k8s.io",
+	"ClusterRoleBinding.v1.rbac.authorization.k8s.io",
+}
+
 var _ = Describe("Helmchart Resource Ordering", Label("core-helm"), func() {
 
 	Context("Chart with CRDs (crossplane)", Ordered, func() {
 		h := newHelmTestContext()
-		BeforeAll(func() { h.CreateNamespace() })
-		AfterAll(func() { h.CleanupNamespaceOnly() })
+		BeforeAll(func() {
+			h.CreateNamespace()
+			// crossplane renders ClusterRoles and ClusterRoleBindings
+			h.AllowClusterScoped(crossplaneClusterScopedKinds...)
+		})
+		AfterAll(func() { h.Cleanup() })
 
 		It("should deploy crossplane chart with CRDs and reach running", func() {
 			By("Deploying crossplane chart (includes CRDs)")
@@ -1005,14 +1017,13 @@ var _ = Describe("Helmchart Edge Cases", Label("core-helm"), func() {
 				n := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
 				Expect(k8sClient.Create(h.Ctx, n)).Should(SatisfyAny(Succeed(), Not(HaveOccurred())))
 			}
+			// The Application lives in its own namespace, granted the crossplane
+			// chart's ClusterRoles and ClusterRoleBindings.
+			h.CreateNamespace()
+			h.AllowClusterScoped(crossplaneClusterScopedKinds...)
 		})
 		AfterAll(func() {
-			if h.App != nil {
-				_ = k8sClient.Delete(h.Ctx, h.App)
-				Eventually(func() bool {
-					return k8sClient.Get(h.Ctx, h.AppKey, &v1beta1.Application{}) != nil
-				}, 60*time.Second, 2*time.Second).Should(BeTrue())
-			}
+			h.Cleanup()
 			for _, ns := range []string{nsA, nsB} {
 				n := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
 				_ = k8sClient.Delete(h.Ctx, n, client.PropagationPolicy(metav1.DeletePropagationForeground))

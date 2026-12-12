@@ -25,6 +25,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/yaml"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
@@ -38,7 +39,10 @@ var _ = Describe("Crates deployed from a directory", func() {
 	// --- Scenario 32 ---
 	// vela crate deploy ./widget-kit renders the crate on the test machine and
 	// applies crate-widget-kit-deploy holding the rendered crate Application in
-	// a k8s-objects component, as an addon's inline crate is. The scenario
+	// a k8s-objects component, as an addon's inline crate is. That component
+	// writes the crate Application into vela-system, which only an Application
+	// in vela-system may do, so the scenario deploys with -n vela-system (and
+	// checks that a deploy from its own namespace is refused). The scenario
 	// works on a copy of the fixture, so it can edit a definition and deploy
 	// again. widget-kit 1.0.0 is also published, for the registry deploy that
 	// replaces the local one at the end.
@@ -58,17 +62,42 @@ var _ = Describe("Crates deployed from a directory", func() {
 			dir = filepath.Join(GinkgoT().TempDir(), "widget-kit")
 			Expect(copyDir(scope.Path("crates", "widget-kit-1.0.0"), dir)).To(Succeed())
 
-			out := runVelaSucceed("crate", "deploy", dir, "-n", testNS, "--timeout", installWait.String())
-			Expect(out).Should(ContainSubstring("Applied Application " + testNS + "/" + deployApp))
-			Expect(out).Should(ContainSubstring(`Crate "` + crateName + `" (version 1.0.0) is installed in namespace "` + testNS + `"`))
+			By("a deploy from the scenario's own namespace is refused: it would write the crate Application into vela-system")
+			out, err := runVela("crate", "deploy", dir, "-n", testNS, "--timeout", "30s")
+			Expect(err).Should(HaveOccurred(), out)
+			// The admission webhook renders the Application and refuses it, so the
+			// CLI reports it; should it be admitted, dispatch refuses it instead.
+			if !strings.Contains(out, "reserved for the system") {
+				Eventually(func(g Gomega) {
+					app, err := getApp(ctx, testNS, deployApp)
+					g.Expect(err).ShouldNot(HaveOccurred(), out)
+					g.Expect(appStatusText(app)).Should(ContainSubstring("reserved for the system"))
+				}, shortWait, pollInterval).Should(Succeed())
+			}
+			_, err = getApp(ctx, systemNS, crateApp)
+			Expect(apierrors.IsNotFound(err)).Should(BeTrue(), "the refused deploy wrote no crate Application: %v", err)
+			deleteApp(ctx, testNS, deployApp)
+			waitAppGone(ctx, testNS, deployApp, reconcileWait)
+
+			By("deploying from vela-system")
+			// The deploy Application lives in vela-system, which the scope's
+			// cleanup does not sweep. Registered after prepare, so it runs first
+			// and the crate Application is gone before the scope's cleanup waits.
+			DeferCleanup(func() {
+				deleteApp(ctx, systemNS, deployApp)
+				waitAppGone(ctx, systemNS, deployApp, reconcileWait)
+			})
+			out = runVelaSucceed("crate", "deploy", dir, "-n", systemNS, "--timeout", installWait.String())
+			Expect(out).Should(ContainSubstring("Applied Application " + systemNS + "/" + deployApp))
+			Expect(out).Should(ContainSubstring(`Crate "` + crateName + `" (version 1.0.0) is installed in namespace "` + systemNS + `"`))
 		})
 
 		It("installs the crate through a k8s-objects component, with no type: crate component or registry", func() {
-			app := mustGetApp(ctx, testNS, deployApp)
+			app := mustGetApp(ctx, systemNS, deployApp)
 			Expect(componentNames(app)).Should(Equal([]string{crateName}))
 			Expect(app.Spec.Components[0].Type).Should(Equal("k8s-objects"))
 			Expect(componentNames(mustGetApp(ctx, systemNS, crateApp))).Should(Equal(scope.Texts(fixtureWidgetKitTiers)))
-			Expect(crateDefinitionNames(ctx, testNS, crateName)).Should(ConsistOf(scope.Texts(fixtureWidgetKitDefinitions)))
+			Expect(crateDefinitionNames(ctx, systemNS, crateName)).Should(ConsistOf(scope.Texts(fixtureWidgetKitDefinitions)))
 		})
 
 		It("records the local registry, which vela crate describe shows", func() {
@@ -87,22 +116,22 @@ var _ = Describe("Crates deployed from a directory", func() {
 			edited := strings.Replace(string(data), "a Widget custom resource plus a ConfigMap card", "edited in place", 1)
 			Expect(os.WriteFile(file, []byte(edited), 0o600)).To(Succeed())
 
-			runVelaSucceed("crate", "deploy", dir, "-n", testNS, "--timeout", installWait.String())
+			runVelaSucceed("crate", "deploy", dir, "-n", systemNS, "--timeout", installWait.String())
 			Eventually(func(g Gomega) {
-				cd, err := getComponentDefinition(ctx, testNS, scope.Text("widget-kit-v1-widget"))
+				cd, err := getComponentDefinition(ctx, systemNS, scope.Text("widget-kit-v1-widget"))
 				g.Expect(err).ShouldNot(HaveOccurred())
 				g.Expect(cd.Annotations[veltypes.AnnoDefinitionDescription]).Should(HaveSuffix("edited in place."))
 			}, shortWait, pollInterval).Should(Succeed())
 		})
 
 		It("refuses --no-auxiliary while the crate's auxiliary resources are installed", func() {
-			out, err := runVela("crate", "deploy", dir, "-n", testNS, "--no-auxiliary", "--dry-run")
+			out, err := runVela("crate", "deploy", dir, "-n", systemNS, "--no-auxiliary", "--dry-run")
 			Expect(err).Should(HaveOccurred(), out)
 			Expect(out).Should(ContainSubstring("crate " + crateName + " has auxiliary resources installed (tier " + scope.Text("widget-kit-aux") + "); --no-auxiliary would delete them"))
 		})
 
 		It("prints the Application installing only the line --line names", func() {
-			out := runVelaSucceed("crate", "deploy", dir, "-n", testNS, "--line", "v1", "--dry-run")
+			out := runVelaSucceed("crate", "deploy", dir, "-n", systemNS, "--line", "v1", "--dry-run")
 			var app v1beta1.Application
 			Expect(yaml.Unmarshal([]byte(out), &app)).Should(Succeed(), out)
 			owned := propertiesOf(app.Spec.Components[0].Properties)["objects"].([]interface{})[0].(map[string]interface{})
@@ -115,13 +144,13 @@ var _ = Describe("Crates deployed from a directory", func() {
 
 		It("is replaced in place by a registry deploy of the same crate", func() {
 			skipUnlessHostReachesCluster(crateRegistry, "vela crate deploy from a registry (a client-side fetch through the stored registry record)")
-			runVelaSucceed("crate", "deploy", crateName, "--registry", crateRegistryName, "--version", "1.0.0", "-n", testNS, "--timeout", installWait.String())
-			app := mustGetApp(ctx, testNS, deployApp)
+			runVelaSucceed("crate", "deploy", crateName, "--registry", crateRegistryName, "--version", "1.0.0", "-n", systemNS, "--timeout", installWait.String())
+			app := mustGetApp(ctx, systemNS, deployApp)
 			Expect(componentNames(app)).Should(Equal([]string{crateName}))
 			Expect(app.Spec.Components[0].Type).Should(Equal("crate"))
 			Expect(readSource().Registry).Should(Equal(crateRegistryName))
 			Eventually(func(g Gomega) {
-				cd, err := getComponentDefinition(ctx, testNS, scope.Text("widget-kit-v1-widget"))
+				cd, err := getComponentDefinition(ctx, systemNS, scope.Text("widget-kit-v1-widget"))
 				g.Expect(err).ShouldNot(HaveOccurred())
 				g.Expect(cd.Annotations[veltypes.AnnoDefinitionDescription]).ShouldNot(HaveSuffix("edited in place"))
 			}, shortWait, pollInterval).Should(Succeed())

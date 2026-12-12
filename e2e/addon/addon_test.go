@@ -28,11 +28,14 @@ import (
 	. "github.com/onsi/gomega"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/e2e"
 	"github.com/oam-dev/kubevela/pkg/addon"
+	"github.com/oam-dev/kubevela/pkg/scopeconfine"
 	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 )
@@ -103,6 +106,14 @@ var _ = Describe("Addon Test", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(output).To(ContainSubstring("test-addon"))
 			Expect(output).To(ContainSubstring("-"))
+
+			// The controller's system namespace is still vela-system, so an addon Application
+			// in test-vela is confined like any other: test-addon creates a Namespace, a
+			// cluster-scoped object, which test-vela must allow.
+			ns := &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test-vela"}}
+			Expect(client.IgnoreAlreadyExists(k8sClient.Create(context.Background(), ns))).Should(Succeed())
+			Expect(k8sClient.Patch(context.Background(), ns, client.RawPatch(types.MergePatchType,
+				[]byte(`{"metadata":{"annotations":{"`+scopeconfine.AnnotationAllowedClusterScopedTypes+`":"Namespace.v1"}}}`)))).Should(Succeed())
 
 			output, err = e2e.LongTimeExecWithEnv("vela addon enable test-addon", 600*time.Second, []string{"DEFAULT_VELA_NS=test-vela"})
 			Expect(err).NotTo(HaveOccurred())

@@ -32,8 +32,10 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	cuexvelaconfig "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
 	velaconfigreader "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig/reader"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam/testutil"
 	"github.com/oam-dev/kubevela/pkg/registry"
 )
@@ -43,6 +45,11 @@ import (
 var _ = Describe("Reading a Config from a component definition", func() {
 	It("refuses a Config in another namespace", func() {
 		ctx := context.Background()
+		// Component templates reach vela/velaconfig only through the temporary
+		// legacy flag; the Config's own namespace rule is what is tested here.
+		prev := velacuex.LegacyWorkloadReadProviders
+		velacuex.LegacyWorkloadReadProviders = legacy.Audit
+		DeferCleanup(func() { velacuex.LegacyWorkloadReadProviders = prev })
 		registry.RegisterAs[cuexvelaconfig.Reader](velaconfigreader.Config{Client: k8sClient})
 		ns := "cfg-read-scope"
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).Should(Succeed())
@@ -80,6 +87,20 @@ parameter: namespace: string
 			g.Expect(k8sClient.Get(ctx, key, got)).Should(Succeed())
 			g.Expect(statusMessages(got)).Should(ContainSubstring("config team-b/db is outside the application's namespace " + ns))
 		}, 10*time.Second, 500*time.Millisecond).Should(Succeed())
+
+		// The audited use of the legacy flag names the Application: the reconcile records it
+		// as the subject of every audited use in its render.
+		events, err := recorder.GetEventsWithName(app.Name)
+		Expect(err).Should(Succeed())
+		var legacyUses []string
+		for _, e := range events {
+			if e.Namespace == ns && e.Reason == legacy.ReasonLegacyBehaviour {
+				legacyUses = append(legacyUses, e.Message)
+			}
+		}
+		Expect(legacyUses).ShouldNot(BeEmpty())
+		Expect(legacyUses[0]).Should(ContainSubstring("calls it for an Application in " + ns))
+		Expect(legacyUses[0]).Should(ContainSubstring("--legacy-workload-read-providers=audit"))
 	})
 })
 

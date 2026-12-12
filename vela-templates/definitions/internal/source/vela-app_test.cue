@@ -44,14 +44,32 @@ _shop: {
 	}
 }
 
-"reads another namespace when asked": test.#SourceExec & {
+// Reads outside the consuming Application's namespace need the target
+// namespace to grant it read access (definition.oam.dev/readable-from).
+"reads another namespace that grants it": test.#SourceExec & {
 	definition: "vela-app"
-	parameter: {name: "shop", namespace: "team-a"}
-	resources: [_shop & {metadata: namespace: "team-a"}]
+	context: appNamespace: "vela-app-reader"
+	parameter: {name: "shop", namespace: "vela-app-granting"}
+	resources: [{
+		apiVersion: "v1"
+		kind:       "Namespace"
+		metadata: {
+			name: "vela-app-granting"
+			annotations: "definition.oam.dev/readable-from": "vela-app-reader"
+		}
+	}, _shop & {metadata: namespace: "vela-app-granting"}]
 	expect: {
-		output: namespace: "team-a"
-		calls: "vela/kube": "#Get": [{$params: resource: metadata: namespace: "team-a"}]
+		output: namespace: "vela-app-granting"
+		calls: "vela/kube": "#Get": [{$params: resource: metadata: namespace: "vela-app-granting"}]
 	}
+}
+
+"does not read another namespace that grants nothing": test.#SourceExec & {
+	definition: "vela-app"
+	context: appNamespace: "vela-app-reader"
+	parameter: {name: "shop", namespace: "vela-app-closed"}
+	resources: [_shop & {metadata: namespace: "vela-app-closed"}]
+	expect: error: message: =~"definition.oam.dev/readable-from"
 }
 
 "an Application with no services is not healthy": test.#SourceExec & {
@@ -71,11 +89,12 @@ _shop: {
 	definition: "vela-app"
 	parameter: name: "shop"
 	resources: [_shop]
-	expect: storage: {ttl: "1m", onStaleFailure: "fail", keyInputs: ["namespace"]}
+	expect: storage: {ttl: "1m", onStaleFailure: "fail", keyInputs: ["appNamespace"]}
 }
 
 "reports the lines an installed crate decided": test.#SourceExec & {
 	definition: "vela-app"
+	context: appNamespace: "vela-system"
 	parameter: {name: "crate-crossplane", namespace: "vela-system"}
 	resources: [{
 		apiVersion: "core.oam.dev/v1beta1"
@@ -97,6 +116,7 @@ _shop: {
 
 "reports the module each installed line was read from": test.#SourceExec & {
 	definition: "vela-app"
+	context: appNamespace: "vela-system"
 	parameter: {name: "crate-kit", namespace: "vela-system"}
 	resources: [{
 		apiVersion: "core.oam.dev/v1beta1"
@@ -119,6 +139,7 @@ _shop: {
 
 "a crate whose lines name no module reports no line sources": test.#SourceExec & {
 	definition: "vela-app"
+	context: appNamespace: "vela-system"
 	parameter: {name: "crate-crossplane", namespace: "vela-system"}
 	resources: [{
 		apiVersion: "core.oam.dev/v1beta1"
@@ -136,6 +157,7 @@ _shop: {
 
 "reads the version an alpha.3 crate Application recorded": test.#SourceExec & {
 	definition: "vela-app"
+	context: appNamespace: "vela-system"
 	parameter: {name: "crate-crossplane", namespace: "vela-system"}
 	resources: [{
 		apiVersion: "core.oam.dev/v1beta1"
@@ -160,6 +182,7 @@ _shop: {
 
 "reports where the crate was read and the range it was resolved from": test.#SourceExec & {
 	definition: "vela-app"
+	context: appNamespace: "vela-system"
 	parameter: {name: "crate-s3", namespace: "vela-system"}
 	resources: [{
 		apiVersion: "core.oam.dev/v1beta1"
@@ -183,4 +206,14 @@ _shop: {
 		origin: {name: "s3", version: "1.2.3", registry: "catalog", range: "~1.2.0", revision: "1.2.3@sha256:abc"}
 		lineSources: v1: {name: "s3-defs", version: "1.0.4", range: "~1.0.0", revision: "1.0.4@sha256:def"}
 	}
+}
+
+// Without a namespace parameter the consumer's own Application namespace is read, not the
+// namespace its component is placed in.
+"defaults to the Application's namespace, not where a component is placed": test.#SourceExec & {
+	definition: "vela-app"
+	context: {namespace: "kube-system", appNamespace: "team-a"}
+	parameter: name: "shop"
+	resources: [_shop & {metadata: namespace: "team-a"}]
+	expect: calls: "vela/kube": "#Get": [{$params: resource: metadata: namespace: "team-a"}]
 }

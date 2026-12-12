@@ -30,6 +30,7 @@ import (
 	"github.com/kubevela/pkg/cue/cuex"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 
@@ -63,7 +64,8 @@ var testCtx = struct {
 }{
 	ReturnVal:       "external",
 	CueXTestPackage: "cuex-test-package",
-	Namespace:       "default",
+	// Packages load only from the system definition namespace.
+	Namespace:       "vela-system",
 	CueXPath:        "cuex/ext",
 	ExternalFnName:  "external",
 	InputParamName:  "input",
@@ -102,6 +104,10 @@ func TestMain(m *testing.M) {
 	// external-package guard has to be told it is safe to reach the cluster.
 	restoreKubeConfigAssumption := kubeconfig.AssumeAvailable()
 
+	if err = testCtx.K8sClient.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testCtx.Namespace}}); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "Setup failed: %v\n", err)
+		os.Exit(1)
+	}
 	if err = createTestPackage(mockServer.URL); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "Setup failed: %v\n", err)
 		os.Exit(1)

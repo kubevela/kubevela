@@ -1004,7 +1004,7 @@ func createChartArchive(ch *chart.Chart) []byte {
 	})
 	_, _ = tarWriter.Write([]byte(chartYaml))
 
-	for _, f := range ch.Templates {
+	for _, f := range append(append([]*chart.File{}, ch.Templates...), ch.Files...) {
 		_ = tarWriter.WriteHeader(&tar.Header{
 			Name: ch.Metadata.Name + "/" + f.Name,
 			Size: int64(len(f.Data)),

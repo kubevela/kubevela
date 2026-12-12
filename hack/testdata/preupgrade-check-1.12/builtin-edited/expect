@@ -4,3 +4,4 @@ warn builtin-edits TraitDefinition vela-system/gateway
 warn builtin-edits TraitDefinition vela-system/scaler
 match builtin command was changed in place by kubectl-edit
 match builtin gateway was changed in place by vela
+warn tenant-definitions Definitions outside vela-system

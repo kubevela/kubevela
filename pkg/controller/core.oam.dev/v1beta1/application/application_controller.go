@@ -53,6 +53,7 @@ import (
 
 	"github.com/kubevela/pkg/cel/template"
 	monitorContext "github.com/kubevela/pkg/monitor/context"
+	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	workflowv1alpha1 "github.com/kubevela/workflow/api/v1alpha1"
 	wfContext "github.com/kubevela/workflow/pkg/context"
 	"github.com/kubevela/workflow/pkg/executor"
@@ -74,10 +75,14 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/monitor/metrics"
+	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
+	"github.com/oam-dev/kubevela/pkg/scopecatalog"
+	"github.com/oam-dev/kubevela/pkg/scopeconfine"
 	"github.com/oam-dev/kubevela/pkg/workflow"
 	oamprovidertypes "github.com/oam-dev/kubevela/pkg/workflow/providers/types"
 	"github.com/oam-dev/kubevela/version"
@@ -198,6 +203,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	// Providers that act for the Application (vela/helm installs as its user) take it from here,
 	// never from a template's parameters.
 	ctx = auth.WithApplicationIdentity(ctx, app)
+	// A use of an old behaviour that a --legacy-* flag at audit keeps, anywhere in this
+	// reconcile (render, workflow step, provider, dispatch), is reported as a Warning Event
+	// on this Application and logged with its name.
+	ctx = legacy.WithSubject(ctx, r.Recorder, app)
 	// Under authentication the user it runs as, which a cross-namespace config read is reviewed for.
 	if feature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
 		ctx = velaconfig.WithConsumerUser(ctx, auth.GetUserInfoInAnnotation(&app.ObjectMeta))
@@ -1189,7 +1198,7 @@ func resetStepGuard(app *v1beta1.Application, baseline *statusBaseline) {
 	if baseline.status.Workflow != nil {
 		steps = len(baseline.status.Workflow.Steps)
 	}
-	executor.StepStatusCache.Put(fmt.Sprintf("%s-%s", app.Name, app.Namespace), steps, time.Minute*5)
+	executor.StepStatusCache.Put(executor.StepStatusCacheKey(app.Name, app.Namespace), steps, time.Minute*5)
 }
 
 // maxStatusWriteAttempts bounds how often a reconcile writes its status against concurrent writers.
@@ -1479,7 +1488,7 @@ func (r *Reconciler) doWorkflowFinish(logCtx monitorContext.Context, app *v1beta
 	defer logCtx.Commit("do-workflow-finish")
 	app.Status.Workflow.Finished = true
 	app.Status.Workflow.EndTime = metav1.Now()
-	executor.StepStatusCache.Delete(fmt.Sprintf("%s-%s", app.Name, app.Namespace))
+	executor.StepStatusCache.Delete(executor.StepStatusCacheKey(app.Name, app.Namespace))
 	wfContext.CleanupMemoryStore(app.Name, app.Namespace)
 	t := time.Since(app.Status.Workflow.StartTime.Time).Seconds()
 	metrics.WorkflowFinishedTimeHistogram.WithLabelValues(string(state)).Observe(t)
@@ -1616,6 +1625,10 @@ func Setup(mgr ctrl.Manager, args core.Args) error {
 	// Add a runnable to initialize PolicyScopeIndex after manager starts
 	// This ensures the cache is ready before we try to list PolicyDefinitions
 	if err := mgr.Add(&policyScopeIndexInitializer{client: mgr.GetClient()}); err != nil {
+		return err
+	}
+
+	if err := setupScopeCatalogue(mgr); err != nil {
 		return err
 	}
 
@@ -1876,4 +1889,26 @@ func applyComponentHealthToServices(ctx monitorContext.Context, handler *AppHand
 			}
 		}
 	}
+}
+
+// setupScopeCatalogue sets up the catalogue of which kinds are namespaced on
+// each cluster, and the dispatch check that uses it. Every replica looks kinds
+// up in it; the leader also refreshes every cluster on a schedule and writes
+// the ConfigMaps.
+func setupScopeCatalogue(mgr ctrl.Manager) error {
+	scopecatalog.Default = scopecatalog.NewStore(scopecatalog.NewDiscoverer(mgr.GetConfig()), mgr.GetClient(), oam.SystemDefinitionNamespace)
+	scopeconfine.Default = scopeconfine.NewChecker(scopecatalog.Default.Lookup,
+		func() client.Reader { return mgr.GetClient() }, 10*time.Second)
+	resourcekeeper.SetAdmissionCheck(scopeconfine.Default.Check)
+	return mgr.Add(scopecatalog.Runnable{Store: scopecatalog.Default, List: func(ctx context.Context) ([]string, error) {
+		clusters, err := multicluster.ListVirtualClusters(ctx, mgr.GetClient())
+		if err != nil {
+			return []string{pkgmulticluster.Local}, err
+		}
+		names := make([]string, 0, len(clusters))
+		for _, c := range clusters {
+			names = append(names, c.Name)
+		}
+		return names, nil
+	}})
 }

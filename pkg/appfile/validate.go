@@ -78,6 +78,13 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 	a.SourceCacheStore = sources.NewReadOnlySourceCacheStore(sourceCacheStoreFor(a))
 	defer func() { a.SourceCacheStore = restore }()
 
+	// The client the controller's render asks whether a kind is namespaced.
+	scopeCli := a.KubeClient
+	if scopeCli == nil {
+		scopeCli = p.client
+	}
+	placements, checkOutputs := admissionPlacements(a)
+
 	for _, wl := range a.ParsedComponents {
 		// The admission request is cancelled once the API server stops waiting for it.
 		if err := ctx.Err(); err != nil {
@@ -152,6 +159,12 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 			pCtx.PushData(velaprocess.ContextTraitType, tr.Name)
 			if err := tr.EvalContext(pCtx); err != nil {
 				return errors.WithMessagef(err, "cannot evaluate trait %q", tr.Name)
+			}
+		}
+
+		if checkOutputs {
+			if err := confineAdmissionOutputs(pCtx, scopeCli, wl, placements); err != nil {
+				return err
 			}
 		}
 
@@ -232,7 +245,7 @@ func (p *Parser) ValidateComponentParams(ctxData velaprocess.ContextData, wl *Co
 	// ---------------------------------------------------------------------
 	// 1. Build synthetic CUE source
 	// ---------------------------------------------------------------------
-	ctx := velaprocess.NewContext(ctxData)
+	ctx := validationContext(ctxData, wl)
 
 	// The component's identity, as baseGenerateComponent pushes it. A source may
 	// key on componentName or componentType, so whatever the render supplies here
@@ -287,7 +300,7 @@ func (p *Parser) ValidateComponentParams(ctxData velaprocess.ContextData, wl *Co
 		baseCtx,
 	}, "\n")
 
-	val, err := velacuex.WorkloadCompiler.Get().CompileString(ctx.GetCtx(), cueSrc)
+	val, err := velacuex.WorkloadCompilerFor(ctx.GetCtx()).CompileString(ctx.GetCtx(), cueSrc)
 	if err != nil {
 		return errors.WithMessagef(err, "component %q: CUE compile error", wl.Name)
 	}
@@ -635,7 +648,7 @@ func filterMissing(keys []string, provided map[string]any) ([]string, error) {
 // parameters, so the chain is what says which fields are valid.
 func componentParameterSchema(ctx context.Context, wl *Component, templateStr, baseCtx string) (cue.Value, error) {
 	if len(wl.FullTemplate.Ancestors) == 0 {
-		root, err := velacuex.WorkloadCompiler.Get().CompileString(ctx, strings.Join([]string{
+		root, err := velacuex.WorkloadCompilerFor(ctx).CompileString(ctx, strings.Join([]string{
 			renderTemplate(templateStr),
 			baseCtx,
 		}, "\n"))
@@ -659,7 +672,7 @@ func componentParameterSchema(ctx context.Context, wl *Component, templateStr, b
 // whole is what keeps it in one cue.Context.
 func componentParameterRoot(ctx context.Context, wl *Component, templateStr, baseCtx string) (cue.Value, error) {
 	if len(wl.FullTemplate.Ancestors) == 0 {
-		return velacuex.WorkloadCompiler.Get().CompileString(ctx, strings.Join([]string{
+		return velacuex.WorkloadCompilerFor(ctx).CompileString(ctx, strings.Join([]string{
 			renderTemplate(templateStr),
 			baseCtx,
 		}, "\n"))
@@ -688,6 +701,18 @@ parameter: _
 
 // newValidationProcessContext evaluates a component for validation. Extra CUE,
 // when given, joins the context file every template is evaluated with.
+// validationContext is the process context parameter validation compiles a
+// component's template with. The template is compiled here rather than through
+// EvalContext, so the definition it comes from is recorded here
+// (pkg/oam/renderscope); without it providers would see no tier and confine a
+// platform definition as a tenant one. The context is local to the
+// validation, so nothing is restored.
+func validationContext(ctxData velaprocess.ContextData, wl *Component) process.Context {
+	ctx := velaprocess.NewContext(ctxData)
+	withDefinitionScope(ctx, wl.FullTemplate, wl.Type)
+	return ctx
+}
+
 func newValidationProcessContext(c *Component, ctxData velaprocess.ContextData, extra string) (process.Context, error) {
 	baseHooks := []process.BaseHook{
 		// add more hook funcs here to validate CUE base
@@ -1039,7 +1064,7 @@ func getTypeDefault(kind cue.Kind) any {
 // If shouldSkip=false, augmentedParams contains the original params plus simple defaults.
 func (p *Parser) augmentComponentParamsForValidation(wl *Component, workflowParams map[string]bool, ctxData velaprocess.ContextData) (bool, map[string]any) {
 	// Build CUE value to inspect the component's parameter schema
-	ctx := velaprocess.NewContext(ctxData)
+	ctx := validationContext(ctxData, wl)
 	baseCtx, err := ctx.BaseContextFile()
 	if err != nil {
 		return false, wl.Params // Can't inspect, proceed normally
@@ -1138,6 +1163,9 @@ func getMapKeys(m map[string]any) []string {
 // falling back to the Secret store exactly as GenerateContextDataFromAppFile
 // does when nothing has been injected.
 func sourceCacheStoreFor(a *Appfile) velaprocess.SourceCacheStore {
+	if velacuex.Sandboxed(a.Context) {
+		return sources.NewNoSourceCacheStore()
+	}
 	if a.SourceCacheStore != nil {
 		return a.SourceCacheStore
 	}

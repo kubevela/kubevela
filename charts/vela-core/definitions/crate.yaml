@@ -4,6 +4,7 @@ apiVersion: core.oam.dev/v1beta1
 kind: ComponentDefinition
 metadata:
   annotations:
+    definition.oam.dev/allowed-system-namespace-types: Application.v1beta1.core.oam.dev
     definition.oam.dev/description: 'Install a crate: fetch it and render its owned Application'
     definition.oam.dev/redispatch-on-workflow-run: "true"
   name: crate

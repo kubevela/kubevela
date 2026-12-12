@@ -1220,7 +1220,7 @@ var _ = Describe("Test workflow restart annotation functionality", func() {
 			},
 		}
 		Expect(reconciler.Client.Create(ctx, app)).Should(Succeed())
-		cacheKey := fmt.Sprintf("%s-%s", app.Name, app.Namespace)
+		cacheKey := executor.StepStatusCacheKey(app.Name, app.Namespace)
 		// The run recorded two steps; a lost write must not let a stale read run them again.
 		executor.StepStatusCache.Put(cacheKey, 2, time.Minute)
 

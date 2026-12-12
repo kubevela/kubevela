@@ -1,0 +1,54 @@
+{
+ "apiVersion": "v1",
+ "kind": "List",
+ "items": [
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "PolicyDefinition",
+   "metadata": {
+    "name": "backstage",
+    "namespace": "vela-system"
+   },
+   "spec": {
+    "scope": "Application",
+    "schematic": {
+     "cue": {
+      "template": "import (\n  \"vela/kube\"\n  \"vela/http\"\n)\n_c: kube.#Get & {}\n_h: http.#Do & {}\noutput: {}\n"
+     }
+    }
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "PolicyDefinition",
+   "metadata": {
+    "name": "team-backstage",
+    "namespace": "team-a"
+   },
+   "spec": {
+    "scope": "Application",
+    "schematic": {
+     "cue": {
+      "template": "import (\n  \"vela/kube\"\n  \"vela/http\"\n)\n_c: kube.#Get & {}\n_h: http.#Do & {}\noutput: {}\n"
+     }
+    }
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "PolicyDefinition",
+   "metadata": {
+    "name": "writer",
+    "namespace": "vela-system"
+   },
+   "spec": {
+    "scope": "Application",
+    "schematic": {
+     "cue": {
+      "template": "import \"vela/kube\"\n_w: kube.#Apply & {}\noutput: {}\n"
+     }
+    }
+   }
+  }
+ ]
+}

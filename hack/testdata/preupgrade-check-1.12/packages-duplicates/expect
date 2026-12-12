@@ -1,0 +1,4 @@
+error packages Package vela-system/b-ext
+error packages Package vela-system/ql
+match also Package vela-system/a-ext's
+exit 1

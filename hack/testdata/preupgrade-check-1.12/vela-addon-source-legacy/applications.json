@@ -1,0 +1,20 @@
+{"items": [
+ {"metadata": {"namespace": "team-a", "name": "uses-addon"}, "spec": {
+   "sources": [{"name": "flux", "type": "vela-addon", "properties": {"name": "fluxcd"}}],
+   "components": [{"name": "web", "type": "webservice", "properties": {"image": "nginx", "env": [{"name": "FLUX", "value": "$(source.flux.installed)"}]}}]}},
+ {"metadata": {"namespace": "team-b", "name": "pinned-type"}, "spec": {
+   "sources": [{"name": "kruise", "type": "vela-addon@v1", "properties": {"name": "kruise", "namespace": "vela-system"}}],
+   "components": [{"name": "web", "type": "webservice", "properties": {"image": "nginx"}}]}},
+ {"metadata": {"namespace": "team-a", "name": "own-namespace"}, "spec": {
+   "sources": [{"name": "local", "type": "vela-addon", "properties": {"name": "local-addon", "namespace": "team-a"}}],
+   "components": [{"name": "web", "type": "webservice", "properties": {"image": "nginx"}}]}},
+ {"metadata": {"namespace": "team-c", "name": "granted"}, "spec": {
+   "sources": [{"name": "flux", "type": "vela-addon", "properties": {"name": "fluxcd"}}],
+   "components": [{"name": "web", "type": "webservice", "properties": {"image": "nginx"}}]}},
+ {"metadata": {"namespace": "vela-system", "name": "platform"}, "spec": {
+   "sources": [{"name": "flux", "type": "vela-addon", "properties": {"name": "fluxcd"}}],
+   "components": [{"name": "web", "type": "webservice", "properties": {"image": "nginx"}}]}},
+ {"metadata": {"namespace": "team-d", "name": "other-source"}, "spec": {
+   "sources": [{"name": "env", "type": "vela-env", "properties": {"name": "x"}}],
+   "components": [{"name": "web", "type": "webservice", "properties": {"image": "nginx"}}]}}
+]}

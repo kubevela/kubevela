@@ -1,0 +1,6 @@
+{"items": [
+ {"metadata": {"namespace": "team-a", "name": "a-pkgpolicy"}, "spec": {"components": [{"name": "web", "type": "webservice", "properties": {"image": "nginx"}}],
+   "policies": [{"name": "greet", "type": "greet"}]}},
+ {"metadata": {"namespace": "team-c", "name": "no-def-here"}, "spec": {"components": [{"name": "web", "type": "webservice", "properties": {"image": "nginx"}}],
+   "policies": [{"name": "greet", "type": "greet"}]}}
+]}

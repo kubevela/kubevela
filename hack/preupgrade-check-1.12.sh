@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Checks a running KubeVela 1.11 cluster for what the 1.12 upgrade refuses or changes, and prints a
-# fix for each finding. It only reads: kubectl get and list, helm get values, helm get manifest and
-# helm list, and renders the release manifest with kubectl create --dry-run=client.
+# fix for each finding. It only reads: kubectl get and list, kubectl api-resources, helm get values,
+# helm get manifest and helm list, and renders the release manifest with kubectl create
+# --dry-run=client. It also reads the Helm release records (Secrets) of helmchart components outside
+# the system namespace, keeping only the kind and name of each object they install.
 #
 # Usage:
 #   hack/preupgrade-check-1.12.sh [--release NAME] [--namespace NS] [--json] [-v | -q] [--resolve] [--from-dir DIR]
 #     --release     Helm release name (default kubevela)
 #     --namespace   release namespace (default vela-system)
 #     --json        print the findings as JSON
-#     -v            also list each check with its finding count
+#     -v            also list each check (numbered 1 to 31 in the analysis below) with its finding count
 #     -q            print only the summary line
 #     --resolve     resolve the hostnames workflow steps call, from this machine (not from the
 #                   cluster, whose DNS can differ), and check the addresses too
@@ -18,8 +20,11 @@
 # Exit codes: 0 no errors, 1 errors found, 2 the check could not run (a missing tool, no cluster,
 # KubeVela not installed).
 #
-# Needs kubectl and jq. helm is optional: without it the release values are not read, and the
-# checks that depend on them assume the gates the controller runs with now and the 1.12 defaults.
+# Needs kubectl, jq, base64 and gzip. helm is optional: without it the release values are not read,
+# and the checks that depend on them assume the gates the controller runs with now and the 1.12
+# defaults. zstd is needed to read ResourceTrackers compressed with it (the chart's default,
+# featureGates.zstdResourceTracker): without it each such tracker is reported as unread
+# (resourcetrackers-unread), and the checks that read trackers are incomplete for its Application.
 #
 # Findings are judged for the controller version running now. A change that was backported to the
 # running version already applies, so an object it refuses is reported as a warning that it fails
@@ -43,7 +48,7 @@ while [ $# -gt 0 ]; do
 	-q | --quiet) verbosity=quiet ;;
 	--resolve) resolve=true ;;
 	--from-dir) from_dir="$2"; shift ;;
-	-h | --help) sed -n '2,27p' "$0"; exit 0 ;;
+	-h | --help) sed -n '2,32p' "$0"; exit 0 ;;
 	*) echo "error: unknown argument $1" >&2; exit 2 ;;
 	esac
 	shift
@@ -128,6 +133,17 @@ collect() {
 			exit 2
 		fi
 	done
+	# Only where each tracked object is: a tracker can hold whole manifests. A compressed tracker
+	# (the chart's default, featureGates.zstdResourceTracker) keeps its list in spec.compression,
+	# which decode_trackers reads.
+	if ! kubectl get resourcetrackers.core.oam.dev -o json 2>"$tmp/err" | jq '{items: [.items[] | {
+		metadata: {name: .metadata.name, labels: (.metadata.labels // {})},
+		spec: {managedResources: [(.spec.managedResources // [])[] | {cluster, apiVersion, kind, namespace, name, deleted}],
+			compression: (.spec.compression // null)}}]}' \
+		>"$tmp/resourcetrackers.json"; then
+		echo "error: cannot list resourcetrackers: $(cat "$tmp/err")" >&2
+		exit 2
+	fi
 	if ! kubectl get configmaps -A -l config.oam.dev/catalog=velacore-config -o json >"$tmp/configmaps.json" 2>"$tmp/err"; then
 		echo "error: cannot list config template ConfigMaps: $(cat "$tmp/err")" >&2
 		exit 2
@@ -166,11 +182,20 @@ collect() {
 	kubectl get jobs -A -l app.oam.dev/component -o json 2>/dev/null |
 		jq '{items: [.items[] | {metadata: {namespace: .metadata.namespace, name: .metadata.name, labels: .metadata.labels}}]}' \
 			>"$tmp/jobs.json" 2>/dev/null || rm -f "$tmp/jobs.json"
+	# CueX Packages, cluster wide, for the packages check. A cluster without the CRD has none.
+	if kubectl get crd packages.cue.oam.dev >/dev/null 2>&1; then
+		if ! kubectl get packages.cue.oam.dev -A -o json >"$tmp/packages.json" 2>"$tmp/err"; then
+			echo "error: cannot list packages.cue.oam.dev: $(cat "$tmp/err")" >&2
+			exit 2
+		fi
+	fi
 	if kubectl get crd applications.argoproj.io >/dev/null 2>&1; then
 		kubectl get applications.argoproj.io -A -o json >"$tmp/argocd-applications.json" 2>"$tmp/err" ||
 			echo '{"items":[]}' >"$tmp/argocd-applications.json"
 	fi
 	collect_secret_hosts
+	collect_helm_releases
+	collect_pinned_revisions
 }
 
 # collect_chart_objects reads the release's objects with their managedFields, and the manifest they
@@ -224,6 +249,98 @@ collect_secret_hosts() {
 	echo ']}' >>"$tmp/secret-hosts.json"
 }
 
+# collect_helm_releases finds what the Helm releases of helmchart components outside the system
+# namespace hold, for the helm-cluster-scoped check: the release record of each (the Secret Helm
+# stores the deployed release in; decode_helm_releases keeps only each object's kind and name), and
+# the kinds the cluster serves cluster-scoped. A release record that cannot be read is recorded with
+# the reason; a component with no deployed release is skipped. Releases are looked for on this
+# cluster only.
+collect_helm_releases() {
+	local ns name
+	# A discovery error on one API group still lists the others, so the list is used as read.
+	{ kubectl api-resources --namespaced=false --no-headers 2>/dev/null || true; } | awk 'NF >= 3 {print $(NF-2) "\t" $NF}' |
+		jq -R 'split("\t") | {group: (.[0] | if test("/") then split("/")[0] else "" end), kind: .[1]}' |
+		jq -s '{items: .}' >"$tmp/cluster-scoped-kinds.json" 2>/dev/null || rm -f "$tmp/cluster-scoped-kinds.json"
+	jq -r --arg sysns "$namespace" '.items[] | select(.metadata.namespace != $sysns) | .metadata.namespace as $appns
+		| (.spec.components // [])[] | select((.type // "") | split("@")[0] == "helmchart")
+		| [(.properties.release.namespace? // $appns), (.properties.release.name? // .name)] | @tsv' "$tmp/applications.json" |
+		sort -u | while IFS="$(printf '\t')" read -r ns name; do
+			[ -n "$name" ] || continue
+			if kubectl get secrets -n "$ns" -l "owner=helm,name=$name,status=deployed" -o json >"$tmp/release.json" 2>"$tmp/err"; then
+				jq -c --arg ns "$ns" --arg n "$name" '.items | sort_by(.metadata.labels.version | tonumber? // 0) | last
+					| select(. != null) | {namespace: $ns, name: $n,
+						secret: {metadata: {namespace: .metadata.namespace, name: .metadata.name, labels: .metadata.labels},
+							data: {release: .data.release}}}' "$tmp/release.json"
+			else
+				jq -nc --arg ns "$ns" --arg n "$name" --arg e "$(head -n 1 "$tmp/err")" '{namespace: $ns, name: $n, error: $e}'
+			fi
+		done | jq -s '{items: .}' >"$tmp/helm-release-secrets.json"
+	rm -f "$tmp/release.json"
+}
+
+# decode_helm_releases turns each release record in helm-release-secrets.json into the objects its
+# manifest and hooks create, as {apiVersion, kind, name}, in helm-releases.json, and removes the
+# records: they hold the release's values. A record is base64 (the Secret's encoding) of base64 of
+# the gzipped release JSON, as Helm's Secret storage driver writes it.
+decode_helm_releases() {
+	[ -f "$tmp/helm-release-secrets.json" ] || return 0
+	local i n data
+	n="$(jq '.items | length' "$tmp/helm-release-secrets.json")"
+	: >"$tmp/helm-releases.jsonl"
+	for ((i = 0; i < n; i++)); do
+		data="$(jq -r --argjson i "$i" '.items[$i].secret.data.release // empty' "$tmp/helm-release-secrets.json")"
+		if [ -z "$data" ]; then
+			jq -c --argjson i "$i" '.items[$i] | {namespace, name, error: (.error // "the release record has no data")}' \
+				"$tmp/helm-release-secrets.json" >>"$tmp/helm-releases.jsonl"
+			continue
+		fi
+		if printf '%s' "$data" | b64decode 2>/dev/null | b64decode >"$tmp/release.bin" 2>/dev/null &&
+			{ if [ "$(head -c 2 "$tmp/release.bin" | od -An -tx1 | tr -d ' \n')" = 1f8b ]; then gzip -dc <"$tmp/release.bin"; else cat "$tmp/release.bin"; fi; } |
+			jq -r '(.manifest // ""), ((.hooks // [])[] | .manifest // "") | "---\n" + .' >"$tmp/release.yaml" 2>/dev/null; then
+			# The top-level kind and apiVersion of each document, and the name under metadata, as
+			# Helm writes them: one document per ---, keys at the start of the line.
+			awk '
+				function val(s) { sub(/^[^:]*:[ \t]*/, "", s); sub(/[ \t]+#.*$/, "", s); sub(/[ \t]+$/, "", s); gsub(/^["\047]|["\047]$/, "", s); return s }
+				function flush() { if (kind != "") print api "\t" kind "\t" name; api = ""; kind = ""; name = ""; meta = 0 }
+				/^---/ { flush(); next }
+				/^apiVersion:/ { api = val($0); meta = 0; next }
+				/^kind:/ { kind = val($0); meta = 0; next }
+				/^metadata:/ { meta = 1; next }
+				/^[^ \t#]/ { meta = 0 }
+				meta && name == "" && /^  name:/ { name = val($0) }
+				END { flush() }' "$tmp/release.yaml" |
+				jq -R 'split("\t") | {apiVersion: .[0], kind: .[1], name: (.[2] // "")}' |
+				jq -sc --argjson i "$i" --slurpfile r "$tmp/helm-release-secrets.json" \
+					'{namespace: $r[0].items[$i].namespace, name: $r[0].items[$i].name, objects: .}' >>"$tmp/helm-releases.jsonl"
+		else
+			jq -c --argjson i "$i" '.items[$i] | {namespace, name, error: "the release record does not decode"}' \
+				"$tmp/helm-release-secrets.json" >>"$tmp/helm-releases.jsonl"
+		fi
+	done
+	jq -s '{items: .}' "$tmp/helm-releases.jsonl" >"$tmp/helm-releases.json"
+	rm -f "$tmp/helm-releases.jsonl" "$tmp/helm-release-secrets.json" "$tmp/release.bin" "$tmp/release.yaml"
+}
+
+# collect_pinned_revisions reads, for each Application pinned with app.oam.dev/publishVersion, the
+# ApplicationRevision its status.latestRevision names, keeping who created it (owner references,
+# labels) and its publishVersion. One that cannot be read is recorded with the reason.
+collect_pinned_revisions() {
+	local ns name
+	jq -r '.items[] | select((.metadata.annotations // {})["app.oam.dev/publishVersion"] != null)
+		| select((.status.latestRevision.name // "") != "") | [.metadata.namespace, .status.latestRevision.name] | @tsv' \
+		"$tmp/applications.json" | sort -u | while IFS="$(printf '\t')" read -r ns name; do
+			if kubectl get applicationrevisions.core.oam.dev -n "$ns" "$name" -o json --ignore-not-found >"$tmp/apprev.json" 2>"$tmp/err"; then
+				[ -s "$tmp/apprev.json" ] || continue
+				jq -c '{metadata: {namespace: .metadata.namespace, name: .metadata.name, labels: (.metadata.labels // {}),
+					annotations: ((.metadata.annotations // {}) | with_entries(select(.key == "app.oam.dev/publishVersion"))),
+					ownerReferences: (.metadata.ownerReferences // [])}}' "$tmp/apprev.json"
+			else
+				jq -nc --arg ns "$ns" --arg n "$name" --arg e "$(head -n 1 "$tmp/err")" '{metadata: {namespace: $ns, name: $n}, error: $e}'
+			fi
+		done | jq -s '{items: .}' >"$tmp/applicationrevisions.json"
+	rm -f "$tmp/apprev.json"
+}
+
 # resolve_host prints the addresses this machine resolves a hostname to, one per line.
 resolve_host() {
 	if command -v getent >/dev/null; then
@@ -258,11 +375,67 @@ else
 	collect
 fi
 
+# b64decode decodes standard base64 from stdin (GNU base64 -d, or -D on older macOS).
+b64decode() {
+	if base64 -d </dev/null >/dev/null 2>&1; then base64 -d; else base64 -D; fi
+}
+
+# decode_trackers reads the managed resources of every compressed ResourceTracker of an
+# Application outside the system namespace: spec.compression.data is base64 of the JSON list,
+# compressed as spec.compression.type says (zstd or gzip; github.com/kubevela/pkg/util/compression).
+# A tracker that cannot be read here (zstd is not installed, or the data does not decode) keeps no
+# list and records why in .undecoded, which the analysis reports: its Application's checks are
+# incomplete, never passed. PREUPGRADE_ZSTD names the zstd command (default zstd).
+decode_trackers() {
+	local zstd_cmd="${PREUPGRADE_ZSTD:-zstd}" i type data out
+	: >"$tmp/rt-decoded.jsonl"
+	jq -r --arg sysns "$namespace" '.items | to_entries[]
+		| ((.value.metadata.labels // {})["app.oam.dev/namespace"] // "") as $o
+		| select((.value.spec.compression.type // "") != "" and $o != "" and $o != $sysns)
+		| "\(.key)\t\(.value.spec.compression.type)\t\(.value.spec.compression.data // "")"' "$tmp/resourcetrackers.json" |
+		while IFS="$(printf '\t')" read -r i type data; do
+			case "$type" in
+			zstd)
+				if ! command -v "$zstd_cmd" >/dev/null; then
+					jq -nc --argjson i "$i" '{i: $i, why: "it is compressed with zstd, and zstd is not installed where this check runs"}'
+					continue
+				fi
+				: >"$tmp/err"
+				out="$(printf '%s' "$data" | b64decode 2>>"$tmp/err" | "$zstd_cmd" -dcq 2>>"$tmp/err")" || out=""
+				;;
+			gzip)
+				: >"$tmp/err"
+				out="$(printf '%s' "$data" | b64decode 2>>"$tmp/err" | gzip -dc 2>>"$tmp/err")" || out=""
+				;;
+			*)
+				jq -nc --argjson i "$i" --arg t "$type" '{i: $i, why: "its compression type \($t) is not one this check knows"}'
+				continue
+				;;
+			esac
+			if [ -z "$out" ] || ! printf '%s' "$out" | jq -ce --argjson i "$i" \
+				'if type == "array" then {i: $i, managedResources: [.[] | {cluster, apiVersion, kind, namespace, name, deleted}]}
+				else error("not a list") end' 2>/dev/null; then
+				jq -nc --argjson i "$i" --arg t "$type" --arg e "$(sed -n '/[^[:space:]]/{p;q;}' "$tmp/err")" \
+					'{i: $i, why: "its \($t) data does not decode\(if $e != "" then " (\($e))" else "" end)"}'
+			fi
+		done >"$tmp/rt-decoded.jsonl"
+	jq --slurpfile d "$tmp/rt-decoded.jsonl" '
+		reduce $d[] as $r (.; if $r.why then .items[$r.i].undecoded = $r.why
+			else .items[$r.i].spec.managedResources = $r.managedResources end)
+		| .items |= map(if .spec.compression then .spec |= del(.compression) else . end)' \
+		"$tmp/resourcetrackers.json" >"$tmp/rt.json"
+	mv "$tmp/rt.json" "$tmp/resourcetrackers.json"
+	rm -f "$tmp/rt-decoded.jsonl"
+}
+
 # Lists that are absent are empty; the helm files stay absent, which the analysis reports.
 for f in applications workflows componentdefinitions traitdefinitions policydefinitions workflowstepdefinitions \
-	definitionrevisions namespaces configmaps deny-configmaps secrets secret-hosts deployment argocd-applications; do
+	definitionrevisions namespaces configmaps deny-configmaps secrets secret-hosts deployment argocd-applications packages \
+	resourcetrackers helm-releases cluster-scoped-kinds applicationrevisions; do
 	[ -s "$tmp/$f.json" ] || echo '{"items":[]}' >"$tmp/$f.json"
 done
+decode_trackers
+decode_helm_releases
 if $resolve; then
 	echo "note: --resolve looks hostnames up from this machine, not from the cluster, whose DNS can answer differently" >&2
 	collect_resolved
@@ -1124,7 +1297,448 @@ else [
           elif $refused then "it runs on its current revision, and 1.12 refuses its next spec change"
           else "it changes at its next spec change" end)";
         "pin a release, \($uses | map(split(" ")[0] | split("@")[0] + "@v<version>") | unique | join(", ")), after releasing that revision's template as a version if no release has it; or set controllerArgs.legacyDefinitionRevisionPins: true while you migrate";
-        guide("definition-version-pins")) )
+        guide("definition-version-pins")) ),
+# 21-25. Definitions confined (pkg/oam/renderscope, pkg/cue/cuex WorkloadPackages). A definition's
+# tier is where it is installed: the system definition namespace is the platform's, any other a
+# tenant's. Templates are matched as text, with // line comments removed and calls looked for
+# under every name the template imports the package as (import k "vela/kube" calls k.#Apply).
+# The definitions scanned are the live ones and the DefinitionRevisions Applications pin with
+# type@vN, when a pinned revision's template differs from the live one.
+  ( def tmpl: .spec.schematic.cue.template // "" | gsub("(?<a>^|\\s)//[^\\n]*"; "\(.a)");
+    def defs($l; $kind): [items($l)[] | {kind: $kind, d: .}];
+    def legacyset($k): ($vals.legacy[$k] // "off" | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
+    # The names a template imports $path as: its last element unless an alias is given.
+    def aliases($path): ($path | split("/") | last) as $default
+      | [$default, (scan("(?:([A-Za-z_$][A-Za-z0-9_$]*)\\s+)?\"" + $path + "\"") | .[0]
+          | select(. != null and . != "import"))] | unique;
+    # The calls of functions $fns (a regex alternation) of package $path in a template.
+    def calls($path; $fns): . as $t
+      | (aliases($path) | map(gsub("\\$"; "\\$")) | join("|")) as $names
+      | [$t | scan("(?<![A-Za-z0-9_$])(?:" + $names + ")\\.#(?:" + $fns + ")\\b")];
+    # Application-scoped policies are documented to read the cluster: in the system namespace they
+    # keep unconfined reads and guarded http, elsewhere confined reads with no flag.
+    def appscoped: .kind == "PolicyDefinition" and (.d.spec.scope // "") == "Application";
+    def platformpolicy: appscoped and .d.metadata.namespace == $sysns;
+    def defname: "\(.kind) \(.d | nn)\(if .d._revision then " revision \(.d._revision)" else "" end)";
+    (defs($cdefs; "ComponentDefinition") + defs($tdefs; "TraitDefinition") + defs($pdefs; "PolicyDefinition")) as $live
+    | (defs($sdefs; "WorkflowStepDefinition")) as $livesteps
+    | [ items($apps)[] as $a | $a.metadata.namespace as $appns
+        | ( ( ($a.spec.components // [])[] | {kind: "ComponentDefinition", k: "c", type: .type},
+              ((.traits // [])[] | {kind: "TraitDefinition", k: "t", type: .type}) ),
+            ( ($a.spec.policies // [])[] | {kind: "PolicyDefinition", k: "p", type: .type},
+              (select(.type == "override") | (.properties.components // [])[]
+                | (select(.type != null) | {kind: "ComponentDefinition", k: "c", type: .type}),
+                  ((.traits // [])[] | {kind: "TraitDefinition", k: "t", type: .type})) ),
+            ( $a | steps | {kind: "WorkflowStepDefinition", k: "s", type: .type} ) )
+        | select((.type // "") | contains("@")) | . as $u
+        | resolve($u.k; $u.type; $appns) // empty | select(._revision != null)
+        | (($revidx[$appns + "/" + ._revision] // $revidx[$sysns + "/" + ._revision]).metadata.namespace) as $rns
+        | {kind: $u.kind, d: (.metadata.namespace //= $rns)} ]
+      | unique_by([.kind, (.d | nn), .d._revision])
+      | map(. as $r | select(any(($live + $livesteps)[]; .kind == $r.kind and (.d | nn) == ($r.d | nn)
+          and (.d | tmpl) == ($r.d | tmpl)) | not)) as $pinned
+    | ($live + ($pinned | map(select(.kind != "WorkflowStepDefinition")))) as $wdefs
+    | ($livesteps + ($pinned | map(select(.kind == "WorkflowStepDefinition")))) as $stepdefs
+
+# 21. Component, trait and policy templates that write or reach the network: refused, no flag.
+    | ( $wdefs[] | (platformpolicy) as $pp | defname as $o | .d as $d | ($d | tmpl) as $t
+        | [ ($t | scan(if $pp then "\"vela/(?:config|registry)\"" else "\"vela/(?:http|config|registry)\"" end)),
+            ($t | calls("vela/kube"; "Apply|Patch")[]) ] | unique
+        | select(length > 0)
+        | f("error"; "workload-writes"; $o;
+            "the template uses \(join(", ")): 1.12 component, trait and policy templates may not write to the cluster or reach the network, so every render of it fails and the definition is refused at its next change";
+            "move writes into a WorkflowStepDefinition and fetch remote data with a SourceDefinition; no flag keeps this";
+            guide("definition-providers")) ),
+
+# 22. Templates that read the cluster or a Config: refused unless legacy.workloadReadProviders.
+    ( $wdefs[] | select(appscoped | not) | defname as $o | .d as $d | ($d | tmpl) as $t
+      | [ ($t | calls("vela/kube"; "Get|List")[]), ($t | calls("vela/velaconfig"; "Read")[]) ] | unique
+      | select(length > 0)
+      | if legacyset("workloadReadProviders") then
+          f("info"; "workload-reads"; $o;
+            "the template calls \(join(", ")); legacy.workloadReadProviders keeps that working for now, and reports each use";
+            "move the read into a SourceDefinition before the flag is removed in a later release";
+            guide("definition-providers"))
+        else
+          f("error"; "workload-reads"; $o;
+            "the template calls \(join(", ")): 1.12 refuses those calls in component, trait and default-scope policy templates, so every render of it fails";
+            "set legacy.workloadReadProviders: audit in your values file to keep it while you move the read into a SourceDefinition";
+            guide("definition-providers"))
+        end ),
+
+# 23. Definitions installed outside the system namespace: what they render, and what their steps
+# write, stays in the Application's namespace unless the target namespace grants write access.
+    ( ($wdefs + $stepdefs) | map(select(.d.metadata.namespace != $sysns)) | select(length > 0)
+      | (map(defname) | unique) as $names
+      | (if legacyset("clusterScopedWrites") then
+           "legacy.clusterScopedWrites keeps their cluster-scoped writes working for now, and reports each use"
+         else
+           "a cluster-scoped object they render or write is refused unless the Application's Namespace lists its kind in app.oam.dev/allowed-cluster-scoped-types, or legacy.clusterScopedWrites is set"
+         end) as $cs
+      | if legacyset("crossNamespaceWrites") then
+          f("info"; "tenant-definitions"; "Definitions outside \($sysns)";
+            "\($names | join(", ")): legacy.crossNamespaceWrites keeps their writes to other namespaces and other clusters working for now, and reports each use; \($cs)";
+            "grant what they need with definition.oam.dev/writable-from on the target namespaces before the flags are removed";
+            guide("definition-confinement"))
+        else
+          f("warn"; "tenant-definitions"; "Definitions outside \($sysns)";
+            "\($names | join(", ")): in 1.12 an object they render, or a step of theirs writes, must be in the Application's namespace (or the namespace the topology places it in), never another cluster or another namespace without a grant; \($cs)";
+            "if one writes elsewhere, annotate the target Namespace with definition.oam.dev/writable-from: <application namespace>, or set legacy.crossNamespaceWrites: audit (and legacy.clusterScopedWrites: audit for cluster-scoped objects) while you move it";
+            guide("definition-confinement"))
+        end ),
+
+# 24. Reads from definitions of any tier: the Application's namespace, or a namespace that grants it.
+    ( ($wdefs + $stepdefs)[] | select(platformpolicy | not) | defname as $o | .d as $d | ($d | tmpl) as $t
+      | [ ($t | calls("vela/kube"; "Get|List|Read")[]), ($t | calls("vela/op"; "Get|List|Read")[]) ] | unique
+      | select(length > 0)
+      | (if legacyset("clusterScopedReads") then
+           "legacy.clusterScopedReads keeps its reads of cluster-scoped objects working for now, and reports each use"
+         else
+           "a read of a cluster-scoped object is refused unless legacy.clusterScopedReads is set"
+         end) as $cs
+      | if legacyset("crossNamespaceReads") then
+          f("info"; "cross-namespace-reads"; $o;
+            "the template calls \(join(", ")); legacy.crossNamespaceReads keeps its reads in other namespaces working for now, and reports each use; \($cs)";
+            "grant what it needs with definition.oam.dev/readable-from on the namespaces it reads before the flags are removed";
+            guide("definition-confinement"))
+        else
+          f("warn"; "cross-namespace-reads"; $o;
+            "the template calls \(join(", ")): in 1.12 a read must be in the Application's namespace, or in a namespace whose definition.oam.dev/readable-from annotation lists it; Secrets are never readable across namespaces, and lists across every namespace are refused; \($cs)";
+            "for a read in another namespace, annotate that Namespace with definition.oam.dev/readable-from: <application namespace>, or set legacy.crossNamespaceReads: audit (and legacy.clusterScopedReads: audit for cluster-scoped objects) while you move it";
+            guide("definition-confinement"))
+        end ),
+# A read-object or depends-on-app step on the hub is allowed in the Application's namespace and in one whose
+# Namespace grants it read access (definition.oam.dev/readable-from listing it or *, the kind not
+# in definition.oam.dev/readable-except); a Secret needs a grant on the Secret itself, which is not
+# read here, so a Secret in another namespace is always reported. On another cluster it is allowed
+# in the namespaces the Application's topology policies place it into there.
+    ( select(legacyset("crossNamespaceReads") | not)
+      | byname(items($nss) | map(.metadata.namespace = "")) as $nsidx
+      | def nsreads($ns; $appns; $gk):
+          ($nsidx["/" + $ns].metadata.annotations // {}) as $ann
+          | ([($ann["definition.oam.dev/readable-from"] // "") | split(",")[] | trim] | (index($appns) != null or index("*") != null))
+            and ([($ann["definition.oam.dev/readable-except"] // "") | split(",")[] | trim | select(. != "") | split(".")
+                  | {kind: (.[0] | ascii_downcase), group: (if length > 2 then (.[2:] | join(".")) else "" end | ascii_downcase)}
+                  | if .group == "core" then .group = "" else . end] | index($gk) == null);
+        items($apps)[] as $a | $a.metadata.namespace as $appns
+      | [($a.spec.policies // [])[] | select(.type == "topology") | .properties // {}
+          | (.namespace // $appns) as $tns | (.clusters // [])[] | {cluster: ., namespace: $tns}] as $placed
+      | ($a | appsteps(byname(items($wfs)); $sysns)) as $st
+      | ($st | steptype) as $stype
+      | select($stype == "read-object" or $stype == "depends-on-app")
+      | ($st.properties // {}
+         | if $stype == "depends-on-app" then {kind: "Application", apiVersion: "core.oam.dev/v1beta1", name, namespace} else . end) as $p
+      | ($p.namespace // $appns) as $rns
+      | (($p.cluster // "") | . != "" and . != "local") as $remote
+      | ({kind: ($p.kind // "Application" | ascii_downcase),
+          group: ($p.apiVersion // "core.oam.dev/v1beta1" | if test("/") then split("/")[0] else "" end | ascii_downcase)}) as $gk
+      | select(if $remote then ($placed | index({cluster: $p.cluster, namespace: $rns})) == null
+               else $rns != $appns and ($gk == {kind: "secret", group: ""} or (nsreads($rns; $appns; $gk) | not)) end)
+      | f("warn"; "cross-namespace-reads"; "Application \($a | nn)";
+          if $remote then
+            "step \($st.name) (\($stype)) reads namespace \($rns) on cluster \($p.cluster): 1.12 refuses a read on another cluster outside the namespaces the Application's topology places it into there"
+          elif $gk == {kind: "secret", group: ""} then
+            "step \($st.name) (\($stype)) reads Secret \($rns)/\($p.name // ""): 1.12 reads a Secret in another namespace only when the Secret itself lists \($appns) in definition.oam.dev/readable-from, which this check cannot see"
+          else
+            "step \($st.name) (\($stype)) reads namespace \($rns): 1.12 refuses a read outside the Application's namespace without a grant"
+          end;
+          if $remote then
+            "read in a namespace the Application's topology policy places it into on cluster \($p.cluster), or set legacy.crossNamespaceReads: audit while you move it"
+          elif $gk == {kind: "secret", group: ""} then
+            "annotate the Secret with definition.oam.dev/readable-from: \($appns) if it is not already, or set legacy.crossNamespaceReads: audit while you move it"
+          else
+            "annotate Namespace \($rns) with definition.oam.dev/readable-from: \($appns), or set legacy.crossNamespaceReads: audit while you move it"
+          end;
+          guide("definition-confinement")) ),
+
+# 25. --allow-cross-namespace-resource=false now applies to helm releases and their objects.
+    ( select(arg("allow-cross-namespace-resource") == "false")
+      | items($apps)[] as $a | $a.metadata.namespace as $appns
+      | ($a.spec.components // [])[] as $c
+      | select(($c.type // "") | split("@")[0] == "helmchart")
+      | ($c.properties.release.namespace? // "") as $relns
+      | select($relns != "" and $relns != $appns)
+      | f("error"; "helm-cross-namespace"; "Application \($a | nn)";
+          "component \($c.name) installs its Helm release in namespace \($relns); with --allow-cross-namespace-resource=false, a release, or a chart object, outside the Application's namespace is refused (releases before the Helm provider fixes were not checked)";
+          "install the release in \($appns), or run vela-core with --allow-cross-namespace-resource=true";
+          guide("helm-components")) )
+  ),
+
+# 26. CueX Packages go into CUE compilers every tenant shares. 1.12 loads them only from the system
+# definition namespace (legacy.namespacedPackages, --legacy-namespaced-packages, set to audit or on
+# keeps loading the others for now), and, whatever the setting, none whose name is a built-in
+# provider's or whose import path is under vela/: either would change what other templates resolve
+# to. The release's value wins; a 1.11 controller has no such flag, so its args only matter when
+# vela-core is started by hand.
+  ( (if (($vals.legacy // {}) | has("namespacedPackages")) then $vals.legacy.namespacedPackages
+      else (arg("legacy-namespaced-packages") // "off") end
+     | tostring | ascii_downcase | if . == "true" then "on" elif . == "false" then "off" else . end) as $legacyPkgs
+    | ["addon", "base64", "builtin", "config", "crate", "cue", "email", "helm", "http", "kube", "metrics",
+       "multicluster", "oam", "op", "ql", "query", "registry", "terraform", "time", "util", "velaconfig"] as $builtins
+    # The order the controller registers Packages in: the system namespace's first, then by
+    # namespace/name. A later Package with an earlier one's name or path is not loaded.
+    | (items($pkgs) | sort_by([(.metadata.namespace != $sysns), "\(.metadata.namespace)/\(.metadata.name)"])) as $ordered
+    | items($pkgs)[] as $p
+    | ( ( select($p.metadata.namespace != $sysns)
+          | if $legacyPkgs == "off" then
+              f("error"; "packages"; "Package \($p | nn)";
+                "1.12 loads CueX Packages only from \($sysns); this one is ignored, so definitions importing \($p.spec.path // "its path") fail to render";
+                "move the Package to \($sysns) after reviewing it (it runs inside the controller for every tenant), or set legacy.namespacedPackages: audit in your values file (--legacy-namespaced-packages) to keep loading it while you do";
+                guide("packages"))
+            else
+              f("warn"; "packages"; "Package \($p | nn)";
+                "loaded only because legacy.namespacedPackages is \($legacyPkgs); the setting is temporary";
+                "move the Package to \($sysns), then set it back to off";
+                guide("packages"))
+            end ),
+        ( select(($p.spec.path // "") | startswith("vela/"))
+          | f("error"; "packages"; "Package \($p | nn)";
+              "import path \($p.spec.path) is under vela/, which is reserved for built-in packages; 1.12 does not load it";
+              "give the Package a path outside vela/ and update the definitions that import it";
+              guide("packages")) ),
+        ( select($p.metadata.name as $n | $builtins | index($n))
+          | f("error"; "packages"; "Package \($p | nn)";
+              "its name is a built-in provider's (\($p.metadata.name)), so it would replace that provider; 1.12 does not load it";
+              "rename the Package and update the definitions that call its provider";
+              guide("packages")) ),
+        ( ($ordered | map(nn) | index($p | nn)) as $i
+          | [ $ordered[:$i][] | select(.metadata.name == $p.metadata.name
+                or ((.spec.path // "") != "" and .spec.path == $p.spec.path)) ] as $before
+          | select($before | length > 0)
+          | f("error"; "packages"; "Package \($p | nn)";
+              "its name or import path is also Package \($before[0] | nn)'s, which the controller loads first, so 1.12 does not load this one";
+              "give the Package a name and import path of its own, and update the definitions that use it";
+              guide("packages")) ) ) ),
+
+# 27. Applications outside the system namespace: never into it, and cluster-scoped objects only for
+# kinds their Namespace allows. Judged from what each Application's ResourceTrackers record.
+    ( def legacyset($k): ($vals.legacy[$k] // "off" | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
+      def gkof: (.apiVersion // "" | if test("/") then split("/")[0] else "" end) as $g
+          | {group: ($g | ascii_downcase), kind: ((.kind // "") | ascii_downcase)};
+      def describe: (.apiVersion // "" | if test("/") then "." + split("/")[0] else "" end) as $g
+          | "\(.kind)\($g)";
+      def where: if (.cluster // "local") == "local" or (.cluster // "") == "" then "" else " on cluster \(.cluster)" end;
+      def allowed($ns): (byname(items($nss) | map(.metadata.namespace = "")) as $n
+          | ($n["/" + $ns].metadata.annotations["app.oam.dev/allowed-cluster-scoped-types"] // "")
+          | split(",") | map(trim | select(. != "") | split(".")
+              | {kind: (.[0] | ascii_downcase), group: (if length > 2 then (.[2:] | join(".")) else "" end | ascii_downcase)}
+              | if .group == "core" then .group = "" else . end));
+      items($rts)
+      | map(select((.metadata.labels["app.oam.dev/namespace"] // "") as $o | $o != "" and $o != $sysns))
+      | group_by([.metadata.labels["app.oam.dev/namespace"], .metadata.labels["app.oam.dev/name"]])[]
+      | (.[0].metadata.labels | "\(.["app.oam.dev/namespace"])/\(.["app.oam.dev/name"])") as $app
+      | (.[0].metadata.labels["app.oam.dev/namespace"]) as $appns
+      | [.[].spec.managedResources[]? | select(.deleted != true)] as $objs
+      | ( [.[] | select(.undecoded != null)] as $un
+          | select($un | length > 0)
+          | (any($un[]; .undecoded | test("zstd is not installed"))) as $nozstd
+          | f("warn"; "resourcetrackers-unread"; "Application \($app)";
+              "\($un | map("ResourceTracker \(.metadata.name): \(.undecoded)") | join("; ")); system-namespace-writes and cluster-scoped-writes did not see the objects \(if ($un | length) > 1 then "these trackers record" else "it records" end), so their result for this Application is incomplete, not clean";
+              if $nozstd then "install zstd (the chart compresses trackers with it by default, featureGates.zstdResourceTracker) and run the check again"
+              else "look at the tracker with kubectl get resourcetracker <name> -o yaml, and run the check again once it reads" end;
+              guide("system-namespace")) ),
+        ( ($objs | map(select((.namespace // "") == $sysns)) | unique_by([.cluster, .kind, .name])) as $insys
+          | select($insys | length > 0)
+          | ($insys | map("\(describe) \(.namespace)/\(.name)\(where)") | .[:5] | join(", ")
+              + (if ($insys | length) > 5 then " and \(($insys | length) - 5) more" else "" end)) as $list
+          | if legacyset("crossNamespaceWrites") then
+              f("info"; "system-namespace-writes"; "Application \($app)";
+                "it wrote \($list); legacy.crossNamespaceWrites keeps that working for now, and reports each write";
+                "move these objects out of \($sysns), or the Application into \($sysns), before the setting is removed";
+                guide("system-namespace"))
+            else
+              f("error"; "system-namespace-writes"; "Application \($app)";
+                "it wrote \($list); in 1.12 an Application outside \($sysns) never writes into it, whatever definition renders the object or policy places it";
+                "move these objects out of \($sysns), or the Application into \($sysns), or set legacy.crossNamespaceWrites: audit while you move them";
+                guide("system-namespace"))
+            end ),
+        ( allowed($appns) as $ok
+          | ($objs | map(select((.namespace // "") == "" and (gkof as $k | $ok | index($k) | not)))
+              | unique_by([.cluster, .kind, .name])) as $cs
+          | select($cs | length > 0)
+          | ($cs | map("\(describe) \(.name)\(where)") | .[:5] | join(", ")
+              + (if ($cs | length) > 5 then " and \(($cs | length) - 5) more" else "" end)) as $list
+          | ($cs | map(describe) | unique | join(", ")) as $kinds
+          | if legacyset("clusterScopedWrites") then
+              f("info"; "cluster-scoped-writes"; "Application \($app)";
+                "it wrote cluster-scoped \($list); legacy.clusterScopedWrites keeps that working for now, and reports each write";
+                "allow the kinds it needs with the app.oam.dev/allowed-cluster-scoped-types annotation on Namespace \($appns), before the setting is removed";
+                guide("cluster-scoped-writes"))
+            else
+              f("error"; "cluster-scoped-writes"; "Application \($app)";
+                "it wrote cluster-scoped \($list); in 1.12 an Application outside \($sysns) writes a cluster-scoped kind only when its Namespace allows it";
+                "annotate Namespace \($appns) with app.oam.dev/allowed-cluster-scoped-types listing the kinds it needs (\($kinds), as Kind.version.group), or set legacy.clusterScopedWrites: audit while you decide";
+                guide("cluster-scoped-writes"))
+            end ) ),
+
+# 28. Helm releases of helmchart components outside the system namespace. The Helm provider checks
+# every object a release creates (manifest and hooks) against the Application's Namespace grant
+# when it installs or upgrades the release (pkg/cue/cuex/providers/helm/release_admission.go,
+# pkg/scopeconfine): a release that holds a cluster-scoped kind the Namespace does not allow keeps
+# running after the upgrade, and its next values or chart change fails the workflow. A failed
+# workflow does not retry by itself once the kind is allowed. Cluster-scoped kinds are those the
+# cluster serves cluster-scoped, or the built-in ones when that list could not be read.
+    ( def legacyset($k): ($vals.legacy[$k] // "off" | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
+      def allowed($ns): (byname(items($nss) | map(.metadata.namespace = "")) as $n
+          | ($n["/" + $ns].metadata.annotations["app.oam.dev/allowed-cluster-scoped-types"] // "")
+          | split(",") | map(trim | select(. != "") | split(".")
+              | {kind: (.[0] | ascii_downcase), group: (if length > 2 then (.[2:] | join(".")) else "" end | ascii_downcase)}
+              | if .group == "core" then .group = "" else . end));
+      def grp: (.apiVersion // "") | if test("/") then split("/")[0] else "" end;
+      (items($cskinds) | if length > 0 then . else
+        [["", "Namespace"], ["", "Node"], ["", "PersistentVolume"], ["", "ComponentStatus"],
+         ["rbac.authorization.k8s.io", "ClusterRole"], ["rbac.authorization.k8s.io", "ClusterRoleBinding"],
+         ["apiextensions.k8s.io", "CustomResourceDefinition"], ["apiregistration.k8s.io", "APIService"],
+         ["admissionregistration.k8s.io", "MutatingWebhookConfiguration"], ["admissionregistration.k8s.io", "ValidatingWebhookConfiguration"],
+         ["admissionregistration.k8s.io", "ValidatingAdmissionPolicy"], ["admissionregistration.k8s.io", "ValidatingAdmissionPolicyBinding"],
+         ["admissionregistration.k8s.io", "MutatingAdmissionPolicy"], ["admissionregistration.k8s.io", "MutatingAdmissionPolicyBinding"],
+         ["storage.k8s.io", "StorageClass"], ["storage.k8s.io", "CSIDriver"], ["storage.k8s.io", "CSINode"],
+         ["storage.k8s.io", "VolumeAttachment"], ["storage.k8s.io", "VolumeAttributesClass"], ["scheduling.k8s.io", "PriorityClass"],
+         ["node.k8s.io", "RuntimeClass"], ["networking.k8s.io", "IngressClass"], ["networking.k8s.io", "IPAddress"],
+         ["networking.k8s.io", "ServiceCIDR"], ["certificates.k8s.io", "CertificateSigningRequest"],
+         ["flowcontrol.apiserver.k8s.io", "FlowSchema"], ["flowcontrol.apiserver.k8s.io", "PriorityLevelConfiguration"],
+         ["resource.k8s.io", "DeviceClass"]] | map({group: .[0], kind: .[1]}) end
+       | map({group: (.group | ascii_downcase), kind: (.kind | ascii_downcase)})) as $clusterkinds
+      | byname(items($hrels) | map({metadata: {namespace, name}} + .)) as $relidx
+      | items($apps)[] as $a | $a.metadata.namespace as $appns
+      | select($appns != $sysns)
+      | ($a.spec.components // [])[] as $c
+      | select(($c.type // "") | split("@")[0] == "helmchart")
+      | ($c.properties.release.namespace? // $appns) as $relns
+      | ($c.properties.release.name? // $c.name) as $relname
+      | $relidx[$relns + "/" + $relname] as $rel
+      | select($rel != null)
+      | if $rel.error then
+          f("warn"; "helm-cluster-scoped"; "Application \($a | nn)";
+            "the record of Helm release \($relns)/\($relname) (component \($c.name)) could not be read: \($rel.error); whether its chart holds cluster-scoped objects was not checked, so this check is incomplete for it";
+            "run the check with permission to read Secrets in \($relns), or look at helm get manifest \($relname) -n \($relns) and helm get hooks \($relname) -n \($relns) for cluster-scoped kinds";
+            guide("helm-components"))
+        else
+          allowed($appns) as $ok
+          | ($rel.objects // [] | map(select({group: (grp | ascii_downcase), kind: (.kind | ascii_downcase)} as $k
+              | ($clusterkinds | index([$k])) != null and ($ok | index([$k])) == null))
+            | unique_by([.apiVersion, .kind, .name])) as $cs
+          | select($cs | length > 0)
+          | ($cs | map("\(.kind)\(grp | if . == "" then "" else "." + . end) \(.name)") | .[:5] | join(", ")
+              + (if ($cs | length) > 5 then " and \(($cs | length) - 5) more" else "" end)) as $list
+          | ($cs | map("\(.kind).\(.apiVersion | split("/") | last)\(grp | if . == "" then "" else "." + . end)") | unique | join(", ")) as $kinds
+          | "a workflow that already failed on this does not retry by itself after the grant: run vela workflow restart \($a.metadata.name) -n \($appns)" as $restart
+          | if legacyset("clusterScopedWrites") then
+              f("info"; "helm-cluster-scoped"; "Application \($a | nn)";
+                "component \($c.name): Helm release \($relns)/\($relname) holds cluster-scoped \($list); legacy.clusterScopedWrites keeps installing and upgrading it for now, and reports each use";
+                "annotate Namespace \($appns) with app.oam.dev/allowed-cluster-scoped-types listing \($kinds) before the setting is removed; \($restart)";
+                guide("helm-components"))
+            else
+              f("error"; "helm-cluster-scoped"; "Application \($a | nn)";
+                "component \($c.name): Helm release \($relns)/\($relname) holds cluster-scoped \($list), which Namespace \($appns) does not allow; the release keeps running after the upgrade, but 1.12 refuses its next install or upgrade (a values or chart change), and the workflow fails";
+                "annotate Namespace \($appns) with app.oam.dev/allowed-cluster-scoped-types listing \($kinds) before the upgrade, or set legacy.clusterScopedWrites: audit while you decide; \($restart)";
+                guide("helm-components"))
+            end
+        end ),
+
+# 29. The shipped vela-addon source lists the Applications of an addon in its namespace property,
+# vela-system by default. 1.12 refuses a read outside the Application's own namespace unless that
+# namespace grants it (definition.oam.dev/readable-from listing the Application's namespace or *,
+# Application not in definition.oam.dev/readable-except), so a tenant Application using it keeps
+# its last value and fails at its next render.
+    ( def legacyset($k): ($vals.legacy[$k] // "off" | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
+      byname(items($nss) | map(.metadata.namespace = "")) as $nsidx
+      | def grants($ns; $appns):
+          ($nsidx["/" + $ns].metadata.annotations // {}) as $ann
+          | ([($ann["definition.oam.dev/readable-from"] // "") | split(",")[] | trim] | (index($appns) != null or index("*") != null))
+            and ([($ann["definition.oam.dev/readable-except"] // "") | split(",")[] | trim | select(. != "") | split(".")
+                  | {kind: (.[0] | ascii_downcase), group: (if length > 2 then (.[2:] | join(".")) else "" end | ascii_downcase)}]
+                 | index([{kind: "application", group: "core.oam.dev"}]) == null);
+        items($apps)[] as $a | $a.metadata.namespace as $appns
+      | select($appns != $sysns)
+      | [ ($a.spec.sources // [])[] | select((.type // "") | split("@")[0] == "vela-addon")
+          | {name, ns: ((.properties // {}).namespace // "vela-system")}
+          | select(.ns != $appns and (grants(.ns; $appns) | not)) ] as $uses
+      | select($uses | length > 0)
+      | ($uses | map("source \(.name) (vela-addon) lists Applications in \(.ns)") | join(", ")) as $list
+      | if legacyset("crossNamespaceReads") then
+          f("info"; "vela-addon-source"; "Application \($a | nn)";
+            "\($list); legacy.crossNamespaceReads keeps that read working for now, and reports each use";
+            "set the source's namespace property to \($appns) if the addon is installed there, or have the namespace it reads grant it with definition.oam.dev/readable-from: \($appns), before the setting is removed";
+            guide("definition-confinement"))
+        else
+          f("error"; "vela-addon-source"; "Application \($a | nn)";
+            "\($list); 1.12 refuses a read outside the Application's namespace without a grant, so the source keeps its last value and the Application fails at its next render";
+            "set the source's namespace property to \($appns) if the addon is installed there, or annotate that namespace with definition.oam.dev/readable-from: \($appns) (it then reads every kind there except Secrets), or move the Application into \($sysns), or set legacy.crossNamespaceReads: audit while you decide";
+            guide("definition-confinement"))
+        end ),
+
+# 30. Applications pinned with app.oam.dev/publishVersion render from the revision their
+# status.latestRevision names when it carries the same publishVersion. 1.12 renders from it only
+# when the controller created it for this Application: its controller owner reference is the
+# Application (by UID) and its app.oam.dev/name label is the Application's name
+# (pkg/appfile/parser.go isLatestPublishVersion). Otherwise the Application stops rendering. A
+# 1.11 CLI's vela up --revision leaves such a copy as the latest revision.
+    ( byname(items($apprevs)) as $aridx
+      | items($apps)[] as $a
+      | (($a.metadata.annotations // {})["app.oam.dev/publishVersion"]) as $pv
+      | select($pv != null)
+      | ($a.status.latestRevision.name // "") as $rn
+      | select($rn != "")
+      | $aridx[$a.metadata.namespace + "/" + $rn] as $r
+      | select($r != null)
+      | if $r.error then
+          f("warn"; "pinned-revision-owner"; "Application \($a | nn)";
+            "its latest revision \($rn) could not be read: \($r.error); whether 1.12 still renders its pinned publishVersion \($pv) from it was not checked";
+            "run the check with permission to get applicationrevisions in \($a.metadata.namespace)";
+            guide("pinned-revisions"))
+        else
+          select((($r.metadata.annotations // {})["app.oam.dev/publishVersion"]) == $pv)
+          | [ (if any(($r.metadata.ownerReferences // [])[]; .controller == true and .uid == $a.metadata.uid) then empty
+               else "has no controller reference to the Application" end),
+              (($r.metadata.labels // {})["app.oam.dev/name"] as $l
+               | if $l == $a.metadata.name then empty
+                 else "is labelled app.oam.dev/name=\($l // "" | if . == "" then "(none)" else . end), not \($a.metadata.name)" end) ] as $why
+          | select($why | length > 0)
+          | f("error"; "pinned-revision-owner"; "Application \($a | nn)";
+              "it is pinned with app.oam.dev/publishVersion \($pv), and its latest revision \($rn) (status.latestRevision) \($why | join(" and ")): the controller did not create it for this Application (an older vela CLI rollback copy, or one written by hand), so 1.12 refuses to render the pinned version from it and the Application stops rendering at the upgrade";
+              "set app.oam.dev/publishVersion to a new value, so the controller renders the current spec and creates a revision of its own; upgrade the vela CLI with the server, since a 1.11 CLI vela up --revision makes such copies";
+              guide("pinned-revisions"))
+        end ),
+
+# 31. Application-scoped PolicyDefinitions (spec.scope set): 1.12 refuses one in any namespace that
+# imports vela/helm, and one outside the system definition namespace, which compiles with the tenant
+# policy packages and no CueX Package, that imports the path of a Package the controller loads, at
+# admission and at every render (CheckPolicyImports, CheckTenantPolicyTemplate, pkg/cue/cuex/policy_compiler.go). A loaded Package is one check 26
+# does not report as ignored: in the system namespace (any namespace under
+# legacy.namespacedPackages), its path not under vela/, its name no built-in provider's, and the
+# first with its name and path. Imports are read from the template's import declarations, with
+# their :qualifier dropped.
+    ( (if (($vals.legacy // {}) | has("namespacedPackages")) then $vals.legacy.namespacedPackages
+        else (arg("legacy-namespaced-packages") // "off") end
+       | tostring | ascii_downcase | . == "audit" or . == "on" or . == "true") as $nsPkgs
+      | ["addon", "base64", "builtin", "config", "crate", "cue", "email", "helm", "http", "kube", "metrics",
+         "multicluster", "oam", "op", "ql", "query", "registry", "terraform", "time", "util", "velaconfig"] as $builtins
+      | (items($pkgs) | sort_by([(.metadata.namespace != $sysns), "\(.metadata.namespace)/\(.metadata.name)"])
+         | map(select(($nsPkgs or .metadata.namespace == $sysns) and ((.spec.path // "") | . != "" and (startswith("vela/") | not))
+             and (.metadata.name as $n | $builtins | index($n) | not)))
+         | reduce .[] as $p ([]; if any(.[]; .metadata.name == $p.metadata.name or .spec.path == $p.spec.path) then . else . + [$p] end)
+         | map({key: .spec.path, value: (. | nn)}) | from_entries) as $loaded
+      | items($pdefs)[] as $d
+      | select(($d.spec.scope // "") != "")
+      | ($d.metadata.namespace == $sysns) as $platform
+      | ($d.spec.schematic.cue.template // "" | gsub("(?<a>^|\\s)//[^\\n]*"; "\(.a)")) as $t
+      | [ $t | scan("(?m)^\\s*import\\s*(\\([^)]*\\)|[A-Za-z_$]*\\s*\"[^\"]*\")") | .[0]
+          | scan("\"([^\"]*)\"") | .[0] | split(":")[0] | select(($loaded[.] != null and ($platform | not)) or . == "vela/helm")
+          | if . == "vela/helm" then "import \"vela/helm\" installs a Helm release on every render, which nothing tracks or removes"
+            else "import \"\(.)\" is Package \($loaded[.])" end ] | unique as $imports
+      | select($imports | length > 0)
+      | [ items($apps)[] as $a | select(any(($a.spec.policies // [])[]; (.type // "") | split("@")[0] == $d.metadata.name)
+            and (if $platform
+                 then $a.metadata.namespace == $sysns
+                   or (any(items($pdefs)[]; .metadata.namespace == $a.metadata.namespace and .metadata.name == $d.metadata.name) | not)
+                 else $a.metadata.namespace == $d.metadata.namespace end)) | "Application \($a | nn)" ] as $users
+      | f("error"; "tenant-policy-packages"; "PolicyDefinition \($d | nn)";
+          "it is Application-scoped\(if $platform then "" else ", outside \($sysns)," end) and \($imports | join("; ")): 1.12 offers vela/helm to no Application-scoped policy, and Packages only to policies installed in \($sysns), so it is refused at its next change and every Application using it fails to render\(if ($users | length) > 0 then " (used by \($users | join(", ")))" else "" end)";
+          ([ if any($imports[]; startswith("import \"vela/helm\"")) then "deploy the chart with a helmchart component" else empty end,
+             if any($imports[]; test(" is Package ")) then "install the PolicyDefinition in \($sysns), or move what it needs out of the Package" else empty end ] | join("; "));
+          guide("packages"))
+    )
 ] end)
 | map(select(. != null))
 | unique_by([.level, .check, .object, .problem])
@@ -1142,11 +1756,14 @@ findings="$(jq -n \
 	--slurpfile argo "$tmp/argocd-applications.json" --slurpfile revs "$tmp/definitionrevisions.json" \
 	--slurpfile nss "$tmp/namespaces.json" --slurpfile deny "$tmp/deny-configmaps.json" --slurpfile nodes "$tmp/nodes.json" \
 	--slurpfile pcs "$tmp/priorityclasses.json" --slurpfile hobjs "$tmp/helm-objects.json" \
-	--slurpfile hman "$tmp/helm-manifest.json" \
+	--slurpfile hman "$tmp/helm-manifest.json" --slurpfile pkgs "$tmp/packages.json" --slurpfile rts "$tmp/resourcetrackers.json" \
+	--slurpfile hrels "$tmp/helm-releases.json" --slurpfile cskinds "$tmp/cluster-scoped-kinds.json" \
+	--slurpfile apprevs "$tmp/applicationrevisions.json" \
 	--slurpfile shosts "$tmp/secret-hosts.json" --slurpfile resolved "$tmp/resolved.json" \
 	--slurpfile values "$tmp/helm-values.json" --slurpfile release "$tmp/helm-release.json" \
 	"$lib$analysis")" || { echo "error: the analysis failed (see jq's message above)" >&2; exit 2; }
 
+unread_trackers="$(jq '[.items[] | select(.undecoded != null)] | length' "$tmp/resourcetrackers.json")"
 errors="$(echo "$findings" | jq '[.[] | select(.level == "error")] | length')"
 warnings="$(echo "$findings" | jq '[.[] | select(.level == "warn")] | length')"
 infos="$(echo "$findings" | jq '[.[] | select(.level == "info")] | length')"
@@ -1167,8 +1784,14 @@ else
 	if [ "$verbosity" = verbose ]; then
 		for check in trait-conflicts helm-values crds cross-namespace-credentials http-guard vela-cli-namespace \
 			global-policies resource-trait configs definition-restrictions cert-manager gitops images step-definitions \
-			task-probes affinity-trait builtin-edits helmchart-release chart-edits definition-revision-pins; do
-			echo "check $check: $(count "$(echo "$findings" | jq --arg c "$check" '[.[] | select(.check == $c)] | length')" finding)"
+			task-probes affinity-trait builtin-edits helmchart-release chart-edits definition-revision-pins workload-writes workload-reads \
+			tenant-definitions cross-namespace-reads helm-cross-namespace packages system-namespace-writes cluster-scoped-writes \
+			resourcetrackers-unread helm-cluster-scoped vela-addon-source pinned-revision-owner tenant-policy-packages; do
+			incomplete=""
+			case "$check" in system-namespace-writes | cluster-scoped-writes)
+				[ "$unread_trackers" = 0 ] || incomplete=" (incomplete: $(count "$unread_trackers" ResourceTracker) not read)" ;;
+			esac
+			echo "check $check: $(count "$(echo "$findings" | jq --arg c "$check" '[.[] | select(.check == $c)] | length')" finding)$incomplete"
 		done
 	fi
 	if [ "$verbosity" != quiet ]; then
