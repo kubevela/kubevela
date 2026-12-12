@@ -23,8 +23,9 @@ limitations under the License.
 // lists (a backup tool restoring them), may create one or change its spec, owner references,
 // labels or annotations, which a revision renders with too (its annotations reach every
 // component's and trait's template, and a revision recorded without the Application's metadata
-// takes its labels from them). Anyone may create an exact copy of a revision the controller
-// made, as vela revision rollback does. Status and deletes are not checked.
+// takes its labels from them). Anyone may create a copy of a revision the controller made for
+// the same Application, as vela revision rollback does: its spec as the API server stores it,
+// and its labels and annotations, the publishVersion aside. Status and deletes are not checked.
 package applicationrevision
 
 import (

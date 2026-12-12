@@ -64,7 +64,7 @@ func AddRenderFlags(fs *pflag.FlagSet) {
 		"Keeps vela/kube #Get and #List callable from component, trait and policy templates; reads stay confined as --legacy-cross-namespace-reads says.",
 		velacuex.WorkloadReadProvidersHelp)
 	legacy.Register(fs, definition.FlagServiceAccountRoleVerbs, &definition.LegacyServiceAccountRoleVerbs, Defaults[definition.FlagServiceAccountRoleVerbs],
-		"Lets the service-account trait grant escalate or bind on roles, impersonate on identities, or * on either, to a ServiceAccount outside vela-system.")
+		"Lets the service-account trait grant a ServiceAccount outside vela-system escalate or bind on roles, clusterroles or every resource (*), impersonate on users, groups, serviceaccounts, uids, userextras or every resource, or the * verb on any of those.")
 	legacy.Register(fs, appfile.FlagPinnedRevisionOwner, &appfile.LegacyPinnedRevisionOwner, Defaults[appfile.FlagPinnedRevisionOwner],
 		"Lets an Application pinned with app.oam.dev/publishVersion render from an ApplicationRevision the controller did not create for it (not controlled by the Application, or without its app.oam.dev/name label).")
 }

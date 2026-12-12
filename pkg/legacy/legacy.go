@@ -150,7 +150,8 @@ type subject struct {
 // its Warning Event goes through. The controller records the Application it reconciles, so a use
 // deep in a render, a workflow step or dispatch, whose caller has no object to pass, still names
 // the Application that relies on the old behaviour. rec may be nil: the log line then names obj,
-// and no Event is emitted. An object passed to Check or Report wins over the one recorded here.
+// and no Event is emitted unless the caller of Check or Report passes a recorder, which is then
+// used with obj. An object passed to Check or Report wins over the one recorded here.
 func WithSubject(ctx context.Context, rec event.Recorder, obj runtime.Object) context.Context {
 	if ctx == nil || obj == nil {
 		return ctx
