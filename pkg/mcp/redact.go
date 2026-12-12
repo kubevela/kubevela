@@ -19,6 +19,9 @@ package mcp
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -28,6 +31,8 @@ import (
 	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/runtime"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"sigs.k8s.io/yaml"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 )
@@ -94,6 +99,7 @@ var (
 		"kubectl.kubernetes.io/last-applied-configuration",
 		"app.oam.dev/last-applied-configuration",
 		"kubevela.io/last-applied-configuration",
+		"kapp.k14s.io/original",
 	}
 )
 
@@ -134,6 +140,9 @@ func redactWalk(v any, keepShape bool) any {
 			// cannot carry a value past them.
 			key := identKey(k, out)
 			switch clean := ident(k); {
+			case slices.Contains(embeddedObjectAnnotations, k) || slices.Contains(embeddedObjectAnnotations, clean):
+				// an object record nested in another object
+				out[key] = redactedValue
 			case slices.Contains(payload, k) || slices.Contains(payload, clean):
 				out[key] = payloadKeysOnly(val)
 			case secretLikeKey(k) && keepShape:
@@ -154,10 +163,75 @@ func redactWalk(v any, keepShape bool) any {
 		}
 		return out
 	case string:
+		if doc, ok := redactEmbeddedDocs(t, keepShape); ok {
+			return doc
+		}
 		return redactLine(t)
 	default:
 		return v
 	}
+}
+
+// redactEmbeddedDocs redacts text that holds JSON or YAML objects, such as
+// Helm values or a manifest copied into an annotation, the way the same
+// objects are redacted as structure. It reports false, and leaves the text
+// to the line rules, when the text holds no object or redaction changes
+// nothing in it.
+func redactEmbeddedDocs(s string, keepShape bool) (string, bool) {
+	trimmed := strings.TrimSpace(s)
+	asJSON := strings.HasPrefix(trimmed, "{")
+	if !asJSON && !strings.Contains(trimmed, "\n") {
+		return "", false
+	}
+	dec := utilyaml.NewYAMLOrJSONDecoder(strings.NewReader(s), 4096)
+	var docs []any
+	for {
+		var doc any
+		if err := dec.Decode(&doc); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return "", false
+		}
+		if doc == nil {
+			continue
+		}
+		switch doc.(type) {
+		case map[string]any, []any:
+		default:
+			return "", false
+		}
+		docs = append(docs, doc)
+	}
+	if len(docs) == 0 {
+		return "", false
+	}
+	changed := false
+	parts := make([]string, len(docs))
+	for i, doc := range docs {
+		red := redactWalk(doc, keepShape)
+		if !reflect.DeepEqual(doc, red) {
+			changed = true
+		}
+		var b []byte
+		var err error
+		if asJSON {
+			b, err = json.Marshal(red)
+		} else {
+			b, err = yaml.Marshal(red)
+		}
+		if err != nil {
+			return "", false
+		}
+		parts[i] = string(b)
+	}
+	if !changed {
+		return "", false
+	}
+	if asJSON {
+		return strings.Join(parts, "\n"), true
+	}
+	return strings.Join(parts, "---\n"), true
 }
 
 // placeholders replaces every scalar leaf of v with a placeholder of the
@@ -213,6 +287,10 @@ func redactStringMap(m map[string]string) map[string]string {
 		taken[key] = nil
 		if secretLikeKey(k) {
 			out[key] = redactedValue
+			continue
+		}
+		if doc, ok := redactEmbeddedDocs(m[k], false); ok {
+			out[key] = truncateText(doc)
 			continue
 		}
 		out[key] = text(m[k])

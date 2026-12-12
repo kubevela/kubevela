@@ -217,3 +217,40 @@ var _ = Describe("log redaction across lines", func() {
 		Expect(strings.Join(lines, "\n")).To(ContainSubstring("client-key-data"))
 	})
 })
+
+var _ = Describe("redaction of manifests held as text", func() {
+	It("withholds a Secret's values in a manifest held as a YAML string", func() {
+		values := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\nstringData:\n  uri: postgres://u:pw@db/prod\n---\nkind: ConfigMap\napiVersion: v1\ndata:\n  endpoint: internal.example\n"
+		out := toJSON(redactMap(map[string]any{"values": values}))
+		Expect(out).NotTo(ContainSubstring("postgres://"))
+		Expect(out).NotTo(ContainSubstring("internal.example"))
+		Expect(out).To(ContainSubstring("uri"))
+	})
+
+	It("withholds a Secret's values in a manifest held as a JSON annotation", func() {
+		obj := map[string]any{"metadata": map[string]any{"annotations": map[string]any{
+			"example.com/copy": `{"apiVersion":"v1","kind":"Secret","data":{"token":"c2VjcmV0"},"stringData":{"k":"plain-value"}}`,
+		}}}
+		out := toJSON(redactObject(obj))
+		Expect(out).NotTo(ContainSubstring("c2VjcmV0"))
+		Expect(out).NotTo(ContainSubstring("plain-value"))
+		labels := redactStringMap(map[string]string{"example.com/copy": `{"kind":"Secret","stringData":{"k":"plain-value"}}`})
+		Expect(toJSON(labels)).NotTo(ContainSubstring("plain-value"))
+	})
+
+	It("drops an object record annotation at any depth", func() {
+		for _, a := range []string{"kubectl.kubernetes.io/last-applied-configuration", "kapp.k14s.io/original"} {
+			out := toJSON(redactMap(map[string]any{"objects": []any{map[string]any{"metadata": map[string]any{"annotations": map[string]any{a: `{"data":{"password":"pw-1"}}`, "team": "a"}}}}}))
+			Expect(out).NotTo(ContainSubstring("pw-1"), a)
+			Expect(out).To(ContainSubstring(`"team":"a"`))
+		}
+		top := redactObject(map[string]any{"metadata": map[string]any{"annotations": map[string]any{"kapp.k14s.io/original": `{"x":1}`}}})
+		Expect(toJSON(top)).NotTo(ContainSubstring("kapp.k14s.io/original"))
+	})
+
+	It("keeps text that holds no manifest as written", func() {
+		values := "replicaCount: 2\nimage:\n  repository: nginx\n"
+		Expect(redactMap(map[string]any{"values": values})).To(Equal(map[string]any{"values": values}))
+		Expect(redactMap(map[string]any{"note": "line one\nline two"})).To(Equal(map[string]any{"note": "line one\nline two"}))
+	})
+})
