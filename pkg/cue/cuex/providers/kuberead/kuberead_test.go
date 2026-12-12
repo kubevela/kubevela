@@ -140,14 +140,11 @@ func twoClusters(t *testing.T) *[]string {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	prevHub := singleton.KubeClient.Get()
 	singleton.KubeClient.Set(hub)
+	t.Cleanup(singleton.KubeClient.Reload)
 	prevCluster := ClusterClient
 	ClusterClient = singleton.NewSingleton(func() client.Client { return spoke })
-	t.Cleanup(func() {
-		singleton.KubeClient.Set(prevHub)
-		ClusterClient = prevCluster
-	})
+	t.Cleanup(func() { ClusterClient = prevCluster })
 	return asked
 }
 
@@ -215,7 +212,7 @@ func TestReadsOfAManagedClusterAreConfined(t *testing.T) {
 	_, err = Get(ctx, settingsOn("spoke-2", "service-x"))
 	require.ErrorContains(t, err, "on cluster spoke-2")
 	_, err = List(ctx, &kube.ListParams{Params: kube.ListVars{Cluster: "spoke-1", Resource: configMap(), Filter: &kube.ListFilter{Namespace: "kube-system"}}})
-	require.Error(t, err)
+	require.ErrorContains(t, err, "kube-* namespaces are reserved")
 	assert.Empty(t, *asked, "a refused read never reaches the cluster")
 }
 

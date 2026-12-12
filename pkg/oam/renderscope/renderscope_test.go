@@ -429,6 +429,9 @@ func TestPlacementSystemNamespacesStaySystem(t *testing.T) {
 	for _, ns := range []string{"vela-system", "kube-system", "kube-public"} {
 		require.ErrorContains(t, CheckRead(tenant, on(ns)), "spoke-1", ns)
 		require.ErrorContains(t, CheckWrite(tenant, on(ns)), "spoke-1", ns)
+		err := CheckWrite(tenant, on(ns))
+		require.ErrorContains(t, err, "vela-system and kube-* namespaces are reserved", "the refusal names why a placed namespace is refused")
+		require.ErrorContains(t, err, "even when the topology places it there", ns)
 	}
 
 	system := WithDefinition(WithPlacements(WithAppNamespace(context.Background(), "vela-system"), placements),
