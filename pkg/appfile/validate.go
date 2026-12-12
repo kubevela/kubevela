@@ -26,7 +26,6 @@ import (
 
 	"cuelang.org/go/cue"
 	"github.com/jeremywohl/flatten/v2"
-	"github.com/kubevela/pkg/cue/cuex"
 	"github.com/kubevela/workflow/pkg/cue/model/value"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 
@@ -41,6 +40,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/types"
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 )
 
@@ -55,6 +55,10 @@ func renderContext(ctx, appfileCtx context.Context) context.Context {
 
 // ValidateCUESchematicAppfile validates CUE schematic workloads in an Appfile
 func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) error {
+	// The client the controller's render asks whether a kind is namespaced.
+	scopeCli := p.client
+	placements, checkOutputs := admissionPlacements(a)
+
 	for _, wl := range a.ParsedComponents {
 		// The admission request is cancelled once the API server stops waiting for it.
 		if err := ctx.Err(); err != nil {
@@ -106,6 +110,12 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 				return errors.WithMessagef(err, "cannot evaluate trait %q", tr.Name)
 			}
 		}
+
+		if checkOutputs {
+			if err := confineAdmissionOutputs(pCtx, scopeCli, wl, placements); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -142,7 +152,7 @@ func (p *Parser) ValidateComponentParams(ctxData velaprocess.ContextData, wl *Co
 		baseCtx,
 	}, "\n")
 
-	val, err := cuex.DefaultCompiler.Get().CompileString(ctx.GetCtx(), cueSrc)
+	val, err := velacuex.WorkloadCompiler.Get().CompileString(ctx.GetCtx(), cueSrc)
 	if err != nil {
 		return errors.WithMessagef(err, "component %q: CUE compile error", wl.Name)
 	}

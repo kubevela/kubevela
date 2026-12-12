@@ -48,6 +48,9 @@ clearRepo() {
     echo "clear kubevela-core-api pkg/utils/errors"
     rm -rf kubevela-core-api/pkg/utils/errors/*
 
+    echo "clear kubevela-core-api pkg/legacy"
+    rm -rf kubevela-core-api/pkg/legacy
+
     echo "clear kubevela-core-api pkg/generated/client"
     if [[ -d "kubevela-core-api/pkg/generated/client/" ]]
     then
@@ -67,6 +70,13 @@ updateRepo() {
     echo "update kubevela-core-api pkg/utils/errors"
     mkdir -p kubevela-core-api/pkg/utils/errors
     cp -R kubevela/pkg/utils/errors/* kubevela-core-api/pkg/utils/errors/
+
+    # pkg/oam/renderscope uses the --legacy-* mode type, and its tests use
+    # legacytest's Event recorder. Not legacyflags: it imports the CUE compilers.
+    echo "update kubevela-core-api pkg/legacy"
+    mkdir -p kubevela-core-api/pkg/legacy/legacytest
+    cp kubevela/pkg/legacy/*.go kubevela-core-api/pkg/legacy/
+    cp kubevela/pkg/legacy/legacytest/*.go kubevela-core-api/pkg/legacy/legacytest/
 
     echo "update kubevela-core-api pkg/generated/client"
     cp -R kubevela/pkg/generated/client/* kubevela-core-api/pkg/generated/client/

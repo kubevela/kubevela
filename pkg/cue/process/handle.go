@@ -25,12 +25,16 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 )
 
 // ContextData is the core data of process context
 type ContextData struct {
-	Namespace       string
+	Namespace string
+	// AppNamespace is the hub Application's namespace, recorded for the
+	// render scope (pkg/oam/renderscope); empty means Namespace.
+	AppNamespace    string
 	Cluster         string
 	AppName         string
 	CompName        string
@@ -54,6 +58,22 @@ type ContextData struct {
 
 // NewContext creates a new process context
 func NewContext(data ContextData) process.Context {
+	// Provider calls made while rendering with this context are confined to
+	// the hub Application's namespace (pkg/oam/renderscope). A scope already
+	// recorded by the caller wins.
+	appNamespace := data.AppNamespace
+	if appNamespace == "" {
+		appNamespace = data.Namespace
+	}
+	if appNamespace != "" {
+		base := data.Ctx
+		if base == nil {
+			base = context.Background()
+		}
+		if s, ok := renderscope.From(base); !ok || s.AppNamespace == "" {
+			data.Ctx = renderscope.WithAppNamespace(base, appNamespace)
+		}
+	}
 	ctx := process.NewContext(process.ContextData{
 		Namespace:      data.Namespace,
 		Name:           data.CompName,

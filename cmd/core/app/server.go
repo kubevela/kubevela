@@ -31,6 +31,7 @@ import (
 	"github.com/kubevela/pkg/meta"
 	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	"github.com/kubevela/pkg/util/profiling"
+	wfproviders "github.com/kubevela/workflow/pkg/providers"
 	"github.com/kubevela/workflow/pkg/utils/httpguard"
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
@@ -60,6 +61,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/monitor/watcher"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	"github.com/oam-dev/kubevela/pkg/utils/util"
@@ -256,7 +258,17 @@ func run(ctx context.Context, s *options.CoreOptions) error {
 
 	// Components, traits, policies and the webhook render with the upstream
 	// default compiler; give it the guarded vela/http.
+	// The workflow module's own default compiler only builds the context of step groups and
+	// for-each steps; vela-core hands its steps the vela-core compiler. Its loader takes Packages
+	// from every namespace, so it loads none: Packages reach compilers only through
+	// externalpackages, which keeps to the system namespace unless --legacy-namespaced-packages
+	// lets the others in.
+	wfproviders.EnableExternalPackageForDefaultCompiler = false
+	wfproviders.EnableExternalPackageWatchForDefaultCompiler = false
 	velacuex.GuardDefaultCompiler()
+	// In vela-core every kube call a CUE provider makes belongs to an
+	// Application's render or workflow; refuse one that carries no scope.
+	renderscope.SetScopeRequired(true)
 	controllerNamespace := resolveControllerNamespace(s.LeaderElectionNamespace)
 	httpguard.SetEnhancer(controllerHTTPPolicy)
 	// Use APIReader: GetClient() is cache-backed and is not ready before mgr.Start.

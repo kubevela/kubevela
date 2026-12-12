@@ -39,8 +39,10 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
 const (
@@ -54,6 +56,10 @@ const (
 
 // RefObjectsAvailableScope indicates the available scope for objects to refer
 var RefObjectsAvailableScope = RefObjectsAvailableScopeGlobal
+
+// LegacyRefObjectsClusterScoped is --legacy-ref-objects-cluster-scoped: whether a ref-objects
+// selector may still select a cluster-scoped kind under --ref-objects-available-scope=namespace.
+var LegacyRefObjectsClusterScoped = legacy.Audit
 
 // GetLabelSelectorFromRefObjectSelector extract labelSelector from `labelSelector` first. If empty, extract from `selector`
 func GetLabelSelectorFromRefObjectSelector(selector v1alpha1.ObjectReferrer) map[string]string {
@@ -146,6 +152,17 @@ func SelectRefObjectsForDispatch(ctx context.Context, cli client.Client, appNs s
 	if err != nil {
 		return nil, err
 	}
+	// In namespace scope a selector resolves only namespaced objects in the Application's own
+	// namespace. A cluster-scoped kind has no namespace to confine it to, and the read runs as
+	// the controller, so it would reach every object of that kind on the hub: ResourceTrackers
+	// hold other tenants' rendered manifests, Secrets included. --legacy-ref-objects-cluster-scoped
+	// decides it before any read: off refuses it, audit (this line's default) reports and reads.
+	if !isNamespaced && RefObjectsAvailableScope == RefObjectsAvailableScopeNamespace {
+		if err := LegacyRefObjectsClusterScoped.Check(ctx, nil, nil, "ref-objects-cluster-scoped",
+			fmt.Sprintf("component %s of an Application in namespace %s may not refer to cluster-scoped %s objects when ref-objects are limited to the application's namespace", compName, appNs, gvk.Kind)); err != nil {
+			return nil, err
+		}
+	}
 	if selector.Name == "" && labelSelector != nil {
 		uns := &unstructured.UnstructuredList{}
 		uns.SetGroupVersionKind(gvk)
@@ -174,10 +191,34 @@ func SelectRefObjectsForDispatch(ctx context.Context, cli client.Client, appNs s
 		}
 		objs = append(objs, un)
 	}
+	if isNamespaced && gvk.Group == "" && gvk.Kind == "Secret" && ns != appNs && appNs != oam.SystemDefinitionNamespace &&
+		(selector.Cluster == "" || selector.Cluster == multicluster.ClusterLocalName) {
+		if err := secretsGranted(ctx, appNs, compName, objs); err != nil {
+			return nil, err
+		}
+	}
 	for _, obj := range objs {
 		ClearRefObjectForDispatch(obj)
 	}
 	return objs, nil
+}
+
+// secretsGranted decides Secrets selected on the hub from another namespace for an Application
+// outside the system definition namespace: each must grant the Application's namespace a read
+// with its own annotation, as a Secret read from a template must.
+func secretsGranted(ctx context.Context, appNs, compName string, secrets []*unstructured.Unstructured) error {
+	for _, s := range secrets {
+		err := renderscope.DefaultGrants.SecretAllowed(ctx, appNs, s.GetNamespace(), s.GetName())
+		if err == nil {
+			continue
+		}
+		reason := fmt.Sprintf("component %s of an Application in namespace %s may not refer to Secret %s/%s: %v; annotate the Secret with %s: %s",
+			compName, appNs, s.GetNamespace(), s.GetName(), err, renderscope.AnnotationReadableFrom, appNs)
+		if err := renderscope.LegacyCrossNamespaceReads.Check(ctx, nil, nil, renderscope.FlagCrossNamespaceReads, reason); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ReferredObjectsDelegatingClient delegate client get/list function by retrieving ref-objects from existing objects

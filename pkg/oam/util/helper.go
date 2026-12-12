@@ -249,6 +249,8 @@ func GetCapabilityDefinition(ctx context.Context, cli client.Reader, definition 
 		*def = defRev.Spec.WorkflowStepDefinition
 	default:
 	}
+	// The definition is in the namespace its revision is in.
+	definition.SetNamespace(defRev.Namespace)
 	return nil
 }
 

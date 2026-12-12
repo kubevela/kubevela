@@ -27,6 +27,9 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	oamcontroller "github.com/oam-dev/kubevela/pkg/controller/core.oam.dev"
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
+	"github.com/oam-dev/kubevela/pkg/legacy"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
 func TestCoreOptions_Flags(t *testing.T) {
@@ -161,4 +164,25 @@ func TestWebhookClientCAFileFlag(t *testing.T) {
 	}
 	assert.Empty(t, parse().WebhookClientCAFile)
 	assert.Equal(t, "/etc/k8s-webhook-client-ca/ca.crt", parse("--webhook-client-ca-file=/etc/k8s-webhook-client-ca/ca.crt").WebhookClientCAFile)
+}
+
+// vela-core takes the render --legacy-* flags, as the chart passes them.
+func TestCoreOptions_LegacyRenderFlags(t *testing.T) {
+	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	for _, f := range NewCoreOptions().Flags().FlagSets {
+		fs.AddFlagSet(f)
+	}
+	t.Cleanup(func() {
+		renderscope.LegacyCrossNamespaceReads, renderscope.LegacyCrossNamespaceWrites = legacy.Off, legacy.Off
+		velacuex.LegacyWorkloadReadProviders = legacy.Audit
+	})
+	assert.Equal(t, legacy.Audit, velacuex.LegacyWorkloadReadProviders, "the 1.10 default")
+	assert.NoError(t, fs.Parse([]string{
+		"--legacy-cross-namespace-reads=audit",
+		"--legacy-cross-namespace-writes=on",
+		"--legacy-workload-read-providers=off",
+	}))
+	assert.Equal(t, legacy.Audit, renderscope.LegacyCrossNamespaceReads)
+	assert.Equal(t, legacy.On, renderscope.LegacyCrossNamespaceWrites)
+	assert.Equal(t, legacy.Off, velacuex.LegacyWorkloadReadProviders)
 }

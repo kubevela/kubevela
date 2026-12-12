@@ -41,7 +41,8 @@ func httpCounter(t *testing.T) (*httptest.Server, *atomic.Int64) {
 // Validating a submitted ComponentDefinition or TraitDefinition template must
 // not run its provider functions: admission would otherwise make the requests
 // (vela/http) or cluster reads (vela/kube) the template names, from vela-core,
-// on behalf of whoever may write a definition.
+// on behalf of whoever may write a definition. A component or trait template
+// may not import vela/http at all, so it is refused before it is compiled.
 func TestValidateCuexTemplateCallsNoProvider(t *testing.T) {
 	upstreamcuex.DefaultCompiler.Set(upstreamcuex.NewCompilerWithDefaultInternalPackages())
 	srv, hits := httpCounter(t)
@@ -50,7 +51,7 @@ func TestValidateCuexTemplateCallsNoProvider(t *testing.T) {
 		"a call whose result is read": "import \"vela/http\"\nreq: http.#Get & {$params: url: \"" + srv.URL + "\"}\noutput: {apiVersion: \"v1\", kind: \"ConfigMap\", data: body: req.$returns.body}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.NoError(t, ValidateCuexTemplate(context.Background(), tmpl))
+			require.ErrorContains(t, ValidateCuexTemplate(context.Background(), tmpl), "templates may not reach the network")
 			require.Zero(t, hits.Load(), "admission called the http provider")
 			// Compiled as a render would, the template does call it.
 			_, _ = upstreamcuex.DefaultCompiler.Get().CompileString(context.Background(), tmpl)
