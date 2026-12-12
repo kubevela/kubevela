@@ -22,7 +22,7 @@ limitations under the License.
 // The catalogue asks each cluster through cluster-gateway, keeps the answer
 // in memory for the checks that need it, and writes it to one ConfigMap per
 // cluster in the system namespace, where the pre-upgrade script and
-// operators can read it.
+// operators can read it. A detached cluster's ConfigMap is removed.
 //
 // A kind's scope cannot change while its CustomResourceDefinition exists, so
 // an entry is kept once seen and replaced only when discovery reports it
@@ -268,7 +268,8 @@ func (s *Store) write(ctx context.Context, cluster string, kinds map[string]Entr
 	return s.writer.Update(hub, existing)
 }
 
-// Run refreshes every cluster list returns, every Interval, until ctx is done.
+// Run refreshes every cluster list returns, every Interval, until ctx is done,
+// and removes the catalogue of a cluster list no longer returns.
 func (s *Store) Run(ctx context.Context, list func(context.Context) ([]string, error)) {
 	tick := time.NewTicker(s.Interval)
 	defer tick.Stop()
@@ -277,6 +278,7 @@ func (s *Store) Run(ctx context.Context, list func(context.Context) ([]string, e
 		if err != nil {
 			klog.ErrorS(err, "scope catalogue: cannot list clusters")
 		}
+		s.forgetUnlisted(ctx, clusters, err)
 		for _, cluster := range clusters {
 			if ctx.Err() != nil {
 				return
@@ -289,6 +291,46 @@ func (s *Store) Run(ctx context.Context, list func(context.Context) ([]string, e
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		}
+	}
+}
+
+// forgetUnlisted removes the catalogue, in memory and its ConfigMap, of every
+// managed cluster not in clusters: one that has been detached. listErr is the
+// error the list returned; a list that failed removes nothing. The hub's
+// catalogue is always kept.
+func (s *Store) forgetUnlisted(ctx context.Context, clusters []string, listErr error) {
+	if listErr != nil {
+		return
+	}
+	keep := map[string]bool{multicluster.Local: true}
+	for _, c := range clusters {
+		keep[clusterName(c)] = true
+	}
+	s.mu.Lock()
+	for c := range s.clusters {
+		if !keep[c] {
+			delete(s.clusters, c)
+		}
+	}
+	s.mu.Unlock()
+	if s.writer == nil {
+		return
+	}
+	hub := multicluster.WithCluster(ctx, multicluster.Local)
+	cms := &corev1.ConfigMapList{}
+	if err := s.writer.List(hub, cms, client.InNamespace(s.namespace), client.MatchingLabels{LabelCatalogue: "true"}); err != nil {
+		klog.ErrorS(err, "scope catalogue: cannot list catalogue ConfigMaps to remove detached clusters")
+		return
+	}
+	for i := range cms.Items {
+		cm := &cms.Items[i]
+		cluster := cm.Data[KeyCluster]
+		if cluster == "" || keep[cluster] || cm.Name != ConfigMapName(cluster) {
+			continue
+		}
+		if err := s.writer.Delete(hub, cm); client.IgnoreNotFound(err) != nil {
+			klog.ErrorS(err, "scope catalogue: cannot remove the catalogue of a detached cluster", "cluster", cluster)
 		}
 	}
 }
