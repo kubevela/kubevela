@@ -27,6 +27,7 @@ import (
 	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
 	"github.com/kubevela/pkg/util/singleton"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/klog/v2"
 
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/addon"
@@ -146,18 +147,28 @@ func WorkloadPackages() []cuexruntime.Package {
 // WorkloadCompiler is the compiler for workload/component definitions
 var WorkloadCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compiler {
 	compiler := cuex.NewCompilerWithInternalPackages(WorkloadPackages()...)
+	loadExternalPackages(compiler, "workload compiler", nil)
+	return compiler
+})
+
+// loadExternalPackages loads the Packages in the system definition namespace
+// into compiler, and keeps them current when the watch is enabled, as the
+// upstream default compiler does. what names the compiler in logs. dyn is
+// the client the Packages are listed with; nil is the process's.
+func loadExternalPackages(compiler *cuex.Compiler, what string, dyn dynamic.Interface) {
 	externalpackages.GuardProviderClient()
 	// See the note in pkg/workflow/providers/compiler.go: LoadExternalPackages
 	// and ListenExternalPackages reach config.GetConfigOrDie, which exits the
-	// process instead of returning an error when no kubeconfig exists.
-	if cuex.EnableExternalPackageForDefaultCompiler || cuex.EnableExternalPackageWatchForDefaultCompiler {
-		if err := kubeconfig.CheckFor("external CUE packages for the workload compiler"); err != nil {
-			return compiler
+	// process instead of returning an error when no kubeconfig exists. A
+	// client passed in needs no kubeconfig.
+	if dyn == nil && (cuex.EnableExternalPackageForDefaultCompiler || cuex.EnableExternalPackageWatchForDefaultCompiler) {
+		if err := kubeconfig.CheckFor("external CUE packages for the " + what); err != nil {
+			return
 		}
 	}
 	if cuex.EnableExternalPackageForDefaultCompiler {
-		if err := externalpackages.Load(context.Background(), compiler, nil); err != nil {
-			klog.Errorf("failed to load external packages for workload compiler: %v", err.Error())
+		if err := externalpackages.Load(context.Background(), compiler, dyn); err != nil {
+			klog.Errorf("failed to load external packages for %s: %v", what, err.Error())
 		}
 	}
 	if cuex.EnableExternalPackageWatchForDefaultCompiler {
@@ -166,10 +177,9 @@ var WorkloadCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compi
 		if compiler.StopCh == nil {
 			compiler.StopCh = make(chan struct{})
 		}
-		go externalpackages.Listen(compiler, nil, compiler.StopCh)
+		go externalpackages.Listen(compiler, dyn, compiler.StopCh)
 	}
-	return compiler
-})
+}
 
 // DefaultPackages are the packages of the upstream cuex.DefaultCompiler, with
 // vela/http replaced by the guarded variant.

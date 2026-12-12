@@ -21,11 +21,17 @@ import (
 	"testing"
 
 	"cuelang.org/go/cue"
+	cuev1alpha1 "github.com/kubevela/pkg/apis/cue/v1alpha1"
+	"github.com/kubevela/pkg/cue/cuex"
+	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
 	"github.com/kubevela/pkg/util/singleton"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -95,4 +101,100 @@ out: _c.$returns.data.v
 	require.Equal(t, "shared", got, "and a namespace that grants it")
 	_, err = read("team-a", "vela-system")
 	require.ErrorContains(t, err, renderscope.AnnotationReadableFrom, "but nowhere else")
+}
+
+func strutilPackage(t *testing.T, ns string) *unstructured.Unstructured {
+	t.Helper()
+	p := &cuev1alpha1.Package{
+		TypeMeta:   metav1.TypeMeta{APIVersion: cuev1alpha1.GroupVersion.String(), Kind: "Package"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "strutil"},
+		Spec: cuev1alpha1.PackageSpec{Path: "kit/strutil", Templates: map[string]string{
+			"main.cue": "package strutil\n#Greet: {in: string, out: \"hello \" + in}\n"}},
+	}
+	raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(p)
+	require.NoError(t, err)
+	return &unstructured.Unstructured{Object: raw}
+}
+
+const importsStrutil = `import "kit/strutil"
+_g: strutil.#Greet & {in: "team"}
+out: _g.out
+`
+
+// A PolicyDefinition in vela-system is platform code, and compiles with the
+// Packages in vela-system as a ComponentDefinition does. It worked in 1.11.
+func TestPlatformPolicyCompilerLoadsSystemPackages(t *testing.T) {
+	prevLoad, prevWatch := cuex.EnableExternalPackageForDefaultCompiler, cuex.EnableExternalPackageWatchForDefaultCompiler
+	cuex.EnableExternalPackageForDefaultCompiler, cuex.EnableExternalPackageWatchForDefaultCompiler = true, false
+	t.Cleanup(func() {
+		cuex.EnableExternalPackageForDefaultCompiler, cuex.EnableExternalPackageWatchForDefaultCompiler = prevLoad, prevWatch
+	})
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{cuev1alpha1.PackageGroupVersionResource: "PackageList"},
+		strutilPackage(t, "vela-system"))
+
+	c := newPlatformPolicyCompiler(dyn)
+	v, err := c.CompileString(context.Background(), importsStrutil)
+	require.NoError(t, err)
+	got, err := v.LookupPath(cue.ParsePath("out")).String()
+	require.NoError(t, err)
+	require.Equal(t, "hello team", got)
+}
+
+// Packages outside vela-system are not loaded into the platform policy
+// compiler either: it follows the same rule as the workload compiler.
+func TestPlatformPolicyCompilerIgnoresTenantPackages(t *testing.T) {
+	prevLoad, prevWatch := cuex.EnableExternalPackageForDefaultCompiler, cuex.EnableExternalPackageWatchForDefaultCompiler
+	cuex.EnableExternalPackageForDefaultCompiler, cuex.EnableExternalPackageWatchForDefaultCompiler = true, false
+	t.Cleanup(func() {
+		cuex.EnableExternalPackageForDefaultCompiler, cuex.EnableExternalPackageWatchForDefaultCompiler = prevLoad, prevWatch
+	})
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{cuev1alpha1.PackageGroupVersionResource: "PackageList"},
+		strutilPackage(t, "team-a"))
+	v, err := newPlatformPolicyCompiler(dyn).CompileString(context.Background(), importsStrutil)
+	require.NoError(t, err)
+	require.ErrorContains(t, v.Err(), `builtin package "kit/strutil" undefined`)
+}
+
+// A tenant Application-scoped policy gets no Packages (no network, and a
+// Package can carry a provider). Importing one is refused with a reason, not
+// with CUE's "builtin package undefined".
+func TestTenantPolicyPackageImportIsRefusedWithAReason(t *testing.T) {
+	ext, err := cuexruntime.NewExternalPackage(&cuev1alpha1.Package{
+		ObjectMeta: metav1.ObjectMeta{Name: "strutil", Namespace: "vela-system"},
+		Spec: cuev1alpha1.PackageSpec{Path: "kit/strutil", Templates: map[string]string{
+			"main.cue": "package strutil\n#Greet: {in: string, out: \"hello \" + in}\n"}},
+	})
+	require.NoError(t, err)
+	const id = "external://vela-system/strutil"
+	for _, c := range []*cuex.Compiler{WorkloadCompiler.Get(), PlatformPolicyCompiler.Get()} {
+		c.Externals.Set(id, ext)
+	}
+	t.Cleanup(func() {
+		WorkloadCompiler.Get().Externals.Del(id)
+		PlatformPolicyCompiler.Get().Externals.Del(id)
+	})
+
+	err = CheckTenantPolicyTemplate(importsStrutil)
+	require.Error(t, err)
+	require.ErrorContains(t, err, `"kit/strutil"`)
+	require.ErrorContains(t, err, "Package vela-system/strutil")
+	require.ErrorContains(t, err, "only to policies installed in vela-system")
+
+	require.NoError(t, CheckTenantPolicyTemplate(`import "strings"
+import "vela/kube"
+out: strings.ToUpper("x")
+_k: kube.#Get
+`), "builtins and the CUE standard library are not Packages")
+	require.NoError(t, CheckTenantPolicyTemplate(`import "other/unknown"
+out: 1
+`), "an import no Package provides is left to compilation to report")
+
+	// The platform compiler compiles it.
+	v, err := ApplicationPolicyCompilerFor(context.Background(), "vela-system").CompileString(context.Background(), importsStrutil)
+	require.NoError(t, err)
+	got, err := v.LookupPath(cue.ParsePath("out")).String()
+	require.NoError(t, err)
+	require.Equal(t, "hello team", got)
 }

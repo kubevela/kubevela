@@ -145,10 +145,16 @@ func policyCompiler(ctx context.Context, scope v1beta1.PolicyScope, namespace st
 
 // checkPolicyTemplate refuses what the policy's compiler does not offer.
 func checkPolicyTemplate(scope v1beta1.PolicyScope, namespace, cueTemplate string) error {
-	if scope != v1beta1.DefaultScope && renderscope.TierOf(namespace) == renderscope.TierPlatform {
+	if scope == v1beta1.DefaultScope {
+		return velacuex.CheckWorkloadTemplate(cueTemplate)
+	}
+	if renderscope.TierOf(namespace) == renderscope.TierPlatform {
 		return velacuex.CheckPlatformPolicyTemplate(cueTemplate)
 	}
-	return velacuex.CheckWorkloadTemplate(cueTemplate)
+	if err := velacuex.CheckWorkloadTemplate(cueTemplate); err != nil {
+		return err
+	}
+	return velacuex.CheckTenantPolicyTemplate(cueTemplate)
 }
 
 // ValidateCompiledCuexTemplate is ValidateCuexTemplate for a value already

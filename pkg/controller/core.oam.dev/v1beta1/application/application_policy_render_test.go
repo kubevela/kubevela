@@ -20,6 +20,8 @@ import (
 	"context"
 	"testing"
 
+	cuev1alpha1 "github.com/kubevela/pkg/apis/cue/v1alpha1"
+	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -28,6 +30,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
@@ -170,4 +173,49 @@ func TestRenderApplicationPolicyRequiresAnApplication(t *testing.T) {
 		Definition: &v1beta1.PolicyDefinition{},
 	})
 	require.EqualError(t, err, "application is required")
+}
+
+// An Application-scoped policy in vela-system renders with the Packages in
+// vela-system, as it did in 1.11. One installed in the Application's own
+// namespace does not get them, and its render says why.
+func TestRenderApplicationPolicyWithSystemPackage(t *testing.T) {
+	ext, err := cuexruntime.NewExternalPackage(&cuev1alpha1.Package{
+		ObjectMeta: metav1.ObjectMeta{Name: "strutil", Namespace: "vela-system"},
+		Spec: cuev1alpha1.PackageSpec{Path: "kit/strutil", Templates: map[string]string{
+			"main.cue": "package strutil\n#Greet: {in: string, out: \"hello \" + in}\n"}},
+	})
+	require.NoError(t, err)
+	const id = "external://vela-system/strutil"
+	velacuex.WorkloadCompiler.Get().Externals.Set(id, ext)
+	velacuex.PlatformPolicyCompiler.Get().Externals.Set(id, ext)
+	t.Cleanup(func() {
+		velacuex.WorkloadCompiler.Get().Externals.Del(id)
+		velacuex.PlatformPolicyCompiler.Get().Externals.Del(id)
+	})
+
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}}
+	def := func(ns string) *v1beta1.PolicyDefinition {
+		return &v1beta1.PolicyDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: "greet", Namespace: ns},
+			Spec: v1beta1.PolicyDefinitionSpec{Scope: v1beta1.ApplicationScope, Schematic: &common.Schematic{CUE: &common.CUE{Template: `
+import "kit/strutil"
+parameter: {}
+_g: strutil.#Greet & {in: context.appName}
+output: labels: greeting: _g.out
+`}}},
+		}
+	}
+	render := func(ns string) (*v1beta1.Application, error) {
+		out, _, err := RenderApplicationPolicy(context.Background(), nil, ApplicationPolicyRender{
+			App: app, Policy: v1beta1.AppPolicy{Name: "greet", Type: "greet"}, Definition: def(ns),
+		})
+		return out, err
+	}
+	out, err := render("vela-system")
+	require.NoError(t, err)
+	require.Equal(t, "hello shop", out.Labels["greeting"])
+
+	_, err = render("team-a")
+	require.ErrorContains(t, err, `import "kit/strutil" is Package vela-system/strutil`)
+	require.NotContains(t, err.Error(), "builtin package")
 }
