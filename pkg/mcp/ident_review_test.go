@@ -88,6 +88,22 @@ var _ = Describe("identifier cleaning", func() {
 		Expect(redactLine("tls_key_data_b64=S0VZ")).To(Equal("tls_key_data_b64=" + redactedValue))
 	})
 
+	It("shows the value change of a key that cleaning rewrites", func() {
+		obj := func(v string) *unstructured.Unstructured {
+			return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "d"},
+				"spec": map[string]any{"x\u200b": v, "to\u200bken": v + "-s", "image": v}}}
+		}
+		rc := compareObjects(obj("1"), obj("2"))
+		Expect(rc).NotTo(BeNil())
+		got := map[string][2]any{}
+		for _, f := range rc.Fields {
+			got[f.Path] = [2]any{f.From, f.To}
+		}
+		Expect(got).To(HaveKeyWithValue(`spec."x\u200b"`, [2]any{"1", "2"}))
+		Expect(got).To(HaveKeyWithValue(`spec."to\u200bken"`, [2]any{redactedValue, redactedValue}), "a secret-like key stays redacted")
+		Expect(got).To(HaveKeyWithValue("spec.image", [2]any{"1", "2"}))
+	})
+
 	It("keeps a key with a control character apart from its clean name", func() {
 		hidden := "\x01image"
 		out := redactMap(map[string]any{hidden: "other", "image": "real"}).(map[string]any)

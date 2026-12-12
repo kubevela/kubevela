@@ -431,6 +431,18 @@ func cleanKeysFirst[V any](m map[string]V) []string {
 	return keys
 }
 
+// redactedKeyNames maps each key of m to the key redactMap writes it under.
+func redactedKeyNames[V any](m map[string]V) map[string]string {
+	names := make(map[string]string, len(m))
+	taken := make(map[string]struct{}, len(m))
+	for _, k := range cleanKeysFirst(m) {
+		key := identKey(k, taken)
+		taken[key] = struct{}{}
+		names[k] = key
+	}
+	return names
+}
+
 // identKey is ident for a map key. A key that cleans to one already in out
 // is written quoted instead, so two keys that differ only in hidden
 // characters both stay visible and neither replaces the other. The quoted

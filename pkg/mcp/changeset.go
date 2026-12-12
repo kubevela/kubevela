@@ -245,7 +245,7 @@ func compareObjects(oldObj, newObj *unstructured.Unstructured) *ResourceChange {
 	case ActionAdd:
 		// A new object lists no fields, but the classifier judges every leaf
 		// it sets, so a privileged or exposed object is seen.
-		newLeaves, newShown := leaves(newObj.Object), leaves(redactMap(newObj.Object))
+		newLeaves, newShown := leaves(newObj.Object), shownLeaves(newObj.Object)
 		sortedPaths := make([]string, 0, len(newLeaves))
 		for p := range newLeaves {
 			if !isIgnoredLeaf(p) {
@@ -262,7 +262,7 @@ func compareObjects(oldObj, newObj *unstructured.Unstructured) *ResourceChange {
 	// Changes are found on the raw objects; the values shown come from
 	// redacted copies, which carry the sibling context (an env entry's name)
 	// that a single leaf path does not.
-	oldShown, newShown := leaves(redactMap(oldObj.Object)), leaves(redactMap(newObj.Object))
+	oldShown, newShown := shownLeaves(oldObj.Object), shownLeaves(newObj.Object)
 	paths := map[string]bool{}
 	for p := range oldLeaves {
 		paths[p] = true
@@ -351,6 +351,70 @@ func leaves(v any) map[string]any {
 	return out
 }
 
+// shownLeaves is leaves of redactMap(obj), keyed by obj's own paths: each
+// key of the redacted copy is matched to the key it was written from, so a
+// key that cleaning rewrites still finds its value. Where redaction replaced
+// a map or list, the replacement sits at that map or list's path.
+func shownLeaves(obj map[string]any) map[string]any {
+	out := map[string]any{}
+	put := func(p string, v any) {
+		if _, dup := out[p]; dup {
+			for n := 2; ; n++ {
+				q := fmt.Sprintf("%s#%d", p, n)
+				if _, taken := out[q]; !taken {
+					p = q
+					break
+				}
+			}
+		}
+		out[p] = v
+	}
+	var walk func(prefix string, raw, red any)
+	walk = func(prefix string, raw, red any) {
+		switch r := raw.(type) {
+		case map[string]any:
+			rm, ok := red.(map[string]any)
+			if !ok {
+				put(prefix, red)
+				return
+			}
+			if len(r) == 0 {
+				return
+			}
+			names := redactedKeyNames(r)
+			keys := make([]string, 0, len(r))
+			for k := range r {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				if v, ok := rm[names[k]]; ok {
+					walk(joinPath(prefix, pathKey(k)), r[k], v)
+				}
+			}
+		case []any:
+			rl, ok := red.([]any)
+			if !ok {
+				put(prefix, red)
+				return
+			}
+			if len(r) == 0 {
+				put(prefix, []any{})
+				return
+			}
+			for i := range r {
+				if i < len(rl) {
+					walk(fmt.Sprintf("%s[%d]", prefix, i), r[i], rl[i])
+				}
+			}
+		default:
+			put(prefix, red)
+		}
+	}
+	walk("", obj, redactMap(obj))
+	return out
+}
+
 // pathKey is a map key as a change path shows it: as written when cleaning
 // leaves it alone, else quoted, so a key that hides characters or breaks
 // the line is shown escaped and never reads like another key.
@@ -409,9 +473,8 @@ func shownLeaf(payload []string, path string, raw any, shown map[string]any) any
 	}
 	if !ok {
 		// The redacted copy has no such leaf: redaction replaced a map or
-		// list above it, or rewrote a key on the way (hidden characters, an
-		// overlong key). Either way the raw value is one redaction chose not
-		// to keep at this path.
+		// list above it, so the raw value is one redaction chose not to keep
+		// at this path.
 		return redactedValue
 	}
 	// redactMap replaces the whole value of a secret-like key, so the
