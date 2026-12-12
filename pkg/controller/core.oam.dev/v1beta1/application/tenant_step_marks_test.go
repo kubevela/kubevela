@@ -57,7 +57,8 @@ func TestTenantStepAppliesNoGrantedMarks(t *testing.T) {
 	props := func(raw string) *runtime.RawExtension { return &runtime.RawExtension{Raw: []byte(raw)} }
 	af := &appfile.Appfile{Components: []common.ApplicationComponent{{Name: "widget", Type: "crate"},
 		{Name: "shop", Type: "crate", Properties: props(`{"a":1,"b":"x"}`),
-			Traits: []common.ApplicationTrait{{Type: "scaler", Properties: props(`{"replicas":2}`)}}}}}
+			Traits: []common.ApplicationTrait{{Type: "scaler", Properties: props(`{"replicas":2}`)}}},
+		{Name: "big", Type: "crate", Properties: props(`{"n":9007199254740992}`)}}}
 	patch := cuecontext.New().CompileString(`spec: components: []`)
 	marked := func() *types.ComponentManifest {
 		obj := &unstructured.Unstructured{}
@@ -85,6 +86,10 @@ func TestTenantStepAppliesNoGrantedMarks(t *testing.T) {
 			Properties: props(`{"b": "x", "a": 1}`), Traits: []common.ApplicationTrait{{Type: "scaler", Properties: props(`{"replicas": 2}`)}}}, nil, true},
 		"a tenant step changing the properties": {tenant, common.ApplicationComponent{Name: "shop", Type: "crate",
 			Properties: props(`{"a":2,"b":"x"}`), Traits: []common.ApplicationTrait{{Type: "scaler", Properties: props(`{"replicas":2}`)}}}, nil, false},
+		"a tenant step changing a number beyond float64's precision": {tenant, common.ApplicationComponent{Name: "big", Type: "crate",
+			Properties: props(`{"n":9007199254740993}`)}, nil, false},
+		"a tenant step applying a component with a large number as written": {tenant, common.ApplicationComponent{Name: "big", Type: "crate",
+			Properties: props(`{"n": 9007199254740992}`)}, nil, true},
 		"a tenant step changing a trait": {tenant, common.ApplicationComponent{Name: "shop", Type: "crate",
 			Properties: props(`{"a":1,"b":"x"}`), Traits: []common.ApplicationTrait{{Type: "scaler", Properties: props(`{"replicas":3}`)}}}, nil, false},
 		"a tenant step dropping the traits": {tenant, common.ApplicationComponent{Name: "shop", Type: "crate",
