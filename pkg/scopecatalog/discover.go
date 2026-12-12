@@ -19,6 +19,7 @@ package scopecatalog
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/kubevela/pkg/multicluster"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,11 +33,18 @@ import (
 
 var crdResource = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
 
+// discoveryTimeout bounds each request of a discovery, which runs during a render: discovery
+// calls take no context, so a cluster that does not answer would otherwise hold the render.
+var discoveryTimeout = 30 * time.Second
+
 // NewDiscoverer returns a Discoverer that asks each cluster's API server,
 // the hub directly and a managed cluster through cluster-gateway, with cfg.
 func NewDiscoverer(cfg *rest.Config) Discoverer {
 	return func(ctx context.Context, cluster string) (map[schema.GroupKind]Entry, error) {
 		c := rest.CopyConfig(cfg)
+		if c.Timeout == 0 || c.Timeout > discoveryTimeout {
+			c.Timeout = discoveryTimeout
+		}
 		if !multicluster.IsLocal(cluster) {
 			c.Wrap(multicluster.NewTransportWrapper(multicluster.ForCluster(cluster)))
 		}
