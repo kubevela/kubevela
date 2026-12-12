@@ -208,3 +208,36 @@ func TestCanonicalReferredObjectsKeepNumbersAsWritten(t *testing.T) {
 	c := canonicalReferredObjects(objs(`{"kind":"ConfigMap","data":{"n":9007199254740993}}`))
 	require.Equal(t, string(b[0].Raw), string(c[0].Raw))
 }
+
+// A pinned Application renders only from a revision its UID controls, so --legacy-revision-writes
+// at audit or on never lets anyone but the controller and listed writers write the content of a
+// revision an Application controls: not a create, and not an update of its spec, owners or
+// app.oam.dev labels. Other revisions are still written under the flag, as before.
+func TestLegacyRevisionWritesKeepControlledRevisionsTheControllers(t *testing.T) {
+	defer func(m legacy.Mode, w []string) { LegacyRevisionWrites, RevisionWriters = m, w }(LegacyRevisionWrites, RevisionWriters)
+	RevisionWriters = []string{"system:serviceaccount:velero:velero"}
+	h := handler()
+	ctx := context.Background()
+	for _, mode := range []legacy.Mode{legacy.Audit, legacy.On} {
+		LegacyRevisionWrites = mode
+		resp := h.Handle(ctx, request(t, admissionv1.Create, "alice", nil, revision(controlled), nil))
+		require.False(t, resp.Allowed, "%s: a create controlled by an Application", mode)
+		require.Contains(t, resp.Result.Message, "--revision-writers", mode)
+
+		respec := revision(controlled)
+		respec.Spec.Application.Name = "other"
+		require.False(t, h.Handle(ctx, request(t, admissionv1.Update, "alice", nil, respec, revision(controlled))).Allowed,
+			"%s: a spec change of a controlled revision", mode)
+		require.False(t, h.Handle(ctx, request(t, admissionv1.Update, "alice", nil, revision(controlled), revision(nil))).Allowed,
+			"%s: making an Application a revision's controller", mode)
+
+		require.True(t, h.Handle(ctx, request(t, admissionv1.Create, "alice", nil, revision(nil), nil)).Allowed,
+			"%s: an uncontrolled revision is written as the flag says", mode)
+		require.True(t, h.Handle(ctx, request(t, admissionv1.Create, "system:serviceaccount:velero:velero", nil, revision(controlled), nil)).Allowed,
+			"%s: a listed writer restores controlled revisions", mode)
+		relabel := revision(controlled)
+		relabel.Labels["team"] = "b"
+		require.True(t, h.Handle(ctx, request(t, admissionv1.Update, "alice", nil, relabel, revision(controlled))).Allowed,
+			"%s: a change outside what it renders from", mode)
+	}
+}
