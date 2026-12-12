@@ -402,3 +402,35 @@ func TestQueryChecksTheShapeItsProviderReads(t *testing.T) {
 	require.ErrorContains(t, call(t, legacyFns, ctx, "collectLogsInPod",
 		`namespace: "vela-system", pod: "p", options: container: "c"`+"\n"+`$params: {namespace: "team-a", pod: "p"}`), "never granted")
 }
+
+// A step write goes to the cluster its object's app.oam.dev/cluster label names, as dispatch
+// sends it, and is checked for that cluster.
+func TestStepWriteCheckedForItsClusterLabel(t *testing.T) {
+	live := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "labelled", Namespace: "team-a",
+		Labels: map[string]string{"app.oam.dev/cluster": "edge"}}}
+	cli := scopeTestClient(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "vela-system"}}, live)
+	prev := renderscope.DefaultGrants
+	renderscope.DefaultGrants = renderscope.NewGrants(func() client.Reader { return cli }, 0)
+	t.Cleanup(func() { renderscope.DefaultGrants = prev })
+	steps := []workflowv1alpha1.WorkflowStep{{WorkflowStepBase: workflowv1alpha1.WorkflowStepBase{Name: "tenant", Type: "mine"}}}
+	tenant := stepCtx(cli, "tenant", steps, map[string]*v1beta1.WorkflowStepDefinition{"mine": stepDef("mine", "team-a")})
+	var ran []string
+	fns := confineKube(recordingKube(&ran), false)
+	labelled := func(cluster string) string {
+		return `{apiVersion: "v1", kind: "ConfigMap", metadata: {name: "x", namespace: "team-a", labels: "app.oam.dev/cluster": "` + cluster + `"}}`
+	}
+
+	require.NoError(t, call(t, fns, tenant, "apply", `$params: value: `+labelled("local")), "labelled for the hub")
+	require.NoError(t, call(t, fns, tenant, "apply", `$params: value: `+labelled("")))
+	require.NoError(t, call(t, fns, tenant, "patch",
+		`$params: {value: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "x", namespace: "team-a"}}, patch: data: a: "b", cluster: ""}`))
+	require.ErrorContains(t, call(t, fns, tenant, "apply", `$params: value: `+labelled("edge")), "hub cluster")
+	require.ErrorContains(t, call(t, fns, tenant, "apply-in-parallel", `$params: value: [`+labelled("edge")+`]`), "hub cluster")
+	require.ErrorContains(t, call(t, fns, tenant, "delete", `$params: value: `+labelled("edge")), "hub cluster")
+	require.ErrorContains(t, call(t, fns, tenant, "patch",
+		`$params: {value: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "x", namespace: "team-a"}}, patch: metadata: labels: "app.oam.dev/cluster": "edge", cluster: ""}`),
+		"hub cluster", "a patch that sets the label")
+	require.ErrorContains(t, call(t, fns, tenant, "patch",
+		`$params: {value: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "labelled", namespace: "team-a"}}, patch: data: a: "b", cluster: ""}`),
+		"hub cluster", "an object that already carries the label")
+}
