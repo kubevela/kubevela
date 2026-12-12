@@ -367,7 +367,7 @@ func (d *deps) getWorkflow(ctx context.Context, _ *sdk.CallToolRequest, in GetWo
 	}
 	out.Application, out.Namespace = app.Name, app.Namespace
 	if app.Spec.Workflow != nil {
-		spec := viewWorkflowSpec(app.Spec.Workflow)
+		spec := viewWorkflowSpec(app.Spec.Workflow, stepDisplayNames(app))
 		out.Spec = &spec
 	}
 	out.Status = viewWorkflowStatus(app)
@@ -437,8 +437,9 @@ func summarizeApplication(app *v1beta1.Application) ApplicationSummary {
 		StatusStale: app.Status.ObservedGeneration < app.Generation,
 		CreatedAt:   app.CreationTimestamp.Time.UTC(),
 	}
+	dn := componentDisplayNames(app)
 	for _, c := range app.Spec.Components {
-		s.Components = append(s.Components, ComponentRef{Name: ident(c.Name), Type: ident(c.Type)})
+		s.Components = append(s.Components, ComponentRef{Name: dn[c.Name], Type: ident(c.Type)})
 	}
 	if app.Status.LatestRevision != nil {
 		s.Revision = app.Status.LatestRevision.Name
@@ -518,25 +519,26 @@ func viewApplicationSpec(app *v1beta1.Application) ApplicationSpecView {
 		}
 		view.Components = append(view.Components, cs)
 	}
+	pn := policyDisplayNames(app)
 	for _, p := range app.Spec.Policies {
-		view.Policies = append(view.Policies, PolicySpec{Name: ident(p.Name), Type: ident(p.Type), Properties: rawToRedactedMap(p.Properties)})
+		view.Policies = append(view.Policies, PolicySpec{Name: pn[p.Name], Type: ident(p.Type), Properties: rawToRedactedMap(p.Properties)})
 	}
 	if app.Spec.Workflow != nil {
-		wf := viewWorkflowSpec(app.Spec.Workflow)
+		wf := viewWorkflowSpec(app.Spec.Workflow, stepDisplayNames(app))
 		view.Workflow = &wf
 	}
 	return view
 }
 
-func viewWorkflowSpec(wf *v1beta1.Workflow) WorkflowSpec {
+func viewWorkflowSpec(wf *v1beta1.Workflow, sn map[string]string) WorkflowSpec {
 	spec := WorkflowSpec{Ref: ident(wf.Ref), Steps: make([]StepSpec, 0, len(wf.Steps))}
 	if wf.Mode != nil {
 		spec.Mode = ident(string(wf.Mode.Steps))
 	}
 	for _, s := range wf.Steps {
-		step := StepSpec{SubStepSpec: SubStepSpec{Name: ident(s.Name), Type: ident(s.Type), If: ident(s.If), Timeout: ident(s.Timeout), DependsOn: idents(s.DependsOn)}}
+		step := StepSpec{SubStepSpec: SubStepSpec{Name: displayName(sn, s.Name), Type: ident(s.Type), If: ident(s.If), Timeout: ident(s.Timeout), DependsOn: displayEach(sn, s.DependsOn)}}
 		for _, sub := range s.SubSteps {
-			step.SubSteps = append(step.SubSteps, SubStepSpec{Name: ident(sub.Name), Type: ident(sub.Type), If: ident(sub.If), Timeout: ident(sub.Timeout), DependsOn: idents(sub.DependsOn)})
+			step.SubSteps = append(step.SubSteps, SubStepSpec{Name: displayName(sn, sub.Name), Type: ident(sub.Type), If: ident(sub.If), Timeout: ident(sub.Timeout), DependsOn: displayEach(sn, sub.DependsOn)})
 		}
 		spec.Steps = append(spec.Steps, step)
 	}
@@ -604,15 +606,16 @@ func viewWorkflowStatus(app *v1beta1.Application) *WorkflowDetail {
 		EndTime:         timePtr(wf.EndTime.Time),
 		Steps:           make([]StepStatus, 0, len(wf.Steps)),
 	}
+	sn := stepDisplayNames(app)
 	for _, s := range wf.Steps {
-		step := StepStatus{SubStepStatus: viewStepStatus(s.StepStatus)}
+		step := StepStatus{SubStepStatus: viewStepStatus(s.StepStatus, sn)}
 		for _, sub := range s.SubStepsStatus {
-			step.SubSteps = append(step.SubSteps, viewStepStatus(sub))
+			step.SubSteps = append(step.SubSteps, viewStepStatus(sub, sn))
 		}
 		detail.Steps = append(detail.Steps, step)
-		noteStep(detail, s.StepStatus)
+		noteStep(detail, s.StepStatus, sn)
 		for _, sub := range s.SubStepsStatus {
-			noteStep(detail, sub)
+			noteStep(detail, sub, sn)
 		}
 	}
 	switch {
@@ -624,20 +627,20 @@ func viewWorkflowStatus(app *v1beta1.Application) *WorkflowDetail {
 	return detail
 }
 
-func noteStep(detail *WorkflowDetail, s workflowv1alpha1.StepStatus) {
+func noteStep(detail *WorkflowDetail, s workflowv1alpha1.StepStatus, sn map[string]string) {
 	switch s.Phase {
 	case workflowv1alpha1.WorkflowStepPhaseSuspending:
-		detail.SuspendedSteps = append(detail.SuspendedSteps, ident(s.Name))
+		detail.SuspendedSteps = append(detail.SuspendedSteps, displayName(sn, s.Name))
 	case workflowv1alpha1.WorkflowStepPhaseFailed:
-		detail.FailedSteps = append(detail.FailedSteps, ident(s.Name))
+		detail.FailedSteps = append(detail.FailedSteps, displayName(sn, s.Name))
 	default:
 	}
 }
 
-func viewStepStatus(s workflowv1alpha1.StepStatus) SubStepStatus {
+func viewStepStatus(s workflowv1alpha1.StepStatus, sn map[string]string) SubStepStatus {
 	return SubStepStatus{
 		ID:               ident(s.ID),
-		Name:             ident(s.Name),
+		Name:             displayName(sn, s.Name),
 		Type:             ident(s.Type),
 		Phase:            string(s.Phase),
 		Reason:           text(s.Reason),

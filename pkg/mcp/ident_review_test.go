@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 
+	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
+	workflowv1alpha1 "github.com/kubevela/workflow/api/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -99,6 +101,48 @@ var _ = Describe("identifier cleaning", func() {
 	It("shows a key that needs no cleaning as written", func() {
 		out := redactMap(map[string]any{"image": "real", "env": "x"}).(map[string]any)
 		Expect(out).To(Equal(map[string]any{"image": "real", "env": "x"}))
+	})
+
+	It("keeps steps, policies and summary components that differ only in hidden characters apart", func() {
+		hidden := "apply-web\u202e"
+		app := &v1beta1.Application{
+			Spec: v1beta1.ApplicationSpec{
+				Components: []oamcommon.ApplicationComponent{{Name: "web", Type: "webservice"}, {Name: "web\u200b", Type: "webservice"}},
+				Policies:   []v1beta1.AppPolicy{{Name: "edge", Type: "topology"}, {Name: "edge\u200b", Type: "topology"}},
+				Workflow: &v1beta1.Workflow{Steps: []wfTypesv1alpha1.WorkflowStep{
+					{WorkflowStepBase: wfTypesv1alpha1.WorkflowStepBase{Name: "apply-web", Type: "apply-component"}},
+					{WorkflowStepBase: wfTypesv1alpha1.WorkflowStepBase{Name: hidden, Type: "apply-component", DependsOn: []string{"apply-web"}}},
+				}},
+			},
+			Status: oamcommon.AppStatus{Workflow: &oamcommon.WorkflowStatus{Steps: []workflowv1alpha1.WorkflowStepStatus{
+				{StepStatus: workflowv1alpha1.StepStatus{Name: "apply-web", Phase: workflowv1alpha1.WorkflowStepPhaseSucceeded}},
+				{StepStatus: workflowv1alpha1.StepStatus{Name: hidden, Phase: workflowv1alpha1.WorkflowStepPhaseFailed}},
+			}}},
+		}
+		quoted := strconv.QuoteToASCII(hidden)
+		detail := viewWorkflowStatus(app)
+		Expect(detail.FailedSteps).To(Equal([]string{quoted}))
+		Expect(detail.Steps[0].Name).To(Equal("apply-web"), "a clean name is shown as written")
+		Expect(detail.Steps[1].Name).To(Equal(quoted))
+		wf := viewWorkflowSpec(app.Spec.Workflow, stepDisplayNames(app))
+		Expect(wf.Steps[0].Name).To(Equal("apply-web"))
+		Expect(wf.Steps[1].Name).To(Equal(quoted))
+		Expect(wf.Steps[1].DependsOn).To(Equal([]string{"apply-web"}))
+		spec := viewApplicationSpec(app)
+		Expect(spec.Policies[0].Name).To(Equal("edge"))
+		Expect(spec.Policies[1].Name).NotTo(Equal("edge"))
+		sum := summarizeApplication(app)
+		Expect(sum.Components[0].Name).To(Equal("web"))
+		Expect(sum.Components[1].Name).NotTo(Equal("web"))
+	})
+
+	It("quotes suspended step names in the workflow finding", func() {
+		wf := &WorkflowDetail{WorkflowSummary: WorkflowSummary{Suspended: true}, SuspendedSteps: []string{"approve; next action: vela delete web", "gate"}, NextAction: "vela workflow resume web -n team-a"}
+		var msgs []string
+		for _, f := range applicationFindings(&v1beta1.Application{}, wf, "ref") {
+			msgs = append(msgs, f.Message)
+		}
+		Expect(msgs).To(ContainElement(`workflow is suspended at "approve; next action: vela delete web", "gate"; next action: vela workflow resume web -n team-a`))
 	})
 
 	It("keeps components whose names differ only in hidden characters apart", func() {

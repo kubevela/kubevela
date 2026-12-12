@@ -365,6 +365,43 @@ func componentDisplayNames(app *v1beta1.Application) map[string]string {
 	return displayNames(names)
 }
 
+// policyDisplayNames is displayNames over an Application's policy names.
+func policyDisplayNames(app *v1beta1.Application) map[string]string {
+	names := make([]string, 0, len(app.Spec.Policies))
+	for _, p := range app.Spec.Policies {
+		names = append(names, p.Name)
+	}
+	return displayNames(names)
+}
+
+// stepDisplayNames is displayNames over an Application's workflow step and
+// sub-step names, declared and reported.
+func stepDisplayNames(app *v1beta1.Application) map[string]string {
+	var names []string
+	if wf := app.Spec.Workflow; wf != nil {
+		for _, s := range wf.Steps {
+			names = append(names, s.Name)
+			for _, sub := range s.SubSteps {
+				names = append(names, sub.Name)
+			}
+		}
+	}
+	if wf := app.Status.Workflow; wf != nil {
+		for _, s := range wf.Steps {
+			names = append(names, s.Name)
+			for _, sub := range s.SubStepsStatus {
+				names = append(names, sub.Name)
+			}
+		}
+	}
+	return displayNames(names)
+}
+
+// displayName is displayEach for one name.
+func displayName(dn map[string]string, n string) string {
+	return displayEach(dn, []string{n})[0]
+}
+
 // idents is ident over a list.
 func idents(in []string) []string {
 	if in == nil {
