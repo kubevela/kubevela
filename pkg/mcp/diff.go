@@ -125,6 +125,9 @@ type diffRecord struct {
 	// adoptingPolicies let the controller overwrite or share objects that
 	// already exist, which the diff shows as additions.
 	adoptingPolicies []string
+	// selectedObjects are ref-objects components whose objects the
+	// controller selects or loads when it deploys.
+	selectedObjects []string
 	// promptNonce is set when apply_application asks the user to confirm.
 	// The answering call must echo it, so a confirmation is only accepted
 	// for a prompt this server issued.
@@ -399,6 +402,37 @@ func unmodelledPolicies(app *v1beta1.Application) []string {
 	for _, p := range app.Spec.Policies {
 		if componentPolicies[p.Type] {
 			out = append(out, fmt.Sprintf("policy %s of type %s", ident(p.Name), ident(p.Type)))
+		}
+	}
+	return out
+}
+
+// selectedObjects names the ref-objects components whose objects the
+// controller selects from the cluster (by label, or every object of a
+// resource) or loads from a URL when it deploys. The render shows the
+// selector, not the objects, so the diff cannot say what is written or where.
+func selectedObjects(app *v1beta1.Application) []string {
+	var out []string
+	for _, c := range app.Spec.Components {
+		if c.Type != v1alpha1.RefObjectsComponentType || c.Properties == nil {
+			continue
+		}
+		var spec struct {
+			Objects []map[string]any `json:"objects"`
+			URLs    []string         `json:"urls"`
+		}
+		if err := json.Unmarshal(c.Properties.Raw, &spec); err != nil {
+			out = append(out, fmt.Sprintf("component %s of type ref-objects has properties the diff cannot read", ident(c.Name)))
+			continue
+		}
+		for _, o := range spec.Objects {
+			if name, _ := o["name"].(string); name == "" {
+				out = append(out, fmt.Sprintf("component %s of type ref-objects selects objects from the cluster rather than naming them", ident(c.Name)))
+				break
+			}
+		}
+		if len(spec.URLs) > 0 {
+			out = append(out, fmt.Sprintf("component %s of type ref-objects loads objects from a URL", ident(c.Name)))
 		}
 	}
 	return out
@@ -719,6 +753,7 @@ func (d *deps) issueToken(app *v1beta1.Application, document, base string, live 
 
 		unmodelledPolicies: unmodelledPolicies(app),
 		adoptingPolicies:   adoptingPolicies(app),
+		selectedObjects:    selectedObjects(app),
 	}
 	if live != nil {
 		rec.liveGeneration, rec.liveMeta = live.Generation, intentMeta(live)

@@ -187,6 +187,9 @@ func (d *deps) applyApplication(ctx context.Context, req *sdk.CallToolRequest, i
 	if len(rec.adoptingPolicies) > 0 {
 		return nil, out, fmt.Errorf("%s: it lets the controller overwrite or share an object that already exists, which the diff shows as an addition, so the diff cannot vouch for what changes; nothing was applied. Use mode gitops", strings.Join(rec.adoptingPolicies, "; "))
 	}
+	if len(rec.selectedObjects) > 0 {
+		return nil, out, fmt.Errorf("%s: the controller reads those objects when it deploys and the diff shows only the reference, so it cannot vouch for what is written or where; nothing was applied. Use mode gitops", strings.Join(rec.selectedObjects, "; "))
+	}
 	if inputs := rec.changeSet.RuntimeInputs; len(inputs) > 0 {
 		return nil, out, fmt.Errorf("%s, and the diff cannot show a value the workflow decides when it runs, so it cannot vouch for what is written or where; nothing was applied. Use mode gitops", strings.Join(inputs, "; "))
 	}
