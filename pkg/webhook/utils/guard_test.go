@@ -28,6 +28,7 @@ import (
 	"time"
 
 	cuev1alpha1 "github.com/kubevela/pkg/apis/cue/v1alpha1"
+	upstreamcuex "github.com/kubevela/pkg/cue/cuex"
 	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -423,4 +424,42 @@ func TestGuardPolicyTemplateCompilesForTheParentsTier(t *testing.T) {
 	require.Error(t, validate(context.Background(), &tenant), "tenant policy")
 	require.Error(t, validate(context.Background(), &tenantNamedLikeDefault),
 		"a policy in the child's default system namespace that is not the parent's")
+}
+
+// A vela-system Application-scoped PolicyDefinition that imports a vela-system
+// Package is admitted, and the child sees the Package (the platform policy
+// compiler loads them, as the workload compiler does). Outside vela-system the
+// import is refused with the reason, not CUE's "builtin package undefined".
+func TestGuardPolicyTemplateWithSystemPackage(t *testing.T) {
+	enableGuard(t)
+	ext, err := cuexruntime.NewExternalPackage(&cuev1alpha1.Package{
+		ObjectMeta: metav1.ObjectMeta{Name: "strutil", Namespace: "vela-system"},
+		Spec: cuev1alpha1.PackageSpec{
+			Path:      "kit42/strutil",
+			Templates: map[string]string{"main.cue": "package strutil\n#Seed: \"x\"\n"},
+		},
+	})
+	require.NoError(t, err)
+	const id = "external://vela-system/strutil"
+	for _, c := range []*upstreamcuex.Compiler{velacuex.WorkloadCompiler.Get(), velacuex.PlatformPolicyCompiler.Get()} {
+		c.Externals.Set(id, ext)
+	}
+	t.Cleanup(func() {
+		velacuex.WorkloadCompiler.Get().Externals.Del(id)
+		velacuex.PlatformPolicyCompiler.Get().Externals.Del(id)
+	})
+
+	cheap := "import \"kit42/strutil\"\nparameter: {}\nseed: strutil.#Seed\n"
+	_, err = CompilePolicyTemplate(context.Background(), v1beta1.ApplicationScope, "vela-system", cheap)
+	require.NoError(t, err, "in-process compile in vela-system")
+	require.NoError(t, GuardPolicyTemplate(context.Background(), v1beta1.ApplicationScope, "vela-system", cheap), "the child compiles it")
+	expensive := strings.Replace(doublingString, `a0: "x"`, "a0: strutil.#Seed", 1)
+	err = GuardPolicyTemplate(context.Background(), v1beta1.ApplicationScope, "vela-system", "import \"kit42/strutil\"\n"+expensive)
+	var budget *subproc.ErrBudgetExceeded
+	require.True(t, errors.As(err, &budget), "expensive policy importing a Package: want ErrBudgetExceeded, got %v", err)
+
+	_, err = CompilePolicyTemplate(context.Background(), v1beta1.ApplicationScope, "team-a", cheap)
+	require.ErrorContains(t, err, `import "kit42/strutil" is Package vela-system/strutil`)
+	require.ErrorContains(t, err, "only to policies installed in vela-system")
+	require.NotContains(t, err.Error(), "builtin package")
 }

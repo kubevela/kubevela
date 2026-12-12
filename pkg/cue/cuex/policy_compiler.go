@@ -18,7 +18,12 @@ package cuex
 
 import (
 	"context"
+	"fmt"
+	"sort"
+	"strconv"
 	"strings"
+
+	"cuelang.org/go/cue/parser"
 
 	"github.com/kubevela/pkg/cue/cuex"
 	"github.com/kubevela/pkg/cue/cuex/providers/kube"
@@ -28,6 +33,7 @@ import (
 
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/guardedhttp"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/kuberead"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
@@ -63,10 +69,17 @@ func PlatformPolicyPackages() []cuexruntime.Package {
 }
 
 // PlatformPolicyCompiler compiles Application-scoped policies installed in
-// the system definition namespace.
-var PlatformPolicyCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compiler {
-	return cuex.NewCompilerWithInternalPackages(PlatformPolicyPackages()...)
-})
+// the system definition namespace. Like WorkloadCompiler, it loads the
+// external CUE Packages: these policies are platform code, as the
+// ComponentDefinitions there are.
+var PlatformPolicyCompiler = singleton.NewSingleton[*cuex.Compiler](newPlatformPolicyCompiler)
+
+// newPlatformPolicyCompiler builds PlatformPolicyCompiler.
+func newPlatformPolicyCompiler() *cuex.Compiler {
+	compiler := cuex.NewCompilerWithInternalPackages(PlatformPolicyPackages()...)
+	loadExternalPackages(compiler, "platform policy compiler")
+	return compiler
+}
 
 // TenantPolicyPackages are what an Application-scoped PolicyDefinition
 // installed outside the system definition namespace compiles with: the
@@ -75,7 +88,8 @@ var PlatformPolicyCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex
 // are documented to read. The reads follow the same rule as every other
 // definition's: the Application's namespace, or a namespace whose
 // definition.oam.dev/readable-from annotation lists it. No network, no
-// writes.
+// writes, and no Packages: a Package can carry a provider, which is a
+// network call (CheckTenantPolicyTemplate says so at admission and render).
 func TenantPolicyPackages() []cuexruntime.Package {
 	var out []cuexruntime.Package
 	for _, p := range WorkloadPackages() {
@@ -100,6 +114,53 @@ func ApplicationPolicyCompilerFor(_ context.Context, namespace string) *cuex.Com
 		return TenantPolicyCompiler.Get()
 	}
 	return PlatformPolicyCompiler.Get()
+}
+
+// CheckTenantPolicyTemplate refuses an Application-scoped policy template
+// installed outside the system definition namespace that imports a CueX
+// Package, naming the Package and where it can be used. Without it the
+// template fails to compile with CUE's "builtin package ... undefined", which
+// does not say why. Admission applies CheckWorkloadTemplate as well.
+//
+// An import is a Package's when a Package loaded into the workload compiler
+// has its path. An import
+// no Package provides is left to compilation to report.
+func CheckTenantPolicyTemplate(src string) error {
+	f, err := parser.ParseFile("template", src, parser.ImportsOnly)
+	if err != nil {
+		return nil //nolint:nilerr // compilation reports it, with its position
+	}
+	builtin := map[string]bool{}
+	for _, p := range TenantPolicyPackages() {
+		builtin[p.GetPath()] = true
+	}
+	externals := WorkloadCompiler.Get().Externals
+	byPath := map[string]string{}
+	for _, key := range externals.Keys() {
+		if p, ok := externals.Get(key); ok {
+			byPath[p.GetPath()] = strings.TrimPrefix(key, "external://")
+		}
+	}
+	var problems []string
+	for _, spec := range f.Imports {
+		imp, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		imp, _, _ = strings.Cut(imp, ":")
+		if builtin[imp] {
+			continue
+		}
+		if pkg, ok := byPath[imp]; ok {
+			problems = append(problems, fmt.Sprintf("import %q is Package %s", imp, pkg))
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	sort.Strings(problems)
+	return fmt.Errorf("an Application-scoped PolicyDefinition outside %s may not import a CueX Package (%s): Packages are offered only to policies installed in %s, since a Package can call its provider over the network; install the PolicyDefinition in %s, or move what it needs out of the Package",
+		oam.SystemDefinitionNamespace, strings.Join(problems, "; "), oam.SystemDefinitionNamespace, oam.SystemDefinitionNamespace)
 }
 
 // CheckPlatformPolicyTemplate refuses what PlatformPolicyPackages does not
