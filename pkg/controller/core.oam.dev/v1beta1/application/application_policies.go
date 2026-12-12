@@ -701,9 +701,10 @@ func (h *AppHandler) renderPolicyCUETemplate(ctx monitorContext.Context, app *v1
 
 	// A policy in the system definition namespace compiles with cluster reads,
 	// guarded http and the Packages, which these policies are documented to use;
-	// a policy in any other namespace compiles with the packages of component
-	// and trait templates, its reads confined to the Application's namespace
-	// (pkg/cue/cuex). Outside it, no Packages: say so, rather than leave CUE's
+	// a policy in any other namespace with velacuex.TenantPolicyPackages: the
+	// workload packages without vela/helm, its reads confined to the
+	// Application's namespace, and no Packages. A tenant template that imports
+	// vela/helm or a Package is refused here with the reason, rather than CUE's
 	// "builtin package undefined".
 	if renderscope.TierOf(policyDef.Namespace) != renderscope.TierPlatform {
 		if err := velacuex.CheckTenantPolicyTemplate(template); err != nil {

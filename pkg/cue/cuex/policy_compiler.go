@@ -32,6 +32,7 @@ import (
 	"github.com/kubevela/pkg/util/singleton"
 
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/guardedhttp"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/kuberead"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
@@ -87,18 +88,27 @@ func newPlatformPolicyCompiler() *cuex.Compiler {
 // --legacy-workload-read-providers, since these policies
 // are documented to read. The reads follow the same rule as every other
 // definition's: the Application's namespace, or a namespace whose
-// definition.oam.dev/readable-from annotation lists it. No network, no
-// writes, and no Packages: a Package can carry a provider, which is a
-// network call (CheckTenantPolicyTemplate says so at admission and render).
+// definition.oam.dev/readable-from annotation lists it. No vela/http, no
+// writes, no vela/helm (its #Render installs or upgrades a release, and a
+// policy renders on every reconcile with nothing to track or remove what it
+// installs), and no Packages: a Package can carry a provider, which is a
+// network call. CheckTenantPolicyTemplate says so at admission and render.
 func TenantPolicyPackages() []cuexruntime.Package {
 	var out []cuexruntime.Package
 	for _, p := range WorkloadPackages() {
-		if p.GetName() == kuberead.ProviderName {
+		switch p.GetName() {
+		case kuberead.ProviderName, helm.ProviderName:
 			continue
 		}
 		out = append(out, p)
 	}
 	return append(out, kuberead.Package)
+}
+
+// refusedTenantPolicyImports are the workload packages a tenant
+// Application-scoped policy may not import, and why.
+var refusedTenantPolicyImports = map[string]string{
+	"vela/helm": "its #Render installs or upgrades a Helm release, and a policy renders on every reconcile with nothing to track or remove what it installs; deploy the chart with a helmchart component",
 }
 
 // TenantPolicyCompiler compiles Application-scoped policies installed
@@ -117,10 +127,11 @@ func ApplicationPolicyCompilerFor(_ context.Context, namespace string) *cuex.Com
 }
 
 // CheckTenantPolicyTemplate refuses an Application-scoped policy template
-// installed outside the system definition namespace that imports a CueX
-// Package, naming the Package and where it can be used. Without it the
-// template fails to compile with CUE's "builtin package ... undefined", which
-// does not say why. Admission applies CheckWorkloadTemplate as well.
+// installed outside the system definition namespace that imports vela/helm
+// or a CueX Package, saying why and, for a Package, where it can be used.
+// Without it the template fails to compile with CUE's "builtin package ...
+// undefined", which does not say why. Admission applies
+// CheckWorkloadTemplate as well.
 //
 // An import is a Package's when a Package loaded into the workload compiler
 // has its path. An import
@@ -148,6 +159,9 @@ func CheckTenantPolicyTemplate(src string) error {
 			continue
 		}
 		imp, _, _ = strings.Cut(imp, ":")
+		if why, ok := refusedTenantPolicyImports[imp]; ok {
+			return fmt.Errorf("an Application-scoped PolicyDefinition outside %s may not import %q: %s", oam.SystemDefinitionNamespace, imp, why)
+		}
 		if builtin[imp] {
 			continue
 		}
