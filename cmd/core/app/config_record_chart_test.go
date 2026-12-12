@@ -77,9 +77,13 @@ var _ = Describe("The chart's manager role under authentication", func() {
 		Entry("with Application conversion off", false),
 	)
 
-	It("reads no other CustomResourceDefinition than it did", func() {
+	It("grants only get on the Config CRD, and reads no other CustomResourceDefinition than it did", func() {
 		role := managerRole(authentication(false))
+		for _, verb := range []string{"list", "watch", "create", "update", "patch", "delete"} {
+			Expect(allows(role, "apiextensions.k8s.io", "customresourcedefinitions", "configs.config.oam.dev", verb)).To(BeFalse(), verb)
+		}
+		Expect(allows(role, "apiextensions.k8s.io", "customresourcedefinitions", "applications.core.oam.dev", "get")).To(BeFalse(),
+			"the Application CRD is read only for Application conversion")
 		Expect(allows(role, "apiextensions.k8s.io", "customresourcedefinitions", "workflowruns.core.oam.dev", "get")).To(BeFalse())
-		Expect(allows(role, "apiextensions.k8s.io", "customresourcedefinitions", "configs.config.oam.dev", "list")).To(BeFalse())
 	})
 })
