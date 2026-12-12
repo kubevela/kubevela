@@ -83,10 +83,11 @@ func SetUserInfoInAnnotation(obj *metav1.ObjectMeta, userInfo authv1.UserInfo) {
 }
 
 // roundTrips reports whether group reads back from the group annotation as itself: the
-// annotation is split on the separator and each group trimmed, so a group holding the separator
-// or with spaces around it would be read as groups the requester does not hold.
+// annotation is split on the separator, each group trimmed and empty ones dropped, so an empty
+// group would be read as none, and one holding the separator or with spaces around it as groups
+// the requester does not hold.
 func roundTrips(group string) bool {
-	return !strings.Contains(group, groupSeparator) && strings.TrimSpace(group) == group
+	return group != "" && !strings.Contains(group, groupSeparator) && strings.TrimSpace(group) == group
 }
 
 // groupMatcher is the group pattern as last compiled, kept so that reading an Application's
