@@ -516,18 +516,6 @@ func displayName(dn map[string]string, n string) string {
 	return displayEach(dn, []string{n})[0]
 }
 
-// idents is ident over a list.
-func idents(in []string) []string {
-	if in == nil {
-		return nil
-	}
-	out := make([]string, len(in))
-	for i, s := range in {
-		out[i] = ident(s)
-	}
-	return out
-}
-
 // cleanKeysFirst returns m's keys in the order identKey must see them: the
 // keys cleaning leaves alone first, so each keeps its own name, then the
 // rest. Each group is sorted, so the result does not depend on map order.

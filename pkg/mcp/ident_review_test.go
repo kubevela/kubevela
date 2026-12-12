@@ -53,7 +53,7 @@ var _ = Describe("identifier cleaning", func() {
 
 	It("strips variation selectors and invisible fillers", func() {
 		for _, r := range []rune{0xFE00, 0xFE0F, 0xE0100, 0xE01EF, 0x180B, 0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x17B4} {
-			Expect(ident("a" + string(r) + "b")).To(Equal("ab"), "%U", r)
+			Expect(ident("a"+string(r)+"b")).To(Equal("ab"), "%U", r)
 		}
 		Expect(ident("café 日本 한국")).To(Equal("café 日本 한국"), "visible text is kept")
 	})

@@ -187,11 +187,8 @@ func (d *deps) applyApplication(ctx context.Context, req *sdk.CallToolRequest, i
 	if len(rec.adoptingPolicies) > 0 {
 		return nil, out, fmt.Errorf("%s: it lets the controller overwrite or share an object that already exists, which the diff shows as an addition, so the diff cannot vouch for what changes; nothing was applied. Use mode gitops", strings.Join(rec.adoptingPolicies, "; "))
 	}
-	if len(rec.selectedObjects) > 0 {
-		return nil, out, fmt.Errorf("%s: the controller reads those objects when it deploys and the diff shows only the reference, so it cannot vouch for what is written or where; nothing was applied. Use mode gitops", strings.Join(rec.selectedObjects, "; "))
-	}
-	if inputs := rec.changeSet.RuntimeInputs; len(inputs) > 0 {
-		return nil, out, fmt.Errorf("%s, and the diff cannot show a value the workflow decides when it runs, so it cannot vouch for what is written or where; nothing was applied. Use mode gitops", strings.Join(inputs, "; "))
+	if err := directDeployTimeValues(rec); err != nil {
+		return nil, out, err
 	}
 	if len(rec.opaqueSteps) > 0 {
 		return nil, out, fmt.Errorf("the workflow runs %s, whose writes the diff cannot see, so it cannot vouch that they stay inside the direct allowlist; nothing was applied. Use mode gitops", strings.Join(rec.opaqueSteps, ", "))
@@ -458,6 +455,19 @@ func (d *deps) decideMode(requested, namespace, nsMode, liveMode, docMode, risk 
 		tighten(ModeGitOps, "gated mode needs vela-core to hold the change for approval outside the Application's workflow, which it does not do")
 	}
 	return mode, reasons
+}
+
+// directDeployTimeValues refuses a direct write when the controller decides
+// part of what it writes only when it deploys: objects a ref-objects
+// component selects or loads, and values the workflow fills in.
+func directDeployTimeValues(rec diffRecord) error {
+	if len(rec.selectedObjects) > 0 {
+		return fmt.Errorf("%s: the controller reads those objects when it deploys and the diff shows only the reference, so it cannot vouch for what is written or where; nothing was applied. Use mode gitops", strings.Join(rec.selectedObjects, "; "))
+	}
+	if inputs := rec.changeSet.RuntimeInputs; len(inputs) > 0 {
+		return fmt.Errorf("%s, and the diff cannot show a value the workflow decides when it runs, so it cannot vouch for what is written or where; nothing was applied. Use mode gitops", strings.Join(inputs, "; "))
+	}
+	return nil
 }
 
 func (d *deps) directAllowed(namespace string) bool {

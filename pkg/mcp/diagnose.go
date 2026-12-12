@@ -763,7 +763,7 @@ var (
 	// reasonToken is identToken with the comma the Kubernetes condition
 	// reason format allows.
 	reasonToken = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.:/,-]{0,314}[A-Za-z0-9])?$`)
-	arnPattern = regexp.MustCompile(`^arn:[A-Za-z0-9_+=,.@:/-]+$`)
+	arnPattern  = regexp.MustCompile(`^arn:[A-Za-z0-9_+=,.@:/-]+$`)
 )
 
 // clusterReason is clusterIdent for a condition reason.
