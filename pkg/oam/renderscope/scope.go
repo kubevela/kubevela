@@ -156,10 +156,16 @@ func WithPlacements(ctx context.Context, placements map[string][]string) context
 // kube-* namespaces are its own there only when it is in that namespace on
 // the hub.
 func (s Scope) placedIn(cluster, namespace string) bool {
-	if namespace != s.AppNamespace && (namespace == oam.SystemDefinitionNamespace || strings.HasPrefix(namespace, "kube-")) {
+	if reservedOnManagedCluster(s, namespace) {
 		return false
 	}
 	return namespace != "" && !multicluster.IsLocal(cluster) && slices.Contains(s.Placements[cluster], namespace)
+}
+
+// reservedOnManagedCluster reports whether namespace is the system definition
+// namespace or a kube-* namespace other than the Application's own.
+func reservedOnManagedCluster(s Scope, namespace string) bool {
+	return namespace != s.AppNamespace && (namespace == oam.SystemDefinitionNamespace || strings.HasPrefix(namespace, "kube-"))
 }
 
 // WithDefinition records def, and its tier, in ctx, keeping the Application

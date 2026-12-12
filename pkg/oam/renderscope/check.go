@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/pkg/legacy"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 // The --legacy-* flags that keep the behaviour before confinement.
@@ -201,6 +202,8 @@ func refusalReason(ctx context.Context, g *Grants, access Access, t Target) (str
 		// A namespace the Application's topology places it into on this
 		// cluster is its own there, Secrets included.
 		return "", false
+	case !multicluster.IsLocal(t.Cluster) && reservedOnManagedCluster(s, t.Namespace):
+		return fmt.Sprintf("%s may not %s %s: %s and kube-* namespaces are reserved, and on another cluster are reached only by an Application in that namespace on the hub, even when the topology places it there", who, verb, t.describe(), oam.SystemDefinitionNamespace), false
 	case !multicluster.IsLocal(t.Cluster):
 		return fmt.Sprintf("%s may not %s %s: definitions reach the hub cluster only, and on another cluster only the namespaces the Application's topology places it into there", who, verb, t.describe()), false
 	case !t.Namespaced:
