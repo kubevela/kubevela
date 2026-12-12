@@ -618,7 +618,7 @@ else [
             guide("3-upgrade-the-chart")) ),
       ( $vals.multicluster.clusterGateway.image.tag // empty | select(startswith("v1.10") | not)
         | f("error"; "helm-values"; "Release \($ns)/\($rel)";
-            "the values pin multicluster.clusterGateway.image.tag \(.); 1.12 ships v1.10.0-alpha.1";
+            "the values pin multicluster.clusterGateway.image.tag \(.); 1.12 ships v1.10.0";
             "remove multicluster.clusterGateway.image.tag from your values file";
             guide("3-upgrade-the-chart")) )
     else
@@ -919,7 +919,7 @@ else [
 # 13. Images to mirror.
   ( ($vals.image.repository // "oamdev/vela-core") as $repo
     | f("info"; "images"; "Images";
-        "1.12 pulls alpine/k8s:1.34.13 (definitions Job), oamdev/cluster-gateway:v1.10.0-alpha.1 and ghcr.io/osscontainertools/kaniko:v1.29.1 (build-push-image), beside \($repo) and oamdev/vela-cli at the 1.12 tag; oamdev/kube-webhook-certgen is no longer used";
+        "1.12 pulls alpine/k8s:1.34.13 (definitions Job), oamdev/cluster-gateway:v1.10.0 and ghcr.io/osscontainertools/kaniko:v1.29.1 (build-push-image), beside \($repo) and oamdev/vela-cli at the 1.12 tag; oamdev/kube-webhook-certgen is no longer used";
         "on an air-gapped cluster, mirror these before upgrading and point builtinDefinitions.job.image.* and multicluster.clusterGateway.image.* at the mirror";
         guide("built-in-definitions")) ),
 
