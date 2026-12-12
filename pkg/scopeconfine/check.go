@@ -126,8 +126,9 @@ type Checker struct {
 type grantEntry struct {
 	kinds map[schema.GroupKind]struct{}
 	err   error
-	// unread is set when the Namespace could not be read, as opposed to a
-	// grant that does not parse, which grants nothing.
+	// unread is set when the Namespace could not be read (no client, or any
+	// error but its absence), as opposed to a grant that does not parse,
+	// which grants nothing.
 	unread bool
 	at     time.Time
 }
@@ -271,7 +272,10 @@ func (c *Checker) noGrantGained(ctx context.Context, owner string, app *unstruct
 		}
 		detail := fmt.Sprintf("an Application in namespace %s may not write Application %s/%s: Namespace %s allows %s, which Namespace %s does not",
 			owner, app.GetNamespace(), app.GetName(), app.GetNamespace(), describe(gk), owner)
-		return renderscope.LegacyCrossNamespaceWrites.Check(ctx, nil, nil, renderscope.FlagCrossNamespaceWrites, detail)
+		if err := renderscope.LegacyCrossNamespaceWrites.Check(ctx, nil, nil, renderscope.FlagCrossNamespaceWrites, detail); err != nil {
+			return fmt.Errorf("%w; %s", err, renderscope.RestartAfterGrant)
+		}
+		return nil
 	}
 	return nil
 }
@@ -301,7 +305,7 @@ func (c *Checker) lookup(ctx context.Context, namespace string) grantEntry {
 		r = c.reader()
 	}
 	if r == nil {
-		return grantEntry{err: errors.New("there is no client to read its Namespace's grant with")}
+		return grantEntry{err: errors.New("there is no client to read its Namespace's grant with"), unread: true}
 	}
 	ns := &corev1.Namespace{}
 	if err := r.Get(multicluster.WithCluster(ctx, multicluster.Local), client.ObjectKey{Name: namespace}, ns); err != nil {
