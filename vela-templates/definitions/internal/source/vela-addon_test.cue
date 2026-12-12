@@ -57,7 +57,7 @@ _addon: {
 	context: appNamespace: "team-a"
 	parameter: name:       "fluxcd"
 	resources: [_addon]
-	expect: error: =~"may not read list Application.core.oam.dev in namespace vela-system.*definition.oam.dev/readable-from"
+	expect: error: =~"SourceDefinition vela-addon.* may not read list Application.core.oam.dev in namespace vela-system.*definition.oam.dev/readable-from"
 }
 
 "a tenant Application reads it where the addon namespace grants it": test.#SourceExec & {

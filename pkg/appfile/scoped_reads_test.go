@@ -124,3 +124,10 @@ func TestSourceReadsAreConfinedToTheApplicationNamespace(t *testing.T) {
 	require.NoError(t, err, "--legacy-cross-namespace-reads=audit keeps the old behaviour")
 	require.Equal(t, "platform", got)
 }
+
+// A source's refused read names the SourceDefinition whose template made it,
+// and the definition it was resolved for.
+func TestSourceReadRefusalNamesTheSourceDefinition(t *testing.T) {
+	_, err := renderWithSource(t, readerSource("vela-system", "ConfigMap", "vela-system", "settings", "v"))
+	require.ErrorContains(t, err, "SourceDefinition reader, resolved for ComponentDefinition plain (namespace vela-system), for an Application in team-a may not read ConfigMap vela-system/settings")
+}

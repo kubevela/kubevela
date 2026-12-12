@@ -33,6 +33,7 @@ import (
 	"github.com/pkg/errors"
 	"k8s.io/klog/v2"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	apitypes "github.com/oam-dev/kubevela/apis/types"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
@@ -40,6 +41,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/definition/cachekey"
 	"github.com/oam-dev/kubevela/pkg/definition/propexpr"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
 // ResolveSourceExpressions substitutes $(...) expressions in a properties blob.
@@ -512,6 +514,10 @@ func (r *sourceResolver) resolve(sourceName string) (values map[string]interface
 	}
 	// What the template reads is reserved before CUE parses it (see fetchReservation).
 	fetch, fetchCtx := r.beginFetch(sourceName)
+	// A refused read names this SourceDefinition, not only the definition it
+	// is resolved for.
+	defName, _, _ := strings.Cut(sourceType, "@")
+	fetchCtx = renderscope.WithReader(fetchCtx, renderscope.DefinitionRef{Kind: v1beta1.SourceDefinitionKind, Name: defName})
 	defer func() { fetch.finish(values, err) }()
 	val, err := r.compiler.CompileString(fetchCtx, strings.Join([]string{
 		render.Template(sourceTemplate), paramFile, c,

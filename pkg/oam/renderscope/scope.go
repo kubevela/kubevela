@@ -103,6 +103,10 @@ type Scope struct {
 	Definition DefinitionRef
 	// Tier is the tier of Definition.
 	Tier Tier
+	// Reader is, when it is not Definition, the definition whose template is
+	// making the reads: a SourceDefinition resolved for Definition. It only
+	// names the reader in a refusal; the rules do not depend on it.
+	Reader DefinitionRef
 	// Placements are, for each managed cluster, the namespaces the
 	// Application's topology places it into there. On that cluster they count
 	// as the Application's own namespace. The hub is never listed: there the
@@ -162,6 +166,19 @@ func WithDefinition(ctx context.Context, def DefinitionRef) context.Context {
 	s, _ := From(ctx)
 	s.Definition = def
 	s.Tier = TierOf(def.Namespace)
+	return With(ctx, s)
+}
+
+// WithReader records, keeping the rest of the scope, the definition whose
+// template makes the reads that follow on behalf of the recorded definition,
+// so a refusal names the one that made the read. A ctx with no scope is
+// returned as it is: recording one would confine reads that are not.
+func WithReader(ctx context.Context, reader DefinitionRef) context.Context {
+	s, ok := From(ctx)
+	if !ok {
+		return ctx
+	}
+	s.Reader = reader
 	return With(ctx, s)
 }
 

@@ -168,13 +168,13 @@ func refusalReason(ctx context.Context, g *Grants, access Access, t Target) stri
 	s, ok := From(ctx)
 	who := "a definition"
 	if s.Definition.Name != "" {
-		kind := s.Definition.Kind
-		if kind == "" {
-			kind = "definition"
-		}
-		who = fmt.Sprintf("%s %s", kind, s.Definition.Name)
-		if s.Definition.Namespace != "" {
-			who += " (namespace " + s.Definition.Namespace + ")"
+		who = s.Definition.describe()
+	}
+	if s.Reader.Name != "" {
+		if s.Definition.Name != "" {
+			who = fmt.Sprintf("%s, resolved for %s,", s.Reader.describe(), who)
+		} else {
+			who = s.Reader.describe()
 		}
 	}
 	verb := string(access)
@@ -217,6 +217,20 @@ func refusalReason(ctx context.Context, g *Grants, access Access, t Target) stri
 			grantHint(access, s.AppNamespace, t.Namespace))
 	}
 	return ""
+}
+
+// describe names d as a refusal does: its kind, name and, when known, the
+// namespace it is installed in.
+func (d DefinitionRef) describe() string {
+	kind := d.Kind
+	if kind == "" {
+		kind = "definition"
+	}
+	out := fmt.Sprintf("%s %s", kind, d.Name)
+	if d.Namespace != "" {
+		out += " (namespace " + d.Namespace + ")"
+	}
+	return out
 }
 
 // namespaceKind is the core Namespace type.

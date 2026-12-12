@@ -18,6 +18,7 @@ package renderscope
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -456,4 +457,24 @@ func TestNamespaceRefusalNamesItOnce(t *testing.T) {
 	require.ErrorContains(t, err, "may not read Namespace vela-system: ")
 	require.NotContains(t, err.Error(), "vela-system/vela-system")
 	require.ErrorContains(t, CheckWrite(tenant, nsObj), "may not write Namespace vela-system: ")
+}
+
+// WithReader names the reader in a refusal, and never scopes a context that
+// had no scope: that would confine reads the caller left unconfined.
+func TestWithReader(t *testing.T) {
+	src := DefinitionRef{Kind: "SourceDefinition", Name: "vela-addon"}
+	bare := context.Background()
+	_, ok := From(WithReader(bare, src))
+	require.False(t, ok, "no scope is created")
+
+	ctx := WithDefinition(WithAppNamespace(bare, "team-a"),
+		DefinitionRef{Kind: "ComponentDefinition", Name: "web", Namespace: "vela-system"})
+	ctx = WithReader(ctx, src)
+	s, ok := From(ctx)
+	require.True(t, ok)
+	require.Equal(t, TierPlatform, s.Tier, "the tier stays the consumer's")
+	cli := fake.NewClientBuilder().WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system"}}).Build()
+	reason := refusalReason(ctx, NewGrants(func() client.Reader { return cli }, 0), Read,
+		Target{Namespace: "kube-system", Name: "x", GroupKind: configMap, Namespaced: true})
+	require.True(t, strings.HasPrefix(reason, "SourceDefinition vela-addon, resolved for ComponentDefinition web (namespace vela-system), for an Application in team-a may not read ConfigMap kube-system/x"), reason)
 }
