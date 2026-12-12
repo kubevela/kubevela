@@ -203,7 +203,7 @@ func (p *Parser) isLatestPublishVersion(ctx context.Context, app *v1beta1.Applic
 	// it. Otherwise, under --legacy-pinned-revision-owner=off, fail rather than fall back to
 	// the live spec, which would quietly move a pinned Application on.
 	if !metav1.IsControlledBy(appRev, app) || appRev.GetLabels()[oam.LabelAppName] != app.GetName() {
-		detail := fmt.Sprintf("application revision %s was not created by the controller for Application %s/%s, so the pinned publishVersion %q cannot be rendered from it",
+		detail := fmt.Sprintf("application revision %s was not created by the controller for Application %s/%s, and the pinned publishVersion %q is rendered from it",
 			appRev.Name, app.GetNamespace(), app.GetName(), app.GetAnnotations()[oam.AnnotationPublishVersion])
 		if err := LegacyPinnedRevisionOwner.Check(ctx, nil, nil, FlagPinnedRevisionOwner, detail); err != nil {
 			return false, nil, err
