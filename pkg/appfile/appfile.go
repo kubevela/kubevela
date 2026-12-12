@@ -239,13 +239,24 @@ func (af *Appfile) generatePolicyUnstructured(workload *Component) ([]*unstructu
 		if len(un.GetName()) == 0 {
 			un.SetName(workload.Name)
 		}
+		// A policy's outputs are dispatched for the Application like a component's, so a
+		// policy installed outside the system namespace follows the tenant write rule.
+		// The target is taken before the Application's namespace is stamped on the
+		// object: when the client cannot tell the type's scope, a namespace stamped
+		// here would make a cluster-scoped object look namespaced.
+		prov := provenanceOf(ref, nil, un)
+		var target renderscope.Target
+		if prov.Tenant() {
+			target = renderscope.TargetOf(cli, "", un)
+			if target.Namespace == "" {
+				target.Namespace = af.Namespace
+			}
+		}
 		if len(un.GetNamespace()) == 0 {
 			un.SetNamespace(af.Namespace)
 		}
-		// A policy's outputs are dispatched for the Application like a component's, so a
-		// policy installed outside the system namespace follows the tenant write rule.
-		if prov := provenanceOf(ref, nil, un); prov.Tenant() {
-			if err := renderscope.CheckWriteFor(policyContext(ctxData), af.Namespace, prov, renderscope.TargetOf(cli, "", un)); err != nil {
+		if prov.Tenant() {
+			if err := renderscope.CheckWriteFor(policyContext(ctxData), af.Namespace, prov, target); err != nil {
 				return nil, err
 			}
 		}
