@@ -18,9 +18,11 @@ package appfile
 
 import (
 	"fmt"
+	"slices"
 
 	"cuelang.org/go/cue/ast"
 	"cuelang.org/go/cue/parser"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kubevela/pkg/util/singleton"
 	"github.com/kubevela/workflow/pkg/cue/model"
@@ -107,8 +109,13 @@ func (comp *Component) outputTrait(i int, assists []process.Auxiliary) *Trait {
 // Application's namespace; a cluster-scoped object; or another cluster. The
 // check runs on the render output, before placement, so it holds whatever
 // --allow-cross-namespace-resource says; placement then applies under the
-// usual rules. --legacy-cross-namespace-writes keeps the old behaviour.
-func confineTenantOutputs(pCtx process.Context, comp *Component, placementNamespace string, m *types.ComponentManifest, assists []process.Auxiliary) error {
+// usual rules. --legacy-cross-namespace-writes keeps the old behaviour. cli,
+// the caller's client (the shared client when nil), tells namespaced types
+// from cluster-scoped ones.
+// placementNamespaces are the namespaces the render may be placed into: the
+// one it renders for on the controller, and at admission every namespace a
+// topology names, since which one renders is decided later.
+func confineTenantOutputs(pCtx process.Context, cli client.Client, comp *Component, placementNamespaces []string, m *types.ComponentManifest, assists []process.Auxiliary) error {
 	appNamespace, _ := pCtx.GetData(model.ContextNamespace).(string)
 	if s, ok := renderscope.From(pCtx.GetCtx()); ok && s.AppNamespace != "" {
 		appNamespace = s.AppNamespace
@@ -129,7 +136,9 @@ func confineTenantOutputs(pCtx process.Context, comp *Component, placementNamesp
 				return err
 			}
 		}
-		cli := singleton.KubeClient.Get()
+		if cli == nil {
+			cli = singleton.KubeClient.Get()
+		}
 		t := renderscope.TargetOf(cli, "", obj)
 		if cli == nil {
 			t.Namespaced = true
@@ -141,7 +150,7 @@ func confineTenantOutputs(pCtx process.Context, comp *Component, placementNamesp
 		} else {
 			t.Namespaced = namespaced
 		}
-		if t.Namespace == "" || t.Namespace == placementNamespace {
+		if t.Namespace == "" || slices.Contains(placementNamespaces, t.Namespace) {
 			// left for placement, or where placement put the render
 			t.Namespace = appNamespace
 		}

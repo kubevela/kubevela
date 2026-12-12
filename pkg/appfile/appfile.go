@@ -799,7 +799,7 @@ func evalWorkloadWithContext(pCtx process.Context, comp *Component, ns, appName 
 		util.AddLabels(tr, labels)
 		compManifest.ComponentOutputsAndTraits[i] = tr
 	}
-	if err := confineTenantOutputs(pCtx, comp, ns, compManifest, assists); err != nil {
+	if err := confineTenantOutputs(pCtx, nil, comp, []string{ns}, compManifest, assists); err != nil {
 		return nil, err
 	}
 	if err := confineSystemOutputs(pCtx, comp, compManifest, assists); err != nil {
