@@ -607,7 +607,14 @@ else [
   ( if $helmRead then
       ($release[0][0].chart // "" | ltrimstr("vela-core-")) as $chart
       | f("info"; "helm-values"; "Release \($ns)/\($rel)";
-          (if ($chart | test("^1\\.11\\.[01]$")) or (($vals.multicluster.clusterGateway.clientGroupIdentityPenetration | tostring) != "false")
+          # The 1.12 chart refuses the gateway tag --reuse-values keeps (the previous chart's default, or a pin
+          # older than v1.10.0 or a v1.10.0 prerelease) unless clientGroupIdentityPenetration is false.
+          ($vals.multicluster.clusterGateway.image.tag // null
+           | if . == null then true
+             else (tostring | sub("@.*$"; "")) as $t
+               | ($t | test("^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$")) and (($t | semver) < [1, 10, 0, 1]) end) as $gwRefused
+          | (if ($chart | test("^1\\.11\\.[01]$"))
+                or ((($vals.multicluster.clusterGateway.clientGroupIdentityPenetration | tostring) != "false") and $gwRefused)
            then "chart \($chart): helm upgrade --reuse-values fails to render the 1.12 chart with these values"
            else "chart \($chart): helm upgrade --reuse-values keeps the \($chart) image values, so vela-core and cluster-gateway are not upgraded" end);
           "upgrade with your own values file (-f), or --reset-then-reuse-values (Helm 3.14 and later), never --reuse-values";
