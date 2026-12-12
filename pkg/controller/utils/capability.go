@@ -236,19 +236,14 @@ func GetTerraformConfigurationFromRemoteFor(namespace, name, remoteURL, remotePa
 	if err := validateModuleName(name); err != nil {
 		return "", err
 	}
-	nsDir := namespace
-	if nsDir == "" {
-		nsDir = "_"
-	}
-	if err := validateModuleName(nsDir); err != nil {
+	if err := validateModuleName(moduleCacheNamespaceDir(namespace)); err != nil {
 		return "", errors.Errorf("invalid Terraform module namespace %q", namespace)
 	}
 	userHome, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	defDir := filepath.Join(userHome, ".vela", "terraform", nsDir, name)
-	cachePath := filepath.Join(defDir, moduleCacheIdentity(namespace, name, remoteURL, sshPublicKey))
+	defDir, cachePath := moduleCachePaths(userHome, namespace, name, remoteURL, sshPublicKey)
 
 	unlock := lockModuleCache(defDir)
 	defer unlock()
@@ -258,10 +253,11 @@ func GetTerraformConfigurationFromRemoteFor(namespace, name, remoteURL, remotePa
 	// definition repointed at a different repository does not keep serving the old
 	// tree. See GHSA-fmgp-q6jx-gg3x.
 	if !cacheMatchesRemote(cachePath, remoteURL) {
-		klog.InfoS("cloning remote Terraform module", "module", name, "namespace", namespace, "url", redactURLCredentials(remoteURL), "cache", cachePath)
+		klog.InfoS("cloning remote Terraform module", "module", name, "namespace", namespace, "url", logSafeURL(remoteURL), "cache", cachePath)
 		if err = cloneTerraformModuleInto(defDir, cachePath, remoteURL, sshPublicKey); err != nil {
+			err = redactURLError(err, remoteURL)
 			// Do not leave a partial or oversized clone behind for the next reconcile.
-			klog.ErrorS(err, "failed to clone remote Terraform module", "module", name, "namespace", namespace, "url", redactURLCredentials(remoteURL))
+			klog.ErrorS(err, "failed to clone remote Terraform module", "module", name, "namespace", namespace, "url", logSafeURL(remoteURL))
 			_ = os.RemoveAll(defDir)
 			return "", err
 		}
@@ -278,6 +274,22 @@ func GetTerraformConfigurationFromRemoteFor(namespace, name, remoteURL, remotePa
 		return "", err
 	}
 	return conf, nil
+}
+
+// moduleCacheNamespaceDir is the directory a definition's namespace keeps its clones under;
+// "_" for a definition with no namespace.
+func moduleCacheNamespaceDir(namespace string) string {
+	if namespace == "" {
+		return "_"
+	}
+	return namespace
+}
+
+// moduleCachePaths returns the definition's cache directory under home, and the clone in it
+// for remoteURL and sshPublicKey.
+func moduleCachePaths(home, namespace, name, remoteURL string, sshPublicKey *gitssh.PublicKeys) (defDir, cachePath string) {
+	defDir = filepath.Join(home, ".vela", "terraform", moduleCacheNamespaceDir(namespace), name)
+	return defDir, filepath.Join(defDir, moduleCacheIdentity(namespace, name, remoteURL, sshPublicKey))
 }
 
 // moduleCacheIdentity names a definition's clone after everything that decides what the clone
@@ -407,6 +419,66 @@ func redactURLCredentials(raw string) string {
 		return after
 	}
 	return raw
+}
+
+// logSafeURL is remoteURL as logs show it: without userinfo, query or fragment, any of which
+// can carry a token.
+func logSafeURL(remoteURL string) string {
+	if u, err := url.Parse(remoteURL); err == nil && u.Opaque == "" {
+		u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+		return u.String()
+	}
+	safe := redactURLCredentials(remoteURL)
+	if before, _, found := strings.Cut(safe, "?"); found {
+		safe = before
+	}
+	if before, _, found := strings.Cut(safe, "#"); found {
+		safe = before
+	}
+	if scheme, rest, found := strings.Cut(safe, ":"); found {
+		if _, host, found := strings.Cut(rest, "@"); found {
+			safe = scheme + ":" + host
+		}
+	}
+	return safe
+}
+
+// redactedError is an error whose message has remoteURL's credentials removed; Unwrap still
+// reaches the original.
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }
+
+// redactURLError returns err with remoteURL, and its userinfo, query and fragment, removed from
+// the message: a Git transport error can quote the URL it requested.
+func redactURLError(err error, remoteURL string) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	safe := logSafeURL(remoteURL)
+	msg = strings.ReplaceAll(msg, remoteURL, safe)
+	if u, perr := url.Parse(remoteURL); perr == nil {
+		for _, secret := range []string{u.User.String(), u.RawQuery, u.Fragment} {
+			if secret != "" {
+				msg = strings.ReplaceAll(msg, secret, "REDACTED")
+			}
+		}
+		if p, ok := u.User.Password(); ok && p != "" {
+			msg = strings.ReplaceAll(msg, p, "REDACTED")
+		}
+		if name := u.User.Username(); name != "" && u.User != nil {
+			msg = strings.ReplaceAll(msg, name+"@", "REDACTED@")
+		}
+	}
+	if msg == err.Error() {
+		return err
+	}
+	return &redactedError{msg: msg, err: err}
 }
 
 const (
