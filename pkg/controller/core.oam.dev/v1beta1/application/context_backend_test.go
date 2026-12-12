@@ -20,6 +20,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,6 +30,8 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/legacy"
+	"github.com/oam-dev/kubevela/pkg/legacy/legacytest"
 )
 
 func ownedBy(app *v1beta1.Application) []metav1.OwnerReference {
@@ -39,6 +42,10 @@ func ownedBy(app *v1beta1.Application) []metav1.OwnerReference {
 // so only the engine-created context of the Application being reconciled is copied into its
 // revision: in the Application's namespace, named for it, and controlled by its UID.
 func TestRevisionStatusCopiesOnlyTheApplicationsOwnContext(t *testing.T) {
+	require.Equal(t, legacy.Audit, LegacyWorkflowContextReference, "audit by default on this release line")
+	prev := LegacyWorkflowContextReference
+	t.Cleanup(func() { LegacyWorkflowContextReference = prev })
+	LegacyWorkflowContextReference = legacy.Off
 	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a", UID: "app-uid"}}
 	other := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a", UID: "other-uid"}}
 	cm := func(ns, name string, owners []metav1.OwnerReference) *corev1.ConfigMap {
@@ -86,6 +93,57 @@ func TestRevisionStatusCopiesOnlyTheApplicationsOwnContext(t *testing.T) {
 			h.UpdateApplicationRevisionStatus(context.Background(), rev, &common.WorkflowStatus{
 				ContextBackend: &corev1.ObjectReference{Namespace: tc.refNS, Name: tc.refName}})
 			require.Equal(t, tc.want, rev.Status.WorkflowContext)
+		})
+	}
+}
+
+// With --legacy-workflow-context-reference=audit, a reference to a ConfigMap that is not the
+// Application's own context is still copied, as it is written, and each use is reported.
+func TestRevisionStatusCopiesAnyReferencedContextInAudit(t *testing.T) {
+	prev := LegacyWorkflowContextReference
+	t.Cleanup(func() { LegacyWorkflowContextReference = prev })
+	LegacyWorkflowContextReference = legacy.Audit
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a", UID: "app-uid"}}
+	objects := []client.Object{
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "workflow-shop-context", OwnerReferences: ownedBy(app)},
+			Data: map[string]string{"vars": "own"}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "vela-system", Name: "platform-settings"},
+			Data: map[string]string{"vars": "platform"}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "workflow-shop-context-zz9zz"},
+			Data: map[string]string{"vars": "uncontrolled"}},
+	}
+	cases := []struct {
+		name, refNS, refName string
+		want                 map[string]string
+		reported             bool
+	}{
+		{"own context is not reported", "team-a", "workflow-shop-context", map[string]string{"vars": "own"}, false},
+		{"another name in another namespace", "vela-system", "platform-settings", map[string]string{"vars": "platform"}, true},
+		{"not controlled by the app", "team-a", "workflow-shop-context-zz9zz", map[string]string{"vars": "uncontrolled"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, v1beta1.AddToScheme(scheme))
+			require.NoError(t, corev1.AddToScheme(scheme))
+			rev := &v1beta1.ApplicationRevision{ObjectMeta: metav1.ObjectMeta{Name: "shop-v1", Namespace: "team-a"}}
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append([]client.Object{rev}, objects...)...).WithStatusSubresource(rev).Build()
+			h := &AppHandler{Client: cli, app: app}
+			ctx, rec := legacytest.WithApplication(context.Background(), app)
+			before := testutil.ToFloat64(legacy.Uses.WithLabelValues(FlagWorkflowContextReference))
+			h.UpdateApplicationRevisionStatus(ctx, rev, &common.WorkflowStatus{
+				ContextBackend: &corev1.ObjectReference{Namespace: tc.refNS, Name: tc.refName}})
+			require.Equal(t, tc.want, rev.Status.WorkflowContext)
+			after := testutil.ToFloat64(legacy.Uses.WithLabelValues(FlagWorkflowContextReference))
+			if !tc.reported {
+				require.Equal(t, before, after)
+				require.Empty(t, rec.On(app))
+				return
+			}
+			require.Equal(t, before+1, after, "the use is counted")
+			require.Len(t, rec.On(app), 1)
+			require.Contains(t, rec.On(app)[0], tc.refName)
+			require.Contains(t, rec.On(app)[0], "--legacy-workflow-context-reference=audit")
 		})
 	}
 }
