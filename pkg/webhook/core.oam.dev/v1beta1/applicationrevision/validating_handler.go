@@ -23,9 +23,9 @@ limitations under the License.
 // lists (a backup tool restoring them), may create one or change its spec, owner references,
 // labels or annotations, which a revision renders with too (its annotations reach every
 // component's and trait's template, and a revision recorded without the Application's metadata
-// takes its labels from them). Anyone may create a copy of a revision the controller made for
-// the same Application, as vela revision rollback does: its spec as the API server stores it,
-// and its labels and annotations, the publishVersion aside. Status and deletes are not checked.
+// takes its labels from them). Anyone may create a copy of a revision the same Application
+// controls, as vela revision rollback does: its spec as the API server stores it, and its
+// labels and annotations, the publishVersion aside. Status and deletes are not checked.
 package applicationrevision
 
 import (
@@ -173,10 +173,10 @@ func removesOwnersOnly(prev, next []metav1.OwnerReference) bool {
 }
 
 // copiesAControllerRevision reports whether rev, created by someone other than the controller,
-// is a copy of a revision the controller made for the same Application, as vela revision
-// rollback creates: controlled by that Application, labelled with its name, and with the spec
-// of an existing revision that Application's UID controls (see copiesSpec). The copy renders
-// only what the controller already rendered.
+// is a copy of a revision the same Application controls, as vela revision rollback creates:
+// controlled by that Application, labelled with its name, and with the spec, labels and
+// annotations of an existing revision that Application's UID controls (see copiesSpec and
+// copiesMetadata).
 func (h *ValidatingHandler) copiesAControllerRevision(ctx context.Context, rev *v1beta1.ApplicationRevision) bool {
 	owner := metav1.GetControllerOf(rev)
 	if h.Reader == nil || owner == nil || owner.Kind != v1beta1.ApplicationKind ||

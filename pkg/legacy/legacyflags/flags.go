@@ -67,7 +67,7 @@ func AddRenderFlags(fs *pflag.FlagSet) {
 		"Keeps Application-scoped and global policies installed in the system definition namespace importing vela/helm.",
 		"With off, such a policy is refused at admission and at render: its #Render installs or upgrades a Helm release on every render, with nothing to track or remove it. Deploy the chart with a helmchart component instead.")
 	legacy.Register(fs, definition.FlagServiceAccountRoleVerbs, &definition.LegacyServiceAccountRoleVerbs, Defaults[definition.FlagServiceAccountRoleVerbs],
-		"Lets the service-account trait grant a ServiceAccount outside vela-system escalate or bind on roles, clusterroles or every resource (*), impersonate on users, groups, serviceaccounts, uids, userextras or every resource, or the * verb on any of those.")
+		"Lets the service-account trait grant a ServiceAccount outside vela-system escalate or bind on roles, clusterroles or every resource (*), impersonate on users, groups, serviceaccounts, uids, userextras/<key> or every resource, or the * verb on any of those.")
 	legacy.Register(fs, appfile.FlagPinnedRevisionOwner, &appfile.LegacyPinnedRevisionOwner, Defaults[appfile.FlagPinnedRevisionOwner],
 		"Lets an Application pinned with app.oam.dev/publishVersion render from an ApplicationRevision the controller did not create for it (not controlled by the Application, or without its app.oam.dev/name label).")
 }
