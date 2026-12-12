@@ -213,7 +213,7 @@ multicluster:
     port: 9443
     image:
       repository: oamdev/cluster-gateway
-      tag: v1.9.2@sha256:7cc34439263689a4d11042db38ce54f5da893d8e533c01917f2450dcf11a0544
+      tag: v1.9.3@sha256:65893ce462d3a5f325e16514c076466499ed666dd6c68f67c52970f510326dbe
       pullPolicy: IfNotPresent
     resources:
       requests:
