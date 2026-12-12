@@ -1,0 +1,4 @@
+{"items": [
+  {"apiVersion": "cue.oam.dev/v1alpha1", "kind": "Package", "metadata": {"name": "strutil", "namespace": "vela-system"}, "spec": {"path": "kit/strutil", "templates": {}}},
+  {"apiVersion": "cue.oam.dev/v1alpha1", "kind": "Package", "metadata": {"name": "netutil", "namespace": "vela-system"}, "spec": {"path": "kit/net", "templates": {}}}
+]}

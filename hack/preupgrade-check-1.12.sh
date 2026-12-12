@@ -10,7 +10,7 @@
 #     --release     Helm release name (default kubevela)
 #     --namespace   release namespace (default vela-system)
 #     --json        print the findings as JSON
-#     -v            also list each check with its finding count
+#     -v            also list each check (numbered 1 to 31 in the analysis below) with its finding count
 #     -q            print only the summary line
 #     --resolve     resolve the hostnames workflow steps call, from this machine (not from the
 #                   cluster, whose DNS can differ), and check the addresses too
@@ -1699,7 +1699,40 @@ else [
               "it is pinned with app.oam.dev/publishVersion \($pv), and its latest revision \($rn) (status.latestRevision) \($why | join(" and ")): the controller did not create it for this Application (an older vela CLI rollback copy, or one written by hand), so 1.12 refuses to render the pinned version from it and the Application stops rendering at the upgrade";
               "set app.oam.dev/publishVersion to a new value, so the controller renders the current spec and creates a revision of its own; upgrade the vela CLI with the server, since a 1.11 CLI vela up --revision makes such copies";
               guide("pinned-revisions"))
-        end )
+        end ),
+
+# 31. Application-scoped PolicyDefinitions (spec.scope set) outside the system definition namespace
+# compile with the tenant policy packages, which hold no CueX Package: 1.12 refuses one that
+# imports the path of a Package the controller loads, at admission and at every render
+# (CheckTenantPolicyTemplate, pkg/cue/cuex/policy_compiler.go). A loaded Package is one check 26
+# does not report as ignored: in the system namespace (any namespace under
+# legacy.namespacedPackages), its path not under vela/, its name no built-in provider's, and the
+# first with its name and path. Imports are read from the template's import declarations, with
+# their :qualifier dropped.
+    ( (if (($vals.legacy // {}) | has("namespacedPackages")) then $vals.legacy.namespacedPackages
+        else (arg("legacy-namespaced-packages") // "off") end
+       | tostring | ascii_downcase | . == "audit" or . == "on" or . == "true") as $nsPkgs
+      | ["addon", "base64", "builtin", "config", "crate", "cue", "email", "helm", "http", "kube", "metrics",
+         "multicluster", "oam", "op", "ql", "query", "registry", "terraform", "time", "util", "velaconfig"] as $builtins
+      | (items($pkgs) | sort_by([(.metadata.namespace != $sysns), "\(.metadata.namespace)/\(.metadata.name)"])
+         | map(select(($nsPkgs or .metadata.namespace == $sysns) and ((.spec.path // "") | . != "" and (startswith("vela/") | not))
+             and (.metadata.name as $n | $builtins | index($n) | not)))
+         | reduce .[] as $p ([]; if any(.[]; .metadata.name == $p.metadata.name or .spec.path == $p.spec.path) then . else . + [$p] end)
+         | map({key: .spec.path, value: (. | nn)}) | from_entries) as $loaded
+      | items($pdefs)[] as $d
+      | select($d.metadata.namespace != $sysns and ($d.spec.scope // "") != "")
+      | ($d.spec.schematic.cue.template // "" | gsub("(?<a>^|\\s)//[^\\n]*"; "\(.a)")) as $t
+      | [ $t | scan("(?m)^\\s*import\\s*(\\([^)]*\\)|[A-Za-z_$]*\\s*\"[^\"]*\")") | .[0]
+          | scan("\"([^\"]*)\"") | .[0] | split(":")[0] | select($loaded[.] != null)
+          | "import \"\(.)\" is Package \($loaded[.])" ] | unique as $imports
+      | select($imports | length > 0)
+      | [ items($apps)[] as $a | select(any(($a.spec.policies // [])[]; (.type // "") | split("@")[0] == $d.metadata.name)
+            and ($a.metadata.namespace == $d.metadata.namespace)) | "Application \($a | nn)" ] as $users
+      | f("error"; "tenant-policy-packages"; "PolicyDefinition \($d | nn)";
+          "it is Application-scoped, outside \($sysns), and \($imports | join("; ")): 1.12 offers Packages only to policies installed in \($sysns), so it is refused at its next change and every Application using it fails to render\(if ($users | length) > 0 then " (used by \($users | join(", ")))" else "" end)";
+          "install the PolicyDefinition in \($sysns), or move what it needs out of the Package";
+          guide("packages"))
+    )
 ] end)
 | map(select(. != null))
 | unique_by([.level, .check, .object, .problem])
@@ -1747,7 +1780,7 @@ else
 			global-policies resource-trait configs definition-restrictions cert-manager gitops images step-definitions \
 			task-probes affinity-trait builtin-edits helmchart-release chart-edits definition-revision-pins workload-writes workload-reads \
 			tenant-definitions cross-namespace-reads helm-cross-namespace packages system-namespace-writes cluster-scoped-writes \
-			resourcetrackers-unread helm-cluster-scoped vela-addon-source pinned-revision-owner; do
+			resourcetrackers-unread helm-cluster-scoped vela-addon-source pinned-revision-owner tenant-policy-packages; do
 			incomplete=""
 			case "$check" in system-namespace-writes | cluster-scoped-writes)
 				[ "$unread_trackers" = 0 ] || incomplete=" (incomplete: $(count "$unread_trackers" ResourceTracker) not read)" ;;
