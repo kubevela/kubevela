@@ -158,8 +158,10 @@ func Report(_ context.Context, rec event.Recorder, obj runtime.Object, flag, det
 				}
 			}
 			// Still full of recent keys (many distinct objects in audit mode): start
-			// over rather than walk the whole map on every report. A few repeats may
-			// be logged again; the Event and metric are unaffected.
+			// over rather than walk the whole map on every report. While more than
+			// 10000 objects report within the hour, the reset keeps clearing their
+			// keys, so a repeat may be logged every time; the Event and metric are
+			// unaffected.
 			if len(lastLog) > 10000 {
 				lastLog = map[string]time.Time{key: t}
 			}
