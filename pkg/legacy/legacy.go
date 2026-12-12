@@ -109,7 +109,7 @@ func Register(fs *pflag.FlagSet, name string, target *Mode, def Mode, behaviour 
 	help := []string{strings.TrimSpace(behaviour),
 		"off enforces the new rule; audit keeps the old behaviour and reports each use as a metric " +
 			"(kubevela_legacy_behaviour_total), a log line naming the object that relies on it (the Application, for a use in its render, " +
-			"workflow or dispatch) and a Warning Event on that object; " +
+			"workflow or dispatch) and, from the controller, a Warning Event on that object (admission only logs: the object may not exist yet); " +
 			"on keeps the old behaviour silently.",
 		"Temporary: this flag will be removed in a later release."}
 	for _, h := range extraHelp {
