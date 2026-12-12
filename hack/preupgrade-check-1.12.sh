@@ -162,9 +162,16 @@ collect() {
 		echo "error: cannot list the HTTP deny ConfigMaps: $(cat "$tmp/err")" >&2
 		exit 2
 	fi
-	# Config Secrets keep their metadata and the objects-reference key only.
+	# Config Secrets keep their metadata and the objects-reference key only; a Helm repository's
+	# also keeps its URL's scheme and host and whether it sets a CA or skips TLS verification.
 	if ! kubectl get secrets -A -l config.oam.dev/catalog=velacore-config -o json 2>"$tmp/err" |
-		jq '.items |= map(.data = {"objects-reference": (.data["objects-reference"] // null)})' >"$tmp/secrets.json"; then
+		jq "$lib"'.items |= map(.data as $d
+			| .data = {"objects-reference": ($d["objects-reference"] // null)}
+			| if .metadata.labels["config.oam.dev/type"] == "helm-repository" then
+				.helmRepo = (($d.url // "" | @base64d) as $u | {scheme: ($u | capture("^(?<s>[A-Za-z][A-Za-z0-9+.-]*)://").s // "" | ascii_downcase),
+					host: ($u | urlhost), hasCA: (($d.caFile // "") != ""),
+					skipVerify: (($d.insecureSkipTLSVerify // "" | @base64d) == "true")})
+			  else . end)' >"$tmp/secrets.json"; then
 		echo "error: cannot list config Secrets: $(cat "$tmp/err")" >&2
 		exit 2
 	fi
@@ -205,11 +212,14 @@ collect() {
 	# whether it holds a credential inline; no token or password reaches the temp dir. Without the
 	# ConfigMap, or permission to read it, the check runs without them.
 	kubectl get configmap -n vela-system vela-addon-registry -o json 2>/dev/null |
-		jq '{items: [(.data.registries // "{}") | fromjson | to_entries[] | .key as $k | .value as $r | {key: $k, name: ($r.name // $k),
+		jq "$lib"'{items: [(.data.registries // "{}") | fromjson | to_entries[] | .key as $k | .value as $r | {key: $k, name: ($r.name // $k),
 			refs: ({git: $r.git.tokenSecretRef?, gitee: $r.gitee.tokenSecretRef?, gitlab: $r.gitlab.tokenSecretRef?,
 				helm: $r.helm.tokenSecretRef?, oci: $r.oci.tokenSecretRef?} | with_entries(select((.value // "") != ""))),
 			inline: any($r.git.token?, $r.gitee.token?, $r.gitlab.token?, $r.helm.password?, $r.oci.token?; (. // "") != ""),
-			helmPassword: (($r.helm.password? // "") != "")}]}' >"$tmp/addon-registries.json" 2>/dev/null ||
+			helmPassword: (($r.helm.password? // "") != ""),
+			helm: ($r.helm.url? // null | if . == null then null
+				else {scheme: (capture("^(?<s>[A-Za-z][A-Za-z0-9+.-]*)://").s // "" | ascii_downcase), host: urlhost} end)}]}' \
+			>"$tmp/addon-registries.json" 2>/dev/null ||
 		rm -f "$tmp/addon-registries.json"
 	if kubectl get crd applications.argoproj.io >/dev/null 2>&1; then
 		kubectl get applications.argoproj.io -A -o json >"$tmp/argocd-applications.json" 2>"$tmp/err" ||
@@ -2017,7 +2027,37 @@ else [
         | f("info"; "addon-registries"; "Addon registry \($r.key)";
             "the Helm registry keeps its password in the vela-addon-registry ConfigMap; 1.12 moves it into Secret addon-registry-\($r.key) the next time the registry is saved, after which a 1.11 CLI or VelaUX reads the registry without a password";
             "upgrade the vela CLI and VelaUX with the controller, then save the registry with the 1.12 CLI (vela addon registry update \($r.key)) so the password leaves the ConfigMap";
-            guide("addon-registries")) ) )
+            guide("addon-registries")) ) ),
+
+# 35. Helm repositories: 1.12 verifies a repository's TLS certificate unless the Config sets
+# insecureSkipTLSVerify, where 1.11 skipped it by default, and fetches an index only over http or
+# https from a host the outbound HTTP guard allows (pkg/utils/helm ValidateRepo, repoIndexURL,
+# loadData). A Config is validated again when it migrates; an addon registry, when addons are
+# listed or upgraded.
+  ( items($secrets)[] | select(.helmRepo != null) as $s | $s.helmRepo as $h
+    | ( select($h.scheme == "https" and ($h.hasCA | not) and ($h.skipVerify | not))
+        | ($h.host | isip or . == "localhost" or test("\\.(local|svc|internal)$")) as $private
+        | f(if $private then "warn" else "info" end; "helm-repositories"; "Secret \($s | nn)";
+            "Helm repository https://\($h.host) has no caFile: 1.11 skipped TLS verification, 1.12 verifies the certificate, so unless a CA vela-core trusts signed it, the Config goes to Error\(if $private then " (a private address, likely a private CA)" else "" end)";
+            "add caFile (the CA bundle, base64) to the config, or set insecureSkipTLSVerify: true to keep skipping verification";
+            guide("helm-repositories")) ),
+      ( (if ($h.scheme | IN("http", "https") | not) then "its URL uses \($h.scheme | if . == "" then "no scheme" else . + "://" end), and a repository URL must use http or https"
+         else ([hostdenied($h.host)[] | select(.after)] | first | if . == null then null else "its host \($h.host) is \(.why), which the outbound HTTP guard refuses" end) end) as $why
+        | select($why != null)
+        | fx("helm-repositories"; "error"; "helm-repositories"; "Secret \($s | nn)";
+            "Helm repository config: \($why)";
+            "1.12 refuses to fetch its index, so the Config goes to Error when it migrates or is validated";
+            "point the config at an http(s) address vela-core may reach, or remove the host from the HTTP deny lists";
+            guide("helm-repositories")) ) ),
+  ( items($regs)[] | select(.helm != null and .helm.scheme != "oci") as $r | $r.helm as $h
+    | (if ($h.scheme | IN("http", "https") | not) then "its URL uses \($h.scheme | if . == "" then "no scheme" else . + "://" end), and a Helm repository URL must use http or https"
+       else ([hostdenied($h.host)[] | select(.after)] | first | if . == null then null else "its host \($h.host) is \(.why), which the outbound HTTP guard refuses" end) end) as $why
+    | select($why != null)
+    | fx("helm-repositories"; "warn"; "helm-repositories"; "Addon registry \($r.key)";
+        "Helm addon registry: \($why)";
+        "1.12 refuses to fetch its index, so its addons cannot be listed, enabled or upgraded";
+        "point the registry at an http(s) address vela-core and the CLI may reach (vela addon registry update \($r.key)), or remove the host from the HTTP deny lists";
+        guide("helm-repositories")) )
 ] end)
 | map(select(. != null))
 | unique_by([.level, .check, .object, .problem])
@@ -2070,7 +2110,8 @@ else
 			resourcetrackers-unread helm-cluster-scoped vela-addon-source pinned-revision-owner tenant-policy-packages \
 			authentication \
 			policy-identity \
-			addon-registries; do
+			addon-registries \
+			helm-repositories; do
 			incomplete=""
 			case "$check" in system-namespace-writes | cluster-scoped-writes)
 				[ "$unread_trackers" = 0 ] || incomplete=" (incomplete: $(count "$unread_trackers" ResourceTracker) not read)" ;;
