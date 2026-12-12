@@ -1,0 +1,18 @@
+# A ComponentDefinition with no metadata.namespace: `vela def apply` installs it
+# into vela-system, where it is platform tier and may render cluster-scoped
+# objects.
+apiVersion: core.oam.dev/v1beta1
+kind: ComponentDefinition
+metadata:
+  name: cluster-reader
+spec:
+  schematic:
+    cue:
+      template: |
+        output: {
+        	apiVersion: "rbac.authorization.k8s.io/v1"
+        	kind:       "ClusterRole"
+        	metadata: name: context.name
+        	rules: [{apiGroups: [""], resources: ["pods"], verbs: ["get"]}]
+        }
+        parameter: {}
