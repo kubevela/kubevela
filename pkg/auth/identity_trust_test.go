@@ -89,7 +89,7 @@ var _ = Describe("The groups read from an Application's identity", func() {
 			AuthenticationGroupPattern = "*"
 			meta := &metav1.ObjectMeta{}
 			SetUserInfoInAnnotation(meta, authv1.UserInfo{Username: "alice",
-				Groups: []string{"kubevela:team-a", "kubevela:x,system:masters", " kubevela:team-b", "kubevela:team-c "}})
+				Groups: []string{"", "kubevela:team-a", "kubevela:x,system:masters", " kubevela:team-b", "kubevela:team-c "}})
 			Expect(meta.Annotations[oam.AnnotationApplicationGroup]).To(Equal("kubevela:team-a"))
 			Expect(GetUserInfoInAnnotation(meta).GetGroups()).To(Equal([]string{"kubevela:team-a"}))
 		})
