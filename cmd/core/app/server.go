@@ -34,6 +34,7 @@ import (
 	"github.com/kubevela/workflow/pkg/utils/httpguard"
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/klog/v2"
 	"k8s.io/klog/v2/textlogger"
@@ -113,8 +114,49 @@ func checkStartupBounds() error {
 	return resourcekeeper.ValidateAllowResourceTypes()
 }
 
-func run(ctx context.Context, s *options.CoreOptions) error {
+// checkAuthentication refuses to run with AuthenticateApplication on when the identity an
+// Application runs as could not be relied on.
+//
+// The controller acts as the identity an Application's annotations name, and only the mutating
+// webhook makes those annotations the requester's: without it they are whatever the author of
+// the Application wrote. So the webhook must be on, and it must not let an Application in when
+// it cannot be reached. A worker shard need not serve the webhook, since the master shard does
+// for every shard, so neither rule applies to one. The group pattern must be one groups can be matched against.
+func checkAuthentication(authenticate, workerShard bool, s *options.CoreOptions) error {
+	if !authenticate {
+		return nil
+	}
+	const why = ": the mutating webhook is what records who wrote an Application, and where it does not, " +
+		"anyone who can write an Application chooses the identity it runs as"
+	switch {
+	case !s.UseWebhook && !workerShard:
+		return errors.New("the AuthenticateApplication feature gate needs --use-webhook" + why +
+			". Turn the webhook on (admissionWebhooks.enabled in the chart) or the gate off (authentication.enabled)")
+	case s.WebhookFailurePolicy == string(admissionregistrationv1.Ignore) && !workerShard:
+		return errors.New("the AuthenticateApplication feature gate does not go with --webhook-failure-policy=Ignore, which admits an " +
+			"Application whenever the webhook cannot be reached" + why +
+			". Set the failure policy to Fail (admissionWebhooks.failurePolicy in the chart) or turn the gate off (authentication.enabled)")
+	}
+	return auth.CheckGroupPattern()
+}
+
+// checkStartup runs the checks vela-core must pass before anything starts. It is apart from run
+// to keep run's cyclomatic complexity within the linter's bound.
+func checkStartup(s *options.CoreOptions) error {
 	if err := checkStartupBounds(); err != nil {
+		return err
+	}
+	// A worker shard serves no webhook, whatever --use-webhook says: the master shard does.
+	if err := checkAuthentication(utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication),
+		sharding.EnableSharding && !sharding.IsMaster(), s); err != nil {
+		klog.ErrorS(err, "Refusing to start")
+		return err
+	}
+	return nil
+}
+
+func run(ctx context.Context, s *options.CoreOptions) error {
+	if err := checkStartup(s); err != nil {
 		return err
 	}
 	s.AdmissionEval.SyncToAdmissionEvalGlobals(s.UseWebhook)

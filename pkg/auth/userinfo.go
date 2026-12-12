@@ -21,13 +21,13 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 
 	authv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/endpoints/request"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
-	"k8s.io/utils/strings/slices"
 
 	monitorContext "github.com/kubevela/pkg/monitor/context"
 
@@ -63,28 +63,81 @@ func ContextClearUserInfo(ctx context.Context) context.Context {
 }
 
 // SetUserInfoInAnnotation records the requester as the Application's identity: their username
-// when authentication.withUser is on, and their groups matching the group pattern. With withUser
-// off no username is kept, so the Application runs as the default user whatever it was given.
+// when authentication.withUser is on, and their groups matching the group pattern that read back
+// unchanged. With withUser off no username is kept, so the Application runs as the default user
+// whatever it was given.
 func SetUserInfoInAnnotation(obj *metav1.ObjectMeta, userInfo authv1.UserInfo) {
 	if AuthenticationWithUser {
 		metav1.SetMetaDataAnnotation(obj, oam.AnnotationApplicationUsername, userInfo.Username)
 	} else {
 		delete(obj.Annotations, oam.AnnotationApplicationUsername)
 	}
-	re := regexp.MustCompile(strings.ReplaceAll(AuthenticationGroupPattern, "*", ".*"))
+	admitted := groupAdmitter()
 	var groups []string
 	for _, group := range userInfo.Groups {
-		if re.MatchString(group) {
+		if admitted(group) && roundTrips(group) {
 			groups = append(groups, group)
 		}
 	}
 	metav1.SetMetaDataAnnotation(obj, oam.AnnotationApplicationGroup, strings.Join(groups, groupSeparator))
 }
 
+// roundTrips reports whether group reads back from the group annotation as itself: the
+// annotation is split on the separator, each group trimmed and empty ones dropped, so an empty
+// group would be read as none, and one holding the separator or with spaces around it as groups
+// the requester does not hold.
+func roundTrips(group string) bool {
+	return group != "" && !strings.Contains(group, groupSeparator) && strings.TrimSpace(group) == group
+}
+
+// groupMatcher is the group pattern as last compiled, kept so that reading an Application's
+// identity, which every reconcile does, compiles nothing while the pattern stays the same.
+var groupMatcher struct {
+	sync.Mutex
+	pattern string
+	matches func(group string) bool
+}
+
+// groupAdmitter reports, for the group pattern in force, whether a group is one an Application
+// may run with. The webhook stamps only such groups and the controller acts only as such, so a
+// group the pattern excludes is acted as from neither a request nor a stored annotation.
+func groupAdmitter() func(group string) bool {
+	groupMatcher.Lock()
+	defer groupMatcher.Unlock()
+	if groupMatcher.matches == nil || groupMatcher.pattern != AuthenticationGroupPattern {
+		groupMatcher.pattern = AuthenticationGroupPattern
+		// CheckGroupPattern refuses, at start, a pattern that does not compile.
+		groupMatcher.matches = regexp.MustCompile(groupPatternExpr(AuthenticationGroupPattern)).MatchString
+	}
+	return groupMatcher.matches
+}
+
+// groupPatternExpr is the regular expression a group pattern stands for: each * is any run of
+// characters, and the pattern is matched anywhere in a group. The start-up check and the match
+// both compile this one expression, so a pattern that passes the check is one that matches.
+func groupPatternExpr(pattern string) string {
+	return strings.ReplaceAll(pattern, "*", ".*")
+}
+
+// CheckGroupPattern reports a group pattern that cannot be matched against. The pattern is
+// read on every reconcile, so one that does not compile is refused at start instead.
+func CheckGroupPattern() error {
+	if _, err := regexp.Compile(groupPatternExpr(AuthenticationGroupPattern)); err != nil {
+		return fmt.Errorf("--authentication-group-pattern %q is not a pattern groups can be matched against: %w", AuthenticationGroupPattern, err)
+	}
+	return nil
+}
+
 // GetUserInfoInAnnotation is the identity an Application runs as, from its annotations: the
 // username, else the service account named, else, with AuthenticateApplication on, the default
 // user. With AuthenticateApplication on and authentication.withUser off, it is always the default
 // user: the webhook keeps no username in that mode, so one found here was not stamped by it.
+//
+// With AuthenticateApplication on the groups are held to the group pattern again, as the webhook
+// holds them when it stamps. This only drops a group the pattern in force excludes, such as one
+// stamped before the pattern was narrowed. It does not show that the webhook stamped the
+// identity: for a write the webhook did not see, the username and any group the pattern admits
+// are still the writer's to choose.
 func GetUserInfoInAnnotation(obj *metav1.ObjectMeta) user.Info {
 	annotations := obj.GetAnnotations()
 	if annotations == nil {
@@ -104,13 +157,17 @@ func GetUserInfoInAnnotation(obj *metav1.ObjectMeta) user.Info {
 		name = AuthenticationDefaultUser
 	}
 
-	return &user.DefaultInfo{
-		Name: name,
-		Groups: slices.Filter(
-			[]string{},
-			strings.Split(annotations[oam.AnnotationApplicationGroup], groupSeparator),
-			func(s string) bool {
-				return len(strings.TrimSpace(s)) > 0
-			}),
+	admitted := func(string) bool { return true }
+	if authenticated {
+		admitted = groupAdmitter()
 	}
+	groups := []string{}
+	for _, group := range strings.Split(annotations[oam.AnnotationApplicationGroup], groupSeparator) {
+		// Trimmed before it is matched and kept: a group acted as with a space around it is one
+		// no RoleBinding names.
+		if group = strings.TrimSpace(group); group != "" && admitted(group) {
+			groups = append(groups, group)
+		}
+	}
+	return &user.DefaultInfo{Name: name, Groups: groups}
 }
