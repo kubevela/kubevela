@@ -108,6 +108,14 @@ func confineSystemOutputs(pCtx process.Context, comp *Component, m *types.Compon
 		namespaced, known := checker.Namespaced(ctx, "", gk)
 		switch {
 		case !known:
+			// A kind the cluster does not know yet, such as one a CRD in this render defines,
+			// keeps the definition's grant for whichever scope dispatch finds it has.
+			if o.obj.GetNamespace() == "" && scopeconfine.DefinitionGrants(definitionAnnotations(o.tmpl), gk) {
+				scopeconfine.Mark(appNamespace, o.obj)
+			} else if o.obj.GetNamespace() == oam.SystemDefinitionNamespace &&
+				scopeconfine.DefinitionGrantsSystemNamespace(definitionAnnotations(o.tmpl), gk) {
+				scopeconfine.MarkSystemNamespace(appNamespace, o.obj)
+			}
 		case !namespaced && scopeconfine.DefinitionGrants(definitionAnnotations(o.tmpl), gk):
 			scopeconfine.Mark(appNamespace, o.obj)
 		case namespaced && o.obj.GetNamespace() == oam.SystemDefinitionNamespace &&

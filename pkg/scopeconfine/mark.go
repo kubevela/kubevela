@@ -57,13 +57,23 @@ func markFor(owner, purpose, namespace string, obj *unstructured.Unstructured) s
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// setMark sets the mark on obj's raw annotations, so an annotation of another type, which
+// GetAnnotations drops with every other, is kept as written.
 func setMark(obj *unstructured.Unstructured, value string) {
-	ann := obj.GetAnnotations()
-	if ann == nil {
-		ann = map[string]string{}
+	if raw, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "metadata", "annotations"); raw != nil {
+		if ann, ok := raw.(map[string]interface{}); ok {
+			ann[AnnotationClusterScopedGrant] = value
+			return
+		}
 	}
-	ann[AnnotationClusterScopedGrant] = value
-	obj.SetAnnotations(ann)
+	_ = unstructured.SetNestedField(obj.Object, map[string]interface{}{AnnotationClusterScopedGrant: value}, "metadata", "annotations")
+}
+
+// markOf is obj's mark, read from its raw annotations.
+func markOf(obj *unstructured.Unstructured) string {
+	v, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "metadata", "annotations", AnnotationClusterScopedGrant)
+	s, _ := v.(string)
+	return s
 }
 
 // Mark records on obj, a cluster-scoped object, that a system definition
@@ -80,15 +90,18 @@ func MarkSystemNamespace(owner string, obj *unstructured.Unstructured) {
 
 // Unmark removes any mark from obj.
 func Unmark(obj *unstructured.Unstructured) {
-	ann := obj.GetAnnotations()
-	if _, ok := ann[AnnotationClusterScopedGrant]; !ok {
+	ann, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "metadata", "annotations")
+	m, ok := ann.(map[string]interface{})
+	if !ok {
 		return
 	}
-	delete(ann, AnnotationClusterScopedGrant)
-	if len(ann) == 0 {
-		ann = nil
+	if _, ok := m[AnnotationClusterScopedGrant]; !ok {
+		return
 	}
-	obj.SetAnnotations(ann)
+	delete(m, AnnotationClusterScopedGrant)
+	if len(m) == 0 {
+		unstructured.RemoveNestedField(obj.Object, "metadata", "annotations")
+	}
 }
 
 // marks is what a mark on an object verified for.
@@ -106,7 +119,7 @@ func verify(owner, got string, obj *unstructured.Unstructured) marks {
 
 // hasMark reports what obj's mark verifies for owner, keeping it.
 func hasMark(owner string, obj *unstructured.Unstructured) marks {
-	return verify(owner, obj.GetAnnotations()[AnnotationClusterScopedGrant], obj)
+	return verify(owner, markOf(obj), obj)
 }
 
 // takeMark removes obj's mark and reports what it verified for owner.

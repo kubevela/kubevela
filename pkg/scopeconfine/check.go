@@ -259,7 +259,12 @@ var applicationKind = schema.GroupKind{Group: "core.oam.dev", Kind: "Application
 func (c *Checker) noGrantGained(ctx context.Context, owner string, app *unstructured.Unstructured) error {
 	target := c.lookup(ctx, app.GetNamespace())
 	if target.unread {
-		return target.err
+		detail := fmt.Sprintf("an Application in namespace %s may not write Application %s/%s: %v, so whether it allows kinds Namespace %s does not is unknown",
+			owner, app.GetNamespace(), app.GetName(), target.err, owner)
+		if err := renderscope.LegacyCrossNamespaceWrites.Check(ctx, nil, nil, renderscope.FlagCrossNamespaceWrites, detail); err != nil {
+			return fmt.Errorf("%w; %s", err, renderscope.RestartAfterGrant)
+		}
+		return nil
 	}
 	if len(target.kinds) == 0 {
 		// a Namespace that does not exist yet, or whose grant does not parse, grants nothing
