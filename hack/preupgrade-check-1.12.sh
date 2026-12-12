@@ -1702,8 +1702,8 @@ else [
         end ),
 
 # 31. Application-scoped PolicyDefinitions (spec.scope set) outside the system definition namespace
-# compile with the tenant policy packages, which hold no CueX Package: 1.12 refuses one that
-# imports the path of a Package the controller loads, at admission and at every render
+# compile with the tenant policy packages, which hold no CueX Package and no vela/helm: 1.12
+# refuses one that imports vela/helm or the path of a Package the controller loads, at admission and at every render
 # (CheckTenantPolicyTemplate, pkg/cue/cuex/policy_compiler.go). A loaded Package is one check 26
 # does not report as ignored: in the system namespace (any namespace under
 # legacy.namespacedPackages), its path not under vela/, its name no built-in provider's, and the
@@ -1723,14 +1723,16 @@ else [
       | select($d.metadata.namespace != $sysns and ($d.spec.scope // "") != "")
       | ($d.spec.schematic.cue.template // "" | gsub("(?<a>^|\\s)//[^\\n]*"; "\(.a)")) as $t
       | [ $t | scan("(?m)^\\s*import\\s*(\\([^)]*\\)|[A-Za-z_$]*\\s*\"[^\"]*\")") | .[0]
-          | scan("\"([^\"]*)\"") | .[0] | split(":")[0] | select($loaded[.] != null)
-          | "import \"\(.)\" is Package \($loaded[.])" ] | unique as $imports
+          | scan("\"([^\"]*)\"") | .[0] | split(":")[0] | select($loaded[.] != null or . == "vela/helm")
+          | if . == "vela/helm" then "import \"vela/helm\" installs a Helm release on every render, which nothing tracks or removes"
+            else "import \"\(.)\" is Package \($loaded[.])" end ] | unique as $imports
       | select($imports | length > 0)
       | [ items($apps)[] as $a | select(any(($a.spec.policies // [])[]; (.type // "") | split("@")[0] == $d.metadata.name)
             and ($a.metadata.namespace == $d.metadata.namespace)) | "Application \($a | nn)" ] as $users
       | f("error"; "tenant-policy-packages"; "PolicyDefinition \($d | nn)";
-          "it is Application-scoped, outside \($sysns), and \($imports | join("; ")): 1.12 offers Packages only to policies installed in \($sysns), so it is refused at its next change and every Application using it fails to render\(if ($users | length) > 0 then " (used by \($users | join(", ")))" else "" end)";
-          "install the PolicyDefinition in \($sysns), or move what it needs out of the Package";
+          "it is Application-scoped, outside \($sysns), and \($imports | join("; ")): 1.12 offers Packages and vela/helm only to policies installed in \($sysns), so it is refused at its next change and every Application using it fails to render\(if ($users | length) > 0 then " (used by \($users | join(", ")))" else "" end)";
+          ([ if any($imports[]; startswith("import \"vela/helm\"")) then "deploy the chart with a helmchart component" else empty end,
+             if any($imports[]; test(" is Package ")) then "install the PolicyDefinition in \($sysns), or move what it needs out of the Package" else empty end ] | join("; "));
           guide("packages"))
     )
 ] end)
