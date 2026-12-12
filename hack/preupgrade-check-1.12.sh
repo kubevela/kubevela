@@ -1729,7 +1729,10 @@ else [
             else "import \"\(.)\" is Package \($loaded[.])" end ] | unique as $imports
       | select($imports | length > 0)
       | [ items($apps)[] as $a | select(any(($a.spec.policies // [])[]; (.type // "") | split("@")[0] == $d.metadata.name)
-            and ($platform or $a.metadata.namespace == $d.metadata.namespace)) | "Application \($a | nn)" ] as $users
+            and (if $platform
+                 then $a.metadata.namespace == $sysns
+                   or (any(items($pdefs)[]; .metadata.namespace == $a.metadata.namespace and .metadata.name == $d.metadata.name) | not)
+                 else $a.metadata.namespace == $d.metadata.namespace end)) | "Application \($a | nn)" ] as $users
       | f("error"; "tenant-policy-packages"; "PolicyDefinition \($d | nn)";
           "it is Application-scoped\(if $platform then "" else ", outside \($sysns)," end) and \($imports | join("; ")): 1.12 offers vela/helm to no Application-scoped policy, and Packages only to policies installed in \($sysns), so it is refused at its next change and every Application using it fails to render\(if ($users | length) > 0 then " (used by \($users | join(", ")))" else "" end)";
           ([ if any($imports[]; startswith("import \"vela/helm\"")) then "deploy the chart with a helmchart component" else empty end,

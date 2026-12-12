@@ -3,4 +3,6 @@ error tenant-policy-packages PolicyDefinition vela-system/charted
 warn tenant-definitions Definitions outside vela-system
 match import "vela/helm" installs a Helm release on every render
 match deploy the chart with a helmchart component
+match it is Application-scoped and .*\(used by Application team-b/web\)$
+match outside vela-system, .*\(used by Application team-a/shop\)$
 exit 1
