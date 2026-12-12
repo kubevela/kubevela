@@ -341,12 +341,19 @@ func redactedConsumer(app *v1beta1.Application) *v1beta1.Application {
 	return out
 }
 
-// redactedRaw re-encodes properties after rawToRedactedMap.
+// redactedRaw re-encodes properties after redactKeepShape, so a consumer
+// still meets its definition's parameter types.
 func redactedRaw(raw *runtime.RawExtension) *runtime.RawExtension {
 	if raw == nil || len(raw.Raw) == 0 {
 		return raw
 	}
-	b, err := json.Marshal(rawToRedactedMap(raw))
+	var m map[string]any
+	if err := json.Unmarshal(raw.Raw, &m); err != nil {
+		m = map[string]any{"_raw": text(string(raw.Raw))}
+	} else {
+		m, _ = redactKeepShape(m).(map[string]any)
+	}
+	b, err := json.Marshal(m)
 	if err != nil {
 		return &runtime.RawExtension{Raw: []byte("{}")}
 	}

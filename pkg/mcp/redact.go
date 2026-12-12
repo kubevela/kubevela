@@ -95,6 +95,18 @@ var (
 // policy declares inline, keeps the keys of its payload and none of its
 // values: their names say nothing about whether they are credentials.
 func redactMap(v any) any {
+	return redactWalk(v, false)
+}
+
+// redactKeepShape is redactMap for values a definition renders: under a
+// secret-like key, lists and maps keep their shape and only their scalar
+// leaves are replaced, each by a placeholder of its own type, so the value
+// still meets the parameter's declared type.
+func redactKeepShape(v any) any {
+	return redactWalk(v, true)
+}
+
+func redactWalk(v any, keepShape bool) any {
 	switch t := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(t))
@@ -114,25 +126,61 @@ func redactMap(v any) any {
 			switch clean := ident(k); {
 			case slices.Contains(payload, k) || slices.Contains(payload, clean):
 				out[key] = payloadKeysOnly(val)
+			case secretLikeKey(k) && keepShape:
+				out[key] = placeholders(val)
 			case secretLikeKey(k):
 				out[key] = redactedValue
 			case secretName && clean == "value":
 				out[key] = redactedValue
 			default:
-				out[key] = redactMap(val)
+				out[key] = redactWalk(val, keepShape)
 			}
 		}
 		return out
 	case []any:
 		out := make([]any, len(t))
 		for i, val := range t {
-			out[i] = redactMap(val)
+			out[i] = redactWalk(val, keepShape)
 		}
 		return out
 	case string:
 		return redactLine(t)
 	default:
 		return v
+	}
+}
+
+// placeholders replaces every scalar leaf of v with a placeholder of the
+// same type: redactedValue for a string, zero for a number, false for a
+// bool. Lists keep their length and maps their (cleaned) keys.
+func placeholders(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for _, k := range cleanKeysFirst(t) {
+			out[identKey(k, out)] = placeholders(t[k])
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = placeholders(val)
+		}
+		return out
+	case nil:
+		return nil
+	case bool:
+		return false
+	case float64:
+		return float64(0)
+	case int64:
+		return int64(0)
+	case int:
+		return 0
+	case json.Number:
+		return json.Number("0")
+	default:
+		return redactedValue
 	}
 }
 

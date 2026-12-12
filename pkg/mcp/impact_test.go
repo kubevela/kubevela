@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -111,6 +112,28 @@ parameter: {
 	tier:  string
 }
 `
+
+// secretMountsTemplate types the list and map parameters that sit under
+// secret-like names, the way the shipped webservice does.
+const secretMountsTemplate = `
+output: {
+	apiVersion: "apps/v1"
+	kind:       "Deployment"
+	spec: template: spec: {
+		containers: [{image: parameter.image}]
+		if parameter.imagePullSecrets != _|_ {
+			imagePullSecrets: [for s in parameter.imagePullSecrets {name: s}]
+		}
+	}
+}
+parameter: {
+	image: string
+	imagePullSecrets?: [...string]
+	volumeMounts?: secret?: [...{name: string, mountPath: string, secretName: string}]
+}
+`
+
+var proposedSecretMounts = proposedWebservice(strings.Replace(secretMountsTemplate, "kind:       \"Deployment\"", "kind:       \"Deployment\"\n\tmetadata: labels: tier: \"frontend\"", 1))
 
 var _ = Describe("diff_definition_impact", func() {
 	var h *harness
@@ -345,6 +368,31 @@ var _ = Describe("diff_definition_impact", func() {
 		Expect(out.Impacts).To(HaveLen(1))
 		Expect(out.Impacts[0].Namespace).To(Equal("team-b"))
 		Expect(out.Consumers.Error).To(ContainSubstring("team-a"))
+	})
+
+	It("renders a consumer with pull secrets and secret mounts, keeping their values out", func() {
+		def := &v1beta1.ComponentDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: "websecret", Namespace: "vela-system"},
+			Spec:       v1beta1.ComponentDefinitionSpec{Schematic: &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: secretMountsTemplate}}},
+		}
+		app := &v1beta1.Application{
+			ObjectMeta: metav1.ObjectMeta{Name: "ips", Namespace: "team-a"},
+			Spec: v1beta1.ApplicationSpec{Components: []oamcommon.ApplicationComponent{{Name: "ips", Type: "websecret", Properties: raw(
+				`{"image":"nginx:1.27","imagePullSecrets":["regcred-a1"],"volumeMounts":{"secret":[{"name":"m","mountPath":"/etc/m","secretName":"db-b2"}]}}`)}}},
+		}
+		h = startHarness(Options{}, append(platformFixtures(), def, app)...)
+		var out DefinitionImpactOutput
+		res := h.call("diff_definition_impact", map[string]any{
+			"name":       "websecret",
+			"definition": strings.Replace(proposedSecretMounts, "name: webservice", "name: websecret", 1),
+		}, &out)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(out.Impacts).To(HaveLen(1))
+		Expect(out.Impacts[0].RenderError).To(BeEmpty())
+		Expect(out.Impacts[0].ChangeSet).NotTo(BeNil())
+		Expect(toJSON(out.Impacts[0].ChangeSet.Resources)).To(ContainSubstring("metadata.labels.tier"))
+		Expect(toJSON(out)).NotTo(ContainSubstring("regcred-a1"))
+		Expect(toJSON(out)).NotTo(ContainSubstring("db-b2"))
 	})
 
 	It("stays a live result when consumers exist but none was rendered", func() {

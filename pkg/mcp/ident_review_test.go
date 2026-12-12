@@ -64,6 +64,16 @@ var _ = Describe("identifier cleaning", func() {
 		Expect(out).To(HaveLen(3), "%#v", out)
 	})
 
+	It("keeps the shape and leaf types under a secret-like key for a render", func() {
+		in := map[string]any{"token": "t0k", "imagePullSecrets": []any{"regcred"}, "secret": map[string]any{"port": float64(5432), "tls": true}, "image": "nginx"}
+		out := redactKeepShape(in).(map[string]any)
+		Expect(out).To(Equal(map[string]any{
+			"token": redactedValue, "imagePullSecrets": []any{redactedValue},
+			"secret": map[string]any{"port": float64(0), "tls": false}, "image": "nginx",
+		}))
+		Expect(redactMap(in)).To(HaveKeyWithValue("imagePullSecrets", redactedValue), "the views still show one marker")
+	})
+
 	It("keeps a key with a control character apart from its clean name", func() {
 		hidden := "\x01image"
 		out := redactMap(map[string]any{hidden: "other", "image": "real"}).(map[string]any)
