@@ -193,11 +193,11 @@ func causeSources(diag *ResourceDiagnosis) []causeSource {
 			add(c, "message", c.Message)
 		}
 		if c := conditionOf(diag.Conditions, "ACK.ResourceSynced"); c != nil && c.Status != string(corev1.ConditionTrue) {
-			add(c, "reason", c.Reason)
+			add(c, "reason", c.reasonForCause())
 		}
 	case providerConfigConnector:
 		if c := conditionOf(diag.Conditions, "Ready"); c != nil && c.Status != string(corev1.ConditionTrue) {
-			add(c, "reason", c.Reason)
+			add(c, "reason", c.reasonForCause())
 			add(c, "message", c.Message)
 		}
 	case providerCrossplane:
@@ -211,13 +211,13 @@ func causeSources(diag *ResourceDiagnosis) []causeSource {
 		// too thin to hide the sibling that holds the error
 		readyMessage := false
 		if c := conditionOf(diag.Conditions, "Ready"); c != nil && c.Status != string(corev1.ConditionTrue) {
-			add(c, "reason", c.Reason)
+			add(c, "reason", c.reasonForCause())
 			add(c, "message", c.Message)
 			readyMessage = strings.TrimSpace(c.Message) != ""
 		}
 		if !readyMessage {
 			if c := newestFalseWithMessage(diag.Conditions); c != nil {
-				add(c, "reason", c.Reason)
+				add(c, "reason", c.reasonForCause())
 				add(c, "message", c.Message)
 			}
 		}
@@ -373,12 +373,24 @@ func classifyText(text string) (*classRule, string) {
 	return nil, ""
 }
 
+// maxCodeLen caps the code a cause names. Provider error codes are short
+// CamelCase tokens; the longest AWS ones are under 64 bytes.
+const maxCodeLen = 64
+
+// capCode cuts a code at maxCodeLen, marking the cut within the cap.
+func capCode(code string) string {
+	if len(code) <= maxCodeLen {
+		return code
+	}
+	return code[:maxCodeLen-len(truncMark)] + truncMark
+}
+
 // newCause builds the cause a rule names for text read from where; a nil
 // rule yields unclassified, with no code, owner or guidance.
 func newCause(rule *classRule, code, where, text string, since *time.Time) *Cause {
 	c := &Cause{Class: causeUnclassified, Scope: scopeThisResource, Evidence: where + ": " + redactLine(text)}
 	if rule != nil {
-		c.Class, c.Code, c.Owner, c.Guidance = rule.class, code, rule.owner, rule.guidance
+		c.Class, c.Code, c.Owner, c.Guidance = rule.class, capCode(code), rule.owner, rule.guidance
 	}
 	if since != nil {
 		t := since.UTC()

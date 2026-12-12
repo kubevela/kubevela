@@ -379,3 +379,45 @@ var _ = Describe("change set", func() {
 		Expect(sameRepository("ghcr.io/a/app:1", "docker.io/a/app:1")).To(BeFalse())
 	})
 })
+
+var _ = Describe("delegating API groups", func() {
+	It("scores Terraform Configurations as objects another controller deploys", func() {
+		Expect(delegatesDeploy("terraform.core.oam.dev/v1beta2", "Configuration")).To(BeTrue())
+	})
+
+	It("scores Argo CD Applications and ApplicationSets, but not Argo Rollouts, as delegating", func() {
+		Expect(delegatesDeploy("argoproj.io/v1alpha1", "Application")).To(BeTrue())
+		Expect(delegatesDeploy("argoproj.io/v1alpha1", "ApplicationSet")).To(BeTrue())
+		Expect(delegatesDeploy("argoproj.io/v1alpha1", "Rollout")).To(BeFalse())
+		Expect(delegatesDeploy("apps/v1", "Deployment")).To(BeFalse())
+	})
+
+	It("scores OCM ManifestWorks and Karmada propagation policies as delegating", func() {
+		Expect(delegatesDeploy("work.open-cluster-management.io/v1", "ManifestWork")).To(BeTrue())
+		Expect(delegatesDeploy("policy.karmada.io/v1alpha1", "PropagationPolicy")).To(BeTrue())
+		Expect(delegatesDeploy("policy.karmada.io/v1alpha1", "ClusterPropagationPolicy")).To(BeTrue())
+	})
+})
+
+var _ = Describe("Argo Rollouts that refer to a workload", func() {
+	rollout := func(spec map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
+			"metadata": map[string]any{"name": "web", "namespace": "team-a"}, "spec": spec}}
+	}
+	rules := func(oldObj, newObj *unstructured.Unstructured) string {
+		rc := compareObjects(oldObj, newObj)
+		Expect(rc).NotTo(BeNil())
+		return toJSON(classify(ChangeSet{Resources: []ResourceChange{*rc}}).Rules)
+	}
+
+	It("scores a Rollout that takes over an existing Deployment as delegating", func() {
+		ref := map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "web"}
+		Expect(rules(nil, rollout(map[string]any{"workloadRef": ref}))).To(ContainSubstring("delegated-deploy"))
+		Expect(rules(rollout(map[string]any{"workloadRef": ref, "replicas": int64(1)}), rollout(map[string]any{"workloadRef": ref, "replicas": int64(2)}))).To(ContainSubstring("delegated-deploy"))
+	})
+
+	It("does not score a Rollout with its own pod template as delegating", func() {
+		tmpl := map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "web", "image": "nginx:1.27"}}}}
+		Expect(rules(nil, rollout(map[string]any{"template": tmpl}))).NotTo(ContainSubstring("delegated-deploy"))
+	})
+})

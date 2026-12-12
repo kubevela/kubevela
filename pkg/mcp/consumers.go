@@ -284,7 +284,7 @@ func consumerFinding(r *ResourceDiagnosis, kind, name string, refs []consumedRef
 	return Finding{
 		Severity: SeverityWarning,
 		Message:  fmt.Sprintf("component %q: %s, %s; %s. %s", r.Component, what, why, consequence, ordering),
-		Observed: text(r.Summary),
+		Observed: text(joinParts(r.Summary, r.observed)),
 		Evidence: fmt.Sprintf("%s %s/%s in cluster %s", r.Kind, r.Namespace, r.Name, r.Cluster),
 	}, true
 }
