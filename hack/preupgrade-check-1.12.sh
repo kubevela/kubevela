@@ -2217,7 +2217,7 @@ else [
     | select(($why | length) > 0)
     | f("warn"; "application-revisions"; "ApplicationRevision \($r | nn)";
         "\($why | join("; ")); 1.12 takes the revisions that exist at the upgrade as the controller's";
-        "check that KubeVela wrote it; if not, delete it before upgrading";
+        "check that KubeVela wrote it; if not, delete it before upgrading, and set a new app.oam.dev/publishVersion on a pinned Application that renders from it";
         guide("application-revisions")) )
 ] end)
 | map(select(. != null))
