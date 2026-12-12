@@ -1,4 +1,38 @@
+{{- define "kubevela-cluster-gateway.proxyConfig" -}}
+apiVersion: cluster.core.oam.dev/v1alpha1
+kind: ClusterGatewayProxyConfiguration
+spec:
+  clientIdentityExchanger:
+    rules:
+      - name: super-user
+        source:
+          group: kubevela:ux
+        type: PrivilegedIdentityExchanger
+  {{- if ne (toString .Values.multicluster.clusterGateway.clientGroupIdentityPenetration) "false" }}
+  # Requests from users in kubevela:client (kubeconfigs from vela auth
+  # gen-kubeconfig) reach managed clusters as those users.
+  clientIdentityPenetration:
+    groups:
+      - kubevela:client
+  {{- end }}
+{{- end -}}
+{{- /*
+"true" when the cluster-gateway image tag is a version older than the first gateway on this line that reads
+clientIdentityPenetration (1.9.3), or a 1.10.0 prerelease: such a gateway ignores it. A tag that is not a version is not
+checked.
+*/ -}}
+{{- define "kubevela-cluster-gateway.ignoresPenetration" -}}
+{{- $tag := regexReplaceAll "@.*$" (toString .Values.multicluster.clusterGateway.image.tag) "" -}}
+{{- if regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$" $tag -}}
+{{- $v := semver $tag -}}
+{{- $core := printf "%d.%d.%d" $v.Major $v.Minor $v.Patch -}}
+{{- if or (semverCompare "<1.9.3" $core) (and (or (eq $core "1.9.3") (eq $core "1.10.0")) (ne $v.Prerelease "")) -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
 {{ if .Values.multicluster.enabled }}
+{{- if and (ne (toString .Values.multicluster.clusterGateway.clientGroupIdentityPenetration) "false") (include "kubevela-cluster-gateway.ignoresPenetration" .) }}
+{{- fail (printf "multicluster.clusterGateway.image.tag %s is older than cluster-gateway v1.9.3, which ignores multicluster.clusterGateway.clientGroupIdentityPenetration. Set the tag to v1.9.3 or later (an upgrade with --reuse-values keeps the previous chart's tag), or set multicluster.clusterGateway.clientGroupIdentityPenetration=false" (toString .Values.multicluster.clusterGateway.image.tag)) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,6 +48,8 @@ spec:
   template:
     metadata:
       annotations:
+        # cluster-gateway reads its proxy config only at startup.
+        checksum/config: {{ include "kubevela-cluster-gateway.proxyConfig" . | sha256sum }}
         prometheus.io/path: /metrics
         prometheus.io/port: "9443"
         prometheus.io/scrape: "true"
@@ -110,15 +146,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
 data:
   config.yaml: |
-    apiVersion: cluster.core.oam.dev/v1alpha1
-    kind: ClusterGatewayProxyConfiguration
-    spec:
-      clientIdentityExchanger:
-        rules:
-          - name: super-user
-            source:
-              group: kubevela:ux
-            type: PrivilegedIdentityExchanger
+    {{- include "kubevela-cluster-gateway.proxyConfig" . | nindent 4 }}
 ---
 apiVersion: v1
 kind: Service

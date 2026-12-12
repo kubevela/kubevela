@@ -198,6 +198,7 @@ featureGates:
 ## @param multicluster.clusterGateway.secureTLS.enabled Whether to enable secure TLS. When secure TLS and multicluster.enabled are on and cert-manager is off, the chart starts vela-core with --cluster-gateway-tls-secret, so vela-core generates the cluster-gateway serving cert at startup and sets the APIService caBundle when the APIService points at the chart's cluster-gateway Service
 ## @param multicluster.clusterGateway.secureTLS.certPath Path to the certificate file
 ## @param multicluster.clusterGateway.secureTLS.certManager.enabled Whether to enable cert-manager
+## @param multicluster.clusterGateway.clientGroupIdentityPenetration Have cluster-gateway send requests from users in group kubevela:client (every kubeconfig from vela auth gen-kubeconfig) to managed clusters as those users, so each managed cluster's RBAC applies to them. Managed clusters must be joined with a credential that can impersonate users, groups and userextras. Set false only to keep the earlier behaviour, where those requests use the cluster's stored credential
 ## @param multicluster.clusterGateway.serviceMonitor.enabled Whether to enable service monitor
 ## @param multicluster.clusterGateway.serviceMonitor.additionalLabels Additional labels for service monitor
 multicluster:
@@ -227,6 +228,7 @@ multicluster:
       certManager:
         enabled: false
       certPath: /etc/k8s-cluster-gateway-certs
+    clientGroupIdentityPenetration: true
 
 
 ## @section Test parameters
