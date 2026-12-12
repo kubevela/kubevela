@@ -304,12 +304,12 @@ type queryCall struct {
 	Pod             string
 }
 
-// decodeQueryCall reads the fields the query checks need from a call's
-// $params, or from the call itself where a template puts them at the top
-// level (the legacy ql package, #GetApplicationTree), one field at a time.
-func decodeQueryCall(v cue.Value) (queryCall, error) {
-	if p := v.LookupPath(cue.ParsePath("$params")); p.Exists() {
-		v = p
+// decodeQueryCall reads the fields the query checks need, one field at a
+// time, from where the provider decodes them: the call itself for the legacy
+// ql package (legacyShape), its $params otherwise.
+func decodeQueryCall(v cue.Value, legacyShape bool) (queryCall, error) {
+	if !legacyShape {
+		v = v.LookupPath(cue.ParsePath("$params"))
 	}
 	var c queryCall
 	for path, into := range map[string]*string{
@@ -362,8 +362,9 @@ var queryChecks = map[string]func(ctx context.Context, c queryCall) error{
 // confineQuery returns the query (or legacy ql) providers in fns with each
 // read checked by renderscope.CheckRead, by the running step's scope, before
 // it runs. A function with no check is refused when a scope is recorded: a
-// new read must be given one before a step may call it.
-func confineQuery(fns map[string]cuexruntime.ProviderFn) map[string]cuexruntime.ProviderFn {
+// new read must be given one before a step may call it. legacyShape is true
+// for the ql package, whose calls carry their parameters at the top level.
+func confineQuery(fns map[string]cuexruntime.ProviderFn, legacyShape bool) map[string]cuexruntime.ProviderFn {
 	out := make(map[string]cuexruntime.ProviderFn, len(fns))
 	for do, fn := range fns {
 		// The query and ql packages include the legacy kube providers: those are checked as
@@ -384,7 +385,7 @@ func confineQuery(fns map[string]cuexruntime.ProviderFn) map[string]cuexruntime.
 			if check == nil {
 				return v, fmt.Errorf("query %s is not available to workflow steps", do)
 			}
-			c, err := decodeQueryCall(v)
+			c, err := decodeQueryCall(v, legacyShape)
 			if err != nil {
 				return v, err
 			}
