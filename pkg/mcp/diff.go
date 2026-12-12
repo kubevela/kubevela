@@ -409,7 +409,7 @@ func unmodelledPolicies(app *v1beta1.Application) []string {
 
 // selectedObjects names the ref-objects components whose objects the
 // controller selects from the cluster (by label, or every object of a
-// resource) or loads from a URL when it deploys. The render shows the
+// resource), reads from another cluster, or loads from a URL when it deploys. The render shows the
 // selector, not the objects, so the diff cannot say what is written or where.
 func selectedObjects(app *v1beta1.Application) []string {
 	var out []string
@@ -426,6 +426,10 @@ func selectedObjects(app *v1beta1.Application) []string {
 			continue
 		}
 		for _, o := range spec.Objects {
+			if cluster, _ := o["cluster"].(string); cluster != "" && cluster != multicluster.ClusterLocalName {
+				out = append(out, fmt.Sprintf("component %s of type ref-objects reads objects from cluster %s", ident(c.Name), ident(cluster)))
+				break
+			}
 			if name, _ := o["name"].(string); name == "" {
 				out = append(out, fmt.Sprintf("component %s of type ref-objects selects objects from the cluster rather than naming them", ident(c.Name)))
 				break

@@ -1252,8 +1252,13 @@ var _ = Describe("ref-objects components that select or load objects", func() {
 		Expect(selectedObjects(app(`{"urls":["https://example.com/x.yaml"]}`))).To(ConsistOf(ContainSubstring("URL")))
 	})
 
+	It("names a component that reads a named object from another cluster", func() {
+		Expect(selectedObjects(app(`{"objects":[{"resource":"configmap","name":"cfg","cluster":"spoke"}]}`))).To(ConsistOf(ContainSubstring("reads objects from cluster spoke")))
+	})
+
 	It("names nothing for objects referred to by name, or for other component types", func() {
 		Expect(selectedObjects(app(`{"objects":[{"resource":"configmap","name":"cfg"}]}`))).To(BeEmpty())
+		Expect(selectedObjects(app(`{"objects":[{"resource":"configmap","name":"cfg","cluster":"local"}]}`))).To(BeEmpty())
 		other := app(`{"objects":[{"resource":"configmap"}]}`)
 		other.Spec.Components[0].Type = "k8s-objects"
 		Expect(selectedObjects(other)).To(BeEmpty())
