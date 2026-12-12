@@ -18,13 +18,17 @@ package scopecatalog
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
@@ -75,7 +79,21 @@ func TestDiscovererReadsTheClusterAndItsCRDs(t *testing.T) {
 	ns, ok := kinds[schema.GroupKind{Kind: "Namespace"}]
 	require.True(t, ok)
 	require.False(t, ns.Namespaced)
-	for gk := range kinds {
-		require.NotContains(t, gk.Kind, "/", "subresources are not kinds")
-	}
+	_, ok = kinds[schema.GroupKind{Group: "apps", Kind: "Scale"}]
+	require.False(t, ok, "a subresource (deployments/scale) is not a kind")
+}
+
+// Discovery of a cluster that does not answer gives up after discoveryTimeout.
+func TestDiscoveryIsBounded(t *testing.T) {
+	prev := discoveryTimeout
+	discoveryTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { discoveryTimeout = prev })
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	t.Cleanup(func() { close(release); srv.Close() })
+
+	start := time.Now()
+	_, err := NewDiscoverer(&rest.Config{Host: srv.URL})(context.Background(), "local")
+	require.Error(t, err)
+	require.Less(t, time.Since(start), 5*time.Second)
 }

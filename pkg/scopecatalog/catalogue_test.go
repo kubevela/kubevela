@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -266,6 +267,75 @@ func TestRunRefreshesEveryListedCluster(t *testing.T) {
 func TestConfigMapNameIsAValidName(t *testing.T) {
 	require.Equal(t, "scope-catalogue-local", ConfigMapName(""))
 	require.Equal(t, "scope-catalogue-east-1", ConfigMapName("east-1"))
+	for _, cluster := range []string{"", "local", "east-1", "prod.eu-west-1"} {
+		require.Empty(t, validation.IsDNS1123Subdomain(ConfigMapName(cluster)), cluster)
+	}
+}
+
+// A kind's scope is kept while its CRD is the same one: only a CRD with another uid, or a kind
+// whose CRD the catalogue cannot see, takes the scope discovery now reports.
+func TestAKindKeepsItsScopeWhileItsCRDIsTheSame(t *testing.T) {
+	d := &fakeDiscovery{}
+	d.set("local", widget, Entry{Namespaced: false, CRDUID: "u1"})
+	d.set("local", gadget, Entry{Namespaced: false})
+	s := newStore(d, nil, newClock())
+	ctx := context.Background()
+	require.NoError(t, s.Refresh(ctx, "local"))
+
+	d.set("local", widget, Entry{Namespaced: true, CRDUID: "u1"})
+	d.set("local", gadget, Entry{Namespaced: true})
+	require.NoError(t, s.Refresh(ctx, "local"))
+	ns, _ := s.Lookup(ctx, "local", widget)
+	require.False(t, ns, "the same CRD keeps its scope")
+	ns, _ = s.Lookup(ctx, "local", gadget)
+	require.True(t, ns, "without a CRD uid, discovery decides")
+
+	d.set("local", widget, Entry{Namespaced: true, CRDUID: "u2"})
+	require.NoError(t, s.Refresh(ctx, "local"))
+	ns, _ = s.Lookup(ctx, "local", widget)
+	require.True(t, ns, "a recreated CRD takes its new scope")
+}
+
+// The first lookup on a cluster discovers it once, even for a kind it does not have.
+func TestAFirstLookupDiscoversOnce(t *testing.T) {
+	d := &fakeDiscovery{}
+	d.set("east", widget, Entry{Namespaced: true})
+	s := newStore(d, nil, newClock())
+	_, known := s.Lookup(context.Background(), "east", missing)
+	require.False(t, known)
+	require.Equal(t, 1, d.count("east"))
+}
+
+// A cluster no longer listed leaves nothing behind, its refresh lock included.
+func TestAForgottenClusterDropsItsLock(t *testing.T) {
+	d := &fakeDiscovery{}
+	d.set("east", widget, Entry{Namespaced: true})
+	s := newStore(d, nil, newClock())
+	ctx := context.Background()
+	require.NoError(t, s.Refresh(ctx, "east"))
+	s.forgetUnlisted(ctx, nil, nil)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	require.NotContains(t, s.clusters, "east")
+	require.NotContains(t, s.refreshing, "east")
+}
+
+// Run with no interval set falls back to the default rather than failing.
+func TestRunWithoutAnInterval(t *testing.T) {
+	s := newStore(&fakeDiscovery{}, nil, newClock())
+	s.Interval = 0
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Run(ctx, func(context.Context) ([]string, error) { return nil, nil })
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not stop")
+	}
 }
 
 func TestALookupNeverWrites(t *testing.T) {

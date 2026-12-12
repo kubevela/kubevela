@@ -113,7 +113,7 @@ func NewStore(discover Discoverer, writer client.Client, namespace string) *Stor
 		discover:     discover,
 		writer:       writer,
 		namespace:    namespace,
-		Interval:     10 * time.Minute,
+		Interval:     DefaultInterval,
 		MissInterval: 30 * time.Second,
 		clusters:     map[string]*clusterKinds{},
 		refreshing:   map[string]*sync.Mutex{},
@@ -135,6 +135,9 @@ func ConfigMapName(cluster string) string {
 	return ConfigMapPrefix + clusterName(cluster)
 }
 
+// DefaultInterval is how old a cluster's catalogue may get before it is discovered again.
+const DefaultInterval = 10 * time.Minute
+
 // Lookup reports whether gk is namespaced on cluster (empty for the hub),
 // and whether the catalogue knows it at all. A cluster seen for the first
 // time, or one whose catalogue is older than Interval, is discovered first;
@@ -153,7 +156,8 @@ func (s *Store) Lookup(ctx context.Context, cluster string, gk schema.GroupKind)
 	retry := ck == nil || now.Sub(ck.tried) >= s.MissInterval
 	s.mu.Unlock()
 
-	if stale && retry {
+	refreshed := stale && retry
+	if refreshed {
 		_ = s.refresh(ctx, cluster, false)
 	}
 	if e, ok := s.get(cluster, gk); ok {
@@ -166,7 +170,7 @@ func (s *Store) Lookup(ctx context.Context, cluster string, gk schema.GroupKind)
 		ck.missed = s.now()
 	}
 	s.mu.Unlock()
-	if retry {
+	if retry && !refreshed {
 		_ = s.refresh(ctx, cluster, false)
 		if e, ok := s.get(cluster, gk); ok {
 			return e.Namespaced, true
@@ -219,9 +223,15 @@ func (s *Store) refresh(ctx context.Context, cluster string, write bool) error {
 	s.mu.Lock()
 	merged := make(map[schema.GroupKind]Entry, len(ck.kinds)+len(found))
 	maps.Copy(merged, ck.kinds)
-	// A kind's scope is fixed for the life of its CRD: a new entry, or one
-	// whose CRD was recreated, replaces what was known.
-	maps.Copy(merged, found)
+	// A kind's scope is fixed for the life of its CRD: a new entry, one whose
+	// CRD was recreated, or one with no CRD uid to compare replaces what was
+	// known; the same CRD keeps its scope whatever one discovery reports.
+	for gk, e := range found {
+		if old, ok := merged[gk]; ok && old.CRDUID != "" && old.CRDUID == e.CRDUID {
+			continue
+		}
+		merged[gk] = e
+	}
 	ck.kinds = merged
 	ck.at = s.now()
 	snapshot := make(map[string]Entry, len(merged))
@@ -271,7 +281,11 @@ func (s *Store) write(ctx context.Context, cluster string, kinds map[string]Entr
 // Run refreshes every cluster list returns, every Interval, until ctx is done,
 // and removes the catalogue of a cluster list no longer returns.
 func (s *Store) Run(ctx context.Context, list func(context.Context) ([]string, error)) {
-	tick := time.NewTicker(s.Interval)
+	interval := s.Interval
+	if interval <= 0 {
+		interval = DefaultInterval
+	}
+	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
 		clusters, err := list(ctx)
@@ -311,6 +325,12 @@ func (s *Store) forgetUnlisted(ctx context.Context, clusters []string, listErr e
 	for c := range s.clusters {
 		if !keep[c] {
 			delete(s.clusters, c)
+		}
+	}
+	// A refresh still running keeps the lock it took; the next one makes another.
+	for c := range s.refreshing {
+		if !keep[c] {
+			delete(s.refreshing, c)
 		}
 	}
 	s.mu.Unlock()
