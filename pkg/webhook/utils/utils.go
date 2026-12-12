@@ -116,7 +116,7 @@ func CompileCuexTemplate(ctx context.Context, cueTemplate string) (cue.Value, er
 // here, then hands the value to ValidateCompiledCuexTemplate and to its own
 // checks.
 func CompilePolicyTemplate(ctx context.Context, scope v1beta1.PolicyScope, namespace, cueTemplate string) (cue.Value, error) {
-	if err := checkPolicyTemplate(scope, namespace, cueTemplate); err != nil {
+	if err := checkPolicyTemplate(ctx, scope, namespace, cueTemplate); err != nil {
 		return cue.Value{}, err
 	}
 	ctx = helm.WithDryRun(ctx)
@@ -149,12 +149,12 @@ func policyCompiler(ctx context.Context, scope v1beta1.PolicyScope, namespace st
 }
 
 // checkPolicyTemplate refuses what the policy's compiler does not offer.
-func checkPolicyTemplate(scope v1beta1.PolicyScope, namespace, cueTemplate string) error {
+func checkPolicyTemplate(ctx context.Context, scope v1beta1.PolicyScope, namespace, cueTemplate string) error {
 	if scope == v1beta1.DefaultScope {
 		return velacuex.CheckWorkloadTemplate(cueTemplate)
 	}
 	if renderscope.TierOf(namespace) == renderscope.TierPlatform {
-		return velacuex.CheckPlatformPolicyTemplate(cueTemplate)
+		return velacuex.CheckPlatformPolicyTemplate(ctx, cueTemplate)
 	}
 	if err := velacuex.CheckWorkloadTemplate(cueTemplate); err != nil {
 		return err

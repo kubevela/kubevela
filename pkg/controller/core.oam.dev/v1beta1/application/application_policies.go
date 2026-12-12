@@ -706,10 +706,14 @@ func (h *AppHandler) renderPolicyCUETemplate(ctx monitorContext.Context, app *v1
 	// Application's namespace, and no Packages. A tenant template that imports
 	// vela/helm or a Package is refused here with the reason, rather than CUE's
 	// "builtin package undefined".
+	// A platform template that imports vela/helm follows
+	// --legacy-platform-policy-helm.
 	if renderscope.TierOf(policyDef.Namespace) != renderscope.TierPlatform {
 		if err := velacuex.CheckTenantPolicyTemplate(template); err != nil {
 			return cue.Value{}, err
 		}
+	} else if err := velacuex.CheckPlatformPolicyHelm(pCtx.GetCtx(), template); err != nil {
+		return cue.Value{}, err
 	}
 	goCtx := renderscope.WithDefinition(pCtx.GetCtx(), renderscope.DefinitionRef{
 		Kind: v1beta1.PolicyDefinitionKind, Name: policyDef.Name, Namespace: policyDef.Namespace})

@@ -37,6 +37,7 @@ var Defaults = map[string]legacy.Mode{
 	// audit on this release line: existing definitions keep working, and
 	// each use is reported.
 	velacuex.FlagWorkloadReadProviders: legacy.Audit,
+	velacuex.FlagPlatformPolicyHelm:    legacy.Audit,
 }
 
 // AddRenderFlags adds the render --legacy-* flags to fs.
@@ -58,4 +59,7 @@ func AddRenderFlags(fs *pflag.FlagSet) {
 	legacy.Register(fs, velacuex.FlagWorkloadReadProviders, &velacuex.LegacyWorkloadReadProviders, Defaults[velacuex.FlagWorkloadReadProviders],
 		"Keeps vela/kube #Get and #List callable from component, trait and default-scope policy templates; reads stay confined as --legacy-cross-namespace-reads says.",
 		velacuex.WorkloadReadProvidersHelp)
+	legacy.Register(fs, velacuex.FlagPlatformPolicyHelm, &velacuex.LegacyPlatformPolicyHelm, Defaults[velacuex.FlagPlatformPolicyHelm],
+		"Keeps Application-scoped and global policies installed in the system definition namespace importing vela/helm.",
+		"With off, such a policy is refused at admission and at render: its #Render installs or upgrades a Helm release on every render, with nothing to track or remove it. Deploy the chart with a helmchart component instead.")
 }

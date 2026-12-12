@@ -34,6 +34,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/guardedhttp"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/kuberead"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
@@ -54,8 +55,9 @@ var platformKubeReads = runtime.Must(cuexruntime.NewInternalPackage(kuberead.Pro
 // PolicyDefinition installed in the system definition namespace compiles
 // with: the workload packages, plus cluster reads and the guarded vela/http. These policies are platform code that enriches every
 // Application they cover, which is what they were documented to do. They do
-// not get kube writes. The same policies installed in any other namespace
-// compile with WorkloadPackages, like components and traits.
+// not get kube writes, and vela/helm only while --legacy-platform-policy-helm
+// allows it (CheckPlatformPolicyHelm). The same policies installed in any
+// other namespace compile with TenantPolicyPackages.
 //
 // TestPlatformPolicyPackageSetIsDeliberate pins this list.
 func PlatformPolicyPackages() []cuexruntime.Package {
@@ -179,7 +181,45 @@ func CheckTenantPolicyTemplate(src string) error {
 
 // CheckPlatformPolicyTemplate refuses what PlatformPolicyPackages does not
 // offer and validation would not report: kube writes, vela/config and
-// vela/registry.
-func CheckPlatformPolicyTemplate(src string) error {
+// vela/registry. vela/helm follows --legacy-platform-policy-helm
+// (CheckPlatformPolicyHelm).
+func CheckPlatformPolicyTemplate(ctx context.Context, src string) error {
+	if err := CheckPlatformPolicyHelm(ctx, src); err != nil {
+		return err
+	}
 	return checkTemplate(src, map[string]bool{"vela/http": true})
+}
+
+// FlagPlatformPolicyHelm is --legacy-platform-policy-helm: whether an
+// Application-scoped or global policy installed in the system definition
+// namespace may still import vela/helm.
+const FlagPlatformPolicyHelm = "platform-policy-helm"
+
+// LegacyPlatformPolicyHelm is --legacy-platform-policy-helm. On this release
+// line it defaults to audit: such a policy keeps rendering, and each use is
+// reported.
+var LegacyPlatformPolicyHelm = legacy.Audit
+
+// CheckPlatformPolicyHelm refuses, under --legacy-platform-policy-helm=off, a
+// platform Application-scoped or global policy template that imports
+// vela/helm, saying why; audit admits it and reports the use, on admits it
+// silently. A policy outside the system definition namespace never gets
+// vela/helm (CheckTenantPolicyTemplate).
+func CheckPlatformPolicyHelm(ctx context.Context, src string) error {
+	f, err := parser.ParseFile("template", src, parser.ImportsOnly)
+	if err != nil {
+		return nil //nolint:nilerr // compilation reports it, with its position
+	}
+	for _, spec := range f.Imports {
+		imp, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		imp, _, _ = strings.Cut(imp, ":")
+		if why, ok := refusedTenantPolicyImports[imp]; ok {
+			return LegacyPlatformPolicyHelm.Check(ctx, nil, nil, FlagPlatformPolicyHelm,
+				fmt.Sprintf("an Application-scoped PolicyDefinition may not import %q: %s", imp, why))
+		}
+	}
+	return nil
 }

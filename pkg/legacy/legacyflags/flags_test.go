@@ -35,6 +35,7 @@ var initialModes = map[string]legacy.Mode{
 	renderscope.FlagCrossNamespaceReads:  renderscope.LegacyCrossNamespaceReads,
 	renderscope.FlagCrossNamespaceWrites: renderscope.LegacyCrossNamespaceWrites,
 	velacuex.FlagWorkloadReadProviders:   velacuex.LegacyWorkloadReadProviders,
+	velacuex.FlagPlatformPolicyHelm:      velacuex.LegacyPlatformPolicyHelm,
 }
 
 // Code that never registers the flags (tests, library users) runs with the variables' declared
