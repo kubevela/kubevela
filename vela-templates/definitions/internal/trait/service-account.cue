@@ -36,11 +36,18 @@ template: {
 
 	_clusterPrivileges: [if parameter.privileges != _|_ for p in parameter.privileges if p.scope == "cluster" {p}]
 	_namespacePrivileges: [if parameter.privileges != _|_ for p in parameter.privileges if p.scope == "namespace" {p}]
-	// Outside vela-system a Role may not grant escalate, bind or impersonate.
+	// Outside vela-system a Role may not grant escalate, bind or impersonate,
+	// nor the * verb on the resources those verbs act on.
 	_refusedVerbs: ["escalate", "bind", "impersonate"]
-	errs: [if context.namespace != "vela-system" for p in _namespacePrivileges for v in p.verbs for r in _refusedVerbs if v == r {
-		"the \(r) verb may not be granted to a ServiceAccount in namespace \(context.namespace)"
-	}]
+	_refusedResources: "^([*]|roles|clusterroles|users|groups|serviceaccounts|uids|userextras/.*)$"
+	errs: [
+		if context.namespace != "vela-system" for p in _namespacePrivileges for v in p.verbs for r in _refusedVerbs if v == r {
+			"the \(r) verb may not be granted to a ServiceAccount in namespace \(context.namespace)"
+		},
+		if context.namespace != "vela-system" for p in _namespacePrivileges if p.resources != _|_ for v in p.verbs if v == "*" for r in p.resources if r =~ _refusedResources {
+			"the * verb may not be granted on \(r) to a ServiceAccount in namespace \(context.namespace)"
+		},
+	]
 	outputs: {
 		if parameter.create {
 			"service-account": {
