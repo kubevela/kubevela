@@ -63,8 +63,8 @@ func TestAFailedReadIsReportedInReturnsErr(t *testing.T) {
 		"CollectPods":          `query.#CollectPods & {$params: app: {name: "demo", namespace: "default", filter: {kind: "Pod", apiVersion: "v1"}, withTree: true}}`,
 		"CollectServices":      `query.#CollectServices & {$params: app: {name: "demo", namespace: "default", filter: {kind: "Service", apiVersion: "v1"}, withTree: true}}`,
 		"SearchEvents":         `query.#SearchEvents & {$params: {cluster: "", value: {apiVersion: "v1", kind: "Pod", metadata: {name: "p", namespace: "default"}}}}`,
-		// #GetApplicationTree declares no closed $returns, so it takes the error without a schema change.
-		"GetApplicationTree": `query.#GetApplicationTree & {app: ` + app + `}`,
+		// #GetApplicationTree reads $params and returns $returns since #7872; its $returns allows err.
+		"GetApplicationTree": `query.#GetApplicationTree & {$params: app: ` + app + `}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			// the view handles err itself, as the shipped views do
