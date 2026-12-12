@@ -71,6 +71,39 @@ const FlagServiceAccountRoleVerbs = "service-account-role-verbs"
 // defaults to audit: such a rule still renders, and each one is reported.
 var LegacyServiceAccountRoleVerbs = legacy.Audit
 
+// decodeLegacyErrs reads v as a struct of lists of strings, refusing anything else, null
+// included, which Decode would take for an empty value.
+func decodeLegacyErrs(v cue.Value) (map[string][]string, bool) {
+	if v.Kind() != cue.StructKind {
+		return nil, false
+	}
+	iter, err := v.Fields()
+	if err != nil {
+		return nil, false
+	}
+	out := map[string][]string{}
+	for iter.Next() {
+		list := iter.Value()
+		if list.Kind() != cue.ListKind {
+			return nil, false
+		}
+		items, err := list.List()
+		if err != nil {
+			return nil, false
+		}
+		msgs := []string{}
+		for items.Next() {
+			msg, err := items.Value().String()
+			if err != nil {
+				return nil, false
+			}
+			msgs = append(msgs, msg)
+		}
+		out[iter.Selector().Unquoted()] = msgs
+	}
+	return out, true
+}
+
 // legacyErrsFlags are the --legacy-* flags a template's legacyErrs may name.
 var legacyErrsFlags = map[string]*legacy.Mode{
 	FlagServiceAccountRoleVerbs: &LegacyServiceAccountRoleVerbs,
@@ -85,8 +118,8 @@ func legacyErrors(ctx context.Context, val cue.Value, kind, name string) []strin
 	if !v.Exists() {
 		return nil
 	}
-	var byFlag map[string][]string
-	if err := v.Decode(&byFlag); err != nil {
+	byFlag, ok := decodeLegacyErrs(v)
+	if !ok {
 		return []string{fmt.Sprintf("%s definition %s has a malformed %s field: expected a list of strings under each flag name", kind, name, LegacyErrsFieldName)}
 	}
 	flags := make([]string, 0, len(byFlag))

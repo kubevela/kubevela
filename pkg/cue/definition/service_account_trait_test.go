@@ -191,6 +191,12 @@ func TestAMalformedLegacyErrsIsAnError(t *testing.T) {
 	err := NewTraitAbstractEngine("t").Complete(ctx, `legacyErrs: "service-account-role-verbs": [{token: "s3cr3t"}]`, map[string]interface{}{})
 	require.ErrorContains(t, err, "malformed legacyErrs")
 	require.NotContains(t, err.Error(), "s3cr3t")
+	for _, tmpl := range []string{`legacyErrs: null`, `legacyErrs: "service-account-role-verbs": null`,
+		`legacyErrs: "service-account-role-verbs": [null]`, `legacyErrs: ["x"]`} {
+		require.ErrorContains(t, NewTraitAbstractEngine("t").Complete(ctx, tmpl, map[string]interface{}{}), "malformed legacyErrs", tmpl)
+	}
+	require.NoError(t, NewTraitAbstractEngine("t").Complete(ctx, `legacyErrs: "service-account-role-verbs": []`, map[string]interface{}{}), "an empty list refuses nothing")
+	require.NoError(t, NewTraitAbstractEngine("t").Complete(ctx, `legacyErrs: {}`, map[string]interface{}{}), "nor does an empty struct")
 
 	err = NewWorkloadAbstractEngine("w").Complete(ctx, `output: {apiVersion: "v1", kind: "ConfigMap"}
 legacyErrs: "no-such-flag": ["refused as written"]`, map[string]interface{}{})
