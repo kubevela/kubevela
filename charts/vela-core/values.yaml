@@ -235,9 +235,10 @@ featureGates:
 ## Each setting keeps, for a while, a behaviour a security fix removed:
 ## "off" applies the new rule, "audit" keeps the old behaviour and reports
 ## each use as a kubevela_legacy_behaviour_total metric, a log line naming
-## the object that relies on it (usually the Application) and a Warning
-## Event on that object, "on" keeps it silently. All are temporary and will be removed
-## in a later release. Quote the values: YAML reads a bare off as false.
+## the object that relies on it (usually the Application) and, from the
+## controller, a Warning Event on that object (admission only logs), "on"
+## keeps it silently. All are temporary and will be removed in a later release.
+## Quote the values: YAML reads a bare off as false.
 ##
 ## @param legacy.clusterScopedReads Keep kube get and list from templates and workflow steps reaching cluster-scoped objects (--legacy-cluster-scoped-reads)
 ## @param legacy.clusterScopedWrites Keep cluster-scoped writes by definitions outside the system definition namespace, and by Applications outside it that their Namespace does not allow (--legacy-cluster-scoped-writes)

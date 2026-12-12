@@ -75,9 +75,10 @@ var WorkloadCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compi
 	return compiler
 })
 
-// loadExternalPackages loads the external CUE Packages into compiler through
-// externalpackages, and keeps them current when the watch is enabled. what
-// names the compiler in logs.
+// loadExternalPackages loads the Packages in the system definition namespace,
+// or in every namespace under --legacy-namespaced-packages, into compiler,
+// and keeps them current when the watch is enabled. what names the compiler
+// in logs.
 func loadExternalPackages(compiler *cuex.Compiler, what string) {
 	externalpackages.GuardProviderClient()
 	// See the note in pkg/workflow/providers/compiler.go: LoadExternalPackages
