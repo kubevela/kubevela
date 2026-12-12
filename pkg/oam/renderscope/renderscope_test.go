@@ -449,6 +449,8 @@ func TestClusterScopedAccessHasItsOwnLegacyFlag(t *testing.T) {
 	pv := Target{Name: "pv", GroupKind: schema.GroupKind{Kind: "PersistentVolume"}}
 	crb := Target{Name: "x", GroupKind: schema.GroupKind{Group: "rbac.authorization.k8s.io", Kind: "ClusterRoleBinding"}}
 	other := Target{Namespace: "vela-system", Name: "x", GroupKind: configMap, Namespaced: true}
+	remotePV := Target{Cluster: "east", Name: "pv", GroupKind: schema.GroupKind{Kind: "PersistentVolume"}}
+	remoteCRB := Target{Cluster: "east", Name: "x", GroupKind: crb.GroupKind}
 
 	require.ErrorContains(t, CheckRead(tenant, pv), "--legacy-cluster-scoped-reads=audit or on")
 	require.ErrorContains(t, CheckWrite(tenant, crb), "--legacy-cluster-scoped-writes=audit or on")
@@ -460,6 +462,16 @@ func TestClusterScopedAccessHasItsOwnLegacyFlag(t *testing.T) {
 		require.NoError(t, CheckWrite(tenant, other))
 		require.Error(t, CheckRead(tenant, pv), "cluster-scoped reads stay refused")
 		require.Error(t, CheckWrite(tenant, crb), "cluster-scoped writes stay refused")
+		require.ErrorContains(t, CheckRead(tenant, remotePV), "--legacy-cluster-scoped-reads", "on another cluster too")
+		require.ErrorContains(t, CheckWrite(tenant, remoteCRB), "--legacy-cluster-scoped-writes", "on another cluster too")
+	})
+	t.Run("both lifted", func(t *testing.T) {
+		withMode(t, &LegacyCrossNamespaceReads, legacy.On)
+		withMode(t, &LegacyCrossNamespaceWrites, legacy.On)
+		withMode(t, &LegacyClusterScopedReads, legacy.On)
+		withMode(t, &LegacyClusterScopedWrites, legacy.On)
+		require.NoError(t, CheckRead(tenant, remotePV))
+		require.NoError(t, CheckWrite(tenant, remoteCRB))
 	})
 	t.Run("cluster-scoped lifted", func(t *testing.T) {
 		withMode(t, &LegacyClusterScopedReads, legacy.Audit)
@@ -468,5 +480,7 @@ func TestClusterScopedAccessHasItsOwnLegacyFlag(t *testing.T) {
 		require.NoError(t, CheckWrite(tenant, crb))
 		require.Error(t, CheckRead(tenant, other), "cross-namespace reads stay refused")
 		require.Error(t, CheckWrite(tenant, other), "cross-namespace writes stay refused")
+		require.ErrorContains(t, CheckRead(tenant, remotePV), "--legacy-cross-namespace-reads", "another cluster stays refused")
+		require.ErrorContains(t, CheckWrite(tenant, remoteCRB), "--legacy-cross-namespace-writes", "another cluster stays refused")
 	})
 }

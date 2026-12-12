@@ -104,7 +104,9 @@ func (t Target) describe() string {
 // on the hub cluster, of a namespaced type, in the hub Application's
 // namespace or a namespace whose read grant lists it. A read of one Namespace
 // object is a read in the namespace it names. A read with no scope recorded is
-// refused. --legacy-cross-namespace-reads can keep the old behaviour.
+// refused. --legacy-cross-namespace-reads can keep the old behaviour for other
+// namespaces and clusters, --legacy-cluster-scoped-reads for cluster-scoped
+// objects; one on another cluster needs both.
 func CheckRead(ctx context.Context, t Target) error {
 	return check(ctx, DefaultGrants, Read, t)
 }
@@ -114,7 +116,8 @@ func CheckRead(ctx context.Context, t Target) error {
 // cluster, of a namespaced type, in the hub Application's namespace or a
 // namespace whose write grant lists it. A write with no scope recorded is
 // treated as tenant tier. --legacy-cross-namespace-writes can keep the old
-// behaviour.
+// behaviour for other namespaces and clusters, --legacy-cluster-scoped-writes
+// for cluster-scoped objects; one on another cluster needs both.
 func CheckWrite(ctx context.Context, t Target) error {
 	if s, ok := From(ctx); ok && s.Tier == TierPlatform {
 		return nil
@@ -141,26 +144,34 @@ const RestartAfterGrant = "once it is granted (or whatever else refused it is fi
 
 // check refuses the access unless the legacy flag for what it reaches keeps
 // the old behaviour: cluster-scoped objects and other namespaces have a flag
-// each, so lifting one never lifts the other.
+// each, so lifting one never lifts the other. A cluster-scoped object on
+// another cluster needs both.
 func check(ctx context.Context, g *Grants, access Access, t Target) error {
 	reason, clusterScoped, grantable := refusal(ctx, g, access, t)
 	if reason == "" {
 		return nil
 	}
-	mode, flag := LegacyCrossNamespaceReads, FlagCrossNamespaceReads
-	switch {
-	case clusterScoped && access == Read:
-		mode, flag = LegacyClusterScopedReads, FlagClusterScopedReads
-	case clusterScoped:
-		mode, flag = LegacyClusterScopedWrites, FlagClusterScopedWrites
-	case access == Write:
-		mode, flag = LegacyCrossNamespaceWrites, FlagCrossNamespaceWrites
+	type gate struct {
+		mode legacy.Mode
+		flag string
 	}
-	if err := mode.Check(ctx, nil, nil, flag, reason); err != nil {
-		if grantable {
-			return fmt.Errorf("%w; %s", err, RestartAfterGrant)
+	crossNamespace, clusterScopedGate := gate{LegacyCrossNamespaceReads, FlagCrossNamespaceReads}, gate{LegacyClusterScopedReads, FlagClusterScopedReads}
+	if access == Write {
+		crossNamespace, clusterScopedGate = gate{LegacyCrossNamespaceWrites, FlagCrossNamespaceWrites}, gate{LegacyClusterScopedWrites, FlagClusterScopedWrites}
+	}
+	gates := []gate{crossNamespace}
+	if remote := namespaceObjectRead(access, t); clusterScoped {
+		gates = []gate{clusterScopedGate}
+	} else if !multicluster.IsLocal(remote.Cluster) && !remote.Namespaced {
+		gates = []gate{clusterScopedGate, crossNamespace}
+	}
+	for _, g := range gates {
+		if err := g.mode.Check(ctx, nil, nil, g.flag, reason); err != nil {
+			if grantable {
+				return fmt.Errorf("%w; %s", err, RestartAfterGrant)
+			}
+			return err
 		}
-		return err
 	}
 	return nil
 }
