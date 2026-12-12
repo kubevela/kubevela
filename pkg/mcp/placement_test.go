@@ -51,7 +51,16 @@ var _ = Describe("placement of a topology policy", func() {
 		Entry("the deprecated selector beside a label selector", `{"clusterLabelSelector":{"region":"eu"},"clusterSelector":{"region":"us"}}`, true, false),
 		Entry("the deprecated selector beside null modern selectors", `{"clusters":null,"clusterLabelSelector":null,"clusterSelector":{"region":"eu"}}`, false, true),
 		Entry("a namespace only", `{"namespace":"team-a"}`, false, false),
+		// The controller decodes into its typed spec with encoding/json, which
+		// matches field names without regard to case.
+		Entry("clusters spelled Clusters", `{"Clusters":["prod-eu"]}`, true, false),
+		Entry("a label selector spelled CLUSTERLABELSELECTOR", `{"CLUSTERLABELSELECTOR":{"region":"eu"}}`, true, false),
+		Entry("properties the controller would refuse", `{"clusters":["a"],"unknownField":1}`, false, true),
 	)
+
+	It("reads a namespace spelled Namespace", func() {
+		Expect(topology(`{"Namespace":"prod-payments"}`).namespaces).To(ContainElement([2]string{"topology policy where", "prod-payments"}))
+	})
 })
 
 var _ = Describe("an event and the condition transition it belongs to", func() {

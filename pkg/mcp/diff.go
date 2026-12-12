@@ -36,8 +36,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/utils"
 )
 
 const (
@@ -116,6 +119,15 @@ type diffRecord struct {
 	// opaqueSteps are workflow step types whose writes the render does not
 	// show, such as apply-object or webhook steps.
 	opaqueSteps []string
+	// unmodelledPolicies are policies the controller applies to the
+	// components before deploying them and the render does not.
+	unmodelledPolicies []string
+	// adoptingPolicies let the controller overwrite or share objects that
+	// already exist, which the diff shows as additions.
+	adoptingPolicies []string
+	// refObjects are ref-objects components, whose objects the controller
+	// reads or loads when it deploys.
+	refObjects []string
 	// promptNonce is set when apply_application asks the user to confirm.
 	// The answering call must echo it, so a confirmation is only accepted
 	// for a prompt this server issued.
@@ -223,9 +235,13 @@ func (d *deps) diffApplication(ctx context.Context, _ *sdk.CallToolRequest, in D
 		out.Evidence = append(out.Evidence, fmt.Sprintf("no Application %s/%s exists; compared against nothing", app.Namespace, app.Name))
 	}
 
+	out.Meta.Warnings = append(out.Meta.Warnings, lookupWarnings(target.skippedLookups)...)
+	if base != nil {
+		out.Meta.Warnings = append(out.Meta.Warnings, lookupWarnings(base.skippedLookups)...)
+	}
 	out.ChangeSet = buildChangeSet(base, target)
 	out.Risk = classify(out.ChangeSet)
-	out.Token, out.ExpiresAt = d.issueToken(app, in.Application, baseName, live, out.ChangeSet, out.Risk, len(defs), target)
+	out.Token, out.ExpiresAt = d.issueToken(app, in.Application, baseName, live, out.ChangeSet, out.Risk, len(defs), target, d.localStepDefinitions(ctx, cli, app))
 	warnings := out.Meta.Warnings
 	out.Meta = d.meta(ctx)
 	out.Meta.Warnings = append(out.Meta.Warnings, warnings...)
@@ -316,6 +332,99 @@ func opaqueSteps(app *v1beta1.Application) []string {
 	return out
 }
 
+// deployStepTypes are the step types that deploy the components: the ones
+// a declared workflow names, or the controller generates when there is none.
+var deployStepTypes = []string{"deploy", "apply-component", "builtin-apply-component", "apply-application"}
+
+// localStepDefinitions names the deploy step types the Application uses
+// that a WorkflowStepDefinition in its own namespace defines. The controller
+// looks a step type up there before the system namespace, so such a
+// definition runs in place of the built-in one, and the render cannot see
+// what it writes. A type whose lookup fails is named too.
+func (d *deps) localStepDefinitions(ctx context.Context, cli client.Client, app *v1beta1.Application) []string {
+	if app.Namespace == "" || app.Namespace == d.opts.SystemNamespace {
+		return nil
+	}
+	used := map[string]bool{}
+	if app.Spec.Workflow == nil || len(app.Spec.Workflow.Steps) == 0 {
+		for _, t := range deployStepTypes {
+			used[t] = true
+		}
+	} else {
+		for _, s := range app.Spec.Workflow.Steps {
+			used[s.Type] = true
+			for _, sub := range s.SubSteps {
+				used[sub.Type] = true
+			}
+		}
+	}
+	var out []string
+	for _, t := range deployStepTypes {
+		if !used[t] {
+			continue
+		}
+		err := cli.Get(ctx, client.ObjectKey{Namespace: app.Namespace, Name: t}, &v1beta1.WorkflowStepDefinition{})
+		switch {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			out = append(out, fmt.Sprintf("%s (whether namespace %s defines its own could not be read: %s)", t, app.Namespace, redactLine(err.Error())))
+		default:
+			out = append(out, fmt.Sprintf("%s as defined in namespace %s, not the built-in", t, app.Namespace))
+		}
+	}
+	return out
+}
+
+// componentPolicies are the policy types the deploy step applies to the
+// component set before it deploys it: override patches, adds or retypes
+// components, replication copies them. The dry-run render applies neither.
+var componentPolicies = map[string]bool{"override": true, "replication": true}
+
+// adoptingPolicies names the declared policies that let the controller write
+// over an object that already exists, which the diff, comparing renders
+// only, shows as an addition.
+func adoptingPolicies(app *v1beta1.Application) []string {
+	dn := policyDisplayNames(app)
+	var out []string
+	for _, p := range app.Spec.Policies {
+		if adoptingTypes[p.Type] {
+			out = append(out, fmt.Sprintf("policy %s of type %s", displayName(dn, p.Name), ident(p.Type)))
+		}
+	}
+	return out
+}
+
+// unmodelledPolicies names the declared policies whose effect on what is
+// deployed the render does not show. A deploy step cannot carry inline
+// policies here: the controller's strict decode of its properties, which
+// the render shares, refuses them.
+func unmodelledPolicies(app *v1beta1.Application) []string {
+	dn := policyDisplayNames(app)
+	var out []string
+	for _, p := range app.Spec.Policies {
+		if componentPolicies[p.Type] {
+			out = append(out, fmt.Sprintf("policy %s of type %s", displayName(dn, p.Name), ident(p.Type)))
+		}
+	}
+	return out
+}
+
+// refObjects names every ref-objects component. The controller copies
+// their objects from the cluster, or loads them from a URL, when it deploys:
+// even an object named outright brings its namespace, labels, cluster and
+// kind from the live copy. The render shows only the reference, so the diff
+// cannot say what is written or where.
+func refObjects(app *v1beta1.Application) []string {
+	dn := componentDisplayNames(app)
+	var out []string
+	for _, c := range app.Spec.Components {
+		if c.Type == v1alpha1.RefObjectsComponentType {
+			out = append(out, fmt.Sprintf("component %s of type ref-objects copies objects the controller reads from the cluster or a URL when it deploys", displayName(dn, c.Name)))
+		}
+	}
+	return out
+}
+
 // renderedNamespaces lists the namespaces a render writes objects into.
 func renderedNamespaces(r *rendered) []string {
 	seen := map[string]bool{}
@@ -357,6 +466,24 @@ type placement struct {
 	unknown []string
 }
 
+// withObjectClusters adds every rendered object that names its own cluster.
+// The controller dispatches each object to the cluster in its
+// app.oam.dev/cluster label (ResourcesWithClusterName fills the label only
+// when it is empty), so a component or trait can send one object to a
+// managed cluster with no topology at all.
+func (p placement) withObjectClusters(r *rendered) placement {
+	for _, rr := range append(append([]RenderedResource{}, r.resources...), r.policyResources...) {
+		obj := r.objects[resourceKey(rr.APIVersion, rr.Kind, rr.Namespace, rr.Name)]
+		if obj == nil {
+			continue
+		}
+		if c := oam.GetCluster(obj); c != "" && c != multicluster.ClusterLocalName {
+			p.clusters = append(p.clusters, fmt.Sprintf("%s %s is labelled %s=%s", rr.Kind, objectName(rr.Namespace, rr.Name), oam.LabelAppCluster, ident(c)))
+		}
+	}
+	return p
+}
+
 // placementOf reads the placement an Application declares: topology
 // policies, and the cluster and namespace of apply-component steps. A
 // topology policy or step whose properties do not parse, a policy of the
@@ -377,16 +504,21 @@ func placementOf(app *v1beta1.Application) placement {
 		if pol.Type != "topology" {
 			continue
 		}
-		props := map[string]any{}
+		// Read exactly as the controller reads it: strictly into its typed
+		// spec with encoding/json, which matches field names without regard
+		// to case, so Namespace or CLUSTERS place resources like their
+		// lowercase spelling. Properties the controller would refuse make
+		// the placement unknown rather than local.
+		spec := &v1alpha1.TopologyPolicySpec{}
 		if pol.Properties != nil && len(pol.Properties.Raw) > 0 {
-			if err := json.Unmarshal(pol.Properties.Raw, &props); err != nil {
-				p.unknown = append(p.unknown, fmt.Sprintf("topology policy %s has properties that do not parse", pol.Name))
+			if err := utils.StrictUnmarshal(pol.Properties.Raw, spec); err != nil {
+				p.unknown = append(p.unknown, fmt.Sprintf("topology policy %s has properties the controller would not read: %s", pol.Name, redactLine(err.Error())))
 				continue
 			}
 		}
 		// The controller reads clusters first, then clusterLabelSelector, and
 		// a null value is the same as an absent key.
-		modern := props["clusters"] != nil || props["clusterLabelSelector"] != nil
+		modern := spec.Clusters != nil || spec.ClusterLabelSelector != nil
 		if modern {
 			p.clusters = append(p.clusters, fmt.Sprintf("topology policy %s selects clusters", pol.Name))
 		}
@@ -395,18 +527,11 @@ func placementOf(app *v1beta1.Application) placement {
 		// runs with the DeprecatedPolicySpec gate; otherwise the controller
 		// places locally. This server runs in the CLI and cannot read that
 		// gate, so the placement is unknown rather than a fan-out.
-		if !modern && props["clusterSelector"] != nil {
+		if !modern && spec.DeprecatedClusterSelector != nil {
 			p.unknown = append(p.unknown, fmt.Sprintf("topology policy %s uses the deprecated clusterSelector, whose effect depends on vela-core's DeprecatedPolicySpec feature gate", pol.Name))
 		}
-		if v, ok := props["namespace"]; ok {
-			ns, isString := v.(string)
-			if !isString {
-				p.unknown = append(p.unknown, fmt.Sprintf("topology policy %s sets a namespace that is not a string", pol.Name))
-				continue
-			}
-			if ns != "" {
-				p.namespaces = append(p.namespaces, [2]string{"topology policy " + pol.Name, ns})
-			}
+		if spec.Namespace != "" {
+			p.namespaces = append(p.namespaces, [2]string{"topology policy " + pol.Name, spec.Namespace})
 		}
 	}
 	if app.Spec.Workflow == nil {
@@ -577,7 +702,7 @@ func baseFromRevision(rev *v1beta1.ApplicationRevision, target *v1beta1.Applicat
 // object's resourceVersion and the exact submitted document. The document is
 // hashed as bytes, so an edit after the diff, however small, invalidates the
 // token, and so does any change to the live Application.
-func (d *deps) issueToken(app *v1beta1.Application, document, base string, live *v1beta1.Application, cs ChangeSet, risk Risk, localDefs int, target *rendered) (string, time.Time) {
+func (d *deps) issueToken(app *v1beta1.Application, document, base string, live *v1beta1.Application, cs ChangeSet, risk Risk, localDefs int, target *rendered, localSteps []string) (string, time.Time) {
 	specHash := sha256.Sum256([]byte(document))
 	liveRV, liveUID := "", ""
 	if live != nil {
@@ -610,8 +735,12 @@ func (d *deps) issueToken(app *v1beta1.Application, document, base string, live 
 		targetNamespaces: renderedNamespaces(target),
 		clusterScoped:    clusterScopedObjects(target),
 		unresolvedScope:  slices.Sorted(slices.Values(target.unresolvedScope)),
-		placement:        placementOf(app),
-		opaqueSteps:      opaqueSteps(app),
+		placement:        placementOf(app).withObjectClusters(target),
+		opaqueSteps:      append(opaqueSteps(app), localSteps...),
+
+		unmodelledPolicies: unmodelledPolicies(app),
+		adoptingPolicies:   adoptingPolicies(app),
+		refObjects:         refObjects(app),
 	}
 	if live != nil {
 		rec.liveGeneration, rec.liveMeta = live.Generation, intentMeta(live)

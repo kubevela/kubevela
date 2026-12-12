@@ -23,9 +23,13 @@ import (
 	"sort"
 	"strings"
 
+	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
+	"github.com/kubevela/pkg/cel/template"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 // Change actions.
@@ -58,6 +62,13 @@ type ResourceChange struct {
 	Fields     []FieldChange `json:"fields,omitempty" jsonschema:"Leaves that differ, for MODIFY only."`
 	// FieldsTruncated is set when more than maxFieldChanges leaves differ.
 	FieldsTruncated bool `json:"fieldsTruncated,omitempty" jsonschema:"True when more leaves differ than are listed."`
+	// byPolicy is set when a policy renders the object; Component then
+	// holds the policy's name.
+	byPolicy bool
+	// refersToWorkload is set for an object whose spec.workloadRef hands it
+	// a workload the render does not show, such as an Argo Rollout that
+	// takes over an existing Deployment.
+	refersToWorkload bool
 	// examined is every leaf the classifier judges: all differing leaves
 	// of a MODIFY, past the cap on Fields, and all leaves of an ADD. It is
 	// never part of a result.
@@ -89,6 +100,14 @@ type ChangeSet struct {
 	ComponentsChanged []string `json:"componentsChanged,omitempty" jsonschema:"Components declared on both sides whose declaration differs, whether or not they render different objects."`
 	// SourcesChanged is true when spec.sources differs.
 	SourcesChanged bool `json:"sourcesChanged,omitempty" jsonschema:"True when the Application's sources differ."`
+	// RuntimeInputs lists the parameters the workflow fills in when it
+	// runs, from another component's or step's outputs or from $( )
+	// expressions. The render cannot know their values, so the objects
+	// listed are incomplete there.
+	// OwnershipPolicies lists the declared policies that change how the
+	// controller writes, keeps or adopts objects, as "name (type)".
+	OwnershipPolicies []string `json:"ownershipPolicies,omitempty" jsonschema:"Declared policies that change how objects are written, kept or adopted, such as take-over, which overwrites an existing object no Application manages. An ADD under take-over or shared-resource may replace or share an object that already exists. Direct mode refuses those two."`
+	RuntimeInputs     []string `json:"runtimeInputs,omitempty" jsonschema:"Parameters the workflow fills from other components' or steps' outputs when it runs, and properties holding $( ) expressions in an Application that opts in to them. The rendered objects do not show their values, so the change set is incomplete for them. Direct mode refuses such an Application."`
 }
 
 // ignoredLeaf lists paths that differ between every render and carry no
@@ -113,19 +132,22 @@ func buildChangeSet(base, target *rendered) ChangeSet {
 		cs.NewApplication = true
 	}
 	owner, namespace := map[string]string{}, map[string]string{}
-	note := func(rs []RenderedResource) {
+	// byPolicy marks the objects a policy renders: their owner is a policy
+	// name, which can equal a component's.
+	byPolicy := map[string]bool{}
+	note := func(rs []RenderedResource, policy bool) {
 		for _, r := range rs {
 			key := resourceKey(r.APIVersion, r.Kind, r.Namespace, r.Name)
 			if _, ok := owner[key]; !ok {
-				owner[key], namespace[key] = r.Component, r.Namespace
+				owner[key], namespace[key], byPolicy[key] = r.Component, r.Namespace, policy
 			}
 		}
 	}
-	note(target.resources)
-	note(target.policyResources)
+	note(target.resources, false)
+	note(target.policyResources, true)
 	if base != nil {
-		note(base.resources)
-		note(base.policyResources)
+		note(base.resources, false)
+		note(base.policyResources, true)
 	}
 	keys := map[string]bool{}
 	for k := range target.objects {
@@ -151,13 +173,21 @@ func buildChangeSet(base, target *rendered) ChangeSet {
 		if rc == nil {
 			continue
 		}
-		rc.Component = owner[key]
+		rc.Component, rc.byPolicy = owner[key], byPolicy[key]
 		// The namespace the render and the apply use, which a definition
 		// that leaves it blank does not carry on the object itself.
 		if ns := namespace[key]; ns != "" {
 			rc.Namespace = ns
 		}
 		cs.Resources = append(cs.Resources, *rc)
+	}
+	cs.RuntimeInputs = runtimeInputs(target.app)
+	cs.OwnershipPolicies = ownershipPolicies(target.app)
+	if base == nil {
+		// Every policy of a new Application is new. None is scored as a
+		// change, but each is listed, so a placement or ownership policy is
+		// never applied without being shown.
+		cs.PoliciesChanged = policiesChanged(&v1beta1.Application{}, target.app)
 	}
 	if base != nil {
 		cs.ComponentsAdded, cs.ComponentsRemoved = componentDelta(base.app, target.app)
@@ -167,6 +197,34 @@ func buildChangeSet(base, target *rendered) ChangeSet {
 		cs.ComponentsChanged = componentsChanged(base.app, target.app)
 		cs.SourcesChanged = !reflect.DeepEqual(base.app.Spec.Sources, target.app.Spec.Sources)
 		cs.GateRemoved = hasGate(base.app) && !hasGate(target.app)
+	}
+	// Names are shown cleaned, and kept apart when two clean to the same
+	// text, like everywhere else the model reads them.
+	var comps, pols []string
+	for _, r := range []*rendered{base, target} {
+		if r == nil {
+			continue
+		}
+		for _, c := range r.app.Spec.Components {
+			comps = append(comps, c.Name)
+		}
+		for _, p := range r.app.Spec.Policies {
+			pols = append(pols, p.Name)
+		}
+	}
+	compNames, policyNames := displayNames(comps), displayNames(pols)
+	cs.ComponentsAdded = displayEach(compNames, cs.ComponentsAdded)
+	cs.ComponentsRemoved = displayEach(compNames, cs.ComponentsRemoved)
+	cs.ComponentsChanged = displayEach(compNames, cs.ComponentsChanged)
+	cs.PoliciesChanged = displayEach(policyNames, cs.PoliciesChanged)
+	// Each resource names its owner the same way, so the risk rules match
+	// a changed render to its changed component.
+	for i := range cs.Resources {
+		names := compNames
+		if cs.Resources[i].byPolicy {
+			names = policyNames
+		}
+		cs.Resources[i].Component = displayEach(names, []string{cs.Resources[i].Component})[0]
 	}
 	return cs
 }
@@ -187,6 +245,9 @@ func compareObjects(oldObj, newObj *unstructured.Unstructured) *ResourceChange {
 		ref = newObj
 	}
 	rc := &ResourceChange{APIVersion: ref.GetAPIVersion(), Kind: ref.GetKind(), Namespace: ref.GetNamespace(), Name: ref.GetName(), Action: action}
+	if _, ok, _ := unstructured.NestedFieldNoCopy(ref.Object, "spec", "workloadRef"); ok {
+		rc.refersToWorkload = true
+	}
 	payload := payloadFields(ref.Object)
 	switch action {
 	case ActionRemove:
@@ -194,7 +255,7 @@ func compareObjects(oldObj, newObj *unstructured.Unstructured) *ResourceChange {
 	case ActionAdd:
 		// A new object lists no fields, but the classifier judges every leaf
 		// it sets, so a privileged or exposed object is seen.
-		newLeaves, newShown := leaves(newObj.Object), leaves(redactMap(newObj.Object))
+		newLeaves, newShown := leaves(newObj.Object), shownLeaves(newObj.Object)
 		sortedPaths := make([]string, 0, len(newLeaves))
 		for p := range newLeaves {
 			if !isIgnoredLeaf(p) {
@@ -203,7 +264,7 @@ func compareObjects(oldObj, newObj *unstructured.Unstructured) *ResourceChange {
 		}
 		sort.Strings(sortedPaths)
 		for _, p := range sortedPaths {
-			rc.examined = append(rc.examined, FieldChange{Path: p, To: shownLeaf(payload, p, newLeaves[p], newShown)})
+			rc.examined = append(rc.examined, FieldChange{Path: identPath(p), To: shownLeaf(payload, p, newLeaves[p], newShown)})
 		}
 		return rc
 	}
@@ -211,7 +272,7 @@ func compareObjects(oldObj, newObj *unstructured.Unstructured) *ResourceChange {
 	// Changes are found on the raw objects; the values shown come from
 	// redacted copies, which carry the sibling context (an env entry's name)
 	// that a single leaf path does not.
-	oldShown, newShown := leaves(redactMap(oldObj.Object)), leaves(redactMap(newObj.Object))
+	oldShown, newShown := shownLeaves(oldObj.Object), shownLeaves(newObj.Object)
 	paths := map[string]bool{}
 	for p := range oldLeaves {
 		paths[p] = true
@@ -233,15 +294,18 @@ func compareObjects(oldObj, newObj *unstructured.Unstructured) *ResourceChange {
 		if hadFrom && hadTo && reflect.DeepEqual(from, to) {
 			continue
 		}
-		rc.examined = append(rc.examined, FieldChange{Path: p, From: shownLeaf(payload, p, from, oldShown), To: shownLeaf(payload, p, to, newShown)})
+		rc.examined = append(rc.examined, FieldChange{Path: identPath(p), From: shownLeaf(payload, p, from, oldShown), To: shownLeaf(payload, p, to, newShown)})
 	}
 	if len(rc.examined) == 0 {
 		return nil
 	}
-	// Every differing leaf is classified; only the listing is capped.
-	rc.Fields = rc.examined
-	if len(rc.Fields) > maxFieldChanges {
-		rc.Fields, rc.FieldsTruncated = rc.Fields[:maxFieldChanges:maxFieldChanges], true
+	// Every differing leaf is classified on its full path; only the listing
+	// is capped, in count and in path length.
+	n := min(len(rc.examined), maxFieldChanges)
+	rc.Fields, rc.FieldsTruncated = make([]FieldChange, n), len(rc.examined) > maxFieldChanges
+	for i, f := range rc.examined[:n] {
+		f.Path = truncateText(f.Path)
+		rc.Fields[i] = f
 	}
 	return rc
 }
@@ -251,6 +315,22 @@ func compareObjects(oldObj, newObj *unstructured.Unstructured) *ResourceChange {
 // and env it is.
 func leaves(v any) map[string]any {
 	out := map[string]any{}
+	// Two keys can print as one path (a key with a dot, or one written as
+	// another's quoted form). Keys are walked in order and a repeated path
+	// gets a #n suffix, so no leaf is dropped and the numbering does not
+	// depend on map order.
+	put := func(p string, v any) {
+		if _, dup := out[p]; dup {
+			for n := 2; ; n++ {
+				q := fmt.Sprintf("%s#%d", p, n)
+				if _, taken := out[q]; !taken {
+					p = q
+					break
+				}
+			}
+		}
+		out[p] = v
+	}
 	var walk func(prefix string, v any)
 	walk = func(prefix string, v any) {
 		switch t := v.(type) {
@@ -260,23 +340,103 @@ func leaves(v any) map[string]any {
 			if len(t) == 0 {
 				return
 			}
-			for k, val := range t {
-				walk(joinPath(prefix, k), val)
+			names := redactedKeyNames(t)
+			keys := make([]string, 0, len(t))
+			for k := range t {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				walk(joinPath(prefix, names[k]), t[k])
 			}
 		case []any:
 			if len(t) == 0 {
-				out[prefix] = []any{}
+				put(prefix, []any{})
 				return
 			}
 			for i, val := range t {
 				walk(fmt.Sprintf("%s[%d]", prefix, i), val)
 			}
 		default:
-			out[prefix] = v
+			put(prefix, v)
 		}
 	}
 	walk("", v)
 	return out
+}
+
+// shownLeaves is leaves of redactMap(obj), keyed by obj's own paths: each
+// key of the redacted copy is matched to the key it was written from, so a
+// key that cleaning rewrites still finds its value. Where redaction replaced
+// a map or list, the replacement sits at that map or list's path.
+func shownLeaves(obj map[string]any) map[string]any {
+	out := map[string]any{}
+	put := func(p string, v any) {
+		if _, dup := out[p]; dup {
+			for n := 2; ; n++ {
+				q := fmt.Sprintf("%s#%d", p, n)
+				if _, taken := out[q]; !taken {
+					p = q
+					break
+				}
+			}
+		}
+		out[p] = v
+	}
+	var walk func(prefix string, raw, red any)
+	walk = func(prefix string, raw, red any) {
+		switch r := raw.(type) {
+		case map[string]any:
+			rm, ok := red.(map[string]any)
+			if !ok {
+				put(prefix, red)
+				return
+			}
+			if len(r) == 0 {
+				return
+			}
+			names := redactedKeyNames(r)
+			keys := make([]string, 0, len(r))
+			for k := range r {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				if v, ok := rm[names[k]]; ok {
+					walk(joinPath(prefix, names[k]), r[k], v)
+				}
+			}
+		case []any:
+			rl, ok := red.([]any)
+			if !ok {
+				put(prefix, red)
+				return
+			}
+			if len(r) == 0 {
+				put(prefix, []any{})
+				return
+			}
+			for i := range r {
+				if i < len(rl) {
+					walk(fmt.Sprintf("%s[%d]", prefix, i), r[i], rl[i])
+				}
+			}
+		default:
+			put(prefix, red)
+		}
+	}
+	walk("", obj, redactMap(obj))
+	return out
+}
+
+// pathKey is a map key as written when cleaning leaves it alone, else
+// quoted, so a key that hides characters or breaks the line is shown
+// escaped. identKey adds a suffix where two keys would read the same.
+func pathKey(k string) string {
+	if ident(k) == k {
+		return k
+	}
+	return quoteIdent(k)
 }
 
 func joinPath(prefix, k string) string {
@@ -321,7 +481,14 @@ func shownLeaf(payload []string, path string, raw any, shown map[string]any) any
 			return redactedValue
 		}
 	}
-	if v, ok := shown[path]; ok && v == redactedValue {
+	v, ok := shown[path]
+	if ok && v == redactedValue {
+		return redactedValue
+	}
+	if !ok {
+		// The redacted copy has no such leaf: redaction replaced a map or
+		// list above it, so the raw value is one redaction chose not to keep
+		// at this path.
 		return redactedValue
 	}
 	// redactMap replaces the whole value of a secret-like key, so the
@@ -486,4 +653,89 @@ func hasGate(app *v1beta1.Application) bool {
 		}
 	}
 	return false
+}
+
+// identPath is a leaf path as a change reports it: its keys come from the
+// document or the render, so hidden characters are stripped like any
+// other identifier. The classifier reads the cleaned path too.
+func identPath(p string) string {
+	return sanitize(p)
+}
+
+// runtimeInputs names every component parameter, and every parameter of a
+// step that applies components, that the workflow fills from an output
+// when it runs. The controller writes each into the component's properties
+// (convertStepProperties, fillInputs) after the render the diff shows, so
+// any of them can change what is written and where: a namespace, a service
+// account, an image.
+//
+// For an Application that opts in to $( ) property expressions, every
+// component, trait, policy and deploy step whose properties hold one is
+// named too: the controller resolves them when it deploys.
+func runtimeInputs(app *v1beta1.Application) []string {
+	var out []string
+	comps, pols, steps := componentDisplayNames(app), policyDisplayNames(app), stepDisplayNames(app)
+	expressions := app.Annotations[oam.AnnotationCelExpressions] == "true"
+	expr := func(what string, props *runtime.RawExtension) {
+		if !expressions || props == nil || len(props.Raw) == 0 {
+			return
+		}
+		var v any
+		if err := json.Unmarshal(props.Raw, &v); err != nil || template.HasExpression(v) {
+			out = append(out, what+" has a $( ) property expression")
+		}
+	}
+	for _, c := range app.Spec.Components {
+		for _, in := range c.Inputs {
+			out = append(out, fmt.Sprintf("component %s sets %s from input %q", displayName(comps, c.Name), ident(in.ParameterKey), ident(in.From)))
+		}
+		expr("component "+displayName(comps, c.Name), c.Properties)
+		for _, t := range c.Traits {
+			expr(fmt.Sprintf("trait %s of component %s", ident(t.Type), displayName(comps, c.Name)), t.Properties)
+		}
+	}
+	for _, p := range app.Spec.Policies {
+		expr("policy "+displayName(pols, p.Name), p.Properties)
+	}
+	if app.Spec.Workflow == nil {
+		return out
+	}
+	note := func(s wfTypesv1alpha1.WorkflowStepBase) {
+		if !deploySteps[s.Type] {
+			return
+		}
+		for _, in := range s.Inputs {
+			out = append(out, fmt.Sprintf("workflow step %s sets %s from input %q", displayName(steps, s.Name), ident(in.ParameterKey), ident(in.From)))
+		}
+		expr("workflow step "+displayName(steps, s.Name), s.Properties)
+	}
+	for _, s := range app.Spec.Workflow.Steps {
+		note(s.WorkflowStepBase)
+		for _, sub := range s.SubSteps {
+			note(sub)
+		}
+	}
+	return out
+}
+
+// ownershipTypes are the policy types that change how the controller
+// writes, keeps or adopts the objects it renders. adoptingTypes among them
+// let it write an object that already exists and that no Application, or
+// another Application, manages: what the diff shows as an ADD can then be
+// an overwrite.
+var (
+	ownershipTypes = map[string]bool{"take-over": true, "shared-resource": true, "read-only": true, "apply-once": true, "resource-update": true, "garbage-collect": true}
+	adoptingTypes  = map[string]bool{"take-over": true, "shared-resource": true}
+)
+
+// ownershipPolicies lists the declared ownership policies as "name (type)".
+func ownershipPolicies(app *v1beta1.Application) []string {
+	dn := policyDisplayNames(app)
+	var out []string
+	for _, p := range app.Spec.Policies {
+		if ownershipTypes[p.Type] {
+			out = append(out, displayName(dn, p.Name)+" ("+ident(p.Type)+")")
+		}
+	}
+	return out
 }

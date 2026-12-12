@@ -17,6 +17,8 @@ limitations under the License.
 package mcp
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -55,6 +57,15 @@ var _ = Describe("redaction", func() {
 		Expect(redactLine("plain line with no secrets")).To(Equal("plain line with no secrets"))
 		pem := "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----"
 		Expect(redactLine(pem)).To(Equal("-----BEGIN RSA PRIVATE KEY-----" + redactedValue + "-----END RSA PRIVATE KEY-----"))
+		Expect(redactLine("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAu1SU1L\nfVLPHC")).To(Equal("-----BEGIN RSA PRIVATE KEY-----"+redactedValue), "a key cut before its END line")
+		Expect(redactLine("-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: 1\n\nlQOYBF\n-----END PGP PRIVATE KEY BLOCK-----")).NotTo(ContainSubstring("lQOYBF"))
+		Expect(redactLine("-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: 1\n\nlQOYBF")).NotTo(ContainSubstring("lQOYBF"))
+		b64 := base64.StdEncoding.EncodeToString([]byte("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIBb\n-----END EC PRIVATE KEY-----\n"))
+		Expect(redactLine("tls=" + b64)).To(Equal("tls=" + redactedValue))
+		Expect(redactLine("caBundle "+b64[:48])).To(Equal("caBundle "+redactedValue), "a base64 key cut short")
+		cert := base64.StdEncoding.EncodeToString([]byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"))
+		Expect(redactLine("caBundle "+cert)).To(Equal("caBundle "+cert), "a certificate is not a key")
+		Expect(redactLine("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----")).To(ContainSubstring("MIIB"))
 	})
 
 	It("redacts passphrase keys, env entries and lines", func() {
@@ -160,5 +171,50 @@ var _ = Describe("redaction", func() {
 		targets := []podTarget{{cluster: "local", namespace: "team-a", name: "web-1"}, {cluster: "eu", namespace: "team-a", name: "web-1"}, {cluster: "eu", namespace: "team-a", name: "web-2"}}
 		Expect(selectPod(targets, "web-1")).To(HaveLen(2))
 		Expect(selectPod(targets, "web-2")).To(HaveLen(1))
+	})
+})
+
+var _ = Describe("redaction of key data, wrapped keys and serialized lists", func() {
+	It("redacts numbered key data fields, and keeps keyDatabase", func() {
+		Expect(redactLine("keyData1: abc123")).To(Equal("keyData1: " + redactedValue))
+		Expect(redactLine("key_data_2=abc123")).To(Equal("key_data_2=" + redactedValue))
+		Expect(redactLine("keyDatabase: orders")).To(Equal("keyDatabase: orders"))
+	})
+
+	It("redacts a base64 private key wrapped over several lines, and keeps the lines after it", func() {
+		pem := "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIBbWRAPPEDKEYBODYWRAPPEDKEYBODYWRAPPEDKEYBODY\n-----END EC PRIVATE KEY-----\n"
+		b64 := base64.StdEncoding.EncodeToString([]byte(pem))
+		var wrapped []string
+		for s := b64; s != ""; {
+			n := min(len(s), 40)
+			wrapped = append(wrapped, s[:n])
+			s = s[n:]
+		}
+		out := redactLine("tls=" + strings.Join(wrapped, "\n") + "\nready")
+		for _, w := range wrapped[1 : len(wrapped)-1] {
+			Expect(out).NotTo(ContainSubstring(w))
+		}
+		Expect(out).To(HaveSuffix("\nready"))
+		cert := base64.StdEncoding.EncodeToString([]byte("-----BEGIN CERTIFICATE-----\nMIIBCERTIFICATEBODYCERTIFICATEBODY\n-----END CERTIFICATE-----\n"))
+		Expect(redactLine(cert[:40]+"\n"+cert[40:])).To(Equal(cert[:40]+"\n"+cert[40:]), "a wrapped certificate is not a key")
+	})
+
+	It("ends a key with no END line at the first line that is not key body", func() {
+		out := redactLine("-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nAbCd==\nready\nserving on :8080")
+		Expect(out).To(Equal("-----BEGIN PRIVATE KEY-----" + redactedValue + "\nready\nserving on :8080"))
+		Expect(redactLine("-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nAbCdEf")).To(Equal("-----BEGIN PRIVATE KEY-----" + redactedValue))
+	})
+
+	It("redacts a Secret serialized as a one-line JSON list, and keeps it JSON", func() {
+		s := `[{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db"},"stringData":{"conn":"postgres://u:pw@db"}}]`
+		out := redactMap(map[string]any{"metadata": map[string]any{"annotations": map[string]any{"example.com/copy": s}}}).(map[string]any)
+		got := out["metadata"].(map[string]any)["annotations"].(map[string]any)["example.com/copy"].(string)
+		var docs []map[string]any
+		Expect(json.Unmarshal([]byte(got), &docs)).To(Succeed())
+		Expect(docs).To(HaveLen(1))
+		Expect(docs[0]["stringData"]).To(Equal(map[string]any{"conn": redactedValue}))
+		Expect(docs[0]["metadata"]).To(Equal(map[string]any{"name": "db"}))
+		plain := `["a","b"]`
+		Expect(redactMap(map[string]any{"list": plain})).To(Equal(map[string]any{"list": plain}))
 	})
 })

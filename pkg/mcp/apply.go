@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -180,6 +181,15 @@ func (d *deps) applyApplication(ctx context.Context, req *sdk.CallToolRequest, i
 	if err := d.directPlacement(rec.placement); err != nil {
 		return nil, out, err
 	}
+	if len(rec.unmodelledPolicies) > 0 {
+		return nil, out, fmt.Errorf("%s: the controller applies it to the components before deploying them and the diff does not, so it can deploy objects the diff never showed; nothing was applied. Use mode gitops", strings.Join(rec.unmodelledPolicies, "; "))
+	}
+	if len(rec.adoptingPolicies) > 0 {
+		return nil, out, fmt.Errorf("%s: it lets the controller overwrite or share an object that already exists, which the diff shows as an addition, so the diff cannot vouch for what changes; nothing was applied. Use mode gitops", strings.Join(rec.adoptingPolicies, "; "))
+	}
+	if err := directDeployTimeValues(rec); err != nil {
+		return nil, out, err
+	}
 	if len(rec.opaqueSteps) > 0 {
 		return nil, out, fmt.Errorf("the workflow runs %s, whose writes the diff cannot see, so it cannot vouch that they stay inside the direct allowlist; nothing was applied. Use mode gitops", strings.Join(rec.opaqueSteps, ", "))
 	}
@@ -260,7 +270,7 @@ func (d *deps) directPlacement(p placement) error {
 		return fmt.Errorf("%s, so where it places resources cannot be determined; nothing was applied. Use mode gitops", strings.Join(p.unknown, "; "))
 	}
 	if len(p.clusters) > 0 {
-		return fmt.Errorf("%s, and a direct write never fans out to another cluster; nothing was applied. Use mode gitops", strings.Join(p.clusters, "; "))
+		return fmt.Errorf("%s, and a direct write takes no cluster selection, the local cluster included; nothing was applied. Use mode gitops", strings.Join(p.clusters, "; "))
 	}
 	for _, pn := range p.namespaces {
 		if d.namespaceAllowed(pn[1]) != nil || !d.directAllowed(pn[1]) {
@@ -447,6 +457,19 @@ func (d *deps) decideMode(requested, namespace, nsMode, liveMode, docMode, risk 
 	return mode, reasons
 }
 
+// directDeployTimeValues refuses a direct write when the controller decides
+// part of what it writes only when it deploys: objects a ref-objects
+// component copies, and values the workflow fills in.
+func directDeployTimeValues(rec diffRecord) error {
+	if len(rec.refObjects) > 0 {
+		return fmt.Errorf("%s: the controller reads those objects when it deploys and the diff shows only the reference, so it cannot vouch for what is written or where; nothing was applied. Use mode gitops", strings.Join(rec.refObjects, "; "))
+	}
+	if inputs := rec.changeSet.RuntimeInputs; len(inputs) > 0 {
+		return fmt.Errorf("%s, and the diff cannot show a value the workflow decides when it runs, so it cannot vouch for what is written or where; nothing was applied. Use mode gitops", strings.Join(inputs, "; "))
+	}
+	return nil
+}
+
 func (d *deps) directAllowed(namespace string) bool {
 	for _, ns := range d.opts.DirectNamespaces {
 		if ns == namespace {
@@ -471,24 +494,22 @@ func clientCanElicit(req *sdk.CallToolRequest) bool {
 // the change.
 func confirmationText(app *v1beta1.Application, rec diffRecord) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "vela: apply Application %s to %s, direct mode, no approval step\n", app.Name, app.Namespace)
-	resources := rec.changeSet.Resources
+	fmt.Fprintf(&b, "vela: apply Application %s to %s, direct mode, no approval step\n", oneLine(app.Name), oneLine(app.Namespace))
+	resources := byRisk(rec.changeSet)
 	for i, rc := range resources {
 		if i == maxConfirmResources {
-			fmt.Fprintf(&b, "  ... and %d more resources\n", len(resources)-maxConfirmResources)
+			fmt.Fprintf(&b, "  ... and %d more resources: %s\n", len(resources)-maxConfirmResources, oneLine(kindCounts(resources[maxConfirmResources:])))
 			break
 		}
-		id := rc.Kind + " " + rc.Name
-		if rc.Namespace != "" {
-			id = rc.Kind + " " + rc.Namespace + "/" + rc.Name
-		}
+		id := oneLine(rc.Kind + " " + objectName(rc.Namespace, rc.Name))
 		fmt.Fprintf(&b, "  %s %s\n", rc.Action, id)
-		for j, f := range rc.Fields {
+		fields := byRelevance(rc)
+		for j, f := range fields {
 			if j == maxConfirmFields {
-				fmt.Fprintf(&b, "    ... and %d more fields\n", len(rc.Fields)-maxConfirmFields)
+				fmt.Fprintf(&b, "    ... and %d more fields\n", len(fields)-maxConfirmFields)
 				break
 			}
-			fmt.Fprintf(&b, "    %s  %v -> %v\n", f.Path, valueOrNone(f.From), valueOrNone(f.To))
+			fmt.Fprintf(&b, "    %s  %s -> %s\n", oneLine(f.Path), oneLine(fmt.Sprint(valueOrNone(f.From))), oneLine(fmt.Sprint(valueOrNone(f.To))))
 		}
 	}
 	if len(resources) == 0 {
@@ -502,11 +523,23 @@ func confirmationText(app *v1beta1.Application, rec diffRecord) string {
 		{cs.ComponentsAdded, "components added"},
 		{cs.ComponentsRemoved, "components removed"},
 		{cs.ComponentsChanged, "components changed"},
-		{cs.PoliciesChanged, "policies changed"},
 	} {
 		if len(line.names) > 0 {
-			fmt.Fprintf(&b, "  %s: %s\n", line.what, strings.Join(line.names, ", "))
+			fmt.Fprintf(&b, "  %s: %s\n", line.what, oneLine(strings.Join(line.names, ", ")))
 		}
+	}
+	if len(cs.PoliciesChanged) > 0 {
+		what := "policies changed"
+		if cs.NewApplication {
+			what = "policies added"
+		}
+		fmt.Fprintf(&b, "  %s: %s\n", what, oneLine(strings.Join(policyLabels(app, cs.PoliciesChanged), ", ")))
+	}
+	if len(cs.OwnershipPolicies) > 0 {
+		fmt.Fprintf(&b, "  ownership policies: %s\n", oneLine(strings.Join(cs.OwnershipPolicies, ", ")))
+	}
+	if len(cs.RuntimeInputs) > 0 {
+		fmt.Fprintf(&b, "  set when the workflow runs, not shown above: %s\n", oneLine(strings.Join(cs.RuntimeInputs, "; ")))
 	}
 	for _, flag := range []struct {
 		set  bool
@@ -530,8 +563,149 @@ func confirmationText(app *v1beta1.Application, rec diffRecord) string {
 	} else {
 		fmt.Fprintf(&b, "  Risk %s: %s\n", rec.risk.Class, strings.Join(uniq(rules), ", "))
 	}
-	fmt.Fprintf(&b, "  Base %s. Token valid for %s more.", rec.base, time.Until(rec.createdAt.Add(diffTokenTTL)).Round(time.Minute))
+	fmt.Fprintf(&b, "  Base %s. Token valid for %s more.", oneLine(rec.base), time.Until(rec.createdAt.Add(diffTokenTTL)).Round(time.Minute))
 	return redactLine(b.String())
+}
+
+// policyLabels names each policy with the type the document gives it, so
+// the user sees what kind of policy is added or changed.
+func policyLabels(app *v1beta1.Application, names []string) []string {
+	// names are the change set's display names, so the policies are keyed
+	// the same way.
+	declared := make([]string, 0, len(app.Spec.Policies))
+	for _, p := range app.Spec.Policies {
+		declared = append(declared, p.Name)
+	}
+	dn := displayNames(declared)
+	types := map[string]string{}
+	for _, p := range app.Spec.Policies {
+		types[dn[p.Name]] = ident(p.Type)
+	}
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		if t, ok := types[n]; ok {
+			out = append(out, n+" ("+t+")")
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+// maxConfirmValue caps one interpolated value in the prompt.
+const maxConfirmValue = 120
+
+// oneLine renders document text for the line-oriented prompt: line breaks
+// and tabs are shown escaped, so nothing a document says can start a line
+// of its own or imitate the server's summary lines, and it is capped.
+func oneLine(s string) string {
+	// Unicode line and paragraph separators break a line too; NEL (U+0085)
+	// is a C1 control, which sanitize already strips.
+	s = strings.NewReplacer("\r", `\r`, "\n", `\n`, "\t", `\t`, "\U00002028", `\u2028`, "\U00002029", `\u2029`).Replace(sanitize(s))
+	if len(s) <= maxConfirmValue {
+		return s
+	}
+	n := maxConfirmValue
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "..."
+}
+
+// byRelevance orders a resource's changed fields for the prompt: by the
+// class the classifier gives each, highest first, then fields of the spec
+// before metadata at any depth (a pod template's too), so changes to labels
+// or annotations, which a submitter can add for free, never push a change
+// that matters out of the few lines shown. A new object lists the fields it
+// sets, other than its kind and name, which its line already shows.
+func byRelevance(rc ResourceChange) []FieldChange {
+	fields := append([]FieldChange{}, rc.Fields...)
+	if rc.Action == ActionAdd {
+		fields = fields[:0]
+		for _, f := range rc.examined {
+			switch f.Path {
+			case "apiVersion", "kind", "metadata.name", "metadata.namespace":
+				continue
+			}
+			fields = append(fields, f)
+		}
+	}
+	id := rc.Kind + " " + rc.Name
+	rank := make(map[string]int, len(fields))
+	for _, f := range fields {
+		r := 0
+		classifyField(func(rule, class, _ string) {
+			// Nothing on a new object is replaced.
+			if rc.Action == ActionAdd && rule == "replace" {
+				return
+			}
+			if riskRank[class] > r {
+				r = riskRank[class]
+			}
+		}, id, rc.APIVersion, rc.Kind, f)
+		rank[f.Path] = r
+	}
+	sort.SliceStable(fields, func(i, j int) bool {
+		ri, rj := rank[fields[i].Path], rank[fields[j].Path]
+		if ri != rj {
+			return ri > rj
+		}
+		mi, mj := metadataPath(fields[i].Path), metadataPath(fields[j].Path)
+		return !mi && mj
+	})
+	return fields
+}
+
+// metadataPath reports a path under an object's metadata or under the
+// metadata of an object it embeds, such as a pod template.
+func metadataPath(p string) bool {
+	return strings.HasPrefix(p, "metadata.") || strings.Contains(p, ".metadata.")
+}
+
+// actionRank orders actions in the prompt: deletions, then changes, then
+// additions.
+var actionRank = map[string]int{ActionRemove: 2, ActionModify: 1, ActionAdd: 0}
+
+// byRisk orders the change set's resources for the prompt: by the class the
+// classifier gives each on its own, highest first, then by action, so a
+// risky change is never pushed past the cap by many harmless ones. Ties keep
+// the change set's order.
+func byRisk(cs ChangeSet) []ResourceChange {
+	out := append([]ResourceChange{}, cs.Resources...)
+	rank := make([]int, len(out))
+	for i := range out {
+		r := classify(ChangeSet{NewApplication: cs.NewApplication, Resources: out[i : i+1]})
+		rank[i] = riskRank[r.Class]*len(actionRank) + actionRank[out[i].Action]
+	}
+	idx := make([]int, len(out))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(a, b int) bool { return rank[idx[a]] > rank[idx[b]] })
+	sorted := make([]ResourceChange, len(out))
+	for i, j := range idx {
+		sorted[i] = out[j]
+	}
+	return sorted
+}
+
+// kindCounts summarises resources as counts per action and kind, in the
+// order each first appears.
+func kindCounts(rcs []ResourceChange) string {
+	var order []string
+	counts := map[string]int{}
+	for _, rc := range rcs {
+		k := rc.Action + " " + rc.Kind
+		if counts[k] == 0 {
+			order = append(order, k)
+		}
+		counts[k]++
+	}
+	parts := make([]string, len(order))
+	for i, k := range order {
+		parts[i] = fmt.Sprintf("%d %s", counts[k], k)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func valueOrNone(v any) any {

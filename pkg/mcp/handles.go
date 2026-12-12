@@ -82,7 +82,7 @@ type Handles struct {
 	// LabelSelector is Labels in Kubernetes selector syntax.
 	LabelSelector string `json:"labelSelector" jsonschema:"The labels as a Kubernetes label selector, for kubectl or a Kubernetes MCP server."`
 	// ComponentLabels select the pods of one component.
-	ComponentLabels map[string]map[string]string `json:"componentLabels,omitempty" jsonschema:"Labels that select one component's pods, keyed by component."`
+	ComponentLabels map[string]map[string]string `json:"componentLabels,omitempty" jsonschema:"Labels that select one component's pods, keyed by component. A component whose name holds hidden characters has none."`
 	// MetricLabels are Labels with the name sanitising Prometheus and Loki
 	// discovery usually applies. Verify with one probe query, since a
 	// monitoring stack can relabel differently.
@@ -122,9 +122,7 @@ func (d *deps) buildHandles(ctx context.Context, cli client.Client, app *v1beta1
 		}
 		h.Pods = append(h.Pods, PodHandle{Cluster: p.cluster, Namespace: p.namespace, Name: p.name, Component: p.component})
 	}
-	for _, c := range app.Spec.Components {
-		h.ComponentLabels[c.Name] = map[string]string{oam.LabelAppName: app.Name, oam.LabelAppComponent: c.Name}
-	}
+	h.ComponentLabels = componentLabels(app)
 	h.LabelSelector = labelSelector(h.Labels)
 	h.MetricLabels = metricLabels(h.Labels)
 
@@ -199,6 +197,22 @@ func metricLabels(labels map[string]string) map[string]string {
 	out := make(map[string]string, len(labels))
 	for k, v := range labels {
 		out[promLabelInvalid.ReplaceAllString(k, "_")] = v
+	}
+	return out
+}
+
+// componentLabels gives each component the labels that select its pods. A
+// component whose name cleaning would change gets none: its objects carry
+// the raw name, which the response cannot show, and the cleaned name would
+// select another component's pods.
+func componentLabels(app *v1beta1.Application) map[string]map[string]string {
+	out := map[string]map[string]string{}
+	dn := componentDisplayNames(app)
+	for _, c := range app.Spec.Components {
+		if ident(c.Name) != c.Name {
+			continue
+		}
+		out[dn[c.Name]] = map[string]string{oam.LabelAppName: app.Name, oam.LabelAppComponent: c.Name}
 	}
 	return out
 }
