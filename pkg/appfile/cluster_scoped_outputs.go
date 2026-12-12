@@ -60,7 +60,9 @@ func definitionAnnotations(t *Template) map[string]string {
 //     renders.
 //
 // An object a tenant-tier definition rendered or patched is never marked:
-// the tenant rule has already refused it.
+// the tenant rule has already refused it. Nor is one any trait patches: a
+// grant covers what its definition renders, and a patch is content the
+// definition did not choose.
 //
 // Without the controller's check installed (the CLI, most tests) only any
 // mark a template wrote is removed, and dispatch decides.
@@ -99,7 +101,7 @@ func confineSystemOutputs(pCtx process.Context, comp *Component, m *types.Compon
 		return nil
 	}
 	for _, o := range outs {
-		if o.obj == nil || provenanceOf(o.ref, o.patchers, o.obj).Tenant() {
+		if o.obj == nil || len(o.patchers) > 0 || provenanceOf(o.ref, o.patchers, o.obj).Tenant() {
 			continue
 		}
 		gk := o.obj.GroupVersionKind().GroupKind()
