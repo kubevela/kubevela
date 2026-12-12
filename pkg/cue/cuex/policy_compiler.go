@@ -35,10 +35,12 @@ import (
 // confined to the Application's namespace: an Application-scoped policy
 // installed in the system definition namespace reads what the platform
 // needs, such as the Application's Namespace or a ConfigMap in vela-system.
+// A read that names a managed cluster goes to that cluster through
+// cluster-gateway (kuberead.GetOnCluster), not to the hub.
 var platformKubeReads = runtime.Must(cuexruntime.NewInternalPackage(kuberead.ProviderName, strings.Join(kuberead.Package.GetTemplates(), "\n"),
 	map[string]cuexruntime.ProviderFn{
-		"get":  cuexruntime.GenericProviderFn[kube.ResourceParams, kube.ResourceReturns](kube.Get),
-		"list": cuexruntime.GenericProviderFn[kube.ListParams, kube.ListReturns](kube.List),
+		"get":  cuexruntime.GenericProviderFn[kube.ResourceParams, kube.ResourceReturns](kuberead.GetOnCluster),
+		"list": cuexruntime.GenericProviderFn[kube.ListParams, kube.ListReturns](kuberead.ListOnCluster),
 	}))
 
 // PlatformPolicyPackages are what an Application-scoped or global
