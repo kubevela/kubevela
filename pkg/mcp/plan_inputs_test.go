@@ -19,6 +19,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -116,6 +117,27 @@ spec:
 		res := h.call("dryrun_application", map[string]any{"application": componentDoc("app", "child"), "definitions": []string{child}}, nil)
 		Expect(toJSON(res)).NotTo(ContainSubstring("from-default"))
 		Expect(got).NotTo(ContainElement(HavePrefix("default/")))
+		Expect(errorText(res)).To(ContainSubstring(`ComponentDefinition "base" in default`), "a failed lookup says the allowlist answered it")
+
+		systemParent := parent.DeepCopy()
+		systemParent.Namespace = "vela-system"
+		systemParent.ResourceVersion = ""
+		systemParent.Spec.Schematic.CUE.Template = strings.Replace(parent.Spec.Schematic.CUE.Template, "from-default", "from-system", 1)
+		Expect(h.cli.Create(h.ctx, systemParent)).To(Succeed())
+		var out DryRunOutput
+		withSuper := child + "        $super: properties: {}\n"
+		res = h.call("dryrun_application", map[string]any{"application": componentDoc("app", "child"), "definitions": []string{withSuper}}, &out)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(toJSON(out.Resources)).To(ContainSubstring("from-system"))
+		Expect(out.Meta.Warnings).To(ContainElement(ContainSubstring(`ComponentDefinition "base" in default`)))
+	})
+
+	It("dryrun_application gives no lookup warning when every definition read is allowed", func() {
+		h = startHarness(Options{Namespaces: []string{"team-a"}}, platformFixtures()...)
+		var out DryRunOutput
+		res := h.call("dryrun_application", map[string]any{"application": componentDoc("app", "local"), "definitions": []string{defIn("local", "team-a")}}, &out)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(out.Meta.Warnings).NotTo(ContainElement(ContainSubstring("not looked up")))
 	})
 
 	It("diff_definition_impact refuses a proposed definition in a namespace outside the allowlist without reading it", func() {

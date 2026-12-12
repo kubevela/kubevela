@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -70,6 +71,9 @@ type ApplicationImpact struct {
 	// ChangeSet and Risk are set when both renders succeeded and differ.
 	ChangeSet *ChangeSet `json:"changeSet,omitempty" jsonschema:"What changes for this Application, computed from both renders."`
 	Risk      *Risk      `json:"risk,omitempty" jsonschema:"Risk class of this Application's change set, with the rules that fired."`
+	// skippedLookups are the renders' definition lookups the allowlist
+	// answered as not found.
+	skippedLookups []string
 }
 
 // DefinitionImpactOutput is the structured result of diff_definition_impact.
@@ -157,12 +161,16 @@ func (d *deps) diffDefinitionImpact(ctx context.Context, _ *sdk.CallToolRequest,
 		return nil, out, nil
 	}
 	for i := range apps {
-		out.Impacts = append(out.Impacts, d.assessImpact(ctx, &apps[i], proposed))
+		impact := d.assessImpact(ctx, &apps[i], proposed)
+		for _, w := range lookupWarnings(impact.skippedLookups) {
+			out.Meta.Warnings = append(out.Meta.Warnings, impact.Namespace+"/"+impact.Name+": "+w)
+		}
+		out.Impacts = append(out.Impacts, impact)
 	}
 	if len(apps) > 0 {
 		out.Evidence = append(out.Evidence,
 			fmt.Sprintf("%d consumers rendered twice each: with the cluster's current definitions and with the proposed %s", len(apps), wantKind),
-			"consumers were rendered from their properties as get_application shows them, with secret-like values already replaced by [redacted]; a change that depends on such a value can show as unchanged")
+			"consumers were rendered from their properties as get_application shows them, with secret-like values already replaced by placeholders of the same type ([redacted] for text); a change that depends on such a value can show as unchanged")
 		out.Meta.Source = SourceMixed
 	} else {
 		out.Evidence = append(out.Evidence, "no consumers were retained to render, so nothing was rendered")
@@ -219,6 +227,15 @@ func (d *deps) assessImpact(ctx context.Context, app *v1beta1.Application, propo
 		impact.BaseRenderError = text(err.Error())
 	}
 	target, err := d.render(ctx, spec, []*unstructured.Unstructured{proposed})
+	for _, r := range []*rendered{base, target} {
+		if r != nil {
+			for _, l := range r.skippedLookups {
+				if !slices.Contains(impact.skippedLookups, l) {
+					impact.skippedLookups = append(impact.skippedLookups, l)
+				}
+			}
+		}
+	}
 	if err != nil {
 		impact.RenderError = text(err.Error())
 		return impact

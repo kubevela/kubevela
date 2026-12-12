@@ -232,6 +232,10 @@ func (d *deps) diffApplication(ctx context.Context, _ *sdk.CallToolRequest, in D
 		out.Evidence = append(out.Evidence, fmt.Sprintf("no Application %s/%s exists; compared against nothing", app.Namespace, app.Name))
 	}
 
+	out.Meta.Warnings = append(out.Meta.Warnings, lookupWarnings(target.skippedLookups)...)
+	if base != nil {
+		out.Meta.Warnings = append(out.Meta.Warnings, lookupWarnings(base.skippedLookups)...)
+	}
 	out.ChangeSet = buildChangeSet(base, target)
 	out.Risk = classify(out.ChangeSet)
 	out.Token, out.ExpiresAt = d.issueToken(app, in.Application, baseName, live, out.ChangeSet, out.Risk, len(defs), target)

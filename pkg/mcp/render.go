@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -142,6 +143,9 @@ type rendered struct {
 	// nor clusterScopedKind knows. They are listed as namespaced, but no
 	// namespace allowlist can vouch for them.
 	unresolvedScope []string
+	// skippedLookups names the definition lookups the allowlist answered as
+	// not found.
+	skippedLookups []string
 }
 
 func (d *deps) dryRunApplication(ctx context.Context, _ *sdk.CallToolRequest, in DryRunInput) (*sdk.CallToolResult, DryRunOutput, error) {
@@ -175,6 +179,7 @@ func (d *deps) dryRunApplication(ctx context.Context, _ *sdk.CallToolRequest, in
 		out.Evidence = append(out.Evidence, "rendered objects sent to the control plane's API server as a dry run with strict field validation; nothing was stored")
 		out.Meta.Warnings = append(out.Meta.Warnings, "the server check ran against the control plane only; objects placed in other clusters are checked against its CRDs, not theirs")
 	}
+	out.Meta.Warnings = append(out.Meta.Warnings, lookupWarnings(r.skippedLookups)...)
 	if trimRendered(out.Resources, out.Policies) {
 		out.Meta.Truncated = true
 		out.Meta.Warnings = append(out.Meta.Warnings, fmt.Sprintf("rendered objects exceed %d bytes; objects that did not fit the budget are listed without content", maxRenderedBytes))
@@ -353,13 +358,17 @@ func (d *deps) render(ctx context.Context, app *v1beta1.Application, defs []*uns
 	// local definition without a namespace starts in "default": a read the
 	// allowlist does not cover is answered as not found, so the lookup goes
 	// on to the next namespace instead.
-	opt := dryrun.NewDryRunOption(&definitionReadGuard{Client: cli, allowed: d.definitionNamespaceAllowed}, d.f.Config(), defs, false)
+	guard := &definitionReadGuard{Client: cli, allowed: d.definitionNamespaceAllowed}
+	opt := dryrun.NewDryRunOption(guard, d.f.Config(), defs, false)
 	rctx := oamutil.SetNamespaceInCtx(ctx, app.Namespace)
 	comps, policies, err := opt.ExecuteDryRun(rctx, app.DeepCopy())
 	if err != nil {
+		if w := lookupWarnings(guard.skippedLookups()); len(w) > 0 {
+			return nil, fmt.Errorf("render %s/%s: %w; %s", app.Namespace, app.Name, err, w[0])
+		}
 		return nil, fmt.Errorf("render %s/%s: %w", app.Namespace, app.Name, err)
 	}
-	r := &rendered{app: app, objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}, policies: []RenderedPolicy{}, cli: cli}
+	r := &rendered{app: app, objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}, policies: []RenderedPolicy{}, cli: cli, skippedLookups: guard.skippedLookups()}
 	for _, comp := range comps {
 		if comp.ComponentOutput != nil {
 			r.add(comp.Name, "output", app.Namespace, comp.ComponentOutput)
@@ -496,6 +505,36 @@ func trimRendered(resources []RenderedResource, policies []RenderedPolicy) bool 
 type definitionReadGuard struct {
 	client.Client
 	allowed func(string) error
+
+	mu      sync.Mutex
+	skipped []string
+}
+
+func (g *definitionReadGuard) skip(gk schema.GroupKind, namespace, name string) {
+	what := fmt.Sprintf("%s %q in %s", gk.Kind, name, namespace)
+	if name == "" {
+		what = fmt.Sprintf("%s list in %s", gk.Kind, namespace)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !slices.Contains(g.skipped, what) {
+		g.skipped = append(g.skipped, what)
+	}
+}
+
+func (g *definitionReadGuard) skippedLookups() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.skipped)
+}
+
+// lookupWarnings says which definition lookups the allowlist answered as not
+// found, since the renderer then uses the next namespace's copy.
+func lookupWarnings(skipped []string) []string {
+	if len(skipped) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("definition lookups outside this server's allowed namespaces were not looked up and read as not found, so the render used the next namespace's copy where there is one: %s", strings.Join(skipped, ", "))}
 }
 
 func (g *definitionReadGuard) refused(obj runtime.Object, namespace string) (schema.GroupKind, bool) {
@@ -515,6 +554,7 @@ func (g *definitionReadGuard) refused(obj runtime.Object, namespace string) (sch
 
 func (g *definitionReadGuard) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	if gk, refused := g.refused(obj, key.Namespace); refused {
+		g.skip(gk, key.Namespace, key.Name)
 		return apierrors.NewNotFound(schema.GroupResource{Group: gk.Group, Resource: strings.ToLower(gk.Kind)}, key.Name)
 	}
 	return g.Client.Get(ctx, key, obj, opts...)
@@ -523,7 +563,8 @@ func (g *definitionReadGuard) Get(ctx context.Context, key client.ObjectKey, obj
 func (g *definitionReadGuard) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	o := &client.ListOptions{}
 	o.ApplyOptions(opts)
-	if _, refused := g.refused(list, o.Namespace); refused {
+	if gk, refused := g.refused(list, o.Namespace); refused {
+		g.skip(gk, o.Namespace, "")
 		return nil
 	}
 	return g.Client.List(ctx, list, opts...)
