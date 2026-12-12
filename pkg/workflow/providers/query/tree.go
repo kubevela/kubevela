@@ -966,7 +966,9 @@ func listItemByRule(clusterCTX context.Context, k8sClient client.Client, resourc
 //   - A Kustomization with an inventory manages exactly what the inventory lists. Without one
 //     (not reconciled yet, or an older Flux), its own namespace and spec.targetNamespace.
 //   - A HelmRelease manages objects in its own namespace, spec.targetNamespace, and the
-//     namespaces its status.history recorded releases in.
+//     namespaces its status.history recorded releases in. A HelmRelease records no inventory,
+//     so an object its chart renders into any other namespace (a template that sets
+//     metadata.namespace) is left out of the tree, as a look-alike there would be.
 func fluxManaged(parent unstructured.Unstructured) func(unstructured.Unstructured) bool {
 	group := parent.GroupVersionKind().Group
 	switch {
