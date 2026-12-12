@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
-	"strconv"
 	"strings"
 
 	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
@@ -289,10 +288,13 @@ func compareObjects(oldObj, newObj *unstructured.Unstructured) *ResourceChange {
 	if len(rc.examined) == 0 {
 		return nil
 	}
-	// Every differing leaf is classified; only the listing is capped.
-	rc.Fields = rc.examined
-	if len(rc.Fields) > maxFieldChanges {
-		rc.Fields, rc.FieldsTruncated = rc.Fields[:maxFieldChanges:maxFieldChanges], true
+	// Every differing leaf is classified on its full path; only the listing
+	// is capped, in count and in path length.
+	n := min(len(rc.examined), maxFieldChanges)
+	rc.Fields, rc.FieldsTruncated = make([]FieldChange, n), len(rc.examined) > maxFieldChanges
+	for i, f := range rc.examined[:n] {
+		f.Path = truncateText(f.Path)
+		rc.Fields[i] = f
 	}
 	return rc
 }
@@ -422,7 +424,7 @@ func pathKey(k string) string {
 	if ident(k) == k {
 		return k
 	}
-	return strconv.QuoteToASCII(k)
+	return quoteIdent(k)
 }
 
 func joinPath(prefix, k string) string {

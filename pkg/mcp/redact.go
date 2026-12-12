@@ -292,12 +292,16 @@ const maxIdentLen = 256
 // timeout. Hidden characters are stripped, line breaks and tabs become
 // spaces so it stays one line, and it is capped at maxIdentLen bytes.
 func ident(s string) string {
-	s = strings.Map(func(r rune) rune {
+	return capIdent(strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\r' || r == '\t' {
 			return ' '
 		}
 		return r
-	}, sanitize(s))
+	}, sanitize(s)))
+}
+
+// capIdent caps s at maxIdentLen bytes, the mark included.
+func capIdent(s string) string {
 	if len(s) <= maxIdentLen {
 		return s
 	}
@@ -328,13 +332,35 @@ func displayNames(lists ...[]string) map[string]string {
 	for c, raws := range byClean {
 		for n := range raws {
 			if len(raws) > 1 && n != c {
-				out[n] = strconv.QuoteToASCII(n)
+				out[n] = quoteIdent(n)
 				continue
 			}
 			out[n] = c
 		}
 	}
+	// A quoted form can read the same as a name written that way, or as
+	// another capped one. The name shown as written keeps its text; the
+	// others take a numbered suffix, in sorted order.
+	byShown := map[string][]string{}
+	for n, d := range out {
+		byShown[d] = append(byShown[d], n)
+	}
+	for d, names := range byShown {
+		if len(names) < 2 {
+			continue
+		}
+		sort.Strings(names)
+		sort.SliceStable(names, func(i, j int) bool { return names[i] == d && names[j] != d })
+		for i, n := range names[1:] {
+			out[n] = d + "#" + strconv.Itoa(i+2)
+		}
+	}
 	return out
+}
+
+// quoteIdent is the quoted form of a name, capped like ident.
+func quoteIdent(s string) string {
+	return capIdent(strconv.QuoteToASCII(s))
 }
 
 // displayEach is displayNames' mapping over a list, with ident for a name
@@ -453,7 +479,7 @@ func identKey[V any](k string, out map[string]V) string {
 	if _, taken := out[clean]; !taken {
 		return clean
 	}
-	quoted := strconv.QuoteToASCII(k)
+	quoted := quoteIdent(k)
 	candidate := quoted
 	for i := 2; ; i++ {
 		if _, taken := out[candidate]; !taken {

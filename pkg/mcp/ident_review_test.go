@@ -104,6 +104,38 @@ var _ = Describe("identifier cleaning", func() {
 		Expect(got).To(HaveKeyWithValue("spec.image", [2]any{"1", "2"}))
 	})
 
+	It("caps quoted names and keeps a quoted name apart from one written that way", func() {
+		hidden := "web\u200b"
+		literal := strconv.QuoteToASCII(hidden)
+		dn := displayNames([]string{"web", hidden, literal})
+		Expect(dn["web"]).To(Equal("web"))
+		Expect(dn[literal]).To(Equal(literal), "a name cleaning leaves alone is shown as written")
+		Expect(dn[hidden]).NotTo(Equal(dn[literal]))
+		Expect(dn[hidden]).NotTo(Equal("web"))
+
+		long := strings.Repeat("\u200bx", 3000)
+		dn = displayNames([]string{strings.ReplaceAll(long, "\u200b", ""), long})
+		for _, v := range dn {
+			Expect(len(v)).To(BeNumerically("<=", maxIdentLen+8))
+		}
+		out := redactMap(map[string]any{strings.ReplaceAll(long, "\u200b", ""): 1, long: 2}).(map[string]any)
+		Expect(out).To(HaveLen(2))
+		for k := range out {
+			Expect(len(k)).To(BeNumerically("<=", maxIdentLen+8))
+		}
+		Expect(len(pathKey(long))).To(BeNumerically("<=", maxIdentLen))
+		deep := map[string]any{"v": "1"}
+		for i := 0; i < 40; i++ {
+			deep = map[string]any{strings.Repeat("k", 250): deep}
+		}
+		oldObj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Thing", "metadata": map[string]any{"name": "t"}, "spec": deep}}
+		newObj := oldObj.DeepCopy()
+		Expect(unstructured.SetNestedField(newObj.Object, map[string]any{"x": "2"}, "spec")).To(Succeed())
+		for _, f := range compareObjects(oldObj, newObj).Fields {
+			Expect(len(f.Path)).To(BeNumerically("<=", maxTextLen+len(truncMark)))
+		}
+	})
+
 	It("keeps a key with a control character apart from its clean name", func() {
 		hidden := "\x01image"
 		out := redactMap(map[string]any{hidden: "other", "image": "real"}).(map[string]any)
