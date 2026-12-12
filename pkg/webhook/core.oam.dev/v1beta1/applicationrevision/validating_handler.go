@@ -20,9 +20,11 @@ limitations under the License.
 // renders a pinned Application (app.oam.dev/publishVersion) from its revision instead of the
 // live spec. ApplicationRevisions are namespaced and writable by the namespace's users, so this
 // webhook keeps their content to the controller: only vela-core, and writers the operator
-// lists (a backup tool restoring them), may create one or change its spec, owner references or
-// app.oam.dev/* labels. Anyone may create an exact copy of a revision the controller made, as
-// vela revision rollback does. Other labels, annotations, status and deletes are not checked.
+// lists (a backup tool restoring them), may create one or change its spec, owner references,
+// labels or annotations, which a revision renders with too (its annotations reach every
+// component's and trait's template, and a revision recorded without the Application's metadata
+// takes its labels from them). Anyone may create an exact copy of a revision the controller
+// made, as vela revision rollback does. Status and deletes are not checked.
 package applicationrevision
 
 import (
@@ -30,6 +32,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -147,6 +150,10 @@ func renderedChange(old, rev *v1beta1.ApplicationRevision) string {
 		return "changes its owner references"
 	case !apiequality.Semantic.DeepEqual(appLabels(old.Labels), appLabels(rev.Labels)):
 		return "changes its " + appLabelPrefix + "* labels"
+	case !equalStrings(old.Labels, rev.Labels):
+		return "changes its labels"
+	case !equalStrings(old.Annotations, rev.Annotations):
+		return "changes its annotations"
 	}
 	return ""
 }
@@ -182,11 +189,30 @@ func (h *ValidatingHandler) copiesAControllerRevision(ctx context.Context, rev *
 	}
 	for i := range revs.Items {
 		r := &revs.Items[i]
-		if c := metav1.GetControllerOf(r); r.Name != rev.Name && c != nil && c.UID == owner.UID && copiesSpec(r.Spec, rev.Spec) {
+		if c := metav1.GetControllerOf(r); r.Name != rev.Name && c != nil && c.UID == owner.UID && copiesMetadata(r, rev) && copiesSpec(r.Spec, rev.Spec) {
 			return true
 		}
 	}
 	return false
+}
+
+// copiesMetadata reports whether cp carries stored's labels and annotations, as a rollback
+// copies them: only the publishVersion annotation, which the rollback sets, may differ.
+func copiesMetadata(stored, cp *v1beta1.ApplicationRevision) bool {
+	if !equalStrings(stored.Labels, cp.Labels) {
+		return false
+	}
+	without := func(m map[string]string) map[string]string {
+		out := maps.Clone(m)
+		delete(out, oam.AnnotationPublishVersion)
+		return out
+	}
+	return equalStrings(without(stored.Annotations), without(cp.Annotations))
+}
+
+// equalStrings reports whether a and b hold the same entries, nil and empty alike.
+func equalStrings(a, b map[string]string) bool {
+	return len(a) == len(b) && maps.Equal(a, b)
 }
 
 // copiesSpec reports whether cp is the stored revision spec, either as it is or as the API

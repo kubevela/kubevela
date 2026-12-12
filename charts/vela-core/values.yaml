@@ -277,7 +277,7 @@ legacy:
 
 ## @section ApplicationRevision parameters
 
-## @param revisionWriters Users, or groups as group:<name>, besides vela-core that may create ApplicationRevisions or change their spec, owner references or app.oam.dev/* labels, such as a backup tool that restores them (--revision-writers)
+## @param revisionWriters Users, or groups as group:<name>, besides vela-core that may create ApplicationRevisions or change their spec, owner references, labels or annotations, such as a backup tool that restores them (--revision-writers)
 revisionWriters: []
 
 ## @section Builtin definitions parameters

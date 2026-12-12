@@ -28,7 +28,7 @@ import (
 // is parsed, as it could never match a writer.
 func AddWritersFlag(fs *pflag.FlagSet, target *[]string) {
 	fs.Var(&writersValue{target: target}, "revision-writers",
-		"Users, or groups as group:<name>, besides vela-core that may create ApplicationRevisions or change their spec, owner references or app.oam.dev/* labels, such as a backup tool's service account that restores them.")
+		"Users, or groups as group:<name>, besides vela-core that may create ApplicationRevisions or change their spec, owner references, labels or annotations, such as a backup tool's service account that restores them.")
 }
 
 type writersValue struct {
