@@ -1,0 +1,6 @@
+warn application-revisions ApplicationRevision team-a/shop-v1
+warn application-revisions ApplicationRevision team-a/shop-v3
+warn application-revisions ApplicationRevision team-a/shop-v4
+warn application-revisions ApplicationRevision team-a/shop-extra
+warn application-revisions ApplicationRevision team-b/shop-v5
+match same app.oam.dev/app-revision-hash as shop-v4

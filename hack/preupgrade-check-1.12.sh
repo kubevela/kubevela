@@ -150,6 +150,16 @@ collect() {
 		echo "error: cannot list resourcetrackers: $(cat "$tmp/err")" >&2
 		exit 2
 	fi
+	# Every ApplicationRevision by metadata only, for the revisions check: which Application it names,
+	# its owner and its hash. applicationrevisions.json holds only those pinned Applications render from.
+	if ! kubectl get applicationrevisions.core.oam.dev -A -o json 2>"$tmp/err" | jq '{items: [.items[] | {metadata: {
+			name: .metadata.name, namespace: .metadata.namespace,
+			labels: ((.metadata.labels // {}) | with_entries(select(.key == "app.oam.dev/name" or .key == "app.oam.dev/app-revision-hash"))),
+			ownerReferences: [(.metadata.ownerReferences // [])[] | {kind, name, uid, controller}]}}]}' \
+		>"$tmp/applicationrevisions-all.json"; then
+		echo "error: cannot list applicationrevisions: $(cat "$tmp/err")" >&2
+		exit 2
+	fi
 	if ! kubectl get configmaps -A -l config.oam.dev/catalog=velacore-config -o json >"$tmp/configmaps.json" 2>"$tmp/err"; then
 		echo "error: cannot list config template ConfigMaps: $(cat "$tmp/err")" >&2
 		exit 2
@@ -493,7 +503,8 @@ decode_trackers() {
 # Lists that are absent are empty; the helm files stay absent, which the analysis reports.
 for f in applications workflows componentdefinitions traitdefinitions policydefinitions workflowstepdefinitions \
 	definitionrevisions namespaces configmaps deny-configmaps secrets secret-hosts deployment argocd-applications packages \
-	resourcetrackers helm-releases cluster-scoped-kinds applicationrevisions addon-registries; do
+	resourcetrackers helm-releases cluster-scoped-kinds applicationrevisions addon-registries \
+	applicationrevisions-all; do
 	[ -s "$tmp/$f.json" ] || echo '{"items":[]}' >"$tmp/$f.json"
 done
 decode_trackers
@@ -2166,7 +2177,48 @@ else [
         "it lists \($clash | join(", ")), which has the same name as a global policy that applies to it";
         "1.12 stops reconciling it until the name changes";
         "rename the PolicyDefinition (and the policy type the Application lists) so it does not share a global policy's name";
-        guide("global-policy-names")) )
+        guide("global-policy-names")) ),
+
+# 39. ApplicationRevisions the controller did not write. 1.12 refuses writes to an Application's
+# revisions from anyone but the controller, and takes a revision that exists at the upgrade as it
+# finds it. The controller names a revision <app>-v<N>, labels it app.oam.dev/name, owns it through
+# the Application's UID, records the latest in status.latestRevision, and reuses any revision of the
+# Application whose app.oam.dev/app-revision-hash matches its spec
+# (application/revision.go currentAppRevIsNew, FinalizeAndApplyAppRevision,
+# UpdateAppLatestRevisionStatus). The hash is not recomputed: anyone can compute it, and 1.12
+# hashes a 1.11 revision differently.
+  ( (reduce items($apps)[] as $a ({}; .["\($a.metadata.namespace)/\($a.metadata.name)"] = $a)) as $byApp
+    | [ items($allrevs)[] | . as $r
+        | ($r.metadata.labels["app.oam.dev/name"] // "") as $label
+        | ($r.metadata.name | capture("^(?<app>.+)-v(?<n>[0-9]+)$") // null) as $named
+        | {r: $r, label: $label, named: $named,
+           app: (if $label != "" then $label
+                 elif $named != null and $byApp["\($r.metadata.namespace)/\($named.app)"] != null then $named.app
+                 else "" end),
+           hash: ($r.metadata.labels["app.oam.dev/app-revision-hash"] // "")}
+        | select(.app != "") ] as $revs
+    | $revs[] as $x | $x.r as $r | $byApp["\($r.metadata.namespace)/\($x.app)"] as $a
+    | ($a.status.latestRevision // null) as $latest
+    | [ if $a == null then "no Application \($x.app) exists in \($r.metadata.namespace), so one created with that name takes it as its own"
+        else
+          (if ([($r.metadata.ownerReferences // [])[]
+                | select(.controller == true and .kind == "Application" and .name == $x.app and .uid == $a.metadata.uid)] | length) == 0
+           then "it is not owned by Application \($x.app) (uid \($a.metadata.uid)), as each revision the controller writes is" else empty end),
+          (if $x.label == "" then "it is named for Application \($x.app) but has no app.oam.dev/name label" else empty end),
+          (if $x.named == null or $x.named.app != $x.app then "its name is not \($x.app)-v<N>"
+           elif $latest != null and ($x.named.n | tonumber) > ($latest.revision // 0)
+           then "it is numbered past the Application's latest revision, \($latest.name) (as the controller leaves one whose apply has not yet succeeded)" else empty end),
+          (if $latest != null and $r.metadata.name == $latest.name and $x.hash != ($latest.revisionHash // "")
+           then "its app.oam.dev/app-revision-hash \($x.hash | @json) is not the \($latest.revisionHash // "" | @json) the Application records for it" else empty end),
+          ([$revs[] | select(.app == $x.app and .r.metadata.namespace == $r.metadata.namespace
+              and .r.metadata.name != $r.metadata.name and .hash != "" and .hash == $x.hash) | .r.metadata.name] as $same
+           | if ($same | length) > 0 then "it carries the same app.oam.dev/app-revision-hash as \($same | join(", "))" else empty end)
+        end ] as $why
+    | select(($why | length) > 0)
+    | f("warn"; "application-revisions"; "ApplicationRevision \($r | nn)";
+        "\($why | join("; ")); 1.12 takes the revisions that exist at the upgrade as the controller's";
+        "check that KubeVela wrote it; if not, delete it before upgrading";
+        guide("application-revisions")) )
 ] end)
 | map(select(. != null))
 | unique_by([.level, .check, .object, .problem])
@@ -2179,6 +2231,7 @@ findings="$(jq -n \
 	--argjson mwhRead "$mwh_read" --slurpfile mwhs "$tmp/mutatingwebhookconfigurations.json" \
 	--slurpfile apires "$tmp/api-resources.json" --slurpfile regs "$tmp/addon-registries.json" \
 	--slurpfile rts "$tmp/resourcetrackers.json" \
+	--slurpfile apprevs "$tmp/applicationrevisions.json" \
 	--slurpfile apps "$tmp/applications.json" --slurpfile wfs "$tmp/workflows.json" \
 	--slurpfile cdefs "$tmp/componentdefinitions.json" --slurpfile tdefs "$tmp/traitdefinitions.json" \
 	--slurpfile pdefs "$tmp/policydefinitions.json" --slurpfile sdefs "$tmp/workflowstepdefinitions.json" \
@@ -2189,7 +2242,7 @@ findings="$(jq -n \
 	--slurpfile pcs "$tmp/priorityclasses.json" --slurpfile hobjs "$tmp/helm-objects.json" \
 	--slurpfile hman "$tmp/helm-manifest.json" --slurpfile pkgs "$tmp/packages.json" --slurpfile rts "$tmp/resourcetrackers.json" \
 	--slurpfile hrels "$tmp/helm-releases.json" --slurpfile cskinds "$tmp/cluster-scoped-kinds.json" \
-	--slurpfile apprevs "$tmp/applicationrevisions.json" \
+	--slurpfile allrevs "$tmp/applicationrevisions-all.json" \
 	--slurpfile shosts "$tmp/secret-hosts.json" --slurpfile resolved "$tmp/resolved.json" \
 	--slurpfile values "$tmp/helm-values.json" --slurpfile release "$tmp/helm-release.json" \
 	"$lib$analysis")" || { echo "error: the analysis failed (see jq's message above)" >&2; exit 2; }
@@ -2217,14 +2270,8 @@ else
 			global-policies resource-trait configs definition-restrictions cert-manager gitops images step-definitions \
 			task-probes affinity-trait builtin-edits helmchart-release chart-edits definition-revision-pins workload-writes workload-reads \
 			tenant-definitions cross-namespace-reads helm-cross-namespace packages system-namespace-writes cluster-scoped-writes \
-			resourcetrackers-unread helm-cluster-scoped vela-addon-source pinned-revision-owner tenant-policy-packages \
-			authentication \
-			policy-identity \
-			addon-registries \
-			helm-repositories \
-			restart-interval \
-			resource-types \
-			global-policy-names; do
+			resourcetrackers-unread helm-cluster-scoped vela-addon-source pinned-revision-owner tenant-policy-packages authentication \
+			policy-identity addon-registries helm-repositories restart-interval resource-types global-policy-names application-revisions; do
 			incomplete=""
 			case "$check" in system-namespace-writes | cluster-scoped-writes)
 				[ "$unread_trackers" = 0 ] || incomplete=" (incomplete: $(count "$unread_trackers" ResourceTracker) not read)" ;;
