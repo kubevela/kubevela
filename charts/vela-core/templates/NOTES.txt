@@ -42,6 +42,13 @@ WARNING: Authentication is enabled but withUser is disabled.
      --set authentication.withUser=true
 {{- end }}
 
+{{- if and .Values.multicluster.enabled (not .Values.authentication.enabled) (eq (toString .Values.multicluster.clusterGateway.clientGroupIdentityPenetration) "false") }}
+
+NOTE: multicluster.clusterGateway.clientGroupIdentityPenetration is false. Users with a kubeconfig
+   generated for them by "vela auth gen-kubeconfig" reach managed clusters with each cluster's stored
+   credential, and grants from "vela auth grant-privileges --for-cluster" do not limit them.
+{{- end }}
+
 {{- if and (not .Values.authorization.definitionValidationEnabled) (not .Values.authentication.enabled) }}
 
 SECURITY RECOMMENDATION: Both authentication and definition validation are disabled.
