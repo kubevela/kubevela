@@ -133,7 +133,7 @@ func CompileOpenPolicyTemplate(ctx context.Context, scope v1beta1.PolicyScope, n
 // A default-scope policy is parsed into a component and rendered by the
 // workload engine with WorkloadCompiler. Any other scope is rendered in
 // application_policies.go: in the system definition namespace with the
-// platform policy packages (cluster reads, Config reads, guarded http),
+// platform policy packages (cluster reads, Config reads, guarded http, no vela/helm),
 // anywhere else with the tenant policy packages (reads confined to the
 // Application's namespace and read grants).
 func policyCompiler(ctx context.Context, scope v1beta1.PolicyScope, namespace string) *upstreamcuex.Compiler {

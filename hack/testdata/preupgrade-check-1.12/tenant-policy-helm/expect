@@ -1,4 +1,5 @@
 error tenant-policy-packages PolicyDefinition team-a/charted
+error tenant-policy-packages PolicyDefinition vela-system/charted
 warn tenant-definitions Definitions outside vela-system
 match import "vela/helm" installs a Helm release on every render
 match deploy the chart with a helmchart component

@@ -735,7 +735,7 @@ func TestDenyOnInvalidIdentity(t *testing.T) {
 // default-scope policy renders as a component. An Application-scoped policy
 // in the system definition namespace gets cluster reads and guarded http; in
 // any other namespace, reads confined to the Application's namespace, no
-// network and no vela/helm. None gets kube writes.
+// network. No Application-scoped policy gets vela/helm, and none gets kube writes.
 func TestCompilePolicyTemplateByScope(t *testing.T) {
 	t.Parallel()
 	use := map[string]string{"vela/helm": "helm.#Render", "vela/util": "util.#Truncate", "vela/kube": "kube.#Get",
@@ -753,6 +753,7 @@ func TestCompilePolicyTemplateByScope(t *testing.T) {
 		"platform Application scope offers vela/kube":    {v1beta1.ApplicationScope, "vela-system", "vela/kube", false},
 		"platform Application scope offers vela/util":    {v1beta1.ApplicationScope, "vela-system", "vela/util", false},
 		"platform Application scope refuses kube writes": {v1beta1.ApplicationScope, "vela-system", "vela/kube writes", true},
+		"platform Application scope refuses vela/helm":   {v1beta1.ApplicationScope, "vela-system", "vela/helm", true},
 		"tenant Application scope offers vela/kube":      {v1beta1.ApplicationScope, "team-a", "vela/kube", false},
 		"tenant Application scope refuses vela/http":     {v1beta1.ApplicationScope, "team-a", "vela/http", true},
 		"tenant Application scope refuses kube writes":   {v1beta1.ApplicationScope, "team-a", "vela/kube writes", true},

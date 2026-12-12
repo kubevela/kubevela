@@ -53,7 +53,8 @@ func TestPlatformPolicyPackageSetIsDeliberate(t *testing.T) {
 	for _, p := range TenantPolicyPackages() {
 		tenant = append(tenant, p)
 	}
-	require.ElementsMatch(t, []string{"helm", "addon", "crate", "base64", "cue", "util", "kube", "velaconfig", "http"}, names(platform))
+	require.ElementsMatch(t, []string{"addon", "crate", "base64", "cue", "util", "kube", "velaconfig", "http"}, names(platform),
+		"no Helm releases from any Application-scoped policy")
 	require.ElementsMatch(t, []string{"addon", "crate", "base64", "cue", "util", "kube", "velaconfig"}, names(tenant),
 		"no network and no Helm releases for policies outside the system definition namespace")
 }
@@ -215,4 +216,28 @@ out: 1
 	got, err := v.LookupPath(cue.ParsePath("out")).String()
 	require.NoError(t, err)
 	require.Equal(t, "hello team", got)
+}
+
+// No Application-scoped or global policy may import vela/helm, in the system definition
+// namespace either: a policy's render installs what #Render installs with nothing to track it.
+func TestPolicyHelmImportIsRefusedEverywhere(t *testing.T) {
+	const src = `import "vela/helm"
+_r: helm.#Render
+out: 1
+`
+	for name, check := range map[string]func(string) error{
+		"platform": CheckPlatformPolicyTemplate, "tenant": CheckTenantPolicyTemplate, "render": CheckPolicyImports,
+	} {
+		err := check(src)
+		require.ErrorContains(t, err, `"vela/helm"`, name)
+		require.ErrorContains(t, err, "helmchart component", name)
+	}
+	require.NoError(t, CheckPolicyImports(`import "vela/kube"
+out: 1
+`))
+	v, err := ApplicationPolicyCompilerFor(context.Background(), "vela-system").CompileString(context.Background(), `import "vela/helm"
+out: helm.#Render
+`)
+	require.NoError(t, err)
+	require.ErrorContains(t, v.Err(), `builtin package "vela/helm" undefined`, "the platform policy compiler does not offer vela/helm")
 }

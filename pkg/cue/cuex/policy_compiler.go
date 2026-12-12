@@ -57,15 +57,16 @@ var platformKubeReads = runtime.Must(cuexruntime.NewInternalPackage(kuberead.Pro
 // with: the workload packages, plus cluster reads, Config reads and the
 // guarded vela/http. These policies are platform code that enriches every
 // Application they cover, which is what they were documented to do. They do
-// not get kube writes. The same policies installed in any other namespace
-// compile with WorkloadPackages, like components and traits.
+// not get kube writes or vela/helm (refusedPolicyImports). The same
+// policies installed in any other namespace compile with
+// TenantPolicyPackages.
 //
 // TestPlatformPolicyPackageSetIsDeliberate pins this list.
 func PlatformPolicyPackages() []cuexruntime.Package {
 	var out []cuexruntime.Package
 	for _, p := range WorkloadPackages() {
 		switch p.GetName() {
-		case kuberead.ProviderName, velaconfig.ProviderName:
+		case kuberead.ProviderName, velaconfig.ProviderName, helm.ProviderName:
 			continue
 		}
 		out = append(out, p)
@@ -103,10 +104,9 @@ var sandboxPlatformPolicyCompiler = singleton.NewSingleton[*cuex.Compiler](func(
 // are documented to read. The reads follow the same rule as every other
 // definition's: the Application's namespace, or a namespace whose
 // definition.oam.dev/readable-from annotation lists it. No vela/http, no
-// writes, no vela/helm (its #Render installs or upgrades a release, and a
-// policy renders on every reconcile with nothing to track or remove what it
-// installs), and no Packages: a Package can carry a provider, which is a
-// network call. CheckTenantPolicyTemplate says so at admission and render.
+// writes, no vela/helm (refusedPolicyImports), and no Packages: a Package
+// can carry a provider, which is a network call. CheckTenantPolicyTemplate
+// says so at admission and render.
 func TenantPolicyPackages() []cuexruntime.Package {
 	var out []cuexruntime.Package
 	for _, p := range WorkloadPackages() {
@@ -119,10 +119,32 @@ func TenantPolicyPackages() []cuexruntime.Package {
 	return append(out, kuberead.Package, velaconfig.Package)
 }
 
-// refusedTenantPolicyImports are the workload packages a tenant
-// Application-scoped policy may not import, and why.
-var refusedTenantPolicyImports = map[string]string{
+// refusedPolicyImports are the workload packages no Application-scoped or
+// global policy may import, wherever it is installed, and why.
+var refusedPolicyImports = map[string]string{
 	"vela/helm": "its #Render installs or upgrades a Helm release, and a policy renders on every reconcile with nothing to track or remove what it installs; deploy the chart with a helmchart component",
+}
+
+// CheckPolicyImports refuses an Application-scoped or global policy template
+// that imports a package in refusedPolicyImports, saying why. Without it the
+// template fails to compile with CUE's "builtin package ... undefined". The
+// controller applies it at render, for a policy admitted before 1.12.
+func CheckPolicyImports(src string) error {
+	f, err := parser.ParseFile("template", src, parser.ImportsOnly)
+	if err != nil {
+		return nil //nolint:nilerr // compilation reports it, with its position
+	}
+	for _, spec := range f.Imports {
+		imp, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		imp, _, _ = strings.Cut(imp, ":")
+		if why, ok := refusedPolicyImports[imp]; ok {
+			return fmt.Errorf("an Application-scoped PolicyDefinition may not import %q: %s", imp, why)
+		}
+	}
+	return nil
 }
 
 // TenantPolicyCompiler compiles Application-scoped policies installed
@@ -161,6 +183,9 @@ func ApplicationPolicyCompilerFor(ctx context.Context, namespace string) *cuex.C
 // (the Packages in the system definition namespace) has its path. An import
 // no Package provides is left to compilation to report.
 func CheckTenantPolicyTemplate(src string) error {
+	if err := CheckPolicyImports(src); err != nil {
+		return err
+	}
 	f, err := parser.ParseFile("template", src, parser.ImportsOnly)
 	if err != nil {
 		return nil //nolint:nilerr // compilation reports it, with its position
@@ -183,9 +208,6 @@ func CheckTenantPolicyTemplate(src string) error {
 			continue
 		}
 		imp, _, _ = strings.Cut(imp, ":")
-		if why, ok := refusedTenantPolicyImports[imp]; ok {
-			return fmt.Errorf("an Application-scoped PolicyDefinition outside %s may not import %q: %s", oam.SystemDefinitionNamespace, imp, why)
-		}
 		if builtin[imp] {
 			continue
 		}
@@ -202,8 +224,11 @@ func CheckTenantPolicyTemplate(src string) error {
 }
 
 // CheckPlatformPolicyTemplate refuses what PlatformPolicyPackages does not
-// offer and validation would not report: kube writes, vela/config and
-// vela/registry.
+// offer and validation would not report: kube writes, vela/config,
+// vela/registry and vela/helm.
 func CheckPlatformPolicyTemplate(src string) error {
+	if err := CheckPolicyImports(src); err != nil {
+		return err
+	}
 	return checkTemplate(src, map[string]bool{"vela/http": true})
 }
