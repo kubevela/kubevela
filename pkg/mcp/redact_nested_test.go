@@ -185,6 +185,32 @@ var _ = Describe("log redaction across lines", func() {
 		Expect(lines[len(lines)-1]).To(Equal("ready"))
 	})
 
+	It("stops a key with no END line at the first line that is not key body", func() {
+		lines := read("starting\n-----BEGIN PRIVATE KEY-----\n" + strings.Join(body, "\n") + "\nlevel=info msg=ready\nlevel=info msg=serving\n")
+		joined := strings.Join(lines, "\n")
+		for _, b := range body {
+			Expect(joined).NotTo(ContainSubstring(b))
+		}
+		Expect(lines[len(lines)-2:]).To(Equal([]string{"level=info msg=ready", "level=info msg=serving"}))
+	})
+
+	It("redacts key body that follows its BEGIN marker on the same line, and prefixed body lines", func() {
+		lines := read("key=-----BEGIN PRIVATE KEY-----" + body[0] + "\n2026-12-12 " + body[1] + "\nready\n")
+		joined := strings.Join(lines, "\n")
+		Expect(joined).NotTo(ContainSubstring(body[0]))
+		Expect(joined).NotTo(ContainSubstring(body[1]))
+		Expect(lines[len(lines)-1]).To(Equal("ready"))
+	})
+
+	It("redacts a PGP private key block", func() {
+		lines := read("-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: 1\n\n" + strings.Join(body, "\n") + "\n=Ab3d\n-----END PGP PRIVATE KEY BLOCK-----\nready\n")
+		joined := strings.Join(lines, "\n")
+		for _, b := range body {
+			Expect(joined).NotTo(ContainSubstring(b))
+		}
+		Expect(lines[len(lines)-1]).To(Equal("ready"))
+	})
+
 	It("redacts kubeconfig client key data", func() {
 		lines := read("users:\n- name: admin\n  user:\n    client-certificate-data: Q0VSVA==\n    client-key-data: S0VZREFUQQ==\n")
 		Expect(strings.Join(lines, "\n")).NotTo(ContainSubstring("S0VZREFUQQ=="))

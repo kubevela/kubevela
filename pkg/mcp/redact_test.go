@@ -17,6 +17,7 @@ limitations under the License.
 package mcp
 
 import (
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -55,6 +56,15 @@ var _ = Describe("redaction", func() {
 		Expect(redactLine("plain line with no secrets")).To(Equal("plain line with no secrets"))
 		pem := "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----"
 		Expect(redactLine(pem)).To(Equal("-----BEGIN RSA PRIVATE KEY-----" + redactedValue + "-----END RSA PRIVATE KEY-----"))
+		Expect(redactLine("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAu1SU1L\nfVLPHC")).To(Equal("-----BEGIN RSA PRIVATE KEY-----" + redactedValue), "a key cut before its END line")
+		Expect(redactLine("-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: 1\n\nlQOYBF\n-----END PGP PRIVATE KEY BLOCK-----")).NotTo(ContainSubstring("lQOYBF"))
+		Expect(redactLine("-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: 1\n\nlQOYBF")).NotTo(ContainSubstring("lQOYBF"))
+		b64 := base64.StdEncoding.EncodeToString([]byte("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIBb\n-----END EC PRIVATE KEY-----\n"))
+		Expect(redactLine("tls=" + b64)).To(Equal("tls=" + redactedValue))
+		Expect(redactLine("caBundle " + b64[:48])).To(Equal("caBundle " + redactedValue), "a base64 key cut short")
+		cert := base64.StdEncoding.EncodeToString([]byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"))
+		Expect(redactLine("caBundle " + cert)).To(Equal("caBundle " + cert), "a certificate is not a key")
+		Expect(redactLine("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----")).To(ContainSubstring("MIIB"))
 	})
 
 	It("redacts passphrase keys, env entries and lines", func() {

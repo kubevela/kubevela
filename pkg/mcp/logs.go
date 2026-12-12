@@ -459,33 +459,56 @@ func (d *deps) clientset(cfg *rest.Config) (kubernetes.Interface, error) {
 }
 
 var (
-	pemKeyBegin = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)
-	pemKeyEnd   = regexp.MustCompile(`-----END [A-Z ]*PRIVATE KEY-----`)
+	pemKeyBegin = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----`)
+	pemKeyEnd   = regexp.MustCompile(`-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----`)
 	// pemBodyLine is a line of a PEM body: base64 only, as a key printed on
 	// its own would be.
 	pemBodyLine = regexp.MustCompile(`^\s*[A-Za-z0-9+/=]{16,}\s*$`)
 	// pemLastBodyLine is the last line of a PEM body, which is as short as
 	// the key's remainder: four base64 characters or more.
 	pemLastBodyLine = regexp.MustCompile(`^\s*[A-Za-z0-9+/=]{4,}\s*$`)
+	// pemBodyTail is a full line of key body at the end of a line inside a
+	// key, after any prefix a logger writes; a blank line or an armor header
+	// (Version: 1) is part of the key too.
+	pemBodyTail  = regexp.MustCompile(`(?:^|\s)([A-Za-z0-9+/=]{16,})\s*$`)
+	pemKeyHeader = regexp.MustCompile(`^\s*$|^\s*[A-Za-z][A-Za-z-]*: `)
 )
 
 // redactKeyBlocks replaces the lines of PEM private keys in a log tail,
 // which line-by-line redaction cannot see: the PEM pattern needs the BEGIN
 // line, the body and the END line in one string. Every line from a BEGIN
-// line to its END line, or to the end of the tail when the END line was
-// not returned, is replaced; the BEGIN and END lines keep their markers so
-// a reader can tell a key was there. When the tail starts inside a key,
-// the base64 lines just above the first END line are replaced too.
+// line to its END line is replaced; the BEGIN and END lines keep their
+// markers so a reader can tell a key was there, and body on the BEGIN line
+// is replaced too. When the END line was not returned, the key ends at the
+// first line that is neither key body nor an armor header. When the tail
+// starts inside a key, the base64 lines just above the first END line are
+// replaced too.
 func redactKeyBlocks(lines []string) {
-	inKey := false
+	// inBody is set from a key's first body line: armor headers come
+	// before it.
+	inKey, inBody := false, false
 	for i, line := range lines {
 		switch {
 		case !inKey && pemKeyBegin.MatchString(line):
-			inKey = !pemKeyEnd.MatchString(line)
+			inKey, inBody = !pemKeyEnd.MatchString(line), false
+			if inKey {
+				loc := pemKeyBegin.FindStringIndex(line)
+				if loc[1] < len(line) {
+					lines[i] = line[:loc[1]] + redactedValue
+				}
+			}
 		case inKey && pemKeyEnd.MatchString(line):
 			inKey = false
-		case inKey:
+		case inKey && !inBody && pemKeyHeader.MatchString(line):
 			lines[i] = redactedValue
+		case inKey && pemBodyTail.MatchString(line):
+			loc := pemBodyTail.FindStringSubmatchIndex(line)
+			lines[i], inBody = line[:loc[2]]+redactedValue, true
+		case inKey && pemLastBodyLine.MatchString(line) && i+1 < len(lines) && pemKeyEnd.MatchString(lines[i+1]):
+			// the body's last line, or an armor checksum, can be short
+			lines[i] = redactedValue
+		case inKey:
+			inKey = false
 		case pemKeyEnd.MatchString(line):
 			// the BEGIN line fell outside the tail. The line just above END
 			// is the body's last, which may be short; the lines above it

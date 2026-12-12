@@ -17,6 +17,7 @@ limitations under the License.
 package mcp
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"regexp"
 	"slices"
@@ -74,8 +75,15 @@ var (
 		{regexp.MustCompile(`\b(sk-)[A-Za-z0-9_-]{20,}`), "${1}" + redactedValue},
 		{regexp.MustCompile(`(hooks\.slack\.com/services/)[A-Za-z0-9/]+`), "${1}" + redactedValue},
 		{regexp.MustCompile(`\b(AKIA)[0-9A-Z]{16}\b`), "${1}" + redactedValue},
-		{regexp.MustCompile(`(-----BEGIN [A-Z ]*PRIVATE KEY-----)[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----)`), "${1}" + redactedValue + "${2}"},
+		{regexp.MustCompile(`(-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)[\s\S]*?(-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)`), "${1}" + redactedValue + "${2}"},
+		// A key cut before its END line: the body runs to the first text
+		// that is neither base64 nor an armor header.
+		{regexp.MustCompile(`(-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)(?:[A-Za-z][A-Za-z-]*: [^\n]*|[A-Za-z0-9+/=\s])+`), "${1}" + redactedValue},
 	}
+
+	// pemBase64 matches base64 that starts with an encoded "-----BEGIN";
+	// redactLine decodes it to tell a private key from a certificate.
+	pemBase64 = regexp.MustCompile(`LS0tLS1CRUdJTi[A-Za-z0-9+/]*=*`)
 
 	// ansiEscape matches terminal control sequences that logs often carry.
 	ansiEscape = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]`)
@@ -508,7 +516,25 @@ func redactLine(s string) string {
 	for _, p := range secretLine {
 		s = p.re.ReplaceAllString(s, p.repl)
 	}
-	return s
+	return pemBase64.ReplaceAllStringFunc(s, func(m string) string {
+		if base64PrivateKey(m) {
+			return redactedValue
+		}
+		return m
+	})
+}
+
+// base64PrivateKey reports base64 text, possibly cut short, that decodes to
+// a PEM private key.
+func base64PrivateKey(m string) bool {
+	m = strings.TrimRight(m, "=")
+	m = m[:len(m)-len(m)%4]
+	b, err := base64.RawStdEncoding.DecodeString(m)
+	if err != nil {
+		return false
+	}
+	head, _, _ := strings.Cut(string(b), "\n")
+	return strings.Contains(head, "PRIVATE KEY")
 }
 
 // text is redactLine with a length cap, for message-like fields.
