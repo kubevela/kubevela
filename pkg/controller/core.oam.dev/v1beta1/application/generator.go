@@ -58,6 +58,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 	pkgpolicy "github.com/oam-dev/kubevela/pkg/policy"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
+	"github.com/oam-dev/kubevela/pkg/scopeconfine"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
 	"github.com/oam-dev/kubevela/pkg/workflow/providers"
 	oamprovidertypes "github.com/oam-dev/kubevela/pkg/workflow/providers/types"
@@ -394,6 +395,7 @@ func (h *AppHandler) applyComponentFunc(appParser *appfile.Parser, af *appfile.A
 			return nil, nil, false, err
 		}
 		wl.Ctx.SetCtx(auth.ContextWithUserInfo(ctx, h.app))
+		unmarkForTenantStep(baseCtx, af, comp, patcher, manifest)
 
 		readyWorkload, readyTraits, err := renderComponentsAndTraits(manifest, appRev, clusterName, overrideNamespace)
 		if err != nil {
@@ -433,6 +435,29 @@ func (h *AppHandler) applyComponentFunc(appParser *appfile.Parser, af *appfile.A
 		}
 		workload, traits, err := getComponentResources(auth.ContextWithUserInfo(ctx, h.app), manifest, wl.SkipApplyWorkload, h.Client)
 		return workload, traits, isHealth, err
+	}
+}
+
+// unmarkForTenantStep removes the dispatch marks a system definition's grant
+// put on manifest when a tenant-tier workflow step applies comp patched, or
+// applies a component that is not one of the Application's by name and type:
+// the Application's own components are the ones admission checked. Dispatch
+// then decides those objects by the usual rules.
+func unmarkForTenantStep(ctx context.Context, af *appfile.Appfile, comp common.ApplicationComponent, patcher *cue.Value, manifest *types.ComponentManifest) {
+	if manifest == nil || !providers.TenantStep(ctx) {
+		return
+	}
+	if patcher == nil {
+		for _, c := range af.Components {
+			if c.Name == comp.Name && c.Type == comp.Type {
+				return
+			}
+		}
+	}
+	for _, obj := range append([]*unstructured.Unstructured{manifest.ComponentOutput}, manifest.ComponentOutputsAndTraits...) {
+		if obj != nil {
+			scopeconfine.Unmark(obj)
+		}
 	}
 }
 
