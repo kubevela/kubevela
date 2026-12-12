@@ -34,6 +34,7 @@ import (
 	oamcommon "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/legacy"
+	"github.com/oam-dev/kubevela/pkg/legacy/legacytest"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/scopeconfine"
@@ -45,6 +46,12 @@ import (
 // annotate the Application's Namespace. known tells the scope check whether
 // it knows a kind (false: discovery is unavailable).
 func admitWith(t *testing.T, app *v1beta1.Application, nsAnnotations map[string]string, known bool, defs ...client.Object) error {
+	t.Helper()
+	return admitIn(t, context.Background(), app, nsAnnotations, known, defs...)
+}
+
+// admitIn is admitWith under ctx.
+func admitIn(t *testing.T, ctx context.Context, app *v1beta1.Application, nsAnnotations map[string]string, known bool, defs ...client.Object) error {
 	t.Helper()
 	mapper := meta.NewDefaultRESTMapper(nil)
 	mapper.Add(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, meta.RESTScopeNamespace)
@@ -82,7 +89,7 @@ func admitWith(t *testing.T, app *v1beta1.Application, nsAnnotations map[string]
 	scopeconfine.Default = scopeconfine.NewChecker(scope, func() client.Reader { return cli }, time.Second)
 	t.Cleanup(func() { scopeconfine.Default = prev })
 
-	ctx := util.SetNamespaceInCtx(context.Background(), app.Namespace)
+	ctx = util.SetNamespaceInCtx(ctx, app.Namespace)
 	p := NewApplicationParser(cli)
 	af, err := p.GenerateAppFile(ctx, app)
 	require.NoError(t, err)
@@ -173,4 +180,25 @@ parameter: ns: *"team-a" | string`)
 	override.Spec.Components[0].Properties = &runtime.RawExtension{Raw: []byte(`{"ns":"team-b"}`)}
 	override.Spec.Policies = []v1beta1.AppPolicy{{Name: "o", Type: "override", Properties: &runtime.RawExtension{Raw: []byte(`{"components":[{"name":"web","properties":{"ns":"team-a"}}]}`)}}}
 	require.NoError(t, admitWith(t, override, nil, true, def), "an override policy changes what renders at runtime")
+}
+
+// An audited use in a component's render (a tenant output elsewhere, a system output) is
+// reported on the Application the render's context names.
+func TestAuditedRenderOutputsNameTheApplication(t *testing.T) {
+	withDefinitionGrants(t, false)
+	withLegacy(t, &renderscope.LegacyCrossNamespaceWrites, legacy.Audit)
+	withLegacy(t, &renderscope.LegacyClusterScopedWrites, legacy.Audit)
+	app := appIn("team-a", "c")
+	ctx, rec := legacytest.WithApplication(context.Background(), app)
+	require.NoError(t, admitIn(t, ctx, app, nil, true, tenantCompDef("c", "team-a", cmIn("team-b"))))
+	msgs := rec.On(app)
+	require.Len(t, msgs, 1)
+	require.Contains(t, msgs[0], "may not write ConfigMap team-b/cm")
+	require.Contains(t, msgs[0], "--legacy-cross-namespace-writes=audit")
+
+	ctx, rec = legacytest.WithApplication(context.Background(), app)
+	require.NoError(t, admitIn(t, ctx, app, nil, true, tenantCompDef("c", "vela-system", crbOutput)))
+	msgs = rec.On(app)
+	require.Len(t, msgs, 1)
+	require.Contains(t, msgs[0], "--legacy-cluster-scoped-writes=audit")
 }
