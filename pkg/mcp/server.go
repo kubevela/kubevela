@@ -202,7 +202,8 @@ func registerTools(s *Server, d *deps) {
 		Description: "Read the objects an Application manages, from its ResourceTrackers, with the live resource tree and " +
 			"health of each (Deployment, ReplicaSet, Pod and so on) in the cluster where it runs. Narrow by component, " +
 			"cluster, kind and resourceName; a single match also returns the live object. Secrets return metadata only " +
-			"and objects the Application does not manage are refused.",
+			"and objects the Application does not manage are refused. Under a namespace allowlist, children the tree finds by " +
+			"listing are looked for in the allowed namespaces only, so children in other namespaces are left out and not counted.",
 	}, d.getManagedResource)
 
 	addTool(s, ToolClassRead, &sdk.Tool{
