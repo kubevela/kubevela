@@ -161,6 +161,17 @@ func stepScope(ctx context.Context) (context.Context, bool) {
 	return renderscope.WithDefinition(ctx, sd.For(name)), true
 }
 
+// TenantStep reports whether ctx is a call from a workflow step of an
+// Application whose definition is tenant tier.
+func TenantStep(ctx context.Context) bool {
+	sctx, ok := stepScope(ctx)
+	if !ok {
+		return false
+	}
+	s, _ := renderscope.From(sctx)
+	return s.Tier != renderscope.TierPlatform
+}
+
 // kubeCall is what the kube providers' parameters say about the objects a
 // call touches.
 type kubeCall struct {
