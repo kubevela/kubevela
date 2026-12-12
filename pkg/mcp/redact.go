@@ -529,8 +529,9 @@ func truncateText(s string) string {
 	return s[:n] + truncMark
 }
 
-// sanitize strips ANSI escapes and the control, bidirectional, zero-width
-// and tag characters that can hide or reorder text in an agent's view.
+// sanitize strips ANSI escapes and the control, bidirectional, zero-width,
+// tag, variation selector and invisible filler characters that can hide or
+// reorder text in an agent's view.
 func sanitize(s string) string {
 	if !strings.ContainsFunc(s, isSuspectRune) {
 		return s
@@ -557,6 +558,10 @@ func isSuspectRune(r rune) bool {
 	case r == 0x200B || r == 0x200C || r == 0x200D || r == 0x200E || r == 0x200F || r == 0x2060 || r == 0xFEFF: // zero width
 		return true
 	case r >= 0xE0000 && r <= 0xE007F: // Unicode tags
+		return true
+	case r >= 0xFE00 && r <= 0xFE0F, r >= 0xE0100 && r <= 0xE01EF, r >= 0x180B && r <= 0x180F: // variation selectors
+		return true
+	case r == 0x034F || r == 0x115F || r == 0x1160 || r == 0x3164 || r == 0xFFA0 || r == 0x17B4 || r == 0x17B5: // invisible joiners and fillers
 		return true
 	case unicode.Is(unicode.Cf, r) && r != 0x00AD:
 		return true
