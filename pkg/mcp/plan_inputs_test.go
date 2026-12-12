@@ -33,7 +33,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/features"
 )
 
-func componentDoc(name, compType string) string {
+func planInputDoc(name, compType string) string {
 	return fmt.Sprintf(`apiVersion: core.oam.dev/v1beta1
 kind: Application
 metadata:
@@ -72,14 +72,14 @@ spec:
 
 	It("dryrun_application refuses a local definition in a namespace outside the allowlist", func() {
 		h = startHarness(Options{Namespaces: []string{"team-a"}}, platformFixtures()...)
-		res := h.call("dryrun_application", map[string]any{"application": componentDoc("app", "local"), "definitions": []string{defIn("local", "team-b")}}, nil)
+		res := h.call("dryrun_application", map[string]any{"application": planInputDoc("app", "local"), "definitions": []string{defIn("local", "team-b")}}, nil)
 		Expect(errorText(res)).To(ContainSubstring(`names namespace "team-b"`))
 	})
 
 	It("dryrun_application accepts a local definition in the system namespace or in an allowed one", func() {
 		h = startHarness(Options{Namespaces: []string{"team-a"}}, platformFixtures()...)
 		for _, ns := range []string{"vela-system", "team-a"} {
-			res := h.call("dryrun_application", map[string]any{"application": componentDoc("app", "local"), "definitions": []string{defIn("local", ns)}}, nil)
+			res := h.call("dryrun_application", map[string]any{"application": planInputDoc("app", "local"), "definitions": []string{defIn("local", ns)}}, nil)
 			Expect(res.IsError).To(BeFalse(), toJSON(res))
 		}
 	})
@@ -114,7 +114,7 @@ spec:
       template: |
         parameter: {...}
 `
-		res := h.call("dryrun_application", map[string]any{"application": componentDoc("app", "child"), "definitions": []string{child}}, nil)
+		res := h.call("dryrun_application", map[string]any{"application": planInputDoc("app", "child"), "definitions": []string{child}}, nil)
 		Expect(toJSON(res)).NotTo(ContainSubstring("from-default"))
 		Expect(got).NotTo(ContainElement(HavePrefix("default/")))
 		Expect(errorText(res)).To(ContainSubstring(`ComponentDefinition "base" in default`), "a failed lookup says the allowlist answered it")
@@ -126,7 +126,7 @@ spec:
 		Expect(h.cli.Create(h.ctx, systemParent)).To(Succeed())
 		var out DryRunOutput
 		withSuper := child + "        $super: properties: {}\n"
-		res = h.call("dryrun_application", map[string]any{"application": componentDoc("app", "child"), "definitions": []string{withSuper}}, &out)
+		res = h.call("dryrun_application", map[string]any{"application": planInputDoc("app", "child"), "definitions": []string{withSuper}}, &out)
 		Expect(res.IsError).To(BeFalse(), toJSON(res))
 		Expect(toJSON(out.Resources)).To(ContainSubstring("from-system"))
 		Expect(out.Meta.Warnings).To(ContainElement(ContainSubstring(`ComponentDefinition "base" in default`)))
@@ -135,7 +135,7 @@ spec:
 	It("dryrun_application gives no lookup warning when every definition read is allowed", func() {
 		h = startHarness(Options{Namespaces: []string{"team-a"}}, platformFixtures()...)
 		var out DryRunOutput
-		res := h.call("dryrun_application", map[string]any{"application": componentDoc("app", "local"), "definitions": []string{defIn("local", "team-a")}}, &out)
+		res := h.call("dryrun_application", map[string]any{"application": planInputDoc("app", "local"), "definitions": []string{defIn("local", "team-a")}}, &out)
 		Expect(res.IsError).To(BeFalse(), toJSON(res))
 		Expect(out.Meta.Warnings).NotTo(ContainElement(ContainSubstring("not looked up")))
 	})
