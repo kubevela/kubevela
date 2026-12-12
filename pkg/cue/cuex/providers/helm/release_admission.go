@@ -52,6 +52,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/oam-dev/kubevela/pkg/component"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 	"github.com/oam-dev/kubevela/pkg/scopeconfine"
@@ -72,6 +73,8 @@ func (p *Provider) admittedActionConfig(ctx context.Context, cfg *action.Configu
 	if resourcekeeper.AdmissionRestricted() || tenant {
 		shared := cfg
 		admission := &releaseAdmission{ownerNamespace: ownerNamespace, releaseNamespace: releaseNamespace,
+			// The Application an audited use is reported on.
+			subject: legacy.WithSubjectOf(context.Background(), ctx),
 			// Install and upgrade hooks do not run under skipHooks (delete hooks still do).
 			skipHooks: options != nil && options.SkipHooks != nil && *options.SkipHooks,
 			mapper:    func() (meta.RESTMapper, error) { return p.restMapperFor(shared) }}
@@ -105,7 +108,7 @@ func (p *Provider) admittedActionConfig(ctx context.Context, cfg *action.Configu
 // the controller's installed admission check about the record Helm stores the release in, a
 // Secret in the release namespace, so a namespace the Application may not write into is refused
 // before Helm writes anything there.
-func checkReleaseNamespace(releaseName, releaseNamespace, appNamespace string) error {
+func checkReleaseNamespace(ctx context.Context, releaseName, releaseNamespace, appNamespace string) error {
 	if !resourcekeeper.AllowCrossNamespaceResource && appNamespace != "" && releaseNamespace != appNamespace {
 		return errors.Errorf("refusing helm release %s: release namespace %q is outside the Application's namespace %q, and --allow-cross-namespace-resource is false", releaseName, releaseNamespace, appNamespace)
 	}
@@ -114,7 +117,9 @@ func checkReleaseNamespace(releaseName, releaseNamespace, appNamespace string) e
 	record.SetKind("Secret")
 	record.SetNamespace(releaseNamespace)
 	record.SetName("sh.helm.release.v1." + releaseName)
-	if err := resourcekeeper.RunAdmissionCheck(context.Background(), appNamespace, []*unstructured.Unstructured{record}); err != nil {
+	// Only the Application an audited use concerns comes from ctx: the check is of the hub's
+	// rules, whatever cluster ctx names.
+	if err := resourcekeeper.RunAdmissionCheck(legacy.WithSubjectOf(context.Background(), ctx), appNamespace, []*unstructured.Unstructured{record}); err != nil {
 		return errors.Wrapf(err, "refusing helm release %s/%s", releaseNamespace, releaseName)
 	}
 	return nil
@@ -139,6 +144,9 @@ type releaseAdmission struct {
 	// tenant is the render context of a tenant-tier definition, whose objects also follow the
 	// tenant write rule; nil for any other render.
 	tenant context.Context
+	// subject carries the Application an audited use is reported on (legacy.WithSubject) and
+	// nothing else.
+	subject context.Context
 	// crds are the chart's CustomResourceDefinitions. Helm creates them before it stores the
 	// release, so the kinds they define are judged by them, not refused as unknown.
 	crds []*unstructured.Unstructured
@@ -203,7 +211,11 @@ func (a *releaseAdmission) check(docs ...string) error {
 			}
 		}
 	}
-	return resourcekeeper.CheckAdmission(scopeconfine.WithDefinedKinds(context.Background(), a.crds), a.ownerNamespace, objs)
+	base := a.subject
+	if base == nil {
+		base = context.Background()
+	}
+	return resourcekeeper.CheckAdmission(scopeconfine.WithDefinedKinds(base, a.crds), a.ownerNamespace, objs)
 }
 
 // listItems returns u's items when it is a List (nested Lists flattened), or u itself.

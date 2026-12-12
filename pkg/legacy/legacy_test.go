@@ -17,7 +17,9 @@ limitations under the License.
 package legacy
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/klog/v2"
 )
 
 type recorder struct{ events []event.Event }
@@ -50,8 +53,8 @@ func TestRegisterParsesOnlyTheThreeModes(t *testing.T) {
 	require.Equal(t, "off|audit|on", f.Value.Type())
 	require.True(t, strings.HasPrefix(f.Usage, "Lets Applications outside vela-system write cluster-scoped objects. off enforces"), f.Usage)
 	require.True(t, strings.HasSuffix(f.Usage, "Not recommended."), f.Usage)
-	require.Contains(t, f.Usage, "reports each use as a metric (kubevela_legacy_behaviour_total) and a log line, "+
-		"and as a Warning Event where the use concerns an object;")
+	require.Contains(t, f.Usage, "reports each use as a metric (kubevela_legacy_behaviour_total), a log line naming the object "+
+		"that relies on it (the Application, for a use in its render, workflow or dispatch) and a Warning Event on that object;")
 
 	for in, want := range map[string]Mode{"audit": Audit, "ON": On, " off ": Off} {
 		require.NoError(t, fs.Parse([]string{"--legacy-cluster-scoped-writes=" + in}))
@@ -134,3 +137,49 @@ func TestObjectKeyIncludesGroup(t *testing.T) {
 		return objectKey(o, "")
 	}(), "namespace is part of the key")
 }
+
+// An audited use whose caller passes no object names the subject its context records: the
+// Event goes on it and the log line names it.
+func TestReportUsesTheSubjectInContext(t *testing.T) {
+	logMu.Lock()
+	lastLog = map[string]time.Time{}
+	logMu.Unlock()
+	var buf bytes.Buffer
+	klog.LogToStderr(false)
+	klog.SetOutput(&buf)
+	defer func() { klog.SetOutput(io.Discard); klog.LogToStderr(true) }()
+
+	app := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "team-a"}}
+	rec := &objRecorder{}
+	ctx := WithSubject(context.Background(), rec, app)
+
+	require.NoError(t, Audit.Check(ctx, nil, nil, "cross-namespace-reads", "read team-b/cm"))
+	require.NoError(t, Audit.Check(ctx, nil, nil, "cross-namespace-reads", "read team-c/cm"))
+	require.Len(t, rec.objs, 2)
+	require.Same(t, app, rec.objs[0])
+	require.Contains(t, rec.events[1].Message, "read team-c/cm (allowed by --legacy-cross-namespace-reads=audit)")
+	klog.Flush()
+	require.Contains(t, buf.String(), `object="*v1.ConfigMap/team-a/app" detail="read team-b/cm"`)
+	require.Contains(t, buf.String(), `detail="read team-c/cm"`, "each distinct use under one subject is logged")
+
+	other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "team-a"}}
+	require.NoError(t, Audit.Check(ctx, nil, other, "cross-namespace-reads", "explicit"))
+	require.Len(t, rec.objs, 2, "an object the caller passes wins, with the caller's recorder (none)")
+
+	require.NoError(t, Audit.Check(WithSubject(context.Background(), nil, app), nil, nil, "cross-namespace-reads", "no recorder"))
+	klog.Flush()
+	require.Contains(t, buf.String(), `detail="no recorder"`)
+	require.Equal(t, context.Background(), WithSubject(context.Background(), rec, nil), "no object, nothing recorded")
+	require.NotPanics(t, func() { Report(nil, nil, nil, "f", "nil context") }) //nolint:staticcheck // nil-safe on purpose
+}
+
+type objRecorder struct {
+	objs   []runtime.Object
+	events []event.Event
+}
+
+func (r *objRecorder) Event(obj runtime.Object, e event.Event) {
+	r.objs = append(r.objs, obj)
+	r.events = append(r.events, e)
+}
+func (r *objRecorder) WithAnnotations(...string) event.Recorder { return r }

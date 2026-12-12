@@ -87,6 +87,20 @@ parameter: namespace: string
 			g.Expect(k8sClient.Get(ctx, key, got)).Should(Succeed())
 			g.Expect(statusMessages(got)).Should(ContainSubstring("config team-b/db is outside the application's namespace " + ns))
 		}, 10*time.Second, 500*time.Millisecond).Should(Succeed())
+
+		// The audited use of the legacy flag names the Application: the reconcile records it
+		// as the subject of every audited use in its render.
+		events, err := recorder.GetEventsWithName(app.Name)
+		Expect(err).Should(Succeed())
+		var legacyUses []string
+		for _, e := range events {
+			if e.Namespace == ns && e.Reason == legacy.ReasonLegacyBehaviour {
+				legacyUses = append(legacyUses, e.Message)
+			}
+		}
+		Expect(legacyUses).ShouldNot(BeEmpty())
+		Expect(legacyUses[0]).Should(ContainSubstring("calls it for an Application in " + ns))
+		Expect(legacyUses[0]).Should(ContainSubstring("--legacy-workload-read-providers=audit"))
 	})
 })
 

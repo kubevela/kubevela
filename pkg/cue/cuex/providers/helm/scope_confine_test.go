@@ -27,6 +27,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/oam-dev/kubevela/pkg/legacy"
+	"github.com/oam-dev/kubevela/pkg/legacy/legacytest"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/scopeconfine"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -140,5 +143,53 @@ var _ = Describe("A chart's CRDs and their resources under the installed admissi
 		_, _, _, err := p.installOrUpgradeChart(context.Background(), chartWith("crd-and-cr", map[string]string{"w.yaml": widget}, map[string]string{"widget.yaml": crd}),
 			"rel", "team-a", map[string]interface{}{}, &RenderOptionsParams{CreateNamespace: &noNamespace}, vctx)
 		Expect(err).NotTo(HaveOccurred())
+	})
+})
+
+// A release the installed check lets through under audit is reported on the Application the
+// render is for.
+var _ = Describe("Audited releases under the installed admission check", func() {
+	It("reports each audited use on the Application", func() {
+		cross, types := resourcekeeper.AllowCrossNamespaceResource, resourcekeeper.AllowResourceTypes
+		DeferCleanup(func() { resourcekeeper.AllowCrossNamespaceResource, resourcekeeper.AllowResourceTypes = cross, types })
+		resourcekeeper.AllowCrossNamespaceResource, resourcekeeper.AllowResourceTypes = true, ""
+		prevNS, prevCS := renderscope.LegacyCrossNamespaceWrites, renderscope.LegacyClusterScopedWrites
+		DeferCleanup(func() { renderscope.LegacyCrossNamespaceWrites, renderscope.LegacyClusterScopedWrites = prevNS, prevCS })
+		renderscope.LegacyCrossNamespaceWrites, renderscope.LegacyClusterScopedWrites = legacy.Audit, legacy.Audit
+		nsCli := fake.NewClientBuilder().WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}).Build()
+		scope := func(_ context.Context, _ string, gk schema.GroupKind) (bool, bool) {
+			switch gk {
+			case schema.GroupKind{Kind: "ConfigMap"}, schema.GroupKind{Kind: "Secret"}:
+				return true, true
+			case schema.GroupKind{Group: "rbac.authorization.k8s.io", Kind: "ClusterRoleBinding"}:
+				return false, true
+			}
+			return false, false
+		}
+		DeferCleanup(resourcekeeper.SetAdmissionCheck(scopeconfine.NewChecker(scope, func() client.Reader { return nsCli }, time.Second).Check))
+
+		cfg := fakeActionConfig()
+		cfg.KubeClient = &countingKube{PrintingKubeClient: &kubefake.PrintingKubeClient{Out: io.Discard}}
+		p := installProviderWithFake(cfg)
+		p.restMapperFor = func(*action.Configuration) (meta.RESTMapper, error) { return testRESTMapper(), nil }
+		vctx := &ContextParams{AppName: "shop", AppNamespace: "team-a", Name: "web"}
+		app := legacytest.Application("team-a", "shop")
+		ctx, rec := legacytest.WithApplication(context.Background(), app)
+
+		var opts *RenderOptionsParams
+		Expect(checkRelease(ctx, "rel", "vela-system", "team-a", &opts)).To(Succeed())
+		msgs := rec.On(app)
+		Expect(msgs).To(HaveLen(1))
+		Expect(msgs[0]).To(ContainSubstring("Secret vela-system/sh.helm.release.v1.rel"))
+		Expect(msgs[0]).To(ContainSubstring("--legacy-cross-namespace-writes=audit"))
+
+		noNamespace := false
+		_, _, _, err := p.installOrUpgradeChart(ctx, chartWith("audited", map[string]string{"cm.yaml": configMapYAML, "crb.yaml": bindingYAML}, nil),
+			"rel", "team-a", map[string]interface{}{}, &RenderOptionsParams{CreateNamespace: &noNamespace}, vctx)
+		Expect(err).NotTo(HaveOccurred())
+		msgs = rec.On(app)
+		Expect(len(msgs)).To(BeNumerically(">", 1))
+		Expect(msgs[len(msgs)-1]).To(ContainSubstring("ClusterRoleBinding"))
+		Expect(msgs[len(msgs)-1]).To(ContainSubstring("--legacy-cluster-scoped-writes=audit"))
 	})
 })

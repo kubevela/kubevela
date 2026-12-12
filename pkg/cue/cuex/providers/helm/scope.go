@@ -77,7 +77,7 @@ func scopedRenderNamespace(ctx context.Context, velaCtx *ContextParams, fallback
 // checkRelease applies the admission flags (release_admission.go) and the
 // tenant rule to where a release goes.
 func checkRelease(ctx context.Context, releaseName, releaseNamespace, appNamespace string, options **RenderOptionsParams) error {
-	if err := checkReleaseNamespace(releaseName, releaseNamespace, appNamespace); err != nil {
+	if err := checkReleaseNamespace(ctx, releaseName, releaseNamespace, appNamespace); err != nil {
 		return err
 	}
 	return checkReleaseScope(ctx, releaseName, releaseNamespace, options)

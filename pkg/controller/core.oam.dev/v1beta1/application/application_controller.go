@@ -75,6 +75,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/monitor/metrics"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -202,6 +203,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	// Providers that act for the Application (vela/helm installs as its user) take it from here,
 	// never from a template's parameters.
 	ctx = auth.WithApplicationIdentity(ctx, app)
+	// A use of an old behaviour that a --legacy-* flag at audit keeps, anywhere in this
+	// reconcile (render, workflow step, provider, dispatch), is reported as a Warning Event
+	// on this Application and logged with its name.
+	ctx = legacy.WithSubject(ctx, r.Recorder, app)
 	// Under authentication the user it runs as, which a cross-namespace config read is reviewed for.
 	if feature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
 		ctx = velaconfig.WithConsumerUser(ctx, auth.GetUserInfoInAnnotation(&app.ObjectMeta))

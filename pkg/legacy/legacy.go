@@ -20,7 +20,9 @@ limitations under the License.
 //   - off enforces the new rule: the old behaviour is refused.
 //   - audit keeps the old behaviour and reports each use, as a Warning Event on the object
 //     concerned (when there is a recorder), a metric and a log line, so operators can find what
-//     depends on it before switching to off.
+//     depends on it before switching to off. A use with no object of its own concerns the
+//     Application its context names (WithSubject), which the controller records for every
+//     reconcile.
 //   - on keeps the old behaviour silently.
 //
 // Each flag is temporary. Call sites use Mode.Check, so the audit report cannot be forgotten.
@@ -106,7 +108,8 @@ func Register(fs *pflag.FlagSet, name string, target *Mode, def Mode, behaviour 
 	*target = def
 	help := []string{strings.TrimSpace(behaviour),
 		"off enforces the new rule; audit keeps the old behaviour and reports each use as a metric " +
-			"(kubevela_legacy_behaviour_total) and a log line, and as a Warning Event where the use concerns an object; " +
+			"(kubevela_legacy_behaviour_total), a log line naming the object that relies on it (the Application, for a use in its render, " +
+			"workflow or dispatch) and a Warning Event on that object; " +
 			"on keeps the old behaviour silently.",
 		"Temporary: this flag will be removed in a later release."}
 	for _, h := range extraHelp {
@@ -136,16 +139,62 @@ var (
 	now     = time.Now
 )
 
+type subjectKey struct{}
+
+type subject struct {
+	rec event.Recorder
+	obj runtime.Object
+}
+
+// WithSubject records in ctx the object every audited use under ctx concerns, and the recorder
+// its Warning Event goes through. The controller records the Application it reconciles, so a use
+// deep in a render, a workflow step or dispatch, whose caller has no object to pass, still names
+// the Application that relies on the old behaviour. rec may be nil: the log line then names obj,
+// and no Event is emitted. An object passed to Check or Report wins over the one recorded here.
+func WithSubject(ctx context.Context, rec event.Recorder, obj runtime.Object) context.Context {
+	if ctx == nil || obj == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, subjectKey{}, subject{rec: rec, obj: obj})
+}
+
+// WithSubjectOf records in ctx the subject from records, if any. It is for a check that runs
+// under a context of its own (one that must not carry from's cluster or deadline) yet reports
+// on the same object.
+func WithSubjectOf(ctx, from context.Context) context.Context {
+	rec, obj := subjectFrom(from)
+	return WithSubject(ctx, rec, obj)
+}
+
+// subjectFrom returns the subject recorded in ctx, if any.
+func subjectFrom(ctx context.Context) (event.Recorder, runtime.Object) {
+	if ctx == nil {
+		return nil, nil
+	}
+	s, _ := ctx.Value(subjectKey{}).(subject)
+	return s.rec, s.obj
+}
+
 // Report records one audited use of the old behaviour behind flag: a Warning Event on obj when
 // rec and obj are both set, the metric, and a log line at most once an hour per object (or,
-// without one, per detail) and flag.
-func Report(_ context.Context, rec event.Recorder, obj runtime.Object, flag, detail string) {
+// without one, per detail) and flag. Without obj, the subject ctx records (WithSubject) is used,
+// and its log line is throttled per subject and detail, since one Application's render may rely
+// on the old behaviour in several places.
+func Report(ctx context.Context, rec event.Recorder, obj runtime.Object, flag, detail string) {
 	Uses.WithLabelValues(flag).Inc()
 	message := fmt.Sprintf("%s (allowed by --%s%s=audit)", detail, FlagPrefix, flag)
+	fromCtx := false
+	if obj == nil {
+		rec, obj = subjectFrom(ctx)
+		fromCtx = obj != nil
+	}
 	if rec != nil && obj != nil {
 		rec.Event(obj, event.Warning(ReasonLegacyBehaviour, fmt.Errorf("%s", message)))
 	}
 	key := flag + "\x00" + objectKey(obj, detail)
+	if fromCtx {
+		key += "\x00" + detail
+	}
 	logMu.Lock()
 	t := now()
 	last, seen := lastLog[key]

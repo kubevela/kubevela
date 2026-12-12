@@ -27,6 +27,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/pkg/legacy"
+	"github.com/oam-dev/kubevela/pkg/legacy/legacytest"
 )
 
 // readCounter counts the reads that reach the API server.
@@ -77,9 +78,18 @@ func TestNamespaceScopeRefusesClusterScopedKinds(t *testing.T) {
 		for _, mode := range []legacy.Mode{legacy.Audit, legacy.On} {
 			t.Run(name+", "+string(mode), func(t *testing.T) {
 				LegacyRefObjectsClusterScoped = mode
-				objs, err := SelectRefObjectsForDispatch(ctx, k8sClient, "test", "comp", sel)
+				app := legacytest.Application("test", "app")
+				appCtx, rec := legacytest.WithApplication(ctx, app)
+				objs, err := SelectRefObjectsForDispatch(appCtx, k8sClient, "test", "comp", sel)
 				require.NoError(t, err)
 				require.Len(t, objs, 1)
+				if mode == legacy.Audit {
+					msgs := rec.On(app)
+					require.Len(t, msgs, 1, "the use is reported on the Application")
+					require.Contains(t, msgs[0], "--legacy-ref-objects-cluster-scoped=audit")
+				} else {
+					require.Empty(t, rec.On(app), "on is silent")
+				}
 			})
 		}
 	}

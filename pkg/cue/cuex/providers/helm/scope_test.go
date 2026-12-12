@@ -43,6 +43,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/legacy"
+	"github.com/oam-dev/kubevela/pkg/legacy/legacytest"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
@@ -214,6 +215,22 @@ var _ = Describe("helm releases follow the definition confinement rules", func()
 		Expect(render(tenantCtx(), chartWith(configMap), "shop", "team-a", "team-a", opts)).Should(Succeed())
 		Expect(opts.CreateNamespace).Should(BeNil())
 		Expect(uses()).Should(Equal(before+2), "on keeps it silently")
+	})
+
+	It("reports each audited use of a tenant release on the Application", func() {
+		prevNS, prevCS := renderscope.LegacyCrossNamespaceWrites, renderscope.LegacyClusterScopedWrites
+		DeferCleanup(func() { renderscope.LegacyCrossNamespaceWrites, renderscope.LegacyClusterScopedWrites = prevNS, prevCS })
+		renderscope.LegacyCrossNamespaceWrites, renderscope.LegacyClusterScopedWrites = legacy.Audit, legacy.Audit
+		app := legacytest.Application("team-a", "shop")
+		ctx, rec := legacytest.WithApplication(tenantCtx(), app)
+
+		Expect(render(ctx, chartWith(configMap, crb), "shop", "team-a", "team-a", &RenderOptionsParams{})).Should(Succeed())
+		msgs := rec.On(app)
+		Expect(len(msgs)).Should(BeNumerically(">=", 2), "the post-renderer may run more than once per release")
+		Expect(msgs[0]).Should(ContainSubstring("may not create its namespace"))
+		Expect(msgs[0]).Should(ContainSubstring("--legacy-cross-namespace-writes=audit"))
+		Expect(msgs[1]).Should(ContainSubstring("ClusterRoleBinding"))
+		Expect(msgs[1]).Should(ContainSubstring("--legacy-cluster-scoped-writes=audit"))
 	})
 
 	It("leaves a platform release to the admission flags", func() {
