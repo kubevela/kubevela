@@ -118,6 +118,38 @@ _web: {
 	expect: error: user: [=~"the bind verb may not be granted to a ServiceAccount in namespace shop"]
 }
 
+"a Role outside vela-system may not grant escalate": test.#TraitRender & _web & {
+	parameter: {
+		name: "shop-admin"
+		privileges: [{verbs: ["escalate"], apiGroups: ["rbac.authorization.k8s.io"], resources: ["roles"]}]
+	}
+	expect: error: user: [=~"the escalate verb may not be granted to a ServiceAccount in namespace shop"]
+}
+
+"a Role outside vela-system may not grant impersonate": test.#TraitRender & _web & {
+	parameter: {
+		name: "shop-admin"
+		privileges: [{verbs: ["impersonate"], apiGroups: [""], resources: ["serviceaccounts"]}]
+	}
+	expect: error: user: [=~"the impersonate verb may not be granted to a ServiceAccount in namespace shop"]
+}
+
+"a Role outside vela-system may not grant every verb on roles": test.#TraitRender & _web & {
+	parameter: {
+		name: "shop-admin"
+		privileges: [{verbs: ["*"], apiGroups: ["rbac.authorization.k8s.io"], resources: ["roles"]}]
+	}
+	expect: error: user: [=~"the [*] verb may not be granted on roles to a ServiceAccount in namespace shop"]
+}
+
+"a Role outside vela-system may grant every verb on other resources": test.#TraitRender & _web & {
+	parameter: {
+		name: "shop-editor"
+		privileges: [{verbs: ["*"], apiGroups: [""], resources: ["configmaps"]}]
+	}
+	expect: outputs: role: rules: [{verbs: ["*"], apiGroups: [""], resources: ["configmaps"], resourceNames?: _|_, nonResourceURLs?: _|_}]
+}
+
 "a Role in vela-system may grant them": test.#TraitRender & {
 	definition: "service-account"
 	context: {name: "web", namespace: "vela-system"}
