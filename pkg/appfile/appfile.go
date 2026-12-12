@@ -29,6 +29,7 @@ import (
 
 	"cuelang.org/go/cue"
 	"github.com/crossplane/crossplane-runtime/pkg/fieldpath"
+	"github.com/kubevela/pkg/util/singleton"
 	"github.com/kubevela/pkg/util/slices"
 	terraformapi "github.com/oam-dev/terraform-controller/api/v1beta2"
 	"github.com/pkg/errors"
@@ -53,6 +54,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 )
 
@@ -97,7 +99,25 @@ type Component struct {
 
 // EvalContext eval workload template and set the result to context
 func (comp *Component) EvalContext(ctx process.Context) error {
+	defer withDefinitionScope(ctx, comp.FullTemplate, comp.Type)()
 	return comp.engine.Complete(ctx, comp.FullTemplate.TemplateStr, comp.Params)
+}
+
+// withDefinitionScope records, for the template evaluation that follows, the
+// definition it comes from (pkg/oam/renderscope), so providers can tell a
+// definition installed outside the system definition namespace. It returns
+// the function that restores the context.
+func withDefinitionScope(ctx process.Context, t *Template, typ string) func() {
+	prev := ctx.GetCtx()
+	if prev == nil {
+		return func() {}
+	}
+	ref := definitionRef(t)
+	if ref.Name == "" {
+		ref.Name = typ
+	}
+	ctx.SetCtx(renderscope.WithDefinition(prev, ref))
+	return func() { ctx.SetCtx(prev) }
 }
 
 // GetTemplateContext get workload template context, it will be used to eval status and health
@@ -141,6 +161,7 @@ type Trait struct {
 
 // EvalContext eval trait template and set result to context
 func (trait *Trait) EvalContext(ctx process.Context) error {
+	defer withDefinitionScope(ctx, trait.FullTemplate, trait.Name)()
 	return trait.engine.Complete(ctx, trait.Template, trait.Params)
 }
 
@@ -205,7 +226,7 @@ func (af *Appfile) GeneratePolicyManifests(ctx context.Context, cli client.Clien
 			continue
 		}
 
-		un, err := af.generatePolicyUnstructured(policy)
+		un, err := af.generatePolicyUnstructured(policy, cli)
 		if err != nil {
 			return nil, err
 		}
@@ -214,21 +235,56 @@ func (af *Appfile) GeneratePolicyManifests(ctx context.Context, cli client.Clien
 	return manifests, nil
 }
 
-func (af *Appfile) generatePolicyUnstructured(workload *Component) ([]*unstructured.Unstructured, error) {
+// generatePolicyUnstructured renders a policy. cli, the caller's client, tells
+// the tenant write check namespaced types from cluster-scoped ones.
+func (af *Appfile) generatePolicyUnstructured(workload *Component, cli client.Client) ([]*unstructured.Unstructured, error) {
 	ctxData := GenerateContextDataFromAppFile(af, workload.Name)
 	uns, err := generatePolicyUnstructuredFromCUEModule(workload, af.Artifacts, ctxData)
 	if err != nil {
 		return nil, err
 	}
+	ref := definitionRef(workload.FullTemplate)
+	if ref.Name == "" {
+		ref.Name = workload.Type
+	}
+	if cli == nil {
+		cli = singleton.KubeClient.Get()
+	}
 	for _, un := range uns {
 		if len(un.GetName()) == 0 {
 			un.SetName(workload.Name)
 		}
+		// A policy's outputs are dispatched for the Application like a component's, so a
+		// policy installed outside the system namespace follows the tenant write rule.
+		// The target is taken before the Application's namespace is stamped on the
+		// object: when the client cannot tell the type's scope, a namespace stamped
+		// here would make a cluster-scoped object look namespaced.
+		prov := provenanceOf(ref, nil, un)
+		var target renderscope.Target
+		if prov.Tenant() {
+			target = renderscope.TargetOf(cli, "", un)
+			if target.Namespace == "" {
+				target.Namespace = af.Namespace
+			}
+		}
 		if len(un.GetNamespace()) == 0 {
 			un.SetNamespace(af.Namespace)
 		}
+		if prov.Tenant() {
+			if err := renderscope.CheckWriteFor(policyContext(ctxData), af.Namespace, prov, target); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return uns, nil
+}
+
+// policyContext is the Go context a policy is rendered with.
+func policyContext(ctxData velaprocess.ContextData) context.Context {
+	if ctxData.Ctx != nil {
+		return ctxData.Ctx
+	}
+	return context.Background()
 }
 
 func generatePolicyUnstructuredFromCUEModule(comp *Component, artifacts []*types.ComponentManifest, ctxData velaprocess.ContextData) ([]*unstructured.Unstructured, error) {
@@ -743,6 +799,12 @@ func evalWorkloadWithContext(pCtx process.Context, comp *Component, ns, appName 
 		util.AddLabels(tr, labels)
 		compManifest.ComponentOutputsAndTraits[i] = tr
 	}
+	if err := confineTenantOutputs(pCtx, nil, comp, []string{ns}, compManifest, assists); err != nil {
+		return nil, err
+	}
+	if err := confineSystemOutputs(pCtx, comp, compManifest, assists); err != nil {
+		return nil, err
+	}
 	return compManifest, nil
 }
 
@@ -877,6 +939,13 @@ func GenerateContextDataFromAppFile(appfile *Appfile, wlName string) velaprocess
 		AppRevisionName: appfile.AppRevisionName,
 		Components:      appfile.Components,
 		Ctx:             appfile.Context,
+	}
+	// The Application's own namespace, before any placement rewrites
+	// Namespace: what renders for it read (pkg/oam/renderscope).
+	if data.Ctx != nil {
+		if s, ok := renderscope.From(data.Ctx); !ok || s.AppNamespace == "" {
+			data.Ctx = renderscope.WithAppNamespace(data.Ctx, appfile.Namespace)
+		}
 	}
 	if appfile.AppAnnotations != nil {
 		data.WorkflowName = appfile.AppAnnotations[oam.AnnotationWorkflowName]

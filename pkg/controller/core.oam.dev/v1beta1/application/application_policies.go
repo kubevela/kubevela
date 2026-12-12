@@ -29,7 +29,6 @@ import (
 
 	"cuelang.org/go/cue"
 	"github.com/crossplane/crossplane-runtime/pkg/meta"
-	"github.com/kubevela/pkg/cue/cuex"
 	monitorContext "github.com/kubevela/pkg/monitor/context"
 	wfprocess "github.com/kubevela/workflow/pkg/cue/process"
 	"github.com/pkg/errors"
@@ -51,10 +50,12 @@ import (
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/config"
 	common2 "github.com/oam-dev/kubevela/pkg/controller/common"
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
 	oamprovidertypes "github.com/oam-dev/kubevela/pkg/workflow/providers/types"
@@ -698,7 +699,25 @@ func (h *AppHandler) renderPolicyCUETemplate(ctx monitorContext.Context, app *v1
 		baseContext,
 	}, "\n")
 
-	val, err := cuex.DefaultCompiler.Get().CompileString(pCtx.GetCtx(), cueSource)
+	// A policy in the system definition namespace compiles with cluster reads,
+	// guarded http and the Packages, which these policies are documented to use;
+	// a policy in any other namespace with velacuex.TenantPolicyPackages: the
+	// workload packages without vela/helm, its reads confined to the
+	// Application's namespace, and no Packages. A tenant template that imports
+	// vela/helm or a Package is refused here with the reason, rather than CUE's
+	// "builtin package undefined".
+	// A platform template that imports vela/helm follows
+	// --legacy-platform-policy-helm.
+	if renderscope.TierOf(policyDef.Namespace) != renderscope.TierPlatform {
+		if err := velacuex.CheckTenantPolicyTemplate(template); err != nil {
+			return cue.Value{}, err
+		}
+	} else if err := velacuex.CheckPlatformPolicyHelm(pCtx.GetCtx(), template); err != nil {
+		return cue.Value{}, err
+	}
+	goCtx := renderscope.WithDefinition(pCtx.GetCtx(), renderscope.DefinitionRef{
+		Kind: v1beta1.PolicyDefinitionKind, Name: policyDef.Name, Namespace: policyDef.Namespace})
+	val, err := velacuex.ApplicationPolicyCompilerFor(goCtx, policyDef.Namespace).CompileString(goCtx, cueSource)
 	if err != nil {
 		return cue.Value{}, errors.Wrap(err, "failed to compile CUE template")
 	}

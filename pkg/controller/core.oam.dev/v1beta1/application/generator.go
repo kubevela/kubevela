@@ -16,8 +16,10 @@ limitations under the License.
 package application
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"time"
 
@@ -27,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -53,7 +56,11 @@ import (
 	"github.com/oam-dev/kubevela/pkg/monitor/metrics"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
+	pkgpolicy "github.com/oam-dev/kubevela/pkg/policy"
+	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
+	"github.com/oam-dev/kubevela/pkg/scopeconfine"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
 	"github.com/oam-dev/kubevela/pkg/workflow/providers"
 	oamprovidertypes "github.com/oam-dev/kubevela/pkg/workflow/providers/types"
@@ -105,6 +112,20 @@ func (h *AppHandler) GenerateApplicationSteps(ctx monitorContext.Context,
 		}),
 		KubeClient: h.Client,
 	})
+	// Each step's kube calls are confined by the tier of the definition the
+	// step comes from (pkg/workflow/providers/stepscope.go): reads to the
+	// Application's namespace plus read grants; a tenant-tier step's writes
+	// to the Application's namespace plus write grants.
+	ctxWithRuntimeParams = renderscope.WithAppNamespace(ctxWithRuntimeParams, app.Namespace)
+	// On a managed cluster, the namespaces the Application's topology places it into are its
+	// own; a deploy step records its own, exact placements for what it renders.
+	if placements, err := pkgpolicy.GetPlacementsFromTopologyPolicies(ctx, h.Client, app.Namespace, af.Policies, resourcekeeper.AllowCrossNamespaceResource); err == nil {
+		ctxWithRuntimeParams = renderscope.WithPlacements(ctxWithRuntimeParams, pkgpolicy.PlacementNamespaces(placements, app.Namespace))
+	} else {
+		klog.V(4).InfoS("no topology placements recorded for the render scope", "app", klog.KObj(app), "err", err)
+	}
+	ctxWithRuntimeParams = providers.WithStepDefinitions(ctxWithRuntimeParams,
+		providers.NewStepDefinitions(af.WorkflowSteps, appRev.Spec.WorkflowStepDefinitions))
 	ctx.SetContext(ctxWithRuntimeParams)
 	instance := generateWorkflowInstance(af, app)
 	executor.InitializeWorkflowInstance(instance)
@@ -331,6 +352,7 @@ func (h *AppHandler) applyComponentFunc(appParser *appfile.Parser, af *appfile.A
 			return nil, nil, false, err
 		}
 		wl.Ctx.SetCtx(auth.ContextWithUserInfo(ctx, h.app))
+		unmarkForTenantStep(baseCtx, af, comp, patcher, clusterName, overrideNamespace, manifest)
 
 		readyWorkload, readyTraits, err := renderComponentsAndTraits(manifest, appRev, clusterName, overrideNamespace)
 		if err != nil {
@@ -370,6 +392,70 @@ func (h *AppHandler) applyComponentFunc(appParser *appfile.Parser, af *appfile.A
 		}
 		workload, traits, err := getComponentResources(auth.ContextWithUserInfo(ctx, h.app), manifest, wl.SkipApplyWorkload, h.Client)
 		return workload, traits, isHealth, err
+	}
+}
+
+// unmarkForTenantStep removes the dispatch marks a system definition's grant
+// put on manifest when a tenant-tier workflow step applies comp patched, or
+// applies a component that is not one of the Application's as written: the
+// Application's own components are the ones admission checked, where the
+// Application places them. A tenant step that names another cluster or
+// namespace for the component loses the marks too. Dispatch then decides those
+// objects by the usual rules.
+func unmarkForTenantStep(ctx context.Context, af *appfile.Appfile, comp common.ApplicationComponent, patcher *cue.Value, clusterName, overrideNamespace string, manifest *types.ComponentManifest) {
+	if manifest == nil || !providers.TenantStep(ctx) {
+		return
+	}
+	if patcher == nil && pkgmulticluster.IsLocal(clusterName) && overrideNamespace == "" {
+		for _, c := range af.Components {
+			if sameComponent(c, comp) {
+				return
+			}
+		}
+	}
+	for _, obj := range append([]*unstructured.Unstructured{manifest.ComponentOutput}, manifest.ComponentOutputsAndTraits...) {
+		if obj != nil {
+			scopeconfine.Unmark(obj)
+		}
+	}
+}
+
+// sameComponent is whether a and b are the same component as JSON values,
+// whatever their key order and with each number as written, with empty
+// properties the same as none.
+func sameComponent(a, b common.ApplicationComponent) bool {
+	norm := func(c common.ApplicationComponent) (interface{}, bool) {
+		raw, err := json.Marshal(c)
+		if err != nil {
+			return nil, false
+		}
+		var v map[string]interface{}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber() // a number keeps its digits as written
+		if err := dec.Decode(&v); err != nil {
+			return nil, false
+		}
+		dropEmptyProperties(v)
+		if traits, ok := v["traits"].([]interface{}); ok {
+			for _, t := range traits {
+				if m, ok := t.(map[string]interface{}); ok {
+					dropEmptyProperties(m)
+				}
+			}
+		}
+		return v, true
+	}
+	na, okA := norm(a)
+	nb, okB := norm(b)
+	return okA && okB && reflect.DeepEqual(na, nb)
+}
+
+func dropEmptyProperties(m map[string]interface{}) {
+	if p, ok := m["properties"].(map[string]interface{}); ok && len(p) == 0 {
+		delete(m, "properties")
+	}
+	if m["properties"] == nil {
+		delete(m, "properties")
 	}
 }
 

@@ -21,11 +21,15 @@ import (
 
 	"github.com/kubevela/pkg/cue/cuex"
 	wfupgrade "github.com/kubevela/workflow/pkg/cue/upgrade"
+	wfproviders "github.com/kubevela/workflow/pkg/providers"
 	"github.com/spf13/pflag"
 	"k8s.io/klog/v2"
 
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
+	"github.com/oam-dev/kubevela/pkg/cue/externalpackages"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
+	"github.com/oam-dev/kubevela/pkg/legacy"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
 // CUEConfig contains CUE language configuration.
@@ -68,6 +72,10 @@ func (c *CUEConfig) AddFlags(fs *pflag.FlagSet) {
 		"enable-external-package-watch-for-default-compiler",
 		c.EnableExternalPackageWatch,
 		"Enable watching for changes in external CUE packages and automatically reload them when modified. Requires enable-external-package-for-default-compiler to be enabled.")
+	legacy.Register(fs, "namespaced-packages", &externalpackages.LegacyNamespacedPackages, legacy.Audit,
+		"Loads CueX Packages from every namespace into the shared CUE compilers, not only from the system definition namespace.")
+	legacy.Register(fs, "package-provider-insecure-tls", &externalpackages.LegacyPackageProviderInsecureTLS, legacy.Audit,
+		"Calls external CueX Package providers over HTTPS without verifying their TLS certificate.")
 	fs.BoolVar(&c.EnableCUEVersionCompatibility,
 		"enable-cue-version-compatibility",
 		c.EnableCUEVersionCompatibility,
@@ -114,9 +122,19 @@ func (c *CUEConfig) AddFlags(fs *pflag.FlagSet) {
 func (c *CUEConfig) SyncToCUEGlobals(ctx context.Context) {
 	cuex.EnableExternalPackageForDefaultCompiler = c.EnableExternalPackage
 	cuex.EnableExternalPackageWatchForDefaultCompiler = c.EnableExternalPackageWatch
+	// The workflow module's own default compiler only builds the context of step groups and
+	// for-each steps; vela-core hands its steps the vela-core compiler. Its loader takes Packages
+	// from every namespace, so it loads none: Packages reach compilers only through
+	// externalpackages, which keeps to the system namespace unless --legacy-namespaced-packages
+	// lets the others in.
+	wfproviders.EnableExternalPackageForDefaultCompiler = false
+	wfproviders.EnableExternalPackageWatchForDefaultCompiler = false
 	// Policy rendering uses the upstream default compiler; give it the
 	// guarded vela/http like the vela-core compilers.
 	velacuex.GuardDefaultCompiler()
+	// In vela-core every kube call a CUE provider makes belongs to an
+	// Application's render or workflow; refuse one that carries no scope.
+	renderscope.SetScopeRequired(true)
 	*upgrade.EnableCUEVersionCompatibility = c.EnableCUEVersionCompatibility
 	*wfupgrade.EnableCUEVersionCompatibility = c.EnableCUEVersionCompatibility
 	upgrade.EnableListConcatUpgrade = c.CUEUpgradeListConcatEnabled
