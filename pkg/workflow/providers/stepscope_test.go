@@ -18,6 +18,7 @@ package providers
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"cuelang.org/go/cue"
@@ -29,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -469,6 +471,34 @@ func TestStepWriteCheckedForItsClusterLabel(t *testing.T) {
 	require.ErrorContains(t, call(t, fns, tenant, "patch",
 		`$params: {value: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "labelled", namespace: "team-a"}}, patch: data: a: "b", cluster: ""}`),
 		"hub cluster", "an object that already carries the label")
+}
+
+// unreadableConfigMaps fails every ConfigMap read, as an unreachable cluster does.
+type unreadableConfigMaps struct{ client.Client }
+
+func (c unreadableConfigMaps) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if u, ok := obj.(*unstructured.Unstructured); ok && u.GetKind() == "ConfigMap" {
+		return errors.New("the cluster cannot be reached")
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+// A patch whose target cannot be read, to learn the cluster it is dispatched to, is refused;
+// a patch of an object that does not exist yet is decided for the cluster it names.
+func TestAPatchWhoseTargetCannotBeReadIsRefused(t *testing.T) {
+	base := scopeTestClient(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "vela-system"}})
+	prev := renderscope.DefaultGrants
+	renderscope.DefaultGrants = renderscope.NewGrants(func() client.Reader { return base }, 0)
+	t.Cleanup(func() { renderscope.DefaultGrants = prev })
+	steps := []workflowv1alpha1.WorkflowStep{{WorkflowStepBase: workflowv1alpha1.WorkflowStepBase{Name: "tenant", Type: "mine"}}}
+	defs := map[string]*v1beta1.WorkflowStepDefinition{"mine": stepDef("mine", "team-a")}
+	var ran []string
+	fns := confineKube(recordingKube(&ran), false)
+	patch := `$params: {value: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "x", namespace: "team-a"}}, patch: data: a: "b", cluster: ""}`
+
+	require.NoError(t, call(t, fns, stepCtx(base, "tenant", steps, defs), "patch", patch), "an object not there yet")
+	require.ErrorContains(t, call(t, fns, stepCtx(unreadableConfigMaps{base}, "tenant", steps, defs), "patch", patch),
+		"the cluster cannot be reached")
 }
 
 // Reading another Application's resources through a read grant reads each of its objects in
