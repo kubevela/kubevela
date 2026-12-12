@@ -66,7 +66,7 @@ NOTE: vela-core creates the ConfigMap {{ .Release.Namespace }}/vela-core-identit
 {{- if and .Values.multicluster.enabled (not .Values.authentication.enabled) (eq (toString .Values.multicluster.clusterGateway.clientGroupIdentityPenetration) "false") }}
 
 NOTE: multicluster.clusterGateway.clientGroupIdentityPenetration is false. Users whose kubeconfig
-   comes from "vela auth gen-kubeconfig" reach managed clusters with each cluster's stored
+   "vela auth gen-kubeconfig" generated for them reach managed clusters with each cluster's stored
    credential, and grants from "vela auth grant-privileges --for-cluster" do not limit them.
 {{- end }}
 

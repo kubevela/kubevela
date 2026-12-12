@@ -110,8 +110,9 @@ var (
 		To generate a new kubeconfig for given user and groups, use the --user and --group flag.
 		Multiple --group flags is allowed. The group kubevela:client is added to the groups by 
 		default. Requests in this group that go through cluster-gateway to a managed cluster run
-		as the generated identity, so grant it privileges there with
-		vela auth grant-privileges --for-cluster. The identity in the current kubeconfig should be
+		as the generated identity, unless the chart value
+		multicluster.clusterGateway.clientGroupIdentityPenetration is false and authentication is
+		off, so grant it privileges there with vela auth grant-privileges --for-cluster. The identity in the current kubeconfig should be
 		able to approve CertificateSigningRequest in the kubernetes cluster. See
 		https://kubernetes.io/docs/reference/access-authn-authz/certificate-signing-requests/
 		for details.
@@ -425,8 +426,10 @@ var (
 		the identity to grant privileges. Groups will be ignored.
 
 		Privileges granted with --for-cluster on a managed cluster apply to requests that
-		cluster-gateway sends as the caller: those of users in the group kubevela:client (every
-		kubeconfig from vela auth gen-kubeconfig), and all requests when authentication is enabled.`))
+		cluster-gateway sends as the caller: those of users in the group kubevela:client (the
+		kubeconfigs vela auth gen-kubeconfig generates for a user), unless the chart value
+		multicluster.clusterGateway.clientGroupIdentityPenetration is false, and all requests when
+		authentication is enabled.`))
 
 	grantPrivilegesExample = templates.Examples(i18n.T(`
 		# Grant privileges for User alice in the namespace demo of the control plane
