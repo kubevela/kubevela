@@ -136,6 +136,10 @@ type ResourceDiagnosis struct {
 	// Export is set for a resource that hands a value to workloads through a
 	// Secret or ConfigMap; nil for everything else.
 	Export *ExportDetail `json:"export,omitempty" jsonschema:"Set when this resource exports a value for workloads, such as an ACK FieldExport or a Crossplane resource with a connection Secret: the source field, the target and key, and whether the exporter says it has written it. The target is never read."`
+	// observed is the resource tree's own text for this resource and its
+	// unhealthy descendants; findings carry it as observed text, never in
+	// the server's sentences.
+	observed string
 }
 
 // DiagnoseApplicationOutput is the structured result of diagnose_application.
@@ -333,9 +337,15 @@ func diagnoseFromTree(diag *ResourceDiagnosis, res querytypes.AppliedResource, u
 	default:
 		diag.State = stateNotReady
 	}
-	diag.Summary = joinParts("resource tree health: "+rs.Health.Status, rs.Health.Reason, rs.Health.Message)
+	diag.Summary = "resource tree health: " + rs.Health.Status
+	diag.observed = joinParts(rs.Health.Reason, rs.Health.Message)
 	if len(rs.Unhealthy) > 0 {
-		diag.Notes = append(diag.Notes, fmt.Sprintf("%d objects under it are not healthy: %s", len(rs.Unhealthy), strings.Join(rs.Unhealthy, "; ")))
+		names := make([]string, len(rs.Unhealthy))
+		for i, u := range rs.Unhealthy {
+			names[i], _, _ = strings.Cut(u, ": ")
+		}
+		diag.Notes = append(diag.Notes, fmt.Sprintf("%d objects under it are not healthy: %s", len(rs.Unhealthy), strings.Join(names, ", ")))
+		diag.observed = joinParts(diag.observed, strings.Join(rs.Unhealthy, "; "))
 	}
 }
 
@@ -643,7 +653,7 @@ func diagnosisFindings(diag ResourceDiagnosis) []Finding {
 	if diag.State == stateNotReady && diag.Provider != providerKubernetes {
 		severity = SeverityError
 	}
-	observed := ""
+	observed := diag.observed
 	for _, c := range diag.Conditions {
 		if c.Status != string(corev1.ConditionTrue) || c.Message != "" {
 			observed = joinParts(observed, c.Type+"="+c.Status, c.Reason, c.Message)

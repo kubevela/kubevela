@@ -403,7 +403,7 @@ func applicationFindings(app *v1beta1.Application, wf *WorkflowDetail, appRef st
 	}
 	for _, c := range app.Status.Conditions {
 		if c.Status == corev1.ConditionFalse {
-			findings = append(findings, Finding{Severity: SeverityError, Message: fmt.Sprintf("condition %s is False", c.Type), Observed: text(joinParts(string(c.Reason), c.Message)), Evidence: appRef + " status.conditions"})
+			findings = append(findings, Finding{Severity: SeverityError, Message: fmt.Sprintf("condition %s is False", clusterIdent(string(c.Type))), Observed: text(joinParts(string(c.Reason), c.Message)), Evidence: appRef + " status.conditions"})
 		}
 	}
 	return findings
