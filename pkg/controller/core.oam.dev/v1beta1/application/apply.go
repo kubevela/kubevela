@@ -41,6 +41,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
+	"github.com/oam-dev/kubevela/pkg/auth"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/monitor/metrics"
@@ -49,6 +50,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 	"github.com/oam-dev/kubevela/pkg/resourcetracker"
+	velaerrors "github.com/oam-dev/kubevela/pkg/utils/errors"
 )
 
 // AppHandler handles application reconcile
@@ -555,6 +557,13 @@ func extractOutputs(templateContext map[string]interface{}) []*unstructured.Unst
 // applyPostDispatchTraits applies PostDispatch stage traits for healthy components.
 // This is called after the workflow succeeds and component health is confirmed.
 func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appParser *appfile.Parser, af *appfile.Appfile) error {
+	// The reconciler calls this with its own context, which names no requester.
+	// Reads made for the Application act as its requester, as in the workflow's
+	// apply; writes already do, through the resource keeper.
+	reqCtx := auth.ContextWithUserInfo(ctx.GetContext(), h.app)
+	// A component whose traits fail does not hold back the others': every
+	// failure is reported, once every component has had its turn.
+	var errs []error
 	for _, svc := range h.services {
 		workloadHealthy := svc.WorkloadHealthy
 		if !workloadHealthy && svc.Healthy {
@@ -581,7 +590,8 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 		// Parse the component to get all traits
 		wl, err := appParser.ParseComponentFromRevisionAndClient(ctx.GetContext(), comp, h.currentAppRev)
 		if err != nil {
-			return errors.WithMessagef(err, "failed to parse component %s for PostDispatch traits", comp.Name)
+			errs = append(errs, errors.WithMessagef(err, "failed to parse component %s for PostDispatch traits", comp.Name))
+			continue
 		}
 
 		// Filter to keep ONLY PostDispatch traits
@@ -598,7 +608,10 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 
 		wl.Traits = postDispatchTraits
 
-		// Generate manifest with context that includes live workload status
+		// Generate manifest with context that includes live workload status.
+		// noLiveOutput is why it does not, when it does not: a trait that reads
+		// context.output.status then fails, and its error has to say so.
+		var noLiveOutput string
 		manifest, err := af.GenerateComponentManifest(wl, func(ctxData *velaprocess.ContextData) {
 			if svc.Namespace != "" {
 				ctxData.Namespace = svc.Namespace
@@ -615,40 +628,27 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 			)
 
 			// Fetch live workload status for PostDispatch traits to use if it's created on the cluster
-			tempCtx := appfile.NewBasicContext(*ctxData, wl.Params)
-			if err := wl.EvalContext(tempCtx); err != nil {
-				ctx.Error(err, "failed to evaluate context for workload %s", wl.Name)
-				return
-			}
-			base, _ := tempCtx.Output()
-			componentWorkload, err := base.Unstructured()
+			object, refused, err := h.liveWorkloadOutput(reqCtx, wl, ctxData)
 			if err != nil {
-				ctx.Error(err, "failed to unstructure base component generated using workload %s", wl.Name)
+				ctx.Error(err, "failed to fetch workload output resource for component %s", comp.Name)
+				noLiveOutput = err.Error()
 				return
 			}
-			if componentWorkload.GetName() == "" {
-				componentWorkload.SetName(ctxData.CompName)
+			noLiveOutput = refused
+			if object != nil {
+				ctxData.Output = object
 			}
-			_ctx := util.WithCluster(tempCtx.GetCtx(), componentWorkload)
-			object, err := util.GetResourceFromObj(_ctx, tempCtx, componentWorkload, h.Client, ctxData.Namespace, map[string]string{
-				oam.LabelOAMResourceType: oam.ResourceTypeWorkload,
-				oam.LabelAppComponent:    ctxData.CompName,
-				oam.LabelAppName:         ctxData.AppName,
-			}, "")
-			if err != nil {
-				ctx.Error(err, "failed to fetch workload output resource %s from the cluster", componentWorkload.GetName())
-				return
-			}
-			ctxData.Output = object
 		})
 		if err != nil {
-			return errors.WithMessagef(err, "failed to generate manifest for PostDispatch traits of component %s", comp.Name)
+			errs = append(errs, postDispatchManifestError(err, comp.Name, noLiveOutput))
+			continue
 		}
 
 		// Render traits
 		_, readyTraits, err := renderComponentsAndTraits(manifest, h.currentAppRev, svc.Cluster, svc.Namespace)
 		if err != nil {
-			return errors.WithMessagef(err, "failed to render PostDispatch traits for component %s", comp.Name)
+			errs = append(errs, errors.WithMessagef(err, "failed to render PostDispatch traits for component %s", comp.Name))
+			continue
 		}
 
 		// Add app ownership labels
@@ -662,7 +662,8 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 		// Dispatch the traits
 		dispatchCtx := multicluster.ContextWithClusterName(ctx.GetContext(), svc.Cluster)
 		if err := h.Dispatch(dispatchCtx, h.Client, svc.Cluster, common.WorkflowResourceCreator, readyTraits...); err != nil {
-			return errors.WithMessagef(err, "failed to dispatch PostDispatch traits for component %s", comp.Name)
+			errs = append(errs, errors.WithMessagef(err, "failed to dispatch PostDispatch traits for component %s", comp.Name))
+			continue
 		}
 		// Restore all traits and collect health status to update the application status.
 		//
@@ -678,10 +679,24 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 		// PostDispatch traits would be dispatched to the cluster but never reflected
 		// in the application status.
 		//
-		healthCtx := multicluster.ContextWithClusterName(ctx.GetContext(), svc.Cluster)
+		healthCtx := multicluster.ContextWithClusterName(reqCtx, svc.Cluster)
+		// Health and status templates read live objects through the component's
+		// own context, as in the workflow's apply.
+		wl.Ctx.SetCtx(healthCtx)
 		if _, _, _, _, err := h.collectHealthStatus(healthCtx, wl, svc.Namespace, false); err != nil {
 			ctx.Error(err, "failed to refresh PostDispatch trait status", "component", comp.Name)
 		}
 	}
-	return nil
+	return velaerrors.AggregateErrors(errs)
+}
+
+// postDispatchManifestError is the failure to generate a component's PostDispatch
+// traits. noLiveOutput is why context.output held no live workload, when it did
+// not: a trait that reads its status fails for that reason, so the error names it.
+func postDispatchManifestError(err error, component, noLiveOutput string) error {
+	err = errors.WithMessagef(err, "failed to generate manifest for PostDispatch traits of component %s", component)
+	if noLiveOutput == "" {
+		return err
+	}
+	return errors.WithMessagef(err, "context.output is the rendered workload, with no live status (%s)", noLiveOutput)
 }

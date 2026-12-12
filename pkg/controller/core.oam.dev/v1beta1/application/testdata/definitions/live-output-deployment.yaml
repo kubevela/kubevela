@@ -1,0 +1,28 @@
+apiVersion: core.oam.dev/v1beta1
+kind: ComponentDefinition
+metadata:
+  name: live-output-deployment
+  namespace: vela-system
+spec:
+  workload:
+    definition:
+      apiVersion: apps/v1
+      kind: Deployment
+  status:
+    healthPolicy: |
+      isHealth: true
+  schematic:
+    cue:
+      template: |
+        output: {
+          apiVersion: "apps/v1"
+          kind:       "Deployment"
+          spec: {
+            selector: matchLabels: app: context.name
+            template: {
+              metadata: labels: app: context.name
+              spec: containers: [{name: "main", image: parameter.image}]
+            }
+          }
+        }
+        parameter: image: string

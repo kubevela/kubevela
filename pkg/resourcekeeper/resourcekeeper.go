@@ -45,6 +45,14 @@ type ResourceKeeper interface {
 	ContainsResources([]*unstructured.Unstructured) bool
 	ManifestMetadataChanged([]*unstructured.Unstructured) bool
 	RefreshRecordedMetadata(ctx context.Context, labels, annotations map[string]string, removed MetadataRemoval) (bool, error)
+	// RecordedComponentResources is what the current, root and earlier
+	// revisions' trackers record for a component. See the implementation.
+	RecordedComponentResources(component string) []v1beta1.ManagedResource
+	// AppliesOver reports whether the apply-time ownership check accepts a live
+	// object. rendered is the Application's manifest for mr, used for the
+	// policies when the tracker stores none; it may be nil. See the
+	// implementation.
+	AppliesOver(mr v1beta1.ManagedResource, rendered, live *unstructured.Unstructured) bool
 
 	DispatchComponentRevision(context.Context, *appsv1.ControllerRevision) error
 	DeleteComponentRevision(context.Context, *appsv1.ControllerRevision) error
