@@ -479,23 +479,32 @@ var (
 // line, the body and the END line in one string. Every line from a BEGIN
 // line to its END line is replaced; the BEGIN and END lines keep their
 // markers so a reader can tell a key was there, and body on the BEGIN line
-// is replaced too. When the END line was not returned, the key ends at the
-// first line that is neither key body nor an armor header. When the tail
-// starts inside a key, the base64 lines just above the first END line are
-// replaced too.
+// is replaced too. Every line between them is replaced whatever it holds,
+// since a logger may wrap each body line in its own prefix or suffix. When
+// the END line was not returned, the key ends at the first line that is
+// neither key body nor an armor header. When the tail starts inside a key,
+// the base64 lines just above the first END line are replaced too.
 func redactKeyBlocks(lines []string) {
 	// inBody is set from a key's first body line: armor headers come
 	// before it.
 	inKey, inBody := false, false
-	for i, line := range lines {
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
 		switch {
 		case !inKey && pemKeyBegin.MatchString(line):
 			inKey, inBody = !pemKeyEnd.MatchString(line), false
-			if inKey {
-				loc := pemKeyBegin.FindStringIndex(line)
-				if loc[1] < len(line) {
-					lines[i] = line[:loc[1]] + redactedValue
+			if !inKey {
+				continue
+			}
+			loc := pemKeyBegin.FindStringIndex(line)
+			if loc[1] < len(line) {
+				lines[i] = line[:loc[1]] + redactedValue
+			}
+			if end := keyEndAfter(lines, i); end > 0 {
+				for j := i + 1; j < end; j++ {
+					lines[j] = redactedValue
 				}
+				i, inKey = end, false
 			}
 		case inKey && pemKeyEnd.MatchString(line):
 			inKey = false
@@ -523,4 +532,18 @@ func redactKeyBlocks(lines []string) {
 			}
 		}
 	}
+}
+
+// keyEndAfter is the index of the first END line after lines[begin], or 0
+// when there is none before the next BEGIN line or the end of the tail.
+func keyEndAfter(lines []string, begin int) int {
+	for j := begin + 1; j < len(lines); j++ {
+		switch {
+		case pemKeyEnd.MatchString(lines[j]):
+			return j
+		case pemKeyBegin.MatchString(lines[j]):
+			return 0
+		}
+	}
+	return 0
 }

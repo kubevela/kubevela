@@ -254,3 +254,35 @@ var _ = Describe("redaction of manifests held as text", func() {
 		Expect(redactMap(map[string]any{"note": "line one\nline two"})).To(Equal(map[string]any{"note": "line one\nline two"}))
 	})
 })
+
+var _ = Describe("log key redaction between BEGIN and END", func() {
+	body := []string{"MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun", "VTLw7onLRnrq0/IzW7yWR7QkrmBL7jTKEn5u+qKhbwKfBstIs+bMY2Zkp18gnTxK"}
+	read := func(s string) []string {
+		lines, _, err := readLines(strings.NewReader(s), 1<<20)
+		Expect(err).NotTo(HaveOccurred())
+		return lines
+	}
+
+	It("replaces every line between BEGIN and END, whatever a logger wrapped them in", func() {
+		lines := read("starting\n-----BEGIN PRIVATE KEY-----\n2026-12-12T10:00:00Z stdout F " + body[0] + " [worker]\n" + body[1] + " (cont)\n-----END PRIVATE KEY-----\nready\n")
+		joined := strings.Join(lines, "\n")
+		for _, b := range body {
+			Expect(joined).NotTo(ContainSubstring(b))
+		}
+		Expect(lines[0]).To(Equal("starting"))
+		Expect(lines[len(lines)-1]).To(Equal("ready"))
+		Expect(joined).To(ContainSubstring("-----END PRIVATE KEY-----"))
+	})
+})
+
+var _ = Describe("key data in camelCase names", func() {
+	It("treats camelCase key data names as secret, and keyDatabase as not", func() {
+		Expect(secretLikeKey("tlsKeyDataB64")).To(BeTrue())
+		Expect(secretLikeKey("sshKeyDataPem")).To(BeTrue())
+		Expect(secretLikeKey("keyData")).To(BeTrue())
+		Expect(secretLikeKey("key_data_2")).To(BeTrue())
+		Expect(secretLikeKey("keyDatabase")).To(BeFalse())
+		Expect(redactLine("tlsKeyDataB64: abc123")).To(Equal("tlsKeyDataB64: " + redactedValue))
+		Expect(redactLine("keyDatabase: orders")).To(Equal("keyDatabase: orders"))
+	})
+})

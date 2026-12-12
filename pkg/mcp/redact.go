@@ -56,7 +56,7 @@ var (
 	// secretKey matches map keys and env names whose values are credentials
 	// by convention. The cost of matching on names is that a harmless field
 	// such as tokenCount is hidden too.
-	secretKey = regexp.MustCompile(`(?i)(passw|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|cookie|dockerconfigjson|kubeconfig|tls\.key|key[_-]?data([^a-z]|$)|(^|[^a-z0-9])pass([^a-z0-9]|$)|[_.-]key$)`)
+	secretKey = regexp.MustCompile(`(?i)(passw|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|cookie|dockerconfigjson|kubeconfig|tls\.key|(?-i:[kK]ey[_-]?[dD]ata(?:[^a-z]|$)|KEY[_-]?DATA(?:[^A-Z]|$))|(^|[^a-z0-9])pass([^a-z0-9]|$)|[_.-]key$)`)
 
 	// secretLine patterns strip credentials that leak into text. Each
 	// replacement keeps group 1 (the context that says what was removed)
@@ -69,8 +69,9 @@ var (
 		{regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token)\s+)?)[^\s"',;]+`), "${1}" + redactedValue},
 		{regexp.MustCompile(`(?i)(bearer\s+)[a-z0-9._~+/=-]+`), "${1}" + redactedValue},
 		{regexp.MustCompile(`(?i)((?:^|[^a-z0-9])[a-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)[a-z0-9_.-]*["']?\s*[:=]\s*["']?)[^\s"',;&]+`), "${1}" + redactedValue},
-		// Key data only as a whole word part: keyDatabase is not a key.
-		{regexp.MustCompile(`(?i)((?:^|[^a-z0-9])[a-z0-9_.-]*key[_-]?data[0-9]*(?:[_.-][a-z0-9_.-]*)?["']?\s*[:=]\s*["']?)[^\s"',;&]+`), "${1}" + redactedValue},
+		// Key data only as a whole word part, read with its case:
+		// tlsKeyDataB64 is a key, keyDatabase is not.
+		{regexp.MustCompile(`(?i)((?:^|[^a-z0-9])[a-z0-9_.-]*(?-i:[kK]ey[_-]?[dD]ata(?:[A-Z0-9][A-Za-z0-9]*)?|KEY[_-]?DATA[0-9]*)(?:[_.-][a-z0-9_.-]*)?["']?\s*[:=]\s*["']?)[^\s"',;&]+`), "${1}" + redactedValue},
 		{regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@"']+:)[^@/\s"']+@`), "${1}" + redactedValue + "@"},
 		{regexp.MustCompile(`(?i)([?&](?:access_token|id_token|refresh_token|token|api[_-]?key|apikey|key|secret|client_secret|password|passwd|sig|signature|private_token)=)[^&\s"']+`), "${1}" + redactedValue},
 		{regexp.MustCompile(`()\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), "${1}" + redactedValue},
