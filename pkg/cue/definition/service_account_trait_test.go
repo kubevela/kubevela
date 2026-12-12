@@ -77,14 +77,32 @@ output: {
 }
 
 func TestServiceAccountTraitRefusesEscalateBindImpersonateOutsideVelaSystem(t *testing.T) {
-	for _, verb := range []string{"escalate", "bind", "impersonate"} {
-		privileges := []interface{}{map[string]interface{}{
-			"verbs": []interface{}{"get", verb}, "apiGroups": []interface{}{"rbac.authorization.k8s.io"}, "resources": []interface{}{"roles"},
-		}}
-		err := renderServiceAccount(t, "shop", privileges)
-		require.ErrorContains(t, err, "the "+verb+" verb may not be granted to a ServiceAccount in namespace shop")
-		require.NoError(t, renderServiceAccount(t, "vela-system", privileges), "vela-system may grant %s", verb)
+	for verb, resources := range map[string][]string{
+		"escalate":    {"roles", "clusterroles", "*"},
+		"bind":        {"roles", "clusterroles", "*"},
+		"impersonate": {"users", "groups", "serviceaccounts", "uids", "userextras/scopes", "*"},
+	} {
+		for _, resource := range resources {
+			for _, scope := range []string{"namespace", "cluster"} {
+				privileges := []interface{}{map[string]interface{}{
+					"verbs": []interface{}{"get", verb}, "apiGroups": []interface{}{"*"}, "resources": []interface{}{resource}, "scope": scope,
+				}}
+				err := renderServiceAccount(t, "shop", privileges)
+				require.ErrorContains(t, err, "the "+verb+" verb may not be granted on "+resource+" to a ServiceAccount in namespace shop", scope)
+				require.NoError(t, renderServiceAccount(t, "vela-system", privileges), "vela-system may grant %s on %s", verb, resource)
+			}
+		}
 	}
+}
+
+// escalate, bind and impersonate act only on roles and identities; on any other resource they
+// grant nothing, so such a rule renders as written.
+func TestServiceAccountTraitGrantsEscalateBindImpersonateOnOtherResources(t *testing.T) {
+	require.NoError(t, renderServiceAccount(t, "shop", []interface{}{
+		map[string]interface{}{"verbs": []interface{}{"get", "bind", "escalate"}, "apiGroups": []interface{}{""}, "resources": []interface{}{"configmaps"}},
+		map[string]interface{}{"verbs": []interface{}{"impersonate"}, "apiGroups": []interface{}{"rbac.authorization.k8s.io"}, "resources": []interface{}{"roles"}},
+		map[string]interface{}{"verbs": []interface{}{"get"}, "nonResourceURLs": []interface{}{"/healthz"}, "scope": "cluster"},
+	}))
 }
 
 func TestServiceAccountTraitGrantsOrdinaryVerbsOutsideVelaSystem(t *testing.T) {
@@ -101,6 +119,9 @@ func TestServiceAccountTraitRefusesTheStarVerbOnRolesAndIdentitiesOutsideVelaSys
 		err := renderServiceAccount(t, "shop", privileges)
 		require.ErrorContains(t, err, "the * verb may not be granted on "+resource+" to a ServiceAccount in namespace shop")
 		require.NoError(t, renderServiceAccount(t, "vela-system", privileges), "vela-system may grant * on %s", resource)
+
+		privileges[0].(map[string]interface{})["scope"] = "cluster"
+		require.ErrorContains(t, renderServiceAccount(t, "shop", privileges), "the * verb may not be granted on "+resource, "a ClusterRole too")
 	}
 }
 
