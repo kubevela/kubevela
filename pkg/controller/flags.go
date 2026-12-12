@@ -23,6 +23,7 @@ import (
 	wfContext "github.com/kubevela/workflow/pkg/context"
 
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/cache"
 	"github.com/oam-dev/kubevela/pkg/component"
@@ -59,6 +60,8 @@ func AddAdmissionFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&component.RefObjectsAvailableScope, "ref-objects-available-scope", component.RefObjectsAvailableScopeGlobal, "The available scope for ref-objects component to refer objects. Should be one of `namespace`, `cluster`, `global`")
 	legacy.Register(fs, "ref-objects-cluster-scoped", &component.LegacyRefObjectsClusterScoped, legacy.Off,
 		"Lets ref-objects components refer to cluster-scoped kinds when --ref-objects-available-scope=namespace.")
+	legacy.Register(fs, appfile.FlagPinnedRevisionOwner, &appfile.LegacyPinnedRevisionOwner, legacy.Audit,
+		"Lets an Application pinned with app.oam.dev/publishVersion render from an ApplicationRevision the controller did not create for it (not controlled by the Application, or without its app.oam.dev/name label).")
 
 	// auth flags
 	fs.BoolVar(&auth.AuthenticationWithUser, "authentication-with-user", false, "If set to true, User will be carried on application. Resource requests will be impersonated as the User.")
