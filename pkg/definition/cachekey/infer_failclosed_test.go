@@ -42,6 +42,11 @@ func TestInferRefusesContextItCannotAttribute(t *testing.T) {
 		"ident alias":        "schema: {v: string}\nC=context: _\noutput: {v: C.namespace}\n",
 		"dynamic alias":      "schema: {v: string}\nC=(\"context\"): _\noutput: {v: C.namespace}\n",
 		"interpolated label": "schema: {v: string}\n_n: \"con\"\n\"\\(_n)text\": _\noutput: {v: \"x\"}\n",
+		"embedded alias":     "schema: {v: string}\n{C=\"context\": _, output: {v: C.namespace}}\n",
+		"alias under if":     "schema: {v: string}\nif true {C=\"context\": _}\noutput: {v: \"x\"}\n",
+		"alias under for":    "schema: {v: string}\nfor _ in [1] {C=(\"context\"): _}\noutput: {v: \"x\"}\n",
+		"nested embedding":   "schema: {v: string}\nif true {{C=\"context\": _}}\noutput: {v: \"x\"}\n",
+		"embedded computed":  "schema: {v: string}\n_n: \"con\"\n{\"\\(_n)text\": _}\noutput: {v: \"x\"}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Infer(template, rules)
@@ -55,6 +60,8 @@ func TestInferRefusesContextItCannotAttribute(t *testing.T) {
 	require.NoError(t, err)
 	_, err = Infer("schema: {v: string}\nO=out: {a: \"x\"}\noutput: {v: O.a + context.namespace}\n", rules)
 	require.NoError(t, err, "an alias of another top-level field")
+	_, err = Infer("schema: {v: string}\nif true {O=out: {a: \"x\"}}\noutput: {v: context.namespace}\n", rules)
+	require.NoError(t, err, "an alias of another field under a comprehension")
 
 	// A field of a struct literal called context is the template's own, not the context.
 	dims, err := Infer("schema: {v: string}\nout: {context: \"x\"}\noutput: {v: context.namespace}\n", rules)

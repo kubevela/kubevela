@@ -254,13 +254,11 @@ func labelText(l ast.Label) string {
 // lets two Applications share one cached value.
 //
 // A top-level field unifies with the context when it is named context, so one that
-// is aliased with that name, or whose name is computed, is refused too.
+// is aliased with that name, or whose name is computed, is refused too. That holds
+// for a field declared through a struct the top level embeds or a comprehension
+// there, which land at the top level as well.
 func contextReadsAreAttributable(file *ast.File) error {
-	for _, decl := range file.Decls {
-		f, ok := decl.(*ast.Field)
-		if !ok {
-			continue
-		}
+	for _, f := range topLevelFields(file.Decls) {
 		label, aliased := f.Label, false
 		if a, ok := label.(*ast.Alias); ok {
 			if label, ok = a.Expr.(ast.Label); !ok {
@@ -307,6 +305,35 @@ func contextReadsAreAttributable(file *ast.File) error {
 		return true
 	}, nil)
 	return err
+}
+
+// topLevelFields returns the fields decls declares at its own level: those
+// written there, and those of a struct literal it embeds or a comprehension
+// there yields, at any depth.
+func topLevelFields(decls []ast.Decl) []*ast.Field {
+	var out []*ast.Field
+	var fromExpr func(e ast.Expr)
+	fromExpr = func(e ast.Expr) {
+		switch e := e.(type) {
+		case *ast.StructLit:
+			out = append(out, topLevelFields(e.Elts)...)
+		case *ast.ParenExpr:
+			fromExpr(e.X)
+		case *ast.Comprehension:
+			fromExpr(e.Value)
+		}
+	}
+	for _, decl := range decls {
+		switch d := decl.(type) {
+		case *ast.Field:
+			out = append(out, d)
+		case *ast.EmbedDecl:
+			fromExpr(d.Expr)
+		case *ast.Comprehension:
+			fromExpr(d.Value)
+		}
+	}
+	return out
 }
 
 // unsupportedContext is the single rejection for context a source may not read.
