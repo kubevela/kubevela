@@ -309,13 +309,27 @@ func (c *ComponentDefinition) NotRunOn(conditions ...placement.Condition) *Compo
 func (c *ComponentDefinition) ToCue() string {
 	// If raw CUE is set, use it with the name from NewComponent() taking precedence
 	if c.HasRawCUE() {
-		return c.GetRawCUEWithName()
+		return c.mustRawCUEWithSettings(c.rawCUESettings())
 	}
 	gen := NewCUEGenerator()
 	if len(c.GetImports()) > 0 {
 		gen.WithImports(c.GetImports()...)
 	}
 	return gen.GenerateFullDefinition(c)
+}
+
+// rawCUESettings lists the builder settings a raw-CUE component must carry.
+func (c *ComponentDefinition) rawCUESettings() []rawCUEAttribute {
+	return append(c.rawCUEAttributes(), c.inheritanceAttributes()...)
+}
+
+// checkRawCUE reports builder settings that conflict with the raw CUE.
+func (c *ComponentDefinition) checkRawCUE() error {
+	if !c.HasRawCUE() {
+		return nil
+	}
+	_, err := c.rawCUEWithSettings(c.rawCUESettings())
+	return err
 }
 
 // ToCueWithImports generates the CUE definition with the specified imports.

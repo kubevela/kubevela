@@ -242,7 +242,9 @@ func printApprevs(out io.Writer, apprevs []v1beta1.ApplicationRevision) {
 				size += fmt.Sprintf(" (Compressed, %.0f%%)", float64(compressedSize)/float64(uncompressedSize)*100)
 			}
 		}
-		table.AddRow(apprev.Name, oam.GetPublishVersion(apprev.DeepCopy()), apprev.Status.Succeeded, hash, begin, status, size)
+		// The publish version and hash are labels and annotations anyone who may
+		// edit the revision sets.
+		table.AddRow(tl(apprev.Name), tl(oam.GetPublishVersion(apprev.DeepCopy())), apprev.Status.Succeeded, tl(hash), begin, status, size)
 	}
 	fmt.Fprint(out, table.String())
 }
