@@ -198,6 +198,7 @@ featureGates:
 ## @param multicluster.clusterGateway.secureTLS.enabled Whether to enable secure TLS. When secure TLS and multicluster.enabled are on and cert-manager is off, the chart starts vela-core with --cluster-gateway-tls-secret, so vela-core generates the cluster-gateway serving cert at startup and sets the APIService caBundle when the APIService points at the chart's cluster-gateway Service
 ## @param multicluster.clusterGateway.secureTLS.certPath Path to the certificate file
 ## @param multicluster.clusterGateway.secureTLS.certManager.enabled Whether to enable cert-manager
+## @param multicluster.clusterGateway.clientGroupIdentityPenetration Have cluster-gateway send requests from users in group kubevela:client (the kubeconfigs vela auth gen-kubeconfig generates for a user) to managed clusters as those users, so each managed cluster's RBAC applies to them. Managed clusters must be joined with a credential that can impersonate users, groups and userextras. Needs cluster-gateway v1.9.3 or later: while this is on, the chart refuses a multicluster.clusterGateway.image.tag older than v1.9.3 or a v1.9.3 or v1.10.0 prerelease, such as the previous chart's default tag that helm upgrade --reuse-values keeps (set the tag, or upgrade without --reuse-values); a tag that is not a version is not checked. Set false only to keep the earlier behaviour, where, with authentication.enabled false, those requests use the cluster's stored credential
 ## @param multicluster.clusterGateway.serviceMonitor.enabled Whether to enable service monitor
 ## @param multicluster.clusterGateway.serviceMonitor.additionalLabels Additional labels for service monitor
 multicluster:
@@ -213,7 +214,7 @@ multicluster:
     port: 9443
     image:
       repository: oamdev/cluster-gateway
-      tag: v1.9.2@sha256:7cc34439263689a4d11042db38ce54f5da893d8e533c01917f2450dcf11a0544
+      tag: v1.9.3@sha256:65893ce462d3a5f325e16514c076466499ed666dd6c68f67c52970f510326dbe
       pullPolicy: IfNotPresent
     resources:
       requests:
@@ -227,6 +228,7 @@ multicluster:
       certManager:
         enabled: false
       certPath: /etc/k8s-cluster-gateway-certs
+    clientGroupIdentityPenetration: true
 
 
 ## @section Test parameters
