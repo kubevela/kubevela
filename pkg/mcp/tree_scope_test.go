@@ -18,12 +18,15 @@ package mcp
 
 import (
 	"context"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -73,6 +76,42 @@ var _ = Describe("tree pass under a namespace allowlist", func() {
 		Expect(kerrors.IsForbidden(cli.Get(context.Background(), client.ObjectKey{Name: "pv"}, pv))).To(BeTrue(), "a cluster-scoped read is outside any namespace allowlist")
 		Expect(cli.Get(context.Background(), client.ObjectKey{Namespace: "team-a", Name: "child"}, &appsv1.Deployment{})).To(Succeed())
 		Expect(cli.refused).To(BeNumerically(">=", 3))
+	})
+
+	It("refuses a list of a cluster-scoped kind when the mapper knows only item kinds, as an API server's does", func() {
+		m := meta.NewDefaultRESTMapper(nil)
+		for gvk := range common.Scheme.AllKnownTypes() {
+			if strings.HasSuffix(gvk.Kind, "List") {
+				continue
+			}
+			scope := meta.RESTScopeNamespace
+			if clusterScopedTestKinds[gvk.Kind] {
+				scope = meta.RESTScopeRoot
+			}
+			m.Add(gvk, scope)
+		}
+		var listed []string
+		base := fake.NewClientBuilder().WithScheme(common.Scheme).WithRESTMapper(m).WithObjects(deploy("team-a")).
+			WithInterceptorFuncs(interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				o := &client.ListOptions{}
+				o.ApplyOptions(opts)
+				listed = append(listed, o.Namespace)
+				return c.List(ctx, list, opts...)
+			}}).Build()
+		cli := &allowlistTreeClient{Client: base, allowed: func(ns string) bool { return ns == "team-a" }, namespaces: []string{"team-a"}}
+		pvs := &unstructured.UnstructuredList{}
+		pvs.SetAPIVersion("v1")
+		pvs.SetKind("PersistentVolumeList")
+		Expect(kerrors.IsForbidden(cli.List(context.Background(), pvs))).To(BeTrue())
+		Expect(kerrors.IsForbidden(cli.List(context.Background(), &rbacv1.ClusterRoleList{}))).To(BeTrue())
+		Expect(listed).To(BeEmpty(), "nothing cluster-scoped was listed")
+
+		deploys := &unstructured.UnstructuredList{}
+		deploys.SetAPIVersion("apps/v1")
+		deploys.SetKind("DeploymentList")
+		Expect(cli.List(context.Background(), deploys, client.MatchingLabels(fluxLabels))).To(Succeed())
+		Expect(deploys.Items).To(HaveLen(1))
+		Expect(listed).To(Equal([]string{"team-a"}))
 	})
 
 	It("passes only the tree rule ConfigMap list through in the KubeVela namespace", func() {

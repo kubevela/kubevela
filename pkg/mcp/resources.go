@@ -658,6 +658,26 @@ func (c *allowlistTreeClient) refusedCount() int {
 	return c.refused
 }
 
+// namespacedList reports whether a list's items are namespaced. A REST
+// mapper knows the item kind, not the list kind, so the List suffix is
+// dropped first. A kind the mapper cannot place counts as cluster-scoped.
+func (c *allowlistTreeClient) namespacedList(list client.ObjectList) bool {
+	gvk, err := c.Client.GroupVersionKindFor(list)
+	if err != nil {
+		return false
+	}
+	gvk.Kind = strings.TrimSuffix(gvk.Kind, "List")
+	namespaced, err := c.Client.IsObjectNamespaced(gvkObject(gvk))
+	return err == nil && namespaced
+}
+
+// gvkObject is an empty object of the given kind, for scope lookups.
+func gvkObject(gvk schema.GroupVersionKind) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(gvk)
+	return u
+}
+
 // trackerKind reports a read of KubeVela's ResourceTrackers. They are
 // cluster-scoped and say what the Application manages; the allowlist is
 // applied to what they record, so they are read whatever the allowlist.
@@ -682,10 +702,8 @@ func (c *allowlistTreeClient) List(ctx context.Context, list client.ObjectList, 
 	if c.trackerKind(list) || (treeRules(o) && isConfigMapList(list)) {
 		return c.Client.List(ctx, list, opts...)
 	}
-	if o.Namespace == "" {
-		if namespaced, err := c.Client.IsObjectNamespaced(list); err == nil && !namespaced {
-			return c.refuse()
-		}
+	if o.Namespace == "" && !c.namespacedList(list) {
+		return c.refuse()
 	}
 	if o.Namespace != "" {
 		if !c.allowed(o.Namespace) {
