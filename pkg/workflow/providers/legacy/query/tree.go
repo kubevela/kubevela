@@ -47,6 +47,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/resourcehealth"
 	"github.com/oam-dev/kubevela/pkg/utils/types"
+	"github.com/oam-dev/kubevela/pkg/workflow/providers/query"
 
 	helmreleaseapi "github.com/fluxcd/helm-controller/api/v2beta1"
 	helmrepoapi "github.com/fluxcd/source-controller/api/v1beta2"
@@ -950,6 +951,12 @@ func listItemByRule(clusterCTX context.Context, k8sClient client.Client, resourc
 		kept := items[:0]
 		for _, item := range items {
 			if managed(item) {
+				kept = append(kept, item)
+				continue
+			}
+			detail := fmt.Sprintf("%s %s/%s carries the labels of %s %s/%s, which does not manage it, and is counted as its child",
+				item.GetKind(), item.GetNamespace(), item.GetName(), parentObject.GetKind(), parentObject.GetNamespace(), parentObject.GetName())
+			if query.LegacyFluxTreeLabels.Check(clusterCTX, nil, nil, query.FlagFluxTreeLabels, detail) == nil {
 				kept = append(kept, item)
 			}
 		}

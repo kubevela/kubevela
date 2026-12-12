@@ -21,6 +21,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,6 +30,10 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/oam-dev/kubevela/pkg/legacy"
+	"github.com/oam-dev/kubevela/pkg/legacy/legacytest"
+	"github.com/oam-dev/kubevela/pkg/workflow/providers/query"
 )
 
 func fluxLabelled(ns, name string, labels map[string]string) client.Object {
@@ -59,6 +64,10 @@ func fluxParent(t *testing.T, apiVersion, kind string, obj map[string]interface{
 // inventory does not list, is not its child: it would otherwise join the victim's resource tree,
 // endpoints and log targets.
 func TestFluxChildrenAreOnlyWhatTheReleaseManages(t *testing.T) {
+	require.Equal(t, legacy.Off, query.LegacyFluxTreeLabels, "off by default")
+	prev := query.LegacyFluxTreeLabels
+	t.Cleanup(func() { query.LegacyFluxTreeLabels = prev })
+	query.LegacyFluxTreeLabels = legacy.Off
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	hrLabels := map[string]string{"helm.toolkit.fluxcd.io/name": "shop", "helm.toolkit.fluxcd.io/namespace": "team-a"}
@@ -125,4 +134,36 @@ func TestFluxInventoryMatchesEscapedRBACNames(t *testing.T) {
 	managed := fluxManaged(ks)
 	require.True(t, managed(item("rbac.authorization.k8s.io/v1", "Role", "team-a", "system:shop")))
 	require.False(t, managed(item("rbac.authorization.k8s.io/v1", "Role", "team-a", "system:other")))
+}
+
+// With --legacy-flux-tree-labels=audit, every object carrying a HelmRelease's or Kustomization's
+// labels is still its child, and each one it does not manage is reported; on keeps them silently.
+func TestFluxChildrenKeepEveryLabelledObjectInAuditAndOn(t *testing.T) {
+	prev := query.LegacyFluxTreeLabels
+	t.Cleanup(func() { query.LegacyFluxTreeLabels = prev })
+	query.LegacyFluxTreeLabels = legacy.Audit
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	hrLabels := map[string]string{"helm.toolkit.fluxcd.io/name": "shop", "helm.toolkit.fluxcd.io/namespace": "team-a"}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		fluxLabelled("team-a", "web", hrLabels), fluxLabelled("other", "aaa-labelled", hrLabels),
+	).Build()
+	app := legacytest.Application("team-a", "shop")
+	ctx, rec := legacytest.WithApplication(context.Background(), app)
+	hr := fluxParent(t, "helm.toolkit.fluxcd.io/v2", "HelmRelease", map[string]interface{}{})
+	before := testutil.ToFloat64(legacy.Uses.WithLabelValues(query.FlagFluxTreeLabels))
+	got, err := listItemByRule(ctx, cli, ResourceType{APIVersion: "apps/v1", Kind: "Deployment"}, hr, nil, helmRelease2AnyListOption, true)
+	require.NoError(t, err)
+	require.Equal(t, []string{"other/aaa-labelled", "team-a/web"}, childNames(got), "the old children")
+	require.Equal(t, before+1, testutil.ToFloat64(legacy.Uses.WithLabelValues(query.FlagFluxTreeLabels)), "the one it does not manage is counted")
+	require.Len(t, rec.On(app), 1)
+	require.Contains(t, rec.On(app)[0], "other/aaa-labelled")
+	require.Contains(t, rec.On(app)[0], "--legacy-flux-tree-labels=audit")
+
+	query.LegacyFluxTreeLabels = legacy.On
+	got, err = listItemByRule(ctx, cli, ResourceType{APIVersion: "apps/v1", Kind: "Deployment"}, hr, nil, helmRelease2AnyListOption, true)
+	require.NoError(t, err)
+	require.Equal(t, []string{"other/aaa-labelled", "team-a/web"}, childNames(got), "on keeps the old children too")
+	require.Equal(t, before+1, testutil.ToFloat64(legacy.Uses.WithLabelValues(query.FlagFluxTreeLabels)), "silently")
+	require.Len(t, rec.On(app), 1)
 }
