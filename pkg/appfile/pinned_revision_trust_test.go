@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -29,6 +30,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -52,11 +54,15 @@ func revisionFor(app *v1beta1.Application) *v1beta1.ApplicationRevision {
 }
 
 // A pinned Application renders from its latest revision only when the controller created that
-// revision for it. The revision is selected by a tenant-writable status field and
-// ApplicationRevisions have no admission webhook, so a hand-made one would otherwise render
-// content that never passed admission. Anything else fails closed: falling back to the live spec
-// would quietly move a pinned Application on.
+// revision for it. The revision is selected by a status field the Application's users can write,
+// so a hand-made revision would otherwise render content that never passed admission. Under
+// --legacy-pinned-revision-owner=off, the default, anything else fails rather than falling back
+// to the live spec, which would quietly move a pinned Application on; audit renders from it and
+// reports the use; on renders from it silently.
 func TestPinnedApplicationTrustsOnlyItsOwnRevision(t *testing.T) {
+	require.Equal(t, legacy.Off, LegacyPinnedRevisionOwner, "off by default")
+	prev := LegacyPinnedRevisionOwner
+	t.Cleanup(func() { LegacyPinnedRevisionOwner = prev })
 	app := pinnedApp()
 	other := pinnedApp()
 	other.UID = "other-uid"
@@ -82,9 +88,22 @@ func TestPinnedApplicationTrustsOnlyItsOwnRevision(t *testing.T) {
 			rev := revisionFor(app)
 			m(rev)
 			p := &Parser{client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(rev).Build()}
+			LegacyPinnedRevisionOwner = legacy.Off
 			isLatest, _, err := p.isLatestPublishVersion(context.Background(), app)
 			require.False(t, isLatest)
 			require.ErrorContains(t, err, "was not created by the controller for Application team-a/shop")
+			require.ErrorContains(t, err, "--legacy-pinned-revision-owner")
+
+			for _, mode := range []legacy.Mode{legacy.Audit, legacy.On} {
+				LegacyPinnedRevisionOwner = mode
+				before := testutil.ToFloat64(legacy.Uses.WithLabelValues(FlagPinnedRevisionOwner))
+				isLatest, got, err := p.isLatestPublishVersion(context.Background(), app)
+				require.NoError(t, err, "%s renders from it", mode)
+				require.True(t, isLatest)
+				require.Equal(t, rev.Name, got.Name)
+				reported := testutil.ToFloat64(legacy.Uses.WithLabelValues(FlagPinnedRevisionOwner)) > before
+				require.Equal(t, mode == legacy.Audit, reported, "only audit reports the use")
+			}
 		})
 	}
 	t.Run("a different publishVersion is not the pinned revision", func(t *testing.T) {

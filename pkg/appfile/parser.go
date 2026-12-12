@@ -50,6 +50,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 	"github.com/oam-dev/kubevela/pkg/definition/propexpr"
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/monitor/metrics"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
@@ -197,6 +198,14 @@ func newAppFile(app *v1beta1.Application) *Appfile {
 	return file
 }
 
+// FlagPinnedRevisionOwner is --legacy-pinned-revision-owner: whether a pinned
+// Application may still render from a revision the controller did not make
+// for it.
+const FlagPinnedRevisionOwner = "pinned-revision-owner"
+
+// LegacyPinnedRevisionOwner is --legacy-pinned-revision-owner.
+var LegacyPinnedRevisionOwner = legacy.Off
+
 // isLatestPublishVersion checks if the latest application revision has the same publishVersion with the application,
 // return true and the latest ApplicationRevision if they share the same publishVersion
 func (p *Parser) isLatestPublishVersion(ctx context.Context, app *v1beta1.Application) (bool, *v1beta1.ApplicationRevision, error) {
@@ -223,13 +232,16 @@ func (p *Parser) isLatestPublishVersion(ctx context.Context, app *v1beta1.Applic
 		return false, nil, nil
 	}
 	// The revision is picked by status.latestRevision, which the Application's users can
-	// write, and ApplicationRevisions pass no admission webhook. Render from it only when the
-	// controller created it for this Application: controlled by its UID and labelled with its
-	// name, as FinalizeAndApplyAppRevision writes it. Otherwise fail rather than fall back to the
-	// live spec, which would quietly move a pinned Application on.
+	// write. Render from it only when the controller created it for this Application:
+	// controlled by its UID and labelled with its name, as FinalizeAndApplyAppRevision writes
+	// it. Otherwise, under --legacy-pinned-revision-owner=off, fail rather than fall back to
+	// the live spec, which would quietly move a pinned Application on.
 	if !metav1.IsControlledBy(appRev, app) || appRev.GetLabels()[oam.LabelAppName] != app.GetName() {
-		return false, nil, errors.Errorf("application revision %s was not created by the controller for Application %s/%s, so the pinned publishVersion %q cannot be rendered from it",
+		detail := fmt.Sprintf("application revision %s was not created by the controller for Application %s/%s, so the pinned publishVersion %q cannot be rendered from it",
 			appRev.Name, app.GetNamespace(), app.GetName(), app.GetAnnotations()[oam.AnnotationPublishVersion])
+		if err := LegacyPinnedRevisionOwner.Check(ctx, nil, nil, FlagPinnedRevisionOwner, detail); err != nil {
+			return false, nil, err
+		}
 	}
 	return true, appRev, nil
 }
