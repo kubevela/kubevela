@@ -25,14 +25,21 @@ import (
 	"testing"
 
 	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
+
+	"github.com/oam-dev/kubevela/pkg/legacy"
 )
 
 // A clone made for one definition is not served to a same-named definition in another
 // namespace that presents no credentials: that one clones for itself, and fails when it cannot
 // reach the repository. The first definition keeps its own cached clone.
 func TestATerraformCloneIsNotSharedAcrossNamespaces(t *testing.T) {
+	require.Equal(t, legacy.Off, LegacyTerraformSharedCache, "off by default")
+	prev := LegacyTerraformSharedCache
+	t.Cleanup(func() { LegacyTerraformSharedCache = prev })
+	LegacyTerraformSharedCache = legacy.Off
 	t.Setenv("HOME", t.TempDir())
 	url := moduleRepo(t, map[string]string{"private/variables.tf": moduleVars}, nil)
 
@@ -45,10 +52,41 @@ func TestATerraformCloneIsNotSharedAcrossNamespaces(t *testing.T) {
 
 	_, err = GetTerraformConfigurationFromRemoteFor("team-b", "db", url, "private", nil)
 	require.Error(t, err, "team-b must clone for itself, not read team-a's clone")
+	require.ErrorContains(t, err, "--legacy-terraform-shared-cache=audit or on")
 
 	conf, err = GetTerraformConfigurationFromRemoteFor("team-a", "db", url, "private", nil)
 	require.NoError(t, err, "team-a's cached clone is unaffected")
 	require.Equal(t, moduleVars, conf)
+}
+
+// With --legacy-terraform-shared-cache=audit, a definition whose own clone fails is still served
+// by a same-named definition's clone of the same repository, and each use is reported; on serves
+// it silently.
+func TestATerraformCloneIsSharedInAuditAndOn(t *testing.T) {
+	prev := LegacyTerraformSharedCache
+	t.Cleanup(func() { LegacyTerraformSharedCache = prev })
+	LegacyTerraformSharedCache = legacy.Audit
+	t.Setenv("HOME", t.TempDir())
+	url := moduleRepo(t, map[string]string{"private/variables.tf": moduleVars}, nil)
+
+	_, err := GetTerraformConfigurationFromRemoteFor("team-a", "db", url, "private", nil)
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(strings.TrimPrefix(url, "file://")))
+
+	before := testutil.ToFloat64(legacy.Uses.WithLabelValues(FlagTerraformSharedCache))
+	conf, err := GetTerraformConfigurationFromRemoteFor("team-b", "db", url, "private", nil)
+	require.NoError(t, err, "team-b reads team-a's clone, as before")
+	require.Equal(t, moduleVars, conf)
+	require.Equal(t, before+1, testutil.ToFloat64(legacy.Uses.WithLabelValues(FlagTerraformSharedCache)), "and the use is counted")
+
+	_, err = GetTerraformConfigurationFromRemoteFor("team-b", "other", url, "private", nil)
+	require.Error(t, err, "only a clone of the same definition name is shared")
+
+	LegacyTerraformSharedCache = legacy.On
+	conf, err = GetTerraformConfigurationFromRemoteFor("team-c", "db", url, "private", nil)
+	require.NoError(t, err, "on reads it too")
+	require.Equal(t, moduleVars, conf)
+	require.Equal(t, before+1, testutil.ToFloat64(legacy.Uses.WithLabelValues(FlagTerraformSharedCache)), "silently")
 }
 
 func testSSHKey(t *testing.T) *gitssh.PublicKeys {
