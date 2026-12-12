@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/appfile/dryrun"
 	pkgdef "github.com/oam-dev/kubevela/pkg/definition"
@@ -350,6 +351,17 @@ func parseDefinition(doc string) (*unstructured.Unstructured, error) {
 // keyed for comparison. Nothing is written: ExecuteDryRun reads definitions
 // and policies only.
 func (d *deps) render(ctx context.Context, app *v1beta1.Application, defs []*unstructured.Unstructured) (*rendered, error) {
+	return d.renderWith(ctx, app, defs, false)
+}
+
+// renderConsumer is render for a consumer in diff_definition_impact: the
+// external policies its deploy steps name are read with their properties
+// redacted the way the consumer's own are.
+func (d *deps) renderConsumer(ctx context.Context, app *v1beta1.Application, defs []*unstructured.Unstructured) (*rendered, error) {
+	return d.renderWith(ctx, app, defs, true)
+}
+
+func (d *deps) renderWith(ctx context.Context, app *v1beta1.Application, defs []*unstructured.Unstructured, redactPolicies bool) (*rendered, error) {
 	cli := d.f.Client()
 	if cli == nil {
 		return nil, errNoConfig
@@ -358,7 +370,7 @@ func (d *deps) render(ctx context.Context, app *v1beta1.Application, defs []*uns
 	// local definition without a namespace starts in "default": a read the
 	// allowlist does not cover is answered as not found, so the lookup goes
 	// on to the next namespace instead.
-	guard := &definitionReadGuard{Client: cli, allowed: d.definitionNamespaceAllowed}
+	guard := &definitionReadGuard{Client: cli, allowed: d.definitionNamespaceAllowed, redactPolicies: redactPolicies}
 	opt := dryrun.NewDryRunOption(guard, d.f.Config(), defs, false)
 	rctx := oamutil.SetNamespaceInCtx(ctx, app.Namespace)
 	comps, policies, err := opt.ExecuteDryRun(rctx, app.DeepCopy())
@@ -505,6 +517,8 @@ func trimRendered(resources []RenderedResource, policies []RenderedPolicy) bool 
 type definitionReadGuard struct {
 	client.Client
 	allowed func(string) error
+	// redactPolicies redacts the properties of every Policy read.
+	redactPolicies bool
 
 	mu      sync.Mutex
 	skipped []string
@@ -557,7 +571,13 @@ func (g *definitionReadGuard) Get(ctx context.Context, key client.ObjectKey, obj
 		g.skip(gk, key.Namespace, key.Name)
 		return apierrors.NewNotFound(schema.GroupResource{Group: gk.Group, Resource: strings.ToLower(gk.Kind)}, key.Name)
 	}
-	return g.Client.Get(ctx, key, obj, opts...)
+	if err := g.Client.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if p, ok := obj.(*v1alpha1.Policy); ok && g.redactPolicies {
+		p.Properties = redactedRaw(p.Properties)
+	}
+	return nil
 }
 
 func (g *definitionReadGuard) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {

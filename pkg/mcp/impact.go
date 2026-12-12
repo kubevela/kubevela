@@ -222,11 +222,11 @@ func (d *deps) assessImpact(ctx context.Context, app *v1beta1.Application, propo
 			delete(spec.Annotations, k)
 		}
 	}
-	base, err := d.render(ctx, spec, nil)
+	base, err := d.renderConsumer(ctx, spec, nil)
 	if err != nil {
 		impact.BaseRenderError = text(err.Error())
 	}
-	target, err := d.render(ctx, spec, []*unstructured.Unstructured{proposed})
+	target, err := d.renderConsumer(ctx, spec, []*unstructured.Unstructured{proposed})
 	for _, r := range []*rendered{base, target} {
 		if r != nil {
 			for _, l := range r.skippedLookups {

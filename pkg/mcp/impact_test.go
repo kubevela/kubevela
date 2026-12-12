@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"strings"
 
+	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,6 +31,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	oamcommon "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 )
 
@@ -393,6 +395,36 @@ var _ = Describe("diff_definition_impact", func() {
 		Expect(toJSON(out.Impacts[0].ChangeSet.Resources)).To(ContainSubstring("metadata.labels.tier"))
 		Expect(toJSON(out)).NotTo(ContainSubstring("regcred-a1"))
 		Expect(toJSON(out)).NotTo(ContainSubstring("db-b2"))
+	})
+
+	It("renders a consumer's external policies with their secret-like values replaced", func() {
+		tmpl := "output: {apiVersion: \"example.com/v1\", kind: \"Thing\", metadata: name: context.name, spec: {v: parameter.password, d: parameter.dsn}}\nparameter: {password: string, dsn: string}\n"
+		pdef := &v1beta1.PolicyDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: "ext-type", Namespace: "vela-system"},
+			Spec:       v1beta1.PolicyDefinitionSpec{Schematic: &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: tmpl}}},
+		}
+		ext := &v1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "ext", Namespace: "team-a"}, Type: "ext-type",
+			Properties: raw(`{"password":"hunter2-x9","dsn":"postgres://u:pw-x9@db/prod"}`)}
+		app := &v1beta1.Application{
+			ObjectMeta: metav1.ObjectMeta{Name: "pol", Namespace: "team-a"},
+			Spec: v1beta1.ApplicationSpec{
+				Components: []oamcommon.ApplicationComponent{{Name: "pol", Type: "webservice", Properties: raw(`{"image":"nginx:1.27"}`)}},
+				Policies:   []v1beta1.AppPolicy{{Name: "inline", Type: "ext-type", Properties: raw(`{"password":"p","dsn":"d"}`)}},
+				Workflow: &v1beta1.Workflow{Steps: []wfTypesv1alpha1.WorkflowStep{{WorkflowStepBase: wfTypesv1alpha1.WorkflowStepBase{
+					Name: "deploy", Type: "deploy", Properties: raw(`{"policies":["ext"]}`)}}}},
+			},
+		}
+		h = startHarness(Options{}, append(withDeployStep(), pdef, ext, app)...)
+		proposed := strings.NewReplacer("kind: ComponentDefinition", "kind: PolicyDefinition", "name: webservice", "name: ext-type").Replace(
+			proposedWebservice(strings.Replace(tmpl, "spec: {v:", "spec: {v2: parameter.password, d2: parameter.dsn, v:", 1)))
+		var out DefinitionImpactOutput
+		res := h.call("diff_definition_impact", map[string]any{"name": "ext-type", "type": "policy", "definition": proposed}, &out)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(out.Impacts).To(HaveLen(1))
+		Expect(toJSON(out)).NotTo(ContainSubstring("hunter2-x9"))
+		Expect(toJSON(out)).NotTo(ContainSubstring("pw-x9"))
+		Expect(out.Impacts[0].RenderError).To(BeEmpty())
+		Expect(out.Impacts[0].BaseRenderError).To(BeEmpty())
 	})
 
 	It("stays a live result when consumers exist but none was rendered", func() {
