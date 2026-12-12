@@ -9,7 +9,7 @@ spec:
           group: kubevela:ux
         type: PrivilegedIdentityExchanger
   {{- if ne (toString .Values.multicluster.clusterGateway.clientGroupIdentityPenetration) "false" }}
-  # Requests from users in kubevela:client (kubeconfigs from vela auth
+  # Requests from users in kubevela:client (user kubeconfigs from vela auth
   # gen-kubeconfig) reach managed clusters as those users.
   clientIdentityPenetration:
     groups:
