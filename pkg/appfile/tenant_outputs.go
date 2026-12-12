@@ -18,6 +18,7 @@ package appfile
 
 import (
 	"fmt"
+	"slices"
 
 	"cuelang.org/go/cue/ast"
 	"cuelang.org/go/cue/parser"
@@ -110,7 +111,10 @@ func (comp *Component) outputTrait(i int, assists []process.Auxiliary) *Trait {
 // --allow-cross-namespace-resource says; placement then applies under the
 // usual rules. --legacy-cross-namespace-writes keeps the old behaviour. cli,
 // the caller's client, tells namespaced types from cluster-scoped ones.
-func confineTenantOutputs(pCtx process.Context, cli client.Client, comp *Component, placementNamespace string, m *types.ComponentManifest, assists []process.Auxiliary) error {
+// placementNamespaces are the namespaces the render may be placed into: the
+// one it renders for on the controller, and at admission every namespace a
+// topology names, since which one renders is decided later.
+func confineTenantOutputs(pCtx process.Context, cli client.Client, comp *Component, placementNamespaces []string, m *types.ComponentManifest, assists []process.Auxiliary) error {
 	appNamespace, _ := pCtx.GetData(velaprocess.ContextAppNamespace).(string)
 	if s, ok := renderscope.From(pCtx.GetCtx()); ok && s.AppNamespace != "" {
 		appNamespace = s.AppNamespace
@@ -139,7 +143,7 @@ func confineTenantOutputs(pCtx process.Context, cli client.Client, comp *Compone
 			// counts as namespaced and the namespace rule decides it.
 			t.Namespaced = true
 		}
-		if t.Namespace == "" || t.Namespace == placementNamespace {
+		if t.Namespace == "" || slices.Contains(placementNamespaces, t.Namespace) {
 			// left for placement, or where placement put the render
 			t.Namespace = appNamespace
 		}

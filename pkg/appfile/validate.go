@@ -78,6 +78,13 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 	a.SourceCacheStore = sources.NewReadOnlySourceCacheStore(sourceCacheStoreFor(a))
 	defer func() { a.SourceCacheStore = restore }()
 
+	// The client the controller's render asks whether a kind is namespaced.
+	scopeCli := a.KubeClient
+	if scopeCli == nil {
+		scopeCli = p.client
+	}
+	placements, checkOutputs := admissionPlacements(a)
+
 	for _, wl := range a.ParsedComponents {
 		// The admission request is cancelled once the API server stops waiting for it.
 		if err := ctx.Err(); err != nil {
@@ -152,6 +159,12 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 			pCtx.PushData(velaprocess.ContextTraitType, tr.Name)
 			if err := tr.EvalContext(pCtx); err != nil {
 				return errors.WithMessagef(err, "cannot evaluate trait %q", tr.Name)
+			}
+		}
+
+		if checkOutputs {
+			if err := confineAdmissionOutputs(pCtx, scopeCli, wl, placements); err != nil {
+				return err
 			}
 		}
 
