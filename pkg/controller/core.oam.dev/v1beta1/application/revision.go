@@ -761,10 +761,13 @@ var LegacyWorkflowContextReference = legacy.Off
 // the name must be the engine's context name for this Application (workflow-<app>-context, or
 // that name with the engine's five-character suffix), and the ConfigMap must be controlled by
 // this Application's UID. Anything else is ignored, unless --legacy-workflow-context-reference
-// allows reading the reference as written.
+// allows reading the reference as written, in the namespace it names.
 func (h *AppHandler) ownWorkflowContext(ctx context.Context, ref *corev1.ObjectReference) (map[string]string, bool) {
 	if ref == nil || h.app == nil {
 		return nil, false
+	}
+	if ref.Namespace != "" && ref.Namespace != h.app.Namespace && LegacyWorkflowContextReference != legacy.Off {
+		return h.referencedWorkflowContext(ctx, ref, "is not in the Application's namespace")
 	}
 	want := fmt.Sprintf("workflow-%s-context", h.app.Name)
 	if suffix, found := strings.CutPrefix(ref.Name, want); !found || (suffix != "" && (len(suffix) != 6 || suffix[0] != '-')) {

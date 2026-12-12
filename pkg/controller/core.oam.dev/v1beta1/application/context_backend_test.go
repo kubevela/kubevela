@@ -107,6 +107,8 @@ func TestRevisionStatusCopiesAnyReferencedContextInAuditAndOn(t *testing.T) {
 	objects := []client.Object{
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "workflow-shop-context", OwnerReferences: ownedBy(app)},
 			Data: map[string]string{"vars": "own"}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "vela-system", Name: "workflow-shop-context"},
+			Data: map[string]string{"vars": "platform-named"}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "vela-system", Name: "platform-settings"},
 			Data: map[string]string{"vars": "platform"}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "workflow-shop-context-zz9zz"},
@@ -118,6 +120,7 @@ func TestRevisionStatusCopiesAnyReferencedContextInAuditAndOn(t *testing.T) {
 		reported             bool
 	}{
 		{"own context is not reported", "team-a", "workflow-shop-context", map[string]string{"vars": "own"}, false},
+		{"own name in another namespace", "vela-system", "workflow-shop-context", map[string]string{"vars": "platform-named"}, true},
 		{"another name in another namespace", "vela-system", "platform-settings", map[string]string{"vars": "platform"}, true},
 		{"not controlled by the app", "team-a", "workflow-shop-context-zz9zz", map[string]string{"vars": "uncontrolled"}, true},
 	}
