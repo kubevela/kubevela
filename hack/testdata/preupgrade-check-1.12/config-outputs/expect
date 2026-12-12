@@ -1,0 +1,12 @@
+exit 1
+warn configs Configs (4 in 3 namespaces)
+warn configs Secret vela-system/grafana-main
+warn configs ConfigMap vela-system/config-template-grafana
+warn configs ConfigMap team-a/config-template-team-rbac
+warn configs ConfigMap team-a/config-template-unserved
+warn configs Secret vela-system/grafana-main
+warn configs Secret team-a/team-binding
+warn configs Secret team-b/cross
+error configs Application vela-system/addon-o11y
+match reads the literal
+match grandfather-unverified

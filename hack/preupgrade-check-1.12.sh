@@ -4,6 +4,9 @@
 # helm get manifest and helm list, and renders the release manifest with kubectl create
 # --dry-run=client. It also reads the Helm release records (Secrets) of helmchart components outside
 # the system namespace, keeping only the kind and name of each object they install.
+# fix for each finding. It only reads: kubectl get and list, kubectl api-resources and api-versions,
+# helm get values, helm get manifest and helm list, and renders the release manifest with kubectl
+# create --dry-run=client.
 #
 # Usage:
 #   hack/preupgrade-check-1.12.sh [--release NAME] [--namespace NS] [--json] [-v | -q] [--resolve] [--from-dir DIR]
@@ -49,6 +52,7 @@ while [ $# -gt 0 ]; do
 	--resolve) resolve=true ;;
 	--from-dir) from_dir="$2"; shift ;;
 	-h | --help) sed -n '2,32p' "$0"; exit 0 ;;
+	-h | --help) sed -n '2,28p' "$0"; exit 0 ;;
 	*) echo "error: unknown argument $1" >&2; exit 2 ;;
 	esac
 	shift
@@ -204,6 +208,23 @@ collect() {
 	collect_secret_hosts
 	collect_helm_releases
 	collect_pinned_revisions
+	collect_api_resources
+}
+
+# collect_api_resources writes the kinds the cluster serves, by group with their scope, and every
+# served group version. An aggregated API that does not answer leaves the list partial, which the
+# analysis reads as not knowing what is unserved.
+collect_api_resources() {
+	local partial=false
+	kubectl api-resources --no-headers >"$tmp/api-resources.txt" 2>/dev/null || partial=true
+	kubectl api-versions >"$tmp/api-versions.txt" 2>/dev/null || partial=true
+	if [ -s "$tmp/api-resources.txt" ] && [ -s "$tmp/api-versions.txt" ]; then
+		awk 'NF >= 4 {print $(NF-2) "\t" $(NF-1) "\t" $NF}' "$tmp/api-resources.txt" |
+			jq -Rn --argjson partial "$partial" --rawfile v "$tmp/api-versions.txt" '{
+				items: [inputs | split("\t") | {group: (.[0] | if contains("/") then split("/")[0] else "" end), kind: .[2], namespaced: (.[1] == "true")}] | unique,
+				versions: ($v | split("\n") | map(select(. != ""))), partial: $partial}' >"$tmp/api-resources.json"
+	fi
+	rm -f "$tmp/api-resources.txt" "$tmp/api-versions.txt"
 }
 
 # collect_chart_objects reads the release's objects with their managedFields, and the manifest they
@@ -449,6 +470,7 @@ if $resolve; then
 	collect_resolved
 fi
 [ -s "$tmp/resolved.json" ] || echo '{}' >"$tmp/resolved.json"
+[ -s "$tmp/api-resources.json" ] || echo '{}' >"$tmp/api-resources.json"
 nodes_read=true
 if [ ! -s "$tmp/nodes.json" ]; then
 	nodes_read=false
@@ -817,6 +839,29 @@ def first_version: {
     | $t != "" and ($tmpls["vela-system/config-template-" + $t] != null);
   def shared_template($template): ($template | split("/") | last) as $t | $tmpls["vela-system/config-template-" + $t] != null;
 
+# What the 1.12 Config controller refuses as an output (config_controller.go checkOutputs): a
+# cluster-scoped kind, a kind the cluster does not serve, and an RBAC or KubeVela kind from a
+# template outside vela-system. Scope and serving come from discovery, when it was read.
+($apires[0] // {}) as $api
+| ($api.items != null) as $apiRead
+| (reduce ($api.items // [])[] as $r ({}; .["\($r.group)/\($r.kind)"] = $r.namespaced)) as $scopeOf
+| def outputrefusal($av; $kind; $system):
+    ($av | if contains("/") then split("/")[0] else "" end) as $g
+    | if $apiRead and $scopeOf["\($g)/\($kind)"] == false then "cluster-scoped"
+      elif $apiRead and ($api.partial | not) and ($scopeOf["\($g)/\($kind)"] == null or (($api.versions // []) | index($av)) == null) then "not served by this cluster"
+      elif ($system | not) and ($g == "rbac.authorization.k8s.io" or $g == "oam.dev" or ($g | endswith(".oam.dev"))) then "an \($g) kind, which only a template in vela-system may emit"
+      else null end;
+# The apiVersion and kind pairs written as literals in a template's outputs, in either order.
+  def outputkinds:
+    (.data.template // "") | ([match("\\boutputs\\s*:").offset] | first) as $at
+    | if $at == null then [] else .[$at:]
+      | [ (scan("\\bapiVersion\\s*:\\s*\"([^\"]+)\"[^{}]*?\\bkind\\s*:\\s*\"([A-Za-z0-9]+)\"") | {av: .[0], kind: .[1]}),
+          (scan("\\bkind\\s*:\\s*\"([A-Za-z0-9]+)\"[^{}]*?\\bapiVersion\\s*:\\s*\"([^\"]+)\"") | {av: .[1], kind: .[0]}) ] | unique end;
+# Legacy templates are system-scoped in vela-system and namespace-scoped elsewhere (LegacyTemplateScope).
+  (reduce ($tmpls | to_entries[]) as $e ({};
+    [$e.value | outputkinds[] | . + {why: outputrefusal(.av; .kind; $e.value.metadata.namespace == "vela-system")} | select(.why != null)] as $r
+    | if ($r | length) > 0 then .[$e.key] = $r else . end)) as $refusedTmpls
+|
 # On 1.12 already, the upgrade's findings describe changes that have happened: report only that.
 (if $running != null and $running >= [1, 12, 0, 0] then
   [f("info"; "version"; "Deployment \(items($deploy)[0] | nn)";
@@ -1102,6 +1147,42 @@ else [
               "the Nacos endpoint \($epns)/\($ep // "?") is outside vela-system and the template's namespace; 1.12 refuses it for a legacy template";
               "move the endpoint config to vela-system or \($t.metadata.namespace), or re-apply the template as a ConfigTemplate";
               guide("config-templates-and-configs")) ) ) ),
+  ( $refusedTmpls | to_entries[]
+    | f("warn"; "configs"; "ConfigMap \(.key)";
+        "template \(.key | split("/")[1] | ltrimstr("config-template-")) outputs \(.value | map("\(.kind) (\(.av)), \(.why)") | join("; ")): 1.12 refuses such an output, so a Config, a migration or a create-config step from this template goes to Error, while configs made from it on 1.11 keep working until they migrate. This check reads the literal apiVersion and kind in its outputs: a kind it computes is not seen, and one under an if may never be written";
+        "emit a namespaced kind the cluster serves (for a cluster-scoped kind, a namespaced object that stands for it); a template that emits RBAC or KubeVela kinds belongs in vela-system";
+        guide("config-outputs")) ),
+  ( items($secrets)[] as $s
+    | ($s.data["objects-reference"] // "" | if . == "" then [] else (@base64d | try fromjson catch []) end) as $refs
+    | (($s.metadata.annotations // {})["config.oam.dev/template-namespace"] // "vela-system") as $tns
+    | [$refs[]? | select(.kind != null and .apiVersion != null)
+        | outputrefusal(.apiVersion; .kind; $tns == "vela-system") as $why | select($why != null)
+        | "\(.kind) \(.namespace // "")/\(.name), \($why)"] as $bad
+    | select(($bad | length) > 0)
+    | f("warn"; "configs"; "Secret \($s | nn)";
+        "config outputs \($bad | join("; ")): 1.12 refuses such an output, so migrating this config puts its Config in Error; it keeps working as a legacy config until then";
+        "keep it as a legacy config, or recreate it from a template that emits a namespaced kind the cluster serves (RBAC and KubeVela kinds only from a template in vela-system)";
+        guide("config-outputs")) ),
+  ( items($apps)[] as $a
+    | $a | steps | select(steptype == "create-config") as $s
+    | ($s.properties.template // "") | select(. != "")
+    | (if contains("/") then split("/") | "\(.[0])/config-template-\(.[1:] | join("/"))" else "vela-system/config-template-\(.)" end) as $key
+    | $refusedTmpls[$key] // empty
+    | f("error"; "configs"; "Application \($a | nn)";
+        "step \($s.name) (create-config) uses template \($s.properties.template), whose outputs 1.12 refuses (\(map("\(.kind), \(.why)") | join("; "))): the step fails on its next run";
+        "change the template's outputs (see the finding on ConfigMap \($key)), or remove the step";
+        guide("config-outputs")) ),
+  # A binding to a template in another namespace is kept at migration only on evidence an Application
+  # wrote it (a ResourceTracker records the Secret, Migrator.dispatchedSecrets), or on the
+  # operator's word.
+  ( select(($vals.configMigration.grandfatherUnverified == true and $vals.featureGates.autoMigrateLegacyConfigs == true) | not)
+    | items($secrets)[] as $s | ($s.metadata.labels["config.oam.dev/type"] // "") as $type | select($type != "")
+    | (($s.metadata.annotations // {})["config.oam.dev/template-namespace"] // "vela-system") as $tns
+    | select($tns != "vela-system" and $tns != $s.metadata.namespace)
+    | f("warn"; "configs"; "Secret \($s | nn)";
+        "made from template \($type) in namespace \($tns): migration keeps that binding only when an Application's ResourceTracker records this Secret (a create-config step wrote it); one vela config create wrote is skipped, and from then on its author needs get on the ConfigTemplate";
+        "check the binding, then migrate with vela config-template migrate --grandfather-unverified, or set configMigration.grandfatherUnverified: true with featureGates.autoMigrateLegacyConfigs; or grant get on configtemplates.config.oam.dev \($type) in namespace \($tns) to whoever writes this config";
+        guide("config-migration-evidence")) ),
   ( items($secrets)[] as $s | ($s.metadata.labels["config.oam.dev/type"] // "") as $type | select($type != "")
     | ($s.metadata.annotations["config.oam.dev/template-namespace"] // "vela-system") as $tns
     | $tmpls[$tns + "/config-template-" + $type] // empty
@@ -1921,6 +2002,7 @@ findings="$(jq -n \
 	--arg ns "$namespace" --arg rel "$release" --argjson helmRead "$helm_read" --argjson nodesRead "$nodes_read" --argjson pcsRead "$pcs_read" \
 	--argjson jobsRead "$jobs_read" --slurpfile jobs "$tmp/jobs.json" \
 	--argjson mwhRead "$mwh_read" --slurpfile mwhs "$tmp/mutatingwebhookconfigurations.json" \
+	--slurpfile apires "$tmp/api-resources.json" \
 	--slurpfile apps "$tmp/applications.json" --slurpfile wfs "$tmp/workflows.json" \
 	--slurpfile cdefs "$tmp/componentdefinitions.json" --slurpfile tdefs "$tmp/traitdefinitions.json" \
 	--slurpfile pdefs "$tmp/policydefinitions.json" --slurpfile sdefs "$tmp/workflowstepdefinitions.json" \
