@@ -34,16 +34,10 @@ func (f *Field) checkHints() {
 // checkChildren checks the fields f's form shows, with scopes the forms
 // enclosing it, innermost last.
 func (f *Field) checkChildren(scopes [][]*Field) {
-	if f.Values != nil {
-		// Additional values have no siblings of their own, but their fields
-		// can refer to one another and to fields in enclosing forms.
-		f.Values.UI.check(f.Values, nil, nil)
-		f.Values.checkChildren(scopes)
-	}
 	switch f.Kind {
 	case KindObject, KindOneOf:
 		shown := f.formFields()
-		if len(shown) == 0 {
+		if len(shown) == 0 && f.Values == nil {
 			return
 		}
 		scopes = append(scopes, shown)
@@ -57,6 +51,12 @@ func (f *Field) checkChildren(scopes [][]*Field) {
 		}
 	default:
 		// Other kinds hold no fields.
+	}
+	if f.Values != nil {
+		// Additional values have no siblings of their own, but their fields
+		// can refer to one another and to fields in enclosing forms.
+		f.Values.UI.check(f.Values, nil, nil)
+		f.Values.checkChildren(scopes)
 	}
 }
 

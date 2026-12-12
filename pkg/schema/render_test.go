@@ -809,7 +809,7 @@ func TestGenerateOneOfRepeatedBranch(t *testing.T) {
 func TestCheckHintsForAdditionalValues(t *testing.T) {
 	mode := &Field{Name: "enabled", Kind: KindBool}
 	child := &Field{Name: "name", Kind: KindString, Optional: true}
-	child.UI.ShowWhen = []string{"enabled", "missing"}
+	child.UI.ShowWhen = []string{"enabled", "../known", "missing"}
 	value := &Field{Kind: KindString, Optional: true, Enum: []any{"argo"}}
 	value.UI.OptionLabels = map[string]string{"argo": "Argo CD", "missing": "Invalid"}
 	value.UI.OptionsRequireAddon = map[string]string{"argo": "argo-cd", "missing": "invalid"}
@@ -825,5 +825,5 @@ func TestCheckHintsForAdditionalValues(t *testing.T) {
 	assert.Equal(t, map[string]string{"argo": "Argo CD"}, value.UI.OptionLabels)
 	assert.Equal(t, map[string]string{"argo": "argo-cd"}, value.UI.OptionsRequireAddon)
 	assert.Empty(t, value.UI.ShowWhen)
-	assert.Equal(t, []string{"enabled"}, child.UI.ShowWhen)
+	assert.Equal(t, []string{"enabled", "../known"}, child.UI.ShowWhen)
 }
