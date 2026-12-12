@@ -446,6 +446,12 @@ spec:
             - "--feature-gates=BlockPrivateHTTPAddresses={{- .Values.featureGates.blockPrivateHTTPAddresses | toString -}}"
             - "--feature-gates=ValidateDefinitionPermissions={{ .Values.authorization.definitionValidationEnabled | toString -}}"
             {{ if .Values.authentication.enabled }}
+            {{- if not .Values.admissionWebhooks.enabled }}
+            {{- fail "authentication.enabled needs admissionWebhooks.enabled: the mutating webhook records who wrote an Application, and without it anyone who can write an Application chooses the identity it runs as" }}
+            {{- end }}
+            {{- if and (include "kubevela.webhookRuntimeCerts" .) (eq (toString .Values.admissionWebhooks.failurePolicy) "Ignore") }}
+            {{- fail "authentication.enabled does not go with admissionWebhooks.failurePolicy=Ignore: an Application is then admitted whenever the webhook cannot be reached, with whatever identity its author wrote. Set admissionWebhooks.failurePolicy to Fail" }}
+            {{- end }}
             {{ if .Values.authentication.withUser }}
             - "--authentication-with-user"
             {{ end }}
