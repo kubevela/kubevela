@@ -431,3 +431,46 @@ func TestStepWriteCheckedForItsClusterLabel(t *testing.T) {
 		`$params: {value: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "labelled", namespace: "team-a"}}, patch: data: a: "b", cluster: ""}`),
 		"hub cluster", "an object that already carries the label")
 }
+
+// Reading another Application's resources through a read grant reads each of its objects in
+// that namespace as the grant decides it: a type the grant excepts, or a Secret, is refused.
+// The rendering Application's own tree, and objects elsewhere, are read as before.
+func TestTreeReadAppliesTheGrantToEachObject(t *testing.T) {
+	cli := scopeTestClient(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shared", Annotations: map[string]string{
+		renderscope.AnnotationReadableFrom: "team-a", renderscope.AnnotationReadableExcept: "ConfigMap.v1"}}})
+	prev := renderscope.DefaultGrants
+	renderscope.DefaultGrants = renderscope.NewGrants(func() client.Reader { return cli }, 0)
+	t.Cleanup(func() { renderscope.DefaultGrants = prev })
+	returning := func(list string) map[string]cuexruntime.ProviderFn {
+		fn := cuexruntime.NativeProviderFn(func(_ context.Context, v cue.Value) (cue.Value, error) {
+			return v.FillPath(cue.ParsePath("$returns.list"), v.Context().CompileString(list)), nil
+		})
+		legacyFn := cuexruntime.NativeProviderFn(func(_ context.Context, v cue.Value) (cue.Value, error) {
+			return v.FillPath(cue.ParsePath("list"), v.Context().CompileString(list)), nil
+		})
+		return map[string]cuexruntime.ProviderFn{"listResourcesInApp": fn, "listAppliedResources": fn, "legacy": legacyFn}
+	}
+	obj := func(kind, ns string) string {
+		return `{cluster: "", object: {apiVersion: "v1", kind: "` + kind + `", metadata: {name: "x", namespace: "` + ns + `"}}}`
+	}
+	applied := func(kind, ns, cluster string) string {
+		return `{name: "x", namespace: "` + ns + `", kind: "` + kind + `", apiVersion: "v1", cluster: "` + cluster + `"}`
+	}
+	steps := []workflowv1alpha1.WorkflowStep{{WorkflowStepBase: workflowv1alpha1.WorkflowStepBase{Name: "s", Type: "mine"}}}
+	ctx := stepCtx(cli, "s", steps, map[string]*v1beta1.WorkflowStepDefinition{"mine": stepDef("mine", "team-a")})
+	tree := func(ns string) string { return `$params: app: {name: "shop", namespace: "` + ns + `"}` }
+
+	ok := confineQuery(returning("["+obj("Deployment", "shared")+", "+obj("ConfigMap", "elsewhere")+"]"), false)
+	require.NoError(t, call(t, ok, ctx, "listResourcesInApp", tree("shared")), "types the grant covers, and objects in other namespaces")
+	own := confineQuery(returning("["+obj("Secret", "team-a")+", "+applied("ConfigMap", "team-a", "")+"]"), false)
+	require.NoError(t, call(t, own, ctx, "listResourcesInApp", tree("team-a")), "the Application's own tree")
+	spoke := confineQuery(returning("["+applied("ConfigMap", "shared", "edge")+"]"), false)
+	require.NoError(t, call(t, spoke, ctx, "listAppliedResources", tree("shared")), "objects on another cluster")
+
+	excepted := confineQuery(returning("["+obj("ConfigMap", "shared")+"]"), false)
+	require.ErrorContains(t, call(t, excepted, ctx, "listResourcesInApp", tree("shared")), "ConfigMap")
+	secret := confineQuery(returning("["+applied("Secret", "shared", "local")+"]"), false)
+	require.ErrorContains(t, call(t, secret, ctx, "listAppliedResources", tree("shared")), "Secret")
+	legacyFns := confineQuery(map[string]cuexruntime.ProviderFn{"listResourcesInApp": returning("["+obj("ConfigMap", "shared")+"]")["legacy"]}, true)
+	require.ErrorContains(t, call(t, legacyFns, ctx, "listResourcesInApp", `app: {name: "shop", namespace: "shared"}`), "ConfigMap")
+}
