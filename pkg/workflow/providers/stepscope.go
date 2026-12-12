@@ -373,6 +373,63 @@ func appTreeRead(ctx context.Context, c queryCall) error {
 	})
 }
 
+// treeItemsRead checks, for a read of another Application's resources, each
+// object out reports in that Application's namespace on the hub, as reading
+// it directly is checked: so a type the read grant excepts, or a Secret, is
+// refused. The reading Application's own tree, and objects in other
+// namespaces or on other clusters, are not checked here.
+func treeItemsRead(ctx context.Context, c queryCall, out cue.Value, legacyShape bool) error {
+	if s, ok := renderscope.From(ctx); !ok || c.AppNamespace == "" || c.AppNamespace == s.AppNamespace {
+		return nil
+	}
+	path := "$returns.list"
+	if legacyShape {
+		path = "list"
+	}
+	list := out.LookupPath(cue.ParsePath(path))
+	if list.Kind() != cue.ListKind {
+		return nil // nothing was returned
+	}
+	iter, err := list.List()
+	if err != nil {
+		return err
+	}
+	str := func(v cue.Value, path string) string {
+		s, _ := v.LookupPath(cue.ParsePath(path)).String()
+		return s
+	}
+	for iter.Next() {
+		item := iter.Value()
+		cluster := str(item, "cluster")
+		ref := item
+		for _, sub := range []string{"object", "ref"} {
+			if o := item.LookupPath(cue.ParsePath(sub)); o.Exists() {
+				ref = o
+				break
+			}
+		}
+		ns, name := str(ref, "metadata.namespace"), str(ref, "metadata.name")
+		if ns == "" && name == "" {
+			ns, name = str(ref, "namespace"), str(ref, "name")
+		}
+		if ns != c.AppNamespace || !pkgmulticluster.IsLocal(cluster) {
+			continue
+		}
+		gv, _ := schema.ParseGroupVersion(str(ref, "apiVersion"))
+		if err := renderscope.CheckRead(ctx, renderscope.Target{
+			Namespace: ns, Name: name, GroupKind: gv.WithKind(str(ref, "kind")).GroupKind(), Namespaced: true,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// treeReads are the query functions that return an Application's resources.
+var treeReads = map[string]bool{
+	"listResourcesInApp": true, "listAppliedResources": true, "collectResources": true, "collectServiceEndpoints": true,
+}
+
 // queryChecks decide each query and ql provider function by what it reads.
 var queryChecks = map[string]func(ctx context.Context, c queryCall) error{
 	"listResourcesInApp":      appTreeRead,
@@ -424,7 +481,13 @@ func confineQuery(fns map[string]cuexruntime.ProviderFn, legacyShape bool) map[s
 			if err := check(sctx, c); err != nil {
 				return v, err
 			}
-			return fn.Call(ctx, v)
+			out, err := fn.Call(ctx, v)
+			if err == nil && treeReads[do] {
+				if err := treeItemsRead(sctx, c, out, legacyShape); err != nil {
+					return v, err
+				}
+			}
+			return out, err
 		})
 	}
 	return out
