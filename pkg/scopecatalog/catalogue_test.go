@@ -281,3 +281,37 @@ func TestALookupNeverWrites(t *testing.T) {
 	require.NoError(t, w.List(ctx, list))
 	require.Empty(t, list.Items, "only the leader's scheduled refresh writes ConfigMaps")
 }
+
+// A cluster that is detached stops being listed, and its catalogue goes with it. A list that
+// fails removes nothing, and the hub's catalogue is never removed.
+func TestRunRemovesTheCatalogueOfADetachedCluster(t *testing.T) {
+	d := &fakeDiscovery{}
+	d.set("local", widget, Entry{Namespaced: true})
+	d.set("east", widget, Entry{Namespaced: true})
+	d.set("west", gadget, Entry{Namespaced: false})
+	w := fake.NewClientBuilder().Build()
+	s := newStore(d, w, newClock())
+	ctx := context.Background()
+	exists := func(cluster string) bool {
+		return w.Get(ctx, client.ObjectKey{Namespace: "vela-system", Name: ConfigMapName(cluster)}, &corev1.ConfigMap{}) == nil
+	}
+	for _, c := range []string{"local", "east", "west"} {
+		require.NoError(t, s.Refresh(ctx, c))
+	}
+	other := &corev1.ConfigMap{}
+	other.Namespace, other.Name = "vela-system", "scope-catalogue-unlabelled"
+	require.NoError(t, w.Create(ctx, other))
+
+	s.forgetUnlisted(ctx, nil, errors.New("cannot list clusters"))
+	require.True(t, exists("west"), "a failed list removes nothing")
+
+	s.forgetUnlisted(ctx, []string{"east"}, nil)
+	require.False(t, exists("west"), "the detached cluster's catalogue is removed")
+	require.True(t, exists("east"))
+	require.True(t, exists("local"), "the hub's catalogue is kept")
+	require.NoError(t, w.Get(ctx, client.ObjectKeyFromObject(other), &corev1.ConfigMap{}), "only catalogue ConfigMaps are removed")
+	s.mu.Lock()
+	_, remembered := s.clusters["west"]
+	s.mu.Unlock()
+	require.False(t, remembered, "and so is what the store remembered of it")
+}
