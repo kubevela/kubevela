@@ -2057,7 +2057,20 @@ else [
         "Helm addon registry: \($why)";
         "1.12 refuses to fetch its index, so its addons cannot be listed, enabled or upgraded";
         "point the registry at an http(s) address vela-core and the CLI may reach (vela addon registry update \($r.key)), or remove the host from the HTTP deny lists";
-        guide("helm-repositories")) )
+        guide("helm-repositories")) ),
+
+# 36. Recurring workflow restarts: 1.12 acts on an app.oam.dev/restart-workflow interval below 10s
+# as 10s, with one Warning event, and refuses a change to another such interval
+# (pkg/oam/workflow_restart.go MinWorkflowRestartInterval).
+  ( items($apps)[] as $a
+    | ($a.metadata.annotations["app.oam.dev/restart-workflow"] // "") as $v
+    | select($v != "true")
+    | ($v | duration) as $d
+    | select($d != null and $d < 10)
+    | f("info"; "restart-interval"; "Application \($a | nn)";
+        "app.oam.dev/restart-workflow is \($v | @json): 1.12 restarts the workflow at most every 10s, records a Warning event, and refuses a change of the annotation to another interval under 10s";
+        "set the interval to at least 10s";
+        guide("restart-workflow-interval")) )
 ] end)
 | map(select(. != null))
 | unique_by([.level, .check, .object, .problem])
@@ -2111,7 +2124,8 @@ else
 			authentication \
 			policy-identity \
 			addon-registries \
-			helm-repositories; do
+			helm-repositories \
+			restart-interval; do
 			incomplete=""
 			case "$check" in system-namespace-writes | cluster-scoped-writes)
 				[ "$unread_trackers" = 0 ] || incomplete=" (incomplete: $(count "$unread_trackers" ResourceTracker) not read)" ;;
