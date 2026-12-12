@@ -55,7 +55,7 @@ import (
 var (
 	// LegacyRevisionWrites is --legacy-revision-writes: whether others than the controller may
 	// still write what a revision renders from.
-	LegacyRevisionWrites = legacy.Off
+	LegacyRevisionWrites = legacy.Audit
 	// RevisionWriters is --revision-writers: users, or groups as group:<name>, besides the
 	// controller that may write ApplicationRevisions, such as a backup tool's account.
 	RevisionWriters []string

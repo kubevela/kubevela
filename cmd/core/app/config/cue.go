@@ -72,9 +72,9 @@ func (c *CUEConfig) AddFlags(fs *pflag.FlagSet) {
 		"enable-external-package-watch-for-default-compiler",
 		c.EnableExternalPackageWatch,
 		"Enable watching for changes in external CUE packages and automatically reload them when modified. Requires enable-external-package-for-default-compiler to be enabled.")
-	legacy.Register(fs, "namespaced-packages", &externalpackages.LegacyNamespacedPackages, legacy.Off,
+	legacy.Register(fs, "namespaced-packages", &externalpackages.LegacyNamespacedPackages, legacy.Audit,
 		"Loads CueX Packages from every namespace into the shared CUE compilers, not only from the system definition namespace.")
-	legacy.Register(fs, "package-provider-insecure-tls", &externalpackages.LegacyPackageProviderInsecureTLS, legacy.Off,
+	legacy.Register(fs, "package-provider-insecure-tls", &externalpackages.LegacyPackageProviderInsecureTLS, legacy.Audit,
 		"Calls external CueX Package providers over HTTPS without verifying their TLS certificate.")
 	fs.BoolVar(&c.EnableCUEVersionCompatibility,
 		"enable-cue-version-compatibility",

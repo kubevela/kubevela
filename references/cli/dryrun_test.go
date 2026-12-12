@@ -34,6 +34,8 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/legacy"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	common2 "github.com/oam-dev/kubevela/pkg/utils/common"
 )
 
@@ -283,6 +285,15 @@ var _ = Describe("Testing dry-run", func() {
 		Expect(err).Should(BeNil())
 		Expect(os.WriteFile(tenantFile, raw, 0o600)).Should(Succeed())
 		opt.DefinitionFile = tenantFile
+		By("audit, this release line's default, renders it and reports the write")
+		Expect(renderscope.LegacyClusterScopedWrites).Should(Equal(legacy.Audit))
+		buff, err = DryRunApplication(&opt, c, "", "")
+		Expect(err).Should(BeNil())
+		Expect(buff.String()).Should(ContainSubstring("kind: ClusterRole"))
+
+		By("off refuses it")
+		renderscope.LegacyClusterScopedWrites = legacy.Off
+		defer func() { renderscope.LegacyClusterScopedWrites = legacy.Audit }()
 		_, err = DryRunApplication(&opt, c, "", "")
 		Expect(err).ShouldNot(BeNil())
 		Expect(err.Error()).Should(ContainSubstring("ClusterRole"))

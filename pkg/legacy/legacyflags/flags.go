@@ -28,16 +28,16 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
-// Defaults are each flag's default on this release line.
+// Defaults are each flag's default on this release line: audit for every
+// flag, so a patch upgrade keeps existing Applications and definitions working
+// and reports each use of an old behaviour; off enforces the new rule.
 var Defaults = map[string]legacy.Mode{
-	renderscope.FlagClusterScopedReads:   legacy.Off,
-	renderscope.FlagClusterScopedWrites:  legacy.Off,
-	renderscope.FlagCrossNamespaceReads:  legacy.Off,
-	renderscope.FlagCrossNamespaceWrites: legacy.Off,
-	// audit on this release line: existing definitions keep working, and
-	// each use is reported.
-	velacuex.FlagWorkloadReadProviders: legacy.Audit,
-	velacuex.FlagPlatformPolicyHelm:    legacy.Audit,
+	renderscope.FlagClusterScopedReads:   legacy.Audit,
+	renderscope.FlagClusterScopedWrites:  legacy.Audit,
+	renderscope.FlagCrossNamespaceReads:  legacy.Audit,
+	renderscope.FlagCrossNamespaceWrites: legacy.Audit,
+	velacuex.FlagWorkloadReadProviders:   legacy.Audit,
+	velacuex.FlagPlatformPolicyHelm:      legacy.Audit,
 }
 
 // AddRenderFlags adds the render --legacy-* flags to fs.

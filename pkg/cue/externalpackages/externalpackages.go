@@ -56,10 +56,10 @@ import (
 var (
 	// LegacyNamespacedPackages is --legacy-namespaced-packages: whether Packages outside the
 	// system definition namespace are still loaded.
-	LegacyNamespacedPackages = legacy.Off
+	LegacyNamespacedPackages = legacy.Audit
 	// LegacyPackageProviderInsecureTLS is --legacy-package-provider-insecure-tls: whether
 	// external provider calls still skip TLS verification.
-	LegacyPackageProviderInsecureTLS = legacy.Off
+	LegacyPackageProviderInsecureTLS = legacy.Audit
 )
 
 const (

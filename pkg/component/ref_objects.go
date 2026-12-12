@@ -59,7 +59,7 @@ var RefObjectsAvailableScope = RefObjectsAvailableScopeGlobal
 
 // LegacyRefObjectsClusterScoped is --legacy-ref-objects-cluster-scoped: whether a ref-objects
 // selector may still select a cluster-scoped kind under --ref-objects-available-scope=namespace.
-var LegacyRefObjectsClusterScoped = legacy.Off
+var LegacyRefObjectsClusterScoped = legacy.Audit
 
 // GetLabelSelectorFromRefObjectSelector extract labelSelector from `labelSelector` first. If empty, extract from `selector`
 func GetLabelSelectorFromRefObjectSelector(selector v1alpha1.ObjectReferrer) map[string]string {
