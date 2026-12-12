@@ -2144,7 +2144,29 @@ else [
               "the blacklist refuses its kinds in every version from 1.12, and these trackers are compressed (featureGates.zstdResourceTracker or gzipResourceTracker) and were not read here, so the objects they record were not checked for a version or letter case the blacklist does not spell";
               "check that no Application manages a blacklisted kind in another version or case, such as autoscaling/v1 for HorizontalPodAutoscaler.v2.autoscaling";
               guide("allow-resource-types")) ) )
-      else empty end )
+      else empty end ),
+
+# 38. A listed policy named like a global one: with both policy gates on, 1.12 stops reconciling an
+# Application whose spec.policies names a PolicyDefinition, not itself global, that shares its name
+# with a global policy applying to the Application (application_policies.go validateNotGlobalPolicy,
+# GetGlobalApplicationPoliciesDeduped). A global one listed directly is refused on 1.11 already.
+  ( select($after.EnableGlobalPolicies and $after.EnableApplicationScopedPolicies)
+    | items($apps)[] as $a | $a.metadata.namespace as $appns
+    | select((($a.metadata.annotations["policy.oam.dev/skip-global"] == "true") and $after.allowSkipGlobalPolicies) | not)
+    | [items($pdefs)[] | select(.spec.global == true and .spec.scope == "Application"
+        and (.metadata.namespace == $sysns or ($after.allowNamespaceGlobalPolicies and $appns != $sysns and .metadata.namespace == $appns)))
+        | .metadata.name] as $globals
+    | [ ($a.spec.policies // [])[] | (.type // "") as $t | select($t != "")
+        | resolve("p"; $t; $appns) as $d
+        | select(if $d == null then ($globals | index($t | split("@")[0])) != null
+                 else $d.spec.global != true and ($globals | index($d.metadata.name)) != null end)
+        | "\(.name // $t) (type \($t)\(if $d != null then ", PolicyDefinition \($d.metadata.namespace)/\($d.metadata.name)" else "" end))" ] as $clash
+    | select(($clash | length) > 0)
+    | fx("global-policy-names"; "error"; "global-policy-names"; "Application \($a | nn)";
+        "it lists \($clash | join(", ")), which has the same name as a global policy that applies to it";
+        "1.12 stops reconciling it until the name changes";
+        "rename the PolicyDefinition (and the policy type the Application lists) so it does not share a global policy's name";
+        guide("global-policy-names")) )
 ] end)
 | map(select(. != null))
 | unique_by([.level, .check, .object, .problem])
@@ -2201,7 +2223,8 @@ else
 			addon-registries \
 			helm-repositories \
 			restart-interval \
-			resource-types; do
+			resource-types \
+			global-policy-names; do
 			incomplete=""
 			case "$check" in system-namespace-writes | cluster-scoped-writes)
 				[ "$unread_trackers" = 0 ] || incomplete=" (incomplete: $(count "$unread_trackers" ResourceTracker) not read)" ;;
