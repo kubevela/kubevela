@@ -21,6 +21,7 @@ import (
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
@@ -106,6 +107,25 @@ var _ = Describe("Whether the keeper applies over a live object", func() {
 		By("a rule on the recorded component does")
 		recorded := v1alpha1.ResourcePolicyRuleSelector{CompNames: []string{"db"}}
 		Expect(keeper(readOnly(recorded)).AppliesOver(mr, nil, live(foreign, nil))).Should(BeTrue())
+	})
+
+	It("matches a policy against the rendered manifest when the current record stores none, not an earlier revision's", func() {
+		manifest := func(compType string) *unstructured.Unstructured {
+			u := live(map[string]string{oam.WorkloadTypeLabel: compType, oam.LabelAppComponent: "db"}, nil)
+			u.SetResourceVersion("")
+			return u
+		}
+		earlier := managed("db", "db", false)
+		earlier.Data = &runtime.RawExtension{Object: manifest("worker")}
+		withHistory := func(compType string) *resourceKeeper {
+			h := keeper(Policies{ReadOnly: &v1alpha1.ReadOnlyPolicySpec{Rules: []v1alpha1.ReadOnlyPolicyRule{{Selector: v1alpha1.ResourcePolicyRuleSelector{CompTypes: []string{compType}}}}}})
+			h._currentRT = &v1beta1.ResourceTracker{Spec: v1beta1.ResourceTrackerSpec{ManagedResources: []v1beta1.ManagedResource{mr}}}
+			h._historyRTs = []*v1beta1.ResourceTracker{{Spec: v1beta1.ResourceTrackerSpec{ManagedResources: []v1beta1.ManagedResource{earlier}}}}
+			return h
+		}
+		Expect(withHistory("webservice").AppliesOver(mr, manifest("webservice"), live(nil, nil))).Should(BeTrue())
+		By("a rule only the earlier revision's manifest matches does not let it through")
+		Expect(withHistory("worker").AppliesOver(mr, manifest("webservice"), live(nil, nil))).Should(BeFalse())
 	})
 
 	It("accepts another owner's object only when it is shared and the policy shares it", func() {

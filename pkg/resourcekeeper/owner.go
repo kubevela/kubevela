@@ -105,8 +105,9 @@ func recordedMetadataOf(mr v1beta1.ManagedResource) *unstructured.Unstructured {
 	return obj
 }
 
-// recordedManifestOf returns a copy of the manifest a tracker stores for mr, or nil when none
-// is stored.
+// recordedManifestOf returns a copy of the manifest the first tracker that records mr stores
+// for it, or nil when that record stores none: an earlier revision's manifest is not the one
+// the current record stands for.
 func (h *resourceKeeper) recordedManifestOf(mr v1beta1.ManagedResource) *unstructured.Unstructured {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -117,8 +118,11 @@ func (h *resourceKeeper) recordedManifestOf(mr v1beta1.ManagedResource) *unstruc
 		}
 		for i := range rt.Spec.ManagedResources {
 			rec := &rt.Spec.ManagedResources[i]
-			if rec.Deleted || rec.Data == nil || rec.ResourceKey() != key {
+			if rec.Deleted || rec.ResourceKey() != key {
 				continue
+			}
+			if rec.Data == nil {
+				return nil
 			}
 			if obj, ok := rec.Data.Object.(*unstructured.Unstructured); ok {
 				return obj.DeepCopy()

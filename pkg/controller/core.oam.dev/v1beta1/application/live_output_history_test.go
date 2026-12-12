@@ -209,6 +209,7 @@ var _ = Describe("Live workload handed to traits as context.output", func() {
 		ctx := context.Background()
 
 		BeforeEach(func() {
+			authenticateApplications(GinkgoT())
 			featuregatetesting.SetFeatureGateDuringTest(GinkgoT(), utilfeature.DefaultFeatureGate, features.MultiStageComponentApply, true)
 			_, file, _, _ := sysruntime.Caller(0)
 			for _, def := range []string{"live-output-deployment", "live-output-copy", "live-output-copy-post", "live-output-broken-post"} {
