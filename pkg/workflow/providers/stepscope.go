@@ -390,11 +390,6 @@ func callKeys(legacyShape bool) paramKeys {
 	return paramKeys{"$params": callParams}
 }
 
-// sameFold reports whether encoding/json would match key to name.
-func sameFold(key, name string) bool {
-	return strings.EqualFold(key, name) || strings.ToUpper(key) == strings.ToUpper(name)
-}
-
 // checkParamSpelling refuses a call with a key that matches a parameter name
 // in keys only case-insensitively, at any level keys describes. The providers
 // decode with encoding/json, which matches keys case-insensitively, while the
@@ -418,7 +413,7 @@ func checkParamSpelling(v cue.Value, keys paramKeys, at string) error {
 			continue
 		}
 		for name := range keys {
-			if sameFold(key, name) {
+			if strings.EqualFold(key, name) { // as encoding/json matches keys
 				return fmt.Errorf("parameter %s%s matches %s%s only in case; spell it %q", at, key, at, name, name)
 			}
 		}
