@@ -18,6 +18,7 @@ package mcp
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -208,8 +209,11 @@ var _ = Describe("redaction of key data, wrapped keys and serialized lists", fun
 		s := `[{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db"},"stringData":{"conn":"postgres://u:pw@db"}}]`
 		out := redactMap(map[string]any{"metadata": map[string]any{"annotations": map[string]any{"example.com/copy": s}}}).(map[string]any)
 		got := out["metadata"].(map[string]any)["annotations"].(map[string]any)["example.com/copy"].(string)
-		Expect(got).NotTo(ContainSubstring("postgres"))
-		Expect(got).To(HavePrefix("["))
+		var docs []map[string]any
+		Expect(json.Unmarshal([]byte(got), &docs)).To(Succeed())
+		Expect(docs).To(HaveLen(1))
+		Expect(docs[0]["stringData"]).To(Equal(map[string]any{"conn": redactedValue}))
+		Expect(docs[0]["metadata"]).To(Equal(map[string]any{"name": "db"}))
 		plain := `["a","b"]`
 		Expect(redactMap(map[string]any{"list": plain})).To(Equal(map[string]any{"list": plain}))
 	})
