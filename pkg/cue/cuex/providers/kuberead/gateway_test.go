@@ -62,7 +62,12 @@ func fakeGateway(t *testing.T) (*httptest.Server, func() []gatewayCall) {
 		path, cluster := r.URL.Path, ""
 		if rest, ok := strings.CutPrefix(path, proxy); ok {
 			parts := strings.SplitN(rest, "/", 3)
-			require.True(t, len(parts) >= 2 && parts[1] == "proxy", "a proxy path: %s", path)
+			if len(parts) < 2 || parts[1] != "proxy" {
+				// FailNow may only run on the test goroutine.
+				t.Errorf("not a proxy path: %s", path)
+				http.Error(w, "not a proxy path", http.StatusBadRequest)
+				return
+			}
 			cluster = parts[0]
 			path = "/"
 			if len(parts) == 3 {
@@ -97,7 +102,9 @@ func fakeGateway(t *testing.T) (*httptest.Server, func() []gatewayCall) {
 			http.NotFound(w, r)
 			return
 		}
-		require.NoError(t, json.NewEncoder(w).Encode(body))
+		if err := json.NewEncoder(w).Encode(body); err != nil {
+			t.Errorf("encode the response: %v", err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 	return srv, func() []gatewayCall {
@@ -129,11 +136,16 @@ func TestManagedClusterReadsGoThroughTheGatewayAsTheRenderUser(t *testing.T) {
 
 		app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "team-a",
 			Annotations: map[string]string{oam.AnnotationApplicationUsername: "alice", oam.AnnotationApplicationGroup: "team-a"}}}
-		for name, ctx := range map[string]context.Context{
-			"the render's user":             request.WithUser(context.Background(), &user.DefaultInfo{Name: "alice", Groups: []string{"team-a"}}),
-			"the Application's identity":    auth.WithApplicationIdentity(context.Background(), app),
-			"the render's user, not the id": request.WithUser(auth.WithApplicationIdentity(context.Background(), app), &user.DefaultInfo{Name: "alice", Groups: []string{"team-a"}}),
+		for name, tc := range map[string]struct {
+			ctx         context.Context
+			user, group string
+		}{
+			"the render's user":          {request.WithUser(context.Background(), &user.DefaultInfo{Name: "alice", Groups: []string{"team-a"}}), "alice", "team-a"},
+			"the Application's identity": {auth.WithApplicationIdentity(context.Background(), app), "alice", "team-a"},
+			"the render's user, not the id": {request.WithUser(auth.WithApplicationIdentity(context.Background(), app),
+				&user.DefaultInfo{Name: "bob", Groups: []string{"team-b"}}), "bob", "team-b"},
 		} {
+			ctx := tc.ctx
 			before := len(calls())
 			ret, err := GetOnCluster(ctx, settingsOn("spoke-1", "service-x"))
 			require.NoError(t, err, name)
@@ -142,8 +154,8 @@ func TestManagedClusterReadsGoThroughTheGatewayAsTheRenderUser(t *testing.T) {
 			require.Len(t, got, 1, name)
 			assert.Equal(t, "spoke-1", got[0].cluster, name)
 			assert.Equal(t, "/apis/cluster.core.oam.dev/v1alpha1/clustergateways/spoke-1/proxy/api/v1/namespaces/service-x/configmaps/settings", got[0].path, name)
-			assert.Equal(t, "alice", got[0].user, "%s: impersonated (remote cluster client disabled: %v)", name, disableRemote)
-			assert.Contains(t, got[0].groups, "team-a", name)
+			assert.Equal(t, tc.user, got[0].user, "%s: impersonated (remote cluster client disabled: %v)", name, disableRemote)
+			assert.Contains(t, got[0].groups, tc.group, name)
 		}
 
 		// Without a user (authentication off, no user annotation) it reads as the controller.
