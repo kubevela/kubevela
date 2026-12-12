@@ -70,7 +70,7 @@ var (
 		{regexp.MustCompile(`(?i)(bearer\s+)[a-z0-9._~+/=-]+`), "${1}" + redactedValue},
 		{regexp.MustCompile(`(?i)((?:^|[^a-z0-9])[a-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)[a-z0-9_.-]*["']?\s*[:=]\s*["']?)[^\s"',;&]+`), "${1}" + redactedValue},
 		// Key data only as a whole word part: keyDatabase is not a key.
-		{regexp.MustCompile(`(?i)((?:^|[^a-z0-9])[a-z0-9_.-]*key[_-]?data(?:[_.-][a-z0-9_.-]*)?["']?\s*[:=]\s*["']?)[^\s"',;&]+`), "${1}" + redactedValue},
+		{regexp.MustCompile(`(?i)((?:^|[^a-z0-9])[a-z0-9_.-]*key[_-]?data[0-9]*(?:[_.-][a-z0-9_.-]*)?["']?\s*[:=]\s*["']?)[^\s"',;&]+`), "${1}" + redactedValue},
 		{regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@"']+:)[^@/\s"']+@`), "${1}" + redactedValue + "@"},
 		{regexp.MustCompile(`(?i)([?&](?:access_token|id_token|refresh_token|token|api[_-]?key|apikey|key|secret|client_secret|password|passwd|sig|signature|private_token)=)[^&\s"']+`), "${1}" + redactedValue},
 		{regexp.MustCompile(`()\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), "${1}" + redactedValue},
@@ -80,15 +80,19 @@ var (
 		{regexp.MustCompile(`\b(sk-)[A-Za-z0-9_-]{20,}`), "${1}" + redactedValue},
 		{regexp.MustCompile(`(hooks\.slack\.com/services/)[A-Za-z0-9/]+`), "${1}" + redactedValue},
 		{regexp.MustCompile(`\b(AKIA)[0-9A-Z]{16}\b`), "${1}" + redactedValue},
-		{regexp.MustCompile(`(-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)[\s\S]*?(-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)`), "${1}" + redactedValue + "${2}"},
-		// A key cut before its END line: the body runs to the first text
-		// that is neither base64 nor an armor header.
-		{regexp.MustCompile(`(-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)(?:[A-Za-z][A-Za-z-]*: [^\n]*|[A-Za-z0-9+/=\s])+`), "${1}" + redactedValue},
+		{regexp.MustCompile(`(-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)[\s\S]*?(-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)`), "${1}" + redactedValue + "${2}${3}"},
+		// A key cut before its END line: the body is armor headers and
+		// base64 lines of at least 16 characters, then one shorter line
+		// that is padded or ends the text. Groups 2 and 3 keep the line
+		// break after a padded line.
+		{regexp.MustCompile(`(-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)(?:(?:\s*(?:[A-Za-z][A-Za-z-]*: [^\n]*|[A-Za-z0-9+/]{16,}={0,2}))+(?:\s*[A-Za-z0-9+/]*={1,2}(\r?\n|$)|\s*[A-Za-z0-9+/]+\s*$)?|\s*[A-Za-z0-9+/]*={1,2}(\r?\n|$)|\s*[A-Za-z0-9+/]+\s*$)`), "${1}" + redactedValue + "${2}${3}"},
 	}
 
-	// pemBase64 matches base64 that starts with an encoded "-----BEGIN";
-	// redactLine decodes it to tell a private key from a certificate.
-	pemBase64 = regexp.MustCompile(`LS0tLS1CRUdJTi[A-Za-z0-9+/]*=*`)
+	// pemBase64 matches base64 that starts with an encoded "-----BEGIN",
+	// wrapped or not; redactLine decodes it to tell a private key from a
+	// certificate. A wrapped line is at least 16 characters, or the last
+	// line and padded, in which case the match takes its line break too.
+	pemBase64 = regexp.MustCompile(`LS0tLS1CRUdJTi[A-Za-z0-9+/]*(?:\r?\n[ \t]*[A-Za-z0-9+/]{16,})*(?:={1,2}|\r?\n[ \t]*[A-Za-z0-9+/]*={1,2}(?:\r?\n|$))?`)
 
 	// ansiEscape matches terminal control sequences that logs often carry.
 	ansiEscape = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]`)
@@ -179,7 +183,7 @@ func redactWalk(v any, keepShape bool) any {
 // nothing in it.
 func redactEmbeddedDocs(s string, keepShape bool) (string, bool) {
 	trimmed := strings.TrimSpace(s)
-	asJSON := strings.HasPrefix(trimmed, "{")
+	asJSON := strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")
 	if !asJSON && !strings.Contains(trimmed, "\n") {
 		return "", false
 	}
@@ -584,7 +588,7 @@ func redactLine(s string) string {
 	}
 	return pemBase64.ReplaceAllStringFunc(s, func(m string) string {
 		if base64PrivateKey(m) {
-			return redactedValue
+			return redactedValue + m[len(strings.TrimRight(m, "\r\n")):]
 		}
 		return m
 	})
@@ -593,7 +597,7 @@ func redactLine(s string) string {
 // base64PrivateKey reports base64 text, possibly cut short, that decodes to
 // a PEM private key.
 func base64PrivateKey(m string) bool {
-	m = strings.TrimRight(m, "=")
+	m = strings.TrimRight(strings.Join(strings.Fields(m), ""), "=")
 	m = m[:len(m)-len(m)%4]
 	b, err := base64.RawStdEncoding.DecodeString(m)
 	if err != nil {
