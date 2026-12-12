@@ -282,9 +282,10 @@ func TestALookupNeverWrites(t *testing.T) {
 	require.Empty(t, list.Items, "only the leader's scheduled refresh writes ConfigMaps")
 }
 
-// A cluster that is detached stops being listed, and its catalogue goes with it. A list that
-// fails removes nothing, and the hub's catalogue is never removed.
-func TestRunRemovesTheCatalogueOfADetachedCluster(t *testing.T) {
+// A cluster that is detached stops being listed, and its catalogue goes with it, including
+// one written before a restart. A list that fails removes nothing, and the hub's catalogue
+// is never removed.
+func TestForgetUnlistedRemovesTheCatalogueOfADetachedCluster(t *testing.T) {
 	d := &fakeDiscovery{}
 	d.set("local", widget, Entry{Namespaced: true})
 	d.set("east", widget, Entry{Namespaced: true})
@@ -314,4 +315,9 @@ func TestRunRemovesTheCatalogueOfADetachedCluster(t *testing.T) {
 	_, remembered := s.clusters["west"]
 	s.mu.Unlock()
 	require.False(t, remembered, "and so is what the store remembered of it")
+
+	restarted := newStore(d, w, newClock())
+	restarted.forgetUnlisted(ctx, []string{}, nil)
+	require.False(t, exists("east"), "a catalogue written before a restart is removed too")
+	require.True(t, exists("local"))
 }
