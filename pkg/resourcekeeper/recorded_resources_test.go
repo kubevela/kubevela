@@ -126,6 +126,10 @@ var _ = Describe("Whether the keeper applies over a live object", func() {
 		Expect(withHistory("webservice").AppliesOver(mr, manifest("webservice"), live(nil, nil))).Should(BeTrue())
 		By("a rule only the earlier revision's manifest matches does not let it through")
 		Expect(withHistory("worker").AppliesOver(mr, manifest("webservice"), live(nil, nil))).Should(BeFalse())
+		By("nor when the current record holds an empty manifest")
+		emptyRecord := withHistory("worker")
+		emptyRecord._currentRT.Spec.ManagedResources[0].Data = &runtime.RawExtension{}
+		Expect(emptyRecord.AppliesOver(mr, manifest("webservice"), live(nil, nil))).Should(BeFalse())
 	})
 
 	It("accepts another owner's object only when it is shared and the policy shares it", func() {

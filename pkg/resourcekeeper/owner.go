@@ -121,15 +121,17 @@ func (h *resourceKeeper) recordedManifestOf(mr v1beta1.ManagedResource) *unstruc
 			if rec.Deleted || rec.ResourceKey() != key {
 				continue
 			}
-			if rec.Data == nil {
+			if rec.Data != nil {
+				if obj, ok := rec.Data.Object.(*unstructured.Unstructured); ok {
+					return obj.DeepCopy()
+				}
+			}
+			// A record with no manifest, a nil or an empty one alike, falls back to the rendered one.
+			obj, err := rec.ToUnstructuredWithData()
+			if err != nil {
 				return nil
 			}
-			if obj, ok := rec.Data.Object.(*unstructured.Unstructured); ok {
-				return obj.DeepCopy()
-			}
-			if obj, err := rec.ToUnstructuredWithData(); err == nil {
-				return obj
-			}
+			return obj
 		}
 	}
 	return nil
