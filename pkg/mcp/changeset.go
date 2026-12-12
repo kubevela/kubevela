@@ -24,9 +24,12 @@ import (
 	"strings"
 
 	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
+	"github.com/kubevela/pkg/cel/template"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 // Change actions.
@@ -94,12 +97,13 @@ type ChangeSet struct {
 	// SourcesChanged is true when spec.sources differs.
 	SourcesChanged bool `json:"sourcesChanged,omitempty" jsonschema:"True when the Application's sources differ."`
 	// RuntimeInputs lists the parameters the workflow fills in when it
-	// runs, from another component's or step's outputs. The render cannot
-	// know their values, so the objects listed are incomplete there.
+	// runs, from another component's or step's outputs or from $( )
+	// expressions. The render cannot know their values, so the objects
+	// listed are incomplete there.
 	// OwnershipPolicies lists the declared policies that change how the
 	// controller writes, keeps or adopts objects, as "name (type)".
 	OwnershipPolicies []string `json:"ownershipPolicies,omitempty" jsonschema:"Declared policies that change how objects are written, kept or adopted, such as take-over, which overwrites an existing object no Application manages. An ADD under take-over or shared-resource may replace or share an object that already exists. Direct mode refuses those two."`
-	RuntimeInputs     []string `json:"runtimeInputs,omitempty" jsonschema:"Parameters the workflow fills from other components' or steps' outputs when it runs. The rendered objects do not show their values, so the change set is incomplete for them. Direct mode refuses such an Application."`
+	RuntimeInputs     []string `json:"runtimeInputs,omitempty" jsonschema:"Parameters the workflow fills from other components' or steps' outputs when it runs, and properties holding $( ) expressions in an Application that opts in to them. The rendered objects do not show their values, so the change set is incomplete for them. Direct mode refuses such an Application."`
 }
 
 // ignoredLeaf lists paths that differ between every render and carry no
@@ -656,12 +660,33 @@ func identPath(p string) string {
 // (convertStepProperties, fillInputs) after the render the diff shows, so
 // any of them can change what is written and where: a namespace, a service
 // account, an image.
+//
+// For an Application that opts in to $( ) property expressions, every
+// component, trait, policy and deploy step whose properties hold one is
+// named too: the controller resolves them when it deploys.
 func runtimeInputs(app *v1beta1.Application) []string {
 	var out []string
+	expressions := app.Annotations[oam.AnnotationCelExpressions] == "true"
+	expr := func(what string, props *runtime.RawExtension) {
+		if !expressions || props == nil || len(props.Raw) == 0 {
+			return
+		}
+		var v any
+		if err := json.Unmarshal(props.Raw, &v); err != nil || template.HasExpression(v) {
+			out = append(out, what+" has a $( ) property expression")
+		}
+	}
 	for _, c := range app.Spec.Components {
 		for _, in := range c.Inputs {
 			out = append(out, fmt.Sprintf("component %s sets %s from input %q", ident(c.Name), ident(in.ParameterKey), ident(in.From)))
 		}
+		expr("component "+ident(c.Name), c.Properties)
+		for _, t := range c.Traits {
+			expr(fmt.Sprintf("trait %s of component %s", ident(t.Type), ident(c.Name)), t.Properties)
+		}
+	}
+	for _, p := range app.Spec.Policies {
+		expr("policy "+ident(p.Name), p.Properties)
 	}
 	if app.Spec.Workflow == nil {
 		return out
@@ -673,6 +698,7 @@ func runtimeInputs(app *v1beta1.Application) []string {
 		for _, in := range s.Inputs {
 			out = append(out, fmt.Sprintf("workflow step %s sets %s from input %q", ident(s.Name), ident(in.ParameterKey), ident(in.From)))
 		}
+		expr("workflow step "+ident(s.Name), s.Properties)
 	}
 	for _, s := range app.Spec.Workflow.Steps {
 		note(s.WorkflowStepBase)

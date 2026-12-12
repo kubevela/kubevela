@@ -34,6 +34,7 @@ import (
 	oamcommon "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/apis/types"
 	velacmd "github.com/oam-dev/kubevela/pkg/cmd"
 )
@@ -1248,5 +1249,24 @@ var _ = Describe("ref-objects components that select or load objects", func() {
 		other := app(`{"objects":[{"resource":"configmap"}]}`)
 		other.Spec.Components[0].Type = "k8s-objects"
 		Expect(selectedObjects(other)).To(BeEmpty())
+	})
+})
+
+var _ = Describe("runtime inputs from property expressions", func() {
+	app := func(annotated bool, image string) *v1beta1.Application {
+		a := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Components: []oamcommon.ApplicationComponent{{Name: "web", Type: "webservice", Properties: raw(`{"image":"` + image + `"}`)}}}}
+		if annotated {
+			a.Annotations = map[string]string{oam.AnnotationCelExpressions: "true"}
+		}
+		return a
+	}
+
+	It("names a component whose properties hold an expression when the Application opts in", func() {
+		Expect(runtimeInputs(app(true, "$(source.cfg.image)"))).To(ConsistOf(ContainSubstring("component web")))
+	})
+
+	It("names nothing without the opt-in, or without an expression", func() {
+		Expect(runtimeInputs(app(false, "$(source.cfg.image)"))).To(BeEmpty())
+		Expect(runtimeInputs(app(true, "nginx:1.27"))).To(BeEmpty())
 	})
 })
