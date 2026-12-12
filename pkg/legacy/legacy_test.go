@@ -55,7 +55,7 @@ func TestRegisterParsesOnlyTheThreeModes(t *testing.T) {
 	require.True(t, strings.HasSuffix(f.Usage, "Not recommended."), f.Usage)
 	require.Contains(t, f.Usage, "reports each use as a metric (kubevela_legacy_behaviour_total), a log line naming the object "+
 		"that relies on it (the Application, for a use in its render, workflow or dispatch) and, from the controller, a Warning Event on that object "+
-		"(admission only logs: the object may not exist yet);")
+		"(Application admission only logs: the Application may not exist yet);")
 
 	for in, want := range map[string]Mode{"audit": Audit, "ON": On, " off ": Off} {
 		require.NoError(t, fs.Parse([]string{"--legacy-cluster-scoped-writes=" + in}))
