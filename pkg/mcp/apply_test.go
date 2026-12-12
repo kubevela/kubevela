@@ -18,6 +18,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -1161,5 +1162,57 @@ var _ = Describe("confirmation prompt text", func() {
 		cs := buildChangeSet(nil, &rendered{app: app, objects: map[string]*unstructured.Unstructured{}})
 		Expect(cs.PoliciesChanged).To(Equal([]string{"edge"}))
 		Expect(policyLabels(app, cs.PoliciesChanged)).To(Equal([]string{"edge (topology)"}))
+	})
+})
+
+var _ = Describe("the confirmation prompt's ordering", func() {
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}}
+	prompt := func(cs ChangeSet) string {
+		return confirmationText(app, diffRecord{base: "shop-v1", changeSet: cs, risk: classify(cs), createdAt: time.Now()})
+	}
+
+	It("lists a pod template's annotations after its container changes", func() {
+		rc := ResourceChange{APIVersion: "apps/v1", Kind: "Deployment", Name: "web", Action: ActionModify, Fields: []FieldChange{
+			{Path: "spec.template.metadata.annotations.a", To: "1"},
+			{Path: "spec.template.metadata.annotations.b", To: "1"},
+			{Path: "spec.template.metadata.annotations.c", To: "1"},
+			{Path: "spec.template.spec.containers[0].command[0]", From: "nginx", To: "sh"},
+		}}
+		Expect(prompt(ChangeSet{Resources: []ResourceChange{rc}})).To(ContainSubstring("spec.template.spec.containers[0].command[0]  nginx -> sh"))
+	})
+
+	It("lists the riskiest resources first and names the kinds past the cap", func() {
+		var rcs []ResourceChange
+		for i := 0; i < maxConfirmResources+3; i++ {
+			rcs = append(rcs, ResourceChange{APIVersion: "v1", Kind: "ConfigMap", Name: fmt.Sprintf("a%02d", i), Action: ActionAdd})
+		}
+		rcs = append(rcs, ResourceChange{APIVersion: "apps/v1", Kind: "Deployment", Name: "web", Action: ActionModify, Fields: []FieldChange{
+			{Path: "spec.template.spec.containers[0].securityContext.privileged", From: false, To: true},
+		}})
+		text := prompt(ChangeSet{Resources: rcs})
+		Expect(strings.Index(text, "MODIFY Deployment web")).To(BeNumerically(">=", 0))
+		Expect(strings.Index(text, "MODIFY Deployment web")).To(BeNumerically("<", strings.Index(text, "ADD ConfigMap")))
+		Expect(text).To(ContainSubstring("... and 4 more resources: 4 ADD ConfigMap"))
+	})
+
+	It("keeps the listing order when every resource carries the same risk", func() {
+		rcs := []ResourceChange{
+			{APIVersion: "v1", Kind: "ConfigMap", Name: "a", Action: ActionModify, Fields: []FieldChange{{Path: "data.x", From: "1", To: "2"}}},
+			{APIVersion: "v1", Kind: "ConfigMap", Name: "b", Action: ActionModify, Fields: []FieldChange{{Path: "data.x", From: "1", To: "2"}}},
+		}
+		text := prompt(ChangeSet{Resources: rcs})
+		Expect(strings.Index(text, "ConfigMap a")).To(BeNumerically("<", strings.Index(text, "ConfigMap b")))
+	})
+
+	It("shows what a new object sets, image and command first", func() {
+		newObj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "web", "labels": map[string]any{"app": "web"}},
+			"spec": map[string]any{"replicas": int64(1), "selector": map[string]any{"matchLabels": map[string]any{"app": "web"}}, "template": map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"app": "web"}},
+				"spec":     map[string]any{"containers": []any{map[string]any{"name": "web", "image": "nginx:1.27", "command": []any{"sh", "-c", "run"}}}}}}}}
+		rc := compareObjects(nil, newObj)
+		text := prompt(ChangeSet{NewApplication: true, Resources: []ResourceChange{*rc}})
+		Expect(text).To(ContainSubstring("spec.template.spec.containers[0].image  (none) -> nginx:1.27"))
+		Expect(text).To(ContainSubstring("spec.template.spec.containers[0].command[0]  (none) -> sh"))
+		Expect(text).To(ContainSubstring("more fields"))
 	})
 })

@@ -482,10 +482,10 @@ func clientCanElicit(req *sdk.CallToolRequest) bool {
 func confirmationText(app *v1beta1.Application, rec diffRecord) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "vela: apply Application %s to %s, direct mode, no approval step\n", oneLine(app.Name), oneLine(app.Namespace))
-	resources := rec.changeSet.Resources
+	resources := byRisk(rec.changeSet)
 	for i, rc := range resources {
 		if i == maxConfirmResources {
-			fmt.Fprintf(&b, "  ... and %d more resources\n", len(resources)-maxConfirmResources)
+			fmt.Fprintf(&b, "  ... and %d more resources: %s\n", len(resources)-maxConfirmResources, oneLine(kindCounts(resources[maxConfirmResources:])))
 			break
 		}
 		id := oneLine(rc.Kind + " " + objectName(rc.Namespace, rc.Name))
@@ -601,16 +601,31 @@ func oneLine(s string) string {
 
 // byRelevance orders a resource's changed fields for the prompt: by the
 // class the classifier gives each, highest first, then fields of the spec
-// before metadata, so changes to labels or annotations, which a submitter
-// can add for free, never push a change that matters out of the few lines
-// shown.
+// before metadata at any depth (a pod template's too), so changes to labels
+// or annotations, which a submitter can add for free, never push a change
+// that matters out of the few lines shown. A new object lists the fields it
+// sets, other than its kind and name, which its line already shows.
 func byRelevance(rc ResourceChange) []FieldChange {
 	fields := append([]FieldChange{}, rc.Fields...)
+	if rc.Action == ActionAdd {
+		fields = fields[:0]
+		for _, f := range rc.examined {
+			switch f.Path {
+			case "apiVersion", "kind", "metadata.name", "metadata.namespace":
+				continue
+			}
+			fields = append(fields, f)
+		}
+	}
 	id := rc.Kind + " " + rc.Name
 	rank := make(map[string]int, len(fields))
 	for _, f := range fields {
 		r := 0
-		classifyField(func(_, class, _ string) {
+		classifyField(func(rule, class, _ string) {
+			// Nothing on a new object is replaced.
+			if rc.Action == ActionAdd && rule == "replace" {
+				return
+			}
 			if riskRank[class] > r {
 				r = riskRank[class]
 			}
@@ -622,10 +637,62 @@ func byRelevance(rc ResourceChange) []FieldChange {
 		if ri != rj {
 			return ri > rj
 		}
-		mi, mj := strings.HasPrefix(fields[i].Path, "metadata."), strings.HasPrefix(fields[j].Path, "metadata.")
+		mi, mj := metadataPath(fields[i].Path), metadataPath(fields[j].Path)
 		return !mi && mj
 	})
 	return fields
+}
+
+// metadataPath reports a path under an object's metadata or under the
+// metadata of an object it embeds, such as a pod template.
+func metadataPath(p string) bool {
+	return strings.HasPrefix(p, "metadata.") || strings.Contains(p, ".metadata.")
+}
+
+// actionRank orders actions in the prompt: deletions, then changes, then
+// additions.
+var actionRank = map[string]int{ActionRemove: 2, ActionModify: 1, ActionAdd: 0}
+
+// byRisk orders the change set's resources for the prompt: by the class the
+// classifier gives each on its own, highest first, then by action, so a
+// risky change is never pushed past the cap by many harmless ones. Ties keep
+// the change set's order.
+func byRisk(cs ChangeSet) []ResourceChange {
+	out := append([]ResourceChange{}, cs.Resources...)
+	rank := make([]int, len(out))
+	for i := range out {
+		r := classify(ChangeSet{NewApplication: cs.NewApplication, Resources: out[i : i+1]})
+		rank[i] = riskRank[r.Class]*len(actionRank) + actionRank[out[i].Action]
+	}
+	idx := make([]int, len(out))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(a, b int) bool { return rank[idx[a]] > rank[idx[b]] })
+	sorted := make([]ResourceChange, len(out))
+	for i, j := range idx {
+		sorted[i] = out[j]
+	}
+	return sorted
+}
+
+// kindCounts summarises resources as counts per action and kind, in the
+// order each first appears.
+func kindCounts(rcs []ResourceChange) string {
+	var order []string
+	counts := map[string]int{}
+	for _, rc := range rcs {
+		k := rc.Action + " " + rc.Kind
+		if counts[k] == 0 {
+			order = append(order, k)
+		}
+		counts[k]++
+	}
+	parts := make([]string, len(order))
+	for i, k := range order {
+		parts[i] = fmt.Sprintf("%d %s", counts[k], k)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func valueOrNone(v any) any {
