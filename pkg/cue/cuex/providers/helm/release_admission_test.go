@@ -254,20 +254,20 @@ var _ = Describe("Helm releases under the controller's admission flags", func() 
 		Expect(install(chartWith("hooks", map[string]string{"cm.yaml": configMapYAML, "hook.yaml": hookYAML(bindingYAML, "pre-delete")}, nil), nil)).To(Succeed())
 		resourcekeeper.AllowCrossNamespaceResource = false
 
-		disable, err := p.uninstallHooks(cfg, "team-a", "rel", "team-a")
+		disable, err := p.uninstallHooks(context.Background(), cfg, "team-a", "rel", "team-a")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(disable).To(BeTrue(), "a refused delete hook is not run")
 
 		By("A release that cannot be read is uninstalled without hooks")
 		broken := *cfg
 		broken.Releases = storage.Init(&failingQueryDriver{Driver: cfg.Releases.Driver})
-		disable, err = p.uninstallHooks(&broken, "team-a", "rel", "team-a")
+		disable, err = p.uninstallHooks(context.Background(), &broken, "team-a", "rel", "team-a")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(disable).To(BeTrue())
 
 		By("Admission that cannot be evaluated stops the uninstall instead of skipping hooks")
 		p.restMapperFor = func(*action.Configuration) (meta.RESTMapper, error) { return nil, errors.New("discovery is down") }
-		_, err = p.uninstallHooks(cfg, "team-a", "rel", "team-a")
+		_, err = p.uninstallHooks(context.Background(), cfg, "team-a", "rel", "team-a")
 		Expect(err).To(MatchError(ContainSubstring("discovery is down")))
 		Expect(p.uninstallLocked(context.Background(), cfg, "team-a", "rel", "team-a")).To(MatchError(ContainSubstring("discovery is down")))
 		_, err = cfg.Releases.Last("rel")
@@ -277,7 +277,7 @@ var _ = Describe("Helm releases under the controller's admission flags", func() 
 		p.restMapperFor = func(*action.Configuration) (meta.RESTMapper, error) { return testRESTMapper(), nil }
 		resourcekeeper.AllowCrossNamespaceResource = true
 		resourcekeeper.AllowResourceTypes = "blacklist:Secret.v1"
-		disable, err = p.uninstallHooks(cfg, "team-a", "rel", "team-a")
+		disable, err = p.uninstallHooks(context.Background(), cfg, "team-a", "rel", "team-a")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(disable).To(BeFalse())
 	})

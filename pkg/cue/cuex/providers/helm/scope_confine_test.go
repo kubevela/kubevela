@@ -191,8 +191,21 @@ var _ = Describe("Audited releases under the installed admission check", func() 
 		Expect(len(msgs)).To(BeNumerically(">", 1))
 		Expect(msgs[len(msgs)-1]).To(ContainSubstring("ClusterRoleBinding"))
 		Expect(msgs[len(msgs)-1]).To(ContainSubstring("--legacy-cluster-scoped-writes=audit"))
+
+		By("An uninstall's delete hooks are reported on the Application too")
+		_, _, _, err = p.installOrUpgradeChart(ctx, chartWith("hooked", map[string]string{"cm.yaml": configMapYAML, "hook.yaml": hookYAML(deleteBindingYAML, "pre-delete")}, nil),
+			"hooked", "team-a", map[string]interface{}{}, &RenderOptionsParams{CreateNamespace: &noNamespace}, vctx)
+		Expect(err).NotTo(HaveOccurred())
+		before := len(rec.On(app))
+		Expect(p.uninstallLocked(ctx, cfg, "team-a", "hooked", "team-a")).To(Succeed())
+		msgs = rec.On(app)
+		Expect(len(msgs)).To(BeNumerically(">", before), "the audited delete hook is reported")
+		Expect(msgs[len(msgs)-1]).To(ContainSubstring("ClusterRoleBinding.rbac.authorization.k8s.io delete-hook"))
 	})
 })
+
+// deleteBindingYAML is a cluster-scoped object a delete hook creates.
+const deleteBindingYAML = "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: delete-hook\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: view\n"
 
 // A release refused for a cluster-scoped kind fails the workflow, and the grant alone does not
 // run it again, so the refusal says to restart it.
