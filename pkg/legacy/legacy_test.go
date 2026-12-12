@@ -212,6 +212,12 @@ func TestReportUsesTheSubjectInContext(t *testing.T) {
 	require.NoError(t, Audit.Check(ctx, nil, other, "cross-namespace-reads", "explicit"))
 	require.Len(t, rec.objs, 2, "an object the caller passes wins, with the caller's recorder (none)")
 
+	own := &objRecorder{}
+	require.NoError(t, Audit.Check(ctx, own, nil, "cross-namespace-reads", "own recorder"))
+	require.Len(t, rec.objs, 2, "a recorder the caller passes is kept")
+	require.Len(t, own.objs, 1)
+	require.Same(t, app, own.objs[0], "with the subject from the context")
+
 	require.NoError(t, Audit.Check(WithSubject(context.Background(), nil, app), nil, nil, "cross-namespace-reads", "no recorder"))
 	klog.Flush()
 	require.Contains(t, buf.String(), `detail="no recorder"`)

@@ -118,7 +118,9 @@ func RollbackApplicationWithRevision(ctx context.Context, cli client.Client, app
 	// The copy is the Application's, as the controller writes its revisions: a pinned
 	// Application renders only from a revision its UID controls, and the ApplicationRevision
 	// webhook admits a user's copy only of a revision the controller made for it.
-	un.SetOwnerReferences([]metav1.OwnerReference{*metav1.NewControllerRef(app, v1beta1.SchemeGroupVersion.WithKind(v1beta1.ApplicationKind))})
+	owner := metav1.NewControllerRef(app, v1beta1.SchemeGroupVersion.WithKind(v1beta1.ApplicationKind))
+	owner.BlockOwnerDeletion = nil
+	un.SetOwnerReferences([]metav1.OwnerReference{*owner})
 	labels := un.GetLabels()
 	if labels == nil {
 		labels = map[string]string{}

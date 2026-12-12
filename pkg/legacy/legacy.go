@@ -178,15 +178,18 @@ func subjectFrom(ctx context.Context) (event.Recorder, runtime.Object) {
 // Report records one audited use of the old behaviour behind flag: a Warning Event on obj when
 // rec and obj are both set, the metric, and a log line at most once an hour per object (or,
 // without one, per detail) and flag. Without obj, the subject ctx records (WithSubject) is used,
-// and its log line is throttled per subject and detail, since one Application's render may rely
+// with its recorder unless rec is set, and its log line is throttled per subject and detail, since one Application's render may rely
 // on the old behaviour in several places.
 func Report(ctx context.Context, rec event.Recorder, obj runtime.Object, flag, detail string) {
 	Uses.WithLabelValues(flag).Inc()
 	message := fmt.Sprintf("%s (allowed by --%s%s=audit)", detail, FlagPrefix, flag)
 	fromCtx := false
 	if obj == nil {
-		rec, obj = subjectFrom(ctx)
-		fromCtx = obj != nil
+		ctxRec, ctxObj := subjectFrom(ctx)
+		obj, fromCtx = ctxObj, ctxObj != nil
+		if rec == nil {
+			rec = ctxRec
+		}
 	}
 	if rec != nil && obj != nil {
 		rec.Event(obj, event.Warning(ReasonLegacyBehaviour, fmt.Errorf("%s", message)))

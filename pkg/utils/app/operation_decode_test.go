@@ -95,5 +95,6 @@ func TestRollbackMakesTheNewRevisionTheApplications(t *testing.T) {
 	require.NotNil(t, owner, "controlled by the Application")
 	require.EqualValues(t, "uid-myapp", owner.UID)
 	require.Equal(t, v1beta1.ApplicationKind, owner.Kind)
+	require.Nil(t, owner.BlockOwnerDeletion, "as the controller writes it, so no applications/finalizers permission is needed")
 	require.Equal(t, "myapp", created.Labels[oam.LabelAppName])
 }
