@@ -570,3 +570,68 @@ func TestFilteredDeleteIsCheckedAsARead(t *testing.T) {
 	systemApp := renderscope.WithAppNamespace(tenantApp, "vela-system")
 	require.NoError(t, call(t, fns, systemApp, "delete", del("team-b")), "an Application in vela-system")
 }
+
+// A provider reads its parameters with encoding/json, which matches keys case-insensitively, so
+// a key spelled differently from a parameter's name could be what the provider acts on. Such a
+// key is refused at every level the checks read, whatever its value, and the call never runs.
+func TestStepCallRefusesCaseVariantParameterKeys(t *testing.T) {
+	cli := scopeTestClient(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "vela-system"}})
+	prev := renderscope.DefaultGrants
+	renderscope.DefaultGrants = renderscope.NewGrants(func() client.Reader { return cli }, 0)
+	t.Cleanup(func() { renderscope.DefaultGrants = prev })
+	var ran []string
+	kube, legacyKube := confineKube(recordingKube(&ran), false), confineKube(recordingKube(&ran), true)
+	recordingQuery := func() map[string]cuexruntime.ProviderFn {
+		fns := map[string]cuexruntime.ProviderFn{}
+		for _, do := range []string{"listAppliedResources", "searchEvents", "collectLogsInPod"} {
+			do := do
+			fns[do] = cuexruntime.NativeProviderFn(func(_ context.Context, v cue.Value) (cue.Value, error) {
+				ran = append(ran, do)
+				return v, nil
+			})
+		}
+		return fns
+	}
+	query, ql := confineQuery(recordingQuery(), false), confineQuery(recordingQuery(), true)
+	steps := []workflowv1alpha1.WorkflowStep{{WorkflowStepBase: workflowv1alpha1.WorkflowStepBase{Name: "s", Type: "mine"}}}
+	ctx := stepCtx(cli, "s", steps, map[string]*v1beta1.WorkflowStepDefinition{"mine": stepDef("mine", "team-a")})
+	cm := func(ns string) string {
+		return `{apiVersion: "v1", kind: "ConfigMap", metadata: {name: "x", namespace: "` + ns + `"}}`
+	}
+
+	for _, tc := range []struct {
+		name string
+		fns  map[string]cuexruntime.ProviderFn
+		do   string
+		call string
+	}{
+		{"APP", ql, "listAppliedResources", `app: {name: "shop", namespace: "team-a"}, APP: {name: "core", namespace: "vela-system"}`},
+		{"App alone", ql, "listAppliedResources", `App: {name: "core", namespace: "vela-system"}`},
+		{"$PARAMS", query, "listAppliedResources", `$params: app: {name: "shop", namespace: "team-a"}, $PARAMS: app: {name: "core", namespace: "vela-system"}`},
+		{"nested NAMESPACE", query, "listAppliedResources", `$params: app: {name: "shop", namespace: "team-a", NAMESPACE: "vela-system"}`},
+		{"nested Namespace", ql, "listAppliedResources", `app: {name: "shop", namespace: "team-a", Namespace: "vela-system"}`},
+		{"log Namespace", query, "collectLogsInPod", `$params: {namespace: "team-a", Namespace: "vela-system", pod: "p"}`},
+		{"events Cluster", query, "searchEvents", `$params: {value: ` + cm("team-a") + `, Cluster: "edge"}`},
+		{"VALUE read", kube, "read", `$params: {value: ` + cm("team-a") + `, VALUE: ` + cm("vela-system") + `}`},
+		{"VALUE apply", kube, "apply", `$params: {value: ` + cm("team-a") + `, VALUE: ` + cm("vela-system") + `}`},
+		{"Value delete", kube, "delete", `$params: {value: ` + cm("team-a") + `, Value: ` + cm("vela-system") + `}`},
+		{"$PARAMS apply", kube, "apply", `$params: value: ` + cm("team-a") + `, $PARAMS: value: ` + cm("vela-system")},
+		{"Cluster apply", kube, "apply", `$params: {value: ` + cm("team-a") + `, Cluster: "edge"}`},
+		{"filter Namespace", kube, "list", `$params: {resource: {apiVersion: "v1", kind: "ConfigMap"}, filter: {namespace: "team-a", Namespace: "vela-system"}}`},
+		{"op Value", legacyKube, "apply", `value: ` + cm("team-a") + `, Value: ` + cm("vela-system")},
+		{"op CLUSTER", legacyKube, "read", `value: ` + cm("team-a") + `, CLUSTER: "edge"`},
+		{"folded rune", query, "collectLogsInPod", `$params: {namespace: "team-a", "nameſpace": "vela-system", pod: "p"}`},
+	} {
+		ran = nil
+		err := call(t, tc.fns, ctx, tc.do, tc.call)
+		require.ErrorContains(t, err, "only in case", tc.name)
+		require.Empty(t, ran, tc.name)
+	}
+
+	ran = nil
+	require.NoError(t, call(t, kube, ctx, "apply", `$params: value: `+cm("team-a")), "exact keys run as before")
+	require.NoError(t, call(t, query, ctx, "listAppliedResources", `$params: app: {name: "shop", namespace: "team-a"}`))
+	require.NoError(t, call(t, legacyKube, ctx, "read", `value: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "x", namespace: "team-a", Labels: {}}}`),
+		"an object's own fields are the API server's to read, exactly as written")
+	require.Equal(t, []string{"apply", "listAppliedResources", "read"}, ran)
+}

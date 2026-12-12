@@ -368,6 +368,64 @@ var kubeChecks = map[string]kubeCheck{
 	},
 }
 
+// paramKeys are the parameter names, level by level, that the kube, query
+// and ql providers decode into structs and the checks read. A nil entry is a
+// leaf: an object (decoded case-sensitively), a map, or a value the checks
+// do not read inside.
+type paramKeys map[string]paramKeys
+
+var callParams = paramKeys{
+	"value": nil, "values": nil, "resource": nil, "patch": nil, "options": nil,
+	"filter":  {"namespace": nil, "matchingLabels": nil},
+	"cluster": nil, "namespace": nil, "pod": nil,
+	"app": {"name": nil, "namespace": nil, "filter": nil, "withStatus": nil, "withTree": nil},
+}
+
+// callKeys are the keys of a call: its parameters at the top level for the
+// legacy op and ql packages (legacyShape), under $params otherwise.
+func callKeys(legacyShape bool) paramKeys {
+	if legacyShape {
+		return callParams
+	}
+	return paramKeys{"$params": callParams}
+}
+
+// sameFold reports whether encoding/json would match key to name.
+func sameFold(key, name string) bool {
+	return strings.EqualFold(key, name) || strings.ToUpper(key) == strings.ToUpper(name)
+}
+
+// checkParamSpelling refuses a call with a key that matches a parameter name
+// in keys only case-insensitively, at any level keys describes. The providers
+// decode with encoding/json, which matches keys case-insensitively, while the
+// checks read each parameter by its exact name, so both must see one key.
+func checkParamSpelling(v cue.Value, keys paramKeys, at string) error {
+	if v.IncompleteKind() != cue.StructKind {
+		return nil
+	}
+	iter, err := v.Fields()
+	if err != nil {
+		return nil //nolint:nilerr // the provider's decode reports it
+	}
+	for iter.Next() {
+		key := iter.Selector().Unquoted()
+		if sub, ok := keys[key]; ok {
+			if sub != nil {
+				if err := checkParamSpelling(iter.Value(), sub, at+key+"."); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		for name := range keys {
+			if sameFold(key, name) {
+				return fmt.Errorf("parameter %s%s matches %s%s only in case; spell it %q", at, key, at, name, name)
+			}
+		}
+	}
+	return nil
+}
+
 // confined runs fn after check. A call with no render scope is not an
 // Application's workflow step: it is allowed outside vela-core (the CLI's
 // VelaQL views) and refused in it (renderscope.SetScopeRequired).
@@ -383,6 +441,9 @@ func confined(fn cuexruntime.ProviderFn, do string, check kubeCheck, legacyShape
 				return v, err
 			}
 			return fn.Call(ctx, v)
+		}
+		if err := checkParamSpelling(v, callKeys(legacyShape), ""); err != nil {
+			return v, err
 		}
 		params := v
 		if !legacyShape {
@@ -552,6 +613,9 @@ func confineQuery(fns map[string]cuexruntime.ProviderFn, legacyShape bool) map[s
 			}
 			if check == nil {
 				return v, fmt.Errorf("query %s is not available to workflow steps", do)
+			}
+			if err := checkParamSpelling(v, callKeys(legacyShape), ""); err != nil {
+				return v, err
 			}
 			c, err := decodeQueryCall(v, legacyShape)
 			if err != nil {
