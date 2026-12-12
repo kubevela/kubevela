@@ -26,6 +26,8 @@ import (
 var (
 	// ErrClusterExists cluster already exists
 	ErrClusterExists = ClusterManagementError(fmt.Errorf("cluster already exists"))
+	// ErrClusterExistsDeclined cluster already exists and the user declined to overwrite it
+	ErrClusterExistsDeclined = ClusterManagementError(fmt.Errorf("cluster already exists and overwriting it was declined"))
 	// ErrClusterNotExists cluster not exists
 	ErrClusterNotExists = ClusterManagementError(fmt.Errorf("no such cluster"))
 	// ErrReservedLocalClusterName reserved cluster name is used
