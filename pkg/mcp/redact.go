@@ -104,14 +104,8 @@ func redactMap(v any) any {
 		}
 		payload := embeddedPayloadFields(t)
 		// Keys come from whoever wrote the object, so they are cleaned like
-		// any other text. Sorted, so which of two keys that clean to the same
-		// text keeps the clean form does not depend on map order.
-		keys := make([]string, 0, len(t))
-		for k := range t {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
+		// any other text.
+		for _, k := range cleanKeysFirst(t) {
 			val := t[k]
 			// The checks read the key as cleaned for output as well as the
 			// key as written, so a hidden character in "token" or "data"
@@ -149,13 +143,9 @@ func redactStringMap(m map[string]string) map[string]string {
 	if m == nil {
 		return nil
 	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		if !slices.Contains(embeddedObjectAnnotations, k) {
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
+	keys := slices.DeleteFunc(cleanKeysFirst(m), func(k string) bool {
+		return slices.Contains(embeddedObjectAnnotations, k)
+	})
 	out := make(map[string]string, len(keys))
 	taken := make(map[string]any, len(keys))
 	for _, k := range keys {
@@ -236,13 +226,8 @@ func payloadKeysOnly(v any) any {
 		}
 		return redactedValue
 	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 	out := make(map[string]any, len(m))
-	for _, k := range keys {
+	for _, k := range cleanKeysFirst(m) {
 		out[identKey(k, out)] = redactedValue
 	}
 	return out
@@ -342,6 +327,21 @@ func idents(in []string) []string {
 		out[i] = ident(s)
 	}
 	return out
+}
+
+// cleanKeysFirst returns m's keys in the order identKey must see them: the
+// keys cleaning leaves alone first, so each keeps its own name, then the
+// rest. Each group is sorted, so the result does not depend on map order.
+func cleanKeysFirst[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	sort.SliceStable(keys, func(i, j int) bool {
+		return ident(keys[i]) == keys[i] && ident(keys[j]) != keys[j]
+	})
+	return keys
 }
 
 // identKey is ident for a map key. A key that cleans to one already in out

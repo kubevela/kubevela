@@ -64,6 +64,33 @@ var _ = Describe("identifier cleaning", func() {
 		Expect(out).To(HaveLen(3), "%#v", out)
 	})
 
+	It("keeps a key with a control character apart from its clean name", func() {
+		hidden := "\x01image"
+		out := redactMap(map[string]any{hidden: "other", "image": "real"}).(map[string]any)
+		Expect(out).To(HaveKeyWithValue("image", "real"))
+		Expect(out).To(HaveKeyWithValue(strconv.QuoteToASCII(hidden), "other"))
+		labels := redactStringMap(map[string]string{hidden: "other", "image": "real"})
+		Expect(labels).To(HaveKeyWithValue("image", "real"))
+		Expect(labels).To(HaveKeyWithValue(strconv.QuoteToASCII(hidden), "other"))
+
+		oldObj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "d"},
+			"spec": map[string]any{"image": "real:1"}}}
+		newObj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "d"},
+			"spec": map[string]any{"image": "real:2", hidden: "other"}}}
+		rc := compareObjects(oldObj, newObj)
+		Expect(rc).NotTo(BeNil())
+		shown := map[string]any{}
+		for _, f := range rc.Fields {
+			shown[f.Path] = f.To
+		}
+		Expect(shown).To(HaveKeyWithValue("spec.image", "real:2"))
+	})
+
+	It("shows a key that needs no cleaning as written", func() {
+		out := redactMap(map[string]any{"image": "real", "env": "x"}).(map[string]any)
+		Expect(out).To(Equal(map[string]any{"image": "real", "env": "x"}))
+	})
+
 	It("keeps components whose names differ only in hidden characters apart", func() {
 		hidden := "web\U0000200B"
 		app := &v1beta1.Application{
