@@ -304,4 +304,9 @@ func TestAnApplicationIsNotWrittenWhereItGainsAGrant(t *testing.T) {
 	require.ErrorContains(t, err, "customresourcedefinition")
 	require.NoError(t, check(c, "team-b", app("plain")))
 	require.Error(t, check(c, "team-b", app("roles")), "a writer whose namespace grants nothing")
+	require.ErrorContains(t, err, renderscope.RestartAfterGrant, "a grant alone does not run the workflow again")
+
+	noClient := NewChecker(scopes(nil), func() client.Reader { return nil }, time.Second)
+	require.Error(t, check(noClient, "team-a", app("crds")), "a Namespace whose grant cannot be read")
+	require.NoError(t, check(noClient, "team-a", app("team-a")), "its own namespace")
 }
