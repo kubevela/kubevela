@@ -66,7 +66,7 @@ func renderPolicyIn(t *testing.T, defNamespace, output string) error {
 	af, err := NewApplicationParser(cli).GenerateAppFile(util.SetNamespaceInCtx(context.Background(), "team-a"), app)
 	require.NoError(t, err)
 	require.Len(t, af.ParsedPolicies, 1)
-	_, err = af.generatePolicyUnstructured(af.ParsedPolicies[0])
+	_, err = af.generatePolicyUnstructured(af.ParsedPolicies[0], nil)
 	return err
 }
 
