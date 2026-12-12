@@ -262,17 +262,25 @@ func getTerraformConfigurationFromRemote(ctx context.Context, namespace, name, r
 	if !cloneFailed {
 		return conf, err
 	}
-	shared, from, ok := readSharedModuleClone(userHome, namespace, name, remoteURL, remotePath)
+	lockDir, cachePath, from, ok := findSharedModuleClone(userHome, namespace, name, remoteURL)
 	if !ok {
 		return "", err
 	}
-	detail := fmt.Sprintf("Terraform module %s for definition %s/%s is read from the clone made for definition %s/%s, as its own clone failed",
-		logSafeURL(remoteURL), namespace, name, from, name)
+	detail := fmt.Sprintf("Terraform module %s for definition %s/%s is read from %s, as its own clone failed",
+		logSafeURL(remoteURL), namespace, name, from)
 	if checkErr := LegacyTerraformSharedCache.Check(ctx, nil, nil, FlagTerraformSharedCache, detail); checkErr != nil {
 		return "", fmt.Errorf("%s: %w", checkErr.Error(), err)
 	}
-	return shared, nil
+	unlock := lockModuleCache(lockDir)
+	defer unlock()
+	if !cacheMatchesRemote(cachePath, remoteURL) {
+		return "", err
+	}
+	return readModuleConfig(cachePath, remotePath)
 }
+
+// readModuleConfig reads a module's configuration from a clone.
+var readModuleConfig = readTerraformConfigFromRepo
 
 // readOwnModuleClone reads the module from the definition's own clone, cloning it first when
 // needed. cloneFailed reports that the clone, not the read, failed.
@@ -297,7 +305,7 @@ func readOwnModuleClone(userHome, namespace, name, remoteURL, remotePath string,
 		}
 		recordCacheRemote(cachePath, remoteURL)
 	}
-	conf, err = readTerraformConfigFromRepo(cachePath, remotePath)
+	conf, err = readModuleConfig(cachePath, remotePath)
 	if err != nil {
 		// Drop the cached clone on any rejection or read failure so a corrected or
 		// replaced repository is re-cloned next time, rather than the controller
@@ -310,43 +318,34 @@ func readOwnModuleClone(userHome, namespace, name, remoteURL, remotePath string,
 	return conf, false, nil
 }
 
-// readSharedModuleClone reads the module from a clone made for a same-named definition in
-// another namespace, recorded as cloned from remoteURL, and returns that namespace.
-func readSharedModuleClone(userHome, namespace, name, remoteURL, remotePath string) (conf, from string, ok bool) {
+// findSharedModuleClone finds a clone of remoteURL made for a same-named definition in another
+// namespace, or left by an earlier release in ~/.vela/terraform/<name>. It returns the directory
+// whose lock guards the clone, the clone, and what it is, without reading it.
+func findSharedModuleClone(userHome, namespace, name, remoteURL string) (lockDir, cachePath, from string, ok bool) {
 	root := filepath.Join(userHome, ".vela", "terraform")
+	if old := filepath.Join(root, name); cacheMatchesRemote(old, remoteURL) {
+		return old, old, "the clone an earlier release cached in " + old, true
+	}
 	namespaces, err := os.ReadDir(root)
 	if err != nil {
-		return "", "", false
+		return "", "", "", false
 	}
 	for _, ns := range namespaces {
 		if !ns.IsDir() || ns.Name() == moduleCacheNamespaceDir(namespace) {
 			continue
 		}
-		if conf, ok := readModuleCloneIn(filepath.Join(root, ns.Name(), name), remoteURL, remotePath); ok {
-			return conf, ns.Name(), true
-		}
-	}
-	return "", "", false
-}
-
-// readModuleCloneIn reads the module from a clone in defDir recorded as cloned from remoteURL.
-func readModuleCloneIn(defDir, remoteURL, remotePath string) (string, bool) {
-	unlock := lockModuleCache(defDir)
-	defer unlock()
-	clones, err := os.ReadDir(defDir)
-	if err != nil {
-		return "", false
-	}
-	for _, c := range clones {
-		cachePath := filepath.Join(defDir, c.Name())
-		if !c.IsDir() || !cacheMatchesRemote(cachePath, remoteURL) {
+		defDir := filepath.Join(root, ns.Name(), name)
+		clones, err := os.ReadDir(defDir)
+		if err != nil {
 			continue
 		}
-		if conf, err := readTerraformConfigFromRepo(cachePath, remotePath); err == nil {
-			return conf, true
+		for _, c := range clones {
+			if p := filepath.Join(defDir, c.Name()); c.IsDir() && cacheMatchesRemote(p, remoteURL) {
+				return defDir, p, fmt.Sprintf("the clone made for definition %s/%s", ns.Name(), name), true
+			}
 		}
 	}
-	return "", false
+	return "", "", "", false
 }
 
 // moduleCacheNamespaceDir is the directory a definition's namespace keeps its clones under;
@@ -536,16 +535,23 @@ func redactURLError(err error, remoteURL string) error {
 	safe := logSafeURL(remoteURL)
 	msg = strings.ReplaceAll(msg, remoteURL, safe)
 	if u, perr := url.Parse(remoteURL); perr == nil {
-		for _, secret := range []string{u.User.String(), u.RawQuery, u.Fragment} {
-			if secret != "" {
-				msg = strings.ReplaceAll(msg, secret, "REDACTED")
+		// Each credential part is replaced with the delimiter it follows in a URL, so a short
+		// value such as the user git does not rewrite the same word elsewhere in the message.
+		if u.User != nil {
+			if info := u.User.String(); info != "" {
+				msg = strings.ReplaceAll(msg, "//"+info+"@", "//REDACTED@")
+			}
+			if name := u.User.Username(); name != "" {
+				msg = strings.ReplaceAll(msg, "//"+name+"@", "//REDACTED@")
+			}
+			if p, ok := u.User.Password(); ok && p != "" {
+				msg = strings.ReplaceAll(msg, p, "REDACTED")
 			}
 		}
-		if p, ok := u.User.Password(); ok && p != "" {
-			msg = strings.ReplaceAll(msg, p, "REDACTED")
-		}
-		if name := u.User.Username(); name != "" && u.User != nil {
-			msg = strings.ReplaceAll(msg, name+"@", "REDACTED@")
+		for _, part := range []struct{ delim, value string }{{"?", u.RawQuery}, {"&", u.RawQuery}, {"#", u.Fragment}} {
+			if part.value != "" {
+				msg = strings.ReplaceAll(msg, part.delim+part.value, part.delim+"REDACTED")
+			}
 		}
 	}
 	if msg == err.Error() {

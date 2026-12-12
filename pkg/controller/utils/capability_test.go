@@ -836,6 +836,13 @@ func TestCloneErrorsAreRedacted(t *testing.T) {
 	endpoint := errors.New("authentication required: https://user:s3cr3t@example.com/org/repo.git/info/refs")
 	assert.NotContains(t, redactURLError(endpoint, remote).Error(), "s3cr3t")
 
+	short := "https://git@example.com/org/git-repo.git?a=1"
+	garbled := redactURLError(errors.New("git: cannot reach https://git@example.com/org/git-repo.git?a=1 for git-upload-pack"), short)
+	assert.Equal(t, "git: cannot reach https://example.com/org/git-repo.git for git-upload-pack", garbled.Error(),
+		"only the URL's credential parts are replaced, not the same words elsewhere")
+	assert.Equal(t, "fetching https://REDACTED@example.com/org/git-repo.git/info/refs?REDACTED with git",
+		redactURLError(errors.New("fetching https://git@example.com/org/git-repo.git/info/refs?a=1 with git"), short).Error())
+
 	plain := errors.New("repository not found")
 	assert.Same(t, plain, redactURLError(plain, remote), "an error that quotes nothing is returned as it is")
 
