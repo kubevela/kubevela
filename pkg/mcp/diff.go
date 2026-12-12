@@ -125,9 +125,9 @@ type diffRecord struct {
 	// adoptingPolicies let the controller overwrite or share objects that
 	// already exist, which the diff shows as additions.
 	adoptingPolicies []string
-	// selectedObjects are ref-objects components whose objects the
-	// controller selects or loads when it deploys.
-	selectedObjects []string
+	// refObjects are ref-objects components, whose objects the controller
+	// reads or loads when it deploys.
+	refObjects []string
 	// promptNonce is set when apply_application asks the user to confirm.
 	// The answering call must echo it, so a confirmation is only accepted
 	// for a prompt this server issued.
@@ -384,10 +384,11 @@ var componentPolicies = map[string]bool{"override": true, "replication": true}
 // over an object that already exists, which the diff, comparing renders
 // only, shows as an addition.
 func adoptingPolicies(app *v1beta1.Application) []string {
+	dn := policyDisplayNames(app)
 	var out []string
 	for _, p := range app.Spec.Policies {
 		if adoptingTypes[p.Type] {
-			out = append(out, fmt.Sprintf("policy %s of type %s", ident(p.Name), ident(p.Type)))
+			out = append(out, fmt.Sprintf("policy %s of type %s", displayName(dn, p.Name), ident(p.Type)))
 		}
 	}
 	return out
@@ -398,45 +399,27 @@ func adoptingPolicies(app *v1beta1.Application) []string {
 // policies here: the controller's strict decode of its properties, which
 // the render shares, refuses them.
 func unmodelledPolicies(app *v1beta1.Application) []string {
+	dn := policyDisplayNames(app)
 	var out []string
 	for _, p := range app.Spec.Policies {
 		if componentPolicies[p.Type] {
-			out = append(out, fmt.Sprintf("policy %s of type %s", ident(p.Name), ident(p.Type)))
+			out = append(out, fmt.Sprintf("policy %s of type %s", displayName(dn, p.Name), ident(p.Type)))
 		}
 	}
 	return out
 }
 
-// selectedObjects names the ref-objects components whose objects the
-// controller selects from the cluster (by label, or every object of a
-// resource), reads from another cluster, or loads from a URL when it deploys. The render shows the
-// selector, not the objects, so the diff cannot say what is written or where.
-func selectedObjects(app *v1beta1.Application) []string {
+// refObjects names every ref-objects component. The controller copies
+// their objects from the cluster, or loads them from a URL, when it deploys:
+// even an object named outright brings its namespace, labels, cluster and
+// kind from the live copy. The render shows only the reference, so the diff
+// cannot say what is written or where.
+func refObjects(app *v1beta1.Application) []string {
+	dn := componentDisplayNames(app)
 	var out []string
 	for _, c := range app.Spec.Components {
-		if c.Type != v1alpha1.RefObjectsComponentType || c.Properties == nil {
-			continue
-		}
-		var spec struct {
-			Objects []map[string]any `json:"objects"`
-			URLs    []string         `json:"urls"`
-		}
-		if err := json.Unmarshal(c.Properties.Raw, &spec); err != nil {
-			out = append(out, fmt.Sprintf("component %s of type ref-objects has properties the diff cannot read", ident(c.Name)))
-			continue
-		}
-		for _, o := range spec.Objects {
-			if cluster, _ := o["cluster"].(string); cluster != "" && cluster != multicluster.ClusterLocalName {
-				out = append(out, fmt.Sprintf("component %s of type ref-objects reads objects from cluster %s", ident(c.Name), ident(cluster)))
-				break
-			}
-			if name, _ := o["name"].(string); name == "" {
-				out = append(out, fmt.Sprintf("component %s of type ref-objects selects objects from the cluster rather than naming them", ident(c.Name)))
-				break
-			}
-		}
-		if len(spec.URLs) > 0 {
-			out = append(out, fmt.Sprintf("component %s of type ref-objects loads objects from a URL", ident(c.Name)))
+		if c.Type == v1alpha1.RefObjectsComponentType {
+			out = append(out, fmt.Sprintf("component %s of type ref-objects copies objects the controller reads from the cluster or a URL when it deploys", displayName(dn, c.Name)))
 		}
 	}
 	return out
@@ -757,7 +740,7 @@ func (d *deps) issueToken(app *v1beta1.Application, document, base string, live 
 
 		unmodelledPolicies: unmodelledPolicies(app),
 		adoptingPolicies:   adoptingPolicies(app),
-		selectedObjects:    selectedObjects(app),
+		refObjects:         refObjects(app),
 	}
 	if live != nil {
 		rec.liveGeneration, rec.liveMeta = live.Generation, intentMeta(live)

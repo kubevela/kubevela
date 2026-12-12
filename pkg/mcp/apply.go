@@ -459,10 +459,10 @@ func (d *deps) decideMode(requested, namespace, nsMode, liveMode, docMode, risk 
 
 // directDeployTimeValues refuses a direct write when the controller decides
 // part of what it writes only when it deploys: objects a ref-objects
-// component selects or loads, and values the workflow fills in.
+// component copies, and values the workflow fills in.
 func directDeployTimeValues(rec diffRecord) error {
-	if len(rec.selectedObjects) > 0 {
-		return fmt.Errorf("%s: the controller reads those objects when it deploys and the diff shows only the reference, so it cannot vouch for what is written or where; nothing was applied. Use mode gitops", strings.Join(rec.selectedObjects, "; "))
+	if len(rec.refObjects) > 0 {
+		return fmt.Errorf("%s: the controller reads those objects when it deploys and the diff shows only the reference, so it cannot vouch for what is written or where; nothing was applied. Use mode gitops", strings.Join(rec.refObjects, "; "))
 	}
 	if inputs := rec.changeSet.RuntimeInputs; len(inputs) > 0 {
 		return fmt.Errorf("%s, and the diff cannot show a value the workflow decides when it runs, so it cannot vouch for what is written or where; nothing was applied. Use mode gitops", strings.Join(inputs, "; "))

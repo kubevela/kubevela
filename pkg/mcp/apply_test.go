@@ -1245,28 +1245,33 @@ var _ = Describe("the confirmation prompt's ordering", func() {
 	})
 })
 
-var _ = Describe("ref-objects components that select or load objects", func() {
+var _ = Describe("ref-objects components in direct mode", func() {
 	app := func(props string) *v1beta1.Application {
 		return &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Components: []oamcommon.ApplicationComponent{{Name: "copy", Type: "ref-objects", Properties: raw(props)}}}}
 	}
 
 	It("names a component that selects objects by label, lists all of a resource, or loads URLs", func() {
-		Expect(selectedObjects(app(`{"objects":[{"resource":"configmap","labelSelector":{"app.oam.dev/cluster":"spoke"}}]}`))).To(ConsistOf(ContainSubstring(`component copy`)))
-		Expect(selectedObjects(app(`{"objects":[{"resource":"configmap","selector":{"a":"b"}}]}`))).To(HaveLen(1))
-		Expect(selectedObjects(app(`{"objects":[{"resource":"configmap"}]}`))).To(HaveLen(1))
-		Expect(selectedObjects(app(`{"urls":["https://example.com/x.yaml"]}`))).To(ConsistOf(ContainSubstring("URL")))
+		Expect(refObjects(app(`{"objects":[{"resource":"configmap","labelSelector":{"app.oam.dev/cluster":"spoke"}}]}`))).To(ConsistOf(ContainSubstring(`component copy`)))
+		Expect(refObjects(app(`{"objects":[{"resource":"configmap","selector":{"a":"b"}}]}`))).To(HaveLen(1))
+		Expect(refObjects(app(`{"objects":[{"resource":"configmap"}]}`))).To(HaveLen(1))
+		Expect(refObjects(app(`{"urls":["https://example.com/x.yaml"]}`))).To(ConsistOf(ContainSubstring("URL")))
+		Expect(refObjects(app(`{"objects":[{"resource":"configmap","name":"cfg","cluster":"spoke"}]}`))).To(HaveLen(1))
 	})
 
-	It("names a component that reads a named object from another cluster", func() {
-		Expect(selectedObjects(app(`{"objects":[{"resource":"configmap","name":"cfg","cluster":"spoke"}]}`))).To(ConsistOf(ContainSubstring("reads objects from cluster spoke")))
+	It("names a component that refers to objects by name, which the controller reads from the cluster", func() {
+		Expect(refObjects(app(`{"objects":[{"resource":"configmap","name":"cfg"}]}`))).To(ConsistOf(ContainSubstring("component copy of type ref-objects")))
+		Expect(refObjects(app(`{"objects":[{"resource":"configmap","name":"cfg","cluster":"local"}]}`))).To(HaveLen(1))
+		Expect(refObjects(app(`{"objects":[{"resource":"configmap","name":"cfg","namespace":"prod"}]}`))).To(HaveLen(1))
+		Expect(refObjects(app(`{"objects":[{"resource":"configmap","name":"cfg","Cluster":"spoke"}]}`))).To(HaveLen(1))
+		Expect(refObjects(app(`{}`))).To(HaveLen(1))
+		Expect(directDeployTimeValues(diffRecord{refObjects: refObjects(app(`{"objects":[{"resource":"configmap","name":"cfg"}]}`))})).To(MatchError(ContainSubstring("Use mode gitops")))
 	})
 
-	It("names nothing for objects referred to by name, or for other component types", func() {
-		Expect(selectedObjects(app(`{"objects":[{"resource":"configmap","name":"cfg"}]}`))).To(BeEmpty())
-		Expect(selectedObjects(app(`{"objects":[{"resource":"configmap","name":"cfg","cluster":"local"}]}`))).To(BeEmpty())
+	It("names nothing for other component types", func() {
 		other := app(`{"objects":[{"resource":"configmap"}]}`)
 		other.Spec.Components[0].Type = "k8s-objects"
-		Expect(selectedObjects(other)).To(BeEmpty())
+		Expect(refObjects(other)).To(BeEmpty())
+		Expect(directDeployTimeValues(diffRecord{refObjects: refObjects(other)})).To(Succeed())
 	})
 })
 
