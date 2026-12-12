@@ -92,3 +92,20 @@ func TestServiceAccountTraitGrantsOrdinaryVerbsOutsideVelaSystem(t *testing.T) {
 		"verbs": []interface{}{"get", "list"}, "apiGroups": []interface{}{""}, "resources": []interface{}{"configmaps"},
 	}}))
 }
+
+func TestServiceAccountTraitRefusesTheStarVerbOnRolesAndIdentitiesOutsideVelaSystem(t *testing.T) {
+	for _, resource := range []string{"*", "roles", "clusterroles", "users", "groups", "serviceaccounts", "uids", "userextras/scopes"} {
+		privileges := []interface{}{map[string]interface{}{
+			"verbs": []interface{}{"*"}, "apiGroups": []interface{}{"*"}, "resources": []interface{}{resource},
+		}}
+		err := renderServiceAccount(t, "shop", privileges)
+		require.ErrorContains(t, err, "the * verb may not be granted on "+resource+" to a ServiceAccount in namespace shop")
+		require.NoError(t, renderServiceAccount(t, "vela-system", privileges), "vela-system may grant * on %s", resource)
+	}
+}
+
+func TestServiceAccountTraitGrantsTheStarVerbOnOtherResourcesOutsideVelaSystem(t *testing.T) {
+	require.NoError(t, renderServiceAccount(t, "shop", []interface{}{map[string]interface{}{
+		"verbs": []interface{}{"*"}, "apiGroups": []interface{}{""}, "resources": []interface{}{"configmaps", "pods"},
+	}}))
+}
