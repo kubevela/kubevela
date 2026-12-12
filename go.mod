@@ -50,7 +50,7 @@ require (
 	github.com/mitchellh/hashstructure/v2 v2.0.2
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/nacos-group/nacos-sdk-go/v2 v2.2.2
-	github.com/oam-dev/cluster-gateway v1.10.0
+	github.com/oam-dev/cluster-gateway v1.10.0-alpha.1
 	github.com/oam-dev/cluster-register v1.1.0-alpha.1
 	github.com/oam-dev/terraform-config-inspect v0.0.0-20261007155724-d8a4743f5ad5
 	github.com/oam-dev/terraform-controller v0.9.1
