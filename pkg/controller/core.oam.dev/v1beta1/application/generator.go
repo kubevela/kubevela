@@ -352,7 +352,7 @@ func (h *AppHandler) applyComponentFunc(appParser *appfile.Parser, af *appfile.A
 			return nil, nil, false, err
 		}
 		wl.Ctx.SetCtx(auth.ContextWithUserInfo(ctx, h.app))
-		unmarkForTenantStep(baseCtx, af, comp, patcher, manifest)
+		unmarkForTenantStep(baseCtx, af, comp, patcher, clusterName, overrideNamespace, manifest)
 
 		readyWorkload, readyTraits, err := renderComponentsAndTraits(manifest, appRev, clusterName, overrideNamespace)
 		if err != nil {
@@ -398,13 +398,15 @@ func (h *AppHandler) applyComponentFunc(appParser *appfile.Parser, af *appfile.A
 // unmarkForTenantStep removes the dispatch marks a system definition's grant
 // put on manifest when a tenant-tier workflow step applies comp patched, or
 // applies a component that is not one of the Application's as written: the
-// Application's own components are the ones admission checked. Dispatch then
-// decides those objects by the usual rules.
-func unmarkForTenantStep(ctx context.Context, af *appfile.Appfile, comp common.ApplicationComponent, patcher *cue.Value, manifest *types.ComponentManifest) {
+// Application's own components are the ones admission checked, where the
+// Application places them. A tenant step that names another cluster or
+// namespace for the component loses the marks too. Dispatch then decides those
+// objects by the usual rules.
+func unmarkForTenantStep(ctx context.Context, af *appfile.Appfile, comp common.ApplicationComponent, patcher *cue.Value, clusterName, overrideNamespace string, manifest *types.ComponentManifest) {
 	if manifest == nil || !providers.TenantStep(ctx) {
 		return
 	}
-	if patcher == nil {
+	if patcher == nil && pkgmulticluster.IsLocal(clusterName) && overrideNamespace == "" {
 		for _, c := range af.Components {
 			if sameComponent(c, comp) {
 				return
