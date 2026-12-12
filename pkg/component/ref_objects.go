@@ -42,6 +42,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
 const (
@@ -189,10 +190,34 @@ func SelectRefObjectsForDispatch(ctx context.Context, cli client.Client, appNs s
 		}
 		objs = append(objs, un)
 	}
+	if isNamespaced && gvk.Group == "" && gvk.Kind == "Secret" && ns != appNs && appNs != oam.SystemDefinitionNamespace &&
+		(selector.Cluster == "" || selector.Cluster == multicluster.ClusterLocalName) {
+		if err := secretsGranted(ctx, appNs, compName, objs); err != nil {
+			return nil, err
+		}
+	}
 	for _, obj := range objs {
 		ClearRefObjectForDispatch(obj)
 	}
 	return objs, nil
+}
+
+// secretsGranted decides Secrets selected on the hub from another namespace for an Application
+// outside the system definition namespace: each must grant the Application's namespace a read
+// with its own annotation, as a Secret read from a template must.
+func secretsGranted(ctx context.Context, appNs, compName string, secrets []*unstructured.Unstructured) error {
+	for _, s := range secrets {
+		err := renderscope.DefaultGrants.SecretAllowed(ctx, appNs, s.GetNamespace(), s.GetName())
+		if err == nil {
+			continue
+		}
+		reason := fmt.Sprintf("component %s of an Application in namespace %s may not refer to Secret %s/%s: %v; annotate the Secret with %s: %s",
+			compName, appNs, s.GetNamespace(), s.GetName(), err, renderscope.AnnotationReadableFrom, appNs)
+		if err := renderscope.LegacyCrossNamespaceReads.Check(ctx, nil, nil, renderscope.FlagCrossNamespaceReads, reason); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ReferredObjectsDelegatingClient delegate client get/list function by retrieving ref-objects from existing objects
