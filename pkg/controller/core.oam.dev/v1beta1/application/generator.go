@@ -18,6 +18,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"time"
 
@@ -440,16 +441,16 @@ func (h *AppHandler) applyComponentFunc(appParser *appfile.Parser, af *appfile.A
 
 // unmarkForTenantStep removes the dispatch marks a system definition's grant
 // put on manifest when a tenant-tier workflow step applies comp patched, or
-// applies a component that is not one of the Application's by name and type:
-// the Application's own components are the ones admission checked. Dispatch
-// then decides those objects by the usual rules.
+// applies a component that is not one of the Application's as written: the
+// Application's own components are the ones admission checked. Dispatch then
+// decides those objects by the usual rules.
 func unmarkForTenantStep(ctx context.Context, af *appfile.Appfile, comp common.ApplicationComponent, patcher *cue.Value, manifest *types.ComponentManifest) {
 	if manifest == nil || !providers.TenantStep(ctx) {
 		return
 	}
 	if patcher == nil {
 		for _, c := range af.Components {
-			if c.Name == comp.Name && c.Type == comp.Type {
+			if sameComponent(c, comp) {
 				return
 			}
 		}
@@ -458,6 +459,42 @@ func unmarkForTenantStep(ctx context.Context, af *appfile.Appfile, comp common.A
 		if obj != nil {
 			scopeconfine.Unmark(obj)
 		}
+	}
+}
+
+// sameComponent is whether a and b are the same component as JSON values,
+// whatever their key order, with empty properties the same as none.
+func sameComponent(a, b common.ApplicationComponent) bool {
+	norm := func(c common.ApplicationComponent) (interface{}, bool) {
+		raw, err := json.Marshal(c)
+		if err != nil {
+			return nil, false
+		}
+		var v map[string]interface{}
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, false
+		}
+		dropEmptyProperties(v)
+		if traits, ok := v["traits"].([]interface{}); ok {
+			for _, t := range traits {
+				if m, ok := t.(map[string]interface{}); ok {
+					dropEmptyProperties(m)
+				}
+			}
+		}
+		return v, true
+	}
+	na, okA := norm(a)
+	nb, okB := norm(b)
+	return okA && okB && reflect.DeepEqual(na, nb)
+}
+
+func dropEmptyProperties(m map[string]interface{}) {
+	if p, ok := m["properties"].(map[string]interface{}); ok && len(p) == 0 {
+		delete(m, "properties")
+	}
+	if m["properties"] == nil {
+		delete(m, "properties")
 	}
 }
 

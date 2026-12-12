@@ -22,12 +22,13 @@ import (
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/cuecontext"
-	workflowv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
+	workflowv1alpha1 "github.com/kubevela/workflow/api/v1alpha1"
 	"github.com/kubevela/workflow/pkg/cue/process"
 	wfprovidertypes "github.com/kubevela/workflow/pkg/providers/types"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
@@ -53,7 +54,10 @@ func TestTenantStepAppliesNoGrantedMarks(t *testing.T) {
 		}))
 	}
 	tenant, platform := stepCtx("mine", "team-a"), stepCtx("deploy-ish", "vela-system")
-	af := &appfile.Appfile{Components: []common.ApplicationComponent{{Name: "widget", Type: "crate"}}}
+	props := func(raw string) *runtime.RawExtension { return &runtime.RawExtension{Raw: []byte(raw)} }
+	af := &appfile.Appfile{Components: []common.ApplicationComponent{{Name: "widget", Type: "crate"},
+		{Name: "shop", Type: "crate", Properties: props(`{"a":1,"b":"x"}`),
+			Traits: []common.ApplicationTrait{{Type: "scaler", Properties: props(`{"replicas":2}`)}}}}}
 	patch := cuecontext.New().CompileString(`spec: components: []`)
 	marked := func() *types.ComponentManifest {
 		obj := &unstructured.Unstructured{}
@@ -77,8 +81,16 @@ func TestTenantStepAppliesNoGrantedMarks(t *testing.T) {
 		"a tenant step applying the Application's own component": {tenant, common.ApplicationComponent{Name: "widget", Type: "crate"}, nil, true},
 		"a tenant step applying a component of its own":          {tenant, common.ApplicationComponent{Name: "other", Type: "crate"}, nil, false},
 		"a tenant step changing the type":                        {tenant, common.ApplicationComponent{Name: "widget", Type: "addon"}, nil, false},
-		"a tenant step patching the Application's component":     {tenant, common.ApplicationComponent{Name: "widget", Type: "crate"}, &patch, false},
-		"a platform step applying a component of its own":        {platform, common.ApplicationComponent{Name: "other", Type: "crate"}, &patch, true},
+		"a tenant step applying the Application's own component as written": {tenant, common.ApplicationComponent{Name: "shop", Type: "crate",
+			Properties: props(`{"b": "x", "a": 1}`), Traits: []common.ApplicationTrait{{Type: "scaler", Properties: props(`{"replicas": 2}`)}}}, nil, true},
+		"a tenant step changing the properties": {tenant, common.ApplicationComponent{Name: "shop", Type: "crate",
+			Properties: props(`{"a":2,"b":"x"}`), Traits: []common.ApplicationTrait{{Type: "scaler", Properties: props(`{"replicas":2}`)}}}, nil, false},
+		"a tenant step changing a trait": {tenant, common.ApplicationComponent{Name: "shop", Type: "crate",
+			Properties: props(`{"a":1,"b":"x"}`), Traits: []common.ApplicationTrait{{Type: "scaler", Properties: props(`{"replicas":3}`)}}}, nil, false},
+		"a tenant step dropping the traits": {tenant, common.ApplicationComponent{Name: "shop", Type: "crate",
+			Properties: props(`{"a":1,"b":"x"}`)}, nil, false},
+		"a tenant step patching the Application's component": {tenant, common.ApplicationComponent{Name: "widget", Type: "crate"}, &patch, false},
+		"a platform step applying a component of its own":    {platform, common.ApplicationComponent{Name: "other", Type: "crate"}, &patch, true},
 		"outside any step": {context.Background(), common.ApplicationComponent{Name: "other", Type: "crate"}, nil, true},
 	} {
 		m := marked()
