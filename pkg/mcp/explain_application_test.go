@@ -130,7 +130,7 @@ var _ = Describe("explain_application", func() {
 			ContainSubstring("warning: status describes generation 2 but the spec is at generation 3"),
 			ContainSubstring(`warning: component "web": pods under Deployment web have restarted 4 times`),
 			ContainSubstring("warning: warning event on Pod/web-abc-2, seen 3 times"),
-			ContainSubstring("info: workflow is suspended at approve; next action: vela workflow resume web -n team-a"),
+			ContainSubstring(`info: workflow is suspended at "approve"; next action: vela workflow resume web -n team-a`),
 			ContainSubstring("info: application phase is workflowSuspending"),
 		))
 		for i := 1; i < len(out.Findings); i++ {

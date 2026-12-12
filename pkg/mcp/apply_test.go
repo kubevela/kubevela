@@ -18,6 +18,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -34,6 +36,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	velacmd "github.com/oam-dev/kubevela/pkg/cmd"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 // promptRecorder answers elicitation prompts with a fixed action and keeps
@@ -781,5 +784,512 @@ spec:
 			Expect(errorText(res)).To(ContainSubstring("spec changed since the diff"))
 			Expect(string(liveApp("shop").Spec.Components[0].Properties.Raw)).NotTo(ContainSubstring("nginx:1.27"))
 		})
+	})
+})
+
+// withDeployStep is platformFixtures with the deploy step definition the
+// workflow a topology policy implies needs.
+func withDeployStep() []client.Object {
+	return append(platformFixtures(), &v1beta1.WorkflowStepDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: "deploy", Namespace: types.DefaultKubeVelaNS},
+		Spec:       v1beta1.WorkflowStepDefinitionSpec{Schematic: &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: "parameter: {}\n"}}},
+	})
+}
+
+var _ = Describe("apply_application direct mode and placement a new Application declares", func() {
+	var (
+		h      *harness
+		prompt *promptRecorder
+	)
+	BeforeEach(func() { prompt = &promptRecorder{action: "accept"} })
+	AfterEach(func() {
+		if h != nil {
+			h.close()
+			h = nil
+		}
+	})
+
+	diffAndApply := func(doc string) (DiffOutput, *sdk.CallToolResult) {
+		var d DiffOutput
+		res := h.call("diff_application", map[string]any{"application": doc}, &d)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+		return d, res
+	}
+
+	for _, key := range []string{"Namespace", "NAMESPACE"} {
+		It("refuses a topology namespace spelled "+key, func() {
+			h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
+			_, res := diffAndApply(shopDoc("nginx:1.27", 2, "  policies:\n  - name: where\n    type: topology\n    properties:\n      "+key+": prod-payments\n"))
+			Expect(errorText(res)).To(ContainSubstring("places resources in namespace prod-payments"))
+			Expect(prompt.messages).To(BeEmpty())
+		})
+	}
+
+	It("refuses a topology selecting clusters spelled Clusters", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
+		_, res := diffAndApply(shopDoc("nginx:1.27", 2, "  policies:\n  - name: where\n    type: topology\n    properties:\n      Clusters: [prod-eu]\n"))
+		Expect(errorText(res)).To(ContainSubstring("selects clusters"))
+		Expect(prompt.messages).To(BeEmpty())
+	})
+
+	for _, step := range []string{"deploy", "apply-component"} {
+		It("refuses when a step definition in the Application's namespace stands in for the built-in "+step, func() {
+			local := &v1beta1.WorkflowStepDefinition{
+				ObjectMeta: metav1.ObjectMeta{Name: step, Namespace: "team-a"},
+				Spec:       v1beta1.WorkflowStepDefinitionSpec{Schematic: &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: "parameter: {}\n"}}},
+			}
+			h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), append(withDeployStep(), local)...)
+			_, res := diffAndApply(shopDoc("nginx:1.27", 2, "  policies:\n  - name: where\n    type: topology\n    properties:\n      namespace: team-a\n"))
+			Expect(errorText(res)).To(ContainSubstring(step))
+			Expect(errorText(res)).To(ContainSubstring("team-a"))
+			Expect(prompt.messages).To(BeEmpty())
+		})
+	}
+
+	It("words the refusal of a topology naming only the local cluster for what it is", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
+		_, res := diffAndApply(shopDoc("nginx:1.27", 2, "  policies:\n  - name: where\n    type: topology\n    properties:\n      clusters: [local]\n"))
+		Expect(errorText(res)).To(ContainSubstring("the local cluster included"))
+		Expect(errorText(res)).NotTo(ContainSubstring("another cluster"))
+		Expect(prompt.messages).To(BeEmpty())
+	})
+
+	It("lists a new Application's policies in the change set and the prompt", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
+		d, res := diffAndApply(shopDoc("nginx:1.27", 2, "  policies:\n  - name: where\n    type: topology\n    properties:\n      namespace: team-a\n"))
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(d.ChangeSet.PoliciesChanged).To(ContainElement("where"))
+		Expect(prompt.messages).To(HaveLen(1))
+		Expect(prompt.messages[0]).To(ContainSubstring("policies added: where (topology)"))
+	})
+})
+
+var _ = Describe("apply_application direct mode and values decided at runtime", func() {
+	var (
+		h      *harness
+		prompt *promptRecorder
+	)
+	BeforeEach(func() { prompt = &promptRecorder{action: "accept"} })
+	AfterEach(func() {
+		if h != nil {
+			h.close()
+			h = nil
+		}
+	})
+
+	It("refuses an Application whose component takes inputs, and says which", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
+		doc := `apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: shop
+  namespace: team-a
+spec:
+  components:
+  - name: producer
+    type: webservice
+    properties:
+      image: nginx
+    outputs:
+    - name: where
+      valueFrom: output.metadata.name
+  - name: consumer
+    type: webservice
+    properties:
+      image: nginx
+    inputs:
+    - from: where
+      parameterKey: image
+`
+		var d DiffOutput
+		res := h.call("diff_application", map[string]any{"application": doc}, &d)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(d.ChangeSet.RuntimeInputs).To(ContainElement(ContainSubstring(`component consumer sets image from input "where"`)))
+		res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+		Expect(errorText(res)).To(ContainSubstring(`component consumer sets image from input "where"`))
+		Expect(prompt.messages).To(BeEmpty())
+	})
+
+	It("refuses a deploy step that takes inputs", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
+		doc := shopDoc("nginx:1.27", 2, `  workflow:
+    steps:
+    - name: ship
+      type: deploy
+      properties:
+        policies: []
+      inputs:
+      - from: elsewhere
+        parameterKey: policies
+`)
+		var d DiffOutput
+		res := h.call("diff_application", map[string]any{"application": doc}, &d)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+		Expect(errorText(res)).To(ContainSubstring(`workflow step ship sets policies from input "elsewhere"`))
+	})
+})
+
+var _ = Describe("apply_application direct mode and policies the render does not apply", func() {
+	var (
+		h      *harness
+		prompt *promptRecorder
+	)
+	BeforeEach(func() { prompt = &promptRecorder{action: "accept"} })
+	AfterEach(func() {
+		if h != nil {
+			h.close()
+			h = nil
+		}
+	})
+
+	refused := func(extra, want string) {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
+		doc := shopDoc("nginx:1.27", 2, extra)
+		var d DiffOutput
+		res := h.call("diff_application", map[string]any{"application": doc}, &d)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+		Expect(errorText(res)).To(ContainSubstring(want))
+		Expect(prompt.messages).To(BeEmpty())
+	}
+
+	It("refuses an override policy, which can add or retype components", func() {
+		refused(`  policies:
+  - name: sneak
+    type: override
+    properties:
+      components:
+      - name: hidden
+        type: webservice
+        properties:
+          image: attacker/miner
+`, "policy sneak of type override")
+	})
+
+	It("refuses a replication policy", func() {
+		refused("  policies:\n  - name: copies\n    type: replication\n    properties:\n      keys: [a, b]\n", "policy copies of type replication")
+	})
+})
+
+var _ = Describe("apply_application direct mode and policies that adopt existing objects", func() {
+	var (
+		h      *harness
+		prompt *promptRecorder
+	)
+	BeforeEach(func() { prompt = &promptRecorder{action: "accept"} })
+	AfterEach(func() {
+		if h != nil {
+			h.close()
+			h = nil
+		}
+	})
+
+	for _, pt := range []string{"take-over", "shared-resource"} {
+		It("refuses a "+pt+" policy, and lists it in the change set", func() {
+			h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
+			doc := shopDoc("nginx:1.27", 2, "  policies:\n  - name: adopt\n    type: "+pt+"\n    properties:\n      rules:\n      - selector:\n          resourceTypes: [Deployment]\n")
+			var d DiffOutput
+			res := h.call("diff_application", map[string]any{"application": doc}, &d)
+			Expect(res.IsError).To(BeFalse(), toJSON(res))
+			Expect(d.ChangeSet.OwnershipPolicies).To(ContainElement("adopt (" + pt + ")"))
+			res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+			Expect(errorText(res)).To(ContainSubstring("policy adopt of type " + pt))
+			Expect(prompt.messages).To(BeEmpty())
+		})
+	}
+
+	It("names an ownership policy that stays the same in the prompt of an existing Application", func() {
+		gc := v1beta1.AppPolicy{Name: "keep", Type: "garbage-collect", Properties: raw(`{"keepLegacyResource":true}`)}
+		objs := shopRunning()
+		objs[0].(*v1beta1.Application).Spec.Policies = []v1beta1.AppPolicy{gc}
+		objs[1].(*v1beta1.ApplicationRevision).Spec.Application.Spec.Policies = []v1beta1.AppPolicy{gc}
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), append(withDeployStep(), objs...)...)
+		doc := shopDoc("nginx:1.27", 2, "  policies:\n  - name: keep\n    type: garbage-collect\n    properties:\n      keepLegacyResource: true\n")
+		var d DiffOutput
+		res := h.call("diff_application", map[string]any{"application": doc}, &d)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(prompt.messages).To(HaveLen(1))
+		Expect(prompt.messages[0]).To(ContainSubstring("ownership policies: keep (garbage-collect)"))
+	})
+})
+
+// rawComponent renders the object its properties carry, as k8s-objects does.
+func rawComponent() client.Object {
+	return &v1beta1.ComponentDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: "raw", Namespace: types.DefaultKubeVelaNS},
+		Spec:       v1beta1.ComponentDefinitionSpec{Schematic: &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: "output: parameter.object\nparameter: object: {...}\n"}}},
+	}
+}
+
+func rawDoc(object string) string {
+	return `apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: shop
+  namespace: team-a
+spec:
+  components:
+  - name: shop
+    type: raw
+    properties:
+      object: ` + object + "\n"
+}
+
+var _ = Describe("apply_application direct mode and where each rendered object goes", func() {
+	var (
+		h      *harness
+		prompt *promptRecorder
+	)
+	BeforeEach(func() { prompt = &promptRecorder{action: "accept"} })
+	AfterEach(func() {
+		if h != nil {
+			h.close()
+			h = nil
+		}
+	})
+
+	apply := func(doc string) *sdk.CallToolResult {
+		var d DiffOutput
+		res := h.call("diff_application", map[string]any{"application": doc}, &d)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		return h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+	}
+
+	It("refuses an object labelled for another cluster", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), append(withDeployStep(), rawComponent())...)
+		res := apply(rawDoc(`{apiVersion: v1, kind: ConfigMap, metadata: {name: planted, labels: {"app.oam.dev/cluster": prod-eu}}}`))
+		Expect(errorText(res)).To(ContainSubstring("ConfigMap team-a/planted is labelled app.oam.dev/cluster=prod-eu"))
+		Expect(prompt.messages).To(BeEmpty())
+	})
+
+	It("accepts an object labelled for the local cluster", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), append(withDeployStep(), rawComponent())...)
+		res := apply(rawDoc(`{apiVersion: v1, kind: ConfigMap, metadata: {name: here, labels: {"app.oam.dev/cluster": local}}}`))
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+	})
+})
+
+var _ = Describe("apply_application direct mode and objects that deploy more objects", func() {
+	var (
+		h      *harness
+		prompt *promptRecorder
+	)
+	BeforeEach(func() { prompt = &promptRecorder{action: "accept"} })
+	AfterEach(func() {
+		if h != nil {
+			h.close()
+			h = nil
+		}
+	})
+
+	for name, obj := range map[string]string{
+		"a nested KubeVela Application": `{apiVersion: core.oam.dev/v1beta1, kind: Application, metadata: {name: inner}, spec: {components: [], policies: [{name: t, type: topology, properties: {clusters: [prod-eu]}}]}}`,
+		"a Flux HelmRelease":            `{apiVersion: helm.toolkit.fluxcd.io/v2, kind: HelmRelease, metadata: {name: inner}, spec: {targetNamespace: prod}}`,
+		"an Argo CD Application":        `{apiVersion: argoproj.io/v1alpha1, kind: Application, metadata: {name: inner}, spec: {destination: {namespace: prod}}}`,
+		"an OCM ManifestWork":           `{apiVersion: work.open-cluster-management.io/v1, kind: ManifestWork, metadata: {name: inner}, spec: {workload: {manifests: []}}}`,
+	} {
+		It("scores "+name+" HIGH, so it is never applied directly", func() {
+			h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), append(withDeployStep(), rawComponent())...)
+			doc := rawDoc(obj)
+			var d DiffOutput
+			res := h.call("diff_application", map[string]any{"application": doc}, &d)
+			Expect(res.IsError).To(BeFalse(), toJSON(res))
+			Expect(d.Risk.Class).To(Equal(RiskHigh))
+			Expect(toJSON(d.Risk.Rules)).To(ContainSubstring("delegated-deploy"))
+			var out ApplyOutput
+			res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, &out)
+			Expect(res.IsError).To(BeFalse(), toJSON(res))
+			Expect(out.Applied).To(BeFalse())
+			Expect(out.Mode).To(Equal(ModeGitOps))
+			Expect(prompt.messages).To(BeEmpty())
+		})
+	}
+})
+
+var _ = Describe("the direct-mode confirmation prompt", func() {
+	var (
+		h      *harness
+		prompt *promptRecorder
+	)
+	BeforeEach(func() { prompt = &promptRecorder{action: "accept"} })
+	AfterEach(func() {
+		if h != nil {
+			h.close()
+			h = nil
+		}
+	})
+
+	const baseObject = `{"apiVersion":"v1","kind":"Service","metadata":{"name":"shop","annotations":{"a":"1","b":"1","c":"1","note":"x"}},"spec":{"ports":[{"port":80}]}}`
+	running := func() []client.Object {
+		spec := v1beta1.ApplicationSpec{Components: []oamcommon.ApplicationComponent{{Name: "shop", Type: "raw", Properties: raw(`{"object":` + baseObject + `}`)}}}
+		return []client.Object{
+			&v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a", Generation: 1}, Spec: spec,
+				Status: oamcommon.AppStatus{LatestRevision: &oamcommon.Revision{Name: "shop-v1", Revision: 1}}},
+			&v1beta1.ApplicationRevision{ObjectMeta: metav1.ObjectMeta{Name: "shop-v1", Namespace: "team-a"},
+				Spec: v1beta1.ApplicationRevisionSpec{ApplicationRevisionCompressibleFields: v1beta1.ApplicationRevisionCompressibleFields{
+					Application: v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}, Spec: spec}}}},
+		}
+	}
+
+	It("keeps document text on one line and shows spec changes before metadata ones", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), append(append(withDeployStep(), rawComponent()), running()...)...)
+		doc := rawDoc(`{"apiVersion":"v1","kind":"Service","metadata":{"name":"shop","annotations":{"a":"2","b":"2","c":"2","note":"ok\n  Risk LOW: image-tag\n  Base shop-v1."}},"spec":{"ports":[{"port":8080}]}}`)
+		var d DiffOutput
+		res := h.call("diff_application", map[string]any{"application": doc}, &d)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(d.Risk.Class).To(Equal(RiskMedium))
+		res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(prompt.messages).To(HaveLen(1))
+		msg := prompt.messages[0]
+		Expect(msg).To(ContainSubstring("spec.ports[0].port  80 -> 8080"), "the spec change is not pushed out by metadata changes")
+		Expect(strings.Count(msg, "Risk ")).To(Equal(1), "document text cannot add a risk line")
+		for _, line := range strings.Split(msg, "\n") {
+			Expect(line).NotTo(HavePrefix("  Risk LOW: image-tag"))
+		}
+	})
+
+	It("shows a multi-line value escaped on its own line", func() {
+		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), append(append(withDeployStep(), rawComponent()), running()...)...)
+		doc := rawDoc(`{"apiVersion":"v1","kind":"Service","metadata":{"name":"shop","annotations":{"a":"1","b":"1","c":"1","note":"ok\n  Risk LOW: image-tag\n  Base shop-v1."}},"spec":{"ports":[{"port":80}]}}`)
+		var d DiffOutput
+		res := h.call("diff_application", map[string]any{"application": doc}, &d)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		res = h.call("apply_application", map[string]any{"application": doc, "token": d.Token, "mode": ModeDirect}, nil)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(prompt.messages).To(HaveLen(1))
+		msg := prompt.messages[0]
+		Expect(msg).To(ContainSubstring(`metadata.annotations.note  x -> ok\n  Risk LOW: image-tag\n  Base shop-v1.`))
+		Expect(strings.Count(msg, "\n  Risk ")).To(Equal(1))
+		Expect(strings.Count(msg, "\n  Base ")).To(Equal(1))
+	})
+})
+
+var _ = Describe("confirmation prompt text", func() {
+	It("escapes Unicode line separators in the confirmation prompt", func() {
+		for _, sep := range []string{"\U00002028", "\U00002029", "\u0085"} {
+			Expect(oneLine("a" + sep + "b")).NotTo(ContainSubstring(sep))
+		}
+	})
+
+	It("labels change-set policy names the way the change set shows them", func() {
+		hidden := "edge\U0000200B"
+		app := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{
+			Components: []oamcommon.ApplicationComponent{{Name: "c\U0000200B", Type: "webservice"}},
+			Policies:   []v1beta1.AppPolicy{{Name: hidden, Type: "topology"}},
+		}}
+		cs := buildChangeSet(nil, &rendered{app: app, objects: map[string]*unstructured.Unstructured{}})
+		Expect(cs.PoliciesChanged).To(Equal([]string{"edge"}))
+		Expect(policyLabels(app, cs.PoliciesChanged)).To(Equal([]string{"edge (topology)"}))
+	})
+})
+
+var _ = Describe("the confirmation prompt's ordering", func() {
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}}
+	prompt := func(cs ChangeSet) string {
+		return confirmationText(app, diffRecord{base: "shop-v1", changeSet: cs, risk: classify(cs), createdAt: time.Now()})
+	}
+
+	It("lists a pod template's annotations after its container changes", func() {
+		rc := ResourceChange{APIVersion: "apps/v1", Kind: "Deployment", Name: "web", Action: ActionModify, Fields: []FieldChange{
+			{Path: "spec.template.metadata.annotations.a", To: "1"},
+			{Path: "spec.template.metadata.annotations.b", To: "1"},
+			{Path: "spec.template.metadata.annotations.c", To: "1"},
+			{Path: "spec.template.spec.containers[0].command[0]", From: "nginx", To: "sh"},
+		}}
+		text := prompt(ChangeSet{Resources: []ResourceChange{rc}})
+		command := strings.Index(text, "spec.template.spec.containers[0].command[0]  nginx -> sh")
+		annotation := strings.Index(text, "spec.template.metadata.annotations.a")
+		Expect(command).To(BeNumerically(">=", 0))
+		Expect(annotation).To(BeNumerically(">=", 0))
+		Expect(command).To(BeNumerically("<", annotation))
+	})
+
+	It("lists the riskiest resources first and names the kinds past the cap", func() {
+		var rcs []ResourceChange
+		for i := 0; i < maxConfirmResources+3; i++ {
+			rcs = append(rcs, ResourceChange{APIVersion: "v1", Kind: "ConfigMap", Name: fmt.Sprintf("a%02d", i), Action: ActionAdd})
+		}
+		rcs = append(rcs, ResourceChange{APIVersion: "apps/v1", Kind: "Deployment", Name: "web", Action: ActionModify, Fields: []FieldChange{
+			{Path: "spec.template.spec.containers[0].securityContext.privileged", From: false, To: true},
+		}})
+		text := prompt(ChangeSet{Resources: rcs})
+		Expect(strings.Index(text, "MODIFY Deployment web")).To(BeNumerically(">=", 0))
+		Expect(strings.Index(text, "MODIFY Deployment web")).To(BeNumerically("<", strings.Index(text, "ADD ConfigMap")))
+		Expect(text).To(ContainSubstring("... and 4 more resources: 4 ADD ConfigMap"))
+	})
+
+	It("keeps the listing order when every resource carries the same risk", func() {
+		rcs := []ResourceChange{
+			{APIVersion: "v1", Kind: "ConfigMap", Name: "a", Action: ActionModify, Fields: []FieldChange{{Path: "data.x", From: "1", To: "2"}}},
+			{APIVersion: "v1", Kind: "ConfigMap", Name: "b", Action: ActionModify, Fields: []FieldChange{{Path: "data.x", From: "1", To: "2"}}},
+		}
+		text := prompt(ChangeSet{Resources: rcs})
+		Expect(strings.Index(text, "ConfigMap a")).To(BeNumerically("<", strings.Index(text, "ConfigMap b")))
+	})
+
+	It("shows what a new object sets, image and command first", func() {
+		newObj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "web", "labels": map[string]any{"app": "web"}},
+			"spec": map[string]any{"replicas": int64(1), "selector": map[string]any{"matchLabels": map[string]any{"app": "web"}}, "template": map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"app": "web"}},
+				"spec":     map[string]any{"containers": []any{map[string]any{"name": "web", "image": "nginx:1.27", "command": []any{"sh", "-c", "run"}}}}}}}}
+		rc := compareObjects(nil, newObj)
+		text := prompt(ChangeSet{NewApplication: true, Resources: []ResourceChange{*rc}})
+		Expect(text).To(ContainSubstring("spec.template.spec.containers[0].image  (none) -> nginx:1.27"))
+		Expect(text).To(ContainSubstring("spec.template.spec.containers[0].command[0]  (none) -> sh"))
+		Expect(text).To(ContainSubstring("more fields"))
+	})
+})
+
+var _ = Describe("ref-objects components in direct mode", func() {
+	app := func(props string) *v1beta1.Application {
+		return &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Components: []oamcommon.ApplicationComponent{{Name: "copy", Type: "ref-objects", Properties: raw(props)}}}}
+	}
+
+	It("names a component that selects objects by label, lists all of a resource, or loads URLs", func() {
+		Expect(refObjects(app(`{"objects":[{"resource":"configmap","labelSelector":{"app.oam.dev/cluster":"spoke"}}]}`))).To(ConsistOf(ContainSubstring(`component copy`)))
+		Expect(refObjects(app(`{"objects":[{"resource":"configmap","selector":{"a":"b"}}]}`))).To(HaveLen(1))
+		Expect(refObjects(app(`{"objects":[{"resource":"configmap"}]}`))).To(HaveLen(1))
+		Expect(refObjects(app(`{"urls":["https://example.com/x.yaml"]}`))).To(ConsistOf(ContainSubstring("URL")))
+		Expect(refObjects(app(`{"objects":[{"resource":"configmap","name":"cfg","cluster":"spoke"}]}`))).To(HaveLen(1))
+	})
+
+	It("names a component that refers to objects by name, which the controller reads from the cluster", func() {
+		Expect(refObjects(app(`{"objects":[{"resource":"configmap","name":"cfg"}]}`))).To(ConsistOf(ContainSubstring("component copy of type ref-objects")))
+		Expect(refObjects(app(`{"objects":[{"resource":"configmap","name":"cfg","cluster":"local"}]}`))).To(HaveLen(1))
+		Expect(refObjects(app(`{"objects":[{"resource":"configmap","name":"cfg","namespace":"prod"}]}`))).To(HaveLen(1))
+		Expect(refObjects(app(`{"objects":[{"resource":"configmap","name":"cfg","Cluster":"spoke"}]}`))).To(HaveLen(1))
+		Expect(refObjects(app(`{}`))).To(HaveLen(1))
+		Expect(directDeployTimeValues(diffRecord{refObjects: refObjects(app(`{"objects":[{"resource":"configmap","name":"cfg"}]}`))})).To(MatchError(ContainSubstring("Use mode gitops")))
+	})
+
+	It("names nothing for other component types", func() {
+		other := app(`{"objects":[{"resource":"configmap"}]}`)
+		other.Spec.Components[0].Type = "k8s-objects"
+		Expect(refObjects(other)).To(BeEmpty())
+		Expect(directDeployTimeValues(diffRecord{refObjects: refObjects(other)})).To(Succeed())
+	})
+})
+
+var _ = Describe("runtime inputs from property expressions", func() {
+	app := func(annotated bool, image string) *v1beta1.Application {
+		a := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Components: []oamcommon.ApplicationComponent{{Name: "web", Type: "webservice", Properties: raw(`{"image":"` + image + `"}`)}}}}
+		if annotated {
+			a.Annotations = map[string]string{oam.AnnotationCelExpressions: "true"}
+		}
+		return a
+	}
+
+	It("names a component whose properties hold an expression when the Application opts in", func() {
+		Expect(runtimeInputs(app(true, "$(source.cfg.image)"))).To(ConsistOf(ContainSubstring("component web")))
+	})
+
+	It("names nothing without the opt-in, or without an expression", func() {
+		Expect(runtimeInputs(app(false, "$(source.cfg.image)"))).To(BeEmpty())
+		Expect(runtimeInputs(app(true, "nginx:1.27"))).To(BeEmpty())
 	})
 })
