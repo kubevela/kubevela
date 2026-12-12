@@ -43,9 +43,12 @@ import (
 	"github.com/kubevela/workflow/pkg/utils/httpguard"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/readbudget"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/utils/kubeconfig"
@@ -60,9 +63,9 @@ var maxListItems int64 = 1000
 // listPageSize is the most objects one #List asks the API server for at a time. The client a
 // source reads with (singleton.KubeClient, or ClusterClient on a managed cluster) is not the
 // controller's informer cache but a direct client, so every object listed is a fresh decode of
-// the API server's response, held until the list is sized. Reading in pages, and stopping at the first page past the object or byte bound,
-// keeps that to the byte bound plus one page, rather than maxListItems objects of any size. A
-// variable so tests can lower it.
+// the API server's response, held until the list is sized. Reading in pages, and stopping at
+// the first page past the object or byte bound, keeps that to the byte bound plus one page,
+// rather than maxListItems objects of any size. A variable so tests can lower it.
 var listPageSize int64 = 50
 
 // ClusterClient is the client a read of a managed cluster goes through. A hub read uses
@@ -80,20 +83,41 @@ func newClusterClient() (client.Client, error) {
 	if !kubeconfig.Available() {
 		return singleton.KubeClient.Get(), nil
 	}
-	return multicluster.NewClient(singleton.KubeConfig.Get(), multicluster.ClientOptions{
+	return newGatewayClient(singleton.KubeConfig.Get(), multicluster.DefaultClusterGatewayClientOptions, multicluster.DefaultDisableRemoteClusterClient)
+}
+
+// newGatewayClient is a client on hub that sends a read of a managed cluster through
+// cluster-gateway, as kubevela/pkg's multicluster.NewClient does for the controller, acting as
+// the user on the read's context (auth.NewImpersonatingRoundTripper, as the controller's own
+// config is wrapped). Under authentication cluster-gateway runs with ClientIdentityPenetration
+// and passes the caller's identity on to the managed cluster, so a read sent as the
+// controller's ServiceAccount arrives there as an identity the cluster grants nothing.
+func newGatewayClient(hub *rest.Config, gateway multicluster.ClusterGatewayClientOptions, disableRemoteClusterClient bool) (client.Client, error) {
+	cfg := rest.CopyConfig(hub)
+	cfg.Wrap(auth.NewImpersonatingRoundTripper)
+	return multicluster.NewClient(cfg, multicluster.ClientOptions{
 		Options:                    client.Options{Scheme: scheme.Scheme},
-		ClusterGateway:             multicluster.DefaultClusterGatewayClientOptions,
-		DisableRemoteClusterClient: multicluster.DefaultDisableRemoteClusterClient,
+		ClusterGateway:             gateway,
+		DisableRemoteClusterClient: disableRemoteClusterClient,
 	})
 }
 
-// clientFor is the client a read of cluster goes through: the shared hub client for the hub,
-// ClusterClient for any other.
-func clientFor(cluster string) client.Client {
+// clientFor is the client a read of cluster goes through, and the context to read with: the
+// shared hub client for the hub, ClusterClient for any other, reading as the user the
+// controller dispatches to that cluster as. That is the user on ctx (auth.ContextWithUserInfo,
+// which the workflow sets), or else the Application's (auth.WithApplicationIdentity, which every
+// reconcile records). With neither named, the read is the controller's own, as before.
+func clientFor(ctx context.Context, cluster string) (context.Context, client.Client) {
+	ctx = multicluster.WithCluster(ctx, cluster)
 	if multicluster.IsLocal(cluster) {
-		return singleton.KubeClient.Get()
+		return ctx, singleton.KubeClient.Get()
 	}
-	return ClusterClient.Get()
+	if _, named := auth.NamedUserFrom(ctx); !named {
+		if id, ok := auth.ApplicationIdentityFrom(ctx); ok && id.User != nil && id.User.GetName() != "" {
+			ctx = request.WithUser(ctx, id.User)
+		}
+	}
+	return ctx, ClusterClient.Get()
 }
 
 //go:embed kube.cue
@@ -240,8 +264,8 @@ func GetOnCluster(ctx context.Context, p *kube.ResourceParams) (*kube.ResourceRe
 	if params.Resource == nil {
 		return nil, fmt.Errorf("resource is required")
 	}
-	ctx = multicluster.WithCluster(ctx, params.Cluster)
-	if err := clientFor(params.Cluster).Get(ctx, client.ObjectKeyFromObject(params.Resource), params.Resource); err != nil {
+	ctx, cli := clientFor(ctx, params.Cluster)
+	if err := cli.Get(ctx, client.ObjectKeyFromObject(params.Resource), params.Resource); err != nil {
 		return nil, err
 	}
 	return &kube.ResourceReturns{Returns: params.Resource}, nil
@@ -254,7 +278,7 @@ func ListOnCluster(ctx context.Context, p *kube.ListParams) (*kube.ListReturns, 
 	if params.Resource == nil {
 		return nil, fmt.Errorf("resource is required")
 	}
-	ctx = multicluster.WithCluster(ctx, params.Cluster)
+	ctx, cli := clientFor(ctx, params.Cluster)
 	var opts []client.ListOption
 	if params.Filter != nil && params.Filter.Namespace != "" {
 		opts = append(opts, client.InNamespace(params.Filter.Namespace))
@@ -263,7 +287,7 @@ func ListOnCluster(ctx context.Context, p *kube.ListParams) (*kube.ListReturns, 
 		opts = append(opts, client.MatchingLabels(params.Filter.MatchingLabels))
 	}
 	ret := &kube.ListReturns{Returns: &unstructured.UnstructuredList{Object: params.Resource.Object}}
-	if err := clientFor(params.Cluster).List(ctx, ret.Returns, opts...); err != nil {
+	if err := cli.List(ctx, ret.Returns, opts...); err != nil {
 		return ret, err
 	}
 	return ret, nil
@@ -294,7 +318,7 @@ func boundedList(ctx context.Context, listParams *kube.ListParams) (*kube.ListRe
 	if params.Resource == nil {
 		return nil, fmt.Errorf("resource is required")
 	}
-	ctx = multicluster.WithCluster(ctx, params.Cluster)
+	ctx, cli := clientFor(ctx, params.Cluster)
 	var filters []client.ListOption
 	if params.Filter != nil && params.Filter.Namespace != "" {
 		filters = append(filters, client.InNamespace(params.Filter.Namespace))
@@ -307,7 +331,6 @@ func boundedList(ctx context.Context, listParams *kube.ListParams) (*kube.ListRe
 			params.Resource.GetAPIVersion(), params.Resource.GetKind(), maxListItems)
 	}
 
-	cli := clientFor(params.Cluster)
 	var items []unstructured.Unstructured
 	var itemsSize int64
 	var page *unstructured.UnstructuredList

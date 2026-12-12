@@ -18,6 +18,7 @@ package e2e_multicluster_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -90,11 +91,29 @@ spec:
 			g.Expect(k8sClient.Create(hubCtx, app)).Should(Succeed())
 		}).WithTimeout(10 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
 
+		// What the Application reports, so a render that fails says why rather than only that
+		// the ConfigMap never appeared.
+		appState := func() string {
+			cur := &v1beta1.Application{}
+			if err := k8sClient.Get(hubCtx, types.NamespacedName{Namespace: namespace, Name: "source-placement"}, cur); err != nil {
+				return "application: " + err.Error()
+			}
+			state := fmt.Sprintf("application phase %s", cur.Status.Phase)
+			if cur.Status.Workflow != nil {
+				for _, step := range cur.Status.Workflow.Steps {
+					state += fmt.Sprintf("; step %s %s %s: %s", step.Name, step.Phase, step.Reason, step.Message)
+				}
+			}
+			for _, src := range cur.Status.Sources {
+				state += fmt.Sprintf("; source %+v", src)
+			}
+			return state
+		}
 		team := func(ctx context.Context) func() (string, error) {
 			return func() (string, error) {
 				cm := &corev1.ConfigMap{}
 				if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "mc-team"}, cm); err != nil {
-					return "", err
+					return "", fmt.Errorf("%w; %s", err, appState())
 				}
 				return cm.Data["team"], nil
 			}
