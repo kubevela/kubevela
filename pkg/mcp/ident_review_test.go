@@ -351,7 +351,13 @@ var _ = Describe("names in notes and refusals", func() {
 		for _, l := range [][]string{runtimeInputs(app), ownershipPolicies(app), adoptingPolicies(app), unmodelledPolicies(app), refObjects(app)} {
 			Expect(l).To(HaveLen(2))
 			Expect(l[0]).NotTo(Equal(l[1]))
+			Expect(l[1]).NotTo(ContainSubstring("\u200b"))
 		}
+		Expect(runtimeInputs(app)[1]).To(Equal("component " + strconv.QuoteToASCII(hidden) + ` sets image from input "img"`))
+		Expect(ownershipPolicies(app)[1]).To(Equal(strconv.QuoteToASCII("adopt\u200b") + " (take-over)"))
+		Expect(adoptingPolicies(app)[1]).To(Equal("policy " + strconv.QuoteToASCII("adopt\u200b") + " of type take-over"))
+		Expect(unmodelledPolicies(app)[1]).To(Equal("policy " + strconv.QuoteToASCII("ov\u200b") + " of type override"))
+		Expect(refObjects(app)[1]).To(HavePrefix("component " + strconv.QuoteToASCII(hidden) + " of type ref-objects"))
 		Expect(ownershipPolicies(&v1beta1.Application{Spec: v1beta1.ApplicationSpec{Policies: []v1beta1.AppPolicy{{Name: "adopt", Type: "take-over"}}}})).To(Equal([]string{"adopt (take-over)"}))
 	})
 })
