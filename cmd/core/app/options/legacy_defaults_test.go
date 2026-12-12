@@ -24,20 +24,28 @@ import (
 
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/component"
+	"github.com/oam-dev/kubevela/pkg/controller/core.oam.dev/v1beta1/application"
+	"github.com/oam-dev/kubevela/pkg/controller/utils"
+	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	"github.com/oam-dev/kubevela/pkg/cue/externalpackages"
 	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/webhook/core.oam.dev/v1beta1/applicationrevision"
+	"github.com/oam-dev/kubevela/pkg/workflow/providers/query"
 )
 
 // Every --legacy-* flag vela-core registers defaults to audit on this release line, and the
 // variable it sets starts at audit too, so code that never parses flags behaves the same.
 func TestEveryLegacyFlagDefaultsToAudit(t *testing.T) {
 	for name, v := range map[string]legacy.Mode{
-		"namespaced-packages":           externalpackages.LegacyNamespacedPackages,
-		"package-provider-insecure-tls": externalpackages.LegacyPackageProviderInsecureTLS,
-		"revision-writes":               applicationrevision.LegacyRevisionWrites,
-		"ref-objects-cluster-scoped":    component.LegacyRefObjectsClusterScoped,
-		appfile.FlagPinnedRevisionOwner: appfile.LegacyPinnedRevisionOwner,
+		"namespaced-packages":                    externalpackages.LegacyNamespacedPackages,
+		"package-provider-insecure-tls":          externalpackages.LegacyPackageProviderInsecureTLS,
+		"revision-writes":                        applicationrevision.LegacyRevisionWrites,
+		"ref-objects-cluster-scoped":             component.LegacyRefObjectsClusterScoped,
+		appfile.FlagPinnedRevisionOwner:          appfile.LegacyPinnedRevisionOwner,
+		definition.FlagServiceAccountRoleVerbs:   definition.LegacyServiceAccountRoleVerbs,
+		query.FlagFluxTreeLabels:                 query.LegacyFluxTreeLabels,
+		application.FlagWorkflowContextReference: application.LegacyWorkflowContextReference,
+		utils.FlagTerraformSharedCache:           utils.LegacyTerraformSharedCache,
 	} {
 		require.Equal(t, legacy.Audit, v, name)
 	}
@@ -51,5 +59,5 @@ func TestEveryLegacyFlagDefaultsToAudit(t *testing.T) {
 			}
 		})
 	}
-	require.GreaterOrEqual(t, n, 10, "every legacy flag is registered")
+	require.GreaterOrEqual(t, n, 14, "every legacy flag is registered")
 }

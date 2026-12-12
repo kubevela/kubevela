@@ -388,6 +388,10 @@ spec:
             - "--legacy-pinned-revision-owner={{ include "kubevela.legacyMode" .Values.legacy.pinnedRevisionOwner }}"
             - "--legacy-ref-objects-cluster-scoped={{ include "kubevela.legacyMode" .Values.legacy.refObjectsClusterScoped }}"
             - "--legacy-revision-writes={{ include "kubevela.legacyMode" .Values.legacy.revisionWrites }}"
+            - "--legacy-flux-tree-labels={{ include "kubevela.legacyMode" .Values.legacy.fluxTreeLabels }}"
+            - "--legacy-service-account-role-verbs={{ include "kubevela.legacyMode" .Values.legacy.serviceAccountRoleVerbs }}"
+            - "--legacy-terraform-shared-cache={{ include "kubevela.legacyMode" .Values.legacy.terraformSharedCache }}"
+            - "--legacy-workflow-context-reference={{ include "kubevela.legacyMode" .Values.legacy.workflowContextReference }}"
             {{- with .Values.revisionWriters }}
             - "--revision-writers={{ join "," . }}"
             {{- end }}

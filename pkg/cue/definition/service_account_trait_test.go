@@ -17,14 +17,19 @@ limitations under the License.
 package definition
 
 import (
+	"context"
 	"os"
 	"testing"
 
 	"cuelang.org/go/cue/ast"
 	"cuelang.org/go/cue/format"
 	"cuelang.org/go/cue/parser"
-	"github.com/oam-dev/kubevela/pkg/cue/process"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+
+	"github.com/oam-dev/kubevela/pkg/cue/process"
+	"github.com/oam-dev/kubevela/pkg/legacy"
+	"github.com/oam-dev/kubevela/pkg/legacy/legacytest"
 )
 
 // shippedTraitTemplate is the template block of a trait shipped in
@@ -58,7 +63,13 @@ func shippedTraitTemplate(t *testing.T, name string) string {
 // Deployment for an Application in namespace.
 func renderServiceAccount(t *testing.T, namespace string, privileges []interface{}) error {
 	t.Helper()
+	return renderServiceAccountIn(t, context.Background(), namespace, privileges)
+}
+
+func renderServiceAccountIn(t *testing.T, goCtx context.Context, namespace string, privileges []interface{}) error {
+	t.Helper()
 	ctx := process.NewContext(process.ContextData{
+		Ctx:             goCtx,
 		AppName:         "shop",
 		CompName:        "web",
 		Namespace:       namespace,
@@ -77,6 +88,10 @@ output: {
 }
 
 func TestServiceAccountTraitRefusesEscalateBindImpersonateOutsideVelaSystem(t *testing.T) {
+	require.Equal(t, legacy.Audit, LegacyServiceAccountRoleVerbs, "audit by default on this release line")
+	prev := LegacyServiceAccountRoleVerbs
+	t.Cleanup(func() { LegacyServiceAccountRoleVerbs = prev })
+	LegacyServiceAccountRoleVerbs = legacy.Off
 	for verb, resources := range map[string][]string{
 		"escalate":    {"roles", "clusterroles", "*"},
 		"bind":        {"roles", "clusterroles", "*"},
@@ -112,6 +127,9 @@ func TestServiceAccountTraitGrantsOrdinaryVerbsOutsideVelaSystem(t *testing.T) {
 }
 
 func TestServiceAccountTraitRefusesTheStarVerbOnRolesAndIdentitiesOutsideVelaSystem(t *testing.T) {
+	prev := LegacyServiceAccountRoleVerbs
+	t.Cleanup(func() { LegacyServiceAccountRoleVerbs = prev })
+	LegacyServiceAccountRoleVerbs = legacy.Off
 	for _, resource := range []string{"*", "roles", "clusterroles", "users", "groups", "serviceaccounts", "uids", "userextras/scopes"} {
 		privileges := []interface{}{map[string]interface{}{
 			"verbs": []interface{}{"*"}, "apiGroups": []interface{}{"*"}, "resources": []interface{}{resource},
@@ -129,4 +147,38 @@ func TestServiceAccountTraitGrantsTheStarVerbOnOtherResourcesOutsideVelaSystem(t
 	require.NoError(t, renderServiceAccount(t, "shop", []interface{}{map[string]interface{}{
 		"verbs": []interface{}{"*"}, "apiGroups": []interface{}{""}, "resources": []interface{}{"configmaps", "pods"},
 	}}))
+}
+
+// With --legacy-service-account-role-verbs=audit, such a rule still renders as written, and
+// each one is reported against the Application.
+func TestServiceAccountTraitGrantsRefusedVerbsInAudit(t *testing.T) {
+	prev := LegacyServiceAccountRoleVerbs
+	t.Cleanup(func() { LegacyServiceAccountRoleVerbs = prev })
+	LegacyServiceAccountRoleVerbs = legacy.Audit
+	app := legacytest.Application("shop", "shop")
+	ctx, rec := legacytest.WithApplication(context.Background(), app)
+	before := testutil.ToFloat64(legacy.Uses.WithLabelValues(FlagServiceAccountRoleVerbs))
+	require.NoError(t, renderServiceAccountIn(t, ctx, "shop", []interface{}{
+		map[string]interface{}{"verbs": []interface{}{"get", "bind"}, "apiGroups": []interface{}{"*"}, "resources": []interface{}{"roles"}},
+		map[string]interface{}{"verbs": []interface{}{"*"}, "apiGroups": []interface{}{"*"}, "resources": []interface{}{"users"}, "scope": "cluster"},
+	}))
+	require.Equal(t, before+2, testutil.ToFloat64(legacy.Uses.WithLabelValues(FlagServiceAccountRoleVerbs)), "each rule is counted")
+	got := rec.On(app)
+	require.Len(t, got, 2)
+	require.Contains(t, got[0], "the bind verb may not be granted on roles to a ServiceAccount in namespace shop")
+	require.Contains(t, got[1], "the * verb may not be granted on users")
+	require.Contains(t, got[0], "--legacy-service-account-role-verbs=audit")
+
+	require.NoError(t, renderServiceAccountIn(t, ctx, "shop", []interface{}{map[string]interface{}{
+		"verbs": []interface{}{"get"}, "apiGroups": []interface{}{""}, "resources": []interface{}{"configmaps"},
+	}}))
+	require.Len(t, rec.On(app), 2, "an ordinary rule is not reported")
+}
+
+// An error under a name that is not a --legacy-* flag here is always an error.
+func TestLegacyErrsUnderAnUnknownFlagAreErrors(t *testing.T) {
+	ctx := process.NewContext(process.ContextData{AppName: "shop", CompName: "web", Namespace: "shop", AppRevisionName: "shop-v1"})
+	require.NoError(t, NewWorkloadAbstractEngine("webservice").Complete(ctx, `output: {apiVersion: "v1", kind: "ConfigMap"}`, map[string]interface{}{}))
+	err := NewTraitAbstractEngine("t").Complete(ctx, `legacyErrs: "no-such-flag": ["refused as written"]`, map[string]interface{}{})
+	require.ErrorContains(t, err, "refused as written")
 }

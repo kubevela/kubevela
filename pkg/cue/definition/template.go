@@ -20,7 +20,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
+
+	"k8s.io/klog/v2"
 
 	"github.com/oam-dev/kubevela/pkg/cue/definition/health"
 
@@ -41,6 +44,7 @@ import (
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/cue/task"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 )
@@ -56,7 +60,57 @@ const (
 	PatchOutputsFieldName = "patchOutputs"
 	// ErrsFieldName check if errors contained in the cue
 	ErrsFieldName = "errs"
+	// LegacyErrsFieldName holds, by --legacy-* flag name, errors that flag may let through
+	LegacyErrsFieldName = "legacyErrs"
 )
+
+// FlagServiceAccountRoleVerbs is --legacy-service-account-role-verbs: whether the shipped
+// service-account trait may grant escalate, bind, impersonate or * on roles and identities
+// outside vela-system.
+const FlagServiceAccountRoleVerbs = "service-account-role-verbs"
+
+// LegacyServiceAccountRoleVerbs is --legacy-service-account-role-verbs. On this release line it
+// defaults to audit: such a rule still renders, and each one is reported.
+var LegacyServiceAccountRoleVerbs = legacy.Audit
+
+// legacyErrsFlags are the --legacy-* flags a template's legacyErrs may name.
+var legacyErrsFlags = map[string]*legacy.Mode{
+	FlagServiceAccountRoleVerbs: &LegacyServiceAccountRoleVerbs,
+}
+
+// legacyErrors returns the errors in a template's legacyErrs that their flag does not let
+// through. An error under a flag set to audit or on renders, and audit reports it; one under a
+// name that is not a flag here is always an error.
+func legacyErrors(ctx context.Context, val cue.Value, kind, name string) []string {
+	v := val.LookupPath(value.FieldPath(LegacyErrsFieldName))
+	if !v.Exists() {
+		return nil
+	}
+	var byFlag map[string][]string
+	if err := v.Decode(&byFlag); err != nil {
+		klog.Warningf("%s definition '%s' has malformed '%s' field (expected a list of strings per flag): %v", kind, name, LegacyErrsFieldName, err)
+		return nil
+	}
+	flags := make([]string, 0, len(byFlag))
+	for flag := range byFlag {
+		flags = append(flags, flag)
+	}
+	sort.Strings(flags)
+	var out []string
+	for _, flag := range flags {
+		mode, known := legacyErrsFlags[flag]
+		for _, msg := range byFlag[flag] {
+			if !known {
+				out = append(out, msg)
+				continue
+			}
+			if err := mode.Check(ctx, nil, nil, flag, msg); err != nil {
+				out = append(out, err.Error())
+			}
+		}
+	}
+	return out
+}
 
 const (
 	// AuxiliaryWorkload defines the extra workload obj from a workloadDefinition,
@@ -347,6 +401,9 @@ func (td *traitDef) Complete(ctx process.Context, abstractTemplate string, param
 		if err := parseErrors(errs); err != nil {
 			return err
 		}
+	}
+	if refused := legacyErrors(ctx.GetCtx(), val, "Trait", td.name); len(refused) > 0 {
+		return errors.Errorf("%s", refused[0])
 	}
 
 	return nil

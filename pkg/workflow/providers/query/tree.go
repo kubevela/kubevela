@@ -43,6 +43,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	velatypes "github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/utils/types"
@@ -948,6 +949,12 @@ func listItemByRule(clusterCTX context.Context, k8sClient client.Client, resourc
 		for _, item := range items {
 			if managed(item) {
 				kept = append(kept, item)
+				continue
+			}
+			detail := fmt.Sprintf("%s %s/%s carries the labels of %s %s/%s, which does not manage it, and is counted as its child",
+				item.GetKind(), item.GetNamespace(), item.GetName(), parentObject.GetKind(), parentObject.GetNamespace(), parentObject.GetName())
+			if LegacyFluxTreeLabels.Check(clusterCTX, nil, nil, FlagFluxTreeLabels, detail) == nil {
+				kept = append(kept, item)
 			}
 		}
 		items = kept
@@ -957,6 +964,15 @@ func listItemByRule(clusterCTX context.Context, k8sClient client.Client, resourc
 	})
 	return items, nil
 }
+
+// FlagFluxTreeLabels is --legacy-flux-tree-labels: whether an object carrying a Flux HelmRelease's
+// or Kustomization's name and namespace labels is its child in the resource tree even when the
+// release does not manage it.
+const FlagFluxTreeLabels = "flux-tree-labels"
+
+// LegacyFluxTreeLabels is --legacy-flux-tree-labels. On this release line it defaults to audit:
+// every labelled object is still a child, and each one the release does not manage is reported.
+var LegacyFluxTreeLabels = legacy.Audit
 
 // fluxManaged returns, for a Flux HelmRelease or Kustomization, which of the objects carrying
 // its name and namespace labels it actually manages, or nil for any other parent. The labels
