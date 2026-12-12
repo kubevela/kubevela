@@ -52,7 +52,8 @@ func TestATerraformCloneIsNotSharedAcrossNamespaces(t *testing.T) {
 
 	_, err = GetTerraformConfigurationFromRemoteFor("team-b", "db", url, "private", nil)
 	require.Error(t, err, "team-b must clone for itself, not read team-a's clone")
-	require.ErrorContains(t, err, "--legacy-terraform-shared-cache=audit or on")
+	require.NotContains(t, err.Error(), "team-a", "the error names no other namespace's definition")
+	require.NotContains(t, err.Error(), "--legacy-terraform-shared-cache", "nor hints that another clone exists")
 
 	conf, err = GetTerraformConfigurationFromRemoteFor("team-a", "db", url, "private", nil)
 	require.NoError(t, err, "team-a's cached clone is unaffected")
