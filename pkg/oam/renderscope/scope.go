@@ -35,6 +35,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/kubevela/pkg/multicluster"
 
@@ -150,8 +151,13 @@ func WithPlacements(ctx context.Context, placements map[string][]string) context
 }
 
 // placedIn reports whether the Application's topology places it into
-// namespace on the managed cluster.
+// namespace on the managed cluster. The system definition namespace and
+// kube-* namespaces are its own there only when it is in that namespace on
+// the hub.
 func (s Scope) placedIn(cluster, namespace string) bool {
+	if namespace != s.AppNamespace && (namespace == oam.SystemDefinitionNamespace || strings.HasPrefix(namespace, "kube-")) {
+		return false
+	}
 	return namespace != "" && !multicluster.IsLocal(cluster) && slices.Contains(s.Placements[cluster], namespace)
 }
 

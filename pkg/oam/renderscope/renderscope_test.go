@@ -413,3 +413,25 @@ func TestNamespaceRefusalNamesTheNamespace(t *testing.T) {
 	require.NotContains(t, err.Error(), "vela-system/vela-system")
 	require.ErrorContains(t, CheckWrite(tenant, Target{Name: "team-b", GroupKind: schema.GroupKind{Kind: "Namespace"}}), "may not write Namespace team-b:")
 }
+
+// The system definition namespace and kube-* namespaces on a managed cluster are an
+// Application's own only when they are its namespace on the hub.
+func TestPlacementSystemNamespacesStaySystem(t *testing.T) {
+	withGrants(t)
+	placements := map[string][]string{"spoke-1": {"service-x", "vela-system", "kube-system", "kube-public"}}
+	on := func(ns string) Target {
+		return Target{Cluster: "spoke-1", Namespace: ns, Name: "x", GroupKind: secret, Namespaced: true}
+	}
+	tenant := WithDefinition(WithPlacements(WithAppNamespace(context.Background(), "team-a"), placements),
+		DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "team-a"})
+	require.NoError(t, CheckRead(tenant, on("service-x")))
+	require.NoError(t, CheckWrite(tenant, on("service-x")))
+	for _, ns := range []string{"vela-system", "kube-system", "kube-public"} {
+		require.ErrorContains(t, CheckRead(tenant, on(ns)), "spoke-1", ns)
+		require.ErrorContains(t, CheckWrite(tenant, on(ns)), "spoke-1", ns)
+	}
+
+	system := WithDefinition(WithPlacements(WithAppNamespace(context.Background(), "vela-system"), placements),
+		DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "vela-system"})
+	require.NoError(t, CheckRead(system, on("vela-system")), "an Application in vela-system placed into vela-system")
+}
