@@ -248,7 +248,7 @@ func TestQueryConfinesReads(t *testing.T) {
 			return v, nil
 		})
 	}
-	fns := confineQuery(recording)
+	fns := confineQuery(recording, false)
 
 	steps := []workflowv1alpha1.WorkflowStep{
 		{WorkflowStepBase: workflowv1alpha1.WorkflowStepBase{Name: "tenant", Type: "mine"}},
@@ -270,8 +270,6 @@ func TestQueryConfinesReads(t *testing.T) {
 			require.NoError(t, call(t, fns, ctx, do, app("shared")), name+" "+do+": read grant")
 			require.ErrorContains(t, call(t, fns, ctx, do, app("vela-system")), "readable-from", name+" "+do)
 		}
-		require.ErrorContains(t, call(t, fns, ctx, "listAppliedResources", `app: {name: "x", namespace: "vela-system"}`),
-			"readable-from", name+": parameters at the top level (#GetApplicationTree, legacy ql)")
 
 		events := func(ns, cluster string) string {
 			return `$params: {value: {apiVersion: "v1", kind: "Pod", metadata: {name: "p", namespace: "` + ns + `"}}, cluster: "` + cluster + `"}`
@@ -375,7 +373,7 @@ func TestQueryLegacyReads(t *testing.T) {
 			ran = append(ran, "collectLogsInPod")
 			return v, nil
 		}),
-	})
+	}, false)
 	steps := []workflowv1alpha1.WorkflowStep{{WorkflowStepBase: workflowv1alpha1.WorkflowStepBase{Name: "s", Type: "mine"}}}
 	ctx := stepCtx(cli, "s", steps, map[string]*v1beta1.WorkflowStepDefinition{"mine": stepDef("mine", "team-a")})
 	tree := `$params: app: {name: "core", namespace: "vela-system"}`
@@ -400,7 +398,7 @@ func TestQueryKubeWritesAreWrites(t *testing.T) {
 			ran = append(ran, "apply")
 			return v, nil
 		}),
-	})
+	}, true)
 	renderscope.SetScopeRequired(true)
 	t.Cleanup(func() { renderscope.SetScopeRequired(false) })
 	prev := renderscope.LegacyCrossNamespaceReads
@@ -410,4 +408,33 @@ func TestQueryKubeWritesAreWrites(t *testing.T) {
 	err := call(t, fns, context.Background(), "apply", `$params: {cluster: "", value: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "c", namespace: "vela-system"}}}`)
 	require.ErrorContains(t, err, "--legacy-cross-namespace-writes")
 	require.Empty(t, ran)
+}
+
+// Each query package's reads are checked where its providers decode them: the legacy ql
+// providers at the top level of the call, the query providers under $params.
+func TestQueryChecksTheShapeItsProviderReads(t *testing.T) {
+	cli := scopeTestClient(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "vela-system"}})
+	prev := renderscope.DefaultGrants
+	renderscope.DefaultGrants = renderscope.NewGrants(func() client.Reader { return cli }, 0)
+	t.Cleanup(func() { renderscope.DefaultGrants = prev })
+	recording := func() map[string]cuexruntime.ProviderFn {
+		return map[string]cuexruntime.ProviderFn{
+			"listAppliedResources": cuexruntime.NativeProviderFn(func(_ context.Context, v cue.Value) (cue.Value, error) { return v, nil }),
+			"collectLogsInPod":     cuexruntime.NativeProviderFn(func(_ context.Context, v cue.Value) (cue.Value, error) { return v, nil }),
+		}
+	}
+	legacyFns, fns := confineQuery(recording(), true), confineQuery(recording(), false)
+	steps := []workflowv1alpha1.WorkflowStep{{WorkflowStepBase: workflowv1alpha1.WorkflowStepBase{Name: "s", Type: "mine"}}}
+	ctx := stepCtx(cli, "s", steps, map[string]*v1beta1.WorkflowStepDefinition{"mine": stepDef("mine", "team-a")})
+
+	own := `app: {name: "shop", namespace: "team-a"}`
+	other := `app: {name: "core", namespace: "vela-system"}`
+	require.NoError(t, call(t, legacyFns, ctx, "listAppliedResources", own), "ql: the Application's own namespace")
+	require.NoError(t, call(t, fns, ctx, "listAppliedResources", "$params: "+own), "query: the Application's own namespace")
+	require.ErrorContains(t, call(t, legacyFns, ctx, "listAppliedResources", other+"\n$params: "+own), "readable-from",
+		"ql: the top level is what its provider reads")
+	require.ErrorContains(t, call(t, fns, ctx, "listAppliedResources", own+"\n$params: "+other), "readable-from",
+		"query: $params is what its provider reads")
+	require.ErrorContains(t, call(t, legacyFns, ctx, "collectLogsInPod",
+		`namespace: "vela-system", pod: "p", options: container: "c"`+"\n"+`$params: {namespace: "team-a", pod: "p"}`), "never granted")
 }
