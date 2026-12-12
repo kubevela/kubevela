@@ -390,8 +390,8 @@ decode_trackers() {
 	local zstd_cmd="${PREUPGRADE_ZSTD:-zstd}" i type data out
 	: >"$tmp/rt-decoded.jsonl"
 	jq -r --arg sysns "$namespace" '.items | to_entries[]
-		| select((.value.spec.compression.type // "") != ""
-			and ((.value.metadata.labels // {})["app.oam.dev/namespace"] // "") as $o | $o != "" and $o != $sysns)
+		| ((.value.metadata.labels // {})["app.oam.dev/namespace"] // "") as $o
+		| select((.value.spec.compression.type // "") != "" and $o != "" and $o != $sysns)
 		| "\(.key)\t\(.value.spec.compression.type)\t\(.value.spec.compression.data // "")"' "$tmp/resourcetrackers.json" |
 		while IFS="$(printf '\t')" read -r i type data; do
 			case "$type" in

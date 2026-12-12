@@ -55,8 +55,8 @@ run_scenario() {
 	want_exit="$(sed -n 's/^exit //p' "$dir/expect")"
 	want_exit="${want_exit:-0}"
 	{
-		grep -qx alone "$dir/expect" || grep -v '^exit \|^match ' "$data/base/expect"
-		grep -v '^exit \|^match \|^alone$\|^zstd ' "$dir/expect" || true
+		grep -qx alone "$dir/expect" || grep -Ev '^(exit |match )' "$data/base/expect"
+		grep -Ev '^(exit |match |alone$|zstd )' "$dir/expect" || true
 	} |
 		sed '/^$/d' | sort >"$work/want"
 
