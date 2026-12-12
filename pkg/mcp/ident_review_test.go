@@ -76,6 +76,18 @@ var _ = Describe("identifier cleaning", func() {
 		Expect(redactMap(in)).To(HaveKeyWithValue("imagePullSecrets", redactedValue), "the views still show one marker")
 	})
 
+	It("redacts key data under its own names but not a key that only starts with it", func() {
+		out := redactMap(map[string]any{"keyDatabase": "orders", "client-key-data": "S0VZ", "keyData": "S0VZ", "tls_key_data_b64": "S0VZ"}).(map[string]any)
+		Expect(out).To(HaveKeyWithValue("keyDatabase", "orders"))
+		Expect(out).To(HaveKeyWithValue("client-key-data", redactedValue))
+		Expect(out).To(HaveKeyWithValue("keyData", redactedValue))
+		Expect(out).To(HaveKeyWithValue("tls_key_data_b64", redactedValue))
+		Expect(redactLine("keyDatabase=orders")).To(Equal("keyDatabase=orders"))
+		Expect(redactLine("client-key-data: S0VZ")).To(Equal("client-key-data: " + redactedValue))
+		Expect(redactLine("keyData=S0VZ")).To(Equal("keyData=" + redactedValue))
+		Expect(redactLine("tls_key_data_b64=S0VZ")).To(Equal("tls_key_data_b64=" + redactedValue))
+	})
+
 	It("keeps a key with a control character apart from its clean name", func() {
 		hidden := "\x01image"
 		out := redactMap(map[string]any{hidden: "other", "image": "real"}).(map[string]any)
