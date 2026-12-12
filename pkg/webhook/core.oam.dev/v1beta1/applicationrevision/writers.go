@@ -17,13 +17,17 @@ limitations under the License.
 package applicationrevision
 
 import (
+	"encoding/csv"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/pflag"
 )
 
-// AddWritersFlag adds --revision-writers to fs, setting target. Each entry is a user name, or
+// AddWritersFlag adds --revision-writers to fs, setting target. The value is read as CSV, as
+// a string slice flag is, so a quoted entry may hold a comma. Each entry is a user name, or
 // group: and a group name, with no surrounding space; any other entry is refused when the flag
 // is parsed, as it could never match a writer.
 func AddWritersFlag(fs *pflag.FlagSet, target *[]string) {
@@ -37,8 +41,15 @@ type writersValue struct {
 }
 
 func (w *writersValue) Set(s string) error {
+	entries, err := csv.NewReader(strings.NewReader(s)).Read()
+	if errors.Is(err, io.EOF) {
+		entries, err = nil, nil // an empty value lists no one
+	}
+	if err != nil {
+		return fmt.Errorf("%q is not a comma-separated list: %w", s, err)
+	}
 	var parsed []string
-	for _, e := range strings.Split(s, ",") {
+	for _, e := range entries {
 		switch name, isGroup := strings.CutPrefix(e, groupPrefix); {
 		case e == "":
 			return fmt.Errorf("an empty entry in %q", s)
@@ -61,7 +72,11 @@ func (w *writersValue) String() string {
 	if w.target == nil {
 		return "[]"
 	}
-	return "[" + strings.Join(*w.target, ",") + "]"
+	var b strings.Builder
+	cw := csv.NewWriter(&b)
+	_ = cw.Write(*w.target)
+	cw.Flush()
+	return "[" + strings.TrimSuffix(b.String(), "\n") + "]"
 }
 
 func (w *writersValue) Type() string { return "strings" }

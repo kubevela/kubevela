@@ -39,11 +39,17 @@ func TestRevisionWritersAreCheckedWhenParsed(t *testing.T) {
 	got, err = parse("--revision-writers=a", "--revision-writers=group:b")
 	require.NoError(t, err)
 	require.Equal(t, []string{"a", "group:b"}, got, "repeated, the flag adds")
+	got, err = parse(`--revision-writers="oidc:a,b",group:c`)
+	require.NoError(t, err)
+	require.Equal(t, []string{"oidc:a,b", "group:c"}, got, "read as CSV, so a quoted entry keeps its comma")
+	got, err = parse("--revision-writers=")
+	require.NoError(t, err)
+	require.Empty(t, got, "an empty value lists no one")
 	got, err = parse()
 	require.NoError(t, err)
 	require.Empty(t, got)
 
-	for _, bad := range []string{"a, group:b", "a,,b", "group:", " a", "group: b"} {
+	for _, bad := range []string{"a, group:b", "a,,b", "group:", " a", "group: b", `"a`} {
 		_, err := parse("--revision-writers=" + bad)
 		require.Error(t, err, bad)
 	}
