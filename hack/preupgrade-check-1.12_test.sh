@@ -170,5 +170,16 @@ for app in hook-resolves-to-metadata call-resolves-to-metadata; do
 	fi
 done
 
+# The group pattern check agrees with Go's regexp.Compile on go-regexp.tsv: patterns, each with
+# Go's verdict once every * reads as .*.
+defs="$(sed -n '/^  def goescape/,/| .bad or .depth != 0;/p' "$check")"
+if differ="$(jq -Rr "$defs"' split("\t") as [$want, $p]
+	| ($p | gsub("\\*"; ".*") | if gorefuses then "refused" else "compiles" end) as $got
+	| select($got != $want) | "\($p): \($got), Go: \($want)"' "$data/go-regexp.tsv" 2>&1)" && [ -n "$defs" ] && [ -z "$differ" ]; then
+	passed=$((passed + 1))
+else
+	fail "go-regexp" "the group pattern check disagrees with Go: $differ"
+fi
+
 echo "$passed passed, $failed failed$(if [ "$skipped" -gt 0 ]; then echo ", $skipped skipped"; fi)"
 [ "$failed" -eq 0 ]

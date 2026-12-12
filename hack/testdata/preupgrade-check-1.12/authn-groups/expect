@@ -1,0 +1,5 @@
+warn authentication Application team-a/outside
+info authentication Application team-a/padded
+info authentication Applications (3 with an identity)
+warn authentication MutatingWebhookConfiguration kubevela-vela-core-admission
+match system:masters

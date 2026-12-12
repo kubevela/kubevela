@@ -191,6 +191,12 @@ collect() {
 			exit 2
 		fi
 	fi
+	# The mutating webhooks, without their caBundle, for the Application entry authentication relies
+	# on. Without permission to list them the check runs without them.
+	kubectl get mutatingwebhookconfigurations -o json 2>/dev/null |
+		jq '{items: [.items[] | {metadata: {name: .metadata.name}, webhooks: [(.webhooks // [])[]
+			| {name, failurePolicy, namespaceSelector, objectSelector, clientConfig: {service: .clientConfig.service}}]}]}' \
+			>"$tmp/mutatingwebhookconfigurations.json" 2>/dev/null || rm -f "$tmp/mutatingwebhookconfigurations.json"
 	if kubectl get crd applications.argoproj.io >/dev/null 2>&1; then
 		kubectl get applications.argoproj.io -A -o json >"$tmp/argocd-applications.json" 2>"$tmp/err" ||
 			echo '{"items":[]}' >"$tmp/argocd-applications.json"
@@ -453,6 +459,11 @@ if [ ! -s "$tmp/jobs.json" ]; then
 	jobs_read=false
 	echo '{"items":[]}' >"$tmp/jobs.json"
 fi
+mwh_read=true
+if [ ! -s "$tmp/mutatingwebhookconfigurations.json" ]; then
+	mwh_read=false
+	echo '{"items":[]}' >"$tmp/mutatingwebhookconfigurations.json"
+fi
 pcs_read=true
 if [ ! -s "$tmp/priorityclasses.json" ]; then
 	pcs_read=false
@@ -482,7 +493,7 @@ def semver:
 # The release each change shipped in, from the tags: v1.11.1 carries the trait conflict webhook and
 # the HTTP guard's deny lists; v1.11.2 the loopback denial, the timeout bounds, the Application
 # namespace rule for helmchart sources, Terraform SSH keys and config steps, and the vela-cli Job's
-# account.
+# account. A change with no entry is in no released 1.11, so every 1.11 meets it first at 1.12.
 def first_version: {
   "trait-conflicts": "1.11.1", "http-deny": "1.11.1", "http-loopback": "1.11.2", "http-timeout": "1.11.2",
   "helm-sources": "1.11.2", "terraform-ssh": "1.11.2", "vela-cli-account": "1.11.2", "config-steps": "1.11.2"};
@@ -501,7 +512,7 @@ def first_version: {
     ($release[0][0].chart // "" | ltrimstr("vela-core-"))]
    | map(select(semver != null)) | first // null) as $runningStr
 | ($runningStr | if . == null then null else semver end) as $running
-| def since($change): $running != null and $running >= (first_version[$change] | semver);
+| def since($change): first_version[$change] != null and $running != null and $running >= (first_version[$change] | semver);
   def vlabel: if $runningStr == null then "an unknown version" else "v" + ($runningStr | ltrimstr("v")) end;
 
 # A finding whose change may already apply: reported as failing today once the running version
@@ -665,6 +676,48 @@ def first_version: {
       else reesc end) | join("");
   def globmatch($p): . as $s | ($p | globvalid) and ($s | test("^" + ($p | globre) + "$"));
 
+# Whether Go's regexp.Compile refuses an expression. jq's Oniguruma takes constructs RE2 leaves out
+# (lookaround, backreferences, possessive and nested repeats, more escapes and flags) and refuses
+# some RE2 takes, so the syntax is checked here token by token. Unicode class names are not.
+  def goescape($inclass):
+    .[1:] as $e
+    | if $e == "" then false
+      elif ($e | test("^x[0-9A-Fa-f]{2}$")) or ($e | test("^p\\{[A-Za-z_]+\\}$")) then true
+      elif ($e | test("^x\\{[0-9A-Fa-f]+\\}$")) then ($e[2:-1] | ascii_downcase | sub("^0+"; "")) | (length < 6) or (length == 6 and . <= "10ffff")
+      elif ($e | test("^[0-7]+$")) then ($e | test("^(0[0-7]{0,2}|[1-7][0-7]{1,2})$"))
+      elif ($e | test("^[A-Za-z]$")) then ($inclass | if . then "dDsSwWpPafnrtv" else "AbBzdDsSwWpPafnrtv" end | contains($e))
+      elif ($e | test("^[0-9]$")) then false
+      else ($e | explode[0]) < 128 end;
+  def gosetclass: startswith("[:") or test("^\\\\[dDsSwWpP]");
+  def goclass:
+    (.[1:-1] | ltrimstr("^")) as $in
+    | [$in | scan("\\[:\\^?[A-Za-z]*:\\]|\\\\(?:x\\{[0-9A-Fa-f]+\\}|x[0-9A-Fa-f]{2}|p\\{[A-Za-z_]+\\}|[0-7]{1,3}|.)?|.")] as $t
+    | all($t[]; if startswith("[:") then (ltrimstr("[:") | ltrimstr("^") | rtrimstr(":]")) as $n
+          | ["alnum", "alpha", "ascii", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "word", "xdigit"] | index($n) != null
+        elif startswith("\\") then goescape(true) else true end)
+      and all(range(1; ($t | length) - 1); . as $i | ($t[$i] != "-")
+        or (($t[$i - 1] | gosetclass | not) and ($t[$i + 1] | gosetclass | not)
+          and (($t[$i - 1] | length) != 1 or ($t[$i + 1] | length) != 1 or ($t[$i - 1] | explode[0]) <= ($t[$i + 1] | explode[0]))));
+  def gorefuses:
+    [scan("\\\\Q.*?(?:\\\\E|$)|\\[\\^?\\]?(?:\\[:\\^?[A-Za-z]*:\\]|\\\\.|[^\\]\\\\])*\\]|\\\\(?:x\\{[0-9A-Fa-f]+\\}|x[0-9A-Fa-f]{2}|p\\{[A-Za-z_]+\\}|[0-7]{1,3}|.)?|\\(\\?(?:P?<[A-Za-z0-9_]+>|[imsU]*(?:-[imsU]*)?[:)])|\\(\\?|\\{[0-9]+(?:,[0-9]*)?\\}|.")]
+    | reduce .[] as $k ({prev: "open", depth: 0, bad: false};
+        if .bad then .
+        elif ($k | startswith("\\Q")) then (if ($k | IN("\\Q", "\\Q\\E")) then . else .prev = "atom" end)
+        elif ($k | startswith("[")) then (if ($k | length) > 1 and ($k | goclass) then .prev = "atom" else .bad = true end)
+        elif ($k | startswith("\\")) then (if ($k | goescape(false)) then .prev = "atom" else .bad = true end)
+        elif $k == "(?" then .bad = true
+        elif ($k | startswith("(?")) and ($k | endswith(")")) then .prev = "open"
+        elif ($k | startswith("(")) then .prev = "open" | .depth += 1
+        elif $k == ")" then .depth -= 1 | .prev = "atom" | (if .depth < 0 then .bad = true else . end)
+        elif $k == "|" then .prev = "open"
+        elif $k == "?" and .prev == "rep" then .prev = "lazy"
+        elif ($k | IN("*", "+", "?")) or ($k | test("^\\{[0-9]")) then
+          if .prev != "atom" then .bad = true
+          elif ($k | startswith("{")) and ([$k | scan("[0-9]+") | tonumber] | any(. > 1000) or (length == 2 and .[0] > .[1])) then .bad = true
+          else .prev = "rep" end
+        else .prev = "atom" end)
+    | .bad or .depth != 0;
+
 # Addresses as bit strings, for CIDR matching.
   def hex2n: explode | map(if . >= 97 then . - 87 elif . >= 65 then . - 55 else . - 48 end) | reduce .[] as $d (0; . * 16 + $d);
   def bits($w): . as $n | [range($w - 1; -1; -1) as $i | (($n / pow(2; $i)) | floor) % 2 | tostring] | join("");
@@ -746,6 +799,11 @@ def first_version: {
      (if $r.namespaceSelector != null then "namespaces matching \($r.namespaceSelector | tojson)" else empty end)] | join(" or ");
 
   ($after.AuthenticateApplication) as $authn
+# The group pattern 1.12 holds stored groups to: each * is any run of characters, matched anywhere
+# in a group (pkg/auth/userinfo.go groupPatternExpr).
+| ((if $helmRead then $vals.authentication.groupPattern else arg("authentication-group-pattern") end) // "kubevela:*") as $gpat
+| ($gpat | gsub("\\*"; ".*")) as $gre
+| ($gre | gorefuses) as $gbad
 | (reduce items($secrets)[] as $s ({}; .[$s | nn] = $s)) as $sidxs
 | (reduce (items($cms)[] | select(.metadata.name | startswith("config-template-"))) as $c ({}; .[$c | nn] = $c)) as $tmpls
 | (reduce items($shosts)[] as $h ({}; .["\($h.namespace)/\($h.name)/\($h.key)"] = $h)) as $hostOf
@@ -1750,7 +1808,96 @@ else [
           ([ if any($imports[]; startswith("import \"vela/helm\"")) then "deploy the chart with a helmchart component" else empty end,
              if any($imports[]; test(" is Package ")) then "install the PolicyDefinition in \($sysns), or move what it needs out of the Package" else empty end ] | join("; "));
           guide("packages"))
-    )
+    ),
+
+# 32. Authentication. With it on, 1.12 needs the Application mutating webhook, failing closed (the
+# chart refuses to render and vela-core to start otherwise, cmd/core/app/server.go
+# checkAuthentication), refuses to start on a group pattern Go cannot compile, and acts only as the
+# stored groups the pattern admits (pkg/auth/userinfo.go GetUserInfoInAnnotation).
+  ( select($authn)
+    | (if $helmRead then "Release \($ns)/\($rel)" else "Deployment \(items($deploy)[0] | nn)" end) as $where
+    | (if $helmRead then orelse($vals.admissionWebhooks.enabled; true) | not
+       else ([$args[] | select(. == "--use-webhook" or . == "--use-webhook=true")] | length) == 0 end) as $noHook
+    # The chart's kubevela.webhookRuntimeCerts: only then does vela-core set the failure policy.
+    | ($helmRead and orelse($vals.admissionWebhooks.enabled; true) and orelse($vals.admissionWebhooks.patch.enabled; true)
+       and $vals.admissionWebhooks.certManager.enabled != true) as $runtimeCerts
+    | (orelse($vals.authentication.defaultUser; null) // arg("authentication-default-user") // "kubevela:vela-core") as $defaultUser
+    | ( select($noHook)
+        | fx("authentication"; "error"; "authentication"; $where;
+            "authentication is on and the admission webhooks are off (\(if $helmRead then "admissionWebhooks.enabled: false" else "no --use-webhook" end))";
+            "the 1.12 chart refuses to render and vela-core refuses to start: without the Application webhook, whoever writes an Application chooses the identity it runs as";
+            "set admissionWebhooks.enabled: true, or authentication.enabled: false, in your values file before upgrading";
+            guide("authentication")) ),
+      ( select($noHook | not)
+        | select(if $helmRead then $runtimeCerts and $vals.admissionWebhooks.failurePolicy == "Ignore" else arg("webhook-failure-policy") == "Ignore" end)
+        | fx("authentication"; "error"; "authentication"; $where;
+            "authentication is on and the webhooks fail open (\(if $helmRead then "admissionWebhooks.failurePolicy: Ignore" else "--webhook-failure-policy=Ignore" end))";
+            "the 1.12 chart refuses to render and vela-core refuses to start: an Application written while the webhook cannot be reached keeps whatever identity its author wrote";
+            "set admissionWebhooks.failurePolicy: Fail in your values file, and run two or more vela-core replicas, since Applications cannot be written while none is ready";
+            guide("authentication")) ),
+      ( select($helmRead and ($noHook | not) and ($runtimeCerts | not) and $vals.admissionWebhooks.failurePolicy == "Ignore")
+        | f("warn"; "authentication"; $where;
+            "authentication is on with admissionWebhooks.failurePolicy Ignore and \(if $vals.admissionWebhooks.certManager.enabled == true then "cert-manager" else "a supplied webhook certificate" end): 1.12 renders the Application mutating webhook with failurePolicy Fail whatever the value says, so Applications cannot be written while no vela-core pod is ready";
+            "run two or more vela-core replicas, and expect Application writes to be refused while vela-core is down";
+            guide("authentication")) ),
+      ( select($gbad)
+        | fx("authentication"; "error"; "authentication"; $where;
+            "the group pattern \($gpat | @json) is not a Go regular expression once each * reads as .*";
+            "vela-core 1.12 refuses to start (--authentication-group-pattern is not a pattern groups can be matched against)";
+            "set authentication.groupPattern in your values file to literal text and *, such as kubevela:*";
+            guide("authentication")) ),
+      ( select(($gbad | not) and (try ("" | test($gre) | false) catch true))
+        | f("info"; "authentication"; $where;
+            "the group pattern \($gpat | @json) is one Go accepts and this check's jq cannot compile, so the groups stored on Applications were not checked against it";
+            "check that each Application's app.oam.dev/group lists only groups the pattern admits; 1.12 drops the others";
+            guide("authentication")) ),
+      ( items($apps)[] as $a
+        | [($a.metadata.annotations["app.oam.dev/group"] // "") | split(",")[] | select(trim != "")] as $groups
+        | ( [$groups[] | select(. != trim)] as $padded
+            | select(($padded | length) > 0)
+            | f("info"; "authentication"; "Application \($a | nn)";
+                "stored groups \($padded | map(@json) | join(", ")) carry spaces: 1.11 acts as each group spaces and all, which no binding names, and 1.12 trims them, so the Application gains what is bound to \($padded | map(trim) | join(", "))";
+                "check that the RoleBindings and ClusterRoleBindings of \($padded | map(trim) | join(", ")) are meant for this Application, or write it again as its owner";
+                guide("authentication")) ),
+          ( select($gbad | not)
+            | [$groups[] | trim | select((try test($gre) catch true) | not)] as $out
+            | select(($out | length) > 0)
+            | f("warn"; "authentication"; "Application \($a | nn)";
+                "stored groups \($out | join(", ")) are outside the group pattern \($gpat): 1.12 drops them when it reconciles, and the Application runs without their rights";
+                "widen authentication.groupPattern to admit them, or write the Application again as a member of an admitted group (any spec, label or annotation change stamps the groups again)";
+                guide("authentication")) ) ),
+      ( [items($apps)[] | (.metadata.annotations // {}) as $an
+          | select(any("app.oam.dev/username", "app.oam.dev/group", "app.oam.dev/service-account-name"; ($an[.] // "") != ""))] as $ids
+        | select(($ids | length) > 0)
+        | ($vals.authentication.verifyIdentity == true) as $verify
+        | f(if $verify then "warn" else "info" end; "authentication"; "Applications (\($ids | length) with an identity)";
+            (if $verify then "authentication.verifyIdentity is true in your values, so 1.12 acts only as an identity the webhook signed; these Applications carry no signature until they are written again, and run as \($defaultUser) until then"
+             else "1.12 signs the identity the webhook stamps; these Applications carry no signature until they are written again, so with authentication.verifyIdentity on they would run as \($defaultUser)" end);
+            "write each again as its owner (any spec, label or annotation change), and wait for the metric kubevela_application_identity_unverified to reach 0 before setting authentication.verifyIdentity: true\(if $verify then "; set it to false for the upgrade" else "" end)";
+            guide("authentication")) ),
+      # While authentication is on, an Application the entry does not stamp keeps the identity its
+      # author wrote, and 1.12 acts as it.
+      ( select($mwhRead and ($now.AuthenticateApplication // false))
+        | [items($mwhs)[] as $c | ($c.webhooks // [])[]
+            | select(.name == "mutating.core.oam.dev.v1beta1.applications" and (.clientConfig.service.namespace // $ns) == $ns)
+            | {c: $c.metadata.name, w: .}] as $entries
+        | if ($entries | length) == 0 then
+            f("warn"; "authentication"; "MutatingWebhookConfigurations";
+              "authentication is on and no MutatingWebhookConfiguration holds vela-core's Application entry (mutating.core.oam.dev.v1beta1.applications), so Applications keep the identity their authors wrote, which 1.12 acts as";
+              "upgrade with the chart's webhooks on; then write each Application again as its owner, or turn on authentication.verifyIdentity once they are, so only identities the webhook signed are acted as";
+              guide("authentication"))
+          else
+            $entries[] as $e
+            | [ (select($e.w.failurePolicy == "Ignore") | "its failurePolicy is Ignore, so an Application written while vela-core could not be reached kept the identity its author wrote"),
+                ("namespaceSelector", "objectSelector") as $k | $e.w[$k] // {}
+                | select(((.matchLabels // {}) | length) > 0 or ((.matchExpressions // []) | length) > 0)
+                | "its \($k) leaves some Applications unstamped, so they keep the identity their authors wrote" ] as $why
+            | select(($why | length) > 0)
+            | f("warn"; "authentication"; "MutatingWebhookConfiguration \($e.c)";
+                "authentication is on and the Application entry lets Applications through unstamped: \($why | join("; ")); 1.12 acts as those identities";
+                "upgrade with the 1.12 chart, which renders the entry with failurePolicy Fail and no selector; then write each Application admitted that way again as its owner, or turn on authentication.verifyIdentity once they are";
+                guide("authentication"))
+          end ) )
 ] end)
 | map(select(. != null))
 | unique_by([.level, .check, .object, .problem])
@@ -1760,6 +1907,7 @@ JQ
 findings="$(jq -n \
 	--arg ns "$namespace" --arg rel "$release" --argjson helmRead "$helm_read" --argjson nodesRead "$nodes_read" --argjson pcsRead "$pcs_read" \
 	--argjson jobsRead "$jobs_read" --slurpfile jobs "$tmp/jobs.json" \
+	--argjson mwhRead "$mwh_read" --slurpfile mwhs "$tmp/mutatingwebhookconfigurations.json" \
 	--slurpfile apps "$tmp/applications.json" --slurpfile wfs "$tmp/workflows.json" \
 	--slurpfile cdefs "$tmp/componentdefinitions.json" --slurpfile tdefs "$tmp/traitdefinitions.json" \
 	--slurpfile pdefs "$tmp/policydefinitions.json" --slurpfile sdefs "$tmp/workflowstepdefinitions.json" \
@@ -1798,7 +1946,8 @@ else
 			global-policies resource-trait configs definition-restrictions cert-manager gitops images step-definitions \
 			task-probes affinity-trait builtin-edits helmchart-release chart-edits definition-revision-pins workload-writes workload-reads \
 			tenant-definitions cross-namespace-reads helm-cross-namespace packages system-namespace-writes cluster-scoped-writes \
-			resourcetrackers-unread helm-cluster-scoped vela-addon-source pinned-revision-owner tenant-policy-packages; do
+			resourcetrackers-unread helm-cluster-scoped vela-addon-source pinned-revision-owner tenant-policy-packages \
+			authentication; do
 			incomplete=""
 			case "$check" in system-namespace-writes | cluster-scoped-writes)
 				[ "$unread_trackers" = 0 ] || incomplete=" (incomplete: $(count "$unread_trackers" ResourceTracker) not read)" ;;
