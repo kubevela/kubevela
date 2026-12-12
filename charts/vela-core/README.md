@@ -137,7 +137,12 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 | `legacy.terraformSharedCache`       | Keep reading a remote Terraform module whose own clone fails from a same-named definition's clone of it in another namespace (--legacy-terraform-shared-cache)                                                             | `audit` |
 | `legacy.workflowContextReference`   | Keep copying into an ApplicationRevision the workflow context ConfigMap its Application's status names when that is not the Application's own (--legacy-workflow-context-reference)                                        | `audit` |
 | `legacy.workloadReadProviders`      | Keep vela/kube #Get and #List callable from component, trait and policy templates; not recommended and never documented (--legacy-workload-read-providers)                                                                 | `audit` |
-| `revisionWriters`                   | Users, or groups as group:<name>, besides vela-core that may create ApplicationRevisions or change their spec, owner references or app.oam.dev/* labels, such as a backup tool that restores them (--revision-writers)     | `[]`    |
+
+### ApplicationRevision parameters
+
+| Name              | Description                                                                                                                                                                                                            | Value |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| `revisionWriters` | Users, or groups as group:<name>, besides vela-core that may create ApplicationRevisions or change their spec, owner references or app.oam.dev/* labels, such as a backup tool that restores them (--revision-writers) | `[]`  |
 
 ### MultiCluster parameters
 

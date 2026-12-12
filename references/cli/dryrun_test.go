@@ -26,6 +26,7 @@ import (
 	wfv1alpha1 "github.com/kubevela/workflow/api/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
@@ -287,9 +288,11 @@ var _ = Describe("Testing dry-run", func() {
 		opt.DefinitionFile = tenantFile
 		By("audit, this release line's default, renders it and reports the write")
 		Expect(renderscope.LegacyClusterScopedWrites).Should(Equal(legacy.Audit))
+		before := testutil.ToFloat64(legacy.Uses.WithLabelValues(renderscope.FlagClusterScopedWrites))
 		buff, err = DryRunApplication(&opt, c, "", "")
 		Expect(err).Should(BeNil())
 		Expect(buff.String()).Should(ContainSubstring("kind: ClusterRole"))
+		Expect(testutil.ToFloat64(legacy.Uses.WithLabelValues(renderscope.FlagClusterScopedWrites))).Should(BeNumerically(">", before))
 
 		By("off refuses it")
 		renderscope.LegacyClusterScopedWrites = legacy.Off

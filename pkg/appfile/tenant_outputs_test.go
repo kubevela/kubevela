@@ -172,4 +172,11 @@ func TestTraitPatchersReachOnlyWhatTheyPatch(t *testing.T) {
 	require.ErrorContains(t, renderIn(t, "c", []string{"p", "t"}, tenantCompDef("c", "vela-system", cmIn("")), platformTrait,
 		tenantTraitDef("t", "team-a", `patchOutputs: q: metadata: labels: a: "b"`)), "TraitDefinition t",
 		"patchOutputs reaches an earlier trait's outputs by name")
+
+	withOutput := tenantCompDef("c", "vela-system", cmIn("")+"\n"+`outputs: q: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "q", namespace: "vela-system"}}`)
+	require.NoError(t, renderIn(t, "c", []string{"t"}, withOutput,
+		tenantTraitDef("t", "team-a", `patch: metadata: labels: tenant: "yes"`)), "a patch that reaches only the workload")
+	require.ErrorContains(t, renderIn(t, "c", []string{"t"}, withOutput,
+		tenantTraitDef("t", "team-a", `if true {patch: metadata: labels: tenant: "yes"}`)), "TraitDefinition t",
+		"a trait whose patch fields cannot be decided counts for the component's outputs too")
 }

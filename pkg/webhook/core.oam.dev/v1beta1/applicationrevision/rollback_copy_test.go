@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubevela/pkg/controller/sharding"
 	"github.com/kubevela/pkg/util/compression"
@@ -254,8 +255,18 @@ func TestARollbackCopyOfAnotherShardsRevisionIsAdmitted(t *testing.T) {
 	require.NoError(t, err)
 	h := newValidatingHandler(mgr)
 	h.controllerUser = controllerSA
-	go func() { _ = mgr.Start(ctx) }()
-	require.True(t, mgr.GetCache().WaitForCacheSync(ctx))
+	started := make(chan error, 1)
+	go func() { started <- mgr.Start(ctx) }()
+	syncCtx, syncCancel := context.WithTimeout(ctx, time.Minute)
+	defer syncCancel()
+	if !mgr.GetCache().WaitForCacheSync(syncCtx) {
+		select {
+		case err := <-started:
+			t.Fatalf("the manager did not start: %v", err)
+		default:
+			t.Fatal("the manager's cache did not sync")
+		}
+	}
 
 	// A revision shard-0's controller made for its Application.
 	app := &v1beta1.Application{
