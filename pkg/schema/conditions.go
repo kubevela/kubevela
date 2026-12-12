@@ -400,6 +400,25 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 			}
 			conds = append(conds, d.condition(in))
 		}
+		if existing == nil && len(conds) == 0 && len(ds) > 1 && !everywhere {
+			// The combinations the field appears in are not a cross product of
+			// the discriminators, such as one guarded by `k == "a" && m == "x"`
+			// and by `k == "b" && m == "y"`: no condition per discriminator
+			// says that, so each copy carries the combination it applies to.
+			for _, combo := range vr.in {
+				var cc []Condition
+				for i, d := range ds {
+					cc = append(cc, d.condition([]outcome{combo[i]}))
+				}
+				fl := w.branchField(vr.sub, vr.sel, vr.value, path, refs, depth)
+				fl.pos = vr.value.Pos()
+				fl.Conditions = addConditions(append([]Condition(nil), own...), cc...)
+				fields = insertAfter(fields, fl, vr.prev)
+				split[fl.Name] = true
+			}
+			conditional = true
+			continue
+		}
 		if existing == nil {
 			fl := w.branchField(vr.sub, vr.sel, vr.value, path, refs, depth)
 			fl.pos = vr.value.Pos()
