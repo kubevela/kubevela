@@ -385,6 +385,7 @@ spec:
             - "--legacy-workload-read-providers={{ include "kubevela.legacyMode" .Values.legacy.workloadReadProviders }}"
             - "--legacy-namespaced-packages={{ include "kubevela.legacyMode" .Values.legacy.namespacedPackages }}"
             - "--legacy-package-provider-insecure-tls={{ include "kubevela.legacyMode" .Values.legacy.packageProviderInsecureTLS }}"
+            - "--legacy-pinned-revision-owner={{ include "kubevela.legacyMode" .Values.legacy.pinnedRevisionOwner }}"
             - "--legacy-ref-objects-cluster-scoped={{ include "kubevela.legacyMode" .Values.legacy.refObjectsClusterScoped }}"
             - "--legacy-revision-writes={{ include "kubevela.legacyMode" .Values.legacy.revisionWrites }}"
             {{- with .Values.revisionWriters }}

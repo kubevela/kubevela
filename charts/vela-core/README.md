@@ -38,13 +38,10 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 
 ### KubeVela core parameters
 
-| Name                          | Description                                                                                   | Value |
-| ----------------------------- | --------------------------------------------------------------------------------------------- | ----- |
-| `systemDefinitionNamespace`   | System definition namespace, if unspecified, will use built-in variable `.Release.Namespace`. | `nil` |
-| `applicationRevisionLimit`    | Application revision limit                                                                    | `2`   |
-| `definitionRevisionLimit`     | Definition revision limit                                                                     | `2`   |
-| `concurrentReconciles`        | concurrentReconciles is the concurrent reconcile number of the controller                     | `4`   |
-| `controllerArgs.reSyncPeriod` | The period for resync the applications                                                        | `5m`  |
+| Name                                                | Description                                                                                                                                                                                                       | Value   |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `controllerArgs.reSyncPeriod`                       | The period for resync the applications                                                                                                                                                                            | `5m`    |
+| `controllerArgs.enableDefinitionClusterScopedTypes` | Whether a component or trait definition in the system definition namespace may grant, in its definition.oam.dev/allowed-cluster-scoped-types annotation, cluster-scoped kinds to Applications in other namespaces | `false` |
 
 ### KubeVela workflow parameters
 
@@ -120,11 +117,19 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 
 ### Legacy behaviour parameters
 
-| Name                           | Description                                                                                                                                                              | Value   |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
-| `legacy.crossNamespaceReads`   | Keep kube get and list from templates and workflow steps reaching any namespace (--legacy-cross-namespace-reads)                                                         | `off`   |
-| `legacy.crossNamespaceWrites`  | Keep definitions installed outside the system definition namespace writing to any namespace, cluster-scoped objects and other clusters (--legacy-cross-namespace-writes) | `off`   |
-| `legacy.workloadReadProviders` | Keep vela/kube #Get and #List callable from component, trait and policy templates; not recommended and never documented (--legacy-workload-read-providers)               | `audit` |
+| Name                                | Description                                                                                                                                                                                                                | Value   |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `legacy.clusterScopedReads`         | Keep kube get and list from templates and workflow steps reaching cluster-scoped objects (--legacy-cluster-scoped-reads)                                                                                                   | `audit` |
+| `legacy.clusterScopedWrites`        | Keep cluster-scoped writes by definitions outside the system definition namespace, and by Applications outside it that their Namespace does not allow (--legacy-cluster-scoped-writes)                                     | `audit` |
+| `legacy.crossNamespaceReads`        | Keep kube get and list from templates and workflow steps reaching any namespace and other clusters (--legacy-cross-namespace-reads)                                                                                        | `audit` |
+| `legacy.crossNamespaceWrites`       | Keep definitions installed outside the system definition namespace writing to any namespace and other clusters, and Applications outside the system definition namespace writing into it (--legacy-cross-namespace-writes) | `audit` |
+| `legacy.namespacedPackages`         | Keep loading CueX Packages from every namespace, not only the system definition namespace (--legacy-namespaced-packages)                                                                                                   | `audit` |
+| `legacy.packageProviderInsecureTLS` | Keep calling CueX Package providers over HTTPS without verifying their certificate (--legacy-package-provider-insecure-tls)                                                                                                | `audit` |
+| `legacy.pinnedRevisionOwner`        | Keep letting an Application pinned with app.oam.dev/publishVersion render from an ApplicationRevision the controller did not create for it (--legacy-pinned-revision-owner)                                                | `audit` |
+| `legacy.refObjectsClusterScoped`    | Keep letting ref-objects refer to cluster-scoped kinds when --ref-objects-available-scope=namespace (--legacy-ref-objects-cluster-scoped)                                                                                  | `audit` |
+| `legacy.revisionWrites`             | Keep letting users other than vela-core and revisionWriters create ApplicationRevisions or change what they render from (--legacy-revision-writes)                                                                         | `audit` |
+| `legacy.workloadReadProviders`      | Keep vela/kube #Get and #List callable from component, trait and policy templates; not recommended and never documented (--legacy-workload-read-providers)                                                                 | `audit` |
+| `revisionWriters`                   | Users, or groups as group:<name>, besides vela-core that may create ApplicationRevisions or change their spec, owner references or app.oam.dev/* labels, such as a backup tool that restores them (--revision-writers)     | `[]`    |
 
 ### MultiCluster parameters
 

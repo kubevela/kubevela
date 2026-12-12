@@ -28,16 +28,15 @@ import (
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
-// Defaults are each flag's default on this release line. Component and
-// trait templates reading the cluster keep working here, reported, until
-// the reads move into workflow steps. Each entry must equal its variable's
-// initial value, so code that runs without the flags registered behaves as
-// the default does (TestDefaultsMatchInitialValues).
+// Defaults are each flag's default on this release line: audit for every
+// flag, so a patch upgrade keeps existing Applications and definitions working
+// and reports each use of an old behaviour; off enforces the new rule. Each entry must equal its variable's
+// initial value (TestDefaultsMatchInitialValues).
 var Defaults = map[string]legacy.Mode{
-	renderscope.FlagClusterScopedReads:   legacy.Off,
-	renderscope.FlagClusterScopedWrites:  legacy.Off,
-	renderscope.FlagCrossNamespaceReads:  legacy.Off,
-	renderscope.FlagCrossNamespaceWrites: legacy.Off,
+	renderscope.FlagClusterScopedReads:   legacy.Audit,
+	renderscope.FlagClusterScopedWrites:  legacy.Audit,
+	renderscope.FlagCrossNamespaceReads:  legacy.Audit,
+	renderscope.FlagCrossNamespaceWrites: legacy.Audit,
 	velacuex.FlagWorkloadReadProviders:   legacy.Audit,
 }
 

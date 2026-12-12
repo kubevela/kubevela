@@ -48,13 +48,13 @@ const (
 
 var (
 	// LegacyClusterScopedReads is --legacy-cluster-scoped-reads.
-	LegacyClusterScopedReads = legacy.Off
+	LegacyClusterScopedReads = legacy.Audit
 	// LegacyClusterScopedWrites is --legacy-cluster-scoped-writes.
-	LegacyClusterScopedWrites = legacy.Off
+	LegacyClusterScopedWrites = legacy.Audit
 	// LegacyCrossNamespaceReads is --legacy-cross-namespace-reads.
-	LegacyCrossNamespaceReads = legacy.Off
+	LegacyCrossNamespaceReads = legacy.Audit
 	// LegacyCrossNamespaceWrites is --legacy-cross-namespace-writes.
-	LegacyCrossNamespaceWrites = legacy.Off
+	LegacyCrossNamespaceWrites = legacy.Audit
 
 	// DefaultGrants reads grants with the client the CUE providers use.
 	DefaultGrants = NewGrants(func() client.Reader { return singleton.KubeClient.Get() }, 10*time.Second)

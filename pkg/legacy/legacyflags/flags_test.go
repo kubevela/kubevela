@@ -35,13 +35,16 @@ func TestAddRenderFlags(t *testing.T) {
 		require.NotNil(t, f, name)
 		require.Equal(t, string(def), f.DefValue, name)
 	}
+	for name, def := range Defaults {
+		require.Equal(t, legacy.Audit, def, name, "every flag is audit by default on this release line")
+	}
 	require.NoError(t, fs.Parse([]string{"--legacy-cross-namespace-reads=audit", "--legacy-workload-read-providers=on"}))
 	t.Cleanup(func() {
-		renderscope.LegacyCrossNamespaceReads, velacuex.LegacyWorkloadReadProviders = legacy.Off, legacy.Audit
+		renderscope.LegacyCrossNamespaceReads, velacuex.LegacyWorkloadReadProviders = legacy.Audit, legacy.Audit
 	})
 	require.Equal(t, legacy.Audit, renderscope.LegacyCrossNamespaceReads)
 	require.Equal(t, legacy.On, velacuex.LegacyWorkloadReadProviders)
-	require.Equal(t, legacy.Off, renderscope.LegacyCrossNamespaceWrites)
+	require.Equal(t, legacy.Audit, renderscope.LegacyCrossNamespaceWrites)
 	require.Error(t, fs.Parse([]string{"--legacy-cross-namespace-writes=yes"}))
 }
 

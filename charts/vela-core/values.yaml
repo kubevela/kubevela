@@ -189,7 +189,9 @@ featureGates:
 ## each use as a kubevela_legacy_behaviour_total metric, a log line naming
 ## the object that relies on it (usually the Application) and, from the
 ## controller, a Warning Event on that object (Application admission only logs), "on"
-## keeps it silently. All are temporary and will be removed in a later release.
+## keeps it silently. On this release line every setting defaults to "audit";
+## set one to "off" to apply its rule. All are temporary and will be removed
+## in a later release.
 ## Quote the values: YAML reads a bare off as false.
 ##
 ## @param legacy.clusterScopedReads Keep kube get and list from templates and workflow steps reaching cluster-scoped objects (--legacy-cluster-scoped-reads)
@@ -198,18 +200,20 @@ featureGates:
 ## @param legacy.crossNamespaceWrites Keep definitions installed outside the system definition namespace writing to any namespace and other clusters, and Applications outside the system definition namespace writing into it (--legacy-cross-namespace-writes)
 ## @param legacy.namespacedPackages Keep loading CueX Packages from every namespace, not only the system definition namespace (--legacy-namespaced-packages)
 ## @param legacy.packageProviderInsecureTLS Keep calling CueX Package providers over HTTPS without verifying their certificate (--legacy-package-provider-insecure-tls)
+## @param legacy.pinnedRevisionOwner Keep letting an Application pinned with app.oam.dev/publishVersion render from an ApplicationRevision the controller did not create for it (--legacy-pinned-revision-owner)
 ## @param legacy.refObjectsClusterScoped Keep letting ref-objects refer to cluster-scoped kinds when --ref-objects-available-scope=namespace (--legacy-ref-objects-cluster-scoped)
 ## @param legacy.revisionWrites Keep letting users other than vela-core and revisionWriters create ApplicationRevisions or change what they render from (--legacy-revision-writes)
 ## @param legacy.workloadReadProviders Keep vela/kube #Get and #List callable from component, trait and policy templates; not recommended and never documented (--legacy-workload-read-providers)
 legacy:
-  clusterScopedReads: "off"
-  clusterScopedWrites: "off"
-  crossNamespaceReads: "off"
-  crossNamespaceWrites: "off"
-  namespacedPackages: "off"
-  packageProviderInsecureTLS: "off"
-  refObjectsClusterScoped: "off"
-  revisionWrites: "off"
+  clusterScopedReads: "audit"
+  clusterScopedWrites: "audit"
+  crossNamespaceReads: "audit"
+  crossNamespaceWrites: "audit"
+  namespacedPackages: "audit"
+  packageProviderInsecureTLS: "audit"
+  pinnedRevisionOwner: "audit"
+  refObjectsClusterScoped: "audit"
+  revisionWrites: "audit"
   workloadReadProviders: "audit"
 
 ## @param revisionWriters Users, or groups as group:<name>, besides vela-core that may create ApplicationRevisions or change their spec, owner references or app.oam.dev/* labels, such as a backup tool that restores them (--revision-writers)
