@@ -30,7 +30,9 @@ import (
 
 	"github.com/crossplane/crossplane-runtime/pkg/test"
 	"github.com/google/go-cmp/cmp"
+	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -714,8 +716,8 @@ func TestGetTerraformConfigurationFromRemoteInvalidatesCacheOnRejection(t *testi
 	assert.Contains(t, err.Error(), "symlinked")
 	assert.Empty(t, got)
 
-	_, statErr := os.Stat(moduleCacheDir(home, "", name, url))
-	assert.True(t, os.IsNotExist(statErr), "cache should be removed after a rejected read")
+	_, statErr := os.Stat(moduleDefinitionDir(home, "", name))
+	assert.True(t, os.IsNotExist(statErr), "the definition's cache directory should be removed after a rejected read")
 }
 
 // A cache directory that is not a Git repository, such as one written by hand, is not served:
@@ -747,8 +749,8 @@ func TestGetTerraformConfigurationFromRemoteCleansUpOnCloneFailure(t *testing.T)
 	_, err := GetTerraformConfigurationFromRemote(name, bogus, "", nil)
 	assert.Error(t, err)
 
-	_, statErr := os.Stat(moduleCacheDir(home, "", name, bogus))
-	assert.True(t, os.IsNotExist(statErr), "cache should be removed after a failed clone")
+	_, statErr := os.Stat(moduleDefinitionDir(home, "", name))
+	assert.True(t, os.IsNotExist(statErr), "the definition's cache directory should be removed after a failed clone")
 }
 
 // TestGetTerraformConfigurationFromRemoteRejectsInvalidName ensures a name that
@@ -779,14 +781,16 @@ func TestTheSSHKeyComesFromTheDefinitionsNamespace(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// moduleCacheDir is where GetTerraformConfigurationFromRemoteFor keeps the clone of the
-// definition namespace/name fetched from url with no credentials.
+// moduleCacheDir is the clone of the definition namespace/name fetched from url with no
+// credentials, and moduleDefinitionDir the definition's cache directory holding it.
 func moduleCacheDir(home, namespace, name, url string) string {
-	nsDir := namespace
-	if nsDir == "" {
-		nsDir = "_"
-	}
-	return filepath.Join(home, ".vela", "terraform", nsDir, name, moduleCacheIdentity(namespace, name, url, nil))
+	_, cachePath := moduleCachePaths(home, namespace, name, url, nil)
+	return cachePath
+}
+
+func moduleDefinitionDir(home, namespace, name string) string {
+	defDir, _ := moduleCachePaths(home, namespace, name, "", nil)
+	return defDir
 }
 
 func TestModuleCacheLocksAreDroppedWhenUnused(t *testing.T) {
@@ -798,4 +802,47 @@ func TestModuleCacheLocksAreDroppedWhenUnused(t *testing.T) {
 	moduleCacheLocksMu.Lock()
 	defer moduleCacheLocksMu.Unlock()
 	assert.Empty(t, moduleCacheLocks)
+}
+
+// Logs show a remote URL without anything that can carry a token: userinfo, a query or a
+// fragment, in parsed and scheme-less forms.
+func TestLogSafeURLDropsEveryCredentialPart(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://user:s3cr3t@github.com/org/repo.git":         "https://github.com/org/repo.git",
+		"https://github.com/org/repo.git?access_token=s3cr3t": "https://github.com/org/repo.git",
+		"https://github.com/org/repo.git#s3cr3t":              "https://github.com/org/repo.git",
+		"git@github.com:org/repo.git":                         "github.com:org/repo.git",
+		"https:user:s3cr3t@github.com/org/repo.git":           "https:github.com/org/repo.git",
+		"git@github.com:org/repo.git?token=s3cr3t":            "github.com:org/repo.git",
+		"https://github.com/org/repo.git":                     "https://github.com/org/repo.git",
+	} {
+		got := logSafeURL(in)
+		assert.Equal(t, want, got, in)
+		assert.NotContains(t, got, "s3cr3t", in)
+	}
+}
+
+// A clone error that quotes the URL it requested is logged and returned without the URL's
+// credentials, and still unwraps to the transport's error.
+func TestCloneErrorsAreRedacted(t *testing.T) {
+	remote := "https://user:s3cr3t@example.com/org/repo.git?access_token=t0ken"
+	cause := fmt.Errorf(`unexpected client error: unexpected requesting %q status code: 500`, remote)
+	err := redactURLError(cause, remote)
+	assert.NotContains(t, err.Error(), "s3cr3t")
+	assert.NotContains(t, err.Error(), "t0ken")
+	assert.Contains(t, err.Error(), "example.com/org/repo.git")
+	assert.ErrorIs(t, err, cause)
+
+	endpoint := errors.New("authentication required: https://user:s3cr3t@example.com/org/repo.git/info/refs")
+	assert.NotContains(t, redactURLError(endpoint, remote).Error(), "s3cr3t")
+
+	plain := errors.New("repository not found")
+	assert.Same(t, plain, redactURLError(plain, remote), "an error that quotes nothing is returned as it is")
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	_, cloneErr := GetTerraformConfigurationFromRemoteFor("team-a", "leaky", "https://user:s3cr3t@127.0.0.1:1/org/repo.git?access_token=t0ken", "", nil)
+	require.Error(t, cloneErr)
+	assert.NotContains(t, cloneErr.Error(), "s3cr3t")
+	assert.NotContains(t, cloneErr.Error(), "t0ken")
 }
