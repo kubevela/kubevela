@@ -1897,7 +1897,20 @@ else [
                 "authentication is on and the Application entry lets Applications through unstamped: \($why | join("; ")); 1.12 acts as those identities";
                 "upgrade with the 1.12 chart, which renders the entry with failurePolicy Fail and no selector; then write each Application admitted that way again as its owner, or turn on authentication.verifyIdentity once they are";
                 guide("authentication"))
-          end ) )
+          end ) ),
+
+# 33. Policy output on the identity annotations: with authentication on, 1.12 drops a policy's
+# output keys that name the identity an Application runs as, with a PolicyOutputIgnored event
+# (application_policies.go extractOutput, dropIdentityAnnotations). Only Application-scoped
+# policies change an Application's annotations, and a global one runs only with its gate on.
+  ( select($authn and $after.EnableApplicationScopedPolicies)
+    | items($pdefs)[] | select(.spec.scope == "Application" and (.spec.global != true or $after.EnableGlobalPolicies)) as $d
+    | [($d.spec.schematic.cue.template // "") | scan("app\\.oam\\.dev/(?:username|group|service-account-name|identity-signature)")] | unique as $keys
+    | select(($keys | length) > 0)
+    | f("warn"; "policy-identity"; "PolicyDefinition \($d | nn)";
+        "its template writes \($keys | join(", ")): with authentication on, 1.12 drops those keys from the policy's output, with a PolicyOutputIgnored event, so the Applications it applies to keep the identity the webhook stamped";
+        "remove the identity annotations from the policy's output; an Application the policy gave another identity keeps it until it is written again, so write those again as their owners";
+        guide("policy-identity-annotations")) )
 ] end)
 | map(select(. != null))
 | unique_by([.level, .check, .object, .problem])
@@ -1947,7 +1960,8 @@ else
 			task-probes affinity-trait builtin-edits helmchart-release chart-edits definition-revision-pins workload-writes workload-reads \
 			tenant-definitions cross-namespace-reads helm-cross-namespace packages system-namespace-writes cluster-scoped-writes \
 			resourcetrackers-unread helm-cluster-scoped vela-addon-source pinned-revision-owner tenant-policy-packages \
-			authentication; do
+			authentication \
+			policy-identity; do
 			incomplete=""
 			case "$check" in system-namespace-writes | cluster-scoped-writes)
 				[ "$unread_trackers" = 0 ] || incomplete=" (incomplete: $(count "$unread_trackers" ResourceTracker) not read)" ;;
