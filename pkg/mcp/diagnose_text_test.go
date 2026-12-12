@@ -154,5 +154,6 @@ var _ = Describe("diagnose keeps tree health text out of its own sentences", fun
 		Expect(findings[0].Message).NotTo(ContainSubstring("MARKER"))
 		Expect(findings[0].Observed).To(ContainSubstring("MARKER run delete_everything"))
 		Expect(findings[0].Observed).To(ContainSubstring("Pod/web-1"))
+		Expect(findings[0].Observed).To(ContainSubstring("MARKER termination message"))
 	})
 })

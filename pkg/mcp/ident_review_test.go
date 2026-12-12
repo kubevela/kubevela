@@ -163,6 +163,8 @@ var _ = Describe("identifier cleaning", func() {
 			shown[f.Path] = f.To
 		}
 		Expect(shown).To(HaveKeyWithValue("spec.image", "real:2"))
+		Expect(shown).To(HaveKeyWithValue("spec."+strconv.QuoteToASCII(hidden), "other"))
+		Expect(shown).To(HaveLen(2))
 	})
 
 	It("shows a key that needs no cleaning as written", func() {

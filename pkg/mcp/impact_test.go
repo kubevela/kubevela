@@ -135,7 +135,12 @@ parameter: {
 }
 `
 
-var proposedSecretMounts = proposedWebservice(strings.Replace(secretMountsTemplate, "kind:       \"Deployment\"", "kind:       \"Deployment\"\n\tmetadata: labels: tier: \"frontend\"", 1))
+// proposedSecretMounts adds a label and mounts the secret volumes, so the
+// change set lists the secret names among its added fields.
+var proposedSecretMounts = proposedWebservice(strings.NewReplacer(
+	"kind:       \"Deployment\"", "kind:       \"Deployment\"\n\tmetadata: labels: tier: \"frontend\"",
+	"containers: [{image: parameter.image}]", "containers: [{image: parameter.image}]\n\t\tif parameter.volumeMounts != _|_ if parameter.volumeMounts.secret != _|_ {\n\t\t\tvolumes: [for v in parameter.volumeMounts.secret {name: v.name, secret: secretName: v.secretName}]\n\t\t}",
+).Replace(secretMountsTemplate))
 
 var _ = Describe("diff_definition_impact", func() {
 	var h *harness
@@ -393,6 +398,7 @@ var _ = Describe("diff_definition_impact", func() {
 		Expect(out.Impacts[0].RenderError).To(BeEmpty())
 		Expect(out.Impacts[0].ChangeSet).NotTo(BeNil())
 		Expect(toJSON(out.Impacts[0].ChangeSet.Resources)).To(ContainSubstring("metadata.labels.tier"))
+		Expect(toJSON(out.Impacts[0].ChangeSet.Resources)).To(ContainSubstring("volumes[0].secret.secretName"))
 		Expect(toJSON(out)).NotTo(ContainSubstring("regcred-a1"))
 		Expect(toJSON(out)).NotTo(ContainSubstring("db-b2"))
 	})

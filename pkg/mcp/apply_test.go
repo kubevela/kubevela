@@ -1201,7 +1201,12 @@ var _ = Describe("the confirmation prompt's ordering", func() {
 			{Path: "spec.template.metadata.annotations.c", To: "1"},
 			{Path: "spec.template.spec.containers[0].command[0]", From: "nginx", To: "sh"},
 		}}
-		Expect(prompt(ChangeSet{Resources: []ResourceChange{rc}})).To(ContainSubstring("spec.template.spec.containers[0].command[0]  nginx -> sh"))
+		text := prompt(ChangeSet{Resources: []ResourceChange{rc}})
+		command := strings.Index(text, "spec.template.spec.containers[0].command[0]  nginx -> sh")
+		annotation := strings.Index(text, "spec.template.metadata.annotations.a")
+		Expect(command).To(BeNumerically(">=", 0))
+		Expect(annotation).To(BeNumerically(">=", 0))
+		Expect(command).To(BeNumerically("<", annotation))
 	})
 
 	It("lists the riskiest resources first and names the kinds past the cap", func() {
