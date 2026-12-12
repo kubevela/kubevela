@@ -340,13 +340,14 @@ func leaves(v any) map[string]any {
 			if len(t) == 0 {
 				return
 			}
+			names := redactedKeyNames(t)
 			keys := make([]string, 0, len(t))
 			for k := range t {
 				keys = append(keys, k)
 			}
 			sort.Strings(keys)
 			for _, k := range keys {
-				walk(joinPath(prefix, pathKey(k)), t[k])
+				walk(joinPath(prefix, names[k]), t[k])
 			}
 		case []any:
 			if len(t) == 0 {
@@ -402,7 +403,7 @@ func shownLeaves(obj map[string]any) map[string]any {
 			sort.Strings(keys)
 			for _, k := range keys {
 				if v, ok := rm[names[k]]; ok {
-					walk(joinPath(prefix, pathKey(k)), r[k], v)
+					walk(joinPath(prefix, names[k]), r[k], v)
 				}
 			}
 		case []any:
@@ -428,9 +429,9 @@ func shownLeaves(obj map[string]any) map[string]any {
 	return out
 }
 
-// pathKey is a map key as a change path shows it: as written when cleaning
-// leaves it alone, else quoted, so a key that hides characters or breaks
-// the line is shown escaped and never reads like another key.
+// pathKey is a map key as written when cleaning leaves it alone, else
+// quoted, so a key that hides characters or breaks the line is shown
+// escaped. identKey adds a suffix where two keys would read the same.
 func pathKey(k string) string {
 	if ident(k) == k {
 		return k
@@ -673,6 +674,7 @@ func identPath(p string) string {
 // named too: the controller resolves them when it deploys.
 func runtimeInputs(app *v1beta1.Application) []string {
 	var out []string
+	comps, pols, steps := componentDisplayNames(app), policyDisplayNames(app), stepDisplayNames(app)
 	expressions := app.Annotations[oam.AnnotationCelExpressions] == "true"
 	expr := func(what string, props *runtime.RawExtension) {
 		if !expressions || props == nil || len(props.Raw) == 0 {
@@ -685,15 +687,15 @@ func runtimeInputs(app *v1beta1.Application) []string {
 	}
 	for _, c := range app.Spec.Components {
 		for _, in := range c.Inputs {
-			out = append(out, fmt.Sprintf("component %s sets %s from input %q", ident(c.Name), ident(in.ParameterKey), ident(in.From)))
+			out = append(out, fmt.Sprintf("component %s sets %s from input %q", displayName(comps, c.Name), ident(in.ParameterKey), ident(in.From)))
 		}
-		expr("component "+ident(c.Name), c.Properties)
+		expr("component "+displayName(comps, c.Name), c.Properties)
 		for _, t := range c.Traits {
-			expr(fmt.Sprintf("trait %s of component %s", ident(t.Type), ident(c.Name)), t.Properties)
+			expr(fmt.Sprintf("trait %s of component %s", ident(t.Type), displayName(comps, c.Name)), t.Properties)
 		}
 	}
 	for _, p := range app.Spec.Policies {
-		expr("policy "+ident(p.Name), p.Properties)
+		expr("policy "+displayName(pols, p.Name), p.Properties)
 	}
 	if app.Spec.Workflow == nil {
 		return out
@@ -703,9 +705,9 @@ func runtimeInputs(app *v1beta1.Application) []string {
 			return
 		}
 		for _, in := range s.Inputs {
-			out = append(out, fmt.Sprintf("workflow step %s sets %s from input %q", ident(s.Name), ident(in.ParameterKey), ident(in.From)))
+			out = append(out, fmt.Sprintf("workflow step %s sets %s from input %q", displayName(steps, s.Name), ident(in.ParameterKey), ident(in.From)))
 		}
-		expr("workflow step "+ident(s.Name), s.Properties)
+		expr("workflow step "+displayName(steps, s.Name), s.Properties)
 	}
 	for _, s := range app.Spec.Workflow.Steps {
 		note(s.WorkflowStepBase)
@@ -728,10 +730,11 @@ var (
 
 // ownershipPolicies lists the declared ownership policies as "name (type)".
 func ownershipPolicies(app *v1beta1.Application) []string {
+	dn := policyDisplayNames(app)
 	var out []string
 	for _, p := range app.Spec.Policies {
 		if ownershipTypes[p.Type] {
-			out = append(out, ident(p.Name)+" ("+ident(p.Type)+")")
+			out = append(out, displayName(dn, p.Name)+" ("+ident(p.Type)+")")
 		}
 	}
 	return out

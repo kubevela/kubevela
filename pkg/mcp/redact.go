@@ -547,23 +547,19 @@ func redactedKeyNames[V any](m map[string]V) map[string]string {
 	return names
 }
 
-// identKey is ident for a map key. A key that cleans to one already in out
-// is written quoted instead, so two keys that differ only in hidden
-// characters both stay visible and neither replaces the other. The quoted
-// form can be taken too (a key may be written that way on purpose), so a
-// numbered suffix is added until the key is free.
+// identKey is a map key as output shows it: as written when cleaning leaves
+// it alone, else quoted, so a key that hides characters is shown escaped and
+// never reads like another key. The quoted form can be taken too (a key may
+// be written that way on purpose), so a numbered suffix is added until the
+// key is free. Change paths name keys the same way.
 func identKey[V any](k string, out map[string]V) string {
-	clean := ident(k)
-	if _, taken := out[clean]; !taken {
-		return clean
-	}
-	quoted := quoteIdent(k)
-	candidate := quoted
+	name := pathKey(k)
+	candidate := name
 	for i := 2; ; i++ {
 		if _, taken := out[candidate]; !taken {
 			return candidate
 		}
-		candidate = quoted + "#" + strconv.Itoa(i)
+		candidate = name + "#" + strconv.Itoa(i)
 	}
 }
 

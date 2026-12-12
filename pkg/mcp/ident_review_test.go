@@ -34,8 +34,8 @@ import (
 var _ = Describe("identifier cleaning", func() {
 	It("redacts a secret-like key whose name hides characters", func() {
 		out := redactMap(map[string]any{"to\U0000200Bken": "abc", "secr\U0000200Bet": "s"}).(map[string]any)
-		Expect(out).To(HaveKeyWithValue("token", redactedValue))
-		Expect(out).To(HaveKeyWithValue("secret", redactedValue))
+		Expect(out).To(HaveKeyWithValue(strconv.QuoteToASCII("to\U0000200Bken"), redactedValue))
+		Expect(out).To(HaveKeyWithValue(strconv.QuoteToASCII("secr\U0000200Bet"), redactedValue))
 	})
 
 	It("redacts a label value whose key hides characters", func() {
@@ -48,7 +48,7 @@ var _ = Describe("identifier cleaning", func() {
 
 	It("withholds the payload of an embedded Secret whose field names hide characters", func() {
 		out := redactMap(map[string]any{"apiVersion": "v1", "kind": "Sec\U0000200Bret", "da\U0000200Bta": map[string]any{"k": "v"}}).(map[string]any)
-		Expect(out).To(HaveKeyWithValue("data", map[string]any{"k": redactedValue}))
+		Expect(out).To(HaveKeyWithValue(strconv.QuoteToASCII("da\U0000200Bta"), map[string]any{"k": redactedValue}))
 	})
 
 	It("strips variation selectors and invisible fillers", func() {
@@ -333,5 +333,49 @@ var _ = Describe("identifier cleaning", func() {
 			rules = append(rules, rule.Rule)
 		}
 		Expect(rules).To(ContainElement("component-spec"))
+	})
+})
+
+var _ = Describe("names in notes and refusals", func() {
+	It("keeps components and policies apart that differ only in hidden characters", func() {
+		hidden := "web\u200b"
+		comp := func(name string) oamcommon.ApplicationComponent {
+			return oamcommon.ApplicationComponent{Name: name, Type: "ref-objects", Properties: raw(`{"objects":[{"resource":"configmap","name":"cfg"}]}`),
+				Inputs: wfTypesv1alpha1.StepInputs{{ParameterKey: "image", From: "img"}}}
+		}
+		app := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{
+			Components: []oamcommon.ApplicationComponent{comp("web"), comp(hidden)},
+			Policies: []v1beta1.AppPolicy{{Name: "adopt", Type: "take-over"}, {Name: "adopt\u200b", Type: "take-over"},
+				{Name: "ov", Type: "override"}, {Name: "ov\u200b", Type: "override"}},
+		}}
+		for _, l := range [][]string{runtimeInputs(app), ownershipPolicies(app), adoptingPolicies(app), unmodelledPolicies(app), refObjects(app)} {
+			Expect(l).To(HaveLen(2))
+			Expect(l[0]).NotTo(Equal(l[1]))
+		}
+		Expect(ownershipPolicies(&v1beta1.Application{Spec: v1beta1.ApplicationSpec{Policies: []v1beta1.AppPolicy{{Name: "adopt", Type: "take-over"}}}})).To(Equal([]string{"adopt (take-over)"}))
+	})
+})
+
+var _ = Describe("map keys in change paths and the get view", func() {
+	It("names each key the same way in both, including a key written as another key's quoted form", func() {
+		hidden := "\x01image"
+		for _, spec := range []map[string]any{
+			{hidden: "a", strconv.QuoteToASCII(hidden): "b"},
+			{hidden: "a", strconv.QuoteToASCII(hidden): "b", "image": "c"},
+			{hidden: "a"},
+			{"image": "c"},
+		} {
+			obj := map[string]any{"spec": spec}
+			shown := redactMap(obj).(map[string]any)["spec"].(map[string]any)
+			want := []string{}
+			for k := range shown {
+				want = append(want, "spec."+k)
+			}
+			got := []string{}
+			for p := range leaves(obj) {
+				got = append(got, p)
+			}
+			Expect(got).To(ConsistOf(want), "%q", spec)
+		}
 	})
 })
