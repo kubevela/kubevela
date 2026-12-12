@@ -111,6 +111,8 @@ func TestRevisionStatusCopiesAnyReferencedContextInAudit(t *testing.T) {
 			Data: map[string]string{"vars": "platform"}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "workflow-shop-context-zz9zz"},
 			Data: map[string]string{"vars": "uncontrolled"}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "vela-system", Name: "workflow-shop-context-ab12x"},
+			Data: map[string]string{"vars": "elsewhere"}},
 	}
 	cases := []struct {
 		name, refNS, refName string
@@ -120,6 +122,9 @@ func TestRevisionStatusCopiesAnyReferencedContextInAudit(t *testing.T) {
 		{"own context is not reported", "team-a", "workflow-shop-context", map[string]string{"vars": "own"}, false},
 		{"another name in another namespace", "vela-system", "platform-settings", map[string]string{"vars": "platform"}, true},
 		{"not controlled by the app", "team-a", "workflow-shop-context-zz9zz", map[string]string{"vars": "uncontrolled"}, true},
+		{"the context name in another namespace", "vela-system", "workflow-shop-context-ab12x", map[string]string{"vars": "elsewhere"}, true},
+		{"no namespace is read as written: nothing", "", "platform-settings", nil, false},
+		{"a ConfigMap that does not exist is not reported", "vela-system", "missing", nil, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -135,6 +140,15 @@ func TestRevisionStatusCopiesAnyReferencedContextInAudit(t *testing.T) {
 				ContextBackend: &corev1.ObjectReference{Namespace: tc.refNS, Name: tc.refName}})
 			require.Equal(t, tc.want, rev.Status.WorkflowContext)
 			after := testutil.ToFloat64(legacy.Uses.WithLabelValues(FlagWorkflowContextReference))
+			if tc.reported {
+				LegacyWorkflowContextReference = legacy.Off
+				defer func() { LegacyWorkflowContextReference = legacy.Audit }()
+				off := rev.DeepCopy()
+				off.Status.WorkflowContext = nil
+				h.UpdateApplicationRevisionStatus(ctx, off, &common.WorkflowStatus{
+					ContextBackend: &corev1.ObjectReference{Namespace: tc.refNS, Name: tc.refName}})
+				require.Nil(t, off.Status.WorkflowContext, "off copies nothing")
+			}
 			if !tc.reported {
 				require.Equal(t, before, after)
 				require.Empty(t, rec.On(app))
