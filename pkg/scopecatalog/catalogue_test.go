@@ -391,3 +391,68 @@ func TestForgetUnlistedRemovesTheCatalogueOfADetachedCluster(t *testing.T) {
 	require.False(t, exists("east"), "a catalogue written before a restart is removed too")
 	require.True(t, exists("local"))
 }
+
+// A first discovery that fails is tried once more in the same lookup, as a miss is.
+func TestAFailedFirstDiscoveryIsRetried(t *testing.T) {
+	d := &flakyDiscovery{fakeDiscovery: &fakeDiscovery{}, failures: 1}
+	d.set("east", widget, Entry{Namespaced: true})
+	s := NewStore(d.discover, nil, "vela-system")
+	ns, known := s.Lookup(context.Background(), "east", widget)
+	require.True(t, known)
+	require.True(t, ns)
+	require.Equal(t, 2, d.count("east"))
+}
+
+type flakyDiscovery struct {
+	*fakeDiscovery
+	failures int
+}
+
+func (f *flakyDiscovery) discover(ctx context.Context, cluster string) (map[schema.GroupKind]Entry, error) {
+	f.mu.Lock()
+	fail := f.failures > 0
+	if fail {
+		f.failures--
+		if f.calls == nil {
+			f.calls = map[string]int{}
+		}
+		f.calls[cluster]++
+	}
+	f.mu.Unlock()
+	if fail {
+		return nil, errors.New("unreachable")
+	}
+	return f.fakeDiscovery.discover(ctx, cluster)
+}
+
+// Lookup and Run agree on the interval: with none set, a fresh catalogue is not discovered again.
+func TestLookupWithoutAnIntervalUsesTheDefault(t *testing.T) {
+	d := &fakeDiscovery{}
+	d.set("east", widget, Entry{Namespaced: true})
+	c := newClock()
+	s := newStore(d, nil, c)
+	s.Interval = 0
+	ctx := context.Background()
+	_, _ = s.Lookup(ctx, "east", widget)
+	c.advance(time.Minute)
+	_, _ = s.Lookup(ctx, "east", widget)
+	require.Equal(t, 1, d.count("east"))
+}
+
+// A refresh still running keeps its lock when its cluster is forgotten, so a second refresh of
+// that cluster waits for it.
+func TestARunningRefreshKeepsItsLock(t *testing.T) {
+	s := newStore(&fakeDiscovery{}, nil, newClock())
+	held := &sync.Mutex{}
+	held.Lock()
+	defer held.Unlock()
+	s.mu.Lock()
+	s.refreshing["east"] = held
+	s.refreshing["west"] = &sync.Mutex{}
+	s.mu.Unlock()
+	s.forgetUnlisted(context.Background(), nil, nil)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	require.Same(t, held, s.refreshing["east"])
+	require.NotContains(t, s.refreshing, "west")
+}
