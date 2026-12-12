@@ -35,7 +35,11 @@ func TestGatedReadNamesTheDefinition(t *testing.T) {
 	prev := LegacyWorkloadReadProviders
 	LegacyWorkloadReadProviders = legacy.Off
 	t.Cleanup(func() { LegacyWorkloadReadProviders = prev })
-	fn := gatedRead("kube", "#Get", cuexruntime.NativeProviderFn(func(_ context.Context, v cue.Value) (cue.Value, error) { return v, nil }))
+	calls := 0
+	fn := gatedRead("kube", "#Get", cuexruntime.NativeProviderFn(func(_ context.Context, v cue.Value) (cue.Value, error) {
+		calls++
+		return v, nil
+	}))
 	ctx := renderscope.WithDefinition(renderscope.WithAppNamespace(context.Background(), "team-a"),
 		renderscope.DefinitionRef{Kind: "ComponentDefinition", Name: "web", Namespace: "vela-system"})
 
@@ -46,4 +50,10 @@ func TestGatedReadNamesTheDefinition(t *testing.T) {
 
 	_, err = fn.Call(context.Background(), cuecontext.New().CompileString(`{}`))
 	require.ErrorContains(t, err, "kube.#Get is not available in component, trait or policy templates", "no scope recorded")
+	require.Zero(t, calls, "a refused read never reaches the provider")
+
+	LegacyWorkloadReadProviders = legacy.On
+	_, err = fn.Call(ctx, cuecontext.New().CompileString(`{}`))
+	require.NoError(t, err)
+	require.Equal(t, 1, calls, "with the legacy behaviour kept, the read reaches the provider")
 }
