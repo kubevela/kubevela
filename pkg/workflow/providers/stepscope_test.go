@@ -510,7 +510,7 @@ func TestTreeReadAppliesTheGrantToEachObject(t *testing.T) {
 	require.ErrorContains(t, call(t, excepted, ctx, "listResourcesInApp", tree("shared")), "ConfigMap")
 	secret := confineQuery(returning("["+applied("Secret", "shared", "local")+"]"), false)
 	require.ErrorContains(t, call(t, secret, ctx, "listAppliedResources", tree("shared")), "Secret")
-	legacyFns := confineQuery(map[string]cuexruntime.ProviderFn{"listResourcesInApp": returning("["+obj("ConfigMap", "shared")+"]")["legacy"]}, true)
+	legacyFns := confineQuery(map[string]cuexruntime.ProviderFn{"listResourcesInApp": returning("[" + obj("ConfigMap", "shared") + "]")["legacy"]}, true)
 	require.ErrorContains(t, call(t, legacyFns, ctx, "listResourcesInApp", `app: {name: "shop", namespace: "shared"}`), "ConfigMap")
 }
 
