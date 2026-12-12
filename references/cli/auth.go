@@ -112,7 +112,8 @@ var (
 		default. Requests in this group that go through cluster-gateway to a managed cluster run
 		as the generated identity, unless the chart value
 		multicluster.clusterGateway.clientGroupIdentityPenetration is false and authentication is
-		off, so grant it privileges there with vela auth grant-privileges --for-cluster. The identity in the current kubeconfig should be
+		off, so grant it privileges there with
+		vela auth grant-privileges --user <name> --for-cluster <cluster>. The identity in the current kubeconfig should be
 		able to approve CertificateSigningRequest in the kubernetes cluster. See
 		https://kubernetes.io/docs/reference/access-authn-authz/certificate-signing-requests/
 		for details.
