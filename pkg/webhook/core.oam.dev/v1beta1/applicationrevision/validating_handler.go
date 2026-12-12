@@ -61,6 +61,9 @@ var (
 	RevisionWriters []string
 )
 
+// groupPrefix marks a --revision-writers entry that names a group.
+const groupPrefix = "group:"
+
 const (
 	flagRevisionWrites = "revision-writes"
 	appLabelPrefix     = "app.oam.dev/"
@@ -123,7 +126,7 @@ func (h *ValidatingHandler) trusted(user string, groups []string) bool {
 		return true
 	}
 	for _, w := range RevisionWriters {
-		if g, isGroup := strings.CutPrefix(w, "group:"); isGroup {
+		if g, isGroup := strings.CutPrefix(w, groupPrefix); isGroup {
 			if slices.Contains(groups, g) {
 				return true
 			}
