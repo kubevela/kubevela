@@ -36,6 +36,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/kuberead"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
@@ -57,16 +58,16 @@ var platformKubeReads = runtime.Must(cuexruntime.NewInternalPackage(kuberead.Pro
 // with: the workload packages, plus cluster reads, Config reads and the
 // guarded vela/http. These policies are platform code that enriches every
 // Application they cover, which is what they were documented to do. They do
-// not get kube writes or vela/helm (refusedPolicyImports). The same
-// policies installed in any other namespace compile with
-// TenantPolicyPackages.
+// not get kube writes, and vela/helm only while --legacy-platform-policy-helm
+// allows it (CheckPlatformPolicyHelm). The same policies installed in any
+// other namespace compile with TenantPolicyPackages.
 //
 // TestPlatformPolicyPackageSetIsDeliberate pins this list.
 func PlatformPolicyPackages() []cuexruntime.Package {
 	var out []cuexruntime.Package
 	for _, p := range WorkloadPackages() {
 		switch p.GetName() {
-		case kuberead.ProviderName, velaconfig.ProviderName, helm.ProviderName:
+		case kuberead.ProviderName, velaconfig.ProviderName:
 			continue
 		}
 		out = append(out, p)
@@ -120,7 +121,8 @@ func TenantPolicyPackages() []cuexruntime.Package {
 }
 
 // refusedPolicyImports are the workload packages no Application-scoped or
-// global policy may import, wherever it is installed, and why.
+// global policy may import, and why: outside the system definition
+// namespace always, and in it while --legacy-platform-policy-helm is off.
 var refusedPolicyImports = map[string]string{
 	"vela/helm": "its #Render installs or upgrades a Helm release, and a policy renders on every reconcile with nothing to track or remove what it installs; deploy the chart with a helmchart component",
 }
@@ -224,11 +226,32 @@ func CheckTenantPolicyTemplate(src string) error {
 }
 
 // CheckPlatformPolicyTemplate refuses what PlatformPolicyPackages does not
-// offer and validation would not report: kube writes, vela/config,
-// vela/registry and vela/helm.
-func CheckPlatformPolicyTemplate(src string) error {
-	if err := CheckPolicyImports(src); err != nil {
+// offer and validation would not report: kube writes, vela/config and
+// vela/registry. vela/helm follows --legacy-platform-policy-helm
+// (CheckPlatformPolicyHelm).
+func CheckPlatformPolicyTemplate(ctx context.Context, src string) error {
+	if err := CheckPlatformPolicyHelm(ctx, src); err != nil {
 		return err
 	}
 	return checkTemplate(src, map[string]bool{"vela/http": true})
+}
+
+// FlagPlatformPolicyHelm is --legacy-platform-policy-helm: whether an
+// Application-scoped or global policy installed in the system definition
+// namespace may still import vela/helm.
+const FlagPlatformPolicyHelm = "platform-policy-helm"
+
+// LegacyPlatformPolicyHelm is --legacy-platform-policy-helm.
+var LegacyPlatformPolicyHelm = legacy.Off
+
+// CheckPlatformPolicyHelm refuses, under --legacy-platform-policy-helm=off, a
+// platform Application-scoped or global policy template that imports a
+// package in refusedPolicyImports, saying why; audit admits it and reports
+// the use, on admits it silently. A policy outside the system definition
+// namespace never gets vela/helm (CheckTenantPolicyTemplate).
+func CheckPlatformPolicyHelm(ctx context.Context, src string) error {
+	if err := CheckPolicyImports(src); err != nil {
+		return LegacyPlatformPolicyHelm.Check(ctx, nil, nil, FlagPlatformPolicyHelm, err.Error())
+	}
+	return nil
 }

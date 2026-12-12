@@ -112,7 +112,7 @@ func ValidateCuexTemplate(ctx context.Context, cueTemplate string) error {
 // here, then hands the value to ValidateCompiledCuexTemplate and to its own
 // checks.
 func CompilePolicyTemplate(ctx context.Context, scope v1beta1.PolicyScope, namespace, cueTemplate string) (cue.Value, error) {
-	if err := checkPolicyTemplate(scope, namespace, cueTemplate); err != nil {
+	if err := checkPolicyTemplate(ctx, scope, namespace, cueTemplate); err != nil {
 		return cue.Value{}, err
 	}
 	return compileForValidation(ctx, policyCompiler(ctx, scope, namespace), cueTemplate)
@@ -133,7 +133,8 @@ func CompileOpenPolicyTemplate(ctx context.Context, scope v1beta1.PolicyScope, n
 // A default-scope policy is parsed into a component and rendered by the
 // workload engine with WorkloadCompiler. Any other scope is rendered in
 // application_policies.go: in the system definition namespace with the
-// platform policy packages (cluster reads, Config reads, guarded http, no vela/helm),
+// platform policy packages (cluster reads, Config reads, guarded http, and vela/helm while
+// --legacy-platform-policy-helm allows it),
 // anywhere else with the tenant policy packages (reads confined to the
 // Application's namespace and read grants).
 func policyCompiler(ctx context.Context, scope v1beta1.PolicyScope, namespace string) *upstreamcuex.Compiler {
@@ -144,12 +145,12 @@ func policyCompiler(ctx context.Context, scope v1beta1.PolicyScope, namespace st
 }
 
 // checkPolicyTemplate refuses what the policy's compiler does not offer.
-func checkPolicyTemplate(scope v1beta1.PolicyScope, namespace, cueTemplate string) error {
+func checkPolicyTemplate(ctx context.Context, scope v1beta1.PolicyScope, namespace, cueTemplate string) error {
 	if scope == v1beta1.DefaultScope {
 		return velacuex.CheckWorkloadTemplate(cueTemplate)
 	}
 	if renderscope.TierOf(namespace) == renderscope.TierPlatform {
-		return velacuex.CheckPlatformPolicyTemplate(cueTemplate)
+		return velacuex.CheckPlatformPolicyTemplate(ctx, cueTemplate)
 	}
 	if err := velacuex.CheckWorkloadTemplate(cueTemplate); err != nil {
 		return err

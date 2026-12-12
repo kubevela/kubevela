@@ -18,6 +18,7 @@ package cuex
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"cuelang.org/go/cue"
@@ -25,6 +26,7 @@ import (
 	"github.com/kubevela/pkg/cue/cuex"
 	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
 	"github.com/kubevela/pkg/util/singleton"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
@@ -53,8 +56,8 @@ func TestPlatformPolicyPackageSetIsDeliberate(t *testing.T) {
 	for _, p := range TenantPolicyPackages() {
 		tenant = append(tenant, p)
 	}
-	require.ElementsMatch(t, []string{"addon", "crate", "base64", "cue", "util", "kube", "velaconfig", "http"}, names(platform),
-		"no Helm releases from any Application-scoped policy")
+	require.ElementsMatch(t, []string{"addon", "crate", "base64", "cue", "util", "kube", "velaconfig", "http", "helm"}, names(platform),
+		"vela/helm only while --legacy-platform-policy-helm allows it")
 	require.ElementsMatch(t, []string{"addon", "crate", "base64", "cue", "util", "kube", "velaconfig"}, names(tenant),
 		"no network and no Helm releases for policies outside the system definition namespace")
 }
@@ -218,15 +221,19 @@ out: 1
 	require.Equal(t, "hello team", got)
 }
 
-// No Application-scoped or global policy may import vela/helm, in the system definition
-// namespace either: a policy's render installs what #Render installs with nothing to track it.
+// No tenant Application-scoped policy may import vela/helm, and in the system definition
+// namespace one is refused by default: a policy's render installs what #Render installs with
+// nothing to track it.
 func TestPolicyHelmImportIsRefusedEverywhere(t *testing.T) {
+	require.Equal(t, legacy.Off, LegacyPlatformPolicyHelm, "off by default")
 	const src = `import "vela/helm"
 _r: helm.#Render
 out: 1
 `
 	for name, check := range map[string]func(string) error{
-		"platform": CheckPlatformPolicyTemplate, "tenant": CheckTenantPolicyTemplate, "render": CheckPolicyImports,
+		"platform": func(s string) error { return CheckPlatformPolicyTemplate(context.Background(), s) },
+		"tenant":   CheckTenantPolicyTemplate,
+		"render":   func(s string) error { return CheckPlatformPolicyHelm(context.Background(), s) },
 	} {
 		err := check(src)
 		require.ErrorContains(t, err, `"vela/helm"`, name)
@@ -235,9 +242,44 @@ out: 1
 	require.NoError(t, CheckPolicyImports(`import "vela/kube"
 out: 1
 `))
-	v, err := ApplicationPolicyCompilerFor(context.Background(), "vela-system").CompileString(context.Background(), `import "vela/helm"
+}
+
+// A policy in the system definition namespace that imports vela/helm compiles under
+// --legacy-platform-policy-helm=audit, and the use is reported; on admits it silently; off
+// refuses it with the reason. A tenant policy is refused whatever the flag.
+func TestPlatformPolicyHelmImportFollowsItsLegacyFlag(t *testing.T) {
+	const src = `import "vela/helm"
+_r: helm.#Render
+out: 1
+`
+	prev := LegacyPlatformPolicyHelm
+	t.Cleanup(func() { LegacyPlatformPolicyHelm = prev })
+
+	LegacyPlatformPolicyHelm = legacy.Audit
+	before := testutil.ToFloat64(legacy.Uses.WithLabelValues(FlagPlatformPolicyHelm))
+	require.NoError(t, CheckPlatformPolicyHelm(context.Background(), src))
+	require.NoError(t, CheckPlatformPolicyTemplate(context.Background(), src))
+	require.Equal(t, before+2, testutil.ToFloat64(legacy.Uses.WithLabelValues(FlagPlatformPolicyHelm)), "each use is reported")
+	require.Error(t, CheckTenantPolicyTemplate(src), "a tenant policy is refused whatever the flag")
+	_, err := ApplicationPolicyCompilerFor(context.Background(), "vela-system").CompileString(context.Background(), `import "vela/helm"
 out: helm.#Render
 `)
-	require.NoError(t, err)
-	require.ErrorContains(t, v.Err(), `builtin package "vela/helm" undefined`, "the platform policy compiler does not offer vela/helm")
+	require.NotContains(t, fmt.Sprint(err), `builtin package "vela/helm" undefined`, "the platform policy compiler offers vela/helm")
+	require.ErrorContains(t, err, "chart.source", "it reaches #Render, which wants a chart")
+
+	LegacyPlatformPolicyHelm = legacy.On
+	require.NoError(t, CheckPlatformPolicyHelm(context.Background(), src))
+	require.NoError(t, CheckPlatformPolicyTemplate(context.Background(), src))
+	require.Equal(t, before+2, testutil.ToFloat64(legacy.Uses.WithLabelValues(FlagPlatformPolicyHelm)), "silently")
+
+	LegacyPlatformPolicyHelm = legacy.Off
+	for name, check := range map[string]func(context.Context, string) error{
+		"render": CheckPlatformPolicyHelm, "admission": CheckPlatformPolicyTemplate,
+	} {
+		err := check(context.Background(), src)
+		require.ErrorContains(t, err, `"vela/helm"`, name)
+		require.ErrorContains(t, err, "helmchart component", name)
+		require.ErrorContains(t, err, "--legacy-platform-policy-helm", name)
+	}
+	require.NoError(t, CheckPlatformPolicyHelm(context.Background(), "import \"vela/kube\"\nout: 1\n"), "other imports are unaffected")
 }
