@@ -109,3 +109,22 @@ _web: {
 		parameter: [=~"scope"] @contains()
 	}
 }
+
+"a Role outside vela-system may not grant escalate, bind or impersonate": test.#TraitRender & _web & {
+	parameter: {
+		name: "shop-admin"
+		privileges: [{verbs: ["get", "bind"], apiGroups: ["rbac.authorization.k8s.io"], resources: ["clusterroles"]}]
+	}
+	expect: error: user: [=~"the bind verb may not be granted to a ServiceAccount in namespace shop"]
+}
+
+"a Role in vela-system may grant them": test.#TraitRender & {
+	definition: "service-account"
+	context: {name: "web", namespace: "vela-system"}
+	workload: _web.workload
+	parameter: {
+		name: "operator"
+		privileges: [{verbs: ["escalate", "bind", "impersonate"], apiGroups: ["rbac.authorization.k8s.io"], resources: ["roles"]}]
+	}
+	expect: outputs: role: rules: [{verbs: ["escalate", "bind", "impersonate"], apiGroups: ["rbac.authorization.k8s.io"], resources: ["roles"], resourceNames?: _|_, nonResourceURLs?: _|_}]
+}
