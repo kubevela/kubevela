@@ -41,8 +41,8 @@ require (
 	github.com/imdario/mergo v0.3.16
 	github.com/jeremywohl/flatten/v2 v2.0.0-20211013061545-07e4a09fb8e4
 	github.com/klauspost/compress v1.20.5
-	github.com/kubevela/pkg v1.11.1-0.20261126171820-6b8007f3ec60
-	github.com/kubevela/workflow v0.8.0-alpha.1.0.20261201111329-0800eb52324f
+	github.com/kubevela/pkg v1.12.0
+	github.com/kubevela/workflow v0.8.0
 	github.com/kyokomi/emoji v2.2.4+incompatible
 	github.com/magiconair/properties v1.8.7
 	github.com/mattn/go-isatty v0.0.23
@@ -50,7 +50,7 @@ require (
 	github.com/mitchellh/hashstructure/v2 v2.0.2
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/nacos-group/nacos-sdk-go/v2 v2.2.2
-	github.com/oam-dev/cluster-gateway v1.10.0-alpha.1
+	github.com/oam-dev/cluster-gateway v1.10.0
 	github.com/oam-dev/cluster-register v1.1.0-alpha.1
 	github.com/oam-dev/terraform-config-inspect v0.0.0-20261007155724-d8a4743f5ad5
 	github.com/oam-dev/terraform-controller v0.9.1
