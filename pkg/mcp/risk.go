@@ -117,7 +117,7 @@ func classify(cs ChangeSet) Risk {
 		if rc.Namespace != "" {
 			id = fmt.Sprintf("%s %s/%s", rc.Kind, rc.Namespace, rc.Name)
 		}
-		if rc.Action != ActionRemove && delegatesDeploy(rc.APIVersion, rc.Kind) {
+		if rc.Action != ActionRemove && (delegatesDeploy(rc.APIVersion, rc.Kind) || rc.refersToWorkload) {
 			// Its own placement, workflow and objects are written by another
 			// controller after this one applies it, and none of them is in
 			// the render, so nothing here can vouch for them.
@@ -296,7 +296,9 @@ var delegatingGroups = map[string]bool{
 
 // nonDelegatingKinds are kinds in a delegating group that run a workload
 // themselves rather than deploy objects they are given: an Argo Rollout is
-// a Deployment with a rollout strategy.
+// a Deployment with a rollout strategy. One that sets spec.workloadRef
+// takes over an existing Deployment instead, and is scored as delegating
+// through ResourceChange.refersToWorkload.
 var nonDelegatingKinds = map[string]bool{
 	"argoproj.io/Rollout": true,
 }

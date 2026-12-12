@@ -65,6 +65,10 @@ type ResourceChange struct {
 	// byPolicy is set when a policy renders the object; Component then
 	// holds the policy's name.
 	byPolicy bool
+	// refersToWorkload is set for an object whose spec.workloadRef hands it
+	// a workload the render does not show, such as an Argo Rollout that
+	// takes over an existing Deployment.
+	refersToWorkload bool
 	// examined is every leaf the classifier judges: all differing leaves
 	// of a MODIFY, past the cap on Fields, and all leaves of an ADD. It is
 	// never part of a result.
@@ -241,6 +245,9 @@ func compareObjects(oldObj, newObj *unstructured.Unstructured) *ResourceChange {
 		ref = newObj
 	}
 	rc := &ResourceChange{APIVersion: ref.GetAPIVersion(), Kind: ref.GetKind(), Namespace: ref.GetNamespace(), Name: ref.GetName(), Action: action}
+	if _, ok, _ := unstructured.NestedFieldNoCopy(ref.Object, "spec", "workloadRef"); ok {
+		rc.refersToWorkload = true
+	}
 	payload := payloadFields(ref.Object)
 	switch action {
 	case ActionRemove:
