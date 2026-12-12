@@ -500,3 +500,14 @@ func TestPlacementSystemNamespacesStaySystem(t *testing.T) {
 		DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "vela-system"})
 	require.NoError(t, CheckRead(system, on("vela-system")), "an Application in vela-system placed into vela-system")
 }
+
+// A refusal record in a context is set by a refused check made with it, and only then.
+func TestRefusalRecord(t *testing.T) {
+	withGrants(t)
+	ctx, refused := WithRefusalRecord(WithAppNamespace(context.Background(), "team-a"))
+	own := Target{Namespace: "team-a", Name: "x", GroupKind: configMap, Namespaced: true}
+	require.NoError(t, CheckRead(ctx, own))
+	require.False(t, refused.Load())
+	require.Error(t, CheckRead(ctx, Target{Namespace: "vela-system", Name: "x", GroupKind: configMap, Namespaced: true}))
+	require.True(t, refused.Load())
+}

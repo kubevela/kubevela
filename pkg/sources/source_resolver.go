@@ -518,6 +518,7 @@ func (r *sourceResolver) resolve(sourceName string) (values map[string]interface
 	// the definition it is resolved for.
 	defName := sourceDefinitionName(sourceType)
 	fetchCtx = renderscope.WithReader(fetchCtx, renderscope.DefinitionRef{Kind: v1beta1.SourceDefinitionKind, Name: defName})
+	fetchCtx, fallback.refused = renderscope.WithRefusalRecord(fetchCtx)
 	defer func() { fetch.finish(values, err) }()
 	val, err := r.compiler.CompileString(fetchCtx, strings.Join([]string{
 		render.Template(sourceTemplate), paramFile, c,

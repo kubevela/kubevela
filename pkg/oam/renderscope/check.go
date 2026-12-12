@@ -19,6 +19,7 @@ package renderscope
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/kubevela/pkg/multicluster"
@@ -144,6 +145,23 @@ const RestartAfterGrant = "once it is granted (or whatever else refused it is fi
 // the old behaviour: cluster-scoped objects and other namespaces have a flag
 // each, so lifting one never lifts the other.
 func check(ctx context.Context, g *Grants, access Access, t Target) error {
+	err := decide(ctx, g, access, t)
+	if refused, ok := ctx.Value(refusalRecordKey{}).(*atomic.Bool); ok && err != nil {
+		refused.Store(true)
+	}
+	return err
+}
+
+type refusalRecordKey struct{}
+
+// WithRefusalRecord returns ctx with a record that any check refusing an
+// access made with it sets.
+func WithRefusalRecord(ctx context.Context) (context.Context, *atomic.Bool) {
+	refused := &atomic.Bool{}
+	return context.WithValue(ctx, refusalRecordKey{}, refused), refused
+}
+
+func decide(ctx context.Context, g *Grants, access Access, t Target) error {
 	reason, clusterScoped, grantable := refusal(ctx, g, access, t)
 	if reason == "" {
 		return nil

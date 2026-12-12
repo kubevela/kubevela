@@ -17,6 +17,7 @@ limitations under the License.
 package sources
 
 import (
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/errors"
@@ -230,6 +231,8 @@ type staleFallback struct {
 	// started is when the refresh began, so its failure is not recorded over a refresh that
 	// succeeded after it began (see recordRefreshFailureSince). Zero is when it is recorded.
 	started time.Time
+	// refused is set when a read check refused a read of the refresh.
+	refused *atomic.Bool
 }
 
 // serveStale returns the stored value when a refresh has failed and the
@@ -253,7 +256,13 @@ func (r *sourceResolver) serveStale(f staleFallback, reason string) (map[string]
 // the stored value if the definition asked for that. Separate from serveStale,
 // which is also reached while a hold is in force, where there is no new failure
 // to record.
+//
+// A refresh refused by a read check fails the binding: the stored value is not
+// served, and no hold is recorded that would serve it later.
 func (r *sourceResolver) refreshFailed(f staleFallback, reason string, cause error) (map[string]interface{}, bool) {
+	if f.refused != nil && f.refused.Load() {
+		return nil, false
+	}
 	v, servingStale := r.serveStale(f, reason)
 	now := time.Now()
 	started := f.started
