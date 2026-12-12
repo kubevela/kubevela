@@ -379,3 +379,17 @@ var _ = Describe("map keys in change paths and the get view", func() {
 		}
 	})
 })
+
+var _ = Describe("long quoted names", func() {
+	It("keeps the closing quote when a quoted name is capped", func() {
+		long := strings.Repeat("k\u200b", 200)
+		q := quoteIdent(long)
+		Expect(len(q)).To(BeNumerically("<=", maxIdentLen))
+		Expect(q).To(HavePrefix(`"`))
+		Expect(q).To(HaveSuffix(`"` + truncMark))
+		unq, err := strconv.Unquote(strings.TrimSuffix(q, truncMark))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.HasPrefix(long, unq)).To(BeTrue())
+		Expect(quoteIdent("a\u200b")).To(Equal(strconv.QuoteToASCII("a\u200b")), "a short name is quoted whole")
+	})
+})

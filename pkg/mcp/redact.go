@@ -449,9 +449,23 @@ func displayNames(lists ...[]string) map[string]string {
 	return out
 }
 
-// quoteIdent is the quoted form of a name, capped like ident.
+// quoteIdent is the quoted form of a name, capped like ident. A capped
+// name keeps its closing quote: the name is cut before quoting and the
+// mark follows the quote.
 func quoteIdent(s string) string {
-	return capIdent(strconv.QuoteToASCII(s))
+	q := strconv.QuoteToASCII(s)
+	if len(q) <= maxIdentLen {
+		return q
+	}
+	limit := maxIdentLen - len(truncMark)
+	n := 0
+	for i := range s {
+		if i > 0 && len(strconv.QuoteToASCII(s[:i])) > limit {
+			break
+		}
+		n = i
+	}
+	return strconv.QuoteToASCII(s[:n]) + truncMark
 }
 
 // displayEach is displayNames' mapping over a list, with ident for a name
