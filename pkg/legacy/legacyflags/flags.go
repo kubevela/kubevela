@@ -23,7 +23,9 @@ package legacyflags
 import (
 	"github.com/spf13/pflag"
 
+	"github.com/oam-dev/kubevela/pkg/appfile"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
+	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
@@ -33,11 +35,13 @@ import (
 // and reports each use of an old behaviour; off enforces the new rule. Each entry must equal its variable's
 // initial value (TestDefaultsMatchInitialValues).
 var Defaults = map[string]legacy.Mode{
-	renderscope.FlagClusterScopedReads:   legacy.Audit,
-	renderscope.FlagClusterScopedWrites:  legacy.Audit,
-	renderscope.FlagCrossNamespaceReads:  legacy.Audit,
-	renderscope.FlagCrossNamespaceWrites: legacy.Audit,
-	velacuex.FlagWorkloadReadProviders:   legacy.Audit,
+	renderscope.FlagClusterScopedReads:     legacy.Audit,
+	renderscope.FlagClusterScopedWrites:    legacy.Audit,
+	renderscope.FlagCrossNamespaceReads:    legacy.Audit,
+	renderscope.FlagCrossNamespaceWrites:   legacy.Audit,
+	velacuex.FlagWorkloadReadProviders:     legacy.Audit,
+	definition.FlagServiceAccountRoleVerbs: legacy.Audit,
+	appfile.FlagPinnedRevisionOwner:        legacy.Audit,
 }
 
 // AddRenderFlags adds the render --legacy-* flags to fs.
@@ -59,4 +63,8 @@ func AddRenderFlags(fs *pflag.FlagSet) {
 	legacy.Register(fs, velacuex.FlagWorkloadReadProviders, &velacuex.LegacyWorkloadReadProviders, Defaults[velacuex.FlagWorkloadReadProviders],
 		"Keeps vela/kube #Get and #List callable from component, trait and policy templates; reads stay confined as --legacy-cross-namespace-reads says.",
 		velacuex.WorkloadReadProvidersHelp)
+	legacy.Register(fs, definition.FlagServiceAccountRoleVerbs, &definition.LegacyServiceAccountRoleVerbs, Defaults[definition.FlagServiceAccountRoleVerbs],
+		"Lets the service-account trait grant escalate or bind on roles, impersonate on identities, or * on either, to a ServiceAccount outside vela-system.")
+	legacy.Register(fs, appfile.FlagPinnedRevisionOwner, &appfile.LegacyPinnedRevisionOwner, Defaults[appfile.FlagPinnedRevisionOwner],
+		"Lets an Application pinned with app.oam.dev/publishVersion render from an ApplicationRevision the controller did not create for it (not controlled by the Application, or without its app.oam.dev/name label).")
 }

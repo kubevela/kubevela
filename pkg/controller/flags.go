@@ -23,13 +23,11 @@ import (
 	wfContext "github.com/kubevela/workflow/pkg/context"
 
 	"github.com/oam-dev/kubevela/apis/types"
-	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/cache"
 	"github.com/oam-dev/kubevela/pkg/component"
 	"github.com/oam-dev/kubevela/pkg/controller/core.oam.dev/v1beta1/application"
 	"github.com/oam-dev/kubevela/pkg/controller/utils"
-	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/legacy/legacyflags"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
@@ -63,10 +61,6 @@ func AddAdmissionFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&component.RefObjectsAvailableScope, "ref-objects-available-scope", component.RefObjectsAvailableScopeGlobal, "The available scope for ref-objects component to refer objects. Should be one of `namespace`, `cluster`, `global`")
 	legacy.Register(fs, "ref-objects-cluster-scoped", &component.LegacyRefObjectsClusterScoped, legacy.Audit,
 		"Lets ref-objects components refer to cluster-scoped kinds when --ref-objects-available-scope=namespace.")
-	legacy.Register(fs, appfile.FlagPinnedRevisionOwner, &appfile.LegacyPinnedRevisionOwner, legacy.Audit,
-		"Lets an Application pinned with app.oam.dev/publishVersion render from an ApplicationRevision the controller did not create for it (not controlled by the Application, or without its app.oam.dev/name label).")
-	legacy.Register(fs, definition.FlagServiceAccountRoleVerbs, &definition.LegacyServiceAccountRoleVerbs, legacy.Audit,
-		"Lets the service-account trait grant escalate or bind on roles, impersonate on identities, or * on either, to a ServiceAccount outside vela-system.")
 	legacy.Register(fs, query.FlagFluxTreeLabels, &query.LegacyFluxTreeLabels, legacy.Audit,
 		"Counts every object carrying a Flux HelmRelease's or Kustomization's name and namespace labels as its child in the resource tree, not only what it manages.")
 	legacy.Register(fs, application.FlagWorkflowContextReference, &application.LegacyWorkflowContextReference, legacy.Audit,

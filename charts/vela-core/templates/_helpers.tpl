@@ -262,11 +262,13 @@ failurePolicy: {{ .policy }}
 
 {{/*
 A --legacy-* flag's value: off, audit or on. YAML reads a bare off as false
-and on as true, so those map back.
+and on as true, so those map back. A value the release does not have (one
+upgraded with --reuse-values from a chart without it) is audit, the default.
 */}}
 {{- define "kubevela.legacyMode" -}}
 {{- $v := lower (toString .) -}}
-{{- if eq $v "false" -}}off
+{{- if kindIs "invalid" . -}}audit
+{{- else if eq $v "false" -}}off
 {{- else if eq $v "true" -}}on
 {{- else if has $v (list "off" "audit" "on") -}}{{ $v }}
 {{- else -}}{{ fail (printf "legacy settings must be off, audit or on; got %q" (toString .)) }}

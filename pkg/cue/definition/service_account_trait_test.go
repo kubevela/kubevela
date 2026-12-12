@@ -182,3 +182,17 @@ func TestLegacyErrsUnderAnUnknownFlagAreErrors(t *testing.T) {
 	err := NewTraitAbstractEngine("t").Complete(ctx, `legacyErrs: "no-such-flag": ["refused as written"]`, map[string]interface{}{})
 	require.ErrorContains(t, err, "refused as written")
 }
+
+// A legacyErrs field that is not a list of strings under each flag name is an error, whatever
+// the flags say, and the error does not quote the field's value.
+func TestAMalformedLegacyErrsIsAnError(t *testing.T) {
+	ctx := process.NewContext(process.ContextData{AppName: "shop", CompName: "web", Namespace: "shop", AppRevisionName: "shop-v1"})
+	require.NoError(t, NewWorkloadAbstractEngine("webservice").Complete(ctx, `output: {apiVersion: "v1", kind: "ConfigMap"}`, map[string]interface{}{}))
+	err := NewTraitAbstractEngine("t").Complete(ctx, `legacyErrs: "service-account-role-verbs": [{token: "s3cr3t"}]`, map[string]interface{}{})
+	require.ErrorContains(t, err, "malformed legacyErrs")
+	require.NotContains(t, err.Error(), "s3cr3t")
+
+	err = NewWorkloadAbstractEngine("w").Complete(ctx, `output: {apiVersion: "v1", kind: "ConfigMap"}
+legacyErrs: "no-such-flag": ["refused as written"]`, map[string]interface{}{})
+	require.ErrorContains(t, err, "refused as written", "a component template's legacyErrs is read too")
+}

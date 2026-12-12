@@ -23,8 +23,6 @@ import (
 	"sort"
 	"strings"
 
-	"k8s.io/klog/v2"
-
 	"github.com/oam-dev/kubevela/pkg/cue/definition/health"
 
 	"github.com/kubevela/pkg/cue/cuex"
@@ -80,7 +78,8 @@ var legacyErrsFlags = map[string]*legacy.Mode{
 
 // legacyErrors returns the errors in a template's legacyErrs that their flag does not let
 // through. An error under a flag set to audit or on renders, and audit reports it; one under a
-// name that is not a flag here is always an error.
+// name that is not a flag here is always an error, and so is a legacyErrs that is not a list
+// of strings under each name.
 func legacyErrors(ctx context.Context, val cue.Value, kind, name string) []string {
 	v := val.LookupPath(value.FieldPath(LegacyErrsFieldName))
 	if !v.Exists() {
@@ -88,8 +87,7 @@ func legacyErrors(ctx context.Context, val cue.Value, kind, name string) []strin
 	}
 	var byFlag map[string][]string
 	if err := v.Decode(&byFlag); err != nil {
-		klog.Warningf("%s definition '%s' has malformed '%s' field (expected a list of strings per flag): %v", kind, name, LegacyErrsFieldName, err)
-		return nil
+		return []string{fmt.Sprintf("%s definition %s has a malformed %s field: expected a list of strings under each flag name", kind, name, LegacyErrsFieldName)}
 	}
 	flags := make([]string, 0, len(byFlag))
 	for flag := range byFlag {
@@ -203,6 +201,9 @@ func (wd *workloadDef) Complete(ctx process.Context, abstractTemplate string, pa
 
 	if err := val.Validate(); err != nil {
 		return errors.WithMessagef(err, "invalid cue template of workload %s after merge parameter and context", wd.name)
+	}
+	if refused := legacyErrors(ctx.GetCtx(), val, "Workload", wd.name); len(refused) > 0 {
+		return errors.Errorf("%s", refused[0])
 	}
 	output := val.LookupPath(value.FieldPath(OutputFieldName))
 	base, err := model.NewBase(output)

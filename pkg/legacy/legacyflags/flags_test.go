@@ -22,7 +22,9 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oam-dev/kubevela/pkg/appfile"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
+	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
@@ -51,11 +53,13 @@ func TestAddRenderFlags(t *testing.T) {
 // initialModes are the flag variables' values before any flag set is
 // registered or parsed (package initialisation runs before any test).
 var initialModes = map[string]legacy.Mode{
-	renderscope.FlagClusterScopedReads:   renderscope.LegacyClusterScopedReads,
-	renderscope.FlagClusterScopedWrites:  renderscope.LegacyClusterScopedWrites,
-	renderscope.FlagCrossNamespaceReads:  renderscope.LegacyCrossNamespaceReads,
-	renderscope.FlagCrossNamespaceWrites: renderscope.LegacyCrossNamespaceWrites,
-	velacuex.FlagWorkloadReadProviders:   velacuex.LegacyWorkloadReadProviders,
+	renderscope.FlagClusterScopedReads:     renderscope.LegacyClusterScopedReads,
+	renderscope.FlagClusterScopedWrites:    renderscope.LegacyClusterScopedWrites,
+	renderscope.FlagCrossNamespaceReads:    renderscope.LegacyCrossNamespaceReads,
+	renderscope.FlagCrossNamespaceWrites:   renderscope.LegacyCrossNamespaceWrites,
+	velacuex.FlagWorkloadReadProviders:     velacuex.LegacyWorkloadReadProviders,
+	definition.FlagServiceAccountRoleVerbs: definition.LegacyServiceAccountRoleVerbs,
+	appfile.FlagPinnedRevisionOwner:        appfile.LegacyPinnedRevisionOwner,
 }
 
 // Defaults and the variables' initial values say the same, so code that runs
