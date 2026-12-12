@@ -54,8 +54,26 @@ func TestPlatformPolicyPackageSetIsDeliberate(t *testing.T) {
 		tenant = append(tenant, p)
 	}
 	require.ElementsMatch(t, []string{"helm", "addon", "crate", "base64", "cue", "util", "kube", "velaconfig", "http"}, names(platform))
-	require.ElementsMatch(t, []string{"helm", "addon", "crate", "base64", "cue", "util", "kube", "velaconfig"}, names(tenant),
-		"no network for policies outside the system definition namespace")
+	require.ElementsMatch(t, []string{"addon", "crate", "base64", "cue", "util", "kube", "velaconfig"}, names(tenant),
+		"no network and no Helm releases for policies outside the system definition namespace")
+}
+
+// vela/helm's #Render installs or upgrades a release, and an Application-scoped policy renders
+// on every reconcile with nothing to track what it installs, so a tenant policy may not import
+// it. The refusal says why, rather than CUE's "builtin package undefined".
+func TestTenantPolicyHelmImportIsRefusedWithAReason(t *testing.T) {
+	err := CheckTenantPolicyTemplate(`import "vela/helm"
+_r: helm.#Render
+out: 1
+`)
+	require.Error(t, err)
+	require.ErrorContains(t, err, `"vela/helm"`)
+	require.ErrorContains(t, err, "installs")
+	v, err := ApplicationPolicyCompilerFor(context.Background(), "team-a").CompileString(context.Background(), `import "vela/helm"
+out: helm.#Render
+`)
+	require.NoError(t, err)
+	require.ErrorContains(t, v.Err(), `builtin package "vela/helm" undefined`, "the tenant policy compiler does not offer vela/helm")
 }
 
 // An Application-scoped policy in vela-system reads what the platform needs;
