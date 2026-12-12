@@ -832,6 +832,20 @@ var _ = Describe("apply_application direct mode and placement a new Application 
 		Expect(prompt.messages).To(BeEmpty())
 	})
 
+	for _, step := range []string{"deploy", "apply-component"} {
+		It("refuses when a step definition in the Application's namespace stands in for the built-in "+step, func() {
+			local := &v1beta1.WorkflowStepDefinition{
+				ObjectMeta: metav1.ObjectMeta{Name: step, Namespace: "team-a"},
+				Spec:       v1beta1.WorkflowStepDefinitionSpec{Schematic: &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: "parameter: {}\n"}}},
+			}
+			h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), append(withDeployStep(), local)...)
+			_, res := diffAndApply(shopDoc("nginx:1.27", 2, "  policies:\n  - name: where\n    type: topology\n    properties:\n      namespace: team-a\n"))
+			Expect(errorText(res)).To(ContainSubstring(step))
+			Expect(errorText(res)).To(ContainSubstring("team-a"))
+			Expect(prompt.messages).To(BeEmpty())
+		})
+	}
+
 	It("lists a new Application's policies in the change set and the prompt", func() {
 		h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), withDeployStep()...)
 		d, res := diffAndApply(shopDoc("nginx:1.27", 2, "  policies:\n  - name: where\n    type: topology\n    properties:\n      namespace: team-a\n"))

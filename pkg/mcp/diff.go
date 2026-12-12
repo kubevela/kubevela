@@ -238,7 +238,7 @@ func (d *deps) diffApplication(ctx context.Context, _ *sdk.CallToolRequest, in D
 	}
 	out.ChangeSet = buildChangeSet(base, target)
 	out.Risk = classify(out.ChangeSet)
-	out.Token, out.ExpiresAt = d.issueToken(app, in.Application, baseName, live, out.ChangeSet, out.Risk, len(defs), target)
+	out.Token, out.ExpiresAt = d.issueToken(app, in.Application, baseName, live, out.ChangeSet, out.Risk, len(defs), target, d.localStepDefinitions(ctx, cli, app))
 	warnings := out.Meta.Warnings
 	out.Meta = d.meta(ctx)
 	out.Meta.Warnings = append(out.Meta.Warnings, warnings...)
@@ -326,6 +326,49 @@ func opaqueSteps(app *v1beta1.Application) []string {
 		}
 	}
 	sort.Strings(out)
+	return out
+}
+
+// deployStepTypes are the step types that deploy the components: the ones
+// a declared workflow names, or the controller generates when there is none.
+var deployStepTypes = []string{"deploy", "apply-component", "builtin-apply-component", "apply-application"}
+
+// localStepDefinitions names the deploy step types the Application uses
+// that a WorkflowStepDefinition in its own namespace defines. The controller
+// looks a step type up there before the system namespace, so such a
+// definition runs in place of the built-in one, and the render cannot see
+// what it writes. A type whose lookup fails is named too.
+func (d *deps) localStepDefinitions(ctx context.Context, cli client.Client, app *v1beta1.Application) []string {
+	if app.Namespace == "" || app.Namespace == d.opts.SystemNamespace {
+		return nil
+	}
+	used := map[string]bool{}
+	if app.Spec.Workflow == nil || len(app.Spec.Workflow.Steps) == 0 {
+		for _, t := range deployStepTypes {
+			used[t] = true
+		}
+	} else {
+		for _, s := range app.Spec.Workflow.Steps {
+			used[s.Type] = true
+			for _, sub := range s.SubSteps {
+				used[sub.Type] = true
+			}
+		}
+	}
+	var out []string
+	for _, t := range deployStepTypes {
+		if !used[t] {
+			continue
+		}
+		err := cli.Get(ctx, client.ObjectKey{Namespace: app.Namespace, Name: t}, &v1beta1.WorkflowStepDefinition{})
+		switch {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			out = append(out, fmt.Sprintf("%s (whether namespace %s defines its own could not be read: %s)", t, app.Namespace, redactLine(err.Error())))
+		default:
+			out = append(out, fmt.Sprintf("%s as defined in namespace %s, not the built-in", t, app.Namespace))
+		}
+	}
 	return out
 }
 
@@ -638,7 +681,7 @@ func baseFromRevision(rev *v1beta1.ApplicationRevision, target *v1beta1.Applicat
 // object's resourceVersion and the exact submitted document. The document is
 // hashed as bytes, so an edit after the diff, however small, invalidates the
 // token, and so does any change to the live Application.
-func (d *deps) issueToken(app *v1beta1.Application, document, base string, live *v1beta1.Application, cs ChangeSet, risk Risk, localDefs int, target *rendered) (string, time.Time) {
+func (d *deps) issueToken(app *v1beta1.Application, document, base string, live *v1beta1.Application, cs ChangeSet, risk Risk, localDefs int, target *rendered, localSteps []string) (string, time.Time) {
 	specHash := sha256.Sum256([]byte(document))
 	liveRV, liveUID := "", ""
 	if live != nil {
@@ -672,7 +715,7 @@ func (d *deps) issueToken(app *v1beta1.Application, document, base string, live 
 		clusterScoped:    clusterScopedObjects(target),
 		unresolvedScope:  slices.Sorted(slices.Values(target.unresolvedScope)),
 		placement:        placementOf(app).withObjectClusters(target),
-		opaqueSteps:      opaqueSteps(app),
+		opaqueSteps:      append(opaqueSteps(app), localSteps...),
 
 		unmodelledPolicies: unmodelledPolicies(app),
 		adoptingPolicies:   adoptingPolicies(app),
