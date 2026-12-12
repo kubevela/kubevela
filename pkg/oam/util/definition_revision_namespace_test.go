@@ -45,16 +45,18 @@ func TestRevisionDefinitionTakesTheRevisionNamespace(t *testing.T) {
 			},
 		}
 	}
-	for _, tc := range []struct{ name, ns, copyNS string }{
-		{"a revision in vela-system", "vela-system", "vela-system"},
-		{"a revision in a team namespace", "team-a", "team-a"},
-		{"a copy naming another namespace", "team-a", "vela-system"},
-		{"a copy naming no namespace", "team-a", ""},
+	for _, tc := range []struct{ name, ctxNS, ns, copyNS string }{
+		{"a revision in vela-system", "vela-system", "vela-system", "vela-system"},
+		{"a revision in a team namespace", "team-a", "team-a", "team-a"},
+		{"a copy naming another namespace", "team-a", "team-a", "vela-system"},
+		{"a copy naming no namespace", "team-a", "team-a", ""},
+		{"a vela-system revision for a team Application", "team-a", "vela-system", "vela-system"},
+		{"a vela-system revision whose copy names the team namespace", "team-a", "vela-system", "team-a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(rev(tc.ns, tc.copyNS)).Build()
 			def := &v1beta1.PolicyDefinition{}
-			require.NoError(t, util.GetCapabilityDefinition(util.SetNamespaceInCtx(context.Background(), tc.ns), cli, def, "audit@v1", nil))
+			require.NoError(t, util.GetCapabilityDefinition(util.SetNamespaceInCtx(context.Background(), tc.ctxNS), cli, def, "audit@v1", nil))
 			require.Equal(t, "audit", def.Name)
 			require.Equal(t, tc.ns, def.Namespace)
 		})
