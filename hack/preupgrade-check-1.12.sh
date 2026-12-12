@@ -607,7 +607,15 @@ else [
   ( if $helmRead then
       ($release[0][0].chart // "" | ltrimstr("vela-core-")) as $chart
       | f("info"; "helm-values"; "Release \($ns)/\($rel)";
-          (if ($chart | test("^1\\.11\\.[01]$")) then "chart \($chart): helm upgrade --reuse-values fails to render the 1.12 chart with these values"
+          # The 1.12 chart refuses the gateway tag --reuse-values keeps (the previous chart's default, or a pin
+          # older than v1.10.0 or a v1.10.0 prerelease) unless clientGroupIdentityPenetration is false.
+          ($vals.multicluster.clusterGateway.image.tag // null
+           | if . == null then true
+             else (tostring | sub("@.*$"; "")) as $t
+               | ($t | test("^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$")) and (($t | semver) < [1, 10, 0, 1]) end) as $gwRefused
+          | (if ($chart | test("^1\\.11\\.[01]$"))
+                or ((($vals.multicluster.clusterGateway.clientGroupIdentityPenetration | tostring) != "false") and $gwRefused)
+           then "chart \($chart): helm upgrade --reuse-values fails to render the 1.12 chart with these values"
            else "chart \($chart): helm upgrade --reuse-values keeps the \($chart) image values, so vela-core and cluster-gateway are not upgraded" end);
           "upgrade with your own values file (-f), or --reset-then-reuse-values (Helm 3.14 and later), never --reuse-values";
           guide("3-upgrade-the-chart")),
@@ -616,9 +624,11 @@ else [
             "the values pin image.tag \(.), so the upgrade keeps that controller image";
             "remove image.tag from your values file, or set it to the 1.12 tag you are installing";
             guide("3-upgrade-the-chart")) ),
-      ( $vals.multicluster.clusterGateway.image.tag // empty | select(startswith("v1.10") | not)
+      ( ($vals.multicluster.clusterGateway.clientGroupIdentityPenetration | tostring) as $penetration
+        | $vals.multicluster.clusterGateway.image.tag // empty
+        | select((startswith("v1.10") and ($penetration == "false" or (startswith("v1.10.0-") | not))) | not)
         | f("error"; "helm-values"; "Release \($ns)/\($rel)";
-            "the values pin multicluster.clusterGateway.image.tag \(.); 1.12 ships v1.10.0-alpha.1";
+            "the values pin multicluster.clusterGateway.image.tag \(.); 1.12 ships v1.10.0";
             "remove multicluster.clusterGateway.image.tag from your values file";
             guide("3-upgrade-the-chart")) )
     else
@@ -919,7 +929,7 @@ else [
 # 13. Images to mirror.
   ( ($vals.image.repository // "oamdev/vela-core") as $repo
     | f("info"; "images"; "Images";
-        "1.12 pulls alpine/k8s:1.34.13 (definitions Job), oamdev/cluster-gateway:v1.10.0-alpha.1 and ghcr.io/osscontainertools/kaniko:v1.29.1 (build-push-image), beside \($repo) and oamdev/vela-cli at the 1.12 tag; oamdev/kube-webhook-certgen is no longer used";
+        "1.12 pulls alpine/k8s:1.34.13 (definitions Job), oamdev/cluster-gateway:v1.10.0 and ghcr.io/osscontainertools/kaniko:v1.29.1 (build-push-image), beside \($repo) and oamdev/vela-cli at the 1.12 tag; oamdev/kube-webhook-certgen is no longer used";
         "on an air-gapped cluster, mirror these before upgrading and point builtinDefinitions.job.image.* and multicluster.clusterGateway.image.* at the mirror";
         guide("built-in-definitions")) ),
 
