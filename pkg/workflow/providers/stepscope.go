@@ -24,6 +24,7 @@ import (
 
 	"cuelang.org/go/cue"
 	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
+	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	"github.com/kubevela/pkg/util/singleton"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -169,6 +170,8 @@ type kubeCall struct {
 		Namespace string `json:"namespace,omitempty"`
 	} `json:"filter,omitempty"`
 	Cluster string `json:"cluster,omitempty"`
+	// PatchCluster is the app.oam.dev/cluster label a patch sets, if any.
+	PatchCluster string `json:"-"`
 }
 
 // decodeKubeCall reads the fields the checks need from v, the provider's
@@ -199,7 +202,19 @@ func decodeKubeCall(v cue.Value) (kubeCall, error) {
 	if err := field("cluster", &c.Cluster); err != nil {
 		return c, err
 	}
+	if l := v.LookupPath(cue.MakePath(cue.Str("patch"), cue.Str("metadata"), cue.Str("labels"), cue.Str(oam.LabelAppCluster))); l.Exists() {
+		c.PatchCluster, _ = l.String()
+	}
 	return c, nil
+}
+
+// writeCluster is the cluster dispatch sends obj to: the one its
+// app.oam.dev/cluster label names, else the call's.
+func writeCluster(cluster string, obj *unstructured.Unstructured) string {
+	if labelled := oam.GetCluster(obj); labelled != "" {
+		return labelled
+	}
+	return cluster
 }
 
 func (c kubeCall) object() (*unstructured.Unstructured, error) {
@@ -276,7 +291,7 @@ var kubeChecks = map[string]kubeCheck{
 		if err != nil {
 			return err
 		}
-		return renderscope.CheckWrite(ctx, renderscope.TargetOf(cli, c.Cluster, obj))
+		return renderscope.CheckWrite(ctx, renderscope.TargetOf(cli, writeCluster(c.Cluster, obj), obj))
 	},
 	"apply-in-parallel": func(ctx context.Context, cli client.Client, c kubeCall) error {
 		objs, err := c.objects()
@@ -284,7 +299,7 @@ var kubeChecks = map[string]kubeCheck{
 			return err
 		}
 		for _, obj := range objs {
-			if err := renderscope.CheckWrite(ctx, renderscope.TargetOf(cli, c.Cluster, obj)); err != nil {
+			if err := renderscope.CheckWrite(ctx, renderscope.TargetOf(cli, writeCluster(c.Cluster, obj), obj)); err != nil {
 				return err
 			}
 		}
@@ -299,6 +314,23 @@ var kubeChecks = map[string]kubeCheck{
 		if t.Namespaced && t.Namespace == "" {
 			t.Namespace = "default" // as the provider patches it
 		}
+		if err := renderscope.CheckWrite(ctx, t); err != nil {
+			return err
+		}
+		// The patched object is dispatched to the cluster its label names:
+		// the patch's, else the live object's.
+		labelled := c.PatchCluster
+		if labelled == "" {
+			live := &unstructured.Unstructured{}
+			live.SetGroupVersionKind(obj.GroupVersionKind())
+			if err := cli.Get(pkgmulticluster.WithCluster(ctx, c.Cluster), client.ObjectKey{Namespace: t.Namespace, Name: t.Name}, live); err == nil {
+				labelled = oam.GetCluster(live)
+			}
+		}
+		if labelled == "" || labelled == c.Cluster {
+			return nil
+		}
+		t.Cluster = labelled
 		return renderscope.CheckWrite(ctx, t)
 	},
 	"delete": func(ctx context.Context, cli client.Client, c kubeCall) error {
@@ -311,7 +343,7 @@ var kubeChecks = map[string]kubeCheck{
 			t := renderscope.ListTargetOf(cli, c.Cluster, obj, c.Filter.Namespace)
 			return renderscope.CheckWrite(ctx, t)
 		}
-		return renderscope.CheckWrite(ctx, renderscope.TargetOf(cli, c.Cluster, obj))
+		return renderscope.CheckWrite(ctx, renderscope.TargetOf(cli, writeCluster(c.Cluster, obj), obj))
 	},
 }
 
