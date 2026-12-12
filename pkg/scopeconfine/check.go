@@ -234,7 +234,12 @@ func (c *Checker) checkOne(ctx context.Context, owner string, m *unstructured.Un
 	}
 	detail := fmt.Sprintf("an Application in namespace %s may not write %s %s%s: %s, and %v; an administrator can allow the kind with the annotation %s on Namespace %s",
 		owner, describe(gk), m.GetName(), where, reason, err, AnnotationAllowedClusterScopedTypes, owner)
-	return renderscope.LegacyClusterScopedWrites.Check(ctx, nil, nil, renderscope.FlagClusterScopedWrites, detail)
+	if err := renderscope.LegacyClusterScopedWrites.Check(ctx, nil, nil, renderscope.FlagClusterScopedWrites, detail); err != nil {
+		// A dispatch or a Helm release refused here fails the workflow, which the
+		// grant alone does not run again.
+		return fmt.Errorf("%w; %s", err, renderscope.RestartAfterGrant)
+	}
+	return nil
 }
 
 // granted returns nil when owner's Namespace lists gk.
