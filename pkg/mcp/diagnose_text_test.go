@@ -108,4 +108,28 @@ var _ = Describe("cause classification from live conditions", func() {
 		Expect(c).NotTo(BeNil())
 		Expect(c.Class).To(Equal(causeUnreachable))
 	})
+
+	It("shows a condition reason in the Kubernetes reason shape, commas included", func() {
+		obj := &unstructured.Unstructured{Object: map[string]any{"status": map[string]any{"conditions": []any{
+			map[string]any{"type": "Ready", "status": "False", "reason": "ImagePullBackOff,ErrImagePull"},
+			map[string]any{"type": "Synced", "status": "True", "reason": "ReconcileSuccess"},
+		}}}}
+		conds := objectConditions(obj)
+		Expect(conds[0].Reason).To(Equal("ImagePullBackOff,ErrImagePull"))
+		Expect(conds[1].Reason).To(Equal("ReconcileSuccess"))
+	})
+
+	It("caps the code a cause names", func() {
+		long := "Invalid" + strings.Repeat("Abc", 100)
+		c := classifyCause(&ResourceDiagnosis{Provider: providerACK, Kind: "DBCluster", Name: "db", Conditions: []ResourceCondition{
+			{Type: "ACK.Terminal", Status: "True", Message: "api error " + long + ": rate exceeded"},
+		}})
+		Expect(c).NotTo(BeNil())
+		Expect(len(c.Code)).To(BeNumerically("<=", maxCodeLen))
+		short := classifyCause(&ResourceDiagnosis{Provider: providerACK, Kind: "DBCluster", Name: "db", Conditions: []ResourceCondition{
+			{Type: "ACK.Terminal", Status: "True", Message: "api error ThrottlingException: rate exceeded"},
+		}})
+		Expect(short).NotTo(BeNil())
+		Expect(short.Code).To(Equal("ThrottlingException"))
+	})
 })

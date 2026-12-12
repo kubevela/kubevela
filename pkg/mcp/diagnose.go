@@ -690,7 +690,7 @@ func objectConditions(obj *unstructured.Unstructured) []ResourceCondition {
 		c := ResourceCondition{
 			Type:       clusterIdent(stringAt(m, "type")),
 			Status:     clusterIdent(stringAt(m, "status")),
-			Reason:     clusterIdent(stringAt(m, "reason")),
+			Reason:     clusterReason(stringAt(m, "reason")),
 			Message:    text(stringAt(m, "message")),
 			reasonText: text(stringAt(m, "reason")),
 		}
@@ -750,8 +750,19 @@ var (
 	// identToken is the shape of a condition type, status or reason, an API
 	// group, a kind or a name: letters, digits and . _ - / : only.
 	identToken = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.:/-]{0,314}[A-Za-z0-9])?$`)
+	// reasonToken is identToken with the comma the Kubernetes condition
+	// reason format allows.
+	reasonToken = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.:/,-]{0,314}[A-Za-z0-9])?$`)
 	arnPattern = regexp.MustCompile(`^arn:[A-Za-z0-9_+=,.@:/-]+$`)
 )
+
+// clusterReason is clusterIdent for a condition reason.
+func clusterReason(s string) string {
+	if s == "" || reasonToken.MatchString(s) {
+		return s
+	}
+	return invalidValue
+}
 
 // clusterIdent returns s when it is an identifier and invalidValue otherwise. A
 // tenant chooses these strings, and the server names them in its summaries
