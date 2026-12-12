@@ -115,28 +115,44 @@ func sortPackages(pkgs []*v1alpha1.Package) {
 
 // resync registers every watched Package again in Load's order, whatever order events arrived
 // in: a Package added later can take a name or path from one ordered after it, and one refused
-// for a clash is loaded once the clash is gone. Packages are few and change rarely.
+// for a clash is loaded once the clash is gone. The new set is decided first and then written
+// over the old in place, so a Package that stays is never missing from c. Packages are few and
+// change rarely.
 func resync(c *cuex.Compiler, objs []interface{}) {
 	var pkgs []*v1alpha1.Package
-	want := map[string]bool{}
 	for _, o := range objs {
 		if p, ok := asPackage(o); ok {
 			pkgs = append(pkgs, p)
-			want[externalID(p)] = true
 		}
 	}
 	sortPackages(pkgs)
+	ctx := context.Background()
+	keep := map[string]cuexruntime.Package{}
+	var order []string
+	for _, p := range pkgs {
+		id := externalID(p)
+		if !allowedNamespace(ctx, p) {
+			continue
+		}
+		if err := admissibleAmong(c, p, id, keep); err != nil {
+			klog.ErrorS(err, "Refused to load a Package", "package", klog.KObj(p))
+			continue
+		}
+		ext, err := cuexruntime.NewExternalPackage(p)
+		if err != nil {
+			klog.ErrorS(err, "Failed to parse a Package", "package", klog.KObj(p))
+			continue
+		}
+		keep[id] = ext
+		order = append(order, id)
+	}
 	for _, k := range c.Externals.Keys() {
-		if strings.HasPrefix(k, externalPrefix) && !want[k] {
+		if _, ok := keep[k]; strings.HasPrefix(k, externalPrefix) && !ok {
 			c.Externals.Del(k)
 		}
 	}
-	// Cleared first, so each claims its name and path in order.
-	for _, p := range pkgs {
-		c.Externals.Del(externalID(p))
-	}
-	for _, p := range pkgs {
-		register(context.Background(), c, p)
+	for _, id := range order {
+		c.Externals.Set(id, keep[id])
 	}
 }
 
@@ -193,13 +209,9 @@ const externalPrefix = "external://"
 // register adds p to c if the mode and the naming rules allow it.
 func register(ctx context.Context, c *cuex.Compiler, p *v1alpha1.Package) {
 	id := externalID(p)
-	if p.Namespace != oam.SystemDefinitionNamespace {
-		if err := LegacyNamespacedPackages.Check(ctx, nil, p, flagNamespacedPackages,
-			fmt.Sprintf("Package %s/%s is outside %s and is not loaded into the shared CUE compilers", p.Namespace, p.Name, oam.SystemDefinitionNamespace)); err != nil {
-			klog.InfoS("Ignored a Package outside the system namespace", "package", klog.KObj(p), "reason", err.Error())
-			c.Externals.Del(id)
-			return
-		}
+	if !allowedNamespace(ctx, p) {
+		c.Externals.Del(id)
+		return
 	}
 	if err := admissible(c, p, id); err != nil {
 		klog.ErrorS(err, "Refused to load a Package", "package", klog.KObj(p))
@@ -214,10 +226,45 @@ func register(ctx context.Context, c *cuex.Compiler, p *v1alpha1.Package) {
 	c.Externals.Set(id, ext)
 }
 
+// allowedNamespace reports whether p's namespace may load into the shared compilers: the system
+// namespace, or any under --legacy-namespaced-packages.
+func allowedNamespace(ctx context.Context, p *v1alpha1.Package) bool {
+	if p.Namespace == oam.SystemDefinitionNamespace {
+		return true
+	}
+	if err := LegacyNamespacedPackages.Check(ctx, nil, p, flagNamespacedPackages,
+		fmt.Sprintf("Package %s/%s is outside %s and is not loaded into the shared CUE compilers", p.Namespace, p.Name, oam.SystemDefinitionNamespace)); err != nil {
+		klog.InfoS("Ignored a Package outside the system namespace", "package", klog.KObj(p), "reason", err.Error())
+		return false
+	}
+	return true
+}
+
+// admissibleAmong is admissible against the Packages in others rather than those c holds.
+func admissibleAmong(c *cuex.Compiler, p *v1alpha1.Package, id string, others map[string]cuexruntime.Package) error {
+	if err := admissibleBuiltin(c, p); err != nil {
+		return err
+	}
+	return admissibleExternal(p, id, others)
+}
+
 // admissible refuses a Package that would shadow a built-in package or another Package:
 // providers are looked up by name and imports by path, so either would change what a template
 // it never named resolves to.
 func admissible(c *cuex.Compiler, p *v1alpha1.Package, id string) error {
+	if err := admissibleBuiltin(c, p); err != nil {
+		return err
+	}
+	others := map[string]cuexruntime.Package{}
+	for _, key := range c.Externals.Keys() {
+		if other, ok := c.Externals.Get(key); ok {
+			others[key] = other
+		}
+	}
+	return admissibleExternal(p, id, others)
+}
+
+func admissibleBuiltin(c *cuex.Compiler, p *v1alpha1.Package) error {
 	if strings.HasPrefix(p.Spec.Path, builtinPathPrefix) {
 		return fmt.Errorf("import path %q is under %s, which is reserved for built-in packages", p.Spec.Path, builtinPathPrefix)
 	}
@@ -229,14 +276,20 @@ func admissible(c *cuex.Compiler, p *v1alpha1.Package, id string) error {
 			return fmt.Errorf("import path %q is a built-in package's", p.Spec.Path)
 		}
 	}
-	for _, key := range c.Externals.Keys() {
+	return nil
+}
+
+func admissibleExternal(p *v1alpha1.Package, id string, others map[string]cuexruntime.Package) error {
+	keys := make([]string, 0, len(others))
+	for key := range others {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
 		if key == id {
 			continue
 		}
-		other, ok := c.Externals.Get(key)
-		if !ok {
-			continue
-		}
+		other := others[key]
 		if other.GetName() == p.Name {
 			return fmt.Errorf("name %q is already used by Package %s", p.Name, strings.TrimPrefix(key, "external://"))
 		}
