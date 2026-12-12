@@ -112,8 +112,9 @@ func NamedUserFrom(ctx context.Context) (user.Info, bool) {
 }
 
 // SetUserInfoInAnnotation records the requester as the Application's identity: their username
-// when authentication.withUser is on, and their groups matching the group pattern. With withUser
-// off no username is kept, so the Application runs as the default user whatever it was given.
+// when authentication.withUser is on, and their groups matching the group pattern that read back
+// unchanged. With withUser off no username is kept, so the Application runs as the default user
+// whatever it was given.
 func SetUserInfoInAnnotation(obj *metav1.ObjectMeta, userInfo authv1.UserInfo) {
 	if AuthenticationWithUser {
 		metav1.SetMetaDataAnnotation(obj, oam.AnnotationApplicationUsername, userInfo.Username)
@@ -123,11 +124,18 @@ func SetUserInfoInAnnotation(obj *metav1.ObjectMeta, userInfo authv1.UserInfo) {
 	admitted := groupAdmitter()
 	var groups []string
 	for _, group := range userInfo.Groups {
-		if admitted(group) {
+		if admitted(group) && roundTrips(group) {
 			groups = append(groups, group)
 		}
 	}
 	metav1.SetMetaDataAnnotation(obj, oam.AnnotationApplicationGroup, strings.Join(groups, groupSeparator))
+}
+
+// roundTrips reports whether group reads back from the group annotation as itself: the
+// annotation is split on the separator and each group trimmed, so a group holding the separator
+// or with spaces around it would be read as groups the requester does not hold.
+func roundTrips(group string) bool {
+	return !strings.Contains(group, groupSeparator) && strings.TrimSpace(group) == group
 }
 
 // groupMatcher is the group pattern as last compiled, kept so that reading an Application's
