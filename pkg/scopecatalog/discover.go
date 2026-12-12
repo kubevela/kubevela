@@ -42,7 +42,7 @@ var discoveryTimeout = 30 * time.Second
 func NewDiscoverer(cfg *rest.Config) Discoverer {
 	return func(ctx context.Context, cluster string) (map[schema.GroupKind]Entry, error) {
 		c := rest.CopyConfig(cfg)
-		if c.Timeout == 0 || c.Timeout > discoveryTimeout {
+		if c.Timeout <= 0 || c.Timeout > discoveryTimeout {
 			c.Timeout = discoveryTimeout
 		}
 		if !multicluster.IsLocal(cluster) {

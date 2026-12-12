@@ -152,13 +152,14 @@ func (s *Store) Lookup(ctx context.Context, cluster string, gk schema.GroupKind)
 
 	s.mu.Lock()
 	ck := s.clusters[cluster]
-	stale := ck == nil || ck.at.IsZero() || now.Sub(ck.at) >= s.Interval
+	stale := ck == nil || ck.at.IsZero() || now.Sub(ck.at) >= s.interval()
 	retry := ck == nil || now.Sub(ck.tried) >= s.MissInterval
 	s.mu.Unlock()
 
-	refreshed := stale && retry
-	if refreshed {
-		_ = s.refresh(ctx, cluster, false)
+	// A discovery that failed is tried again below, as a miss is.
+	refreshed := false
+	if stale && retry {
+		refreshed = s.refresh(ctx, cluster, false) == nil
 	}
 	if e, ok := s.get(cluster, gk); ok {
 		return e.Namespaced, true
@@ -177,6 +178,14 @@ func (s *Store) Lookup(ctx context.Context, cluster string, gk schema.GroupKind)
 		}
 	}
 	return false, false
+}
+
+// interval is Interval, or DefaultInterval when none is set.
+func (s *Store) interval() time.Duration {
+	if s.Interval <= 0 {
+		return DefaultInterval
+	}
+	return s.Interval
 }
 
 func (s *Store) get(cluster string, gk schema.GroupKind) (Entry, bool) {
@@ -281,11 +290,7 @@ func (s *Store) write(ctx context.Context, cluster string, kinds map[string]Entr
 // Run refreshes every cluster list returns, every Interval, until ctx is done,
 // and removes the catalogue of a cluster list no longer returns.
 func (s *Store) Run(ctx context.Context, list func(context.Context) ([]string, error)) {
-	interval := s.Interval
-	if interval <= 0 {
-		interval = DefaultInterval
-	}
-	tick := time.NewTicker(interval)
+	tick := time.NewTicker(s.interval())
 	defer tick.Stop()
 	for {
 		clusters, err := list(ctx)
@@ -327,10 +332,11 @@ func (s *Store) forgetUnlisted(ctx context.Context, clusters []string, listErr e
 			delete(s.clusters, c)
 		}
 	}
-	// A refresh still running keeps the lock it took; the next one makes another.
-	for c := range s.refreshing {
-		if !keep[c] {
+	// A lock a refresh still holds stays, so a later refresh of the cluster waits for it.
+	for c, lock := range s.refreshing {
+		if !keep[c] && lock.TryLock() {
 			delete(s.refreshing, c)
+			lock.Unlock()
 		}
 	}
 	s.mu.Unlock()

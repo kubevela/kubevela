@@ -92,8 +92,10 @@ func TestDiscoveryIsBounded(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
 	t.Cleanup(func() { close(release); srv.Close() })
 
-	start := time.Now()
-	_, err := NewDiscoverer(&rest.Config{Host: srv.URL})(context.Background(), "local")
-	require.Error(t, err)
-	require.Less(t, time.Since(start), 5*time.Second)
+	for _, timeout := range []time.Duration{0, -time.Second, time.Hour} {
+		start := time.Now()
+		_, err := NewDiscoverer(&rest.Config{Host: srv.URL, Timeout: timeout})(context.Background(), "local")
+		require.Error(t, err, timeout)
+		require.Less(t, time.Since(start), 5*time.Second, timeout)
+	}
 }
