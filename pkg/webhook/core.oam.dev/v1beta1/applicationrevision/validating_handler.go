@@ -25,6 +25,7 @@ limitations under the License.
 package applicationrevision
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -216,7 +217,9 @@ func canonicalReferredObjects(objs []common.ReferredObject) []common.ReferredObj
 	for i, o := range objs {
 		out[i] = o
 		var v interface{}
-		if err := json.Unmarshal(o.Raw, &v); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(o.Raw))
+		dec.UseNumber() // a number keeps its digits as written
+		if err := dec.Decode(&v); err != nil || dec.More() {
 			continue
 		}
 		if raw, err := json.Marshal(v); err == nil {

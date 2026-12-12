@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/legacy"
 )
@@ -194,4 +195,16 @@ func TestRemovingOwnerReferencesIsAdmitted(t *testing.T) {
 
 	added := orphaned.DeepCopy()
 	require.False(t, allowed(request(t, admissionv1.Update, gc, nil, old, added)), "adding an owner back")
+}
+
+func TestCanonicalReferredObjectsKeepNumbersAsWritten(t *testing.T) {
+	objs := func(raw string) []common.ReferredObject {
+		return []common.ReferredObject{{RawExtension: runtime.RawExtension{Raw: []byte(raw)}}}
+	}
+	a := canonicalReferredObjects(objs(`{"kind":"ConfigMap","data":{"n":9007199254740992}}`))
+	b := canonicalReferredObjects(objs(`{"data":{"n":9007199254740993},"kind":"ConfigMap"}`))
+	require.NotEqual(t, string(a[0].Raw), string(b[0].Raw))
+	// keys are still sorted
+	c := canonicalReferredObjects(objs(`{"kind":"ConfigMap","data":{"n":9007199254740993}}`))
+	require.Equal(t, string(b[0].Raw), string(c[0].Raw))
 }
