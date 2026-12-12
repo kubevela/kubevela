@@ -183,8 +183,8 @@ Each setting keeps, for a while, a behaviour a security fix removed:
 each use as a kubevela_legacy_behaviour_total metric, a log line naming
 the object that relies on it (usually the Application) and, from the
 controller, a Warning Event on that object (Application admission only logs), "on"
-keeps it silently. All are temporary and will be removed in a later release.
-Quote the values: YAML reads a bare off as false.
+keeps it silently. Every setting defaults to "off". All are temporary and will be
+removed in a later release. Quote the values: YAML reads a bare off as false.
 
 | Name                                | Description                                                                                                                                                                                                                | Value |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
@@ -192,10 +192,16 @@ Quote the values: YAML reads a bare off as false.
 | `legacy.clusterScopedWrites`        | Keep cluster-scoped writes by definitions outside the system definition namespace, and by Applications outside it that their Namespace does not allow (--legacy-cluster-scoped-writes)                                     | `off` |
 | `legacy.crossNamespaceReads`        | Keep kube get and list from templates, sources and workflow steps reaching any namespace and other clusters (--legacy-cross-namespace-reads)                                                                               | `off` |
 | `legacy.crossNamespaceWrites`       | Keep definitions installed outside the system definition namespace writing to any namespace and other clusters, and Applications outside the system definition namespace writing into it (--legacy-cross-namespace-writes) | `off` |
+| `legacy.fluxTreeLabels`             | Keep counting every object carrying a Flux HelmRelease's or Kustomization's name and namespace labels as its child in the resource tree, not only what it manages (--legacy-flux-tree-labels)                              | `off` |
 | `legacy.namespacedPackages`         | Keep loading CueX Packages from every namespace, not only the system definition namespace (--legacy-namespaced-packages)                                                                                                   | `off` |
 | `legacy.packageProviderInsecureTLS` | Keep calling CueX Package providers over HTTPS without verifying their certificate (--legacy-package-provider-insecure-tls)                                                                                                | `off` |
+| `legacy.pinnedRevisionOwner`        | Keep letting an Application pinned with app.oam.dev/publishVersion render from an ApplicationRevision the controller did not create for it (--legacy-pinned-revision-owner)                                                | `off` |
+| `legacy.platformPolicyHelm`         | Keep letting Application-scoped and global policies installed in the system definition namespace import vela/helm (--legacy-platform-policy-helm)                                                                          | `off` |
 | `legacy.refObjectsClusterScoped`    | Keep letting ref-objects refer to cluster-scoped kinds when --ref-objects-available-scope=namespace (--legacy-ref-objects-cluster-scoped)                                                                                  | `off` |
 | `legacy.revisionWrites`             | Keep letting users other than vela-core and revisionWriters create ApplicationRevisions or change what they render from (--legacy-revision-writes)                                                                         | `off` |
+| `legacy.serviceAccountRoleVerbs`    | Keep letting the service-account trait grant escalate, bind or impersonate, or * on roles or identities, in a Role for a ServiceAccount outside vela-system (--legacy-service-account-role-verbs)                          | `off` |
+| `legacy.terraformSharedCache`       | Keep reading a remote Terraform module whose own clone fails from a same-named definition's clone of it in another namespace (--legacy-terraform-shared-cache)                                                             | `off` |
+| `legacy.workflowContextReference`   | Keep copying into an ApplicationRevision the workflow context ConfigMap its Application's status names when that is not the Application's own (--legacy-workflow-context-reference)                                        | `off` |
 | `legacy.workloadReadProviders`      | Keep vela/kube #Get and #List and vela/velaconfig #Read callable from component, trait and default-scope policy templates; not recommended and never documented (--legacy-workload-read-providers)                         | `off` |
 | `revisionWriters`                   | Users, or groups as group:<name>, besides vela-core that may create ApplicationRevisions or change their spec, owner references or app.oam.dev/* labels, such as a backup tool that restores them (--revision-writers)     | `[]`  |
 
