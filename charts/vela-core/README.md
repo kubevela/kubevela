@@ -140,9 +140,9 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 
 ### ApplicationRevision parameters
 
-| Name              | Description                                                                                                                                                                                                            | Value |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
-| `revisionWriters` | Users, or groups as group:<name>, besides vela-core that may create ApplicationRevisions or change their spec, owner references or app.oam.dev/* labels, such as a backup tool that restores them (--revision-writers) | `[]`  |
+| Name              | Description                                                                                                                                                                                                           | Value |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| `revisionWriters` | Users, or groups as group:<name>, besides vela-core that may create ApplicationRevisions or change their spec, owner references, labels or annotations, such as a backup tool that restores them (--revision-writers) | `[]`  |
 
 ### MultiCluster parameters
 

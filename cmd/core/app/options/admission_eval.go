@@ -75,7 +75,7 @@ func (o *AdmissionEvalOptions) AddFlags(fs *pflag.FlagSet) {
 		"How many bytes of Application parameters admission renders in-process at once, as a quantity (e.g. 256Ki); a request waits up to 3s for room and is then refused with a retry message. Each byte holds about 1KiB of memory while it renders. 0 (the default) derives it from the container's limits: a quarter of the memory the evaluation children leave and 4 renders at the threshold per core, whichever is less, and never less than 256Ki.")
 	applicationrevision.AddWritersFlag(fs, &applicationrevision.RevisionWriters)
 	legacy.Register(fs, "revision-writes", &applicationrevision.LegacyRevisionWrites, legacy.Audit,
-		"Lets users other than vela-core and --revision-writers create ApplicationRevisions or change their spec, owner references or app.oam.dev/* labels.")
+		"Lets users other than vela-core and --revision-writers create ApplicationRevisions or change their spec, owner references, labels or annotations.")
 }
 
 // startSelfTest starts the child self-test. A variable so that tests can see

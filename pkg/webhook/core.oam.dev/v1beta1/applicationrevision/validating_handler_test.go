@@ -75,7 +75,8 @@ func handler() *ValidatingHandler {
 
 // ApplicationRevisions are the controller's record of what it rendered, and it renders pinned
 // Applications from them. Only the controller (and writers the operator lists) may create one,
-// or change its spec, owners or app.oam.dev labels.
+// or change its spec, owners, labels or annotations: a revision's labels and annotations are
+// read when it renders too.
 func TestOnlyTheControllerWritesWhatRevisionsRenderFrom(t *testing.T) {
 	defer func(m legacy.Mode, w []string) { LegacyRevisionWrites, RevisionWriters = m, w }(LegacyRevisionWrites, RevisionWriters)
 	LegacyRevisionWrites = legacy.Off
@@ -92,21 +93,20 @@ func TestOnlyTheControllerWritesWhatRevisionsRenderFrom(t *testing.T) {
 	require.True(t, allowed(request(t, admissionv1.Create, "bob", []string{"platform-restore"}, revision(nil), nil)), "a listed group")
 
 	for name, m := range map[string]func(*v1beta1.ApplicationRevision){
-		"spec":           func(r *v1beta1.ApplicationRevision) { r.Spec.Application.Name = "other" },
-		"owners":         func(r *v1beta1.ApplicationRevision) { r.OwnerReferences[0].UID = "uid-2" },
-		"app label":      func(r *v1beta1.ApplicationRevision) { r.Labels["app.oam.dev/name"] = "checkout" },
-		"app label gone": func(r *v1beta1.ApplicationRevision) { delete(r.Labels, "app.oam.dev/name") },
+		"spec":            func(r *v1beta1.ApplicationRevision) { r.Spec.Application.Name = "other" },
+		"owners":          func(r *v1beta1.ApplicationRevision) { r.OwnerReferences[0].UID = "uid-2" },
+		"app label":       func(r *v1beta1.ApplicationRevision) { r.Labels["app.oam.dev/name"] = "checkout" },
+		"app label gone":  func(r *v1beta1.ApplicationRevision) { delete(r.Labels, "app.oam.dev/name") },
+		"other label":     func(r *v1beta1.ApplicationRevision) { r.Labels["team"] = "b" },
+		"new label":       func(r *v1beta1.ApplicationRevision) { r.Labels["tier"] = "web" },
+		"annotation":      func(r *v1beta1.ApplicationRevision) { r.Annotations["note"] = "y" },
+		"annotation gone": func(r *v1beta1.ApplicationRevision) { r.Annotations = nil },
 	} {
 		req := request(t, admissionv1.Update, tenant, nil, revision(m), revision(nil))
 		require.False(t, allowed(req), "a tenant cannot change the %s", name)
 		require.True(t, allowed(request(t, admissionv1.Update, controllerSA, nil, revision(m), revision(nil))), "the controller can change the %s", name)
 	}
-	for name, m := range map[string]func(*v1beta1.ApplicationRevision){
-		"other label": func(r *v1beta1.ApplicationRevision) { r.Labels["team"] = "b" },
-		"annotation":  func(r *v1beta1.ApplicationRevision) { r.Annotations["note"] = "y" },
-	} {
-		require.True(t, allowed(request(t, admissionv1.Update, tenant, nil, revision(m), revision(nil))), "a tenant may still change an %s", name)
-	}
+	require.True(t, allowed(request(t, admissionv1.Update, tenant, nil, revision(nil), revision(nil))), "an update that changes none of them")
 	require.True(t, allowed(request(t, admissionv1.Delete, tenant, nil, nil, revision(nil))), "deletes are not checked")
 }
 
@@ -153,13 +153,21 @@ func TestARollbackCopyOfAControllerRevisionIsAdmitted(t *testing.T) {
 	copyOf := revision(func(r *v1beta1.ApplicationRevision) {
 		controlled(r)
 		r.Name = "shop-v3"
-		r.Annotations = map[string]string{"app.oam.dev/publishVersion": "rollback-1"}
+		r.Annotations["app.oam.dev/publishVersion"] = "rollback-1"
 	})
 	require.True(t, allowed(request(t, admissionv1.Create, "alice", nil, copyOf, nil)), "a copy of the controller's revision")
 
 	edited := copyOf.DeepCopy()
 	edited.Spec.Application.Name = "other"
 	require.False(t, allowed(request(t, admissionv1.Create, "alice", nil, edited, nil)), "a copy with another spec")
+
+	relabelled := copyOf.DeepCopy()
+	relabelled.Labels["team"] = "b"
+	require.False(t, allowed(request(t, admissionv1.Create, "alice", nil, relabelled, nil)), "a copy with other labels")
+
+	annotated := copyOf.DeepCopy()
+	annotated.Annotations["note"] = "y"
+	require.False(t, allowed(request(t, admissionv1.Create, "alice", nil, annotated, nil)), "a copy with other annotations")
 
 	otherOwner := copyOf.DeepCopy()
 	otherOwner.OwnerReferences[0].UID = "uid-2"
