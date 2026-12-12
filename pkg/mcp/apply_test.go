@@ -1066,6 +1066,7 @@ var _ = Describe("apply_application direct mode and objects that deploy more obj
 		"a nested KubeVela Application": `{apiVersion: core.oam.dev/v1beta1, kind: Application, metadata: {name: inner}, spec: {components: [], policies: [{name: t, type: topology, properties: {clusters: [prod-eu]}}]}}`,
 		"a Flux HelmRelease":            `{apiVersion: helm.toolkit.fluxcd.io/v2, kind: HelmRelease, metadata: {name: inner}, spec: {targetNamespace: prod}}`,
 		"an Argo CD Application":        `{apiVersion: argoproj.io/v1alpha1, kind: Application, metadata: {name: inner}, spec: {destination: {namespace: prod}}}`,
+		"an OCM ManifestWork":           `{apiVersion: work.open-cluster-management.io/v1, kind: ManifestWork, metadata: {name: inner}, spec: {workload: {manifests: []}}}`,
 	} {
 		It("scores "+name+" HIGH, so it is never applied directly", func() {
 			h = startHarnessWithClient(writeOptions(), prompt.clientOptions(), append(withDeployStep(), rawComponent())...)

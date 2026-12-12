@@ -117,7 +117,7 @@ func classify(cs ChangeSet) Risk {
 		if rc.Namespace != "" {
 			id = fmt.Sprintf("%s %s/%s", rc.Kind, rc.Namespace, rc.Name)
 		}
-		if rc.Action != ActionRemove && delegatesDeploy(rc.APIVersion) {
+		if rc.Action != ActionRemove && delegatesDeploy(rc.APIVersion, rc.Kind) {
 			// Its own placement, workflow and objects are written by another
 			// controller after this one applies it, and none of them is in
 			// the render, so nothing here can vouch for them.
@@ -288,14 +288,25 @@ var delegatingGroups = map[string]bool{
 	// A Terraform Configuration provisions cloud resources the diff never
 	// shows.
 	"terraform.core.oam.dev": true,
+	// OCM and Karmada place the manifests they carry or select on other
+	// clusters.
+	"work.open-cluster-management.io": true,
+	"policy.karmada.io":               true,
+}
+
+// nonDelegatingKinds are kinds in a delegating group that run a workload
+// themselves rather than deploy objects they are given: an Argo Rollout is
+// a Deployment with a rollout strategy.
+var nonDelegatingKinds = map[string]bool{
+	"argoproj.io/Rollout": true,
 }
 
 // delegatesDeploy reports a rendered object whose effect is the objects
 // another controller writes for it.
-func delegatesDeploy(apiVersion string) bool {
+func delegatesDeploy(apiVersion, kind string) bool {
 	group := ""
 	if i := strings.Index(apiVersion, "/"); i >= 0 {
 		group = apiVersion[:i]
 	}
-	return delegatingGroups[group]
+	return delegatingGroups[group] && !nonDelegatingKinds[group+"/"+kind]
 }

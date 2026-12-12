@@ -382,6 +382,19 @@ var _ = Describe("change set", func() {
 
 var _ = Describe("delegating API groups", func() {
 	It("scores Terraform Configurations as objects another controller deploys", func() {
-		Expect(delegatesDeploy("terraform.core.oam.dev/v1beta2")).To(BeTrue())
+		Expect(delegatesDeploy("terraform.core.oam.dev/v1beta2", "Configuration")).To(BeTrue())
+	})
+
+	It("scores Argo CD Applications and ApplicationSets, but not Argo Rollouts, as delegating", func() {
+		Expect(delegatesDeploy("argoproj.io/v1alpha1", "Application")).To(BeTrue())
+		Expect(delegatesDeploy("argoproj.io/v1alpha1", "ApplicationSet")).To(BeTrue())
+		Expect(delegatesDeploy("argoproj.io/v1alpha1", "Rollout")).To(BeFalse())
+		Expect(delegatesDeploy("apps/v1", "Deployment")).To(BeFalse())
+	})
+
+	It("scores OCM ManifestWorks and Karmada propagation policies as delegating", func() {
+		Expect(delegatesDeploy("work.open-cluster-management.io/v1", "ManifestWork")).To(BeTrue())
+		Expect(delegatesDeploy("policy.karmada.io/v1alpha1", "PropagationPolicy")).To(BeTrue())
+		Expect(delegatesDeploy("policy.karmada.io/v1alpha1", "ClusterPropagationPolicy")).To(BeTrue())
 	})
 })
