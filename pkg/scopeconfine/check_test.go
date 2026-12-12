@@ -307,6 +307,28 @@ func TestAnApplicationIsNotWrittenWhereItGainsAGrant(t *testing.T) {
 	require.ErrorContains(t, err, renderscope.RestartAfterGrant, "a grant alone does not run the workflow again")
 
 	noClient := NewChecker(scopes(nil), func() client.Reader { return nil }, time.Second)
-	require.Error(t, check(noClient, "team-a", app("crds")), "a Namespace whose grant cannot be read")
+	require.ErrorContains(t, check(noClient, "team-a", app("crds")), "--legacy-cross-namespace-writes=audit or on", "a Namespace whose grant cannot be read")
 	require.NoError(t, check(noClient, "team-a", app("team-a")), "its own namespace")
+
+	withModes(t, legacy.Audit, legacy.Off)
+	require.NoError(t, check(noClient, "team-a", app("crds")), "--legacy-cross-namespace-writes=audit writes it as before")
+}
+
+// Marking and unmarking touch only the mark: an annotation whose value is not a string, which
+// GetAnnotations would drop with all the others, is left as it was.
+func TestAMarkLeavesOtherAnnotationsAlone(t *testing.T) {
+	o := crb()
+	require.NoError(t, unstructured.SetNestedField(o.Object, map[string]interface{}{"keep": "me", "count": int64(3)}, "metadata", "annotations"))
+	Mark("team-a", o)
+	ann, _, err := unstructured.NestedMap(o.Object, "metadata", "annotations")
+	require.NoError(t, err)
+	require.Equal(t, "me", ann["keep"])
+	require.Equal(t, int64(3), ann["count"])
+	require.Contains(t, ann, AnnotationClusterScopedGrant)
+	require.True(t, hasMark("team-a", o).clusterScoped, "the mark verifies")
+
+	Unmark(o)
+	ann, _, err = unstructured.NestedMap(o.Object, "metadata", "annotations")
+	require.NoError(t, err)
+	require.Equal(t, map[string]interface{}{"keep": "me", "count": int64(3)}, ann)
 }

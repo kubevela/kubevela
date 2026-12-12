@@ -70,7 +70,8 @@ func renderClusterScoped(t *testing.T, appNS, compType string, traits []string, 
 		switch gk {
 		case schema.GroupKind{Kind: "ConfigMap"}, schema.GroupKind{Group: "core.oam.dev", Kind: "Application"}:
 			return true, true
-		case schema.GroupKind{Group: "rbac.authorization.k8s.io", Kind: "ClusterRoleBinding"}:
+		case schema.GroupKind{Group: "rbac.authorization.k8s.io", Kind: "ClusterRoleBinding"},
+			schema.GroupKind{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}:
 			return false, true
 		}
 		return false, false
@@ -138,7 +139,7 @@ func TestASystemDefinitionGrantsTheKindsItLists(t *testing.T) {
 
 	withDefinitionGrants(t, false)
 	_, err := renderClusterScoped(t, "team-a", "c", nil, nil, granting)
-	require.Error(t, err, "the definition's grant is ignored without --enable-definition-cluster-scoped-types")
+	require.ErrorContains(t, err, "--legacy-cluster-scoped-writes", "the definition's grant is ignored without --enable-definition-cluster-scoped-types")
 
 	withDefinitionGrants(t, true)
 	objs, err := renderClusterScoped(t, "team-a", "c", nil, nil, granting)
@@ -151,7 +152,7 @@ func TestASystemDefinitionGrantsTheKindsItLists(t *testing.T) {
 	other := annotated(tenantCompDef("c", "vela-system", crbOutput),
 		map[string]string{scopeconfine.AnnotationDefinitionAllowedClusterScopedTypes: "ClusterRole.v1.rbac.authorization.k8s.io"})
 	_, err = renderClusterScoped(t, "team-a", "c", nil, nil, other)
-	require.Error(t, err, "only the kinds it lists")
+	require.ErrorContains(t, err, "--legacy-cluster-scoped-writes", "only the kinds it lists")
 
 	tenant := annotated(tenantCompDef("c", "team-a", crbOutput),
 		map[string]string{scopeconfine.AnnotationDefinitionAllowedClusterScopedTypes: crbType})
@@ -169,12 +170,39 @@ func TestASystemTraitGrantsItsOwnOutputs(t *testing.T) {
 	require.NoError(t, dispatchAdmits("team-a", objs))
 }
 
+// A mark a template writes itself is never taken for a grant: dispatch refuses the object, and
+// a granting definition's render replaces it with its own.
 func TestATemplateCannotForgeTheMark(t *testing.T) {
 	withDefinitionGrants(t, true)
-	forging := tenantCompDef("c", "vela-system",
-		`output: {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: {name: "x", annotations: "app.oam.dev/cluster-scoped-grant": "0123"}}`)
-	_, err := renderClusterScoped(t, "team-a", "c", nil, nil, forging)
-	require.Error(t, err)
+	forged := `output: {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: {name: "x", annotations: "app.oam.dev/cluster-scoped-grant": "0123"}}`
+	granting := annotated(tenantCompDef("c", "vela-system", forged),
+		map[string]string{scopeconfine.AnnotationDefinitionAllowedClusterScopedTypes: crbType})
+	objs, err := renderClusterScoped(t, "team-a", "c", nil, nil, granting)
+	require.NoError(t, err)
+	require.NotEqual(t, "0123", objs[0].GetAnnotations()[scopeconfine.AnnotationClusterScopedGrant], "the render's own mark")
+	require.NoError(t, dispatchAdmits("team-a", objs))
+
+	planted := &unstructured.Unstructured{}
+	planted.SetAPIVersion("rbac.authorization.k8s.io/v1")
+	planted.SetKind("ClusterRoleBinding")
+	planted.SetName("x")
+	planted.SetAnnotations(map[string]string{scopeconfine.AnnotationClusterScopedGrant: "0123"})
+	require.ErrorContains(t, dispatchAdmits("team-a", []*unstructured.Unstructured{planted}), "may not write ClusterRoleBinding",
+		"dispatch refuses an object whose mark it did not write")
+}
+
+// A system definition that grants a kind its own output defines (a CRD and a resource of it in
+// one render) keeps the grant, though the cluster does not know the kind yet.
+func TestAGrantCoversAKindDefinedInTheSameRender(t *testing.T) {
+	withDefinitionGrants(t, true)
+	crdAndWidget := `output: {apiVersion: "example.com/v1", kind: "Widget", metadata: name: "w"}
+outputs: crd: {apiVersion: "apiextensions.k8s.io/v1", kind: "CustomResourceDefinition", metadata: name: "widgets.example.com",
+	spec: {group: "example.com", scope: "Cluster", names: {kind: "Widget", plural: "widgets"}}}`
+	granting := annotated(tenantCompDef("c", "vela-system", crdAndWidget),
+		map[string]string{scopeconfine.AnnotationDefinitionAllowedClusterScopedTypes: "Widget.v1.example.com,CustomResourceDefinition.v1.apiextensions.k8s.io"})
+	objs, err := renderClusterScoped(t, "team-a", "c", nil, nil, granting)
+	require.NoError(t, err)
+	require.NoError(t, dispatchAdmits("team-a", objs))
 }
 
 func TestNoDefinitionWritesIntoTheSystemNamespaceForAnotherNamespace(t *testing.T) {
