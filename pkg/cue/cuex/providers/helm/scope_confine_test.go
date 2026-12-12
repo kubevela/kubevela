@@ -43,9 +43,9 @@ import (
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 )
 
-// The controller installs a check at the end of the admission chain (pkg/scopeconfine) that
-// applies with the admission flags at their defaults. A Helm release goes through it too.
-var _ = Describe("Helm releases under the controller's installed admission check", func() {
+// The controller installs a check at the end of the admission chain (pkg/scopeconfine). A Helm
+// release goes through it too: these specs install a stand-in check to show it is consulted.
+var _ = Describe("Helm releases under an installed admission check", func() {
 	var (
 		p    *Provider
 		kc   *countingKube

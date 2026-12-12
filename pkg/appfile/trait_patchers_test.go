@@ -68,6 +68,17 @@ x: "patch"`), "computed label")
 	require.True(t, patches(`parameter: {on: bool}
 if parameter.on {patch: metadata: labels: a: "b"}`), "if clause")
 	require.True(t, patches(`for k, v in {patch: {}} {(k): v}`), "for clause")
+	require.True(t, patches(`[string]: metadata: labels: a: "b"`), "pattern constraint")
+	require.True(t, patches(`#P: patch: metadata: labels: a: "b"
+#P`), "embedded reference")
 	require.False(t, patches(`// patch: metadata: labels: a: "b"
 note: "patch"`))
+	require.False(t, patches(`import "strings"
+// patch the world
+let p = "patch"
+outputs: cm: {apiVersion: "v1", kind: "ConfigMap", metadata: name: strings.ToLower(p)}
+parameter: {}`), "imports, comments, strings and let clauses")
+	require.False(t, patches(`#Patch: {a: string}
+_patch: 1
+outputs: cm: {apiVersion: "v1", kind: "ConfigMap", data: msg: "patch"}`), "definitions and hidden fields are not patch fields")
 }

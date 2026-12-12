@@ -155,7 +155,8 @@ func SelectRefObjectsForDispatch(ctx context.Context, cli client.Client, appNs s
 	// In namespace scope a selector resolves only namespaced objects in the Application's own
 	// namespace. A cluster-scoped kind has no namespace to confine it to, and the read runs as
 	// the controller, so it would reach every object of that kind on the hub: ResourceTrackers
-	// hold other tenants' rendered manifests, Secrets included. It is refused before any read.
+	// hold other tenants' rendered manifests, Secrets included. --legacy-ref-objects-cluster-scoped
+	// decides it before any read: off refuses it, audit (this line's default) reports and reads.
 	if !isNamespaced && RefObjectsAvailableScope == RefObjectsAvailableScopeNamespace {
 		if err := LegacyRefObjectsClusterScoped.Check(ctx, nil, nil, "ref-objects-cluster-scoped",
 			fmt.Sprintf("component %s of an Application in namespace %s may not refer to cluster-scoped %s objects when ref-objects are limited to the application's namespace", compName, appNs, gvk.Kind)); err != nil {

@@ -21,7 +21,8 @@ limitations under the License.
 // live spec. ApplicationRevisions are namespaced and writable by the namespace's users, so this
 // webhook keeps their content to the controller: only vela-core, and writers the operator
 // lists (a backup tool restoring them), may create one or change its spec, owner references or
-// app.oam.dev/* labels. Other labels, annotations, status and deletes are not checked.
+// app.oam.dev/* labels. Anyone may create an exact copy of a revision the controller made, as
+// vela revision rollback does. Other labels, annotations, status and deletes are not checked.
 package applicationrevision
 
 import (

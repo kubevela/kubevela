@@ -51,9 +51,10 @@ func AdmissionRestricted() bool {
 	return installed || !AllowCrossNamespaceResource || AllowResourceTypes != ""
 }
 
-// CheckAdmission applies the admission flags to manifests owned by an Application in
-// ownerNamespace: what AdmissionCheck applies at dispatch, for callers that create objects by
-// other means (the Helm provider). A cluster-scoped manifest has an empty namespace.
+// CheckAdmission applies the admission flags, then the check installed with
+// SetAdmissionCheck, to manifests owned by an Application in ownerNamespace: what
+// AdmissionCheck applies at dispatch, for callers that create objects by other means (the
+// Helm provider). A cluster-scoped manifest has an empty namespace.
 func CheckAdmission(ctx context.Context, ownerNamespace string, manifests []*unstructured.Unstructured) error {
 	owner := &v1beta1.Application{}
 	owner.SetNamespace(ownerNamespace)

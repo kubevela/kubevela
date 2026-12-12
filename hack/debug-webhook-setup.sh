@@ -278,10 +278,11 @@ webhooks:
   admissionReviewVersions: ["v1", "v1beta1"]
   sideEffects: None
   failurePolicy: Fail
-# The ApplicationRevision webhook lets only vela-core, identified by the user in its own
-# kubeconfig, and --revision-writers write what a revision renders from. A local vela-core
-# whose kubeconfig names no user (a token or exec plugin) cannot be identified: run it with
-# --revision-writers=<the user your kubeconfig authenticates as>, or --legacy-revision-writes=audit.
+# The ApplicationRevision webhook tells vela-core's writes from others' by the user in its own
+# kubeconfig, and --revision-writers names more. A local vela-core whose kubeconfig names no
+# user (a static token or an exec plugin) is not recognised, so under the default
+# --legacy-revision-writes=audit its writes are admitted with a warning; with =off it needs
+# --revision-writers=<the user your kubeconfig authenticates as>.
 - name: applicationrevisions.core.oam.dev
   clientConfig:
     url: https://${HOST_IP}:${WEBHOOK_PORT}/validating-core-oam-dev-v1beta1-applicationrevisions
