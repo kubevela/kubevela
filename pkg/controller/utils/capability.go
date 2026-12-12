@@ -267,7 +267,7 @@ func getTerraformConfigurationFromRemote(ctx context.Context, namespace, name, r
 		return "", err
 	}
 	conf, cloneFailed, err := readOwnModuleClone(userHome, namespace, name, remoteURL, remotePath, sshPublicKey)
-	if !cloneFailed || LegacyTerraformSharedCache == legacy.Off {
+	if !cloneFailed || !LegacyTerraformSharedCache.Allows() {
 		return conf, err
 	}
 	shared, from, ok := readSharedModuleClone(userHome, namespace, name, remoteURL, remotePath)
@@ -276,8 +276,8 @@ func getTerraformConfigurationFromRemote(ctx context.Context, namespace, name, r
 	}
 	detail := fmt.Sprintf("Terraform module %s for definition %s/%s is read from the clone made for definition %s/%s, as its own clone failed",
 		redactURLCredentials(remoteURL), namespace, name, from, name)
-	// Off returned above, with the definition's own clone error and nothing about other
-	// namespaces' clones; audit reports the use here.
+	// Any mode but audit or on returned above, with the definition's own clone error and
+	// nothing about other namespaces' clones; audit reports the use here.
 	_ = LegacyTerraformSharedCache.Check(ctx, nil, nil, FlagTerraformSharedCache, detail)
 	return shared, nil
 }

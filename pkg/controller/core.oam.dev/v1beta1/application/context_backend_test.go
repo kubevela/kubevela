@@ -82,18 +82,21 @@ func TestRevisionStatusCopiesOnlyTheApplicationsOwnContext(t *testing.T) {
 		{"suffix too long", "team-a", "workflow-shop-context-ab12xy", nil},
 		{"suffix without its dash", "team-a", "workflow-shop-contextxab12x", nil},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			scheme := runtime.NewScheme()
-			require.NoError(t, v1beta1.AddToScheme(scheme))
-			require.NoError(t, corev1.AddToScheme(scheme))
-			rev := &v1beta1.ApplicationRevision{ObjectMeta: metav1.ObjectMeta{Name: "shop-v1", Namespace: "team-a"}}
-			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append([]client.Object{rev}, objects...)...).WithStatusSubresource(rev).Build()
-			h := &AppHandler{Client: cli, app: app}
-			h.UpdateApplicationRevisionStatus(context.Background(), rev, &common.WorkflowStatus{
-				ContextBackend: &corev1.ObjectReference{Namespace: tc.refNS, Name: tc.refName}})
-			require.Equal(t, tc.want, rev.Status.WorkflowContext)
-		})
+	for _, mode := range []legacy.Mode{legacy.Off, legacy.Mode("")} {
+		LegacyWorkflowContextReference = mode
+		for _, tc := range cases {
+			t.Run(string(mode)+", "+tc.name, func(t *testing.T) {
+				scheme := runtime.NewScheme()
+				require.NoError(t, v1beta1.AddToScheme(scheme))
+				require.NoError(t, corev1.AddToScheme(scheme))
+				rev := &v1beta1.ApplicationRevision{ObjectMeta: metav1.ObjectMeta{Name: "shop-v1", Namespace: "team-a"}}
+				cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append([]client.Object{rev}, objects...)...).WithStatusSubresource(rev).Build()
+				h := &AppHandler{Client: cli, app: app}
+				h.UpdateApplicationRevisionStatus(context.Background(), rev, &common.WorkflowStatus{
+					ContextBackend: &corev1.ObjectReference{Namespace: tc.refNS, Name: tc.refName}})
+				require.Equal(t, tc.want, rev.Status.WorkflowContext)
+			})
+		}
 	}
 }
 

@@ -766,7 +766,7 @@ func (h *AppHandler) ownWorkflowContext(ctx context.Context, ref *corev1.ObjectR
 	if ref == nil || h.app == nil {
 		return nil, false
 	}
-	if ref.Namespace != "" && ref.Namespace != h.app.Namespace && LegacyWorkflowContextReference != legacy.Off {
+	if ref.Namespace != "" && ref.Namespace != h.app.Namespace && LegacyWorkflowContextReference.Allows() {
 		return h.referencedWorkflowContext(ctx, ref, "is not in the Application's namespace")
 	}
 	want := fmt.Sprintf("workflow-%s-context", h.app.Name)
