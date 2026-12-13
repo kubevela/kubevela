@@ -85,6 +85,15 @@ var _ = Describe("The groups read from an Application's identity", func() {
 				"reading drops nothing the webhook keeps and keeps nothing it drops")
 		})
 
+		It("are stamped only when they read back as the same groups", func() {
+			AuthenticationGroupPattern = "*"
+			meta := &metav1.ObjectMeta{}
+			SetUserInfoInAnnotation(meta, authv1.UserInfo{Username: "alice",
+				Groups: []string{"", "kubevela:team-a", "kubevela:x,system:masters", " kubevela:team-b", "kubevela:team-c "}})
+			Expect(meta.Annotations[oam.AnnotationApplicationGroup]).To(Equal("kubevela:team-a"))
+			Expect(GetUserInfoInAnnotation(meta).GetGroups()).To(Equal([]string{"kubevela:team-a"}))
+		})
+
 		It("follow the pattern when it changes", func() {
 			Expect(GetUserInfoInAnnotation(stored("alice", "kubevela:team-a,devs")).GetGroups()).To(Equal([]string{"kubevela:team-a"}))
 			AuthenticationGroupPattern = "devs"
