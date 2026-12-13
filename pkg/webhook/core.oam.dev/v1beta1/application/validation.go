@@ -36,6 +36,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	webhookutils "github.com/oam-dev/kubevela/pkg/webhook/utils"
 )
@@ -96,6 +97,10 @@ func (h *ValidatingHandler) ValidateComponents(ctx context.Context, app *v1beta1
 		return nil
 	}
 	var componentErrs field.ErrorList
+	// A use the render makes of an old behaviour a --legacy-* flag at audit keeps is logged
+	// with this Application's name. No Event: the object may not exist yet, and the
+	// controller reports the same use on it when it renders.
+	ctx = legacy.WithSubject(ctx, nil, app)
 	// try to generate an app file
 	cli := &appRevBypassCacheClient{Client: h.Client}
 	appParser := appfile.NewApplicationParser(cli)

@@ -1,0 +1,125 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package appfile
+
+import (
+	"context"
+	"testing"
+
+	"github.com/kubevela/pkg/util/singleton"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	oamcommon "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
+	"github.com/oam-dev/kubevela/pkg/oam/util"
+	"github.com/oam-dev/kubevela/pkg/utils/common"
+)
+
+const clusterRoleOutput = `output: {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: name: "team-reader"}`
+
+// scopeTestClient is a cluster holding defs whose REST mapping knows
+// ClusterRole as cluster-scoped when mapClusterRole is set, and knows nothing
+// otherwise, as a client whose cluster cannot be reached.
+func scopeTestClient(mapClusterRole bool, defs ...client.Object) client.Client {
+	mapper := meta.NewDefaultRESTMapper(nil)
+	if mapClusterRole {
+		mapper.Add(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, meta.RESTScopeNamespace)
+		mapper.Add(schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole"}, meta.RESTScopeRoot)
+	}
+	objs := append([]client.Object{&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "vela-system"}}}, defs...)
+	return fake.NewClientBuilder().WithScheme(common.Scheme).WithRESTMapper(mapper).WithObjects(objs...).Build()
+}
+
+// withSingleton makes the process-wide client c for the test.
+func withSingleton(t *testing.T, c client.Client) {
+	t.Helper()
+	singleton.KubeClient.Set(c)
+	t.Cleanup(func() { singleton.KubeClient.Reload() })
+}
+
+// appfileFor parses app, for team-a, with cli as the caller's client.
+func appfileFor(t *testing.T, cli client.Client, app *v1beta1.Application) *Appfile {
+	t.Helper()
+	prev := renderscope.DefaultGrants
+	renderscope.DefaultGrants = renderscope.NewGrants(func() client.Reader { return cli }, 0)
+	t.Cleanup(func() { renderscope.DefaultGrants = prev })
+	af, err := NewApplicationParser(cli).GenerateAppFile(util.SetNamespaceInCtx(context.Background(), "team-a"), app)
+	require.NoError(t, err)
+	return af
+}
+
+func tenantPolicyApp() *v1beta1.Application {
+	return &v1beta1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "team-a"},
+		Spec: v1beta1.ApplicationSpec{
+			Components: []oamcommon.ApplicationComponent{},
+			Policies:   []v1beta1.AppPolicy{{Name: "p", Type: "pol", Properties: &runtime.RawExtension{Raw: []byte(`{}`)}}},
+		},
+	}
+}
+
+func tenantPolicyDef(output string) *v1beta1.PolicyDefinition {
+	return &v1beta1.PolicyDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: "pol", Namespace: "team-a"},
+		Spec:       v1beta1.PolicyDefinitionSpec{Schematic: &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: output + "\nparameter: {}\n"}}},
+	}
+}
+
+// A tenant policy's namespaced object renders into the Application's
+// namespace, and a cluster-scoped one is refused, when the client maps them.
+func TestTenantPolicyScopeCheckWithAMappingClient(t *testing.T) {
+	cli := scopeTestClient(true, tenantPolicyDef(clusterRoleOutput))
+	withSingleton(t, cli)
+	af := appfileFor(t, cli, tenantPolicyApp())
+	require.Len(t, af.ParsedPolicies, 1)
+	_, err := af.GeneratePolicyManifests(context.Background())
+	require.ErrorContains(t, err, "cluster-scoped objects are outside every namespace")
+
+	cli = scopeTestClient(true, tenantPolicyDef(`output: {apiVersion: "v1", kind: "ConfigMap", metadata: name: "cm"}`))
+	withSingleton(t, cli)
+	af = appfileFor(t, cli, tenantPolicyApp())
+	uns, err := af.GeneratePolicyManifests(context.Background())
+	require.NoError(t, err, "a namespaced object still renders")
+	require.Len(t, uns, 1)
+	require.Equal(t, "team-a", uns[0].GetNamespace(), "the Application's namespace is still stamped on it")
+}
+
+// When no client can tell whether a policy's object is namespaced, the
+// namespace the render stamps on it does not make it look namespaced: an
+// object the template left without a namespace is refused, not allowed.
+func TestATenantPolicyObjectOfUnknownScopeIsRefused(t *testing.T) {
+	cli := scopeTestClient(false, tenantPolicyDef(clusterRoleOutput))
+	withSingleton(t, nil)
+	af := appfileFor(t, cli, tenantPolicyApp())
+	_, err := af.GeneratePolicyManifests(context.Background())
+	require.ErrorContains(t, err, "cannot tell whether ClusterRole")
+	require.ErrorContains(t, err, "--legacy-cluster-scoped-writes")
+
+	// a template that names the namespace keeps the namespace rule
+	cli = scopeTestClient(false, tenantPolicyDef(`output: {apiVersion: "rbac.authorization.k8s.io/v1", kind: "Role", metadata: {name: "r", namespace: "team-a"}}`))
+	af = appfileFor(t, cli, tenantPolicyApp())
+	_, err = af.GeneratePolicyManifests(context.Background())
+	require.NoError(t, err)
+}

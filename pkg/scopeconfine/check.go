@@ -1,0 +1,382 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package scopeconfine decides, when vela-core dispatches or deletes an
+// Application's objects, whether the Application may write where they go.
+// It applies to every definition, platform or tenant, and to placement by
+// topology and override policies, because it runs on the final objects.
+//
+// For an Application outside the system namespace (vela-system):
+//
+//   - the system namespace is never a target;
+//   - a cluster-scoped object, or one of a kind no cluster reports, is
+//     written only when the Application's Namespace lists its kind in
+//     app.oam.dev/allowed-cluster-scoped-types, or a system definition
+//     granted it (Mark).
+//
+// Applications in the system namespace, which install addons, are not
+// confined. --legacy-cross-namespace-writes and
+// --legacy-cluster-scoped-writes keep the old behaviour for now.
+package scopeconfine
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kubevela/pkg/multicluster"
+	"github.com/pkg/errors"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
+)
+
+const (
+	// AnnotationAllowedClusterScopedTypes on a Namespace lists the
+	// cluster-scoped kinds its Applications may write, comma separated, in
+	// the --allow-resource-types format (Kind.version[.group]), matched on
+	// group and kind in any version. There is no wildcard. Namespaces are
+	// cluster-scoped, so only someone who can edit Namespace objects can
+	// grant this.
+	AnnotationAllowedClusterScopedTypes = "app.oam.dev/allowed-cluster-scoped-types"
+)
+
+// AnnotationDefinitionAllowedClusterScopedTypes on a ComponentDefinition or
+// TraitDefinition in the system namespace lists the cluster-scoped kinds it
+// may render for Applications in any namespace, in the format of
+// AnnotationAllowedClusterScopedTypes. It is honoured only with
+// --enable-definition-cluster-scoped-types.
+const AnnotationDefinitionAllowedClusterScopedTypes = "definition.oam.dev/allowed-cluster-scoped-types"
+
+var (
+	// EnableDefinitionGrants is --enable-definition-cluster-scoped-types.
+	EnableDefinitionGrants = false
+	// Default is the Checker the controller installed, nil elsewhere (the CLI,
+	// most tests); a nil Default leaves the check to dispatch.
+	Default *Checker
+)
+
+// AnnotationDefinitionAllowedSystemNamespaceTypes on a ComponentDefinition or
+// TraitDefinition in the system namespace lists the kinds it may write into
+// the system namespace for Applications in any namespace, in the format of
+// AnnotationAllowedClusterScopedTypes. The crate and addon definitions list
+// Application: the Application they install always lives there.
+const AnnotationDefinitionAllowedSystemNamespaceTypes = "definition.oam.dev/allowed-system-namespace-types"
+
+// DefinitionGrantsSystemNamespace reports whether a system definition with
+// annotations may write gk into the system namespace.
+func DefinitionGrantsSystemNamespace(annotations map[string]string, gk schema.GroupKind) bool {
+	e := parseGrant(annotations[AnnotationDefinitionAllowedSystemNamespaceTypes])
+	if e.err != nil {
+		return false
+	}
+	_, ok := e.kinds[renderscope.GroupKindKey(gk.Group, gk.Kind)]
+	return ok
+}
+
+// DefinitionGrants reports whether a system definition with annotations
+// grants gk: only with --enable-definition-cluster-scoped-types.
+func DefinitionGrants(annotations map[string]string, gk schema.GroupKind) bool {
+	if !EnableDefinitionGrants {
+		return false
+	}
+	e := parseGrant(annotations[AnnotationDefinitionAllowedClusterScopedTypes])
+	if e.err != nil {
+		return false
+	}
+	_, ok := e.kinds[renderscope.GroupKindKey(gk.Group, gk.Kind)]
+	return ok
+}
+
+// ScopeFunc reports whether gk is namespaced on cluster, and whether that is
+// known at all.
+type ScopeFunc func(ctx context.Context, cluster string, gk schema.GroupKind) (namespaced, known bool)
+
+// Checker applies the rules. Build it with NewChecker.
+type Checker struct {
+	scope  ScopeFunc
+	reader func() client.Reader
+	ttl    time.Duration
+
+	mu     sync.Mutex
+	grants map[string]grantEntry
+	now    func() time.Time
+}
+
+type grantEntry struct {
+	kinds map[schema.GroupKind]struct{}
+	err   error
+	// unread is set when the Namespace could not be read (no client, or any
+	// error but its absence), as opposed to a grant that does not parse,
+	// which grants nothing.
+	unread bool
+	at     time.Time
+}
+
+// NewChecker returns a Checker that tells namespaced kinds with scope and
+// reads Namespace grants with reader, caching each for ttl.
+func NewChecker(scope ScopeFunc, reader func() client.Reader, ttl time.Duration) *Checker {
+	return &Checker{scope: scope, reader: reader, ttl: ttl, grants: map[string]grantEntry{}, now: time.Now}
+}
+
+// Check is a resourcekeeper.AdmissionCheckFunc. It removes any grant mark
+// from the manifests, so none reaches the cluster.
+func (c *Checker) Check(ctx context.Context, ownerNamespace string, manifests []*unstructured.Unstructured) error {
+	marked := make([]marks, len(manifests))
+	for i, m := range manifests {
+		if m != nil {
+			marked[i] = takeMark(ownerNamespace, m)
+		}
+	}
+	if ownerNamespace == "" || ownerNamespace == oam.SystemDefinitionNamespace {
+		return nil
+	}
+	batch := batchScopes(manifests)
+	for gk, namespaced := range definedKinds(ctx) {
+		if _, ok := batch[gk]; !ok {
+			batch[gk] = namespaced
+		}
+	}
+	for i, m := range manifests {
+		if m == nil {
+			continue
+		}
+		if err := c.checkOne(ctx, ownerNamespace, m, marked[i], batch, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CheckRendered applies the same rules to objects as a definition rendered
+// them, before placement, so a refusal shows when the Application is
+// admitted. Marks are kept for dispatch, and a kind the catalogue does not
+// know is left to dispatch, which may know it by then.
+func (c *Checker) CheckRendered(ctx context.Context, ownerNamespace string, objs []*unstructured.Unstructured) error {
+	if ownerNamespace == "" || ownerNamespace == oam.SystemDefinitionNamespace {
+		return nil
+	}
+	batch := batchScopes(objs)
+	for _, m := range objs {
+		if m == nil {
+			continue
+		}
+		if err := c.checkOne(ctx, ownerNamespace, m, hasMark(ownerNamespace, m), batch, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Namespaced reports whether gk is namespaced on cluster, and whether that is known.
+func (c *Checker) Namespaced(ctx context.Context, cluster string, gk schema.GroupKind) (namespaced, known bool) {
+	if c == nil || c.scope == nil {
+		return false, false
+	}
+	return c.scope(ctx, cluster, gk)
+}
+
+func (c *Checker) checkOne(ctx context.Context, owner string, m *unstructured.Unstructured, marked marks, batch map[schema.GroupKind]bool, skipUnknown bool) error {
+	gk := m.GroupVersionKind().GroupKind()
+	cluster := oam.GetCluster(m)
+	if cluster == "" {
+		cluster, _ = multicluster.ClusterFrom(ctx)
+	}
+	namespaced, known := false, false
+	if c.scope != nil {
+		namespaced, known = c.scope(ctx, cluster, gk)
+	}
+	if !known {
+		namespaced, known = batch[gk]
+	}
+	if !known && skipUnknown {
+		return nil
+	}
+	where := ""
+	if !multicluster.IsLocal(cluster) {
+		where = " on cluster " + cluster
+	}
+
+	if known && namespaced {
+		if gk == applicationKind && multicluster.IsLocal(cluster) && m.GetNamespace() != "" && m.GetNamespace() != owner &&
+			m.GetNamespace() != oam.SystemDefinitionNamespace {
+			return c.noGrantGained(ctx, owner, m)
+		}
+		if m.GetNamespace() != oam.SystemDefinitionNamespace || marked.systemNamespace {
+			return nil
+		}
+		detail := fmt.Sprintf("an Application in namespace %s may not write %s %s/%s%s: the %s namespace is reserved for the system",
+			owner, describe(gk), m.GetNamespace(), m.GetName(), where, oam.SystemDefinitionNamespace)
+		return renderscope.LegacyCrossNamespaceWrites.Check(ctx, nil, nil, renderscope.FlagCrossNamespaceWrites, detail)
+	}
+
+	if marked.clusterScoped {
+		return nil
+	}
+	reason := "it is cluster-scoped"
+	if !known {
+		reason = "its kind is unknown on the cluster, so it is treated as cluster-scoped"
+	}
+	err := c.granted(ctx, owner, gk)
+	if err == nil {
+		return nil
+	}
+	detail := fmt.Sprintf("an Application in namespace %s may not write %s %s%s: %s, and %v; an administrator can allow the kind with the annotation %s on Namespace %s",
+		owner, describe(gk), m.GetName(), where, reason, err, AnnotationAllowedClusterScopedTypes, owner)
+	if err := renderscope.LegacyClusterScopedWrites.Check(ctx, nil, nil, renderscope.FlagClusterScopedWrites, detail); err != nil {
+		// A dispatch or a Helm release refused here fails the workflow, which the
+		// grant alone does not run again.
+		return fmt.Errorf("%w; %s", err, renderscope.RestartAfterGrant)
+	}
+	return nil
+}
+
+var applicationKind = schema.GroupKind{Group: "core.oam.dev", Kind: "Application"}
+
+// noGrantGained refuses app, an Application an Application in owner writes
+// into another namespace, when that namespace allows a cluster-scoped kind
+// owner's does not: app is judged by the grant of the namespace it is in.
+func (c *Checker) noGrantGained(ctx context.Context, owner string, app *unstructured.Unstructured) error {
+	target := c.lookup(ctx, app.GetNamespace())
+	if target.unread {
+		detail := fmt.Sprintf("an Application in namespace %s may not write Application %s/%s: %v, so whether it allows kinds Namespace %s does not is unknown",
+			owner, app.GetNamespace(), app.GetName(), target.err, owner)
+		if err := renderscope.LegacyCrossNamespaceWrites.Check(ctx, nil, nil, renderscope.FlagCrossNamespaceWrites, detail); err != nil {
+			return fmt.Errorf("%w; %s", err, renderscope.RestartAfterGrant)
+		}
+		return nil
+	}
+	if len(target.kinds) == 0 {
+		// a Namespace that does not exist yet, or whose grant does not parse, grants nothing
+		return nil
+	}
+	own := c.lookup(ctx, owner)
+	for gk := range target.kinds {
+		if _, ok := own.kinds[gk]; ok && own.err == nil {
+			continue
+		}
+		detail := fmt.Sprintf("an Application in namespace %s may not write Application %s/%s: Namespace %s allows %s, which Namespace %s does not",
+			owner, app.GetNamespace(), app.GetName(), app.GetNamespace(), describe(gk), owner)
+		if err := renderscope.LegacyCrossNamespaceWrites.Check(ctx, nil, nil, renderscope.FlagCrossNamespaceWrites, detail); err != nil {
+			return fmt.Errorf("%w; %s", err, renderscope.RestartAfterGrant)
+		}
+		return nil
+	}
+	return nil
+}
+
+// granted returns nil when owner's Namespace lists gk.
+func (c *Checker) granted(ctx context.Context, owner string, gk schema.GroupKind) error {
+	e := c.lookup(ctx, owner)
+	if e.err != nil {
+		return e.err
+	}
+	if _, ok := e.kinds[renderscope.GroupKindKey(gk.Group, gk.Kind)]; !ok {
+		return errors.New("its Namespace does not allow the kind")
+	}
+	return nil
+}
+
+func (c *Checker) lookup(ctx context.Context, namespace string) grantEntry {
+	c.mu.Lock()
+	if e, ok := c.grants[namespace]; ok && c.now().Sub(e.at) < c.ttl {
+		c.mu.Unlock()
+		return e
+	}
+	c.mu.Unlock()
+
+	var r client.Reader
+	if c.reader != nil {
+		r = c.reader()
+	}
+	if r == nil {
+		return grantEntry{err: errors.New("there is no client to read its Namespace's grant with"), unread: true}
+	}
+	ns := &corev1.Namespace{}
+	if err := r.Get(multicluster.WithCluster(ctx, multicluster.Local), client.ObjectKey{Name: namespace}, ns); err != nil {
+		// not cached, so a transient error does not stick
+		return grantEntry{err: errors.Wrap(err, "its Namespace's grant cannot be read"), unread: !apierrors.IsNotFound(err)}
+	}
+	e := parseGrant(ns.GetAnnotations()[AnnotationAllowedClusterScopedTypes])
+	e.at = c.now()
+	c.mu.Lock()
+	if len(c.grants) > 10000 {
+		c.grants = map[string]grantEntry{}
+	}
+	c.grants[namespace] = e
+	c.mu.Unlock()
+	return e
+}
+
+func parseGrant(value string) grantEntry {
+	if strings.TrimSpace(value) == "" {
+		return grantEntry{kinds: map[schema.GroupKind]struct{}{}}
+	}
+	kinds, err := renderscope.ParseGroupKinds(value)
+	if err != nil {
+		// A grant that cannot be read would grant more or less than its
+		// author meant, so it grants nothing.
+		return grantEntry{err: errors.Wrapf(err, "its Namespace's %s annotation is invalid", AnnotationAllowedClusterScopedTypes)}
+	}
+	return grantEntry{kinds: kinds}
+}
+
+// batchScopes is the scope each CustomResourceDefinition in manifests gives
+// its kind, so a CRD and its resources can be dispatched together.
+func batchScopes(manifests []*unstructured.Unstructured) map[schema.GroupKind]bool {
+	out := map[schema.GroupKind]bool{}
+	for _, m := range manifests {
+		if m == nil || m.GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}) {
+			continue
+		}
+		group, _, _ := unstructured.NestedString(m.Object, "spec", "group")
+		kind, _, _ := unstructured.NestedString(m.Object, "spec", "names", "kind")
+		scope, _, _ := unstructured.NestedString(m.Object, "spec", "scope")
+		if kind == "" {
+			continue
+		}
+		out[schema.GroupKind{Group: group, Kind: kind}] = scope == "Namespaced"
+	}
+	return out
+}
+
+func describe(gk schema.GroupKind) string {
+	if gk.Group == "" {
+		return gk.Kind
+	}
+	return gk.Kind + "." + gk.Group
+}
+
+type definedKindsKey struct{}
+
+// WithDefinedKinds records in ctx the CustomResourceDefinitions a caller creates before the
+// objects it asks Check about (Helm installs a chart's crds/ first): the kinds they define are
+// judged by them, as a CRD in the same batch is. The CRDs themselves are not checked by this.
+func WithDefinedKinds(ctx context.Context, crds []*unstructured.Unstructured) context.Context {
+	return context.WithValue(ctx, definedKindsKey{}, batchScopes(crds))
+}
+
+func definedKinds(ctx context.Context) map[schema.GroupKind]bool {
+	m, _ := ctx.Value(definedKindsKey{}).(map[schema.GroupKind]bool)
+	return m
+}

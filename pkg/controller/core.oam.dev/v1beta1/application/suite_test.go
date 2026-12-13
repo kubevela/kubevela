@@ -53,6 +53,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -78,6 +79,9 @@ func TestAPIs(t *testing.T) {
 var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.UseDevMode(true), zap.WriteTo(GinkgoWriter)))
 	rand.Seed(time.Now().UnixNano())
+	// As in vela-core: every kube call a CUE provider makes must carry an
+	// Application's render scope, so no spec passes through an unscoped one.
+	renderscope.SetScopeRequired(true)
 	By("bootstrapping test environment")
 	var yamlPath string
 	if _, set := os.LookupEnv("COMPATIBILITY_TEST"); set {
@@ -204,7 +208,7 @@ func (f *FakeRecorder) Event(object runtime.Object, eventtype, reason, message s
 }
 
 func (f *FakeRecorder) Eventf(object runtime.Object, eventtype, reason, messageFmt string, args ...interface{}) {
-	f.Event(object, eventtype, reason, messageFmt)
+	f.Event(object, eventtype, reason, fmt.Sprintf(messageFmt, args...))
 }
 
 func (f *FakeRecorder) AnnotatedEventf(object runtime.Object, annotations map[string]string, eventtype, reason, messageFmt string, args ...interface{}) {

@@ -33,6 +33,7 @@ import (
 	"github.com/kubevela/workflow/pkg/providers/time"
 	"github.com/kubevela/workflow/pkg/providers/util"
 
+	"github.com/oam-dev/kubevela/pkg/cue/externalpackages"
 	"github.com/oam-dev/kubevela/pkg/utils/kubeconfig"
 	"github.com/oam-dev/kubevela/pkg/workflow/providers/config"
 	"github.com/oam-dev/kubevela/pkg/workflow/providers/legacy"
@@ -54,13 +55,15 @@ const (
 var compiler = singleton.NewSingletonE[*cuex.Compiler](func() (*cuex.Compiler, error) {
 	return cuex.NewCompilerWithInternalPackages(
 		// legacy packages
-		runtime.Must(cuexruntime.NewInternalPackage(LegacyProviderName, legacy.GetLegacyTemplate(), legacy.GetLegacyProviders())),
-		runtime.Must(cuexruntime.NewInternalPackage(QLProviderName, legacyquery.GetTemplate(), legacyquery.GetProviders())),
+		runtime.Must(cuexruntime.NewInternalPackage(LegacyProviderName, legacy.GetLegacyTemplate(), confineKube(legacy.GetLegacyProviders(), true))),
+		runtime.Must(cuexruntime.NewInternalPackage(QLProviderName, legacyquery.GetTemplate(), confineQuery(legacyquery.GetProviders(), true))),
 
 		// workflow internal packages
 		runtime.Must(cuexruntime.NewInternalPackage("email", email.GetTemplate(), email.GetProviders())),
 		runtime.Must(cuexruntime.NewInternalPackage("http", http.GetTemplate(), http.GetProviders())),
-		runtime.Must(cuexruntime.NewInternalPackage("kube", kube.GetTemplate(), kube.GetProviders())),
+		// kube reads and writes are confined by the running step's definition:
+		// see stepscope.go.
+		runtime.Must(cuexruntime.NewInternalPackage("kube", kube.GetTemplate(), confineKube(kube.GetProviders(), false))),
 		runtime.Must(cuexruntime.NewInternalPackage("metrics", metrics.GetTemplate(), metrics.GetProviders())),
 		runtime.Must(cuexruntime.NewInternalPackage("time", time.GetTemplate(), time.GetProviders())),
 		runtime.Must(cuexruntime.NewInternalPackage("util", util.GetTemplate(), util.GetProviders())),
@@ -70,7 +73,7 @@ var compiler = singleton.NewSingletonE[*cuex.Compiler](func() (*cuex.Compiler, e
 		runtime.Must(cuexruntime.NewInternalPackage("multicluster", multicluster.GetTemplate(), multicluster.GetProviders())),
 		runtime.Must(cuexruntime.NewInternalPackage("config", config.GetTemplate(), config.GetProviders())),
 		runtime.Must(cuexruntime.NewInternalPackage("oam", oam.GetTemplate(), oam.GetProviders())),
-		runtime.Must(cuexruntime.NewInternalPackage("query", query.GetTemplate(), query.GetProviders())),
+		runtime.Must(cuexruntime.NewInternalPackage("query", query.GetTemplate(), confineQuery(query.GetProviders(), false))),
 		runtime.Must(cuexruntime.NewInternalPackage("terraform", terraform.GetTemplate(), terraform.GetProviders())),
 	), nil
 })
@@ -78,6 +81,7 @@ var compiler = singleton.NewSingletonE[*cuex.Compiler](func() (*cuex.Compiler, e
 // DefaultCompiler compiler for cuex to compile
 var DefaultCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compiler {
 	c := compiler.Get()
+	externalpackages.GuardProviderClient()
 	// Both calls below reach the shared client singletons, which resolve their
 	// REST config through config.GetConfigOrDie. Without a kubeconfig that
 	// exits the process rather than returning an error, so the error handling
@@ -90,12 +94,17 @@ var DefaultCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compil
 		}
 	}
 	if cuex.EnableExternalPackageForDefaultCompiler {
-		if err := c.LoadExternalPackages(context.Background()); err != nil {
+		if err := externalpackages.Load(context.Background(), c, nil); err != nil {
 			klog.Errorf("failed to load external packages for cuex default compiler: %v", err.Error())
 		}
 	}
 	if cuex.EnableExternalPackageWatchForDefaultCompiler {
-		go c.ListenExternalPackages(nil)
+		// Created here, not in the goroutine, so a caller that closes StopCh
+		// on reload never misses it.
+		if c.StopCh == nil {
+			c.StopCh = make(chan struct{})
+		}
+		go externalpackages.Listen(c, nil, c.StopCh)
 	}
 	return c
 })

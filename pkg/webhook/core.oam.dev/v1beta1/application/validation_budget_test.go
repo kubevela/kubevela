@@ -263,7 +263,9 @@ parameter: cmd: [...string]
 	before := subproc.Spawns()
 	_ = budgetComponentErrors(h, app)
 	require.Equal(t, before+1, subproc.Spawns(), "the Application was not sent to the child")
-	require.Equal(t, int64(1), hits.Load(), "want one provider call (in-process), none from the child")
+	// Component templates compile without vela/http, so the call is made
+	// neither in-process nor in the child.
+	require.Zero(t, hits.Load(), "want no provider call, in-process or from the child")
 }
 
 // Every component's render context carries the whole Application's components

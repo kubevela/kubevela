@@ -465,7 +465,7 @@ func (ref *ParseReference) parseTerraformCapabilityParameters(capability types.C
 				}
 			}
 		}
-		configuration, err = utils.GetTerraformConfigurationFromRemote(capability.Name, capability.TerraformConfiguration, capability.Path, publicKey)
+		configuration, err = utils.GetTerraformConfigurationFromRemoteFor(capability.Namespace, capability.Name, capability.TerraformConfiguration, capability.Path, publicKey)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to retrieve Terraform configuration from %s: %w", capability.Name, err)
 		}

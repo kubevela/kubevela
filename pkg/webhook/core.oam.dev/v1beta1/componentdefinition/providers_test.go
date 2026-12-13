@@ -39,7 +39,10 @@ func TestHandleRunsNoProviderFunction(t *testing.T) {
 		"req: http.#Get & {$params: url: \"" + srv.URL + "\"}\n" +
 		"output: {apiVersion: \"v1\", kind: \"ConfigMap\", data: body: req.$returns.body}\n" +
 		"parameter: {}\n"
+	// A component template may not import vela/http, so the definition is
+	// refused, and without the call being made.
 	resp := budgetHandle(t, "calls-http", tmpl)
-	require.True(t, resp.Allowed, "%v", resp.Result)
+	require.False(t, resp.Allowed)
+	require.Contains(t, resp.Result.Message, "templates may not reach the network")
 	require.Zero(t, hits.Load(), "admission called the http provider")
 }

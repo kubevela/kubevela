@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/oam-dev/kubevela/pkg/cue/definition/health"
@@ -38,8 +39,10 @@ import (
 	"github.com/kubevela/workflow/pkg/cue/model/value"
 	"github.com/kubevela/workflow/pkg/cue/process"
 
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/cue/task"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 )
@@ -55,7 +58,90 @@ const (
 	PatchOutputsFieldName = "patchOutputs"
 	// ErrsFieldName check if errors contained in the cue
 	ErrsFieldName = "errs"
+	// LegacyErrsFieldName holds, by --legacy-* flag name, errors that flag may let through
+	LegacyErrsFieldName = "legacyErrs"
 )
+
+// FlagServiceAccountRoleVerbs is --legacy-service-account-role-verbs: whether the shipped
+// service-account trait may grant escalate, bind, impersonate or * on roles and identities
+// outside vela-system.
+const FlagServiceAccountRoleVerbs = "service-account-role-verbs"
+
+// LegacyServiceAccountRoleVerbs is --legacy-service-account-role-verbs. On this release line it
+// defaults to audit: such a rule still renders, and each one is reported.
+var LegacyServiceAccountRoleVerbs = legacy.Audit
+
+// decodeLegacyErrs reads v as a struct of lists of strings, refusing anything else, null
+// included, which Decode would take for an empty value.
+func decodeLegacyErrs(v cue.Value) (map[string][]string, bool) {
+	if v.Kind() != cue.StructKind {
+		return nil, false
+	}
+	iter, err := v.Fields()
+	if err != nil {
+		return nil, false
+	}
+	out := map[string][]string{}
+	for iter.Next() {
+		list := iter.Value()
+		if list.Kind() != cue.ListKind {
+			return nil, false
+		}
+		items, err := list.List()
+		if err != nil {
+			return nil, false
+		}
+		msgs := []string{}
+		for items.Next() {
+			msg, err := items.Value().String()
+			if err != nil {
+				return nil, false
+			}
+			msgs = append(msgs, msg)
+		}
+		out[iter.Selector().Unquoted()] = msgs
+	}
+	return out, true
+}
+
+// legacyErrsFlags are the --legacy-* flags a template's legacyErrs may name.
+var legacyErrsFlags = map[string]*legacy.Mode{
+	FlagServiceAccountRoleVerbs: &LegacyServiceAccountRoleVerbs,
+}
+
+// legacyErrors returns the errors in a template's legacyErrs that their flag does not let
+// through. An error under a flag set to audit or on renders, and audit reports it; one under a
+// name that is not a flag here is always an error, and so is a legacyErrs that is not a list
+// of strings under each name.
+func legacyErrors(ctx context.Context, val cue.Value, kind, name string) []string {
+	v := val.LookupPath(value.FieldPath(LegacyErrsFieldName))
+	if !v.Exists() {
+		return nil
+	}
+	byFlag, ok := decodeLegacyErrs(v)
+	if !ok {
+		return []string{fmt.Sprintf("%s definition %s has a malformed %s field: expected a list of strings under each flag name", kind, name, LegacyErrsFieldName)}
+	}
+	flags := make([]string, 0, len(byFlag))
+	for flag := range byFlag {
+		flags = append(flags, flag)
+	}
+	sort.Strings(flags)
+	var out []string
+	for _, flag := range flags {
+		mode, known := legacyErrsFlags[flag]
+		for _, msg := range byFlag[flag] {
+			if !known {
+				out = append(out, msg)
+				continue
+			}
+			if err := mode.Check(ctx, nil, nil, flag, msg); err != nil {
+				out = append(out, err.Error())
+			}
+		}
+	}
+	return out
+}
 
 const (
 	// AuxiliaryWorkload defines the extra workload obj from a workloadDefinition,
@@ -95,19 +181,20 @@ func withoutProviders(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(withoutProvidersKey{}) == true
 }
 
-// CompileTemplate compiles src with the default compiler, resolving provider
-// functions unless ctx is marked by WithoutProviderFunctions.
+// CompileTemplate compiles src with the workload compiler (the packages a
+// component or trait renders with), resolving provider functions unless ctx
+// is marked by WithoutProviderFunctions.
 func CompileTemplate(ctx context.Context, src string) (cue.Value, error) {
 	return compileTemplate(ctx, src)
 }
 
-// compileTemplate compiles src with the default compiler, resolving provider
+// compileTemplate compiles src with the workload compiler, resolving provider
 // functions unless ctx is marked by WithoutProviderFunctions.
 func compileTemplate(ctx context.Context, src string) (cue.Value, error) {
 	if withoutProviders(ctx) {
-		return cuex.DefaultCompiler.Get().CompileStringWithOptions(ctx, src, cuex.DisableResolveProviderFunctions{})
+		return velacuex.WorkloadCompiler.Get().CompileStringWithOptions(ctx, src, cuex.DisableResolveProviderFunctions{})
 	}
-	return cuex.DefaultCompiler.Get().CompileString(ctx, src)
+	return velacuex.WorkloadCompiler.Get().CompileString(ctx, src)
 }
 
 // NewWorkloadAbstractEngine create Workload Definition AbstractEngine
@@ -147,6 +234,9 @@ func (wd *workloadDef) Complete(ctx process.Context, abstractTemplate string, pa
 
 	if err := val.Validate(); err != nil {
 		return errors.WithMessagef(err, "invalid cue template of workload %s after merge parameter and context", wd.name)
+	}
+	if refused := legacyErrors(ctx.GetCtx(), val, "Workload", wd.name); len(refused) > 0 {
+		return errors.Errorf("%s", refused[0])
 	}
 	output := val.LookupPath(value.FieldPath(OutputFieldName))
 	base, err := model.NewBase(output)
@@ -345,6 +435,9 @@ func (td *traitDef) Complete(ctx process.Context, abstractTemplate string, param
 		if err := parseErrors(errs); err != nil {
 			return err
 		}
+	}
+	if refused := legacyErrors(ctx.GetCtx(), val, "Trait", td.name); len(refused) > 0 {
+		return errors.Errorf("%s", refused[0])
 	}
 
 	return nil

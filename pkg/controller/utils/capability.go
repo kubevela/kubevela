@@ -19,6 +19,8 @@ package utils
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/url"
@@ -26,6 +28,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -48,6 +51,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/schema"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
@@ -211,43 +215,242 @@ func GetOpenAPISchemaFromTerraformComponentDefinition(configuration string) ([]b
 	return generateJSONSchemaWithRequiredProperty(schemas, required)
 }
 
-// GetTerraformConfigurationFromRemote gets Terraform Configuration(HCL)
+// GetTerraformConfigurationFromRemote gets Terraform Configuration(HCL) for a definition with
+// no namespace. It keeps the existing signature; callers that know the definition's namespace,
+// the controller and the docs generator, use GetTerraformConfigurationFromRemoteFor.
 func GetTerraformConfigurationFromRemote(name, remoteURL, remotePath string, sshPublicKey *gitssh.PublicKeys) (string, error) {
+	return GetTerraformConfigurationFromRemoteFor("", name, remoteURL, remotePath, sshPublicKey)
+}
+
+// GetTerraformConfigurationFromRemoteFor gets the Terraform configuration (HCL) of the
+// definition namespace/name from its remote module.
+//
+// The clone is cached per definition, under ~/.vela/terraform/<namespace>/<name>/<identity>.
+// The identity is a SHA-256 over the namespace, the name, the full URL (userinfo included)
+// and the SSH key, so a clone made with one definition's credentials is never served to a
+// definition in another namespace, or to one that presents different or no credentials: those
+// clone for themselves, and fail if the repository needs credentials they lack. A definition
+// keeps one clone: a new identity removes the definition's older ones. The clone is made in a
+// temporary directory and renamed into place, and one definition's lookups are serialised, so
+// no reconcile can replace a clone between its validation and its read. With
+// --legacy-terraform-shared-cache=audit or on, a definition whose own clone fails reads a
+// same-named definition's clone of the same repository instead.
+func GetTerraformConfigurationFromRemoteFor(namespace, name, remoteURL, remotePath string, sshPublicKey *gitssh.PublicKeys) (string, error) {
+	return getTerraformConfigurationFromRemote(context.Background(), namespace, name, remoteURL, remotePath, sshPublicKey)
+}
+
+// FlagTerraformSharedCache is --legacy-terraform-shared-cache: whether a remote Terraform
+// module whose own clone fails may be read from a same-named definition's clone of it.
+const FlagTerraformSharedCache = "terraform-shared-cache"
+
+// LegacyTerraformSharedCache is --legacy-terraform-shared-cache. On this release line it
+// defaults to audit: such a clone is still read, and each use is reported.
+var LegacyTerraformSharedCache = legacy.Audit
+
+func getTerraformConfigurationFromRemote(ctx context.Context, namespace, name, remoteURL, remotePath string, sshPublicKey *gitssh.PublicKeys) (string, error) {
 	if err := validateModuleName(name); err != nil {
 		return "", err
+	}
+	if err := validateModuleName(moduleCacheNamespaceDir(namespace)); err != nil {
+		return "", errors.Errorf("invalid Terraform module namespace %q", namespace)
 	}
 	userHome, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	cachePath := filepath.Join(userHome, ".vela", "terraform", name)
+	conf, cloneFailed, err := readOwnModuleClone(userHome, namespace, name, remoteURL, remotePath, sshPublicKey)
+	if !cloneFailed {
+		return conf, err
+	}
+	if !LegacyTerraformSharedCache.Allows() {
+		// The refusal names no other definition: it reaches this definition's users.
+		detail := fmt.Sprintf("Terraform module %s for definition %s/%s is not read from another definition's clone, as its own clone failed",
+			logSafeURL(remoteURL), namespace, name)
+		return "", fmt.Errorf("%s: %w", LegacyTerraformSharedCache.Check(ctx, nil, nil, FlagTerraformSharedCache, detail).Error(), err)
+	}
+	for _, c := range findSharedModuleClones(userHome, namespace, name, remoteURL) {
+		if conf, ok := readSharedModuleClone(c, remoteURL, remotePath); ok {
+			_ = LegacyTerraformSharedCache.Check(ctx, nil, nil, FlagTerraformSharedCache,
+				fmt.Sprintf("Terraform module %s for definition %s/%s is read from %s, as its own clone failed",
+					logSafeURL(remoteURL), namespace, name, c.from))
+			return conf, nil
+		}
+	}
+	return "", err
+}
+
+// sharedModuleClone is a clone of a module made for another definition: the directory whose
+// lock guards it, the clone, and what it is.
+type sharedModuleClone struct{ lockDir, cachePath, from string }
+
+// readSharedModuleClone reads the module from c under its lock, if c is still a clone of
+// remoteURL and holds the module.
+func readSharedModuleClone(c sharedModuleClone, remoteURL, remotePath string) (string, bool) {
+	unlock := lockModuleCache(c.lockDir)
+	defer unlock()
+	if !cacheMatchesRemote(c.cachePath, remoteURL) {
+		return "", false
+	}
+	conf, err := readModuleConfig(c.cachePath, remotePath)
+	return conf, err == nil
+}
+
+// readModuleConfig reads a module's configuration from a clone.
+var readModuleConfig = readTerraformConfigFromRepo
+
+// readOwnModuleClone reads the module from the definition's own clone, cloning it first when
+// needed. cloneFailed reports that the clone, not the read, failed.
+func readOwnModuleClone(userHome, namespace, name, remoteURL, remotePath string, sshPublicKey *gitssh.PublicKeys) (conf string, cloneFailed bool, err error) {
+	defDir, cachePath := moduleCachePaths(userHome, namespace, name, remoteURL, sshPublicKey)
+
+	unlock := lockModuleCache(defDir)
+	defer unlock()
 
 	// Reuse the cache only when it is populated AND was cloned from the same URL.
 	// Otherwise (empty, a changed URL, or a missing marker) re-clone, so a
 	// definition repointed at a different repository does not keep serving the old
 	// tree. See GHSA-fmgp-q6jx-gg3x.
 	if !cacheMatchesRemote(cachePath, remoteURL) {
-		_ = os.RemoveAll(cachePath)
-		klog.InfoS("cloning remote Terraform module", "module", name, "url", redactURLCredentials(remoteURL), "cache", cachePath)
-		if err = cloneTerraformModule(cachePath, remoteURL, sshPublicKey); err != nil {
+		klog.InfoS("cloning remote Terraform module", "module", name, "namespace", namespace, "url", logSafeURL(remoteURL), "cache", cachePath)
+		if err = cloneTerraformModuleInto(defDir, cachePath, remoteURL, sshPublicKey); err != nil {
+			err = redactURLError(err, remoteURL)
 			// Do not leave a partial or oversized clone behind for the next reconcile.
-			klog.ErrorS(err, "failed to clone remote Terraform module", "module", name, "url", redactURLCredentials(remoteURL))
-			_ = os.RemoveAll(cachePath)
-			return "", err
+			klog.ErrorS(err, "failed to clone remote Terraform module", "module", name, "namespace", namespace, "url", logSafeURL(remoteURL))
+			_ = os.RemoveAll(defDir)
+			return "", true, err
 		}
 		recordCacheRemote(cachePath, remoteURL)
 	}
-	conf, err := readTerraformConfigFromRepo(cachePath, remotePath)
+	conf, err = readModuleConfig(cachePath, remotePath)
 	if err != nil {
 		// Drop the cached clone on any rejection or read failure so a corrected or
 		// replaced repository is re-cloned next time, rather than the controller
 		// re-reading a poisoned or stale tree forever. Wiping on a transient read
 		// error only costs one bounded re-clone, which beats risking a stuck poison.
-		klog.InfoS("evicting Terraform module cache after a failed read", "module", name, "cache", cachePath, "err", err.Error())
-		_ = os.RemoveAll(cachePath)
-		return "", err
+		klog.InfoS("evicting Terraform module cache after a failed read", "module", name, "namespace", namespace, "cache", cachePath, "err", err.Error())
+		_ = os.RemoveAll(defDir)
+		return "", false, err
 	}
-	return conf, nil
+	return conf, false, nil
+}
+
+// findSharedModuleClones finds the clones of remoteURL made for a same-named definition in
+// another namespace, after the one an earlier release left in ~/.vela/terraform/<name>, without
+// reading them.
+func findSharedModuleClones(userHome, namespace, name, remoteURL string) []sharedModuleClone {
+	root := filepath.Join(userHome, ".vela", "terraform")
+	var found []sharedModuleClone
+	if old := filepath.Join(root, name); cacheMatchesRemote(old, remoteURL) {
+		found = append(found, sharedModuleClone{old, old, "the clone an earlier release cached in " + old})
+	}
+	namespaces, err := os.ReadDir(root)
+	if err != nil {
+		return found
+	}
+	for _, ns := range namespaces {
+		if !ns.IsDir() || ns.Name() == moduleCacheNamespaceDir(namespace) {
+			continue
+		}
+		defDir := filepath.Join(root, ns.Name(), name)
+		clones, err := os.ReadDir(defDir)
+		if err != nil {
+			continue
+		}
+		for _, c := range clones {
+			if p := filepath.Join(defDir, c.Name()); c.IsDir() && cacheMatchesRemote(p, remoteURL) {
+				found = append(found, sharedModuleClone{defDir, p, fmt.Sprintf("the clone made for definition %s/%s", ns.Name(), name)})
+			}
+		}
+	}
+	return found
+}
+
+// moduleCacheNamespaceDir is the directory a definition's namespace keeps its clones under;
+// "_" for a definition with no namespace.
+func moduleCacheNamespaceDir(namespace string) string {
+	if namespace == "" {
+		return "_"
+	}
+	return namespace
+}
+
+// moduleCachePaths returns the definition's cache directory under home, and the clone in it
+// for remoteURL and sshPublicKey.
+func moduleCachePaths(home, namespace, name, remoteURL string, sshPublicKey *gitssh.PublicKeys) (defDir, cachePath string) {
+	defDir = filepath.Join(home, ".vela", "terraform", moduleCacheNamespaceDir(namespace), name)
+	return defDir, filepath.Join(defDir, moduleCacheIdentity(namespace, name, remoteURL, sshPublicKey))
+}
+
+// moduleCacheIdentity names a definition's clone after everything that decides what the clone
+// may contain: whose definition it is and which URL and credentials fetched it. The URL is
+// hashed whole, userinfo included. The hash names the clone's directory; the .remote-url marker
+// beside it holds the URL with its credentials removed.
+func moduleCacheIdentity(namespace, name, remoteURL string, sshPublicKey *gitssh.PublicKeys) string {
+	h := sha256.New()
+	for _, part := range []string{namespace, name, remoteURL} {
+		_, _ = fmt.Fprintf(h, "%d:%s\n", len(part), part)
+	}
+	if sshPublicKey != nil {
+		_, _ = fmt.Fprintf(h, "user:%s\n", sshPublicKey.User)
+		if sshPublicKey.Signer != nil {
+			_, _ = h.Write(sshPublicKey.Signer.PublicKey().Marshal())
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:32]
+}
+
+type moduleCacheLock struct {
+	mu    sync.Mutex
+	users int
+}
+
+var (
+	moduleCacheLocksMu sync.Mutex
+	moduleCacheLocks   = map[string]*moduleCacheLock{} // definition cache directory -> lock
+)
+
+// lockModuleCache serialises the lookups of one definition's cache directory and returns the
+// unlock. A lock is dropped when its last user unlocks, so definitions created and deleted
+// over time do not grow the map.
+func lockModuleCache(dir string) func() {
+	moduleCacheLocksMu.Lock()
+	l := moduleCacheLocks[dir]
+	if l == nil {
+		l = &moduleCacheLock{}
+		moduleCacheLocks[dir] = l
+	}
+	l.users++
+	moduleCacheLocksMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		moduleCacheLocksMu.Lock()
+		if l.users--; l.users == 0 {
+			delete(moduleCacheLocks, dir)
+		}
+		moduleCacheLocksMu.Unlock()
+	}
+}
+
+// cloneTerraformModuleInto replaces the definition's clones in defDir with a fresh clone at
+// cachePath. It clones into a temporary directory beside it and renames that into place once
+// the clone is complete and within limits.
+func cloneTerraformModuleInto(defDir, cachePath, remoteURL string, sshPublicKey *gitssh.PublicKeys) error {
+	if err := os.RemoveAll(defDir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(defDir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(defDir, ".clone-")
+	if err != nil {
+		return err
+	}
+	if err := cloneTerraformModule(tmp, remoteURL, sshPublicKey); err != nil {
+		_ = os.RemoveAll(tmp)
+		return err
+	}
+	return os.Rename(tmp, cachePath)
 }
 
 // cacheRemoteMarkerSuffix names the sibling file that records the remote a cached
@@ -305,6 +508,73 @@ func redactURLCredentials(raw string) string {
 		return after
 	}
 	return raw
+}
+
+// logSafeURL is remoteURL as logs show it: without userinfo, query or fragment, any of which
+// can carry a token.
+func logSafeURL(remoteURL string) string {
+	if u, err := url.Parse(remoteURL); err == nil && u.Opaque == "" {
+		u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+		return u.String()
+	}
+	safe := redactURLCredentials(remoteURL)
+	if before, _, found := strings.Cut(safe, "?"); found {
+		safe = before
+	}
+	if before, _, found := strings.Cut(safe, "#"); found {
+		safe = before
+	}
+	if scheme, rest, found := strings.Cut(safe, ":"); found {
+		if _, host, found := strings.Cut(rest, "@"); found {
+			safe = scheme + ":" + host
+		}
+	}
+	return safe
+}
+
+// redactedError is an error whose message has remoteURL's credentials removed; Unwrap still
+// reaches the original.
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }
+
+// redactURLError returns err with remoteURL, and its userinfo, query and fragment, removed from
+// the message: a Git transport error can quote the URL it requested.
+func redactURLError(err error, remoteURL string) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	safe := logSafeURL(remoteURL)
+	msg = strings.ReplaceAll(msg, remoteURL, safe)
+	if u, perr := url.Parse(remoteURL); perr == nil {
+		// Each credential part is replaced with the delimiter it follows in a URL, so a short
+		// value such as the user git does not rewrite the same word elsewhere in the message.
+		if u.User != nil {
+			if info := u.User.String(); info != "" {
+				msg = strings.ReplaceAll(msg, "//"+info+"@", "//REDACTED@")
+			}
+			if name := u.User.Username(); name != "" {
+				msg = strings.ReplaceAll(msg, "//"+name+"@", "//REDACTED@")
+			}
+			if p, ok := u.User.Password(); ok && p != "" {
+				msg = strings.ReplaceAll(msg, p, "REDACTED")
+			}
+		}
+		for _, part := range []struct{ delim, value string }{{"?", u.RawQuery}, {"&", u.RawQuery}, {"#", u.Fragment}} {
+			if part.value != "" {
+				msg = strings.ReplaceAll(msg, part.delim+part.value, part.delim+"REDACTED")
+			}
+		}
+	}
+	if msg == err.Error() {
+		return err
+	}
+	return &redactedError{msg: msg, err: err}
 }
 
 const (
@@ -682,7 +952,7 @@ func (def *CapabilityComponentDefinition) StoreOpenAPISchema(ctx context.Context
 					return "", fmt.Errorf("issue with gitCredentialsSecretReference %s/%s: %w", gitCredentialsSecretReference.Namespace, gitCredentialsSecretReference.Name, err)
 				}
 			}
-			configuration, err = GetTerraformConfigurationFromRemote(def.Name, def.Terraform.Configuration, def.Terraform.Path, publicKey)
+			configuration, err = getTerraformConfigurationFromRemote(ctx, namespace, def.Name, def.Terraform.Configuration, def.Terraform.Path, publicKey)
 			if err != nil {
 				return "", fmt.Errorf("cannot get Terraform configuration %s from remote: %w", def.Name, err)
 			}

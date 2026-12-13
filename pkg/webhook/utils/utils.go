@@ -35,6 +35,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/controller/core.oam.dev/v1beta1/core"
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 )
 
 // ContextRegex to match '**: reference "context" not found'
@@ -75,16 +76,16 @@ func ValidateCueTemplate(cueTemplate string) error {
 	return checkError(err)
 }
 
-// ValidateCuexTemplate validate cueTemplate with CueX for types utilising it.
+// ValidateCuexTemplate validate cueTemplate with CueX for types utilising it
 //
-// It compiles with the default compiler, which knows the provider packages
-// (vela/http, vela/kube, ...), but leaves their functions unresolved: a
-// template is validated for what it declares, not by running the calls it
-// names. Running them would make admission send the requests and read the
-// cluster objects a submitted template asks for, from vela-core, before the
-// definition is even stored.
+// It compiles against WorkloadCompiler, the packages a component or trait
+// renders with, with provider functions left unresolved: admission must not
+// read the cluster or reach the network.
 func ValidateCuexTemplate(ctx context.Context, cueTemplate string) error {
-	val, err := cuex.DefaultCompiler.Get().CompileStringWithOptions(ctx, cueTemplate, cuex.DisableResolveProviderFunctions{})
+	if err := velacuex.CheckWorkloadTemplate(cueTemplate); err != nil {
+		return err
+	}
+	val, err := velacuex.WorkloadCompiler.Get().CompileStringWithOptions(ctx, cueTemplate, cuex.DisableResolveProviderFunctions{})
 	if err != nil {
 		return err
 	}

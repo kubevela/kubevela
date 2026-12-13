@@ -18,7 +18,6 @@ package appfile
 
 import (
 	"context"
-	"net"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -29,16 +28,14 @@ import (
 
 // The bounded admission child fills in supplied parameters as admission does,
 // and must make no requests doing so: under WithoutProviderFunctions the
-// template's provider calls are left unresolved. Resolved, this one fails (the
-// port it calls was just closed), the compile fails and nothing is filled in.
+// template's provider calls are left unresolved. Resolved, this one is refused
+// (a read with no render scope recorded), the compile fails and nothing is
+// filled in. Component templates cannot import vela/http, so the call is a
+// kube read.
 func TestValidationParamsResolvesNoProvidersWithoutProviderFunctions(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	closed := l.Addr().String()
-	require.NoError(t, l.Close())
 	wl := &Component{Name: "c", Type: "webservice", Params: map[string]any{},
-		FullTemplate: &Template{TemplateStr: `import "vela/http"
-r: http.#Do & {$params: {method: "GET", url: "http://` + closed + `/"}}
+		FullTemplate: &Template{TemplateStr: `import "vela/kube"
+r: kube.#Get & {$params: {resource: {apiVersion: "v1", kind: "Secret", metadata: {name: "s", namespace: "kube-system"}}}}
 parameter: {mode: "a" | "b"}
 output: {apiVersion: "v1", kind: "ConfigMap"}
 `}}

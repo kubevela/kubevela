@@ -32,6 +32,8 @@ import (
 	"github.com/crossplane/crossplane-runtime/pkg/test"
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
+
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 )
 
 func TestValidateCueTemplate(t *testing.T) {
@@ -158,9 +160,13 @@ func TestValidateCuexTemplate(t *testing.T) {
 	dcl := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), packageObj)
 	singleton.DynamicClient.Set(dcl)
 	cuex.DefaultCompiler.Reload()
+	// ValidateCuexTemplate compiles with the workload compiler, which loads the
+	// external packages when it is built: rebuild it on the fake client.
+	velacuex.WorkloadCompiler.Reload()
 
 	defer singleton.ReloadClients()
 	defer cuex.DefaultCompiler.Reload()
+	defer velacuex.WorkloadCompiler.Reload()
 
 	for caseName, cs := range cases {
 		t.Run(caseName, func(t *testing.T) {

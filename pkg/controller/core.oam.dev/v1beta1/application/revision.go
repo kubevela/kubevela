@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/hashicorp/go-version"
 	"github.com/kubevela/pkg/util/k8s"
@@ -48,6 +49,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/component"
 	"github.com/oam-dev/kubevela/pkg/controller/utils"
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/monitor/metrics"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
@@ -544,12 +546,8 @@ func (h *AppHandler) UpdateApplicationRevisionStatus(ctx context.Context, appRev
 	appRev.Status.Workflow = wfStatus
 
 	// Versioned the context backend values.
-	if wfStatus.ContextBackend != nil {
-		var cm corev1.ConfigMap
-		if err := h.Client.Get(ctx, ktypes.NamespacedName{Namespace: wfStatus.ContextBackend.Namespace, Name: wfStatus.ContextBackend.Name}, &cm); err != nil {
-			klog.Error(err, "[UpdateApplicationRevisionStatus] failed to load the context values", "ApplicationRevision", appRev.Name)
-		}
-		appRev.Status.WorkflowContext = cm.Data
+	if data, ok := h.ownWorkflowContext(ctx, wfStatus.ContextBackend); ok {
+		appRev.Status.WorkflowContext = data
 	}
 
 	if err := h.Client.Status().Update(ctx, appRev); err != nil {
@@ -559,6 +557,65 @@ func (h *AppHandler) UpdateApplicationRevisionStatus(ctx context.Context, appRev
 			klog.Error(err, "[UpdateApplicationRevisionStatus] failed to update application revision status", "ApplicationRevision", appRev.Name)
 		}
 	}
+}
+
+// FlagWorkflowContextReference is --legacy-workflow-context-reference: whether a revision may
+// copy a workflow context ConfigMap that is not the Application's own.
+const FlagWorkflowContextReference = "workflow-context-reference"
+
+// LegacyWorkflowContextReference is --legacy-workflow-context-reference. On this release line it
+// defaults to audit: the ConfigMap the reference names is still copied, and each use is reported.
+var LegacyWorkflowContextReference = legacy.Audit
+
+// ownWorkflowContext returns the data of the workflow context ConfigMap that ref names, but
+// only if it is the one the workflow engine created for the Application being reconciled. The
+// reference comes from the Application's status, which its users can write and admission does
+// not check, and the read runs as the controller. So the name must be the engine's context name
+// for this Application (workflow-<app>-context, or that name with the engine's five-character
+// suffix), it is read from the Application's namespace, and the ConfigMap must be controlled by
+// this Application's UID. Anything else is ignored, unless --legacy-workflow-context-reference
+// lets the reference be read as written.
+func (h *AppHandler) ownWorkflowContext(ctx context.Context, ref *corev1.ObjectReference) (map[string]string, bool) {
+	if ref == nil || h.app == nil {
+		return nil, false
+	}
+	want := fmt.Sprintf("workflow-%s-context", h.app.Name)
+	if suffix, found := strings.CutPrefix(ref.Name, want); !found || (suffix != "" && (len(suffix) != 6 || suffix[0] != '-')) {
+		return h.referencedWorkflowContext(ctx, ref, "is not named for the Application")
+	}
+	var cm corev1.ConfigMap
+	if err := h.Client.Get(ctx, ktypes.NamespacedName{Namespace: h.app.Namespace, Name: ref.Name}, &cm); err != nil {
+		if apierrors.IsNotFound(err) && ref.Namespace != "" && ref.Namespace != h.app.Namespace {
+			return h.referencedWorkflowContext(ctx, ref, "is in another namespace")
+		}
+		klog.Error(err, "[UpdateApplicationRevisionStatus] failed to load the context values", "application", klog.KObj(h.app))
+		return nil, false
+	}
+	if !metav1.IsControlledBy(&cm, h.app) {
+		return h.referencedWorkflowContext(ctx, ref, "is not controlled by the Application")
+	}
+	return cm.Data, true
+}
+
+// referencedWorkflowContext reads the ConfigMap ref names, as written, when
+// --legacy-workflow-context-reference allows it, and reports the copy once it is read.
+func (h *AppHandler) referencedWorkflowContext(ctx context.Context, ref *corev1.ObjectReference, reason string) (map[string]string, bool) {
+	detail := fmt.Sprintf("workflow context ConfigMap %s/%s %s, and is copied into the revision", ref.Namespace, ref.Name, reason)
+	if !LegacyWorkflowContextReference.Allows() {
+		err := LegacyWorkflowContextReference.Check(ctx, nil, nil, FlagWorkflowContextReference, detail)
+		klog.InfoS("Ignored a workflow context reference that is not this Application's", "application", klog.KObj(h.app), "configmap", ref.Name, "reason", err.Error())
+		return nil, false
+	}
+	if ref.Namespace == "" {
+		return nil, false
+	}
+	var cm corev1.ConfigMap
+	if err := h.Client.Get(ctx, ktypes.NamespacedName{Namespace: ref.Namespace, Name: ref.Name}, &cm); err != nil {
+		klog.Error(err, "[UpdateApplicationRevisionStatus] failed to load the context values", "application", klog.KObj(h.app))
+		return nil, false
+	}
+	_ = LegacyWorkflowContextReference.Check(ctx, nil, nil, FlagWorkflowContextReference, detail)
+	return cm.Data, true
 }
 
 // GetAppRevisions get application revisions by label

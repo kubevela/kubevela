@@ -27,7 +27,12 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cache"
 	"github.com/oam-dev/kubevela/pkg/component"
 	"github.com/oam-dev/kubevela/pkg/controller/core.oam.dev/v1beta1/application"
+	"github.com/oam-dev/kubevela/pkg/controller/utils"
+	"github.com/oam-dev/kubevela/pkg/legacy"
+	"github.com/oam-dev/kubevela/pkg/legacy/legacyflags"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
+	"github.com/oam-dev/kubevela/pkg/scopeconfine"
+	"github.com/oam-dev/kubevela/pkg/workflow/providers/query"
 )
 
 // AddOptimizeFlags add optimize flags
@@ -50,7 +55,18 @@ func AddOptimizeFlags(fs *pflag.FlagSet) {
 func AddAdmissionFlags(fs *pflag.FlagSet) {
 	fs.BoolVar(&resourcekeeper.AllowCrossNamespaceResource, "allow-cross-namespace-resource", true, "If set to false, application can only apply resources within its namespace. Default to be true.")
 	fs.StringVar(&resourcekeeper.AllowResourceTypes, "allow-resource-types", "", "If not empty, application can only apply resources with specified types. For example, --allow-resource-types=whitelist:Deployment.v1.apps,Job.v1.batch")
+	legacyflags.AddRenderFlags(fs)
+	fs.BoolVar(&scopeconfine.EnableDefinitionGrants, "enable-definition-cluster-scoped-types", false,
+		"If set to true, a ComponentDefinition or TraitDefinition in the system definition namespace may list in its definition.oam.dev/allowed-cluster-scoped-types annotation the cluster-scoped kinds it renders for Applications in any namespace.")
 	fs.StringVar(&component.RefObjectsAvailableScope, "ref-objects-available-scope", component.RefObjectsAvailableScopeGlobal, "The available scope for ref-objects component to refer objects. Should be one of `namespace`, `cluster`, `global`")
+	legacy.Register(fs, "ref-objects-cluster-scoped", &component.LegacyRefObjectsClusterScoped, legacy.Audit,
+		"Lets ref-objects components refer to cluster-scoped kinds when --ref-objects-available-scope=namespace.")
+	legacy.Register(fs, query.FlagFluxTreeLabels, &query.LegacyFluxTreeLabels, legacy.Audit,
+		"Counts every object carrying a Flux HelmRelease's or Kustomization's name and namespace labels as its child in the resource tree, not only what it manages.")
+	legacy.Register(fs, application.FlagWorkflowContextReference, &application.LegacyWorkflowContextReference, legacy.Audit,
+		"Lets an ApplicationRevision copy the workflow context ConfigMap its Application's status names when that is not the Application's own context.")
+	legacy.Register(fs, utils.FlagTerraformSharedCache, &utils.LegacyTerraformSharedCache, legacy.Audit,
+		"Lets a remote Terraform module whose own clone fails be read from a same-named definition's clone of the same repository in another namespace.")
 
 	// auth flags
 	fs.BoolVar(&auth.AuthenticationWithUser, "authentication-with-user", false, "If set to true, User will be carried on application. Resource requests will be impersonated as the User.")

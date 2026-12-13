@@ -104,18 +104,20 @@ type guardedOp struct {
 	validate func(ctx context.Context, p *guardPayload) error
 }
 
-func defaultCompiler() *upstreamcuex.Compiler { return upstreamcuex.DefaultCompiler.Get() }
+// workloadCompiler is the compiler component and trait templates are
+// validated and rendered with (ValidateCuexTemplate, definition.CompileTemplate).
+func workloadCompiler() *upstreamcuex.Compiler { return velacuex.WorkloadCompiler.Get() }
 
 var guardedOps = map[string]guardedOp{
 	opCuexTemplate: {
-		compiler: defaultCompiler,
+		compiler: workloadCompiler,
 		validate: func(ctx context.Context, p *guardPayload) error { return ValidateCuexTemplate(ctx, p.Template) },
 	},
 	opCueTemplate: {
 		validate: func(_ context.Context, p *guardPayload) error { return ValidateCueTemplate(p.Template) },
 	},
 	opApplicationRender: {
-		compiler: defaultCompiler,
+		compiler: workloadCompiler,
 		validate: func(ctx context.Context, p *guardPayload) error { return renderApplication(ctx, p.App) },
 	},
 }

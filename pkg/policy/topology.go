@@ -19,6 +19,7 @@ package policy
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	"github.com/pkg/errors"
@@ -107,4 +108,21 @@ func GetPlacementsFromTopologyPolicies(ctx context.Context, cli client.Client, a
 		placements = []v1alpha1.PlacementDecision{{Cluster: multicluster.ClusterLocalName}}
 	}
 	return placements, nil
+}
+
+// PlacementNamespaces lists, for each cluster, the namespaces placements put
+// an Application in appNamespace into. A placement with no namespace keeps the
+// Application's.
+func PlacementNamespaces(placements []v1alpha1.PlacementDecision, appNamespace string) map[string][]string {
+	out := map[string][]string{}
+	for _, p := range placements {
+		ns := p.Namespace
+		if ns == "" {
+			ns = appNamespace
+		}
+		if !slices.Contains(out[p.Cluster], ns) {
+			out[p.Cluster] = append(out[p.Cluster], ns)
+		}
+	}
+	return out
 }
