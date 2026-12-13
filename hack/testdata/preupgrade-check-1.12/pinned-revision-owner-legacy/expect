@@ -1,0 +1,6 @@
+info pinned-revision-owner Application team-a/frozen
+info pinned-revision-owner Application team-a/relabelled
+info pinned-revision-owner Application default/other-owner
+info pinned-revision-owner Application team-a/wrong-group
+warn pinned-revision-owner Application team-b/unread
+match legacy.pinnedRevisionOwner keeps rendering it

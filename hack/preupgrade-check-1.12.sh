@@ -1905,11 +1905,13 @@ else [
 
 # 30. Applications pinned with app.oam.dev/publishVersion render from the revision their
 # status.latestRevision names when it carries the same publishVersion. 1.12 renders from it only
-# when the controller created it for this Application: its controller owner reference is the
-# Application (by UID) and its app.oam.dev/name label is the Application's name
-# (pkg/appfile/parser.go isLatestPublishVersion). Otherwise the Application stops rendering. A
-# 1.11 CLI's vela up --revision leaves such a copy as the latest revision.
-    ( byname(items($apprevs)) as $aridx
+# when the controller created it for this Application: its controller owner reference names the
+# Application (its UID, as a core.oam.dev Application) and its app.oam.dev/name label is the
+# Application's name (pkg/appfile/parser.go isLatestPublishVersion). Otherwise the Application stops
+# rendering, unless legacy.pinnedRevisionOwner is set. A 1.11 CLI's vela up --revision leaves such a
+# copy as the latest revision.
+    ( def legacyset($k): ($vals.legacy[$k] // "off" | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
+      byname(items($apprevs)) as $aridx
       | items($apps)[] as $a
       | (($a.metadata.annotations // {})["app.oam.dev/publishVersion"]) as $pv
       | select($pv != null)
@@ -1930,10 +1932,17 @@ else [
                | if $l == $a.metadata.name then empty
                  else "is labelled app.oam.dev/name=\($l // "" | if . == "" then "(none)" else . end), not \($a.metadata.name)" end) ] as $why
           | select($why | length > 0)
-          | f("error"; "pinned-revision-owner"; "Application \($a | nn)";
+          | if legacyset("pinnedRevisionOwner") then
+              f("info"; "pinned-revision-owner"; "Application \($a | nn)";
+                "it is pinned with app.oam.dev/publishVersion \($pv), and its latest revision \($rn) \($why | join(" and ")); legacy.pinnedRevisionOwner keeps rendering it from that revision for now, and reports each use";
+                "set app.oam.dev/publishVersion to a new value, so the controller creates a revision of its own, before the flag is removed";
+                guide("pinned-revisions"))
+            else
+          f("error"; "pinned-revision-owner"; "Application \($a | nn)";
               "it is pinned with app.oam.dev/publishVersion \($pv), and its latest revision \($rn) (status.latestRevision) \($why | join(" and ")): the controller did not create it for this Application (an older vela CLI rollback copy, or one written by hand), so 1.12 refuses to render the pinned version from it and the Application stops rendering at the upgrade";
               "set app.oam.dev/publishVersion to a new value, so the controller renders the current spec and creates a revision of its own; upgrade the vela CLI with the server, since a 1.11 CLI vela up --revision makes such copies";
               guide("pinned-revisions"))
+            end
         end ),
 
 # 31. Application-scoped PolicyDefinitions (spec.scope set): 1.12 refuses one in any namespace that
@@ -1943,8 +1952,10 @@ else [
 # does not report as ignored: in the system namespace (any namespace under
 # legacy.namespacedPackages), its path not under vela/, its name no built-in provider's, and the
 # first with its name and path. Imports are read from the template's import declarations, with
-# their :qualifier dropped.
-    ( (if (($vals.legacy // {}) | has("namespacedPackages")) then $vals.legacy.namespacedPackages
+# their :qualifier dropped. legacy.platformPolicyHelm keeps vela/helm for policies in the system
+# namespace only.
+    ( def legacyset($k): ($vals.legacy[$k] // "off" | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
+      (if (($vals.legacy // {}) | has("namespacedPackages")) then $vals.legacy.namespacedPackages
         else (arg("legacy-namespaced-packages") // "off") end
        | tostring | ascii_downcase | . == "audit" or . == "on" or . == "true") as $nsPkgs
       | ["addon", "base64", "builtin", "config", "crate", "cue", "email", "helm", "http", "kube", "metrics",
@@ -1957,9 +1968,16 @@ else [
       | items($pdefs)[] as $d
       | select(($d.spec.scope // "") != "")
       | ($d.metadata.namespace == $sysns) as $platform
+      | ($platform and legacyset("platformPolicyHelm")) as $helmKept
       | ($d.spec.schematic.cue.template // "" | gsub("(?<a>^|\\s)//[^\\n]*"; "\(.a)")) as $t
       | [ $t | scan("(?m)^\\s*import\\s*(\\([^)]*\\)|[A-Za-z_$]*\\s*\"[^\"]*\")") | .[0]
-          | scan("\"([^\"]*)\"") | .[0] | split(":")[0] | select(($loaded[.] != null and ($platform | not)) or . == "vela/helm")
+          | scan("\"([^\"]*)\"") | .[0] | split(":")[0] ] as $paths
+      | ( select($helmKept and ($paths | index("vela/helm")) != null)
+          | f("info"; "tenant-policy-packages"; "PolicyDefinition \($d | nn)";
+              "it is Application-scoped and imports vela/helm; legacy.platformPolicyHelm keeps that working for now, and reports each use";
+              "deploy the chart with a helmchart component before the flag is removed";
+              guide("packages")) ),
+        ( [ $paths[] | select(($loaded[.] != null and ($platform | not)) or (. == "vela/helm" and ($helmKept | not)))
           | if . == "vela/helm" then "import \"vela/helm\" installs a Helm release on every render, which nothing tracks or removes"
             else "import \"\(.)\" is Package \($loaded[.])" end ] | unique as $imports
       | select($imports | length > 0)
@@ -1972,7 +1990,7 @@ else [
           "it is Application-scoped\(if $platform then "" else ", outside \($sysns)," end) and \($imports | join("; ")): 1.12 offers vela/helm to no Application-scoped policy, and Packages only to policies installed in \($sysns), so it is refused at its next change and every Application using it fails to render\(if ($users | length) > 0 then " (used by \($users | join(", ")))" else "" end)";
           ([ if any($imports[]; startswith("import \"vela/helm\"")) then "deploy the chart with a helmchart component" else empty end,
              if any($imports[]; test(" is Package ")) then "install the PolicyDefinition in \($sysns), or move what it needs out of the Package" else empty end ] | join("; "));
-          guide("packages"))
+          guide("packages")) )
     ),
 
 # 32. Authentication. With it on, 1.12 needs the Application mutating webhook, failing closed (the
