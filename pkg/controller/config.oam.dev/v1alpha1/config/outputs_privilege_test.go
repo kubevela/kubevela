@@ -85,7 +85,7 @@ func TestCheckOutputs(t *testing.T) {
 				outputObject("v1", "Secret", "s"),
 				outputObject("apps/v1", "Deployment", "d"),
 			}
-			require.NoError(t, checkOutputs(mapper, tmpl, outputs))
+			require.NoError(t, checkOutputs(mapper, tmpl, "tenant", outputs))
 		}
 	})
 
@@ -101,7 +101,7 @@ func TestCheckOutputs(t *testing.T) {
 	t.Run("cluster-scoped kinds are refused from a template outside vela-system", func(t *testing.T) {
 		for _, tmpl := range []*legacyconfig.ResolvedTemplate{namespaceTemplate, legacyTemplate, misplacedSystem} {
 			for _, obj := range clusterScoped() {
-				err := checkOutputs(mapper, tmpl, []*unstructured.Unstructured{obj})
+				err := checkOutputs(mapper, tmpl, "tenant", []*unstructured.Unstructured{obj})
 				require.Error(t, err, obj.GetKind())
 				assert.Contains(t, err.Error(), "is cluster-scoped: only a system template")
 			}
@@ -110,9 +110,17 @@ func TestCheckOutputs(t *testing.T) {
 
 	t.Run("a system template in vela-system may emit cluster-scoped kinds, recorded without a namespace", func(t *testing.T) {
 		outputs := clusterScoped()
-		require.NoError(t, checkOutputs(mapper, systemTemplate, outputs))
+		require.NoError(t, checkOutputs(mapper, systemTemplate, apitypes.DefaultKubeVelaNS, outputs))
 		for _, obj := range outputs {
 			assert.Empty(t, obj.GetNamespace(), obj.GetKind())
+		}
+	})
+
+	t.Run("a system template refuses cluster-scoped kinds to a Config outside vela-system", func(t *testing.T) {
+		for _, obj := range clusterScoped() {
+			err := checkOutputs(mapper, systemTemplate, "tenant", []*unstructured.Unstructured{obj})
+			require.Error(t, err, obj.GetKind())
+			assert.Contains(t, err.Error(), "only a Config in vela-system may have cluster-scoped outputs")
 		}
 	})
 
@@ -128,8 +136,8 @@ template: {
 }
 `
 		tmpl := &legacyconfig.ResolvedTemplate{Name: "t", Namespace: apitypes.DefaultKubeVelaNS, Scope: string(configv1alpha1.ConfigTemplateScopeSystem), CUE: script.CUE(tmplCUE)}
-		cfg := &configv1alpha1.Config{ObjectMeta: metav1.ObjectMeta{Name: "c", Namespace: "tenant"}}
-		val, err := legacyconfig.RenderTemplate(context.Background(), tmpl.CUE, tmpl.ExpandedWriter, icontext.ConfigRenderContext{Name: "c", Namespace: "tenant"}, map[string]interface{}{})
+		cfg := &configv1alpha1.Config{ObjectMeta: metav1.ObjectMeta{Name: "c", Namespace: apitypes.DefaultKubeVelaNS}}
+		val, err := legacyconfig.RenderTemplate(context.Background(), tmpl.CUE, tmpl.ExpandedWriter, icontext.ConfigRenderContext{Name: "c", Namespace: apitypes.DefaultKubeVelaNS}, map[string]interface{}{})
 		require.NoError(t, err)
 		r := &Reconciler{Client: fake.NewClientBuilder().WithRESTMapper(mapper).Build()}
 		secret, _, err := r.renderSecret(cfg, tmpl, val, map[string]interface{}{})
@@ -145,25 +153,25 @@ template: {
 		for _, tmpl := range []*legacyconfig.ResolvedTemplate{namespaceTemplate, legacyTemplate, misplacedSystem} {
 			obj := outputObject("v1", "Secret", "token")
 			obj.Object["type"] = string(corev1.SecretTypeServiceAccountToken)
-			err := checkOutputs(mapper, tmpl, []*unstructured.Unstructured{obj})
+			err := checkOutputs(mapper, tmpl, "tenant", []*unstructured.Unstructured{obj})
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "kubernetes.io/service-account-token")
 		}
 		obj := outputObject("v1", "Secret", "token")
 		obj.Object["type"] = string(corev1.SecretTypeServiceAccountToken)
-		require.NoError(t, checkOutputs(mapper, systemTemplate, []*unstructured.Unstructured{obj}))
+		require.NoError(t, checkOutputs(mapper, systemTemplate, "tenant", []*unstructured.Unstructured{obj}))
 	})
 
 	t.Run("a config template ConfigMap is refused, even from a system template", func(t *testing.T) {
 		for _, tmpl := range []*legacyconfig.ResolvedTemplate{namespaceTemplate, legacyTemplate, systemTemplate} {
-			err := checkOutputs(mapper, tmpl, []*unstructured.Unstructured{outputObject("v1", "ConfigMap", legacyconfig.TemplateConfigMapNamePrefix+"minted")})
+			err := checkOutputs(mapper, tmpl, "tenant", []*unstructured.Unstructured{outputObject("v1", "ConfigMap", legacyconfig.TemplateConfigMapNamePrefix+"minted")})
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "would be read as a config template")
 		}
 	})
 
 	t.Run("a kind the cluster does not serve is refused", func(t *testing.T) {
-		err := checkOutputs(mapper, systemTemplate, []*unstructured.Unstructured{outputObject("example.com/v1", "Widget", "w")})
+		err := checkOutputs(mapper, systemTemplate, "tenant", []*unstructured.Unstructured{outputObject("example.com/v1", "Widget", "w")})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "Widget")
 	})
@@ -176,7 +184,7 @@ template: {
 				outputObject("core.oam.dev/v1beta1", "ComponentDefinition", "def"),
 				outputObject("config.oam.dev/v1alpha1", "Config", "cfg"),
 			} {
-				err := checkOutputs(mapper, tmpl, []*unstructured.Unstructured{obj})
+				err := checkOutputs(mapper, tmpl, "tenant", []*unstructured.Unstructured{obj})
 				require.Error(t, err, obj.GetKind())
 				assert.Contains(t, err.Error(), "only a system template")
 			}
@@ -189,7 +197,7 @@ template: {
 			outputObject("core.oam.dev/v1beta1", "Application", "app"),
 			outputObject("config.oam.dev/v1alpha1", "Config", "cfg"),
 		}
-		require.NoError(t, checkOutputs(mapper, systemTemplate, outputs))
+		require.NoError(t, checkOutputs(mapper, systemTemplate, "tenant", outputs))
 	})
 
 	t.Run("identity and namespace marks are removed from every output", func(t *testing.T) {
@@ -207,7 +215,7 @@ template: {
 				}
 				obj.SetAnnotations(annotations)
 				obj.SetLabels(map[string]string{oam.LabelAppNamespace: "kube-system", "keep": "me"})
-				require.NoError(t, checkOutputs(mapper, tmpl, []*unstructured.Unstructured{obj}))
+				require.NoError(t, checkOutputs(mapper, tmpl, "tenant", []*unstructured.Unstructured{obj}))
 				assert.Equal(t, map[string]string{"keep": "me"}, obj.GetAnnotations(), "%v", marks)
 				assert.Equal(t, map[string]string{"keep": "me"}, obj.GetLabels())
 			}

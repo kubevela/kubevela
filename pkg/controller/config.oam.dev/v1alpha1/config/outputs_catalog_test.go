@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/condition"
 	apitypes "github.com/oam-dev/kubevela/apis/types"
 	legacyconfig "github.com/oam-dev/kubevela/pkg/config"
 )
@@ -82,11 +83,11 @@ var _ = Describe("The catalog's grafana config template", Ordered, func() {
 		Expect(template.Name).To(Equal("grafana"))
 	})
 
-	// createConfig creates a Config from the template, deleted when the spec ends.
-	createConfig := func(name string) *configv1alpha1.Config {
+	// createConfigIn creates a Config from the template, deleted when the spec ends.
+	createConfigIn := func(namespace, name string) *configv1alpha1.Config {
 		GinkgoHelper()
 		cfg := &configv1alpha1.Config{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 			Spec: configv1alpha1.ConfigSpec{
 				TemplateRef: &configv1alpha1.ConfigTemplateReference{Name: "grafana", Namespace: apitypes.DefaultKubeVelaNS},
 				Properties: rawExtension(map[string]interface{}{
@@ -98,6 +99,12 @@ var _ = Describe("The catalog's grafana config template", Ordered, func() {
 		Expect(k8sClient.Create(ctx, cfg)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, cfg) })
 		return cfg
+	}
+
+	// createConfig creates a Config in vela-system, where vela config create puts one by default.
+	createConfig := func(name string) *configv1alpha1.Config {
+		GinkgoHelper()
+		return createConfigIn(apitypes.DefaultKubeVelaNS, name)
 	}
 
 	// rendered creates a Config from the template and returns the Grafana it rendered.
@@ -158,7 +165,7 @@ var _ = Describe("The catalog's grafana config template", Ordered, func() {
 		// a namespaced Config cannot own a cluster-scoped object
 		Expect(grafana.GetOwnerReferences()).To(BeEmpty())
 
-		cfg := &configv1alpha1.Config{ObjectMeta: metav1.ObjectMeta{Name: "grafana-again", Namespace: "default"}}
+		cfg := &configv1alpha1.Config{ObjectMeta: metav1.ObjectMeta{Name: "grafana-again", Namespace: apitypes.DefaultKubeVelaNS}}
 		Expect(k8sClient.Delete(ctx, cfg)).To(Succeed())
 		Eventually(func() bool {
 			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(cfg), cfg))
@@ -182,7 +189,19 @@ var _ = Describe("The catalog's grafana config template", Ordered, func() {
 		var got configv1alpha1.Config
 		eventuallyConfigPhase(ctx, client.ObjectKeyFromObject(cfg), configv1alpha1.ConfigPhaseError, &got)
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(foreign), foreign)).To(Succeed())
+		Expect(got.Status.GetCondition(condition.TypeSynced).Message).To(ContainSubstring("object Grafana grafana-foreign already exists"))
 		_, found, _ := unstructured.NestedString(foreign.Object, "spec", "endpoint")
 		Expect(found).To(BeFalse(), "the foreign Grafana is left as it was")
+	})
+
+	It("renders no Grafana for a Config outside vela-system", func() {
+		storeTemplate()
+		cfg := createConfigIn("default", "grafana-tenant")
+		var got configv1alpha1.Config
+		eventuallyConfigPhase(ctx, client.ObjectKeyFromObject(cfg), configv1alpha1.ConfigPhaseError, &got)
+		Expect(got.Status.GetCondition(condition.TypeSynced).Message).To(ContainSubstring("only a Config in vela-system may have cluster-scoped outputs"))
+		grafana := &unstructured.Unstructured{}
+		grafana.SetGroupVersionKind(grafanaGVK)
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Name: "grafana-tenant"}, grafana))).To(BeTrue())
 	})
 })
