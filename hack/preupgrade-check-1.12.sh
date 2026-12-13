@@ -894,7 +894,8 @@ def first_version: {
 | (reduce ($api.items // [])[] as $r ({}; .["\($r.group)/\($r.kind)"] = $r.namespaced)) as $scopeOf
 | def outputrefusal($av; $kind; $system):
     ($av | if contains("/") then split("/")[0] else "" end) as $g
-    | if $apiRead and $scopeOf["\($g)/\($kind)"] == false then "cluster-scoped"
+    | if $apiRead and $scopeOf["\($g)/\($kind)"] == false and ($system | not) then "cluster-scoped, which only a template in vela-system may emit"
+      elif $apiRead and $scopeOf["\($g)/\($kind)"] == false then null
       elif $apiRead and ($api.partial | not) and ($scopeOf["\($g)/\($kind)"] == null or (($api.versions // []) | index($av)) == null) then "not served by this cluster"
       elif ($system | not) and ($g == "rbac.authorization.k8s.io" or $g == "oam.dev" or ($g | endswith(".oam.dev"))) then "an \($g) kind, which only a template in vela-system may emit"
       else null end;
@@ -905,9 +906,22 @@ def first_version: {
       | [ (scan("\\bapiVersion\\s*:\\s*\"([^\"]+)\"[^{}]*?\\bkind\\s*:\\s*\"([A-Za-z0-9]+)\"") | {av: .[0], kind: .[1]}),
           (scan("\\bkind\\s*:\\s*\"([A-Za-z0-9]+)\"[^{}]*?\\bapiVersion\\s*:\\s*\"([^\"]+)\"") | {av: .[1], kind: .[0]}) ] | unique end;
 # Legacy templates are system-scoped in vela-system and namespace-scoped elsewhere (LegacyTemplateScope).
+# Besides the kinds, a template outside vela-system may not emit a service account token Secret (as
+# its output or one of its outputs), and no template a ConfigMap named config-template-*
+# (config_controller.go checkOutputs); both are read from the template's text.
   (reduce ($tmpls | to_entries[]) as $e ({};
-    [$e.value | outputkinds[] | . + {why: outputrefusal(.av; .kind; $e.value.metadata.namespace == "vela-system")} | select(.why != null)] as $r
+    ($e.value.metadata.namespace == "vela-system") as $system | ($e.value.data.template // "") as $cue
+    | [ ($e.value | outputkinds[] | . + {why: outputrefusal(.av; .kind; $system)} | select(.why != null)),
+        ( select(($system | not) and ($cue | test("\"kubernetes\\.io/service-account-token\"")))
+          | {kind: "Secret", av: "v1", why: "of type kubernetes.io/service-account-token, which only a template in vela-system may emit"} ),
+        ( select($cue | test("\\bname\\s*:\\s*\"config-template-"))
+          | {kind: "ConfigMap", av: "v1", why: "named config-template-*, which would be read as a config template, so no template may emit one"} ) ] as $r
     | if ($r | length) > 0 then .[$e.key] = $r else . end)) as $refusedTmpls
+# The cluster-scoped kinds a system template emits: only a Config in vela-system may have them.
+| (reduce ($tmpls | to_entries[] | select(.value.metadata.namespace == "vela-system")) as $e ({};
+    [$e.value | outputkinds[] | (.av | if contains("/") then split("/")[0] else "" end) as $g
+      | select($apiRead and $scopeOf["\($g)/\(.kind)"] == false) | .kind] as $k
+    | if ($k | length) > 0 then .[$e.key] = $k else . end)) as $clusterTmpls
 |
 # On 1.12 already, the upgrade's findings describe changes that have happened: report only that.
 (if $running != null and $running >= [1, 12, 0, 0] then
@@ -1167,11 +1181,13 @@ else [
         guide("config-templates-and-configs")) ),
   ( items($secrets)[] as $s
     | ($s.data["objects-reference"] // "" | if . == "" then [] else (@base64d | try fromjson catch []) end) as $refs
-    | [$refs[]? | select((.namespace // "") != $s.metadata.namespace) | "\(.kind) \(.namespace // "")/\(.name)"] as $out
+    | [$refs[]? | select((.namespace // "") != $s.metadata.namespace)
+        | if (.namespace // "") == "" then select($s.metadata.namespace != "vela-system") | "\(.kind) \(.name) (cluster-scoped)"
+          else "\(.kind) \(.namespace)/\(.name)" end] as $out
     | select(($out | length) > 0)
     | f("warn"; "configs"; "Secret \($s | nn)";
-        "config outputs \($out | join(", ")) are outside its namespace; 1.12 writes outputs into the config's namespace and migration reports it as conflict";
-        "keep it as a legacy config, or recreate it in the namespace its outputs belong in";
+        "config outputs \($out | join(", ")) are not where 1.12 renders them: in the config's namespace, and a cluster-scoped one only for a config in vela-system; migration reports it as a conflict and leaves it a legacy config";
+        "keep it as a legacy config, or recreate it in the namespace its outputs belong in (vela-system, from a template there, for a cluster-scoped one)";
         guide("config-templates-and-configs")) ),
   # Nacos templates some config was made from; the stock nacos-config template alone changes nothing.
   ( $tmpls[] as $t | ($t.data.template // "") as $cue
@@ -1203,7 +1219,10 @@ else [
     | ($s.data["objects-reference"] // "" | if . == "" then [] else (@base64d | try fromjson catch []) end) as $refs
     | (($s.metadata.annotations // {})["config.oam.dev/template-namespace"] // "vela-system") as $tns
     | [$refs[]? | select(.kind != null and .apiVersion != null)
-        | outputrefusal(.apiVersion; .kind; $tns == "vela-system") as $why | select($why != null)
+        | ( outputrefusal(.apiVersion; .kind; $tns == "vela-system")
+            // (if .kind == "ConfigMap" and (.apiVersion == "v1") and ((.name // "") | startswith("config-template-"))
+                then "named config-template-*, which would be read as a config template, so no template may emit one" else null end) ) as $why
+        | select($why != null)
         | "\(.kind) \(.namespace // "")/\(.name), \($why)"] as $bad
     | select(($bad | length) > 0)
     | f("warn"; "configs"; "Secret \($s | nn)";
@@ -1218,6 +1237,16 @@ else [
     | f("error"; "configs"; "Application \($a | nn)";
         "step \($s.name) (create-config) uses template \($s.properties.template), whose outputs 1.12 refuses (\(map("\(.kind), \(.why)") | join("; "))): the step fails on its next run";
         "change the template's outputs (see the finding on ConfigMap \($key)), or remove the step";
+        guide("config-outputs")) ),
+  ( items($apps)[] as $a
+    | $a | steps | select(steptype == "create-config") as $s
+    | ($s.properties.template // "") | select(. != "" and (contains("/") | not))
+    | $clusterTmpls["vela-system/config-template-\(.)"] // empty
+    | ($s.properties.namespace // $a.metadata.namespace) as $cns
+    | select($cns != "vela-system")
+    | f("error"; "configs"; "Application \($a | nn)";
+        "step \($s.name) (create-config) writes a Config in \($cns) from system template \($s.properties.template), which emits cluster-scoped \(unique | join(", ")): 1.12 renders a cluster-scoped output only for a Config in vela-system, so the Config goes to Error and the step fails on its next run";
+        "set the step's namespace to vela-system, or use a template whose outputs are namespaced";
         guide("config-outputs")) ),
   # A binding to a template in another namespace is kept at migration only on evidence an Application
   # wrote it (a ResourceTracker records the Secret, Migrator.dispatchedSecrets), or on the

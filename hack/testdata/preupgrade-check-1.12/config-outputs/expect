@@ -1,12 +1,17 @@
 exit 1
-warn configs Configs (4 in 3 namespaces)
-warn configs Secret vela-system/grafana-main
-warn configs ConfigMap vela-system/config-template-grafana
+warn configs Configs (6 in 3 namespaces)
 warn configs ConfigMap team-a/config-template-team-rbac
 warn configs ConfigMap team-a/config-template-unserved
-warn configs Secret vela-system/grafana-main
+warn configs ConfigMap team-a/config-template-sa-token
+warn configs ConfigMap vela-system/config-template-shadow
 warn configs Secret team-a/team-binding
 warn configs Secret team-b/cross
-error configs Application vela-system/addon-o11y
+warn configs Secret team-a/grafana-team
+warn configs Secret team-a/shadowed
+error configs Application team-a/grafana-here
 match reads the literal
 match grandfather-unverified
+match Grafana grafana-team \(cluster-scoped\)
+match of type kubernetes.io/service-account-token
+match named config-template-\*
+match writes a Config in team-a from system template grafana
