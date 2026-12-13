@@ -1840,9 +1840,15 @@ var _ = Describe("Migrating legacy templates and configs", func() {
 		}
 		refs, err := ObjectReferences(secret)
 		Expect(err).Should(Succeed())
-		Expect(outputsOutside(refs, "default")).Should(Equal([]string{"ClusterRole x", "ConfigMap other/y"}))
+		Expect(migrator.outputsOutside(refs, "default")).Should(Equal([]string{"ClusterRole x", "ConfigMap other/y"}))
 		// a config in vela-system may keep its cluster-scoped outputs, as the controller renders them
-		Expect(outputsOutside(refs, types.DefaultKubeVelaNS)).Should(Equal([]string{"ConfigMap other/y"}))
+		Expect(migrator.outputsOutside(refs, types.DefaultKubeVelaNS)).Should(Equal([]string{"ConfigMap other/y"}))
+		// a reference with no namespace is cluster-scoped only if its kind is
+		unscoped := []corev1.ObjectReference{{Kind: "ConfigMap", APIVersion: "v1", Name: "z"}}
+		Expect(migrator.outputsOutside(unscoped, types.DefaultKubeVelaNS)).Should(Equal([]string{"ConfigMap z"}))
+		// a kind the cluster does not serve is left to the controller, which refuses it
+		unserved := []corev1.ObjectReference{{Kind: "Grafana", APIVersion: "o11y.prism.oam.dev/v1alpha1", Name: "g"}}
+		Expect(migrator.outputsOutside(unserved, types.DefaultKubeVelaNS)).Should(BeEmpty())
 		refs, err = ObjectReferences(&corev1.Secret{})
 		Expect(err).Should(Succeed())
 		Expect(refs).Should(BeNil())

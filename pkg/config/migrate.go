@@ -762,7 +762,7 @@ func (m *Migrator) migrateConfigSecret(ctx context.Context, secret *corev1.Secre
 		finish(MigrationFailed, err.Error())
 		return
 	}
-	if outside := outputsOutside(refs, secret.Namespace); len(outside) > 0 {
+	if outside := m.outputsOutside(refs, secret.Namespace); len(outside) > 0 {
 		finish(MigrationConflict, fmt.Sprintf("%d output object(s) the controller would not keep in place for a Config in %s: %s",
 			len(outside), secret.Namespace, strings.Join(outside, ", ")))
 		return
@@ -1115,11 +1115,11 @@ func ObjectReferences(secret *corev1.Secret) ([]corev1.ObjectReference, error) {
 // live (outputInPlace). Adopting a config with one would make the controller recreate it,
 // repoint objects-reference at the copy and orphan the original, or leave the Config in Error.
 // Migration reports these as a conflict for the operator to settle.
-func outputsOutside(refs []corev1.ObjectReference, namespace string) []string {
+func (m *Migrator) outputsOutside(refs []corev1.ObjectReference, namespace string) []string {
 	var names []string
 	for _, ref := range refs {
 		switch {
-		case outputInPlace(ref, namespace):
+		case m.outputInPlace(ref, namespace):
 		case ref.Namespace == "":
 			names = append(names, fmt.Sprintf("%s %s", ref.Kind, ref.Name))
 		default:
@@ -1130,10 +1130,22 @@ func outputsOutside(refs []corev1.ObjectReference, namespace string) []string {
 }
 
 // outputInPlace reports an output the Config controller renders where it lives: a namespaced one
-// in the config's namespace, and a cluster-scoped one (a reference with no namespace) for a
-// config in vela-system, the only Configs that may have one.
-func outputInPlace(ref corev1.ObjectReference, namespace string) bool {
-	return ref.Namespace == namespace || (ref.Namespace == "" && namespace == types.DefaultKubeVelaNS)
+// in the config's namespace, and a cluster-scoped one for a config in vela-system, the only
+// Configs that may have one.
+func (m *Migrator) outputInPlace(ref corev1.ObjectReference, namespace string) bool {
+	if ref.Namespace == namespace {
+		return true
+	}
+	return ref.Namespace == "" && namespace == types.DefaultKubeVelaNS && !m.namespacedKind(ref)
+}
+
+// namespacedKind reports a reference whose kind the cluster serves as namespaced. objects-reference
+// records the namespace a template wrote, not the kind's scope, so a namespaced output written
+// without one is recorded without one. A kind the cluster does not serve is not namespaced here:
+// the Config controller refuses it.
+func (m *Migrator) namespacedKind(ref corev1.ObjectReference) bool {
+	namespaced, err := m.cli.IsObjectNamespaced(convertObjectReference2Unstructured(ref))
+	return err == nil && namespaced
 }
 
 // LegacyOutputPredates reports an object created before the legacy config Secret that lists it in
@@ -1161,7 +1173,7 @@ func (m *Migrator) untrustedOutputs(ctx context.Context, secret *corev1.Secret, 
 	var evidence UpgradeEvidence
 	found := 0
 	for _, ref := range refs {
-		if !outputInPlace(ref, secret.Namespace) {
+		if !m.outputInPlace(ref, secret.Namespace) {
 			continue
 		}
 		obj := convertObjectReference2Unstructured(ref)
@@ -1204,16 +1216,18 @@ func (m *Migrator) untrustedOutputs(ctx context.Context, secret *corev1.Secret, 
 
 // adopt makes cfg the controller owner of everything the legacy config left
 // behind, patching in this order: output objects, the distribution Application,
-// the companion properties Secret, and the config Secret last. Outputs outside the
-// namespace are a conflict before this point; the guard here is for a Config left
-// by an earlier run that still records one, which is never owned. The
+// the companion properties Secret, and the config Secret last. A cluster-scoped
+// output, which a Config cannot own, is marked with AnnotationConfigOutputOf
+// instead. Outputs not in place (outputInPlace) are a conflict before this point;
+// the guard here is for a Config left by an earlier run that still records one,
+// which is never taken. The
 // Config reconciler refuses output objects it does not own and only a Secret
 // update re-enqueues it, so the Secret patch has to be the final trigger. The
 // Secret also receives the migrated-to annotation. Every step is idempotent, so a
 // resumed run finishes whatever an earlier one left.
 func (m *Migrator) adopt(ctx context.Context, cfg *configv1alpha1.Config, secret *corev1.Secret, refs []corev1.ObjectReference, vouched bool) error {
 	for _, ref := range refs {
-		if !outputInPlace(ref, secret.Namespace) {
+		if !m.outputInPlace(ref, secret.Namespace) {
 			continue
 		}
 		obj := convertObjectReference2Unstructured(ref)
