@@ -246,3 +246,37 @@ func TestLegacyRevisionWritesKeepControlledRevisionsTheControllers(t *testing.T)
 			"%s: a change outside what it renders from", mode)
 	}
 }
+
+// A controller reference of any group, kind or spelling can carry an Application's UID, so a
+// revision with any controller is held to the controller-only rule in every mode of
+// --legacy-revision-writes, before or after an update.
+func TestAnyApplicationOwnerKeepsARevisionTheControllers(t *testing.T) {
+	defer func(m legacy.Mode, w []string) { LegacyRevisionWrites, RevisionWriters = m, w }(LegacyRevisionWrites, RevisionWriters)
+	RevisionWriters = nil
+	h := handler()
+	ctx := context.Background()
+	yes := true
+	owners := map[string][]metav1.OwnerReference{
+		"a controller of kind application": {{APIVersion: "core.oam.dev/v1beta1", Kind: "application", Name: "shop", UID: "uid-1", Controller: &yes}},
+		"an Application owner beside a controller of another kind": {
+			{APIVersion: "core.oam.dev/v1beta1", Kind: "Application", Name: "shop", UID: "uid-1"},
+			{APIVersion: "example.com/v1", Kind: "Foo", Name: "shop", UID: "uid-1", Controller: &yes}},
+		"a controller of another group": {{APIVersion: "example.com/v1beta1", Kind: "Application", Name: "shop", UID: "uid-1", Controller: &yes}},
+		"a controller of another kind":  {{APIVersion: "example.com/v1", Kind: "Foo", Name: "shop", UID: "uid-1", Controller: &yes}},
+	}
+	for _, mode := range []legacy.Mode{legacy.Audit, legacy.On} {
+		LegacyRevisionWrites = mode
+		for name, refs := range owners {
+			with := func(r *v1beta1.ApplicationRevision) { r.OwnerReferences = refs }
+			require.False(t, h.Handle(ctx, request(t, admissionv1.Create, "alice", nil, revision(with), nil)).Allowed,
+				"%s: a create with %s", mode, name)
+			require.True(t, h.Handle(ctx, request(t, admissionv1.Create, controllerSA, nil, revision(with), nil)).Allowed,
+				"%s: the controller creates one with %s", mode, name)
+
+			rekinded := revision(with)
+			rekinded.Spec.Application.Name = "other"
+			require.False(t, h.Handle(ctx, request(t, admissionv1.Update, "alice", nil, rekinded, revision(controlled))).Allowed,
+				"%s: changing a controlled revision's owners to %s and its spec", mode, name)
+		}
+	}
+}

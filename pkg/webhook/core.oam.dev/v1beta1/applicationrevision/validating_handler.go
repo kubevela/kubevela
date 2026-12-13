@@ -113,11 +113,12 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 	}
 	detail := fmt.Sprintf("ApplicationRevision %s/%s: %s %s, but only the KubeVela controller may write what a revision renders from",
 		rev.Namespace, rev.Name, req.UserInfo.Username, changed)
-	if owner != nil && owner.Kind == v1beta1.ApplicationKind {
-		// A pinned Application renders from a revision its UID controls, so no mode of
-		// --legacy-revision-writes covers one, before or after the write.
-		return admission.Denied(detail + fmt.Sprintf("; a revision Application %s controls is written only by the controller "+
-			"and the writers --revision-writers lists, whatever --legacy-revision-writes says", owner.Name))
+	if owner != nil {
+		// A pinned Application renders from a revision its Application controls, and a controller
+		// reference of any group, kind or spelling can carry that Application's UID, so no mode of
+		// --legacy-revision-writes covers a revision with a controller, before or after the write.
+		return admission.Denied(detail + fmt.Sprintf("; a revision controlled by %s %s is written only by the controller "+
+			"and the writers --revision-writers lists, whatever --legacy-revision-writes says", owner.Kind, owner.Name))
 	}
 	if err := LegacyRevisionWrites.Check(ctx, h.Recorder, rev, flagRevisionWrites, detail); err != nil {
 		return admission.Denied(err.Error())
