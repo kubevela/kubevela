@@ -1,0 +1,2 @@
+error helm-cross-namespace Application team-a/charts
+exit 1

@@ -48,9 +48,10 @@ while [ $# -gt 0 ]; do
 	shift
 done
 
-# Webhooks the 1.12 chart registers for kinds 1.11 does not serve. Left behind, they refuse
-# every write of those kinds, since nothing answers them.
-only_112_webhooks="validating.config.oam.dev.v1alpha1.configtemplates validating.config.oam.dev.v1alpha1.configs validating.config.oam.dev.v1alpha1.configsecrets validating.core.oam-dev.v1beta1.sourcedefinitions"
+# Webhooks the 1.12 chart registers that a 1.11 controller does not answer: for kinds 1.11 does
+# not serve, and the ApplicationRevision writer check. Left behind, they refuse every write they
+# match, since nothing answers them.
+only_112_webhooks="validating.config.oam.dev.v1alpha1.configtemplates validating.config.oam.dev.v1alpha1.configs validating.config.oam.dev.v1alpha1.configsecrets validating.core.oam-dev.v1beta1.sourcedefinitions validating.core.oam.dev.v1beta1.applicationrevisions"
 
 # run makes one change, or in a dry run says what it would be. A command's own output is not
 # shown; its errors are.

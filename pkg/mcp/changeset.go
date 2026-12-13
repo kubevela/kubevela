@@ -108,6 +108,9 @@ type ChangeSet struct {
 	// controller writes, keeps or adopts objects, as "name (type)".
 	OwnershipPolicies []string `json:"ownershipPolicies,omitempty" jsonschema:"Declared policies that change how objects are written, kept or adopted, such as take-over, which overwrites an existing object no Application manages. An ADD under take-over or shared-resource may replace or share an object that already exists. Direct mode refuses those two."`
 	RuntimeInputs     []string `json:"runtimeInputs,omitempty" jsonschema:"Parameters the workflow fills from other components' or steps' outputs when it runs, and properties holding $( ) expressions in an Application that opts in to them. The rendered objects do not show their values, so the change set is incomplete for them. Direct mode refuses such an Application."`
+	// NotRendered lists components vela mcp could not render on either
+	// side, so their objects are left out of Resources.
+	NotRendered []string `json:"notRendered,omitempty" jsonschema:"Components vela mcp could not render (a helmchart, a source-using component, or a definition reaching outside its namespace); their changes are not in this change set."`
 }
 
 // ignoredLeaf lists paths that differ between every render and carry no
@@ -128,6 +131,27 @@ var ignoredLeaf = []string{
 // the target render.
 func buildChangeSet(base, target *rendered) ChangeSet {
 	cs := ChangeSet{Resources: []ResourceChange{}}
+	// A component either side could not render is left out of both, so its
+	// objects do not show as added or removed.
+	unseen := map[string]bool{}
+	for _, r := range []*rendered{base, target} {
+		if r != nil {
+			for name := range r.notRendered {
+				unseen[name] = true
+			}
+		}
+	}
+	if len(unseen) > 0 {
+		for _, r := range []*rendered{base, target} {
+			if r != nil {
+				r.drop(unseen)
+			}
+		}
+		for name := range unseen {
+			cs.NotRendered = append(cs.NotRendered, name)
+		}
+		sort.Strings(cs.NotRendered)
+	}
 	if base == nil {
 		cs.NewApplication = true
 	}

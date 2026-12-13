@@ -64,10 +64,15 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 			ctx = pkgmulticluster.WithCluster(ctx, cluster)
 		}
 	}
-	appNamespace := app.namespace
+	// Under a render scope the Application namespace is the one the controller
+	// recorded, never one the template wrote into its context (scope.go).
+	appNamespace, err := scopedRenderNamespace(ctx, renderParams.Context, app.namespace)
+	if err != nil {
+		return nil, err
+	}
 
 	releaseName, releaseNamespace := releaseTarget(renderParams, appNamespace)
-	if err := checkReleaseNamespace(releaseName, releaseNamespace, appNamespace); err != nil {
+	if err := checkRelease(ctx, releaseName, releaseNamespace, appNamespace, &renderParams.Options); err != nil {
 		return nil, err
 	}
 	// Secrets and ConfigMaps (chart credentials, valuesFrom) are read only from the

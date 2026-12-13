@@ -1,0 +1,8 @@
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: cluster-reader-app
+spec:
+  components:
+    - name: cluster-reader-dryrun
+      type: cluster-reader

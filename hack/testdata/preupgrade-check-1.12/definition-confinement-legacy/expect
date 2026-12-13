@@ -1,0 +1,6 @@
+info tenant-definitions Definitions outside vela-system
+info cross-namespace-reads WorkflowStepDefinition team-a/mine
+info cross-namespace-reads WorkflowStepDefinition vela-system/read-object
+match legacy.crossNamespaceWrites keeps their writes to other namespaces and other clusters working for now, and reports each use; a cluster-scoped object they render or write is refused unless
+match legacy.crossNamespaceReads keeps its reads in other namespaces working for now, and reports each use; a read of a cluster-scoped object is refused unless legacy.clusterScopedReads is set
+info step-definitions WorkflowStepDefinitions

@@ -5,6 +5,7 @@ metadata:
     app.oam.dev/publishVersion: workflow-default-123456
   name: backport-1-2-test-demo
   namespace: default
+  uid: backport-1-2-test-demo-uid
 spec:
   components:
     - name: backport-1-2-test-demo

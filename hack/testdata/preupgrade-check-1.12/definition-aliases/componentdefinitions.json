@@ -1,0 +1,66 @@
+{
+ "apiVersion": "v1",
+ "kind": "List",
+ "items": [
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "ComponentDefinition",
+   "metadata": {
+    "name": "aliased-writer",
+    "namespace": "vela-system"
+   },
+   "spec": {
+    "schematic": {
+     "cue": {
+      "template": "import k \"vela/kube\"\n_w: k.#Apply & {$params: resource: {}}\noutput: {}\n"
+     }
+    }
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "ComponentDefinition",
+   "metadata": {
+    "name": "grouped-writer",
+    "namespace": "vela-system"
+   },
+   "spec": {
+    "schematic": {
+     "cue": {
+      "template": "import (\n\t\"vela/op\"\n\tkw \"vela/kube\"\n)\n_w: kw.#Patch & {}\noutput: {}\n"
+     }
+    }
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "ComponentDefinition",
+   "metadata": {
+    "name": "aliased-reader",
+    "namespace": "vela-system"
+   },
+   "spec": {
+    "schematic": {
+     "cue": {
+      "template": "import cfg \"vela/velaconfig\"\n_r: cfg.#Read & {}\noutput: {}\n"
+     }
+    }
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "ComponentDefinition",
+   "metadata": {
+    "name": "commented",
+    "namespace": "vela-system"
+   },
+   "spec": {
+    "schematic": {
+     "cue": {
+      "template": "import \"vela/kube\"\n// _w: kube.#Apply & {}\n_x: 1 // kube.#Get was here\nurl: \"https://example.com/hook\"\noutput: {}\n"
+     }
+    }
+   }
+  }
+ ]
+}

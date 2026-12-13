@@ -121,6 +121,9 @@ func (d *deps) stageDefinition(ctx context.Context, _ *sdk.CallToolRequest, in S
 	if !strings.HasSuffix(obj.GetKind(), "Definition") {
 		return nil, out, fmt.Errorf("definition is a %s, only definition kinds are accepted", obj.GetKind())
 	}
+	if err := checkSupplied(obj); err != nil {
+		return nil, out, fmt.Errorf("definition: %w", err)
+	}
 	sum := sha256.Sum256([]byte(in.Definition))
 	out.Handle = defHandlePrefix + hex.EncodeToString(sum[:])
 	out.Kind, out.Name, out.APIVersion = obj.GetKind(), obj.GetName(), obj.GetAPIVersion()

@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
@@ -257,6 +258,34 @@ var _ = Describe("Testing dry-run", func() {
 		Expect(buff.String()).Should(ContainSubstring("name: testing-dryrun"))
 		Expect(buff.String()).Should(ContainSubstring("kind: Deployment"))
 		Expect(buff.String()).Should(ContainSubstring("workload.oam.dev/type: myworker"))
+	})
+
+	It("Testing dry-run with a definition file that names no namespace", func() {
+		// Installed, the file's definition lands in vela-system and is platform
+		// tier, so the dry-run treats it the same and does not refuse its
+		// cluster-scoped output.
+		c := common2.Args{}
+		c.SetConfig(cfg)
+		c.SetClient(k8sClient)
+		opt := DryRunCmdOptions{ApplicationFiles: []string{"test-data/dry-run/no-namespace-def/app.yaml"},
+			DefinitionFile: "test-data/dry-run/no-namespace-def/cluster-reader-def.yaml", OfflineMode: false}
+		buff, err := DryRunApplication(&opt, c, "", "")
+		Expect(err).Should(BeNil())
+		Expect(buff.String()).Should(ContainSubstring("kind: ClusterRole"))
+
+		By("a file that names a tenant namespace stays tenant tier")
+		objs, err := ReadDefinitionsFromFile("test-data/dry-run/no-namespace-def/cluster-reader-def.yaml", opt.IOStreams)
+		Expect(err).Should(BeNil())
+		Expect(objs).Should(HaveLen(1))
+		objs[0].SetNamespace("default")
+		tenantFile := filepath.Join(GinkgoT().TempDir(), "tenant-def.yaml")
+		raw, err := yaml.Marshal(objs[0].Object)
+		Expect(err).Should(BeNil())
+		Expect(os.WriteFile(tenantFile, raw, 0o600)).Should(Succeed())
+		opt.DefinitionFile = tenantFile
+		_, err = DryRunApplication(&opt, c, "", "")
+		Expect(err).ShouldNot(BeNil())
+		Expect(err.Error()).Should(ContainSubstring("ClusterRole"))
 	})
 
 	It("Testing dry-run with default application namespace", func() {

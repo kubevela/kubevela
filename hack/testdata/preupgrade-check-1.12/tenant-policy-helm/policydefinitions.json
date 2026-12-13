@@ -1,0 +1,5 @@
+{"items": [
+{"apiVersion":"core.oam.dev/v1beta1","kind":"PolicyDefinition","metadata":{"name":"charted","namespace":"team-a"},"spec":{"scope":"Application","schematic":{"cue":{"template":"import (\n\t\"vela/helm\"\n)\n_r: helm.#Render\noutput: {}\n"}}}},
+{"apiVersion":"core.oam.dev/v1beta1","kind":"PolicyDefinition","metadata":{"name":"charted","namespace":"vela-system"},"spec":{"scope":"Application","schematic":{"cue":{"template":"import \"vela/helm\"\n_r: helm.#Render\noutput: {}\n"}}}},
+{"apiVersion":"core.oam.dev/v1beta1","kind":"PolicyDefinition","metadata":{"name":"component-like","namespace":"team-a"},"spec":{"schematic":{"cue":{"template":"import \"vela/helm\"\n_r: helm.#Render\noutput: {}\n"}}}}
+]}

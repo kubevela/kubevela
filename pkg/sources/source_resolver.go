@@ -33,6 +33,7 @@ import (
 	"github.com/pkg/errors"
 	"k8s.io/klog/v2"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	apitypes "github.com/oam-dev/kubevela/apis/types"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
@@ -40,6 +41,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/definition/cachekey"
 	"github.com/oam-dev/kubevela/pkg/definition/propexpr"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
 // ResolveSourceExpressions substitutes $(...) expressions in a properties blob.
@@ -347,7 +349,7 @@ func newSourceResolver(goCtx context.Context, ctxValues map[string]interface{}, 
 	}
 	compiler := in.Compiler
 	if compiler == nil {
-		compiler = velacuex.SourceCompiler.Get()
+		compiler = velacuex.SourceCompilerFor(goCtx)
 	}
 	// Providers that read on the Application's behalf keep to its namespace by this: the one the
 	// controller recorded, or else the render's appNamespace. namespace stands in only where there
@@ -504,14 +506,19 @@ func (r *sourceResolver) resolve(sourceName string) (values map[string]interface
 			fmt.Sprintf("refused for the budget; next attempt in %s", time.Until(hold.retryAt).Round(time.Second)))
 	}
 
-	// A source is compiled against the context the cache-key rules make readable,
-	// not the component's - so it cannot depend on anything the key ignores.
-	c, err := sourceContext(r.ctxValues, sourceName, r.surface)
+	// A source is compiled against the context its cache identity covers, not the
+	// component's - so it cannot depend on anything the key ignores.
+	c, err := sourceTemplateContext(r.ctxValues, sourceName, r.surface, cachePolicy.KeyInputs)
 	if err != nil {
 		return r.fail(sourceName, sourceType, cachePolicy.Key, err, "")
 	}
 	// What the template reads is reserved before CUE parses it (see fetchReservation).
 	fetch, fetchCtx := r.beginFetch(sourceName)
+	// A refused read names this SourceDefinition as it is installed, not only
+	// the definition it is resolved for.
+	defName := sourceDefinitionName(sourceType)
+	fetchCtx = renderscope.WithReader(fetchCtx, renderscope.DefinitionRef{Kind: v1beta1.SourceDefinitionKind, Name: defName})
+	fetchCtx, fallback.refused = renderscope.WithRefusalRecord(fetchCtx)
 	defer func() { fetch.finish(values, err) }()
 	val, err := r.compiler.CompileString(fetchCtx, strings.Join([]string{
 		render.Template(sourceTemplate), paramFile, c,

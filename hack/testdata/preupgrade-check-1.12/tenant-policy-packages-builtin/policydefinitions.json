@@ -1,0 +1,3 @@
+{"items": [
+{"apiVersion":"core.oam.dev/v1beta1","kind":"PolicyDefinition","metadata":{"name":"reader","namespace":"team-a"},"spec":{"scope":"Application","schematic":{"cue":{"template":"import (\n\t\"vela/kube\"\n\t\"strings\"\n\t\"ext/other\"\n)\noutput: {}\n"}}}}
+]}

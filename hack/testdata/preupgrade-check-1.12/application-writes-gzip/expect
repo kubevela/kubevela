@@ -1,0 +1,7 @@
+error system-namespace-writes Application team-a/web
+error cluster-scoped-writes Application team-b/rbac
+warn resourcetrackers-unread Application team-e/broken
+match Deployment.apps vela-system/sneaky
+match ClusterRoleBinding.rbac.authorization.k8s.io team-b-admin
+match ResourceTracker broken-team-e: its gzip data does not decode \(.*(not in gzip format|unknown compression format)\)
+exit 1

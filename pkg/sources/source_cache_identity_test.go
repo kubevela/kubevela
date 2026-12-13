@@ -24,6 +24,11 @@ import (
 
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
 	"github.com/oam-dev/kubevela/pkg/definition/cachekey"
+
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
+
+	"crypto/sha256"
+	"encoding/hex"
 )
 
 func inputs(template string, props, ctx map[string]interface{}) identityInputs {
@@ -215,5 +220,85 @@ func TestCacheIdentitySeparatesUsers(t *testing.T) {
 	}
 	if noUser := key(nil); noUser == alice {
 		t.Fatalf("an Application without a user shares alice's entry %s", alice)
+	}
+}
+
+// A source's reads are confined to the Application's namespace and the
+// namespaces that grant it read access, so two namespaces never share a value,
+// even from a template that reads no context.
+func TestCacheIdentitySeparatesApplicationNamespaces(t *testing.T) {
+	const contextFree = `
+schema: {v: string}
+$internal: {key: "fixed", keyInputs: []}
+parameter: {name: string}
+output: {v: parameter.name}
+`
+	key := func(appNamespace string) string {
+		pCtx := policyCtx(t, "team-a")
+		if appNamespace != "" {
+			pCtx.SetCtx(renderscope.WithAppNamespace(pCtx.GetCtx(), appNamespace))
+		}
+		r := newSourceResolver(pCtx.GetCtx(), contextValuesFor(pCtx), SurfaceComponent, sourceInputsFromContext(pCtx))
+		policy, _, err := r.keyedCachePolicy("a", "pol", contextFree, map[string]interface{}{"name": "alpha"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return policy.Key
+	}
+	a, b := key("team-a"), key("team-b")
+	if a == b {
+		t.Fatalf("team-a and team-b share the cache entry %s", a)
+	}
+	if again := key("team-a"); again != a {
+		t.Fatalf("the same namespace gets another entry: %s, then %s", a, again)
+	}
+}
+
+// The access review asks about the whole identity, not just the name: with
+// --authentication-with-user=false every Application has the same default user name and only
+// its groups differ. Two Applications share a cached value only when every attribute the review
+// sees is equal. Group order is not part of the identity.
+func TestCacheIdentitySeparatesGroupsUIDAndExtra(t *testing.T) {
+	key := func(u user.Info) string {
+		pCtx := policyCtx(t, "team-a")
+		pCtx.SetCtx(velaconfig.WithConsumerUser(pCtx.GetCtx(), u))
+		r := newSourceResolver(pCtx.GetCtx(), contextValuesFor(pCtx), SurfaceComponent, sourceInputsFromContext(pCtx))
+		policy, _, err := r.keyedCachePolicy("a", "pol", policyTemplate, map[string]interface{}{"name": "alpha"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return policy.Key
+	}
+	const shared = "system:serviceaccount:vela-system:kubevela-vela-core"
+	allowed := key(&user.DefaultInfo{Name: shared, Groups: []string{"kubevela:team-a", "platform-readers"}})
+	for name, other := range map[string]user.Info{
+		"denied groups": &user.DefaultInfo{Name: shared, Groups: []string{"kubevela:team-a"}},
+		"no groups":     &user.DefaultInfo{Name: shared},
+		"uid":           &user.DefaultInfo{Name: shared, Groups: []string{"kubevela:team-a", "platform-readers"}, UID: "u-1"},
+		"extra": &user.DefaultInfo{Name: shared, Groups: []string{"kubevela:team-a", "platform-readers"},
+			Extra: map[string][]string{"scopes": {"read"}}},
+	} {
+		if got := key(other); got == allowed {
+			t.Fatalf("%s: shares the allowed identity's cache entry %s", name, allowed)
+		}
+	}
+	if got := key(&user.DefaultInfo{Name: shared, Groups: []string{"platform-readers", "kubevela:team-a"}}); got != allowed {
+		t.Fatalf("group order changed the entry: %s, then %s", allowed, got)
+	}
+}
+
+// An identity with no groups, UID or extra hashes exactly as before they were part of it, so
+// existing cache entries keep their names.
+func TestCacheIdentityWithoutGroupsIsUnchanged(t *testing.T) {
+	in := inputs("t1", map[string]interface{}{"x": "y"}, map[string]interface{}{"cluster": "prod"})
+	in.User = "alice"
+	got, err := cacheIdentity("svc", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The document the identity hashed before groups, UID and extra were added.
+	sum := sha256.Sum256([]byte(`{"template":"t1","properties":{"x":"y"},"context":{"cluster":"prod"},"user":"alice"}`))
+	if want := "svc-" + hex.EncodeToString(sum[:])[:identityHashLen]; got != want {
+		t.Fatalf("identity changed for an input without groups: %s, want %s", got, want)
 	}
 }

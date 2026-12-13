@@ -1,0 +1,6 @@
+info tenant-definitions Definitions outside vela-system
+info cross-namespace-reads WorkflowStepDefinition team-a/mine
+info cross-namespace-reads WorkflowStepDefinition vela-system/read-object
+info step-definitions WorkflowStepDefinitions
+match reports each use; legacy.clusterScopedWrites keeps their cluster-scoped writes working for now
+match reports each use; legacy.clusterScopedReads keeps its reads of cluster-scoped objects working for now

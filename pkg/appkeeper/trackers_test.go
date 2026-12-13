@@ -107,8 +107,11 @@ func TestPublishedVersion(t *testing.T) {
 	rt1, err := CreateCurrentResourceTracker(ctx, cli, app)
 	r.NoError(err)
 	app.SetGeneration(int64(2))
-	_, err = CreateCurrentResourceTracker(ctx, cli, app)
-	r.True(errors.IsAlreadyExists(err))
+	// The same publishVersion names the same tracker: the Application's own, so it is adopted
+	// rather than failing on AlreadyExists.
+	adopted, err := CreateCurrentResourceTracker(ctx, cli, app)
+	r.NoError(err)
+	r.Equal(rt1.Name, adopted.Name)
 	app.SetGeneration(int64(3))
 	app.Annotations[oam.AnnotationPublishVersion] = "publish-version-v2"
 	_, err = CreateCurrentResourceTracker(ctx, cli, app)
@@ -277,6 +280,70 @@ func (c *undecodableTrackerClient) List(ctx context.Context, list client.ObjectL
 				rts.Items[i].Spec.UndecodedReason = c.reason
 			}
 		}
+	}
+	return nil
+}
+
+// An Application in namespace "a" with publishVersion "v1-team" names its tracker exactly as
+// generation 1 of the same-named Application in namespace "team-a" does. The second one still
+// gets a tracker, under a name of its own, finds it as its current tracker, and leaves the
+// first one's alone.
+func TestATrackerNameSquattedFromAnotherNamespaceDoesNotBlockTheApplication(t *testing.T) {
+	r := require.New(t)
+	ctx := context.Background()
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+	attacker := &v1beta1.Application{ObjectMeta: v1.ObjectMeta{Name: "web", Namespace: "a", UID: "uid-attacker", Generation: 1,
+		Annotations: map[string]string{oam.AnnotationPublishVersion: "v1-team"}}}
+	victim := &v1beta1.Application{ObjectMeta: v1.ObjectMeta{Name: "web", Namespace: "team-a", UID: "uid-victim", Generation: 1}}
+
+	squatted, err := CreateCurrentResourceTracker(ctx, cli, attacker)
+	r.NoError(err)
+	r.Equal("web-v1-team-a", squatted.Name)
+
+	rt, err := CreateCurrentResourceTracker(ctx, cli, victim)
+	r.NoError(err, "the victim is not blocked")
+	r.NotEqual(squatted.Name, rt.Name)
+
+	_, current, _, _, err := ListApplicationResourceTrackers(ctx, cli, victim)
+	r.NoError(err)
+	r.Equal(rt.Name, current.Name)
+	_, attackerCurrent, _, _, err := ListApplicationResourceTrackers(ctx, cli, attacker)
+	r.NoError(err)
+	r.Equal(squatted.Name, attackerCurrent.Name, "the attacker's tracker is its own and untouched")
+}
+
+// When the create finds the owner's own tracker already holding the name (it raced a cache that
+// had not seen it), that tracker is checked to decode like a new one before it is returned.
+func TestAnAdoptedTrackerIsCheckedToDecode(t *testing.T) {
+	r := require.New(t)
+	app := &v1beta1.Application{ObjectMeta: v1.ObjectMeta{Name: "app", Namespace: "namespace", UID: types.UID("uid")}}
+	base := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+	rt, err := CreateRootResourceTracker(context.Background(), base, app)
+	r.NoError(err)
+
+	again, err := CreateRootResourceTracker(context.Background(), base, app)
+	r.NoError(err, "the owner's own tracker is adopted")
+	r.Equal(rt.Name, again.Name)
+
+	cli := &undecodableGetClient{Client: base, name: rt.Name, reason: "cannot decode the zstd compressed data: invalid input"}
+	_, err = CreateRootResourceTracker(context.Background(), cli, app)
+	r.Error(err)
+	r.Contains(err.Error(), rt.Name)
+	r.Contains(err.Error(), "invalid input")
+}
+
+// undecodableGetClient reads the named tracker as one whose compressed spec failed to decode.
+type undecodableGetClient struct {
+	client.Client
+	name, reason string
+}
+
+func (c *undecodableGetClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if rt, ok := obj.(*v1beta1.ResourceTracker); ok && rt.Name == c.name {
+		rt.Spec.UndecodedReason = c.reason
 	}
 	return nil
 }

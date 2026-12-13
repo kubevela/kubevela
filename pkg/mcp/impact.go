@@ -127,6 +127,9 @@ func (d *deps) diffDefinitionImpact(ctx context.Context, _ *sdk.CallToolRequest,
 		if obj.GetKind() != wantKind {
 			return nil, out, fmt.Errorf("definition is a %s, expected a %s for type %s", obj.GetKind(), wantKind, defType)
 		}
+		if err := checkSupplied(obj); err != nil {
+			return nil, out, fmt.Errorf("definition: %w", err)
+		}
 		if obj.GetName() != in.Name {
 			return nil, out, fmt.Errorf("definition is named %q, not %q; the impact of a rename is a different question", obj.GetName(), in.Name)
 		}
@@ -226,7 +229,7 @@ func (d *deps) assessImpact(ctx context.Context, app *v1beta1.Application, propo
 	if err != nil {
 		impact.BaseRenderError = text(err.Error())
 	}
-	target, err := d.renderConsumer(ctx, spec, []*unstructured.Unstructured{proposed})
+	target, err := d.renderConsumer(ctx, spec, []*unstructured.Unstructured{asTenant(proposed)})
 	for _, r := range []*rendered{base, target} {
 		if r != nil {
 			for _, l := range r.skippedLookups {
@@ -244,7 +247,7 @@ func (d *deps) assessImpact(ctx context.Context, app *v1beta1.Application, propo
 		return impact
 	}
 	cs := buildChangeSet(base, target)
-	if len(cs.Resources) == 0 {
+	if len(cs.Resources) == 0 && len(cs.NotRendered) == 0 {
 		impact.Unchanged = true
 		return impact
 	}

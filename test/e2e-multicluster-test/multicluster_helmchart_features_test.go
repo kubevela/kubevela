@@ -234,6 +234,9 @@ var _ = Describe("Test helmchart features on managed clusters", Ordered, Continu
 
 	BeforeEach(func() {
 		hubCtx, workerCtx, namespace = initializeContextAndNamespace()
+		// The widgets chart installs its CRD from crds/, a cluster-scoped kind the
+		// Application's (hub) Namespace must grant.
+		allowClusterScoped(hubCtx, namespace, "CustomResourceDefinition.v1.apiextensions.k8s.io")
 	})
 
 	AfterEach(func() {
