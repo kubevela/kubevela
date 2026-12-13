@@ -33,7 +33,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
-	"github.com/oam-dev/kubevela/apis/core.oam.dev/condition"
 	apitypes "github.com/oam-dev/kubevela/apis/types"
 	legacyconfig "github.com/oam-dev/kubevela/pkg/config"
 )
@@ -187,9 +186,8 @@ var _ = Describe("The catalog's grafana config template", Ordered, func() {
 
 		cfg := createConfig("grafana-foreign")
 		var got configv1alpha1.Config
-		eventuallyConfigPhase(ctx, client.ObjectKeyFromObject(cfg), configv1alpha1.ConfigPhaseError, &got)
+		eventuallyConfigError(ctx, client.ObjectKeyFromObject(cfg), "object Grafana grafana-foreign already exists", &got)
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(foreign), foreign)).To(Succeed())
-		Expect(got.Status.GetCondition(condition.TypeSynced).Message).To(ContainSubstring("object Grafana grafana-foreign already exists"))
 		_, found, _ := unstructured.NestedString(foreign.Object, "spec", "endpoint")
 		Expect(found).To(BeFalse(), "the foreign Grafana is left as it was")
 	})
@@ -198,8 +196,7 @@ var _ = Describe("The catalog's grafana config template", Ordered, func() {
 		storeTemplate()
 		cfg := createConfigIn("default", "grafana-tenant")
 		var got configv1alpha1.Config
-		eventuallyConfigPhase(ctx, client.ObjectKeyFromObject(cfg), configv1alpha1.ConfigPhaseError, &got)
-		Expect(got.Status.GetCondition(condition.TypeSynced).Message).To(ContainSubstring("only a Config in vela-system may have cluster-scoped outputs"))
+		eventuallyConfigError(ctx, client.ObjectKeyFromObject(cfg), "only a Config in vela-system may have cluster-scoped outputs", &got)
 		grafana := &unstructured.Unstructured{}
 		grafana.SetGroupVersionKind(grafanaGVK)
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Name: "grafana-tenant"}, grafana))).To(BeTrue())
