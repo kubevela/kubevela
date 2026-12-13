@@ -4,6 +4,8 @@ on:
     paths:
       - 'apis/**'
       - 'pkg/oam/**'
+      - 'pkg/legacy/**'
+      - 'pkg/utils/errors/**'
       - "hack/apis/**"
     branches:
       - master

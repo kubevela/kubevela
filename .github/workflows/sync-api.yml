@@ -4,6 +4,8 @@ on:
     paths:
       - 'apis/**'
       - 'pkg/oam/**'
+      - 'pkg/legacy/**'
+      - 'pkg/utils/errors/**'
     tags:
       - "v*"
 
