@@ -76,10 +76,11 @@ func provenanceOf(def renderscope.DefinitionRef, patchers []renderscope.Patcher,
 // earlier traits included, so a trait's own outputs still count the other
 // traits that patch outputs. They never count a trait that only patches the
 // workload, and a trait's patch of its own outputs adds nothing to its tier.
+// A trait patches what any definition it extends patches.
 func (comp *Component) patchers(workload bool, owner *Trait) []renderscope.Patcher {
 	var out []renderscope.Patcher
 	for _, tr := range comp.Traits {
-		patch, patchOutputs := templatePatchTargets(tr.Template)
+		patch, patchOutputs := traitPatchTargets(tr)
 		switch {
 		case tr == owner, workload && !patch, !workload && !patchOutputs:
 			continue
@@ -195,6 +196,20 @@ func objOrEmpty(obj *unstructured.Unstructured) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]interface{}{}}
 	}
 	return obj
+}
+
+// traitPatchTargets is templatePatchTargets over a trait's template and every
+// template it extends.
+func traitPatchTargets(tr *Trait) (patch, patchOutputs bool) {
+	patch, patchOutputs = templatePatchTargets(tr.Template)
+	if tr.FullTemplate == nil {
+		return patch, patchOutputs
+	}
+	for _, l := range tr.FullTemplate.Ancestors {
+		p, po := templatePatchTargets(l.Template)
+		patch, patchOutputs = patch || p, patchOutputs || po
+	}
+	return patch, patchOutputs
 }
 
 // templatePatchTargets reports whether a trait template declares a top-level patch field,
