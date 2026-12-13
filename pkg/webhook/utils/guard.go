@@ -33,6 +33,8 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
+	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/utils/subproc"
 )
 
@@ -78,6 +80,12 @@ const (
 type guardPayload struct {
 	Template string              `json:"template"`
 	Scope    v1beta1.PolicyScope `json:"scope,omitempty"`
+	// Namespace is where a PolicyDefinition is installed, and Platform
+	// whether that is the system definition namespace. The parent decides
+	// Platform: the child does not see the controller's flags, so its own
+	// system definition namespace is the default.
+	Namespace string `json:"namespace,omitempty"`
+	Platform  bool   `json:"platform,omitempty"`
 	// Externals are the external CUE packages of the op's compiler in the
 	// parent that its templates import (importedExternals). The child cannot
 	// list them (it has no cluster access, and must
@@ -111,9 +119,11 @@ var guardedOps = map[string]guardedOp{
 		validate: func(ctx context.Context, p *guardPayload) error { return ValidateCuexTemplate(ctx, p.Template) },
 	},
 	opPolicyTemplate: {
-		compiler: func(p *guardPayload) *upstreamcuex.Compiler { return policyCompiler(p.Scope) },
+		compiler: func(p *guardPayload) *upstreamcuex.Compiler {
+			return policyCompiler(context.Background(), p.Scope, p.tierNamespace())
+		},
 		validate: func(ctx context.Context, p *guardPayload) error {
-			val, err := CompilePolicyTemplate(ctx, p.Scope, p.Template)
+			val, err := CompilePolicyTemplate(ctx, p.Scope, p.tierNamespace(), p.Template)
 			if err != nil {
 				return err
 			}
@@ -123,7 +133,7 @@ var guardedOps = map[string]guardedOp{
 			// The handler compiles the opened template too when the plain one
 			// is in error (validateNoRequiredParameters).
 			if val.Err() != nil {
-				opened, err := CompileOpenPolicyTemplate(ctx, p.Scope, p.Template)
+				opened, err := CompileOpenPolicyTemplate(ctx, p.Scope, p.tierNamespace(), p.Template)
 				if err != nil {
 					return err
 				}
@@ -162,9 +172,28 @@ func GuardCuexTemplate(ctx context.Context, cueTemplate string) error {
 }
 
 // GuardPolicyTemplate guards CompilePolicyTemplate and the validation a
-// PolicyDefinition's handler runs on its result.
-func GuardPolicyTemplate(ctx context.Context, scope v1beta1.PolicyScope, cueTemplate string) error {
-	return guard(ctx, opPolicyTemplate, guardPayload{Template: cueTemplate, Scope: scope})
+// PolicyDefinition's handler runs on its result, for a PolicyDefinition
+// installed in namespace.
+func GuardPolicyTemplate(ctx context.Context, scope v1beta1.PolicyScope, namespace, cueTemplate string) error {
+	return guard(ctx, opPolicyTemplate, policyPayload(scope, namespace, cueTemplate))
+}
+
+func policyPayload(scope v1beta1.PolicyScope, namespace, cueTemplate string) guardPayload {
+	return guardPayload{Template: cueTemplate, Scope: scope, Namespace: namespace,
+		Platform: renderscope.TierOf(namespace) == renderscope.TierPlatform}
+}
+
+// tierNamespace is the namespace the policy compiles for in this process: the
+// system definition namespace for a platform policy, and for a tenant one its
+// own, unless that is this process's system definition namespace.
+func (p *guardPayload) tierNamespace() string {
+	if p.Platform {
+		return oam.SystemDefinitionNamespace
+	}
+	if p.Namespace == oam.SystemDefinitionNamespace {
+		return ""
+	}
+	return p.Namespace
 }
 
 func guard(ctx context.Context, op string, p guardPayload) error {

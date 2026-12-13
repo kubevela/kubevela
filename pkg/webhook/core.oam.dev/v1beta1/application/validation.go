@@ -42,6 +42,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/auth"
 	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/policy/envbinding"
@@ -106,6 +107,10 @@ func (h *ValidatingHandler) ValidateComponents(ctx context.Context, app *v1beta1
 	var componentErrs field.ErrorList
 	// The Application the render is for, which a template may not substitute (vela/helm).
 	ctx = auth.WithApplicationIdentity(ctx, app)
+	// A use the render makes of an old behaviour a --legacy-* flag at audit keeps is logged
+	// with this Application's name. No Event: the object may not exist yet, and the
+	// controller reports the same use on it when it renders.
+	ctx = legacy.WithSubject(ctx, nil, app)
 	// try to generate an app file
 	cli := &appRevBypassCacheClient{Client: h.Client}
 	appParser := appfile.NewApplicationParser(cli)

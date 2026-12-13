@@ -41,11 +41,11 @@ func (p *Provider) dryRunRender(ctx context.Context, ch *chart.Chart, releaseNam
 	install.DryRun = true
 	install.ClientOnly = true
 
-	install.PostRenderer = &velaLabelPostRenderer{
+	install.PostRenderer = withScopeCheck(ctx, &velaLabelPostRenderer{
 		context:          velaCtx,
 		releaseName:      releaseName,
 		releaseNamespace: releaseNamespace,
-	}
+	}, releaseNamespace)
 
 	if options != nil {
 		if options.SkipHooks != nil {

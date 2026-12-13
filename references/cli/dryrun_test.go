@@ -20,11 +20,13 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
@@ -33,6 +35,8 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/legacy"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	common2 "github.com/oam-dev/kubevela/pkg/utils/common"
 )
 
@@ -257,6 +261,45 @@ var _ = Describe("Testing dry-run", func() {
 		Expect(buff.String()).Should(ContainSubstring("name: testing-dryrun"))
 		Expect(buff.String()).Should(ContainSubstring("kind: Deployment"))
 		Expect(buff.String()).Should(ContainSubstring("workload.oam.dev/type: myworker"))
+	})
+
+	It("Testing dry-run with a definition file that names no namespace", func() {
+		// Installed, the file's definition lands in vela-system and is platform
+		// tier, so the dry-run treats it the same and does not refuse its
+		// cluster-scoped output.
+		c := common2.Args{}
+		c.SetConfig(cfg)
+		c.SetClient(k8sClient)
+		opt := DryRunCmdOptions{ApplicationFiles: []string{"test-data/dry-run/no-namespace-def/app.yaml"},
+			DefinitionFile: "test-data/dry-run/no-namespace-def/cluster-reader-def.yaml", OfflineMode: false}
+		buff, err := DryRunApplication(&opt, c, "", "")
+		Expect(err).Should(BeNil())
+		Expect(buff.String()).Should(ContainSubstring("kind: ClusterRole"))
+
+		By("a file that names a tenant namespace stays tenant tier")
+		objs, err := ReadDefinitionsFromFile("test-data/dry-run/no-namespace-def/cluster-reader-def.yaml", opt.IOStreams)
+		Expect(err).Should(BeNil())
+		Expect(objs).Should(HaveLen(1))
+		objs[0].SetNamespace("default")
+		tenantFile := filepath.Join(GinkgoT().TempDir(), "tenant-def.yaml")
+		raw, err := yaml.Marshal(objs[0].Object)
+		Expect(err).Should(BeNil())
+		Expect(os.WriteFile(tenantFile, raw, 0o600)).Should(Succeed())
+		opt.DefinitionFile = tenantFile
+		By("audit, this release line's default, renders it and reports the write")
+		Expect(renderscope.LegacyClusterScopedWrites).Should(Equal(legacy.Audit))
+		before := testutil.ToFloat64(legacy.Uses.WithLabelValues(renderscope.FlagClusterScopedWrites))
+		buff, err = DryRunApplication(&opt, c, "", "")
+		Expect(err).Should(BeNil())
+		Expect(buff.String()).Should(ContainSubstring("kind: ClusterRole"))
+		Expect(testutil.ToFloat64(legacy.Uses.WithLabelValues(renderscope.FlagClusterScopedWrites))).Should(BeNumerically(">", before))
+
+		By("off refuses it")
+		renderscope.LegacyClusterScopedWrites = legacy.Off
+		defer func() { renderscope.LegacyClusterScopedWrites = legacy.Audit }()
+		_, err = DryRunApplication(&opt, c, "", "")
+		Expect(err).ShouldNot(BeNil())
+		Expect(err.Error()).Should(ContainSubstring("ClusterRole"))
 	})
 
 	It("Testing dry-run with default application namespace", func() {

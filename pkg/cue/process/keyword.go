@@ -27,6 +27,9 @@ const (
 	ContextName = "name"
 	// ContextAppName is the appName of context
 	ContextAppName = "appName"
+	// ContextAppNamespace is the Application's namespace, whichever namespace its component is
+	// placed in
+	ContextAppNamespace = "appNamespace"
 	// ContextAppRevision is the revision name of app of context
 	ContextAppRevision = "appRevision"
 	// ContextAppRevisionNum is the revision num of app of context

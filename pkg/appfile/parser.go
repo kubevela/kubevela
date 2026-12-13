@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ktypes "k8s.io/apimachinery/pkg/types"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -43,6 +44,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/component"
 	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/monitor/metrics"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
@@ -161,6 +163,16 @@ func newAppFile(app *v1beta1.Application) *Appfile {
 	return file
 }
 
+// FlagPinnedRevisionOwner is --legacy-pinned-revision-owner: whether a pinned
+// Application may still render from a revision the controller did not make
+// for it.
+const FlagPinnedRevisionOwner = "pinned-revision-owner"
+
+// LegacyPinnedRevisionOwner is --legacy-pinned-revision-owner. On this release
+// line it defaults to audit: such a revision still renders, and each use is
+// reported.
+var LegacyPinnedRevisionOwner = legacy.Audit
+
 // isLatestPublishVersion checks if the latest application revision has the same publishVersion with the application,
 // return true and the latest ApplicationRevision if they share the same publishVersion
 func (p *Parser) isLatestPublishVersion(ctx context.Context, app *v1beta1.Application) (bool, *v1beta1.ApplicationRevision, error) {
@@ -186,7 +198,30 @@ func (p *Parser) isLatestPublishVersion(ctx context.Context, app *v1beta1.Applic
 	if app.GetAnnotations()[oam.AnnotationPublishVersion] != appRev.GetAnnotations()[oam.AnnotationPublishVersion] {
 		return false, nil, nil
 	}
+	// The revision is picked by status.latestRevision, which the Application's users can
+	// write. Render from it only when the controller created it for this Application:
+	// controlled by core.oam.dev's Application with its UID and labelled with its name, as
+	// FinalizeAndApplyAppRevision writes it. Otherwise, under --legacy-pinned-revision-owner=off,
+	// fail rather than fall back to the live spec, which would quietly move a pinned Application on.
+	if !controlledByApplication(appRev, app) || appRev.GetLabels()[oam.LabelAppName] != app.GetName() {
+		detail := fmt.Sprintf("application revision %s was not created by the controller for Application %s/%s, and the pinned publishVersion %q would be rendered from it",
+			appRev.Name, app.GetNamespace(), app.GetName(), app.GetAnnotations()[oam.AnnotationPublishVersion])
+		if err := LegacyPinnedRevisionOwner.Check(ctx, nil, nil, FlagPinnedRevisionOwner, detail); err != nil {
+			return false, nil, err
+		}
+	}
 	return true, appRev, nil
+}
+
+// controlledByApplication reports whether rev's controller reference names app: its UID, the
+// core.oam.dev group and the Application kind.
+func controlledByApplication(rev *v1beta1.ApplicationRevision, app *v1beta1.Application) bool {
+	c := metav1.GetControllerOf(rev)
+	if c == nil || c.UID != app.GetUID() || c.Kind != v1beta1.ApplicationKind {
+		return false
+	}
+	gv, err := schema.ParseGroupVersion(c.APIVersion)
+	return err == nil && gv.Group == v1beta1.Group
 }
 
 // inheritLabelAndAnnotationFromAppRev is a compatible function, that we can't record metadata for application object in AppRev

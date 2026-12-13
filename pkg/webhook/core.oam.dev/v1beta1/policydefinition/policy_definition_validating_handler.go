@@ -153,12 +153,12 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 				}
 			}
 
-			if err := webhookutils.GuardPolicyTemplate(ctx, obj.Spec.Scope, cueTemplate); err != nil {
+			if err := webhookutils.GuardPolicyTemplate(ctx, obj.Spec.Scope, obj.Namespace, cueTemplate); err != nil {
 				logger.WithStep("validate-cue").WithError(err).Error(err, "CUE template refused by the admission guard")
 				return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
 			}
 			var err error
-			cueVal, err = webhookutils.CompilePolicyTemplate(ctx, obj.Spec.Scope, cueTemplate)
+			cueVal, err = webhookutils.CompilePolicyTemplate(ctx, obj.Spec.Scope, obj.Namespace, cueTemplate)
 			if err != nil {
 				logger.WithStep("validate-cue").WithError(err).Error(err, "CUE template contains syntax errors or invalid constructs - template compilation failed")
 				return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))

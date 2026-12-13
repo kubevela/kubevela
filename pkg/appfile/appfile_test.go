@@ -1744,6 +1744,8 @@ func TestGeneratePolicyManifests(t *testing.T) {
 		},
 	}
 
+	// a client that maps ConfigMap tells the tenant write check its scope
+	withSingleton(t, scopeTestClient(true))
 	manifests, err := af.GeneratePolicyManifests(context.Background(), nil)
 	assert.NoError(t, err)
 	assert.Equal(t, 1, len(manifests))
