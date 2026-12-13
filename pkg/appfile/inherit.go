@@ -508,7 +508,8 @@ func sameNamespace(kind, name, found, want string) error {
 // revisionComponentFetcher reads a parent from the ApplicationRevision and from
 // nowhere else. Falling back to the cluster would mean a replayed revision
 // picked up whatever the parent has since become, which is the drift the
-// revision exists to prevent.
+// revision exists to prevent. A parent gets the same nesting limit as the
+// definition the component names, since it is compiled from the revision too.
 func revisionComponentFetcher(apprev *v1beta1.ApplicationRevision) componentFetcher {
 	return func(_ context.Context, name string) (*v1beta1.ComponentDefinition, error) {
 		cd, ok := apprev.Spec.ComponentDefinitions[name]
@@ -517,6 +518,9 @@ func revisionComponentFetcher(apprev *v1beta1.ApplicationRevision) componentFetc
 				"component definition %s not found in app revision %s; "+
 					"the revision was taken before this definition extended anything, "+
 					"or its ancestors were not recorded with it", name, apprev.Name)
+		}
+		if err := revisionDefinitionDepth(name, types.TypeComponentDefinition, apprev); err != nil {
+			return nil, err
 		}
 		return cd.DeepCopy(), nil
 	}
@@ -531,6 +535,9 @@ func revisionTraitFetcher(apprev *v1beta1.ApplicationRevision) traitFetcher {
 				"trait definition %s not found in app revision %s; "+
 					"the revision was taken before this definition extended anything, "+
 					"or its ancestors were not recorded with it", name, apprev.Name)
+		}
+		if err := revisionDefinitionDepth(name, types.TypeTrait, apprev); err != nil {
+			return nil, err
 		}
 		return td.DeepCopy(), nil
 	}
