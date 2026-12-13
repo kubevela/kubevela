@@ -69,7 +69,7 @@ const (
 	// in pkg/cue/render, shared with source resolution.
 	ErrsFieldName = render.ErrsFieldName
 	// LegacyErrsFieldName holds, by --legacy-* flag name, errors that flag may let through
-	LegacyErrsFieldName = "legacyErrs"
+	LegacyErrsFieldName = inherit.LegacyErrsField
 	// TemplateContextPrefix is the base prefix for storing templates in context
 	TemplateContextPrefix = "template-context-"
 )
@@ -100,6 +100,11 @@ func legacyErrors(ctx context.Context, val cue.Value, kind, name string) []strin
 		klog.Warningf("%s definition '%s' has malformed '%s' field (expected a list of strings per flag): %v", kind, name, LegacyErrsFieldName, err)
 		return nil
 	}
+	return judgeLegacyErrs(ctx, byFlag)
+}
+
+// judgeLegacyErrs returns the errors in byFlag that their flag does not let through.
+func judgeLegacyErrs(ctx context.Context, byFlag map[string][]string) []string {
 	flags := make([]string, 0, len(byFlag))
 	for flag := range byFlag {
 		flags = append(flags, flag)
@@ -252,6 +257,7 @@ func (wd *workloadDef) Complete(ctx process.Context, abstractTemplate string, pa
 			return err
 		}
 		val, userErrors = res.value, res.userErrors
+		userErrors = append(userErrors, judgeLegacyErrs(ctx.GetCtx(), res.legacyErrs)...)
 	} else {
 		val, err = compileWorkload(ctx.GetCtx(), strings.Join([]string{
 			render.Template(abstractTemplate), paramFile, c,
@@ -260,8 +266,8 @@ func (wd *workloadDef) Complete(ctx process.Context, abstractTemplate string, pa
 			return errors.WithMessagef(err, "failed to compile workload %s after merge parameter and context", wd.name)
 		}
 		userErrors = render.UserErrors(val, "Workload definition", wd.name)
+		userErrors = append(userErrors, legacyErrors(ctx.GetCtx(), val, "Workload", wd.name)...)
 	}
-	userErrors = append(userErrors, legacyErrors(ctx.GetCtx(), val, "Workload", wd.name)...)
 
 	validationErr := val.Validate()
 
@@ -481,14 +487,15 @@ func (td *traitDef) Complete(ctx process.Context, abstractTemplate string, param
 			return err
 		}
 		val, userErrors, levels = res.value, res.userErrors, res.levels
+		userErrors = append(userErrors, judgeLegacyErrs(ctx.GetCtx(), res.legacyErrs)...)
 	} else {
 		val, err = compileWorkload(ctx.GetCtx(), buff)
 		if err != nil {
 			return errors.WithMessagef(err, "failed to compile trait %s after merge parameter and context", td.name)
 		}
 		userErrors = render.UserErrors(val, "Trait definition", td.name)
+		userErrors = append(userErrors, legacyErrors(ctx.GetCtx(), val, "Trait", td.name)...)
 	}
-	userErrors = append(userErrors, legacyErrors(ctx.GetCtx(), val, "Trait", td.name)...)
 
 	validationErr := val.Validate()
 
