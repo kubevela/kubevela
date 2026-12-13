@@ -66,11 +66,14 @@ func TestPinnedApplicationTrustsOnlyItsOwnRevision(t *testing.T) {
 	other := pinnedApp()
 	other.UID = "other-uid"
 	mutate := map[string]func(*v1beta1.ApplicationRevision){
-		"no owner":                 func(r *v1beta1.ApplicationRevision) { r.OwnerReferences = nil },
-		"owned by another UID":     func(r *v1beta1.ApplicationRevision) { r.OwnerReferences = revisionFor(other).OwnerReferences },
-		"owner is not controller":  func(r *v1beta1.ApplicationRevision) { r.OwnerReferences[0].Controller = nil },
-		"no app name label":        func(r *v1beta1.ApplicationRevision) { delete(r.Labels, oam.LabelAppName) },
-		"another app's name label": func(r *v1beta1.ApplicationRevision) { r.Labels[oam.LabelAppName] = "checkout" },
+		"no owner":                      func(r *v1beta1.ApplicationRevision) { r.OwnerReferences = nil },
+		"owned by another UID":          func(r *v1beta1.ApplicationRevision) { r.OwnerReferences = revisionFor(other).OwnerReferences },
+		"owner is not controller":       func(r *v1beta1.ApplicationRevision) { r.OwnerReferences[0].Controller = nil },
+		"no app name label":             func(r *v1beta1.ApplicationRevision) { delete(r.Labels, oam.LabelAppName) },
+		"another app's name label":      func(r *v1beta1.ApplicationRevision) { r.Labels[oam.LabelAppName] = "checkout" },
+		"controller kind in lower case": func(r *v1beta1.ApplicationRevision) { r.OwnerReferences[0].Kind = "application" },
+		"controller of another kind":    func(r *v1beta1.ApplicationRevision) { r.OwnerReferences[0].Kind = "Foo" },
+		"controller of another group":   func(r *v1beta1.ApplicationRevision) { r.OwnerReferences[0].APIVersion = "example.com/v1beta1" },
 	}
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1beta1.AddToScheme(scheme))
