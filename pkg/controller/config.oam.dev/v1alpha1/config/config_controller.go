@@ -679,7 +679,7 @@ func renderOutputs(val cue.Value, namespace string) ([]*unstructured.Unstructure
 //     may use a system template: a cluster-scoped object is outside every tenant's namespace,
 //     its name is shared by all of them, and it outlives the Config, so only a Config the
 //     platform writes may have one. A namespaced Config cannot own such an object, so it is
-//     marked with annotationOutputOf instead and left in place when the Config is deleted;
+//     marked with AnnotationConfigOutputOf instead and left in place when the Config is deleted;
 //   - a template outside vela-system may not emit a Secret of type
 //     kubernetes.io/service-account-token, which would mint a token for any ServiceAccount in
 //     the namespace;
@@ -895,14 +895,9 @@ func mergeMeta(existing, desired map[string]string) map[string]string {
 	return existing
 }
 
-// annotationOutputOf names the Config, as <namespace>/<name>, that a cluster-scoped output
-// belongs to. A namespaced owner reference on a cluster-scoped object is one the garbage
-// collector cannot resolve, so the mark stands in for it.
-const annotationOutputOf = "config.oam.dev/output-of"
-
 // applyOutputs applies the template.outputs objects. A namespaced one is owned by the Config,
 // for GC on delete; a cluster-scoped one, which only a Config in vela-system has, is marked with
-// annotationOutputOf and outlives the Config, so a Config of the same name takes it back.
+// AnnotationConfigOutputOf and outlives the Config, so a Config of the same name takes it back.
 func (r *Reconciler) applyOutputs(ctx context.Context, cfg *configv1alpha1.Config, outputs []*unstructured.Unstructured, legacyOutputs []corev1.ObjectReference, legacySecret *corev1.Secret, cutoff time.Time) error {
 	outputOf := cfg.Namespace + "/" + cfg.Name
 	for _, obj := range outputs {
@@ -913,7 +908,7 @@ func (r *Reconciler) applyOutputs(ctx context.Context, cfg *configv1alpha1.Confi
 		}
 		clusterScoped := mapping.Scope.Name() != meta.RESTScopeNameNamespace
 		if clusterScoped {
-			obj.SetAnnotations(mergeMeta(obj.GetAnnotations(), map[string]string{annotationOutputOf: outputOf}))
+			obj.SetAnnotations(mergeMeta(obj.GetAnnotations(), map[string]string{apitypes.AnnotationConfigOutputOf: outputOf}))
 		} else if err := controllerutil.SetControllerReference(cfg, obj, r.Scheme); err != nil {
 			return fmt.Errorf("failed to set owner reference on output object %s %s: %w", obj.GetKind(), obj.GetName(), err)
 		}
@@ -923,7 +918,7 @@ func (r *Reconciler) applyOutputs(ctx context.Context, cfg *configv1alpha1.Confi
 			}
 			owned := metav1.IsControlledBy(existing, cfg)
 			if clusterScoped {
-				owned = existing.GetAnnotations()[annotationOutputOf] == outputOf
+				owned = existing.GetAnnotations()[apitypes.AnnotationConfigOutputOf] == outputOf
 			}
 			if !owned && !adoptableLegacyOutput(existing, obj, legacyOutputs, legacySecret, cutoff) {
 				return fmt.Errorf("object %s %s already exists and is not owned by this Config", obj.GetKind(), objectName(obj))

@@ -1148,8 +1148,9 @@ func LegacyOutputPredates(secret, obj metav1.Object) bool {
 	return created.Before(&secretCreated)
 }
 
-// untrustedOutputs is the conflict, if any, in adopting the objects refs lists in the Secret's
-// namespace that exist: objects-reference is written by whoever may write the Secret, so an
+// untrustedOutputs is the conflict, if any, in adopting the objects refs lists that exist where
+// the Config controller renders them (outputInPlace): in the Secret's namespace, and cluster-scoped
+// for a Secret in vela-system. objects-reference is written by whoever may write the Secret, so an
 // entry is no evidence on its own (evidence.go). Each object must be no older than the Secret,
 // and, unless the operator vouched, the list must be as the upgrade record has it
 // (SecretUnchanged) and each object created before the upgrade (LegacyOutputAdoptable). An entry
@@ -1212,8 +1213,7 @@ func (m *Migrator) untrustedOutputs(ctx context.Context, secret *corev1.Secret, 
 // resumed run finishes whatever an earlier one left.
 func (m *Migrator) adopt(ctx context.Context, cfg *configv1alpha1.Config, secret *corev1.Secret, refs []corev1.ObjectReference, vouched bool) error {
 	for _, ref := range refs {
-		// a cluster-scoped output cannot be owned by the Config; the controller marks it instead
-		if ref.Namespace != secret.Namespace {
+		if !outputInPlace(ref, secret.Namespace) {
 			continue
 		}
 		obj := convertObjectReference2Unstructured(ref)
@@ -1232,7 +1232,12 @@ func (m *Migrator) adopt(ctx context.Context, cfg *configv1alpha1.Config, secret
 		if !LegacyOutputAdoptable(secret, obj, evidence.Cutoff, vouched) {
 			continue
 		}
-		if err := m.own(ctx, cfg, obj, false); err != nil {
+		if ref.Namespace == "" {
+			err = m.markOutputOf(ctx, cfg, obj)
+		} else {
+			err = m.own(ctx, cfg, obj, false)
+		}
+		if err != nil {
 			if apierrors.IsNotFound(err) || IsCRDTypeMissing(err) {
 				continue
 			}
@@ -1280,6 +1285,28 @@ func (m *Migrator) own(ctx context.Context, cfg *configv1alpha1.Config, obj clie
 	if annotations := obj.GetAnnotations(); annotations[types.AnnotationConfigAdoptBy] != "" {
 		delete(annotations, types.AnnotationConfigAdoptBy)
 		obj.SetAnnotations(annotations)
+		changed = true
+	}
+	if dropApplicationMarks(obj) {
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return m.cli.Patch(ctx, obj, client.MergeFrom(orig), migrationFieldOwner)
+}
+
+// markOutputOf takes a cluster-scoped output for the Config. A namespaced Config cannot own
+// one, so it is marked with AnnotationConfigOutputOf instead, as the Config controller marks
+// what it renders.
+func (m *Migrator) markOutputOf(ctx context.Context, cfg *configv1alpha1.Config, obj client.Object) error {
+	if err := m.cli.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		return err
+	}
+	orig := obj.DeepCopyObject().(client.Object)
+	changed := false
+	if outputOf := cfg.Namespace + "/" + cfg.Name; obj.GetAnnotations()[types.AnnotationConfigOutputOf] != outputOf {
+		setAnnotation(obj, types.AnnotationConfigOutputOf, outputOf)
 		changed = true
 	}
 	if dropApplicationMarks(obj) {

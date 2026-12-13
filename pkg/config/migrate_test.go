@@ -254,7 +254,7 @@ var _ = Describe("Migrating legacy templates and configs", func() {
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: TemplateConfigMapNamePrefix + name}}))).Should(Succeed())
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &configv1alpha1.ConfigTemplate{ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: name}}))).Should(Succeed())
 		}
-		for _, name := range []string{"sys-denied", "sys-flaky", "sys-crole"} {
+		for _, name := range []string{"sys-denied", "sys-flaky", "sys-crole", "sys-crole-late"} {
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: name}}))).Should(Succeed())
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &configv1alpha1.Config{ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: name}}))).Should(Succeed())
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: name + "-local"}}))).Should(Succeed())
@@ -1428,6 +1428,37 @@ var _ = Describe("Migrating legacy templates and configs", func() {
 			report, err = NewMigrator(k8sClient).MigrateConfig(ctx, sys, "sys-crole", MigrationOptions{})
 			Expect(err).Should(Succeed())
 			Expect(report.Results[0].Outcome).Should(Equal(MigrationAdopted), report.Results[0].Reason)
+		})
+
+		It("marks a vouched cluster-scoped output of a config in vela-system for its Config", func() {
+			sys := types.DefaultKubeVelaNS
+			writeLegacyTemplate(sys, "crole-tpl", legacyTemplateCUE("crole-tpl", "system", false, ""))
+			secret := writeLegacyConfig(sys, "crole-tpl", sys, "sys-crole-late")
+			refs, err := ObjectReferences(secret)
+			Expect(err).Should(Succeed())
+			time.Sleep(1100 * time.Millisecond) // creation timestamps have one-second resolution
+			role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "mig-late-crole"}}
+			Expect(k8sClient.Create(ctx, role)).Should(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, role))).Should(Succeed()) })
+			upgradeNow()
+			// listed after the upgrade, so only an operator's word makes it the config's
+			edited := getSecret(sys, "sys-crole-late")
+			list, err := json.Marshal(append(refs, corev1.ObjectReference{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole", Name: role.Name}))
+			Expect(err).Should(Succeed())
+			edited.Data[SaveObjectReferenceKey] = list
+			Expect(k8sClient.Update(ctx, edited)).Should(Succeed())
+
+			report, err := migrator.MigrateConfig(ctx, sys, "sys-crole-late", MigrationOptions{})
+			Expect(err).Should(Succeed())
+			Expect(report.Results[0].Outcome).Should(Equal(MigrationConflict))
+			Expect(report.Results[0].Reason).Should(ContainSubstring("changed since the upgrade"))
+
+			report, err = migrator.MigrateConfig(ctx, sys, "sys-crole-late", MigrationOptions{GrandfatherUnverified: true})
+			Expect(err).Should(Succeed())
+			Expect(report.Results[0].Outcome).Should(Equal(MigrationAdopted), report.Results[0].Reason)
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(role), role)).Should(Succeed())
+			Expect(role.Annotations).Should(HaveKeyWithValue(types.AnnotationConfigOutputOf, sys+"/sys-crole-late"))
+			Expect(role.OwnerReferences).Should(BeEmpty(), "a namespaced Config cannot own a cluster-scoped object")
 		})
 
 		// Jerrin's review item 3: the age rule alone compared against objects-reference as it is
