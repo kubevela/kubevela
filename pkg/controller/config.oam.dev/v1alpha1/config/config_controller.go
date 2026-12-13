@@ -551,6 +551,9 @@ func (r *Reconciler) renderSecret(cfg *configv1alpha1.Config, tmpl *legacyconfig
 		}
 		// the materialized Secret is the template's output too (checkOutputs)
 		stripIdentityMarks(secret)
+		if secret.Type == corev1.SecretTypeServiceAccountToken && tmpl.EffectiveScope() != configv1alpha1.ConfigTemplateScopeSystem {
+			return nil, nil, &outputPolicyError{err: serviceAccountTokenError(tmpl, "template.output")}
+		}
 		if secret.Type == "" {
 			// matches the legacy Factory.ParseConfig fallback
 			secret.Type = corev1.SecretType(fmt.Sprintf("%s/%s", "", tmpl.Name))
@@ -561,7 +564,7 @@ func (r *Reconciler) renderSecret(cfg *configv1alpha1.Config, tmpl *legacyconfig
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := checkOutputs(r.RESTMapper(), tmpl, outputs); err != nil {
+		if err := checkOutputs(r.RESTMapper(), tmpl, cfg.Namespace, outputs); err != nil {
 			return nil, nil, &outputPolicyError{err: err}
 		}
 
@@ -667,23 +670,31 @@ func renderOutputs(val cue.Value, namespace string) ([]*unstructured.Unstructure
 // controller applies them with its own identity, and whoever can write a ConfigTemplate, or a
 // config-template-* ConfigMap, and a Config in a namespace authors them, so:
 //
-//   - every output must be a namespaced kind the cluster serves, from any template. renderOutputs
-//     forces the Config's namespace, but the API server drops a namespace on a cluster-scoped
-//     kind and creates the object anyway (a ClusterRoleBinding, a Namespace, a PersistentVolume,
-//     a webhook configuration), so the scope is looked up here and a cluster-scoped or unknown
-//     kind is refused before anything is written. A config's outputs live in its namespace,
-//     which is also what lets them be collected with it: a namespaced owner cannot own a
-//     cluster-scoped object;
+//   - every output must be a kind the cluster serves, and only a system template, for a Config in
+//     vela-system, may emit a cluster-scoped one. renderOutputs forces the Config's namespace,
+//     but the API server drops a namespace on a cluster-scoped kind and creates the object
+//     anyway (a ClusterRoleBinding, a Namespace, a webhook configuration), so the scope is
+//     looked up here before anything is written. A system template's author is the platform,
+//     and catalog templates render cluster-scoped kinds (Prism's Grafana), but any namespace
+//     may use a system template: a cluster-scoped object is outside every tenant's namespace,
+//     its name is shared by all of them, and it outlives the Config, so only a Config the
+//     platform writes may have one. A namespaced Config cannot own such an object, so it is
+//     marked with AnnotationConfigOutputOf instead and left in place when the Config is deleted;
+//   - a template outside vela-system may not emit a Secret of type
+//     kubernetes.io/service-account-token, which would mint a token for any ServiceAccount in
+//     the namespace;
+//   - no template may emit a ConfigMap named config-template-*, which would be read as a legacy
+//     config template, and in vela-system as a system one;
 //   - only a system template, which lives in vela-system and only the platform can write,
 //     may emit kinds that carry privilege: RBAC objects, and KubeVela's own kinds (an
 //     Application the controller runs, a Config the Config webhook trusts on the controller's
 //     writes, definitions, trackers). Anywhere else that would hand the template's author the
 //     controller's rights, since nothing impersonates them here;
-//   - no output keeps the identity an Application runs as (app.oam.dev/username and group,
-//     which the Application webhook leaves alone on the controller's writes) or the
+//   - no output keeps the identity an Application runs as (app.oam.dev/username, group and
+//     service-account-name, which the Application webhook leaves alone on the controller's writes) or the
 //     app.oam.dev/namespace label the Config webhook reads on them. Those are the controller's
 //     to set when it writes on behalf of someone, never a template's.
-func checkOutputs(mapper meta.RESTMapper, tmpl *legacyconfig.ResolvedTemplate, outputs []*unstructured.Unstructured) error {
+func checkOutputs(mapper meta.RESTMapper, tmpl *legacyconfig.ResolvedTemplate, namespace string, outputs []*unstructured.Unstructured) error {
 	system := tmpl.EffectiveScope() == configv1alpha1.ConfigTemplateScopeSystem
 	for _, obj := range outputs {
 		gvk := obj.GroupVersionKind()
@@ -692,7 +703,24 @@ func checkOutputs(mapper meta.RESTMapper, tmpl *legacyconfig.ResolvedTemplate, o
 			return fmt.Errorf("output object %s %s: the kind is not served by the cluster: %w", gvk.Kind, obj.GetName(), err)
 		}
 		if mapping.Scope.Name() != meta.RESTScopeNameNamespace {
-			return fmt.Errorf("output object %s %s is cluster-scoped: a config's outputs live in its namespace", gvk.Kind, obj.GetName())
+			if !system {
+				return fmt.Errorf("output object %s %s is cluster-scoped: only a system template in %s may emit cluster-scoped objects; template %s/%s is namespace-scoped",
+					gvk.Kind, obj.GetName(), apitypes.DefaultKubeVelaNS, tmpl.Namespace, tmpl.Name)
+			}
+			if namespace != apitypes.DefaultKubeVelaNS {
+				return fmt.Errorf("output object %s %s is cluster-scoped: only a Config in %s may have cluster-scoped outputs; this Config is in %s",
+					gvk.Kind, obj.GetName(), apitypes.DefaultKubeVelaNS, namespace)
+			}
+			// renderOutputs gave it the Config's namespace; the Secret's objects-reference records it as applied
+			obj.SetNamespace("")
+		}
+		if gvk.Group == "" && gvk.Kind == "ConfigMap" && strings.HasPrefix(obj.GetName(), legacyconfig.TemplateConfigMapNamePrefix) {
+			return fmt.Errorf("output object ConfigMap %s would be read as a config template: its name starts with %s", obj.GetName(), legacyconfig.TemplateConfigMapNamePrefix)
+		}
+		if !system && gvk.Group == "" && gvk.Kind == "Secret" {
+			if secretType, _, _ := unstructured.NestedString(obj.Object, "type"); secretType == string(corev1.SecretTypeServiceAccountToken) {
+				return serviceAccountTokenError(tmpl, "output object Secret "+obj.GetName())
+			}
 		}
 		if !system && privilegedOutputGroup(gvk.Group) {
 			return fmt.Errorf("output object %s %s: only a system template in %s may emit %s objects; template %s/%s is namespace-scoped",
@@ -701,6 +729,12 @@ func checkOutputs(mapper meta.RESTMapper, tmpl *legacyconfig.ResolvedTemplate, o
 		stripIdentityMarks(obj)
 	}
 	return nil
+}
+
+// serviceAccountTokenError refuses a service account token from a template outside vela-system.
+func serviceAccountTokenError(tmpl *legacyconfig.ResolvedTemplate, what string) error {
+	return fmt.Errorf("%s: only a system template in %s may emit a Secret of type %s; template %s/%s is namespace-scoped",
+		what, apitypes.DefaultKubeVelaNS, corev1.SecretTypeServiceAccountToken, tmpl.Namespace, tmpl.Name)
 }
 
 // outputPolicyError is a refusal by checkOutputs: about the template's kinds, not the values it
@@ -723,9 +757,11 @@ func stripIdentityMarks(obj metav1.Object) {
 	if annotations := obj.GetAnnotations(); annotations != nil {
 		_, user := annotations[oam.AnnotationApplicationUsername]
 		_, group := annotations[oam.AnnotationApplicationGroup]
-		if user || group {
+		_, account := annotations[oam.AnnotationApplicationServiceAccountName]
+		if user || group || account {
 			delete(annotations, oam.AnnotationApplicationUsername)
 			delete(annotations, oam.AnnotationApplicationGroup)
+			delete(annotations, oam.AnnotationApplicationServiceAccountName)
 			obj.SetAnnotations(annotations)
 		}
 	}
@@ -859,23 +895,49 @@ func mergeMeta(existing, desired map[string]string) map[string]string {
 	return existing
 }
 
-// applyOutputs applies the template.outputs objects, owned by the Config for GC on delete.
+// applyOutputs applies the template.outputs objects. A namespaced one is owned by the Config,
+// for GC on delete; a cluster-scoped one, which only a Config in vela-system has, is marked with
+// AnnotationConfigOutputOf and outlives the Config, so a Config of the same name takes it back.
 func (r *Reconciler) applyOutputs(ctx context.Context, cfg *configv1alpha1.Config, outputs []*unstructured.Unstructured, legacyOutputs []corev1.ObjectReference, legacySecret *corev1.Secret, cutoff time.Time) error {
+	outputOf := cfg.Namespace + "/" + cfg.Name
 	for _, obj := range outputs {
-		if err := controllerutil.SetControllerReference(cfg, obj, r.Scheme); err != nil {
+		gvk := obj.GroupVersionKind()
+		mapping, err := r.RESTMapper().RESTMapping(gvk.GroupKind(), gvk.Version)
+		if err != nil {
+			return fmt.Errorf("output object %s %s: the kind is not served by the cluster: %w", gvk.Kind, obj.GetName(), err)
+		}
+		clusterScoped := mapping.Scope.Name() != meta.RESTScopeNameNamespace
+		if clusterScoped {
+			obj.SetAnnotations(mergeMeta(obj.GetAnnotations(), map[string]string{apitypes.AnnotationConfigOutputOf: outputOf}))
+		} else if err := controllerutil.SetControllerReference(cfg, obj, r.Scheme); err != nil {
 			return fmt.Errorf("failed to set owner reference on output object %s %s: %w", obj.GetKind(), obj.GetName(), err)
 		}
 		mustBeOwnedByConfig := apply.MakeCustomApplyOption(func(existing, _ client.Object) error {
-			if existing != nil && existing.GetUID() != "" && !metav1.IsControlledBy(existing, cfg) && !adoptableLegacyOutput(existing, obj, legacyOutputs, legacySecret, cutoff) {
-				return fmt.Errorf("object %s %s/%s already exists and is not owned by this Config", obj.GetKind(), obj.GetNamespace(), obj.GetName())
+			if existing == nil || existing.GetUID() == "" {
+				return nil
+			}
+			owned := metav1.IsControlledBy(existing, cfg)
+			if clusterScoped {
+				owned = existing.GetAnnotations()[apitypes.AnnotationConfigOutputOf] == outputOf
+			}
+			if !owned && !adoptableLegacyOutput(existing, obj, legacyOutputs, legacySecret, cutoff) {
+				return fmt.Errorf("object %s %s already exists and is not owned by this Config", obj.GetKind(), objectName(obj))
 			}
 			return nil
 		})
 		if err := r.applicator.Apply(ctx, obj, apply.DisableUpdateAnnotation(), apply.Quiet(), mustBeOwnedByConfig); err != nil {
-			return fmt.Errorf("failed to apply output object %s %s/%s: %w", obj.GetKind(), obj.GetNamespace(), obj.GetName(), err)
+			return fmt.Errorf("failed to apply output object %s %s: %w", obj.GetKind(), objectName(obj), err)
 		}
 	}
 	return nil
+}
+
+// objectName is <namespace>/<name>, or the name alone for a cluster-scoped object.
+func objectName(obj client.Object) string {
+	if obj.GetNamespace() == "" {
+		return obj.GetName()
+	}
+	return obj.GetNamespace() + "/" + obj.GetName()
 }
 
 // upgradeEvidence reads the upgrade's date and record for legacy adoption
