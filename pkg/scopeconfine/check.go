@@ -196,19 +196,35 @@ func (c *Checker) Namespaced(ctx context.Context, cluster string, gk schema.Grou
 	return c.scope(ctx, cluster, gk)
 }
 
-func (c *Checker) checkOne(ctx context.Context, owner string, m *unstructured.Unstructured, marked marks, batch map[schema.GroupKind]bool, skipUnknown bool) error {
-	gk := m.GroupVersionKind().GroupKind()
-	cluster := oam.GetCluster(m)
-	if cluster == "" {
-		cluster, _ = multicluster.ClusterFrom(ctx)
+// NamespacedAmong is Namespaced for an object rendered beside objs: a kind the
+// catalogue does not know takes the scope a CustomResourceDefinition in objs
+// gives it, as CheckRendered judges it.
+func (c *Checker) NamespacedAmong(ctx context.Context, cluster string, gk schema.GroupKind, objs []*unstructured.Unstructured) (namespaced, known bool) {
+	if c == nil {
+		return false, false
 	}
-	namespaced, known := false, false
+	return c.scopeOf(ctx, cluster, gk, batchScopes(objs))
+}
+
+// scopeOf is gk's scope on cluster from the catalogue, or else from a
+// CustomResourceDefinition in batch.
+func (c *Checker) scopeOf(ctx context.Context, cluster string, gk schema.GroupKind, batch map[schema.GroupKind]bool) (namespaced, known bool) {
 	if c.scope != nil {
 		namespaced, known = c.scope(ctx, cluster, gk)
 	}
 	if !known {
 		namespaced, known = batch[gk]
 	}
+	return namespaced, known
+}
+
+func (c *Checker) checkOne(ctx context.Context, owner string, m *unstructured.Unstructured, marked marks, batch map[schema.GroupKind]bool, skipUnknown bool) error {
+	gk := m.GroupVersionKind().GroupKind()
+	cluster := oam.GetCluster(m)
+	if cluster == "" {
+		cluster, _ = multicluster.ClusterFrom(ctx)
+	}
+	namespaced, known := c.scopeOf(ctx, cluster, gk, batch)
 	if !known && skipUnknown {
 		return nil
 	}
