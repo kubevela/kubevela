@@ -68,9 +68,10 @@ func (h *resourceKeeper) mustBeControlled() apply.ApplyOption {
 // policy that applies to it (take-over, read-only, shared-resource) lets it through, as in
 // dispatch. With the pre-dispatch dry run on, this check keeps a refused manifest out of the
 // trackers; with it off a manifest is recorded before it is applied, so being recorded does
-// not show the owner manages the object. The policies are matched against the manifest
-// recorded for mr, as dispatch matched them. When none is stored (apply-once records the
-// metadata only), they are matched against rendered, the owner's own manifest for mr with
+// not show the owner manages the object. The policies are matched against the manifest the
+// current or root tracker records for mr, as dispatch matched them. When neither records it,
+// or the record stores none (apply-once records the metadata only), they are matched against
+// rendered, the owner's own manifest for mr with
 // the labels dispatch sets, or, when that is nil, against what the record itself says of the
 // manifest. They are never matched against live, whose labels are not the owner's to vouch
 // for.
@@ -105,14 +106,15 @@ func recordedMetadataOf(mr v1beta1.ManagedResource) *unstructured.Unstructured {
 	return obj
 }
 
-// recordedManifestOf returns a copy of the manifest the first tracker that records mr stores
-// for it, or nil when that record stores none: an earlier revision's manifest is not the one
-// the current record stands for.
+// recordedManifestOf returns a copy of the manifest the current or root tracker stores for mr,
+// or nil when neither records it or the record stores none. Only those trackers record what
+// this revision dispatched: a history tracker's manifest is what an earlier revision applied,
+// and the rendered manifest stands for this one.
 func (h *resourceKeeper) recordedManifestOf(mr v1beta1.ManagedResource) *unstructured.Unstructured {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	key := mr.ResourceKey()
-	for _, rt := range append([]*v1beta1.ResourceTracker{h._currentRT, h._rootRT}, h._historyRTs...) {
+	for _, rt := range []*v1beta1.ResourceTracker{h._currentRT, h._rootRT} {
 		if rt == nil {
 			continue
 		}

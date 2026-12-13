@@ -109,7 +109,7 @@ var _ = Describe("Whether the keeper applies over a live object", func() {
 		Expect(keeper(readOnly(recorded)).AppliesOver(mr, nil, live(foreign, nil))).Should(BeTrue())
 	})
 
-	It("matches a policy against the rendered manifest when the current record stores none, not an earlier revision's", func() {
+	It("matches a policy against the rendered manifest when the current record stores none or there is none, not an earlier revision's", func() {
 		manifest := func(compType string) *unstructured.Unstructured {
 			u := live(map[string]string{oam.WorkloadTypeLabel: compType, oam.LabelAppComponent: "db"}, nil)
 			u.SetResourceVersion("")
@@ -130,6 +130,14 @@ var _ = Describe("Whether the keeper applies over a live object", func() {
 		emptyRecord := withHistory("worker")
 		emptyRecord._currentRT.Spec.ManagedResources[0].Data = &runtime.RawExtension{}
 		Expect(emptyRecord.AppliesOver(mr, manifest("webservice"), live(nil, nil))).Should(BeFalse())
+		By("nor when the current tracker does not record it at all")
+		notRecorded := withHistory("worker")
+		notRecorded._currentRT.Spec.ManagedResources = nil
+		Expect(notRecorded.AppliesOver(mr, manifest("webservice"), live(nil, nil))).Should(BeFalse())
+		By("nor when the tracker recording it is being deleted")
+		now := metav1.Now()
+		notRecorded._historyRTs[0].SetDeletionTimestamp(&now)
+		Expect(notRecorded.AppliesOver(mr, manifest("webservice"), live(nil, nil))).Should(BeFalse())
 	})
 
 	It("accepts another owner's object only when it is shared and the policy shares it", func() {

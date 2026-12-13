@@ -133,7 +133,7 @@ func SetUserInfoInAnnotation(obj *metav1.ObjectMeta, userInfo authv1.UserInfo) {
 
 // roundTrips reports whether group reads back from the group annotation as itself: the
 // annotation is split on the separator, each group trimmed and empty ones dropped, so an empty
-// group, one holding the separator or one with spaces around it does not read back as stamped.
+// group, one holding the separator or one with whitespace around it does not read back as stamped.
 func roundTrips(group string) bool {
 	return group != "" && !strings.Contains(group, groupSeparator) && strings.TrimSpace(group) == group
 }
