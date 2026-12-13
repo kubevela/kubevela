@@ -763,7 +763,7 @@ func (m *Migrator) migrateConfigSecret(ctx context.Context, secret *corev1.Secre
 		return
 	}
 	if outside := outputsOutside(refs, secret.Namespace); len(outside) > 0 {
-		finish(MigrationConflict, fmt.Sprintf("%d output object(s) outside %s would be recreated there by the controller: %s",
+		finish(MigrationConflict, fmt.Sprintf("%d output object(s) the controller would not keep in place for a Config in %s: %s",
 			len(outside), secret.Namespace, strings.Join(outside, ", ")))
 		return
 	}
@@ -1111,20 +1111,29 @@ func ObjectReferences(secret *corev1.Secret) ([]corev1.ObjectReference, error) {
 	return refs, nil
 }
 
-// outputsOutside names the output objects that do not live in the Secret's
-// namespace, cluster-scoped ones included. The Config controller renders every
-// output into the Config's namespace, so adopting such a config would make it
-// recreate the object there, repoint objects-reference at the copy and orphan the
-// original. Migration reports these as a conflict for the operator to settle.
+// outputsOutside names the output objects the Config controller would not render where they
+// live (outputInPlace). Adopting a config with one would make the controller recreate it,
+// repoint objects-reference at the copy and orphan the original, or leave the Config in Error.
+// Migration reports these as a conflict for the operator to settle.
 func outputsOutside(refs []corev1.ObjectReference, namespace string) []string {
 	var names []string
 	for _, ref := range refs {
-		if ref.Namespace == namespace {
-			continue
+		switch {
+		case outputInPlace(ref, namespace):
+		case ref.Namespace == "":
+			names = append(names, fmt.Sprintf("%s %s", ref.Kind, ref.Name))
+		default:
+			names = append(names, fmt.Sprintf("%s %s/%s", ref.Kind, ref.Namespace, ref.Name))
 		}
-		names = append(names, fmt.Sprintf("%s %s/%s", ref.Kind, ref.Namespace, ref.Name))
 	}
 	return names
+}
+
+// outputInPlace reports an output the Config controller renders where it lives: a namespaced one
+// in the config's namespace, and a cluster-scoped one (a reference with no namespace) for a
+// config in vela-system, the only Configs that may have one.
+func outputInPlace(ref corev1.ObjectReference, namespace string) bool {
+	return ref.Namespace == namespace || (ref.Namespace == "" && namespace == types.DefaultKubeVelaNS)
 }
 
 // LegacyOutputPredates reports an object created before the legacy config Secret that lists it in
@@ -1151,7 +1160,7 @@ func (m *Migrator) untrustedOutputs(ctx context.Context, secret *corev1.Secret, 
 	var evidence UpgradeEvidence
 	found := 0
 	for _, ref := range refs {
-		if ref.Namespace != secret.Namespace {
+		if !outputInPlace(ref, secret.Namespace) {
 			continue
 		}
 		obj := convertObjectReference2Unstructured(ref)
@@ -1203,6 +1212,7 @@ func (m *Migrator) untrustedOutputs(ctx context.Context, secret *corev1.Secret, 
 // resumed run finishes whatever an earlier one left.
 func (m *Migrator) adopt(ctx context.Context, cfg *configv1alpha1.Config, secret *corev1.Secret, refs []corev1.ObjectReference, vouched bool) error {
 	for _, ref := range refs {
+		// a cluster-scoped output cannot be owned by the Config; the controller marks it instead
 		if ref.Namespace != secret.Namespace {
 			continue
 		}

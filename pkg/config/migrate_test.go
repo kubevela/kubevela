@@ -250,11 +250,11 @@ var _ = Describe("Migrating legacy templates and configs", func() {
 				Expect(client.IgnoreNotFound(k8sClient.DeleteAllOf(ctx, obj, client.InNamespace(ns)))).Should(Succeed())
 			}
 		}
-		for _, name := range []string{"shared", "shared2", "shared-all", "denied", "flaky", "ca-sys"} {
+		for _, name := range []string{"shared", "shared2", "shared-all", "denied", "flaky", "ca-sys", "crole-tpl"} {
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: TemplateConfigMapNamePrefix + name}}))).Should(Succeed())
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &configv1alpha1.ConfigTemplate{ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: name}}))).Should(Succeed())
 		}
-		for _, name := range []string{"sys-denied", "sys-flaky"} {
+		for _, name := range []string{"sys-denied", "sys-flaky", "sys-crole"} {
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: name}}))).Should(Succeed())
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &configv1alpha1.Config{ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: name}}))).Should(Succeed())
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: types.DefaultKubeVelaNS, Name: name + "-local"}}))).Should(Succeed())
@@ -541,7 +541,7 @@ var _ = Describe("Migrating legacy templates and configs", func() {
 			secret := writeLegacyConfig(ns, "xns", ns, "cfg-x")
 			var remoteOut corev1.ConfigMap
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: other, Name: "cfg-x-remote"}, &remoteOut)).Should(Succeed())
-			const reason = "1 output object(s) outside mig-one would be recreated there by the controller: ConfigMap mig-one-other/cfg-x-remote"
+			const reason = "1 output object(s) the controller would not keep in place for a Config in mig-one: ConfigMap mig-one-other/cfg-x-remote"
 
 			recorder := record.NewFakeRecorder(10)
 			for _, dry := range []bool{true, false} {
@@ -1401,6 +1401,35 @@ var _ = Describe("Migrating legacy templates and configs", func() {
 			Expect(report.Results[0].Outcome).Should(Equal(MigrationAdopted))
 		})
 
+		It("vets a cluster-scoped output of a config in vela-system like a namespaced one", func() {
+			sys := types.DefaultKubeVelaNS
+			role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "mig-admin-crole"}}
+			Expect(k8sClient.Create(ctx, role)).Should(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, role))).Should(Succeed()) })
+			time.Sleep(1100 * time.Millisecond) // creation timestamps have one-second resolution
+			writeLegacyTemplate(sys, "crole-tpl", legacyTemplateCUE("crole-tpl", "system", false, ""))
+			secret := writeLegacyConfig(sys, "crole-tpl", sys, "sys-crole")
+			refs, err := ObjectReferences(secret)
+			Expect(err).Should(Succeed())
+			withRole := append(refs, corev1.ObjectReference{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole", Name: role.Name})
+			content, err := json.Marshal(withRole)
+			Expect(err).Should(Succeed())
+			secret.Data[SaveObjectReferenceKey] = content
+			Expect(k8sClient.Update(ctx, secret)).Should(Succeed())
+
+			report, err := migrator.MigrateConfig(ctx, sys, "sys-crole", MigrationOptions{DryRun: true})
+			Expect(err).Should(Succeed())
+			Expect(report.Results[0].Outcome).Should(Equal(MigrationConflict))
+			Expect(report.Results[0].Reason).Should(ContainSubstring("ClusterRole mig-admin-crole"))
+			Expect(report.Results[0].Reason).Should(ContainSubstring("existed before"))
+
+			By("an output that is gone no longer blocks it, and nothing outside the namespace is named")
+			Expect(k8sClient.Delete(ctx, role)).Should(Succeed())
+			report, err = NewMigrator(k8sClient).MigrateConfig(ctx, sys, "sys-crole", MigrationOptions{})
+			Expect(err).Should(Succeed())
+			Expect(report.Results[0].Outcome).Should(Equal(MigrationAdopted), report.Results[0].Reason)
+		})
+
 		// Jerrin's review item 3: the age rule alone compared against objects-reference as it is
 		// now, so an entry added later, naming an administrator's object created after the
 		// Secret, was adopted, and deleting the Config deleted the object.
@@ -1773,14 +1802,16 @@ var _ = Describe("Migrating legacy templates and configs", func() {
 		})
 	})
 
-	It("leaves a cluster-scoped output alone and rejects a malformed reference key", func() {
+	It("leaves a cluster-scoped output alone outside vela-system and rejects a malformed reference key", func() {
 		secret := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "cluster-out"},
-			Data:       map[string][]byte{SaveObjectReferenceKey: []byte(`[{"kind":"ClusterRole","apiVersion":"rbac.authorization.k8s.io/v1","name":"x"}]`)},
+			Data:       map[string][]byte{SaveObjectReferenceKey: []byte(`[{"kind":"ClusterRole","apiVersion":"rbac.authorization.k8s.io/v1","name":"x"},{"kind":"ConfigMap","apiVersion":"v1","namespace":"other","name":"y"}]`)},
 		}
 		refs, err := ObjectReferences(secret)
 		Expect(err).Should(Succeed())
-		Expect(outputsOutside(refs, "default")).Should(Equal([]string{"ClusterRole /x"}))
+		Expect(outputsOutside(refs, "default")).Should(Equal([]string{"ClusterRole x", "ConfigMap other/y"}))
+		// a config in vela-system may keep its cluster-scoped outputs, as the controller renders them
+		Expect(outputsOutside(refs, types.DefaultKubeVelaNS)).Should(Equal([]string{"ConfigMap other/y"}))
 		refs, err = ObjectReferences(&corev1.Secret{})
 		Expect(err).Should(Succeed())
 		Expect(refs).Should(BeNil())
