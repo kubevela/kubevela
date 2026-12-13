@@ -10,7 +10,7 @@
 #     --release     Helm release name (default kubevela)
 #     --namespace   release namespace (default vela-system)
 #     --json        print the findings as JSON
-#     -v            also list each check (numbered 1 to 39 in the analysis below) with its finding count
+#     -v            also list each check (numbered 1 to 46 in the analysis below) with its finding count
 #     -q            print only the summary line
 #     --resolve     resolve the hostnames workflow steps call, from this machine (not from the
 #                   cluster, whose DNS can differ), and check the addresses too
@@ -155,12 +155,18 @@ collect() {
 		echo "error: cannot list resourcetrackers: $(cat "$tmp/err")" >&2
 		exit 2
 	fi
-	# Every ApplicationRevision by metadata only, for the revisions check: which Application it names,
-	# its owner and its hash. applicationrevisions.json holds only those pinned Applications render from.
-	if ! kubectl get applicationrevisions.core.oam.dev -A -o json 2>"$tmp/err" | jq '{items: [.items[] | {metadata: {
+	# Every ApplicationRevision by metadata only, for the revisions checks: which Application it names,
+	# its owner, its hash, and the field managers that wrote what it renders from (its spec, owner
+	# references or app.oam.dev/* labels, outside the status subresource). applicationrevisions.json
+	# holds only those pinned Applications render from.
+	if ! kubectl get applicationrevisions.core.oam.dev -A -o json --show-managed-fields 2>"$tmp/err" | jq '{items: [.items[] | {metadata: {
 			name: .metadata.name, namespace: .metadata.namespace,
 			labels: ((.metadata.labels // {}) | with_entries(select(.key == "app.oam.dev/name" or .key == "app.oam.dev/app-revision-hash"))),
-			ownerReferences: [(.metadata.ownerReferences // [])[] | {apiVersion, kind, name, uid, controller}]}}]}' \
+			ownerReferences: [(.metadata.ownerReferences // [])[] | {apiVersion, kind, name, uid, controller}]},
+		writers: [(.metadata.managedFields // [])[] | select((.subresource // "") == "")
+			| select(.fieldsV1 | has("f:spec") or ((.["f:metadata"] // {}) | has("f:ownerReferences")
+				or ((.["f:labels"] // {}) | keys | any(startswith("f:app.oam.dev/")))))
+			| .manager] | unique}]}' \
 		>"$tmp/applicationrevisions-all.json"; then
 		echo "error: cannot list applicationrevisions: $(cat "$tmp/err")" >&2
 		exit 2
@@ -244,6 +250,8 @@ collect() {
 	collect_helm_releases
 	collect_pinned_revisions
 	collect_api_resources
+	collect_workflow_contexts
+	collect_flux
 }
 
 # collect_api_resources writes the kinds the cluster serves, by group with their scope, and every
@@ -254,9 +262,9 @@ collect_api_resources() {
 	kubectl api-resources --no-headers >"$tmp/api-resources.txt" 2>/dev/null || partial=true
 	kubectl api-versions >"$tmp/api-versions.txt" 2>/dev/null || partial=true
 	if [ -s "$tmp/api-resources.txt" ] && [ -s "$tmp/api-versions.txt" ]; then
-		awk 'NF >= 4 {print $(NF-2) "\t" $(NF-1) "\t" $NF}' "$tmp/api-resources.txt" |
+		awk 'NF >= 4 {print $1 "\t" $(NF-2) "\t" $(NF-1) "\t" $NF}' "$tmp/api-resources.txt" |
 			jq -Rn --argjson partial "$partial" --rawfile v "$tmp/api-versions.txt" '{
-				items: [inputs | split("\t") | {group: (.[0] | if contains("/") then split("/")[0] else "" end), kind: .[2], namespaced: (.[1] == "true")}] | unique,
+				items: [inputs | split("\t") | {resource: .[0], group: (.[1] | if contains("/") then split("/")[0] else "" end), kind: .[3], namespaced: (.[2] == "true")}] | unique,
 				versions: ($v | split("\n") | map(select(. != ""))), partial: $partial}' >"$tmp/api-resources.json"
 	fi
 	rm -f "$tmp/api-resources.txt" "$tmp/api-versions.txt"
@@ -311,6 +319,60 @@ collect_secret_hosts() {
 		sep=","
 	done <"$tmp/secret-refs.tsv"
 	echo ']}' >>"$tmp/secret-hosts.json"
+}
+
+# collect_workflow_contexts reads, by metadata only, the workflow context ConfigMap each
+# Application's status.workflow.contextBackend names in the Application's own namespace, for the
+# workflow-context-reference check. One that does not exist is left out; one that cannot be read
+# is recorded with the reason.
+collect_workflow_contexts() {
+	local ns name
+	jq -r '.items[] | .metadata.namespace as $ns | (.status.workflow.contextBackend // {}) as $r
+		| select(($r.name // "") != "" and (($r.namespace // "") == "" or $r.namespace == $ns))
+		| [$ns, $r.name] | @tsv' "$tmp/applications.json" | sort -u | while IFS="$(printf '\t')" read -r ns name; do
+			if kubectl get configmap -n "$ns" "$name" -o json --ignore-not-found >"$tmp/ctx.json" 2>"$tmp/err"; then
+				[ -s "$tmp/ctx.json" ] || continue
+				jq -c '{metadata: {namespace: .metadata.namespace, name: .metadata.name, ownerReferences: (.metadata.ownerReferences // [])}}' "$tmp/ctx.json"
+			else
+				jq -nc --arg ns "$ns" --arg n "$name" --arg e "$(head -n 1 "$tmp/err")" '{metadata: {namespace: $ns, name: $n}, error: $e}'
+			fi
+		done | jq -s '{items: .}' >"$tmp/workflow-contexts.json"
+	rm -f "$tmp/ctx.json"
+}
+
+# collect_flux reads, when Flux is installed, the HelmReleases and Kustomizations KubeVela applied
+# (labelled app.oam.dev/name) with what decides which objects they manage, and every object of the
+# kinds the resource tree lists under them that carries a Flux release's labels, by metadata only.
+# The labels are listed in separate calls: a selector on one does not find the other.
+collect_flux() {
+	local kinds=deployments.apps,statefulsets.apps,configmaps,secrets,services,persistentvolumeclaims,ingresses.networking.k8s.io,serviceaccounts,roles.rbac.authorization.k8s.io,rolebindings.rbac.authorization.k8s.io
+	local found=false label
+	: >"$tmp/flux.jsonl"
+	if kubectl get crd helmreleases.helm.toolkit.fluxcd.io >/dev/null 2>&1; then
+		found=true
+		kubectl get helmreleases.helm.toolkit.fluxcd.io -A -l app.oam.dev/name -o json 2>/dev/null |
+			jq -c '.items[] | {kind: "HelmRelease", metadata: {namespace: .metadata.namespace, name: .metadata.name},
+				namespaces: ([.metadata.namespace, (.spec.targetNamespace // empty), ((.status.history // [])[] | .namespace // empty)] | unique)}' \
+			>>"$tmp/flux.jsonl" || true
+	fi
+	if kubectl get crd kustomizations.kustomize.toolkit.fluxcd.io >/dev/null 2>&1; then
+		found=true
+		kubectl get kustomizations.kustomize.toolkit.fluxcd.io -A -l app.oam.dev/name -o json 2>/dev/null |
+			jq -c '.items[] | {kind: "Kustomization", metadata: {namespace: .metadata.namespace, name: .metadata.name},
+				namespaces: ([.metadata.namespace, (.spec.targetNamespace // empty)] | unique),
+				inventory: (if .status.inventory.entries then [.status.inventory.entries[] | .id] else null end)}' \
+			>>"$tmp/flux.jsonl" || true
+	fi
+	if $found; then
+		for label in helm.toolkit.fluxcd.io/name kustomize.toolkit.fluxcd.io/name; do
+			kubectl get "$kinds" -A -l "$label" -o json 2>/dev/null |
+				jq -c '.items[] | {kind: "child", apiVersion, objkind: .kind, metadata: {namespace: .metadata.namespace, name: .metadata.name,
+					labels: ((.metadata.labels // {}) | with_entries(select(.key | test("toolkit\\.fluxcd\\.io/(name|namespace)$"))))}}' \
+				>>"$tmp/flux.jsonl" || true
+		done
+	fi
+	jq -s '{items: (. | unique)}' "$tmp/flux.jsonl" >"$tmp/flux.json"
+	rm -f "$tmp/flux.jsonl"
 }
 
 # collect_helm_releases finds what the Helm releases of helmchart components outside the system
@@ -496,7 +558,7 @@ decode_trackers() {
 for f in applications workflows componentdefinitions traitdefinitions policydefinitions workflowstepdefinitions \
 	definitionrevisions namespaces configmaps deny-configmaps secrets secret-hosts deployment argocd-applications packages \
 	resourcetrackers helm-releases cluster-scoped-kinds applicationrevisions addon-registries \
-	applicationrevisions-all; do
+	applicationrevisions-all workflow-contexts flux; do
 	[ -s "$tmp/$f.json" ] || echo '{"items":[]}' >"$tmp/$f.json"
 done
 decode_trackers
@@ -558,6 +620,9 @@ def first_version: {
 
 ($values[0] // {}) as $vals
 | ($vals.systemDefinitionNamespace // $ns | if . == "" or . == null then $ns else . end) as $sysns
+# legacyset($k): the release sets legacy.$k to audit or on, keeping what 1.12 refuses.
+| def legacyset($k): ($vals.legacy[$k] // "off" | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
+  .
 | (items($deploy)[0].spec.template.spec.containers[0] // {}) as $ctr
 | ($ctr.args // []) as $args
 | ([$args[] | select(startswith("--feature-gates=")) | ltrimstr("--feature-gates=") | split(",")[]
@@ -2264,7 +2329,161 @@ else [
     | f("warn"; "application-revisions"; "ApplicationRevision \($r | nn)";
         "\($why | join("; ")); 1.12 takes the revisions that exist at the upgrade as the controller's";
         "check that KubeVela wrote it; if not, delete it before upgrading, and set a new app.oam.dev/publishVersion on a pinned Application that renders from it";
-        guide("application-revisions")) )
+        guide("application-revisions")) ),
+
+# 40. ref-objects under --ref-objects-available-scope=namespace: 1.12 refuses a reference to a
+# cluster-scoped kind before reading it (pkg/component/ref_objects.go), as the read runs as the
+# controller and reaches every object of the kind. A reference names its kind by resource (mapped
+# through the cluster's resources, as the RESTMapper does) or by apiVersion and kind.
+  ( select((arg("ref-objects-available-scope") // "global") == "namespace" and $apiRead)
+    | items($apps)[] as $a
+    | ($a.spec.components // [])[] | select((.type // "" | split("@")[0]) == "ref-objects") as $c
+    | [ ($c.properties.objects // [])[] as $o
+        | ( if ($o.resource // "") != "" then
+              first(($api.items // [])[] | select(.group == ($o.group // "")
+                and (.resource == $o.resource or (.kind | ascii_downcase) == ($o.resource | ascii_downcase)))) // empty
+            elif ($o.kind // "") != "" then
+              {group: ($o.apiVersion // "" | if contains("/") then split("/")[0] else "" end), kind: $o.kind}
+            else empty end )
+        | select($scopeOf["\(.group)/\(.kind)"] == false) | .kind ] | unique as $kinds
+    | select($kinds | length > 0)
+    | if legacyset("refObjectsClusterScoped") then
+        f("info"; "ref-objects-cluster-scoped"; "Application \($a | nn)";
+          "component \($c.name) (ref-objects) refers to cluster-scoped \($kinds | join(", ")); legacy.refObjectsClusterScoped keeps that working under --ref-objects-available-scope=namespace for now, and reports each use";
+          "refer to namespaced objects only before the flag is removed";
+          guide("tenant-isolation-other"))
+      else
+        f("error"; "ref-objects-cluster-scoped"; "Application \($a | nn)";
+          "component \($c.name) (ref-objects) refers to cluster-scoped \($kinds | join(", ")): with --ref-objects-available-scope=namespace, 1.12 refuses a reference to a cluster-scoped kind, so the component fails to render";
+          "refer to namespaced objects only, or set legacy.refObjectsClusterScoped: audit while you move it";
+          guide("tenant-isolation-other"))
+      end ),
+
+# 41. The shipped service-account trait, for an Application outside vela-system, refuses a
+# namespace-scoped privilege with the escalate, bind or impersonate verb, or * on roles or
+# identities (vela-templates/definitions/internal/trait/service-account.cue legacyErrs).
+  ( items($apps)[] as $a | select($a.metadata.namespace != "vela-system")
+    | ($a.spec.components // [])[] as $c
+    | ($c.traits // [])[] | select((.type // "" | split("@")[0]) == "service-account") as $t
+    | [ ($t.properties.privileges // [])[] | select((.scope // "namespace") == "namespace")
+        | (.verbs // []) as $v | (.resources // []) as $r
+        | ( ($v[] | select(. == "escalate" or . == "bind" or . == "impersonate")),
+            (select($v | index("*")) | $r[]
+              | select(test("^([*]|roles|clusterroles|users|groups|serviceaccounts|uids|userextras/.*)$")) | "* on \(.)") ) ]
+      | unique as $bad
+    | select($bad | length > 0)
+    | if legacyset("serviceAccountRoleVerbs") then
+        f("info"; "service-account-role-verbs"; "Application \($a | nn)";
+          "component \($c.name): the service-account trait grants \($bad | join(", ")); legacy.serviceAccountRoleVerbs keeps that working for now, and reports each use";
+          "grant those through a role an administrator binds, before the flag is removed";
+          guide("tenant-isolation-other"))
+      else
+        f("error"; "service-account-role-verbs"; "Application \($a | nn)";
+          "component \($c.name): the service-account trait grants \($bad | join(", ")) in namespace \($a.metadata.namespace): 1.12 refuses those for an Application outside vela-system, so the component fails to render";
+          "drop them from the trait's privileges and have an administrator bind a role that grants them, or set legacy.serviceAccountRoleVerbs: audit while you do";
+          guide("tenant-isolation-other"))
+      end ),
+
+# 42. CueX Package providers: 1.12 verifies the TLS certificate of an HTTPS provider, which 1.11
+# did not (pkg/cue/externalpackages GuardProviderClient). Whether a certificate verifies is not
+# known from here.
+  ( items($pkgs)[] | select((.spec.provider.endpoint // "") | ascii_downcase | startswith("https://"))
+    | (.spec.provider.endpoint | urlhost) as $h
+    | if legacyset("packageProviderInsecureTLS") then
+        f("info"; "package-provider-tls"; "Package \(nn)";
+          "its provider \($h) is called over HTTPS; legacy.packageProviderInsecureTLS keeps calling it without verifying the certificate for now, and reports each call";
+          "make sure the certificate is valid for \($h) and signed by a CA vela-core trusts before the flag is removed";
+          guide("packages"))
+      else
+        f("warn"; "package-provider-tls"; "Package \(nn)";
+          "its provider \($h) is called over HTTPS: 1.11 did not verify the certificate, 1.12 does, so a self-signed certificate, one from a private CA vela-core does not trust, or one for another name fails every call and the definitions that import it fail to render";
+          "check the certificate is valid for \($h) and signed by a CA in vela-core's image, or set legacy.packageProviderInsecureTLS: audit while you fix it";
+          guide("packages"))
+      end ),
+
+# 43. Remote Terraform modules: 1.11 kept one clone per definition name, so same-named definitions
+# of one repository shared it; 1.12 clones for each definition with its own credentials
+# (pkg/controller/utils/capability.go). A same-named definition without credentials, beside one
+# with them, may have read a private repository through the other's clone.
+  ( [ items($cdefs)[] | select(.spec.schematic.terraform.type? == "remote")
+      | (.spec.schematic.terraform.configuration // "") as $u
+      | {d: ., url: ($u | sub("://[^/@]*@"; "://")),
+         creds: (($u | test("://[^/@]*@")) or .spec.schematic.terraform.gitCredentialsSecretReference != null)} ]
+    | group_by([.d.metadata.name, .url])[] | select(length > 1 and any(.[]; .creds) and any(.[]; .creds | not))
+    | ([.[] | select(.creds) | .d | nn]) as $with
+    | .[] | select(.creds | not) | .d as $d
+    | if legacyset("terraformSharedCache") then
+        f("info"; "terraform-shared-cache"; "ComponentDefinition \($d | nn)";
+          "its remote Terraform module \(.url) has no credentials of its own, and \($with | join(", ")) of the same name has them; legacy.terraformSharedCache lets it read that definition's clone when its own fails, and reports each use";
+          "give it gitCredentialsSecretReference before the flag is removed, if the repository needs credentials";
+          guide("tenant-isolation-other"))
+      else
+        f("warn"; "terraform-shared-cache"; "ComponentDefinition \($d | nn)";
+          "its remote Terraform module \(.url) has no credentials of its own, and \($with | join(", ")) of the same name has them: 1.11 kept one clone per name, so it may have read the repository through that clone; 1.12 clones for it alone, so if the repository needs credentials its components fail to render";
+          "give it gitCredentialsSecretReference (or credentials of its own in the URL), or set legacy.terraformSharedCache: audit while you do";
+          guide("tenant-isolation-other"))
+      end ),
+
+# 44. Workflow context: 1.12 copies into an Application's revision only the context ConfigMap the
+# workflow engine made for it, in its namespace, named workflow-<app>-context (or that with a
+# five-character suffix) and controlled by its UID (application/revision.go ownWorkflowContext).
+# status.workflow.contextBackend, which names it, is written by whoever can write the status.
+  ( byname(items($wfctx)) as $cmidx
+    | items($apps)[] as $a | ($a.status.workflow.contextBackend // null) as $ref
+    | select($ref != null and ($ref.name // "") != "")
+    | "workflow-\($a.metadata.name)-context" as $want
+    | ( if ($ref.namespace // "") != "" and $ref.namespace != $a.metadata.namespace then "is in namespace \($ref.namespace), not the Application's"
+        elif ($ref.name | startswith($want) | not) or (($ref.name | ltrimstr($want)) | . != "" and (test("^-.{5}$") | not))
+        then "is not named \($want)"
+        else $cmidx["\($a.metadata.namespace)/\($ref.name)"] as $cm
+          | if $cm == null or $cm.error then empty
+            elif any(($cm.metadata.ownerReferences // [])[]; .controller == true and .uid == $a.metadata.uid) then empty
+            else "is not controlled by the Application" end
+        end ) as $why
+    | if legacyset("workflowContextReference") then
+        f("info"; "workflow-context-reference"; "Application \($a | nn)";
+          "its status.workflow.contextBackend names ConfigMap \($ref.name), which \($why); legacy.workflowContextReference keeps copying it into the Application's revisions for now, and reports each use";
+          "find out who set status.workflow.contextBackend, and restart the workflow (vela workflow restart) so the engine points it at its own ConfigMap";
+          guide("tenant-isolation-other"))
+      else
+        f("warn"; "workflow-context-reference"; "Application \($a | nn)";
+          "its status.workflow.contextBackend names ConfigMap \($ref.name), which \($why): the workflow engine never points it there, and 1.12 no longer copies such a ConfigMap into the Application's revisions";
+          "find out who set status.workflow.contextBackend, and restart the workflow (vela workflow restart) so the engine points it at its own ConfigMap; or set legacy.workflowContextReference: audit while you look";
+          guide("tenant-isolation-other"))
+      end ),
+
+# 45. Revision writers: 1.12 lets only vela-core and the chart's revisionWriters write what an
+# ApplicationRevision renders from (pkg/webhook/core.oam.dev/v1beta1/applicationrevision). Read from
+# each revision's managedFields: a field manager other than vela-core's (kubevela) wrote its spec,
+# owner references or app.oam.dev/* labels. A manager names a tool, not the account it ran as.
+  ( [ items($allrevs)[] | . as $r | ($r.writers // [])[] | select(. != "kubevela") | {m: ., r: ($r | nn)} ]
+    | group_by(.m)[] | (.[0].m) as $m | (map(.r) | unique) as $revs
+    | f(if legacyset("revisionWrites") then "info" else "warn" end; "revision-writes"; "Field manager \($m)";
+        "it wrote the spec, owner references or app.oam.dev/* labels of \($revs | length) ApplicationRevision\(if ($revs | length) == 1 then "" else "s" end) (\($revs[:5] | join(", "))\(if ($revs | length) > 5 then ", ..." else "" end)): 1.12 refuses those writes from anyone but vela-core and revisionWriters\(if legacyset("revisionWrites") then "; legacy.revisionWrites keeps them for revisions without a controller owner reference, and reports each use" else "" end), and from anyone but vela-core for a revision with a controller owner reference";
+        "if \($m) is a tool you run (a backup restore, say), add the account it runs as to revisionWriters; a vela CLI older than the server is upgraded with it";
+        guide("pinned-revisions")) ),
+
+# 46. Flux children in the resource tree: 1.12 counts an object carrying a HelmRelease's or
+# Kustomization's labels as its child only when it manages it: listed in a Kustomization's
+# inventory, or else in the release's own namespace, spec.targetNamespace or (HelmRelease) a
+# namespace its status.history records (pkg/workflow/providers/query/tree.go fluxManaged).
+  ( items($flux) as $fl
+    | [$fl[] | select(.kind == "child")] as $children
+    | $fl[] | select(.kind == "HelmRelease" or .kind == "Kustomization") as $p
+    | ($p.kind | if . == "HelmRelease" then "helm" else "kustomize" end) as $pre
+    | [ $children[]
+        | select(.metadata.labels["\($pre).toolkit.fluxcd.io/name"] == $p.metadata.name
+            and .metadata.labels["\($pre).toolkit.fluxcd.io/namespace"] == $p.metadata.namespace)
+        | . as $o | (.apiVersion | if contains("/") then split("/")[0] else "" end) as $g
+        | select(if $p.inventory != null
+            then ($p.inventory | index("\($o.metadata.namespace)_\($o.metadata.name | if $g == "rbac.authorization.k8s.io" then gsub(":"; "__") else . end)_\($g)_\($o.objkind)")) == null
+            else ($p.namespaces | index($o.metadata.namespace)) == null end)
+        | "\(.objkind) \(.metadata.namespace)/\(.metadata.name)" ] | unique as $extra
+    | select($extra | length > 0)
+    | f("info"; "flux-tree-labels"; "\($p.kind) \($p | nn)";
+        "\($extra[:5] | join(", "))\(if ($extra | length) > 5 then " and \(($extra | length) - 5) more" else "" end) carry its labels but it does not manage them; \(if legacyset("fluxTreeLabels") then "legacy.fluxTreeLabels keeps counting them as its children in the resource tree for now, and reports each use" else "1.12 leaves them out of the Application's resource tree, status and endpoints" end)";
+        "nothing to do unless you relied on them in the resource tree; anyone who can create an object can give it these labels, so check that whoever labelled them meant to";
+        guide("tenant-isolation-other")) )
 ] end)
 | map(select(. != null))
 | unique_by([.level, .check, .object, .problem])
@@ -2289,6 +2508,7 @@ findings="$(jq -n \
 	--slurpfile hman "$tmp/helm-manifest.json" --slurpfile pkgs "$tmp/packages.json" --slurpfile rts "$tmp/resourcetrackers.json" \
 	--slurpfile hrels "$tmp/helm-releases.json" --slurpfile cskinds "$tmp/cluster-scoped-kinds.json" \
 	--slurpfile allrevs "$tmp/applicationrevisions-all.json" \
+	--slurpfile wfctx "$tmp/workflow-contexts.json" --slurpfile flux "$tmp/flux.json" \
 	--slurpfile shosts "$tmp/secret-hosts.json" --slurpfile resolved "$tmp/resolved.json" \
 	--slurpfile values "$tmp/helm-values.json" --slurpfile release "$tmp/helm-release.json" \
 	"$lib$analysis")" || { echo "error: the analysis failed (see jq's message above)" >&2; exit 2; }
@@ -2317,7 +2537,9 @@ else
 			task-probes affinity-trait builtin-edits helmchart-release chart-edits definition-revision-pins workload-writes workload-reads \
 			tenant-definitions cross-namespace-reads helm-cross-namespace packages system-namespace-writes cluster-scoped-writes \
 			resourcetrackers-unread helm-cluster-scoped vela-addon-source pinned-revision-owner tenant-policy-packages authentication \
-			policy-identity addon-registries helm-repositories restart-interval resource-types global-policy-names application-revisions; do
+			policy-identity addon-registries helm-repositories restart-interval resource-types global-policy-names application-revisions \
+			ref-objects-cluster-scoped service-account-role-verbs package-provider-tls terraform-shared-cache \
+			workflow-context-reference revision-writes flux-tree-labels; do
 			incomplete=""
 			case "$check" in system-namespace-writes | cluster-scoped-writes)
 				[ "$unread_trackers" = 0 ] || incomplete=" (incomplete: $(count "$unread_trackers" ResourceTracker) not read)" ;;

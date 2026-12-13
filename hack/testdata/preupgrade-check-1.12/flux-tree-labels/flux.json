@@ -1,0 +1,94 @@
+{
+ "items": [
+  {
+   "kind": "HelmRelease",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "hr"
+   },
+   "namespaces": [
+    "team-a",
+    "team-a-apps"
+   ]
+  },
+  {
+   "kind": "Kustomization",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "ks"
+   },
+   "namespaces": [
+    "team-a"
+   ],
+   "inventory": [
+    "team-a_app_apps_Deployment",
+    "team-a_view__x_rbac.authorization.k8s.io_Role"
+   ]
+  },
+  {
+   "kind": "child",
+   "apiVersion": "apps/v1",
+   "objkind": "Deployment",
+   "metadata": {
+    "namespace": "team-a-apps",
+    "name": "web",
+    "labels": {
+     "helm.toolkit.fluxcd.io/name": "hr",
+     "helm.toolkit.fluxcd.io/namespace": "team-a"
+    }
+   }
+  },
+  {
+   "kind": "child",
+   "apiVersion": "v1",
+   "objkind": "Secret",
+   "metadata": {
+    "namespace": "team-b",
+    "name": "stolen",
+    "labels": {
+     "helm.toolkit.fluxcd.io/name": "hr",
+     "helm.toolkit.fluxcd.io/namespace": "team-a"
+    }
+   }
+  },
+  {
+   "kind": "child",
+   "apiVersion": "apps/v1",
+   "objkind": "Deployment",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "app",
+    "labels": {
+     "kustomize.toolkit.fluxcd.io/name": "ks",
+     "kustomize.toolkit.fluxcd.io/namespace": "team-a"
+    }
+   }
+  },
+  {
+   "kind": "child",
+   "apiVersion": "rbac.authorization.k8s.io/v1",
+   "objkind": "Role",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "view:x",
+    "labels": {
+     "kustomize.toolkit.fluxcd.io/name": "ks",
+     "kustomize.toolkit.fluxcd.io/namespace": "team-a"
+    }
+   }
+  },
+  {
+   "kind": "child",
+   "apiVersion": "v1",
+   "objkind": "ConfigMap",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "extra",
+    "labels": {
+     "kustomize.toolkit.fluxcd.io/name": "ks",
+     "kustomize.toolkit.fluxcd.io/namespace": "team-a"
+    }
+   }
+  }
+ ]
+}

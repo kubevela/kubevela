@@ -1,0 +1,27 @@
+{
+ "items": [
+  {
+   "resource": "namespaces",
+   "group": "",
+   "kind": "Namespace",
+   "namespaced": false
+  },
+  {
+   "resource": "clusterroles",
+   "group": "rbac.authorization.k8s.io",
+   "kind": "ClusterRole",
+   "namespaced": false
+  },
+  {
+   "resource": "configmaps",
+   "group": "",
+   "kind": "ConfigMap",
+   "namespaced": true
+  }
+ ],
+ "versions": [
+  "v1",
+  "rbac.authorization.k8s.io/v1"
+ ],
+ "partial": false
+}
