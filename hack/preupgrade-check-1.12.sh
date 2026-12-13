@@ -103,6 +103,14 @@ def urlhost:
   | if startswith("[") then (capture("^\\[(?<h>[^\\]]*)\\]").h // "") else sub(":[0-9]*$"; "") end
   | ascii_downcase | rtrimstr(".");
 def isip: test("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$") or (test(":") and test("^[0-9a-f:.]+$"));
+
+# controlledby($a): the object's controller reference (the first marked controller, as
+# metav1.GetControllerOf reads it) names Application $a: its UID, the core.oam.dev group and the
+# Application kind (pkg/appfile/parser.go controlledByApplication).
+def controlledby($a):
+  ([(.metadata.ownerReferences // [])[] | select(.controller == true)] | first) as $c
+  | $c != null and $c.uid == $a.metadata.uid and $c.kind == "Application"
+    and (($c.apiVersion // "") | split("/") | if length == 2 then .[0] else "" end) == "core.oam.dev";
 JQ
 
 # collect writes one file per kind into $tmp. Every list is read cluster wide. A kind the cluster
@@ -155,7 +163,7 @@ collect() {
 	if ! kubectl get applicationrevisions.core.oam.dev -A -o json 2>"$tmp/err" | jq '{items: [.items[] | {metadata: {
 			name: .metadata.name, namespace: .metadata.namespace,
 			labels: ((.metadata.labels // {}) | with_entries(select(.key == "app.oam.dev/name" or .key == "app.oam.dev/app-revision-hash"))),
-			ownerReferences: [(.metadata.ownerReferences // [])[] | {kind, name, uid, controller}]}}]}' \
+			ownerReferences: [(.metadata.ownerReferences // [])[] | {apiVersion, kind, name, uid, controller}]}}]}' \
 		>"$tmp/applicationrevisions-all.json"; then
 		echo "error: cannot list applicationrevisions: $(cat "$tmp/err")" >&2
 		exit 2
@@ -1916,8 +1924,8 @@ else [
             guide("pinned-revisions"))
         else
           select((($r.metadata.annotations // {})["app.oam.dev/publishVersion"]) == $pv)
-          | [ (if any(($r.metadata.ownerReferences // [])[]; .controller == true and .uid == $a.metadata.uid) then empty
-               else "has no controller reference to the Application" end),
+          | [ (if $r | controlledby($a) then empty
+               else "has no controller reference to the Application (its UID, as a core.oam.dev Application)" end),
               (($r.metadata.labels // {})["app.oam.dev/name"] as $l
                | if $l == $a.metadata.name then empty
                  else "is labelled app.oam.dev/name=\($l // "" | if . == "" then "(none)" else . end), not \($a.metadata.name)" end) ] as $why
@@ -2230,8 +2238,7 @@ else [
     | ($a.status.latestRevision // null) as $latest
     | [ if $a == null then "no Application \($x.app) exists in \($r.metadata.namespace), so one created with that name takes it as its own"
         else
-          (if ([($r.metadata.ownerReferences // [])[]
-                | select(.controller == true and .kind == "Application" and .name == $x.app and .uid == $a.metadata.uid)] | length) == 0
+          (if ($r | controlledby($a) | not)
            then "it is not owned by Application \($x.app) (uid \($a.metadata.uid)), as each revision the controller writes is" else empty end),
           (if $x.label == "" then "it is named for Application \($x.app) but has no app.oam.dev/name label" else empty end),
           (if $x.named == null or $x.named.app != $x.app then "its name is not \($x.app)-v<N>"
