@@ -79,6 +79,48 @@ func sourceContext(values map[string]interface{}, bindingName, surface string) (
 	return sourceContextFile(values, bindingName, availableFields(rules.Fields(), surface))
 }
 
+// sourceTemplateContext renders the context a binding's template is compiled against: only the
+// fields its keyInputs name, an indexed input supplying only that index, and context.name, the
+// binding. The cache identity hashes exactly those values (identityContext), so a template
+// cannot observe a value that does not separate cache entries, even when inference missed a
+// read or the definition was applied with admission off. A definition with no keyInputs sees
+// only its binding's name.
+func sourceTemplateContext(values map[string]interface{}, bindingName, surface string, keyInputs []string) (string, error) {
+	rules, err := cachekey.LoadRules()
+	if err != nil {
+		return "", err
+	}
+	offered := map[string]bool{}
+	for _, f := range availableFields(rules.Fields(), surface) {
+		offered[f] = true
+	}
+	data := map[string]interface{}{}
+	for _, in := range keyInputs {
+		field, index, indexed := splitIndexed(in)
+		if field == velaprocess.ContextName || !offered[field] || values[field] == nil {
+			continue
+		}
+		if !indexed {
+			data[field] = values[field]
+			continue
+		}
+		m, ok := data[field].(map[string]interface{})
+		if !ok {
+			m = map[string]interface{}{}
+			data[field] = m
+		}
+		if v := lookupIndex(values[field], index); v != nil {
+			m[index] = v
+		}
+	}
+	data[velaprocess.ContextName] = bindingName
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return "", fmt.Errorf("rendering source context: %w", err)
+	}
+	return fmt.Sprintf("context: %s", string(raw)), nil
+}
+
 // ContextFields are the context fields a source consumed from surface can
 // read: the cache-key rules' fields that surface offers, and name, which is
 // the binding's.

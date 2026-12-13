@@ -133,7 +133,7 @@ func (p *Provider) installOrUpgradeLocked(ctx context.Context, slot *heldSlot, c
 	if options != nil {
 		postRender = options.PostRender
 	}
-	postRenderer := newPostRenderer(ctx, postRender, velaCtx, releaseName, releaseNamespace)
+	postRenderer := withScopeCheck(ctx, newPostRenderer(ctx, postRender, velaCtx, releaseName, releaseNamespace), releaseNamespace)
 
 	// Build labels to embed in the release Secret so KubeVela can track and
 	// delete it via the ResourceTracker when the Application is deleted.
@@ -145,7 +145,7 @@ func (p *Provider) installOrUpgradeLocked(ctx context.Context, slot *heldSlot, c
 	getAction := action.NewGet(actionConfig)
 	existingRelease, getErr := getAction.Run(releaseName)
 	installing := getErr != nil || existingRelease == nil
-	if actionConfig, err = p.admittedActionConfig(actionConfig, ch, releaseName, releaseNamespace, options, velaCtx, installing); err != nil {
+	if actionConfig, err = p.admittedActionConfig(ctx, actionConfig, ch, releaseName, releaseNamespace, options, velaCtx, installing); err != nil {
 		return "", "", 0, err
 	}
 	actionConfig = withSlotFreeWaits(actionConfig, slot)

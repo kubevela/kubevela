@@ -1,0 +1,5 @@
+zstd absent
+warn resourcetrackers-unread Application team-a/web
+warn resourcetrackers-unread Application team-b/rbac
+warn resourcetrackers-unread Application team-c/roles
+match zstd is not installed

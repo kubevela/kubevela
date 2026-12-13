@@ -1,7 +1,4 @@
-import (
-	"vela/kube"
-	"vela/http"
-)
+import "vela/kube"
 
 sync: {
 	type: "component"
@@ -18,20 +15,22 @@ template: {
 			metadata: {name: parameter.config, namespace: context.namespace}
 		}
 	}
-	notify: http.#Do & {
+	listed: kube.#List & {
 		$params: {
-			method: "POST"
-			url:    parameter.webhook
-			request: body: settings.$returns.data.message
+			resource: {apiVersion: "v1", kind: "ConfigMap"}
+			filter: namespace: parameter.peers
 		}
 	}
 	output: {
 		apiVersion: "v1"
 		kind:       "ConfigMap"
-		data: status: "\(notify.$returns.statusCode)"
+		data: {
+			message: settings.$returns.data.message
+			peers:   "\(len(listed.$returns.items))"
+		}
 	}
 	parameter: {
-		config:  string
-		webhook: string
+		config: string
+		peers:  string
 	}
 }

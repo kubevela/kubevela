@@ -1,0 +1,154 @@
+{
+ "items": [
+  {
+   "metadata": {
+    "namespace": "team-a",
+    "name": "reader"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "web",
+      "type": "webservice",
+      "properties": {
+       "image": "nginx"
+      }
+     }
+    ],
+    "policies": [
+     {
+      "name": "edge",
+      "type": "topology",
+      "properties": {
+       "clusters": [
+        "edge-1"
+       ],
+       "namespace": "team-a-edge"
+      }
+     },
+     {
+      "name": "edge-default",
+      "type": "topology",
+      "properties": {
+       "clusters": [
+        "edge-2"
+       ]
+      }
+     }
+    ],
+    "workflow": {
+     "steps": [
+      {
+       "name": "own",
+       "type": "read-object",
+       "properties": {
+        "name": "cfg",
+        "namespace": "team-a",
+        "kind": "ConfigMap",
+        "apiVersion": "v1"
+       }
+      },
+      {
+       "name": "granted",
+       "type": "read-object",
+       "properties": {
+        "name": "cfg",
+        "namespace": "shared",
+        "kind": "ConfigMap",
+        "apiVersion": "v1"
+       }
+      },
+      {
+       "name": "granted-all",
+       "type": "read-object",
+       "properties": {
+        "name": "cfg",
+        "namespace": "open",
+        "kind": "ConfigMap",
+        "apiVersion": "v1"
+       }
+      },
+      {
+       "name": "excepted",
+       "type": "read-object",
+       "properties": {
+        "name": "cfg",
+        "namespace": "shared",
+        "kind": "Deployment",
+        "apiVersion": "apps/v1"
+       }
+      },
+      {
+       "name": "secret",
+       "type": "read-object",
+       "properties": {
+        "name": "creds",
+        "namespace": "shared",
+        "kind": "Secret",
+        "apiVersion": "v1"
+       }
+      },
+      {
+       "name": "other-team",
+       "type": "read-object",
+       "properties": {
+        "name": "cfg",
+        "namespace": "team-b",
+        "kind": "ConfigMap",
+        "apiVersion": "v1"
+       }
+      },
+      {
+       "name": "placed",
+       "type": "read-object",
+       "properties": {
+        "name": "cfg",
+        "namespace": "team-a-edge",
+        "cluster": "edge-1",
+        "kind": "ConfigMap",
+        "apiVersion": "v1"
+       }
+      },
+      {
+       "name": "placed-default",
+       "type": "read-object",
+       "properties": {
+        "name": "cfg",
+        "cluster": "edge-2",
+        "kind": "ConfigMap",
+        "apiVersion": "v1"
+       }
+      },
+      {
+       "name": "unplaced",
+       "type": "read-object",
+       "properties": {
+        "name": "cfg",
+        "namespace": "team-a",
+        "cluster": "edge-1",
+        "kind": "ConfigMap",
+        "apiVersion": "v1"
+       }
+      },
+      {
+       "name": "after-b",
+       "type": "depends-on-app",
+       "properties": {
+        "name": "base",
+        "namespace": "team-b"
+       }
+      },
+      {
+       "name": "after-shared",
+       "type": "depends-on-app",
+       "properties": {
+        "name": "base",
+        "namespace": "shared"
+       }
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

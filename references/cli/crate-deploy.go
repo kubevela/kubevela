@@ -693,12 +693,17 @@ func tierStatuses(services []oamcommon.ApplicationComponentStatus) map[string]oa
 }
 
 // crateComponentMessage returns the message of the deploy Application's crate
-// component, which is where a server-side fetch or render error surfaces.
+// component, which is where a server-side fetch or render error surfaces. When
+// the component reported nothing, as when the deploy step itself was refused
+// (a crate deployed into a tenant namespace), it is the failed step's reason.
 func crateComponentMessage(app *v1beta1.Application) string {
 	for _, svc := range app.Status.Services {
 		if svc.Message != "" {
 			return svc.Message
 		}
+	}
+	if step, msg := failedStep(app); step != "" {
+		return fmt.Sprintf("step %s failed: %s", step, msg)
 	}
 	return "no component message reported"
 }

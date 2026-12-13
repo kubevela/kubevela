@@ -258,7 +258,7 @@ func TestDeployComponentsWaitsForTheLoad(t *testing.T) {
 // component "web" in cluster "local".
 func componentInput(t *testing.T, services []map[string]any) string {
 	t.Helper()
-	return "\ntemplate: parameter: {app: \"shop\", component: \"web\"}\ncontext: namespace: \"default\"\n" +
+	return "\ntemplate: parameter: {app: \"shop\", component: \"web\"}\ncontext: {namespace: \"default\", appNamespace: \"default\"}\n" +
 		"template: _app: $returns: status: services: " + toJSON(t, services) + "\n"
 }
 
@@ -296,7 +296,7 @@ func TestVelaComponentMatchesOldTemplate(t *testing.T) {
 
 func appInput(t *testing.T, services []map[string]any) string {
 	t.Helper()
-	return "\ntemplate: parameter: name: \"shop\"\ncontext: namespace: \"default\"\n" +
+	return "\ntemplate: parameter: name: \"shop\"\ncontext: {namespace: \"default\", appNamespace: \"default\"}\n" +
 		"template: _app: $returns: status: {status: \"running\", services: " + toJSON(t, services) + "}\n"
 }
 

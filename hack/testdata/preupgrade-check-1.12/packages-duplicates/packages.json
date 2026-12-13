@@ -1,0 +1,5 @@
+{"items": [
+  {"apiVersion": "cue.oam.dev/v1alpha1", "kind": "Package", "metadata": {"name": "a-ext", "namespace": "vela-system"}, "spec": {"path": "ext/shared", "templates": {}}},
+  {"apiVersion": "cue.oam.dev/v1alpha1", "kind": "Package", "metadata": {"name": "b-ext", "namespace": "vela-system"}, "spec": {"path": "ext/shared", "templates": {}}},
+  {"apiVersion": "cue.oam.dev/v1alpha1", "kind": "Package", "metadata": {"name": "ql", "namespace": "vela-system"}, "spec": {"path": "ext/ql", "templates": {}}}
+]}

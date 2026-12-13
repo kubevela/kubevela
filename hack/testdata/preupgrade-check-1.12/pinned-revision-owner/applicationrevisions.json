@@ -1,0 +1,12 @@
+{"items": [
+ {"metadata": {"namespace": "team-a", "name": "frozen-v3", "labels": {"app.oam.dev/name": "frozen"}, "annotations": {"app.oam.dev/publishVersion": "v3"}}},
+ {"metadata": {"namespace": "team-a", "name": "relabelled-v2", "labels": {"app.oam.dev/name": "someone-else"}, "annotations": {"app.oam.dev/publishVersion": "v2"},
+   "ownerReferences": [{"apiVersion": "core.oam.dev/v1beta1", "kind": "Application", "name": "relabelled", "uid": "u-relabelled", "controller": true}]}},
+ {"metadata": {"namespace": "default", "name": "other-owner-v1", "labels": {"app.oam.dev/name": "other-owner"}, "annotations": {"app.oam.dev/publishVersion": "v1"},
+   "ownerReferences": [{"apiVersion": "core.oam.dev/v1beta1", "kind": "Application", "name": "other-owner", "uid": "u-old-uid", "controller": true}]}},
+ {"metadata": {"namespace": "team-a", "name": "good-v5", "labels": {"app.oam.dev/name": "good"}, "annotations": {"app.oam.dev/publishVersion": "v5"},
+   "ownerReferences": [{"apiVersion": "core.oam.dev/v1beta1", "kind": "Application", "name": "good", "uid": "u-good", "controller": true, "blockOwnerDeletion": true}]}},
+ {"metadata": {"namespace": "team-a", "name": "moved-on-v6", "labels": {"app.oam.dev/name": "moved-on"}, "annotations": {"app.oam.dev/publishVersion": "v6"}}},
+ {"metadata": {"namespace": "team-a", "name": "unpinned-v1", "labels": {"app.oam.dev/name": "unpinned"}}},
+ {"metadata": {"namespace": "team-b", "name": "unread-v1"}, "error": "applicationrevisions.core.oam.dev \"unread-v1\" is forbidden"}
+]}

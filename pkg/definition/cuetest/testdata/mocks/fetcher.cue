@@ -1,4 +1,4 @@
-import "vela/http"
+import "vela/kube"
 
 fetcher: {
 	type: "component"
@@ -8,11 +8,11 @@ fetcher: {
 	}
 }
 template: {
-	resp: http.#Do & {$params: url: parameter.url}
+	resp: kube.#List & {$params: {resource: {apiVersion: "v1", kind: "ConfigMap"}, filter: namespace: parameter.namespace}}
 	output: {
 		apiVersion: "v1"
 		kind:       "ConfigMap"
-		data: {status: "\(resp.$returns.statusCode)", body: resp.$returns.body}
+		data: {count: "\(len(resp.$returns.items))", first: resp.$returns.items[0].metadata.name}
 	}
-	parameter: url: string
+	parameter: namespace: string
 }

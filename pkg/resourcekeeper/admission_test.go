@@ -209,6 +209,7 @@ func TestValidateAllowResourceTypes(t *testing.T) {
 		"blacklist entry holding a second prefix":               {value: "blacklist:Secret.v1, whitelist:Foo.v1", wantErr: true},
 		"blacklist entry with a trailing dot":                   {value: "blacklist:Secret.v1.", wantErr: true},
 		"blacklist entry with a trailing dot after the group":   {value: "blacklist:Deployment.v1.apps.", wantErr: true},
+		"blacklist entry with an empty group":                   {value: "blacklist:Deployment.v1.", wantErr: true},
 		"blacklist entry with a slash in the kind":              {value: "blacklist:apps/Deployment.v1", wantErr: true},
 		"blacklist entry with a colon in the group":             {value: "blacklist:Deployment.v1.apps:x", wantErr: true},
 		"blacklist entry with an upper case version":            {value: "blacklist:Secret.V1", wantErr: true},

@@ -1,0 +1,5 @@
+error vela-addon-source Application team-a/uses-addon
+error vela-addon-source Application team-b/pinned-type
+match source flux \(vela-addon\) lists Applications in vela-system
+match set the source's namespace property
+exit 1

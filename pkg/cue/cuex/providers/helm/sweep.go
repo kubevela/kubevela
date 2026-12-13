@@ -36,6 +36,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/auth"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 )
 
@@ -147,7 +148,7 @@ func (p *Provider) uninstallLocked(ctx context.Context, cfg *action.Configuratio
 		return err
 	}
 	uninstall := action.NewUninstall(cfg)
-	if uninstall.DisableHooks, err = p.uninstallHooks(cfg, namespace, name, ownerNamespace); err != nil {
+	if uninstall.DisableHooks, err = p.uninstallHooks(ctx, cfg, namespace, name, ownerNamespace); err != nil {
 		freeSlot()
 		unlock()
 		return err
@@ -162,8 +163,8 @@ func (p *Provider) uninstallLocked(ctx context.Context, cfg *action.Configuratio
 // under the admission flags, when they refuse one of those hooks, or when the release cannot be
 // read to check them (fail closed). An error means the flags could not be evaluated (the
 // cluster's kinds could not be read); the uninstall then waits for a later sweep rather than
-// skip hooks that may be allowed.
-func (p *Provider) uninstallHooks(cfg *action.Configuration, namespace, name, ownerNamespace string) (bool, error) {
+// skip hooks that may be allowed. An audited use is reported on the Application ctx carries.
+func (p *Provider) uninstallHooks(ctx context.Context, cfg *action.Configuration, namespace, name, ownerNamespace string) (bool, error) {
 	if !resourcekeeper.AdmissionRestricted() {
 		return false, nil
 	}
@@ -173,7 +174,8 @@ func (p *Provider) uninstallHooks(cfg *action.Configuration, namespace, name, ow
 		return true, nil
 	}
 	admission := &releaseAdmission{ownerNamespace: ownerNamespace, releaseNamespace: namespace,
-		mapper: func() (meta.RESTMapper, error) { return p.restMapperFor(cfg) }}
+		subject: legacy.WithSubjectOf(context.Background(), ctx),
+		mapper:  func() (meta.RESTMapper, error) { return p.restMapperFor(cfg) }}
 	err = admission.checkDeleteHooks(rel)
 	var unavailable *admissionUnavailableError
 	switch {

@@ -1,0 +1,8 @@
+error helm-cluster-scoped Application team-a/gizmo
+error helm-cluster-scoped Application team-a/named
+warn helm-cluster-scoped Application team-b/unread
+match holds cluster-scoped CustomResourceDefinition.apiextensions.k8s.io gizmos.example.com, ClusterGizmo.example.com default-gizmo
+match ClusterRoleBinding.rbac.authorization.k8s.io named-rel-hook
+match vela workflow restart gizmo -n team-a
+match listing ClusterGizmo.v1.example.com, CustomResourceDefinition.v1.apiextensions.k8s.io before the upgrade
+exit 1
