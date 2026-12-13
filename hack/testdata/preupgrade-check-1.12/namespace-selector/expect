@@ -1,3 +1,4 @@
 warn definition-restrictions Application team-c/frozen
 warn definition-restrictions Application default/unlabelled
 warn definition-restrictions Application team-a/worker-elsewhere
+warn tenant-definitions Definitions outside vela-system

@@ -1,0 +1,8 @@
+error workload-writes ComponentDefinition vela-system/caller
+error workload-writes ComponentDefinition vela-system/writer
+error workload-reads ComponentDefinition vela-system/reader
+error workload-reads TraitDefinition vela-system/cfg
+warn cross-namespace-reads ComponentDefinition vela-system/reader
+exit 1
+match the template uses kube.#Apply
+match "vela/http"

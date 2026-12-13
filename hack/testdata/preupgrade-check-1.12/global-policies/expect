@@ -1,3 +1,4 @@
 exit 0
 warn global-policies PolicyDefinition team-a/team-labels
 warn global-policies Application team-a/opts-out
+warn tenant-definitions Definitions outside vela-system

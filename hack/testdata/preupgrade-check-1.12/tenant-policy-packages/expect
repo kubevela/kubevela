@@ -1,0 +1,7 @@
+error tenant-policy-packages PolicyDefinition team-a/greet
+error tenant-policy-packages PolicyDefinition team-b/ping
+match import "kit/strutil" is Package vela-system/strutil
+match used by Application team-a/a-pkgpolicy
+match install the PolicyDefinition in vela-system, or move what it needs out of the Package
+exit 1
+warn tenant-definitions Definitions outside vela-system

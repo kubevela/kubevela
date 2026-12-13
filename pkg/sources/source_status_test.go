@@ -17,6 +17,8 @@ limitations under the License.
 package sources
 
 import (
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,4 +63,30 @@ func TestAFreshStatusIsNotFlaggedStale(t *testing.T) {
 	r := &sourceResolver{statuses: map[string]SourceResolutionStatus{}}
 	r.setSourceStatus("cfg", "demo", PhaseResolved, "", "demo-abc", "2026-10-18T00:00:00Z")
 	require.False(t, r.statuses["cfg"].Stale)
+}
+
+// A refresh refused by a read check fails the binding: no stored value stands in for it and
+// no hold is recorded that would serve one later. Any other failure still serves it.
+func TestARefusedRefreshServesNoStaleValue(t *testing.T) {
+	fallback := func(key string, refused bool) staleFallback {
+		f := staleFallback{
+			name: "cfg", sourceType: "demo",
+			policy: sourceCachePolicy{Key: key, OnStaleFailure: sourceCachePolicyUseStale, TTL: time.Minute},
+			stored: velaprocess.SourceCacheRead{Data: map[string]interface{}{"host": "db"}, Found: true, Stale: true},
+		}
+		f.refused = &atomic.Bool{}
+		f.refused.Store(refused)
+		return f
+	}
+	r := &sourceResolver{resolved: map[string]map[string]interface{}{}, statuses: map[string]SourceResolutionStatus{}}
+	t.Cleanup(func() { clearRefreshBackoff("refused-key"); clearRefreshBackoff("failed-key") })
+
+	_, ok := r.refreshFailed(fallback("refused-key", true), "refresh failed; serving stale cached value", errors.New("may not read"))
+	require.False(t, ok)
+	_, held := heldRefresh("refused-key", time.Now())
+	require.False(t, held, "no hold for a refusal")
+
+	got, ok := r.refreshFailed(fallback("failed-key", false), "refresh failed; serving stale cached value", errors.New("timeout"))
+	require.True(t, ok)
+	require.Equal(t, map[string]interface{}{"host": "db"}, got)
 }

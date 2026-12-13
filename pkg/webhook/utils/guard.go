@@ -93,6 +93,9 @@ type guardPayload struct {
 	Surface   surface             `json:"surface,omitempty"`
 	AlsoRead  []string            `json:"alsoRead,omitempty"`
 	Scope     v1beta1.PolicyScope `json:"scope,omitempty"`
+	// Namespace is the namespace a PolicyDefinition is installed in, which
+	// picks the packages its render offers.
+	Namespace string `json:"namespace,omitempty"`
 	// Externals are the external CUE packages of the op's compiler in the
 	// parent that its templates import (importedExternals). The child cannot
 	// list them (it has no cluster access, and must
@@ -150,9 +153,13 @@ var guardedOps = map[string]guardedOp{
 		},
 	},
 	opPolicyTemplate: {
-		compiler: func(p *guardPayload) *upstreamcuex.Compiler { return policyCompiler(p.Scope) },
+		// Only the compiler's external packages are read from it, which are the
+		// same whether or not the render is sandboxed.
+		compiler: func(p *guardPayload) *upstreamcuex.Compiler {
+			return policyCompiler(context.Background(), p.Scope, p.Namespace)
+		},
 		validate: func(ctx context.Context, p *guardPayload) error {
-			val, err := CompilePolicyTemplate(ctx, p.Scope, p.Template)
+			val, err := CompilePolicyTemplate(ctx, p.Scope, p.Namespace, p.Template)
 			if err != nil {
 				return err
 			}
@@ -162,7 +169,7 @@ var guardedOps = map[string]guardedOp{
 			// The handler compiles the opened template too when the plain one
 			// is in error (validateNoRequiredParameters).
 			if val.Err() != nil {
-				opened, err := CompileOpenPolicyTemplate(ctx, p.Scope, p.Template)
+				opened, err := CompileOpenPolicyTemplate(ctx, p.Scope, p.Namespace, p.Template)
 				if err != nil {
 					return err
 				}
@@ -242,8 +249,8 @@ func GuardInheritedTemplate(ctx context.Context, name, template string, ancestor
 
 // GuardPolicyTemplate guards CompilePolicyTemplate and the validation a
 // PolicyDefinition's handler runs on its result.
-func GuardPolicyTemplate(ctx context.Context, scope v1beta1.PolicyScope, cueTemplate string) error {
-	return guard(ctx, opPolicyTemplate, guardPayload{Template: cueTemplate, Scope: scope})
+func GuardPolicyTemplate(ctx context.Context, scope v1beta1.PolicyScope, namespace, cueTemplate string) error {
+	return guard(ctx, opPolicyTemplate, guardPayload{Template: cueTemplate, Scope: scope, Namespace: namespace})
 }
 
 // GuardSourceTemplate guards ValidateSourceTemplate.

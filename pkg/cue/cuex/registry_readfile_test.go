@@ -71,7 +71,7 @@ func compileGitFile(t *testing.T, params string) (map[string]interface{}, error)
 	// The template declares `parameter` as a schema; the caller supplies values.
 	src := unwrapDefinitionTemplate(t, string(tmpl)) + "\n\nparameter: " + params + "\n"
 
-	val, err := velacuex.WorkloadCompiler.Get().CompileString(context.Background(), src)
+	val, err := velacuex.SourceCompiler.Get().CompileString(context.Background(), src)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +150,7 @@ out: registry.#MustReadFile & {
 	$params: {registry: "catalog", path: "` + path + `"}
 }
 `
-		val, err := velacuex.WorkloadCompiler.Get().CompileString(context.Background(), src)
+		val, err := velacuex.SourceCompiler.Get().CompileString(context.Background(), src)
 		if err != nil {
 			return nil, err
 		}

@@ -33,6 +33,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -42,6 +43,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile/dryrun"
 	pkgdef "github.com/oam-dev/kubevela/pkg/definition"
+	"github.com/oam-dev/kubevela/pkg/legacy/legacyflags"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/utils"
@@ -130,6 +132,8 @@ vela dry-run -f app.yaml -f policy.yaml -f workflow.yaml
 	}
 
 	cmd.Flags().StringSliceVarP(&o.ApplicationFiles, "file", "f", []string{"app.yaml"}, "application related file names")
+	// The rules the controller renders with, and the flags that relax them.
+	legacyflags.AddRenderFlags(cmd.Flags())
 	cmd.Flags().StringVarP(&o.DefinitionFile, "definition", "d", "", "specify a definition file or directory, it will only be used in dry-run rather than applied to K8s cluster")
 	cmd.Flags().BoolVar(&o.OfflineMode, "offline", false, "Run `dry-run` in offline / local mode, all validation steps will be skipped. Without a usable kubeconfig, what a source or template reads with vela/kube comes from the objects given with -d")
 	cmd.Flags().BoolVar(&o.MergeStandaloneFiles, "merge", false, "Merge standalone files to produce dry-run results")
@@ -154,6 +158,7 @@ func DryRunApplication(cmdOption *DryRunCmdOptions, c common.Args, namespace str
 		if err != nil {
 			return buff, err
 		}
+		defaultDefinitionNamespace(objs, cmdOption.DefinitionNamespace)
 	}
 
 	// Load a kubernetes client
@@ -218,6 +223,30 @@ func DryRunApplication(cmdOption *DryRunCmdOptions, c common.Args, namespace str
 		return buff, err
 	}
 	return buff, nil
+}
+
+// defaultDefinitionNamespace gives each definition in objs that names no
+// namespace the one it would be installed into: definitionNamespace (-x) when
+// set, else the system definition namespace, where `vela def apply` installs a
+// definition that names none. A definition's tier is decided by its namespace
+// (renderscope.TierOf), so without this the dry-run judged such a file as a
+// tenant definition and refused what the controller accepts once it is
+// installed. Other objects are left as they are.
+func defaultDefinitionNamespace(objs []*unstructured.Unstructured, definitionNamespace string) {
+	ns := definitionNamespace
+	if ns == "" {
+		ns = oam.SystemDefinitionNamespace
+	}
+	for _, obj := range objs {
+		if obj == nil || obj.GetNamespace() != "" {
+			continue
+		}
+		gv, err := schema.ParseGroupVersion(obj.GetAPIVersion())
+		if err != nil || gv.Group != corev1beta1.Group || !strings.HasSuffix(obj.GetKind(), "Definition") {
+			continue
+		}
+		obj.SetNamespace(ns)
+	}
 }
 
 // useOfflineClientWithoutKubeconfig points the shared client that CUE

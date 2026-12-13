@@ -92,7 +92,7 @@ func (p *Provider) dryRunRender(ctx context.Context, ch *chart.Chart, releaseNam
 	}
 	ctx, cancel := context.WithTimeout(ctx, dryRunRenderTimeout)
 	defer cancel()
-	install.PostRenderer = newPostRenderer(ctx, postRender, velaCtx, releaseName, releaseNamespace)
+	install.PostRenderer = withScopeCheck(ctx, newPostRenderer(ctx, postRender, velaCtx, releaseName, releaseNamespace), releaseNamespace)
 	rel, err := runBounded(ctx, "dry-run render of chart "+ch.Name(), freeSlot, func() (*release.Release, error) {
 		// The caller may have ended between the check above and this goroutine starting.
 		if err := context.Cause(ctx); err != nil {

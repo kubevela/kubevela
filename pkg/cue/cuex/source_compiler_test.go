@@ -104,12 +104,14 @@ func TestSourceCompilerRefusesKubeWrites(t *testing.T) {
 			"%s must remain available", tc.name)
 	}
 
-	// Components still get the whole package.
+	// Components no longer get the writes either: writes belong in workflow
+	// steps.
 	v, err := WorkloadCompiler.Get().CompileString(context.Background(),
 		"import \"vela/kube\"\noutput: x: kube.#Apply.#do\n")
 	require.NoError(t, err)
-	require.NoError(t, v.LookupPath(cue.ParsePath("output.x")).Err(),
-		"vela/kube must stay complete for components")
+	require.ErrorContains(t, v.LookupPath(cue.ParsePath("output.x")).Err(),
+		"undefined field: #Apply",
+		"vela/kube must not offer #Apply to components")
 }
 
 // The fetching packages a source is built on have to stay available, or the
@@ -141,12 +143,15 @@ func TestSourceCompilerPackageSetIsDeliberate(t *testing.T) {
 		"the source package set changed; a source may fetch, not act")
 }
 
-func TestWorkloadPackages(t *testing.T) {
+// TestWorkloadCompilerPackageSetIsDeliberate pins what component, trait and
+// policy templates can import. kube and velaconfig are their gated read
+// schemas (workload_providers.go); there is no http, config or registry.
+func TestWorkloadCompilerPackageSetIsDeliberate(t *testing.T) {
 	var names []string
 	for _, p := range WorkloadPackages() {
 		names = append(names, p.GetName())
 	}
 	require.ElementsMatch(t, []string{
-		"config", "helm", "base64", "http", "kube", "cue", "addon", "registry", "velaconfig", "crate",
-	}, names)
+		"helm", "addon", "crate", "base64", "cue", "util", "kube", "velaconfig",
+	}, names, "the workload package set changed: these templates may not write or reach the network")
 }

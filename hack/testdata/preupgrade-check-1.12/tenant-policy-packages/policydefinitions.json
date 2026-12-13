@@ -1,0 +1,7 @@
+{"items": [
+{"apiVersion":"core.oam.dev/v1beta1","kind":"PolicyDefinition","metadata":{"name":"greet","namespace":"team-a"},"spec":{"scope":"Application","schematic":{"cue":{"template":"import (\n\t\"strings\"\n\ts \"kit/strutil:strutil\"\n)\n// import \"kit/net\"\noutput: labels: greeting: s.#Upper & {$params: \"hi\"}\n"}}}}
+,
+{"apiVersion":"core.oam.dev/v1beta1","kind":"PolicyDefinition","metadata":{"name":"ping","namespace":"team-b"},"spec":{"scope":"Application","schematic":{"cue":{"template":"import \"kit/net\"\noutput: {}\n"}}}}
+,
+{"apiVersion":"core.oam.dev/v1beta1","kind":"PolicyDefinition","metadata":{"name":"default-scope","namespace":"team-a"},"spec":{"schematic":{"cue":{"template":"import \"kit/strutil\"\noutput: {}\n"}}}}
+]}

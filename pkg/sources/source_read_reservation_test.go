@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/oam-dev/kubevela/pkg/cue/process"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
 // kubeListTemplate lists the ConfigMaps of a namespace with vela/kube.
@@ -63,7 +64,9 @@ func TestKubeListIsReservedAgainstTheRendersBudget(t *testing.T) {
 	t.Cleanup(func() { singleton.KubeClient.Set(prev) })
 
 	resolve := func() (map[string]interface{}, error) {
-		pCtx := process.NewContext(process.ContextData{Namespace: "default", CompName: "web", AppName: "app"})
+		// The Application lives in ns, so its source may list that namespace.
+		pCtx := process.NewContext(process.ContextData{Namespace: "ns", CompName: "web", AppName: "app"})
+		pCtx.SetCtx(renderscope.WithAppNamespace(pCtx.GetCtx(), "ns"))
 		pCtx.PushData(process.ContextAppSources, map[string]map[string]interface{}{"cms": {"namespace": "ns"}})
 		pCtx.PushData(process.ContextAppSourceTypes, map[string]string{"cms": "kl"})
 		pCtx.PushData(process.ContextAppSourceTemplates, map[string]string{"kl": kubeListTemplate})

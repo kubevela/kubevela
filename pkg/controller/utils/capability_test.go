@@ -714,7 +714,7 @@ func TestGetTerraformConfigurationFromRemoteInvalidatesCacheOnRejection(t *testi
 	assert.Contains(t, err.Error(), "symlinked")
 	assert.Empty(t, got)
 
-	_, statErr := os.Stat(filepath.Join(home, ".vela", "terraform", name))
+	_, statErr := os.Stat(moduleCacheDir(home, "", name, url))
 	assert.True(t, os.IsNotExist(statErr), "cache should be removed after a rejected read")
 }
 
@@ -724,7 +724,7 @@ func TestACacheThatIsNotARepositoryIsClonedAfresh(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	url := moduleRepo(t, map[string]string{"variables.tf": moduleVars}, nil)
-	cachePath := filepath.Join(home, ".vela", "terraform", "planted")
+	cachePath := moduleCacheDir(home, "", "planted", url)
 	assert.NoError(t, os.MkdirAll(cachePath, 0o700))
 	assert.NoError(t, os.WriteFile(filepath.Join(cachePath, "variables.tf"), []byte("planted"), 0o600))
 	assert.NoError(t, os.WriteFile(cachePath+cacheRemoteMarkerSuffix, []byte(url), 0o600))
@@ -747,8 +747,7 @@ func TestGetTerraformConfigurationFromRemoteCleansUpOnCloneFailure(t *testing.T)
 	_, err := GetTerraformConfigurationFromRemote(name, bogus, "", nil)
 	assert.Error(t, err)
 
-	cachePath := filepath.Join(home, ".vela", "terraform", name)
-	_, statErr := os.Stat(cachePath)
+	_, statErr := os.Stat(moduleCacheDir(home, "", name, bogus))
 	assert.True(t, os.IsNotExist(statErr), "cache should be removed after a failed clone")
 }
 
@@ -778,4 +777,25 @@ func TestTheSSHKeyComesFromTheDefinitionsNamespace(t *testing.T) {
 	assert.NoError(t, err, "no namespace means the definition's")
 	_, err = GetGitSSHPublicKey(ctx, k8sClient, &corev1.SecretReference{Name: "deploy-key", Namespace: "team-a"}, "team-a")
 	assert.NoError(t, err)
+}
+
+// moduleCacheDir is where GetTerraformConfigurationFromRemoteFor keeps the clone of the
+// definition namespace/name fetched from url with no credentials.
+func moduleCacheDir(home, namespace, name, url string) string {
+	nsDir := namespace
+	if nsDir == "" {
+		nsDir = "_"
+	}
+	return filepath.Join(home, ".vela", "terraform", nsDir, name, moduleCacheIdentity(namespace, name, url, nil))
+}
+
+func TestModuleCacheLocksAreDroppedWhenUnused(t *testing.T) {
+	unlock := lockModuleCache("/tmp/x")
+	unlock2 := make(chan func())
+	go func() { unlock2 <- lockModuleCache("/tmp/x") }()
+	unlock()
+	(<-unlock2)()
+	moduleCacheLocksMu.Lock()
+	defer moduleCacheLocksMu.Unlock()
+	assert.Empty(t, moduleCacheLocks)
 }

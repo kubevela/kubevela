@@ -12,11 +12,11 @@ _shipped: "../../../../../vela-templates/definitions/internal/source/"
 	}
 }
 
-"configmap-local follows context.namespace": test.#SourceExec & {
+"configmap-local follows context.appNamespace": test.#SourceExec & {
 	definition: _shipped + "configmap-local"
-	context: namespace: "team-a"
+	context: {namespace: "kube-system", appNamespace: "team-a"}
 	parameter: name: "settings"
-	resources: [{apiVersion: "v1", kind: "ConfigMap", metadata: name: "settings", data: tier: "silver"}]
+	resources: [{apiVersion: "v1", kind: "ConfigMap", metadata: {name: "settings", namespace: "team-a"}, data: tier: "silver"}]
 	expect: output: data: tier: "silver"
 }
 
@@ -50,8 +50,38 @@ _shipped: "../../../../../vela-templates/definitions/internal/source/"
 	expect: error: message: =~"reaches outside the cluster"
 }
 
+// A derived definition is mocked by its own name, and a call is listed under
+// every definition it satisfies.
+"a derived definition is mocked by its own name": test.#SourceExec & {
+	definition: "methods"
+	mocks: "vela/http": {
+		// Answers only calls that are GETs, as #Get is.
+		"#Get": $returns: {statusCode: 200, body: "v1.2.3"}
+		// Everything else #Do covers, here the POST.
+		"#Do": $returns: {statusCode: 202, body: "noted"}
+	}
+	expect: {
+		output: {version: "v1.2.3", report: "noted"}
+		calls: "vela/http": {
+			"#Get": [{$params: url: "https://example.com/version"}]
+			"#Post": [{$params: url: "https://example.com/report"}]
+			"#Do": [_, _]
+		}
+	}
+}
+
+// Sources read in the consuming Application's namespace, and in namespaces
+// that grant it read access. vela-addon reads vela-system, so it works for an
+// Application there, and elsewhere once vela-system grants read access.
+"vela-addon from another namespace needs a grant": test.#SourceExec & {
+	definition: _shipped + "vela-addon"
+	parameter: {name: "fluxcd", namespace: "vela-system"}
+	expect: error: message: =~"definition.oam.dev/readable-from"
+}
+
 "vela-addon sees a running addon": test.#SourceExec & {
 	definition: _shipped + "vela-addon"
+	context: appNamespace: "vela-system"
 	parameter: {name: "fluxcd", namespace: "vela-system"}
 	resources: [{
 		apiVersion: "core.oam.dev/v1beta1"
@@ -65,6 +95,7 @@ _shipped: "../../../../../vela-templates/definitions/internal/source/"
 
 "vela-addon without the addon": test.#SourceExec & {
 	definition: _shipped + "vela-addon"
+	context: appNamespace: "vela-system"
 	parameter: {name: "not-installed", namespace: "vela-system"}
 	expect: output: {installed: false, running: false, app: ""}
 }
@@ -104,14 +135,14 @@ _shipped: "../../../../../vela-templates/definitions/internal/source/"
 	expect: output: count: 3
 }
 
-"configmap-local caches per cluster and namespace": test.#SourceExec & {
+"configmap-local caches per cluster and Application namespace": test.#SourceExec & {
 	definition: _shipped + "configmap-local"
 	parameter: name: "settings"
 	resources: [{apiVersion: "v1", kind: "ConfigMap", metadata: name: "settings", data: tier: "gold"}]
 	expect: storage: {
 		ttl:            "5m"
 		onStaleFailure: "use-stale"
-		keyInputs: ["cluster", "namespace"]
+		keyInputs: ["cluster", "namespace", "appNamespace"]
 		key: =~"^configmap-local-"
 	}
 }

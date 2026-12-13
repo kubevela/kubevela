@@ -407,7 +407,14 @@ func templateContext(pctx wfprocess.Context) (map[string]any, error) {
 // the cluster.
 func definitionObject(s Subject) *unstructured.Unstructured {
 	if s.Object != nil {
-		return s.Object.DeepCopy()
+		obj := s.Object.DeepCopy()
+		if obj.GetNamespace() == "" {
+			// A definition file names no namespace; shipped definitions are
+			// installed in the system definition namespace, which makes them
+			// platform tier.
+			obj.SetNamespace(oam.SystemDefinitionNamespace)
+		}
+		return obj
 	}
 	var kind string
 	switch s.Kind {
@@ -421,7 +428,7 @@ func definitionObject(s Subject) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": v1beta1.SchemeGroupVersion.String(),
 		"kind":       kind,
-		"metadata":   map[string]any{"name": s.Name, "namespace": "vela-system"},
+		"metadata":   map[string]any{"name": s.Name, "namespace": oam.SystemDefinitionNamespace},
 		"spec": map[string]any{
 			"schematic": map[string]any{"cue": map[string]any{"template": s.Template}},
 			"status": map[string]any{

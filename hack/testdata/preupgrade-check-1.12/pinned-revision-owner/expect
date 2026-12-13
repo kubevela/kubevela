@@ -1,0 +1,8 @@
+error pinned-revision-owner Application team-a/frozen
+error pinned-revision-owner Application team-a/relabelled
+error pinned-revision-owner Application default/other-owner
+warn pinned-revision-owner Application team-b/unread
+match revision frozen-v3 .*has no controller reference to the Application
+match set app.oam.dev/publishVersion to a new value
+match upgrade the vela CLI with the server
+exit 1

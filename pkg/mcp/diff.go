@@ -239,6 +239,7 @@ func (d *deps) diffApplication(ctx context.Context, _ *sdk.CallToolRequest, in D
 	if base != nil {
 		out.Meta.Warnings = append(out.Meta.Warnings, lookupWarnings(base.skippedLookups)...)
 	}
+	out.Meta.Warnings = append(out.Meta.Warnings, notRenderedWarnings(base, target)...)
 	out.ChangeSet = buildChangeSet(base, target)
 	out.Risk = classify(out.ChangeSet)
 	out.Token, out.ExpiresAt = d.issueToken(app, in.Application, baseName, live, out.ChangeSet, out.Risk, len(defs), target, d.localStepDefinitions(ctx, cli, app))

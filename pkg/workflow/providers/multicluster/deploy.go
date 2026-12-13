@@ -40,6 +40,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	pkgpolicy "github.com/oam-dev/kubevela/pkg/policy"
 	"github.com/oam-dev/kubevela/pkg/policy/envbinding"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
@@ -112,6 +113,9 @@ func (executor *deployWorkflowStepExecutor) Deploy(ctx context.Context) (bool, s
 		return false, "", err
 	}
 	components = executor.af.ComponentsWithReadDependencies(components)
+	// On a managed cluster, the namespaces these placements use are the Application's own
+	// for what its definitions read and write there (pkg/oam/renderscope).
+	ctx = renderscope.WithPlacements(ctx, pkgpolicy.PlacementNamespaces(placements, executor.af.Namespace))
 	return applyComponents(ctx, executor.apply, executor.healthCheck, components, placements, int(executor.parameter.Parallelism))
 }
 

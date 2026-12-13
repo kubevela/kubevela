@@ -23,6 +23,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -42,6 +43,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	velatypes "github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/resourcehealth"
@@ -944,10 +946,99 @@ func listItemByRule(clusterCTX context.Context, k8sClient client.Client, resourc
 		}
 		return res, nil
 	}
-	sort.Slice(itemList.Items, func(i, j int) bool {
-		return itemList.Items[i].GetName() < itemList.Items[j].GetName()
+	items := itemList.Items
+	if managed := fluxManaged(parentObject); managed != nil {
+		kept := items[:0]
+		for _, item := range items {
+			if managed(item) {
+				kept = append(kept, item)
+				continue
+			}
+			detail := fmt.Sprintf("%s %s/%s carries the labels of %s %s/%s, which does not manage it, and is counted as its child",
+				item.GetKind(), item.GetNamespace(), item.GetName(), parentObject.GetKind(), parentObject.GetNamespace(), parentObject.GetName())
+			if LegacyFluxTreeLabels.Check(clusterCTX, nil, nil, FlagFluxTreeLabels, detail) == nil {
+				kept = append(kept, item)
+			}
+		}
+		items = kept
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].GetName() < items[j].GetName()
 	})
-	return itemList.Items, nil
+	return items, nil
+}
+
+// FlagFluxTreeLabels is --legacy-flux-tree-labels: whether an object carrying a Flux HelmRelease's
+// or Kustomization's name and namespace labels is its child in the resource tree even when the
+// release does not manage it.
+const FlagFluxTreeLabels = "flux-tree-labels"
+
+// LegacyFluxTreeLabels is --legacy-flux-tree-labels.
+var LegacyFluxTreeLabels = legacy.Off
+
+// fluxManaged returns, for a Flux HelmRelease or Kustomization, which of the objects carrying
+// its name and namespace labels it actually manages, or nil for any other parent. The labels
+// are found by a cluster-wide list and anyone who can create an object can set them, so they
+// are not proof on their own.
+//
+//   - A Kustomization with an inventory manages exactly what the inventory lists. Without one
+//     (not reconciled yet, or an older Flux), its own namespace and spec.targetNamespace.
+//   - A HelmRelease manages objects in its own namespace, spec.targetNamespace, and the
+//     namespaces its status.history recorded releases in.
+func fluxManaged(parent unstructured.Unstructured) func(unstructured.Unstructured) bool {
+	group := parent.GroupVersionKind().Group
+	switch {
+	case group == "kustomize.toolkit.fluxcd.io" && parent.GetKind() == "Kustomization":
+		if entries, found, _ := unstructured.NestedSlice(parent.Object, "status", "inventory", "entries"); found {
+			ids := map[string]bool{}
+			for _, e := range entries {
+				if m, ok := e.(map[string]interface{}); ok {
+					if id, ok := m["id"].(string); ok {
+						ids[id] = true
+					}
+				}
+			}
+			return func(item unstructured.Unstructured) bool {
+				gvk := item.GroupVersionKind()
+				name := item.GetName()
+				if gvk.Group == "rbac.authorization.k8s.io" {
+					// Flux escapes ':' in RBAC names as '__' in inventory IDs.
+					name = strings.ReplaceAll(name, ":", "__")
+				}
+				return ids[item.GetNamespace()+"_"+name+"_"+gvk.Group+"_"+gvk.Kind]
+			}
+		}
+		return inNamespaces(fluxNamespaces(parent, false))
+	case group == "helm.toolkit.fluxcd.io" && parent.GetKind() == "HelmRelease":
+		return inNamespaces(fluxNamespaces(parent, true))
+	}
+	return nil
+}
+
+// fluxNamespaces are the namespaces a Flux object deploys to: its own, spec.targetNamespace,
+// and, for a HelmRelease, those of the releases in status.history.
+func fluxNamespaces(parent unstructured.Unstructured, history bool) map[string]bool {
+	ns := map[string]bool{parent.GetNamespace(): true}
+	if target, _, _ := unstructured.NestedString(parent.Object, "spec", "targetNamespace"); target != "" {
+		ns[target] = true
+	}
+	if history {
+		entries, _, _ := unstructured.NestedSlice(parent.Object, "status", "history")
+		for _, e := range entries {
+			if m, ok := e.(map[string]interface{}); ok {
+				if n, ok := m["namespace"].(string); ok && n != "" {
+					ns[n] = true
+				}
+			}
+		}
+	}
+	return ns
+}
+
+// inNamespaces keeps objects in ns, and cluster-scoped ones: those have no namespace to match,
+// and only someone able to create cluster-scoped objects can give one the parent's labels.
+func inNamespaces(ns map[string]bool) func(unstructured.Unstructured) bool {
+	return func(item unstructured.Unstructured) bool { return item.GetNamespace() == "" || ns[item.GetNamespace()] }
 }
 
 func iterateListSubResources(ctx context.Context, cluster string, k8sClient client.Client, parentResource types.ResourceTreeNode, depth int, filter func(node types.ResourceTreeNode) bool) ([]*types.ResourceTreeNode, error) {

@@ -119,7 +119,7 @@ parameter: {}
 	r.NoError(trait.EvalContext(pCtx))
 
 	comp := &Component{Name: "stamped-widget", Type: "widget", Traits: []*Trait{trait}}
-	manifest, err := evalWorkloadWithContext(pCtx, comp, "default", "app")
+	manifest, err := evalWorkloadWithContext(pCtx, nil, comp, "default", "app")
 	r.NoError(err)
 	r.Len(manifest.ComponentOutputsAndTraits, 1)
 	r.Equal("widget-kit-v1-note", manifest.ComponentOutputsAndTraits[0].GetLabels()[oam.TraitTypeLabel])

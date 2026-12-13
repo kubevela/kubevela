@@ -35,9 +35,11 @@ import (
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
 
@@ -423,7 +425,7 @@ variable "password" {
 			AppRevisionName: args.revision,
 		}, args.wl.Name)
 		pCtx := NewBasicContext(ctxData, args.wl.Params)
-		comp, err := evalWorkloadWithContext(pCtx, args.wl, ns, args.appName)
+		comp, err := evalWorkloadWithContext(pCtx, nil, args.wl, ns, args.appName)
 		assert.NotNil(t, comp.ComponentOutput)
 		assert.Equal(t, "", comp.Name)
 		assert.NoError(t, err)
@@ -751,7 +753,7 @@ if context.componentType == "stateless" {
 }`,
 	}
 	wl := &Component{Type: "stateful", Traits: []*Trait{tr}}
-	cm, err := baseGenerateComponent(pContext, wl, appName, ns)
+	cm, err := baseGenerateComponent(pContext, nil, wl, appName, ns)
 	assert.NoError(t, err)
 	assert.Equal(t, cm.ComponentOutputsAndTraits[0].Object["kind"], "StatefulSet")
 	assert.Equal(t, cm.ComponentOutputsAndTraits[0].Object["workflowName"], workflowName)
@@ -1714,6 +1716,16 @@ func TestGenerateComponentManifests(t *testing.T) {
 	}
 }
 
+// configMapScopeClient is a client whose REST mapping knows ConfigMap as
+// namespaced. A policy built here with no definition object is tenant tier, so
+// its output is checked, and the check asks the Appfile's client, not the
+// cluster the ambient kubeconfig names.
+func configMapScopeClient() client.WithWatch {
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, meta.RESTScopeNamespace)
+	return fake.NewClientBuilder().WithRESTMapper(mapper).Build()
+}
+
 func TestGeneratePolicyManifests(t *testing.T) {
 	policyEngine := definition.NewWorkloadAbstractEngine("test-policy")
 	policyTemplate := &Template{
@@ -1753,6 +1765,7 @@ func TestGeneratePolicyManifests(t *testing.T) {
 			"label-key": "label-value",
 		},
 	}
+	af.KubeClient = configMapScopeClient()
 
 	manifests, err := af.GeneratePolicyManifests(context.Background(), nil)
 	assert.NoError(t, err)
@@ -1885,6 +1898,7 @@ func TestPolicyRenderSuppliesPolicyIdentity(t *testing.T) {
 		},
 	}
 
+	af.KubeClient = configMapScopeClient()
 	manifests, err := af.GeneratePolicyManifests(context.Background(), nil)
 	assert.NoError(t, err)
 	assert.Equal(t, 1, len(manifests))
@@ -2025,6 +2039,7 @@ func TestRenderedPolicySurfaceMatchesTheRender(t *testing.T) {
 		},
 	}
 
+	af.KubeClient = configMapScopeClient()
 	manifests, err := af.GeneratePolicyManifests(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("a policy reading every field its surface declares failed to render: %v", err)
@@ -2474,6 +2489,7 @@ func TestRenderPolicyKeepsOutputNames(t *testing.T) {
 			`},
 		}},
 	}
+	af.KubeClient = configMapScopeClient()
 	r, err := af.RenderPolicy(af.ParsedPolicies[0])
 	if !assert.NoError(t, err) {
 		return

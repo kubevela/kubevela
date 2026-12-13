@@ -1,0 +1,6 @@
+error packages Package team-a/tenant-ext
+error packages Package vela-system/my-kube
+error packages Package vela-system/kube
+exit 1
+match legacy.namespacedPackages: audit in your values file
+match move the Package to vela-system
