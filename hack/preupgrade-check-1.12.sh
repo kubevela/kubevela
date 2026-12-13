@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
 # Checks a running KubeVela 1.11 cluster for what the 1.12 upgrade refuses or changes, and prints a
-# fix for each finding. It only reads: kubectl get and list, kubectl api-resources, helm get values,
-# helm get manifest and helm list, and renders the release manifest with kubectl create
-# --dry-run=client. It also reads the Helm release records (Secrets) of helmchart components outside
-# the system namespace, keeping only the kind and name of each object they install.
 # fix for each finding. It only reads: kubectl get and list, kubectl api-resources and api-versions,
 # helm get values, helm get manifest and helm list, and renders the release manifest with kubectl
-# create --dry-run=client.
+# create --dry-run=client. It also reads the Helm release records (Secrets) of helmchart components
+# outside the system namespace, keeping only the kind and name of each object they install.
 #
 # Usage:
 #   hack/preupgrade-check-1.12.sh [--release NAME] [--namespace NS] [--json] [-v | -q] [--resolve] [--from-dir DIR]
 #     --release     Helm release name (default kubevela)
 #     --namespace   release namespace (default vela-system)
 #     --json        print the findings as JSON
-#     -v            also list each check (numbered 1 to 31 in the analysis below) with its finding count
+#     -v            also list each check (numbered 1 to 39 in the analysis below) with its finding count
 #     -q            print only the summary line
 #     --resolve     resolve the hostnames workflow steps call, from this machine (not from the
 #                   cluster, whose DNS can differ), and check the addresses too
@@ -247,19 +244,6 @@ collect() {
 	collect_helm_releases
 	collect_pinned_revisions
 	collect_api_resources
-	# ResourceTrackers, only for a resource type blacklist: where each tracked object is, and not the
-	# manifests a tracker can hold. A compressed tracker (the chart's default,
-	# featureGates.zstdResourceTracker) keeps its list in spec.compression, which is not decoded.
-	if grep -q -- '--allow-resource-types' "$tmp/deployment.json"; then
-		if ! kubectl get resourcetrackers.core.oam.dev -o json 2>"$tmp/err" | jq '{items: [.items[] | {
-			metadata: {name: .metadata.name, labels: (.metadata.labels // {})},
-			spec: {managedResources: [(.spec.managedResources // [])[] | {cluster, apiVersion, kind, namespace, name, deleted}],
-				compression: (if (.spec.compression.type // "") != "" then {type: .spec.compression.type} else null end)}}]}' \
-			>"$tmp/resourcetrackers.json"; then
-			echo "error: cannot list resourcetrackers: $(cat "$tmp/err")" >&2
-			exit 2
-		fi
-	fi
 }
 
 # collect_api_resources writes the kinds the cluster serves, by group with their scope, and every
