@@ -17,7 +17,15 @@ webhooks:
         name: {{ template "kubevela.name" . }}-webhook
         namespace: {{ .Release.Namespace }}
         path: /mutating-core-oam-dev-v1beta1-applications
+    {{- if .Values.authentication.enabled }}
+    {{- /* This entry stamps who wrote an Application, and with authentication the controller acts as
+    that identity. It rejects an Application it cannot be asked about from the start, so no
+    Application is admitted as its author wrote it while vela-core starts. The chart creates no
+    Application at install, and the rendered value is what vela-core sets, so GitOps finds no drift. */}}
+    failurePolicy: Fail
+    {{- else }}
     {{- include "kubevela.webhookFailurePolicy" (dict "root" $ "hooks" $hooks "name" "mutating.core.oam.dev.v1beta1.applications" "policy" "Fail") | nindent 4 }}
+    {{- end }}
     name: mutating.core.oam.dev.v1beta1.applications
     admissionReviewVersions:
       - v1beta1

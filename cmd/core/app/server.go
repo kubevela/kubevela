@@ -128,6 +128,12 @@ func run(ctx context.Context, coreOptions *options.CoreOptions) error {
 	// Sync configurations
 	klog.V(2).InfoS("Syncing configurations to global variables")
 	syncConfigurations(ctx, coreOptions)
+	// A worker shard serves no webhook, whatever --use-webhook says: the master shard does.
+	if err := checkAuthentication(utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication),
+		sharding.EnableSharding && !sharding.IsMaster(), coreOptions.Webhook); err != nil {
+		klog.ErrorS(err, "Refusing to start")
+		return err
+	}
 	if err := httpguard.CheckBounds(); err != nil {
 		return err
 	}
@@ -404,6 +410,32 @@ func configureFeatureGates(coreOptions *options.CoreOptions) {
 			"period", coreOptions.Kubernetes.InformerSyncPeriod)
 		commonconfig.ApplicationReSyncPeriod = coreOptions.Kubernetes.InformerSyncPeriod
 	}
+}
+
+// checkAuthentication refuses to run with AuthenticateApplication on when the identity an
+// Application runs as could not be relied on.
+//
+// The controller acts as the identity an Application's annotations name, and only the mutating
+// webhook makes those annotations the requester's: without it they are whatever the author of
+// the Application wrote. So the webhook must be on, and it must not let an Application in when
+// it cannot be reached. A worker shard need not serve the webhook, since the master shard does
+// for every shard, so neither rule applies to one. The group pattern must be one groups can be matched against.
+func checkAuthentication(authenticate, workerShard bool, webhook *config.WebhookConfig) error {
+	if !authenticate {
+		return nil
+	}
+	const why = ": the mutating webhook is what records who wrote an Application, and where it does not, " +
+		"anyone who can write an Application chooses the identity it runs as"
+	switch {
+	case !webhook.UseWebhook && !workerShard:
+		return errors.New("the AuthenticateApplication feature gate needs --use-webhook" + why +
+			". Turn the webhook on (admissionWebhooks.enabled in the chart) or the gate off (authentication.enabled)")
+	case webhook.FailurePolicy == string(admissionregistrationv1.Ignore) && !workerShard:
+		return errors.New("the AuthenticateApplication feature gate does not go with --webhook-failure-policy=Ignore, which admits an " +
+			"Application whenever the webhook cannot be reached" + why +
+			". Set the failure policy to Fail (admissionWebhooks.failurePolicy in the chart) or turn the gate off (authentication.enabled)")
+	}
+	return auth.CheckGroupPattern()
 }
 
 var (
