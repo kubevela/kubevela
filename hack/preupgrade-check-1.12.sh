@@ -1623,7 +1623,12 @@ else [
         end ),
 
 # 24. Reads from definitions of any tier: the Application's namespace, or a namespace that grants it.
-    ( ($wdefs + $stepdefs)[] | select(platformpolicy | not) | defname as $o | .d as $d | ($d | tmpl) as $t
+# The chart's own definitions are left out: the 1.12 chart replaces them (an edit in place is
+# check 17's), and the steps among them that read elsewhere are judged per Application below.
+    ( ($wdefs + $stepdefs)[] | select(platformpolicy | not)
+      | select(. as $e | ($e.d.metadata.namespace == $sysns and $e.d._revision == null
+          and (($builtins[$e.kind] // []) | index($e.d.metadata.name)) != null) | not)
+      | defname as $o | .d as $d | ($d | tmpl) as $t
       | [ ($t | calls("vela/kube"; "Get|List|Read")[]), ($t | calls("vela/op"; "Get|List|Read")[]) ] | unique
       | select(length > 0)
       | (if legacyset("clusterScopedReads") then
@@ -2264,7 +2269,10 @@ else [
            then "it is numbered past the Application's latest revision, \($latest.name) (as the controller leaves one whose apply has not yet succeeded)" else empty end),
           (if $latest != null and $r.metadata.name == $latest.name and $x.hash != ($latest.revisionHash // "")
            then "its app.oam.dev/app-revision-hash \($x.hash | @json) is not the \($latest.revisionHash // "" | @json) the Application records for it" else empty end),
-          ([$revs[] | select(.app == $x.app and .r.metadata.namespace == $r.metadata.namespace
+          # The latest revision, controlled by its Application, is the controller's own: a copy of it is
+          # the one to review.
+          ([$revs[] | select(($latest != null and $r.metadata.name == $latest.name and ($r | controlledby($a))) | not)
+              | select(.app == $x.app and .r.metadata.namespace == $r.metadata.namespace
               and .r.metadata.name != $r.metadata.name and .hash != "" and .hash == $x.hash) | .r.metadata.name] as $same
            | if ($same | length) > 0 then "it carries the same app.oam.dev/app-revision-hash as \($same | join(", "))" else empty end)
         end ] as $why
