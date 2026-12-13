@@ -111,6 +111,9 @@ type ChangeSet struct {
 	// NotRendered lists components vela mcp could not render on either
 	// side, so their objects are left out of Resources.
 	NotRendered []string `json:"notRendered,omitempty" jsonschema:"Components vela mcp could not render (a helmchart, a source-using component, or a definition reaching outside its namespace); their changes are not in this change set."`
+	// PoliciesNotRendered lists policies vela mcp could not render on
+	// either side, so the objects they write are not in Resources.
+	PoliciesNotRendered []string `json:"policiesNotRendered,omitempty" jsonschema:"Policies vela mcp could not render (a definition reaching outside its namespace, or no component rendered to give it context); the objects they write are not in this change set."`
 }
 
 // ignoredLeaf lists paths that differ between every render and carry no
@@ -152,6 +155,18 @@ func buildChangeSet(base, target *rendered) ChangeSet {
 		}
 		sort.Strings(cs.NotRendered)
 	}
+	policiesUnseen := map[string]bool{}
+	for _, r := range []*rendered{base, target} {
+		if r != nil {
+			for name := range r.policiesNotRendered {
+				policiesUnseen[name] = true
+			}
+		}
+	}
+	for name := range policiesUnseen {
+		cs.PoliciesNotRendered = append(cs.PoliciesNotRendered, name)
+	}
+	sort.Strings(cs.PoliciesNotRendered)
 	if base == nil {
 		cs.NewApplication = true
 	}

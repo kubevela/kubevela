@@ -141,3 +141,22 @@ func TestRenderEachReportsEachUnnamedPolicyRedacted(t *testing.T) {
 		require.NotContains(t, why, "hunter2", "the reason is redacted")
 	}
 }
+
+// A policy vela mcp could not render is rated as a component it could not render is: HIGH,
+// since what it changes is not in the change set.
+func TestAPolicyNotRenderedIsHighRisk(t *testing.T) {
+	empty := func() *rendered {
+		return &rendered{app: appWith("a"), objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}}
+	}
+	base, target := empty(), empty()
+	target.policiesNotRendered = map[string]string{"badpol": "refused"}
+	cs := buildChangeSet(base, target)
+	require.Equal(t, []string{"badpol"}, cs.PoliciesNotRendered)
+	risk := classify(cs)
+	require.Equal(t, RiskHigh, risk.Class)
+	var rules []string
+	for _, r := range risk.Rules {
+		rules = append(rules, r.Rule)
+	}
+	require.Contains(t, rules, "policy-not-rendered")
+}

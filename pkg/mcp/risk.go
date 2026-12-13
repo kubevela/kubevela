@@ -90,6 +90,9 @@ func classify(cs ChangeSet) Risk {
 	for _, name := range cs.NotRendered {
 		fire("component-not-rendered", RiskHigh, fmt.Sprintf("component %q could not be rendered in vela mcp, so what it changes is not shown", name))
 	}
+	for _, name := range cs.PoliciesNotRendered {
+		fire("policy-not-rendered", RiskHigh, fmt.Sprintf("policy %q could not be rendered in vela mcp, so what it writes is not shown", name))
+	}
 	if !cs.NewApplication {
 		for _, name := range cs.ComponentsAdded {
 			fire("component-added", RiskMedium, fmt.Sprintf("component %q is new to an existing Application", name))
