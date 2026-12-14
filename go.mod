@@ -53,7 +53,7 @@ require (
 	github.com/oam-dev/cluster-gateway v1.10.0
 	github.com/oam-dev/cluster-register v1.1.0-alpha.1
 	github.com/oam-dev/terraform-config-inspect v0.0.0-20261007155724-d8a4743f5ad5
-	github.com/oam-dev/terraform-controller v0.9.1
+	github.com/oam-dev/terraform-controller v0.9.2
 	github.com/olekukonko/tablewriter v0.0.5
 	github.com/onsi/ginkgo/v2 v2.32.1
 	github.com/onsi/gomega v1.43.0
