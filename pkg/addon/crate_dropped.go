@@ -29,12 +29,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	common2 "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	velatypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/crate"
 	crateservice "github.com/oam-dev/kubevela/pkg/crate/service"
 	"github.com/oam-dev/kubevela/pkg/oam"
-	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
 )
 
 // KeptCrate is a crate the installed addon Application installs that this
@@ -56,6 +56,9 @@ type KeptCrate struct {
 	// Inline is what is kept of an inline crate, read from the cluster, since
 	// the addon no longer carries its source. Nil for an imported crate.
 	Inline *crate.Crate `json:"inline,omitempty"`
+	// Placement is where the installed crate Application of an inline crate
+	// put its runtime objects, so they stay there; nil when it records none.
+	Placement *v1alpha1.Placement `json:"placement,omitempty"`
 }
 
 // keepDroppedCrates sets pkg.KeptCrates to the crates the installed addon
@@ -65,8 +68,8 @@ type KeptCrate struct {
 // kept whole while any of its definitions is used.
 func keepDroppedCrates(ctx context.Context, cli client.Client, pkg *InstallPackage) error {
 	pkg.KeptCrates = nil
-	app := &v1beta1.Application{}
-	if err := cli.Get(ctx, client.ObjectKey{Namespace: velatypes.DefaultKubeVelaNS, Name: addonutil.Addon2AppName(pkg.Name)}, app); err != nil {
+	app, err := FetchAddonRelatedApp(ctx, cli, pkg.Name)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
 		}
@@ -118,7 +121,7 @@ func keepDroppedCrates(ctx context.Context, cli client.Client, pkg *InstallPacka
 				return err
 			}
 		case "k8s-objects":
-			if kept.Inline, err = keptInlineCrate(ctx, cli, name, comp, by); err != nil {
+			if kept.Inline, kept.Placement, err = keptInlineCrate(ctx, cli, name, comp, by); err != nil {
 				return err
 			}
 			if kept.Inline == nil {
@@ -221,23 +224,34 @@ func keptImportProperties(ctx context.Context, cli client.Client, name string, c
 // keptInlineCrate is what is kept of the inline crate name that comp, a
 // k8s-objects component holding its crate Application, installs: the lines
 // Applications use, as the cluster holds them, and the crate-level auxiliary
-// objects comp installs. Nil when nothing of it is in use.
-func keptInlineCrate(ctx context.Context, cli client.Client, name string, comp *common2.ApplicationComponent, by string) (*crate.Crate, error) {
+// objects comp installs, with where its runtime objects went. Nil when
+// nothing of it is in use.
+func keptInlineCrate(ctx context.Context, cli client.Client, name string, comp *common2.ApplicationComponent, by string) (*crate.Crate, *v1alpha1.Placement, error) {
+	if comp.Properties == nil {
+		return nil, nil, nil
+	}
 	var props struct {
 		Objects []map[string]interface{} `json:"objects"`
 	}
-	if comp.Properties == nil || json.Unmarshal(comp.Properties.Raw, &props) != nil || len(props.Objects) != 1 {
-		return nil, nil
+	if err := json.Unmarshal(comp.Properties.Raw, &props); err != nil {
+		return nil, nil, fmt.Errorf("read the component %s that installs crate %s: %w", comp.Name, name, err)
+	}
+	if len(props.Objects) != 1 {
+		return nil, nil, nil
 	}
 	crateApp := props.Objects[0]
 	held, err := ClusterInstalledCrate(cli)(ctx, name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	meta, _ := crateApp["metadata"].(map[string]interface{})
 	annotations, _ := meta["annotations"].(map[string]interface{})
 	version, _ := annotations[velatypes.AnnoCrateVersion].(string)
-	return crate.KeepDropped(name, version, crateservice.InstalledCrateAuxiliary(crateApp, name), held, by), nil
+	kept := crate.KeepDropped(name, version, crateservice.InstalledCrateAuxiliary(crateApp, name), held, by)
+	if kept == nil {
+		return nil, nil, nil
+	}
+	return kept, crateservice.InstalledPlacement(crateApp), nil
 }
 
 // crateApplicationOf is the crate Application of crate name, nil
@@ -295,9 +309,12 @@ func RenderKeptCrateComponents(addon *InstallPackage, existingComponents []commo
 			comp.Type = "crate"
 			props = k.Imported
 		case k.Inline != nil:
-			place, err := cratePlacement(addon.Name, inlineSource(k.Name), nil, policies)
-			if err != nil {
-				return nil, err
+			place := k.Placement
+			if place == nil {
+				var err error
+				if place, err = cratePlacement(addon.Name, inlineSource(k.Name), nil, policies); err != nil {
+					return nil, err
+				}
 			}
 			app, err := crateservice.RenderApplication(k.Inline, namespace, place)
 			if err != nil {

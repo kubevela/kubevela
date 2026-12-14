@@ -1,6 +1,7 @@
 # Inline-crate mirror of consumer-suite-keep-doomed.yaml. One component per
 # crate of kit-suite-inline 1.0.0. While it uses gadget-kit-inline, that crate
-# stays installed, deprecated, after kit-suite-inline 2.0.0 drops it.
+# stays installed after kit-suite-inline 2.0.0 drops it, the line it uses
+# deprecated.
 apiVersion: core.oam.dev/v1beta1
 kind: Application
 metadata:

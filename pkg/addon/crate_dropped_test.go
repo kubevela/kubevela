@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	velatypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/crate"
@@ -188,6 +189,38 @@ func TestCLIUpgradeKeepsADroppedInlineCrateInUse(t *testing.T) {
 	assert.Equal(t, "0.1.0", ownedMeta["annotations"].(map[string]interface{})[velatypes.AnnoCrateVersion])
 }
 
+// A dropped inline crate kept from the cluster keeps installing its runtime
+// objects where its crate Application put them, whatever the new version's
+// policies say.
+func TestCLIUpgradeKeepsADroppedInlineCratesPlacement(t *testing.T) {
+	c := s3CrateWithAuxiliary(t)
+	installedApp, err := craterender.RenderApplication(c, "", &v1alpha1.Placement{Clusters: []string{"edge"}})
+	require.NoError(t, err)
+	installedComp := common.ApplicationComponent{Name: "crate-aws-s3", Type: "k8s-objects",
+		Properties: rawProperties(t, map[string]interface{}{"objects": []interface{}{installedApp}})}
+	objs := append(installedLine(t, c, "v1", nil), addonInstalling("storage", installedComp), appUsing("shop", "aws-s3/v1/bucket"))
+
+	app, err := cliInstall(t, storage200(), objs...)
+	require.NoError(t, err)
+	owned := cliComponent(t, app, "crate-aws-s3").props["objects"].([]interface{})[0].(map[string]interface{})
+	assert.Equal(t, &v1alpha1.Placement{Clusters: []string{"edge"}}, craterender.InstalledPlacement(owned))
+}
+
+// An addon installed under the legacy Application name, the addon's own,
+// keeps a dropped crate in use too.
+func TestCLIUpgradeKeepsADroppedCrateOfALegacyNamedAddon(t *testing.T) {
+	c := s3CrateWithAuxiliary(t)
+	legacy := addonInstalling("storage", importedS3(t))
+	legacy.Name = "storage"
+	objs := append(installedLine(t, c, "v1", nil), legacy, crateApplicationAt("aws-s3", "1.0.3"), appUsing("shop", "aws-s3/v1/bucket"))
+	pkg := storage200()
+	cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithObjects(objs...).Build()
+
+	require.NoError(t, KeepCrateLinesInUse(context.Background(), cli, pkg))
+	require.Len(t, pkg.KeptCrates, 1)
+	assert.Equal(t, "aws-s3", pkg.KeptCrates[0].Name)
+}
+
 // A component of the new version that installs the crate itself, written
 // by hand in its template, is left to install it.
 func TestRenderKeptCrateComponentsLeavesACrateAComponentInstalls(t *testing.T) {
@@ -274,6 +307,12 @@ func TestCratesRemovedBy(t *testing.T) {
 	crates, _, err = CratesRemovedBy(ctx, cli, crateApp)
 	require.NoError(t, err)
 	assert.Empty(t, crates, "a crate Application is restored by the one that dispatched it")
+
+	labelled := user.DeepCopy()
+	labelled.Labels = map[string]string{velatypes.LabelDefinitionCrate: "aws-s3"}
+	crates, _, err = CratesRemovedBy(ctx, cli, labelled)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"aws-s3"}, crates, "a crate label alone does not make an Application a crate Application")
 
 	other := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team-a"}}
 	crates, _, err = CratesRemovedBy(ctx, cli, other)

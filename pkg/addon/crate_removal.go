@@ -35,12 +35,13 @@ import (
 // an Application deletes what it dispatched, so app removes the crates
 // whose crate Applications it dispatched and those of the addon
 // Applications it dispatched; an addon's own Application removes the
-// crates whose crate Applications it dispatched. A crate Application is
-// not the top of that chain: deleting one removes nothing here, since the
+// crates whose crate Applications it dispatched. A crate Application, one
+// in the system namespace that another Application dispatched, is not the
+// top of that chain: deleting one removes nothing here, since the
 // Application that dispatched it restores it.
 func CratesRemovedBy(ctx context.Context, cli client.Reader, app *v1beta1.Application) ([]string, map[types.NamespacedName]bool, error) {
 	chain := map[types.NamespacedName]bool{{Namespace: app.Namespace, Name: app.Name}: true}
-	if app.Labels[velatypes.LabelDefinitionCrate] != "" {
+	if isCrateApplication(app) {
 		return nil, chain, nil
 	}
 	crates := map[string]bool{}
@@ -79,6 +80,13 @@ func CratesRemovedBy(ctx context.Context, cli client.Reader, app *v1beta1.Applic
 		}
 	}
 	return sortedKeys(crates), chain, nil
+}
+
+// isCrateApplication reports whether app is a crate Application: one in the
+// system namespace, labelled with its crate, that another Application
+// dispatched. A label alone is anyone's to write.
+func isCrateApplication(app *v1beta1.Application) bool {
+	return app.Namespace == velatypes.DefaultKubeVelaNS && app.Labels[velatypes.LabelDefinitionCrate] != "" && app.Labels[oam.LabelAppName] != ""
 }
 
 // dispatchedApplications are the Applications in the system namespace that
