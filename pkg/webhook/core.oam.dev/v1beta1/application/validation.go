@@ -962,6 +962,7 @@ func traitConflictsWith(def, target *v1beta1.TraitDefinition) bool {
 // Supported rule forms (see TraitDefinitionSpec.ConflictsWith docs):
 //   - "*"                    matches any trait
 //   - "<definition-name>"    matches the trait definition's name
+//   - "<crate>/<apiVersion>/<name>" matches a crate-backed trait by its full name
 //   - "<crd-name>"           matches the trait's referenced CRD name (definitionRef.name)
 //   - "*.<group>"            matches any CRD in the given API group
 //   - "labelSelector:<expr>" matches the trait definition's labels against a label selector
@@ -981,6 +982,8 @@ func traitConflictRuleMatches(rule string, target *v1beta1.TraitDefinition) bool
 		return true
 	case target.Spec.Reference.Name != "" && rule == target.Spec.Reference.Name:
 		return true
+	case strings.Contains(rule, "/") && rule == crateSlashFullName(target):
+		return true
 	case strings.HasPrefix(rule, "*."):
 		group := strings.TrimPrefix(rule, "*.")
 		refName := target.Spec.Reference.Name
@@ -994,6 +997,37 @@ func traitConflictRuleMatches(rule string, target *v1beta1.TraitDefinition) bool
 	default:
 		return false
 	}
+}
+
+// crateSlashFullName returns the crate full name ("crate/apiVersion/name")
+// for a crate-backed TraitDefinition, or "" if target is not crate-backed.
+// It prefers the identity labels and falls back to the full-name annotation,
+// whose stored form joins the same parts with "-".
+func crateSlashFullName(target *v1beta1.TraitDefinition) string {
+	labels := target.GetLabels()
+	crate := labels[types.LabelDefinitionCrate]
+	apiVersion := labels[types.LabelDefinitionCrateAPIVersion]
+	name := labels[types.LabelDefinitionName]
+	if crate != "" && apiVersion != "" && name != "" {
+		return crate + "/" + apiVersion + "/" + name
+	}
+	full := target.GetAnnotations()[types.AnnoDefinitionCrateFullName]
+	if full == "" {
+		return ""
+	}
+	if crate != "" && apiVersion != "" {
+		prefix := crate + "-" + apiVersion + "-"
+		if short, ok := strings.CutPrefix(full, prefix); ok && short != "" {
+			return crate + "/" + apiVersion + "/" + short
+		}
+	}
+	parts := strings.Split(full, "-")
+	if len(parts) < 3 {
+		return ""
+	}
+	// The definition name follows the crate-apiVersion prefix; re-joining the
+	// remainder preserves names that themselves contain "-".
+	return parts[0] + "/" + parts[1] + "/" + strings.Join(parts[2:], "-")
 }
 
 // ValidateCreate validates the Application on creation.
