@@ -21,7 +21,6 @@ package helm
 import (
 	"context"
 	"strings"
-	"time"
 
 	"github.com/pkg/errors"
 	"helm.sh/helm/v3/pkg/action"
@@ -79,6 +78,8 @@ func (p *Provider) newInstallAction(actionConfig *action.Configuration, releaseN
 	install.Labels = releaseLabels
 	install.Description = velaInstallDescription
 	applyCommonInstallOptions(install, options)
+	// After the options: createNamespace can turn creation off, never back on past admission.
+	install.CreateNamespace = install.CreateNamespace && namespaceCreationAdmitted(releaseNamespace)
 	return install
 }
 
@@ -105,7 +106,7 @@ func applyCommonInstallOptions(install *action.Install, opts *RenderOptionsParam
 		install.Wait = true
 	}
 	if opts.Timeout != "" {
-		if d, err := time.ParseDuration(opts.Timeout); err == nil {
+		if d, ok := capHelmTimeout(opts.Timeout); ok {
 			install.Timeout = d
 		}
 	}

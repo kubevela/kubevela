@@ -1,0 +1,23 @@
+{
+ "items": [
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "default",
+    "name": "web",
+    "uid": "u-web"
+   },
+   "spec": {
+    "components": []
+   },
+   "status": {
+    "latestRevision": {
+     "name": "web-v3",
+     "revision": 3,
+     "revisionHash": "h-web-v3"
+    }
+   }
+  }
+ ]
+}

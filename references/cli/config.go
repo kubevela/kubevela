@@ -28,16 +28,13 @@ import (
 
 	"github.com/spf13/cobra"
 	"helm.sh/helm/v3/pkg/strvals"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/kubectl/pkg/util/i18n"
 	"k8s.io/kubectl/pkg/util/templates"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
 	workflowv1alpha1 "github.com/kubevela/workflow/api/v1alpha1"
 
 	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
-	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	velacmd "github.com/oam-dev/kubevela/pkg/cmd"
 	"github.com/oam-dev/kubevela/pkg/config"
@@ -699,19 +696,12 @@ func NewDeleteConfigCommand(f velacmd.Factory, streams util.IOStreams) *cobra.Co
 				if err := inf.DeleteDistribution(cmd.Context(), options.Namespace, distributionName); err != nil && !errors.Is(err, config.ErrNotFoundDistribution) {
 					return err
 				}
-			} else {
-				// a CRD-backed config's distribution Application is owned by the Config (see
-				// config.SetDistributionOwner), so deleting the Config always recalls it - --not-recall
-				// can't be honored for these; fail rather than silently ignoring the flag.
-				if crBacked {
-					switch err := f.Client().Get(cmd.Context(), client.ObjectKey{Namespace: options.Namespace, Name: distributionName}, &v1beta1.Application{}); {
-					case err == nil:
-						return fmt.Errorf("--not-recall is not supported for this config: its distribution %q is owned by the Config and will be recalled automatically when the Config is deleted; run \"vela config distribute %s --recall\" first if you want to keep the config without its distribution", distributionName, options.Name)
-					case apierrors.IsNotFound(err):
-						// no distribution to worry about
-					default:
-						return err
-					}
+			} else if crBacked {
+				// The Config owns its distribution, so deleting the Config would delete the
+				// distribution and, through its garbage collection, the copies. Deleting the
+				// distribution first with the orphan finalizer keeps them, released.
+				if err := config.DeleteDistributionKeepingCopies(cmd.Context(), f.Client(), options.Namespace, distributionName); err != nil && !errors.Is(err, config.ErrNotFoundDistribution) {
+					return err
 				}
 			}
 

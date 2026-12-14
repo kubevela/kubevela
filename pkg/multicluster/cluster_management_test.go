@@ -18,6 +18,7 @@ package multicluster
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -1085,4 +1086,25 @@ func TestAliasCluster(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A tracker whose compressed resources cannot be decoded reads as managing nothing; detaching
+// must stop on it, naming it, rather than leave its references to the cluster behind.
+func TestRemoveClusterFromResourceTrackersRefusesAnUndecodableTracker(t *testing.T) {
+	ctx := context.Background()
+	good := &v1beta1.ResourceTracker{
+		ObjectMeta: metav1.ObjectMeta{Name: "rt-good"},
+		Spec: v1beta1.ResourceTrackerSpec{ManagedResources: []v1beta1.ManagedResource{
+			{ClusterObjectReference: common.ClusterObjectReference{Cluster: "cluster-to-remove"}},
+		}},
+	}
+	bad := &v1beta1.ResourceTracker{}
+	require.NoError(t, json.Unmarshal([]byte(`{"apiVersion":"core.oam.dev/v1beta1","kind":"ResourceTracker",`+
+		`"metadata":{"name":"rt-bad"},"spec":{"compression":{"type":"gzip","data":"eHh4"}}}`), bad))
+	require.Error(t, bad.Spec.DecodeError())
+	cli := fake.NewClientBuilder().WithScheme(newTestScheme()).WithObjects(good, bad).Build()
+	err := removeClusterFromResourceTrackers(ctx, cli, "cluster-to-remove")
+	require.ErrorContains(t, err, "rt-bad")
+	err = DetachCluster(ctx, cli, "cluster-to-remove")
+	require.ErrorContains(t, err, "rt-bad")
 }

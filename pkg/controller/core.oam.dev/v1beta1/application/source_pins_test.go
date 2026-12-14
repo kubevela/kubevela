@@ -102,11 +102,12 @@ func TestAnApplicationRevisionKeepsNoPinnedSources(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1beta1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "workflow-checkout-context", Namespace: "team-a"},
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "checkout", Namespace: "team-a", UID: "app-uid"}}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "workflow-checkout-context", Namespace: "team-a", OwnerReferences: ownedBy(app)},
 		Data: map[string]string{"vars": `{"a":1}`, sources.PinnedSourcesKey: `{"run":"r","values":{"cfg":{"region":"eu-west"}}}`}}
 	rev := &v1beta1.ApplicationRevision{ObjectMeta: metav1.ObjectMeta{Name: "checkout-v1", Namespace: "team-a"}}
 	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm, rev).WithStatusSubresource(rev).Build()
-	h := &AppHandler{Client: cli}
+	h := &AppHandler{Client: cli, app: app}
 	h.UpdateApplicationRevisionStatus(context.Background(), rev, &common.WorkflowStatus{
 		ContextBackend: &corev1.ObjectReference{Namespace: "team-a", Name: "workflow-checkout-context"}})
 	require.Equal(t, map[string]string{"vars": `{"a":1}`}, rev.Status.WorkflowContext,

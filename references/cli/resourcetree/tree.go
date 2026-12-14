@@ -323,10 +323,18 @@ func (options *ResourceTreePrintOptions) PrintResourceTree(writer io.Writer, cur
 
 type tableRoundTripper struct {
 	rt http.RoundTripper
+	// includeObject asks for each row's whole object, which only the raw view
+	// shows; the other views read the columns.
+	includeObject bool
 }
 
 // RoundTrip mutate the request header to let apiserver return table data
 func (rt tableRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if rt.includeObject {
+		q := req.URL.Query()
+		q.Set("includeObject", "Object")
+		req.URL.RawQuery = q.Encode()
+	}
 	req.Header.Set("Accept", strings.Join([]string{
 		fmt.Sprintf("application/json;as=Table;v=%s;g=%s", metav1.SchemeGroupVersion.Version, metav1.GroupName),
 		"application/json",
@@ -334,12 +342,29 @@ func (rt tableRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	return rt.rt.RoundTrip(req)
 }
 
+// rawDetails is the object as last applied, from its record, or live when it
+// carries none or opted out of one.
+func rawDetails(live []byte, annotations map[string]string) []byte {
+	if record := annotations[oam.AnnotationLastAppliedConfig]; record != "" && !oam.IsSkipLastAppliedConfig(record) {
+		return []byte(record)
+	}
+	return live
+}
+
 // RetrieveKubeCtlGetMessageGenerator get details like kubectl get
 func RetrieveKubeCtlGetMessageGenerator(cfg *rest.Config) (ResourceDetailRetriever, error) {
-	cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper {
-		return tableRoundTripper{rt: rt}
-	})
-	cli, err := client.New(cfg, client.Options{Scheme: common.Scheme})
+	tableClient := func(includeObject bool) (client.Client, error) {
+		c := rest.CopyConfig(cfg)
+		c.Wrap(func(rt http.RoundTripper) http.RoundTripper {
+			return tableRoundTripper{rt: rt, includeObject: includeObject}
+		})
+		return client.New(c, client.Options{Scheme: common.Scheme})
+	}
+	cli, err := tableClient(false)
+	if err != nil {
+		return nil, err
+	}
+	rawCli, err := tableClient(true)
 	if err != nil {
 		return nil, err
 	}
@@ -348,7 +373,11 @@ func RetrieveKubeCtlGetMessageGenerator(cfg *rest.Config) (ResourceDetailRetriev
 		un := &unstructured.Unstructured{}
 		un.SetAPIVersion(mr.APIVersion)
 		un.SetKind(mr.Kind)
-		if err = cli.Get(multicluster.ContextWithClusterName(context.Background(), mr.Cluster), mr.NamespacedName(), un); err != nil {
+		get := cli
+		if format == "raw" {
+			get = rawCli
+		}
+		if err = get.Get(multicluster.ContextWithClusterName(context.Background(), mr.Cluster), mr.NamespacedName(), un); err != nil {
 			return err
 		}
 		un.SetAPIVersion(metav1.SchemeGroupVersion.String())
@@ -365,11 +394,7 @@ func RetrieveKubeCtlGetMessageGenerator(cfg *rest.Config) (ResourceDetailRetriev
 
 		switch format {
 		case "raw":
-			raw := table.Rows[0].Object.Raw
-			if annotations := obj.GetAnnotations(); annotations != nil && annotations[oam.AnnotationLastAppliedConfig] != "" {
-				raw = []byte(annotations[oam.AnnotationLastAppliedConfig])
-			}
-			bs, err := yaml.JSONToYAML(raw)
+			bs, err := yaml.JSONToYAML(rawDetails(table.Rows[0].Object.Raw, obj.GetAnnotations()))
 			if err != nil {
 				return err
 			}

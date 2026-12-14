@@ -36,6 +36,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/helmregistry"
+	"github.com/oam-dev/kubevela/pkg/utils/common"
 )
 
 var _ = Describe("chart credentials stay with their origin", func() {
@@ -167,6 +168,10 @@ var _ = Describe("credential redaction", func() {
 		Expect(redactURL("https://ci:s3cret@charts.example.com/a/b?token=x#f")).To(Equal("https://charts.example.com/a/b"))
 		Expect(redactURL("oci://acme.jfrog.io/helm/app")).To(Equal("oci://acme.jfrog.io/helm/app"))
 		Expect(redactURL("::not a url")).To(Equal("<unparsable URL>"))
+		// An opaque URL keeps its userinfo in Opaque, which clearing User does not touch.
+		Expect(redactURL("https:ci:s3cret@charts.example.com/a")).NotTo(ContainSubstring("s3cret"))
+		Expect(redactURL("https:/ci:s3cret@charts.example.com/a")).NotTo(ContainSubstring("s3cret"))
+		Expect(redactURL("https:/ci%3As3cret%40charts.example.com/a")).NotTo(ContainSubstring("s3cret"))
 	})
 
 	It("strips URL credentials and token-like query values from free text", func() {
@@ -175,5 +180,45 @@ var _ = Describe("credential redaction", func() {
 		Expect(out).NotTo(ContainSubstring("abc"))
 		Expect(out).NotTo(ContainSubstring("def"))
 		Expect(out).To(ContainSubstring("page=2"))
+	})
+})
+
+var _ = Describe("chart downloads stay on the repository's scheme", func() {
+	It("refuses an http chart URL listed by an https repository before requesting it", func() {
+		var requested atomic.Bool
+		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requested.Store(true)
+			_, _ = w.Write(createMinimalChartArchive("app", "1.0.0"))
+		}))
+		defer plain.Close()
+		repo := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("apiVersion: v1\nentries:\n  app:\n    - name: app\n      version: 1.0.0\n      urls:\n        - " + plain.URL + "/app-1.0.0.tgz\n"))
+		}))
+		defer repo.Close()
+
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		orig := singleton.KubeClient.Get()
+		DeferCleanup(func() { singleton.KubeClient.Set(orig) })
+		singleton.KubeClient.Set(fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "team-a"},
+			Type:       corev1.SecretTypeOpaque,
+			Data:       map[string][]byte{"username": []byte("ci"), "password": []byte("s3cret"), "insecureSkipTLS": []byte("true")},
+		}).Build())
+
+		p := NewProviderWithConfig(nil)
+		_, err := p.fetchRepoChart(context.Background(), &ChartSourceParams{
+			Source: "app", RepoURL: repo.URL, Version: "1.0.0",
+			Auth: &AuthParams{SecretRef: &SecretRefParams{Name: "creds"}},
+		}, "team-a", "team-a")
+		Expect(err).To(MatchError(ContainSubstring("plain http")))
+		Expect(requested.Load()).To(BeFalse(), "the http chart URL was requested")
+	})
+
+	It("strips the client identity, not the trust settings, for another origin", func() {
+		opts := withoutIdentity(&common.HTTPOption{Username: "u", Password: "p", BearerToken: "t", CertFile: "c", KeyFile: "k", CaFile: "ca", InsecureSkipTLS: true})
+		Expect(opts.Username + opts.Password + opts.BearerToken + opts.CertFile + opts.KeyFile).To(BeEmpty())
+		Expect(opts.CaFile).To(Equal("ca"))
+		Expect(opts.InsecureSkipTLS).To(BeTrue())
 	})
 })

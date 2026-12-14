@@ -21,6 +21,7 @@ runs:
     - name: Configure environment setup
       uses: ./.github/actions/env-setup
       with:
+        cache-key: 'e2e'
         install-ginkgo: 'true'
         install-setup-envtest: 'false'
         install-kustomize: 'false'

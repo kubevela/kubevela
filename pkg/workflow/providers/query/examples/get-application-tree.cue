@@ -2,13 +2,13 @@
 import "vela/query"
 
 tree: query.#GetApplicationTree & {
-	app: {
+	$params: app: {
 		name:      "shop"
 		namespace: "default"
 		filter: queryNewest: true
 	}
 }
 
-if tree.list != _|_ {
-	status: resources: tree.list
+if tree.$returns.list != _|_ {
+	status: resources: tree.$returns.list
 }

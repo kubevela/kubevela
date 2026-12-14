@@ -108,6 +108,33 @@ parameter: image: string
 		}
 	}
 
+	// expectRestricted creates Applications of compType in namespace until the
+	// webhook refuses one as restricted, and returns that refusal. The webhook
+	// resolves definitions through a cache, so enforcement can lag the
+	// definition's Create. Each attempt takes a fresh name, so a retry cannot
+	// pass on AlreadyExists; an admitted Application is deleted before the next.
+	expectRestricted := func(namespace, namePrefix, compType string) error {
+		var admissionErr error
+		attempt := 0
+		Eventually(func() error {
+			attempt++
+			app := appUsing(namespace, fmt.Sprintf("%s-%d", namePrefix, attempt), compType)
+			err := k8sClient.Create(ctx, app)
+			if err == nil {
+				// Admitted: the restriction is not enforced yet.
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, app))).To(Succeed())
+				return nil
+			}
+			if !strings.Contains(err.Error(), "is restricted") {
+				// A transient API or webhook error, not the refusal under test.
+				return nil
+			}
+			admissionErr = err
+			return err
+		}, 15*time.Second, time.Second).Should(HaveOccurred())
+		return admissionErr
+	}
+
 	BeforeEach(func() {
 		// The specs restrict on "tenant-*", so one namespace matches and one does not.
 		allowedNS = randomNamespaceName("tenant-nsrestrict")
@@ -148,32 +175,7 @@ parameter: image: string
 		Expect(k8sClient.Create(ctx, cd)).Should(Succeed())
 
 		By("The webhook rejects an Application there, naming the component")
-		// The webhook resolves definitions through a cache, so enforcement can
-		// lag the Create above (observed as a flake: the Application was
-		// admitted). Poll with a unique name per attempt: an admitted app is
-		// deleted and reported as "not rejected yet", and the fresh name means
-		// no retry can false-pass on AlreadyExists.
-		var admissionErr error
-		attempt := 0
-		Eventually(func() error {
-			attempt++
-			app := appUsing(deniedNS, fmt.Sprintf("denied-app-%d", attempt), "restricted-web")
-			err := k8sClient.Create(ctx, app)
-			if err == nil {
-				// admitted: the restriction is not enforced yet. Remove the
-				// Application — asserted, so a cleanup failure is visible
-				// instead of silently leaking state — and poll again.
-				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, app))).To(Succeed())
-				return nil
-			}
-			if !strings.Contains(err.Error(), "is restricted") {
-				// transient API or webhook error, not the denial under test:
-				// keep polling instead of failing the spec on it
-				return nil
-			}
-			admissionErr = err
-			return err
-		}, 15*time.Second, time.Second).Should(HaveOccurred())
+		admissionErr := expectRestricted(deniedNS, "denied-app", "restricted-web")
 		Expect(admissionErr.Error()).Should(ContainSubstring("spec.components[0].type"))
 		Expect(admissionErr.Error()).Should(ContainSubstring("is restricted"))
 		// The allowed namespaces are not the author's business.
@@ -185,8 +187,7 @@ parameter: image: string
 		cd := restrictedCompDef(deniedNS, "annotated-web", nil, "tenant-*")
 		Expect(k8sClient.Create(ctx, cd)).Should(Succeed())
 
-		err := k8sClient.Create(ctx, appUsing(deniedNS, "annotated-app", "annotated-web"))
-		Expect(err).Should(HaveOccurred())
+		err := expectRestricted(deniedNS, "annotated-app", "annotated-web")
 		Expect(err.Error()).Should(ContainSubstring("spec.components[0].type"))
 		Expect(err.Error()).Should(ContainSubstring("is restricted"))
 	})
@@ -200,8 +201,7 @@ parameter: image: string
 		Expect(k8sClient.Create(ctx, cd)).Should(SatisfyAny(BeNil(), &util.AlreadyExistMatcher{}))
 
 		By("An Application outside the pattern is rejected")
-		err := k8sClient.Create(ctx, appUsing(deniedNS, "shared-denied-app", "shared-restricted-web"))
-		Expect(err).Should(HaveOccurred())
+		err := expectRestricted(deniedNS, "shared-denied-app", "shared-restricted-web")
 		Expect(err.Error()).Should(ContainSubstring("is restricted"))
 
 		By("An Application matching it is admitted")

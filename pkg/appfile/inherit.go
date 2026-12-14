@@ -425,6 +425,9 @@ func inheritTraitAttributes(tmpl *Template, child, parent *v1beta1.TraitDefiniti
 	if len(child.Spec.AppliesToWorkloads) == 0 {
 		child.Spec.AppliesToWorkloads = parent.Spec.AppliesToWorkloads
 	}
+	if len(child.Spec.AppliesToComponents) == 0 {
+		child.Spec.AppliesToComponents = parent.Spec.AppliesToComponents
+	}
 	if len(child.Spec.ConflictsWith) == 0 {
 		child.Spec.ConflictsWith = parent.Spec.ConflictsWith
 	}
@@ -588,6 +591,43 @@ func ComponentAncestors(ctx context.Context, cli client.Client, cd *v1beta1.Comp
 	return tmpl.Ancestors, nil
 }
 
+// ComponentAncestorNames resolves the names of what a ComponentDefinition extends, checking
+// only that each level exists, is a CUE definition and keeps the chain free of cycles and within
+// MaxInheritanceDepth. Unlike ComponentAncestors it compiles nothing (no rendered-workload
+// check), so admission can use it on a metadata-only update, whose template was judged against
+// its ancestors when it was admitted.
+func ComponentAncestorNames(ctx context.Context, cli client.Client, cd *v1beta1.ComponentDefinition) ([]string, error) {
+	if cd == nil || cd.Spec.Extends == "" {
+		return nil, nil
+	}
+	if err := inheritanceEnabled(cd.Name, cd.Spec.Extends); err != nil {
+		return nil, err
+	}
+	fetch := clusterComponentFetcher(cli, cd.Namespace, cd.Annotations)
+	seen := []string{cd.Name}
+	var names []string
+	current := cd
+	for depth := 0; current.Spec.Extends != ""; depth++ {
+		name := current.Spec.Extends
+		if err := checkChain(seen, name, depth, current.Name); err != nil {
+			return nil, err
+		}
+		parent, err := fetch(ctx, name)
+		if err != nil {
+			return nil, fmt.Errorf("component definition %s extends %s: %w", current.Name, name, err)
+		}
+		if parent.Spec.Schematic == nil || parent.Spec.Schematic.CUE == nil {
+			return nil, fmt.Errorf(
+				"component definition %s extends %s, which has no CUE template; only CUE definitions can be extended",
+				current.Name, name)
+		}
+		names = append(names, name)
+		seen = append(seen, name)
+		current = parent
+	}
+	return names, nil
+}
+
 // TraitAncestors is ComponentAncestors for a TraitDefinition.
 func TraitAncestors(ctx context.Context, cli client.Client, td *v1beta1.TraitDefinition) ([]inherit.Level, error) {
 	tmpl := &Template{}
@@ -601,11 +641,26 @@ func TraitAncestors(ctx context.Context, cli client.Client, td *v1beta1.TraitDef
 // inherits through spec.extends filled in. annotations are the Application's:
 // they pick the revision of a pinned parent such as "webservice@v1", as at render.
 func InheritedComponentDefinition(ctx context.Context, cli client.Client, cd *v1beta1.ComponentDefinition, annotations map[string]string) (*v1beta1.ComponentDefinition, error) {
+	merged, _, err := InheritedComponentDefinitionAndAncestors(ctx, cli, cd, annotations)
+	return merged, err
+}
+
+// InheritedComponentDefinitionAndAncestors is InheritedComponentDefinition that
+// also returns the names cd extends, nearest first, as each spec.extends wrote
+// them, so a pinned parent keeps its "@vN". Unlike ComponentAncestors it
+// fetches parents the way rendering does, honouring the Application's
+// annotations, so admission checks the chain the component will render with.
+func InheritedComponentDefinitionAndAncestors(ctx context.Context, cli client.Client, cd *v1beta1.ComponentDefinition, annotations map[string]string) (*v1beta1.ComponentDefinition, []string, error) {
 	merged := cd.DeepCopy()
-	if err := resolveComponentChain(ctx, &Template{}, merged, clusterComponentFetcher(cli, cd.Namespace, annotations)); err != nil {
-		return nil, err
+	tmpl := &Template{}
+	if err := resolveComponentChain(ctx, tmpl, merged, clusterComponentFetcher(cli, cd.Namespace, annotations)); err != nil {
+		return nil, nil, err
 	}
-	return merged, nil
+	ancestors := make([]string, 0, len(tmpl.Ancestors))
+	for _, level := range tmpl.Ancestors {
+		ancestors = append(ancestors, level.Name)
+	}
+	return merged, ancestors, nil
 }
 
 // InheritedTraitDefinition is InheritedComponentDefinition for a TraitDefinition.

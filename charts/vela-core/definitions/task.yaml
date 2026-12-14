@@ -125,9 +125,11 @@ spec:
 
         parameter: {
         	// +usage=Specify the labels in the workload
+        	// +ui:advanced
         	labels?: [string]: string
 
         	// +usage=Specify the annotations in the workload
+        	// +ui:advanced
         	annotations?: [string]: string
 
         	// +usage=Specify number of tasks to run in parallel
@@ -139,9 +141,11 @@ spec:
         	image: string
 
         	// +usage=Specify image pull policy for your service
+        	// +ui:advanced
         	imagePullPolicy?: "Always" | "Never" | "IfNotPresent"
 
         	// +usage=Specify image pull secrets for your service
+        	// +ui:advanced
         	imagePullSecrets?: [...string]
 
         	// +usage=Define the job restart policy, the value can only be Never or OnFailure. By default, it's Never.
@@ -247,18 +251,23 @@ spec:
         	}
 
         	// +usage=Number of seconds after the container is started before the first probe is initiated.
+        	// +ui:advanced
         	initialDelaySeconds: *0 | int
 
         	// +usage=How often, in seconds, to execute the probe.
+        	// +ui:advanced
         	periodSeconds: *10 | int
 
         	// +usage=Number of seconds after which the probe times out.
+        	// +ui:advanced
         	timeoutSeconds: *1 | int
 
         	// +usage=Minimum consecutive successes for the probe to be considered successful after having failed.
+        	// +ui:advanced
         	successThreshold: *1 | int
 
         	// +usage=Number of consecutive failures required to determine the container is not alive (liveness probe) or not ready (readiness probe).
+        	// +ui:advanced
         	failureThreshold: *3 | int
         }
   status:

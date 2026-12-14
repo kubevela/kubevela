@@ -58,7 +58,7 @@ func (h *MutatingHandler) Handle(_ context.Context, req admission.Request) admis
 		return admission.Errored(http.StatusBadRequest, err)
 	}
 	// mutate the object
-	if err := h.Mutate(obj); err != nil {
+	if err := h.mutate(obj, req.DryRun != nil && *req.DryRun); err != nil {
 		klog.ErrorS(err, "failed to mutate the componentDefinition", "name", obj.Name)
 		return admission.Errored(http.StatusBadRequest, err)
 	}
@@ -99,6 +99,13 @@ func workloadReference(mapper meta.RESTMapper, def common.WorkloadGVK, workloadT
 
 // Mutate sets all the default value for the ComponentDefinition
 func (h *MutatingHandler) Mutate(obj *v1beta1.ComponentDefinition) error {
+	return h.mutate(obj, false)
+}
+
+// mutate creates nothing on a dry-run: the definition is not stored, and the webhook is
+// registered with sideEffects: NoneOnDryRun. The WorkloadDefinition is still submitted as a
+// dry-run, so a dry-run fails where the real create would. The type is filled in either way.
+func (h *MutatingHandler) mutate(obj *v1beta1.ComponentDefinition, dryRun bool) error {
 	klog.InfoS("mutate", "name", obj.Name)
 
 	// If the Type field is not empty, it means that ComponentDefinition refers to an existing WorkloadDefinition
@@ -127,7 +134,11 @@ func (h *MutatingHandler) Mutate(obj *v1beta1.ComponentDefinition) error {
 					workloadDef.SetName(defRef.Name)
 					workloadDef.SetNamespace(obj.Namespace)
 					workloadDef.Spec.Reference = defRef
-					return h.Client.Create(context.TODO(), workloadDef)
+					var opts []client.CreateOption
+					if dryRun {
+						opts = append(opts, client.DryRunAll)
+					}
+					return h.Client.Create(context.TODO(), workloadDef, opts...)
 				}
 
 				return fmt.Errorf("workloadDefinition %s referenced by componentDefinition is not found, please create the workloadDefinition first", defRef.Name)

@@ -98,6 +98,9 @@ type RenderedPolicyResult struct {
 	// SettingWarnings describes any it set that were ignored.
 	Settings        policySettings
 	SettingWarnings []string
+	// IgnoredOutput are the output keys that were dropped, such as annotations.app.oam.dev/username:
+	// the identity an Application runs as is only the admission webhook's to set.
+	IgnoredOutput []string
 
 	// Per-policy spec snapshots for ConfigMap audit trail; nil when spec was not modified.
 	SpecBefore *v1beta1.ApplicationSpec

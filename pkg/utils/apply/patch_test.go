@@ -17,7 +17,9 @@ limitations under the License.
 package apply
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -28,6 +30,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -142,4 +145,229 @@ func TestWithResourceVersionKeepsLargeIntegers(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(data), `"n":9007199254740993`)
 	require.Contains(t, string(data), `"resourceVersion":"42"`)
+}
+
+func TestLastAppliedRecordStaysUnderTheAnnotationLimit(t *testing.T) {
+	object := func(size int) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("core.oam.dev/v1beta1")
+		u.SetKind("Application")
+		u.SetName("crate-big")
+		u.SetAnnotations(map[string]string{"note": "kept"})
+		u.Object["spec"] = map[string]interface{}{"payload": strings.Repeat("x", size)}
+		return u
+	}
+	recorded := func(t *testing.T, modified []byte) string {
+		t.Helper()
+		u := &unstructured.Unstructured{}
+		require.NoError(t, u.UnmarshalJSON(modified))
+		return u.GetAnnotations()[oam.AnnotationLastAppliedConfig]
+	}
+	cases := map[string]struct {
+		size int
+		skip bool
+	}{
+		"a small object is recorded":                   {size: 1024},
+		"one past the limit is not":                    {size: 300 * 1024, skip: true},
+		"one whose record would pass the limit is not": {size: 256*1024 - 200, skip: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			created := object(tc.size)
+			require.NoError(t, addLastAppliedConfigAnnotation(created))
+			modified, err := getModifiedConfiguration(object(tc.size), true, nil)
+			require.NoError(t, err)
+			for path, got := range map[string]string{"create": created.GetAnnotations()[oam.AnnotationLastAppliedConfig], "update": recorded(t, modified)} {
+				if tc.skip {
+					require.True(t, got == oam.SkipLastAppliedConfigDash, "%s recorded %d bytes", path, len(got))
+				} else {
+					require.Contains(t, got, `"payload"`, path)
+				}
+			}
+			require.Equal(t, "kept", created.GetAnnotations()["note"])
+		})
+	}
+}
+
+// readBack is obj as a workflow step that patches it hands it on: read from
+// the server, its server-owned fields filled.
+func readBack(obj *unstructured.Unstructured) *unstructured.Unstructured {
+	obj = obj.DeepCopy()
+	obj.SetResourceVersion("4242")
+	obj.SetUID("0b6e5c5e-1111-2222-3333-444455556666")
+	obj.SetGeneration(3)
+	obj.SetCreationTimestamp(metav1.Now())
+	obj.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "kubectl", Operation: metav1.ManagedFieldsOperationUpdate}})
+	obj.SetSelfLink("/apis/example/" + obj.GetName())
+	deleting := metav1.Now()
+	obj.SetDeletionTimestamp(&deleting)
+	grace := int64(30)
+	obj.SetDeletionGracePeriodSeconds(&grace)
+	return obj
+}
+
+var serverOwned = []string{"resourceVersion", "uid", "generation", "creationTimestamp", "managedFields",
+	"selfLink", "deletionTimestamp", "deletionGracePeriodSeconds"}
+
+func patchTargets() map[string]*unstructured.Unstructured {
+	sa := &unstructured.Unstructured{}
+	sa.SetAPIVersion("v1")
+	sa.SetKind("ServiceAccount")
+	sa.SetName("patched")
+	sa.SetNamespace("default")
+	cr := &unstructured.Unstructured{}
+	cr.SetAPIVersion("keda.sh/v1alpha1")
+	cr.SetKind("ScaledObject")
+	cr.SetName("patched")
+	cr.SetNamespace("default")
+	cr.Object["spec"] = map[string]interface{}{"minReplicaCount": int64(1)}
+	return map[string]*unstructured.Unstructured{"a built-in kind": sa, "a custom resource": cr}
+}
+
+func TestLastAppliedRecordLeavesOutServerFields(t *testing.T) {
+	for name, obj := range patchTargets() {
+		t.Run(name, func(t *testing.T) {
+			created := readBack(obj)
+			require.NoError(t, addLastAppliedConfigAnnotation(created))
+			modified, err := getModifiedConfiguration(readBack(obj), true, nil)
+			require.NoError(t, err)
+			updated := &unstructured.Unstructured{}
+			require.NoError(t, updated.UnmarshalJSON(modified))
+			for path, record := range map[string]string{
+				"create": created.GetAnnotations()[oam.AnnotationLastAppliedConfig],
+				"update": updated.GetAnnotations()[oam.AnnotationLastAppliedConfig],
+			} {
+				require.Contains(t, record, `"name":"patched"`, path)
+				for _, field := range serverOwned {
+					require.NotContains(t, record, `"`+field+`"`, path)
+				}
+			}
+		})
+	}
+}
+
+func TestThreeWayMergeIgnoresServerFieldsInAnOldRecord(t *testing.T) {
+	for name, obj := range patchTargets() {
+		t.Run(name, func(t *testing.T) {
+			current := readBack(obj)
+			record, err := json.Marshal(readBack(obj).Object)
+			require.NoError(t, err)
+			current.SetAnnotations(map[string]string{oam.AnnotationLastAppliedConfig: string(record)})
+
+			desired := obj.DeepCopy()
+			desired.SetLabels(map[string]string{"changed": "true"})
+			patch, err := threeWayMergePatch(current, desired, &applyAction{updateAnnotation: true})
+			require.NoError(t, err)
+			data, err := patch.Data(desired)
+			require.NoError(t, err)
+			content := map[string]interface{}{}
+			require.NoError(t, json.Unmarshal(data, &content))
+			metadata, _ := content["metadata"].(map[string]interface{})
+			require.Equal(t, map[string]interface{}{"changed": "true"}, metadata["labels"])
+			for _, field := range serverOwned {
+				require.NotContains(t, metadata, field)
+			}
+		})
+	}
+}
+
+func TestThreeWayMergeLeavesServerFieldsOfAReadBackObjectAlone(t *testing.T) {
+	for name, obj := range patchTargets() {
+		t.Run(name, func(t *testing.T) {
+			current := readBack(obj)
+			current.SetGeneration(4)
+			current.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "another-controller", Operation: metav1.ManagedFieldsOperationUpdate}})
+
+			desired := readBack(obj)
+			desired.SetLabels(map[string]string{"changed": "true"})
+			patch, err := threeWayMergePatch(current, desired, &applyAction{updateAnnotation: true})
+			require.NoError(t, err)
+			data, err := patch.Data(desired)
+			require.NoError(t, err)
+			content := map[string]interface{}{}
+			require.NoError(t, json.Unmarshal(data, &content))
+			metadata, _ := content["metadata"].(map[string]interface{})
+			require.Equal(t, map[string]interface{}{"changed": "true"}, metadata["labels"])
+			for _, field := range serverOwned {
+				require.NotContains(t, metadata, field)
+			}
+		})
+	}
+}
+
+func TestThreeWayMergeKeepsTheResourceVersionOfAStaleRead(t *testing.T) {
+	read := patchTargets()["a custom resource"]
+	read = readBack(read)
+	read.SetResourceVersion("10")
+	record, err := json.Marshal(read.Object)
+	require.NoError(t, err)
+
+	current := read.DeepCopy()
+	current.SetResourceVersion("11")
+	current.Object["spec"] = map[string]interface{}{"minReplicaCount": int64(3)}
+	current.SetAnnotations(map[string]string{oam.AnnotationLastAppliedConfig: string(record)})
+
+	desired := read.DeepCopy()
+	desired.SetAnnotations(map[string]string{"example.com/paused": "true"})
+	patch, err := threeWayMergePatch(current, desired, &applyAction{updateAnnotation: true})
+	require.NoError(t, err)
+	data, err := patch.Data(desired)
+	require.NoError(t, err)
+	content := map[string]interface{}{}
+	require.NoError(t, json.Unmarshal(data, &content))
+	metadata, _ := content["metadata"].(map[string]interface{})
+	require.Equal(t, "10", metadata["resourceVersion"], "the API server refuses a patch made from a stale read")
+}
+
+func TestLastAppliedRecordCountsAnnotationsOnlyTheLiveObjectHas(t *testing.T) {
+	desired := &unstructured.Unstructured{}
+	desired.SetAPIVersion("core.oam.dev/v1alpha1")
+	desired.SetKind("Policy")
+	desired.SetName("adopted")
+	desired.Object["properties"] = map[string]interface{}{"payload": strings.Repeat("x", 140*1024)}
+	kubectlRecord, err := json.Marshal(desired.Object)
+	require.NoError(t, err)
+	current := desired.DeepCopy()
+	current.SetResourceVersion("7")
+	current.SetAnnotations(map[string]string{corev1.LastAppliedConfigAnnotation: string(kubectlRecord)})
+
+	patch, err := threeWayMergePatch(current, desired, &applyAction{updateAnnotation: true})
+	require.NoError(t, err)
+	data, err := patch.Data(desired)
+	require.NoError(t, err)
+	content := map[string]interface{}{}
+	require.NoError(t, json.Unmarshal(data, &content))
+	metadata, _ := content["metadata"].(map[string]interface{})
+	annotations, _ := metadata["annotations"].(map[string]interface{})
+	record, _ := annotations[oam.AnnotationLastAppliedConfig].(string)
+	require.True(t, record == oam.SkipLastAppliedConfigDash, "recorded %d bytes beside kubectl's record", len(record))
+}
+
+func TestLastAppliedRecordLeavesOutLiveAnnotationsThePatchRemoves(t *testing.T) {
+	desired := &unstructured.Unstructured{}
+	desired.SetAPIVersion("core.oam.dev/v1alpha1")
+	desired.SetKind("Policy")
+	desired.SetName("shrinking")
+	desired.Object["properties"] = map[string]interface{}{"payload": strings.Repeat("x", 130*1024)}
+	// What was applied before carried a large annotation the render has dropped.
+	before := desired.DeepCopy()
+	before.SetAnnotations(map[string]string{"example.com/notes": strings.Repeat("n", 150*1024)})
+	record, err := json.Marshal(before.Object)
+	require.NoError(t, err)
+	current := before.DeepCopy()
+	current.SetResourceVersion("7")
+	current.SetAnnotations(map[string]string{"example.com/notes": strings.Repeat("n", 150*1024), oam.AnnotationLastAppliedConfig: string(record)})
+
+	patch, err := threeWayMergePatch(current, desired, &applyAction{updateAnnotation: true})
+	require.NoError(t, err)
+	data, err := patch.Data(desired)
+	require.NoError(t, err)
+	content := map[string]interface{}{}
+	require.NoError(t, json.Unmarshal(data, &content))
+	metadata, _ := content["metadata"].(map[string]interface{})
+	annotations, _ := metadata["annotations"].(map[string]interface{})
+	require.Contains(t, annotations, "example.com/notes", "the patch removes the dropped annotation")
+	require.Nil(t, annotations["example.com/notes"])
+	got, _ := annotations[oam.AnnotationLastAppliedConfig].(string)
+	require.NotEqual(t, oam.SkipLastAppliedConfigDash, got, "the annotation the patch removes is not counted")
 }

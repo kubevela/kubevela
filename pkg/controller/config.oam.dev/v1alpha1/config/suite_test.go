@@ -36,6 +36,7 @@ import (
 	ctrlwebhook "sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	configoam "github.com/oam-dev/kubevela/apis/config.oam.dev"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/controller/config.oam.dev/v1alpha1/configtemplate"
 )
 
@@ -68,6 +69,7 @@ var _ = BeforeSuite(func() {
 	Expect(cfg).ToNot(BeNil())
 
 	Expect(configoam.AddToScheme(scheme.Scheme)).Should(BeNil())
+	Expect(v1beta1.AddToScheme(scheme.Scheme)).Should(BeNil())
 
 	By("Create the k8s client")
 	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme.Scheme})

@@ -20,6 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -105,6 +107,25 @@ func TestValidateComponents(t *testing.T) {
 				crateComponent(t, "kit", map[string]interface{}{"crate": "widget-kit", "version": 2}),
 			},
 			wantFields: []string{"spec.components[0].properties"},
+		},
+		// The definition reads only the exact keys; encoding/json fills the struct
+		// from the last key in any case, so these check the exact one.
+		"a version is checked under its exact key": {
+			components: []common.ApplicationComponent{{Name: "kit", Type: ComponentType, Properties: &runtime.RawExtension{
+				Raw: []byte(`{"crate":"widget-kit","version":"bad","Version":"1.0.0"}`)}}},
+			wantFields: []string{"spec.components[0].properties.version"},
+		},
+		"a registry is checked under its exact key": {
+			components: []common.ApplicationComponent{{Name: "kit", Type: ComponentType, Properties: &runtime.RawExtension{
+				Raw: []byte(`{"crate":"widget-kit","registry":"no-such-registry","Registry":"my-git"}`)}}},
+			lister:     func(calls *int) registryLister { return registries(calls, "my-git") },
+			wantFields: []string{"spec.components[0].properties.registry"},
+			wantReads:  1,
+		},
+		"a differently-cased version or registry is not what the definition reads": {
+			components: []common.ApplicationComponent{
+				crateComponent(t, "kit", map[string]interface{}{"crate": "widget-kit", "Version": "bad", "Registry": "oci://example.com/x"}),
+			},
 		},
 		"a namespace property is forbidden": {
 			components: []common.ApplicationComponent{
@@ -369,4 +390,39 @@ func TestValidateComponentsChecksTheVersion(t *testing.T) {
 	require.Len(t, errs, 1)
 	assert.Equal(t, "spec.components[2].properties.version", errs[0].Field)
 	assert.Contains(t, errs[0].Detail, "exact version or a range")
+}
+
+// The name a crate component installs must be a lowercase DNS label: crate
+// when it is set, even to "", and otherwise the component's name. Each is
+// refused once, on the field that sets it, with the name capped.
+func TestValidateComponentsChecksTheCrateName(t *testing.T) {
+	v := NewValidator(nil)
+	long := strings.Repeat("y", 5000)
+	app := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{
+		crateComponent(t, "a", map[string]interface{}{"crate": "widget"}),
+		crateComponent(t, "b", map[string]interface{}{"crate": "x too many requests"}),
+		crateComponent(t, "c", map[string]interface{}{"version": "1.0.0"}),
+		crateComponent(t, "d", map[string]interface{}{"crate": ""}),
+		crateComponent(t, "My_App", map[string]interface{}{"version": "1.0.0"}),
+		crateComponent(t, "My_Other", map[string]interface{}{"crate": "widget"}),
+		crateComponent(t, "f", map[string]interface{}{"crate": long}),
+		// The definition reads only "crate"; "Crate" leaves the default, the component's name.
+		crateComponent(t, "g", map[string]interface{}{"Crate": "Bad_Name"}),
+		crateComponent(t, "My_Third", map[string]interface{}{"Crate": "widget"}),
+	}}}
+	errs := v.ValidateComponents(context.Background(), app)
+	fields := []string{}
+	for _, e := range errs {
+		fields = append(fields, e.Field)
+		assert.Contains(t, e.Detail, "lowercase DNS label")
+		assert.Less(t, len(fmt.Sprint(e.BadValue)), 100, "the name is capped")
+		assert.NotContains(t, e.Detail, "yyyy", "the detail does not repeat the name")
+	}
+	assert.Equal(t, []string{
+		"spec.components[1].properties.crate",
+		"spec.components[3].properties.crate",
+		"spec.components[4].name",
+		"spec.components[6].properties.crate",
+		"spec.components[8].name",
+	}, fields)
 }

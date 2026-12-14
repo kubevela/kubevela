@@ -229,3 +229,24 @@ func TestFetchCrateRefusesACrateThatIsNotTheOneRequested(t *testing.T) {
 		})
 	}
 }
+
+// A name that is not a lowercase DNS label is refused before the registry is
+// looked up or asked, for a crate and for a module.
+func TestFetchRefusesANameThatIsNotACrateName(t *testing.T) {
+	t.Cleanup(ResetCrateCache)
+	s := NewService(fakeStore{regs: []component.Registry{ociRegistry("catalog")}})
+	asked := 0
+	s.revision = func(context.Context, *component.Registry, string, string, string) (string, error) {
+		asked++
+		return "", component.ErrRevisionUnsupported
+	}
+	s.pullChart = func(context.Context, *component.Registry, string, string) ([]*loader.BufferedFile, error) {
+		asked++
+		return nil, nil
+	}
+	_, err := s.FetchCrate(context.Background(), "catalog", "x too many requests", "")
+	require.ErrorContains(t, err, "lowercase DNS label")
+	_, err = s.FetchModule(context.Background(), "catalog", "Widget", "1.0.0")
+	require.ErrorContains(t, err, "lowercase DNS label")
+	assert.Zero(t, asked, "the registry was asked")
+}

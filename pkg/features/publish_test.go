@@ -18,6 +18,7 @@ package features
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -116,4 +117,27 @@ func TestKubeVelaFeatures(t *testing.T) {
 	names := KubeVelaFeatures()
 	assert.Contains(t, names, EnableDefinitionInheritance)
 	assert.NotContains(t, names, featuregate.Feature("APIListChunking"), "an API server gate in the same process")
+}
+
+func TestPublishSettings(t *testing.T) {
+	ctx := context.Background()
+	cli := fake.NewClientBuilder().Build()
+
+	got, err := ReadSettings(ctx, cli, "vela-system")
+	require.NoError(t, err)
+	assert.Nil(t, got, "a controller that published none")
+
+	require.NoError(t, PublishSettings(ctx, cli, "vela-system", "v1.12.0", map[string]string{"a": "true"}))
+	require.NoError(t, PublishSettings(ctx, cli, "vela-system", "v1.12.1", map[string]string{"a": "false"}))
+	got, err = ReadSettings(ctx, cli, "vela-system")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"a": "false"}, got, "a restart is written over the last")
+
+	failing := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return errors.New("forbidden")
+		},
+	}).Build()
+	_, err = ReadSettings(ctx, failing, "vela-system")
+	assert.ErrorContains(t, err, SettingsConfigMapName)
 }

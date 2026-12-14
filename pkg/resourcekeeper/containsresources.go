@@ -26,6 +26,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/resourcetracker"
 )
 
 // ContainsResources check if resources all exist
@@ -53,8 +54,32 @@ func (h *resourceKeeper) ContainsResources(resources []*unstructured.Unstructure
 func (h *resourceKeeper) ComponentResources(component string) []v1beta1.ManagedResource {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return componentResourcesIn(component, h._currentRT, h._rootRT)
+}
+
+// RecordedComponentResources is ComponentResources together with what the
+// tracked Application's earlier revisions recorded for the component. A new
+// revision's tracker holds nothing until the revision first dispatches, so on the
+// first render after an edit the component's live objects are recorded only in a
+// history tracker. A history tracker already marked for deletion is being garbage
+// collected: what only it records is going away, so it is left out.
+func (h *resourceKeeper) RecordedComponentResources(component string) []v1beta1.ManagedResource {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	rts := []*v1beta1.ResourceTracker{h._currentRT, h._rootRT}
+	for _, rt := range h._historyRTs {
+		if rt != nil && rt.GetDeletionTimestamp() == nil {
+			rts = append(rts, rt)
+		}
+	}
+	return componentResourcesIn(component, rts...)
+}
+
+// componentResourcesIn is what rts record, not since deleted, for component. The
+// caller holds the keeper's lock.
+func componentResourcesIn(component string, rts ...*v1beta1.ResourceTracker) []v1beta1.ManagedResource {
 	var out []v1beta1.ManagedResource
-	for _, rt := range []*v1beta1.ResourceTracker{h._currentRT, h._rootRT} {
+	for _, rt := range rts {
 		if rt == nil {
 			continue
 		}
@@ -173,10 +198,15 @@ func (h *resourceKeeper) RefreshRecordedMetadata(ctx context.Context, labels, an
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	changed := false
-	for _, rt := range []*v1beta1.ResourceTracker{h._currentRT, h._rootRT} {
-		if rt == nil || rt.GetDeletionTimestamp() != nil {
+	for _, live := range []*v1beta1.ResourceTracker{h._currentRT, h._rootRT} {
+		if live == nil || live.GetDeletionTimestamp() != nil {
 			continue
 		}
+		// The change is made on a copy, and the keeper's tracker replaced by it only once it is
+		// written: a write refused (resourcetracker.Update refuses one grown past the decode
+		// ceiling before writing it) leaves the tracker as the API server has it, and the
+		// caller, which goes on after the error, never acts on records that were not saved.
+		rt := live.DeepCopy()
 		updated := false
 		for i := range rt.Spec.ManagedResources {
 			mr := &rt.Spec.ManagedResources[i]
@@ -211,9 +241,10 @@ func (h *resourceKeeper) RefreshRecordedMetadata(ctx context.Context, labels, an
 			updated = true
 		}
 		if updated {
-			if err := h.Client.Update(localCluster(ctx), rt); err != nil {
+			if err := resourcetracker.Update(localCluster(ctx), h.Client, rt); err != nil {
 				return changed, err
 			}
+			*live = *rt
 			changed = true
 		}
 	}
@@ -259,7 +290,7 @@ func (h *resourceKeeper) SetPolicyContextHash(ctx context.Context, hash string) 
 	}
 	rt := h._currentRT.DeepCopy()
 	metav1.SetMetaDataAnnotation(&rt.ObjectMeta, oam.AnnotationPolicyContextHash, hash)
-	if err := h.Client.Patch(localCluster(ctx), rt, client.MergeFrom(h._currentRT)); err != nil {
+	if err := resourcetracker.Patch(localCluster(ctx), h.Client, rt, client.MergeFrom(h._currentRT)); err != nil {
 		return err
 	}
 	h._currentRT = rt

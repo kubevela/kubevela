@@ -19,10 +19,13 @@ package velaconfig
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/readbudget"
 	di "github.com/oam-dev/kubevela/pkg/registry"
 )
 
@@ -134,4 +137,36 @@ func TestPackageIsRegisteredUnderTheNameTemplatesUse(t *testing.T) {
 	require.Equal(t, "velaconfig", ProviderName)
 	require.NotNil(t, Package)
 	require.NotEmpty(t, template, "the embedded cue is what declares #Read to a template")
+}
+
+// Read charges what CUE is handed besides the properties (the Reader charges those before it
+// renders anything with them): the references and the outputs map, keys included, which grows
+// with the outputs a ConfigTemplate declares. A refusal is returned in place of the result.
+func TestReadIsReserved(t *testing.T) {
+	outputs := map[string]ObjectRef{}
+	for i := 0; i < 64; i++ {
+		key := fmt.Sprintf("%s-%d", strings.Repeat("k", 64), i)
+		outputs[key] = ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Name: key, Namespace: "default"}
+	}
+	withReader(t, &stubReader{result: &ReadResult{
+		Properties: map[string]interface{}{"v": strings.Repeat("x", 4096)},
+		Outputs:    outputs,
+	}})
+	var got int64
+	ctx := readbudget.WithReserver(context.Background(), func(_ context.Context, n int64) error {
+		got += n
+		if got > 20<<10 {
+			return errors.New("no room")
+		}
+		return nil
+	})
+	params := &ReadParams{Params: ReadVars{Name: "db"}}
+	_, err := Read(ctx, params)
+	require.NoError(t, err)
+	// 64 outputs, each with a 67-byte key and about as long a name, are well over 8 KiB as JSON
+	require.Greater(t, got, int64(8<<10), "the outputs are charged")
+	// and the 4 KiB property is not charged a second time on top of them
+	require.Less(t, got, int64(20<<10))
+	_, err = Read(ctx, params)
+	require.EqualError(t, err, "no room")
 }

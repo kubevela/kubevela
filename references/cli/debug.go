@@ -40,6 +40,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile/dryrun"
+	"github.com/oam-dev/kubevela/pkg/legacy/legacyflags"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 	cmdutil "github.com/oam-dev/kubevela/pkg/utils/util"
@@ -67,7 +68,8 @@ func NewDebugCommand(c common.Args, order string, ioStreams cmdutil.IOStreams) *
 		Use:     "debug",
 		Aliases: []string{"debug"},
 		Short:   "Debug running application.",
-		Long:    "Debug running application with debug policy.",
+		Long: "Debug running application with debug policy. The --legacy-* render flags apply to Applications rendered " +
+			"without workflow steps; with steps, debug shows what the controller rendered.",
 		Example: `vela debug <application-name>`,
 		Annotations: map[string]string{
 			types.TagCommandType:  types.TypeApp,
@@ -93,6 +95,8 @@ func NewDebugCommand(c common.Args, order string, ioStreams cmdutil.IOStreams) *
 	}
 	addNamespaceAndEnvArg(cmd)
 	cmd.Flags().StringVarP(&dOpts.step, "step", "s", "", "specify the step or component to debug")
+	// The rules the controller renders with, and the flags that relax them.
+	legacyflags.AddRenderFlags(cmd.Flags())
 	cmd.Flags().StringVarP(&dOpts.focus, "focus", "f", "", "specify the focus value to debug, only valid for application with workflow")
 	return cmd
 }

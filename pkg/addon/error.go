@@ -56,6 +56,10 @@ var (
 	// catalog without a transient read failure silently discarding the real one.
 	ErrOCICatalogAbsent = NewAddonError("OCI addon catalog does not exist")
 
+	// ErrGHCRCatalogUnverified means GHCR denied both catalog requests for a
+	// source without configured credentials, leaving its catalog existence uncertain.
+	ErrGHCRCatalogUnverified = NewAddonError("GHCR addon catalog access could not be verified")
+
 	// ErrVersionMismatch means the addon's SystemRequirements were positively
 	// evaluated and NOT met. It is deliberately distinct from the operational
 	// errors checkAddonVersionMeetRequired can also return (reading the vela-core

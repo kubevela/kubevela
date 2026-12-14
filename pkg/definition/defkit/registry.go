@@ -90,6 +90,11 @@ func Register(def Definition) {
 			panic("defkit: invalid definition '" + def.DefName() + "': " + err.Error())
 		}
 	}
+	if v, ok := def.(interface{ checkRawCUE() error }); ok {
+		if err := v.checkRawCUE(); err != nil {
+			panic("defkit: invalid definition '" + def.DefName() + "': " + err.Error())
+		}
+	}
 	if r, ok := def.(interface {
 		GetRestrictions() *common.DefinitionRestrictions
 	}); ok {

@@ -78,12 +78,13 @@ func explainFixtures() []client.Object {
 	objs = append(objs, &v1beta1.TraitDefinition{
 		ObjectMeta: metav1.ObjectMeta{Name: "expose", Namespace: types.DefaultKubeVelaNS, Labels: map[string]string{types.LabelDefinitionDeprecated: "true"}},
 		Spec: v1beta1.TraitDefinitionSpec{
-			AppliesToWorkloads: []string{"deployments.apps", "statefulsets.apps"},
-			ConflictsWith:      []string{"gateway"},
-			PodDisruptive:      false,
-			Stage:              v1beta1.PostDispatch,
-			Schematic:          &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: exposeTemplate}},
-			Restrictions:       &oamcommon.DefinitionRestrictions{Namespaces: []string{"team-a"}},
+			AppliesToWorkloads:  []string{"deployments.apps", "statefulsets.apps"},
+			AppliesToComponents: []string{"webservice", "kit/v1/bucket"},
+			ConflictsWith:       []string{"gateway"},
+			PodDisruptive:       false,
+			Stage:               v1beta1.PostDispatch,
+			Schematic:           &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: exposeTemplate}},
+			Restrictions:        &oamcommon.DefinitionRestrictions{Namespaces: []string{"team-a"}},
 		},
 	})
 	return objs
@@ -139,6 +140,7 @@ var _ = Describe("explain_definition", func() {
 		h.call("explain_definition", map[string]any{"name": "expose", "type": "trait"}, &out)
 		Expect(out.Deprecated).To(BeTrue())
 		Expect(out.Trait.AppliesToWorkloads).To(ConsistOf("deployments.apps", "statefulsets.apps"))
+		Expect(out.Trait.AppliesToComponents).To(ConsistOf("webservice", "kit/v1/bucket"))
 		Expect(out.Trait.ConflictsWith).To(ConsistOf("gateway"))
 		Expect(out.Trait.Stage).To(Equal("PostDispatch"))
 		Expect(out.RestrictedToNamespaces).To(ConsistOf("team-a"))
@@ -192,6 +194,50 @@ var _ = Describe("explain_definition", func() {
 		Expect(res.IsError).To(BeFalse(), toJSON(res))
 		Expect(out.Extends).To(Equal("webservice"))
 		Expect(out.Meta.Warnings).To(ContainElement(ContainSubstring("extends another")))
+	})
+
+	It("warns that a child trait takes the attributes it leaves open from its parent", func() {
+		child := &v1beta1.TraitDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: "expose-team", Namespace: types.DefaultKubeVelaNS},
+			Spec: v1beta1.TraitDefinitionSpec{
+				Extends:       "expose",
+				ConflictsWith: []string{"gateway-team"},
+				PodDisruptive: true,
+				Schematic:     &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: "$super: properties: {}\n"}},
+			},
+		}
+		full := &v1beta1.TraitDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: "expose-pinned", Namespace: types.DefaultKubeVelaNS},
+			Spec: v1beta1.TraitDefinitionSpec{
+				Extends:             "expose",
+				AppliesToWorkloads:  []string{"deployments.apps"},
+				AppliesToComponents: []string{"webservice"},
+				ConflictsWith:       []string{"gateway-team"},
+				WorkloadRefPath:     "spec.workloadRef",
+				Stage:               "PostDispatch",
+				PodDisruptive:       true,
+				ManageWorkload:      true,
+				ControlPlaneOnly:    true,
+				RevisionEnabled:     true,
+				Schematic:           &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: "$super: properties: {}\n"}},
+			},
+		}
+		h = startHarness(Options{Namespaces: []string{"team-a"}}, append(explainFixtures(), child, full)...)
+		var out ExplainDefinitionOutput
+		res := h.call("explain_definition", map[string]any{"name": "expose-team", "type": "trait"}, &out)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(out.Trait.AppliesToComponents).To(BeEmpty())
+		Expect(out.Meta.Warnings).To(ContainElement(
+			`this trait extends "expose" and leaves appliesToWorkloads, appliesToComponents, workloadRefPath, stage, manageWorkload, controlPlaneOnly, revisionEnabled empty or false; when definition inheritance is enabled it takes them from its parent, so explain the parent for their values`))
+
+		var pinned ExplainDefinitionOutput
+		res = h.call("explain_definition", map[string]any{"name": "expose-pinned", "type": "trait"}, &pinned)
+		Expect(res.IsError).To(BeFalse(), toJSON(res))
+		Expect(pinned.Meta.Warnings).NotTo(ContainElement(ContainSubstring("takes them from its parent")))
+
+		var parent ExplainDefinitionOutput
+		h.call("explain_definition", map[string]any{"name": "expose", "type": "trait"}, &parent)
+		Expect(parent.Meta.Warnings).NotTo(ContainElement(ContainSubstring("takes them from its parent")))
 	})
 
 	It("returns the definition's metadata and the inspection error for a template that does not parse", func() {

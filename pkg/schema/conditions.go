@@ -17,6 +17,8 @@ limitations under the License.
 package schema
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -77,6 +79,8 @@ func (d *discriminator) key() string {
 type scope struct {
 	path  cue.Path
 	discs []*discriminator
+	// markers are the object's scope markers (see InstrumentClauses).
+	markers []string
 }
 
 // outcome is one evaluation of a discriminator.
@@ -90,6 +94,11 @@ type outcome struct {
 func (w *walker) object(f *Field, v cue.Value, path cue.Path, refs []string, depth int) {
 	f.Kind = KindObject
 	own := w.scopeFor(v, path)
+	var markErr error
+	if w.gated {
+		own.markers, markErr = scopeMarkersOf(v)
+	}
+	reachable := w.reachable(path, own.markers, markErr)
 	w.scopes = append(w.scopes, own)
 	base := w.fields(v, path, refs, depth)
 	w.scopes = w.scopes[:len(w.scopes)-1]
@@ -112,7 +121,7 @@ func (w *walker) object(f *Field, v cue.Value, path cue.Path, refs []string, dep
 	}
 
 	singles := append([]*discriminator(nil), own.discs...)
-	for i := len(w.scopes) - 1; i >= 0; i-- {
+	for i := len(w.scopes) - 1; i >= 0 && reachable; i-- {
 		up := strings.Repeat("../", len(w.scopes)-i)
 		for _, d := range w.scopes[i].discs {
 			singles = append(singles, &discriminator{ref: up + d.ref, path: d.path, values: d.values, conds: d.conds})
@@ -272,14 +281,9 @@ func (w *walker) childDiscriminators(fields []*Field, path cue.Path, prefix stri
 	return out
 }
 
-// branch evaluates the object for each outcome of the discriminators, every
-// combination of them when there are several. A field every outcome produces
-// is left as it is; one only some produce gets a condition on each
-// discriminator it depends on. A field whose shape differs by outcome is split
-// into one field per shape. Finite fields that only appear in some outcomes
-// are returned as further discriminators, carrying the conditions that bring
-// them.
-func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, refs []string, depth int) ([]*Field, []*discriminator, bool) {
+// combinations lists every combination of the discriminators' outcomes, one
+// outcome of each in order.
+func combinations(ds []*discriminator) [][]outcome {
 	outcomes := [][]outcome{nil}
 	for _, d := range ds {
 		var next [][]outcome
@@ -290,6 +294,22 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 		}
 		outcomes = next
 	}
+	return outcomes
+}
+
+// branch evaluates the object for each outcome of the discriminators, every
+// combination of them when there are several. A field every outcome produces
+// is left as it is, or added without a condition when only the `if` bodies
+// declare it; one only some produce gets a condition on each discriminator it
+// depends on. A field whose shape, choices, requiredness or constraints differ
+// by outcome is split into one field for each. Finite fields that only appear
+// in some outcomes are returned as further discriminators, carrying the
+// conditions that bring them.
+func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, refs []string, depth int) ([]*Field, []*discriminator, bool) {
+	if !w.budget(ds) {
+		return fields, nil, false
+	}
+	outcomes := combinations(ds)
 	var own []Condition
 	for _, d := range ds {
 		own = addConditions(own, d.conds...)
@@ -307,12 +327,22 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 	}
 	var order []string
 	variants := map[string]*variant{}
+	evaluated := 0
 	for _, combo := range outcomes {
+		if w.ctx != nil && w.ctx.Err() != nil {
+			// One discriminator may have many values; stop between them.
+			w.err = w.ctx.Err()
+			return fields, nil, false
+		}
 		sub := lookupShape(w.evaluate(ds, combo), path)
+		if !sub.Exists() {
+			continue
+		}
 		it, err := sub.Fields(cue.Optional(true))
 		if err != nil {
 			continue
 		}
+		evaluated++
 		prev := ""
 		for it.Next() {
 			sel := it.Selector()
@@ -321,7 +351,7 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 				prev = name
 				continue
 			}
-			key := name + "|" + shapeOf(it.Value())
+			key := name + "|" + shapeOf(it.Value()) + w.scalarKey(sub, sel, it.Value(), path, refs, depth)
 			vr, ok := variants[key]
 			if !ok {
 				vr = &variant{name: name, shape: key, sel: sel, value: it.Value(), prev: prev, sub: sub}
@@ -334,33 +364,48 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 	}
 
 	shapes := map[string]int{}
+	produced := map[string]int{}
 	for _, key := range order {
 		shapes[variants[key].name]++
+		produced[variants[key].name] += len(variants[key].in)
 	}
+	// unconditional are the fields read before the split with no condition;
+	// matched, those a variant updates.
+	unconditional := map[*Field]bool{}
+	for _, f := range fields {
+		if len(f.Conditions) == 0 {
+			unconditional[f] = true
+		}
+	}
+	matched := map[*Field]bool{}
+	split := map[string]bool{}
 	conditional := false
 	var found []*discriminator
 	for _, key := range order {
 		vr := variants[key]
-		if len(vr.in) == len(outcomes) && shapes[vr.name] == 1 {
+		everywhere := len(vr.in) == evaluated && shapes[vr.name] == 1
+		existing := findField(fields, vr.name, vr.shape, shapes[vr.name] == 1)
+		if existing != nil {
+			matched[existing] = true
+		}
+		if everywhere && existing != nil {
 			continue
 		}
 		var conds []Condition
 		for i, d := range ds {
 			in := project(vr.in, i)
-			if len(ds) > 1 && len(in) == len(d.outcomes()) {
+			if everywhere || len(ds) > 1 && len(in) == len(d.outcomes()) {
 				// Every outcome of this one produces the field.
 				continue
 			}
 			conds = append(conds, d.condition(in))
 		}
-		existing := findField(fields, vr.name, vr.shape, shapes[vr.name] == 1)
 		if existing == nil {
-			fl := w.field(vr.name, vr.value, appendPath(path, vr.sel), refs, depth+1)
+			fl := w.branchField(vr.sub, vr.sel, vr.value, path, refs, depth)
 			fl.pos = vr.value.Pos()
-			w.placeInClause(fl, vr.sub)
-			fl.Optional = vr.sel.ConstraintType() == cue.OptionalConstraint || fl.HasDefault
 			fl.Conditions = addConditions(append([]Condition(nil), own...), conds...)
 			fields = insertAfter(fields, fl, vr.prev)
+			split[fl.Name] = true
 			if w.condNames[fl.Name] {
 				fp := pathJoin(path, fl.Name)
 				if values := fl.values(); values != nil {
@@ -374,9 +419,85 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 			existing.Conditions = addConditions(existing.Conditions, conds...)
 			w.placeInClause(existing, vr.sub)
 		}
-		conditional = true
+		conditional = conditional || !everywhere
 	}
-	return fields, found, conditional
+	// A field declared outside the bodies and refined in each of them is read
+	// first with every body's constraints at once. Once every outcome gives
+	// it a field of its own, that read stands for no outcome.
+	kept := fields[:0]
+	for _, f := range fields {
+		if unconditional[f] && !matched[f] && split[f.Name] && produced[f.Name] == evaluated {
+			continue
+		}
+		kept = append(kept, f)
+	}
+	return kept, found, conditional
+}
+
+// ErrSchemaBudget marks a template whose conditional fields take more
+// evaluations to read than the generator spends on one; a caller falls back to
+// the CUE encoder's schema, which does not read conditions.
+var ErrSchemaBudget = errors.New("parameter schema generation exceeded its budget")
+
+// maxDiscriminatorCombinations bounds the outcomes of two or more
+// discriminators one `if` reads together, each evaluated by re-filling the
+// whole template: eight bools, or an enum of 16 values beside another of 16.
+// Real templates join two or three; the evaluations double with every bool
+// added, and twelve already take seconds.
+const maxDiscriminatorCombinations = 256
+
+// maxSchemaFills bounds the re-evaluations of the template one walk makes,
+// across every discriminator, each weighed by the template's size (see
+// fillCostBytes): a template of a hundred conditional enums of a few values
+// each uses well under a tenth of it, and the limit keeps a walk to about a
+// second however the template's conditions are arranged.
+const maxSchemaFills = 16384
+
+// fillCostBytes is the template size one fill is charged for: a fill
+// re-evaluates the whole template, so a fill of a template of n times this
+// size costs n+1. Counted one each, the fills of an enum of 3000 values read
+// alone took 26s; charged by size, the walk stops at under a thousand. The
+// shipped templates weigh under 16 a fill and use a few fills each.
+const fillCostBytes = 512
+
+// budget reports whether the walk may evaluate every combination of ds,
+// charging them, and records why not in w.err otherwise. Once it has failed,
+// or ctx is done, nothing more is evaluated.
+func (w *walker) budget(ds []*discriminator) bool {
+	if w.err != nil {
+		return false
+	}
+	if w.cancelled() {
+		return false
+	}
+	combos, fills := 1, 0
+	for _, d := range ds {
+		combos *= d.outcomeCount()
+		fills += len(d.conds) + 1
+		// The cap is on joining: a single discriminator costs one
+		// evaluation per value, which only the fills budget bounds, so a
+		// large enum keeps its branches.
+		if len(ds) > 1 && combos > maxDiscriminatorCombinations {
+			w.err = fmt.Errorf("%w: an if reads %d fields together, more than the %d combinations of their values "+
+				"the generator evaluates", ErrSchemaBudget, len(ds), maxDiscriminatorCombinations)
+			return false
+		}
+	}
+	w.fills += combos * fills * max(w.fillCost, 1)
+	if w.fills > maxSchemaFills {
+		w.err = fmt.Errorf("%w: reading the template's conditional fields takes more than %d evaluations",
+			ErrSchemaBudget, maxSchemaFills)
+		return false
+	}
+	return true
+}
+
+// outcomeCount is len(d.outcomes()), without building them.
+func (d *discriminator) outcomeCount() int {
+	if d.values == nil {
+		return 2
+	}
+	return len(d.values)
 }
 
 // outcomes are the evaluations of a discriminator: each of its values, or
@@ -535,11 +656,66 @@ func finiteValues(v cue.Value) []any {
 	return nil
 }
 
-// shapeOf distinguishes fields of one name that take different shapes in
-// different outcomes.
+// shapeOf distinguishes fields of one name that take different shapes, or
+// offer different choices, in different outcomes.
 func shapeOf(v cue.Value) string {
 	k, _ := effectiveKind(v)
-	return (k &^ cue.NullKind).String()
+	return (k &^ cue.NullKind).String() + choiceKey(finiteValues(v))
+}
+
+// choiceKey keys a finite field's values; it is empty for any other field.
+func choiceKey(values []any) string {
+	if values == nil {
+		return ""
+	}
+	return jsonKey(values)
+}
+
+// jsonKey encodes a key's parts as JSON, so values that print alike ("a b"
+// and "a", "b"; 1 and "1") key apart.
+func jsonKey(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%#v", v)
+	}
+	return string(b)
+}
+
+// scalarKey keys a scalar field of one outcome by what its form shows: whether
+// it is required, its default, choices, constraints, help and hints. It is
+// empty for any other field. parent is the outcome's struct, whose active `if`
+// body gives the field's help and hints.
+func (w *walker) scalarKey(parent cue.Value, sel cue.Selector, v cue.Value, path cue.Path, refs []string, depth int) string {
+	if k, _ := effectiveKind(v); k&(cue.StructKind|cue.ListKind) != 0 {
+		return ""
+	}
+	return w.branchField(parent, sel, v, path, refs, depth).scalarKey()
+}
+
+// branchField reads the field one outcome's struct parent gives sel, with the
+// help, hints and requiredness of the `if` body that declares it.
+func (w *walker) branchField(parent cue.Value, sel cue.Selector, v cue.Value, path cue.Path, refs []string, depth int) *Field {
+	f := w.field(labelName(sel), v, appendPath(path, sel), refs, depth+1)
+	w.placeInClause(f, parent)
+	f.Optional = sel.ConstraintType() == cue.OptionalConstraint || f.HasDefault
+	return f
+}
+
+// scalarKey is the key walker.scalarKey gives the value a scalar field was
+// read from.
+func (f *Field) scalarKey() string {
+	switch f.Kind {
+	case KindObject, KindMap, KindArray, KindOneOf:
+		return ""
+	default:
+		// Scalars, keyed below.
+	}
+	return "|" + jsonKey([]any{
+		f.Optional, f.Nullable, f.HasDefault, f.Default, f.Enum,
+		f.Min, f.Max, f.ExclusiveMin, f.ExclusiveMax, f.MinLength, f.MaxLength, f.MultipleOf,
+		f.Patterns, f.NotPatterns, f.NotEqual,
+		f.Description, f.Immutable, f.UI,
+	})
 }
 
 // findField finds the field a variant updates: the one of its name and shape,
@@ -553,7 +729,7 @@ func findField(fields []*Field, name, key string, oneShape bool) *Field {
 		}
 		count++
 		byName = f
-		if name+"|"+f.shape() == key {
+		if name+"|"+f.shape()+choiceKey(f.values())+f.scalarKey() == key {
 			return f
 		}
 	}
@@ -644,6 +820,10 @@ type clause struct {
 	// and those of the bodies enclosing it, when every one of those clauses
 	// is a conjunction.
 	reads []string
+	// outside are the names declared around the body, by the struct holding
+	// the comprehension and by every `if` body enclosing it, with their
+	// comments there. The nearest declaration wins.
+	outside map[string]string
 }
 
 func (c clause) index(name string) int {
@@ -665,18 +845,50 @@ func offsetKey(off int) string {
 	return fmt.Sprintf("@%d", off)
 }
 
+// scopeMarker prefixes the definition InstrumentClauses puts, unconditionally,
+// in each struct holding a comprehension. Its presence in an evaluated struct
+// says a comprehension of the template writes into it, so the discriminators
+// of the enclosing objects can change its fields.
+const scopeMarker = "#velaScope"
+
 // InstrumentClauses marks every body of a comprehension made only of `if`
 // clauses. A name several bodies declare has one position and one doc comment
 // for all of them, so only the markers say which body a field came from.
 // Bodies with a `for` clause are left alone: they can embed a scalar, which a
-// definition field would conflict with.
+// definition field would conflict with. Every struct holding a comprehension
+// gets a scope marker too (see scopeMarker).
 func InstrumentClauses(src string) string {
 	f, err := parser.ParseFile("template", src, parser.ParseComments)
 	if err != nil {
 		return src
 	}
-	n := 0
+	n, scopes := 0, 0
+	scopeOf := func() ast.Decl {
+		m := &ast.Field{Label: ast.NewIdent(fmt.Sprintf("%s%d", scopeMarker, scopes)), Value: ast.NewIdent("_")}
+		scopes++
+		return m
+	}
 	ast.Walk(f, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.File:
+			if hasComprehension(node.Decls) {
+				// After the package clause and imports, which must come first.
+				at := 0
+				for i, d := range node.Decls {
+					switch d.(type) {
+					case *ast.Package, *ast.ImportDecl:
+						at = i + 1
+					}
+				}
+				node.Decls = append(append(append([]ast.Decl(nil), node.Decls[:at]...), scopeOf()), node.Decls[at:]...)
+			}
+			return true
+		case *ast.StructLit:
+			if hasComprehension(node.Elts) {
+				node.Elts = append([]ast.Decl{scopeOf()}, node.Elts...)
+			}
+			return true
+		}
 		c, ok := node.(*ast.Comprehension)
 		if !ok {
 			return true
@@ -702,6 +914,138 @@ func InstrumentClauses(src string) string {
 	return string(out)
 }
 
+func hasComprehension(decls []ast.Decl) bool {
+	for _, d := range decls {
+		if _, ok := d.(*ast.Comprehension); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// reach is where the comprehensions of one struct write besides the struct
+// itself: the labels of its fields they declare, or anywhere beneath it when
+// one declares what has no plain label (a pattern, a dynamic label, an
+// embedding).
+type reach struct {
+	labels map[string]bool
+	wild   bool
+}
+
+// scanScopes reads the scope markers InstrumentClauses put in src, with the
+// reach of each struct's comprehensions. gated is set only when every
+// comprehension sits in a marked struct, so that an object without a marker
+// is known to hold none; otherwise every object is treated as holding one.
+func scanScopes(src string) (map[string]reach, bool) {
+	scopes := map[string]reach{}
+	f, err := parser.ParseFile("template", src, parser.ParseComments)
+	if err != nil {
+		return scopes, false
+	}
+	total, marked := 0, 0
+	mark := func(decls []ast.Decl) {
+		key := ""
+		for _, d := range decls {
+			if name, ok := declName(d); ok && strings.HasPrefix(name, scopeMarker) {
+				key = name
+			}
+		}
+		if key == "" {
+			return
+		}
+		r := reach{labels: map[string]bool{}}
+		for _, d := range decls {
+			if c, ok := d.(*ast.Comprehension); ok {
+				marked++
+				r.add(c)
+			}
+		}
+		scopes[key] = r
+	}
+	ast.Walk(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.File:
+			mark(n.Decls)
+		case *ast.StructLit:
+			mark(n.Elts)
+		case *ast.Comprehension:
+			total++
+		}
+		return true
+	}, nil)
+	return scopes, total == marked
+}
+
+// add records where a comprehension's body writes, the bodies of the
+// comprehensions it holds included.
+func (r *reach) add(c *ast.Comprehension) {
+	body, ok := c.Value.(*ast.StructLit)
+	if !ok {
+		r.wild = true
+		return
+	}
+	for _, el := range body.Elts {
+		switch el := el.(type) {
+		case *ast.Field:
+			name, ok := declName(el)
+			if !ok {
+				r.wild = true
+				continue
+			}
+			if !strings.HasPrefix(name, clauseMarker) && !strings.HasPrefix(name, scopeMarker) {
+				r.labels[name] = true
+			}
+		case *ast.Comprehension:
+			r.add(el)
+		case *ast.LetClause, *ast.Ellipsis, *ast.Attribute, *ast.CommentGroup:
+			// Nothing written beneath the struct.
+		default:
+			r.wild = true
+		}
+	}
+}
+
+// scopeMarkersOf lists the scope markers of an evaluated struct.
+func scopeMarkersOf(v cue.Value) ([]string, error) {
+	it, err := v.Fields(cue.Definitions(true))
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for it.Next() {
+		if name := it.Selector().String(); strings.HasPrefix(name, scopeMarker) {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
+// reachable reports whether the discriminators of the enclosing objects can
+// change the fields of the object at path, whose own scope markers are
+// markers: a comprehension writes into it, its own or one of an enclosing
+// object that declares the label leading to it. Re-evaluating the others
+// cannot find anything and costs a fill of the whole template per outcome.
+func (w *walker) reachable(path cue.Path, markers []string, markErr error) bool {
+	if !w.gated || markErr != nil || len(markers) > 0 {
+		return true
+	}
+	sels := path.Selectors()
+	for _, s := range w.scopes {
+		up := len(s.path.Selectors())
+		if len(s.markers) == 0 || up >= len(sels) {
+			continue
+		}
+		next := sels[up]
+		for _, m := range s.markers {
+			r := w.scopeReach[m]
+			if r.wild || next.LabelType() != cue.StringLabel && len(r.labels) > 0 || r.labels[labelName(next)] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // clauseOf finds the active `if` body of the struct v that declares name.
 func (w *walker) clauseOf(v cue.Value, name string) (string, clauseField, bool) {
 	keys := make([]string, 0, len(w.clauses))
@@ -724,16 +1068,31 @@ func (w *walker) clauseOf(v cue.Value, name string) (string, clauseField, bool) 
 }
 
 // placeInClause records which `if` body a field came from, and takes its
-// description from that body's comment, since Doc() gives every body's.
+// description and hints from that body's comment, since Doc() gives every
+// body's. A body with no comment takes the comment of the name's declaration
+// outside the bodies, or none.
 func (w *walker) placeInClause(f *Field, parent cue.Value) {
 	key, cf, ok := w.clauseOf(parent, f.Name)
 	if !ok {
 		return
 	}
 	f.clause = key
-	if cf.doc != "" {
-		f.apply(parseDoc(cf.doc))
+	text := cf.doc
+	if text == "" {
+		text = w.clauses[key].outside[f.Name]
 	}
+	f.apply(parseDoc(text))
+}
+
+// fieldComment is the comment written above a field.
+func fieldComment(fd *ast.Field) string {
+	var doc []string
+	for _, cg := range ast.Comments(fd) {
+		if cg.Doc {
+			doc = append(doc, cg.Text())
+		}
+	}
+	return strings.Join(doc, "\n")
 }
 
 // scanSource collects every identifier an `if` clause reads, which bounds the
@@ -754,10 +1113,42 @@ func scanSource(src string) (map[string]bool, map[string]clause) {
 		mixed bool
 	}
 	var stack []guards
+	// declared are the names each comprehension's enclosing struct declares.
+	// An `if` body also carries the names its own comprehension sees, so a
+	// declaration reaches bodies nested at any depth.
+	declared := map[*ast.Comprehension]map[string]string{}
+	inherited := map[*ast.StructLit]map[string]string{}
+	note := func(elts []ast.Decl, base map[string]string) {
+		names := map[string]string{}
+		for name, doc := range base {
+			names[name] = doc
+		}
+		for _, el := range elts {
+			if fd, ok := el.(*ast.Field); ok {
+				if name, _, err := ast.LabelName(fieldLabel(fd.Label)); err == nil {
+					names[name] = fieldComment(fd)
+				}
+			}
+		}
+		for _, el := range elts {
+			if c, ok := el.(*ast.Comprehension); ok {
+				declared[c] = names
+			}
+		}
+	}
 	ast.Walk(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.File:
+			note(n.Decls, nil)
+		case *ast.StructLit:
+			note(n.Elts, inherited[n])
+		}
 		c, ok := n.(*ast.Comprehension)
 		if !ok {
 			return true
+		}
+		if body, ok := c.Value.(*ast.StructLit); ok {
+			inherited[body] = declared[c]
 		}
 		var g guards
 		if len(stack) > 0 {
@@ -795,7 +1186,7 @@ func scanSource(src string) (map[string]bool, map[string]clause) {
 		}
 		stack = append(stack, g)
 		if body, ok := c.Value.(*ast.StructLit); ok && len(c.Clauses) > 0 {
-			cl := clause{offset: c.Clauses[0].Pos().Offset()}
+			cl := clause{offset: c.Clauses[0].Pos().Offset(), outside: declared[c]}
 			if !g.mixed {
 				cl.reads = g.reads
 			}
@@ -813,13 +1204,10 @@ func scanSource(src string) (map[string]bool, map[string]clause) {
 					key = name
 					continue
 				}
-				var doc []string
-				for _, cg := range ast.Comments(fd) {
-					if cg.Doc {
-						doc = append(doc, cg.Text())
-					}
+				if strings.HasPrefix(name, scopeMarker) {
+					continue
 				}
-				cl.fields = append(cl.fields, clauseField{name: name, doc: strings.Join(doc, "\n")})
+				cl.fields = append(cl.fields, clauseField{name: name, doc: fieldComment(fd)})
 			}
 			clauses[key] = cl
 		}

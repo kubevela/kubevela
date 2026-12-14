@@ -17,6 +17,8 @@ limitations under the License.
 package sources
 
 import (
+	"errors"
+	"sync"
 	"time"
 
 	"k8s.io/utils/lru"
@@ -39,14 +41,28 @@ const (
 // on every failure.
 var refreshBackoffs = lru.New(refreshBackoffCacheSize)
 
+// refreshBackoffsMu serializes the changes to refreshBackoffs. Recording a failure reads the
+// hold and writes the next one, and a refresh that succeeded meanwhile must not have its clear
+// undone by that write.
+var refreshBackoffsMu sync.Mutex
+
 // refreshHold is how long a key waits, how many consecutive failures put it
 // there, and what the last one was. The cause is kept so a refusal while the
 // hold is in force says what is actually wrong rather than only that it is
 // waiting.
+//
+// A refresh that succeeded leaves a mark with clearedAt set, and no wait, in place of a hold it
+// clears, so a failure of a refresh that started before it is not recorded after it.
+//
+// gateNeeds is set for a refusal the evaluation gate made because other renders held its room
+// (evalGateBusyError): it is what the refused resolution needed, and the hold lapses as soon as
+// the gate could grant it, rather than at retryAt.
 type refreshHold struct {
-	failures int
-	retryAt  time.Time
-	cause    error
+	failures  int
+	retryAt   time.Time
+	cause     error
+	clearedAt time.Time
+	gateNeeds int64
 }
 
 // heldRefresh returns the hold on key if one is still being waited out, so a
@@ -61,6 +77,12 @@ func heldRefresh(key string, now time.Time) (refreshHold, bool) {
 	}
 	hold, ok := hit.(refreshHold)
 	if !ok || !now.Before(hold.retryAt) {
+		return refreshHold{}, false
+	}
+	// A refusal for the gate's load holds only while the load lasts: once the gate could grant
+	// what was refused, the next render asks again. Until then it does not, so a refused
+	// Application does not fetch on every reconcile while the gate stays full.
+	if hold.gateNeeds > 0 && sourceEvalGate.wouldAdmit(hold.gateNeeds) {
 		return refreshHold{}, false
 	}
 	return hold, true
@@ -80,31 +102,72 @@ func backoffHoldsRefresh(key string, now time.Time) bool {
 // way it comes back, so the wait stays at the shortest one however long the
 // outage lasts.
 func recordRefreshFailure(key string, ttl time.Duration, now time.Time, cause error, servingStale bool) {
+	recordRefreshFailureSince(key, ttl, now, now, cause, servingStale)
+}
+
+// recordRefreshFailureSince is recordRefreshFailure for a refresh that started at started. When
+// a refresh of key succeeded after that (see clearRefreshBackoff), the failure is older than the
+// success and is not recorded: it would put back the hold the success cleared.
+func recordRefreshFailureSince(key string, ttl time.Duration, started, now time.Time, cause error, servingStale bool) {
 	if key == "" {
 		return
 	}
+	refreshBackoffsMu.Lock()
+	defer refreshBackoffsMu.Unlock()
 	failures := 1
 	if hit, ok := refreshBackoffs.Get(key); ok {
 		if hold, ok := hit.(refreshHold); ok {
-			failures = hold.failures + 1
+			switch {
+			case hold.clearedAt.IsZero():
+				failures = hold.failures + 1
+			case hold.clearedAt.After(started):
+				return
+			}
 		}
 	}
 	grown := failures
 	if !servingStale {
 		grown = 1
 	}
-	refreshBackoffs.Add(key, refreshHold{
+	hold := refreshHold{
 		failures: failures,
 		retryAt:  now.Add(refreshWait(grown, ttl)),
 		cause:    cause,
-	})
+	}
+	var busy *evalGateBusyError
+	if errors.As(cause, &busy) {
+		hold.gateNeeds = busy.needs
+	}
+	refreshBackoffs.Add(key, hold)
+}
+
+// budgetHoldKey is where a budget refusal holds one Application's refresh of the cache entry
+// key. A refusal is about the render that read the response (what it already held, and the
+// limits of this process), not about the upstream, so it is held apart from key's own hold:
+// other Applications reading the same entry are not delayed by it, while the Application it
+// refused stops asking the upstream on every reconcile for a response it cannot take. owner
+// names that Application.
+func budgetHoldKey(key, owner string) string {
+	if key == "" {
+		return ""
+	}
+	return key + "\x00budget\x00" + owner
 }
 
 // clearRefreshBackoff forgets a key that refreshed, so a recovered source is
 // read at its own pace again.
 func clearRefreshBackoff(key string) {
-	if key != "" {
-		refreshBackoffs.Remove(key)
+	if key == "" {
+		return
+	}
+	refreshBackoffsMu.Lock()
+	defer refreshBackoffsMu.Unlock()
+	// Only a hold is replaced by the mark: marking every key that refreshed would fill the
+	// cache with marks and evict the holds it is there for.
+	if hit, ok := refreshBackoffs.Get(key); ok {
+		if hold, ok := hit.(refreshHold); ok && hold.clearedAt.IsZero() {
+			refreshBackoffs.Add(key, refreshHold{clearedAt: time.Now()})
+		}
 	}
 }
 
@@ -119,6 +182,8 @@ func ForgetRefreshHolds() { forgetRefreshBackoffs() }
 
 // forgetRefreshBackoffs drops every hold, for tests that need a fresh start.
 func forgetRefreshBackoffs() {
+	refreshBackoffsMu.Lock()
+	defer refreshBackoffsMu.Unlock()
 	refreshBackoffs.Clear()
 }
 

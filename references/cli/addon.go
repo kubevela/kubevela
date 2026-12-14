@@ -17,6 +17,7 @@ limitations under the License.
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -26,6 +27,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/fatih/color"
 	"github.com/getkin/kin-openapi/openapi3"
@@ -71,6 +74,7 @@ var (
 	acknowledged        []string
 	dryRun              bool
 	yes2all             bool
+	upgradeYes          bool
 	addonNodeSelector   map[string]string
 	addonSchedulingFile string
 )
@@ -122,7 +126,9 @@ func NewAddonListCommand(c common.Args) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Println(table.String())
+			// Cells are escaped as they are added; this keeps colours and
+			// catches anything else that reached the table.
+			fmt.Println(cmdutil.SanitizeTerminalKeepSGR(table.String()))
 			return nil
 		},
 	}
@@ -231,7 +237,7 @@ func NewAddonEnableCommand(c common.Args, ioStream cmdutil.IOStreams) *cobra.Com
 				return nil
 			}
 			fmt.Printf("Addon %s enabled successfully.\n", addonName)
-			fmt.Print(enableReport(ctx, k8sClient, addonName, ioStream.ErrOut))
+			fmt.Print(cmdutil.SanitizeTerminalKeepSGR(enableReport(ctx, k8sClient, addonName, ioStream.ErrOut)))
 			AdditionalEndpointPrinter(ctx, c, k8sClient, addonName, additionalInfo, false)
 			return nil
 		},
@@ -253,11 +259,12 @@ func NewAddonEnableCommand(c common.Args, ioStream cmdutil.IOStreams) *cobra.Com
 func AdditionalEndpointPrinter(ctx context.Context, c common.Args, _ client.Client, name, info string, _ bool) {
 	err := printAppEndpoints(ctx, addonutil.Addon2AppName(name), types.DefaultKubeVelaNS, Filter{}, c, true)
 	if err != nil {
-		fmt.Println("Get application endpoints error:", err)
+		fmt.Println("Get application endpoints error:", tb(err.Error()))
 		return
 	}
 	if len(info) > 0 {
-		fmt.Println(info)
+		// The addon's NOTES.cue, rendered from what the registry served.
+		fmt.Println(tb(info))
 	}
 }
 
@@ -286,6 +293,8 @@ non-empty new arg
 	vela addon upgrade <addon-name> --scheduling-file scheduling.yaml
   Upgrade addon across a breaking boundary it names:
 	vela addon upgrade <addon-name> --version <addon-version> --acknowledge <boundary>
+  Upgrade addon without being asked which registry a new dependency comes from:
+	vela addon upgrade <addon-name> --yes
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) < 1 {
@@ -368,7 +377,7 @@ non-empty new arg
 			}
 
 			fmt.Printf("Addon %s enabled successfully.\n", name)
-			fmt.Print(enableReport(ctx, k8sClient, name, ioStream.ErrOut))
+			fmt.Print(cmdutil.SanitizeTerminalKeepSGR(enableReport(ctx, k8sClient, name, ioStream.ErrOut)))
 			AdditionalEndpointPrinter(ctx, c, k8sClient, name, additionalInfo, true)
 			return nil
 		},
@@ -378,6 +387,7 @@ non-empty new arg
 	cmd.Flags().BoolVarP(&skipValidate, "skip-version-validating", "s", false, "skip validating system version requirement")
 	cmd.Flags().BoolVarP(&overrideDefs, "override-definitions", "", false, "override existing definitions if conflict with those contained in this addon")
 	cmd.Flags().StringArrayVar(&acknowledged, "acknowledge", nil, "accept crossing a breaking upgrade boundary the addon names; repeat for more than one")
+	cmd.Flags().BoolVarP(&upgradeYes, "yes", "y", false, "answer yes to the prompt that asks before a dependency is installed from a registry other than the addon's own")
 	cmd.Flags().StringToStringVar(&addonNodeSelector, "nodeSelector", nil, "pod nodeSelector key=value pairs (affinity trait (overlays chart values))")
 	cmd.Flags().StringVar(&addonSchedulingFile, "scheduling-file", "", "YAML file with Kubernetes pod scheduling fields (nodeSelector, affinity, tolerations, ...)")
 	return cmd
@@ -712,7 +722,7 @@ func enableAddon(ctx context.Context, k8sClient client.Client, dc *discovery.Dis
 	// addon does not exist.
 	var unreadable []string
 	for i, registry := range registries {
-		opts := addonOptions()
+		opts := append(addonOptions(), dependencySourceOption())
 		if len(registryName) != 0 && registryName != registry.Name {
 			continue
 		}
@@ -733,7 +743,7 @@ func enableAddon(ctx context.Context, k8sClient client.Client, dc *discovery.Dis
 			}
 			input := NewUserInput()
 			if input.AskBool(unMatchErr.Error(), &UserInputOptions{AssumeYes: false}) {
-				return pkgaddon.EnableAddon(ctx, addonName, availableVersion, k8sClient, dc, apply.NewAPIApplicator(k8sClient), config, registry, args, nil, pkgaddon.FilterDependencyRegistries(i, registries))
+				return pkgaddon.EnableAddon(ctx, addonName, availableVersion, k8sClient, dc, apply.NewAPIApplicator(k8sClient), config, registry, args, nil, pkgaddon.FilterDependencyRegistries(i, registries), dependencySourceOption())
 			}
 			// The user does not agree to use the version provided by us
 			return "", fmt.Errorf("you can try another version by command: \"vela addon enable %s --version <version> \" ", addonName)
@@ -781,9 +791,71 @@ func addonOptions() []pkgaddon.InstallOption {
 	return opts
 }
 
+// dependencySourceOption names the registry a dependency comes from when it is
+// not the addon's own, and asks when another registry has it too.
+func dependencySourceOption() pkgaddon.InstallOption {
+	return pkgaddon.ConfirmDependencySource(dependencySourceConfirmer(os.Stdout, stdinReader(), yes2all || upgradeYes))
+}
+
+// dependencySourceConfirmer prints where a dependency comes from. When more
+// than one registry has it, or the addon's own registry could not be asked, it
+// asks, unless assumeYes; no answer is a no.
+func dependencySourceConfirmer(out io.Writer, in io.Reader, assumeYes bool) pkgaddon.DependencySourceConfirmer {
+	var reader *bufio.Reader
+	return func(s pkgaddon.DependencySource) (bool, error) {
+		if s.OwnRegistryUnread != "" {
+			_, _ = fmt.Fprintf(out, "Registry %s could not be asked for dependency %s of addon %s (%s); it comes from registry %s.\n",
+				printable(s.OwnRegistry), printable(s.Dependency), printable(s.Addon), printable(s.OwnRegistryUnread), printable(s.Registry))
+		} else {
+			_, _ = fmt.Fprintf(out, "Dependency %s %s of addon %s is not in registry %s; it comes from registry %s.\n",
+				printable(s.Dependency), printable(s.Version), printable(s.Addon), printable(s.OwnRegistry), printable(s.Registry))
+		}
+		if len(s.AlsoIn) == 0 && s.OwnRegistryUnread == "" {
+			return true, nil
+		}
+		if len(s.AlsoIn) > 0 {
+			also := make([]string, 0, len(s.AlsoIn))
+			for _, r := range s.AlsoIn {
+				also = append(also, printable(r))
+			}
+			_, _ = fmt.Fprintf(out, "Also in: %s.\n", strings.Join(also, ", "))
+		}
+		_, _ = fmt.Fprintf(out, "Install %s from registry %s? (y/n)", printable(s.Dependency), printable(s.Registry))
+		if assumeYes {
+			_, _ = fmt.Fprintln(out, "y")
+			return true, nil
+		}
+		if reader == nil {
+			// NewReader returns in itself when it is already a *bufio.Reader, so
+			// the CLI's prompts share stdinReader() and no answer is buffered away.
+			reader = bufio.NewReader(in)
+		}
+		line, err := reader.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return false, err
+		}
+		answer := strings.ToLower(strings.TrimSpace(line))
+		return answer == "y" || answer == "yes", nil
+	}
+}
+
+// printable replaces control characters, so names and versions a registry
+// supplies cannot drive the terminal.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
 // enableAddonByLocal enable addon in local dir and return the addon name
 func enableAddonByLocal(ctx context.Context, name string, dir string, k8sClient client.Client, dc *discovery.DiscoveryClient, config *rest.Config, args map[string]interface{}) (string, error) {
-	opts := addonOptions()
+	opts := append(addonOptions(), dependencySourceOption())
+	if pkgaddon.HasGoDefFolder(dir) {
+		noticeModuleCodeRuns(cmdutil.NewDefaultIOStreams(), filepath.Join(dir, "godef"), "")
+	}
 	// overrideDefs flag also allows Go definitions to override CUE definitions within the same addon
 	info, err := pkgaddon.EnableAddonByLocalDir(ctx, name, dir, k8sClient, dc, apply.NewAPIApplicator(k8sClient), config, args, overrideDefs, opts...)
 	if err != nil {
@@ -810,20 +882,28 @@ func statusAddon(name string, ioStreams cmdutil.IOStreams, cmd *cobra.Command, c
 		return err
 	}
 	ctx := context.Background()
+	// Whether the addon's Application follows definition changes depends on vela-core's default,
+	// published in the namespace the addon commands treat as vela-core's.
+	if err := useControllerSettings(ctx, k8sClient, types.DefaultKubeVelaNS, nil); err != nil {
+		ioStreams.Errorf("Warning: %v; render triggers assume vela-core's defaults\n", err)
+	}
 	statusString, status, err := generateAddonInfo(k8sClient, name, pkgaddon.WithRenderDrift(pkgaddon.DriftInputs{
 		Hub: pkgaddon.NewCLIHubReader(ctx, k8sClient, config)}))
 	if err != nil {
 		return err
 	}
 
-	fmt.Print(statusString)
-	fmt.Print(formatRenderDrift(name, status))
+	// Registry and cluster strings in these reports are escaped where they
+	// are formatted; the output-layer check keeps the CLI's colours and
+	// catches anything else.
+	fmt.Print(cmdutil.SanitizeTerminalKeepSGR(statusString))
+	fmt.Print(cmdutil.SanitizeTerminalKeepSGR(formatRenderDrift(name, status)))
 	if status.AddonPhase == statusEnabled || status.AddonPhase == statusSuspend {
 		deprecated, err := deprecatedDefinitionsReport(ctx, k8sClient, name)
 		if err != nil {
 			return err
 		}
-		fmt.Print(deprecated)
+		fmt.Print(cmdutil.SanitizeTerminalKeepSGR(deprecated))
 		if verboseStatus {
 			app, err := pkgaddon.FetchAddonRelatedApp(ctx, k8sClient, name)
 			if err != nil {
@@ -833,7 +913,7 @@ func statusAddon(name string, ioStreams cmdutil.IOStreams, cmd *cobra.Command, c
 			if err != nil {
 				return err
 			}
-			fmt.Print(plan)
+			fmt.Print(cmdutil.SanitizeTerminalKeepSGR(plan))
 		}
 	}
 
@@ -901,14 +981,14 @@ func generateAddonInfo(c client.Client, name string, opts ...pkgaddon.StatusOpti
 	case statusEnabled:
 		installed = true
 		c := color.New(color.FgGreen)
-		phase = c.Sprintf("%s", status.AddonPhase)
+		phase = c.Sprintf("%s", tl(status.AddonPhase))
 	case statusSuspend:
 		installed = true
 		c := color.New(color.FgRed)
-		phase = c.Sprintf("%s", status.AddonPhase)
+		phase = c.Sprintf("%s", tl(status.AddonPhase))
 	case statusDisabled:
 		c := color.New(color.Faint)
-		phase = c.Sprintf("%s", status.AddonPhase)
+		phase = c.Sprintf("%s", tl(status.AddonPhase))
 		// If the addon is
 		// 1. disabled,
 		// 2. does not exist in the registry,
@@ -920,14 +1000,17 @@ func generateAddonInfo(c client.Client, name string, opts ...pkgaddon.StatusOpti
 		}
 	default:
 		c := color.New(color.Faint)
-		phase = c.Sprintf("%s", status.AddonPhase)
+		phase = c.Sprintf("%s", tl(status.AddonPhase))
 	}
 
+	// Everything below the addon name comes from the cluster or from the
+	// registry that serves the addon, so it is escaped for the terminal before
+	// it is coloured.
 	// Addon name
-	res += color.New(color.Bold).Sprintf("%s", name)
+	res += color.New(color.Bold).Sprintf("%s", tl(name))
 	res += fmt.Sprintf(": %s ", phase)
 	if installed {
-		res += fmt.Sprintf("(%s)", status.InstalledVersion)
+		res += fmt.Sprintf("(%s)", tl(status.InstalledVersion))
 	}
 	res += "\n"
 
@@ -935,7 +1018,7 @@ func generateAddonInfo(c client.Client, name string, opts ...pkgaddon.StatusOpti
 	// Skip this if addon is installed from local sources.
 	// Description is fetched from the Internet, which is not useful for local sources.
 	if status.InstalledRegistry != pkgaddon.LocalAddonRegistryName && addonPackage != nil {
-		res += fmt.Sprintln(addonPackage.Description)
+		res += fmt.Sprintln(tb(addonPackage.Description))
 	}
 
 	// Installed Clusters
@@ -943,7 +1026,7 @@ func generateAddonInfo(c client.Client, name string, opts ...pkgaddon.StatusOpti
 		res += color.New(color.FgHiBlue).Sprint("==> ") + color.New(color.Bold).Sprintln("Installed Clusters")
 		var ic []string
 		for c := range status.Clusters {
-			ic = append(ic, c)
+			ic = append(ic, tl(c))
 		}
 		sort.Strings(ic)
 		res += fmt.Sprintln(ic)
@@ -957,7 +1040,7 @@ func generateAddonInfo(c client.Client, name string, opts ...pkgaddon.StatusOpti
 	}
 	if registryName != "" {
 		res += color.New(color.FgHiBlue).Sprint("==> ") + color.New(color.Bold).Sprintln("Registry Name")
-		res += fmt.Sprintln(registryName)
+		res += fmt.Sprintln(tl(registryName))
 	}
 
 	// If the addon is installed from local sources, or does not exist at all, stop here!
@@ -1072,13 +1155,13 @@ func printSchema(ref *openapi3.Schema, currentParams map[string]interface{}, ind
 		// Header: addon: description
 		ret += addedIndent
 		ret += color.New(color.FgCyan).Sprintf("-> ")
-		ret += color.New(color.Bold).Sprint(propKey) + ": "
-		ret += fmt.Sprintf("%s\n", desc)
+		ret += color.New(color.Bold).Sprint(tl(propKey)) + ": "
+		ret += fmt.Sprintf("%s\n", tb(desc))
 
 		// Show current value
 		if currentValue != "" {
 			ret += addedIndent
-			ret += "\tcurrent value: " + color.New(color.FgGreen).Sprintf("%s\n", currentValue)
+			ret += "\tcurrent value: " + color.New(color.FgGreen).Sprintf("%s\n", tb(currentValue))
 		}
 
 		// Show required or not
@@ -1090,12 +1173,12 @@ func printSchema(ref *openapi3.Schema, currentParams map[string]interface{}, ind
 		// Show Enum options
 		if len(propValue.Value.Enum) > 0 {
 			ret += addedIndent
-			ret += "\toptions: \"" + strings.Join(convertInterface2StringList(propValue.Value.Enum), "\", \"") + "\"\n"
+			ret += "\toptions: \"" + strings.Join(termCells(convertInterface2StringList(propValue.Value.Enum)), "\", \"") + "\"\n"
 		}
 		// Show default value
 		if defaultValue != "" && currentValue == "" {
 			ret += addedIndent
-			ret += "\tdefault: " + fmt.Sprintf("%#v\n", defaultValue)
+			ret += "\tdefault: " + tl(fmt.Sprintf("%#v", defaultValue)) + "\n"
 		}
 
 		// Object type param, we will get inside the object.
@@ -1139,7 +1222,7 @@ func generateDependencyString(c client.Client, dependencies []*pkgaddon.Dependen
 			enabledString = color.RedString("✘")
 			allDependenciesInstalled = false
 		}
-		ret += fmt.Sprintf("%s %s", name, enabledString)
+		ret += fmt.Sprintf("%s %s", tl(name), enabledString)
 
 		if idx != len(dependencies)-1 {
 			ret += ", "
@@ -1212,30 +1295,30 @@ func listAddons(ctx context.Context, clt client.Client, registry string) (*uitab
 		labels := app.GetLabels()
 		addonName := labels[oam.LabelAddonName]
 		addonVersion := labels[oam.LabelAddonVersion]
-		table.AddRow(enabledAddonColor.Sprintf("%s", addonName), app.GetLabels()[oam.LabelAddonRegistry], "", genAvailableVersionInfo([]string{addonVersion}, addonVersion, 3), enabledAddonColor.Sprintf("%s", statusEnabled))
+		table.AddRow(enabledAddonColor.Sprintf("%s", tl(addonName)), tl(app.GetLabels()[oam.LabelAddonRegistry]), "", genAvailableVersionInfo([]string{addonVersion}, addonVersion, 3), enabledAddonColor.Sprintf("%s", statusEnabled))
 		locallyInstalledAddons[addonName] = true
 	}
 
 	for _, addon := range addons {
 		// if the addon with same name has already installed locally, display the registry one as not installed
 		if locallyInstalledAddons[addon.Name] {
-			table.AddRow(addon.Name, addon.RegistryName, limitStringLength(addon.Description, 60), genAvailableVersionInfo(addon.AvailableVersions, "", 3), "-")
+			table.AddRow(tl(addon.Name), tl(addon.RegistryName), limitStringLength(tl(addon.Description), 60), genAvailableVersionInfo(addon.AvailableVersions, "", 3), "-")
 			continue
 		}
 		status, err := pkgaddon.GetAddonStatus(ctx, clt, addon.Name)
 		if err != nil {
 			return table, err
 		}
-		statusRow := status.AddonPhase
-		name := addon.Name
+		statusRow := tl(status.AddonPhase)
+		name := tl(addon.Name)
 		if len(status.InstalledVersion) != 0 {
-			statusRow = enabledAddonColor.Sprintf("%s (%s)", statusRow, status.InstalledVersion)
+			statusRow = enabledAddonColor.Sprintf("%s (%s)", statusRow, tl(status.InstalledVersion))
 			name = enabledAddonColor.Sprintf("%s", name)
 		}
 		if statusRow == statusDisabled {
 			statusRow = "-"
 		}
-		table.AddRow(name, addon.RegistryName, limitStringLength(addon.Description, 60), genAvailableVersionInfo(addon.AvailableVersions, status.InstalledVersion, 3), statusRow)
+		table.AddRow(name, tl(addon.RegistryName), limitStringLength(tl(addon.Description), 60), genAvailableVersionInfo(addon.AvailableVersions, status.InstalledVersion, 3), statusRow)
 	}
 
 	return table, nil
@@ -1313,9 +1396,9 @@ func genAvailableVersionInfo(versions []string, installedVersion string, limit i
 			break
 		}
 		if version == installedVersion {
-			res += enabledAddonColor.Sprintf("%s", version)
+			res += enabledAddonColor.Sprintf("%s", tl(version))
 		} else {
-			res += version
+			res += tl(version)
 		}
 		res += ", "
 		count++
@@ -1331,7 +1414,13 @@ func limitStringLength(str string, length int) string {
 		return str
 	}
 	if len(str) > length {
-		return str[:length] + "..."
+		// Cut on a rune boundary: half a UTF-8 sequence is an invalid byte the
+		// terminal may act on.
+		cut := length
+		for cut > 0 && !utf8.RuneStart(str[cut]) {
+			cut--
+		}
+		return str[:cut] + "..."
 	}
 	return str
 }
@@ -1498,6 +1587,9 @@ func loadAddonToPlan(ctx context.Context, c common.Args, addonOrDir, version str
 		if err != nil {
 			return nil, errors.Wrapf(err, "directory %s is invalid", addonOrDir)
 		}
+		if pkgaddon.HasGoDefFolder(abs) {
+			noticeModuleCodeRuns(cmdutil.NewDefaultIOStreams(), filepath.Join(abs, "godef"), "")
+		}
 		return pkgaddon.PrepareLocalInstallPackage(ctx, filepath.Base(abs), abs, false)
 	}
 	if filepath.IsAbs(addonOrDir) || strings.HasPrefix(addonOrDir, ".") || strings.HasSuffix(addonOrDir, "/") {
@@ -1595,7 +1687,7 @@ func generateClustersInfo(clusters []string) string {
 // last rendered, and nothing when it has not.
 func formatRenderDrift(name string, status pkgaddon.Status) string {
 	if status.RenderDriftError != "" {
-		return fmt.Sprintf("Could not compare the cluster with the one addon %s rendered against: %s\n", name, status.RenderDriftError)
+		return fmt.Sprintf("Could not compare the cluster with the one addon %s rendered against: %s\n", name, tb(status.RenderDriftError))
 	}
 	d := status.RenderDrift
 	if d == nil {
@@ -1637,7 +1729,7 @@ func describeRenderTrigger(name string, t pkgaddon.RenderTrigger) string {
 	case pkgaddon.TriggerApplicationRestart:
 		return fmt.Sprintf("a restart of Application %s (`vela workflow restart %s -n %s`)", owner, app, ns)
 	case pkgaddon.TriggerDefinitionChange:
-		return fmt.Sprintf("the next change to a definition Application %s uses, since it has %s, such as a vela-core upgrade that ships a new addon ComponentDefinition", owner, oam.AnnotationAutoUpdate)
+		return fmt.Sprintf("the next change to a definition Application %s uses, since it follows definition changes (%s, or vela-core's --application-default-auto-update), such as a vela-core upgrade that ships a new addon ComponentDefinition", owner, oam.AnnotationAutoUpdate)
 	default:
 		return string(t.Kind)
 	}

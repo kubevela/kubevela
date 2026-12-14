@@ -417,6 +417,33 @@ func AcknowledgeBreaking(names ...string) InstallOption {
 	}
 }
 
+// DependencySource is a dependency about to be installed from a registry
+// other than its addon's own.
+type DependencySource struct {
+	Addon       string
+	Dependency  string
+	Version     string
+	Registry    string
+	OwnRegistry string
+	// AlsoIn names the other registries that have a matching version.
+	AlsoIn []string
+	// OwnRegistryUnread is why the own registry could not be asked whether it
+	// has the dependency; empty when it answered that it does not.
+	OwnRegistryUnread string
+}
+
+// DependencySourceConfirmer is asked before a dependency is installed from a
+// registry other than its addon's own; false stops the install.
+type DependencySourceConfirmer func(DependencySource) (bool, error)
+
+// ConfirmDependencySource sets the confirmer for dependencies from other
+// registries. Without one they are installed, as before.
+func ConfirmDependencySource(confirm DependencySourceConfirmer) InstallOption {
+	return func(installer *Installer) {
+		installer.confirmDependencySource = confirm
+	}
+}
+
 // DryRunAddon means only generate yaml for addon instead of installing it
 func DryRunAddon(installer *Installer) {
 	installer.dryRun = true

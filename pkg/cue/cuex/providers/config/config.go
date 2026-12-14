@@ -19,6 +19,10 @@ package config
 import (
 	"context"
 	_ "embed"
+	"errors"
+	"net/url"
+	"regexp"
+	"strings"
 
 	"github.com/oam-dev/kubevela/pkg/utils/helm"
 	"github.com/oam-dev/kubevela/pkg/utils/registries"
@@ -47,6 +51,8 @@ type HelmRepositoryVars struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	CAFile   string `json:"caFile"`
+	// InsecureSkipTLSVerify turns certificate verification off; off by default.
+	InsecureSkipTLSVerify bool `json:"insecureSkipTLSVerify,omitempty"`
 }
 
 // ResponseVars is the returns for resource
@@ -77,8 +83,12 @@ func ImageRegistry(ctx context.Context, validationParams *ImageRegistryParams) (
 	var message string
 	ok, err := registryHelper.Auth(ctx, imageRegistry)
 	if err != nil {
-		message = err.Error()
-		klog.Warningf("validate image-registry %v failed, err: %v", imageRegistry, err)
+		// The message goes back to whoever wrote the config (a step's status, an admission
+		// denial, the Config's status): say which registry and what status it answered, never
+		// the body of its answer, which comes from wherever the config pointed the validator.
+		message = registries.DescribeAuthError(params.Registry, err)
+		// Not the whole registry: its Auth carries the password.
+		klog.Warningf("validate image-registry %q failed, err: %s", registryForLog(imageRegistry.Registry), redactedErr(err))
 	}
 	return &ValidationReturns{
 		Returns: ResponseVars{
@@ -92,17 +102,19 @@ func ImageRegistry(ctx context.Context, validationParams *ImageRegistryParams) (
 func HelmRepository(ctx context.Context, validationParams *HelmRepositoryParams) (*ValidationReturns, error) {
 	params := validationParams.Params
 	helmRepository := &helm.Repository{
-		URL:      params.URL,
-		Username: params.Username,
-		Password: params.Password,
-		CAFile:   params.CAFile,
+		URL:                   params.URL,
+		Username:              params.Username,
+		Password:              params.Password,
+		CAFile:                params.CAFile,
+		InsecureSkipTLSVerify: params.InsecureSkipTLSVerify,
 	}
 	helmHelper := helm.NewHelper()
 	var message string
 	ok, err := helmHelper.ValidateRepo(ctx, helmRepository)
 	if err != nil {
 		message = err.Error()
-		klog.Warningf("validate helm-repository url %q failed, err: %v", helmRepository.URL, err)
+		// The URL may carry basic-auth userinfo; log it without.
+		klog.Warningf("validate helm-repository url %q failed, err: %s", redactedURL(helmRepository.URL), redactedErr(err))
 	}
 	return &ValidationReturns{
 		Returns: ResponseVars{
@@ -123,3 +135,56 @@ var Package = runtime.Must(cuexruntime.NewInternalPackage(ProviderName, template
 	"image-registry":  cuexruntime.GenericProviderFn[ImageRegistryParams, ValidationReturns](ImageRegistry),
 	"helm-repository": cuexruntime.GenericProviderFn[HelmRepositoryParams, ValidationReturns](HelmRepository),
 }))
+
+// redactedURL is u without userinfo, query or fragment (where tokens travel), or a placeholder
+// when u does not parse.
+func redactedURL(u string) string {
+	parsed, err := url.Parse(u)
+	// An opaque URL (https:user:pass@host) keeps its userinfo in Opaque, which clearing User
+	// does not touch.
+	if err != nil || parsed.Opaque != "" {
+		return "<unparsable URL>"
+	}
+	// With no host (https:/user:pass@host/x, its userinfo percent-encoded or not) what
+	// follows the scheme is parsed into the path. A repository or chart URL needs a host, so
+	// one without is not echoed at all.
+	if parsed.Host == "" {
+		return "<unparsable URL>"
+	}
+	parsed.User, parsed.RawQuery, parsed.ForceQuery, parsed.Fragment = nil, "", false, ""
+	return parsed.String()
+}
+
+// urlInText matches a URL in free text, up to the next space or quote.
+var urlInText = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+`)
+
+// redactedErr is err's text for a log, with every URL in it redacted: a *url.Error names the URL
+// it asked for, and other errors may quote the URL they were given, credentials included.
+func redactedErr(err error) string {
+	msg := err.Error()
+	var uerr *url.Error
+	if errors.As(err, &uerr) && uerr.URL != "" {
+		msg = strings.ReplaceAll(msg, uerr.URL, redactedURL(uerr.URL))
+	}
+	return urlInText.ReplaceAllStringFunc(msg, redactedURL)
+}
+
+// registryForLog is an image registry's host and path for a log: a registry given with
+// userinfo, with or without a scheme, is logged without it.
+func registryForLog(registry string) string {
+	if strings.Contains(registry, "://") {
+		if parsed, err := url.Parse(registry); err == nil {
+			return parsed.Host + parsed.Path
+		}
+		return "<unparsable registry>"
+	}
+	if i := strings.LastIndex(registry, "@"); i >= 0 {
+		registry = registry[i+1:]
+	}
+	// The authenticator adds https:// to a scheme-less registry, so a query or fragment in
+	// it is one too, and can carry a token.
+	if i := strings.IndexAny(registry, "?#"); i >= 0 {
+		registry = registry[:i]
+	}
+	return registry
+}

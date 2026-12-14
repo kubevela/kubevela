@@ -40,7 +40,7 @@ func TestLoadRepo(t *testing.T) {
 		if !(strings.HasPrefix(chartUrl, "https://") || strings.HasPrefix(chartUrl, "http://")) {
 			chartUrl = fmt.Sprintf("%s/%s", u, chartUrl)
 		}
-		chartData, err := loadData(chartUrl, &RepoCredential{})
+		chartData, err := loadData(ctx, chartUrl, &RepoCredential{})
 		if err != nil {
 			t.Errorf("load chart data failed, err: %s", err)
 			t.Failed()

@@ -80,6 +80,7 @@ template: {
 		// +usage=Specify the maximum number of of replicas to which the autoscaler can scale up
 		max: *10 | int
 		// +usage=Specify the apiVersion of scale target
+		// +ui:advanced
 		targetAPIVersion: *"apps/v1" | string
 		// +usage=Specify the kind of scale target
 		targetKind: *"Deployment" | string

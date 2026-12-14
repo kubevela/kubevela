@@ -60,6 +60,7 @@ func (def *CapabilitySourceDefinition) sourceSchemas(ctx context.Context) (map[s
 	if err != nil {
 		return nil, err
 	}
+	logFlattened(def.SourceDefinition.Name, ss.Parameter)
 	openAPI, ui, err := marshalSchemas(ss.Parameter)
 	if err != nil {
 		return nil, err

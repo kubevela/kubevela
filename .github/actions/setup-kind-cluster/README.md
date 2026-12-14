@@ -22,10 +22,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.21'
-      
       - name: Setup Kind Cluster
         uses: ./.github/actions/setup-kind-cluster
         with:
@@ -39,7 +35,7 @@ jobs:
 
 ## What it does
 
-1. **Installs Kind CLI** - Downloads Kind v0.33.0 using Go
+1. **Installs Kind CLI** - Downloads the Kind v0.33.0 release binary and checks it against its pinned checksum
 2. **Cleans up** - Removes any existing Kind clusters
 3. **Creates cluster** - Spins up Kubernetes v1.37.0 cluster
 4. **Sets up environment** - Configures KUBECONFIG for kubectl access

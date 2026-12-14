@@ -28,6 +28,7 @@ import (
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
 	cuexv1alpha1 "github.com/kubevela/pkg/apis/cue/v1alpha1"
+	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 	"github.com/kubevela/pkg/util/singleton"
 	terraformv1beta2 "github.com/oam-dev/terraform-controller/api/v1beta2"
 	. "github.com/onsi/ginkgo/v2"
@@ -56,6 +57,7 @@ import (
 	common2 "github.com/oam-dev/kubevela/pkg/controller/common"
 	_ "github.com/oam-dev/kubevela/pkg/features" // Import to register feature gates
 	"github.com/oam-dev/kubevela/pkg/multicluster"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/utils/kubeconfig"
 	// +kubebuilder:scaffold:imports
 )
@@ -88,6 +90,9 @@ var _ = BeforeSuite(func() {
 	// Likewise the suite exercises the skip-global opt-out; specs for mandatory globals unset it.
 	common2.AllowSkipGlobalPolicies = true
 	rand.Seed(time.Now().UnixNano())
+	// As in vela-core: every kube call a CUE provider makes must carry an
+	// Application's render scope, so no spec passes through an unscoped one.
+	renderscope.SetScopeRequired(true)
 
 	// Enable both Application-scoped policy feature gates for tests
 	Expect(utilfeature.DefaultMutableFeatureGate.Set("EnableGlobalPolicies=true")).ToNot(HaveOccurred())
@@ -125,6 +130,9 @@ var _ = BeforeSuite(func() {
 	err = crdv1.AddToScheme(testScheme)
 	Expect(err).NotTo(HaveOccurred())
 	err = cuexv1alpha1.AddToScheme(testScheme)
+	Expect(err).NotTo(HaveOccurred())
+	// Workflow objects an Application names in spec.workflow.ref.
+	err = wfTypesv1alpha1.AddToScheme(testScheme)
 	Expect(err).NotTo(HaveOccurred())
 
 	// +kubebuilder:scaffold:scheme
@@ -228,7 +236,7 @@ func (f *FakeRecorder) Event(object runtime.Object, eventtype, reason, message s
 }
 
 func (f *FakeRecorder) Eventf(object runtime.Object, eventtype, reason, messageFmt string, args ...interface{}) {
-	f.Event(object, eventtype, reason, messageFmt)
+	f.Event(object, eventtype, reason, fmt.Sprintf(messageFmt, args...))
 }
 
 func (f *FakeRecorder) AnnotatedEventf(object runtime.Object, annotations map[string]string, eventtype, reason, messageFmt string, args ...interface{}) {

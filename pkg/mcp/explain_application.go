@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -156,8 +157,9 @@ func (d *deps) explainApplication(ctx context.Context, _ *sdk.CallToolRequest, i
 	out.ApplicationSummary = summarizeApplication(app)
 	out.Workflow = viewWorkflowStatus(app)
 	out.Evidence = []string{appRef}
+	pn := policyDisplayNames(app)
 	for _, p := range app.Spec.Policies {
-		out.Policies = append(out.Policies, PolicySpec{Name: p.Name, Type: p.Type, Properties: rawToRedactedMap(p.Properties)})
+		out.Policies = append(out.Policies, PolicySpec{Name: pn[p.Name], Type: ident(p.Type), Properties: rawToRedactedMap(p.Properties)})
 	}
 
 	applied, info, err := d.listAppliedResources(ctx, app, "", "")
@@ -177,16 +179,14 @@ func (d *deps) explainApplication(ctx context.Context, _ *sdk.CallToolRequest, i
 		clusters[applied[i].Cluster] = true
 	}
 
-	services := map[string][]ServiceStatus{}
-	for _, s := range viewApplicationStatus(app).Services {
-		services[s.Name] = append(services[s.Name], s)
-	}
+	services := servicesByComponent(app)
+	dn := componentDisplayNames(app)
 
 	for _, c := range app.Spec.Components {
 		ce := ComponentExplanation{
-			Name:      c.Name,
-			Type:      c.Type,
-			DependsOn: c.DependsOn,
+			Name:      dn[c.Name],
+			Type:      ident(c.Type),
+			DependsOn: displayEach(dn, c.DependsOn),
 			Status:    services[c.Name],
 			Resources: []ResourceSummary{},
 		}
@@ -194,13 +194,13 @@ func (d *deps) explainApplication(ctx context.Context, _ *sdk.CallToolRequest, i
 			ce.Status = []ServiceStatus{}
 		}
 		for _, t := range c.Traits {
-			ce.Traits = append(ce.Traits, t.Type)
+			ce.Traits = append(ce.Traits, ident(t.Type))
 		}
 		for _, i := range c.Inputs {
-			ce.Inputs = append(ce.Inputs, DataFlow{From: i.From, ParameterKey: i.ParameterKey})
+			ce.Inputs = append(ce.Inputs, DataFlow{From: ident(i.From), ParameterKey: ident(i.ParameterKey)})
 		}
 		for _, o := range c.Outputs {
-			ce.Outputs = append(ce.Outputs, DataFlow{Name: o.Name, ValueFrom: o.ValueFrom})
+			ce.Outputs = append(ce.Outputs, DataFlow{Name: ident(o.Name), ValueFrom: ident(o.ValueFrom)})
 		}
 		// The namespace was allowed by loadApplication, so this lookup stays
 		// inside the allowlist plus the system namespace.
@@ -358,6 +358,16 @@ func serviceFindings(component string, services []ServiceStatus, appRef string) 
 	return findings
 }
 
+// quoteEach quotes each name and joins them, so a name reads as one value
+// inside a sentence.
+func quoteEach(names []string) string {
+	q := make([]string, len(names))
+	for i, n := range names {
+		q[i] = strconv.Quote(n)
+	}
+	return strings.Join(q, ", ")
+}
+
 func applicationFindings(app *v1beta1.Application, wf *WorkflowDetail, appRef string) []Finding {
 	var findings []Finding
 	if app.Status.ObservedGeneration < app.Generation {
@@ -375,7 +385,7 @@ func applicationFindings(app *v1beta1.Application, wf *WorkflowDetail, appRef st
 	}
 	if wf != nil {
 		if wf.Suspended {
-			findings = append(findings, Finding{Severity: SeverityInfo, Message: fmt.Sprintf("workflow is suspended at %s; next action: %s", strings.Join(wf.SuspendedSteps, ", "), wf.NextAction), Evidence: appRef + " status.workflow"})
+			findings = append(findings, Finding{Severity: SeverityInfo, Message: fmt.Sprintf("workflow is suspended at %s; next action: %s", quoteEach(wf.SuspendedSteps), wf.NextAction), Evidence: appRef + " status.workflow"})
 		}
 		failed := func(s SubStepStatus) {
 			if s.Phase == "failed" {
@@ -393,7 +403,7 @@ func applicationFindings(app *v1beta1.Application, wf *WorkflowDetail, appRef st
 	}
 	for _, c := range app.Status.Conditions {
 		if c.Status == corev1.ConditionFalse {
-			findings = append(findings, Finding{Severity: SeverityError, Message: fmt.Sprintf("condition %s is False", c.Type), Observed: text(joinParts(string(c.Reason), c.Message)), Evidence: appRef + " status.conditions"})
+			findings = append(findings, Finding{Severity: SeverityError, Message: fmt.Sprintf("condition %s is False", clusterIdent(string(c.Type))), Observed: text(joinParts(string(c.Reason), c.Message)), Evidence: appRef + " status.conditions"})
 		}
 	}
 	return findings
@@ -544,4 +554,18 @@ func joinParts(parts ...string) string {
 		}
 	}
 	return strings.Join(kept, "; ")
+}
+
+// servicesByComponent groups the reported component statuses by the raw
+// component name, so two components whose names clean to the same text
+// never share a status.
+func servicesByComponent(app *v1beta1.Application) map[string][]ServiceStatus {
+	viewed := viewApplicationStatus(app).Services
+	out := map[string][]ServiceStatus{}
+	for i, s := range app.Status.Services {
+		if i < len(viewed) {
+			out[s.Name] = append(out[s.Name], viewed[i])
+		}
+	}
+	return out
 }

@@ -16,6 +16,8 @@ limitations under the License.
 
 package registries
 
+import "fmt"
+
 // DockerConfig represents the config file used by the docker CLI.
 // This config that represents the credentials that should be used
 // when pulling images from specific image repositories.
@@ -42,4 +44,27 @@ type Auth struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	Email    string `json:"email"`
+}
+
+// String keeps the password out of anything that formats an Auth (%v, %+v, %s), such as a log line.
+func (a Auth) String() string {
+	return fmt.Sprintf("{Username:%s Password:%s Email:%s}", a.Username, redacted(a.Password), a.Email)
+}
+
+// GoString is String for %#v.
+func (a Auth) GoString() string { return "registries.Auth" + a.String() }
+
+// String keeps the password and the encoded credentials out of anything that formats an entry.
+func (e DockerConfigEntry) String() string {
+	return fmt.Sprintf("{Username:%s Password:%s Email:%s Auth:%s}", e.Username, redacted(e.Password), e.Email, redacted(e.Auth))
+}
+
+// GoString is String for %#v.
+func (e DockerConfigEntry) GoString() string { return "registries.DockerConfigEntry" + e.String() }
+
+func redacted(secret string) string {
+	if secret == "" {
+		return ""
+	}
+	return "<redacted>"
 }

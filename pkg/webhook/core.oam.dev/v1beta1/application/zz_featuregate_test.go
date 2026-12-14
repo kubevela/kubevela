@@ -23,6 +23,7 @@ import (
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/utils/subproc"
 )
 
 // $( ) expressions are off by default, so these tests would exercise the
@@ -30,7 +31,11 @@ import (
 // for the package puts them back where they were before the gate existed.
 //
 // Tests that are about the gate itself set it explicitly and do not rely on this.
+//
+// The bounded admission evaluator re-execs this test binary as
+// its child, which MaybeRunChild hands the request to before anything else.
 func TestMain(m *testing.M) {
+	subproc.MaybeRunChild()
 	if err := utilfeature.DefaultMutableFeatureGate.SetFromMap(map[string]bool{
 		string(features.EnableCelExpressions):      true,
 		string(features.RequireCelExpressionOptIn): false,

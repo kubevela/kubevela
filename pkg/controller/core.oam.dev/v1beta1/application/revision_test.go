@@ -177,11 +177,25 @@ var _ = Describe("test generate revision ", func() {
 		generatedAppfile.RelatedComponentDefinitions = map[string]*v1beta1.ComponentDefinition{}
 		Expect(handler.PrepareCurrentAppRevision(ctx, generatedAppfile)).Should(Succeed())
 		nonChangeHash := generatedAppfile.AppRevisionHash
+		handler.app.Annotations = map[string]string{oam.AnnotationAutoUpdate: "false"}
+		Expect(handler.PrepareCurrentAppRevision(ctx, generatedAppfile)).Should(Succeed())
+		Expect(generatedAppfile.AppRevisionHash).Should(Equal(prevHash), "autoUpdate \"false\" must not cut a revision")
 		handler.app.Annotations = map[string]string{oam.AnnotationAutoUpdate: "true"}
 		Expect(handler.PrepareCurrentAppRevision(ctx, generatedAppfile)).Should(Succeed())
 		changedHash := generatedAppfile.AppRevisionHash
 		Expect(nonChangeHash).Should(Equal(prevHash))
 		Expect(changedHash).ShouldNot(Equal(prevHash))
+
+		By("With auto-update on by default")
+		origDefault := oam.ApplicationDefaultAutoUpdate
+		DeferCleanup(func() { oam.ApplicationDefaultAutoUpdate = origDefault })
+		oam.ApplicationDefaultAutoUpdate = true
+		handler.app.Annotations = map[string]string{oam.AnnotationAutoUpdate: "false"}
+		Expect(handler.PrepareCurrentAppRevision(ctx, generatedAppfile)).Should(Succeed())
+		Expect(generatedAppfile.AppRevisionHash).Should(Equal(prevHash), "autoUpdate \"false\" opts out of the default")
+		handler.app.Annotations = nil
+		Expect(handler.PrepareCurrentAppRevision(ctx, generatedAppfile)).Should(Succeed())
+		Expect(generatedAppfile.AppRevisionHash).Should(Equal(changedHash), "no annotation takes the default")
 	})
 
 	It("Test apply success for none rollout case", func() {

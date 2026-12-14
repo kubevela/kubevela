@@ -8,6 +8,8 @@
 #   exit N          the expected exit code (default 0)
 #   match REGEX     a line the text output must contain
 #   alone           base's findings are not expected, only the scenario's
+#   zstd absent     run as if zstd were not installed (PREUPGRADE_ZSTD names a missing command)
+#   zstd needed     the scenario decodes zstd data; it is skipped, and counted, where zstd is not installed
 #
 # Usage: hack/preupgrade-check-1.12_test.sh [-v] [scenario...]
 set -euo pipefail
@@ -24,8 +26,24 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# Linux refuses a single argument over 128 KiB (MAX_ARG_STRLEN) where macOS does not, so the check
+# runs with a jq that refuses one everywhere.
+real_jq="$(command -v jq)"
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/jq" <<EOF
+#!/usr/bin/env bash
+export LC_ALL=C
+for a in "\$@"; do
+	if [ "\${#a}" -gt 131072 ]; then echo "jq: an argument of \${#a} bytes, over Linux's 131072" >&2; exit 126; fi
+done
+exec "$real_jq" "\$@"
+EOF
+chmod +x "$tmp/bin/jq"
+PATH="$tmp/bin:$PATH"
+
 passed=0
 failed=0
+skipped=0
 fail() {
 	failed=$((failed + 1))
 	echo "FAIL $1: $2"
@@ -40,16 +58,24 @@ run_scenario() {
 		while read -r f; do rm -f "$work/$f"; done <"$dir/absent"
 	fi
 
+	local zstd_cmd=zstd
+	if grep -qx 'zstd absent' "$dir/expect"; then
+		zstd_cmd="$tmp/no-such-zstd"
+	elif grep -qx 'zstd needed' "$dir/expect" && ! command -v zstd >/dev/null; then
+		skipped=$((skipped + 1))
+		echo "SKIP $name: zstd is not installed"
+		return
+	fi
 	local want_exit=0 got_exit=0
 	want_exit="$(sed -n 's/^exit //p' "$dir/expect")"
 	want_exit="${want_exit:-0}"
 	{
-		grep -qx alone "$dir/expect" || grep -v '^exit \|^match ' "$data/base/expect"
-		grep -v '^exit \|^match \|^alone$' "$dir/expect" || true
+		grep -qx alone "$dir/expect" || grep -Ev '^(exit |match )' "$data/base/expect"
+		grep -Ev '^(exit |match |alone$|zstd )' "$dir/expect" || true
 	} |
 		sed '/^$/d' | sort >"$work/want"
 
-	"$check" --from-dir "$work" --json >"$work/out.json" 2>"$work/err" || got_exit=$?
+	PREUPGRADE_ZSTD="$zstd_cmd" "$check" --from-dir "$work" --json >"$work/out.json" 2>"$work/err" || got_exit=$?
 	jq -r '.findings[] | "\(.level) \(.check) \(.object)"' "$work/out.json" 2>/dev/null | sort >"$work/got" || true
 
 	local ok=true
@@ -80,7 +106,7 @@ run_scenario() {
 		ok=false
 	fi
 	local text_exit=0
-	"$check" --from-dir "$work" >"$work/out.txt" 2>&1 || text_exit=$?
+	PREUPGRADE_ZSTD="$zstd_cmd" "$check" --from-dir "$work" >"$work/out.txt" 2>&1 || text_exit=$?
 	while read -r regex; do
 		if ! grep -Eq -- "$regex" "$work/out.txt"; then
 			fail "$name" "text output has no line matching: $regex"
@@ -129,6 +155,18 @@ else
 	fail "cli" "-v does not count one finding as 1 finding: $(echo "$verbose_out" | grep '^check helm-values')"
 fi
 
+# -v marks the checks that read ResourceTrackers incomplete when a tracker could not be decoded.
+mkdir -p "$tmp/unread"
+cp "$data/base/"*.json "$tmp/unread/"
+cp "$data/application-writes-zstd-missing/"*.json "$tmp/unread/"
+verbose_out="$(PREUPGRADE_ZSTD="$tmp/no-such-zstd" "$check" --from-dir "$tmp/unread" -v)"
+if echo "$verbose_out" | grep -qx 'check system-namespace-writes: 0 findings (incomplete: 3 ResourceTrackers not read)' &&
+	echo "$verbose_out" | grep -qx 'check resourcetrackers-unread: 3 findings'; then
+	passed=$((passed + 1))
+else
+	fail "cli" "-v does not mark system-namespace-writes incomplete: $(echo "$verbose_out" | grep '^check system-namespace-writes')"
+fi
+
 # --resolve with --from-dir resolves the captured hosts afresh, a Secret's host as well as a literal
 # one. A stub getent answers every name with the metadata address.
 mkdir -p "$tmp/stub" "$tmp/resolve"
@@ -147,5 +185,16 @@ for app in hook-resolves-to-metadata call-resolves-to-metadata; do
 	fi
 done
 
-echo "$passed passed, $failed failed"
+# The group pattern check agrees with Go's regexp.Compile on go-regexp.tsv: patterns, each with
+# Go's verdict once every * reads as .*.
+defs="$(sed -n '/^  def goescape/,/| .bad or .depth != 0;/p' "$check")"
+if differ="$(jq -Rr "$defs"' split("\t") as [$want, $p]
+	| ($p | gsub("\\*"; ".*") | if gorefuses then "refused" else "compiles" end) as $got
+	| select($got != $want) | "\($p): \($got), Go: \($want)"' "$data/go-regexp.tsv" 2>&1)" && [ -n "$defs" ] && [ -z "$differ" ]; then
+	passed=$((passed + 1))
+else
+	fail "go-regexp" "the group pattern check disagrees with Go: $differ"
+fi
+
+echo "$passed passed, $failed failed$(if [ "$skipped" -gt 0 ]; then echo ", $skipped skipped"; fi)"
 [ "$failed" -eq 0 ]

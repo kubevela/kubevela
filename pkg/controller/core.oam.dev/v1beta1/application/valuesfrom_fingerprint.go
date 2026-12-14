@@ -33,6 +33,7 @@ import (
 	"github.com/kubevela/pkg/util/singleton"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/auth"
 )
 
 // helmchartComponentType is the component-definition type string the helm
@@ -140,9 +141,13 @@ func computeValuesFromContentFingerprint(ctx context.Context, app *v1beta1.Appli
 		return "", nil
 	}
 
+	// The objects are read for the Application, so under AuthenticateApplication only those
+	// its user may read: a digest of a Secret is still derived from it.
+	cli := singleton.KubeClient.Get()
+	reader := auth.ReaderForApplicationUser(cli, cli, auth.GetUserInfoInAnnotation(&app.ObjectMeta))
 	lines := make([]string, 0, len(refs))
 	for _, r := range refs {
-		line, err := hashOneSource(ctx, r.ref, r.appNamespace, r.releaseNamespace)
+		line, err := hashOneSource(ctx, reader, r.ref, r.appNamespace, r.releaseNamespace)
 		if err != nil {
 			return "", err
 		}
@@ -159,12 +164,12 @@ func computeValuesFromContentFingerprint(ctx context.Context, app *v1beta1.Appli
 // computeReleaseFingerprint contract so cosmetic-only YAML edits do not move
 // the digest.
 //
-// singleton.KubeClient.Get() returns an UNCACHED client (see helm.go's
+// k8s wraps singleton.KubeClient.Get(), an UNCACHED client (see helm.go's
 // loadConfigMapValues for the rationale): switching to a cached reader would
 // register a cluster-wide ConfigMap/Secret informer and bloat controller
 // memory. Direct API reads per source per reconcile are the intended
 // trade-off.
-func hashOneSource(ctx context.Context, ref valuesFromRef, appNamespace, releaseNamespace string) (string, error) {
+func hashOneSource(ctx context.Context, k8s client.Reader, ref valuesFromRef, appNamespace, releaseNamespace string) (string, error) {
 	ns, err := resolveNamespace(ref, appNamespace, releaseNamespace)
 	if err != nil {
 		return "", err
@@ -173,8 +178,6 @@ func hashOneSource(ctx context.Context, ref valuesFromRef, appNamespace, release
 	if key == "" {
 		key = defaultValuesFromKey
 	}
-
-	k8s := singleton.KubeClient.Get()
 
 	switch ref.Kind {
 	case "ConfigMap":

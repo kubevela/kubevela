@@ -56,12 +56,12 @@ func ListContainerOfPod(ctx context.Context, client client.Client, cfg *rest.Con
 	cluster := ctx.Value(&CtxKeyCluster).(string)
 
 	pod := v1.Pod{}
-	err := client.Get(multicluster.ContextWithClusterName(context.Background(), cluster), types.NamespacedName{Name: name, Namespace: namespace}, &pod)
+	err := client.Get(multicluster.ContextWithClusterName(ctx, cluster), types.NamespacedName{Name: name, Namespace: namespace}, &pod)
 	if err != nil {
 		return nil, err
 	}
 
-	usageMap := fetchContainerMetricsUsageMap(cfg, name, namespace, cluster)
+	usageMap := fetchContainerMetricsUsageMap(ctx, cfg, name, namespace, cluster)
 	lrMap := fetchContainerMetricsLRMap(pod.Spec)
 
 	containers := make([]Container, 0)
@@ -82,7 +82,7 @@ func loadContainerDetail(c v1.ContainerStatus, usageMap map[string]v1.ResourceLi
 		MemR:               clicommon.MetricsNA,
 		MemL:               clicommon.MetricsNA,
 		lastTerminationMsg: "",
-		restartCount:       string(c.RestartCount),
+		restartCount:       strconv.Itoa(int(c.RestartCount)),
 	}
 	if c.Ready {
 		containerInfo.ready = "Yes"
@@ -108,8 +108,8 @@ func loadContainerDetail(c v1.ContainerStatus, usageMap map[string]v1.ResourceLi
 	return containerInfo
 }
 
-func fetchContainerMetricsUsageMap(cfg *rest.Config, name, namespace, cluster string) map[string]v1.ResourceList {
-	metric, err := clicommon.GetPodMetrics(cfg, name, namespace, cluster)
+func fetchContainerMetricsUsageMap(ctx context.Context, cfg *rest.Config, name, namespace, cluster string) map[string]v1.ResourceList {
+	metric, err := clicommon.GetPodMetrics(ctx, cfg, name, namespace, cluster)
 	if err != nil {
 		return nil
 	}

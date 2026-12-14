@@ -19,6 +19,7 @@ package docgen
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -61,6 +62,53 @@ func (ref *MarkdownReference) GenerateReferenceDocs(ctx context.Context, c commo
 	return ref.CreateMarkdown(ctx, caps, baseRefPath, false)
 }
 
+// markdownFilePath returns dir/<name>.md, refusing any name that would put the file anywhere
+// but directly inside dir. Capability names come from cluster objects and local files, and
+// not every source validates them.
+func markdownFilePath(dir, name string) (string, error) {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return "", fmt.Errorf("capability name %q is not a valid file name", name)
+	}
+	cleanDir := filepath.Clean(dir)
+	p := filepath.Join(cleanDir, name+".md")
+	if filepath.Dir(p) != cleanDir {
+		return "", fmt.Errorf("capability name %q is not a valid file name", name)
+	}
+	return p, nil
+}
+
+// writeFileReplacing writes content to a temporary file next to path and
+// renames it over path, so a symlink planted at path is replaced rather than
+// followed. An existing regular file keeps its mode; a new file is 0600. An
+// existing read-only file is refused, as an in-place write would refuse it.
+func writeFileReplacing(path, content string) error {
+	mode := os.FileMode(0600)
+	if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() {
+		mode = fi.Mode().Perm()
+		if mode&0o200 == 0 && os.Geteuid() != 0 {
+			return &fs.PathError{Op: "open", Path: path, Err: fs.ErrPermission}
+		}
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	if _, err := f.WriteString(content); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Chmod(mode); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
 // CreateMarkdown creates markdown based on capabilities
 func (ref *MarkdownReference) CreateMarkdown(ctx context.Context, caps []types.Capability, baseRefPath string, catalog bool) error {
 
@@ -99,22 +147,12 @@ func (ref *MarkdownReference) CreateMarkdown(ctx context.Context, caps []types.C
 			}
 		}
 
-		refPath = strings.TrimSuffix(refPath, "/")
-		fileName := fmt.Sprintf("%s.md", c.Name)
-		markdownFile := filepath.Join(refPath, fileName)
-		f, err := os.OpenFile(filepath.Clean(markdownFile), os.O_WRONLY|os.O_CREATE, 0600)
+		markdownFile, err := markdownFilePath(refPath, c.Name)
 		if err != nil {
-			return fmt.Errorf("failed to open file %s: %w", markdownFile, err)
-		}
-		if err = os.Truncate(markdownFile, 0); err != nil {
-			return fmt.Errorf("failed to truncate file %s: %w", markdownFile, err)
-		}
-
-		if _, err := f.WriteString(capDoc); err != nil {
 			return err
 		}
-		if err := f.Close(); err != nil {
-			return err
+		if err := writeFileReplacing(markdownFile, capDoc); err != nil {
+			return fmt.Errorf("failed to write file %s: %w", markdownFile, err)
 		}
 	}
 	if !ref.AllInOne {

@@ -179,33 +179,19 @@ func unquoteETag(v string) string {
 	return strings.Trim(strings.TrimPrefix(v, "W/"), `"`)
 }
 
-// ociThrottleMarkers are how the registries answer "you are asking too often".
-// The distribution spec says 429 TOOMANYREQUESTS, Docker Hub says it in prose
-// when the pull limit is hit, and ECR raises its own throttling exception.
-// These markers are for an error that arrives as text, without the registry's
-// response; IsOCIThrottledError reads the status code first when it is there.
-// A bare "429" is deliberately absent. Pull failures carry the resolved
-// digest, and those three digits appear somewhere in a random 64-hex digest
-// about 1.5% of the time -- and always in a host port like :5429 or a tag like
-// v1429. Matching that rewrites a genuine failure (a missing layer, a bad
-// media type, an auth refusal) as a rate limit, discards its real cause, and
-// gates the whole registry host, blocking every unrelated addon and crate on
-// it. So the digits are only trusted with a status word next to them.
-var ociThrottleMarkers = []string{
-	"toomanyrequests",
-	"too many requests",
-	"http status 429",
-	"status code 429",
-	"statuscode: 429",
-	"status: 429",
-	"throttl",         // ECR ThrottlingException, Harbor "throttled"
-	"rate exceeded",   // ECR
-	"pull rate limit", // Docker Hub
-	"requested access to the resource is denied due to rate",
-}
+// ociErrCodeTooManyRequests is the distribution spec's error code for "you are
+// asking too often". oras-go has no constant for it.
+const ociErrCodeTooManyRequests = "TOOMANYREQUESTS"
 
 // IsOCIThrottledError reports whether the registry refused because the caller
 // is asking too often, rather than because of what it asked for.
+//
+// Only the registry's own answer counts: a 429, or the TOOMANYREQUESTS error
+// code with any status (some proxies send it with a 503; only a response with
+// a body, such as a GET, can carry it). The error's text is
+// never read. It carries the reference and URL the caller asked for, so a
+// crate or tag named after a throttle word would read as a rate limit and hold
+// the whole host; and a bare "429" turns up in digests, ports and tags.
 func IsOCIThrottledError(err error) bool {
 	if err == nil {
 		return false
@@ -213,12 +199,15 @@ func IsOCIThrottledError(err error) bool {
 	if _, ok := rateLimitHold(err); ok {
 		return true
 	}
-	if resp, ok := OCIErrorResponse(err); ok && resp.StatusCode == http.StatusTooManyRequests {
+	resp, ok := OCIErrorResponse(err)
+	if !ok {
+		return false
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
 		return true
 	}
-	msg := strings.ToLower(err.Error())
-	for _, marker := range ociThrottleMarkers {
-		if strings.Contains(msg, marker) {
+	for _, e := range resp.Errors {
+		if strings.EqualFold(e.Code, ociErrCodeTooManyRequests) {
 			return true
 		}
 	}

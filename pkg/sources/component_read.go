@@ -17,6 +17,7 @@ limitations under the License.
 package sources
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -123,7 +124,12 @@ func readsIn(raw *runtime.RawExtension, trait int) ([]ComponentRead, error) {
 	if raw == nil || len(raw.Raw) == 0 {
 		return nil, nil
 	}
-	plan, err := celexpr.Vela.PlanJSON(raw.Raw)
+	// A blob no string of which can hold an expression reads nothing: no $(,
+	// and no \u escape that could spell one. It costs no planning.
+	if !rawMayHoldExpression(raw.Raw) {
+		return nil, nil
+	}
+	plan, err := planJSON(raw.Raw)
 	var faults celengine.CheckErrors
 	switch {
 	case errors.As(err, &faults):
@@ -261,4 +267,25 @@ func DependencyPlacement(d common.ComponentDependency) string {
 		return "namespace " + d.Namespace
 	}
 	return ""
+}
+
+// rawMayHoldExpression reports whether a JSON blob may hold an expression: it
+// has a literal $( or a \u escape of $ or ( (in any hex case) that could spell
+// one. Other escapes, such as the \u0026, \u003c and \u003e encoding/json
+// writes for &, < and >, cannot, so a blob holding a URL or a comparison is not
+// planned for them.
+func rawMayHoldExpression(raw []byte) bool {
+	if bytes.Contains(raw, []byte("$(")) {
+		return true
+	}
+	for rest := raw; ; {
+		i := bytes.Index(rest, []byte(`\u`))
+		if i < 0 {
+			return false
+		}
+		rest = rest[i+2:]
+		if len(rest) >= 4 && (bytes.EqualFold(rest[:4], []byte("0024")) || bytes.EqualFold(rest[:4], []byte("0028"))) {
+			return true
+		}
+	}
 }

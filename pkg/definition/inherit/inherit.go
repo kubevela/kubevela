@@ -175,6 +175,7 @@ func renderFrom(ctx context.Context, chain []Level, paramFile, contextFile strin
 	// Hand the parent's results back down, then merge the surfaces.
 	val := staged
 	adoptedParent := map[string]cue.Value{}
+	filled := false
 	for _, field := range s.Fields {
 		got := parentResult.Value.LookupPath(cue.ParsePath(field))
 		if !got.Exists() {
@@ -189,6 +190,7 @@ func renderFrom(ctx context.Context, chain []Level, paramFile, contextFile strin
 		adoptedParent[field] = moved
 		if wants(reads, field) {
 			val = val.FillPath(superPath(field), moved)
+			filled = true
 		}
 	}
 	if err := val.Err(); err != nil {
@@ -211,8 +213,24 @@ func renderFrom(ctx context.Context, chain []Level, paramFile, contextFile strin
 	if err := checkGuardedChain(ctx, at, staged, parents, s, cut, compile); err != nil {
 		return nil, err
 	}
-	if err := checkOverride(at, staged, adoptedParent, s, cut, parents[0].Name, fixedAmong(ctx, parents, compile), parents); err != nil {
+	fixed := fixedAmong(ctx, parents, compile)
+	if err := checkOverride(at, staged, adoptedParent, s, cut, parents[0].Name, fixed, parents); err != nil {
 		return nil, err
+	}
+	// A field written under a condition or a comprehension that reads `$super`
+	// appears only now, so what filling `$super` added is judged the same way.
+	if filled {
+		if added, ok := superAdditions(staged, val, adoptedParent, s); ok {
+			if err := CheckFinal(at, self, added, parents, s); err != nil {
+				return nil, err
+			}
+			if err := checkGuardedChain(ctx, at, added, parents, s, cut, compile); err != nil {
+				return nil, err
+			}
+			if err := checkOverride(at, added, adoptedParent, s, cut, parents[0].Name, fixed, parents); err != nil {
+				return nil, err
+			}
+		}
 	}
 	val, err = mergeSurfaces(val, adoptedParent, s, directives, parents[0], at)
 	if err != nil {
@@ -227,6 +245,47 @@ func renderFrom(ctx context.Context, chain []Level, paramFile, contextFile strin
 		// was declared with.
 		Levels: append(parentResult.Levels, staged),
 	}, nil
+}
+
+// superAdditions is what filling `$super` added to a level's surface: the
+// leaves of filled that own lacks and that are not the parent's own value at
+// that path, and whether there are any. own is the level compiled with `$super`
+// unfilled, and parent maps each surface field to what the parent produced for it.
+func superAdditions(own, filled cue.Value, parent map[string]cue.Value, s Surface) (cue.Value, bool) {
+	out := filled.Context().CompileString("{}")
+	found := false
+	for _, field := range s.Fields {
+		fv := filled.LookupPath(cue.ParsePath(field))
+		if !fv.Exists() {
+			continue
+		}
+		walkLeaves(fv, nil, func(sels []cue.Selector, leaf cue.Value) bool {
+			path := cue.MakePath(append(cue.ParsePath(field).Selectors(), sels...)...)
+			if own.LookupPath(path).Exists() {
+				return true
+			}
+			if pv, ok := parent[field]; ok && sameValue(pv.LookupPath(cue.MakePath(sels...)), leaf) {
+				return true
+			}
+			out = out.FillPath(path, leaf)
+			found = true
+			return true
+		})
+	}
+	return out, found
+}
+
+// sameValue reports whether a leaf is the parent's value at that path. One that
+// is not concrete, such as a field from a defaulted parameter, is compared as
+// written, since both live in the same cue.Context.
+func sameValue(parent, leaf cue.Value) bool {
+	if !parent.Exists() {
+		return false
+	}
+	if leaf.IsConcrete() {
+		return sameConcrete(parent, leaf)
+	}
+	return !parent.IsConcrete() && fmt.Sprint(parent) == fmt.Sprint(leaf)
 }
 
 // checkNoResultDependency refuses a `$super` block that depends on what the

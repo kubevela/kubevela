@@ -22,8 +22,10 @@ template: {
 		// +usage=Select resources by component types
 		componentTypes?: [...string]
 		// +usage=Select resources by oamTypes (COMPONENT or TRAIT)
+		// +ui:advanced
 		oamTypes?: [...string]
 		// +usage=Select resources by trait types
+		// +ui:advanced
 		traitTypes?: [...string]
 		// +usage=Select resources by resource types (like Deployment)
 		resourceTypes?: [...string]

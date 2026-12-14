@@ -346,6 +346,11 @@ func (a *ApplicationPrivilege) GetRoles() []client.Object {
 					Resources: []string{"secrets", "configmaps"},
 					Verbs:     verbs,
 				},
+				{
+					APIGroups: []string{"config.oam.dev"},
+					Resources: []string{"configs"},
+					Verbs:     verbs,
+				},
 			},
 		},
 	}

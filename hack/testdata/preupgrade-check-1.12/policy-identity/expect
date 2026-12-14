@@ -1,0 +1,4 @@
+warn policy-identity PolicyDefinition team-a/run-as-admin
+warn policy-identity PolicyDefinition vela-system/platform-group
+match PolicyOutputIgnored
+warn tenant-definitions Definitions outside vela-system

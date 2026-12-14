@@ -116,8 +116,13 @@ func Render(ctx context.Context, params *RenderParams) (*RenderReturns, error) {
 	if err := naming.CheckVersion(p.Version, "the crate component"); err != nil {
 		return nil, err
 	}
+	// At admission the crate webhook checks the name, explicit or defaulted, with
+	// its field path; checking it here as well would report one cause twice.
 	if validation.IsValidationOnly(ctx) {
 		return placeholderReturns(p), nil
+	}
+	if err := naming.CheckCrateName(p.Crate, "the crate component"); err != nil {
+		return nil, err
 	}
 	r := api.DefaultRenderer()
 	if r == nil {

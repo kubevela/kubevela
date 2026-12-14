@@ -202,7 +202,8 @@ func registerTools(s *Server, d *deps) {
 		Description: "Read the objects an Application manages, from its ResourceTrackers, with the live resource tree and " +
 			"health of each (Deployment, ReplicaSet, Pod and so on) in the cluster where it runs. Narrow by component, " +
 			"cluster, kind and resourceName; a single match also returns the live object. Secrets return metadata only " +
-			"and objects the Application does not manage are refused.",
+			"and objects the Application does not manage are refused. Under a namespace allowlist, children the tree finds by " +
+			"listing are looked for in the allowed namespaces only, so children in other namespaces are left out and not counted.",
 	}, d.getManagedResource)
 
 	addTool(s, ToolClassRead, &sdk.Tool{
@@ -283,7 +284,9 @@ func registerTools(s *Server, d *deps) {
 			"object each component and trait would produce, plus policy objects. Pass local definitions to render " +
 			"against definitions not yet on the cluster, such as the CUE vela def gen-module generates from a defkit " +
 			"module. Set serverCheck to have the API server validate every rendered object against the installed CRDs " +
-			"without storing it. Use it until the draft renders clean, then diff_application.",
+			"without storing it. Templates render without provider side effects: a component whose definition reads " +
+			"the cluster, installs a Helm chart or reaches outside its namespace is not rendered here and is named in " +
+			"the warnings, so check it with vela dry-run. Use it until the draft renders clean, then diff_application.",
 	}, d.dryRunApplication)
 
 	addTool(s, ToolClassPlan, &sdk.Tool{

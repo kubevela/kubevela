@@ -31,6 +31,11 @@ permissions:
 env:
   GO_VERSION: '1.27.1'
 
+# A new push to a pull request cancels the run for its previous push; pushes to branches and tags are never cancelled or queued behind one another.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   generate:
     runs-on: ubuntu-22.04

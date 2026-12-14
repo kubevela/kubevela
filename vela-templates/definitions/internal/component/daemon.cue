@@ -185,18 +185,11 @@ template: {
 		},
 	]
 
-	deDupVolumesArray: [
-		for val in [
-			for i, vi in volumesList {
-				for j, vj in volumesList if j < i && vi.name == vj.name {
-					_ignore: true
-				}
-				vi
-			},
-		] if val._ignore == _|_ {
-			val
-		},
-	]
+	// The first volume of each name, in the order the names first appear. Positions are grouped
+	// by name, so no pair of volumes is compared; each kept volume is read back from volumesList
+	// by index.
+	_volumesAtByName: {for i, v in volumesList {(v.name): "\(i)": i}}
+	deDupVolumesArray: [for _, at in _volumesAtByName {volumesList[[for _, i in at {i}][0]]}]
 
 	output: {
 		apiVersion: "apps/v1"
@@ -381,9 +374,11 @@ template: {
 
 	parameter: {
 		// +usage=Specify the labels in the workload
+		// +ui:advanced
 		labels?: [string]: string
 
 		// +usage=Specify the annotations in the workload
+		// +ui:advanced
 		annotations?: [string]: string
 
 		// +usage=Which image would you like to use for your service
@@ -391,14 +386,17 @@ template: {
 		image: string
 
 		// +usage=Specify image pull policy for your service
+		// +ui:advanced
 		imagePullPolicy?: "Always" | "Never" | "IfNotPresent"
 
 		// +usage=Specify image pull secrets for your service
+		// +ui:advanced
 		imagePullSecrets?: [...string]
 
 		// +ignore
 		// +usage=Deprecated field, please use ports instead
 		// +short=p
+		// +ui:advanced
 		port?: int
 
 		// +usage=Which ports do you want customer traffic sent to, defaults to 80
@@ -408,6 +406,7 @@ template: {
 			// +usage=Name of the port
 			name?: string
 			// +usage=Protocol for port. Must be UDP, TCP, or SCTP
+			// +ui:advanced
 			protocol: *"TCP" | "UDP" | "SCTP"
 			// +usage=Specify if the port should be exposed
 			expose: *false | bool
@@ -415,10 +414,12 @@ template: {
 
 		// +ignore
 		// +usage=Specify what kind of Service you want. options: "ClusterIP", "NodePort", "LoadBalancer", "ExternalName"
+		// +ui:advanced
 		exposeType: *"ClusterIP" | "NodePort" | "LoadBalancer" | "ExternalName"
 
 		// +ignore
 		// +usage=If addRevisionLabel is true, the revision label will be added to the underlying pods
+		// +ui:advanced
 		addRevisionLabel: *false | bool
 
 		// +usage=Commands to run in the container
@@ -465,10 +466,12 @@ template: {
 			}]
 			// +usage=Mount ConfigMap type volume
 			configMap?: [...{
-				name:        string
-				mountPath:   string
+				name:      string
+				mountPath: string
+				// +ui:advanced
 				defaultMode: *420 | int
 				cmName:      string
+				// +ui:advanced
 				items?: [...{
 					key:  string
 					path: string
@@ -477,10 +480,12 @@ template: {
 			}]
 			// +usage=Mount Secret type volume
 			secret?: [...{
-				name:        string
-				mountPath:   string
+				name:      string
+				mountPath: string
+				// +ui:advanced
 				defaultMode: *420 | int
 				secretName:  string
+				// +ui:advanced
 				items?: [...{
 					key:  string
 					path: string
@@ -504,6 +509,7 @@ template: {
 		}
 
 		// +usage=Deprecated field, use volumeMounts instead.
+		// +ui:advanced
 		volumes?: [...{
 			name:      string
 			mountPath: string
@@ -542,6 +548,7 @@ template: {
 		readinessProbe?: #HealthProbe
 
 		// +usage=Specify the hostAliases to add
+		// +ui:advanced
 		hostAliases?: [...{
 			ip: string
 			hostnames: [...string]
@@ -577,18 +584,23 @@ template: {
 		}
 
 		// +usage=Number of seconds after the container is started before the first probe is initiated.
+		// +ui:advanced
 		initialDelaySeconds: *0 | int
 
 		// +usage=How often, in seconds, to execute the probe.
+		// +ui:advanced
 		periodSeconds: *10 | int
 
 		// +usage=Number of seconds after which the probe times out.
+		// +ui:advanced
 		timeoutSeconds: *1 | int
 
 		// +usage=Minimum consecutive successes for the probe to be considered successful after having failed.
+		// +ui:advanced
 		successThreshold: *1 | int
 
 		// +usage=Number of consecutive failures required to determine the container is not alive (liveness probe) or not ready (readiness probe).
+		// +ui:advanced
 		failureThreshold: *3 | int
 	}
 }

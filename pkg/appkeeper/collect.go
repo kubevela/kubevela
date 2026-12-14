@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
@@ -34,6 +35,7 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/cache"
@@ -113,11 +115,16 @@ func (c *appCollector) gcComponentRevisionTracker(ctx context.Context, s resourc
 			managedResources = append(managedResources, cr)
 		}
 	}
+	// Put back when the change is not written, so the tracker in memory still matches the
+	// stored one (the revisions deleted above are gone either way, and a retry finds them so).
+	beforeRecords, beforeFinalizers := c.crRT.Spec.ManagedResources, slices.Clone(c.crRT.GetFinalizers())
 	c.crRT.Spec.ManagedResources = managedResources
 	if len(managedResources) == 0 && c.crRT.GetDeletionTimestamp() != nil {
 		meta.RemoveFinalizer(c.crRT, resourcetracker.Finalizer)
 	}
-	if err := c.cli.Update(ctx, c.crRT); err != nil {
+	if err := resourcetracker.Update(ctx, c.cli, c.crRT); err != nil {
+		c.crRT.Spec.ManagedResources = beforeRecords
+		c.crRT.SetFinalizers(beforeFinalizers)
 		return errors.Wrapf(err, "failed to update controllerrevision RT %s", c.crRT.Name)
 	}
 	return nil
@@ -327,9 +334,41 @@ func (h historiesByComponentRevision) Less(i, j int) bool {
 	return ir < ij
 }
 
+// effectiveDependsOn is sources.EffectiveDependsOn; a variable so a test can
+// count the plans dependency-ordered GC makes.
+var effectiveDependsOn = sources.EffectiveDependsOn
+
 // applicationDependents returns the components that depend on a component of app: those
 // that declare dependsOn it, and those whose inputs come from its outputs.
+//
+// The garbage collector asks once per managed resource, and a component's
+// effective dependsOn plans every expression in its properties and traits, so
+// it is computed once per component for the keeper and reused: recycling M
+// resources of N components plans N times, not M*N. It depends on the
+// annotations only through whether expressions are enabled, which is part of
+// the memo's key. The memo is keyed by component name, not position, so
+// components that change under the keeper are never answered for one
+// another; one it has not seen is planned when first asked about.
 func applicationDependents(app *v1beta1.Application) func(component string) []string {
+	var mu sync.Mutex
+	memo := map[bool]map[string][]string{}
+	dependsOn := func(comp common.ApplicationComponent) []string {
+		annotations := app.GetAnnotations()
+		enabled := sources.ExpressionsEnabledFor(annotations)
+		mu.Lock()
+		defer mu.Unlock()
+		byName, ok := memo[enabled]
+		if !ok {
+			byName = map[string][]string{}
+			memo[enabled] = byName
+		}
+		out, ok := byName[comp.Name]
+		if !ok {
+			out = effectiveDependsOn(comp, annotations)
+			byName[comp.Name] = out
+		}
+		return out
+	}
 	return func(component string) []string {
 		dependent := make([]string, 0)
 		outputs := make([]string, 0)
@@ -338,14 +377,9 @@ func applicationDependents(app *v1beta1.Application) func(component string) []st
 				for _, output := range comp.Outputs {
 					outputs = append(outputs, output.Name)
 				}
-			} else {
+			} else if slices.Contains(dependsOn(comp), component) {
 				// A component read beside the reader counts as its dependsOn.
-				for _, dependsOn := range sources.EffectiveDependsOn(comp, app.GetAnnotations()) {
-					if dependsOn == component {
-						dependent = append(dependent, comp.Name)
-						break
-					}
-				}
+				dependent = append(dependent, comp.Name)
 			}
 		}
 		for _, comp := range app.Spec.Components {

@@ -110,7 +110,9 @@ func Rekey(definitionName, template string) (string, *Rules, error) {
 	if err != nil {
 		return "", nil, fmt.Errorf("parse cue template: %w", err)
 	}
-	stripGenerated(file)
+	if err := stripGenerated(file); err != nil {
+		return "", nil, err
+	}
 	out, err := cueformat.Node(file)
 	if err != nil {
 		return "", nil, fmt.Errorf("format cue template: %w", err)

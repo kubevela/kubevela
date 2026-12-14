@@ -103,10 +103,7 @@ func (r *Reconciler) sweepCacheSecrets(ctx context.Context, now time.Time, res *
 		return referenced, err
 	}
 	// An entry declared through the Config API keeps its lifetime metadata on the
-	// Config, not on the Secret: the Config controller's output Secret is named
-	// for the Config, so it lands on the very Secret propertiesFrom points at and
-	// replaces its labels and annotations wholesale. The Config is the only half
-	// nothing else writes.
+	// Config, not on the Secret: the Config is the half only the store writes.
 	var declared configv1alpha1.ConfigList
 	if err := r.List(ctx, &declared,
 		client.InNamespace(sourceTemplateNamespace),

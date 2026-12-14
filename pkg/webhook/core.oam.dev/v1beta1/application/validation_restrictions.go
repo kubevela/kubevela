@@ -99,6 +99,7 @@ func (h *ValidatingHandler) checkDefinitionRestrictions(ctx context.Context, app
 			sourceTypePaths(indices))
 	}
 	r := indirectReach(ctx, h.Client, app)
+	c.external = r.external
 	for _, u := range r.unreadable {
 		c.unevaluable([]*field.Path{u.path}, u.err)
 	}
@@ -121,6 +122,14 @@ func (h *ValidatingHandler) checkDefinitionRestrictions(ctx context.Context, app
 	}
 
 	return c.errs, c.warnings
+}
+
+// ValidatePolicyPatchTypes refuses a component or trait type that an override or env-binding
+// policy gives as an expression, inline or in a Policy object a deploy step loads. The render
+// substitutes it before it uses the type, so every check here would judge the expression's text
+// and not the definition it becomes.
+func (h *ValidatingHandler) ValidatePolicyPatchTypes(ctx context.Context, app *v1beta1.Application) field.ErrorList {
+	return indirectReach(ctx, h.Client, app).expressions
 }
 
 // indirectUse is a definition an Application reaches other than by naming it inline.
@@ -151,21 +160,28 @@ type reach struct {
 	uses       []indirectUse
 	objects    []referencedObject
 	unreadable []unreadableReference
+	// expressions are the types a policy patch gives as an expression. They name no definition
+	// until the render substitutes them, so no check could judge them; they are refused instead.
+	expressions field.ErrorList
+	// external are the component and trait uses set by Policy objects a deploy step loads, once
+	// per Policy however many steps load it, as the render loads it once. The Application's spec
+	// does not show them, so a quota count has to add them.
+	external []indirectUse
+	// loaded are the Policy objects whose uses are in external.
+	loaded map[string]bool
 }
 
 // indirectReach lists the definitions the renderer will use that the spec does not name inline,
-// each at the field that brings it in: component types and traits an override policy sets, the
-// steps of the Workflow spec.workflow.ref names, and the Policy objects a deploy step loads by
-// name, with what those set if they are overrides. It reads the referenced objects as the
-// controller does, and lists them, so a caller can check the requester may read them too.
-func indirectReach(ctx context.Context, cli client.Client, app *v1beta1.Application) reach {
+// each at the field that brings it in: component types and traits an override or env-binding
+// policy sets, the steps of the Workflow spec.workflow.ref names, and the Policy objects a deploy
+// step loads by name, with what those set. It reads the referenced objects as the controller
+// does, and lists them, so a caller can check the requester may read them too.
+func indirectReach(ctx context.Context, cli client.Reader, app *v1beta1.Application) reach {
 	var r reach
 	inline := map[string]bool{}
 	for i, policy := range app.Spec.Policies {
 		inline[policy.Name] = true
-		if policy.Type == v1alpha1.OverridePolicyType {
-			r.addOverride(policy.Properties, field.NewPath("spec", "policies").Index(i).Child("properties", "components"))
-		}
+		r.addPolicy(policy.Type, policy.Properties, field.NewPath("spec", "policies").Index(i).Child("properties"))
 	}
 	if wf := app.Spec.Workflow; wf != nil {
 		steps := field.NewPath("spec", "workflow", "steps")
@@ -196,29 +212,139 @@ func indirectReach(ctx context.Context, cli client.Client, app *v1beta1.Applicat
 	return r
 }
 
+// addPolicy adds the component types and traits a policy of type policyType sets, if it is one
+// that patches components: an override, or an env-binding through each env's patch. path is the
+// policy's properties.
+func (r *reach) addPolicy(policyType string, properties *runtime.RawExtension, path *field.Path) {
+	switch policyType {
+	case v1alpha1.OverridePolicyType:
+		r.addOverride(properties, path)
+	case v1alpha1.EnvBindingPolicyType:
+		r.addEnvBinding(properties, path)
+	}
+}
+
 // addOverride adds the component types and traits an override policy's properties set.
-func (r *reach) addOverride(properties *runtime.RawExtension, components *field.Path) {
-	if properties == nil {
+//
+// The properties are read as plain JSON rather than as the policy's type: with expressions on,
+// any field may hold one, and a typed read would fail on it and leave every type in the policy
+// unchecked.
+func (r *reach) addOverride(properties *runtime.RawExtension, path *field.Path) {
+	spec, ok := decodeProperties(properties)
+	if !ok {
 		return
 	}
-	spec := &v1alpha1.OverridePolicySpec{}
-	if err := json.Unmarshal(properties.Raw, spec); err != nil {
-		return // the policy's own validation reports it
+	for _, f := range velacache.FieldsNamed(spec, "components") {
+		r.addPatches(f.Value, path.Child(f.Key))
 	}
-	for j, comp := range spec.Components {
-		if comp.Type != "" {
-			r.uses = append(r.uses, indirectUse{comp.Type, newComponentDefinition, components.Index(j).Child("type"), velacache.UsageComponent})
-		}
-		for k, tr := range comp.Traits {
-			r.uses = append(r.uses, indirectUse{tr.Type, newTraitDefinition, components.Index(j).Child("traits").Index(k).Child("type"), velacache.UsageTrait})
+}
+
+// addEnvBinding adds the component types and traits an env-binding policy's envs patch in. The
+// deploy2env step swaps them in as an override does.
+func (r *reach) addEnvBinding(properties *runtime.RawExtension, path *field.Path) {
+	spec, ok := decodeProperties(properties)
+	if !ok {
+		return
+	}
+	for _, f := range velacache.FieldsNamed(spec, "envs") {
+		envs := path.Child(f.Key)
+		list, _ := r.patchList(f.Value, envs)
+		for i, e := range list {
+			env, _ := r.patchObject(e, envs.Index(i))
+			for _, p := range velacache.FieldsNamed(env, "patch") {
+				at := envs.Index(i).Child(p.Key)
+				patch, _ := r.patchObject(p.Value, at)
+				for _, c := range velacache.FieldsNamed(patch, "components") {
+					r.addPatches(c.Value, at.Child(c.Key))
+				}
+			}
 		}
 	}
+}
+
+// addPatches adds the component types and traits a list of component patches sets.
+func (r *reach) addPatches(v interface{}, components *field.Path) {
+	list, _ := r.patchList(v, components)
+	for j, c := range list {
+		comp, _ := r.patchObject(c, components.Index(j))
+		for _, t := range velacache.FieldsNamed(comp, "type") {
+			if typ, ok := t.Value.(string); ok && typ != "" {
+				r.addType(indirectUse{typ, newComponentDefinition, components.Index(j).Child(t.Key), velacache.UsageComponent})
+			}
+		}
+		for _, tf := range velacache.FieldsNamed(comp, "traits") {
+			traits := components.Index(j).Child(tf.Key)
+			traitList, _ := r.patchList(tf.Value, traits)
+			for k, tv := range traitList {
+				tr, _ := r.patchObject(tv, traits.Index(k))
+				if velacache.Disabled(tr) {
+					continue // removes the trait, or adds nothing: the render never uses its type
+				}
+				for _, t := range velacache.FieldsNamed(tr, "type") {
+					if typ, ok := t.Value.(string); ok && typ != "" {
+						r.addType(indirectUse{typ, newTraitDefinition, traits.Index(k).Child(t.Key), velacache.UsageTrait})
+					}
+				}
+			}
+		}
+	}
+}
+
+// decodeProperties reads a policy's properties as plain JSON. Properties that do not decode are
+// left to the policy's own validation.
+func decodeProperties(properties *runtime.RawExtension) (map[string]interface{}, bool) {
+	if properties == nil {
+		return nil, false
+	}
+	var spec map[string]interface{}
+	if err := json.Unmarshal(properties.Raw, &spec); err != nil {
+		return nil, false
+	}
+	return spec, true
+}
+
+// patchList reads v, a part of a patch that holds the types it sets, as a list. Given as an
+// expression it is refused: the types in it are only known once the render substitutes it.
+func (r *reach) patchList(v interface{}, path *field.Path) ([]interface{}, bool) {
+	list, ok := v.([]interface{})
+	if !ok {
+		r.refuseExpression(v, path)
+	}
+	return list, ok
+}
+
+// patchObject is patchList for a part that is an object.
+func (r *reach) patchObject(v interface{}, path *field.Path) (map[string]interface{}, bool) {
+	obj, ok := v.(map[string]interface{})
+	if !ok {
+		r.refuseExpression(v, path)
+	}
+	return obj, ok
+}
+
+// refuseExpression refuses v at path if it is an expression. Anything else of the wrong shape is
+// left to the policy's own validation.
+func (r *reach) refuseExpression(v interface{}, path *field.Path) {
+	if s, ok := v.(string); ok && strings.Contains(s, "$(") {
+		r.expressions = append(r.expressions, field.Invalid(path, s,
+			"cannot be an expression: the definition types it sets must be written out"))
+	}
+}
+
+// addType adds a type a policy patch sets, or, if it is an expression, refuses it.
+func (r *reach) addType(use indirectUse) {
+	if strings.Contains(use.defType, "$(") {
+		r.expressions = append(r.expressions, field.Invalid(use.path, use.defType,
+			"a definition type cannot be an expression; name the definition"))
+		return
+	}
+	r.uses = append(r.uses, use)
 }
 
 // addDeployPolicies adds the Policy objects a deploy step, or its sub-steps, loads by name: the
 // names not declared inline, read from the Application's namespace as the controller reads them.
 // pathOf gives the field the name at index j of sub-step sub (-1 for the step itself) is reported at.
-func (r *reach) addDeployPolicies(ctx context.Context, cli client.Client, namespace string, inline map[string]bool,
+func (r *reach) addDeployPolicies(ctx context.Context, cli client.Reader, namespace string, inline map[string]bool,
 	s wfv1alpha1.WorkflowStep, pathOf func(sub, j int) *field.Path) {
 	steps := append([]wfv1alpha1.WorkflowStepBase{s.WorkflowStepBase}, s.SubSteps...)
 	for k, st := range steps {
@@ -247,13 +373,21 @@ func (r *reach) addDeployPolicies(ctx context.Context, cli client.Client, namesp
 			}
 			r.objects = append(r.objects, referencedObject{"Policy", "policies", namespace, name, path})
 			r.uses = append(r.uses, indirectUse{po.Type, newPolicyDefinition, path, ""})
-			if po.Type == v1alpha1.OverridePolicyType {
-				before := len(r.uses)
-				r.addOverride(po.Properties, path)
-				// An external override's fields are reported at the reference that loads it.
-				for k := before; k < len(r.uses); k++ {
-					r.uses[k].path = path
+			before, beforeExpressions := len(r.uses), len(r.expressions)
+			r.addPolicy(po.Type, po.Properties, path)
+			// An external policy's fields are reported at the reference that loads it.
+			for k := before; k < len(r.uses); k++ {
+				r.uses[k].path = path
+			}
+			if !r.loaded[name] {
+				if r.loaded == nil {
+					r.loaded = map[string]bool{}
 				}
+				r.loaded[name] = true
+				r.external = append(r.external, r.uses[before:]...)
+			}
+			for k := beforeExpressions; k < len(r.expressions); k++ {
+				r.expressions[k].Field = path.String()
 			}
 		}
 	}
@@ -294,6 +428,13 @@ type restrictionCheck struct {
 	oldApp *v1beta1.Application
 	// quotas says whether quotas are checked as well as restrictions.
 	quotas bool
+	// external are app's uses through Policy objects, which a quota counts as well.
+	external []indirectUse
+	// policySet is what the namespace's Policy objects set, read at most once per request
+	// however many quotas apply.
+	policySet    map[string]bool
+	policySetErr error
+	policyRead   bool
 
 	errs     field.ErrorList
 	warnings []string
@@ -449,8 +590,17 @@ func (c *restrictionCheck) checkQuota(def client.Object, kind, name string, path
 	}
 
 	reader, indexed := c.h.quotaReader()
-	existing, countErr := countUsage(c.ctx, reader, indexed, c.app.Namespace, kind, name,
-		c.app.Name) // excluding itself, or an edit fails its own quota
+	if !c.policyRead {
+		// From the cache, which holds every Policy object: they are not sharded.
+		c.policySet, c.policySetErr = setByPolicies(c.ctx, c.h.Client, c.app.Namespace)
+		c.policyRead = true
+	}
+	countErr := c.policySetErr
+	var existing int
+	if countErr == nil {
+		existing, countErr = countUsageWith(c.ctx, reader, c.h.Client, indexed, c.policySet[velacache.UsageKey(kind, name)],
+			c.app.Namespace, kind, name, c.app.Name) // excluding itself, or an edit fails its own quota
+	}
 	if countErr != nil {
 		klog.Errorf("Failed to count uses of %q in namespace %q for its quota: %v", name, c.app.Namespace, countErr)
 		c.unevaluable(paths, fmt.Errorf(
@@ -458,7 +608,7 @@ func (c *restrictionCheck) checkQuota(def client.Object, kind, name string, path
 			nsrestrict.KindOf(def), name, c.app.Namespace, countErr))
 		return
 	}
-	incoming := usageInApp(c.app, kind, name)
+	incoming := usageInApp(c.app, kind, name) + externalUsage(c.external, kind, name)
 	total := existing + incoming
 
 	// No transaction, so concurrent creates can each pass a limit they jointly
@@ -469,7 +619,7 @@ func (c *restrictionCheck) checkQuota(def client.Object, kind, name string, path
 	// still has to be drainable. An edit that does not add to this Application's
 	// own use is admitted and flagged, or the only way back under a new limit
 	// would be deleting whole Applications.
-	if refuse && c.oldApp != nil && incoming <= usageInApp(c.oldApp, kind, name) {
+	if refuse && c.oldApp != nil && incoming <= c.usageInStoredApp(c.oldApp, kind, name) {
 		// The operator hears about it either way: a namespace being drained is
 		// worth seeing. The author only does if the quota asked for warnings at
 		// all, since a limit on its own means silence until something is refused.
@@ -493,6 +643,12 @@ func (c *restrictionCheck) checkQuota(def client.Object, kind, name string, path
 	case warn:
 		c.warnings = append(c.warnings, quotaWarning(kind, name, c.app.Namespace, total, quota))
 	}
+}
+
+// usageInStoredApp counts a definition's occurrences in app as it is stored, through the Policy
+// objects it loads as well as its spec.
+func (c *restrictionCheck) usageInStoredApp(app *v1beta1.Application, kind, name string) int {
+	return usageInApp(app, kind, name) + externalUsage(indirectReach(c.ctx, c.h.Client, app).external, kind, name)
 }
 
 // namespaceLabels reads the Application's namespace, once per request. A

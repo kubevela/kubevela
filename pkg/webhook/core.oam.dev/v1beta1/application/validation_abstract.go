@@ -27,6 +27,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
+	velacache "github.com/oam-dev/kubevela/pkg/cache"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	webhookutils "github.com/oam-dev/kubevela/pkg/webhook/utils"
 )
@@ -38,23 +39,15 @@ import (
 // must apply, so naming it directly is the way around them.
 //
 // Only the type the Application names is judged. Extending an abstract
-// definition is the point of marking one.
+// definition is the point of marking one. A type an override or env-binding
+// policy sets, inline or in a Policy object a deploy step loads, is named as
+// surely as an inline one: the render swaps it in.
 func (h *ValidatingHandler) ValidateAbstractTypes(ctx context.Context, app *v1beta1.Application) field.ErrorList {
 	var errs field.ErrorList
 
 	judge := func(path *field.Path, typ string, component bool) {
-		abstract, err := h.isAbstract(ctx, app, typ, component)
-		switch {
-		case appfile.IsTypeReferenceError(err):
-			errs = append(errs, field.Invalid(path, typ, err.Error()))
-		case err != nil:
-			// The definition could not be read for a reason other than its
-			// absence, so whether it is abstract is unknown. Admitting on an
-			// unknown is how a transient error or a denied read becomes a way in.
-			errs = append(errs, field.Invalid(path, typ, fmt.Sprintf(
-				"whether %s is abstract could not be read: %v", typ, err)))
-		case abstract:
-			errs = append(errs, field.Invalid(path, typ, abstractMessage(typ, kindWord(component))))
+		if err := h.judgeAbstract(ctx, app, path, typ, component); err != nil {
+			errs = append(errs, err)
 		}
 	}
 
@@ -65,8 +58,32 @@ func (h *ValidatingHandler) ValidateAbstractTypes(ctx context.Context, app *v1be
 				tr.Type, false)
 		}
 	}
+	for _, use := range indirectReach(ctx, h.Client, app).uses {
+		if use.usage == velacache.UsageComponent || use.usage == velacache.UsageTrait {
+			judge(use.path, use.defType, use.usage == velacache.UsageComponent)
+		}
+	}
 
 	return errs
+}
+
+// judgeAbstract refuses typ, at path, if it names an abstract definition or whether it does
+// cannot be read.
+func (h *ValidatingHandler) judgeAbstract(ctx context.Context, app *v1beta1.Application, path *field.Path, typ string, component bool) *field.Error {
+	abstract, err := h.isAbstract(ctx, app, typ, component)
+	switch {
+	case appfile.IsTypeReferenceError(err):
+		return field.Invalid(path, typ, err.Error())
+	case err != nil:
+		// The definition could not be read for a reason other than its
+		// absence, so whether it is abstract is unknown. Admitting on an
+		// unknown is how a transient error or a denied read becomes a way in.
+		return field.Invalid(path, typ, fmt.Sprintf(
+			"whether %s is abstract could not be read: %v", typ, err))
+	case abstract:
+		return field.Invalid(path, typ, abstractMessage(typ, kindWord(component)))
+	}
+	return nil
 }
 
 func kindWord(component bool) string {

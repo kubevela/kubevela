@@ -20,15 +20,23 @@ concurrentReconciles: 4
 ## @param controllerArgs.defaultAutoRevision Default for autoRevision when neither the auto-revision annotation nor the policy template sets it
 ## @param controllerArgs.defaultApplyPolicyUpdates Default for applyPolicyUpdates when neither the apply-policy-updates annotation nor the policy template sets it
 ## @param controllerArgs.defaultApplyDataChanges Default for applyDataChanges when neither the apply-data-changes annotation nor the policy template sets it
+## @param controllerArgs.legacyDefinitionRevisionPins Deprecated: whether `<name>@v<n>` names a revision of a definition with `spec.version`
+## @param controllerArgs.allowCrateRevisionPins Whether a crate type, `<crate>/<line>/<name>`, may pin a revision with `@v<n>`
+## @param controllerArgs.defaultAutoUpdate Default for `app.oam.dev/autoUpdate`, for applications that set neither it nor `app.oam.dev/publishVersion`; turning it on redeploys each such application whose definitions changed since its last revision
 ## @param controllerArgs.allowNamespaceGlobalPolicies Whether global policies outside vela-system apply to the applications in their namespace
 ## @param controllerArgs.allowSkipGlobalPolicies Whether applications may opt out of global policies with the policy.oam.dev/skip-global annotation
+## @param controllerArgs.enableDefinitionClusterScopedTypes Whether a component or trait definition in the system definition namespace may grant, in its definition.oam.dev/allowed-cluster-scoped-types annotation, cluster-scoped kinds to Applications in other namespaces
 controllerArgs:
   reSyncPeriod: 5m
   defaultAutoRevision: false
   defaultApplyPolicyUpdates: false
   defaultApplyDataChanges: false
+  legacyDefinitionRevisionPins: false
+  allowCrateRevisionPins: false
+  defaultAutoUpdate: false
   allowNamespaceGlobalPolicies: false
   allowSkipGlobalPolicies: false
+  enableDefinitionClusterScopedTypes: false
 
 
 ## @section KubeVela workflow parameters
@@ -107,6 +115,22 @@ helmCache:
   immutableTTL: "24h"
   mutableTTL: "5m"
 
+## @param helmChart.maxBytes Largest chart archive or repository index.yaml, in bytes, the controller downloads over HTTP(S) or pulls from an OCI registry for a helmchart component; a larger download fails the render. Raise it for a repository whose index.yaml is larger. A positive whole number (33554432, not 32Mi).
+helmChart:
+  maxBytes: 33554432
+
+
+## @section KubeVela source cache parameters
+
+## @param sourceCache.maxBytes Maximum number of bytes of resolved SourceDefinition values the controller keeps in its in-memory cache, shared by all Applications and estimated from the decoded values. Two separate limits decide where a value is cached: the in-memory cache holds one whose decoded size is up to an eighth of it, for up to 30s, and the persistent cache keeps one up to 960KiB as JSON (one Secret). A value within only one limit is cached only there, and one past both is fetched again on every render. It also bounds the source values one render may hold, a response reserved at 8 times its size before it is parsed; a render reading more fails. Four times it, and at least 256MiB, bounds the responses being parsed and stored at once across the controller, each reserved at 192 times its size, and never more: the others wait for room (a render reading a further response while another such render waits fails at once instead, and may be retried). Sizes are estimates that err high (a structured value counts about 4 to 7 times its JSON size). A positive whole number of bytes (67108864, not 64Mi); 0 uses the built-in default (64MiB).
+sourceCache:
+  maxBytes: 67108864
+
+## @section KubeVela compressed spec parameters
+
+## @param compressedSpec.maxDecompressedBytes The most the compressed spec of one ResourceTracker or ApplicationRevision may decode to, a whole number of bytes or a quantity such as 128Mi, of at least 8Mi (the zstd decoder works in an 8MiB window whatever the limit, so a lower one would not lower its memory). A larger one is not decoded: its Application stops with an error naming this limit, and a ResourceTracker that would grow past it is not written, so its resources are not dispatched. Raise it for an Application whose trackers or revisions need more (the error states the size); each decode may hold this much memory. Do not delete such a ResourceTracker instead: that leaves the resources it records untracked. The vela CLI reads them with its own limit, raised with the environment variable VELA_MAX_DECOMPRESSED_SPEC_BYTES (same form); without it, commands that read such an object (vela cluster detach, vela delete --interactive) refuse and change nothing.
+compressedSpec:
+  maxDecompressedBytes: "64Mi"
 
 ## @section KubeVela controller parameters
 
@@ -243,6 +267,10 @@ featureGates:
   disableWorkflowHTTP: false
   blockPrivateHTTPAddresses: false
 
+## @param configMigration.grandfatherUnverified with featureGates.autoMigrateLegacyConfigs, keep the cross-namespace template bindings of legacy configs that no Application's ResourceTracker records (configs the 1.11 CLI wrote), as vela config-template migrate --grandfather-unverified does. Check those bindings first; the sweep reports each one it does not keep with a Warning event
+configMigration:
+  grandfatherUnverified: false
+
 ## @section Definition restriction parameters
 
 ## Restrictions stamped onto the builtin definitions this chart installs.
@@ -302,6 +330,53 @@ definitionRestrictions:
     vela-cli:
       namespaces: ["vela-system"]
 
+## @section Legacy behaviour parameters
+
+## @descriptionStart
+## Each setting keeps, for a while, a behaviour a security fix removed:
+## "off" applies the new rule, "audit" keeps the old behaviour and reports
+## each use as a kubevela_legacy_behaviour_total metric, a log line naming
+## the object that relies on it (usually the Application) and, from the
+## controller, a Warning Event on that object (Application admission only logs), "on"
+## keeps it silently. Every setting defaults to "off". All are temporary and will be
+## removed in a later release. Quote the values: YAML reads a bare off as false.
+## @descriptionEnd
+##
+## @param legacy.clusterScopedReads Keep kube get and list from templates, sources and workflow steps reaching cluster-scoped objects (--legacy-cluster-scoped-reads)
+## @param legacy.clusterScopedWrites Keep cluster-scoped writes by definitions outside the system definition namespace, and by Applications outside it that their Namespace does not allow (--legacy-cluster-scoped-writes)
+## @param legacy.crossNamespaceReads Keep kube get and list from templates, sources and workflow steps reaching any namespace and other clusters (--legacy-cross-namespace-reads)
+## @param legacy.crossNamespaceWrites Keep definitions installed outside the system definition namespace writing to any namespace and other clusters, and Applications outside the system definition namespace writing into it (--legacy-cross-namespace-writes)
+## @param legacy.fluxTreeLabels Keep counting every object carrying a Flux HelmRelease's or Kustomization's name and namespace labels as its child in the resource tree, not only what it manages (--legacy-flux-tree-labels)
+## @param legacy.namespacedPackages Keep loading CueX Packages from every namespace, not only the system definition namespace (--legacy-namespaced-packages)
+## @param legacy.packageProviderInsecureTLS Keep calling CueX Package providers over HTTPS without verifying their certificate (--legacy-package-provider-insecure-tls)
+## @param legacy.pinnedRevisionOwner Keep letting an Application pinned with app.oam.dev/publishVersion render from an ApplicationRevision the controller did not create for it (--legacy-pinned-revision-owner)
+## @param legacy.platformPolicyHelm Keep letting Application-scoped and global policies installed in the system definition namespace import vela/helm (--legacy-platform-policy-helm)
+## @param legacy.refObjectsClusterScoped Keep letting ref-objects refer to cluster-scoped kinds when --ref-objects-available-scope=namespace (--legacy-ref-objects-cluster-scoped)
+## @param legacy.revisionWrites Keep letting users other than vela-core and revisionWriters create ApplicationRevisions or change what they render from (--legacy-revision-writes)
+## @param legacy.serviceAccountRoleVerbs Keep letting the service-account trait grant escalate, bind or impersonate, or * on roles or identities, in a Role for a ServiceAccount outside vela-system (--legacy-service-account-role-verbs)
+## @param legacy.terraformSharedCache Keep reading a remote Terraform module whose own clone fails from a same-named definition's clone of it in another namespace (--legacy-terraform-shared-cache)
+## @param legacy.workflowContextReference Keep copying into an ApplicationRevision the workflow context ConfigMap its Application's status names when that is not the Application's own (--legacy-workflow-context-reference)
+## @param legacy.workloadReadProviders Keep vela/kube #Get and #List and vela/velaconfig #Read callable from component, trait and default-scope policy templates; not recommended and never documented (--legacy-workload-read-providers)
+legacy:
+  clusterScopedReads: "off"
+  clusterScopedWrites: "off"
+  crossNamespaceReads: "off"
+  crossNamespaceWrites: "off"
+  fluxTreeLabels: "off"
+  namespacedPackages: "off"
+  packageProviderInsecureTLS: "off"
+  pinnedRevisionOwner: "off"
+  platformPolicyHelm: "off"
+  refObjectsClusterScoped: "off"
+  revisionWrites: "off"
+  serviceAccountRoleVerbs: "off"
+  terraformSharedCache: "off"
+  workflowContextReference: "off"
+  workloadReadProviders: "off"
+
+## @param revisionWriters Users, or groups as group:<name>, besides vela-core that may create ApplicationRevisions or change their spec, owner references or app.oam.dev/* labels, such as a backup tool that restores them (--revision-writers)
+revisionWriters: []
+
 ## @section Builtin definitions parameters
 
 ## The builtin definitions are applied by a hook Job once the controller has
@@ -339,6 +414,7 @@ builtinDefinitions:
 ## @param multicluster.clusterGateway.secureTLS.enabled Whether to enable secure TLS. When secure TLS and multicluster.enabled are on and cert-manager is off, the chart starts vela-core with --cluster-gateway-tls-secret, so vela-core generates the cluster-gateway serving cert at startup and sets the APIService caBundle when the APIService points at the chart's cluster-gateway Service
 ## @param multicluster.clusterGateway.secureTLS.certPath Path to the certificate file
 ## @param multicluster.clusterGateway.secureTLS.certManager.enabled Whether to enable cert-manager
+## @param multicluster.clusterGateway.clientGroupIdentityPenetration Have cluster-gateway send requests from users in group kubevela:client (the kubeconfigs vela auth gen-kubeconfig generates for a user) to managed clusters as those users, so each managed cluster's RBAC applies to them. Managed clusters must be joined with a credential that can impersonate users, groups and userextras. Needs cluster-gateway v1.10.0 or later: while this is on, the chart refuses a multicluster.clusterGateway.image.tag older than v1.10.0 or a v1.10.0 prerelease, such as the previous chart's default tag that helm upgrade --reuse-values keeps (set the tag, or upgrade without --reuse-values); a tag that is not a version is not checked. Set false only to keep the earlier behaviour, where, with authentication.enabled false, those requests use the cluster's stored credential
 ## @param multicluster.clusterGateway.serviceMonitor.enabled Whether to enable service monitor
 ## @param multicluster.clusterGateway.serviceMonitor.additionalLabels Additional labels for service monitor
 multicluster:
@@ -354,7 +430,7 @@ multicluster:
     port: 9443
     image:
       repository: oamdev/cluster-gateway
-      tag: v1.10.0-alpha.1@sha256:a5c092758b77aead90e05142e465796e4a65ec38d66b1a3cbc12f8593bb9063b
+      tag: v1.10.0@sha256:9431ea6028e5f3ff40e255fd88081c2bc19adba6be94593633c60f765e227ed2
       pullPolicy: IfNotPresent
     resources:
       requests:
@@ -368,6 +444,7 @@ multicluster:
       certManager:
         enabled: false
       certPath: /etc/k8s-cluster-gateway-certs
+    clientGroupIdentityPenetration: true
 
 
 ## @section Test parameters
@@ -482,6 +559,95 @@ admissionWebhooks:
   certManager:
     enabled: false
     revisionHistoryLimit: 3
+  # The definition and ConfigTemplate webhooks evaluate the CUE submitted to
+  # them, and the Application webhook evaluates an Application whose parameters
+  # exceed applicationThreshold, in a child process first, under these budgets,
+  # and refuse a request that exceeds them, so one request cannot exhaust
+  # vela-core's memory or CPU. The controller evaluates Helm post-render CUE
+  # templates the same way, so enabled, memory and timeout apply with
+  # admissionWebhooks.enabled false too.
+  # One child runs at a time for Applications and one for definitions and
+  # ConfigTemplates; each counts against the vela-core container's own memory
+  # limit (resources.limits.memory), so keep twice memory well below it.
+  # timeout is shortened to fit each request's deadline, which vela-core reads
+  # from the API server's call (the webhook's timeoutSeconds, set from
+  # admissionWebhookTimeout), so a request is refused with the budget message
+  # before the API server gives up on it.
+  # A request waits for its turn at the child for at most timeout and 1s more
+  # and is then refused as busy with a retry message; one user's requests take
+  # turns among themselves first, and a payload refused for its budget is
+  # refused again for a while (30s for time, 5m for memory) without a child.
+  # applicationThreshold is the cost of an Application's render, in bytes of
+  # parameters (component, trait, policy, workflow step and source properties,
+  # plus a tenth of the size of the Application's labels and annotations;
+  # with several components or traits, plus a tenth of the size of the
+  # components, labels and annotations for each component and trait past the
+  # first) above which it is rendered in the child first. Below it the render runs in-process only, at
+  # about 60MiB of memory at the default 64Ki. Lower it to bound smaller
+  # Applications too, at the cost of a child process per such write, one at a
+  # time; 0 sends every Application with parameters to the child.
+  # renderBudget is how many bytes of Application parameters are rendered
+  # in-process at once (each holds about 1KiB of memory while it renders); a
+  # request waits up to 3s for room and is then refused with a retry message.
+  # 0 derives it from resources.limits: a quarter of the memory the children
+  # leaves and 4 renders of 64Ki per CPU core, whichever is
+  # less, never below 256Ki (the budget at the default 1Gi and 500m).
+  evalIsolation:
+    enabled: true
+    memory: 256Mi
+    timeout: 5s
+    applicationThreshold: 64Ki
+    renderBudget: 0
+  # Who may call the webhook server. By default any client that can reach the
+  # webhook Service (any pod in the cluster) can POST AdmissionReviews to it
+  # directly, bypassing the API server's authentication and RBAC, and drive the
+  # admission evaluation. Both controls below are off by default; turn on one or
+  # both to keep callers to the kube-apiserver.
+  #
+  # clientAuth: mutual TLS. vela-core requires every caller to present a client
+  # cert signed by the CA in the Secret caSecretName (key caSecretKey) in the
+  # release namespace, and refuses anyone else in the TLS handshake. The
+  # kube-apiserver presents a client cert only when it is configured to: pass it
+  # --admission-control-config-file with an AdmissionConfiguration whose
+  # ValidatingAdmissionWebhook and MutatingAdmissionWebhook plugins point to a
+  # kubeconfig that has a user entry for the webhook Service name
+  # (<name>-webhook.<namespace>.svc, see the chart README) with
+  # client-certificate and client-key signed by that CA. That needs control of
+  # the API server flags, so most managed clusters cannot use it; use
+  # networkPolicy there. Create the CA Secret before installing or enabling
+  # this: the pod cannot start until the Secret exists. vela-core reads the CA
+  # at startup: restart it after rotating the CA. It cannot be combined with
+  # appConversion, as the API server calls conversion webhooks without a client
+  # cert.
+  clientAuth:
+    enabled: false
+    caSecretName: ""
+    caSecretKey: ca.crt
+  # networkPolicy: a NetworkPolicy that admits only the peers in from to the
+  # webhook port of vela-core's pods; every other port stays open as before.
+  # from is a list of NetworkPolicyPeer (ipBlock, namespaceSelector,
+  # podSelector) and must not be empty. The API server is usually not a pod, so
+  # express it as an ipBlock: the control-plane CIDR or endpoint IPs
+  # (kubectl get endpoints kubernetes -n default), or, on managed clusters
+  # whose control plane reaches nodes through a private range (GKE master CIDR,
+  # AKS/EKS VPC range), that range. A control plane that reaches nodes through
+  # konnectivity (recent GKE and AKS, many hosted control planes) calls the
+  # webhook from the konnectivity agent on a node instead: allow those pods by
+  # namespaceSelector and podSelector (kube-system, e.g. k8s-app:
+  # konnectivity-agent), or the nodes' range if they use hostNetwork (see the
+  # chart README). clientAuth (mTLS) does not depend on the network path and is
+  # the robust option where the API server flags can be set. It needs a CNI
+  # that enforces NetworkPolicy and supports port ranges (endPort, Kubernetes
+  # 1.25+): the rule that keeps
+  # the other ports open uses endPort, and where it is ignored only the first
+  # port of each range stays open, which can cut off metrics and health probes;
+  # the chart refuses to render it below Kubernetes 1.25. It is only rendered
+  # with admissionWebhooks.enabled.
+  # With a webhook failurePolicy of Fail a wrong from blocks every write to
+  # the resources the webhooks cover.
+  networkPolicy:
+    enabled: false
+    from: []
 
 ## @param kubeClient.qps The qps for reconcile clients
 ## @param kubeClient.burst The burst for reconcile clients
@@ -496,11 +662,15 @@ kubeClient:
 ## @param authentication.withUser Application authentication will impersonate as the request User (must be true for security)
 ## @param authentication.defaultUser Application authentication will impersonate as the User if no user provided or withUser is false
 ## @param authentication.groupPattern Application authentication will impersonate as the request Group that matches the pattern
+## @param authentication.verifyIdentity Act as an Application's identity only if the webhook's signature verifies, else as defaultUser. See "Application identity signatures"
+## @param authentication.protectIdentityKeys Add a policy so only vela-core's ServiceAccount writes the identity keys ConfigMap. Only the policy needs Kubernetes 1.30+, older clusters skip it
 authentication:
   enabled: false
   withUser: true
   defaultUser: kubevela:vela-core
   groupPattern: kubevela:*
+  verifyIdentity: false
+  protectIdentityKeys: true
 
 ## @param authorization.definitionValidationEnabled Enable definition permission validation for RBAC checks on definitions
 ## SECURITY NOTE: If KubeVela is running with cluster-admin or high-level permissions,

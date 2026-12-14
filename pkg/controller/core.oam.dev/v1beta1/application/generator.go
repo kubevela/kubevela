@@ -16,8 +16,10 @@ limitations under the License.
 package application
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"time"
 
@@ -56,7 +58,11 @@ import (
 	"github.com/oam-dev/kubevela/pkg/monitor/metrics"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
+	pkgpolicy "github.com/oam-dev/kubevela/pkg/policy"
+	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
+	"github.com/oam-dev/kubevela/pkg/scopeconfine"
 	"github.com/oam-dev/kubevela/pkg/sources"
 	"github.com/oam-dev/kubevela/pkg/utils/apply"
 	"github.com/oam-dev/kubevela/pkg/workflow"
@@ -106,10 +112,17 @@ func (h *AppHandler) GenerateApplicationSteps(ctx monitorContext.Context,
 			for _, res := range resources {
 				res.SetLabels(util.MergeMapOverrideWithDst(res.GetLabels(), appLabels))
 			}
-			return h.resourceKeeper.Dispatch(ctx, resources, applyOptions)
+			return h.keepRecordRefusal(h.resourceKeeper.Dispatch(ctx, resources, applyOptions))
 		}),
 		KubeClient: h.Client,
 	})
+	// Each step's kube calls are confined by the tier of the definition the
+	// step comes from (pkg/workflow/providers/stepscope.go): reads to the
+	// Application's namespace plus read grants; a tenant-tier step's writes
+	// to the Application's namespace plus write grants.
+	ctxWithRuntimeParams = h.withRenderScope(ctxWithRuntimeParams, af)
+	ctxWithRuntimeParams = providers.WithStepDefinitions(ctxWithRuntimeParams,
+		providers.NewStepDefinitions(af.WorkflowSteps, appRev.Spec.WorkflowStepDefinitions))
 	ctx.SetContext(ctxWithRuntimeParams)
 	instance := generateWorkflowInstance(af, app, af.StepsWithReadDependencies(af.WorkflowSteps))
 	h.stepReads = af.StepReadDependencies(af.WorkflowSteps)
@@ -123,16 +136,7 @@ func (h *AppHandler) GenerateApplicationSteps(ctx monitorContext.Context,
 		Compiler:       providers.DefaultCompiler.Get(),
 		ProcessCtx:     pCtx,
 		TemplateLoader: template.NewWorkflowStepTemplateRevisionLoader(appRev, h.Client.RESTMapper()),
-		StepConvertor: map[string]func(step wfTypesv1alpha1.WorkflowStep) (wfTypesv1alpha1.WorkflowStep, error){
-			wfTypes.WorkflowStepTypeApplyComponent: func(lstep wfTypesv1alpha1.WorkflowStep) (wfTypesv1alpha1.WorkflowStep, error) {
-				copierStep := lstep.DeepCopy()
-				if err := convertStepProperties(copierStep, app); err != nil {
-					return lstep, errors.WithMessage(err, "convert [apply-component]")
-				}
-				copierStep.Type = wfTypes.WorkflowStepTypeBuiltinApplyComponent
-				return *copierStep, nil
-			},
-		},
+		StepConvertor:  workflowStepConvertors(app),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -215,6 +219,25 @@ func generateWorkflowInstance(af *appfile.Appfile, app *v1beta1.Application, ste
 	return instance
 }
 
+// workflowStepConvertors builds an apply-component step's value from the Application's component
+// it names. A step written as builtin-apply-component, the type apply-component becomes once
+// converted, is built the same way, so the component a step applies is always one the
+// Application declares, never one written into the step.
+func workflowStepConvertors(app *v1beta1.Application) map[string]func(step wfTypesv1alpha1.WorkflowStep) (wfTypesv1alpha1.WorkflowStep, error) {
+	convert := func(lstep wfTypesv1alpha1.WorkflowStep) (wfTypesv1alpha1.WorkflowStep, error) {
+		copierStep := lstep.DeepCopy()
+		if err := convertStepProperties(copierStep, app); err != nil {
+			return lstep, errors.WithMessagef(err, "convert [%s]", lstep.Type)
+		}
+		copierStep.Type = wfTypes.WorkflowStepTypeBuiltinApplyComponent
+		return *copierStep, nil
+	}
+	return map[string]func(step wfTypesv1alpha1.WorkflowStep) (wfTypesv1alpha1.WorkflowStep, error){
+		wfTypes.WorkflowStepTypeApplyComponent:        convert,
+		wfTypes.WorkflowStepTypeBuiltinApplyComponent: convert,
+	}
+}
+
 func convertStepProperties(step *wfTypesv1alpha1.WorkflowStep, app *v1beta1.Application) error {
 	o := struct {
 		Component string `json:"component"`
@@ -225,8 +248,11 @@ func convertStepProperties(step *wfTypesv1alpha1.WorkflowStep, app *v1beta1.Appl
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(js, &o); err != nil {
-		return err
+	// A step with no properties names no component.
+	if len(js) > 0 {
+		if err := json.Unmarshal(js, &o); err != nil {
+			return err
+		}
 	}
 
 	var componentNames []string
@@ -302,7 +328,7 @@ func (h *AppHandler) renderComponentFunc(appParser *appfile.Parser, af *appfile.
 
 func (h *AppHandler) checkComponentHealth(appParser *appfile.Parser, af *appfile.Appfile) oamprovidertypes.ComponentHealthCheck {
 	return func(baseCtx context.Context, comp common.ApplicationComponent, patcher *cue.Value, clusterName string, overrideNamespace string) (bool, *common.ApplicationComponentStatus, *unstructured.Unstructured, []*unstructured.Unstructured, error) {
-		ctx := multicluster.ContextWithClusterName(baseCtx, clusterName)
+		ctx := multicluster.ContextWithClusterName(h.withRenderScope(baseCtx, af), clusterName)
 		ctx = contextWithComponentNamespace(ctx, overrideNamespace)
 		ctx = contextWithReplicaKey(ctx, comp.ReplicaKey)
 
@@ -345,7 +371,7 @@ func (h *AppHandler) applyComponentFunc(appParser *appfile.Parser, af *appfile.A
 		appRev := h.currentAppRev
 		defer func() { metrics.ApplyComponentTimeHistogram.WithLabelValues("-").Observe(time.Since(t).Seconds()) }()
 
-		ctx := multicluster.ContextWithClusterName(baseCtx, clusterName)
+		ctx := multicluster.ContextWithClusterName(h.withRenderScope(baseCtx, af), clusterName)
 		ctx = contextWithComponentNamespace(ctx, overrideNamespace)
 		ctx = contextWithReplicaKey(ctx, comp.ReplicaKey)
 
@@ -362,6 +388,7 @@ func (h *AppHandler) applyComponentFunc(appParser *appfile.Parser, af *appfile.A
 			return nil, nil, false, "", err
 		}
 		h.renderAsRequester(ctx, wl)
+		unmarkForTenantStep(baseCtx, af, comp, patcher, manifest)
 
 		readyWorkload, readyTraits, err := renderComponentsAndTraits(manifest, appRev, clusterName, overrideNamespace)
 		if err != nil {
@@ -402,6 +429,68 @@ func (h *AppHandler) applyComponentFunc(appParser *appfile.Parser, af *appfile.A
 		}
 		workload, traits, err := getComponentResources(auth.ContextWithUserInfo(ctx, h.app), manifest, wl.SkipApplyWorkload, h.Client)
 		return workload, traits, isHealth, "", err
+	}
+}
+
+// unmarkForTenantStep removes the dispatch marks a system definition's grant
+// put on manifest when a tenant-tier workflow step applies comp patched, or
+// applies a component that is not one of the Application's as written: the
+// Application's own components are the ones admission checked. Dispatch then
+// decides those objects by the usual rules.
+func unmarkForTenantStep(ctx context.Context, af *appfile.Appfile, comp common.ApplicationComponent, patcher *cue.Value, manifest *types.ComponentManifest) {
+	if manifest == nil || !providers.TenantStep(ctx) {
+		return
+	}
+	if patcher == nil {
+		for _, c := range af.Components {
+			if sameComponent(c, comp) {
+				return
+			}
+		}
+	}
+	for _, obj := range append([]*unstructured.Unstructured{manifest.ComponentOutput}, manifest.ComponentOutputsAndTraits...) {
+		if obj != nil {
+			scopeconfine.Unmark(obj)
+		}
+	}
+}
+
+// sameComponent is whether a and b are the same component as JSON values,
+// whatever their key order and with each number as written, with empty
+// properties the same as none.
+func sameComponent(a, b common.ApplicationComponent) bool {
+	norm := func(c common.ApplicationComponent) (interface{}, bool) {
+		raw, err := json.Marshal(c)
+		if err != nil {
+			return nil, false
+		}
+		var v map[string]interface{}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber() // a number keeps its digits as written
+		if err := dec.Decode(&v); err != nil {
+			return nil, false
+		}
+		dropEmptyProperties(v)
+		if traits, ok := v["traits"].([]interface{}); ok {
+			for _, t := range traits {
+				if m, ok := t.(map[string]interface{}); ok {
+					dropEmptyProperties(m)
+				}
+			}
+		}
+		return v, true
+	}
+	na, okA := norm(a)
+	nb, okB := norm(b)
+	return okA && okB && reflect.DeepEqual(na, nb)
+}
+
+func dropEmptyProperties(m map[string]interface{}) {
+	if p, ok := m["properties"].(map[string]interface{}); ok && len(p) == 0 {
+		delete(m, "properties")
+	}
+	if m["properties"] == nil {
+		delete(m, "properties")
 	}
 }
 
@@ -468,6 +557,17 @@ func (h *AppHandler) prepareWorkloadAndManifests(ctx context.Context,
 	}
 
 	manifest, err := af.GenerateComponentManifest(wl, func(ctxData *velaprocess.ContextData) {
+		// The render's confined reads need the Application's namespace in its scope. An
+		// appfile built from a pinned revision, as the source refresh renders, may carry
+		// neither a context nor the namespace, so both come from the Application here.
+		if ctxData.AppNamespace == "" {
+			ctxData.AppNamespace = h.app.Namespace
+		}
+		base := ctxData.Ctx
+		if base == nil {
+			base = ctx
+		}
+		ctxData.Ctx = h.withRenderScope(base, af)
 		withComponentScope(ctxData, scope)
 		if ns := componentNamespaceFromContext(ctx); ns != "" {
 			ctxData.Namespace = ns
@@ -485,28 +585,16 @@ func (h *AppHandler) prepareWorkloadAndManifests(ctx context.Context,
 
 		if utilfeature.DefaultMutableFeatureGate.Enabled(features.MultiStageComponentApply) {
 			// inject the main workload output as "output" in the context
-			tempCtx := appfile.NewBasicContext(*ctxData, wl.Params)
-			if err := wl.EvalContext(tempCtx); err != nil {
-				return
-			}
-			base, _ := tempCtx.Output()
-			componentWorkload, err := base.Unstructured()
+			// A refusal is logged where it is made.
+			object, _, err := h.liveWorkloadOutput(ctx, wl, ctxData)
 			if err != nil {
-				return
+				// The traits render without context.output. Say why, so a requester
+				// who may not read the workload is not left with a silent gap.
+				klog.V(common2.LogDebug).InfoS("failed to fetch workload output resource", "app", klog.KObj(h.app),
+					"component", comp.Name, "err", err.Error())
+			} else if object != nil {
+				ctxData.Output = object
 			}
-			if componentWorkload.GetName() == "" {
-				componentWorkload.SetName(ctxData.CompName)
-			}
-			_ctx := util.WithCluster(tempCtx.GetCtx(), componentWorkload)
-			object, err := util.GetResourceFromObj(_ctx, tempCtx, componentWorkload, h.Client, ctxData.Namespace, map[string]string{
-				oam.LabelOAMResourceType: oam.ResourceTypeWorkload,
-				oam.LabelAppComponent:    ctxData.CompName,
-				oam.LabelAppName:         ctxData.AppName,
-			}, "")
-			if err != nil {
-				return
-			}
-			ctxData.Output = object
 		}
 	})
 	if err != nil {
@@ -597,4 +685,27 @@ func getComponentResources(ctx context.Context, manifest *types.ComponentManifes
 		traits = append(traits, v)
 	}
 	return workload, traits, nil
+}
+
+// withRenderScope records on ctx, unless it already holds one, the render scope of h's
+// Application (pkg/oam/renderscope): its namespace, and on each managed cluster the namespaces
+// its topology places it into. The workflow seeds it for its steps, and a deploy step records
+// its own exact placements; a component rendered outside the workflow (the source refresh, the
+// health check) is given the same, or every confined read in it is refused for recording no
+// Application namespace.
+func (h *AppHandler) withRenderScope(ctx context.Context, af *appfile.Appfile) context.Context {
+	if s, ok := renderscope.From(ctx); ok && s.AppNamespace != "" {
+		return ctx
+	}
+	ctx = renderscope.WithAppNamespace(ctx, h.app.Namespace)
+	var policies []v1beta1.AppPolicy
+	if af != nil {
+		policies = af.Policies
+	}
+	placements, err := pkgpolicy.GetPlacementsFromTopologyPolicies(ctx, h.Client, h.app.Namespace, policies, resourcekeeper.AllowCrossNamespaceResource)
+	if err != nil {
+		klog.V(4).InfoS("no topology placements recorded for the render scope", "app", klog.KObj(h.app), "err", err)
+		return ctx
+	}
+	return renderscope.WithPlacements(ctx, pkgpolicy.PlacementNamespaces(placements, h.app.Namespace))
 }

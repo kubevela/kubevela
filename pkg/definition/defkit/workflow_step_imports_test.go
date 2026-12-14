@@ -104,11 +104,12 @@ var _ = Describe("WorkflowStep imports", func() {
 			}), "vela/builtin"),
 	)
 
-	// A scalar helper renders as `_`, so its constraint needs no import, and an
-	// unused import would not compile.
-	It("adds no import for a constraint a helper does not render", func() {
+	// A scalar helper renders its constraints as the same parameter would, so
+	// it needs their import.
+	It("adds the import for a constraint a scalar helper renders", func() {
 		w := defkit.NewWorkflowStep("s").Helper("Team", defkit.String("team").MinLen(3))
-		Expect(w.ToCue()).NotTo(ContainSubstring("import"))
+		Expect(w.ToCue()).To(ContainSubstring(`"strings"`))
+		Expect(w.ToCue()).To(ContainSubstring("#Team: string & strings.MinRunes(3)"))
 		Expect(compiles(w)).To(Succeed(), w.ToCue())
 	})
 

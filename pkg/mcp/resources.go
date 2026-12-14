@@ -22,17 +22,23 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	corev1 "k8s.io/api/core/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	velatypes "github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	querytypes "github.com/oam-dev/kubevela/pkg/utils/types"
 	"github.com/oam-dev/kubevela/pkg/workflow/providers/query"
 )
@@ -317,15 +323,23 @@ func (d *deps) listAppliedResources(ctx context.Context, app *v1beta1.Applicatio
 			info.notes = append(info.notes, fmt.Sprintf("the Application spans %d cluster and namespace pairs; this server traces resource trees in the first %d, so %d resources in further pairs are listed but not traced. Narrow by cluster or component to trace them", len(scopes), maxTreeScopes, len(kept)))
 			scopes = scopes[:maxTreeScopes]
 		}
+		// The roots are allowed, but tree rules follow children by label
+		// (a Flux HelmRelease or Kustomization lists cluster-wide), so every
+		// read below them is held to the allowlist too.
+		allowedNS := func(ns string) bool { return ns != "" && d.namespaceAllowed(ns) == nil }
+		treeCli := &allowlistTreeClient{Client: cli, allowed: allowedNS, namespaces: d.opts.Namespaces}
 		for _, sc := range scopes {
 			o := opt
 			o.WithTree = true
 			o.Filter.Cluster, o.Filter.ClusterNamespace = sc.cluster, sc.namespace
-			applied, err := query.NewAppCollector(cli, o).ListApplicationResources(ctx, app)
+			applied, err := query.NewAppCollector(treeCli, o).ListApplicationResources(ctx, app)
 			if err != nil {
 				return nil, info, fmt.Errorf("list managed resources of %s/%s: %w", app.Namespace, app.Name, err)
 			}
 			kept = append(kept, applied...)
+		}
+		if dropped := pruneTrees(kept, allowedNS); dropped > 0 || treeCli.refusedCount() > 0 {
+			info.notes = append(info.notes, fmt.Sprintf("objects under the managed resources that live outside this server's allowed namespaces, or at cluster scope, were not read or are not shown (%d reads refused, %d tree nodes withheld)", treeCli.refusedCount(), dropped))
 		}
 		info.notes = append(info.notes, unreadResources(allowed, kept)...)
 		info.unread = missingResources(allowed, kept)
@@ -613,4 +627,168 @@ func kindLabel(kind string) string {
 		return "resource"
 	}
 	return kind
+}
+
+// allowlistTreeClient holds the tree pass to a namespace allowlist. A Get or
+// List in a namespace that is not allowed, or of a cluster-scoped object, is
+// refused with errOutsideAllowlist, as a Forbidden error, which the collector
+// skips like any read it cannot make. A List across all namespaces, which tree rules such as the
+// Flux ones send, becomes one List per allowed namespace.
+type allowlistTreeClient struct {
+	client.Client
+	allowed    func(string) bool
+	namespaces []string
+
+	mu      sync.Mutex
+	refused int
+}
+
+func (c *allowlistTreeClient) refuse() error {
+	c.mu.Lock()
+	c.refused++
+	c.mu.Unlock()
+	// Forbidden, like a read the user's own RBAC refuses: the tree walker
+	// leaves such a child out and keeps its parent.
+	return kerrors.NewForbidden(schema.GroupResource{}, "", errOutsideAllowlist)
+}
+
+func (c *allowlistTreeClient) refusedCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.refused
+}
+
+// namespacedList reports whether a list's items are namespaced. A REST
+// mapper knows the item kind, not the list kind, so the List suffix is
+// dropped first. A kind the mapper cannot place counts as cluster-scoped.
+func (c *allowlistTreeClient) namespacedList(list client.ObjectList) bool {
+	gvk, err := c.Client.GroupVersionKindFor(list)
+	if err != nil {
+		return false
+	}
+	gvk.Kind = strings.TrimSuffix(gvk.Kind, "List")
+	namespaced, err := c.Client.IsObjectNamespaced(gvkObject(gvk))
+	return err == nil && namespaced
+}
+
+// gvkObject is an empty object of the given kind, for scope lookups.
+func gvkObject(gvk schema.GroupVersionKind) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(gvk)
+	return u
+}
+
+// trackerKind reports a read of KubeVela's ResourceTrackers. They are
+// cluster-scoped and say what the Application manages; the allowlist is
+// applied to what they record, so they are read whatever the allowlist.
+func (c *allowlistTreeClient) trackerKind(obj runtime.Object) bool {
+	gvk, err := c.Client.GroupVersionKindFor(obj)
+	if err != nil {
+		return false
+	}
+	return gvk.Group == v1beta1.Group && strings.TrimSuffix(gvk.Kind, "List") == v1beta1.ResourceTrackerKind
+}
+
+func (c *allowlistTreeClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if !c.allowed(key.Namespace) && !c.trackerKind(obj) {
+		return c.refuse()
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func (c *allowlistTreeClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	o := &client.ListOptions{}
+	o.ApplyOptions(opts)
+	if c.trackerKind(list) || (treeRules(o) && isConfigMapList(list)) {
+		return c.Client.List(ctx, list, opts...)
+	}
+	if o.Namespace == "" && !c.namespacedList(list) {
+		return c.refuse()
+	}
+	if o.Namespace != "" {
+		if !c.allowed(o.Namespace) {
+			return c.refuse()
+		}
+		return c.Client.List(ctx, list, opts...)
+	}
+	var items []runtime.Object
+	for _, ns := range c.namespaces {
+		if !c.allowed(ns) {
+			continue
+		}
+		part, ok := list.DeepCopyObject().(client.ObjectList)
+		if !ok {
+			return c.refuse()
+		}
+		if err := c.Client.List(ctx, part, append(append([]client.ListOption{}, opts...), client.InNamespace(ns))...); err != nil {
+			return err
+		}
+		got, err := apimeta.ExtractList(part)
+		if err != nil {
+			return err
+		}
+		items = append(items, got...)
+	}
+	return apimeta.SetList(list, items)
+}
+
+// isConfigMapList reports a list of ConfigMaps, the only kind the tree
+// rules are read from.
+func isConfigMapList(list client.ObjectList) bool {
+	switch l := list.(type) {
+	case *corev1.ConfigMapList:
+		return true
+	case *unstructured.UnstructuredList:
+		return l.GetAPIVersion() == "v1" && l.GetKind() == "ConfigMapList"
+	}
+	return false
+}
+
+// treeRules reports the collector's read of the platform's custom tree
+// rules: ConfigMaps labelled as resource rules in the KubeVela namespace.
+// They are configuration the platform installs, not tenant objects, and
+// decide how every tree is built.
+func treeRules(o *client.ListOptions) bool {
+	return o.Namespace == velatypes.DefaultKubeVelaNS && o.LabelSelector != nil &&
+		strings.Contains(o.LabelSelector.String(), oam.LabelResourceRules)
+}
+
+// pruneTrees removes every tree node whose namespace the allowlist does not
+// cover, or that has none, with everything under it, and returns how many
+// nodes it removed. Whatever turns a node into output or into a further read
+// (a log stream, a live read, a handle) therefore never sees one.
+func pruneTrees(applied []querytypes.AppliedResource, allowed func(string) bool) int {
+	dropped := 0
+	var count func(n *querytypes.ResourceTreeNode) int
+	count = func(n *querytypes.ResourceTreeNode) int {
+		total := 1
+		for _, l := range n.LeafNodes {
+			if l != nil {
+				total += count(l)
+			}
+		}
+		return total
+	}
+	var prune func(n *querytypes.ResourceTreeNode)
+	prune = func(n *querytypes.ResourceTreeNode) {
+		kept := n.LeafNodes[:0]
+		for _, l := range n.LeafNodes {
+			if l == nil {
+				continue
+			}
+			if !allowed(l.Namespace) {
+				dropped += count(l)
+				continue
+			}
+			prune(l)
+			kept = append(kept, l)
+		}
+		n.LeafNodes = kept
+	}
+	for i := range applied {
+		if applied[i].ResourceTree != nil {
+			prune(applied[i].ResourceTree)
+		}
+	}
+	return dropped
 }

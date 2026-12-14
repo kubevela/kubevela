@@ -1,0 +1,6 @@
+{"items": [
+  {"apiVersion": "cue.oam.dev/v1alpha1", "kind": "Package", "metadata": {"name": "platform-ext", "namespace": "vela-system"}, "spec": {"path": "ext/platform", "templates": {}}},
+  {"apiVersion": "cue.oam.dev/v1alpha1", "kind": "Package", "metadata": {"name": "tenant-ext", "namespace": "team-a"}, "spec": {"path": "ext/tenant", "templates": {}}},
+  {"apiVersion": "cue.oam.dev/v1alpha1", "kind": "Package", "metadata": {"name": "my-kube", "namespace": "vela-system"}, "spec": {"path": "vela/kube", "templates": {}}},
+  {"apiVersion": "cue.oam.dev/v1alpha1", "kind": "Package", "metadata": {"name": "kube", "namespace": "vela-system"}, "spec": {"path": "ext/kube", "templates": {}}}
+]}

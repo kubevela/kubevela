@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +53,7 @@ import (
 
 	"github.com/kubevela/pkg/cel/template"
 	monitorContext "github.com/kubevela/pkg/monitor/context"
+	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	workflowv1alpha1 "github.com/kubevela/workflow/api/v1alpha1"
 	wfContext "github.com/kubevela/workflow/pkg/context"
 	"github.com/kubevela/workflow/pkg/executor"
@@ -73,10 +75,14 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/monitor/metrics"
+	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
+	"github.com/oam-dev/kubevela/pkg/scopecatalog"
+	"github.com/oam-dev/kubevela/pkg/scopeconfine"
 	"github.com/oam-dev/kubevela/pkg/workflow"
 	oamprovidertypes "github.com/oam-dev/kubevela/pkg/workflow/providers/types"
 	"github.com/oam-dev/kubevela/version"
@@ -143,8 +149,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	}, app); err != nil {
 		if !kerrors.IsNotFound(err) {
 			logCtx.Error(err, "get application")
-		} else if r.ownWrites != nil {
-			r.ownWrites.Delete(req.NamespacedName)
+		} else {
+			auth.ForgetIdentityBinding(req.Namespace, req.Name)
+			deleteApplicationMetrics(req.Name, req.Namespace)
+			if r.ownWrites != nil {
+				r.ownWrites.Delete(req.NamespacedName)
+			}
 		}
 		return r.result(client.IgnoreNotFound(err)).ret()
 	}
@@ -152,10 +162,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	if err != nil {
 		if !kerrors.IsNotFound(err) {
 			logCtx.Error(err, "get application")
+		} else {
+			deleteApplicationMetrics(req.Name, req.Namespace)
 		}
 		return r.result(client.IgnoreNotFound(err)).ret()
 	}
 	app = fresh
+	// The identity's signature must be for this Application and this spec. Checked here, on
+	// the spec as stored, before policy transforms or a pinned revision change it in memory. The
+	// verdict holds for every identity read until the next reconcile checks again, also once a
+	// status write has decoded the stored signature back into app; the stored Application is
+	// not changed.
+	auth.CheckIdentityBinding(app)
 	defer r.recordOwnWrite(app)
 	defer func() {
 		logCtx.Info("Reconciled application", "phase", app.Status.Phase,
@@ -168,6 +186,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 
 	if !r.matchControllerRequirement(app) {
 		logCtx.Info("skip app: not match the controller requirement of app")
+		// Another controller owns it now; the series this one exported for it would otherwise
+		// stay until this controller restarts.
+		deleteApplicationMetrics(app.Name, app.Namespace)
 		return ctrl.Result{}, nil
 	}
 
@@ -179,6 +200,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	// Providers that read on the Application's behalf, vela/velaconfig among them, keep to its
 	// namespace by this, whichever definition calls them.
 	ctx = velaconfig.WithConsumerNamespace(ctx, app.Namespace)
+	// Providers that act for the Application (vela/helm installs as its user) take it from here,
+	// never from a template's parameters.
+	ctx = auth.WithApplicationIdentity(ctx, app)
+	// A use of an old behaviour that a --legacy-* flag at audit keeps, anywhere in this
+	// reconcile (render, workflow step, provider, dispatch), is reported as a Warning Event
+	// on this Application and logged with its name.
+	ctx = legacy.WithSubject(ctx, r.Recorder, app)
 	// Under authentication the user it runs as, which a cross-namespace config read is reviewed for.
 	if feature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
 		ctx = velaconfig.WithConsumerUser(ctx, auth.GetUserInfoInAnnotation(&app.ObjectMeta))
@@ -193,8 +221,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		return r.endWithNegativeCondition(logCtx, app, condition.ReconcileError(err), common.ApplicationStarting)
 	}
 
-	// Handle workflow restart requests - converts annotation to status field
-	r.handleWorkflowRestartAnnotation(ctx, app)
+	// Handle workflow restart requests - converts annotation to status field. A terminating
+	// Application has no workflow left to restart, and the admission webhook refuses the update.
+	if app.GetDeletionTimestamp() == nil {
+		r.handleWorkflowRestartAnnotation(ctx, app)
+	}
 
 	endReconcile, result, err := r.handleFinalizers(logCtx, app, handler)
 	if err != nil {
@@ -227,6 +258,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		app.Status.SetConditions(condition.ReadyCondition(definitionsActiveCondition))
 	}
 
+	// Workflow CUE the webhook refuses as too deep to compile is refused here too, before
+	// anything reads it, for an Application stored without admission.
+	if errs := appvalidation.ValidateCUEDepth(app); len(errs) > 0 {
+		return r.endWithCUEDepthErrors(logCtx, app, errs)
+	}
+
 	// Apply Application-scoped policy transforms
 	logCtx, err = handler.ApplyApplicationScopeTransforms(logCtx, app)
 	if err != nil {
@@ -248,17 +285,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	for _, warning := range policyConfigWarnings(handler.policyResults) {
 		r.Recorder.Event(app, event.Warning("PolicySettingIgnored", errors.New(warning)))
 	}
+	for _, warning := range policyOutputWarnings(handler.policyResults) {
+		r.Recorder.Event(app, event.Warning("PolicyOutputIgnored", errors.New(warning)))
+	}
 
 	appFile, err := r.generateAppFile(logCtx, appParser, app, handler)
 	if err != nil {
 		r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedParse, err))
 		return r.endWithNegativeCondition(logCtx, app, condition.ErrorCondition("Parsed", err), common.ApplicationRendering)
 	}
+	if errs := renderedCUEDepth(app, appFile); len(errs) > 0 {
+		return r.endWithCUEDepthErrors(logCtx, app, errs)
+	}
 	if err := r.permitAndRecordRedirects(logCtx, app, appFile.ReplacedTypes()); err != nil {
 		r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedParse, err))
 		return r.endWithNegativeCondition(logCtx, app, condition.ErrorCondition("Parsed", err), common.ApplicationRendering)
 	}
-	appFile.SourceCacheStore = newConfigAPISourceCacheStore(r.Client, sourceTemplateRefsByType(logCtx, r.Client, appFile))
+	appFile.SourceCacheStore = newConfigAPISourceCacheStore(r.Client, sourceTemplateRefsByType(logCtx, r.Client, appFile)).forConsumer(app.Namespace)
 	app.Status.SetConditions(condition.ReadyCondition("Parsed"))
 	r.recordRestrictionViolations(app, appvalidation.RestrictionViolations(logCtx, r.Client, app))
 	r.Recorder.Event(app, event.Normal(velatypes.ReasonParsed, velatypes.MessageParsed))
@@ -319,6 +362,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	tBeginWorkflowExecution := time.Now()
 	workflowState, err := workflowExecutor.ExecuteRunners(authCtx, runners)
 	metrics.AppReconcileStageDurationHistogram.WithLabelValues("execute-workflow").Observe(time.Since(tBeginWorkflowExecution).Seconds())
+	// Before any status write that follows, so the run's failure is never written without it.
+	handler.reportRecordRefusal(&app.Status)
 	if err != nil {
 		logCtx.Error(err, "[handle workflow]")
 		r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedWorkflow, err))
@@ -844,7 +889,9 @@ func (r *Reconciler) gcResourceTrackers(logCtx monitorContext.Context, handler *
 		)
 	}
 
-	finished, waiting, err := handler.resourceKeeper.GarbageCollect(resourcekeeper.WithFailedRun(logCtx, phase == common.ApplicationWorkflowFailed), options...)
+	gcCtx := resourcekeeper.WithFailedRun(logCtx, phase == common.ApplicationWorkflowFailed)
+	gcCtx = resourcekeeper.WithRecordRefused(gcCtx, recordRefusedIn(&handler.app.Status))
+	finished, waiting, err := handler.resourceKeeper.GarbageCollect(gcCtx, options...)
 	if err != nil {
 		logCtx.Error(err, "Failed to gc resourcetrackers")
 		cond := condition.Deleting()
@@ -852,6 +899,7 @@ func (r *Reconciler) gcResourceTrackers(logCtx monitorContext.Context, handler *
 		handler.app.Status.SetConditions(cond)
 		return r.result(statusUpdater(logCtx, handler.app, phase)).forApp(handler.app).ret()
 	}
+	clearStaleSyncedError(&handler.app.Status)
 	if !finished {
 		logDebug(logCtx, "GarbageCollecting resourcetrackers unfinished")
 		cond := condition.Deleting()
@@ -865,6 +913,17 @@ func (r *Reconciler) gcResourceTrackers(logCtx monitorContext.Context, handler *
 	}
 	logDebug(logCtx, "GarbageCollected resourcetrackers")
 	return r.result(statusUpdater(logCtx, handler.app, phase)).forApp(handler.app).ret()
+}
+
+// clearStaleSyncedError replaces a Synced=False an earlier reconcile left with Synced=True. Every
+// error that sets Synced=False (a tracker past the decode ceiling among them) ends its reconcile
+// before the trackers are collected, so a reconcile that has collected them is past it, and the
+// old message would say the Application is still stuck. An Application with no Synced condition
+// gains none.
+func clearStaleSyncedError(status *common.AppStatus) {
+	if status.GetCondition(condition.TypeSynced).Status == corev1.ConditionFalse {
+		status.SetConditions(condition.ReconcileSuccess())
+	}
 }
 
 type reconcileResult struct {
@@ -956,13 +1015,25 @@ func (r *Reconciler) handleFinalizers(ctx monitorContext.Context, app *v1beta1.A
 				meta.RemoveFinalizer(app, oam.FinalizerResourceTracker)
 				meta.RemoveFinalizer(app, oam.FinalizerOrphanResource)
 				applicationPolicyCache.InvalidateApplication(app.Namespace, app.Name)
-				return r.result(errors.Wrap(r.Client.Update(ctx, app), errUpdateApplicationFinalizer)).end(true)
+				if err := r.Client.Update(ctx, app); err != nil {
+					return r.result(errors.Wrap(err, errUpdateApplicationFinalizer)).end(true)
+				}
+				// The Deleting status written above set the series again; with the finalizer
+				// gone this reconcile is the Application's last.
+				deleteApplicationMetrics(app.Name, app.Namespace)
+				return r.result(nil).end(true)
 			}
 			if wfContext.EnableInMemoryContext {
 				wfContext.MemStore.DeleteInMemoryContext(app.Name, app.Namespace)
 			}
 			return true, result, err
 		}
+		// Terminating without the controller's finalizer: its cleanup is done, or its author
+		// removed the finalizer. Either way nothing is rendered or run for it again, and there is
+		// nothing to come back for: a change to its finalizers queues it again. Its status series
+		// are removed here, as nothing will set them again.
+		deleteApplicationMetrics(app.Name, app.Namespace)
+		return true, ctrl.Result{}, nil
 	}
 	return r.result(nil).end(false)
 }
@@ -1127,7 +1198,7 @@ func resetStepGuard(app *v1beta1.Application, baseline *statusBaseline) {
 	if baseline.status.Workflow != nil {
 		steps = len(baseline.status.Workflow.Steps)
 	}
-	executor.StepStatusCache.Put(fmt.Sprintf("%s-%s", app.Name, app.Namespace), steps, time.Minute*5)
+	executor.StepStatusCache.Put(executor.StepStatusCacheKey(app.Name, app.Namespace), steps, time.Minute*5)
 }
 
 // maxStatusWriteAttempts bounds how often a reconcile writes its status against concurrent writers.
@@ -1165,6 +1236,24 @@ func (r *Reconciler) readOwnWrites(ctx context.Context, app *v1beta1.Application
 
 // restrictionViolationCondition reports restricted definitions an Application uses.
 const restrictionViolationCondition condition.ConditionType = "RestrictionViolation"
+
+// renderedCUEDepth checks what is about to render for CUE nested too deeply to compile: the spec
+// as the parser left it, which policy transforms may have changed and a publishVersion pin or a
+// held global policy replaces with a revision's, and the steps of a referenced Workflow as the
+// parser loaded them. The Application's own spec is checked earlier, before anything reads it.
+func renderedCUEDepth(app *v1beta1.Application, appFile *appfile.Appfile) field.ErrorList {
+	errs := appvalidation.ValidateCUEDepth(app)
+	if app.Spec.Workflow == nil || app.Spec.Workflow.Ref == "" {
+		return errs
+	}
+	return append(errs, appvalidation.StepsCUEDepth(field.NewPath("workflow", app.Spec.Workflow.Ref, "steps"), appFile.WorkflowSteps)...)
+}
+
+func (r *Reconciler) endWithCUEDepthErrors(ctx monitorContext.Context, app *v1beta1.Application, errs field.ErrorList) (ctrl.Result, error) {
+	err := errs.ToAggregate()
+	r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedParse, err))
+	return r.endWithNegativeCondition(ctx, app, condition.ErrorCondition("Parsed", err), common.ApplicationRendering)
+}
 
 // recordRestrictionViolations reports the restricted definitions app uses, as a condition and,
 // when they change, a Warning event. Admission refuses new uses; these are ones it let through,
@@ -1324,21 +1413,49 @@ func keptOnRestart(cond condition.Condition) bool {
 	return err == nil && condType <= common.RenderCondition
 }
 
-// generateAppFile parses app, or the revision a failing mandatory global holds it at.
+// generateAppFile parses app, or the revision a failing mandatory global holds it at. An app
+// whose version pin no release matches runs on from its current revision until its spec changes.
 func (r *Reconciler) generateAppFile(logCtx monitorContext.Context, parser *appfile.Parser, app *v1beta1.Application, handler *AppHandler) (*appfile.Appfile, error) {
 	rev := handler.heldByGlobalPolicy
 	if rev == nil {
-		return parser.GenerateAppFile(logCtx, app)
+		af, err := parser.GenerateAppFile(logCtx, app)
+		if err == nil || !oamutil.IsNoReleaseError(err) {
+			return af, err
+		}
+		if rev = r.unchangedRevision(logCtx, app); rev == nil {
+			return nil, err
+		}
+		r.Recorder.Event(app, event.Warning("DefinitionPinRefused", errors.Errorf(
+			"running on revision %s until the spec changes: %s", rev.Name, err)))
+	} else {
+		r.Recorder.Event(app, event.Warning("GlobalPolicyHeld", errors.Errorf("held at revision %s: %s",
+			rev.Name, app.Status.GetCondition(globalPoliciesCondition).Message)))
+		app.Spec = rev.Spec.Application.Spec
 	}
-	r.Recorder.Event(app, event.Warning("GlobalPolicyHeld", errors.Errorf("held at revision %s: %s",
-		rev.Name, app.Status.GetCondition(globalPoliciesCondition).Message)))
-	app.Spec = rev.Spec.Application.Spec
-	af, err := parser.GenerateAppFileFromRevision(rev)
+	// Render as the live Application's identity, never the one stored with the revision.
+	af, err := parser.GenerateAppFileFromRevisionAs(logCtx, rev, app)
 	if err != nil {
 		return nil, err
 	}
 	af.Context = logCtx.GetContext()
 	return af, nil
+}
+
+// unchangedRevision returns app's latest revision when it was cut from the app's current spec and
+// publish version, and the app does not auto-update, so it can render what the app already runs.
+func (r *Reconciler) unchangedRevision(ctx monitorContext.Context, app *v1beta1.Application) *v1beta1.ApplicationRevision {
+	if app.Status.LatestRevision == nil || app.Status.LatestRevision.Name == "" || oamutil.IsAutoUpdate(app.Annotations) {
+		return nil
+	}
+	rev := &v1beta1.ApplicationRevision{}
+	if err := r.Get(ctx, client.ObjectKey{Name: app.Status.LatestRevision.Name, Namespace: app.Namespace}, rev); err != nil {
+		return nil
+	}
+	if rev.GetAnnotations()[oam.AnnotationAppGeneration] != strconv.FormatInt(app.Generation, 10) ||
+		oam.GetPublishVersion(rev) != oam.GetPublishVersion(app) {
+		return nil
+	}
+	return rev
 }
 
 // emitIgnoredNamespaceGlobals warns about global policies in the app's namespace that do not apply
@@ -1371,7 +1488,7 @@ func (r *Reconciler) doWorkflowFinish(logCtx monitorContext.Context, app *v1beta
 	defer logCtx.Commit("do-workflow-finish")
 	app.Status.Workflow.Finished = true
 	app.Status.Workflow.EndTime = metav1.Now()
-	executor.StepStatusCache.Delete(fmt.Sprintf("%s-%s", app.Name, app.Namespace))
+	executor.StepStatusCache.Delete(executor.StepStatusCacheKey(app.Name, app.Namespace))
 	wfContext.CleanupMemoryStore(app.Name, app.Namespace)
 	t := time.Since(app.Status.Workflow.StartTime.Time).Seconds()
 	metrics.WorkflowFinishedTimeHistogram.WithLabelValues(string(state)).Observe(t)
@@ -1508,6 +1625,10 @@ func Setup(mgr ctrl.Manager, args core.Args) error {
 	// Add a runnable to initialize PolicyScopeIndex after manager starts
 	// This ensures the cache is ready before we try to list PolicyDefinitions
 	if err := mgr.Add(&policyScopeIndexInitializer{client: mgr.GetClient()}); err != nil {
+		return err
+	}
+
+	if err := setupScopeCatalogue(mgr); err != nil {
 		return err
 	}
 
@@ -1768,4 +1889,26 @@ func applyComponentHealthToServices(ctx monitorContext.Context, handler *AppHand
 			}
 		}
 	}
+}
+
+// setupScopeCatalogue sets up the catalogue of which kinds are namespaced on
+// each cluster, and the dispatch check that uses it. Every replica looks kinds
+// up in it; the leader also refreshes every cluster on a schedule and writes
+// the ConfigMaps.
+func setupScopeCatalogue(mgr ctrl.Manager) error {
+	scopecatalog.Default = scopecatalog.NewStore(scopecatalog.NewDiscoverer(mgr.GetConfig()), mgr.GetClient(), oam.SystemDefinitionNamespace)
+	scopeconfine.Default = scopeconfine.NewChecker(scopecatalog.Default.Lookup,
+		func() client.Reader { return mgr.GetClient() }, 10*time.Second)
+	resourcekeeper.SetAdmissionCheck(scopeconfine.Default.Check)
+	return mgr.Add(scopecatalog.Runnable{Store: scopecatalog.Default, List: func(ctx context.Context) ([]string, error) {
+		clusters, err := multicluster.ListVirtualClusters(ctx, mgr.GetClient())
+		if err != nil {
+			return []string{pkgmulticluster.Local}, err
+		}
+		names := make([]string, 0, len(clusters))
+		for _, c := range clusters {
+			names = append(names, c.Name)
+		}
+		return names, nil
+	}})
 }

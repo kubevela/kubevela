@@ -19,11 +19,14 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
+	"os"
 	"regexp"
 	"strings"
 
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
@@ -100,6 +103,27 @@ type Args struct {
 	App           *v1beta1.Application
 }
 
+// logsOutIsTerminal reports whether log output goes to a terminal.
+var logsOutIsTerminal = func(out io.Writer) bool {
+	f, ok := out.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd())) //nolint:gosec // file descriptors fit in int
+}
+
+// writeLogLine prints one pod log line. -o raw promises the container's own
+// bytes, for piping into other tools, so piped output bypasses the terminal
+// escaping the IOStreams helpers apply. On a terminal -o raw is escaped like
+// the other formats, so pod log text cannot drive the terminal.
+func writeLogLine(ioStreams util.IOStreams, output, line string) {
+	if output == "raw" {
+		if logsOutIsTerminal(ioStreams.Out) {
+			line = util.SanitizeTerminalKeepSGR(line)
+		}
+		_, _ = io.WriteString(ioStreams.Out, line)
+		return
+	}
+	ioStreams.Infonln(line)
+}
+
 func (l *Args) printPodLogs(ctx context.Context, ioStreams util.IOStreams, selectPod *querytypes.PodBase, filters []string) error {
 	config, err := l.Args.GetConfig()
 	if err != nil {
@@ -136,7 +160,7 @@ func (l *Args) printPodLogs(ctx context.Context, ioStreams util.IOStreams, selec
 					if len(match) > 1 {
 						str = strings.ReplaceAll(match[1], "\\n", "\n")
 					}
-					ioStreams.Infonln(str)
+					writeLogLine(ioStreams, l.Output, str)
 				}
 			case <-ctx.Done():
 				return

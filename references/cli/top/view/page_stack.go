@@ -41,21 +41,25 @@ func (ps *PageStack) Init() {
 	ps.Stack.AddListener(ps)
 }
 
-// StackPop change itself when accept "pop" notify from app's main view
+// StackPop stops the view that left the screen and starts the one that is
+// now on top (if any). Listeners are notified on the UI goroutine (stack
+// changes come from key handlers), so both run right here, in stack order.
 func (ps *PageStack) StackPop(old, new model.View) {
+	if old != nil {
+		old.Stop()
+	}
 	if new == nil {
 		return
 	}
-	ps.app.QueueUpdateDraw(new.Start)
+	new.Start()
 	ps.app.SetFocus(new)
-	go old.Stop()
 }
 
-// StackPush change itself when accept "pop" notify from app's main view
+// StackPush stops the view that is now covered and starts the new one
 func (ps *PageStack) StackPush(old, new model.View) {
-	ps.app.QueueUpdateDraw(new.Start)
-	ps.app.SetFocus(new)
 	if old != nil {
-		go old.Stop()
+		old.Stop()
 	}
+	new.Start()
+	ps.app.SetFocus(new)
 }

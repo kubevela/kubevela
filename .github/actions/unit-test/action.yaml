@@ -20,6 +20,7 @@ runs:
     - name: Configure environment setup
       uses: ./.github/actions/env-setup
       with:
+        cache-key: 'unit'
         install-ginkgo: 'true'
         install-setup-envtest: 'true'
         install-kustomize: 'true'
@@ -32,6 +33,11 @@ runs:
       run: |
         echo "Running unit tests..."
         make test
+
+    - name: Save Go cache
+      uses: ./.github/actions/save-go-cache
+      with:
+        cache-key: 'unit'
 
     - name: Upload coverage report
       if: ${{ inputs.codecov-enable == 'true' }}

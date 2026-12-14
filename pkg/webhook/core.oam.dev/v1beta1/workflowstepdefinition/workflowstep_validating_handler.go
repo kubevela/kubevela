@@ -158,7 +158,20 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 		// Compile the template that will actually be used at render time, i.e.
 		// post-upgrade, so legacy syntax the compat engine already knows how to
 		// fix doesn't get rejected here as though it were unfixable.
-		if err := webhookutils.ValidateWorkflowStepCuexTemplate(ctx, cueTemplate); err != nil {
+		// On a spec-unchanged update refuse only warns, and the in-process
+		// validation is skipped: it is what the budget guards against. The
+		// guard still runs for an unchanged spec, where the other definition
+		// handlers skip the template evaluation altogether: here a validation
+		// error on an unchanged spec is reported as a warning, and the guard
+		// is what keeps a stored template over the budget (stored before the
+		// guard existed, or with it off) from being evaluated unbounded. Re-applying the same
+		// template spawns nothing once it has passed (subproc remembers it).
+		if err := webhookutils.GuardWorkflowStepTemplate(ctx, cueTemplate); err != nil {
+			logger.WithStep("validate-cue").WithError(err).Error(err, "CUE template refused by the admission guard")
+			if resp, denied := refuse(err.Error()); denied {
+				return resp
+			}
+		} else if err := webhookutils.ValidateWorkflowStepCuexTemplate(ctx, cueTemplate); err != nil {
 			logger.WithStep("validate-cue").WithError(err).Error(err, "CUE template contains syntax errors or invalid constructs - template compilation failed")
 			if resp, denied := refuse(err.Error()); denied {
 				return resp

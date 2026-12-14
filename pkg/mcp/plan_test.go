@@ -18,6 +18,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -288,7 +289,43 @@ spec:
 				Expect(name).To(Equal("old-name"), "the dry-run update left the live object alone")
 			})
 
+			readerPolicyDoc := func() string {
+				return shopDoc("nginx:1.27", 1, `  policies:
+  - name: reader
+    type: reader
+    properties: {}
+`)
+			}
+			const readerTemplate = `output: {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: name: "team-reader", rules: [{apiGroups: [""], resources: ["pods"], verbs: ["get"]}]}
+parameter: {}
+`
+
 			It("shows a cluster-scoped policy object without the namespace the renderer stamps on it", func() {
+				// Installed in vela-system, the definition is platform tier, so
+				// its cluster-scoped output renders.
+				reader := &v1beta1.PolicyDefinition{
+					ObjectMeta: metav1.ObjectMeta{Name: "reader", Namespace: types.DefaultKubeVelaNS},
+					Spec: v1beta1.PolicyDefinitionSpec{
+						Schematic: &oamcommon.Schematic{CUE: &oamcommon.CUE{Template: readerTemplate}},
+					},
+				}
+				h = startHarness(Options{}, append(platformFixtures(), reader)...)
+				var out DryRunOutput
+				res := h.call("dryrun_application", map[string]any{"application": readerPolicyDoc()}, &out)
+				Expect(res.IsError).To(BeFalse(), toJSON(res))
+				Expect(out.Policies).To(ContainElement(HaveField("Kind", "ClusterRole")))
+				for _, p := range out.Policies {
+					if p.Kind != "ClusterRole" {
+						continue
+					}
+					meta, _ := p.Object["metadata"].(map[string]any)
+					Expect(meta).NotTo(HaveKey("namespace"), "the policy summary shows the object as the server check sees it")
+				}
+			})
+
+			It("reports a supplied policy definition's refused cluster-scoped object as a policy warning", func() {
+				// A definition the caller supplies renders as tenant tier, and a
+				// tenant-tier policy may not write a cluster-scoped object.
 				policyDef := `apiVersion: core.oam.dev/v1beta1
 kind: PolicyDefinition
 metadata:
@@ -302,22 +339,16 @@ spec:
         parameter: {}
 `
 				h = startHarness(Options{}, platformFixtures()...)
-				doc := shopDoc("nginx:1.27", 1, `  policies:
-  - name: reader
-    type: reader
-    properties: {}
-`)
 				var out DryRunOutput
-				res := h.call("dryrun_application", map[string]any{"application": doc, "definitions": []string{policyDef}}, &out)
+				res := h.call("dryrun_application", map[string]any{"application": readerPolicyDoc(), "definitions": []string{policyDef}}, &out)
 				Expect(res.IsError).To(BeFalse(), toJSON(res))
-				Expect(out.Policies).To(ContainElement(HaveField("Kind", "ClusterRole")))
-				for _, p := range out.Policies {
-					if p.Kind != "ClusterRole" {
-						continue
-					}
-					meta, _ := p.Object["metadata"].(map[string]any)
-					Expect(meta).NotTo(HaveKey("namespace"), "the policy summary shows the object as the server check sees it")
-				}
+				Expect(out.Policies).NotTo(ContainElement(HaveField("Kind", "ClusterRole")))
+				Expect(out.Resources).To(ContainElement(HaveField("Kind", "Deployment")), "the component still renders")
+				Expect(out.Meta.Warnings).To(ContainElement(And(
+					HavePrefix("policy reader was not rendered: "),
+					ContainSubstring("cluster-scoped objects are outside every namespace"),
+				)))
+				Expect(out.Meta.Warnings).NotTo(ContainElement(HavePrefix("component shop was not rendered")), "the component is not blamed for the policy")
 			})
 
 			It("checks and diffs the objects a policy renders, not only component output", func() {
@@ -388,11 +419,16 @@ spec:
 
 			It("does not send objects in a namespace outside the allowlist", func() {
 				funcs, seen := recordCreates("")
-				h = startHarnessIntercepted(Options{Namespaces: []string{"team-a"}}, nil, funcs, platformFixtures()...)
 				elsewhere := strings.Replace(bucketCUE, "name: context.name", "name: context.name\n\t\t\tnamespace: \"shared\"", 1)
 				Expect(elsewhere).NotTo(Equal(bucketCUE))
+				// Installed in vela-system: a supplied definition renders as
+				// tenant tier, which may not place an object in another namespace.
+				installed, err := parseDefinition(elsewhere)
+				Expect(err).NotTo(HaveOccurred())
+				installed.SetNamespace("vela-system")
+				h = startHarnessIntercepted(Options{Namespaces: []string{"team-a"}}, nil, funcs, append(platformFixtures(), installed)...)
 				var out DryRunOutput
-				res := h.call("dryrun_application", map[string]any{"application": bucketDoc("acme-logs"), "definitions": []string{elsewhere}, "serverCheck": true}, &out)
+				res := h.call("dryrun_application", map[string]any{"application": bucketDoc("acme-logs"), "serverCheck": true}, &out)
 				Expect(res.IsError).To(BeFalse(), toJSON(res))
 				Expect(out.ServerCheck.Objects).To(BeEmpty())
 				Expect(out.ServerCheck.Skipped).To(ConsistOf(ContainSubstring("Bucket shared/logs")))
@@ -527,6 +563,19 @@ spec:
 			h = startHarness(Options{}, append(append(platformFixtures(), shopRunning()...), other)...)
 			res := h.call("diff_application", map[string]any{"application": shopDoc("nginx:1.27", 2, ""), "revision": "billing-v4"}, nil)
 			Expect(errorText(res)).To(ContainSubstring("belongs to another Application"))
+		})
+
+		It("refuses a revision whose compressed spec could not be decoded instead of diffing against nothing", func() {
+			// Read as is, such a revision has no components: every running object would show as
+			// removed and the diff would issue a token for that.
+			objs := shopRunning()
+			bad := &v1beta1.ApplicationRevision{}
+			Expect(json.Unmarshal([]byte(`{"metadata":{"name":"shop-v1","namespace":"team-a"},"spec":{"compression":{"type":"gzip","data":"eHh4"}}}`), bad)).To(Succeed())
+			Expect(bad.Spec.DecodeError()).To(HaveOccurred())
+			objs[1] = bad
+			h = startHarness(Options{}, append(platformFixtures(), objs...)...)
+			res := h.call("diff_application", map[string]any{"application": shopDoc("nginx:1.26", 2, "")}, nil)
+			Expect(errorText(res)).To(ContainSubstring("compressed spec of this ApplicationRevision cannot be used"))
 		})
 
 		It("does not take an unlabelled revision of a longer-named Application as its own", func() {

@@ -18,6 +18,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -209,6 +210,21 @@ var _ = Describe("get_managed_resource", func() {
 		Expect(deploy.Tree[3].Kind).To(Equal("Pod"))
 		Expect(secret).NotTo(BeNil())
 		Expect(secret.Object).To(BeEmpty())
+	})
+
+	It("refuses a tracker whose compressed resources could not be decoded instead of reporting none", func() {
+		objs := managedFixtures()
+		for i, o := range objs {
+			if _, ok := o.(*v1beta1.ResourceTracker); ok {
+				bad := &v1beta1.ResourceTracker{}
+				Expect(json.Unmarshal([]byte(`{"metadata":{"name":"web-team-a","labels":{"app.oam.dev/name":"web","app.oam.dev/namespace":"team-a"}},"spec":{"type":"versioned","applicationGeneration":3,"compression":{"type":"zstd","data":"eHh4"}}}`), bad)).To(Succeed())
+				Expect(bad.Spec.DecodeError()).To(HaveOccurred())
+				objs[i] = bad
+			}
+		}
+		h = startHarness(Options{}, objs...)
+		res := h.call("get_managed_resource", map[string]any{"name": "web", "namespace": "team-a"}, nil)
+		Expect(errorText(res)).To(ContainSubstring("compressed spec of this ResourceTracker cannot be used"))
 	})
 
 	It("returns the live object for a single selection, redacted", func() {

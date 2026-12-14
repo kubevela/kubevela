@@ -2,17 +2,17 @@ import "vela/test"
 
 _sync: {
 	definition: "sync"
-	parameter: {config: "settings", webhook: "https://hooks.example.com/deploy"}
-	mocks: {
-		"vela/kube": "#Get": $returns: {apiVersion: "v1", kind: "ConfigMap", data: message: "hello"}
-		"vela/http": "#Do": $returns: statusCode: 202
+	parameter: {config: "settings", peers: "team-b"}
+	mocks: "vela/kube": {
+		"#Get": $returns: {apiVersion: "v1", kind: "ConfigMap", data: message: "hello"}
+		"#List": $returns: items: [{}, {}]
 	}
 }
 
 "exactly these calls": test.#ComponentRender & _sync & {
-	expect: calls: {
-		"vela/kube": "#Get": [{$params: resource: {kind: "ConfigMap", metadata: name: "settings"}}]
-		"vela/http": "#Do": [{$params: {method: "POST", url: =~"^https://hooks", request: body: "hello"}}]
+	expect: calls: "vela/kube": {
+		"#Get": [{$params: resource: {kind: "ConfigMap", metadata: name: "settings"}}]
+		"#List": [{$params: filter: namespace: "team-b"}]
 	}
 }
 
@@ -21,16 +21,13 @@ _sync: {
 }
 
 "in any order": test.#ComponentRender & _sync & {
-	expect: calls: "vela/http": "#Do": [{$params: method: "POST"}] @contains()
+	expect: calls: "vela/kube": "#List": [{$params: resource: kind: "ConfigMap"}] @contains()
 }
 
 "a call that was not made": test.#ComponentRender & _sync & {
-	expect: calls: {
-		"vela/kube": "#Apply"?: _|_
-		"vela/http": "#Do": [{$params: method: "DELETE"}] @contains() @not()
-	}
+	expect: calls: "vela/kube": "#List": [{$params: resource: kind: "Secret"}] @contains() @not()
 }
 
 "fails on purpose": test.#ComponentRender & _sync & {
-	expect: calls: "vela/http": "#Do": [{$params: method: "GET"}]
+	expect: calls: "vela/kube": "#List": [{$params: filter: namespace: "team-c"}]
 }

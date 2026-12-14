@@ -293,6 +293,7 @@ func ListRegistryConfig() ([]RegistryConfig, error) {
 		}
 		return nil, err
 	}
+	tightenPrivateFile(config)
 	var regConfigs []RegistryConfig
 	if err = yaml.Unmarshal(data, &regConfigs); err != nil {
 		return nil, err
@@ -733,8 +734,58 @@ func StoreRepos(registries []RegistryConfig) error {
 	if err != nil {
 		return err
 	}
-	//nolint:gosec
-	return os.WriteFile(config, data, 0644)
+	return writePrivateFile(config, data)
+}
+
+// writePrivateFile writes data to path readable and writable by the owner
+// only. The registry config holds tokens, so its directory (created by vela
+// for it) is made 0700, and the file is written to a fresh 0600 temporary file
+// and renamed over path: an existing file keeps no looser mode and a symlink
+// at path is replaced instead of followed.
+func writePrivateFile(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	if err := f.Chmod(0600); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// tightenPrivateFile makes an existing registry config written by an older
+// vela (0644 file in a 0755 directory) private when it is read, so its tokens
+// do not stay readable until a registry is next changed. It is best effort:
+// errors are ignored, and a symlink at path is left alone, never followed.
+func tightenPrivateFile(path string) {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return
+	}
+	if fi.Mode().Perm()&0077 != 0 {
+		_ = os.Chmod(path, 0600)
+	}
+	dir := filepath.Dir(path)
+	if di, err := os.Lstat(dir); err == nil && di.IsDir() && di.Mode().Perm()&0077 != 0 {
+		_ = os.Chmod(dir, 0700)
+	}
 }
 
 // ParseCapability will convert config from remote center to capability

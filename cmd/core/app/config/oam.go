@@ -24,7 +24,9 @@ import (
 
 // OAMConfig contains OAM-specific configuration.
 type OAMConfig struct {
-	SystemDefinitionNamespace string
+	SystemDefinitionNamespace    string
+	LegacyDefinitionRevisionPins bool
+	AllowCrateRevisionPins       bool
 }
 
 // NewOAMConfig creates a new OAMConfig with defaults.
@@ -40,6 +42,21 @@ func (c *OAMConfig) AddFlags(fs *pflag.FlagSet) {
 		"system-definition-namespace",
 		c.SystemDefinitionNamespace,
 		"Define the namespace of the system-level definition")
+	fs.BoolVar(&c.LegacyDefinitionRevisionPins,
+		"legacy-definition-revision-pins",
+		c.LegacyDefinitionRevisionPins,
+		"Whether <name>@v<n> on a definition that sets spec.version keeps "+
+			"its earlier reading, the revision named <name>-v<n> where one exists, and a version range only for an "+
+			"auto-updating application. When false, @v on such a definition always names a version: @v1.2.3 that "+
+			"version, @v1 or @v1.2 the highest release they cover.")
+	_ = fs.MarkDeprecated("legacy-definition-revision-pins",
+		"it is a migration aid and will be removed; pin a release with <name>@v<version> instead")
+	fs.BoolVar(&c.AllowCrateRevisionPins,
+		"allow-crate-revision-pins",
+		c.AllowCrateRevisionPins,
+		"Whether a crate type, <crate>/<line>/<name>, may pin a revision with @v<n>. When false, such a type is "+
+			"refused, including in an Application that already uses one: the line pins the API, and the Application "+
+			"that installs the crate sets its version.")
 }
 
 // SyncToOAMGlobals syncs the parsed configuration values to OAM package global variables.
@@ -51,4 +68,6 @@ func (c *OAMConfig) AddFlags(fs *pflag.FlagSet) {
 // The flow is: CLI flags -> OAMConfig struct fields -> oam globals (via this method)
 func (c *OAMConfig) SyncToOAMGlobals() {
 	oam.SystemDefinitionNamespace = c.SystemDefinitionNamespace
+	oam.LegacyDefinitionRevisionPins = c.LegacyDefinitionRevisionPins
+	oam.AllowCrateRevisionPins = c.AllowCrateRevisionPins
 }

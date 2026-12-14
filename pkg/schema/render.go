@@ -19,6 +19,7 @@ package schema
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"sort"
 
 	"cuelang.org/go/cue"
@@ -72,16 +73,55 @@ context: {
 type ParameterSchemas struct {
 	OpenAPI *openapi3.Schema
 	UI      uischema.UISchema
+	// Flattened is why the schemas were read from the template with its
+	// conditions flattened (see withFlatFallback), an ErrSchemaBudget; nil
+	// when they were read in full.
+	Flattened error `json:"-"`
+}
+
+// ExtensionConditionsFlattened marks the OpenAPI schema of a template whose conditional fields
+// were flattened (withFlatFallback), with the reason: its fields are all listed, but its oneOf
+// branches and UI conditions are not. It lets whoever reads the stored schema tell a template
+// whose branches were dropped from one that has none.
+//
+// The budget is not raised for large templates instead: each fill re-evaluates the whole
+// template, measured at 0.6s to 2s for a 536KiB parameter block (load average 60 on 10 cores), so
+// its four conditional enums already take 7s to 11s to read, eight would take about 18s, and the
+// walk runs on every reconcile of the definition and every admission of it.
+const ExtensionConditionsFlattened = "x-vela-conditions-flattened"
+
+func (ps *ParameterSchemas) markFlattened(err error) {
+	if ps == nil {
+		return
+	}
+	ps.Flattened = err
+	markSchemaFlattened(ps.OpenAPI, err)
+}
+
+// markSchemaFlattened sets ExtensionConditionsFlattened on s to err's reason.
+func markSchemaFlattened(s *openapi3.Schema, err error) {
+	if s == nil || err == nil {
+		return
+	}
+	if s.Extensions == nil {
+		s.Extensions = map[string]any{}
+	}
+	s.Extensions[ExtensionConditionsFlattened] = err.Error()
 }
 
 // GenerateParameterSchemas reads a template's `parameter` into both its
 // OpenAPI schema and the default UI schema VelaUX renders a form from.
+//
+// When the template's conditional fields take more evaluations to read than
+// the generator spends, they are listed unconditionally (see withFlatFallback).
 func GenerateParameterSchemas(ctx context.Context, template string) (*ParameterSchemas, error) {
-	val, src, err := compilePruned(ctx, template, process.ParameterFieldName)
-	if err != nil {
-		return nil, err
-	}
-	return GenerateParameterSchemasFromValue(val, src)
+	return withFlatFallback(template, func(template string) (*ParameterSchemas, error) {
+		val, src, err := compilePruned(ctx, template, process.ParameterFieldName)
+		if err != nil {
+			return nil, err
+		}
+		return GenerateParameterSchemasFromValueContext(ctx, val, src)
+	})
 }
 
 // SourceFieldName is the block of a SourceDefinition declaring the value it
@@ -97,13 +137,28 @@ type SourceSchemas struct {
 }
 
 // GenerateSourceSchemas reads a SourceDefinition template's `parameter` and
-// `schema` from one compile.
+// `schema` from one compile, falling back as GenerateParameterSchemas does.
 func GenerateSourceSchemas(ctx context.Context, template string) (*SourceSchemas, error) {
+	return withFlatFallback(template, func(template string) (*SourceSchemas, error) {
+		return generateSourceSchemas(ctx, template)
+	})
+}
+
+// markFlattened marks both schemas: the whole template was flattened, its `schema` with its
+// parameter, and the output schema is stored apart from the parameter's.
+func (ss *SourceSchemas) markFlattened(err error) {
+	if ss != nil {
+		ss.Parameter.markFlattened(err)
+		markSchemaFlattened(ss.Output, err)
+	}
+}
+
+func generateSourceSchemas(ctx context.Context, template string) (*SourceSchemas, error) {
 	val, src, err := compilePruned(ctx, template, process.ParameterFieldName, SourceFieldName)
 	if err != nil {
 		return nil, err
 	}
-	param, err := GenerateParameterSchemasFromValue(val, src)
+	param, err := GenerateParameterSchemasFromValueContext(ctx, val, src)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +170,11 @@ func GenerateSourceSchemas(ctx context.Context, template string) (*SourceSchemas
 	if err := out.Validate(); err != nil {
 		return nil, err
 	}
-	ss.Output = BuildField(out, src).OpenAPI()
+	model, err := BuildFieldContext(ctx, out, src)
+	if err != nil {
+		return nil, err
+	}
+	ss.Output = model.OpenAPI()
 	return ss, nil
 }
 
@@ -143,8 +202,14 @@ func compilePruned(ctx context.Context, template string, fields ...string) (cue.
 
 // GenerateParameterSchemasAt is GenerateParameterSchemas for a template whose
 // parameter sits under path rather than at the top, such as a config
-// template's `template.parameter`.
+// template's `template.parameter`. It falls back as GenerateParameterSchemas does.
 func GenerateParameterSchemasAt(ctx context.Context, template, path string) (*ParameterSchemas, error) {
+	return withFlatFallback(template, func(template string) (*ParameterSchemas, error) {
+		return generateParameterSchemasAt(ctx, template, path)
+	})
+}
+
+func generateParameterSchemasAt(ctx context.Context, template, path string) (*ParameterSchemas, error) {
 	src := InstrumentClauses(template)
 	full := src + "\n" + schemaContext
 	val := cuecontext.New().CompileString(full)
@@ -161,12 +226,19 @@ func GenerateParameterSchemasAt(ctx context.Context, template, path string) (*Pa
 	if !at.Exists() {
 		return nil, fmt.Errorf("template has no %q", path)
 	}
-	return GenerateParameterSchemasFromValue(at, src)
+	return GenerateParameterSchemasFromValueContext(ctx, at, src)
 }
 
 // GenerateParameterSchemasFromValue is GenerateParameterSchemas for a template
 // already compiled, such as one that extends another.
 func GenerateParameterSchemasFromValue(val cue.Value, src string) (*ParameterSchemas, error) {
+	return GenerateParameterSchemasFromValueContext(context.Background(), val, src)
+}
+
+// GenerateParameterSchemasFromValueContext is GenerateParameterSchemasFromValue
+// that stops when ctx is done, or with ErrSchemaBudget when the template's
+// conditions take more evaluations than the generator spends.
+func GenerateParameterSchemasFromValueContext(ctx context.Context, val cue.Value, src string) (*ParameterSchemas, error) {
 	param := val.LookupPath(cue.ParsePath(process.ParameterFieldName))
 	model := &Field{Kind: KindObject}
 	if param.Exists() {
@@ -175,7 +247,10 @@ func GenerateParameterSchemasFromValue(val cue.Value, src string) (*ParameterSch
 		if err := param.Validate(); err != nil {
 			return nil, err
 		}
-		model = BuildField(param, src)
+		var err error
+		if model, err = BuildFieldContext(ctx, param, src); err != nil {
+			return nil, err
+		}
 	}
 	return &ParameterSchemas{OpenAPI: model.OpenAPI(), UI: model.UIParameters()}, nil
 }
@@ -438,6 +513,9 @@ func (f *Field) uiParameter() *uischema.UIParameter {
 			case KindOneOf:
 				if f.Items.allObjects() {
 					p.SubParameters = f.Items.UIParameters()
+					if f.UI.OneOf {
+						p.SubParameterGroupOption = f.Items.groupOptions(p.SubParameters)
+					}
 				}
 			default:
 				// Other kinds need nothing here.
@@ -461,6 +539,13 @@ func (f *Field) uiParameter() *uischema.UIParameter {
 			p.UIType = "KV"
 		}
 		p.SubParameters = f.UIParameters()
+		if f.Values != nil && len(f.Fields) > 0 {
+			// Names beside the ones the struct lists, such as later feature
+			// gates, are set as its pattern says.
+			additional := true
+			p.Additional = &additional
+			p.AdditionalParameter = f.Values.uiParameter()
+		}
 	case KindOneOf:
 		// No widget chooses between shapes, so show the union, as VelaUX
 		// does for the OpenAPI it derives from.
@@ -468,12 +553,77 @@ func (f *Field) uiParameter() *uischema.UIParameter {
 		if sub := f.UIParameters(); len(sub) > 0 {
 			p.UIType = "Group"
 			p.SubParameters = sub
+			if f.UI.OneOf && f.allObjects() {
+				p.SubParameterGroupOption = f.groupOptions(sub)
+			}
 		}
 	default:
 		p.UIType = "Input"
 	}
 	f.UI.applyTo(p)
 	return p
+}
+
+// groupOptions are the branches of a choice between structs as the options
+// of a sub-form, each listing its fields. An option is named by the first
+// field only its branch has, and is advanced when that field is. The field
+// itself is then shown, not folded under Advanced, once its option is chosen.
+// Branches with the same fields look the same, so they are one option; with
+// fewer than two options the union stands alone.
+func (f *Field) groupOptions(sub []*uischema.UIParameter) []uischema.GroupOption {
+	var branches []*Field
+	var keys [][]string
+	in := map[string]int{}
+	sets := map[string]bool{}
+	for _, v := range f.Variants {
+		var names []string
+		seen := map[string]bool{}
+		for _, c := range v.formFields() {
+			if !seen[c.Name] {
+				seen[c.Name] = true
+				names = append(names, c.Name)
+			}
+		}
+		set := append([]string(nil), names...)
+		sort.Strings(set)
+		id := fmt.Sprintf("%q", set)
+		if sets[id] {
+			continue
+		}
+		sets[id] = true
+		branches, keys = append(branches, v), append(keys, names)
+		for _, n := range names {
+			in[n]++
+		}
+	}
+	if len(branches) < 2 {
+		return nil
+	}
+	var out []uischema.GroupOption
+	for i, v := range branches {
+		option := uischema.GroupOption{Label: fmt.Sprintf("Option %d", i+1), Keys: keys[i]}
+		for _, c := range v.formFields() {
+			if in[c.Name] != 1 {
+				continue
+			}
+			option.Label = stringtools.Capitalize(c.Name)
+			if c.UI.Label != "" {
+				option.Label = c.UI.Label
+			}
+			option.Advanced = c.UI.Advanced
+			for _, p := range sub {
+				if p.JSONKey == c.Name && p.Style != nil {
+					p.Style.Advanced = false
+					if reflect.ValueOf(*p.Style).IsZero() {
+						p.Style = nil
+					}
+				}
+			}
+			break
+		}
+		out = append(out, option)
+	}
+	return out
 }
 
 // optionLabel is the label of an enum choice. An empty string is a real
@@ -577,8 +727,9 @@ func (f *Field) allObjects() bool {
 }
 
 // properties renders an object's fields. Fields that share a name, because
-// the name takes a different shape under different conditions, become one
-// property that is one of those shapes.
+// the name differs under different conditions, become one property that is
+// any of them: copies can differ only in requiredness, a default or help, so
+// a value can match more than one.
 func properties(fields []*Field) openapi3.Schemas {
 	out := openapi3.Schemas{}
 	for _, c := range fields {
@@ -603,12 +754,12 @@ func properties(fields []*Field) openapi3.Schemas {
 			out[c.Name] = openapi3.NewSchemaRef("", s)
 			continue
 		}
-		if len(prior.Value.OneOf) == 0 || prior.Value.Title != "" {
+		if len(prior.Value.AnyOf) == 0 || prior.Value.Title != "" {
 			first := prior.Value
-			prior = openapi3.NewSchemaRef("", &openapi3.Schema{OneOf: openapi3.SchemaRefs{openapi3.NewSchemaRef("", first)}})
+			prior = openapi3.NewSchemaRef("", &openapi3.Schema{AnyOf: openapi3.SchemaRefs{openapi3.NewSchemaRef("", first)}})
 			out[c.Name] = prior
 		}
-		prior.Value.OneOf = append(prior.Value.OneOf, openapi3.NewSchemaRef("", s))
+		prior.Value.AnyOf = append(prior.Value.AnyOf, openapi3.NewSchemaRef("", s))
 	}
 	return out
 }
@@ -665,18 +816,28 @@ func (h UIHints) applyTo(p *uischema.UIParameter) {
 	if h.Error != "" && p.Validate != nil {
 		p.Validate.Message = h.Error
 	}
-	style := uischema.Style{
-		ColSpan:     h.ColSpan,
-		Format:      h.Format,
-		RowKey:      h.RowKey,
-		ItemLabel:   h.ItemLabel,
-		Placeholder: h.Placeholder,
-		Advanced:    h.Advanced,
-		Section:     h.Section,
-		OptionsFrom: h.OptionsFrom,
-		Expression:  h.Expression,
+	for _, expr := range h.ShowWhen {
+		if c, ok := parseShowWhen(expr); ok {
+			p.Conditions = append(p.Conditions, c)
+		}
 	}
-	if style != (uischema.Style{}) {
+	style := uischema.Style{
+		ColSpan:             h.ColSpan,
+		Format:              h.Format,
+		RowKey:              h.RowKey,
+		ItemLabel:           h.ItemLabel,
+		Placeholder:         h.Placeholder,
+		Advanced:            h.Advanced,
+		Section:             h.Section,
+		OptionsFrom:         h.OptionsFrom,
+		RequiresAddon:       h.RequiresAddon,
+		OptionsRequireAddon: h.OptionsRequireAddon,
+		OptionLabels:        h.OptionLabels,
+		Generate:            h.Generate,
+		Docs:                h.Docs,
+		Expression:          h.Expression,
+	}
+	if !reflect.ValueOf(style).IsZero() {
 		p.Style = &style
 	}
 }

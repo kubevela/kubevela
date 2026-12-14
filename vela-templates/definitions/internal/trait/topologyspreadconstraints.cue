@@ -50,12 +50,16 @@ template: {
 			// +usage=labelSelector to find matching Pods
 			labelSelector: #labSelector
 			// +usage=Indicate a minimum number of eligible domains
+			// +ui:advanced
 			minDomains?: int
 			// +usage=A list of pod label keys to select the pods over which spreading will be calculated
+			// +ui:advanced
 			matchLabelKeys?: [...string]
 			// +usage=Indicate how we will treat Pod's nodeAffinity/nodeSelector when calculating pod topology spread skew
+			// +ui:advanced
 			nodeAffinityPolicy?: *"Honor" | "Ignore"
 			// +usage=Indicate how we will treat node taints when calculating pod topology spread skew
+			// +ui:advanced
 			nodeTaintsPolicy?: *"Honor" | "Ignore"
 		}]
 	}

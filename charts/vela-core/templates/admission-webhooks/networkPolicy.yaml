@@ -1,0 +1,43 @@
+{{- if and .Values.admissionWebhooks.enabled (dig "admissionWebhooks" "networkPolicy" "enabled" false .Values.AsMap) -}}
+{{- if not .Values.admissionWebhooks.networkPolicy.from }}
+{{- fail "admissionWebhooks.networkPolicy.from must list the peers allowed to call the webhook, such as an ipBlock for the kube-apiserver; an empty list would refuse the API server too" }}
+{{- end }}
+{{- if not (semverCompare ">=1.25-0" .Capabilities.KubeVersion.Version) }}
+{{- fail "admissionWebhooks.networkPolicy needs Kubernetes 1.25 or later (its port ranges use endPort); with helm template, pass --kube-version" }}
+{{- end }}
+{{- $port := int .Values.webhookService.port }}
+# Only the peers in admissionWebhooks.networkPolicy.from reach the webhook port of
+# vela-core. A NetworkPolicy that selects a pod denies every ingress it does not
+# allow, so the second rule keeps all the other TCP ports (metrics, health
+# probes, profiling) open to all, as without it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ template "kubevela.fullname" . }}-webhook
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubevela.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "kubevela.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ $port }}
+      from:
+        {{- toYaml .Values.admissionWebhooks.networkPolicy.from | nindent 8 }}
+    - ports:
+        {{- if gt $port 1 }}
+        - protocol: TCP
+          port: 1
+          endPort: {{ sub $port 1 }}
+        {{- end }}
+        {{- if lt $port 65535 }}
+        - protocol: TCP
+          port: {{ add $port 1 }}
+          endPort: 65535
+        {{- end }}
+{{- end -}}

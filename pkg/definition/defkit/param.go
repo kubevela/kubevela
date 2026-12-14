@@ -789,6 +789,13 @@ func (p *ArrayParam) RequiredImports() []string {
 	return dedupeImports(imports)
 }
 
+// isPlainStructList reports whether the array is only a list of structs with
+// fixed fields, which the helper definition writer renders as [...{fields}].
+func (p *ArrayParam) isPlainStructList() bool {
+	return len(p.fields) > 0 && p.schemaRef == "" && p.schema == "" &&
+		p.minItems == nil && p.maxItems == nil && len(p.validators) == 0
+}
+
 // nestedParamImports collects the imports declared by nested field parameters.
 // Only top-level parameters are scanned by the generator, so container params
 // (maps, arrays) have to surface what their children need or the generated CUE
@@ -1041,6 +1048,14 @@ func (p *MapParam) RequiredImports() []string {
 	imports := nestedParamImports(p.fields)
 	imports = append(imports, nestedBranchImports(p.conditionalFields)...)
 	return dedupeImports(imports)
+}
+
+// isPlainObject reports whether the map is only fixed fields, which the
+// helper definition writer renders as a struct literal.
+func (p *MapParam) isPlainObject() bool {
+	return p.schemaRef == "" && p.schema == "" && p.valueSchemaRef == "" &&
+		len(p.valueFields) == 0 && len(p.validators) == 0 &&
+		len(p.conditionalFields) == 0 && p.valueType == ""
 }
 
 // WithSchema sets a raw CUE schema for the map structure.

@@ -261,7 +261,7 @@ func validateNoRequiredParameters(ctx context.Context, policy *v1beta1.PolicyDef
 				return err
 			}
 		}
-		opened, err := webhookutils.CompileOpenPolicyTemplate(ctx, policy.Spec.Scope, cueTemplate)
+		opened, err := webhookutils.CompileOpenPolicyTemplate(ctx, policy.Spec.Scope, policy.Namespace, cueTemplate)
 		if err == nil {
 			err = opened.Err()
 		}

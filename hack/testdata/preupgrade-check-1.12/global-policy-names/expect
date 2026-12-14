@@ -1,0 +1,6 @@
+exit 1
+error global-policy-names Application team-a/shadows
+error global-policy-names Application team-a/skips
+warn global-policies Application team-a/skips
+match same name as a global policy
+warn tenant-definitions Definitions outside vela-system

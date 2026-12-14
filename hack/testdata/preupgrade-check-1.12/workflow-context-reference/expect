@@ -1,0 +1,8 @@
+warn workflow-context-reference Application team-a/far
+warn workflow-context-reference Application team-a/odd
+warn workflow-context-reference Application team-a/orphan
+match which is in namespace vela-system, not the Application's
+match which is not named workflow-odd-context
+match which is not controlled by the Application
+warn workflow-context-reference Application team-a/hidden
+match could not be read \(Error from server \(Forbidden\)

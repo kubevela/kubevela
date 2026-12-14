@@ -188,8 +188,8 @@ func (g *GitlabAddonSource) SafeCopy() *GitlabAddonSource {
 // chart (pushed via `helm push oci://...`).
 //
 // The two transports authenticate through different fields. An http(s):// URL
-// uses Password, which stays in the registry ConfigMap. An oci:// URL uses
-// Token, which is moved into a Secret and referenced by TokenSecretRef. Setting
+// uses Password, an oci:// URL uses Token. The registry store moves either into
+// the registry's own Secret and records TokenSecretRef. Setting
 // the field belonging to the other scheme is a misconfiguration rather than a
 // fallback, because it would otherwise reach the registry as anonymous access
 // and fail as an opaque 401.
@@ -202,8 +202,8 @@ type HelmSource struct {
 	// Token authenticates an oci:// registry. For ECR the Username is "AWS" and
 	// the Token is the output of `aws ecr get-login-password`.
 	Token string `json:"token,omitempty"`
-	// TokenSecretRef names the Secret holding Token once it has been moved out
-	// of the ConfigMap.
+	// TokenSecretRef names the Secret holding Token, or Password for an
+	// http(s):// repository, once it has been moved out of the ConfigMap.
 	TokenSecretRef string `json:"tokenSecretRef,omitempty"`
 }
 

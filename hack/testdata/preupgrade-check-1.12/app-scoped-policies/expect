@@ -1,0 +1,5 @@
+error workload-writes PolicyDefinition team-a/team-backstage
+error workload-writes PolicyDefinition vela-system/writer
+warn tenant-definitions Definitions outside vela-system
+warn cross-namespace-reads PolicyDefinition team-a/team-backstage
+exit 1

@@ -37,11 +37,16 @@ import (
 // report where a value went as well as what was read, which is the half that
 // matters once a property is assembled from more than one source.
 func resolveSourceNode(node interface{}, resolver *sourceResolver) (interface{}, error) {
+	// Nothing to substitute: skip planning the blob, and return the copy
+	// evaluating it would.
+	if !mayHoldExpression(node) {
+		return copyTree(node), nil
+	}
 	ctx := resolver.goCtx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	out, err := celexpr.Vela.EvalTree(ctx, node, map[string]celengine.Resolver{
+	out, err := evalTree(ctx, node, map[string]celengine.Resolver{
 		propexpr.SourceIdent: celengine.ResolverFunc(resolver.resolveReads),
 		propexpr.ContextIdent: celengine.ResolverFunc(func(context.Context, []celengine.Read) (interface{}, error) {
 			return resolver.expressionContext(), nil
@@ -87,6 +92,9 @@ func (r *sourceResolver) resolveReads(_ context.Context, reads []celengine.Read)
 		name := read.Path[0]
 		values, err := r.resolve(name)
 		if err != nil {
+			return nil, err
+		}
+		if err := r.chargeResolved(name, values); err != nil {
 			return nil, err
 		}
 		resolved[name] = values

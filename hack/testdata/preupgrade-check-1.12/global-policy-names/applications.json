@@ -1,0 +1,70 @@
+{
+  "items": [
+    {
+      "metadata": {
+        "namespace": "team-a",
+        "name": "shadows",
+        "annotations": {}
+      },
+      "spec": {
+        "components": [],
+        "policies": [
+          {
+            "name": "p",
+            "type": "platform-labels"
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "team-a",
+        "name": "skips",
+        "annotations": {
+          "policy.oam.dev/skip-global": "true"
+        }
+      },
+      "spec": {
+        "components": [],
+        "policies": [
+          {
+            "name": "p",
+            "type": "platform-labels"
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "team-a",
+        "name": "own",
+        "annotations": {}
+      },
+      "spec": {
+        "components": [],
+        "policies": [
+          {
+            "name": "p",
+            "type": "my-policy"
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "team-b",
+        "name": "lists-global",
+        "annotations": {}
+      },
+      "spec": {
+        "components": [],
+        "policies": [
+          {
+            "name": "p",
+            "type": "platform-labels"
+          }
+        ]
+      }
+    }
+  ]
+}

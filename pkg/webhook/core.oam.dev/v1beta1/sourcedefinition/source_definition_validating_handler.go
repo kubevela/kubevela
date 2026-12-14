@@ -133,6 +133,10 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 	// admission has no parameters to hand them. Compiled against SourceCompiler,
 	// so a template importing a package a source may not use is refused here
 	// rather than at its first resolve.
+	if err := webhookutils.GuardSourceTemplate(ctx, cueTemplate); err != nil {
+		logger.WithStep("validate-cue").WithError(err).Error(err, "CUE template refused by the admission guard")
+		return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
+	}
 	if err := webhookutils.ValidateSourceTemplate(ctx, cueTemplate); err != nil {
 		logger.WithStep("validate-cue").WithError(err).Error(err, "CUE template contains syntax errors or invalid constructs - template compilation failed")
 		return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))

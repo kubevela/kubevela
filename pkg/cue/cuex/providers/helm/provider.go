@@ -30,6 +30,7 @@ import (
 	"golang.org/x/sync/singleflight"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/cli"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
@@ -144,10 +145,7 @@ type Provider struct {
 	helmClient           *cli.EnvSettings
 	cacheTTL             *CacheTTLConfig
 	cacheRecentEvictions *cache.LRUStore[string, string] // bounded ledger of recently-evicted keys → miss reason
-	releaseMu            sync.Mutex                      // serializes install/upgrade/uninstall calls
-	releaseFingerprints  map[string]string               // cluster/namespace/releaseName → fingerprint (chartVersion|valuesHash)
-	releaseManifests     map[string]string               // cluster/namespace/releaseName → last successful manifest
-	releaseVersions      map[string]int                  // cluster/namespace/releaseName → current release version number
+	releaseLocks         releaseLocks                    // one lock per cluster/namespace/release
 	// hubConfig returns the REST config managed clusters are reached through.
 	// Defaults to the Helm environment's own config; tests point it at a stub.
 	hubConfig        func() (*rest.Config, error)
@@ -159,6 +157,9 @@ type Provider struct {
 	// storage driver so they can exercise the install/upgrade dispatcher
 	// without a cluster.
 	actionConfigFactory func(ctx context.Context, namespace string) (*action.Configuration, error)
+	// restMapperFor tells a release's namespaced kinds from its cluster-scoped ones when the
+	// admission flags are checked (release_admission.go). Tests supply a static mapper.
+	restMapperFor func(*action.Configuration) (meta.RESTMapper, error)
 	// kubeClientFactory builds a kubernetes.Interface client for the cluster
 	// and user a render's context carries,
 	// used by the release-secret helpers (list, label, delete, validate
@@ -201,6 +202,17 @@ const (
 	// DefaultMutableVersionTTL is the default cache TTL for mutable chart tags
 	// (latest, dev, main, etc.).
 	DefaultMutableVersionTTL = 5 * time.Minute
+	// DefaultChartMaxBytes is the default cap on one chart archive or repository index.yaml
+	// downloaded over HTTP(S), and on each manifest and layer of an OCI chart pull. Chart archives are compressed and rarely pass a few MiB, but the
+	// index.yaml of a large public repository can run to tens of MiB, so the cap is well above
+	// the workflow HTTP response cap. Parsing an index keeps about 13 times its size live, some
+	// 420 MiB at this cap, so indexes are parsed one at a time (repoIndexConcurrency), which with
+	// the default chart cache stays inside the controller's default 1Gi memory limit.
+	// --helm-chart-max-bytes overrides it.
+	DefaultChartMaxBytes int64 = 32 << 20 // 32 MiB
+	// MaxChartMaxBytes is the largest --helm-chart-max-bytes honoured; a larger value is capped
+	// to it, which keeps the sums built on the cap (the OCI pull budget) from overflowing.
+	MaxChartMaxBytes int64 = 1 << 30 // 1 GiB
 )
 
 var (
@@ -220,7 +232,29 @@ var (
 	// when a component does not pin an explicit TTL via options.cache.
 	cacheTTLImmutableVersion = DefaultImmutableVersionTTL
 	cacheTTLMutableVersion   = DefaultMutableVersionTTL
+	// chartMaxBytes is the effective cap on one chart or index download over HTTP(S).
+	// InitChartFetch overwrites it from the controller flags.
+	chartMaxBytes = DefaultChartMaxBytes
 )
+
+// InitChartFetch sets the cap on one chart archive or repository index downloaded over HTTP(S).
+// A non-positive value falls back to DefaultChartMaxBytes, so a bad flag cannot remove the cap.
+func InitChartFetch(maxBytes int64) {
+	if maxBytes <= 0 {
+		klog.Warningf("helm chart max bytes %d is invalid (must be > 0); using default %d", maxBytes, DefaultChartMaxBytes)
+		maxBytes = DefaultChartMaxBytes
+	}
+	if maxBytes > MaxChartMaxBytes {
+		klog.Warningf("helm chart max bytes %d is above the largest supported value; using %d", maxBytes, MaxChartMaxBytes)
+		maxBytes = MaxChartMaxBytes
+	}
+	chartMaxBytes = maxBytes
+}
+
+// ChartMaxBytes returns the effective cap on one chart or index download over HTTP(S).
+func ChartMaxBytes() int64 {
+	return chartMaxBytes
+}
 
 // InitChartCache configures the chart cache before the provider singleton is
 // built. ctx SHOULD be the controller's root context so the sweeper goroutine
@@ -296,15 +330,9 @@ func NewProvider() *Provider {
 			helmClient:           cli.New(),
 			cacheTTL:             DefaultCacheTTLConfig(),
 			cacheRecentEvictions: cacheRecentEvictions,
-			releaseFingerprints:  make(map[string]string),
-			releaseManifests:     make(map[string]string),
-			releaseVersions:      make(map[string]int),
 			clusterClients:       newBoundedStore[*clusterClients](ctx, clusterClientsCacheSize, time.Minute),
 		}
-		globalProvider.hubConfig = globalProvider.helmClient.RESTClientGetter().ToRESTConfig
-		globalProvider.actionConfigFactory = globalProvider.getActionConfig
-		globalProvider.kubeClientFactory = globalProvider.getKubeClientset
-		globalProvider.ownerAppExists = hubAppExists
+		globalProvider.useClusterDefaults()
 	})
 	return globalProvider
 }
@@ -334,16 +362,20 @@ func NewProviderWithConfig(ttlConfig *CacheTTLConfig) *Provider {
 		helmClient:           cli.New(),
 		cacheTTL:             ttlConfig,
 		cacheRecentEvictions: cacheRecentEvictions,
-		releaseFingerprints:  make(map[string]string),
-		releaseManifests:     make(map[string]string),
-		releaseVersions:      make(map[string]int),
 		clusterClients:       newBoundedStore[*clusterClients](ctx, clusterClientsCacheSize, time.Minute),
 	}
+	p.useClusterDefaults()
+	return p
+}
+
+// useClusterDefaults points every cluster-facing hook at the real cluster. Both constructors
+// call it, so the singleton and a configured provider cannot differ in what they leave unset.
+func (p *Provider) useClusterDefaults() {
 	p.hubConfig = p.helmClient.RESTClientGetter().ToRESTConfig
 	p.actionConfigFactory = p.getActionConfig
+	p.restMapperFor = defaultRESTMapperFor
 	p.kubeClientFactory = p.getKubeClientset
 	p.ownerAppExists = hubAppExists
-	return p
 }
 
 // Close releases any resources held by the provider, including cancelling the context.

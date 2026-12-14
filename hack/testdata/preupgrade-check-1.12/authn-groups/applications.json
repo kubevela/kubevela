@@ -1,0 +1,85 @@
+{
+  "items": [
+    {
+      "metadata": {
+        "namespace": "team-a",
+        "name": "outside",
+        "annotations": {
+          "app.oam.dev/username": "alice",
+          "app.oam.dev/group": "kubevela:devs,system:masters"
+        }
+      },
+      "spec": {
+        "components": [
+          {
+            "name": "web",
+            "type": "webservice",
+            "properties": {
+              "image": "nginx"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "team-a",
+        "name": "padded",
+        "annotations": {
+          "app.oam.dev/username": "bob",
+          "app.oam.dev/group": "kubevela:devs, kubevela:ops"
+        }
+      },
+      "spec": {
+        "components": [
+          {
+            "name": "web",
+            "type": "webservice",
+            "properties": {
+              "image": "nginx"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "team-a",
+        "name": "inside",
+        "annotations": {
+          "app.oam.dev/username": "carol",
+          "app.oam.dev/group": "kubevela:devs,oidc:kubevela:ops"
+        }
+      },
+      "spec": {
+        "components": [
+          {
+            "name": "web",
+            "type": "webservice",
+            "properties": {
+              "image": "nginx"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "team-a",
+        "name": "anonymous",
+        "annotations": {}
+      },
+      "spec": {
+        "components": [
+          {
+            "name": "web",
+            "type": "webservice",
+            "properties": {
+              "image": "nginx"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

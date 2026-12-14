@@ -232,6 +232,7 @@ func readModuleSource(ctx context.Context, dir string) (*moduleSource, error) {
 
 // readGoModule compiles the defkit Go module in dir into src.
 func readGoModule(ctx context.Context, dir string, src *moduleSource) error {
+	noticeModuleCodeRuns(cmdutil.NewDefaultIOStreams(), dir, "")
 	module, err := goloader.LoadModule(ctx, dir, goloader.DefaultModuleLoadOptions())
 	if err != nil {
 		return fmt.Errorf("load module %s: %w", dir, err)

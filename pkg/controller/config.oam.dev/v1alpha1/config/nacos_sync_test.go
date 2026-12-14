@@ -629,6 +629,23 @@ template: {
 		Expect(fake.publishCount()).Should(Equal(1))
 	})
 
+	It("refuses an endpoint that names a destination the outbound policy blocks, before connecting", func() {
+		endpoint := legacyEndpoint("nacos-blocked")
+		endpoint.Data[legacyconfig.SaveInputPropertiesKey] = []byte(`{"servers":[{"ipAddr":"169.254.169.254","port":80}]}`)
+		Expect(k8sClient.Create(ctx, endpoint)).Should(Succeed())
+		availableTemplate("nc-app-blocked", nacosTemplateCUE("nacos-blocked"))
+		reads, publishes := fake.readCount(), fake.publishCount()
+		cfg := newConfig("nc-db-blocked", "nc-app-blocked", 3306)
+		Expect(k8sClient.Create(ctx, cfg)).Should(Succeed())
+
+		Eventually(nacosSynced(cfg), 15*time.Second, time.Second).Should(HavePrefix("False/"))
+		var got configv1alpha1.Config
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cfg), &got)).Should(Succeed())
+		Expect(got.Status.GetCondition(configv1alpha1.ConditionNacosSynced).Message).Should(ContainSubstring("outbound policy refuses"))
+		Expect(fake.readCount()).Should(Equal(reads), "no client was built, so nothing was read")
+		Expect(fake.publishCount()).Should(Equal(publishes))
+	})
+
 	It("retries a failed publish with backoff and records each attempt on the condition", func() {
 		Expect(k8sClient.Create(ctx, legacyEndpoint("nacos-f"))).Should(Succeed())
 		availableTemplate("nc-app-f", nacosTemplateCUE("nacos-f"))
@@ -641,7 +658,8 @@ template: {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cfg), &got)).Should(Succeed())
 		Expect(got.Status.Phase).Should(Equal(configv1alpha1.ConfigPhaseAvailable))
 		Expect(got.Status.SecretRef).ShouldNot(BeNil())
-		Expect(got.Status.GetCondition(configv1alpha1.ConditionNacosSynced).Message).Should(ContainSubstring("nacos: 503"))
+		Expect(got.Status.GetCondition(configv1alpha1.ConditionNacosSynced).Message).Should(ContainSubstring("fail to publish the config to the nacos server"))
+		Expect(got.Status.GetCondition(configv1alpha1.ConditionNacosSynced).Message).ShouldNot(ContainSubstring("nacos: 503"), "what the server answered stays in the controller log")
 		Expect(got.Status.ExpandedWriter.Nacos.ContentHash).Should(BeEmpty(), "no successful sync recorded yet")
 		Expect(got.Status.ExpandedWriter.Nacos.Endpoint.Name).Should(Equal("nacos-f"), "the endpoint is recorded on a failed attempt too")
 		By("the requeue keeps trying while Nacos keeps failing")
@@ -791,8 +809,7 @@ template: {
 		Expect(k8sClient.Create(ctx, cfg)).Should(Succeed())
 
 		var got configv1alpha1.Config
-		eventuallyConfigPhase(ctx, client.ObjectKeyFromObject(cfg), configv1alpha1.ConfigPhaseError, &got)
-		Expect(got.Status.GetCondition("Synced").Message).Should(ContainSubstring("nacos.endpoint.name is required"))
+		eventuallyConfigError(ctx, client.ObjectKeyFromObject(cfg), "nacos.endpoint.name is required", &got)
 		Expect(fake.calls()).Should(Equal(0))
 	})
 })

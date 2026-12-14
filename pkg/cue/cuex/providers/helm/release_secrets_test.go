@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"strings"
 
-	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -47,30 +46,6 @@ func providerWithFakeClientset(seed ...*corev1.Secret) (*Provider, *clientsetfak
 }
 
 var _ = Describe("release_secrets", func() {
-
-	Describe("InvalidateRelease", func() {
-		It("should clear all cache entries for a release", func() {
-			p := NewProviderWithConfig(nil)
-
-			cacheKey := releaseCacheKey(pkgmulticluster.Local, "default", "test-rel")
-			p.releaseMu.Lock()
-			p.releaseFingerprints[cacheKey] = "fp1"
-			p.releaseManifests[cacheKey] = "manifest"
-			p.releaseVersions[cacheKey] = 1
-			p.releaseMu.Unlock()
-
-			Expect(p.releaseFingerprints[cacheKey]).To(Equal("fp1"))
-
-			p.InvalidateRelease(pkgmulticluster.Local, "test-rel", "default")
-
-			_, ok := p.releaseFingerprints[cacheKey]
-			Expect(ok).To(BeFalse())
-			_, ok = p.releaseManifests[cacheKey]
-			Expect(ok).To(BeFalse())
-			_, ok = p.releaseVersions[cacheKey]
-			Expect(ok).To(BeFalse())
-		})
-	})
 
 	Describe("listReleaseSecretNames against a fake clientset", func() {
 		It("returns names of vela-owned helm release secrets", func() {

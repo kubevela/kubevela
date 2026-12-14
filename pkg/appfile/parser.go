@@ -29,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ktypes "k8s.io/apimachinery/pkg/types"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,6 +51,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 	"github.com/oam-dev/kubevela/pkg/definition/propexpr"
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/monitor/metrics"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
@@ -72,6 +74,10 @@ func (fn TemplateLoaderFn) LoadTemplate(ctx context.Context, c client.Client, ca
 type Parser struct {
 	client     client.Client
 	tmplLoader TemplateLoaderFn
+	// allowAbstract lets a component or trait name an abstract definition directly. Only a
+	// definition test, which may be testing the base itself, sets it; an Application never may,
+	// and its dry run shows what the controller would do.
+	allowAbstract bool
 }
 
 // NewApplicationParser create appfile parser
@@ -90,6 +96,13 @@ func NewDryRunApplicationParser(cli client.Client, defs []*unstructured.Unstruct
 	}
 }
 
+// AllowAbstract lets p render an abstract definition named directly as a component or trait
+// type, for a definition test of the base itself.
+func (p *Parser) AllowAbstract() *Parser {
+	p.allowAbstract = true
+	return p
+}
+
 // GenerateAppFile generate appfile for the application to run, if the application is controlled by PublishVersion,
 // the application revision will be used to create the appfile
 func (p *Parser) GenerateAppFile(ctx context.Context, app *v1beta1.Application) (*Appfile, error) {
@@ -103,7 +116,7 @@ func (p *Parser) GenerateAppFile(ctx context.Context, app *v1beta1.Application) 
 		return nil, err
 	} else if isLatest {
 		app.Spec = appRev.Spec.Application.Spec
-		return p.GenerateAppFileFromRevision(appRev)
+		return p.GenerateAppFileFromRevisionAs(ctx, appRev, app)
 	}
 	return p.GenerateAppFileFromApp(ctx, app)
 }
@@ -186,6 +199,14 @@ func newAppFile(app *v1beta1.Application) *Appfile {
 	return file
 }
 
+// FlagPinnedRevisionOwner is --legacy-pinned-revision-owner: whether a pinned
+// Application may still render from a revision the controller did not make
+// for it.
+const FlagPinnedRevisionOwner = "pinned-revision-owner"
+
+// LegacyPinnedRevisionOwner is --legacy-pinned-revision-owner.
+var LegacyPinnedRevisionOwner = legacy.Off
+
 // isLatestPublishVersion checks if the latest application revision has the same publishVersion with the application,
 // return true and the latest ApplicationRevision if they share the same publishVersion
 func (p *Parser) isLatestPublishVersion(ctx context.Context, app *v1beta1.Application) (bool, *v1beta1.ApplicationRevision, error) {
@@ -202,13 +223,39 @@ func (p *Parser) isLatestPublishVersion(ctx context.Context, app *v1beta1.Applic
 		}
 		return false, nil, errors.Wrapf(err, "failed to load latest application revision")
 	}
+	if err := appRev.Spec.DecodeError(); err != nil {
+		return false, nil, errors.Wrapf(err, "latest application revision %s", appRev.Name)
+	}
 	if !metav1.HasAnnotation(appRev.ObjectMeta, oam.AnnotationPublishVersion) {
 		return false, nil, nil
 	}
 	if app.GetAnnotations()[oam.AnnotationPublishVersion] != appRev.GetAnnotations()[oam.AnnotationPublishVersion] {
 		return false, nil, nil
 	}
+	// The revision is picked by status.latestRevision, which the Application's users can
+	// write. Render from it only when the controller created it for this Application:
+	// controlled by core.oam.dev's Application with its UID and labelled with its name, as
+	// FinalizeAndApplyAppRevision writes it. Otherwise, under --legacy-pinned-revision-owner=off,
+	// fail rather than fall back to the live spec, which would quietly move a pinned Application on.
+	if !controlledByApplication(appRev, app) || appRev.GetLabels()[oam.LabelAppName] != app.GetName() {
+		detail := fmt.Sprintf("application revision %s was not created by the controller for Application %s/%s, so the pinned publishVersion %q cannot be rendered from it",
+			appRev.Name, app.GetNamespace(), app.GetName(), app.GetAnnotations()[oam.AnnotationPublishVersion])
+		if err := LegacyPinnedRevisionOwner.Check(ctx, nil, nil, FlagPinnedRevisionOwner, detail); err != nil {
+			return false, nil, err
+		}
+	}
 	return true, appRev, nil
+}
+
+// controlledByApplication reports whether rev's controller reference names app: its UID, the
+// core.oam.dev group and the Application kind.
+func controlledByApplication(rev *v1beta1.ApplicationRevision, app *v1beta1.Application) bool {
+	c := metav1.GetControllerOf(rev)
+	if c == nil || c.UID != app.GetUID() || c.Kind != v1beta1.ApplicationKind {
+		return false
+	}
+	gv, err := schema.ParseGroupVersion(c.APIVersion)
+	return err == nil && gv.Group == v1beta1.Group
 }
 
 // inheritLabelAndAnnotationFromAppRev is a compatible function, that we can't record metadata for application object in AppRev
@@ -237,7 +284,24 @@ func inheritLabelAndAnnotationFromAppRev(appRev *v1beta1.ApplicationRevision) {
 }
 
 // GenerateAppFileFromRevision converts an application revision to an Appfile
-func (p *Parser) GenerateAppFileFromRevision(appRev *v1beta1.ApplicationRevision) (*Appfile, error) {
+func (p *Parser) GenerateAppFileFromRevision(ctx context.Context, appRev *v1beta1.ApplicationRevision) (*Appfile, error) {
+	return p.generateAppFileFromRevision(ctx, appRev, nil)
+}
+
+// GenerateAppFileFromRevisionAs is GenerateAppFileFromRevision for an Application pinned to or
+// held at appRev: the revision decides what runs, and, with AuthenticateApplication on, app, the
+// live Application, who it runs as. The Application a revision holds keeps the identity
+// annotations of the day the revision was made, and the signature of a key that may be gone since.
+func (p *Parser) GenerateAppFileFromRevisionAs(ctx context.Context, appRev *v1beta1.ApplicationRevision, app *v1beta1.Application) (*Appfile, error) {
+	return p.generateAppFileFromRevision(ctx, appRev, &app.ObjectMeta)
+}
+
+func (p *Parser) generateAppFileFromRevision(ctx context.Context, appRev *v1beta1.ApplicationRevision, runsAs *metav1.ObjectMeta) (*Appfile, error) {
+	// Read as is, a revision whose compressed spec could not be decoded has no components and
+	// would render as an Application that runs nothing.
+	if err := appRev.Spec.DecodeError(); err != nil {
+		return nil, errors.Wrapf(err, "application revision %s", appRev.Name)
+	}
 	// The revision's spec is what this path parses, so it is judged here as
 	// GenerateAppFileFromApp judges a live one: a pinned Application takes this
 	// path on every reconcile and would otherwise reach the workflow and wait
@@ -248,8 +312,10 @@ func (p *Parser) GenerateAppFileFromRevision(appRev *v1beta1.ApplicationRevision
 
 	inheritLabelAndAnnotationFromAppRev(appRev)
 
-	ctx := context.Background()
 	appfile := newAppFile(appRev.Spec.Application.DeepCopy())
+	if runsAs != nil && utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication) {
+		auth.CarryIdentity(runsAs, &appfile.app.ObjectMeta)
+	}
 	appfile.KubeClient = p.client
 	appfile.AppRevision = appRev
 	appfile.AppRevisionName = appRev.Name
@@ -272,7 +338,7 @@ func (p *Parser) GenerateAppFileFromRevision(appRev *v1beta1.ApplicationRevision
 	if err := p.parseSourcesFromRevision(appfile); err != nil {
 		return nil, errors.Wrap(err, "failed to parseSourcesFromRevision")
 	}
-	if err := p.parseReferredObjectsFromRevision(appfile); err != nil {
+	if err := p.parseReferredObjectsFromRevision(ctx, appfile); err != nil {
 		return nil, errors.Wrap(err, "failed to parseReferredObjects")
 	}
 
@@ -309,7 +375,11 @@ func (p *Parser) parseWorkflowStepsForLegacyRevision(ctx context.Context, af *Ap
 	return nil
 }
 
-func (p *Parser) parseReferredObjectsFromRevision(af *Appfile) error {
+func (p *Parser) parseReferredObjectsFromRevision(ctx context.Context, af *Appfile) error {
+	if ReadsReferredObjectsLive(af.app) {
+		af.ReferredObjects = nil
+		return p.parseReferredObjects(ctx, af)
+	}
 	af.ReferredObjects = []*unstructured.Unstructured{}
 	for _, obj := range af.AppRevision.Spec.ReferredObjects {
 		un := &unstructured.Unstructured{}
@@ -323,6 +393,10 @@ func (p *Parser) parseReferredObjectsFromRevision(af *Appfile) error {
 
 func (p *Parser) parseReferredObjects(ctx context.Context, af *Appfile) error {
 	ctx = auth.ContextWithUserInfo(ctx, af.app)
+	// The Application's URLs share one budget, and each is fetched once however often it is named:
+	// the number of components and URLs is not bounded, so neither would their cost be.
+	budget := utilscommon.NewRefObjectsBudget()
+	fetched := map[string][]*unstructured.Unstructured{}
 	for _, comp := range af.Components {
 		if comp.Type != v1alpha1.RefObjectsComponentType {
 			continue
@@ -342,12 +416,17 @@ func (p *Parser) parseReferredObjects(ctx context.Context, af *Appfile) error {
 			return fmt.Errorf("referring objects from url is disabled")
 		}
 		for _, url := range spec.URLs {
-			objs, err := utilscommon.HTTPGetKubernetesObjects(ctx, url)
-			if err != nil {
-				return fmt.Errorf("failed to load Kubernetes objects from url %s: %w", url, err)
-			}
-			for _, obj := range objs {
-				util.AddAnnotations(obj, map[string]string{oam.AnnotationResourceURL: url})
+			objs, ok := fetched[url]
+			if !ok {
+				var err error
+				objs, err = utilscommon.HTTPGetKubernetesObjectsWithBudget(ctx, url, budget)
+				if err != nil {
+					return fmt.Errorf("failed to load Kubernetes objects from url %s: %w", url, err)
+				}
+				for _, obj := range objs {
+					util.AddAnnotations(obj, map[string]string{oam.AnnotationResourceURL: url})
+				}
+				fetched[url] = objs
 			}
 			af.ReferredObjects = component.AppendUnstructuredObjects(af.ReferredObjects, objs...)
 		}
@@ -621,11 +700,21 @@ func (p *Parser) makeComponentFromRevision(name, typ string, capType types.CapTy
 }
 
 func (p *Parser) convertTemplate2Component(name, typ string, capType types.CapType, props *runtime.RawExtension, templ *Template) (*Component, error) {
+	if cd := templ.ComponentDefinition; cd != nil && cd.Spec.Abstract && !p.allowAbstract {
+		return nil, abstractTypeError(typ, "component")
+	}
 	settings, err := util.RawExtension2Map(props)
 	if err != nil {
 		return nil, errors.WithMessagef(err, "fail to parse settings for %s", name)
 	}
-	cpType, err := util.ConvertDefinitionRevName(typ)
+	var version string
+	switch {
+	case templ.ComponentDefinition != nil:
+		version = templ.ComponentDefinition.Spec.Version
+	case templ.PolicyDefinition != nil:
+		version = templ.PolicyDefinition.Spec.Version
+	}
+	cpType, err := util.RenderedTypeName(typ, version)
 	if err != nil {
 		cpType = typ
 	}
@@ -846,7 +935,14 @@ func (p *Parser) parseTraitFromRevision(name string, properties map[string]inter
 }
 
 func (p *Parser) convertTemplate2Trait(name string, properties map[string]interface{}, templ *Template) (*Trait, error) {
-	traitName, err := util.ConvertDefinitionRevName(name)
+	if td := templ.TraitDefinition; td != nil && td.Spec.Abstract && !p.allowAbstract {
+		return nil, abstractTypeError(name, "trait")
+	}
+	var version string
+	if td := templ.TraitDefinition; td != nil {
+		version = td.Spec.Version
+	}
+	traitName, err := util.RenderedTypeName(name, version)
 	if err != nil {
 		traitName = name
 	}
@@ -862,6 +958,13 @@ func (p *Parser) convertTemplate2Trait(name string, properties map[string]interf
 		FullTemplate:       templ,
 		engine:             definition.NewTraitAbstractEngineWithTypeLabel(traitName, typeLabel, templ.Ancestors...),
 	}, nil
+}
+
+// abstractTypeError refuses an abstract definition named as a component or trait type. Admission
+// refuses it too; this is for one that got past it, through a policy or from before the
+// definition was marked. An abstract definition is still used as what a named type extends.
+func abstractTypeError(typ, kind string) error {
+	return errors.Errorf("%s %s is abstract and cannot be used directly; name a %s that extends it", kind, typ, kind)
 }
 
 // traitTypeLabel returns the trait.oam.dev/type value for a trait's outputs.

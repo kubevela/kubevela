@@ -36,6 +36,7 @@ import (
 
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
+	"github.com/oam-dev/kubevela/pkg/cue/nesting"
 	"github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
@@ -71,8 +72,27 @@ func BuildCUEScriptWithDefaultContext(defaultContext []byte, content []byte) CUE
 	return CUE(content) + "\n" + CUE(defaultContext)
 }
 
+// checkNesting refuses a script nested deeper than nesting.MaxDepth. Every helper here that
+// compiles the script calls it first: CUE's parser recurses once per level with no limit, and a
+// stack overflow is fatal to the process, so a config template from a source admission never
+// saw (a config-template-* ConfigMap) could otherwise take down whatever parses it.
+func (c CUE) checkNesting() error {
+	return nesting.Check(string(c), nesting.MaxDepth)
+}
+
+// checkPropertiesNesting is checkNesting for properties, which the helpers parse as CUE too.
+func checkPropertiesNesting(propertiesJSON []byte) error {
+	if err := nesting.Check(string(propertiesJSON), nesting.MaxDepth); err != nil {
+		return fmt.Errorf("the properties are invalid: %w", err)
+	}
+	return nil
+}
+
 // ParseToValue parse the cue script to cue.Value
 func (c CUE) ParseToValue() (cue.Value, error) {
+	if err := c.checkNesting(); err != nil {
+		return cue.Value{}, err
+	}
 	// the cue script must be first, it could include the imports
 	template := string(c) + "\n" + BaseTemplate
 	v := cuecontext.New().CompileString(template)
@@ -81,6 +101,9 @@ func (c CUE) ParseToValue() (cue.Value, error) {
 
 // ParseToValueWithCueX parse the cue script to cue.Value
 func (c CUE) ParseToValueWithCueX(ctx context.Context) (cue.Value, error) {
+	if err := c.checkNesting(); err != nil {
+		return cue.Value{}, err
+	}
 	// the cue script must be first, it could include the imports
 	template := string(c) + "\n" + BaseTemplate
 	val, err := velacuex.ConfigCompiler.Get().CompileStringWithOptions(ctx, template, cuex.DisableResolveProviderFunctions{})
@@ -92,6 +115,9 @@ func (c CUE) ParseToValueWithCueX(ctx context.Context) (cue.Value, error) {
 
 // ParseToTemplateValue parse the cue script to cue.Value. It must include a valid template.
 func (c CUE) ParseToTemplateValue() (cue.Value, error) {
+	if err := c.checkNesting(); err != nil {
+		return cue.Value{}, err
+	}
 	// the cue script must be first, it could include the imports
 	template := string(c) + "\n" + BaseTemplate
 	v := cuecontext.New().CompileString(template)
@@ -130,13 +156,22 @@ func (c CUE) ParseToTemplateValueWithCueX(ctx context.Context) (cue.Value, error
 // The context variables could be referenced in all fields.
 // The parameter only could be referenced in the template area.
 func (c CUE) MergeValues(context interface{}, properties map[string]interface{}) (cue.Value, error) {
+	if err := c.checkNesting(); err != nil {
+		return cue.Value{}, err
+	}
 	parameterByte, err := json.Marshal(properties)
 	if err != nil {
 		return cue.Value{}, fmt.Errorf("the parameter is invalid %w", err)
 	}
+	if err := checkPropertiesNesting(parameterByte); err != nil {
+		return cue.Value{}, err
+	}
 	contextByte, err := json.Marshal(context)
 	if err != nil {
 		return cue.Value{}, fmt.Errorf("the context is invalid %w", err)
+	}
+	if err := nesting.Check(string(contextByte), nesting.MaxDepth); err != nil {
+		return cue.Value{}, fmt.Errorf("the context is invalid: %w", err)
 	}
 	var script = strings.Builder{}
 	_, err = script.WriteString(string(c) + "\n")
@@ -196,6 +231,9 @@ func propertiesToExpr(properties map[string]interface{}) (ast.Expr, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the properties is invalid %w", err)
 	}
+	if err := checkPropertiesNesting(propertiesByte); err != nil {
+		return nil, err
+	}
 	expr, err := parser.ParseExpr("properties.cue", propertiesByte)
 	if err != nil {
 		return nil, fmt.Errorf("the properties is invalid %w", err)
@@ -206,6 +244,9 @@ func propertiesToExpr(properties map[string]interface{}) (ast.Expr, error) {
 // RunAndOutputWithCueX run the cue script and return the values of the specified field.
 // The output field must be under the template field.
 func (c CUE) RunAndOutputWithCueX(ctx context.Context, context interface{}, properties map[string]interface{}, outputField ...string) (cue.Value, error) {
+	if err := c.checkNesting(); err != nil {
+		return cue.Value{}, err
+	}
 	// Validate the properties
 	if err := c.ValidatePropertiesWithCueX(ctx, properties); err != nil {
 		return cue.Value{}, err
@@ -253,6 +294,9 @@ func (c CUE) ValidateProperties(properties map[string]interface{}) error {
 	propertiesByte, err := json.Marshal(properties)
 	if err != nil {
 		return fmt.Errorf("the properties is invalid %w", err)
+	}
+	if err := checkPropertiesNesting(propertiesByte); err != nil {
+		return err
 	}
 	newCue := strings.Builder{}
 	newCue.WriteString(parameterStr + "\n")

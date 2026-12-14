@@ -365,3 +365,43 @@ func TestTableRoundTripper(t *testing.T) {
 	expectedAccept := "application/json;as=Table;v=v1;g=meta.k8s.io,application/json"
 	r.Equal(expectedAccept, capturedReq.Header.Get("Accept"))
 }
+
+func TestRawDetailsReadsTheLastAppliedRecord(t *testing.T) {
+	live := []byte(`{"kind":"ConfigMap","metadata":{"name":"live"}}`)
+	for name, tc := range map[string]struct {
+		record string
+		want   string
+	}{
+		"no record":      {want: string(live)},
+		"a record":       {record: `{"kind":"ConfigMap","metadata":{"name":"applied"}}`, want: `{"kind":"ConfigMap","metadata":{"name":"applied"}}`},
+		"the - sentinel": {record: "-", want: string(live)},
+		"skip":           {record: "skip", want: string(live)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var annotations map[string]string
+			if tc.record != "" {
+				annotations = map[string]string{"app.oam.dev/last-applied-configuration": tc.record}
+			}
+			require.Equal(t, tc.want, string(rawDetails(live, annotations)))
+		})
+	}
+}
+
+type requestRecorder struct{ req *http.Request }
+
+func (r *requestRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.req = req
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+}
+
+func TestTableRequestsIncludeTheObjectOnlyForTheRawView(t *testing.T) {
+	for includeObject, want := range map[bool]string{false: "", true: "Object"} {
+		rec := &requestRecorder{}
+		req, err := http.NewRequest(http.MethodGet, "https://example/apis/core.oam.dev/v1alpha1/namespaces/default/policies/p", nil)
+		require.NoError(t, err)
+		_, err = tableRoundTripper{rt: rec, includeObject: includeObject}.RoundTrip(req)
+		require.NoError(t, err)
+		require.Equal(t, want, rec.req.URL.Query().Get("includeObject"), "includeObject %v", includeObject)
+		require.Contains(t, rec.req.Header.Get("Accept"), "as=Table")
+	}
+}

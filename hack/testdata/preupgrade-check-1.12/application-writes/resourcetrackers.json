@@ -1,0 +1,23 @@
+{"items": [
+  {"metadata": {"name": "web-team-a", "labels": {"app.oam.dev/name": "web", "app.oam.dev/namespace": "team-a"}},
+   "spec": {"managedResources": [
+     {"cluster": "local", "apiVersion": "apps/v1", "kind": "Deployment", "namespace": "team-a", "name": "web"},
+     {"cluster": "local", "apiVersion": "apps/v1", "kind": "Deployment", "namespace": "vela-system", "name": "sneaky"}]}},
+  {"metadata": {"name": "rbac-team-b", "labels": {"app.oam.dev/name": "rbac", "app.oam.dev/namespace": "team-b"}},
+   "spec": {"managedResources": [
+     {"cluster": "local", "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding", "name": "team-b-admin"},
+     {"cluster": "edge", "apiVersion": "v1", "kind": "Namespace", "namespace": "", "name": "team-b-edge"}]}},
+  {"metadata": {"name": "roles-team-c", "labels": {"app.oam.dev/name": "roles", "app.oam.dev/namespace": "team-c"}},
+   "spec": {"managedResources": [
+     {"cluster": "local", "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "name": "team-c-reader"}]}},
+  {"metadata": {"name": "old-team-d", "labels": {"app.oam.dev/name": "old", "app.oam.dev/namespace": "team-d"}},
+   "spec": {"managedResources": [
+     {"cluster": "local", "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "name": "gone", "deleted": true}]}},
+  {"metadata": {"name": "addon-fluxcd-vela-system", "labels": {"app.oam.dev/name": "addon-fluxcd", "app.oam.dev/namespace": "vela-system"}},
+   "spec": {"managedResources": [
+     {"cluster": "local", "apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition", "name": "helmreleases.helm.toolkit.fluxcd.io"},
+     {"cluster": "local", "apiVersion": "apps/v1", "kind": "Deployment", "namespace": "vela-system", "name": "flux"}]}},
+  {"metadata": {"name": "not-an-app", "labels": {}},
+   "spec": {"managedResources": [
+     {"cluster": "local", "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "name": "x"}]}}
+]}

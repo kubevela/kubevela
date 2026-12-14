@@ -17,22 +17,27 @@ limitations under the License.
 package cli
 
 import (
+	"bufio"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
 	"cuelang.org/go/cue"
 	"github.com/kubevela/pkg/cue/cuex"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/releaseutil"
 	"helm.sh/helm/v3/pkg/storage"
 	appsv1 "k8s.io/api/apps/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -73,6 +78,9 @@ const (
 	defaultHelmDriver = "secret"
 	adoptCUETempVal   = "adopt"
 	adoptCUETempFunc  = "#Adopt"
+
+	helmReleaseNameAnnotation      = "meta.helm.sh/release-name"
+	helmReleaseNamespaceAnnotation = "meta.helm.sh/release-namespace"
 )
 
 //go:embed adopt-templates/default.cue
@@ -107,6 +115,13 @@ type AdoptOptions struct {
 	HelmStore            *storage.Storage
 	HelmRelease          *release.Release
 	HelmReleaseRevisions []*release.Release
+	// HelmAllowCrossNamespace keeps release objects that live outside the
+	// release's own namespace (they must still carry Helm's ownership
+	// annotations for the release).
+	HelmAllowCrossNamespace bool
+	// helmStorageNamespace is the namespace the release records were read
+	// from ("" when the Helm storage spans all namespaces).
+	helmStorageNamespace string
 
 	NativeResourceRefs []*resourceRef
 
@@ -237,6 +252,7 @@ func (opt *AdoptOptions) Init(f velacmd.Factory, cmd *cobra.Command, args []stri
 		}
 		actionConfig := new(action.Configuration)
 		opt.HelmReleaseNamespace = opt.AppNamespace
+		opt.helmStorageNamespace = opt.AppNamespace
 		if err := actionConfig.Init(
 			util.NewRestConfigGetterByConfig(f.Config(), opt.HelmReleaseNamespace),
 			opt.HelmReleaseNamespace,
@@ -300,6 +316,10 @@ func (opt *AdoptOptions) MultipleRun(f velacmd.Factory, cmd *cobra.Command) erro
 					continue
 				}
 				firstElement := item
+				// Only the local cluster was queried. A cluster label already on
+				// the object is whatever its writer chose, and the template would
+				// otherwise schedule the adopted object onto that cluster.
+				_ = k8s.AddLabel(&firstElement, oam.LabelAppCluster, multicluster.Local)
 				r := []*unstructured.Unstructured{&firstElement}
 				peers, err := engine.GetPeerResources(ctx, itemIdentifier)
 				if err != nil {
@@ -320,6 +340,7 @@ func (opt *AdoptOptions) MultipleRun(f velacmd.Factory, cmd *cobra.Command) erro
 						_, _ = fmt.Fprintf(opt.Out, "Warning: failed to get resource %s/%s: %s\n", peer.Namespace, peer.Name, err.Error())
 						continue
 					}
+					_ = k8s.AddLabel(peerResource, oam.LabelAppCluster, multicluster.Local)
 					r = append(r, peerResource)
 				}
 				resources = append(resources, r)
@@ -344,11 +365,12 @@ func (opt *AdoptOptions) MultipleRun(f velacmd.Factory, cmd *cobra.Command) erro
 	}
 	for _, r := range releases {
 		opt.AppName = r.Name
-		opt.AppNamespace = r.Namespace
+		opt.AppNamespace = opt.helmStorageNamespace
 		opt.HelmReleaseName = r.Name
 		opt.HelmReleaseNamespace = r.Namespace
+		opt.Resources = nil
 		// TODO(fog): filter the helm that already adopted by vela
-		if err := opt.loadHelm(); err != nil {
+		if err := opt.loadHelm(ctx, f); err != nil {
 			_, _ = fmt.Fprintf(opt.Out, "Error: failed to load helm for %s/%s: %s", opt.AppNamespace, opt.AppName, err.Error())
 			continue
 		}
@@ -393,7 +415,7 @@ func (opt *AdoptOptions) Complete(f velacmd.Factory, cmd *cobra.Command, args []
 		if opt.AppName == "" {
 			opt.AppName = opt.HelmReleaseName
 		}
-		if err := opt.loadHelm(); err != nil {
+		if err := opt.loadHelm(cmd.Context(), f); err != nil {
 			return err
 		}
 	default:
@@ -451,7 +473,16 @@ func (opt *AdoptOptions) loadNative(f velacmd.Factory, cmd *cobra.Command) error
 	return nil
 }
 
-func (opt *AdoptOptions) loadHelm() error {
+// loadHelm reads the latest revision of the Helm release and collects the
+// objects it manages.
+//
+// A release record is a Secret (or ConfigMap) that anyone who may write those
+// in its namespace can forge, so it is used only as a list of candidates: the
+// record must belong to the namespace it was stored in, and each listed object
+// is read from the cluster and adopted only when it exists and carries Helm's
+// ownership annotations for this release. The live object, not the manifest in
+// the record, is what gets adopted.
+func (opt *AdoptOptions) loadHelm(ctx context.Context, f velacmd.Factory) error {
 	opt.HelmStore = opt.HelmConfig.Releases
 	revisions, err := opt.HelmStore.History(opt.HelmReleaseName)
 	if err != nil {
@@ -461,21 +492,256 @@ func (opt *AdoptOptions) loadHelm() error {
 		return fmt.Errorf("helm release %s/%s not found", opt.HelmReleaseNamespace, opt.HelmReleaseName)
 	}
 	releaseutil.SortByRevision(revisions)
-	opt.HelmRelease = revisions[len(revisions)-1]
+	latest := revisions[len(revisions)-1]
+	if err = opt.checkHelmReleaseNamespace(ctx, f, latest); err != nil {
+		return err
+	}
+	opt.HelmRelease = latest
 	opt.HelmReleaseRevisions = revisions
-	manifests := releaseutil.SplitManifests(opt.HelmRelease.Manifest)
+	opt.HelmReleaseNamespace = latest.Namespace
+	if opt.AppNamespace == "" {
+		opt.AppNamespace = latest.Namespace
+	}
+	manifests := releaseutil.SplitManifests(latest.Manifest)
+	keys := make([]string, 0, len(manifests))
+	for k := range manifests {
+		keys = append(keys, k)
+	}
+	sort.Sort(releaseutil.BySplitManifestsOrder(keys))
 	var objs []*unstructured.Unstructured
-	for _, val := range manifests {
+	var skipped []string
+	for _, k := range keys {
 		obj := &unstructured.Unstructured{}
-		if err = yaml.Unmarshal([]byte(val), obj); err != nil {
-			klog.Warningf("unable to decode object %s: %s", val, err)
+		if err = yaml.Unmarshal([]byte(manifests[k]), obj); err != nil {
+			klog.Warningf("unable to decode object %s: %s", manifests[k], err)
 			continue
 		}
-		_ = k8s.AddLabel(obj, oam.LabelAppCluster, multicluster.Local)
-		objs = append(objs, obj)
+		if len(obj.Object) == 0 || obj.GetKind() == "" {
+			continue
+		}
+		live, reason := opt.resolveHelmObject(ctx, f, latest, obj)
+		if live == nil {
+			skipped = append(skipped, fmt.Sprintf("%s %s: %s", obj.GetKind(), helmObjectRef(obj), reason))
+			continue
+		}
+		_ = k8s.AddLabel(live, oam.LabelAppCluster, multicluster.Local)
+		objs = append(objs, live)
+	}
+	if len(skipped) > 0 {
+		w := opt.errWriter()
+		_, _ = fmt.Fprintf(w, "Warning: %d object(s) listed in helm release %s/%s are not adopted:\n", len(skipped), latest.Namespace, latest.Name)
+		for _, line := range skipped {
+			_, _ = fmt.Fprintf(w, "  - %s\n", line)
+		}
 	}
 	opt.Resources = objs
 	return nil
+}
+
+func helmObjectRef(obj *unstructured.Unstructured) string {
+	name := obj.GetName()
+	if name == "" && obj.GetGenerateName() != "" {
+		name = obj.GetGenerateName() + "*"
+	}
+	if name == "" {
+		name = "<no name>"
+	}
+	if obj.GetNamespace() == "" {
+		return name
+	}
+	return obj.GetNamespace() + "/" + name
+}
+
+// checkHelmReleaseNamespace makes sure a release record belongs to the
+// namespace it claims. Helm stores a release in its own namespace, so a record
+// read from namespace A that claims namespace B was not written by Helm.
+func (opt *AdoptOptions) checkHelmReleaseNamespace(ctx context.Context, f velacmd.Factory, rel *release.Release) error {
+	if rel.Namespace == "" {
+		return fmt.Errorf("helm release record %s has no namespace", rel.Name)
+	}
+	if opt.helmStorageNamespace != "" {
+		if rel.Namespace != opt.helmStorageNamespace {
+			return fmt.Errorf("helm release record %s stored in namespace %s claims namespace %s; refusing to adopt it",
+				rel.Name, opt.helmStorageNamespace, rel.Namespace)
+		}
+		return nil
+	}
+	// The storage spans all namespaces, so the record does not say where it was
+	// read from. Look for the storage object Helm writes in the claimed namespace.
+	var kind string
+	switch strings.ToLower(opt.HelmDriver) {
+	case "", "secret", "secrets":
+		kind = "Secret"
+	case "configmap", "configmaps":
+		kind = "ConfigMap"
+	default:
+		// sql and memory storage are not Kubernetes objects tenants can write.
+		return nil
+	}
+	stored := &unstructured.Unstructured{}
+	stored.SetAPIVersion("v1")
+	stored.SetKind(kind)
+	key := apitypes.NamespacedName{Namespace: rel.Namespace, Name: fmt.Sprintf("sh.helm.release.v1.%s.v%d", rel.Name, rel.Version)}
+	if err := f.Client().Get(ctx, key, stored); err != nil {
+		return fmt.Errorf("helm release record %s claims namespace %s, but no helm storage %s %s exists there: %w", rel.Name, rel.Namespace, kind, key.Name, err)
+	}
+	if l := stored.GetLabels(); l["owner"] != "helm" || l["name"] != rel.Name {
+		return fmt.Errorf("helm storage %s %s/%s is not a record of release %s", kind, key.Namespace, key.Name, rel.Name)
+	}
+	return nil
+}
+
+// resolveHelmObject returns the live object for an object listed in a release
+// manifest, or nil and the reason it is not adopted.
+func (opt *AdoptOptions) resolveHelmObject(ctx context.Context, f velacmd.Factory, rel *release.Release, obj *unstructured.Unstructured) (*unstructured.Unstructured, string) {
+	if obj.GetName() == "" && obj.GetGenerateName() == "" {
+		return nil, "has no metadata.name, so the live object cannot be identified"
+	}
+	if obj.GetName() == "" {
+		// Helm records generateName objects without the name the API server
+		// picked, so there is nothing to match a live object by. Listing
+		// candidates by the release annotations would trust annotations
+		// anyone who can create objects in the namespace can set.
+		return nil, "declared with metadata.generateName, so the live object cannot be identified; adopt it with --type native"
+	}
+	gvk := obj.GroupVersionKind()
+	mapping, err := f.Client().RESTMapper().RESTMapping(gvk.GroupKind(), gvk.Version)
+	if err != nil {
+		return nil, fmt.Sprintf("type not served by the cluster (%s)", err.Error())
+	}
+	namespace := ""
+	if mapping.Scope.Name() == meta.RESTScopeNameNamespace {
+		namespace = obj.GetNamespace()
+		if namespace == "" {
+			namespace = rel.Namespace
+		}
+		if namespace != rel.Namespace && !opt.HelmAllowCrossNamespace {
+			return nil, fmt.Sprintf("outside the release namespace %s (pass --allow-cross-namespace to include it)", rel.Namespace)
+		}
+	}
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(gvk)
+	if err = f.Client().Get(ctx, apitypes.NamespacedName{Namespace: namespace, Name: obj.GetName()}, live); err != nil {
+		if kerrors.IsNotFound(err) {
+			return nil, "not found in the cluster"
+		}
+		return nil, fmt.Sprintf("cannot be read (%s)", err.Error())
+	}
+	a := live.GetAnnotations()
+	if a[helmReleaseNameAnnotation] != rel.Name || a[helmReleaseNamespaceAnnotation] != rel.Namespace {
+		return nil, fmt.Sprintf("not managed by this release (its %s and %s annotations do not name %s/%s)",
+			helmReleaseNamespaceAnnotation, helmReleaseNameAnnotation, rel.Namespace, rel.Name)
+	}
+	return live, ""
+}
+
+// adoptStdinIsTerminal reports whether the confirmation prompt can be shown.
+var adoptStdinIsTerminal = func(in io.Reader) bool {
+	f, ok := in.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd())) //nolint:gosec // file descriptors fit in int
+}
+
+func (opt *AdoptOptions) errWriter() io.Writer {
+	if opt.ErrOut != nil {
+		return opt.ErrOut
+	}
+	return io.Discard
+}
+
+type adoptTarget struct {
+	cluster, namespace string
+}
+
+// takeOverTargets counts the objects of a rendered adoption Application per
+// cluster and namespace ("" for cluster-scoped objects). Clusters come from
+// the apply-component steps, objects from k8s-objects style "objects" lists.
+func takeOverTargets(app *v1beta1.Application) map[adoptTarget]int {
+	compCluster := map[string]string{}
+	var walk func(steps []interface{})
+	walk = func(steps []interface{}) {
+		for _, s := range steps {
+			step, ok := s.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if props, ok := step["properties"].(map[string]interface{}); ok {
+				comp, _ := props["component"].(string)
+				cluster, _ := props["cluster"].(string)
+				if comp != "" && cluster != "" {
+					compCluster[comp] = cluster
+				}
+			}
+			if subs, ok := step["subSteps"].([]interface{}); ok {
+				walk(subs)
+			}
+		}
+	}
+	if app.Spec.Workflow != nil {
+		var steps []interface{}
+		if bs, err := json.Marshal(app.Spec.Workflow.Steps); err == nil {
+			_ = json.Unmarshal(bs, &steps)
+		}
+		walk(steps)
+	}
+	targets := map[adoptTarget]int{}
+	for _, comp := range app.Spec.Components {
+		cluster := compCluster[comp.Name]
+		if cluster == "" {
+			cluster = multicluster.Local
+		}
+		var props struct {
+			Objects []struct {
+				Metadata struct {
+					Namespace string `json:"namespace"`
+				} `json:"metadata"`
+			} `json:"objects"`
+		}
+		if comp.Properties != nil {
+			_ = json.Unmarshal(comp.Properties.Raw, &props)
+		}
+		if len(props.Objects) == 0 {
+			targets[adoptTarget{cluster: cluster, namespace: app.Namespace}]++
+			continue
+		}
+		for _, o := range props.Objects {
+			targets[adoptTarget{cluster: cluster, namespace: o.Metadata.Namespace}]++
+		}
+	}
+	return targets
+}
+
+// confirmTakeOver shows where a take-over Application will manage objects and,
+// on an interactive terminal without --yes, asks the operator to confirm.
+func (opt *AdoptOptions) confirmTakeOver(app *v1beta1.Application) bool {
+	w := opt.errWriter()
+	targets := takeOverTargets(app)
+	keys := make([]adoptTarget, 0, len(targets))
+	for k := range targets {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].cluster != keys[j].cluster {
+			return keys[i].cluster < keys[j].cluster
+		}
+		return keys[i].namespace < keys[j].namespace
+	})
+	_, _ = fmt.Fprintf(w, "Take-over adoption: Application %s/%s will manage (update and delete) objects in:\n", app.Namespace, app.Name)
+	for _, k := range keys {
+		where := "namespace " + k.namespace
+		if k.namespace == "" {
+			where = "cluster-scoped"
+		}
+		mark := ""
+		if k.cluster != multicluster.Local || (k.namespace != "" && k.namespace != app.Namespace) {
+			mark = "  <- outside the Application's namespace or cluster"
+		}
+		_, _ = fmt.Fprintf(w, "  cluster %s, %s: %d object(s)%s\n", k.cluster, where, targets[k], mark)
+	}
+	if opt.Yes || !adoptStdinIsTerminal(opt.In) {
+		return true
+	}
+	ui := &UserInput{Writer: w, Reader: bufio.NewReader(opt.In)}
+	return ui.AskBool("Apply the take-over adoption?", &UserInputOptions{AssumeYes: false})
 }
 
 func (opt *AdoptOptions) render() (*v1beta1.Application, error) {
@@ -502,6 +768,10 @@ func (opt *AdoptOptions) Run(f velacmd.Factory, cmd *cobra.Command) error {
 	app, err := opt.render()
 	if err != nil {
 		return fmt.Errorf("failed to make adoption application for resources: %w", err)
+	}
+	if opt.Apply && opt.Mode == adoptModeTakeOver && !opt.confirmTakeOver(app) {
+		_, _ = fmt.Fprintf(opt.errWriter(), "take-over adoption of %s/%s cancelled\n", app.Namespace, app.Name)
+		return nil
 	}
 	if opt.Apply {
 		if err = apply.NewAPIApplicator(f.Client()).Apply(cmd.Context(), app); err != nil {
@@ -681,6 +951,7 @@ func NewAdoptCommand(f velacmd.Factory, order string, streams util.IOStreams) *c
 	cmd.Flags().BoolVarP(&o.Recycle, "recycle", "", o.Recycle, "If true, when the adoption application is successfully applied, the old storage (like Helm secret) will be recycled.")
 	cmd.Flags().BoolVarP(&o.Yes, "yes", "y", o.Yes, "Skip confirmation prompt")
 	cmd.Flags().BoolVarP(&o.All, "all", "", o.All, "Adopt all resources in the namespace")
+	cmd.Flags().BoolVarP(&o.HelmAllowCrossNamespace, "allow-cross-namespace", "", o.HelmAllowCrossNamespace, "Only for --type=helm. Also adopt release objects that live outside the release's namespace. They must still carry Helm's ownership annotations for the release.")
 	return velacmd.NewCommandBuilder(f, cmd).
 		WithNamespaceFlag().
 		WithResponsiveWriter().

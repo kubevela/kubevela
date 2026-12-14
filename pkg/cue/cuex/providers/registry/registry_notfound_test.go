@@ -20,11 +20,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/readbudget"
 	di "github.com/oam-dev/kubevela/pkg/registry"
 	velaerrors "github.com/oam-dev/kubevela/pkg/utils/errors"
 )
@@ -108,4 +110,23 @@ func TestReadFileStillValidatesItsInputs(t *testing.T) {
 
 	_, err = read(t, "demo", "")
 	require.ErrorContains(t, err, "path is required")
+}
+
+// A file read is reserved before CUE is handed it, and a refusal is returned in its place.
+func TestReadFileIsReserved(t *testing.T) {
+	withReader(t, stubReader{files: map[string]string{"big.json": strings.Repeat("x", 4096)}})
+	var got int64
+	ctx := readbudget.WithReserver(context.Background(), func(_ context.Context, n int64) error {
+		got += n
+		if got > 4096 {
+			return errors.New("no room")
+		}
+		return nil
+	})
+	params := &ReadFileParams{Params: ReadFileVars{Registry: "r", Path: "big.json"}}
+	_, err := ReadFile(ctx, params)
+	require.NoError(t, err)
+	assert.Equal(t, int64(4096), got)
+	_, err = ReadFile(ctx, params)
+	require.EqualError(t, err, "no room")
 }

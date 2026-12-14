@@ -1092,6 +1092,11 @@ func (in *TraitDefinitionSpec) DeepCopyInto(out *TraitDefinitionSpec) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.AppliesToComponents != nil {
+		in, out := &in.AppliesToComponents, &out.AppliesToComponents
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.ConflictsWith != nil {
 		in, out := &in.ConflictsWith, &out.ConflictsWith
 		*out = make([]string, len(*in))

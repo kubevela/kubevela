@@ -18,7 +18,9 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/oam-dev/kubevela/pkg/sources"
@@ -50,6 +52,9 @@ type configAPISourceCacheStore struct {
 	client           client.Client
 	factory          config.Factory
 	templateBySource map[string]string
+	// consumerNamespace is the namespace whose source cache quota writes count against
+	// (see checkSourceCacheQuota).
+	consumerNamespace string
 }
 
 func newConfigAPISourceCacheStore(cli client.Client, templateBySource map[string]string) *configAPISourceCacheStore {
@@ -104,9 +109,9 @@ func sourceTemplateRefsByType(ctx context.Context, cli client.Client, af *appfil
 // as a miss: it fetches the source and serves no stale value from it. The window between an
 // entry's first write and its adoption reads the same way and heals on the next write.
 //
-// The entry's Secret is read directly, not through the config factory: its Config keeps
-// the values in spec.propertiesFrom, so the Config controller marks the Secret sensitive,
-// and the factory's readers refuse a sensitive config. The mark keeps the values from
+// The entry's Secret is read directly, not through the config factory: Write marks it
+// sensitive, as a Config keeping its values in spec.propertiesFrom always is, and the
+// factory's readers refuse a sensitive config. The mark keeps the values from
 // users; the cache is this controller's own.
 func (s *configAPISourceCacheStore) Read(ctx context.Context, cacheKey string, ttl time.Duration) (velaprocess.SourceCacheRead, error) {
 	var secret corev1.Secret
@@ -144,7 +149,7 @@ func (s *configAPISourceCacheStore) Read(ctx context.Context, cacheKey string, t
 	}, nil
 }
 
-func (s *configAPISourceCacheStore) Write(ctx context.Context, cacheKey, sourceType string, data map[string]interface{}, meta velaprocess.SourceCacheWriteMeta) error {
+func (s *configAPISourceCacheStore) Write(ctx context.Context, cacheKey, sourceType string, data map[string]interface{}, meta velaprocess.SourceCacheWriteMeta) (err error) {
 	// The template the render actually used, not the one the live definition
 	// points at now. A published ApplicationRevision resolves against the
 	// definition it snapshotted, so once the live definition's schema changed
@@ -158,6 +163,19 @@ func (s *configAPISourceCacheStore) Write(ctx context.Context, cacheKey, sourceT
 	if err := s.refuseForeignSecret(ctx, cacheKey); err != nil {
 		return err
 	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	commit, err := s.checkSourceCacheQuota(ctx, cacheKey, int64(len(raw)))
+	if err != nil {
+		return err
+	}
+	// Once the Secret holds the value, the entry is in the API server whatever fails after,
+	// so the reservation is kept: it counts the entry until the client's cache lists it, and
+	// at worst counts one that is removed meanwhile until it ages out.
+	wroteValues := false
+	defer func() { commit(err == nil || wroteValues) }()
 	template := config.NamespacedName{}
 	if templateName != "" {
 		template = config.NamespacedName{
@@ -190,10 +208,12 @@ func (s *configAPISourceCacheStore) Write(ctx context.Context, cacheKey, sourceT
 		carrier.Annotations = map[string]string{}
 	}
 	carrier.Annotations[sourceCacheSyncAtKey] = time.Now().UTC().Format(time.RFC3339)
+	// What the quota counts: the namespace that wrote the entry, and its size.
+	carrier.Labels[labelSourceCacheConsumerNamespace] = s.consumerNamespace
+	carrier.Annotations[annotationSourceCacheBytes] = strconv.Itoa(len(raw))
 	cfg.Labels, cfg.Annotations = carrier.Labels, carrier.Annotations
-	// Sensitive from the first write: the Config below keeps the values in
-	// spec.propertiesFrom, which the Config controller marks sensitive anyway, and a
-	// write of "false" would leave them readable until it does.
+	// Sensitive, as any Config keeping its values in spec.propertiesFrom is. This write is
+	// the only one that marks it: the Config controller leaves an entry's Config alone.
 	metav1.SetMetaDataAnnotation(&cfg.Secret.ObjectMeta, apitypes.AnnotationConfigSensitive, config.SensitiveAnnotationValue)
 
 	// Values first, declaration second. The validating webhook resolves
@@ -204,11 +224,11 @@ func (s *configAPISourceCacheStore) Write(ctx context.Context, cacheKey, sourceT
 	// The values go in the Secret, not in spec.properties: a source schema can
 	// mark fields +sensitive and the resolver redacts them out of status, so they
 	// must be assumed sensitive, and a CR spec is plainly readable.
-	// propertiesFrom is the field for exactly that, and the Config controller
-	// only ever reads what it points at.
+	// propertiesFrom is the field for exactly that.
 	if err := s.factory.CreateOrUpdateConfig(ctx, cfg, sources.CacheNamespace()); err != nil {
 		return err
 	}
+	wroteValues = true
 	declared, err := s.declareConfig(ctx, cacheKey, templateName, carrier)
 	if err != nil {
 		return err

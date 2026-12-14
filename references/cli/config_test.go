@@ -42,6 +42,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/cmd"
 	"github.com/oam-dev/kubevela/pkg/config"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/utils/util"
 )
 
@@ -542,20 +543,47 @@ var _ = Describe("Test the commands of the config", func() {
 		Expect(metav1.IsControlledBy(&app, &cfgObj)).Should(BeTrue())
 	})
 
-	It("Test --not-recall is refused for a CRD-backed config with an existing distribution", func() {
+	It("Test --not-recall deletes a CRD-backed config and keeps its distribution's copies", func() {
 		buffer := bytes.NewBuffer(nil)
-		cmd := ConfigCommandGroup(arg, "", util.IOStreams{In: strings.NewReader("y\n"), Out: buffer, ErrOut: buffer})
-		cmd.SetArgs([]string{"delete", "crd-dist", "-n", "default", "--not-recall"})
-		assumeYes = false
-		err := cmd.Execute()
-		Expect(err).ShouldNot(BeNil())
-		Expect(err.Error()).Should(ContainSubstring("not-recall is not supported"))
+		cmd := ConfigCommandGroup(arg, "", util.IOStreams{In: os.Stdin, Out: buffer, ErrOut: buffer})
+		cmd.SetArgs([]string{"create", "crd-keep", "--template=test2", "--namespace=default", "-f", "./test-data/config/registry.yaml", "--target", "test"})
+		Expect(cmd.Execute()).Should(BeNil())
 
-		// nothing was touched
+		// envtest runs no controller, so the copy in the target is seeded as the distribution
+		// would have applied it.
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(context.Background(), &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test"}}))).Should(Succeed())
+		Expect(k8sClient.Create(context.Background(), &v1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "crd-keep", Namespace: "test", Labels: map[string]string{
+				oam.LabelOwnerKind: v1beta1.ApplicationKind, oam.LabelOwnerNamespace: "default", oam.LabelOwnerName: "distribute-crd-keep",
+				types.LabelConfigCatalog: types.CatalogConfigDistribution,
+			}},
+			StringData: map[string]string{"password": "kept"},
+		})).Should(Succeed())
+
+		cmd = ConfigCommandGroup(arg, "", util.IOStreams{In: strings.NewReader("y\n"), Out: buffer, ErrOut: buffer})
+		cmd.SetArgs([]string{"delete", "crd-keep", "-n", "default", "--not-recall"})
+		assumeYes = false
+		Expect(cmd.Execute()).Should(BeNil())
+
 		var cfgObj configv1alpha1.Config
-		Expect(k8sClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "crd-dist"}, &cfgObj)).Should(BeNil())
+		err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "crd-keep"}, &cfgObj)
+		Expect(apierrors.IsNotFound(err)).Should(BeTrue())
+		// The distribution is deleted with the orphan finalizer, so its garbage collection
+		// releases the copies. It still exists, deleting, with the finalizer: the API server
+		// refuses a new finalizer on an object being deleted, and without one envtest would have
+		// removed it at once, so the finalizer was set before the delete.
 		var app v1beta1.Application
-		Expect(k8sClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "distribute-crd-dist"}, &app)).Should(BeNil())
+		Expect(k8sClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "distribute-crd-keep"}, &app)).Should(BeNil())
+		Expect(app.DeletionTimestamp).ShouldNot(BeNil())
+		Expect(app.Finalizers).Should(ContainElement(oam.FinalizerOrphanResource))
+		var copied v1.Secret
+		Expect(k8sClient.Get(context.Background(), client.ObjectKey{Namespace: "test", Name: "crd-keep"}, &copied)).Should(Succeed(), "the copy was deleted")
+		Expect(string(copied.Data["password"])).Should(Equal("kept"))
+		DeferCleanup(func() {
+			Expect(client.IgnoreNotFound(k8sClient.Delete(context.Background(), &copied))).Should(Succeed())
+			app.Finalizers = nil
+			Expect(client.IgnoreNotFound(k8sClient.Update(context.Background(), &app))).Should(Succeed())
+		})
 	})
 
 	It("Test deleting a CRD-backed config still recalls its distribution by default", func() {

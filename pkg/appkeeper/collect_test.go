@@ -547,3 +547,15 @@ func TestComponentRevisionCleanupTreatsAnUnservedKindAsGone(t *testing.T) {
 	require.NoError(t, c.cleanUpComponentRevision(context.Background(), st))
 	assert.True(t, deleted["widget-v1"], "the revisions past the limit are still collected")
 }
+
+// A component-revision tracker whose write fails keeps its records and finalizer in memory, so
+// they still match the stored tracker.
+func TestComponentRevisionTrackerKeptAsItWasAfterAFailedWrite(t *testing.T) {
+	now := metav1.Now()
+	rt := &v1beta1.ResourceTracker{ObjectMeta: metav1.ObjectMeta{Name: "app-comp-rev", DeletionTimestamp: &now, Finalizers: []string{resourcetracker.Finalizer}}}
+	cli := &test.MockClient{MockUpdate: test.NewMockUpdateFn(errors.New("simulated update failure"))}
+	c := &appCollector{cli: cli, app: &v1beta1.Application{}, crRT: rt}
+	err := c.gcComponentRevisionTracker(context.Background(), resourcekeeper.CollectState{InUseComponents: func() map[string]bool { return nil }})
+	require.Error(t, err)
+	require.Equal(t, []string{resourcetracker.Finalizer}, rt.GetFinalizers())
+}

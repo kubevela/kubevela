@@ -168,6 +168,16 @@ type TraitDefinitionSpec struct {
 	// +optional
 	AppliesToWorkloads []string `json:"appliesToWorkloads,omitempty"`
 
+	// AppliesToComponents lists the ComponentDefinitions this trait may be
+	// attached to. A component counts when its type as written, the definition
+	// that type resolves to (such as one that replaces it), or a definition it
+	// extends is listed. Entries are definition names or crate references,
+	// without an "@vN" revision; kit/v1/bucket and kit-v1-bucket name the same
+	// definition. Traits that omit this field apply to any component. When both
+	// this and appliesToWorkloads are set, a component has to satisfy both.
+	// +optional
+	AppliesToComponents []string `json:"appliesToComponents,omitempty"`
+
 	// ConflictsWith specifies the list of traits(CRD name, Definition name, CRD group)
 	// which could not apply to the same workloads with this trait.
 	// Traits that omit this field can work with any other traits.

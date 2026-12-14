@@ -409,6 +409,13 @@ func executeApplyOptions(act *applyAction, existing, desired client.Object, aos 
 	return nil
 }
 
+// CheckApplyOptions runs options over existing and desired as Apply does, without applying
+// anything, and returns the first refusal. An option may set metadata on desired, so pass a
+// copy.
+func CheckApplyOptions(existing, desired client.Object, options ...ApplyOption) error {
+	return executeApplyOptions(&applyAction{}, existing, desired, options)
+}
+
 // NotUpdateRenderHashEqual if the render hash of new object equal to the old hash, should not apply.
 func NotUpdateRenderHashEqual() ApplyOption {
 	return func(act *applyAction, existing, desired client.Object) error {

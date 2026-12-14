@@ -128,19 +128,26 @@ spec:
 
         	// Rendering options
         	options?: {
-        		includeCRDs?:     bool | *true   // Install CRDs from the chart's crds/ directory
-        		skipTests?:       bool | *true   // Skip test resources
+        		includeCRDs?: bool | *true // Install CRDs from the chart's crds/ directory
+        		// +ui:advanced
+        		skipTests?: bool | *true // Skip test resources
+        		// +ui:advanced
         		skipHooks?:       bool | *false  // Skip hook resources
         		createNamespace?: bool | *true   // Create namespace if it doesn't exist
         		timeout?:         string | *"5m" // Rendering and wait timeout (Helm SDK uses one value for both)
-        		maxHistory?:      int | *10      // Revisions to keep (upgrade-only; ignored on first install)
-        		atomic?:          bool | *false  // Rollback on failure
-        		wait?:            bool | *false  // Wait for resources to become ready
-        		force?:           bool | *false  // Force resource updates
-        		recreatePods?:    bool | *false  // Recreate pods (upgrade-only; ignored on first install)
-        		cleanupOnFail?:   bool | *false  // Cleanup on failure (upgrade-only; ignored on first install)
+        		// +ui:advanced
+        		maxHistory?: int | *10     // Revisions to keep (upgrade-only; ignored on first install)
+        		atomic?:     bool | *false // Rollback on failure
+        		wait?:       bool | *false // Wait for resources to become ready
+        		// +ui:advanced
+        		force?: bool | *false // Force resource updates
+        		// +ui:advanced
+        		recreatePods?: bool | *false // Recreate pods (upgrade-only; ignored on first install)
+        		// +ui:advanced
+        		cleanupOnFail?: bool | *false // Cleanup on failure (upgrade-only; ignored on first install)
 
         		// Cache configuration
+        		// +ui:advanced
         		cache?: {
         			// Cache key prefix (defaults to "{context.appName}-{context.name}")
         			// Examples: "shared", "dev-cluster", "prod-env"
@@ -169,13 +176,17 @@ spec:
         				// +usage=JSON 6902 or strategic-merge patches (preferred). Each entry needs an inline patch string. target is optional, since a strategic-merge patch names its resource itself.
         				patches?: [...{
         					target?: {
-        						kind?:               string
-        						name?:               string
-        						namespace?:          string
-        						group?:              string
-        						version?:            string
+        						kind?:      string
+        						name?:      string
+        						namespace?: string
+        						// +ui:advanced
+        						group?: string
+        						// +ui:advanced
+        						version?: string
+        						// +ui:advanced
         						annotationSelector?: string
-        						labelSelector?:      string
+        						// +ui:advanced
+        						labelSelector?: string
         					}
         					patch: string
         				}]

@@ -85,7 +85,7 @@ func TestContextWithUserInfo(t *testing.T) {
 
 func TestRecordedUser(t *testing.T) {
 	stamped := &metav1.ObjectMeta{Annotations: map[string]string{
-		oam.AnnotationApplicationUsername: "bob", oam.AnnotationApplicationGroup: "team-a,team-b"}}
+		oam.AnnotationApplicationUsername: "bob", oam.AnnotationApplicationGroup: "kubevela:team-a,kubevela:team-b"}}
 	withUser := AuthenticationWithUser
 	defer func() { AuthenticationWithUser = withUser }()
 
@@ -93,7 +93,7 @@ func TestRecordedUser(t *testing.T) {
 	AuthenticationWithUser = true
 	got, ok := RecordedUser(stamped)
 	require.True(t, ok)
-	require.Equal(t, authv1.UserInfo{Username: "bob", Groups: []string{"team-a", "team-b"}}, got)
+	require.Equal(t, authv1.UserInfo{Username: "bob", Groups: []string{"kubevela:team-a", "kubevela:team-b"}}, got)
 
 	_, ok = RecordedUser(&metav1.ObjectMeta{Annotations: map[string]string{oam.AnnotationApplicationGroup: "team-a"}})
 	require.False(t, ok, "no username is recorded")

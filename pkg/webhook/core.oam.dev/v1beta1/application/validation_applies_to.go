@@ -20,12 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,17 +31,29 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/appfile"
+	"github.com/oam-dev/kubevela/pkg/definition/appliesto"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 	webhookutils "github.com/oam-dev/kubevela/pkg/webhook/utils"
 )
 
-const errFmtTraitNotAppliable = "trait %q cannot apply to component %q of type %q (workload %q); appliesToWorkloads: %q"
+const (
+	errFmtTraitNotAppliable            = "trait %q cannot apply to component %q of type %q (workload %q); appliesToWorkloads: %q"
+	errFmtTraitNotAppliableToComponent = "trait %q cannot apply to component %q of type %q; appliesToComponents: %q"
+	// The %s is the workload clause, left out for a component with no
+	// workload type such as k8s-objects.
+	errFmtTraitNotAppliableToEither = "trait %q cannot apply to component %q of type %q%s; appliesToWorkloads: %q; appliesToComponents: %q"
+)
 
-// appliesToTarget is what a trait's appliesToWorkloads is matched against.
+// appliesToTarget is what a trait's appliesToWorkloads and appliesToComponents
+// are matched against.
 type appliesToTarget struct {
-	// definition is the ComponentDefinition name, for error messages.
+	// written is the component type as the Application wrote it.
+	written string
+	// definition is the ComponentDefinition name the type resolved to.
 	definition string
+	// ancestors are the definitions it extends, nearest first, as written.
+	ancestors []string
 	// workload is <plural>.<group>, or empty when unknown (autodetect, unmapped).
 	workload string
 }
@@ -55,7 +64,8 @@ type traitAttachment struct {
 }
 
 // ValidateTraitAppliesTo checks each trait against its TraitDefinition's
-// appliesToWorkloads. Like ValidateTraitConflicts, it sits outside
+// appliesToWorkloads and appliesToComponents; a trait has to pass each one it
+// sets. Like ValidateTraitConflicts, it sits outside
 // ValidateComponents so it also runs under sharding. oldApp is nil on create;
 // on update, a trait the Application already had on the same component only
 // warns, so existing Applications stay editable.
@@ -81,7 +91,7 @@ func (h *ValidatingHandler) ValidateTraitAppliesTo(ctx context.Context, app, old
 		target, first, err := resolveTarget(comp.Type)
 		if err != nil {
 			if first {
-				klog.Errorf("Failed to resolve ComponentDefinition %q for appliesToWorkloads validation: %v", comp.Type, err)
+				klog.Errorf("Failed to resolve ComponentDefinition %q for appliesTo validation: %v", comp.Type, err)
 				errs = append(errs, field.InternalError(compPath.Child("type"), err))
 			}
 			continue
@@ -96,15 +106,15 @@ func (h *ValidatingHandler) ValidateTraitAppliesTo(ctx context.Context, app, old
 			if err != nil {
 				// Fail closed: a lookup error must not let the trait through.
 				if first {
-					klog.Errorf("Failed to resolve TraitDefinition %q for appliesToWorkloads validation: %v", trait.Type, err)
+					klog.Errorf("Failed to resolve TraitDefinition %q for appliesTo validation: %v", trait.Type, err)
 					errs = append(errs, field.InternalError(traitPath, err))
 				}
 				continue
 			}
-			if def == nil || traitAppliesTo(def.Spec.AppliesToWorkloads, *target) {
+			if def == nil || traitApplies(def, *target) {
 				continue
 			}
-			msg := fmt.Sprintf(errFmtTraitNotAppliable, def.Name, comp.Name, target.definition, target.workload, def.Spec.AppliesToWorkloads)
+			msg := traitNotAppliable(def, comp.Name, *target)
 			if existing[traitAttachment{component: comp.Name, componentType: comp.Type, trait: trait.Type}] {
 				klog.V(2).Infof("Admitting Application %s/%s with a trait it already had: %s", app.Namespace, app.Name, msg)
 				warnings = append(warnings, msg+"; allowed because the Application already had it")
@@ -114,6 +124,36 @@ func (h *ValidatingHandler) ValidateTraitAppliesTo(ctx context.Context, app, old
 		}
 	}
 	return errs, warnings
+}
+
+// traitApplies reports whether def may go on a component resolved to target.
+func traitApplies(def *v1beta1.TraitDefinition, target appliesToTarget) bool {
+	// The type as written counts as well as the resolved definition: a
+	// definition that replaces a type keeps apps written for the old name
+	// working, traits included. The workload check still uses the resolved
+	// definition.
+	names := append([]string{target.written, target.definition}, target.ancestors...)
+	return appliesto.Allows(def.Spec.AppliesToWorkloads, target.workload) &&
+		appliesto.AllowsComponent(def.Spec.AppliesToComponents, names...)
+}
+
+// traitNotAppliable says why def may not go on component comp. It names the
+// fields the trait sets, so a trait without appliesToComponents keeps the
+// message it had before that field existed.
+func traitNotAppliable(def *v1beta1.TraitDefinition, comp string, target appliesToTarget) string {
+	workloads, components := def.Spec.AppliesToWorkloads, def.Spec.AppliesToComponents
+	switch {
+	case len(components) == 0:
+		return fmt.Sprintf(errFmtTraitNotAppliable, def.Name, comp, target.definition, target.workload, workloads)
+	case len(workloads) == 0:
+		return fmt.Sprintf(errFmtTraitNotAppliableToComponent, def.Name, comp, target.definition, components)
+	default:
+		workload := ""
+		if target.workload != "" {
+			workload = fmt.Sprintf(" (workload %q)", target.workload)
+		}
+		return fmt.Sprintf(errFmtTraitNotAppliableToEither, def.Name, comp, target.definition, workload, workloads, components)
+	}
 }
 
 // memoize caches f per key, errors included, and reports a key's first call.
@@ -154,8 +194,9 @@ func (h *ValidatingHandler) resolveAppliesToTarget(ctx context.Context, app *v1b
 	if !found || err != nil {
 		return nil, err
 	}
+	var ancestors []string
 	if cd.Spec.Extends != "" {
-		if cd, err = appfile.InheritedComponentDefinition(ctx, h.Client, cd, app.GetAnnotations()); err != nil {
+		if cd, ancestors, err = appfile.InheritedComponentDefinitionAndAncestors(ctx, h.Client, cd, app.GetAnnotations()); err != nil {
 			return nil, chainFailure(compType, err)
 		}
 	}
@@ -163,7 +204,7 @@ func (h *ValidatingHandler) resolveAppliesToTarget(ctx context.Context, app *v1b
 	if err != nil {
 		return nil, err
 	}
-	return &appliesToTarget{definition: cd.Name, workload: workload}, nil
+	return &appliesToTarget{written: compType, definition: cd.Name, ancestors: ancestors, workload: workload}, nil
 }
 
 // resolveAppliesToTrait resolves a trait type with its inherited fields. nil
@@ -192,7 +233,7 @@ func chainFailure(typ string, err error) error {
 		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return err
 	}
-	klog.V(4).InfoS("Skipping appliesToWorkloads validation for a type whose extends chain does not resolve", "type", typ, "err", err)
+	klog.V(4).InfoS("Skipping appliesTo validation for a type whose extends chain does not resolve", "type", typ, "err", err)
 	return nil
 }
 
@@ -203,7 +244,7 @@ func chainFailure(typ string, err error) error {
 func (h *ValidatingHandler) readDefinition(ctx context.Context, app *v1beta1.Application, typ string, capType types.CapType, def client.Object) (bool, error) {
 	resolved, err := appfile.ResolveCrateType(ctx, h.Client, typ, capType)
 	if err != nil {
-		klog.V(4).InfoS("Skipping appliesToWorkloads validation for a type that does not resolve", "type", typ, "err", err)
+		klog.V(4).InfoS("Skipping appliesTo validation for a type that does not resolve", "type", typ, "err", err)
 		return false, nil
 	}
 	err = webhookutils.ReadWithLiveRetry(h.Client, h.Live, func(cli client.Client) error {
@@ -266,30 +307,4 @@ func (h *ValidatingHandler) workloadDefinitionRef(ctx context.Context, name stri
 		return name, nil
 	}
 	return wd.Spec.Reference.Name, nil
-}
-
-// traitAppliesTo reports whether rules allow a trait on target. An empty list
-// allows anything. So does a component with no workload type (autodetect, e.g.
-// k8s-objects, or an unserved kind), since there is no workload to compare.
-func traitAppliesTo(rules []string, target appliesToTarget) bool {
-	return len(rules) == 0 || target.workload == "" || slices.ContainsFunc(rules, func(rule string) bool {
-		return appliesToRuleMatches(rule, target.workload)
-	})
-}
-
-// appliesToRuleMatches checks one appliesToWorkloads entry against a workload.
-func appliesToRuleMatches(rule, workload string) bool {
-	// "deployments.apps/v1" is matched as "deployments.apps".
-	rule, _, _ = strings.Cut(rule, "/")
-	switch {
-	// "*" matches any workload.
-	case rule == "*":
-		return true
-	// "*.apps" matches any workload in the apps group, e.g. deployments.apps.
-	case strings.HasPrefix(rule, "*."):
-		return schema.ParseGroupResource(workload).Group == strings.TrimPrefix(rule, "*.")
-	// "deployments.apps" matches only that workload.
-	default:
-		return rule == workload
-	}
 }

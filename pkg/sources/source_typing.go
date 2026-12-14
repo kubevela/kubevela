@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/cuecontext"
@@ -39,8 +40,59 @@ type typeOnlyKey struct{}
 
 // WithTypeOnly marks a context as validating, so an expression is typed from its
 // source schema rather than resolved.
+//
+// It also starts a record of whether anything in the validation is typed
+// (RenderMayBeOpen): each validation starts with none.
 func WithTypeOnly(ctx context.Context) context.Context {
-	return context.WithValue(ctx, typeOnlyKey{}, true)
+	return context.WithValue(context.WithValue(ctx, typeOnlyKey{}, true), openRenderKey{}, &openRender{})
+}
+
+type openRenderKey struct{}
+
+// openRender records whether a validation rendered anything open. Shared by
+// every context derived from the one WithTypeOnly returned, so the component's
+// render and each trait's see what the others typed.
+type openRender struct{ open atomic.Bool }
+
+// MarkTyped records that a render under ctx carries a type in place of a value.
+// It does nothing outside a validation.
+func MarkTyped(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if r, ok := ctx.Value(openRenderKey{}).(*openRender); ok {
+		r.open.Store(true)
+	}
+}
+
+// WithOpenValues marks every render under ctx as open from the start, for a
+// validation whose context, rather than its properties, carries types (the
+// policy-context pass renders against a schema).
+func WithOpenValues(ctx context.Context) context.Context {
+	r := &openRender{}
+	r.open.Store(true)
+	return context.WithValue(ctx, openRenderKey{}, r)
+}
+
+// RenderMayBeOpen reports whether a resource rendered under ctx may hold a
+// leaf that is not knowable yet, and so has to be pruned before it is handed
+// on as JSON. Always for a placeholder dry-run; for a validation, only once a
+// type was rendered in it (MarkTyped, WithOpenValues). A validation that typed
+// nothing renders the concrete values a real render does, so it skips the
+// prune, which walks and decodes every leaf: over a third of what validating a
+// large Application held.
+func RenderMayBeOpen(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	if ComponentPlaceholders(ctx) {
+		return true
+	}
+	if !TypeOnly(ctx) {
+		return false
+	}
+	r, ok := ctx.Value(openRenderKey{}).(*openRender)
+	return !ok || r.open.Load()
 }
 
 // TypeOnly reports whether this render is a validation.
@@ -396,14 +448,25 @@ func celTypeExpr(t string) string {
 // ParamsAsCUE renders typed properties as CUE. Values without a type in them
 // render as the JSON they would have anyway; a type cannot survive JSON.
 func ParamsAsCUE(params map[string]any) (string, error) {
-	return renderCUE(params)
+	text, _, err := ParamsAsCUEReportingTypes(params)
+	return text, err
+}
+
+// ParamsAsCUEReportingTypes is ParamsAsCUE, also reporting whether any type was
+// written.
+func ParamsAsCUEReportingTypes(params map[string]any) (string, bool, error) {
+	typed := false
+	text, err := renderCUE(params, &typed)
+	return text, typed, err
 }
 
 // renderCUE writes a value as CUE. JSON is valid CUE, so only the type markers
-// need special handling: they are written bare rather than quoted.
-func renderCUE(node any) (string, error) {
+// need special handling: they are written bare rather than quoted. It sets
+// *typed when it writes one.
+func renderCUE(node any, typed *bool) (string, error) {
 	switch v := node.(type) {
 	case CUEType:
+		*typed = true
 		return string(v), nil
 	case map[string]any:
 		keys := make([]string, 0, len(v))
@@ -413,7 +476,7 @@ func renderCUE(node any) (string, error) {
 		sort.Strings(keys)
 		parts := make([]string, 0, len(keys))
 		for _, key := range keys {
-			rendered, err := renderCUE(v[key])
+			rendered, err := renderCUE(v[key], typed)
 			if err != nil {
 				return "", err
 			}
@@ -427,7 +490,7 @@ func renderCUE(node any) (string, error) {
 	case []any:
 		parts := make([]string, 0, len(v))
 		for _, child := range v {
-			rendered, err := renderCUE(child)
+			rendered, err := renderCUE(child, typed)
 			if err != nil {
 				return "", err
 			}

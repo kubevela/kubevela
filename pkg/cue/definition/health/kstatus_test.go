@@ -17,8 +17,12 @@ limitations under the License.
 package health
 
 import (
+	"strings"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+
+	"github.com/oam-dev/kubevela/pkg/cue/nesting"
 )
 
 // bucket is a custom resource kstatus has no rules for, with whatever status
@@ -85,6 +89,15 @@ var _ = Describe("kstatus in a health policy", func() {
 		It("is not switched on by strict alone", func() {
 			res := statusOf(unready(), &StatusRequest{Health: "isHealth: true\nkstatus: strict: true"})
 			Expect(res.Healthy).To(BeTrue())
+		})
+
+		It("reports unhealthy, without compiling it, a policy nested too deeply", func() {
+			deep := strings.Repeat("[", nesting.MaxDepth+1) + strings.Repeat("]", nesting.MaxDepth+1)
+			res, err := GetStatus(objectsContext(bucket("photos", readyCond("True", "")), nil),
+				&StatusRequest{Health: "isHealth: true\nkstatus: {enabled: true}\n_x: " + deep})
+			Expect(err).To(MatchError(ContainSubstring("healthPolicy: CUE is nested deeper than 1000 levels")))
+			Expect(res.Healthy).To(BeFalse())
+			Expect(res.Message).To(Equal("kstatus: CUE is nested deeper than 1000 levels"))
 		})
 
 		It("still fails a policy with no isHealth and no enabled block", func() {
@@ -345,5 +358,9 @@ var _ = Describe("ValidateKStatusPolicy", func() {
 		Entry("an unknown exclude key", `kstatus: {enabled: true, exclude: [{output: "a", nmae: "b"}]}`, `unknown field "nmae"`),
 		Entry("the true shorthand", "kstatus: true", "kstatus must be a block"),
 		Entry("an empty exclude entry", "kstatus: {enabled: true, exclude: [{}]}", "kstatus.exclude[0]"),
+		// CUE's parser recurses once per level, so a policy this deep is refused
+		// before it is parsed; one deep enough would overflow the stack.
+		Entry("a policy nested too deeply to parse", "kstatus: {enabled: true}\nx: "+
+			strings.Repeat("[", nesting.MaxDepth+1)+strings.Repeat("]", nesting.MaxDepth+1), "nested deeper than 1000 levels"),
 	)
 })

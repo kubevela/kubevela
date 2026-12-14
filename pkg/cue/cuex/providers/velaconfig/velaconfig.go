@@ -33,6 +33,7 @@ import (
 	"github.com/kubevela/pkg/util/runtime"
 	"k8s.io/apiserver/pkg/authentication/user"
 
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/readbudget"
 	di "github.com/oam-dev/kubevela/pkg/registry"
 )
 
@@ -44,6 +45,10 @@ const DefaultNamespace = "vela-system"
 // The interface lives here and the implementation does not, because reaching
 // pkg/config from this package closes a cycle - the same one the registry
 // provider hits. cmd/core/app/bootstrap.go registers the implementation.
+//
+// An implementation charges the properties it read with readbudget.Reserve on the context it is
+// given, before it compiles anything with them (rendering the ConfigTemplate to name the outputs
+// does), and returns the refusal in their place. Read charges the rest of the result.
 type Reader interface {
 	ReadConfig(ctx context.Context, namespace, name string) (*ReadResult, error)
 }
@@ -163,7 +168,20 @@ func Read(ctx context.Context, params *ReadParams) (*ReadReturns, error) {
 		res.Outputs = map[string]ObjectRef{}
 	}
 
+	// The Reader charged the properties before anything compiled them (see Reader). What is
+	// charged here is the rest of what CUE is handed: the template and output references and
+	// the outputs map with its keys, which grows with the outputs a ConfigTemplate declares.
+	if err := readbudget.Reserve(ctx, referencesSize(res)); err != nil {
+		return nil, err
+	}
 	return &ReadReturns{Returns: *res}, nil
+}
+
+// referencesSize is about the JSON size of res without its properties, which the Reader charges.
+func referencesSize(res *ReadResult) int64 {
+	refs := *res
+	refs.Properties = nil
+	return readbudget.JSONSize(refs)
 }
 
 // ProviderName is the name a template references this provider by.

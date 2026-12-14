@@ -176,6 +176,10 @@ func getRevision(ctx context.Context, c common.Args, format string, out io.Write
 	}
 
 	if def != "" {
+		// An undecodable revision records no definitions; saying "No such definition" would be wrong.
+		if err := apprev.Spec.DecodeError(); err != nil {
+			return err
+		}
 		if cd, exist := apprev.Spec.ComponentDefinitions[def]; exist {
 			ba, err := yaml.Marshal(&cd)
 			if err != nil {
@@ -226,7 +230,8 @@ func printApprevs(out io.Writer, apprevs []v1beta1.ApplicationRevision) {
 			compressedSize := len(bs)
 			size = utils.ByteCountIEC(int64(compressedSize))
 			// Show how much compressed if compression is enabled.
-			if apprev.Spec.Compression.Type != compression.Uncompressed {
+			// An undecodable revision has no decoded size to compare with.
+			if apprev.Spec.Compression.Type != compression.Uncompressed && apprev.Spec.DecodeError() == nil {
 				// Get the original size.
 				apprev.Spec.Compression.Type = compression.Uncompressed
 				var uncompressedSize int
@@ -237,7 +242,9 @@ func printApprevs(out io.Writer, apprevs []v1beta1.ApplicationRevision) {
 				size += fmt.Sprintf(" (Compressed, %.0f%%)", float64(compressedSize)/float64(uncompressedSize)*100)
 			}
 		}
-		table.AddRow(apprev.Name, oam.GetPublishVersion(apprev.DeepCopy()), apprev.Status.Succeeded, hash, begin, status, size)
+		// The publish version and hash are labels and annotations anyone who may
+		// edit the revision sets.
+		table.AddRow(tl(apprev.Name), tl(oam.GetPublishVersion(apprev.DeepCopy())), apprev.Status.Succeeded, tl(hash), begin, status, size)
 	}
 	fmt.Fprint(out, table.String())
 }

@@ -25,12 +25,14 @@ import (
 
 	"github.com/pkg/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/jsonmergepatch"
 	"k8s.io/apimachinery/pkg/util/mergepatch"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -55,7 +57,7 @@ func threeWayMergePatch(currentObj, modifiedObj client.Object, a *applyAction) (
 	if err != nil {
 		return nil, err
 	}
-	modified, err := getModifiedConfiguration(modifiedObj, a.updateAnnotation)
+	modified, err := getModifiedConfiguration(modifiedObj, a.updateAnnotation, keptAnnotations(currentObj.GetAnnotations(), original))
 	if err != nil {
 		return nil, err
 	}
@@ -95,6 +97,27 @@ func threeWayMergePatch(currentObj, modifiedObj client.Object, a *applyAction) (
 	return client.RawPatch(patchType, patchData), nil
 }
 
+// keptAnnotations are the live annotations a patch made from original leaves
+// in place: those original does not hold, since the patch removes the ones it
+// holds that the desired object has dropped.
+func keptAnnotations(live map[string]string, original []byte) map[string]string {
+	var applied struct {
+		Metadata struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+	}
+	if len(original) > 0 {
+		_ = json.Unmarshal(original, &applied)
+	}
+	kept := make(map[string]string, len(live))
+	for k, v := range live {
+		if _, ok := applied.Metadata.Annotations[k]; !ok {
+			kept[k] = v
+		}
+	}
+	return kept
+}
+
 // withResourceVersion makes the patch apply only to obj's current version.
 func withResourceVersion(patch client.Patch, obj client.Object) (client.Patch, error) {
 	rv := obj.GetResourceVersion()
@@ -126,7 +149,7 @@ func withResourceVersion(patch client.Patch, obj client.Object) (client.Patch, e
 // addLastAppliedConfigAnnotation creates annotation recording current configuration as
 // original configuration for latter use in computing a three way diff
 func addLastAppliedConfigAnnotation(obj runtime.Object) error {
-	config, err := getModifiedConfiguration(obj, false)
+	config, err := getModifiedConfiguration(obj, false, nil)
 	if err != nil {
 		return err
 	}
@@ -134,14 +157,86 @@ func addLastAppliedConfigAnnotation(obj runtime.Object) error {
 	if annots == nil {
 		annots = make(map[string]string)
 	}
-	annots[oam.AnnotationLastAppliedConfig] = string(config)
+	annots[oam.AnnotationLastAppliedConfig] = lastAppliedRecord(obj, annots, nil, config)
 	return metadataAccessor.SetAnnotations(obj, annots)
 }
 
-// getModifiedConfiguration serializes the object into byte stream.
-// If `updateAnnotation` is true, it embeds the result as an annotation in the
-// modified configuration.
-func getModifiedConfiguration(obj runtime.Object, updateAnnotation bool) ([]byte, error) {
+// lastAppliedRecord is the AnnotationLastAppliedConfig value for config among
+// annots, the object's own, and live, those of the object on the server, which
+// a patch keeps when annots lacks them: config without the fields the server
+// owns, or the opt-out sentinel when the record would take the annotations
+// past the API server's 256 KiB limit, which would refuse the whole object.
+func lastAppliedRecord(obj runtime.Object, annots, live map[string]string, config []byte) string {
+	config = withoutFields(config, serverFields)
+	// The last-applied time is stamped alongside the record.
+	size := len(oam.AnnotationLastAppliedConfig) + len(config) + len(oam.AnnotationLastAppliedTime) + len(time.RFC3339)
+	for k, v := range annots {
+		if k != oam.AnnotationLastAppliedConfig && k != oam.AnnotationLastAppliedTime {
+			size += len(k) + len(v)
+		}
+	}
+	for k, v := range live {
+		if _, ok := annots[k]; !ok && k != oam.AnnotationLastAppliedConfig && k != oam.AnnotationLastAppliedTime {
+			size += len(k) + len(v)
+		}
+	}
+	if size > apivalidation.TotalAnnotationSizeLimitB {
+		name, _ := metadataAccessor.Name(obj)
+		namespace, _ := metadataAccessor.Namespace(obj)
+		klog.V(4).InfoS("Not recording the last-applied configuration: it would pass the annotation limit, so fields dropped from the object are no longer removed",
+			"kind", obj.GetObjectKind().GroupVersionKind().Kind, "namespace", namespace, "name", name, "annotationBytes", size)
+		return oam.SkipLastAppliedConfigDash
+	}
+	return string(config)
+}
+
+// serverFields are the metadata fields the API server sets. An object read
+// back from the server (a workflow step's kube.#Patch) carries them, but they
+// are never configuration, so the record never holds them: a record that did
+// would read as their removal on the next apply (resourceVersion: null, which
+// is refused).
+var serverFields = []string{"resourceVersion", "uid", "generation", "creationTimestamp", "managedFields",
+	"selfLink", "deletionTimestamp", "deletionGracePeriodSeconds"}
+
+// patchedServerFields are the serverFields a patch leaves out, so it never
+// writes back what it read (another manager's managedFields). resourceVersion
+// stays: a rendered object has none, and a read one's matches the live object
+// unless the read is stale, when the API server refuses the patch.
+var patchedServerFields = []string{"uid", "generation", "creationTimestamp", "managedFields",
+	"selfLink", "deletionTimestamp", "deletionGracePeriodSeconds"}
+
+// withoutFields is the object config without the metadata fields named.
+// A config that is not a JSON object is returned as it is, for the merge to
+// report.
+func withoutFields(config []byte, fields []string) []byte {
+	content := map[string]interface{}{}
+	decoder := json.NewDecoder(bytes.NewReader(config))
+	decoder.UseNumber() // keep large integers exact
+	if err := decoder.Decode(&content); err != nil {
+		return config
+	}
+	metadata, _ := content["metadata"].(map[string]interface{})
+	found := false
+	for _, f := range fields {
+		if _, ok := metadata[f]; ok {
+			delete(metadata, f)
+			found = true
+		}
+	}
+	if !found {
+		return config
+	}
+	if out, err := json.Marshal(content); err == nil {
+		return out
+	}
+	return config
+}
+
+// getModifiedConfiguration serializes the object into byte stream, without
+// its patchedServerFields. If `updateAnnotation` is true, it embeds the result
+// as an annotation in the modified configuration; live are the annotations of
+// the object on the server, if it exists.
+func getModifiedConfiguration(obj runtime.Object, updateAnnotation bool, live map[string]string) ([]byte, error) {
 	annots, err := metadataAccessor.Annotations(obj)
 	if err != nil {
 		return nil, errors.Wrap(err, "cannot access metadata.annotations")
@@ -166,7 +261,7 @@ func getModifiedConfiguration(obj runtime.Object, updateAnnotation bool) ([]byte
 	}
 
 	if updateAnnotation {
-		annots[oam.AnnotationLastAppliedConfig] = string(modified)
+		annots[oam.AnnotationLastAppliedConfig] = lastAppliedRecord(obj, annots, live, modified)
 		err = metadataAccessor.SetAnnotations(obj, annots)
 		if err != nil {
 			return nil, err
@@ -176,6 +271,8 @@ func getModifiedConfiguration(obj runtime.Object, updateAnnotation bool) ([]byte
 			return nil, err
 		}
 	}
+
+	modified = withoutFields(modified, patchedServerFields)
 
 	// restore original annotations back to the object
 	annots[oam.AnnotationLastAppliedConfig] = original
@@ -200,12 +297,12 @@ func getOriginalConfiguration(obj runtime.Object) ([]byte, error) {
 		if oam.IsSkipLastAppliedConfig(oamOriginal) {
 			return nil, nil
 		}
-		return []byte(oamOriginal), nil
+		return withoutFields([]byte(oamOriginal), serverFields), nil
 	}
 
 	kubectlOriginal, kubectlOK := annots[corev1.LastAppliedConfigAnnotation]
 	if kubectlOK {
-		return []byte(kubectlOriginal), nil
+		return withoutFields([]byte(kubectlOriginal), serverFields), nil
 	}
 	return nil, nil
 }

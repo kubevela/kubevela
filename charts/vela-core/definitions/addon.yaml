@@ -4,6 +4,7 @@ apiVersion: core.oam.dev/v1beta1
 kind: ComponentDefinition
 metadata:
   annotations:
+    definition.oam.dev/allowed-system-namespace-types: Application.v1beta1.core.oam.dev
     definition.oam.dev/description: Install an addon as a component; the addon's Application is tracked by this Application.
     definition.oam.dev/redispatch-on-workflow-run: "true"
   name: addon
@@ -50,6 +51,7 @@ spec:
         	// the SDK generator produces valid code.
         	properties: {...}
         	// +usage=If true, skip the check of the KubeVela and Kubernetes versions that the addon requires.
+        	// +ui:advanced
         	skipVersionValidation: *false | bool
         	// +usage=Clusters that the addon installs on. Its inline crates, and its imported crates that set no placement of their own, follow it and keep their hub objects on the hub. Refused for an addon that defines its own topology policy or workflow.
         	placement?: {
@@ -61,6 +63,7 @@ spec:
         		allowEmpty?: bool
         	}
         	// +usage=Breaking upgrade boundaries, named in the addon's upgrade rules, that this upgrade may cross.
+        	// +ui:advanced
         	acknowledge?: [...string]
         }
   status:

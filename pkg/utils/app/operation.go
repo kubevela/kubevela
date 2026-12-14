@@ -20,6 +20,7 @@ import (
 	"context"
 
 	"github.com/pkg/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -68,6 +69,11 @@ func RollbackApplicationWithRevision(ctx context.Context, cli client.Client, app
 	if matchedRev == nil {
 		return nil, nil, ErrNotMatchRevision
 	}
+	// Read as is, a revision whose compressed spec could not be decoded has no components, and
+	// rolling back to it would empty the Application and delete everything it runs.
+	if err := matchedRev.Spec.DecodeError(); err != nil {
+		return nil, nil, errors.Wrapf(err, "cannot roll back to revision %s", revisionName)
+	}
 
 	app := &v1beta1.Application{}
 	if err := cli.Get(ctx, k8stypes.NamespacedName{Name: appName, Namespace: appNamespace}, app); err != nil {
@@ -104,6 +110,16 @@ func RollbackApplicationWithRevision(ctx context.Context, cli client.Client, app
 	}
 	un := &unstructured.Unstructured{Object: obj}
 	component.ClearRefObjectForDispatch(un)
+	// The copy is the Application's, as the controller writes its revisions: a pinned
+	// Application renders only from a revision its UID controls, and the ApplicationRevision
+	// webhook admits a user's copy only of a revision the controller made for it.
+	un.SetOwnerReferences([]metav1.OwnerReference{*metav1.NewControllerRef(app, v1beta1.SchemeGroupVersion.WithKind(v1beta1.ApplicationKind))})
+	labels := un.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[oam.LabelAppName] = app.Name
+	un.SetLabels(labels)
 	if err = cli.Create(revisionCtx, un); err != nil {
 		return nil, nil, errors.Wrapf(err, "failed to create new revision %s for application %s", revName, appKey)
 	}

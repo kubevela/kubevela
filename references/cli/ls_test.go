@@ -18,6 +18,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -268,4 +269,62 @@ func TestBuildApplicationListTable(t *testing.T) {
 			r.Equal(tc.expectAppListSize, actualAppListSize)
 		})
 	}
+}
+
+// A revision whose compressed spec could not be decoded has no components; the live spec is
+// listed instead of an Application with no components.
+func TestBuildApplicationListTableSkipsAnUndecodedRevision(t *testing.T) {
+	r := require.New(t)
+	app := &v1beta1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "bad-rev-app", Namespace: "rev-test-bad"},
+		Spec:       v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{{Name: "live-comp", Type: "webservice"}}},
+		Status:     common.AppStatus{Phase: common.ApplicationRunning, LatestRevision: &common.Revision{Name: "bad-rev-app-v1"}},
+	}
+	appRev := &v1beta1.ApplicationRevision{}
+	r.NoError(json.Unmarshal([]byte(`{"metadata":{"name":"bad-rev-app-v1","namespace":"rev-test-bad"},"spec":{"compression":{"type":"gzip","data":"eHh4"}}}`), appRev))
+	r.Error(appRev.Spec.DecodeError())
+	cli := fake.NewClientBuilder().WithScheme(common2.Scheme).WithObjects(app, appRev).Build()
+
+	LabelSelector = ""
+	FieldSelector = ""
+	tb, err := buildApplicationListTable(context.TODO(), cli, "rev-test-bad")
+	r.NoError(err)
+	r.Len(tb.Rows, 2)
+	r.Equal("live-comp", fmt.Sprintf("%s", tb.Rows[1].Cells[1].Data))
+}
+
+// Component, type and trait names come from whoever may create the
+// Application, and status messages from health checks; none may reach the
+// terminal as control sequences or as extra lines that fake table rows.
+func TestBuildApplicationListTableNeutralisesControls(t *testing.T) {
+	r := require.New(t)
+	app := &v1beta1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "evil", Namespace: "ctl-test"},
+		Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{{
+			Name:   "web\x1b[2K\x1b[1A\nfake-app  fake  worker",
+			Type:   "worker\x1b]0;pwned\x07",
+			Traits: []common.ApplicationTrait{{Type: "scaler\u009b2J"}},
+		}}},
+		Status: common.AppStatus{
+			Phase: common.ApplicationRunning,
+			Services: []common.ApplicationComponentStatus{{
+				Name:    "web\x1b[2K\x1b[1A\nfake-app  fake  worker",
+				Healthy: false,
+				Message: "broken\rall good\x1b[8m",
+			}},
+		},
+	}
+	cli := fake.NewClientBuilder().WithScheme(common2.Scheme).WithObjects(app).Build()
+	LabelSelector = ""
+	FieldSelector = ""
+	AllNamespace = false
+	tb, err := buildApplicationListTable(context.TODO(), cli, "ctl-test")
+	r.NoError(err)
+	r.Len(tb.Rows, 2)
+	for _, c := range tb.Rows[1].Cells {
+		s := fmt.Sprintf("%v", c.Data)
+		r.NotRegexp("[\x00-\x1f\x7f\u0080-\u009f]", s, "raw control in cell %q", s)
+	}
+	r.Equal(`web\u001b[2K\u001b[1A\nfake-app  fake  worker`, fmt.Sprintf("%v", tb.Rows[1].Cells[1].Data))
+	r.Equal(`broken\u000dall good\u001b[8m`, fmt.Sprintf("%v", tb.Rows[1].Cells[6].Data))
 }

@@ -87,6 +87,9 @@ func classify(cs ChangeSet) Risk {
 	for _, name := range cs.ComponentsRemoved {
 		fire("component-removed", RiskHigh, fmt.Sprintf("component %q is no longer declared", name))
 	}
+	for _, name := range cs.NotRendered {
+		fire("component-not-rendered", RiskHigh, fmt.Sprintf("component %q could not be rendered in vela mcp, so what it changes is not shown", name))
+	}
 	if !cs.NewApplication {
 		for _, name := range cs.ComponentsAdded {
 			fire("component-added", RiskMedium, fmt.Sprintf("component %q is new to an existing Application", name))
@@ -102,7 +105,9 @@ func classify(cs ChangeSet) Risk {
 		}
 		rendersChanged := map[string]bool{}
 		for _, rc := range cs.Resources {
-			rendersChanged[rc.Component] = true
+			if !rc.byPolicy {
+				rendersChanged[rc.Component] = true
+			}
 		}
 		for _, name := range cs.ComponentsChanged {
 			if !rendersChanged[name] {
@@ -114,6 +119,12 @@ func classify(cs ChangeSet) Risk {
 		id := fmt.Sprintf("%s %s", rc.Kind, rc.Name)
 		if rc.Namespace != "" {
 			id = fmt.Sprintf("%s %s/%s", rc.Kind, rc.Namespace, rc.Name)
+		}
+		if rc.Action != ActionRemove && (delegatesDeploy(rc.APIVersion, rc.Kind) || rc.refersToWorkload) {
+			// Its own placement, workflow and objects are written by another
+			// controller after this one applies it, and none of them is in
+			// the render, so nothing here can vouch for them.
+			fire("delegated-deploy", RiskHigh, id+" is deployed by another controller, which writes objects this diff does not render")
 		}
 		switch rc.Action {
 		case ActionRemove:
@@ -266,4 +277,41 @@ func imageRepository(ref string) string {
 		ref = ref[:colon]
 	}
 	return ref
+}
+
+// delegatingGroups are API groups whose objects a controller expands into
+// further writes: KubeVela's own (an Application, or a Workflow or Policy it
+// runs) and the delivery controllers that deploy what they are given.
+var delegatingGroups = map[string]bool{
+	"core.oam.dev":                true,
+	"standard.oam.dev":            true,
+	"helm.toolkit.fluxcd.io":      true,
+	"kustomize.toolkit.fluxcd.io": true,
+	"argoproj.io":                 true,
+	// A Terraform Configuration provisions cloud resources the diff never
+	// shows.
+	"terraform.core.oam.dev": true,
+	// OCM and Karmada place the manifests they carry or select on other
+	// clusters.
+	"work.open-cluster-management.io": true,
+	"policy.karmada.io":               true,
+}
+
+// nonDelegatingKinds are kinds in a delegating group that run a workload
+// themselves rather than deploy objects they are given: an Argo Rollout is
+// a Deployment with a rollout strategy. One that sets spec.workloadRef
+// takes over an existing Deployment instead, and is scored as delegating
+// through ResourceChange.refersToWorkload.
+var nonDelegatingKinds = map[string]bool{
+	"argoproj.io/Rollout": true,
+}
+
+// delegatesDeploy reports a rendered object whose effect is the objects
+// another controller writes for it.
+func delegatesDeploy(apiVersion, kind string) bool {
+	group := ""
+	if i := strings.Index(apiVersion, "/"); i >= 0 {
+		group = apiVersion[:i]
+	}
+	return delegatingGroups[group] && !nonDelegatingKinds[group+"/"+kind]
 }

@@ -1,0 +1,5 @@
+exit 1
+info chart-edits Release vela-system/kubevela
+error authentication Deployment vela-system/kubevela-vela-core
+match --use-webhook
+info authentication MutatingWebhookConfigurations (not read)

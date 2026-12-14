@@ -22,10 +22,11 @@ jobs:
         with:
           repository: "kubevela/kubevela-github-actions"
           path: ./actions
-          ref: v0.4.2
+          ref: 3f99556f8e3246acd8efb92da5dd3a81271647d8 # v0.4.2
       # GH_KUBEVELA_COMMAND_WORKFLOW has been invalid since ~2026-04-24 (401 Bad
-      # credentials on GET /user). Prefer a still-valid override secret when present,
-      # otherwise use the workflow GITHUB_TOKEN which already has issues/PR write.
+      # credentials). A token can also pass GET /user and still be refused for this
+      # repository. Use the override only when it can read the config and write issues
+      # here, otherwise use the workflow GITHUB_TOKEN which already has issues/PR write.
       - name: Resolve bot token
         id: token
         env:
@@ -38,9 +39,16 @@ jobs:
             code=$(curl -sS -o /dev/null -w "%{http_code}" \
               -H "Authorization: Bearer ${token}" \
               -H "Accept: application/vnd.github+json" \
-              https://api.github.com/user || true)
-            if [ "${code}" != "200" ]; then
-              echo "Override token rejected (HTTP ${code}); falling back to github.token" >&2
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/contents/.github/issue-commands.json" || true)
+            # An installation token has no .permissions here; the config read decides for it.
+            can_write=$(curl -sS \
+              -H "Authorization: Bearer ${token}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}" \
+              | jq -r 'if .permissions == null then "unknown" else (.permissions.admin or .permissions.maintain or .permissions.push or .permissions.triage) end' \
+              || echo false)
+            if [ "${code}" != "200" ] || [ "${can_write}" = "false" ]; then
+              echo "Override token rejected (config HTTP ${code}, can write issues: ${can_write}); falling back to github.token" >&2
               token="${FALLBACK_TOKEN}"
             fi
           else
@@ -67,6 +75,17 @@ jobs:
           if n != 1:
               raise SystemExit(f"expected getAuthenticated() assignment not found in {path}")
           path.write_text(updated)
+          print(f"patched {path}")
+
+          # The compiled commands action also admits any login that is a substring of
+          # comment.userlist. Match whole lines instead, as the assign-policy job does.
+          path = Path("actions/commands/Commands.js")
+          text = path.read_text()
+          old = "userStr.toString().includes(this.action.user.name) ||"
+          new = "userStr.toString().split(/\\r?\\n/).map((l) => l.trim().toLowerCase()).includes(this.action.user.name.toLowerCase()) ||"
+          if text.count(old) != 1:
+              raise SystemExit(f"expected userlist substring check not found in {path}")
+          path.write_text(text.replace(old, new))
           print(f"patched {path}")
           PY
       # Node 14 matches the vintage package-lock in kubevela-github-actions@v0.4.2.
@@ -97,13 +116,13 @@ jobs:
       # /assign is handled here, not in issue-commands.json: the commands action
       # also allows anyone whose login is a substring of .github/comment.userlist.
       - name: Handle /assign (maintainers and triagers assign, others get the assignment rule)
-        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
-            // Same command pattern the commands action matched.
+            // /assign or \assign at the start of the comment or after whitespace, not inside a URL.
             const body = context.payload.comment.body || ""
-            if (!/(\/|\\)assign(\s|$)/i.test(body)) return
+            if (!/(^|\s)(\/|\\)assign(\s|$)/i.test(body)) return
 
             const user = context.payload.comment.user.login
             const { owner, repo } = context.repo
@@ -130,7 +149,7 @@ jobs:
 
             if (allowed) {
               // "/assign" assigns the commenter; "/assign @a b -c" adds a and b, removes c.
-              const args = ((body.match(/(?:\\|\/)assign(.*)(?:\r)?(?:\n|$)/i) || [])[1] || "")
+              const args = ((body.match(/(?:^|\s)(?:\\|\/)assign(?=\s|$)(.*)(?:\r)?(?:\n|$)/i) || [])[1] || "")
                 .trim().split(/\s+/).filter(Boolean)
               const add = [], remove = []
               for (const arg of args) {
@@ -188,9 +207,88 @@ jobs:
               content: "eyes",
             })
 
-  backport:
+  backport-check:
     runs-on: ubuntu-22.04
     if: github.event.issue.pull_request && contains(github.event.comment.body, '/backport')
+    # pull-requests: write is for the reaction, label and replies on the PR; no contents: write.
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    outputs:
+      label: ${{ steps.check.outputs.label }}
+      merged: ${{ steps.check.outputs.merged }}
+    steps:
+      # Checks who asked, for which branch and whether the PR is merged, before
+      # the backport job (which can push) runs.
+      - name: Check /backport (write access, an existing release branch, a merged PR)
+        id: check
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            // Same command pattern the slash-command action matches: the first "/word" line.
+            const body = context.payload.comment.body || ""
+            const command = body.match(/^\/([\w]+)\b *(.*)?$/m)
+            if (!command || command[1] !== "backport") return
+
+            const user = context.payload.comment.user.login
+            const { owner, repo } = context.repo
+            const issue_number = context.issue.number
+
+            // Write access, as the backport job's command step requires (permission-level: write).
+            let allowed = false
+            try {
+              const { data: perm } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: user })
+              allowed = perm.permission === "admin" || perm.permission === "write"
+            } catch (err) {
+              console.log("could not read collaborator permission for " + user + ": " + err.message)
+            }
+            if (!allowed) {
+              console.log(user + " may not use /backport on #" + issue_number)
+              return
+            }
+
+            await github.rest.reactions.createForIssueComment({ owner, repo, comment_id: context.payload.comment.id, content: "eyes" })
+
+            // One existing release branch, written "x.y" or "release-x.y".
+            const version = (command[2] || "").trim().match(/^(?:release-)?(\d+\.\d+)$/)
+            let branch = version ? "release-" + version[1] : ""
+            if (branch) {
+              try {
+                await github.rest.repos.getBranch({ owner, repo, branch })
+              } catch (err) {
+                if (err.status !== 404) throw err
+                branch = ""
+              }
+            }
+            if (!branch) {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body: "`/backport` takes one release branch that exists, written `x.y` or `release-x.y`, for example `/backport 1.12`. No label was added.",
+              })
+              return
+            }
+
+            const label = "backport " + branch
+            await github.rest.issues.addLabels({ owner, repo, issue_number, labels: [label] })
+            console.log("Added '" + label + "' label.")
+
+            // An open PR keeps the label and is backported when it is merged (back-port.yml).
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: issue_number })
+            if (!pr.merged) {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body: "Only merged pull requests can be backported." })
+              return
+            }
+            core.setOutput("label", label)
+            core.setOutput("merged", "true")
+
+  backport:
+    runs-on: ubuntu-22.04
+    needs: backport-check
+    if: github.event.issue.pull_request && needs.backport-check.outputs.merged == 'true'
     permissions:
       contents: write
       pull-requests: write
@@ -205,21 +303,17 @@ jobs:
           reaction: "true"
           reaction-type: "eyes"
           allow-edits: "false"
-          permission-level: read
+          permission-level: write
       - name: Handle Command
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
-          VERSION: ${{ steps.command.outputs.command-arguments }}
+          LABEL: ${{ needs.backport-check.outputs.label }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
-            const version = process.env.VERSION
-            let label = "backport release-" + version
-            if (version.includes("release")) {
-              label = "backport " + version
-            }
-            // Add our backport label.
-            github.rest.issues.addLabels({
+            // The label backport-check validated and added; adding it again is a no-op.
+            const label = process.env.LABEL
+            await github.rest.issues.addLabels({
               // Every pull request is an issue, but not every issue is a pull request.
               issue_number: context.issue.number,
               owner: context.repo.owner,
@@ -231,11 +325,33 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
           fetch-depth: 0
+      # Same sign-off committer as back-port.yml; the DCO check needs it to match.
+      - name: Committer from sign-off
+        id: committer
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.issue.number }}
+        run: |
+          sha=$(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json mergeCommit --jq '.mergeCommit.oid // empty')
+          re='^([^<>]+) <([^<>[:space:]]+@[^<>[:space:]]+)>[[:space:]]*$'
+          line=""
+          if [[ -n "$sha" ]]; then
+            # The step runs under -eo pipefail; no valid sign-off means the fallback, not a failure.
+            line=$(git log -1 --format=%B "$sha" | sed -n 's/^Signed-off-by: //p' | grep -E -m1 "$re" || true)
+          fi
+          if [[ "$line" =~ $re ]]; then
+            echo "name=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+            echo "email=${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No usable Signed-off-by on the merged commit; committing as github-actions[bot]"
+          fi
       - name: Open Backport PR
-        uses: zeebe-io/backport-action@0193454f0c5947491d348f33a275c119f30eb736
+        uses: korthout/backport-action@8560fb503c275d433c56f05a2f64850093baa9f7 # v4.7.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           github_workspace: ${{ github.workspace }}
+          git_committer_name: ${{ steps.committer.outputs.name || 'github-actions[bot]' }}
+          git_committer_email: ${{ steps.committer.outputs.email || '41898282+github-actions[bot]@users.noreply.github.com' }}
 
   retest:
     runs-on: ubuntu-22.04
@@ -263,26 +379,59 @@ jobs:
               repo: context.repo.repo,
               pull_number: pull_request_id,
             })
-            console.log("pr: " + JSON.stringify(pr))
+            // The workflows that run on pull_request, on master and the release
+            // branches. Add a new pull request workflow here to make it retestable.
+            const pull_request_workflows = new Set([
+              "commit-lint", "core-api-test", "definition-lint", "definition-reference",
+              "definition-test", "e2e-multicluster-test", "e2e-test", "go", "license",
+              "sdk-test", "trivy-scan", "unit-test", "upgrade-e2e-multicluster-test",
+              "upgrade-e2e-test", "upgrade-unit-test", "webhook-upgrade-validation",
+            ])
             const action = comment_body.split(" ")[0]
-            let workflow_ids = comment_body.split(" ").slice(1).filter(line => line.length > 0).map(line => line + ".yml")
-            if (workflow_ids.length == 0) workflow_ids = ["go.yml", "unit-test.yml", "e2e-test.yml", "e2e-multicluster-test.yml"]
+            const names = comment_body.split(" ").slice(1).filter(line => line.length > 0)
+            let workflow_ids = names.filter((name) => {
+              if (pull_request_workflows.has(name)) return true
+              console.log("not a pull request workflow, skipped: " + name)
+              return false
+            }).map(line => line + ".yml")
+            if (names.length == 0) workflow_ids = ["go.yml", "unit-test.yml", "e2e-test.yml"]
+            // A run of this pull request: a pull_request run of its head commit,
+            // branch and repository. For a branch in this repository, GitHub also
+            // lists the pull request on the run; for a fork it lists none.
+            const isOwnRun = (run) => {
+              if (run.event !== "pull_request" || run.head_sha !== pr.head.sha || run.head_branch !== pr.head.ref) return false
+              // A deleted fork: its runs are not this repository's.
+              if (!pr.head.repo) return !run.head_repository || run.head_repository.full_name !== pr.base.repo.full_name
+              if (!run.head_repository || run.head_repository.full_name !== pr.head.repo.full_name) return false
+              if (run.head_repository.full_name !== pr.base.repo.full_name) return true
+              return (run.pull_requests || []).some((p) => p.number === pr.number)
+            }
             for (let i = 0; i < workflow_ids.length; i++) {
               const workflow_id = workflow_ids[i]
-              const {data: runs} = await github.rest.actions.listWorkflowRuns({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                workflow_id: workflow_id,
-                head_sha: pr.head.sha,
-              })
-              console.log("runs for " + workflow_id + ": ", JSON.stringify(runs))
+              // Some listed workflows exist only on release branches; a name GitHub
+              // cannot resolve is skipped rather than failing the other names.
+              let runs
+              try {
+                ({data: runs} = await github.rest.actions.listWorkflowRuns({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  workflow_id: workflow_id,
+                  event: "pull_request",
+                  head_sha: pr.head.sha,
+                }))
+              } catch (err) {
+                console.log("skip " + workflow_id + ": " + err.message)
+                continue
+              }
               // Only consider the newest completed run per workflow. Skip queued/
               // in_progress/requested/waiting/pending so we do not call re-run APIs
               // on unfinished runs (4xx, now swallowed) and still fall back to an
               // older completed failed run. Soft-fail "cannot be retried" so a
               // stale/success run does not fail the whole issue-commands workflow.
               const candidates = runs.workflow_runs
-                .filter((workflow_run) => workflow_run.status === "completed")
+                // A run waiting for a maintainer's approval reports completed with
+                // conclusion action_required; a re-run would run it unapproved.
+                .filter((workflow_run) => workflow_run.status === "completed" && workflow_run.conclusion !== "action_required" && isOwnRun(workflow_run))
                 .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
               const workflow_run = candidates[0]
               if (!workflow_run) {
@@ -297,7 +446,8 @@ jobs:
                   repo: context.repo.repo,
                   run_id: workflow_run.id
                 })
-                console.log("re-ran " + workflow_id + " run " + workflow_run.id)
+                console.log("re-ran " + workflow_id + " run " + workflow_run.id + " (" + workflow_run.event + ", " +
+                  (workflow_run.head_repository ? workflow_run.head_repository.full_name : "no head repository") + ")")
               } catch (err) {
                 console.log("skip re-run of " + workflow_id + " run " + workflow_run.id + ": " + err.message)
               }

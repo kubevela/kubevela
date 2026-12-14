@@ -298,7 +298,7 @@ var _ = Describe("Test Application Validator", func() {
 		Expect(resp.Allowed).Should(BeFalse())
 	})
 
-	It("Test Application Update with deletion timestamp should skip validation", func() {
+	It("Test Application Update with deletion timestamp refuses a spec change", func() {
 		now := metav1.Now()
 		req := admission.Request{
 			AdmissionRequest: admissionv1.AdmissionRequest{
@@ -317,8 +317,9 @@ var _ = Describe("Test Application Validator", func() {
 			},
 		}
 		resp := handler.Handle(ctx, req)
-		// Even with duplicate workflow steps (which would normally fail), it should pass because of deletion timestamp
-		Expect(resp.Allowed).Should(BeTrue())
+		// A terminating Application is not validated, so a change to its spec is refused outright
+		Expect(resp.Allowed).Should(BeFalse())
+		Expect(resp.Result.Message).Should(ContainSubstring("is being deleted"))
 	})
 
 	It("Test Application Update decode old object error", func() {

@@ -25,6 +25,9 @@ import (
 	"cuelang.org/go/cue"
 	"github.com/kubevela/workflow/pkg/cue/model/value"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/oam-dev/kubevela/pkg/cue/nesting"
 )
 
 var templateScript = `
@@ -437,4 +440,61 @@ template: {
 			}
 		})
 	}
+}
+
+// TestNestingLimit checks that every helper that hands a config template, or the properties
+// rendered into it, to the CUE parser refuses source nested deeper than nesting.MaxDepth before
+// it parses: the parser recurses once per level, and a deep enough source overflows the stack,
+// which kills the process. Legacy config-template-* ConfigMaps reach these helpers with no
+// admission check at all.
+func TestNestingLimit(t *testing.T) {
+	ctx := context.Background()
+	depth := nesting.MaxDepth + 10
+	deep := CUE("template: {\n\tparameter: {}\n\tx: " + strings.Repeat("[", depth) + strings.Repeat("]", depth) + "\n}\n")
+	ok := CUE("template: {\n\tparameter: {name: _}\n\toutput: name: parameter.name\n}\n")
+	deepProps := map[string]interface{}{"name": nestedList(depth)}
+	props := map[string]interface{}{"name": "x"}
+
+	checks := map[string]func() error{
+		"ParseToValue":            func() error { _, err := deep.ParseToValue(); return err },
+		"ParseToValueWithCueX":    func() error { _, err := deep.ParseToValueWithCueX(ctx); return err },
+		"ParseToTemplateValue":    func() error { _, err := deep.ParseToTemplateValue(); return err },
+		"ParseToTemplateValueCX":  func() error { _, err := deep.ParseToTemplateValueWithCueX(ctx); return err },
+		"MergeValues":             func() error { _, err := deep.MergeValues(nil, props); return err },
+		"RunAndOutput":            func() error { _, err := deep.RunAndOutput(nil, props); return err },
+		"RunAndOutputWithCueX":    func() error { _, err := deep.RunAndOutputWithCueX(ctx, nil, props); return err },
+		"ValidateProperties":      func() error { return deep.ValidateProperties(props) },
+		"ValidatePropertiesCX":    func() error { return deep.ValidatePropertiesWithCueX(ctx, props) },
+		"ParsePropertiesToSchema": func() error { _, err := deep.ParsePropertiesToSchemaWithCueX(ctx, "template.parameter"); return err },
+		"deep properties merged":  func() error { _, err := ok.MergeValues(nil, deepProps); return err },
+		"deep properties CueX":    func() error { _, err := ok.RunAndOutputWithCueX(ctx, nil, deepProps); return err },
+		"deep properties checked": func() error { return ok.ValidatePropertiesWithCueX(ctx, deepProps) },
+		"deep context merged": func() error {
+			_, err := ok.MergeValues(map[string]interface{}{"x": nestedList(depth)}, props)
+			return err
+		},
+	}
+	for name, check := range checks {
+		t.Run(name, func(t *testing.T) {
+			err := check()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "nested deeper than")
+		})
+	}
+
+	t.Run("an ordinary template still renders", func(t *testing.T) {
+		v, err := ok.RunAndOutputWithCueX(ctx, nil, props, "template", "output", "name")
+		require.NoError(t, err)
+		s, err := v.String()
+		require.NoError(t, err)
+		assert.Equal(t, "x", s)
+	})
+}
+
+func nestedList(depth int) interface{} {
+	var v interface{} = "leaf"
+	for i := 0; i < depth; i++ {
+		v = []interface{}{v}
+	}
+	return v
 }

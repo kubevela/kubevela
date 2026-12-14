@@ -34,6 +34,7 @@ import (
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
 
@@ -435,4 +436,25 @@ template: output: {
 	assert.Equal(t, map[string]string{"tenant": "true"}, cd.Spec.Restrictions.NamespaceSelector.MatchLabels)
 	assert.Equal(t, "vela-system,tenant-*", cd.Annotations[oam.AnnotationRestrictNamespaces])
 	assert.Equal(t, cd.Spec.Restrictions, nsrestrict.Of(cd))
+}
+
+// appliesToComponents needs no parser change: attributes are encoded into the
+// spec as they are written.
+func TestFromCUEKeepsAppliesToComponents(t *testing.T) {
+	def := &Definition{}
+	require.NoError(t, def.FromCUEString(`
+"web-ingress": {
+	type: "trait"
+	attributes: {
+		appliesToWorkloads: ["deployments.apps"]
+		appliesToComponents: ["webservice", "team-web"]
+	}
+}
+template: patch: {}
+`, nil))
+
+	td := &v1beta1.TraitDefinition{}
+	require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(def.Object, td))
+	assert.Equal(t, []string{"webservice", "team-web"}, td.Spec.AppliesToComponents)
+	assert.Equal(t, []string{"deployments.apps"}, td.Spec.AppliesToWorkloads)
 }

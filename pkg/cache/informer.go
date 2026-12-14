@@ -18,6 +18,10 @@ package cache
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"reflect"
 	"sync"
 	"time"
 
@@ -34,7 +38,6 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/features"
-	"github.com/oam-dev/kubevela/pkg/utils/apply"
 )
 
 var (
@@ -53,12 +56,14 @@ type ObjectCacheEntry[T any] struct {
 type ObjectCache[T any] struct {
 	mu      sync.RWMutex
 	objects map[string]*ObjectCacheEntry[T]
+	hash    func(interface{}) (string, error)
 }
 
 // NewObjectCache create an object cache
 func NewObjectCache[T any]() *ObjectCache[T] {
 	return &ObjectCache[T]{
 		objects: map[string]*ObjectCacheEntry[T]{},
+		hash:    contentHash,
 	}
 }
 
@@ -72,11 +77,15 @@ func (in *ObjectCache[T]) Get(hash string) *T {
 	return nil
 }
 
-// Add insert cache entry with ref, return the ptr of the entry
+// Add insert cache entry with ref, return the ptr of the entry. An object whose content differs
+// from the entry already stored under the hash is returned as is, never swapped for the entry.
 func (in *ObjectCache[T]) Add(hash string, obj *T, ref string) *T {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	if entry, found := in.objects[hash]; found {
+		if entry.ptr != obj && !reflect.DeepEqual(entry.ptr, obj) {
+			return obj
+		}
 		entry.refs.Insert(ref)
 		entry.lastAccessed = time.Now()
 		return entry.ptr
@@ -101,19 +110,34 @@ func (in *ObjectCache[T]) DeleteRef(hash string, ref string) {
 	}
 }
 
+// contentHash keys an object by a SHA-256 digest of its JSON form. Objects with the same key
+// share one cached pointer, so the key must not collide for different content, which a 64-bit
+// hash such as apply.ComputeSpecHash cannot promise.
+func contentHash(obj interface{}) (string, error) {
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
 // Remap relocate the object ptr with given ref
 func (in *ObjectCache[T]) Remap(m map[string]*T, ref string) {
 	for key, o := range m {
-		if hash, err := apply.ComputeSpecHash(o); err == nil {
-			m[key] = in.Add(hash, o, ref)
+		hash, err := in.hash(o)
+		if err != nil {
+			klog.V(4).InfoS("definition left out of the shared cache", "ref", ref, "key", key, "err", err)
+			continue
 		}
+		m[key] = in.Add(hash, o, ref)
 	}
 }
 
 // Unmap drop all the hash object from the map
 func (in *ObjectCache[T]) Unmap(m map[string]*T, ref string) {
 	for _, o := range m {
-		if hash, err := apply.ComputeSpecHash(o); err == nil {
+		if hash, err := in.hash(o); err == nil {
 			in.DeleteRef(hash, ref)
 		}
 	}

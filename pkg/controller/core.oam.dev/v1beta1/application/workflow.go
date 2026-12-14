@@ -18,9 +18,11 @@ package application
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
+	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
 	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 
 	corev1 "k8s.io/api/core/v1"
@@ -35,6 +37,14 @@ import (
 	"github.com/oam-dev/kubevela/pkg/appfile"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
+
+// minWorkflowRestartInterval is the shortest recurring interval the app.oam.dev/restart-workflow
+// annotation may set; see oam.MinWorkflowRestartInterval, which admission enforces too.
+const minWorkflowRestartInterval = oam.MinWorkflowRestartInterval
+
+// reasonWorkflowRestartIntervalRaised is the Warning Event reason for a stored recurring restart
+// interval below minWorkflowRestartInterval, which the controller raises to the minimum.
+const reasonWorkflowRestartIntervalRaised = "WorkflowRestartIntervalRaised"
 
 // handleWorkflowRestartAnnotation processes the app.oam.dev/restart-workflow annotation
 // and converts it to status.workflowRestartScheduledAt for GitOps safety.
@@ -51,32 +61,50 @@ func (r *Reconciler) handleWorkflowRestartAnnotation(ctx context.Context, app *v
 	var isDuration bool
 	var statusFieldNeedsUpdate bool
 
-	if restartValue == "true" {
+	// Parsed by the rules admission applies. A malformed value is ignored (admission warns about
+	// it). A recurring interval below the minimum, zero or a negative one would re-run the
+	// workflow, or set and clear the schedule, on every reconcile; it is treated as the minimum
+	// (restart.Interval), and a Warning Event says so whenever that schedules a restart.
+	// Admission refuses a new one, so only an Application stored before that check can carry it.
+	restart, err := oam.ParseWorkflowRestart(restartValue)
+	if err != nil {
+		klog.Warningf("Ignoring workflow restart annotation on Application %s/%s: %v", app.Namespace, app.Name, err)
+		return
+	}
+
+	switch {
+	case restart.Now:
 		// "true" is a convenience value supplied for an immediate restart
 		scheduledTime = time.Now()
 		isDuration = false
 		statusFieldNeedsUpdate = true
-	} else if parsedTime, err := time.Parse(time.RFC3339, restartValue); err == nil {
-		// explicit timestamp - restart on first reconcile > time
-		scheduledTime = parsedTime
+	case !restart.Recurring:
+		// explicit timestamp - restart on first reconcile > time. Branch on Recurring, not
+		// on At: the zero RFC3339 time is still a one-time timestamp.
+		scheduledTime = restart.At
 		isDuration = false
 		statusFieldNeedsUpdate = true
-	} else if duration, err := time.ParseDuration(restartValue); err == nil {
+	default:
+		duration := restart.Interval()
 		// recurring duration - calculate relative to last successful workflow completion
-		baseTime := time.Now()
-		if app.Status.Workflow != nil && app.Status.Workflow.Finished && !app.Status.Workflow.EndTime.IsZero() {
-			baseTime = app.Status.Workflow.EndTime.Time
+		switch {
+		case app.Status.Workflow != nil && app.Status.Workflow.Finished && !app.Status.Workflow.EndTime.IsZero():
+			scheduledTime = app.Status.Workflow.EndTime.Time.Add(duration)
+		case app.Status.WorkflowRestartScheduledAt != nil:
+			// No finished run to count from yet: keep the schedule already set rather than
+			// moving it to now+duration, and writing it, on every reconcile.
+			scheduledTime = app.Status.WorkflowRestartScheduledAt.Time
+		default:
+			scheduledTime = time.Now().Add(duration)
 		}
-		scheduledTime = baseTime.Add(duration)
+		// Status stores whole seconds; compared at that precision, an unchanged schedule
+		// is not written again.
+		scheduledTime = scheduledTime.Truncate(time.Second)
 		isDuration = true
 
 		// Only update if status is nil OR the calculated value differs from current status
 		statusFieldNeedsUpdate = app.Status.WorkflowRestartScheduledAt == nil ||
 			!app.Status.WorkflowRestartScheduledAt.Time.Equal(scheduledTime)
-	} else {
-		klog.Warningf("Invalid workflow restart annotation value for Application %s/%s: %q. Expected 'true', RFC3339 timestamp, or duration (e.g., '5m', '1h')",
-			app.Namespace, app.Name, restartValue)
-		return
 	}
 
 	if statusFieldNeedsUpdate {
@@ -87,6 +115,12 @@ func (r *Reconciler) handleWorkflowRestartAnnotation(ctx context.Context, app *v
 			// Don't fail reconciliation - will retry naturally on next reconcile
 		} else {
 			statusWritten(ctx, app)
+			// Once per restart scheduled, not per reconcile: an unchanged schedule is not written.
+			if restart.BelowMinimum() && r.Recorder != nil {
+				r.Recorder.Event(app, event.Warning(reasonWorkflowRestartIntervalRaised, fmt.Errorf(
+					"annotation %s=%q is below the minimum recurring interval; restarting every %s instead (set it to %s or more)",
+					oam.AnnotationWorkflowRestart, restartValue, minWorkflowRestartInterval, minWorkflowRestartInterval)))
+			}
 		}
 	}
 

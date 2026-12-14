@@ -16,12 +16,15 @@ template: {
 		// +usage=How often, in seconds, to execute the probe. Minimum value is 1.
 		periodSeconds: *10 | int
 		// +usage=Number of seconds after which the probe times out. Minimum value is 1.
+		// +ui:advanced
 		timeoutSeconds: *1 | int
 		// +usage=Minimum consecutive successes for the probe to be considered successful after having failed.  Minimum value is 1.
+		// +ui:advanced
 		successThreshold: *1 | int
 		// +usage=Minimum consecutive failures for the probe to be considered failed after having succeeded. Minimum value is 1.
 		failureThreshold: *3 | int
 		// +usage=Optional duration in seconds the pod needs to terminate gracefully upon probe failure. Set this value longer than the expected cleanup time for your process.
+		// +ui:advanced
 		terminationGracePeriodSeconds?: int
 		// +usage=Instructions for assessing container startup status by executing a command. Either this attribute or the httpGet attribute or the grpc attribute or the tcpSocket attribute MUST be specified. This attribute is mutually exclusive with the httpGet attribute and the tcpSocket attribute and the gRPC attribute.
 		exec?: {

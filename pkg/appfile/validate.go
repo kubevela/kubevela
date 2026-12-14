@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"cuelang.org/go/cue"
@@ -45,6 +46,8 @@ import (
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/validation"
+	"github.com/oam-dev/kubevela/pkg/cue/definition"
+	"github.com/oam-dev/kubevela/pkg/cue/nesting"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
 	"github.com/oam-dev/kubevela/pkg/features"
 
@@ -74,6 +77,13 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 	restore := a.SourceCacheStore
 	a.SourceCacheStore = sources.NewReadOnlySourceCacheStore(sourceCacheStoreFor(a))
 	defer func() { a.SourceCacheStore = restore }()
+
+	// The client the controller's render asks whether a kind is namespaced.
+	scopeCli := a.KubeClient
+	if scopeCli == nil {
+		scopeCli = p.client
+	}
+	placements, checkOutputs := admissionPlacements(a)
 
 	for _, wl := range a.ParsedComponents {
 		// The admission request is cancelled once the API server stops waiting for it.
@@ -152,8 +162,19 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 			}
 		}
 
+		if checkOutputs {
+			if err := confineAdmissionOutputs(pCtx, scopeCli, wl, placements); err != nil {
+				return err
+			}
+		}
+
 		if a.PolicyContext != nil {
-			pass := &ctxPass{wl: wl, ctxData: ctxData, view: a.PolicyContext, params: evalParams, traits: traits, chained: isChained(wl, traits)}
+			// The pass renders against the policy context's schema, whose
+			// fields are types rather than values, so its resources are pruned
+			// whatever the properties carry.
+			passData := ctxData
+			passData.Ctx = sources.WithOpenValues(ctxData.Ctx)
+			pass := &ctxPass{wl: wl, ctxData: passData, view: a.PolicyContext, params: evalParams, traits: traits, chained: isChained(wl, traits)}
 			if err := pass.run(); err != nil {
 				return err
 			}
@@ -224,7 +245,7 @@ func (p *Parser) ValidateComponentParams(ctxData velaprocess.ContextData, wl *Co
 	// ---------------------------------------------------------------------
 	// 1. Build synthetic CUE source
 	// ---------------------------------------------------------------------
-	ctx := velaprocess.NewContext(ctxData)
+	ctx := validationContext(ctxData, wl)
 
 	// The component's identity, as baseGenerateComponent pushes it. A source may
 	// key on componentName or componentType, so whatever the render supplies here
@@ -279,7 +300,7 @@ func (p *Parser) ValidateComponentParams(ctxData velaprocess.ContextData, wl *Co
 		baseCtx,
 	}, "\n")
 
-	val, err := velacuex.WorkloadCompiler.Get().CompileString(ctx.GetCtx(), cueSrc)
+	val, err := velacuex.WorkloadCompilerFor(ctx.GetCtx()).CompileString(ctx.GetCtx(), cueSrc)
 	if err != nil {
 		return errors.WithMessagef(err, "component %q: CUE compile error", wl.Name)
 	}
@@ -487,29 +508,11 @@ func enforceRequiredParams(root cue.Value, params map[string]any, app *Appfile) 
 			}
 		}
 
+		// The keys an override policy supplies come from the same bounded walk admission uses;
+		// flattening its properties would build every prefix of every key.
 		for _, p := range app.Policies {
-			if p.Type != "override" {
-				continue
-			}
-
-			var spec overrideSpec
-			if err := json.Unmarshal(p.Properties.Raw, &spec); err != nil {
-				return fmt.Errorf("override policy %q: parse properties: %w", p.Name, err)
-			}
-
-			for _, c := range spec.Components {
-				if len(c.Properties) == 0 {
-					continue
-				}
-
-				flat, err := flatten.Flatten(c.Properties, "", flatten.DotStyle)
-				if err != nil {
-					return fmt.Errorf("override policy %q: flatten properties: %w", p.Name, err)
-				}
-
-				for k := range flat {
-					wfInitParams[k] = true // idempotent set-style insert
-				}
+			for _, k := range OverridePolicyParamKeys(p) {
+				wfInitParams[k] = true
 			}
 		}
 
@@ -645,7 +648,7 @@ func filterMissing(keys []string, provided map[string]any) ([]string, error) {
 // parameters, so the chain is what says which fields are valid.
 func componentParameterSchema(ctx context.Context, wl *Component, templateStr, baseCtx string) (cue.Value, error) {
 	if len(wl.FullTemplate.Ancestors) == 0 {
-		root, err := velacuex.WorkloadCompiler.Get().CompileString(ctx, strings.Join([]string{
+		root, err := velacuex.WorkloadCompilerFor(ctx).CompileString(ctx, strings.Join([]string{
 			renderTemplate(templateStr),
 			baseCtx,
 		}, "\n"))
@@ -669,7 +672,7 @@ func componentParameterSchema(ctx context.Context, wl *Component, templateStr, b
 // whole is what keeps it in one cue.Context.
 func componentParameterRoot(ctx context.Context, wl *Component, templateStr, baseCtx string) (cue.Value, error) {
 	if len(wl.FullTemplate.Ancestors) == 0 {
-		return velacuex.WorkloadCompiler.Get().CompileString(ctx, strings.Join([]string{
+		return velacuex.WorkloadCompilerFor(ctx).CompileString(ctx, strings.Join([]string{
 			renderTemplate(templateStr),
 			baseCtx,
 		}, "\n"))
@@ -698,6 +701,18 @@ parameter: _
 
 // newValidationProcessContext evaluates a component for validation. Extra CUE,
 // when given, joins the context file every template is evaluated with.
+// validationContext is the process context parameter validation compiles a
+// component's template with. The template is compiled here rather than through
+// EvalContext, so the definition it comes from is recorded here
+// (pkg/oam/renderscope); without it providers would see no tier and confine a
+// platform definition as a tenant one. The context is local to the
+// validation, so nothing is restored.
+func validationContext(ctxData velaprocess.ContextData, wl *Component) process.Context {
+	ctx := velaprocess.NewContext(ctxData)
+	withDefinitionScope(ctx, wl.FullTemplate, wl.Type)
+	return ctx
+}
+
 func newValidationProcessContext(c *Component, ctxData velaprocess.ContextData, extra string) (process.Context, error) {
 	baseHooks := []process.BaseHook{
 		// add more hook funcs here to validate CUE base
@@ -822,32 +837,155 @@ func getWorkflowAndPolicySuppliedParams(app *Appfile) map[string]bool {
 
 	// Collect from override policies
 	for _, p := range app.Policies {
-		if p.Type != "override" {
-			continue
-		}
-
-		var spec overrideSpec
-		if err := json.Unmarshal(p.Properties.Raw, &spec); err != nil {
-			continue // Skip if we can't parse
-		}
-
-		for _, c := range spec.Components {
-			if len(c.Properties) == 0 {
-				continue
-			}
-
-			flat, err := flatten.Flatten(c.Properties, "", flatten.DotStyle)
-			if err != nil {
-				continue // Skip if we can't flatten
-			}
-
-			for k := range flat {
-				result[k] = true
-			}
+		for _, k := range OverridePolicyParamKeys(p) {
+			result[k] = true
 		}
 	}
 
 	return result
+}
+
+// OverridePolicyParamKeys returns the component parameter keys an override policy supplies: its
+// components' properties, flattened with dots. Anything else, and a policy whose properties do
+// not decode, supplies none. A key that could nest deeper than nesting.MaxDepth is left out, and
+// collection stops once the keys reach maxCollectedKeyBytes: building every key of a deeply
+// nested policy costs the square of its size. A level's scalar keys are collected before the
+// keys below it, each in sorted order, so a policy past the budget loses its deepest keys first,
+// and always the same ones.
+func OverridePolicyParamKeys(p v1beta1.AppPolicy) []string {
+	w := &paramKeyWalker{collect: true}
+	w.walkPolicy(p)
+	return w.keys
+}
+
+// CheckOverridePolicyParamKeys refuses an override policy that supplies a parameter key nested
+// deeper than nesting.MaxDepth. Only a key whose bound could exceed the limit is joined and
+// checked, so a deeply nested policy costs its size, not the square of it.
+func CheckOverridePolicyParamKeys(p v1beta1.AppPolicy) error {
+	w := &paramKeyWalker{}
+	w.walkPolicy(p)
+	return w.err
+}
+
+// maxCheckedKeyBytes caps the bytes of the keys whose bound passes the limit that one policy
+// may have checked; past it such a key is refused unread, as no real policy comes near it.
+const maxCheckedKeyBytes = 1 << 20
+
+// maxCollectedKeyBytes caps the bytes of the keys OverridePolicyParamKeys returns for one policy.
+const maxCollectedKeyBytes = 1 << 20
+
+// paramKeyWalker flattens an override policy's properties as flatten.DotStyle does, keeping the
+// key being built in one buffer and its nesting bound beside it.
+type paramKeyWalker struct {
+	collect bool
+	keys    []string
+	key     []byte
+	checked int
+	// collected counts the bytes of keys; full is set once the next key would pass
+	// maxCollectedKeyBytes, and stops the walk.
+	collected int
+	full      bool
+	err       error
+}
+
+func (w *paramKeyWalker) walkPolicy(p v1beta1.AppPolicy) {
+	if p.Type != "override" || p.Properties == nil {
+		return
+	}
+	var spec overrideSpec
+	if err := json.Unmarshal(p.Properties.Raw, &spec); err != nil {
+		return // Skip if we can't parse
+	}
+	for _, c := range spec.Components {
+		// As at every level below: the scalar keys first, so a policy past the budget loses its
+		// deepest keys rather than a top-level one, each group in sorted order, so which keys a
+		// policy past the budget keeps does not depend on map order.
+		keys := sortedKeys(c.Properties)
+		for _, nested := range []bool{false, true} {
+			for _, k := range keys {
+				if v := c.Properties[k]; composite(v) == nested {
+					w.child(k, v, nesting.PathBound{}, true)
+				}
+			}
+		}
+	}
+}
+
+// sortedKeys returns m's keys in sorted order.
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// child walks the value at segment below the key built so far.
+func (w *paramKeyWalker) child(segment string, v any, bound nesting.PathBound, top bool) {
+	if w.err != nil || w.full {
+		return
+	}
+	mark := len(w.key)
+	if !top {
+		w.key = append(w.key, '.')
+	}
+	w.key = append(w.key, segment...)
+	bound = bound.Join(segment)
+	switch val := v.(type) {
+	case map[string]any:
+		keys := sortedKeys(val)
+		for _, nested := range []bool{false, true} {
+			for _, k := range keys {
+				if child := val[k]; composite(child) == nested {
+					w.child(k, child, bound, false)
+				}
+			}
+		}
+	case []any:
+		for _, nested := range []bool{false, true} {
+			for i, child := range val {
+				if composite(child) == nested {
+					w.child(strconv.Itoa(i), child, bound, false)
+				}
+			}
+		}
+	default:
+		w.leaf(bound)
+	}
+	w.key = w.key[:mark]
+}
+
+// composite reports whether v is walked further: a map or a list.
+func composite(v any) bool {
+	switch v.(type) {
+	case map[string]any, []any:
+		return true
+	}
+	return false
+}
+
+func (w *paramKeyWalker) leaf(bound nesting.PathBound) {
+	within := bound.Within(nesting.MaxDepth)
+	if w.collect {
+		if !within {
+			return
+		}
+		if w.collected += len(w.key); w.collected > maxCollectedKeyBytes {
+			w.full = true
+			return
+		}
+		w.keys = append(w.keys, string(w.key))
+		return
+	}
+	if within {
+		return
+	}
+	if w.checked += len(w.key); w.checked > maxCheckedKeyBytes {
+		w.err = fmt.Errorf("component parameter key: CUE could be nested deeper than %d levels", nesting.MaxDepth)
+		return
+	}
+	w.err = nesting.CheckField("component parameter key", string(w.key))
 }
 
 // getDefaultForMissingParameter checks if a parameter can be defaulted for validation
@@ -926,7 +1064,7 @@ func getTypeDefault(kind cue.Kind) any {
 // If shouldSkip=false, augmentedParams contains the original params plus simple defaults.
 func (p *Parser) augmentComponentParamsForValidation(wl *Component, workflowParams map[string]bool, ctxData velaprocess.ContextData) (bool, map[string]any) {
 	// Build CUE value to inspect the component's parameter schema
-	ctx := velaprocess.NewContext(ctxData)
+	ctx := validationContext(ctxData, wl)
 	baseCtx, err := ctx.BaseContextFile()
 	if err != nil {
 		return false, wl.Params // Can't inspect, proceed normally
@@ -944,7 +1082,9 @@ func (p *Parser) augmentComponentParamsForValidation(wl *Component, workflowPara
 		baseCtx,
 	}, "\n")
 
-	val, err := velacuex.WorkloadCompiler.Get().CompileString(ctx.GetCtx(), cueSrc)
+	// Without provider functions under the bounded admission child's marker
+	// (definition.WithoutProviderFunctions), which must make no requests.
+	val, err := definition.CompileWorkload(ctx.GetCtx(), cueSrc)
 	if err != nil {
 		return false, wl.Params // Can't compile, proceed normally
 	}
@@ -962,7 +1102,10 @@ func (p *Parser) augmentComponentParamsForValidation(wl *Component, workflowPara
 		}
 
 		// Check the field in the schema
-		fieldVal := paramVal.LookupPath(cue.ParsePath(paramKey))
+		fieldVal, err := suppliedParam(paramVal, paramKey)
+		if err != nil {
+			continue // Not a path CUE can parse safely, so not a parameter field
+		}
 		if !fieldVal.Exists() {
 			continue // Not a parameter field
 		}
@@ -997,6 +1140,16 @@ func (p *Parser) augmentComponentParamsForValidation(wl *Component, workflowPara
 	return false, augmented
 }
 
+// suppliedParam looks up a parameter a workflow step or an override policy supplies by its key.
+// The key is the Application's data, not CUE: it is refused, not parsed, when it nests deeper
+// than CUE's parser can recurse through safely.
+func suppliedParam(params cue.Value, key string) (cue.Value, error) {
+	if err := nesting.CheckField("parameter key", key); err != nil {
+		return cue.Value{}, err
+	}
+	return params.LookupPath(cue.ParsePath(key)), nil
+}
+
 // getMapKeys returns the keys from a map as a slice
 func getMapKeys(m map[string]any) []string {
 	keys := make([]string, 0, len(m))
@@ -1010,6 +1163,9 @@ func getMapKeys(m map[string]any) []string {
 // falling back to the Secret store exactly as GenerateContextDataFromAppFile
 // does when nothing has been injected.
 func sourceCacheStoreFor(a *Appfile) velaprocess.SourceCacheStore {
+	if velacuex.Sandboxed(a.Context) {
+		return sources.NewNoSourceCacheStore()
+	}
 	if a.SourceCacheStore != nil {
 		return a.SourceCacheStore
 	}

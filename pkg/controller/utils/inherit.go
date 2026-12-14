@@ -19,6 +19,7 @@ package utils
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"cuelang.org/go/cue"
 	"github.com/kubevela/pkg/cue/cuex"
@@ -49,14 +50,27 @@ func inheritedTraitSchema(ctx context.Context, td *v1beta1.TraitDefinition) ([]b
 // does. A definition the generator cannot read gets the CUE encoder's OpenAPI
 // and no UI schema.
 func inheritedSchemas(ctx context.Context, name, template string, surface inherit.Surface) ([]byte, []byte, error) {
-	marked := schema.InstrumentClauses(template)
-	val, err := inherit.SchemaValue(ctx,
-		inherit.Level{Name: name, Template: marked}, schema.SchemaContext, surface, schemaCompiler)
-	if err != nil {
-		return nil, nil, err
-	}
-	if ps, err := schema.GenerateParameterSchemasFromValue(val, marked); err == nil {
+	// Through the same flatten fallback as a definition that extends nothing, so one whose
+	// conditions run past the generator's budget keeps its parameters listed.
+	var compileErr error
+	ps, err := schema.WithFlatFallback(template, func(template string) (*schema.ParameterSchemas, error) {
+		marked := schema.InstrumentClauses(template)
+		val, err := inherit.SchemaValue(ctx,
+			inherit.Level{Name: name, Template: marked}, schema.SchemaContext, surface, schemaCompiler)
+		if err != nil {
+			if compileErr == nil {
+				compileErr = err
+			}
+			return nil, err
+		}
+		return schema.GenerateParameterSchemasFromValueContext(ctx, val, marked)
+	})
+	if err == nil {
+		logFlattened(name, ps)
 		return marshalSchemas(ps)
+	}
+	if compileErr != nil && !errors.Is(err, schema.ErrSchemaBudget) {
+		return nil, nil, compileErr
 	}
 	openAPI, err := inheritedSchema(ctx, name, template, surface)
 	return openAPI, nil, err

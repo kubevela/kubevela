@@ -1,0 +1,176 @@
+{
+ "items": [
+  {
+   "metadata": {
+    "namespace": "default",
+    "name": "clean"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "web",
+      "type": "webservice",
+      "properties": {
+       "image": "nginx"
+      },
+      "traits": [
+       {
+        "type": "scaler",
+        "properties": {
+         "replicas": 2
+        }
+       },
+       {
+        "type": "gateway",
+        "properties": {
+         "domain": "a.example.com"
+        }
+       },
+       {
+        "type": "resource",
+        "properties": {
+         "cpu": 0.5,
+         "memory": "512Mi"
+        }
+       }
+      ]
+     }
+    ],
+    "workflow": {
+     "steps": [
+      {
+       "name": "deploy",
+       "type": "deploy"
+      },
+      {
+       "name": "notify",
+       "type": "request",
+       "properties": {
+        "url": "https://example.com/hook",
+        "timeout": "30s"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "default",
+    "name": "follows",
+    "annotations": {
+     "app.oam.dev/autoUpdate": "true"
+    }
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "c",
+      "type": "cm@v1"
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "default",
+    "name": "refused"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "c",
+      "type": "cm@v3"
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "default",
+    "name": "exact"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "c",
+      "type": "cm@v1.2.0"
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "default",
+    "name": "no-revision"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "c",
+      "type": "cm@v2"
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "default",
+    "name": "unversioned"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "c",
+      "type": "web2@v3"
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "default",
+    "name": "other-kind"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "c",
+      "type": "cm@v4"
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "default",
+    "name": "refused-auto",
+    "annotations": {
+     "app.oam.dev/autoUpdate": "true"
+    }
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "c",
+      "type": "cm@v3"
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -623,6 +623,11 @@ func removeClusterFromResourceTrackers(ctx context.Context, cli client.Client, c
 		return fmt.Errorf("unable to list resourcetrackers due to error: %w", err)
 	}
 	for i := range rts.Items {
+		// An undecodable tracker reads as managing nothing; skipping it would leave its
+		// references to the cluster behind.
+		if err := rts.Items[i].Spec.DecodeError(); err != nil {
+			return fmt.Errorf("resourcetracker %s: %w", rts.Items[i].Name, err)
+		}
 		managedResources := rts.Items[i].Spec.ManagedResources
 		var result []v1beta1.ManagedResource
 		for _, mr := range managedResources {

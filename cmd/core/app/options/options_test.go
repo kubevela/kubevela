@@ -29,8 +29,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
 )
 
@@ -319,17 +322,25 @@ func TestWorkflowOptions_SyncToGlobals(t *testing.T) {
 func TestOAMOptions_SyncToGlobals(t *testing.T) {
 	// Store original value
 	origNamespace := oam.SystemDefinitionNamespace
+	origCratePins := oam.AllowCrateRevisionPins
+	origLegacyPins := oam.LegacyDefinitionRevisionPins
 
 	// Restore after test
 	defer func() {
 		oam.SystemDefinitionNamespace = origNamespace
+		oam.AllowCrateRevisionPins = origCratePins
+		oam.LegacyDefinitionRevisionPins = origLegacyPins
 	}()
 
 	opts := NewCoreOptions()
 	fss := opts.Flags()
+	assert.False(t, opts.OAM.AllowCrateRevisionPins, "a crate type takes no revision pin by default")
+	assert.False(t, opts.OAM.LegacyDefinitionRevisionPins, "@v on a versioned definition is a version by default")
 
 	args := []string{
 		"--system-definition-namespace=custom-system",
+		"--allow-crate-revision-pins=true",
+		"--legacy-definition-revision-pins=true",
 	}
 
 	err := fss.FlagSet("oam").Parse(args)
@@ -339,8 +350,13 @@ func TestOAMOptions_SyncToGlobals(t *testing.T) {
 	assert.Equal(t, "custom-system", opts.OAM.SystemDefinitionNamespace)
 
 	// After sync, global should be updated
+	assert.True(t, opts.OAM.AllowCrateRevisionPins)
+	assert.True(t, opts.OAM.LegacyDefinitionRevisionPins)
+
 	opts.OAM.SyncToOAMGlobals()
 	assert.Equal(t, "custom-system", oam.SystemDefinitionNamespace)
+	assert.True(t, oam.AllowCrateRevisionPins)
+	assert.True(t, oam.LegacyDefinitionRevisionPins)
 }
 
 func TestPerformanceOptions_SyncToGlobals(t *testing.T) {
@@ -376,6 +392,7 @@ func TestApplicationOptions_SyncToGlobals(t *testing.T) {
 	origAutoRevision := commonconfig.ApplicationDefaultAutoRevision
 	origPolicyUpdates := commonconfig.ApplicationDefaultApplyPolicyUpdates
 	origDataChanges := commonconfig.ApplicationDefaultApplyDataChanges
+	origAutoUpdate := oam.ApplicationDefaultAutoUpdate
 	origAllowNamespaceGlobals := commonconfig.AllowNamespaceGlobalPolicies
 	origAllowSkipGlobals := commonconfig.AllowSkipGlobalPolicies
 
@@ -385,6 +402,7 @@ func TestApplicationOptions_SyncToGlobals(t *testing.T) {
 		commonconfig.ApplicationDefaultAutoRevision = origAutoRevision
 		commonconfig.ApplicationDefaultApplyPolicyUpdates = origPolicyUpdates
 		commonconfig.ApplicationDefaultApplyDataChanges = origDataChanges
+		oam.ApplicationDefaultAutoUpdate = origAutoUpdate
 		commonconfig.AllowNamespaceGlobalPolicies = origAllowNamespaceGlobals
 		commonconfig.AllowSkipGlobalPolicies = origAllowSkipGlobals
 	}()
@@ -395,6 +413,7 @@ func TestApplicationOptions_SyncToGlobals(t *testing.T) {
 	assert.False(t, opts.Application.DefaultAutoRevision, "auto-revision stays opt-in by default")
 	assert.False(t, opts.Application.DefaultApplyPolicyUpdates, "policy updates stay opt-in by default")
 	assert.False(t, opts.Application.DefaultApplyDataChanges, "data changes stay opt-in by default")
+	assert.False(t, opts.Application.DefaultAutoUpdate, "definition auto-update stays opt-in by default")
 	assert.False(t, opts.Application.AllowNamespaceGlobalPolicies, "global policies live in vela-system by default")
 	assert.False(t, opts.Application.AllowSkipGlobalPolicies, "global policies are mandatory by default")
 
@@ -403,6 +422,7 @@ func TestApplicationOptions_SyncToGlobals(t *testing.T) {
 		"--application-default-auto-revision=true",
 		"--application-default-apply-policy-updates=true",
 		"--application-default-apply-data-changes=true",
+		"--application-default-auto-update=true",
 		"--allow-namespace-global-policies=true",
 		"--allow-skip-global-policies=true",
 	}
@@ -415,6 +435,7 @@ func TestApplicationOptions_SyncToGlobals(t *testing.T) {
 	assert.True(t, opts.Application.DefaultAutoRevision)
 	assert.True(t, opts.Application.DefaultApplyPolicyUpdates)
 	assert.True(t, opts.Application.DefaultApplyDataChanges)
+	assert.True(t, opts.Application.DefaultAutoUpdate)
 	assert.True(t, opts.Application.AllowNamespaceGlobalPolicies)
 	assert.True(t, opts.Application.AllowSkipGlobalPolicies)
 
@@ -424,6 +445,7 @@ func TestApplicationOptions_SyncToGlobals(t *testing.T) {
 	assert.True(t, commonconfig.ApplicationDefaultAutoRevision)
 	assert.True(t, commonconfig.ApplicationDefaultApplyPolicyUpdates)
 	assert.True(t, commonconfig.ApplicationDefaultApplyDataChanges)
+	assert.True(t, oam.ApplicationDefaultAutoUpdate)
 	assert.True(t, commonconfig.AllowNamespaceGlobalPolicies)
 	assert.True(t, commonconfig.AllowSkipGlobalPolicies)
 }
@@ -812,8 +834,8 @@ func TestCoreOptions_AllConfigModulesHaveFlags(t *testing.T) {
 		"kubernetes":    {"informer-sync-period", "kube-api-qps", "kube-api-burst"},
 		"multicluster":  {"enable-cluster-gateway", "enable-cluster-metrics"},
 		"cue":           {"enable-external-package-for-default-compiler", "cue-upgrade-list-concat-enabled", "cue-upgrade-error-field-label-enabled", "cue-upgrade-bool-default-guard-enabled", "cue-upgrade-generic-default-guard-enabled", "cue-upgrade-keepvalidators-singleton-enabled", "cue-upgrade-evalv3-selfref-guard-enabled"},
-		"application":   {"application-re-sync-period", "application-default-auto-revision", "application-default-apply-policy-updates", "application-default-apply-data-changes", "allow-namespace-global-policies", "allow-skip-global-policies"},
-		"oam":           {"system-definition-namespace"},
+		"application":   {"application-re-sync-period", "application-default-auto-revision", "application-default-apply-policy-updates", "application-default-apply-data-changes", "application-default-auto-update", "allow-namespace-global-policies", "allow-skip-global-policies"},
+		"oam":           {"system-definition-namespace", "legacy-definition-revision-pins", "allow-crate-revision-pins"},
 		"controller":    {"revision-limit", "application-revision-limit", "definition-revision-limit"},
 		"performance":   {"perf-enabled"},
 		"workflow":      {"max-workflow-wait-backoff-time"},
@@ -1047,4 +1069,24 @@ func TestCoreOptions_CompleteIntegration(t *testing.T) {
 	assert.Equal(t, "vela-system", oam.SystemDefinitionNamespace)
 	assert.Equal(t, 10*time.Minute, commonconfig.ApplicationReSyncPeriod)
 	assert.True(t, commonconfig.PerfEnabled)
+}
+
+// vela-core takes the render --legacy-* flags, as the chart passes them.
+func TestCoreOptions_LegacyRenderFlags(t *testing.T) {
+	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	for _, f := range NewCoreOptions().Flags().FlagSets {
+		fs.AddFlagSet(f)
+	}
+	t.Cleanup(func() {
+		renderscope.LegacyCrossNamespaceReads, renderscope.LegacyCrossNamespaceWrites = legacy.Off, legacy.Off
+		velacuex.LegacyWorkloadReadProviders = legacy.Off
+	})
+	require.NoError(t, fs.Parse([]string{
+		"--legacy-cross-namespace-reads=audit",
+		"--legacy-cross-namespace-writes=on",
+		"--legacy-workload-read-providers=audit",
+	}))
+	assert.Equal(t, legacy.Audit, renderscope.LegacyCrossNamespaceReads)
+	assert.Equal(t, legacy.On, renderscope.LegacyCrossNamespaceWrites)
+	assert.Equal(t, legacy.Audit, velacuex.LegacyWorkloadReadProviders)
 }

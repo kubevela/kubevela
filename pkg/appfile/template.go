@@ -38,6 +38,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/crate/naming"
+	"github.com/oam-dev/kubevela/pkg/cue/nesting"
 	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 	oamutil "github.com/oam-dev/kubevela/pkg/oam/util"
 )
@@ -215,6 +216,9 @@ func LoadTemplateFromRevision(capName string, capType types.CapType, apprev *v1b
 	if err != nil {
 		return nil, err
 	}
+	if err := checkPinnedRevisionCopy(written, capName, capType, apprev); err != nil {
+		return nil, err
+	}
 	tmpl, err := loadTemplateFromRevision(capName, capType, apprev, mapper)
 	if err != nil {
 		return nil, err
@@ -227,9 +231,80 @@ func LoadTemplateFromRevision(capName string, capType types.CapType, apprev *v1b
 	return tmpl, nil
 }
 
+// checkPinnedRevisionCopy refuses to render a pinned type "<name>@v<version>" from a copy of
+// another definition. The live lookup loads only a revision of <name>; an ApplicationRevision
+// recorded before it checked that may hold another definition's revision under the pin, such as
+// "foo-vault" under "foo@vault-v1". A crate type "<crate>/<line>/<name>@v<version>" names the
+// definition "<crate>-<line>-<name>". A recorded definition may replace the type written; that
+// is kept.
+func checkPinnedRevisionCopy(written, capName string, capType types.CapType, apprev *v1beta1.ApplicationRevision) error {
+	base, _, pinned := strings.Cut(written, "@")
+	if !pinned {
+		return nil
+	}
+	if form, crateName, apiVersion, shortName, err := parseTypeRef(base); err == nil && form == 3 {
+		base = naming.DefinitionName(crateName, apiVersion, shortName)
+	}
+	def := revisionDefinitions(capType, apprev)[capName]
+	if def == nil || def.GetName() == "" || def.GetName() == base || ReplacesType(def, written) {
+		return nil
+	}
+	return errors.Errorf("%s recorded in app revision %s is definition %q, not %q: a pinned type renders only a revision of the definition it names",
+		written, apprev.Name, def.GetName(), base)
+}
+
+// revisionDefinitionDepth applies the CUE nesting limit to every string of the definition apprev
+// holds under capName (template, status, health and the rest), as admission does for
+// definitions in the cluster. A revision's definitions are compiled from the revision, which
+// its namespace's users can edit, so an over-deep one is refused here instead of overflowing
+// the controller's stack.
+func revisionDefinitionDepth(capName string, capType types.CapType, apprev *v1beta1.ApplicationRevision) error {
+	var def interface{}
+	switch capType {
+	case types.TypeComponentDefinition, types.TypeWorkload:
+		if cd, ok := apprev.Spec.ComponentDefinitions[capName]; ok {
+			def = cd
+		} else if wd, ok := apprev.Spec.WorkloadDefinitions[capName]; ok {
+			def = wd
+		}
+	case types.TypeTrait:
+		if td, ok := apprev.Spec.TraitDefinitions[capName]; ok {
+			def = td
+		}
+	case types.TypePolicy:
+		if pd, ok := apprev.Spec.PolicyDefinitions[capName]; ok {
+			def = pd
+		}
+	case types.TypeWorkflowStep:
+		if wd, ok := apprev.Spec.WorkflowStepDefinitions[capName]; ok && wd != nil {
+			def = wd
+		}
+	case types.TypeSource:
+		if sd, ok := apprev.Spec.SourceDefinitions[capName]; ok && sd != nil {
+			def = sd
+		}
+	default:
+		return nil
+	}
+	if def == nil {
+		return nil
+	}
+	raw, err := json.Marshal(def)
+	if err != nil {
+		return errors.Wrapf(err, "encode definition [%s] of app revision %s", capName, apprev.Name)
+	}
+	if err := nesting.CheckJSONStrings(raw, nesting.MaxDepth); err != nil {
+		return errors.Wrapf(err, "definition [%s] in app revision %s", capName, apprev.Name)
+	}
+	return nil
+}
+
 // loadTemplateFromRevision loads the template of the definition apprev holds
 // under capName.
 func loadTemplateFromRevision(capName string, capType types.CapType, apprev *v1beta1.ApplicationRevision, mapper meta.RESTMapper) (*Template, error) {
+	if err := revisionDefinitionDepth(capName, capType, apprev); err != nil {
+		return nil, err
+	}
 	switch capType {
 	case types.TypeComponentDefinition, types.TypeWorkload:
 		cd, ok := apprev.Spec.ComponentDefinitions[capName]

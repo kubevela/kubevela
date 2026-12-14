@@ -17,11 +17,21 @@ limitations under the License.
 package helm
 
 import (
+	"os"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+
+	"github.com/oam-dev/kubevela/pkg/utils/subproc"
 )
+
+// TestMain lets the post-render tests re-exec this test binary as the
+// isolated evaluator's child.
+func TestMain(m *testing.M) {
+	subproc.MaybeRunChild()
+	os.Exit(m.Run())
+}
 
 func TestHelmProvider(t *testing.T) {
 	RegisterFailHandler(Fail)

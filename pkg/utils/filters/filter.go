@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/definition/appliesto"
 	"github.com/oam-dev/kubevela/pkg/definition/nsrestrict"
 	"github.com/oam-dev/kubevela/pkg/utils/addon"
 )
@@ -133,10 +134,12 @@ func ByName(name string) Filter {
 	}
 }
 
-// ByAppliedWorkload returns a filter that only keeps trait definitions that applies to the given workload.
-// Empty workload name will keep everything.
+// ByAppliedWorkload returns a filter that keeps the trait definitions that may
+// be attached to a component with the given workload type, by the rules
+// admission applies (appliesto.Allows). An empty workload keeps everything.
+// The definition is read as stored, so a child that leaves appliesToWorkloads
+// to the trait it extends is kept, where admission checks the inherited list.
 func ByAppliedWorkload(workload string) Filter {
-	// Keep everything
 	if workload == "" {
 		return KeepAll()
 	}
@@ -146,16 +149,7 @@ func ByAppliedWorkload(workload string) Filter {
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, traitDef); err != nil {
 			return false
 		}
-
-		// Search for provided workload
-		// If the trait definitions applies to the given workload, then it is kept.
-		for _, w := range traitDef.Spec.AppliesToWorkloads {
-			if w == workload || w == "*" {
-				return true
-			}
-		}
-
-		return false
+		return appliesto.Allows(traitDef.Spec.AppliesToWorkloads, workload)
 	}
 }
 

@@ -18,6 +18,7 @@ package sources
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -391,4 +392,23 @@ func TestLRUDoesNotPromoteASpentDeadline(t *testing.T) {
 	_, _ = store.Read(context.Background(), "key-spent", 10*time.Minute)
 	_, _ = store.Read(context.Background(), "key-spent", 10*time.Minute)
 	assert.Equal(t, 2, delegate.reads, "nothing was promoted, so the store answers both")
+}
+
+// A value the persistent store refuses for its quota or per-entry cap is still memoised in
+// Layer 1, which has its own byte bound: otherwise it was cached nowhere and every render
+// fetched it again from upstream. The refusal is still returned.
+func TestLRUStoreMemoisesAValueTheStoreRefusesForQuota(t *testing.T) {
+	sharedSourceLRU.Clear()
+	delegate := &fakeSourceCacheStore{writeErr: fmt.Errorf("%w: over the per-entry cap", ErrSourceCacheNotPersisted)}
+	s := NewLRUSourceCacheStore(delegate)
+
+	err := s.Write(context.Background(), "k-quota", "t", map[string]interface{}{"a": "b"}, velaprocess.SourceCacheWriteMeta{TTL: time.Minute})
+	assert.ErrorIs(t, err, ErrSourceCacheNotPersisted)
+	assert.False(t, delegate.found, "the store kept nothing")
+
+	entry, err := s.Read(context.Background(), "k-quota", time.Minute)
+	assert.NoError(t, err)
+	assert.True(t, entry.Found, "served from Layer 1")
+	assert.Equal(t, map[string]interface{}{"a": "b"}, entry.Data)
+	assert.Equal(t, 0, delegate.reads, "no read went to the store")
 }

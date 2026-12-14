@@ -69,6 +69,7 @@ func (h *ValidatingHandler) dispatcherAuthor(ctx context.Context, obj metav1.Obj
 		}
 		return authenticationv1.UserInfo{}, false, err
 	}
+	auth.DropUnboundIdentity(app)
 	author := auth.GetUserInfoInAnnotation(&app.ObjectMeta)
 	return authenticationv1.UserInfo{Username: author.GetName(), Groups: author.GetGroups()}, author.GetName() != "", nil
 }

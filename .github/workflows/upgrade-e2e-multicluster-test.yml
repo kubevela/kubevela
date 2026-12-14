@@ -41,6 +41,11 @@ env:
 # =============================================================================
 # Job Definitions
 # =============================================================================
+# A new push to a pull request cancels the run for its previous push; pushes to branches and tags are never cancelled or queued behind one another.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   upgrade-multicluster-tests:
     name: Upgrade Multicluster Tests
@@ -56,12 +61,6 @@ jobs:
       matrix:
         k8s-version: ['v1.37.0']
 
-    # ==========================================================================
-    # Concurrency Control - Prevent overlapping runs
-    # ==========================================================================
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.k8s-version }}
-      cancel-in-progress: true
 
     steps:
       # ========================================================================

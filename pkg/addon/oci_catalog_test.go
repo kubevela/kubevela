@@ -20,6 +20,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/registry"
+	"oras.land/oras-go/v2/registry/remote/errcode"
 )
 
 // unreachableRegistryURL is the registry URL these tests name. Nothing dials
@@ -83,6 +85,57 @@ func TestListPortableOCICatalogWrappers(t *testing.T) {
 		assert.Contains(t, err.Error(), "portable OCI addon catalog is unavailable")
 		assert.NotErrorIs(t, err, ErrOCICatalogAbsent, "a read failure must never read as a confirmed absence")
 	})
+}
+
+func TestListPortableOCICatalogGHCRDenial(t *testing.T) {
+	stubUnreachableTransport(t)
+	const catalogScope = "repository:example/addons/kubevela-addon-catalog:pull"
+	for _, tc := range []struct {
+		name       string
+		registry   string
+		tokenURL   string
+		scope      string
+		status     int
+		code       string
+		actionable bool
+	}{
+		{"scoped denial", "ghcr.io", "https://ghcr.io/token", catalogScope, http.StatusForbidden, errcode.ErrorCodeDenied, true},
+		{"different registry", "registry.example.invalid", "https://ghcr.io/token", catalogScope, http.StatusForbidden, errcode.ErrorCodeDenied, false},
+		{"different realm", "ghcr.io", "https://registry.example.invalid/token", catalogScope, http.StatusForbidden, errcode.ErrorCodeDenied, false},
+		{"different route", "ghcr.io", "https://ghcr.io/v2/", catalogScope, http.StatusForbidden, errcode.ErrorCodeDenied, false},
+		{"different scope", "ghcr.io", "https://ghcr.io/token", "registry:catalog:*", http.StatusForbidden, errcode.ErrorCodeDenied, false},
+		{"different status", "ghcr.io", "https://ghcr.io/token", catalogScope, http.StatusTooManyRequests, errcode.ErrorCodeDenied, false},
+		{"different code", "ghcr.io", "https://ghcr.io/token", catalogScope, http.StatusForbidden, errcode.ErrorCodeUnauthorized, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tokenURL, err := url.Parse(tc.tokenURL)
+			require.NoError(t, err)
+			tokenURL.RawQuery = url.Values{"service": {"ghcr.io"}, "scope": {tc.scope}}.Encode()
+			cause := &errcode.ErrorResponse{
+				Method:     http.MethodGet,
+				URL:        tokenURL,
+				StatusCode: tc.status,
+				Errors:     errcode.Errors{{Code: tc.code}},
+			}
+			portableCatalogTagsFn = func(string, string, string, string, bool) ([]string, error) {
+				return nil, errors.Wrap(cause, "failed to list tags")
+			}
+			registry := tc.registry + "/example/addons"
+			_, err = listPortableOCICatalog(context.Background(), registry, "", "")
+			require.Error(t, err)
+			assert.ErrorIs(t, err, cause)
+			assert.NotErrorIs(t, err, ErrOCICatalogAbsent)
+			if tc.actionable {
+				assert.ErrorContains(t, err, "GHCR denied access")
+				assert.ErrorContains(t, err, "catalog existence could not be verified")
+				assert.ErrorContains(t, err, "Check registry credentials and package permissions")
+			} else {
+				assert.ErrorContains(t, err, "portable OCI addon catalog is unavailable")
+			}
+			// The publisher still requires explicit confirmation of absence.
+			assert.ErrorIs(t, confirmPortableCatalogAbsent(&HelmSource{URL: registry}, false), cause)
+		})
+	}
 }
 
 // TestConfirmPortableCatalogAbsent covers the wrapper that re-probes the

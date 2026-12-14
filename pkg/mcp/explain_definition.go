@@ -55,13 +55,15 @@ type ExplainDefinitionInput = DescribeDefinitionInput
 
 // TraitBehaviour is what a trait definition declares about how it applies.
 type TraitBehaviour struct {
-	AppliesToWorkloads []string `json:"appliesToWorkloads,omitempty"`
-	ConflictsWith      []string `json:"conflictsWith,omitempty"`
-	PodDisruptive      bool     `json:"podDisruptive"`
-	ManageWorkload     bool     `json:"manageWorkload,omitempty"`
-	ControlPlaneOnly   bool     `json:"controlPlaneOnly,omitempty"`
-	Stage              string   `json:"stage,omitempty"`
-	WorkloadRefPath    string   `json:"workloadRefPath,omitempty"`
+	AppliesToWorkloads  []string `json:"appliesToWorkloads,omitempty"`
+	AppliesToComponents []string `json:"appliesToComponents,omitempty"`
+	ConflictsWith       []string `json:"conflictsWith,omitempty"`
+	PodDisruptive       bool     `json:"podDisruptive"`
+	ManageWorkload      bool     `json:"manageWorkload,omitempty"`
+	ControlPlaneOnly    bool     `json:"controlPlaneOnly,omitempty"`
+	RevisionEnabled     bool     `json:"revisionEnabled,omitempty"`
+	Stage               string   `json:"stage,omitempty"`
+	WorkloadRefPath     string   `json:"workloadRefPath,omitempty"`
 }
 
 // WorkloadInfo is the workload a component definition declares it produces.
@@ -111,7 +113,7 @@ type ExplainDefinitionOutput struct {
 	// Workload is set for component definitions.
 	Workload *WorkloadInfo `json:"workload,omitempty" jsonschema:"For components: the workload type, apiVersion and kind the template declares."`
 	// Trait is set for trait definitions.
-	Trait *TraitBehaviour `json:"trait,omitempty" jsonschema:"For traits: the workloads it applies to, what it conflicts with, and whether it restarts pods or manages the workload."`
+	Trait *TraitBehaviour `json:"trait,omitempty" jsonschema:"For traits: the workloads and component types it applies to, what it conflicts with, and whether it restarts pods or manages the workload."`
 	// RestrictedToNamespaces lists where the definition may be used when
 	// the platform restricts it.
 	RestrictedToNamespaces []string `json:"restrictedToNamespaces,omitempty" jsonschema:"Namespaces the definition may be used in, when the platform restricts it."`
@@ -179,6 +181,15 @@ func (d *deps) explainDefinition(ctx context.Context, _ *sdk.CallToolRequest, in
 	out.Abstract = facts.abstract
 	out.Workload = facts.workload
 	out.Trait = facts.trait
+	if facts.trait != nil && facts.extends != "" {
+		if open := inheritableTraitFieldsLeftOpen(facts.trait); len(open) > 0 {
+			// With inheritance on, a child trait takes these from its parent
+			// (appfile.inheritTraitAttributes); trait shows only its own spec.
+			out.Meta.Warnings = append(out.Meta.Warnings, fmt.Sprintf(
+				"this trait extends %q and leaves %s empty or false; when definition inheritance is enabled it takes them from its parent, so explain the parent for their values",
+				facts.extends, strings.Join(open, ", ")))
+		}
+	}
 	out.RestrictedToNamespaces = facts.restricted
 	out.RestrictedBySelector = facts.selector
 	out.Health = facts.health
@@ -316,13 +327,15 @@ func loadDefinitionFacts(ctx context.Context, cli client.Client, defType, ns, na
 			revLabel:    oam.LabelTraitDefinitionName,
 			resourceVer: o.ResourceVersion,
 			trait: &TraitBehaviour{
-				AppliesToWorkloads: o.Spec.AppliesToWorkloads,
-				ConflictsWith:      o.Spec.ConflictsWith,
-				PodDisruptive:      o.Spec.PodDisruptive,
-				ManageWorkload:     o.Spec.ManageWorkload,
-				ControlPlaneOnly:   o.Spec.ControlPlaneOnly,
-				Stage:              string(o.Spec.Stage),
-				WorkloadRefPath:    o.Spec.WorkloadRefPath,
+				AppliesToWorkloads:  o.Spec.AppliesToWorkloads,
+				AppliesToComponents: o.Spec.AppliesToComponents,
+				ConflictsWith:       o.Spec.ConflictsWith,
+				PodDisruptive:       o.Spec.PodDisruptive,
+				ManageWorkload:      o.Spec.ManageWorkload,
+				ControlPlaneOnly:    o.Spec.ControlPlaneOnly,
+				RevisionEnabled:     o.Spec.RevisionEnabled,
+				Stage:               string(o.Spec.Stage),
+				WorkloadRefPath:     o.Spec.WorkloadRefPath,
 			},
 		}
 		f.restricted, f.selector = restrictionsOf(nsrestrict.Of(&o))
@@ -374,6 +387,41 @@ func restrictionsOf(r *oamcommon.DefinitionRestrictions) ([]string, string) {
 		selector = metav1.FormatLabelSelector(r.NamespaceSelector)
 	}
 	return r.Namespaces, text(selector)
+}
+
+// inheritableTraitFieldsLeftOpen names the attributes a child trait takes from
+// its parent: lists and strings it leaves empty, and flags it leaves false,
+// which inheritance ORs with the parent's. See appfile.inheritTraitAttributes.
+func inheritableTraitFieldsLeftOpen(t *TraitBehaviour) []string {
+	var empty []string
+	if len(t.AppliesToWorkloads) == 0 {
+		empty = append(empty, "appliesToWorkloads")
+	}
+	if len(t.AppliesToComponents) == 0 {
+		empty = append(empty, "appliesToComponents")
+	}
+	if len(t.ConflictsWith) == 0 {
+		empty = append(empty, "conflictsWith")
+	}
+	if t.WorkloadRefPath == "" {
+		empty = append(empty, "workloadRefPath")
+	}
+	if t.Stage == "" {
+		empty = append(empty, "stage")
+	}
+	if !t.PodDisruptive {
+		empty = append(empty, "podDisruptive")
+	}
+	if !t.ManageWorkload {
+		empty = append(empty, "manageWorkload")
+	}
+	if !t.ControlPlaneOnly {
+		empty = append(empty, "controlPlaneOnly")
+	}
+	if !t.RevisionEnabled {
+		empty = append(empty, "revisionEnabled")
+	}
+	return empty
 }
 
 func healthRules(s *oamcommon.Status) HealthRules {

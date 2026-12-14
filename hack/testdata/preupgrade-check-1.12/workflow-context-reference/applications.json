@@ -1,0 +1,136 @@
+{
+ "items": [
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "far",
+    "uid": "u-far"
+   },
+   "spec": {
+    "components": []
+   },
+   "status": {
+    "workflow": {
+     "contextBackend": {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "vela-system",
+      "name": "workflow-far-context"
+     }
+    }
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "odd",
+    "uid": "u-odd"
+   },
+   "spec": {
+    "components": []
+   },
+   "status": {
+    "workflow": {
+     "contextBackend": {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "team-a",
+      "name": "someone-elses"
+     }
+    }
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "orphan",
+    "uid": "u-orphan"
+   },
+   "spec": {
+    "components": []
+   },
+   "status": {
+    "workflow": {
+     "contextBackend": {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "team-a",
+      "name": "workflow-orphan-context"
+     }
+    }
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "own",
+    "uid": "u-own"
+   },
+   "spec": {
+    "components": []
+   },
+   "status": {
+    "workflow": {
+     "contextBackend": {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "team-a",
+      "name": "workflow-own-context-ab12c"
+     }
+    }
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "bare",
+    "uid": "u-bare"
+   },
+   "spec": {
+    "components": []
+   },
+   "status": {
+    "workflow": {
+     "contextBackend": {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "",
+      "name": "workflow-bare-context"
+     }
+    }
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "hidden",
+    "uid": "u-hidden"
+   },
+   "spec": {
+    "components": []
+   },
+   "status": {
+    "workflow": {
+     "contextBackend": {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "team-a",
+      "name": "workflow-hidden-context"
+     }
+    }
+   }
+  }
+ ]
+}

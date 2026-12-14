@@ -253,7 +253,7 @@ func TestGenerateServiceAccountKubeConfig(t *testing.T) {
 
 	t.Run("with secret", func(t *testing.T) {
 		sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "sa", Namespace: "ns"}, Secrets: []corev1.ObjectReference{{Name: "s"}}}
-		sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"}, Data: map[string][]byte{"token": []byte("tok"), "ca.crt": []byte("CA")}}
+		sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns", Annotations: map[string]string{corev1.ServiceAccountNameKey: "sa"}}, Type: corev1.SecretTypeServiceAccountToken, Data: map[string][]byte{"token": []byte("tok"), "ca.crt": []byte("CA")}}
 		cli := fake.NewSimpleClientset(sa, sec)
 
 		buf := &bytes.Buffer{}

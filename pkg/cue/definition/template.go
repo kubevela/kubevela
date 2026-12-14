@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"k8s.io/apiserver/pkg/util/feature"
@@ -29,14 +30,13 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/definition/health"
 	"github.com/oam-dev/kubevela/pkg/features"
 
-	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
-
 	"cuelang.org/go/cue"
 	cueerrors "cuelang.org/go/cue/errors"
 	"github.com/kubevela/pkg/multicluster"
 
 	"github.com/pkg/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kubevela/workflow/pkg/cue/model"
@@ -49,6 +49,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/task"
 	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
 	"github.com/oam-dev/kubevela/pkg/definition/inherit"
+	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/util"
 	"github.com/oam-dev/kubevela/pkg/sources"
@@ -67,9 +68,58 @@ const (
 	// existing callers of definition.ErrsFieldName still compile; the value lives
 	// in pkg/cue/render, shared with source resolution.
 	ErrsFieldName = render.ErrsFieldName
+	// LegacyErrsFieldName holds, by --legacy-* flag name, errors that flag may let through
+	LegacyErrsFieldName = "legacyErrs"
 	// TemplateContextPrefix is the base prefix for storing templates in context
 	TemplateContextPrefix = "template-context-"
 )
+
+// FlagServiceAccountRoleVerbs is --legacy-service-account-role-verbs: whether the shipped
+// service-account trait may grant escalate, bind, impersonate or * on roles and identities
+// outside vela-system.
+const FlagServiceAccountRoleVerbs = "service-account-role-verbs"
+
+// LegacyServiceAccountRoleVerbs is --legacy-service-account-role-verbs.
+var LegacyServiceAccountRoleVerbs = legacy.Off
+
+// legacyErrsFlags are the --legacy-* flags a template's legacyErrs may name.
+var legacyErrsFlags = map[string]*legacy.Mode{
+	FlagServiceAccountRoleVerbs: &LegacyServiceAccountRoleVerbs,
+}
+
+// legacyErrors returns the errors in a template's legacyErrs that their flag does not let
+// through. An error under a flag set to audit or on renders, and audit reports it; one under a
+// name that is not a flag here is always an error.
+func legacyErrors(ctx context.Context, val cue.Value, kind, name string) []string {
+	v := val.LookupPath(value.FieldPath(LegacyErrsFieldName))
+	if !v.Exists() {
+		return nil
+	}
+	var byFlag map[string][]string
+	if err := v.Decode(&byFlag); err != nil {
+		klog.Warningf("%s definition '%s' has malformed '%s' field (expected a list of strings per flag): %v", kind, name, LegacyErrsFieldName, err)
+		return nil
+	}
+	flags := make([]string, 0, len(byFlag))
+	for flag := range byFlag {
+		flags = append(flags, flag)
+	}
+	sort.Strings(flags)
+	var out []string
+	for _, flag := range flags {
+		mode, known := legacyErrsFlags[flag]
+		for _, msg := range byFlag[flag] {
+			if !known {
+				out = append(out, msg)
+				continue
+			}
+			if err := mode.Check(ctx, nil, nil, flag, msg); err != nil {
+				out = append(out, err.Error())
+			}
+		}
+	}
+	return out
+}
 
 // GetWorkloadTemplateKey returns the context key for storing workload templates
 func GetWorkloadTemplateKey(name string) string {
@@ -203,7 +253,7 @@ func (wd *workloadDef) Complete(ctx process.Context, abstractTemplate string, pa
 		}
 		val, userErrors = res.value, res.userErrors
 	} else {
-		val, err = velacuex.WorkloadCompiler.Get().CompileString(ctx.GetCtx(), strings.Join([]string{
+		val, err = compileWorkload(ctx.GetCtx(), strings.Join([]string{
 			render.Template(abstractTemplate), paramFile, c,
 		}, "\n"))
 		if err != nil {
@@ -211,6 +261,7 @@ func (wd *workloadDef) Complete(ctx process.Context, abstractTemplate string, pa
 		}
 		userErrors = render.UserErrors(val, "Workload definition", wd.name)
 	}
+	userErrors = append(userErrors, legacyErrors(ctx.GetCtx(), val, "Workload", wd.name)...)
 
 	validationErr := val.Validate()
 
@@ -431,12 +482,13 @@ func (td *traitDef) Complete(ctx process.Context, abstractTemplate string, param
 		}
 		val, userErrors, levels = res.value, res.userErrors, res.levels
 	} else {
-		val, err = velacuex.WorkloadCompiler.Get().CompileString(ctx.GetCtx(), buff)
+		val, err = compileWorkload(ctx.GetCtx(), buff)
 		if err != nil {
 			return errors.WithMessagef(err, "failed to compile trait %s after merge parameter and context", td.name)
 		}
 		userErrors = render.UserErrors(val, "Trait definition", td.name)
 	}
+	userErrors = append(userErrors, legacyErrors(ctx.GetCtx(), val, "Trait", td.name)...)
 
 	validationErr := val.Validate()
 
@@ -446,8 +498,11 @@ func (td *traitDef) Complete(ctx process.Context, abstractTemplate string, param
 		return verr
 	}
 
+	// processing.http makes a request, which a render without provider
+	// functions (the bounded admission child) must not: processing.output is
+	// then left unfilled.
 	processing := val.LookupPath(value.FieldPath("processing"))
-	if processing.Exists() {
+	if processing.Exists() && !withoutProviders(ctx.GetCtx()) {
 		if val, err = task.Process(ctx.GetCtx(), val); err != nil {
 			return errors.WithMessagef(err, "invalid process of trait %s", td.name)
 		}
@@ -782,7 +837,11 @@ func renderParams(ctx process.Context, params, resolved interface{}) (string, er
 		chosen = resolved
 	}
 	if typed, ok := chosen.(map[string]interface{}); ok && sources.OpenParams(ctx.GetCtx()) {
-		return sources.ParamsAsCUE(typed)
+		text, hasTypes, err := sources.ParamsAsCUEReportingTypes(typed)
+		if hasTypes {
+			sources.MarkTyped(ctx.GetCtx())
+		}
+		return text, err
 	}
 	raw, err := json.Marshal(chosen)
 	if err != nil {
@@ -791,11 +850,42 @@ func renderParams(ctx process.Context, params, resolved interface{}) (string, er
 	return string(raw), nil
 }
 
+// needsPrune reports whether a resource rendered under ctx has to be pruned
+// before it is handed on as JSON. Never in a real render. In a placeholder
+// dry-run, or a validation once something in it was typed, always. In a
+// validation that typed nothing, only when v is not concrete: a template can
+// still read what admission does not have (a context field set at run time),
+// and pruning that is what lets such an Application through. Otherwise the
+// resource is what a real render produces, and the prune, which walks and
+// decodes every leaf, is skipped; a defaulted field keeps its default.
+func needsPrune(ctx process.Context, v cue.Value) bool {
+	if !sources.OpenParams(ctx.GetCtx()) {
+		return false
+	}
+	if forcePrune.Load() || sources.RenderMayBeOpen(ctx.GetCtx()) {
+		return true
+	}
+	return v.Validate(cue.Concrete(true)) != nil
+}
+
+// forcePrune makes needsPrune prune every resource of an open render, as
+// every one was before the gate. Only tests set it (ForcePruneForTest).
+var forcePrune atomic.Bool
+
+// ForcePruneForTest makes every open render prune its resources, gate or no
+// gate, until the returned function is called, so a test can check that the
+// gate changes no admission outcome.
+func ForcePruneForTest() (restore func()) {
+	forcePrune.Store(true)
+	return func() { forcePrune.Store(false) }
+}
+
 // concreteForRender makes an open render's resource marshalable. Every
 // resource here is handed to the next template through the context as JSON,
-// which an unknowable leaf cannot survive. A real render has nothing to prune.
+// which an unknowable leaf cannot survive. A real render, and a validation that
+// typed nothing, have nothing to prune.
 func concreteForRender(ctx process.Context, v cue.Value) cue.Value {
-	if !sources.OpenParams(ctx.GetCtx()) {
+	if !needsPrune(ctx, v) {
 		return v
 	}
 	pruned, _ := sources.ConcreteForOpenRender(ctx.GetCtx(), v)
@@ -805,7 +895,7 @@ func concreteForRender(ctx process.Context, v cue.Value) cue.Value {
 // repruneBase prunes a base that a patch has just made non-concrete again, and
 // puts the result back so the next trait can be handed it as JSON.
 func repruneBase(ctx process.Context, base model.Instance) error {
-	if !sources.OpenParams(ctx.GetCtx()) {
+	if !needsPrune(ctx, base.Value()) {
 		return nil
 	}
 	pruned, changed := sources.ConcreteForOpenRender(ctx.GetCtx(), base.Value())
@@ -823,7 +913,7 @@ func repruneBase(ctx process.Context, base model.Instance) error {
 // pruned self would keep the open leaf, so the instance is replaced; Output
 // hands back the context's own slice, which is what makes the replacement stick.
 func repruneAuxiliary(ctx process.Context, auxiliaries []process.Auxiliary, i int) error {
-	if !sources.OpenParams(ctx.GetCtx()) {
+	if !needsPrune(ctx, auxiliaries[i].Ins.Value()) {
 		return nil
 	}
 	pruned, changed := sources.ConcreteForOpenRender(ctx.GetCtx(), auxiliaries[i].Ins.Value())
@@ -848,7 +938,7 @@ func repruneAuxiliary(ctx process.Context, auxiliaries []process.Auxiliary, i in
 // is left out instead, since comparing against what remains would refuse a value
 // that may well match.
 func marshalablePatch(ctx process.Context, patcher cue.Value, opts []sets.UnifyOption) cue.Value {
-	if !sources.OpenParams(ctx.GetCtx()) {
+	if !needsPrune(ctx, patcher) {
 		return patcher
 	}
 	params := &sets.UnifyParams{}

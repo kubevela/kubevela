@@ -24,8 +24,6 @@ import (
 	"strings"
 
 	"github.com/pkg/errors"
-	"helm.sh/helm/v3/pkg/action"
-	"helm.sh/helm/v3/pkg/release"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
@@ -33,53 +31,6 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
-
-// validateReleaseHealth checks that the Helm release secret exists and is
-// readable in the cluster. If the release is missing or corrupted, the
-// in-memory cache is invalidated so the next reconciliation performs a fresh
-// install/upgrade instead of returning stale cached data.
-//
-// This method is designed to be called asynchronously (in a goroutine) after
-// a successful cache-hit reconciliation, so it does not block the main render
-// path. It acquires the release mutex only when it needs to clear the cache.
-func (p *Provider) validateReleaseHealth(ctx context.Context, releaseName, releaseNamespace string) {
-	cacheKey := releaseCacheKey(clusterFrom(ctx), releaseNamespace, releaseName)
-	actionConfig, err := p.actionConfigFactory(ctx, releaseNamespace)
-	if err != nil {
-		klog.Warningf("Helm provider health check: failed to get action config for release %s: %v", releaseName, err)
-		return
-	}
-
-	getAction := action.NewGet(actionConfig)
-	rel, err := getAction.Run(releaseName)
-	if err != nil {
-		// Release not found or unreadable (corrupted secret) — invalidate cache
-		klog.Warningf("Helm provider health check: release %s not found or unreadable in cluster, invalidating cache: %v", releaseName, err)
-		p.releaseMu.Lock()
-		delete(p.releaseFingerprints, cacheKey)
-		delete(p.releaseManifests, cacheKey)
-		delete(p.releaseVersions, cacheKey)
-		p.releaseMu.Unlock()
-		return
-	}
-
-	// Release exists — verify it's in a healthy deployed state
-	if rel.Info == nil || rel.Info.Status != release.StatusDeployed {
-		status := "unknown"
-		if rel.Info != nil {
-			status = string(rel.Info.Status)
-		}
-		klog.Warningf("Helm provider health check: release %s is in state %q (expected deployed), invalidating cache", releaseName, status)
-		p.releaseMu.Lock()
-		delete(p.releaseFingerprints, cacheKey)
-		delete(p.releaseManifests, cacheKey)
-		delete(p.releaseVersions, cacheKey)
-		p.releaseMu.Unlock()
-		return
-	}
-
-	klog.V(4).Infof("Helm provider health check: release %s is healthy (deployed, revision %d)", releaseName, rel.Version)
-}
 
 // cleanOrphanedReleaseSecrets removes corrupted or orphaned Helm release
 // secrets for a release. This is called when helm install fails because it
@@ -218,19 +169,6 @@ func (p *Provider) deleteReleaseSecretsDirect(ctx context.Context, namespace, re
 
 	klog.Infof("Helm provider [%s]: Deleted %d orphaned release secrets for %s in namespace %s", velaContextStr(velaCtx), len(secretList.Items), releaseName, namespace)
 	return nil
-}
-
-// InvalidateRelease clears the in-memory cache for a specific release. This
-// can be called by external components (e.g., ResourceTracker GC) when they
-// detect that a Helm release secret has been deleted or is missing.
-func (p *Provider) InvalidateRelease(cluster, releaseName, releaseNamespace string) {
-	cacheKey := releaseCacheKey(cluster, releaseNamespace, releaseName)
-	p.releaseMu.Lock()
-	defer p.releaseMu.Unlock()
-	delete(p.releaseFingerprints, cacheKey)
-	delete(p.releaseManifests, cacheKey)
-	delete(p.releaseVersions, cacheKey)
-	klog.Infof("Helm provider: Invalidated cache for release %s/%s", releaseNamespace, releaseName)
 }
 
 // listReleasePlaceholders returns copies of a release's Secrets that KubeVela dispatched as

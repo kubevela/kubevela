@@ -19,6 +19,8 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -27,6 +29,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -125,4 +128,63 @@ func TestAReferencedWorkflowIsDepthChecked(t *testing.T) {
 	require.Contains(t, resp.Result.Message, "steps[0].if")
 	require.Contains(t, resp.Result.Message, "CUE is nested deeper than 1000 levels")
 	require.True(t, write("always").Allowed)
+}
+
+// Validation looks the parameter keys an override policy supplies up as CUE paths, so a key
+// nested too deeply is refused before anything parses it, without repeating the key.
+func TestOverridePolicyKeysAreDepthChecked(t *testing.T) {
+	deepKey := strings.Repeat("[", 200_000)
+	policy := func(key string) v1beta1.AppPolicy {
+		raw, err := json.Marshal(map[string]interface{}{"components": []interface{}{map[string]interface{}{
+			"name": "c", "properties": map[string]interface{}{"env": map[string]interface{}{key: "x"}}}}})
+		require.NoError(t, err)
+		return v1beta1.AppPolicy{Name: "o", Type: "override", Properties: &runtime.RawExtension{Raw: raw}}
+	}
+	app := depthApp(func(a *v1beta1.Application) {
+		a.Spec.Policies = []v1beta1.AppPolicy{{Name: "t", Type: "topology"}, policy("host"), policy(deepKey)}
+	})
+	errs := ValidateCUEDepth(app)
+	require.Len(t, errs, 1)
+	require.Equal(t, "spec.policies[2].properties", errs[0].Field)
+	require.Contains(t, errs[0].Detail, "component parameter key: CUE is nested deeper than 1000 levels")
+	require.NotContains(t, errs[0].Detail, "[[[")
+
+	h := &ValidatingHandler{Client: fake.NewClientBuilder().Build()}
+	errs, _ = h.ValidateCreate(context.Background(), app, admission.Request{})
+	require.Len(t, errs, 1, "admission answers before validation looks the key up")
+	require.Contains(t, errs[0].Detail, "nested deeper than 1000 levels")
+}
+
+// Admission walks an override policy's keys without joining every prefix: a 180KB policy nested
+// as deeply as JSON allows costs a few megabytes, and is refused only when a key nests too deeply.
+func TestADeeplyNestedOverridePolicyIsCheckedCheaply(t *testing.T) {
+	nested := func(segment string) v1beta1.AppPolicy {
+		level := fmt.Sprintf(`{"leaf":1,%q:`, segment)
+		n := 180_000 / len(level)
+		if n > 9000 {
+			n = 9000 // encoding/json refuses deeper documents
+		}
+		raw := `{"components":[{"name":"c","properties":` + strings.Repeat(level, n) + "1" + strings.Repeat("}", n) + `}]}`
+		return v1beta1.AppPolicy{Name: "o", Type: "override", Properties: &runtime.RawExtension{Raw: []byte(raw)}}
+	}
+	// Keys of thousands of (a) or s-g segments pass Check up to some depth, but no policy has
+	// thousands of keys like them: past a megabyte of such keys checked, the rest are refused
+	// unread.
+	for segment, refused := range map[string]string{"segment": "", "[": "is nested", "(a)": "could be nested", "s-g": "could be nested"} {
+		app := depthApp(func(a *v1beta1.Application) { a.Spec.Policies = []v1beta1.AppPolicy{nested(segment)} })
+		var errs field.ErrorList
+		var before, after goruntime.MemStats
+		goruntime.GC()
+		goruntime.ReadMemStats(&before)
+		errs = ValidateCUEDepth(app)
+		goruntime.ReadMemStats(&after)
+		t.Logf("%s: %d bytes allocated", segment, after.TotalAlloc-before.TotalAlloc)
+		require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(16<<20), segment)
+		if refused != "" {
+			require.Len(t, errs, 1, segment)
+			require.Contains(t, errs[0].Detail, "component parameter key: CUE "+refused+" deeper than 1000 levels")
+		} else {
+			require.Empty(t, errs, segment)
+		}
+	}
 }

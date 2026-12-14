@@ -74,4 +74,17 @@ var _ = Describe("WorkflowConfig HTTP bounds", func() {
 		Expect(httpguard.MaxRequestTimeout).To(Equal(10 * time.Second))
 		Expect(httpguard.MaxResponseBytes).To(Equal(int64(2048)))
 	})
+
+	It("falls back to the default timeout for a non-positive one, so no request runs without a deadline", func() {
+		timeout, bytes := httpguard.MaxRequestTimeout, httpguard.MaxResponseBytes
+		DeferCleanup(func() { httpguard.MaxRequestTimeout, httpguard.MaxResponseBytes = timeout, bytes })
+		for _, flag := range []string{"--max-workflow-http-timeout=0s", "--max-workflow-http-timeout=-5s"} {
+			c := NewWorkflowConfig()
+			fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+			c.AddFlags(fs)
+			Expect(fs.Parse([]string{flag})).To(Succeed())
+			c.SyncToWorkflowGlobals()
+			Expect(httpguard.MaxRequestTimeout).To(Equal(DefaultMaxHTTPTimeout), flag)
+		}
+	})
 })

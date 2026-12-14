@@ -22,13 +22,14 @@ type RepoCredential struct {
 	Username string `json:"username,omitempty"`
 	// chart repository password
 	Password string `json:"password,omitempty"`
-	// identify HTTPS client using this SSL certificate file
+	// identify HTTPS client using this PEM-encoded certificate
 	CertFile string `json:"certFile,omitempty"`
-	// identify HTTPS client using this SSL key file
+	// identify HTTPS client using this PEM-encoded key
 	KeyFile string `json:"keyFile,omitempty"`
-	// verify certificates of HTTPS-enabled servers using this CA bundle
+	// verify certificates of HTTPS-enabled servers using this PEM-encoded CA bundle
 	CAFile string `json:"caFile,omitempty"`
-	// skip tls certificate checks for the repository, default is ture
+	// skip tls certificate checks for the repository. Verification is on unless this is set to
+	// true: nil and false both verify.
 	InsecureSkipTLSVerify *bool `json:"insecureSkipTLSVerify,omitempty"`
 }
 
@@ -37,5 +38,10 @@ type Repository struct {
 	URL      string `json:"url"`
 	Username string `json:"username"`
 	Password string `json:"password"`
-	CAFile   string `json:"caFile"`
+	// CAFile is the CA bundle that verifies the repository's certificate, base64-encoded PEM
+	// (plain PEM is accepted too).
+	CAFile string `json:"caFile"`
+	// InsecureSkipTLSVerify turns certificate verification off. Credentials are then sent over
+	// TLS whose peer is not verified, so it is an explicit opt-out only.
+	InsecureSkipTLSVerify bool `json:"insecureSkipTLSVerify,omitempty"`
 }

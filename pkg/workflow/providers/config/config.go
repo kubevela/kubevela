@@ -30,6 +30,7 @@ import (
 	wftypes "github.com/kubevela/workflow/pkg/types"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -493,11 +494,70 @@ func Delete(ctx context.Context, deps Deps, nn config.NamespacedName) error {
 			if owner := applicationOf(cfg.Labels); owner != "" && owner == applicationOf(deps.AppLabels) {
 				return deleteThroughApplication(ctx, deps, &cfg)
 			}
-		case !apierrors.IsNotFound(err) && !config.IsCRDTypeMissing(err):
+		case apierrors.IsNotFound(err) || config.IsCRDTypeMissing(err):
+			return deleteLegacyThroughApplication(ctx, deps, nn)
+		default:
 			return err
 		}
 	}
 	return deps.Factory.DeleteConfig(ctx, nn.Namespace, nn.Name)
+}
+
+// deleteLegacyThroughApplication deletes a legacy config, a velacore-config Secret with no
+// Config, for a step that runs inside an Application. The Secret lists its output objects in
+// objects-reference, and whoever may write a Secret in the namespace writes that list, so it is
+// not trusted: an output is deleted only when it is a namespaced kind in the config's own
+// namespace, where the config's outputs live; any other entry is left alone and logged. What is
+// deleted goes through the Application's delete handler, as kube.#Delete does, so the
+// controller's admission flags and the Application's requester identity hold for it; the
+// factory's delete, which the CLI keeps with its own credentials, deletes as the controller.
+func deleteLegacyThroughApplication(ctx context.Context, deps Deps, nn config.NamespacedName) error {
+	// read as the controller: access was decided (configAllowed), and the user need not hold get
+	// to delete; the deletes below go through the handler as the requester
+	var secret corev1.Secret
+	if err := deps.Client.Get(auth.ContextClearUserInfo(ctx), client.ObjectKey{Namespace: nn.Namespace, Name: nn.Name}, &secret); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("the config %s not found", nn.Name)
+		}
+		return fmt.Errorf("fail to delete the config %s:%w", nn.Name, err)
+	}
+	if secret.Labels[types.LabelConfigCatalog] != types.VelaCoreConfig {
+		return fmt.Errorf("found a secret but is not a config")
+	}
+	refs, err := config.ObjectReferences(&secret)
+	if err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		gvk := schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind)
+		namespace, reason := legacyOutputNamespace(deps.Client.RESTMapper(), gvk, ref.Namespace, secret.Namespace)
+		if reason != "" {
+			klog.InfoS("delete-config leaves an object the legacy config lists alone", "config", klog.KObj(&secret), "kind", gvk.String(), "namespace", ref.Namespace, "name", ref.Name, "reason", reason)
+			continue
+		}
+		if err := deps.Delete(ctx, deps.Client, "", configStepResourceCreator, identityOf(gvk, namespace, ref.Name)); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("fail to clear the object %s:%w", ref.Name, err)
+		}
+	}
+	if err := deps.Delete(ctx, deps.Client, "", configStepResourceCreator, identityOf(corev1.SchemeGroupVersion.WithKind("Secret"), secret.Namespace, secret.Name)); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("fail to delete the config %s:%w", nn.Name, err)
+	}
+	return nil
+}
+
+// legacyOutputNamespace is where a legacy config's output may be deleted from: configNamespace,
+// for a namespaced kind listed there or with no namespace. Otherwise reason says why it is not.
+func legacyOutputNamespace(mapper meta.RESTMapper, gvk schema.GroupVersionKind, namespace, configNamespace string) (string, string) {
+	mapping, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+	switch {
+	case err != nil:
+		return "", "the kind is not served"
+	case mapping.Scope.Name() != meta.RESTScopeNameNamespace:
+		return "", "cluster-scoped: a config's outputs live in its namespace"
+	case namespace != "" && namespace != configNamespace:
+		return "", "outside the config's namespace"
+	}
+	return configNamespace, ""
 }
 
 func deleteThroughApplication(ctx context.Context, deps Deps, cfg *configv1alpha1.Config) error {

@@ -65,6 +65,9 @@ type CUEGenerator struct {
 	// listHelpers holds the names of helper definitions that are already
 	// lists, so array params referencing them are not wrapped again.
 	listHelpers map[string]bool
+	// helperLabels holds the field labels of each helper definition, for
+	// validators unified onto a reference to it.
+	helperLabels map[string][]string
 }
 
 // CUEImports defines standard imports that may be needed in CUE definitions.
@@ -126,6 +129,7 @@ func (g *CUEGenerator) forHelpers(helpers []HelperDefinition) *CUEGenerator {
 			gen.listHelpers[h.GetName()] = true
 		}
 	}
+	gen.recordHelperLabels(helpers)
 	return &gen
 }
 
@@ -202,9 +206,14 @@ func (g *CUEGenerator) detectRequiredImports(c *ComponentDefinition) []string {
 		}
 	}
 
+	// Helper definitions render their Param in full, so they need its imports.
+	for _, param := range helperParams(c.GetHelperDefinitions()) {
+		scan.collectImportsFromValue(param)
+	}
+
 	// Check validator message expressions, at the top level and inside params.
 	scan.collectImportsFromValidators(c.GetValidators())
-	for _, param := range c.GetParams() {
+	for _, param := range append(append([]Param{}, c.GetParams()...), helperParams(c.GetHelperDefinitions())...) {
 		scan.collectImportsFromParamValidators(param)
 	}
 
@@ -268,8 +277,14 @@ func (g *CUEGenerator) collectImportsFromParamValidators(param Param) {
 	switch p := param.(type) {
 	case *MapParam:
 		g.collectImportsFromValidators(p.GetValidators())
-		for _, field := range p.GetFields() {
+		for _, field := range append(append([]Param{}, p.GetFields()...), p.GetValueFields()...) {
 			g.collectImportsFromParamValidators(field)
+		}
+		for _, branch := range p.GetConditionalFields() {
+			g.collectImportsFromValidators(branch.GetValidators())
+			for _, field := range branch.GetParams() {
+				g.collectImportsFromParamValidators(field)
+			}
 		}
 	case *ArrayParam:
 		g.collectImportsFromValidators(p.GetValidators())
@@ -946,6 +961,10 @@ func (g *CUEGenerator) writeHelperDefFromParam(sb *strings.Builder, param Param,
 			sb.WriteString("{}\n")
 		}
 	case *MapParam:
+		if !p.isPlainObject() {
+			g.writeHelperLikeParam(sb, p, depth)
+			return
+		}
 		// For objects, write the fields directly as a struct
 		fields := p.GetFields()
 		if len(fields) > 0 {
@@ -958,6 +977,10 @@ func (g *CUEGenerator) writeHelperDefFromParam(sb *strings.Builder, param Param,
 			sb.WriteString("{}\n")
 		}
 	case *ArrayParam:
+		if !p.isPlainStructList() {
+			g.writeHelperLikeParam(sb, p, depth)
+			return
+		}
 		// For arrays, write as [...{fields}]
 		fields := p.GetFields()
 		if len(fields) > 0 {
@@ -1002,10 +1025,68 @@ func (g *CUEGenerator) writeHelperDefFromParam(sb *strings.Builder, param Param,
 		} else {
 			sb.WriteString("int\n")
 		}
+	case *OpenStructParam:
+		sb.WriteString(cueOpenStruct + "\n")
+	case *OpenArrayParam:
+		sb.WriteString("[...{...}]\n")
+	case *DynamicMapParam:
+		// The same [string]: T a trait gives a DynamicMap parameter.
+		valueType := p.GetValueTypeUnion()
+		if valueType == "" {
+			valueType = cueTypeStr(p.GetValueType())
+		}
+		sb.WriteString(fmt.Sprintf("{[string]: %s}\n", valueType))
+	case *OneOfParam:
+		// A OneOf is a discriminator field plus branches that test it, so the
+		// helper is the struct holding both. Written like a parameter, the
+		// branches would land beside the helper, where the discriminator
+		// does not exist.
+		sb.WriteString("{\n")
+		g.writeParam(sb, p, depth+1)
+		sb.WriteString(fmt.Sprintf("%s}\n", strings.Repeat(g.indent, depth)))
 	default:
-		// Fallback for other types
-		sb.WriteString("_\n")
+		// Every other kind renders exactly as the same Param does as a
+		// parameter, so a helper enforces what its Param declares.
+		g.writeHelperLikeParam(sb, param, depth)
 	}
+}
+
+// writeHelperLikeParam writes the schema writeParam gives the same Param as a
+// parameter field, without the field label. Helper definitions used to have a
+// reduced writer of their own that rendered `_` for scalars and dropped enums,
+// patterns, lengths, bounds, item limits, element types and validators, so a
+// parameter referencing the helper accepted values the author meant to reject.
+func (g *CUEGenerator) writeHelperLikeParam(sb *strings.Builder, param Param, depth int) {
+	switch param.(type) {
+	case *StringParam, *IntParam, *BoolParam, *FloatParam, *ArrayParam, *MapParam,
+		*StringKeyMapParam, *StructParam, *EnumParam, *ClosedUnionParam:
+	default:
+		// A OneOf is excluded: its branches would land outside the helper.
+		panic(fmt.Sprintf("defkit: a %T cannot be rendered as a helper definition", param))
+	}
+	var field strings.Builder
+	g.writeParam(&field, param, depth)
+	indent := strings.Repeat(g.indent, depth)
+	marker := fieldMarkerNone
+	if param.IsRequired() {
+		marker = fieldMarkerRequired
+	} else if param.IsOptional() {
+		marker = fieldMarkerOptional
+	}
+	prefix := indent + param.Name() + marker + ": "
+	lines := strings.SplitAfter(field.String(), "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, indent+"//") {
+			continue
+		}
+		if !strings.HasPrefix(line, prefix) {
+			panic(fmt.Sprintf("defkit: cannot render helper %q: unexpected parameter line %q", param.Name(), line))
+		}
+		sb.WriteString(strings.TrimPrefix(line, prefix))
+		sb.WriteString(strings.Join(lines[i+1:], ""))
+		return
+	}
+	panic(fmt.Sprintf("defkit: cannot render helper %q: no schema written", param.Name()))
 }
 
 // writeStructFieldForHelper writes a struct field specifically for helper definitions.
@@ -1195,21 +1276,8 @@ func (g *CUEGenerator) writeConcatHelper(sb *strings.Builder, helper *ConcatHelp
 		indent, helper.HelperName(), strings.Join(refs, ", ")))
 }
 
-// writeDedupeHelper writes a deduplication helper.
-// This generates the pattern:
-//
-//	deDupVolumesArray: [
-//	    for val in [
-//	        for i, vi in volumesList {
-//	            for j, vj in volumesList if j < i && vi.name == vj.name {
-//	                _ignore: true
-//	            }
-//	            vi
-//	        },
-//	    ] if val._ignore == _|_ {
-//	        val
-//	    },
-//	]
+// writeDedupeHelper writes a deduplication helper: the first item of each key, in order.
+// See dedupeByKeyCUE for the generated form.
 func (g *CUEGenerator) writeDedupeHelper(sb *strings.Builder, helper *DedupeHelper, depth int) {
 	indent := strings.Repeat(g.indent, depth)
 
@@ -1226,21 +1294,30 @@ func (g *CUEGenerator) writeDedupeHelper(sb *strings.Builder, helper *DedupeHelp
 		sourceName = g.valueToCUE(helper.Source())
 	}
 
-	keyField := helper.KeyField()
+	sb.WriteString(fmt.Sprintf("%s%s: %s\n", indent, helper.HelperName(), dedupeByKeyCUE(sourceName, "", helper.KeyField())))
+}
 
-	sb.WriteString(fmt.Sprintf("%s%s: [\n", indent, helper.HelperName()))
-	sb.WriteString(fmt.Sprintf("%s\tfor val in [\n", indent))
-	sb.WriteString(fmt.Sprintf("%s\t\tfor i, vi in %s {\n", indent, sourceName))
-	sb.WriteString(fmt.Sprintf("%s\t\t\tfor j, vj in %s if j < i && vi.%s == vj.%s {\n",
-		indent, sourceName, keyField, keyField))
-	sb.WriteString(fmt.Sprintf("%s\t\t\t\t_ignore: true\n", indent))
-	sb.WriteString(fmt.Sprintf("%s\t\t\t}\n", indent))
-	sb.WriteString(fmt.Sprintf("%s\t\t\tvi\n", indent))
-	sb.WriteString(fmt.Sprintf("%s\t\t},\n", indent))
-	sb.WriteString(fmt.Sprintf("%s\t] if val._ignore == _|_ {\n", indent))
-	sb.WriteString(fmt.Sprintf("%s\t\tval\n", indent))
-	sb.WriteString(fmt.Sprintf("%s\t},\n", indent))
-	sb.WriteString(fmt.Sprintf("%s]\n", indent))
+// dedupeByKeyCUE renders the items of source (those that pass filter, a condition on "vi", when
+// it is set) with only the first item of each key kept, in the order the keys first appear.
+//
+// The items are keyed in a struct by key, then by position, and the first item under each key
+// is taken:
+//
+//	[for _, byPosition in {for i, vi in source if filter {"\([if (vi.key & string) != _|_ {"s"}, "v"][0]):\(vi.key)": "\(i)": vi}} {[for _, v in byPosition {v}][0]}]
+//
+// This is linear in the number of items. The form it replaces compared each item with every
+// earlier one, so a tenant's list of a few thousand items kept the evaluator busy for minutes.
+// Struct fields keep the order they were first declared in, so the result is the
+// same: the first item of each key, in order. The key is interpolated so numeric and boolean keys
+// work as they did with ==, behind a prefix saying whether it is a string ("s:") or not ("v:"),
+// so a number or bool and a string with the same text stay two keys, as with ==.
+func dedupeByKeyCUE(source, filter, key string) string {
+	filterClause := ""
+	if filter != "" {
+		filterClause = " if " + filter
+	}
+	return fmt.Sprintf(`[for _, byPosition in {for i, vi in %s%s {"\([if (vi.%s & string) != _|_ {"s"}, "v"][0]):\(vi.%s)": "\(i)": vi}} {[for _, v in byPosition {v}][0]}]`,
+		source, filterClause, key, key)
 }
 
 // writeHelper writes a helper definition at the template level.
@@ -1435,8 +1512,7 @@ func (g *CUEGenerator) writeCollectionOpHelper(sb *strings.Builder, col *Collect
 	// Check for deduplication
 	for _, op := range ops {
 		if dedup, ok := op.(*dedupeOp); ok {
-			// For dedupe, use the elegant CUE pattern with _ignore marker
-			// This pattern checks if any earlier item has the same key
+			// The first item of each key, in order (see dedupeByKeyCUE).
 			var sourceName string
 			if helperRef, ok := col.Source().(*HelperVar); ok {
 				sourceName = helperRef.Name()
@@ -1444,19 +1520,7 @@ func (g *CUEGenerator) writeCollectionOpHelper(sb *strings.Builder, col *Collect
 				sourceName = ref.Path()
 			}
 			if sourceName != "" {
-				keyField := dedup.keyField
-				sb.WriteString(fmt.Sprintf(`[
-		for val in [
-			for i, vi in %s {
-				for j, vj in %s if j < i && vi.%s == vj.%s {
-					_ignore: true
-				}
-				vi
-			},
-		] if val._ignore == _|_ {
-			val
-		},
-	]`, sourceName, sourceName, keyField, keyField))
+				sb.WriteString(dedupeByKeyCUE(sourceName, "", dedup.keyField))
 				return
 			}
 		}
@@ -3016,7 +3080,7 @@ func (g *CUEGenerator) collectionOpToCUE(col *CollectionOp) string {
 		}
 	}
 
-	// Dedupe: render the nested-comprehension pattern.
+	// Dedupe: keep the first item of each key (see dedupeByKeyCUE), then map.
 	//
 	// When Filter and/or Map are also present in the chain, we have to thread
 	// them through the dedupe template — otherwise both stages were silently
@@ -3031,30 +3095,12 @@ func (g *CUEGenerator) collectionOpToCUE(col *CollectionOp) string {
 			sb.WriteString(fmt.Sprintf("if %s ", guardStr))
 		}
 
-		// Render the filter twice — once for the i-loop and once for the
-		// j-loop — so we only ever compare items inside the filtered set.
-		// Without filtering both, an unfiltered earlier vj could mark the
-		// first FILTERED occurrence as a duplicate and drop it.
-		filterVi, filterVj := g.collectFilterCondition(ops, "vi"), g.collectFilterCondition(ops, "vj")
-		iFilterClause := ""
-		if filterVi != "" {
-			iFilterClause = " if " + filterVi
-		}
-		jFilterClause := ""
-		if filterVj != "" {
-			jFilterClause = filterVj + " && "
-		}
-
+		// Filter before keying, so only items inside the filtered set are
+		// compared: an unfiltered earlier item must not hide the first
+		// FILTERED item of its key.
 		sb.WriteString(fmt.Sprintf(`[
-		for val in [
-			for i, vi in %s%s {
-				for j, vj in %s if j < i && %svi.%s == vj.%s {
-					_ignore: true
-				}
-				vi
-			},
-		] if val._ignore == _|_ {
-`, sourceStr, iFilterClause, sourceStr, jFilterClause, dedupeKeyField, dedupeKeyField))
+		for val in %s {
+`, dedupeByKeyCUE(sourceStr, g.collectFilterCondition(ops, "vi"), dedupeKeyField)))
 
 		// Apply Map / MapVariant if present, otherwise pass the deduped
 		// element through unchanged. The outer iteration variable is "val",
@@ -4143,8 +4189,29 @@ func (g *CUEGenerator) writeArrayParam(sb *strings.Builder, p *ArrayParam, inden
 		constraintPrefix = strings.Join(constraints, " & ") + " & "
 	}
 
+	// Validators hold on each element, so the elements must be structs: with a
+	// helper reference they are unified onto it, and with fields they are
+	// written beside them. A raw schema or scalar elements have nowhere to put
+	// them, which used to drop them without notice; that is refused instead.
+	validators := p.GetValidators()
+	if len(validators) > 0 && p.GetSchemaRef() == "" && (p.GetSchema() != "" || len(p.GetFields()) == 0) {
+		panic(fmt.Sprintf("defkit: array parameter %q has Validators, which hold on each element and need struct elements: declare them with WithFields or WithSchemaRef", name))
+	}
+
 	// Priority: schemaRef > schema > fields > elementType
-	if schemaRef := p.GetSchemaRef(); schemaRef != "" {
+	if schemaRef := p.GetSchemaRef(); schemaRef != "" && len(validators) > 0 {
+		elem := "#" + schemaRef + " & {"
+		if g.listHelpers[schemaRef] {
+			sb.WriteString(fmt.Sprintf("%s%s%s: %s#%s & [...{\n", indent, name, optional, constraintPrefix, schemaRef))
+		} else {
+			sb.WriteString(fmt.Sprintf("%s%s%s: %s[...%s\n", indent, name, optional, constraintPrefix, elem))
+		}
+		g.writeScopeLabels(sb, g.refLabels(name, schemaRef), depth)
+		for _, v := range validators {
+			g.writeValidator(sb, v, depth+1)
+		}
+		sb.WriteString(fmt.Sprintf("%s}]\n", indent))
+	} else if schemaRef != "" {
 		// Reference to a helper definition like #HealthProbe
 		// For arrays, output a list of the helper type
 		sb.WriteString(fmt.Sprintf("%s%s%s: %s%s\n", indent, name, optional, constraintPrefix, g.listOfRef(schemaRef)))
@@ -4209,6 +4276,25 @@ func (g *CUEGenerator) formatArrayDefault(val any) string {
 	}
 }
 
+// writeMapExtras writes a map parameter's validators and conditional fields
+// inside the struct that is being written.
+func (g *CUEGenerator) writeMapExtras(sb *strings.Builder, p *MapParam, indent string, depth int) {
+	for _, v := range p.GetValidators() {
+		g.writeValidator(sb, v, depth+1)
+	}
+	for _, branch := range p.GetConditionalFields() {
+		condCUE := g.conditionToCUE(branch.Condition())
+		sb.WriteString(fmt.Sprintf("%s\tif %s {\n", indent, condCUE))
+		for _, param := range branch.GetParams() {
+			g.writeParam(sb, param, depth+2)
+		}
+		for _, v := range branch.GetValidators() {
+			g.writeValidator(sb, v, depth+2)
+		}
+		sb.WriteString(fmt.Sprintf("%s\t}\n", indent))
+	}
+}
+
 // writeMapParam writes a map/object parameter.
 func (g *CUEGenerator) writeMapParam(sb *strings.Builder, p *MapParam, indent, name, optional string, depth int) {
 	// Priority: schemaRef > schema > value schema (dynamic keys) > fields > generic.
@@ -4216,14 +4302,33 @@ func (g *CUEGenerator) writeMapParam(sb *strings.Builder, p *MapParam, indent, n
 	// (OfSchemaRef/OfObject), which in turn win over the fixed-object form
 	// (WithFields). Setting both a value form and WithFields is contradictory;
 	// the value form is what gets emitted.
+	// Validators and conditional fields hold in every form below: they are
+	// unified onto the referenced or raw schema, and for the value forms onto
+	// each value, whose fields they name. They used to be written only by the
+	// fixed-fields form, so the other forms dropped them without notice.
+	extras := len(p.GetValidators()) > 0 || len(p.GetConditionalFields()) > 0
 	if schemaRef := p.GetSchemaRef(); schemaRef != "" {
 		// Reference to a helper definition like #HealthProbe
+		if extras {
+			sb.WriteString(fmt.Sprintf("%s%s%s: #%s & {\n", indent, name, optional, schemaRef))
+			g.writeScopeLabels(sb, g.refLabels(name, schemaRef), depth)
+			g.writeMapExtras(sb, p, indent, depth)
+			sb.WriteString(fmt.Sprintf("%s}\n", indent))
+			return
+		}
 		sb.WriteString(fmt.Sprintf("%s%s%s: #%s\n", indent, name, optional, schemaRef))
 		return
 	}
 
 	if schema := p.GetSchema(); schema != "" {
 		// Raw CUE schema - output directly
+		if extras {
+			sb.WriteString(fmt.Sprintf("%s%s%s: (%s) & {\n", indent, name, optional, schema))
+			g.writeScopeLabels(sb, rawSchemaLabels(name, schema), depth)
+			g.writeMapExtras(sb, p, indent, depth)
+			sb.WriteString(fmt.Sprintf("%s}\n", indent))
+			return
+		}
 		sb.WriteString(fmt.Sprintf("%s%s%s: %s\n", indent, name, optional, schema))
 		return
 	}
@@ -4231,6 +4336,13 @@ func (g *CUEGenerator) writeMapParam(sb *strings.Builder, p *MapParam, indent, n
 	// Values under dynamic keys pointing at a helper definition:
 	// name?: [string]: #Ref
 	if valueSchemaRef := p.GetValueSchemaRef(); valueSchemaRef != "" {
+		if extras {
+			sb.WriteString(fmt.Sprintf("%s%s%s: [string]: #%s & {\n", indent, name, optional, valueSchemaRef))
+			g.writeScopeLabels(sb, g.refLabels(name, valueSchemaRef), depth)
+			g.writeMapExtras(sb, p, indent, depth)
+			sb.WriteString(fmt.Sprintf("%s}\n", indent))
+			return
+		}
 		sb.WriteString(fmt.Sprintf("%s%s%s: [string]: #%s\n", indent, name, optional, valueSchemaRef))
 		return
 	}
@@ -4246,6 +4358,7 @@ func (g *CUEGenerator) writeMapParam(sb *strings.Builder, p *MapParam, indent, n
 		for _, field := range valueFields {
 			g.writeParam(sb, field, depth+1)
 		}
+		g.writeMapExtras(sb, p, indent, depth)
 		if p.IsClosed() {
 			sb.WriteString(fmt.Sprintf("%s})\n", indent))
 		} else {
@@ -4268,22 +4381,7 @@ func (g *CUEGenerator) writeMapParam(sb *strings.Builder, p *MapParam, indent, n
 		for _, field := range p.GetFields() {
 			g.writeParam(sb, field, depth+1)
 		}
-		// Write validators inside the struct
-		for _, v := range p.GetValidators() {
-			g.writeValidator(sb, v, depth+1)
-		}
-		// Write conditional fields inside the struct
-		for _, branch := range p.GetConditionalFields() {
-			condCUE := g.conditionToCUE(branch.Condition())
-			sb.WriteString(fmt.Sprintf("%s\tif %s {\n", indent, condCUE))
-			for _, param := range branch.GetParams() {
-				g.writeParam(sb, param, depth+2)
-			}
-			for _, v := range branch.GetValidators() {
-				g.writeValidator(sb, v, depth+2)
-			}
-			sb.WriteString(fmt.Sprintf("%s\t}\n", indent))
-		}
+		g.writeMapExtras(sb, p, indent, depth)
 		if p.IsClosed() {
 			sb.WriteString(fmt.Sprintf("%s})\n", indent))
 		} else {

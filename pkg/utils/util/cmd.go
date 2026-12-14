@@ -34,29 +34,36 @@ type IOStreams struct {
 	ErrOut io.Writer
 }
 
+// The print helpers below escape terminal control sequences other than
+// colours (see SanitizeTerminalKeepSGR) before writing, so a string read from
+// a cluster or a registry cannot move the cursor, rewrite earlier lines or set
+// the title or clipboard of the user's terminal. JSON and YAML output keeps
+// its meaning: encoders already escape every character this changes, or (DEL
+// and C1 controls in JSON) the escape written is the JSON one.
+
 // Infonln compared to Info(), won't print new line
 func (i *IOStreams) Infonln(a ...interface{}) {
-	_, _ = fmt.Fprint(i.Out, a...)
+	_, _ = io.WriteString(i.Out, SanitizeTerminalKeepSGR(fmt.Sprint(a...)))
 }
 
 // Info print info with new line
 func (i *IOStreams) Info(a ...interface{}) {
-	_, _ = fmt.Fprintln(i.Out, a...)
+	_, _ = io.WriteString(i.Out, SanitizeTerminalKeepSGR(fmt.Sprintln(a...)))
 }
 
 // Infof print info in a specified format
 func (i *IOStreams) Infof(format string, a ...interface{}) {
-	_, _ = fmt.Fprintf(i.Out, format, a...)
+	_, _ = io.WriteString(i.Out, SanitizeTerminalKeepSGR(fmt.Sprintf(format, a...)))
 }
 
 // Errorf print error info in a specified format
 func (i *IOStreams) Errorf(format string, a ...interface{}) {
-	_, _ = fmt.Fprintf(i.ErrOut, format, a...)
+	_, _ = io.WriteString(i.ErrOut, SanitizeTerminalKeepSGR(fmt.Sprintf(format, a...)))
 }
 
 // Error print error info
 func (i *IOStreams) Error(a ...interface{}) {
-	_, _ = fmt.Fprintln(i.ErrOut, a...)
+	_, _ = io.WriteString(i.ErrOut, SanitizeTerminalKeepSGR(fmt.Sprintln(a...)))
 }
 
 // NewDefaultIOStreams return IOStreams with standard input/output/error

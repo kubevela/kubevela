@@ -23,6 +23,8 @@ import (
 	"github.com/fatih/color"
 	"github.com/gosuri/uitable"
 	"github.com/kyokomi/emoji"
+
+	cmdutil "github.com/oam-dev/kubevela/pkg/utils/util"
 )
 
 // colors used in vela cmd for printing
@@ -42,6 +44,24 @@ var (
 	emojiExecuting = emoji.Sprint(":hourglass:")
 	emojiSkip      = emoji.Sprint(":no_entry:")
 )
+
+// termCells escapes terminal control characters, newlines and tabs in table
+// cells built from cluster or registry strings, so a value can neither drive
+// the terminal nor add a row.
+func termCells(cells []string) []string {
+	out := make([]string, len(cells))
+	for i, c := range cells {
+		out[i] = cmdutil.SanitizeTerminalLine(c)
+	}
+	return out
+}
+
+// tl escapes a single-line cluster or registry string for the terminal.
+func tl(s string) string { return cmdutil.SanitizeTerminalLine(s) }
+
+// tb escapes a multi-line cluster or registry string (a message) for the
+// terminal, keeping its newlines and tabs.
+func tb(s string) string { return cmdutil.SanitizeTerminal(s) }
 
 // newUITable creates a new table with fixed MaxColWidth
 func newUITable() *uitable.Table {

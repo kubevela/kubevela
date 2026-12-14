@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -669,6 +670,32 @@ func TestDefinitionVersionMatching(t *testing.T) {
 		_, err = show("plain", 9)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to get revision 9 of capability plain")
+	})
+
+	t.Run("web version pages replace a planted symlink", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlinks")
+		}
+		ref := &MarkdownReference{ParseReference: ParseReference{Client: cli, I18N: &En}}
+		dir := t.TempDir()
+		pageDir := filepath.Join(dir, string(types.TypeTrait))
+		require.NoError(t, os.MkdirAll(pageDir, 0750))
+		victim := filepath.Join(t.TempDir(), "victim")
+		require.NoError(t, os.WriteFile(victim, []byte("keep"), 0600))
+		page := filepath.Join(pageDir, "vtrait-v3.3.0.md")
+		require.NoError(t, os.Symlink(victim, page))
+
+		_, err := ref.CreateVersionMarkdown(ctx, c, "default", "vtrait", types.TypeTrait, dir, 0, "")
+		require.NoError(t, err)
+		got, err := os.ReadFile(victim)
+		require.NoError(t, err)
+		assert.Equal(t, "keep", string(got), "a version page must not be written through a symlink")
+		fi, err := os.Lstat(page)
+		require.NoError(t, err)
+		assert.True(t, fi.Mode().IsRegular())
+		data, err := os.ReadFile(page)
+		require.NoError(t, err)
+		assert.Contains(t, string(data), "p330")
 	})
 
 	t.Run("web version pages and the page --revision opens", func(t *testing.T) {

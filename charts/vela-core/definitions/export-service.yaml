@@ -73,8 +73,10 @@ spec:
 
         parameter: {
         	// +usage=Specify the name of the export destination
+        	// +ui:advanced
         	name?: string
         	// +usage=Specify the namespace of the export destination
+        	// +ui:advanced
         	namespace?: string
         	// +usage=Specify the ip to be export
         	ip: string

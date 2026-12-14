@@ -1,0 +1,63 @@
+{{- /*
+The controller trusts an Application's identity when a key in this ConfigMap verifies the
+webhook's signature over it, so a key written there by anyone else would be trusted too. RBAC
+grants ConfigMap writes for a whole namespace; this policy narrows creates and updates of this
+one ConfigMap to requests made as vela-core's ServiceAccount. It does not tell vela-core from
+another pod that runs as the same ServiceAccount: keep other workloads off it. With
+serviceAccount.create=false and no serviceAccount.name, that is the namespace's "default"
+ServiceAccount, which other pods use unless told otherwise. Deletes are held to the same: a
+running vela-core publishes its key again, but the keys of processes that have stopped are gone
+for good, and every Application they signed runs as the default user until it is written again.
+A collection delete names no object, so it is held to the same rule: it may take the keys with
+it. The one exception is a namespace being deleted, which the namespace controller empties with
+collection deletes; refusing those would leave the namespace Terminating while the chart is
+installed, and the keys go with the namespace anyway.
+
+vela-core creates the ConfigMap at run time, so it is not part of the release: an uninstall
+leaves it behind (the chart README says how to remove it).
+*/ -}}
+{{- $served := .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" -}}
+{{- /* On unless set to false: values kept from a release older than this setting do not have it. */ -}}
+{{- $protect := ne (toString .Values.authentication.protectIdentityKeys) "false" -}}
+{{- if and .Values.authentication.enabled .Values.authentication.verifyIdentity $protect (not $served) }}
+{{- fail "authentication.verifyIdentity trusts the keys in a ConfigMap, and authentication.protectIdentityKeys guards it with a ValidatingAdmissionPolicy that this cluster does not serve (it needs Kubernetes 1.30 or later; when rendering without a cluster, pass --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy). Set authentication.protectIdentityKeys=false to go without the policy and guard the ConfigMap with RBAC alone" }}
+{{- end }}
+{{- if and .Values.authentication.enabled $protect $served }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "kubevela.fullname" . }}-identity-keys
+  labels:
+    {{- include "kubevela.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["configmaps"]
+  matchConditions:
+    # request.name, not object: a delete has no object. A collection delete has no name at all,
+    # and has() keeps it from failing the expression (and, with failurePolicy Fail, the request).
+    - name: identity-keys
+      expression: '!has(request.name) || request.name == "vela-core-identity-keys"'
+  validations:
+    - expression: >-
+        request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ include "kubevela.serviceAccountName" . }}" ||
+        (request.operation == "DELETE" && has(namespaceObject.metadata.deletionTimestamp))
+      message: only vela-core's ServiceAccount writes or deletes the keys that identity signatures are verified with
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "kubevela.fullname" . }}-identity-keys
+  labels:
+    {{- include "kubevela.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "kubevela.fullname" . }}-identity-keys
+  validationActions: ["Deny"]
+{{- end }}

@@ -20,7 +20,6 @@ package helm
 
 import (
 	"context"
-	"time"
 
 	"github.com/pkg/errors"
 	"helm.sh/helm/v3/pkg/action"
@@ -74,7 +73,7 @@ func applyCommonUpgradeOptions(upgrade *action.Upgrade, opts *RenderOptionsParam
 		upgrade.Wait = true
 	}
 	if opts.Timeout != "" {
-		if d, err := time.ParseDuration(opts.Timeout); err == nil {
+		if d, ok := capHelmTimeout(opts.Timeout); ok {
 			upgrade.Timeout = d
 		}
 	}

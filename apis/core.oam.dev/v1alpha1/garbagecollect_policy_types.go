@@ -37,7 +37,9 @@ type GarbageCollectPolicySpec struct {
 	// outdated resources will be kept until resourcetracker be deleted manually
 	KeepLegacyResource bool `json:"keepLegacyResource,omitempty"`
 
-	// ContinueOnFailure if is set, continue to execute gc when the workflow fails, by default gc will be executed only after the workflow succeeds
+	// ContinueOnFailure if is set, continue to execute gc when the workflow fails, by default gc will be executed only after the workflow succeeds.
+	// A failed run collects no older generation when its generation recorded nothing, or when a record of it was refused at the
+	// tracker decode ceiling (--max-decompressed-spec-bytes), since the current tracker then does not hold what the generation keeps.
 	ContinueOnFailure bool `json:"continueOnFailure,omitempty"`
 
 	// Order defines the order of garbage collect

@@ -315,7 +315,7 @@ func (w *WorkflowStepDefinition) HasAlias() bool { return w.hasAlias }
 func (w *WorkflowStepDefinition) ToCue() string {
 	// If raw CUE is set, use it with the name from NewWorkflowStep() taking precedence
 	if w.HasRawCUE() {
-		return w.GetRawCUEWithName()
+		return w.mustRawCUEWithSettings(w.rawCUEAttributes())
 	}
 
 	gen := NewWorkflowStepCUEGenerator()
@@ -323,6 +323,15 @@ func (w *WorkflowStepDefinition) ToCue() string {
 		gen.WithImports(w.GetImports()...)
 	}
 	return gen.GenerateFullDefinition(w)
+}
+
+// checkRawCUE reports builder settings that conflict with the raw CUE.
+func (w *WorkflowStepDefinition) checkRawCUE() error {
+	if !w.HasRawCUE() {
+		return nil
+	}
+	_, err := w.rawCUEWithSettings(w.rawCUEAttributes())
+	return err
 }
 
 // ToYAML generates the Kubernetes YAML representation of the WorkflowStepDefinition.
@@ -527,18 +536,23 @@ func (g *WorkflowStepCUEGenerator) mergedImports(w *WorkflowStepDefinition) []st
 	return mergeImports(g.imports, g.detectRequiredImports(w))
 }
 
-// helperRenderedParams returns the params a helper definition renders in full.
-// WriteHelperDefinition writes the fields of an Object or Array helper with
-// writeParam, but renders a scalar as `_` and drops an array's own constraints,
-// so only those fields can need an import.
+// helperRenderedParams returns the params a helper definition renders.
+// WriteHelperDefinition renders a helper's Param as the same Param renders as
+// a parameter, so the Param itself declares the imports it needs.
 func helperRenderedParams(helper HelperDefinition) []Param {
-	switch p := helper.GetParam().(type) {
-	case *MapParam:
-		return p.GetFields()
-	case *ArrayParam:
-		return p.GetFields()
+	if p := helper.GetParam(); p != nil {
+		return []Param{p}
 	}
 	return nil
+}
+
+// helperParams returns the params of every helper definition.
+func helperParams(helpers []HelperDefinition) []Param {
+	var params []Param
+	for _, helper := range helpers {
+		params = append(params, helperRenderedParams(helper)...)
+	}
+	return params
 }
 
 // collectImportsFromWorkflowAction adds the imports an action's values and

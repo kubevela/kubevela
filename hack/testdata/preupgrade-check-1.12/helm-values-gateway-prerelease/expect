@@ -1,0 +1,3 @@
+exit 1
+error helm-values Release vela-system/kubevela
+match 1.12 ships v1.10.0

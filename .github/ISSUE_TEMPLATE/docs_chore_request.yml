@@ -1,6 +1,6 @@
 name: "📝 Docs or chore"
 description: Propose a documentation update or maintenance change
-title: "[Docs/Chore]"
+title: "[Docs/Chore] "
 labels: ["needs-triage"]
 body:
   - type: checkboxes

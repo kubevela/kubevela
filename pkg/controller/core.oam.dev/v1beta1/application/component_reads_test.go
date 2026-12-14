@@ -322,6 +322,16 @@ func (k componentReadsKeeper) ComponentResources(component string) []v1beta1.Man
 	return out
 }
 
+// RecordedComponentResources is ComponentResources: the fake keeps no history.
+func (k componentReadsKeeper) RecordedComponentResources(component string) []v1beta1.ManagedResource {
+	return k.ComponentResources(component)
+}
+
+// AppliesOver accepts every object the fake records.
+func (k componentReadsKeeper) AppliesOver(_ v1beta1.ManagedResource, _, _ *unstructured.Unstructured) bool {
+	return true
+}
+
 func trackedConfigMap(component, cluster, ns, name string) v1beta1.ManagedResource {
 	return v1beta1.ManagedResource{
 		ClusterObjectReference: common.ClusterObjectReference{Cluster: cluster,

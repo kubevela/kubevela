@@ -17,6 +17,8 @@ limitations under the License.
 package appfile
 
 import (
+	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -24,6 +26,8 @@ import (
 	featuregatetesting "k8s.io/component-base/featuregate/testing"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 	"github.com/oam-dev/kubevela/pkg/features"
@@ -309,6 +313,149 @@ parameter: {
 			// The placeholders are admission's alone: the template the
 			// controller renders is untouched.
 			require.Equal(t, tmpl, wl.FullTemplate.TemplateStr)
+		})
+	}
+}
+
+// Admission runs before any policy fills context.custom, so a template that
+// reads it renders a resource that is not concrete there. Every resource is
+// handed to the next template as JSON, which used to fail with "marshal error:
+// ... undefined field: custom" even when nothing read it.
+func TestParser_ValidateCUESchematicAppfileContextCustomWithTraits(t *testing.T) {
+	const labelledOutput = `
+output: {
+	apiVersion: "v1"
+	kind:       "ConfigMap"
+	metadata: labels: team: context.custom.team
+	data: key: parameter.value
+}
+parameter: value: string
+`
+	const labelledAuxiliary = `
+output: {apiVersion: "v1", kind: "ConfigMap", data: key: parameter.value}
+outputs: svc: {apiVersion: "v1", kind: "Service", metadata: labels: team: context.custom.team}
+parameter: value: string
+`
+	const concrete = `
+output: {apiVersion: "v1", kind: "ConfigMap", data: key: parameter.value}
+outputs: svc: {apiVersion: "v1", kind: "Service", metadata: name: "svc"}
+parameter: value: string
+`
+	const levelTrait = `
+patch: metadata: annotations: level: "\(parameter.level)"
+parameter: level: int & >=1 & <=5
+`
+	// The second trait of a pair. It reads nothing, so it fails only if what
+	// the first trait left behind cannot be handed to it.
+	const nextTrait = `patch: metadata: annotations: checked: "yes"`
+
+	type trait struct {
+		template string
+		params   map[string]any
+	}
+	appfileWith := func(component string, traits []trait) *Appfile {
+		var parsed []*Trait
+		for i, tr := range traits {
+			// The refused cases expect their error to name "my-trait".
+			name := "my-trait"
+			if i > 0 {
+				name = fmt.Sprintf("next-trait-%d", i)
+			}
+			parsed = append(parsed, &Trait{
+				Name:               name,
+				CapabilityCategory: types.CUECategory,
+				Template:           tr.template,
+				Params:             tr.params,
+				engine:             definition.NewTraitAbstractEngine(name),
+			})
+		}
+		return &Appfile{
+			Name:      "test-app",
+			Namespace: "test-ns",
+			ParsedComponents: []*Component{{
+				Name:               "my-comp",
+				Type:               "labelled-config",
+				CapabilityCategory: types.CUECategory,
+				Params:             map[string]any{"value": "v"},
+				FullTemplate:       &Template{TemplateStr: component},
+				engine:             definition.NewWorkloadAbstractEngine("my-comp"),
+				Traits:             parsed,
+			}},
+		}
+	}
+
+	cases := map[string]struct {
+		component string
+		traits    []trait
+		wantErr   string
+	}{
+		"a trait that reads only its own parameter": {
+			component: labelledOutput,
+			traits:    []trait{{template: levelTrait, params: map[string]any{"level": 3}}},
+		},
+		"a trait that patches the field the read left open": {
+			component: labelledOutput,
+			traits: []trait{{
+				template: "patch: metadata: labels: team: parameter.team\nparameter: team: string",
+				params:   map[string]any{"team": "orders"},
+			}},
+		},
+		"a trait that reads a concrete field through context.output": {
+			component: labelledOutput,
+			traits:    []trait{{template: `patch: metadata: annotations: copied: context.output.data.key`}},
+		},
+		"a component auxiliary that reads context.custom": {
+			component: labelledAuxiliary,
+			traits:    []trait{{template: nextTrait}},
+		},
+		"a trait patch that reads context.custom, then another trait": {
+			component: concrete,
+			traits: []trait{
+				{template: `patch: metadata: labels: owner: context.custom.owner`},
+				{template: nextTrait},
+			},
+		},
+		"a patchOutputs that reads context.custom, then another trait": {
+			component: concrete,
+			traits: []trait{
+				{template: `patchOutputs: svc: metadata: labels: owner: context.custom.owner`},
+				{template: nextTrait},
+			},
+		},
+		"a trait output that reads context.custom, then another trait": {
+			component: concrete,
+			traits: []trait{
+				{template: `outputs: extra: {apiVersion: "v1", kind: "Secret", metadata: labels: owner: context.custom.owner}`},
+				{template: nextTrait},
+			},
+		},
+		"a trait that conflicts with a concrete field is still refused": {
+			component: labelledOutput,
+			traits:    []trait{{template: `patch: data: key: "other"`}},
+			wantErr:   `cannot evaluate trait "my-trait"`,
+		},
+		"a trait parameter out of bounds is still refused": {
+			component: labelledOutput,
+			traits:    []trait{{template: levelTrait, params: map[string]any{"level": 9}}},
+			wantErr:   `cannot evaluate trait "my-trait"`,
+		},
+	}
+
+	for _, gate := range []bool{true, false} {
+		t.Run(fmt.Sprintf("EnableCueValidation=%t", gate), func(t *testing.T) {
+			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate,
+				features.EnableCueValidation, gate)
+			for name, tc := range cases {
+				t.Run(name, func(t *testing.T) {
+					err := (&Parser{}).ValidateCUESchematicAppfile(context.Background(), appfileWith(tc.component, tc.traits))
+					if tc.wantErr == "" {
+						require.NoError(t, err)
+						return
+					}
+					require.ErrorContains(t, err, tc.wantErr)
+					require.NotContains(t, err.Error(), "undefined field: custom")
+				})
+			}
 		})
 	}
 }

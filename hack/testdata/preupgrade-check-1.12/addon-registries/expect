@@ -1,0 +1,4 @@
+warn addon-registries Addon registry renamed
+warn addon-registries Addon registry shared
+info addon-registries Addon registry charts
+match addon-registry-renamed

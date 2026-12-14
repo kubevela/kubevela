@@ -134,6 +134,7 @@ template: {
 	}
 	parameter: {
 		// +usage=Specify the kaniko executor image, default to ghcr.io/osscontainertools/kaniko:v1.29.1@sha256:e7cba1f7e70c01c8ee1cbe622d07990c04dea550430c4c81319d26679226cd37
+		// +ui:advanced
 		kanikoExecutor: *"ghcr.io/osscontainertools/kaniko:v1.29.1@sha256:e7cba1f7e70c01c8ee1cbe622d07990c04dea550430c4c81319d26679226cd37" | string
 		// +usage=Specify the context to build image, you can use context with git and branch or directly specify the context, please refer to https://github.com/GoogleContainerTools/kaniko#kaniko-build-contexts
 		context: #git | string
@@ -142,6 +143,7 @@ template: {
 		// +usage=Specify the image
 		image: string
 		// +usage=Specify the platform to build
+		// +ui:advanced
 		platform?: string
 		// +usage=Specify the build args
 		buildArgs?: [...string]
@@ -163,6 +165,7 @@ template: {
 			}
 		}
 		// +usage=Specify the verbosity level
+		// +ui:advanced
 		verbosity: *"info" | "panic" | "fatal" | "error" | "warn" | "debug" | "trace"
 	}
 }

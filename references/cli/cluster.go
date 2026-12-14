@@ -268,6 +268,10 @@ func updateAppsWithTopologyPolicy(ctx context.Context, cmd *cobra.Command, k8sCl
 		for i := range applicationList.Items { // index-based to avoid copies
 			app := &applicationList.Items[i]
 
+			// An Application being deleted can no longer change, and admission refuses the update.
+			if app.DeletionTimestamp != nil {
+				continue
+			}
 			matched, err := hasClusterLabelSelector(app.Spec.Policies)
 			if err != nil {
 				return fmt.Errorf("failed to check clusterlabelselector for application %s in namespace %s: %w", app.Name, app.Namespace, err)
@@ -283,7 +287,13 @@ func updateAppsWithTopologyPolicy(ctx context.Context, cmd *cobra.Command, k8sCl
 				if attempt > 0 {
 					key := apitypes.NamespacedName{Namespace: app.Namespace, Name: app.Name}
 					if err := k8sClient.Get(ctx, key, app); err != nil {
+						if apierrors.IsNotFound(err) {
+							break
+						}
 						return fmt.Errorf("failed to refetch app %s in namespace %s: %w", app.Name, app.Namespace, err)
+					}
+					if app.DeletionTimestamp != nil {
+						break
 					}
 				}
 
@@ -291,6 +301,10 @@ func updateAppsWithTopologyPolicy(ctx context.Context, cmd *cobra.Command, k8sCl
 				oam.SetPublishVersion(app, util.GenerateVersion("clusterjoin"))
 
 				if err := k8sClient.Update(ctx, app); err != nil {
+					// Deleted since it was listed: gone, or terminating and refused by admission.
+					if apierrors.IsNotFound(err) || deletedSince(ctx, k8sClient, app) {
+						break
+					}
 					if apierrors.IsConflict(err) {
 						// Retry if there's a conflict
 						if attempt == maxRetries-1 {
@@ -317,6 +331,16 @@ func updateAppsWithTopologyPolicy(ctx context.Context, cmd *cobra.Command, k8sCl
 		}
 	}
 	return nil
+}
+
+// deletedSince reports whether app is gone or being deleted, read live.
+func deletedSince(ctx context.Context, k8sClient client.Client, app *v1beta1.Application) bool {
+	live := &v1beta1.Application{}
+	err := k8sClient.Get(ctx, apitypes.NamespacedName{Namespace: app.Namespace, Name: app.Name}, live)
+	if apierrors.IsNotFound(err) {
+		return true
+	}
+	return err == nil && live.DeletionTimestamp != nil
 }
 
 // hasClusterLabelSelector returns true when at least one topology policy

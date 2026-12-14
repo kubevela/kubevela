@@ -90,9 +90,6 @@ var _ = Describe("provider", func() {
 			p := NewProviderWithConfig(nil)
 			Expect(p.cacheTTL.ImmutableVersionTTL).To(Equal(24 * time.Hour))
 			Expect(p.cacheTTL.MutableVersionTTL).To(Equal(5 * time.Minute))
-			Expect(p.releaseFingerprints).ToNot(BeNil())
-			Expect(p.releaseManifests).ToNot(BeNil())
-			Expect(p.releaseVersions).ToNot(BeNil())
 		})
 
 		It("should use custom config when provided", func() {

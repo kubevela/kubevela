@@ -4,14 +4,14 @@
     "name": "needsMoreInfo",
     "allowUsers": [],
     "action": "updateLabels",
-    "addLabel": "needs more info"
+    "addLabel": "needs-info"
   },
   {
     "type": "comment",
     "name": "needsInvestigation",
     "allowUsers": [],
     "action": "updateLabels",
-    "addLabel": "needs investigation"
+    "addLabel": "needs-investigation"
   },
   {
     "type": "comment",

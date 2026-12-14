@@ -58,7 +58,7 @@ func printAppDependencies(cli client.Client, namespace, appName string, filter F
 
 	if len(deps) == 0 {
 		if filter.Component != "" {
-			_, err := fmt.Fprintf(out, "Component %s of %s/%s has no dependencies.\n", filter.Component, namespace, appName)
+			_, err := fmt.Fprintf(out, "Component %s of %s/%s has no dependencies.\n", tl(filter.Component), namespace, appName)
 			return err
 		}
 		_, err := fmt.Fprintf(out, "Application %s/%s has no component dependencies.\n", namespace, appName)
@@ -70,7 +70,7 @@ func printAppDependencies(cli client.Client, namespace, appName string, filter F
 	dependents := map[string]bool{}
 	for _, d := range deps {
 		dependents[d.Component] = true
-		table.Append([]string{d.Component, d.DependsOn, string(d.Source), dependencyWhere(d)})
+		table.Append(termCells([]string{d.Component, d.DependsOn, string(d.Source), dependencyWhere(d)}))
 	}
 	table.Render()
 
@@ -82,7 +82,7 @@ func printAppDependencies(cli client.Client, namespace, appName string, filter F
 		if svc.Cluster != "" {
 			name += " (" + svc.Cluster + ")"
 		}
-		fmt.Fprintf(out, "\n%s: %s\n", name, svc.Message)
+		fmt.Fprintf(out, "\n%s: %s\n", tl(name), tb(svc.Message))
 	}
 	return nil
 }

@@ -131,7 +131,15 @@ func invalidRegistriesChanged(names []string) bool {
 // redactURL returns u without userinfo, query or fragment, for logs.
 func redactURL(u string) string {
 	parsed, err := neturl.Parse(u)
-	if err != nil {
+	// An opaque URL (https:user:pass@host) keeps its userinfo in Opaque, which clearing User
+	// does not touch.
+	if err != nil || parsed.Opaque != "" {
+		return "<unparsable URL>"
+	}
+	// With no host (https:/user:pass@host/x, its userinfo percent-encoded or not) what
+	// follows the scheme is parsed into the path. A repository or chart URL needs a host, so
+	// one without is not echoed at all.
+	if parsed.Host == "" {
 		return "<unparsable URL>"
 	}
 	parsed.User, parsed.RawQuery, parsed.Fragment = nil, "", ""
@@ -156,26 +164,6 @@ func authSecretFor(ctx context.Context, params *ChartSourceParams, appNamespace 
 		return ref
 	}
 	return chartAuthSecret(ctx, singleton.KubeClient.Get(), params, appNamespace)
-}
-
-// sameOrigin reports whether a and b have the same scheme, host and port, with
-// the scheme's default port filled in.
-func sameOrigin(a, b string) bool {
-	ua, errA := neturl.Parse(a)
-	ub, errB := neturl.Parse(b)
-	if errA != nil || errB != nil {
-		return false
-	}
-	port := func(u *neturl.URL) string {
-		if p := u.Port(); p != "" {
-			return p
-		}
-		if strings.EqualFold(u.Scheme, "http") {
-			return "80"
-		}
-		return "443"
-	}
-	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Hostname(), ub.Hostname()) && port(ua) == port(ub)
 }
 
 // withoutIdentity returns opts without the credentials that identify the
@@ -289,7 +277,7 @@ func computeAuthCacheTag(ctx context.Context, params *ChartSourceParams, appName
 		return "", err
 	}
 	s := &corev1.Secret{}
-	if err := singleton.KubeClient.Get().Get(ctx, types.NamespacedName{Namespace: ns, Name: ref.Name}, s); err != nil {
+	if err := authSecretReader(ctx, *ref).Get(ctx, types.NamespacedName{Namespace: ns, Name: ref.Name}, s); err != nil {
 		if apierrors.IsNotFound(err) {
 			return "", secretNotFound(*ref, ns, appNamespace)
 		}
@@ -568,7 +556,7 @@ func firstNonEmpty(m map[string][]byte, keys ...string) (string, bool) {
 // Returns (nil, nil, nil) when ref is nil. The second return value is the raw
 // .dockerconfigjson bytes when the Secret is kubernetes.io/dockerconfigjson AND
 // the source is OCI.
-func resolveAuthOptions(ctx context.Context, k8s client.Client, ref *secretRef, opts authResolveOptions) (*common.HTTPOption, []byte, error) {
+func resolveAuthOptions(ctx context.Context, k8s client.Reader, ref *secretRef, opts authResolveOptions) (*common.HTTPOption, []byte, error) {
 	if ref == nil {
 		return nil, nil, nil
 	}
@@ -775,7 +763,7 @@ func resolveHTTPOptions(ctx context.Context, params *ChartSourceParams, appNames
 		SourceScheme:     detectSourceScheme(params.Source, params.RepoURL),
 		SourceType:       sourceType,
 	}
-	httpOpt, raw, err := resolveAuthOptions(ctx, singleton.KubeClient.Get(), ref, opts)
+	httpOpt, raw, err := resolveAuthOptions(ctx, authSecretReader(ctx, *ref), ref, opts)
 	if err != nil {
 		return nil, nil, fmt.Errorf("chart source %q: %w", chartSourceLabel(params), err)
 	}

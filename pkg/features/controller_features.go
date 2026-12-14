@@ -54,6 +54,11 @@ const (
 
 	// AuthenticateApplication enable the authentication for application
 	AuthenticateApplication featuregate.Feature = "AuthenticateApplication"
+	// VerifyApplicationIdentity makes the controller act as the identity an Application records
+	// only when the mutating webhook's signature over it verifies; otherwise the Application runs
+	// as the default user. It takes effect with AuthenticateApplication. Applications stamped
+	// before the webhook signed identities carry no signature until they are next written.
+	VerifyApplicationIdentity featuregate.Feature = "VerifyApplicationIdentity"
 	// ValidateDefinitionPermissions enables RBAC validation for definition access in applications
 	ValidateDefinitionPermissions featuregate.Feature = "ValidateDefinitionPermissions"
 	// RestrictDefinitionNamespaces enforces a definition's spec.restrictions, or
@@ -221,6 +226,7 @@ var defaultFeatureGates = map[featuregate.Feature]featuregate.FeatureSpec{
 	DisableReferObjectsFromURL:                    {Default: false, PreRelease: featuregate.Alpha},
 	ApplyResourceByReplace:                        {Default: false, PreRelease: featuregate.Alpha},
 	AuthenticateApplication:                       {Default: false, PreRelease: featuregate.Alpha},
+	VerifyApplicationIdentity:                     {Default: false, PreRelease: featuregate.Alpha},
 	ValidateDefinitionPermissions:                 {Default: false, PreRelease: featuregate.Alpha},
 	RestrictDefinitionNamespaces:                  {Default: true, PreRelease: featuregate.Beta},
 	GzipResourceTracker:                           {Default: false, PreRelease: featuregate.Alpha},

@@ -19,21 +19,26 @@ package writer
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"time"
 
 	"cuelang.org/go/cue"
 	"github.com/nacos-group/nacos-sdk-go/v2/clients"
 	"github.com/nacos-group/nacos-sdk-go/v2/clients/config_client"
 	"github.com/nacos-group/nacos-sdk-go/v2/common/constant"
 	"github.com/nacos-group/nacos-sdk-go/v2/vo"
+	"k8s.io/klog/v2"
 
 	"github.com/kubevela/workflow/pkg/cue/model/value"
+	"github.com/kubevela/workflow/pkg/utils/httpguard"
 
 	"github.com/oam-dev/kubevela/apis/types"
 	icontext "github.com/oam-dev/kubevela/pkg/config/context"
+	"github.com/oam-dev/kubevela/pkg/utils/common"
 )
 
 // NacosConfig defines the nacos output
@@ -59,6 +64,8 @@ type NacosData struct {
 	NacosConfig
 	Content []byte                      `json:"-"`
 	Client  config_client.IConfigClient `json:"-"`
+	// secrets are the endpoint config's credentials, kept out of a ServerError's text (NewClient)
+	secrets []string
 }
 
 // The two sections of an endpoint config (the properties of a config made from the
@@ -139,7 +146,7 @@ func Read(ctx context.Context, d *NacosData, configReader icontext.ReadConfigPro
 		Group:  d.Metadata.Group,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("fail to read the config from the nacos server:%w", err)
+		return nil, &ServerError{Summary: "fail to read the config from the nacos server", Err: err, sep: ":", secrets: d.secrets}
 	}
 	return []byte(got), nil
 }
@@ -166,11 +173,129 @@ func (n *NacosData) client(ctx context.Context, configReader icontext.ReadConfig
 // opens a log writer that is never closed, so one per sync is the most the controller
 // should pay.
 func (n *NacosData) NewClient(endpointConfig map[string]interface{}) (config_client.IConfigClient, func(), error) {
-	nacosClient, err := NewNacosClient(n.clientParam(endpointConfig))
+	param := n.clientParam(endpointConfig)
+	n.secrets = endpointSecrets(endpointConfig)
+	if err := checkDestinations(param, common.OutboundHTTPPolicy()); err != nil {
+		return nil, nil, fmt.Errorf("the nacos endpoint %s/%s names a destination the outbound policy refuses: %w", n.Endpoint.Namespace, n.Endpoint.Name, err)
+	}
+	nacosClient, err := NewNacosClient(param)
 	if err != nil {
-		return nil, nil, fmt.Errorf("fail to build the nacos client for the endpoint %s/%s: %w", n.Endpoint.Namespace, n.Endpoint.Name, err)
+		return nil, nil, &ServerError{Summary: fmt.Sprintf("fail to build the nacos client for the endpoint %s/%s", n.Endpoint.Namespace, n.Endpoint.Name), Err: err, sep: ": ", secrets: n.secrets}
 	}
 	return nacosClient, nacosClient.CloseClient, nil
+}
+
+// ServerError is a failure the Nacos SDK reported: building a client, reading or publishing.
+// Summary says what was attempted; Err is what the SDK, the network or the server said, which
+// the endpoint config's author chose the destination of. Error is both, as before; a caller
+// that shows the failure to someone who may not read the controller's log shows Summary.
+type ServerError struct {
+	Summary string
+	Err     error
+	// sep joins the two in Error, so the messages read as they always have
+	sep string
+	// secrets are replaced in Error: an SDK error can quote what it sent
+	secrets []string
+}
+
+func (e *ServerError) Error() string {
+	text := e.Err.Error()
+	for _, secret := range e.secrets {
+		text = strings.ReplaceAll(text, secret, "<redacted>")
+	}
+	return e.Summary + e.sep + text
+}
+
+// endpointSecrets are the credentials an endpoint config's client section carries.
+func endpointSecrets(config map[string]interface{}) []string {
+	client, _ := config[EndpointClientKey].(map[string]interface{})
+	var secrets []string
+	for _, key := range []string{"password", "secretKey", "accessKey"} {
+		if v, _ := client[key].(string); v != "" {
+			secrets = append(secrets, v)
+		}
+	}
+	return secrets
+}
+
+func (e *ServerError) Unwrap() error { return e.Err }
+
+// staticSDKErrors are SDK errors about the endpoint config itself, checked before any connection,
+// so they say nothing about the network or what a server answered.
+var staticSDKErrors = map[string]bool{
+	"server configs not found in properties":   true,
+	"both serverlist  and  endpoint are empty": true,
+	"server list is empty":                     true,
+	"server is empty":                          true,
+}
+
+// Message is what a status may say about the failure: the summary, and the SDK's own words only
+// when they are one of its static checks of the endpoint config (staticSDKErrors).
+func (e *ServerError) Message() string {
+	if e.Err != nil && staticSDKErrors[e.Err.Error()] {
+		return e.Summary + ": " + e.Err.Error()
+	}
+	return e.Summary + " (the controller log has the details)"
+}
+
+// lookupIPAddr resolves a destination's host name.
+var lookupIPAddr = net.DefaultResolver.LookupIPAddr
+
+// destinationLookupTimeout bounds the resolution of one destination.
+const destinationLookupTimeout = 5 * time.Second
+
+// checkDestinations checks every address a client built from param will contact, the servers
+// and the address server (client.endpoint), against policy, before the SDK dials any of them.
+// The SDK dials on its own, so the guarded transport cannot hold it; a host name is resolved
+// here and each address it resolves to is checked too. A name that does not resolve here is
+// refused: the SDK resolves on its own when it connects, and could get an answer this check
+// never saw. A name whose answer changes between the check and the dial is still not covered.
+func checkDestinations(param vo.NacosClientParam, policy httpguard.Policy) error {
+	hosts := make([]string, 0, len(param.ServerConfigs)+1)
+	for _, server := range param.ServerConfigs {
+		hosts = append(hosts, server.IpAddr)
+	}
+	if param.ClientConfig != nil && param.ClientConfig.Endpoint != "" {
+		hosts = append(hosts, param.ClientConfig.Endpoint)
+	}
+	for _, host := range hosts {
+		if err := checkDestination(host, policy); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkDestination(host string, policy httpguard.Policy) error {
+	host = strings.TrimSpace(host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if host == "" {
+		return nil
+	}
+	if err := policy.BlockedHost(host); err != nil {
+		return err
+	}
+	if net.ParseIP(strings.Trim(host, "[]")) != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), destinationLookupTimeout)
+	defer cancel()
+	// The refusals reach a Config's status, so they name the host the config gave and not what
+	// the controller's resolver said about it; that goes to the log.
+	addrs, err := lookupIPAddr(ctx, host)
+	if err != nil {
+		klog.InfoS("nacos destination does not resolve", "host", host, "err", err)
+		return fmt.Errorf("cannot resolve %s to check it", host)
+	}
+	for _, addr := range addrs {
+		if policy.Blocked(addr.IP) {
+			klog.InfoS("nacos destination resolves to a blocked address", "host", host, "address", addr.IP.String())
+			return fmt.Errorf("blocked SSRF target: %s resolves to an address the outbound policy refuses", host)
+		}
+	}
+	return nil
 }
 
 // clientParam turns the endpoint config (the properties of the config made from the
@@ -270,7 +395,7 @@ func (n *NacosData) write(ctx context.Context, configReader icontext.ReadConfigP
 		Type:    strings.ToLower(n.Format),
 	})
 	if err != nil {
-		return fmt.Errorf("fail to publish the config to the nacos server:%w", err)
+		return &ServerError{Summary: "fail to publish the config to the nacos server", Err: err, sep: ":", secrets: n.secrets}
 	}
 	// The SDK answers a publish the server refuses (credentials, permissions, server-side
 	// validation) with false and no error, and drops the server's reason; the content is not

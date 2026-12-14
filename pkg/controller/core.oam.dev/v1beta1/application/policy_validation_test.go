@@ -23,6 +23,7 @@ import (
 	"cuelang.org/go/cue"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
@@ -41,7 +42,7 @@ func validatePolicy(policy *v1beta1.PolicyDefinition) *PolicyValidationResult {
 		return ValidatePolicyDefinition(ctx, policy, "", cue.Value{})
 	}
 	cueTemplate := policy.Spec.Schematic.CUE.Template
-	val, err := webhookutils.CompilePolicyTemplate(ctx, policy.Spec.Scope, cueTemplate)
+	val, err := webhookutils.CompilePolicyTemplate(ctx, policy.Spec.Scope, policy.Namespace, cueTemplate)
 	if err != nil {
 		return &PolicyValidationResult{Errors: []string{err.Error()}}
 	}
@@ -629,14 +630,16 @@ output: {
 	})
 
 	It("Test Application-scoped policy importing a package its render compiler lacks fails validation", func() {
-		// "vela/helm" is only in the workload compiler, so this would pass
-		// admission and then fail every render.
+		// Outside the system definition namespace an Application-scoped policy
+		// gets no network, so "vela/http" would pass compilation of the
+		// template and fail every render.
 		policy := &v1beta1.PolicyDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: "calls-out", Namespace: "team-a"},
 			Spec: v1beta1.PolicyDefinitionSpec{
 				Scope: v1beta1.ApplicationScope,
 				Schematic: &common.Schematic{
 					CUE: &common.CUE{
-						Template: helmImportTemplate,
+						Template: "import \"vela/http\"\nparameter: {}\n_h: http.#Do & {$params: {method: \"GET\", url: \"https://example.com\"}}\n",
 					},
 				},
 			},
@@ -644,7 +647,7 @@ output: {
 
 		result := validatePolicy(policy)
 		Expect(result.IsValid()).Should(BeFalse())
-		Expect(result.Errors).Should(ContainElement(ContainSubstring(`builtin package "vela/helm" undefined`)))
+		Expect(result.Errors).Should(ContainElement(ContainSubstring(`import "vela/http"`)))
 	})
 
 	It("Test default-scope policy importing a workload compiler package passes validation", func() {

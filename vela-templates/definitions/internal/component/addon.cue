@@ -6,7 +6,12 @@ import (
 	// What this renders is fetched from a registry and can change while the
 	// properties stay the same (a new tag, or a tag re-pushed), so every workflow
 	// run applies it again rather than only when the properties change.
-	annotations: "definition.oam.dev/redispatch-on-workflow-run": "true"
+	annotations: {
+		"definition.oam.dev/redispatch-on-workflow-run": "true"
+		// The addon's own Application always lives in vela-system, whichever
+		// namespace installs the addon; this lets Applications outside it do so.
+		"definition.oam.dev/allowed-system-namespace-types": "Application.v1beta1.core.oam.dev"
+	}
 	attributes: {
 		workload: type: "autodetects.core.oam.dev"
 		// The rendered output is the addon's own Application, so this component is
@@ -116,6 +121,7 @@ template: {
 		// the SDK generator produces valid code.
 		properties: {...}
 		// +usage=If true, skip the check of the KubeVela and Kubernetes versions that the addon requires.
+		// +ui:advanced
 		skipVersionValidation: *false | bool
 		// +usage=Clusters that the addon installs on. Its inline crates, and its imported crates that set no placement of their own, follow it and keep their hub objects on the hub. Refused for an addon that defines its own topology policy or workflow.
 		placement?: {
@@ -127,6 +133,7 @@ template: {
 			allowEmpty?: bool
 		}
 		// +usage=Breaking upgrade boundaries, named in the addon's upgrade rules, that this upgrade may cross.
+		// +ui:advanced
 		acknowledge?: [...string]
 	}
 }

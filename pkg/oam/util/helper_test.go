@@ -1096,7 +1096,16 @@ func TestGetCapabilityDefinitionComponentAutoUpdateEnabled(t *testing.T) {
 		defRevisionList.DeepCopyInto(list.(*v1beta1.DefinitionRevisionList))
 		return nil
 	}, MockGet: func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-		componentDefinitionRevision.DeepCopyInto(obj.(*v1beta1.DefinitionRevision))
+		// The live definition sets no spec.version, so @v names a revision; semver_pins_test.go
+		// covers definitions that set one.
+		switch o := obj.(type) {
+		case *v1beta1.DefinitionRevision:
+			componentDefinitionRevision.DeepCopyInto(o)
+		case *v1beta1.ComponentDefinition:
+			o.Name = key.Name
+		default:
+			return fmt.Errorf("unexpected read of %T", obj)
+		}
 		return nil
 	}}
 	annotations := make(map[string]string)
@@ -1115,7 +1124,16 @@ func TestGetCapabilityDefinitionOfTraitAutoUpdateEnabled(t *testing.T) {
 		defRevisionList.DeepCopyInto(list.(*v1beta1.DefinitionRevisionList))
 		return nil
 	}, MockGet: func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-		traitDefinitionRevision.DeepCopyInto(obj.(*v1beta1.DefinitionRevision))
+		// The live definition sets no spec.version, so @v names a revision; semver_pins_test.go
+		// covers definitions that set one.
+		switch o := obj.(type) {
+		case *v1beta1.DefinitionRevision:
+			traitDefinitionRevision.DeepCopyInto(o)
+		case *v1beta1.TraitDefinition:
+			o.Name = key.Name
+		default:
+			return fmt.Errorf("unexpected read of %T", obj)
+		}
 		return nil
 	}}
 	annotations := make(map[string]string)

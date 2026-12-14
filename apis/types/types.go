@@ -155,6 +155,10 @@ const (
 	// outputs it records, for that Config on sight, and both remove the mark. Writing it
 	// takes write access to the Secret, which is what makes it a proof.
 	AnnotationConfigAdoptBy = "config.oam.dev/adopt-by"
+	// AnnotationConfigOutputOf names the Config, as <namespace>/<name>, that a cluster-scoped
+	// output belongs to. A namespaced owner reference on a cluster-scoped object is one the
+	// garbage collector cannot resolve, so the mark stands in for it.
+	AnnotationConfigOutputOf = "config.oam.dev/output-of"
 	// AnnotationConfigNacosEndpoint set to "true" lets a sensitive config serve as the
 	// Nacos endpoint a ConfigTemplate's nacos block names; without it the Config
 	// controller refuses a sensitive endpoint config. Its owner sets it: on a Config CR,
@@ -171,6 +175,10 @@ const (
 	AnnotationConfigMigrate = "config.oam.dev/migrate"
 	// AnnotationConfigDistributionSpec is the annotation key of the application that distributes the configs
 	AnnotationConfigDistributionSpec = "config.oam.dev/distribution-spec"
+	// AnnotationConfigDistributedVersions records, on a distribution Application, the version of each
+	// Config it last copied (pkg/config.DistributionVersion), keyed <namespace>/<name>. The Config
+	// controller publishes the distribution again when a Config's version moves past it.
+	AnnotationConfigDistributedVersions = "config.oam.dev/distributed-versions"
 	// AnnotationConfigLastSyncAt is the annotation recording when a source cache entry was last refreshed (RFC3339).
 	AnnotationConfigLastSyncAt = "config.oam.dev/last-sync-at"
 	// AnnotationConfigLastAccessed is the annotation recording when a stale source cache entry was last served (RFC3339).

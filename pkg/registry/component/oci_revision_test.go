@@ -234,22 +234,36 @@ func TestETagQuoting(t *testing.T) {
 func TestIsOCIThrottledError(t *testing.T) {
 	assert.False(t, IsOCIThrottledError(nil))
 	assert.True(t, IsOCIThrottledError(&RateLimitedError{Source: "ghcr.io"}), "an error this package already classified counts")
+	for name, err := range map[string]error{
+		"429 with no body":                     registryAnswer(http.StatusTooManyRequests, "", ""),
+		"429 TOOMANYREQUESTS":                  registryAnswer(http.StatusTooManyRequests, "TOOMANYREQUESTS", "pull rate limit"),
+		"503 TOOMANYREQUESTS (a proxy)":        registryAnswer(http.StatusServiceUnavailable, "TOOMANYREQUESTS", "slow down"),
+		"503 toomanyrequests, any letter case": registryAnswer(http.StatusServiceUnavailable, "toomanyrequests", ""),
+	} {
+		assert.True(t, IsOCIThrottledError(err), "%s must read as throttling", name)
+	}
+	// Text is the caller's own: it carries the reference and URL it asked for,
+	// so no message reads as throttling, however it is worded.
 	for _, msg := range []string{
 		"GET \"https://x/v2/a/manifests/1\": response status code 429: Too Many Requests",
 		"TOOMANYREQUESTS: You have reached your pull rate limit",
 		"ThrottlingException: Rate exceeded",
 		"toomanyrequests: requested access to the resource is denied due to rate limiting",
 		"pull failed: HTTP status 429",
-	} {
-		assert.True(t, IsOCIThrottledError(errors.New(msg)), "%q must read as throttling", msg)
-	}
-	for _, msg := range []string{
+		"failed to pull addon chart reg.example/crates/widget:0.0.1-throttle: not found",
 		"failed to pull chart sha256:4291f00d: manifest unknown",
 		"dial tcp 10.0.0.1:5429: connection refused",
 		"tag v1429 not found",
 		"unauthorized: authentication required",
 	} {
 		assert.False(t, IsOCIThrottledError(errors.New(msg)), "%q must not read as throttling", msg)
+	}
+	for name, err := range map[string]error{
+		"404 for a repository named throttle": registryAnswer(http.StatusNotFound, "NAME_UNKNOWN", "repository throttle not known"),
+		"503 with no code":                    registryAnswer(http.StatusServiceUnavailable, "", ""),
+		"401":                                 registryAnswer(http.StatusUnauthorized, "UNAUTHORIZED", "too many requests"),
+	} {
+		assert.False(t, IsOCIThrottledError(err), "%s must not read as throttling", name)
 	}
 }
 
@@ -258,10 +272,12 @@ func TestHoldOCIThrottle(t *testing.T) {
 
 	plain := errors.New("manifest unknown")
 	assert.Same(t, plain, holdOCIThrottle("reg.example.com", plain), "a non-throttling error is returned untouched")
+	worded := errors.New("response status code 429: Too Many Requests")
+	assert.Same(t, worded, holdOCIThrottle("reg.example.com", worded), "text alone is not a registry answer")
 	assert.NoError(t, sourceRateLimit.blocked("reg.example.com"))
 
 	before := time.Now()
-	err := holdOCIThrottle("reg.example.com", errors.New("response status code 429: Too Many Requests"))
+	err := holdOCIThrottle("reg.example.com", registryAnswer(http.StatusTooManyRequests, "", ""))
 	var limited *RateLimitedError
 	require.ErrorAs(t, err, &limited)
 	assert.Equal(t, "reg.example.com", limited.Source)

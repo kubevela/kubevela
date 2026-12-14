@@ -25,6 +25,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 // Every revision of a definition carries the definition's own name, so two
@@ -115,4 +116,47 @@ func TestRevisionReplayReadsThePinnedEntry(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "output: revision: 1", tmpl.TemplateStr)
 	})
+}
+
+// A version pin is labelled with the release that rendered, which a range does not name.
+func TestVersionPinsNameTheRenderedRelease(t *testing.T) {
+	p := &Parser{}
+	versioned := func(version string) *v1beta1.ComponentDefinition {
+		def := namedDef("cm", "output: {}")
+		def.Spec.Version = version
+		return def
+	}
+	for typ, want := range map[string]string{
+		"cm@v1.2":   "cm-v1.2.3",
+		"cm@v1":     "cm-v1.2.3",
+		"cm@v1.2.3": "cm-v1.2.3",
+	} {
+		comp, err := p.convertTemplate2Component("c", typ, types.TypeComponentDefinition, nil, &Template{ComponentDefinition: versioned("1.2.3")})
+		require.NoError(t, err, typ)
+		require.Equal(t, want, comp.Type, typ)
+	}
+	comp, err := p.convertTemplate2Component("c", "cm@v3", types.TypeComponentDefinition, nil, &Template{ComponentDefinition: versioned("")})
+	require.NoError(t, err)
+	require.Equal(t, "cm-v3", comp.Type, "a numbered revision is named by its number")
+
+	tr, err := p.convertTemplate2Trait("scaler@v1", nil, &Template{TraitDefinition: func() *v1beta1.TraitDefinition {
+		def := traitDef("scaler", "", "outputs: {}")
+		def.Spec.Version = "1.4.0"
+		return def
+	}()})
+	require.NoError(t, err)
+	require.Equal(t, "scaler-v1.4.0", tr.Name)
+	require.Equal(t, "scaler-v1.4.0", tr.TypeLabel)
+
+	policy, err := p.convertTemplate2Component("p", "custom-policy@v1", types.TypePolicy, nil, &Template{PolicyDefinition: &v1beta1.PolicyDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: "custom-policy"}, Spec: v1beta1.PolicyDefinitionSpec{Version: "1.2.3"}}})
+	require.NoError(t, err)
+	require.Equal(t, "custom-policy-v1.2.3", policy.Type)
+
+	orig := oam.LegacyDefinitionRevisionPins
+	t.Cleanup(func() { oam.LegacyDefinitionRevisionPins = orig })
+	oam.LegacyDefinitionRevisionPins = true
+	comp, err = p.convertTemplate2Component("c", "cm@v1.2", types.TypeComponentDefinition, nil, &Template{ComponentDefinition: versioned("1.2.3")})
+	require.NoError(t, err)
+	require.Equal(t, "cm-v1.2", comp.Type, "legacy names the pin as written")
 }

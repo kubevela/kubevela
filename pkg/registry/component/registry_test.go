@@ -561,7 +561,7 @@ func TestLoadTokenFromSecret(t *testing.T) {
 
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			err := loadTokenFromSecret(ctx, tc.client, tc.registry)
+			err := loadTokenFromSecret(ctx, tc.client, tc.registry, "addon-registry-test")
 			if tc.expectErr {
 				assert.Error(t, err)
 			} else {

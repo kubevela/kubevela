@@ -6,7 +6,12 @@ import (
 	// What this renders is fetched from a registry and can change while the
 	// properties stay the same (a new tag, or a tag re-pushed), so every workflow
 	// run applies it again rather than only when the properties change.
-	annotations: "definition.oam.dev/redispatch-on-workflow-run": "true"
+	annotations: {
+		"definition.oam.dev/redispatch-on-workflow-run": "true"
+		// The crate's own Application always lives in vela-system, whichever
+		// namespace installs the crate; this lets Applications outside it do so.
+		"definition.oam.dev/allowed-system-namespace-types": "Application.v1beta1.core.oam.dev"
+	}
 	attributes: {
 		workload: type: "autodetects.core.oam.dev"
 		// The rendered output is the crate's own Application, so this component is
@@ -158,14 +163,17 @@ template: {
 		// +usage=Values for the parameters the crate declares in `_crate.cue`. The crate's `enabled` conditions read them.
 		parameters?: {...}
 		// +usage=The only API lines to install, by apiVersion, such as `["v2"]`. A line named here still installs only if the crate enables it. Do not set it together with `skipLines`.
+		// +ui:advanced
 		onlyLines?: [...string]
 		// +usage=API lines to leave out, by apiVersion. Every other line is left to the crate. Do not set it together with `onlyLines`.
+		// +ui:advanced
 		skipLines?: [...string]
 		// +ignore
 		// +ui:hidden
 		// +usage=Lines kept for the Applications that use them although the selection leaves them out, each with what first left it out, `addon:<addon>@<version>`. Their definitions are marked deprecated. An addon upgrade sets it.
 		deprecatedLines?: [string]: string
 		// +usage=If false, the crate's auxiliary resources are not installed, only its definitions. Leaving it unset installs them.
+		// +ui:advanced
 		auxiliary?: bool
 		// +usage=Clusters that receive the crate's runtime objects: those it marks `runtime`, and those with no mark unless it defaults them to `hub`. Hub objects and definitions stay on the hub. Without `runtimeClusters`, runtime objects go to every cluster, the hub included.
 		runtimeClusters?: {

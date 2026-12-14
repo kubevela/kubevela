@@ -110,6 +110,18 @@ func TestValidateUpdateLetsAStoredProblemThroughAnUnchangedSpec(t *testing.T) {
 			refused:  oam.AnnotationAutoUpdate,
 			warnedOf: "conflicts with trait",
 		},
+		{
+			name:     "a malformed restart-workflow value is admitted with a warning",
+			update:   func(a *v1beta1.Application) { a.Annotations = map[string]string{oam.AnnotationWorkflowRestart: "True"} },
+			warnedOf: oam.AnnotationWorkflowRestart,
+		},
+		{
+			name: "a new restart-workflow interval below 10s is refused",
+			update: func(a *v1beta1.Application) {
+				a.Annotations = map[string]string{oam.AnnotationWorkflowRestart: "9.999s"}
+			},
+			refused: "at least 10s",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -211,4 +223,49 @@ func TestValidateUpdateRefusesAnApplicationWhoseDefinitionIsGone(t *testing.T) {
 
 	errs, _ := handler.ValidateUpdate(context.Background(), bump(app("gadget", "")), app("gadget", ""), req)
 	require.NotEmpty(t, errs, "a publishVersion bump of an Application whose definition is gone")
+}
+
+// On create, a malformed restart-workflow value is admitted and the warning reaches the response;
+// an interval below 10s is refused and exactly 10s is admitted.
+func TestValidateCreateRestartWorkflowAnnotation(t *testing.T) {
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.ValidateDefinitionPermissions, false)
+	oldSharding := sharding.EnableSharding
+	sharding.EnableSharding = true
+	t.Cleanup(func() { sharding.EnableSharding = oldSharding })
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1beta1.AddToScheme(scheme))
+	handler := &ValidatingHandler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&v1beta1.ComponentDefinition{ObjectMeta: metav1.ObjectMeta{Name: "webservice", Namespace: oam.SystemDefinitionNamespace}},
+	).Build()}
+	req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		UserInfo: authenticationv1.UserInfo{Username: "gitops", Groups: []string{"system:authenticated"}},
+	}}
+	app := func(value string) *v1beta1.Application {
+		return &v1beta1.Application{
+			ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "default",
+				Annotations: map[string]string{oam.AnnotationWorkflowRestart: value}},
+			Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{{Name: "web", Type: "webservice"}}},
+		}
+	}
+
+	errs, warnings := handler.ValidateCreate(context.Background(), app("True"), req)
+	require.Empty(t, errs)
+	require.Len(t, warnings, 1)
+	require.Contains(t, warnings[0], oam.AnnotationWorkflowRestart)
+
+	// A create cannot tell a new value from a restored or replaced one (a
+	// backup restore, a GitOps replace of an Application stored with 1s), so
+	// it is admitted as an unchanged stored value is on update, with a
+	// warning that the controller raises it to the minimum.
+	for _, short := range []string{"9.999s", "1s", "-5s"} {
+		errs, warnings = handler.ValidateCreate(context.Background(), app(short), req)
+		require.Empty(t, errs, short)
+		require.Len(t, warnings, 1, short)
+		require.Contains(t, warnings[0], oam.AnnotationWorkflowRestart)
+		require.Contains(t, warnings[0], "raises it to 10s")
+	}
+
+	errs, warnings = handler.ValidateCreate(context.Background(), app("10s"), req)
+	require.Empty(t, errs)
+	require.Empty(t, warnings)
 }

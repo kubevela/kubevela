@@ -76,24 +76,24 @@ func TestAddonComponentsNeedAnAuthorWhoMayInstallAddons(t *testing.T) {
 		return admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{UserInfo: authenticationv1.UserInfo{Username: user}}}
 	}
 
-	errs := h.ValidateAddonInstallers(context.Background(), app(nil, "webservice", "addon"), as("tenant"))
+	errs := h.ValidateInstallers(context.Background(), app(nil, "webservice", "addon"), nil, as("tenant"))
 	require.Len(t, errs, 1)
 	require.Equal(t, "spec.components[1].type", errs[0].Field)
 	require.Contains(t, errs[0].Detail, "create Applications in namespace \"vela-system\"")
 
-	require.Empty(t, h.ValidateAddonInstallers(context.Background(), app(nil, "addon"), as("platform-admin")))
-	require.Empty(t, h.ValidateAddonInstallers(context.Background(), app(nil, "webservice"), as("tenant")), "no addon component, nothing to check")
+	require.Empty(t, h.ValidateInstallers(context.Background(), app(nil, "addon"), nil, as("platform-admin")))
+	require.Empty(t, h.ValidateInstallers(context.Background(), app(nil, "webservice"), nil, as("tenant")), "no addon component, nothing to check")
 
 	fromTenant := map[string]string{oam.LabelAppName: "outer", oam.LabelAppNamespace: "team-a"}
-	errs = h.ValidateAddonInstallers(context.Background(), app(fromTenant, "addon"), as(controller))
+	errs = h.ValidateInstallers(context.Background(), app(fromTenant, "addon"), nil, as(controller))
 	require.Len(t, errs, 1, "a tenant's nested Application cannot reach it through the controller")
 
 	fromSystem := map[string]string{oam.LabelAppName: "addon-x", oam.LabelAppNamespace: oam.SystemDefinitionNamespace}
-	require.Empty(t, h.ValidateAddonInstallers(context.Background(), app(fromSystem, "addon"), as(controller)),
+	require.Empty(t, h.ValidateInstallers(context.Background(), app(fromSystem, "addon"), nil, as(controller)),
 		"an addon's own Application, in vela-system, may install the addons it depends on")
-	require.Empty(t, h.ValidateAddonInstallers(context.Background(), app(nil, "addon"), as(controller)),
+	require.Empty(t, h.ValidateInstallers(context.Background(), app(nil, "addon"), nil, as(controller)),
 		"the controller writing for itself, outside dispatch")
 
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.EnableAddonComponent, false)
-	require.Empty(t, h.ValidateAddonInstallers(context.Background(), app(nil, "addon"), as("tenant")), "the addon type does nothing with its gate off")
+	require.Empty(t, h.ValidateInstallers(context.Background(), app(nil, "addon"), nil, as("tenant")), "the addon type does nothing with its gate off")
 }

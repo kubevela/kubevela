@@ -1,0 +1,17 @@
+{"items": [
+ {"metadata": {"namespace": "team-a", "name": "gizmo"}, "spec": {"components": [
+   {"name": "gizmo", "type": "helmchart", "properties": {"chart": {"source": "gizmo", "repoURL": "https://charts.example.com"}}}]}},
+ {"metadata": {"namespace": "team-a", "name": "named"}, "spec": {"components": [
+   {"name": "tools", "type": "helmchart@v1", "properties": {"chart": {"source": "named", "repoURL": "https://charts.example.com"},
+     "release": {"name": "named-rel", "namespace": "team-a-tools"}}}]}},
+ {"metadata": {"namespace": "team-c", "name": "granted"}, "spec": {"components": [
+   {"name": "granted", "type": "helmchart", "properties": {"chart": {"source": "granted", "repoURL": "https://charts.example.com"}}}]}},
+ {"metadata": {"namespace": "vela-system", "name": "addon-gizmo"}, "spec": {"components": [
+   {"name": "addon-gizmo", "type": "helmchart", "properties": {"chart": {"source": "gizmo", "repoURL": "https://charts.example.com"}}}]}},
+ {"metadata": {"namespace": "team-e", "name": "plain"}, "spec": {"components": [
+   {"name": "plain", "type": "helmchart", "properties": {"chart": {"source": "plain", "repoURL": "https://charts.example.com"}}}]}},
+ {"metadata": {"namespace": "team-b", "name": "unread"}, "spec": {"components": [
+   {"name": "unread", "type": "helmchart", "properties": {"chart": {"source": "x", "repoURL": "https://charts.example.com"}}}]}},
+ {"metadata": {"namespace": "team-d", "name": "pending"}, "spec": {"components": [
+   {"name": "pending", "type": "helmchart", "properties": {"chart": {"source": "x", "repoURL": "https://charts.example.com"}}}]}}
+]}

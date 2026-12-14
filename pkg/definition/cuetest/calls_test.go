@@ -35,7 +35,7 @@ func TestCallAssertions(t *testing.T) {
 		"what a mock returned is recorded": nil,
 		"in any order":                     nil,
 		"a call that was not made":         nil,
-		"fails on purpose":                 {`calls."vela/http"."#Do"[0].$params.method: expected "GET", got "POST"`},
+		"fails on purpose":                 {`calls."vela/kube"."#List"[0].$params.filter.namespace: expected "team-c", got "team-b"`},
 	}, got)
 }
 
@@ -46,8 +46,6 @@ func TestCallsRecordedInOrder(t *testing.T) {
 	r, err := Render(suites[0].Cases[0].Subject, suites[0].Cases[0].Input)
 	require.NoError(t, err)
 	require.Len(t, r.Calls, 2)
-	require.Equal(t, "vela/kube.#Get", r.Calls[0].Path+"."+r.Calls[0].Def, "the Get runs first; the Do needs what it returned")
-	// A POST through #Do is a #Post, as the package defines one.
-	require.Equal(t, "vela/http.#Post", r.Calls[1].Path+"."+r.Calls[1].Def)
-	require.Equal(t, []string{"#Do"}, r.Calls[1].Also)
+	require.Equal(t, "vela/kube.#Get", r.Calls[0].Path+"."+r.Calls[0].Def, "calls are recorded in the order they run")
+	require.Equal(t, "vela/kube.#List", r.Calls[1].Path+"."+r.Calls[1].Def)
 }

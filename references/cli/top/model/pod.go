@@ -27,6 +27,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/workflow/providers/legacy/query"
 	"github.com/oam-dev/kubevela/references/cli/top/utils"
 	clicommon "github.com/oam-dev/kubevela/references/common"
@@ -85,13 +86,13 @@ func ListPods(ctx context.Context, cfg *rest.Config, c client.Client) (PodList, 
 		if err != nil {
 			continue
 		}
-		list[index] = LoadPodDetail(c, cfg, pod, compCluster)
+		list[index] = LoadPodDetail(ctx, c, cfg, pod, compCluster)
 	}
 	return list, nil
 }
 
 // LoadPodDetail gather the pod detail info
-func LoadPodDetail(c client.Client, cfg *rest.Config, pod *v1.Pod, componentCluster string) Pod {
+func LoadPodDetail(ctx context.Context, c client.Client, cfg *rest.Config, pod *v1.Pod, componentCluster string) Pod {
 	podInfo := Pod{
 		Name:      pod.Name,
 		Namespace: pod.Namespace,
@@ -108,9 +109,9 @@ func LoadPodDetail(c client.Client, cfg *rest.Config, pod *v1.Pod, componentClus
 		NodeName:  pod.Spec.NodeName,
 		Age:       utils.TimeFormat(time.Since(pod.CreationTimestamp.Time)),
 	}
-	metric, err := clicommon.GetPodMetrics(cfg, pod.Name, pod.Namespace, componentCluster)
+	metric, err := clicommon.GetPodMetrics(ctx, cfg, pod.Name, pod.Namespace, componentCluster)
 	if err == nil {
-		spec, usage := clicommon.GetPodResourceSpecAndUsage(c, pod, metric)
+		spec, usage := clicommon.GetPodResourceSpecAndUsage(multicluster.ContextWithClusterName(ctx, componentCluster), c, pod, metric)
 		podInfo.CPU, podInfo.Mem = strconv.FormatInt(usage.CPU, 10), strconv.FormatInt(usage.Mem/(1024*1024), 10)
 		podInfo.CPUL, podInfo.MemL = clicommon.ToPercentageStr(usage.CPU, spec.Lcpu), clicommon.ToPercentageStr(usage.Mem, spec.Lmem)
 		podInfo.CPUR, podInfo.MemR = clicommon.ToPercentageStr(usage.CPU, spec.Rcpu), clicommon.ToPercentageStr(usage.Mem, spec.Rmem)
@@ -133,7 +134,7 @@ func readyContainerNum(pod *v1.Pod) string {
 func (l PodList) ToTableBody() [][]string {
 	data := make([][]string, len(l))
 	for index, pod := range l {
-		data[index] = []string{pod.Name, pod.Namespace, pod.Cluster, pod.Ready, pod.Status, pod.CPU, pod.Mem, pod.CPUR, pod.MemR, pod.CPUL, pod.MemL, pod.IP, pod.NodeName, pod.Age}
+		data[index] = []string{pod.Name, pod.Namespace, pod.Cluster, pod.Ready, pod.Status, pod.CPU, pod.Mem, pod.CPUR, pod.CPUL, pod.MemR, pod.MemL, pod.IP, pod.NodeName, pod.Age}
 	}
 	return data
 }

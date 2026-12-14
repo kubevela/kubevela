@@ -37,6 +37,7 @@ import (
 	wfTypesv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -46,6 +47,8 @@ func nsRestrictHandler(t *testing.T, objs ...client.Object) *ValidatingHandler {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1beta1.AddToScheme(scheme))
+	// A quota count reads the Policy objects that may set the definition.
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	// A namespace selector reads the Application's Namespace.
 	require.NoError(t, corev1.AddToScheme(scheme))
 	return &ValidatingHandler{

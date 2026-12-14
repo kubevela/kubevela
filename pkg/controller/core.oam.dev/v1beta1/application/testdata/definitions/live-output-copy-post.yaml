@@ -1,0 +1,23 @@
+apiVersion: core.oam.dev/v1beta1
+kind: TraitDefinition
+metadata:
+  name: live-output-copy-post
+  namespace: vela-system
+spec:
+  stage: PostDispatch
+  status:
+    healthPolicy: |
+      isHealth: context.outputs.post.data.replicas != _|_
+  schematic:
+    cue:
+      template: |
+        _replicas: *"none" | string
+        if context.output.status.replicas != _|_ {
+          _replicas: "\(context.output.status.replicas)"
+        }
+        outputs: post: {
+          apiVersion: "v1"
+          kind:       "ConfigMap"
+          metadata: name: context.name + "-post"
+          data: replicas: _replicas
+        }

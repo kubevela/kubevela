@@ -27,15 +27,17 @@ template: {
 		$params: resource: {
 			apiVersion: "v1"
 			kind:       "Namespace"
-			metadata: name: context.namespace
+			// The Application's namespace, not the one a component is placed in: the read
+			// runs as the controller.
+			metadata: name: context.appNamespace
 		}
 	}
 
 	_labels: *_ns.$returns.metadata.labels | {}
 
 	output: {
-		name:      *_labels["namespace.oam.dev/env"] | context.namespace
-		namespace: context.namespace
+		name:      *_labels["namespace.oam.dev/env"] | context.appNamespace
+		namespace: context.appNamespace
 		// A one-element list indexed at 0 is CUE's "first case that holds"; a bare
 		// `x != _|_` is not an expression CUE evaluates to a bool outside a
 		// comprehension.

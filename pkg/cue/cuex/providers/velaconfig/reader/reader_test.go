@@ -18,6 +18,7 @@ package reader
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -32,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/oam-dev/kubevela/pkg/config"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/readbudget"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
@@ -187,4 +189,28 @@ func TestReadConfigAsksAboutTheApplicationsUser(t *testing.T) {
 	_, err = r.ReadConfig(forUser("bob"), "default", "api")
 	require.ErrorContains(t, err, "bob may not")
 	require.Equal(t, []string{"alice", "bob"}, asked)
+}
+
+// The properties are charged as soon as they are read, before the ConfigTemplate is loaded to
+// render them for the output names: that render hands them to CUE, so a refusal after it would
+// come too late to keep them out of CUE.
+func TestReadConfigChargesThePropertiesBeforeRenderingThem(t *testing.T) {
+	cli := withConfig(t, outputsTemplate, "db", map[string]interface{}{"host": "db.local"})
+	var events []string
+	cli = interceptor.NewClient(cli.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok {
+				events = append(events, "template "+key.Name)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	ctx := readbudget.WithReserver(context.Background(), func(_ context.Context, n int64) error {
+		events = append(events, "reserve")
+		return errors.New("no room")
+	})
+
+	_, err := Config{Client: cli}.ReadConfig(ctx, "default", "db")
+	require.EqualError(t, err, "no room")
+	require.Equal(t, []string{"reserve"}, events, "the template is not loaded once the properties are refused")
 }
