@@ -138,9 +138,12 @@ func RenderAddonWith(dir string, in AddonInput) (*RenderedAddon, error) {
 		return nil, err
 	}
 	cli := fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithObjects(append(clusterSecrets(parameter), installed...)...).Build()
-	compared, _, err := addon.CheckUpgrade(ctx, cli, pkg, parameter, addon.UpgradeInputs{Acknowledged: in.Acknowledge})
+	compared, note, err := addon.CheckUpgrade(ctx, cli, pkg, parameter, addon.UpgradeInputs{Acknowledged: in.Acknowledge})
 	if err != nil {
 		return nil, err
+	}
+	if strings.Contains(note, "upgrade rules are not applied") {
+		return nil, fmt.Errorf("%s", note)
 	}
 	pkg.Plan.UpgradeVersion = compared
 	if pkg.PreviousVersion, err = addon.PreviousAddonVersion(ctx, cli, pkg.Name, pkg.Version); err != nil {
@@ -241,6 +244,16 @@ func (up AddonUpgrade) installed(ctx context.Context, pkg *addon.InstallPackage)
 	if up.PreviousVersion != "" {
 		app.Labels[oam.LabelAddonVersion] = up.PreviousVersion
 		app.Annotations = map[string]string{oam.AnnotationAddonPreviousVersion: up.PreviousVersion}
+	}
+	if v, err := addon.InstalledParameterVersion(pkg, up.PreviousParameters); err != nil {
+		if up.PreviousParameters != nil {
+			return nil, fmt.Errorf("previousParameters: %w", err)
+		}
+	} else if v != "" {
+		if app.Annotations == nil {
+			app.Annotations = map[string]string{}
+		}
+		app.Annotations[oam.AnnotationAddonInstalledVersion] = v
 	}
 	if up.PreviousParameters == nil {
 		return []client.Object{app}, nil

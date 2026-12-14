@@ -750,6 +750,24 @@ func parameterString(pkg *InstallPackage, args map[string]any, path []string) (s
 	return s, nil
 }
 
+// InstalledParameterVersion resolves the version a parameter-comparing upgrade
+// rule compares for an installed addon with args over parameter.cue's defaults.
+// Returns "" when pkg has no parameter-comparing upgrade rules.
+func InstalledParameterVersion(pkg *InstallPackage, args map[string]any) (string, error) {
+	if pkg.Conditions == nil || pkg.Conditions.Upgrades == nil || len(pkg.Conditions.Upgrades.Version) == 0 {
+		return "", nil
+	}
+	value, err := parameterString(pkg, args, pkg.Conditions.Upgrades.Version)
+	if err != nil {
+		return "", err
+	}
+	compared, _, err := ResolveVersion(value, nil)
+	if err != nil {
+		return "", fmt.Errorf("addon %s: %s: %w", pkg.Name, comparedName(pkg.Conditions.Upgrades), err)
+	}
+	return compared, nil
+}
+
 // AddonVersionsIn lists an addon's versions in a registry, or nil when the
 // registry cannot list them.
 func AddonVersionsIn(ctx context.Context, cli client.Client, registryName, addonName string) []string {

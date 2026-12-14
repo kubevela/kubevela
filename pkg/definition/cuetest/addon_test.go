@@ -221,3 +221,80 @@ func TestScenarioCasesPointAtTheirScenario(t *testing.T) {
 		"scenario own-gateway holds under its example": 4,
 	}, lines)
 }
+
+func TestAddonUpgradeComparesParameter(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "metadata.yaml", "name: paramup\nversion: 1.0.0\n")
+	write(t, dir, "parameter.cue", "parameter: version: *\"3.10.0\" | string\n")
+	write(t, dir, "metadata.cue", `upgrades: {
+	version: parameter.version
+	defaults: downgrade: "deny"
+}
+`)
+	write(t, dir, "template.cue", `output: {
+	apiVersion: "core.oam.dev/v1beta1"
+	kind:       "Application"
+	spec: components: []
+}
+`)
+	write(t, dir, "addon_test.cue", `import "vela/test"
+
+"refuses a downgrade from previousParameters": test.#AddonRender & {
+	addon:              "."
+	previousVersion:    "1.0.0"
+	previousParameters: version: "3.10.0"
+	parameter: version:          "3.9.2"
+	expect: error:               =~"downgrade is not allowed"
+}
+
+"refuses a downgrade from parameter default": test.#AddonRender & {
+	addon:           "."
+	previousVersion: "1.0.0"
+	parameter: version: "3.9.2"
+	expect: error:      =~"downgrade is not allowed"
+}
+
+"allows an upgrade": test.#AddonRender & {
+	addon:              "."
+	previousVersion:    "1.0.0"
+	previousParameters: version: "3.9.2"
+	parameter: version:          "3.10.0"
+	expect: {}
+}
+`)
+	s := loadOne(t, filepath.Join(dir, "addon_test.cue"))
+	for _, c := range s.Cases {
+		require.Empty(t, c.Run(), c.Name)
+	}
+}
+
+func TestAddonUpgradeFailsWhenRuleIsSkipped(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "metadata.yaml", "name: paramup\nversion: 1.0.0\n")
+	write(t, dir, "parameter.cue", "parameter: version: string\n")
+	write(t, dir, "metadata.cue", `upgrades: {
+	version: parameter.version
+	defaults: downgrade: "deny"
+}
+`)
+	write(t, dir, "template.cue", `output: {
+	apiVersion: "core.oam.dev/v1beta1"
+	kind:       "Application"
+	spec: components: []
+}
+`)
+	write(t, dir, "addon_test.cue", `import "vela/test"
+
+"skipped rule must not pass": test.#AddonRender & {
+	addon:              "."
+	previousVersion:    "1.0.0"
+	parameter: version: "3.9.2"
+	expect: {}
+}
+`)
+	s := loadOne(t, filepath.Join(dir, "addon_test.cue"))
+	require.Len(t, s.Cases, 1)
+	failures := s.Cases[0].Run()
+	require.Len(t, failures, 1)
+	require.Contains(t, failures[0], "upgrade rules are not applied")
+}
