@@ -1,0 +1,23 @@
+{
+ "items": [
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "name": "shop",
+    "namespace": "team-a",
+    "uid": "uid-shop"
+   },
+   "spec": {
+    "components": []
+   },
+   "status": {
+    "latestRevision": {
+     "name": "shop-v4",
+     "revision": 4,
+     "revisionHash": "h4"
+    }
+   }
+  }
+ ]
+}

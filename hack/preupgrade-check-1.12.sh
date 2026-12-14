@@ -505,8 +505,7 @@ b64decode() {
 	if base64 -d </dev/null >/dev/null 2>&1; then base64 -d; else base64 -D; fi
 }
 
-# decode_trackers reads the managed resources of every compressed ResourceTracker of an
-# Application outside the system namespace: spec.compression.data is base64 of the JSON list,
+# decode_trackers reads the managed resources of every compressed ResourceTracker: spec.compression.data is base64 of the JSON list,
 # compressed as spec.compression.type says (zstd or gzip; github.com/kubevela/pkg/util/compression).
 # A tracker that cannot be read here (zstd is not installed, or the data does not decode) keeps no
 # list and records why in .undecoded, which the analysis reports: its Application's checks are
@@ -514,9 +513,8 @@ b64decode() {
 decode_trackers() {
 	local zstd_cmd="${PREUPGRADE_ZSTD:-zstd}" i type data out
 	: >"$tmp/rt-decoded.jsonl"
-	jq -r --arg sysns "$namespace" '.items | to_entries[]
-		| ((.value.metadata.labels // {})["app.oam.dev/namespace"] // "") as $o
-		| select((.value.spec.compression.type // "") != "" and $o != "" and $o != $sysns)
+	jq -r '.items | to_entries[]
+		| select((.value.spec.compression.type // "") != "")
 		| "\(.key)\t\(.value.spec.compression.type)\t\(.value.spec.compression.data // "")"' "$tmp/resourcetrackers.json" |
 		while IFS="$(printf '\t')" read -r i type data; do
 			case "$type" in
@@ -1240,13 +1238,20 @@ else [
         guide("config-templates-and-configs")) ),
   ( items($secrets)[] as $s
     | ($s.data["objects-reference"] // "" | if . == "" then [] else (@base64d | try fromjson catch []) end) as $refs
+    # migrate.go outputInPlace: in the config's namespace, or recorded without one when the config is
+    # in vela-system and the kind is not namespaced.
     | [$refs[]? | select((.namespace // "") != $s.metadata.namespace)
-        | if (.namespace // "") == "" then select($s.metadata.namespace != "vela-system") | "\(.kind) \(.name) (cluster-scoped)"
-          else "\(.kind) \(.namespace)/\(.name)" end] as $out
+        | (.apiVersion // "" | if contains("/") then split("/")[0] else "" end) as $g
+        | (if $apiRead then $scopeOf["\($g)/\(.kind)"] else null end) as $namespaced
+        | if (.namespace // "") != "" then "\(.kind) \(.namespace)/\(.name)"
+          elif $namespaced == true then "\(.kind) \(.name) (recorded without a namespace)"
+          elif $s.metadata.namespace == "vela-system" then empty
+          elif $namespaced == false then "\(.kind) \(.name) (cluster-scoped)"
+          else "\(.kind) \(.name) (recorded without a namespace)" end] as $out
     | select(($out | length) > 0)
     | f("warn"; "configs"; "Secret \($s | nn)";
         "config outputs \($out | join(", ")) are not where 1.12 renders them: in the config's namespace, and a cluster-scoped one only for a config in vela-system; migration reports it as a conflict and leaves it a legacy config";
-        "keep it as a legacy config, or recreate it in the namespace its outputs belong in (vela-system, from a template there, for a cluster-scoped one)";
+        "keep it as a legacy config, or recreate it in the namespace its outputs belong in (vela-system, from a template there, for a cluster-scoped one); recreating one whose output was recorded without a namespace writes that output into the config's namespace";
         guide("config-templates-and-configs")) ),
   # Nacos templates some config was made from; the stock nacos-config template alone changes nothing.
   ( $tmpls[] as $t | ($t.data.template // "") as $cue
@@ -2110,6 +2115,11 @@ else [
             guide("authentication")) ),
       # While authentication is on, an Application the entry does not stamp keeps the identity its
       # author wrote, and 1.12 acts as it.
+      ( select(($mwhRead | not) and ($now.AuthenticateApplication // false))
+        | f("info"; "authentication"; "MutatingWebhookConfigurations (not read)";
+            "authentication is on and the mutating webhook configurations could not be listed, so whether vela-core's Application entry is there, and its failurePolicy and selectors, were not checked";
+            "run the check as someone who can list mutatingwebhookconfigurations.admissionregistration.k8s.io, or check that the entry mutating.core.oam.dev.v1beta1.applications exists with failurePolicy Fail and no selectors";
+            guide("authentication")) ),
       ( select($mwhRead and ($now.AuthenticateApplication // false))
         | [items($mwhs)[] as $c | ($c.webhooks // [])[]
             | select(.name == "mutating.core.oam.dev.v1beta1.applications" and (.clientConfig.service.namespace // $ns) == $ns)
@@ -2171,7 +2181,7 @@ else [
         | ($h.host | isip or . == "localhost" or test("\\.(local|svc|internal)$")) as $private
         | f(if $private then "warn" else "info" end; "helm-repositories"; "Secret \($s | nn)";
             "Helm repository https://\($h.host) has no caFile: 1.11 skipped TLS verification, 1.12 verifies the certificate, so unless a CA vela-core trusts signed it, the Config goes to Error\(if $private then " (a private address, likely a private CA)" else "" end)";
-            "add caFile (the CA bundle, base64) to the config, or set insecureSkipTLSVerify: true to keep skipping verification";
+            "add caFile (the CA bundle, base64) to the config, or set insecureSkipTLSVerify: true where its template offers it (the catalog's helm-repository template does not) to keep skipping verification";
             guide("helm-repositories")) ),
       ( (if ($h.scheme | IN("http", "https") | not) then "its URL uses \($h.scheme | if . == "" then "no scheme" else . + "://" end), and a repository URL must use http or https"
          else ([hostdenied($h.host)[] | select(.after)] | first | if . == null then null else "its host \($h.host) is \(.why), which the outbound HTTP guard refuses" end) end) as $why
@@ -2237,7 +2247,7 @@ else [
         ($raw | if startswith("blacklist:") then [ltrimstr("blacklist:") | split(",")[]] else [] end) as $literal
         | ([$entries[] | split(".") | {g: (if length > 2 then .[2:] | join(".") | ascii_downcase else "" end | if . == "core" then "" else . end),
              k: (.[0] | ascii_downcase)}] | map("\(.g)/\(.k)")) as $keys
-        | ( ( ( items($rts)[] | select((.spec.compression.type // "") == "" and .undecoded == null)
+        | ( ( ( items($rts)[] | select(.undecoded == null)
             | (.metadata.labels["app.oam.dev/namespace"] // "") as $ans | (.metadata.labels["app.oam.dev/name"] // "") as $an
             | select($an != "")
             | [ (.spec.managedResources // [])[] | select(.deleted != true and .kind != null and .apiVersion != null)
@@ -2254,7 +2264,7 @@ else [
               "1.12 refuses the kind in every version, so the object's next apply or delete fails";
               "remove the object from the Application, or drop its kind from the blacklist";
               guide("allow-resource-types")) ),
-        ( [items($rts)[] | select((.spec.compression.type // "") != "" and ((.spec.managedResources // []) | length) == 0 or .undecoded != null)] | length
+        ( [items($rts)[] | select(.undecoded != null)] | length
           | select(. > 0)
           | f("info"; "resource-types"; "ResourceTrackers (\(.) not read)";
               "the blacklist refuses its kinds in every version from 1.12, and these trackers are compressed (featureGates.zstdResourceTracker or gzipResourceTracker) and were not read here, so the objects they record were not checked for a version or letter case the blacklist does not spell";
@@ -2315,8 +2325,10 @@ else [
           (if $latest != null and $r.metadata.name == $latest.name and $x.hash != ($latest.revisionHash // "")
            then "its app.oam.dev/app-revision-hash \($x.hash | @json) is not the \($latest.revisionHash // "" | @json) the Application records for it" else empty end),
           # The latest revision, controlled by its Application, is the controller's own: a copy of it is
-          # the one to review.
+          # the one to review. Two the Application both controls are its own too: a 1.11 CLI rollback
+          # writes the new revision with the old one's hash, and the controller takes it over.
           ([$revs[] | select(($latest != null and $r.metadata.name == $latest.name and ($r | controlledby($a))) | not)
+              | select((($r | controlledby($a)) and (.r | controlledby($a))) | not)
               | select(.app == $x.app and .r.metadata.namespace == $r.metadata.namespace
               and .r.metadata.name != $r.metadata.name and .hash != "" and .hash == $x.hash) | .r.metadata.name] as $same
            | if ($same | length) > 0 then "it carries the same app.oam.dev/app-revision-hash as \($same | join(", "))" else empty end)
@@ -2508,14 +2520,16 @@ findings="$(jq -n -f "$tmp/analysis.jq" \
 	--slurpfile argo "$tmp/argocd-applications.json" --slurpfile revs "$tmp/definitionrevisions.json" \
 	--slurpfile nss "$tmp/namespaces.json" --slurpfile deny "$tmp/deny-configmaps.json" --slurpfile nodes "$tmp/nodes.json" \
 	--slurpfile pcs "$tmp/priorityclasses.json" --slurpfile hobjs "$tmp/helm-objects.json" \
-	--slurpfile hman "$tmp/helm-manifest.json" --slurpfile pkgs "$tmp/packages.json" --slurpfile rts "$tmp/resourcetrackers.json" \
+	--slurpfile hman "$tmp/helm-manifest.json" --slurpfile pkgs "$tmp/packages.json" \
 	--slurpfile hrels "$tmp/helm-releases.json" --slurpfile cskinds "$tmp/cluster-scoped-kinds.json" \
 	--slurpfile allrevs "$tmp/applicationrevisions-all.json" \
 	--slurpfile wfctx "$tmp/workflow-contexts.json" --slurpfile flux "$tmp/flux.json" \
 	--slurpfile shosts "$tmp/secret-hosts.json" --slurpfile resolved "$tmp/resolved.json" \
 	--slurpfile values "$tmp/helm-values.json" --slurpfile release "$tmp/helm-release.json")" || { echo "error: the analysis failed (see jq's message above)" >&2; exit 2; }
 
-unread_trackers="$(jq '[.items[] | select(.undecoded != null)] | length' "$tmp/resourcetrackers.json")"
+# The write checks judge only Applications outside the system namespace.
+unread_trackers="$(jq --arg sysns "$namespace" '[.items[] | select(.undecoded != null
+	and ((.metadata.labels // {})["app.oam.dev/namespace"] // "") as $o | $o != "" and $o != $sysns)] | length' "$tmp/resourcetrackers.json")"
 errors="$(echo "$findings" | jq '[.[] | select(.level == "error")] | length')"
 warnings="$(echo "$findings" | jq '[.[] | select(.level == "warn")] | length')"
 infos="$(echo "$findings" | jq '[.[] | select(.level == "info")] | length')"
