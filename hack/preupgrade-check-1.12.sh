@@ -2460,7 +2460,7 @@ else [
     | group_by(.m)[] | (.[0].m) as $m | (map(.r) | unique) as $revs
     | f(if legacyset("revisionWrites") then "info" else "warn" end; "revision-writes"; "Field manager \($m)";
         "it wrote the spec, owner references or app.oam.dev/* labels of \($revs | length) ApplicationRevision\(if ($revs | length) == 1 then "" else "s" end) (\($revs[:5] | join(", "))\(if ($revs | length) > 5 then ", ..." else "" end)): 1.12 refuses those writes from anyone but vela-core and revisionWriters\(if legacyset("revisionWrites") then "; legacy.revisionWrites keeps them for revisions without a controller owner reference, and reports each use" else "" end), and from anyone but vela-core for a revision with a controller owner reference";
-        "if \($m) is a tool you run (a backup restore, say), add the account it runs as to revisionWriters; a vela CLI older than the server is upgraded with it";
+        "a field manager is a name the client chose, not the account that wrote: confirm the account in the API server's audit log, and if it is a tool you run (a backup restore, say) add that account to revisionWriters; a vela CLI older than the server is upgraded with it";
         guide("pinned-revisions")) ),
 
 # 46. Flux children in the resource tree: 1.12 counts an object carrying a HelmRelease's or
