@@ -1031,7 +1031,7 @@ var _ = Describe("Addons that import crates", func() {
 	})
 
 	// --- Scenario 10 ---
-	Context("removing a crate from an addon deletes its CRDs and every custom resource of them (scenario 10)", Ordered, Label("addon-crate-scenario-10"), func() {
+	Context("removing a crate from an addon keeps it while it is used, then collects it with its CRDs (scenario 10)", Ordered, Label("addon-crate-scenario-10"), func() {
 		scope := scenarioScopes["10"]
 		var crateWidgetKit string
 		var crateGadgetKit string
@@ -1041,7 +1041,6 @@ var _ = Describe("Addons that import crates", func() {
 		gadgetGVK := gadgetGVK
 		addonApplication := scope.addonApplication
 		setAddonVersion := scope.setAddonVersion
-		expectConsumerOfRemovedDefinition := scope.expectConsumerOfRemovedDefinition
 		testdataPath := scope.Path
 		uninstall :=
 			func(app, addon string, crates ...string) {
@@ -1078,8 +1077,41 @@ var _ = Describe("Addons that import crates", func() {
 			Expect(err).ShouldNot(HaveOccurred())
 		})
 
-		It("2.0.0 drops gadget-kit: crate Application, definitions, auxiliary objects, CRD and Gadgets go; widget-kit is untouched", func() {
+		It("2.0.0 drops gadget-kit while the consumer uses it: the crate stays, its line deprecated by the addon, with its CRD, Gadgets and auxiliary objects", func() {
 			setAddonVersion(ctx, scope.Text("kit-suite"), "2.0.0")
+			waitAppRunning(ctx, testNS, scope.Text("kit-suite"), installWait)
+			Eventually(func(g Gomega) {
+				g.Expect(componentNames(mustGetApp(ctx, systemNS, scope.Text("addon-kit-suite")))).Should(ConsistOf(scope.Text("kit-suite-resources"), crateWidgetKit, crateGadgetKit))
+				def, err := getComponentDefinition(ctx, testNS, scope.Text("gadget-kit-v1-gadget"))
+				g.Expect(err).ShouldNot(HaveOccurred())
+				g.Expect(def.Labels).Should(HaveKeyWithValue(oam.LabelDefinitionDeprecated, "true"))
+				g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationDefinitionDeprecatedBy, oam.DeprecatedByAddon(scope.Text("kit-suite"), "2.0.0")))
+			}, installWait, pollInterval).Should(Succeed())
+			waitAppRunning(ctx, systemNS, crateGadgetKit, installWait)
+			Expect(isNotFound(ctx, crd(gadgetsCRD))).Should(BeFalse(), "the Gadget kind stays served")
+			Expect(isNotFound(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: scope.Text("gadget-kit-editor")}})).Should(BeFalse())
+			Expect(isNotFound(ctx, configMapObj(testNS, scope.Text("gadget-kit-v1-defaults")))).Should(BeFalse())
+			_, err := getUnstructured(ctx, gadgetGVK, testNS, "doomed-gadget")
+			Expect(err).ShouldNot(HaveOccurred(), "no Gadget is deleted with its kind")
+			_, err = getUnstructured(ctx, widgetGVK, testNS, "keep-widget")
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(mustGetApp(ctx, systemNS, crateWidgetKit).Status.Phase).Should(Equal(common.ApplicationRunning))
+		})
+
+		It("keeps the consumer working: it renders again with the deprecated definition it already uses", func() {
+			bumpPublishVersion(ctx, testNS, "suite-consumer", "after-drop")
+			waitAppRunning(ctx, testNS, "suite-consumer", reconcileWait)
+			_, err := getUnstructured(ctx, gadgetGVK, testNS, "doomed-gadget")
+			Expect(err).ShouldNot(HaveOccurred())
+		})
+
+		It("collects the dropped crate, its definitions, auxiliary objects, CRD and Gadgets once nothing uses it", func() {
+			deleteApp(ctx, testNS, "suite-consumer")
+			waitAppGone(ctx, testNS, "suite-consumer", reconcileWait)
+			// The addon renders again on the next workflow run of the
+			// Application that installs it, which reads that nothing uses the
+			// crate any more.
+			restartWorkflow(ctx, testNS, scope.Text("kit-suite"), "true")
 			waitAppGone(ctx, systemNS, crateGadgetKit, installWait)
 			waitAppRunning(ctx, testNS, scope.Text("kit-suite"), installWait)
 			Expect(componentNames(mustGetApp(ctx, systemNS, scope.Text("addon-kit-suite")))).Should(Equal([]string{scope.Text("kit-suite-resources"), crateWidgetKit}))
@@ -1087,27 +1119,19 @@ var _ = Describe("Addons that import crates", func() {
 			Expect(isNotFound(ctx, componentDefinitionObj(testNS, scope.Text("gadget-kit-v1-gadget")))).Should(BeTrue())
 			Expect(isNotFound(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: scope.Text("gadget-kit-editor")}})).Should(BeTrue())
 			Expect(isNotFound(ctx, configMapObj(testNS, scope.Text("gadget-kit-v1-defaults")))).Should(BeTrue())
-			_, err := getUnstructured(ctx, widgetGVK, testNS, "keep-widget")
-			Expect(err).ShouldNot(HaveOccurred())
 			Expect(mustGetApp(ctx, systemNS, crateWidgetKit).Status.Phase).Should(Equal(common.ApplicationRunning))
 		})
 
-		It("leaves the consumer broken: its Gadget is gone with the kind and a new render finds no definition", func() {
-			// Deleting the CRD deleted every Gadget, so unlike scenario 07 the
-			// consumer's applied object of the removed crate is gone too.
-			expectConsumerOfRemovedDefinition(ctx, "suite-consumer", scope.Text("gadget-kit/v1/gadget"), "", "after-removal")
-			Expect(isNotFound(ctx, crd(gadgetsCRD))).Should(BeTrue(), "the Gadget kind no longer exists")
-			_, err := getUnstructured(ctx, widgetGVK, testNS, "keep-widget")
-			Expect(err).ShouldNot(HaveOccurred(), "the other crate's object is untouched")
-		})
-
-		It("downgrading to 1.0.0 brings the crate, the CRD and, on the consumer's next run, the Gadget back", func() {
+		It("downgrading to 1.0.0 brings the crate and the CRD back, not deprecated, for a new consumer", func() {
 			setAddonVersion(ctx, scope.Text("kit-suite"), "1.0.0")
 			waitAppRunning(ctx, systemNS, crateGadgetKit, installWait)
-			bumpPublishVersion(ctx, testNS, "suite-consumer", "after-restore")
+			def, err := getComponentDefinition(ctx, testNS, scope.Text("gadget-kit-v1-gadget"))
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(def.Labels).ShouldNot(HaveKey(oam.LabelDefinitionDeprecated))
+			Expect(applyManifestFile(ctx, testdataPath("apps", "consumer-suite-keep-doomed.yaml"))).Should(Succeed())
 			waitAppRunning(ctx, testNS, "suite-consumer", reconcileWait)
-			_, err := getUnstructured(ctx, gadgetGVK, testNS, "doomed-gadget")
-			Expect(err).ShouldNot(HaveOccurred(), "a new Gadget; the old one was deleted with the CRD")
+			_, err = getUnstructured(ctx, gadgetGVK, testNS, "doomed-gadget")
+			Expect(err).ShouldNot(HaveOccurred())
 		})
 	})
 
@@ -1703,6 +1727,63 @@ var _ = Describe("Addons that import crates", func() {
 			app := mustGetApp(ctx, systemNS, addonWidgetPlatform)
 			Expect(componentNames(app)).Should(ContainElements(crateWidgetKit, "addon-definitions", "addon-auxiliaries"))
 			Expect(app.Labels).Should(HaveKeyWithValue(oam.LabelAppName, widgetPlatformApp))
+		})
+	})
+
+	// --- Scenario 12g (serial: it turns GuardInUseCrateRemoval on) ---
+	Context("deleting the addon while something still uses it, with the in-use guard on (scenario 12g)", Ordered, Serial, Label("addon-crate-scenario-12g"), func() {
+		scope := scenarioScopes["12g"]
+		var widgetPlatformApp string
+		var addonWidgetPlatform string
+		var crateWidgetKit string
+		var widgetsCRD string
+		var testNS string
+		BeforeAll(func() {
+			widgetPlatformApp = scope.Text(fixtureWidgetPlatformApp)
+			addonWidgetPlatform = scope.Text(fixtureAddonWidgetPlatform)
+			crateWidgetKit = scope.Text(fixtureCrateWidgetKit)
+			widgetsCRD = scope.Text(fixtureWidgetsCRD)
+			testNS = scope.Namespace
+			scope.prepare(ctx)
+		})
+
+		BeforeAll(func() {
+			setCrateRemovalGuard(ctx, true)
+			DeferCleanup(func() {
+				deleteApp(ctx, testNS, "widget-consumer")
+				waitAppGone(ctx, testNS, "widget-consumer", reconcileWait)
+				if !isNotFound(ctx, appRef(testNS, widgetPlatformApp)) {
+					scope.uninstall(ctx, widgetPlatformApp, addonWidgetPlatform, crateWidgetKit)
+				}
+				setCrateRemovalGuard(ctx, false)
+			})
+			Expect(k8sClient.Create(ctx, scope.addonApplication(widgetPlatformApp, scope.Text("widget-platform"), "1.0.0", nil))).Should(Succeed())
+			waitAppRunning(ctx, testNS, widgetPlatformApp, installWait)
+			Expect(applyManifestFile(ctx, scope.Path("apps", "consumer-blue-widget.yaml"))).Should(Succeed())
+			waitAppRunning(ctx, testNS, "widget-consumer", shortWait)
+		})
+
+		It("refuses deleting the Application that installs the addon, naming the consumer and how to go ahead", func() {
+			err := k8sClient.Delete(ctx, appRef(testNS, widgetPlatformApp))
+			Expect(err).Should(HaveOccurred())
+			Expect(err.Error()).Should(ContainSubstring("removes crate " + scope.Text("widget-kit")))
+			Expect(err.Error()).Should(ContainSubstring("used by " + testNS + "/widget-consumer"))
+			Expect(err.Error()).Should(ContainSubstring(oam.AnnotationAllowInUseRemoval + `="true"`))
+			Expect(isNotFound(ctx, crd(widgetsCRD))).Should(BeFalse(), "the Widget kind stays")
+			waitAppRunning(ctx, testNS, "widget-consumer", shortWait)
+		})
+
+		It("refuses deleting the addon's own Application too", func() {
+			err := k8sClient.Delete(ctx, appRef(systemNS, addonWidgetPlatform))
+			Expect(err).Should(HaveOccurred())
+			Expect(err.Error()).Should(ContainSubstring("removes crate " + scope.Text("widget-kit")))
+			Expect(isNotFound(ctx, appRef(systemNS, crateWidgetKit))).Should(BeFalse())
+		})
+
+		It("deletes it, with the chain and the CRD, once annotated to delete anyway", func() {
+			annotateApp(ctx, testNS, widgetPlatformApp, oam.AnnotationAllowInUseRemoval, "true")
+			scope.uninstall(ctx, widgetPlatformApp, addonWidgetPlatform, crateWidgetKit)
+			Expect(isNotFound(ctx, crd(widgetsCRD))).Should(BeTrue())
 		})
 	})
 

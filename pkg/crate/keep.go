@@ -109,6 +109,24 @@ func KeepInstalled(decided *Crate, installed []Installed, by string) *Crate {
 	return &c
 }
 
+// KeepDropped is what stays installed of crate name, version, once its
+// installer no longer installs it: each line an Application uses, whole and
+// marked deprecated, as KeepInstalled keeps a line the crate no longer has,
+// with crateAuxiliary, the crate-level auxiliary objects it was installed
+// with, so the kinds they serve stay served. by is the deprecated-by marked
+// where no earlier version deprecated a definition. It is nil when no
+// Application uses any of installed.
+func KeepDropped(name, version string, crateAuxiliary, installed []Installed, by string) *Crate {
+	place := keptPlacement(crateAuxiliary)
+	c := &Crate{Name: name, Version: version, Placement: place, Auxiliary: keptAuxiliary(crateAuxiliary, place),
+		Lines: map[string]Line{}, decided: true}
+	kept := KeepInstalled(c, installed, by)
+	if len(kept.Lines) == 0 {
+		return nil
+	}
+	return kept
+}
+
 // keptPlacement is the default of a line kept for its auxiliary objects:
 // hub when every one installed there, as a flat crate Application installs
 // them, and runtime otherwise.

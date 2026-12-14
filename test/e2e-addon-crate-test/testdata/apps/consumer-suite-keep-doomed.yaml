@@ -1,5 +1,5 @@
-# One component per crate of kit-suite 1.0.0. The Gadget disappears with its
-# CRD when kit-suite 2.0.0 drops the gadget-kit import.
+# One component per crate of kit-suite 1.0.0. While it uses gadget-kit, that
+# crate stays installed, deprecated, after kit-suite 2.0.0 drops the import.
 apiVersion: core.oam.dev/v1beta1
 kind: Application
 metadata:
