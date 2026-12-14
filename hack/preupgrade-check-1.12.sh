@@ -49,7 +49,6 @@ while [ $# -gt 0 ]; do
 	--resolve) resolve=true ;;
 	--from-dir) from_dir="$2"; shift ;;
 	-h | --help) sed -n '2,32p' "$0"; exit 0 ;;
-	-h | --help) sed -n '2,28p' "$0"; exit 0 ;;
 	*) echo "error: unknown argument $1" >&2; exit 2 ;;
 	esac
 	shift
@@ -620,9 +619,6 @@ def first_version: {
 
 ($values[0] // {}) as $vals
 | ($vals.systemDefinitionNamespace // $ns | if . == "" or . == null then $ns else . end) as $sysns
-# legacyset($k): the release sets legacy.$k to audit or on, keeping what 1.12 refuses.
-| def legacyset($k): ($vals.legacy[$k] // "off" | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
-  .
 | (items($deploy)[0].spec.template.spec.containers[0] // {}) as $ctr
 | ($ctr.args // []) as $args
 | ([$args[] | select(startswith("--feature-gates=")) | ltrimstr("--feature-gates=") | split(",")[]
@@ -631,6 +627,12 @@ def first_version: {
 | def arg($n): [range($args | length) as $i | $args[$i]
     | if startswith("--" + $n + "=") then ltrimstr("--" + $n + "=")
       elif . == "--" + $n then ($args[$i + 1] // empty) else empty end] | last;
+# legacyset($k): legacy.$k is audit or on, keeping what 1.12 refuses. The release's value wins; else
+# the controller's --legacy-<k> flag, which 1.11 patches after 1.11.2 carry, or vela-core started by hand.
+  def legacyset($k):
+    (if (($vals.legacy // {}) | has($k)) then $vals.legacy[$k]
+     else arg("legacy-" + ($k | gsub("(?<u>[A-Z]+)"; "-" + (.u | ascii_downcase)))) // "off" end
+     | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
 
 # The controller version running now: its image tag, else its version label, else the chart's.
   ([($ctr.image // "" | sub("@.*$"; "") | if test(":") then split(":") | last else "" end),
@@ -1590,7 +1592,6 @@ else [
 # type@vN, when a pinned revision's template differs from the live one.
   ( def tmpl: .spec.schematic.cue.template // "" | gsub("(?<a>^|\\s)//[^\\n]*"; "\(.a)");
     def defs($l; $kind): [items($l)[] | {kind: $kind, d: .}];
-    def legacyset($k): ($vals.legacy[$k] // "off" | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
     # The names a template imports $path as: its last element unless an alias is given.
     def aliases($path): ($path | split("/") | last) as $default
       | [$default, (scan("(?:([A-Za-z_$][A-Za-z0-9_$]*)\\s+)?\"" + $path + "\"") | .[0]
@@ -1801,8 +1802,7 @@ else [
 
 # 27. Applications outside the system namespace: never into it, and cluster-scoped objects only for
 # kinds their Namespace allows. Judged from what each Application's ResourceTrackers record.
-    ( def legacyset($k): ($vals.legacy[$k] // "off" | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
-      def gkof: (.apiVersion // "" | if test("/") then split("/")[0] else "" end) as $g
+    ( def gkof: (.apiVersion // "" | if test("/") then split("/")[0] else "" end) as $g
           | {group: ($g | ascii_downcase), kind: ((.kind // "") | ascii_downcase)};
       def describe: (.apiVersion // "" | if test("/") then "." + split("/")[0] else "" end) as $g
           | "\(.kind)\($g)";
@@ -1867,8 +1867,7 @@ else [
 # running after the upgrade, and its next values or chart change fails the workflow. A failed
 # workflow does not retry by itself once the kind is allowed. Cluster-scoped kinds are those the
 # cluster serves cluster-scoped, or the built-in ones when that list could not be read.
-    ( def legacyset($k): ($vals.legacy[$k] // "off" | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
-      def allowed($ns): (byname(items($nss) | map(.metadata.namespace = "")) as $n
+    ( def allowed($ns): (byname(items($nss) | map(.metadata.namespace = "")) as $n
           | ($n["/" + $ns].metadata.annotations["app.oam.dev/allowed-cluster-scoped-types"] // "")
           | split(",") | map(trim | select(. != "") | split(".")
               | {kind: (.[0] | ascii_downcase), group: (if length > 2 then (.[2:] | join(".")) else "" end | ascii_downcase)}
@@ -1930,8 +1929,7 @@ else [
 # namespace grants it (definition.oam.dev/readable-from listing the Application's namespace or *,
 # Application not in definition.oam.dev/readable-except), so a tenant Application using it keeps
 # its last value and fails at its next render.
-    ( def legacyset($k): ($vals.legacy[$k] // "off" | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
-      byname(items($nss) | map(.metadata.namespace = "")) as $nsidx
+    ( byname(items($nss) | map(.metadata.namespace = "")) as $nsidx
       | def grants($ns; $appns):
           ($nsidx["/" + $ns].metadata.annotations // {}) as $ann
           | ([($ann["definition.oam.dev/readable-from"] // "") | split(",")[] | trim] | (index($appns) != null or index("*") != null))
@@ -1964,8 +1962,7 @@ else [
 # Application's name (pkg/appfile/parser.go isLatestPublishVersion). Otherwise the Application stops
 # rendering, unless legacy.pinnedRevisionOwner is set. A 1.11 CLI's vela up --revision leaves such a
 # copy as the latest revision.
-    ( def legacyset($k): ($vals.legacy[$k] // "off" | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
-      byname(items($apprevs)) as $aridx
+    ( byname(items($apprevs)) as $aridx
       | items($apps)[] as $a
       | (($a.metadata.annotations // {})["app.oam.dev/publishVersion"]) as $pv
       | select($pv != null)
@@ -2008,8 +2005,7 @@ else [
 # first with its name and path. Imports are read from the template's import declarations, with
 # their :qualifier dropped. legacy.platformPolicyHelm keeps vela/helm for policies in the system
 # namespace only.
-    ( def legacyset($k): ($vals.legacy[$k] // "off" | tostring | ascii_downcase) as $m | ($m == "audit" or $m == "on" or $m == "true");
-      (if (($vals.legacy // {}) | has("namespacedPackages")) then $vals.legacy.namespacedPackages
+    ( (if (($vals.legacy // {}) | has("namespacedPackages")) then $vals.legacy.namespacedPackages
         else (arg("legacy-namespaced-packages") // "off") end
        | tostring | ascii_downcase | . == "audit" or . == "on" or . == "true") as $nsPkgs
       | ["addon", "base64", "builtin", "config", "crate", "cue", "email", "helm", "http", "kube", "metrics",
@@ -2361,10 +2357,14 @@ else [
 
 # 41. The shipped service-account trait, for an Application outside vela-system, refuses a
 # namespace-scoped privilege with the escalate, bind or impersonate verb, or * on roles or
-# identities (vela-templates/definitions/internal/trait/service-account.cue legacyErrs).
+# identities (vela-templates/definitions/internal/trait/service-account.cue legacyErrs). Only a
+# trait that resolves to the chart's own, which the 1.12 chart replaces: a TraitDefinition of that
+# name in the Application's namespace, or a pinned revision, keeps its own template.
   ( items($apps)[] as $a | select($a.metadata.namespace != "vela-system")
     | ($a.spec.components // [])[] as $c
     | ($c.traits // [])[] | select((.type // "" | split("@")[0]) == "service-account") as $t
+    | resolve("t"; $t.type; $a.metadata.namespace) as $saDef
+    | select($saDef == null or ($saDef.metadata.namespace == $sysns and $saDef._revision == null))
     | [ ($t.properties.privileges // [])[] | select((.scope // "namespace") == "namespace")
         | (.verbs // []) as $v | (.resources // []) as $r
         | ( ($v[] | select(. == "escalate" or . == "bind" or . == "impersonate")),
@@ -2436,7 +2436,8 @@ else [
         elif ($ref.name | startswith($want) | not) or (($ref.name | ltrimstr($want)) | . != "" and (test("^-.{5}$") | not))
         then "is not named \($want)"
         else $cmidx["\($a.metadata.namespace)/\($ref.name)"] as $cm
-          | if $cm == null or $cm.error then empty
+          | if $cm == null then empty
+            elif $cm.error then "could not be read (\($cm.error)), so whether the Application controls it is unknown"
             elif any(($cm.metadata.ownerReferences // [])[]; .controller == true and .uid == $a.metadata.uid) then empty
             else "is not controlled by the Application" end
         end ) as $why

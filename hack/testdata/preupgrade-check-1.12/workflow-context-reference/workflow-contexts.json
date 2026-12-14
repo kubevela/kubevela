@@ -36,6 +36,13 @@
      }
     ]
    }
+  },
+  {
+   "metadata": {
+    "namespace": "team-a",
+    "name": "workflow-hidden-context"
+   },
+   "error": "Error from server (Forbidden): configmaps \"workflow-hidden-context\" is forbidden"
   }
  ]
 }

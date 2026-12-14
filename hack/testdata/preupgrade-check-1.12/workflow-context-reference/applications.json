@@ -109,6 +109,28 @@
      }
     }
    }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "hidden",
+    "uid": "u-hidden"
+   },
+   "spec": {
+    "components": []
+   },
+   "status": {
+    "workflow": {
+     "contextBackend": {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "team-a",
+      "name": "workflow-hidden-context"
+     }
+    }
+   }
   }
  ]
 }
