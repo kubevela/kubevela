@@ -1,0 +1,5 @@
+exit 1
+zstd needed
+error resource-types Application vela-system/addon-cfg
+info resource-types ResourceTrackers (1 not read)
+match ConfigMap vela-system/addon-cm \(ConfigMap.v1\)

@@ -1,0 +1,34 @@
+{
+ "items": [
+  {
+   "metadata": {
+    "name": "addon-cfg",
+    "labels": {
+     "app.oam.dev/name": "addon-cfg",
+     "app.oam.dev/namespace": "vela-system"
+    }
+   },
+   "spec": {
+    "compression": {
+     "type": "zstd",
+     "data": "KLUv/QRYhQIA4kQRF4BrG9j7vTSJUDTbRtBZwbk9NihpMqIgxfO2EjvG8qjedOmmUyaqK19rSz6ivxSONdgFR3XGixzRAeaozm5b0WFf3iECAgA/CdW6FBRFR57v"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "name": "addon-broken",
+    "labels": {
+     "app.oam.dev/name": "addon-broken",
+     "app.oam.dev/namespace": "vela-system"
+    }
+   },
+   "spec": {
+    "compression": {
+     "type": "zstd",
+     "data": "bm90IHpzdGQ="
+    }
+   }
+  }
+ ]
+}
