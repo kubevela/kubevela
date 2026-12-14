@@ -672,8 +672,8 @@ github.com/oam-dev/stern v1.13.3-0.20261007155744-2c166cd8b945 h1:SbfBaVxZpqhp0z
 github.com/oam-dev/stern v1.13.3-0.20261007155744-2c166cd8b945/go.mod h1:HuvBLJ3PSXwUN84pvqJHlv/AGud85oXRGWidds4quUY=
 github.com/oam-dev/terraform-config-inspect v0.0.0-20261007155724-d8a4743f5ad5 h1:HpCetA2QQU4bM51qTexbs+QiyZFooa8Z3WZHL+BSzd8=
 github.com/oam-dev/terraform-config-inspect v0.0.0-20261007155724-d8a4743f5ad5/go.mod h1:BnxHZy2GvvAeRbOATryZfDFxnEb0dsh11GDanO5N3BI=
-github.com/oam-dev/terraform-controller v0.9.1 h1:HczNZbGiOGL9MIMuyEvMPQcvuT6bwE0rziiT2tnNjOQ=
-github.com/oam-dev/terraform-controller v0.9.1/go.mod h1:VY09yJlYWB/Fz4ClNijeBoAYmciiI5J8pKRMxajyMIE=
+github.com/oam-dev/terraform-controller v0.9.2 h1:mZbQoCDpqw4JKvOdKMFbjyhl0gykvTr8f5M8LVGg69Y=
+github.com/oam-dev/terraform-controller v0.9.2/go.mod h1:VY09yJlYWB/Fz4ClNijeBoAYmciiI5J8pKRMxajyMIE=
 github.com/olekukonko/tablewriter v0.0.5 h1:P2Ga83D34wi1o9J6Wh1mRuqd4mF/x/lgBS7N7AbDhec=
 github.com/olekukonko/tablewriter v0.0.5/go.mod h1:hPp6KlRPjbx+hW8ykQs1w3UBbZlj6HuIJcUGPhkA7kY=
 github.com/onsi/ginkgo v1.6.0/go.mod h1:lLunBs/Ym6LB5Z9jYTR76FiuTmxDTDusOGeTQH+WWjE=
