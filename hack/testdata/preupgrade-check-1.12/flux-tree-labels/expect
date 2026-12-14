@@ -1,0 +1,4 @@
+info flux-tree-labels HelmRelease team-a/hr
+info flux-tree-labels Kustomization team-a/ks
+match Secret team-b/stolen carry its labels
+match ConfigMap team-a/extra carry its labels

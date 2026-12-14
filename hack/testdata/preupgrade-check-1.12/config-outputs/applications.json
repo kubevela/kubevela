@@ -1,0 +1,74 @@
+{
+ "items": [
+  {
+   "metadata": {
+    "namespace": "vela-system",
+    "name": "addon-o11y"
+   },
+   "spec": {
+    "components": [],
+    "workflow": {
+     "steps": [
+      {
+       "name": "register",
+       "type": "create-config",
+       "properties": {
+        "name": "grafana-main",
+        "template": "grafana",
+        "config": {
+         "endpoint": "http://grafana"
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "team-a",
+    "name": "writes-ok"
+   },
+   "spec": {
+    "components": [],
+    "workflow": {
+     "steps": [
+      {
+       "name": "register",
+       "type": "create-config",
+       "properties": {
+        "name": "plain",
+        "template": "team-a/ok",
+        "config": {}
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "team-a",
+    "name": "grafana-here"
+   },
+   "spec": {
+    "components": [],
+    "workflow": {
+     "steps": [
+      {
+       "name": "register",
+       "type": "create-config",
+       "properties": {
+        "name": "g",
+        "template": "grafana",
+        "config": {
+         "endpoint": "http://grafana"
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

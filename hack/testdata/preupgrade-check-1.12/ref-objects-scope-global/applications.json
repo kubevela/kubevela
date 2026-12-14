@@ -1,0 +1,63 @@
+{
+ "items": [
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "refs",
+    "uid": "u-refs"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "refs",
+      "type": "ref-objects",
+      "properties": {
+       "objects": [
+        {
+         "resource": "namespace",
+         "name": "team-b"
+        },
+        {
+         "apiVersion": "rbac.authorization.k8s.io/v1",
+         "kind": "ClusterRole",
+         "name": "admin"
+        },
+        {
+         "resource": "configmaps",
+         "name": "cm"
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "refs-ok",
+    "uid": "u-refs-ok"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "ok",
+      "type": "ref-objects@v1",
+      "properties": {
+       "objects": [
+        {
+         "resource": "configmap",
+         "name": "cm"
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

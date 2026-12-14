@@ -1,0 +1,10 @@
+{"items": [
+ {"group": "", "kind": "ConfigMap", "namespaced": true},
+ {"group": "", "kind": "Secret", "namespaced": true},
+ {"group": "", "kind": "Namespace", "namespaced": false},
+ {"group": "rbac.authorization.k8s.io", "kind": "RoleBinding", "namespaced": true},
+ {"group": "rbac.authorization.k8s.io", "kind": "ClusterRole", "namespaced": false},
+ {"group": "o11y.prism.oam.dev", "kind": "Grafana", "namespaced": false},
+ {"group": "autoscaling", "kind": "HorizontalPodAutoscaler", "namespaced": true}
+],
+"versions": ["v1", "rbac.authorization.k8s.io/v1", "o11y.prism.oam.dev/v1alpha1", "autoscaling/v1", "autoscaling/v2"]}

@@ -26,6 +26,21 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# Linux refuses a single argument over 128 KiB (MAX_ARG_STRLEN) where macOS does not, so the check
+# runs with a jq that refuses one everywhere.
+real_jq="$(command -v jq)"
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/jq" <<EOF
+#!/usr/bin/env bash
+export LC_ALL=C
+for a in "\$@"; do
+	if [ "\${#a}" -gt 131072 ]; then echo "jq: an argument of \${#a} bytes, over Linux's 131072" >&2; exit 126; fi
+done
+exec "$real_jq" "\$@"
+EOF
+chmod +x "$tmp/bin/jq"
+PATH="$tmp/bin:$PATH"
+
 passed=0
 failed=0
 skipped=0
@@ -169,6 +184,17 @@ for app in hook-resolves-to-metadata call-resolves-to-metadata; do
 		fail "resolve" "--resolve found no metadata address for $app"
 	fi
 done
+
+# The group pattern check agrees with Go's regexp.Compile on go-regexp.tsv: patterns, each with
+# Go's verdict once every * reads as .*.
+defs="$(sed -n '/^  def goescape/,/| .bad or .depth != 0;/p' "$check")"
+if differ="$(jq -Rr "$defs"' split("\t") as [$want, $p]
+	| ($p | gsub("\\*"; ".*") | if gorefuses then "refused" else "compiles" end) as $got
+	| select($got != $want) | "\($p): \($got), Go: \($want)"' "$data/go-regexp.tsv" 2>&1)" && [ -n "$defs" ] && [ -z "$differ" ]; then
+	passed=$((passed + 1))
+else
+	fail "go-regexp" "the group pattern check disagrees with Go: $differ"
+fi
 
 echo "$passed passed, $failed failed$(if [ "$skipped" -gt 0 ]; then echo ", $skipped skipped"; fi)"
 [ "$failed" -eq 0 ]

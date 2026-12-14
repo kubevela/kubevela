@@ -1,0 +1,3 @@
+exit 1
+error resource-types Deployment vela-system/kubevela-vela-core
+match does not start with whitelist: or blacklist:

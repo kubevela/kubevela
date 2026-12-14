@@ -1,0 +1,73 @@
+{
+  "items": [
+    {
+      "metadata": {
+        "namespace": "default",
+        "name": "web-v1",
+        "labels": {
+          "app.oam.dev/name": "web",
+          "app.oam.dev/app-revision-hash": "h-web-v1"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "core.oam.dev/v1beta1",
+            "kind": "Application",
+            "name": "web",
+            "uid": "u-web",
+            "controller": true
+          }
+        ]
+      },
+      "writers": [
+        "kubevela"
+      ]
+    },
+    {
+      "metadata": {
+        "namespace": "default",
+        "name": "web-v2",
+        "labels": {
+          "app.oam.dev/name": "web",
+          "app.oam.dev/app-revision-hash": "h-web-v2"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "core.oam.dev/v1beta1",
+            "kind": "Application",
+            "name": "web",
+            "uid": "u-web",
+            "controller": true
+          }
+        ]
+      },
+      "writers": [
+        "kubevela",
+        "velero-server"
+      ]
+    },
+    {
+      "metadata": {
+        "namespace": "default",
+        "name": "web-v3",
+        "labels": {
+          "app.oam.dev/name": "web",
+          "app.oam.dev/app-revision-hash": "h-web-v3"
+        },
+        "ownerReferences": [
+          {
+            "apiVersion": "core.oam.dev/v1beta1",
+            "kind": "Application",
+            "name": "web",
+            "uid": "u-web",
+            "controller": true
+          }
+        ]
+      },
+      "writers": [
+        "kubevela",
+        "velero-server",
+        "kubectl-edit"
+      ]
+    }
+  ]
+}

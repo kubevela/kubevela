@@ -1,0 +1,36 @@
+{
+ "items": [
+  {
+   "apiVersion": "cue.oam.dev/v1alpha1",
+   "kind": "Package",
+   "metadata": {
+    "name": "ext-tls",
+    "namespace": "vela-system"
+   },
+   "spec": {
+    "path": "ext/tls",
+    "provider": {
+     "protocol": "http",
+     "endpoint": "https://provider.ext.svc:8443/api"
+    },
+    "templates": {}
+   }
+  },
+  {
+   "apiVersion": "cue.oam.dev/v1alpha1",
+   "kind": "Package",
+   "metadata": {
+    "name": "ext-plain",
+    "namespace": "vela-system"
+   },
+   "spec": {
+    "path": "ext/plain",
+    "provider": {
+     "protocol": "http",
+     "endpoint": "http://plain.ext.svc"
+    },
+    "templates": {}
+   }
+  }
+ ]
+}

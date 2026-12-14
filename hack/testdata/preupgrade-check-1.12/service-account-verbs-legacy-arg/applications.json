@@ -1,0 +1,171 @@
+{
+ "items": [
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "escalates",
+    "uid": "u-escalates"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "c",
+      "type": "webservice",
+      "properties": {
+       "image": "x"
+      },
+      "traits": [
+       {
+        "type": "service-account",
+        "properties": {
+         "name": "sa",
+         "privileges": [
+          {
+           "verbs": [
+            "get",
+            "escalate"
+           ],
+           "resources": [
+            "pods"
+           ]
+          },
+          {
+           "verbs": [
+            "*"
+           ],
+           "apiGroups": [
+            "rbac.authorization.k8s.io"
+           ],
+           "resources": [
+            "roles",
+            "pods"
+           ]
+          }
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "cluster-scope",
+    "uid": "u-cluster-scope"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "c",
+      "type": "webservice",
+      "properties": {
+       "image": "x"
+      },
+      "traits": [
+       {
+        "type": "service-account",
+        "properties": {
+         "name": "sa",
+         "privileges": [
+          {
+           "verbs": [
+            "bind"
+           ],
+           "resources": [
+            "clusterroles"
+           ],
+           "scope": "cluster"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "plain",
+    "uid": "u-plain"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "c",
+      "type": "webservice",
+      "properties": {
+       "image": "x"
+      },
+      "traits": [
+       {
+        "type": "service-account",
+        "properties": {
+         "name": "sa",
+         "privileges": [
+          {
+           "verbs": [
+            "get",
+            "list"
+           ],
+           "resources": [
+            "pods"
+           ]
+          }
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "Application",
+   "metadata": {
+    "namespace": "vela-system",
+    "name": "platform",
+    "uid": "u-platform"
+   },
+   "spec": {
+    "components": [
+     {
+      "name": "c",
+      "type": "webservice",
+      "properties": {
+       "image": "x"
+      },
+      "traits": [
+       {
+        "type": "service-account",
+        "properties": {
+         "name": "sa",
+         "privileges": [
+          {
+           "verbs": [
+            "impersonate"
+           ],
+           "resources": [
+            "users"
+           ]
+          }
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

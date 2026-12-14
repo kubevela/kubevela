@@ -1,0 +1,6 @@
+exit 1
+error resource-types Application default/scaled
+error resource-types Application default/keeps-secret
+info resource-types ResourceTrackers (1 not read)
+match every version
+warn resourcetrackers-unread Application default/packed

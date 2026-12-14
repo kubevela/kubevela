@@ -1,0 +1,118 @@
+{
+ "items": [
+  {
+   "metadata": {
+    "namespace": "vela-system",
+    "name": "config-template-grafana",
+    "labels": {
+     "config.oam.dev/catalog": "velacore-config"
+    }
+   },
+   "data": {
+    "template": "metadata: name: \"grafana\"\ntemplate: {\n\toutput: {apiVersion: \"v1\", kind: \"Secret\", metadata: name: context.name}\n\toutputs: grafana: {\n\t\tapiVersion: \"o11y.prism.oam.dev/v1alpha1\"\n\t\tkind:       \"Grafana\"\n\t\tmetadata: name: context.name\n\t\tspec: endpoint: parameter.endpoint\n\t}\n\tparameter: endpoint: string\n}"
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "team-a",
+    "name": "config-template-team-rbac",
+    "labels": {
+     "config.oam.dev/catalog": "velacore-config"
+    }
+   },
+   "data": {
+    "template": "template: {\n\toutputs: binding: {\n\t\tkind:       \"RoleBinding\"\n\t\tapiVersion: \"rbac.authorization.k8s.io/v1\"\n\t\tmetadata: name: context.name\n\t}\n\tparameter: {}\n}"
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "vela-system",
+    "name": "config-template-sys-rbac",
+    "labels": {
+     "config.oam.dev/catalog": "velacore-config"
+    }
+   },
+   "data": {
+    "template": "template: outputs: binding: {\n\tapiVersion: \"rbac.authorization.k8s.io/v1\"\n\tkind:       \"RoleBinding\"\n}"
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "team-a",
+    "name": "config-template-unserved",
+    "labels": {
+     "config.oam.dev/catalog": "velacore-config"
+    }
+   },
+   "data": {
+    "template": "template: outputs: w: {\n\tapiVersion: \"example.com/v1\"\n\tkind:       \"Widget\"\n}"
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "team-a",
+    "name": "config-template-ok",
+    "labels": {
+     "config.oam.dev/catalog": "velacore-config"
+    }
+   },
+   "data": {
+    "template": "template: outputs: c: {\n\tapiVersion: \"v1\"\n\tkind:       \"ConfigMap\"\n}"
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "team-a",
+    "name": "config-template-hpa-v1",
+    "labels": {
+     "config.oam.dev/catalog": "velacore-config"
+    }
+   },
+   "data": {
+    "template": "template: outputs: h: {\n\tapiVersion: \"autoscaling/v1\"\n\tkind:       \"HorizontalPodAutoscaler\"\n}"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "ConfigMap",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "config-template-sa-token",
+    "labels": {
+     "config.oam.dev/catalog": "velacore-config"
+    }
+   },
+   "data": {
+    "template": "template: {\n\toutput: {\n\t\tapiVersion: \"v1\"\n\t\tkind:       \"Secret\"\n\t\ttype:       \"kubernetes.io/service-account-token\"\n\t\tmetadata: annotations: \"kubernetes.io/service-account.name\": parameter.account\n\t}\n\tparameter: account: string\n}"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "ConfigMap",
+   "metadata": {
+    "namespace": "vela-system",
+    "name": "config-template-sys-token",
+    "labels": {
+     "config.oam.dev/catalog": "velacore-config"
+    }
+   },
+   "data": {
+    "template": "template: output: {\n\tapiVersion: \"v1\"\n\tkind:       \"Secret\"\n\ttype:       \"kubernetes.io/service-account-token\"\n}"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "ConfigMap",
+   "metadata": {
+    "namespace": "vela-system",
+    "name": "config-template-shadow",
+    "labels": {
+     "config.oam.dev/catalog": "velacore-config"
+    }
+   },
+   "data": {
+    "template": "template: outputs: t: {\n\tapiVersion: \"v1\"\n\tkind:       \"ConfigMap\"\n\tmetadata: name: \"config-template-\" + context.name\n}"
+   }
+  }
+ ]
+}
