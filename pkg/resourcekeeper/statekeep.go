@@ -140,7 +140,10 @@ func (h *resourceKeeper) cleanupStaleEntries(ctx context.Context, entries []stal
 			obj := mr.ToUnstructured()
 			rt.DeleteManagedResource(obj, true)
 		}
-		if err := resourcetracker.Update(localCluster(ctx), h.Client, rt); err != nil {
+		// The tracker is the keeper's own record: write it as the keeper, not as the user the
+		// Application acts for, who may have no rights on ResourceTrackers. Dispatch does the
+		// same in record().
+		if err := resourcetracker.Update(localCluster(asSelf(ctx)), h.Client, rt); err != nil {
 			rt.Spec.ManagedResources = before
 			errs = append(errs, errors.Wrapf(err, "failed to remove stale entries from resourcetracker %s", rt.Name))
 		}
