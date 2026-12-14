@@ -67,7 +67,7 @@ func removalCluster(t *testing.T, used bool, extra ...client.Object) (*Validatin
 	require.NoError(t, v1beta1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
 	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objs, extra...)...).Build()
-	h := &ValidatingHandler{Client: cli, Decoder: admission.NewDecoder(scheme), controllerUsername: removalController}
+	h := &ValidatingHandler{Client: cli, Live: cli, Decoder: admission.NewDecoder(scheme), controllerUsername: removalController}
 	return h, user, addonApp, crateApp
 }
 

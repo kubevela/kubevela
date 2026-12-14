@@ -17,8 +17,10 @@ limitations under the License.
 package service
 
 import (
+	"encoding/json"
 	"strings"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/policy/placement"
@@ -89,6 +91,30 @@ func InstalledCrateAuxiliary(app map[string]interface{}, crateName string) []cra
 		}
 	}
 	return out
+}
+
+// InstalledPlacement is the placement app, a crate Application
+// RenderApplication rendered, put its runtime objects at, read from its
+// runtime topology policy; nil when it has none.
+func InstalledPlacement(app map[string]interface{}) *v1alpha1.Placement {
+	spec, _ := app["spec"].(map[string]interface{})
+	policies, _ := spec["policies"].([]interface{})
+	for _, p := range policies {
+		policy, _ := p.(map[string]interface{})
+		if policy["name"] != crateTopologies.Runtime || policy["type"] != v1alpha1.TopologyPolicyType {
+			continue
+		}
+		raw, err := json.Marshal(policy["properties"])
+		if err != nil {
+			return nil
+		}
+		place := &v1alpha1.Placement{}
+		if json.Unmarshal(raw, place) != nil {
+			return nil
+		}
+		return place
+	}
+	return nil
 }
 
 // auxiliaryTierLine is the line a tier named <line>-aux, or <line>-aux-hub,

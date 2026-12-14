@@ -62,14 +62,20 @@ func (h *ValidatingHandler) validateDelete(ctx context.Context, req admission.Re
 	if terminating {
 		return admission.Allowed("")
 	}
-	crates, chain, err := pkgaddon.CratesRemovedBy(ctx, h.Client, app)
+	// Read from the API server, so an Application written just before this
+	// delete is seen.
+	cli := h.Client
+	if h.Live != nil {
+		cli = h.Live
+	}
+	crates, chain, err := pkgaddon.CratesRemovedBy(ctx, cli, app)
 	if err != nil {
 		return admission.Errored(http.StatusInternalServerError, fmt.Errorf("cannot check which crates deleting Application %s/%s removes: %w (requestUID=%s)", app.Namespace, app.Name, err, req.UID))
 	}
 	if len(crates) == 0 {
 		return admission.Allowed("")
 	}
-	uses, err := pkgaddon.CrateDefinitionUses(ctx, h.Client, crates, chain)
+	uses, err := pkgaddon.CrateDefinitionUses(ctx, cli, crates, chain)
 	if err != nil {
 		return admission.Errored(http.StatusInternalServerError, fmt.Errorf("cannot check whether Applications use the crates deleting Application %s/%s removes: %w (requestUID=%s)", app.Namespace, app.Name, err, req.UID))
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/crate/service/api"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -104,6 +105,19 @@ func TestInstalledCrateAuxiliaryReadsTheCratesOwnTier(t *testing.T) {
 	})
 
 	assert.Empty(t, InstalledCrateAuxiliary(map[string]interface{}{}, "s3"), "no Application, nothing installed")
+}
+
+func TestInstalledPlacementReadsTheRuntimeTopology(t *testing.T) {
+	place := &v1alpha1.Placement{ClusterLabelSelector: map[string]string{"tier": "edge"}}
+	app, err := RenderApplication(fixtureCrate(), "", place)
+	require.NoError(t, err)
+	assert.Equal(t, place, InstalledPlacement(app))
+
+	c := fixtureCrate()
+	c.Placement = oam.PlacementHub
+	flat, err := RenderApplication(c, "", nil)
+	require.NoError(t, err)
+	assert.Nil(t, InstalledPlacement(flat), "a flat crate Application records no placement")
 }
 
 // The crate render service keeps a dropped line's auxiliary objects with its
