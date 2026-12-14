@@ -1,0 +1,3 @@
+warn terraform-shared-cache ComponentDefinition team-a/tf-mod
+warn tenant-definitions Definitions outside vela-system
+match team-b/tf-mod, team-c/tf-mod of the same name has them

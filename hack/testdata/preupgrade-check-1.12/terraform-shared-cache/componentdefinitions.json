@@ -1,0 +1,96 @@
+{
+ "items": [
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "ComponentDefinition",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "tf-mod"
+   },
+   "spec": {
+    "workload": {
+     "definition": {
+      "apiVersion": "terraform.core.oam.dev/v1beta2",
+      "kind": "Configuration"
+     }
+    },
+    "schematic": {
+     "terraform": {
+      "type": "remote",
+      "configuration": "https://github.com/acme/mod.git"
+     }
+    }
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "ComponentDefinition",
+   "metadata": {
+    "namespace": "team-b",
+    "name": "tf-mod"
+   },
+   "spec": {
+    "workload": {
+     "definition": {
+      "apiVersion": "terraform.core.oam.dev/v1beta2",
+      "kind": "Configuration"
+     }
+    },
+    "schematic": {
+     "terraform": {
+      "type": "remote",
+      "configuration": "https://github.com/acme/mod.git",
+      "gitCredentialsSecretReference": {
+       "name": "git",
+       "namespace": "team-b"
+      }
+     }
+    }
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "ComponentDefinition",
+   "metadata": {
+    "namespace": "team-c",
+    "name": "tf-mod"
+   },
+   "spec": {
+    "workload": {
+     "definition": {
+      "apiVersion": "terraform.core.oam.dev/v1beta2",
+      "kind": "Configuration"
+     }
+    },
+    "schematic": {
+     "terraform": {
+      "type": "remote",
+      "configuration": "https://bot:tok@github.com/acme/mod.git"
+     }
+    }
+   }
+  },
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "ComponentDefinition",
+   "metadata": {
+    "namespace": "team-a",
+    "name": "tf-other"
+   },
+   "spec": {
+    "workload": {
+     "definition": {
+      "apiVersion": "terraform.core.oam.dev/v1beta2",
+      "kind": "Configuration"
+     }
+    },
+    "schematic": {
+     "terraform": {
+      "type": "remote",
+      "configuration": "https://github.com/acme/other.git"
+     }
+    }
+   }
+  }
+ ]
+}

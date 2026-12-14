@@ -1,0 +1,3 @@
+warn revision-writes Field manager velero-server
+warn revision-writes Field manager kubectl-edit
+match 2 ApplicationRevisions \(default/web-v2, default/web-v3\)

@@ -1,0 +1,2 @@
+info service-account-role-verbs Application team-a/escalates
+match legacy.serviceAccountRoleVerbs keeps that working

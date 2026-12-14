@@ -1,0 +1,9 @@
+exit 1
+warn configs Configs (7 in 1 namespace)
+info helm-repositories Secret team-a/public-repo
+warn helm-repositories Secret team-a/private-repo
+error helm-repositories Secret team-a/oci-repo
+error helm-repositories Secret team-a/meta-repo
+warn helm-repositories Addon registry local-charts
+match caFile
+match must use http or https

@@ -1,0 +1,1 @@
+{"authentication":{"enabled":true},"admissionWebhooks":{"failurePolicy":"Ignore","certManager":{"enabled":true}}}

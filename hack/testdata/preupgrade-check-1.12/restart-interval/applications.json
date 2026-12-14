@@ -1,0 +1,88 @@
+{
+  "items": [
+    {
+      "metadata": {
+        "namespace": "default",
+        "name": "every-5s",
+        "annotations": {
+          "app.oam.dev/restart-workflow": "5s"
+        }
+      },
+      "spec": {
+        "components": []
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "default",
+        "name": "every-10s",
+        "annotations": {
+          "app.oam.dev/restart-workflow": "10s"
+        }
+      },
+      "spec": {
+        "components": []
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "default",
+        "name": "now",
+        "annotations": {
+          "app.oam.dev/restart-workflow": "true"
+        }
+      },
+      "spec": {
+        "components": []
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "default",
+        "name": "at",
+        "annotations": {
+          "app.oam.dev/restart-workflow": "2026-12-01T00:00:00Z"
+        }
+      },
+      "spec": {
+        "components": []
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "default",
+        "name": "zero",
+        "annotations": {
+          "app.oam.dev/restart-workflow": "0"
+        }
+      },
+      "spec": {
+        "components": []
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "default",
+        "name": "negative",
+        "annotations": {
+          "app.oam.dev/restart-workflow": "-1m"
+        }
+      },
+      "spec": {
+        "components": []
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "default",
+        "name": "fraction",
+        "annotations": {
+          "app.oam.dev/restart-workflow": "9.5s"
+        }
+      },
+      "spec": {
+        "components": []
+      }
+    }
+  ]
+}

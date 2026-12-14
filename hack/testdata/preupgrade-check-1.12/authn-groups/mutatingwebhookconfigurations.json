@@ -1,0 +1,9 @@
+{"items": [
+ {"metadata": {"name": "kubevela-vela-core-admission"}, "webhooks": [
+  {"name": "mutating.core.oam.dev.v1beta1.applications", "failurePolicy": "Ignore", "namespaceSelector": {}, "objectSelector": {},
+   "clientConfig": {"service": {"namespace": "vela-system", "name": "vela-core-webhook", "path": "/mutating-core-oam-dev-v1beta1-applications"}}},
+  {"name": "mutating.core.oam-dev.v1beta1.componentdefinitions", "failurePolicy": "Ignore", "namespaceSelector": {}, "objectSelector": {},
+   "clientConfig": {"service": {"namespace": "vela-system", "name": "vela-core-webhook", "path": "/mutating-core-oam-dev-v1beta1-componentdefinitions"}}}]},
+ {"metadata": {"name": "other-admission"}, "webhooks": [
+  {"name": "other.example.com", "failurePolicy": "Ignore", "clientConfig": {"service": {"namespace": "other", "name": "x"}}}]}
+]}

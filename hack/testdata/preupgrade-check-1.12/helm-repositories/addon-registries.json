@@ -1,0 +1,4 @@
+{"items": [
+ {"key": "local-charts", "name": "local-charts", "refs": {}, "inline": false, "helmPassword": false, "helm": {"scheme": "http", "host": "localhost"}},
+ {"key": "charts", "name": "charts", "refs": {}, "inline": false, "helmPassword": false, "helm": {"scheme": "https", "host": "charts.example.com"}}
+]}

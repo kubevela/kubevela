@@ -1,0 +1,9 @@
+{"items":[
+ {"metadata":{"name":"shop-v1","namespace":"team-a","labels":{"app.oam.dev/name":"shop","app.oam.dev/app-revision-hash":"h1"},"ownerReferences":[{"apiVersion":"core.oam.dev/v1beta1","kind":"Application","name":"shop","uid":"uid-shop","controller":true}]}},
+ {"metadata":{"name":"shop-v2","namespace":"team-a","labels":{"app.oam.dev/name":"shop","app.oam.dev/app-revision-hash":"h2"},"ownerReferences":[{"apiVersion":"core.oam.dev/v1beta1","kind":"Application","name":"shop","uid":"uid-shop","controller":true}]}},
+ {"metadata":{"name":"shop-v3","namespace":"team-a","labels":{"app.oam.dev/name":"shop","app.oam.dev/app-revision-hash":"h3"},"ownerReferences":[{"apiVersion":"core.oam.dev/v1beta1","kind":"Application","name":"shop","uid":"uid-shop","controller":true}]}},
+ {"metadata":{"name":"shop-v4","namespace":"team-a","labels":{"app.oam.dev/name":"shop","app.oam.dev/app-revision-hash":"h1"}}},
+ {"metadata":{"name":"shop-extra","namespace":"team-a","labels":{"app.oam.dev/name":"shop","app.oam.dev/app-revision-hash":"h9"},"ownerReferences":[{"apiVersion":"core.oam.dev/v1beta1","kind":"Application","name":"shop","uid":"uid-shop","controller":true}]}},
+ {"metadata":{"name":"shop-v5","namespace":"team-b","labels":{"app.oam.dev/name":"shop","app.oam.dev/app-revision-hash":"h5"}}},
+ {"metadata":{"name":"other-v1","namespace":"team-a","labels":{}}}
+]}

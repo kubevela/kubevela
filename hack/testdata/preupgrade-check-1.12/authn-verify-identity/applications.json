@@ -1,0 +1,24 @@
+{
+  "items": [
+    {
+      "metadata": {
+        "namespace": "team-a",
+        "name": "signed-later",
+        "annotations": {
+          "app.oam.dev/username": "alice"
+        }
+      },
+      "spec": {
+        "components": [
+          {
+            "name": "web",
+            "type": "webservice",
+            "properties": {
+              "image": "nginx"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

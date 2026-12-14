@@ -1,0 +1,5 @@
+{"items":[
+ {"metadata":{"name":"shop-v1","namespace":"team-a","labels":{"app.oam.dev/name":"shop","app.oam.dev/app-revision-hash":"h1"},"ownerReferences":[{"apiVersion":"core.oam.dev/v1beta1","kind":"Application","name":"shop","uid":"uid-shop","controller":true}]}},
+ {"metadata":{"name":"shop-v2","namespace":"team-a","labels":{"app.oam.dev/name":"shop","app.oam.dev/app-revision-hash":"hX"},"ownerReferences":[{"apiVersion":"core.oam.dev/v1beta1","kind":"Application","name":"shop","uid":"uid-shop","controller":true}]}},
+ {"metadata":{"name":"shop-v3","namespace":"team-a","labels":{"app.oam.dev/name":"shop"},"ownerReferences":[{"apiVersion":"core.oam.dev/v1beta1","kind":"Application","name":"shop","uid":"uid-shop","controller":true}]}}
+]}
