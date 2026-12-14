@@ -56,6 +56,41 @@ func InstalledAuxiliary(app map[string]interface{}, crateName string) []crate.In
 	return out
 }
 
+// InstalledCrateAuxiliary reads the crate-level auxiliary objects from app,
+// the crate Application RenderApplication last rendered for crateName, with
+// where each installed. Its tier is <crate>-aux: on the hub in a flat render,
+// on the runtime clusters in a partitioned one, whose <crate>-aux-hub tier
+// installs on the hub.
+func InstalledCrateAuxiliary(app map[string]interface{}, crateName string) []crate.Installed {
+	spec, _ := app["spec"].(map[string]interface{})
+	comps, _ := spec["components"].([]interface{})
+	_, partitioned := spec["workflow"]
+	var out []crate.Installed
+	for _, c := range comps {
+		comp, _ := c.(map[string]interface{})
+		name, _ := comp["name"].(string)
+		var class string
+		switch {
+		case partitioned && name == crateName+"-aux"+placement.HubSuffix:
+			class = oam.PlacementHub
+		case partitioned && name == crateName+"-aux":
+			class = oam.PlacementRuntime
+		case name == crateName+"-aux":
+			class = oam.PlacementHub
+		default:
+			continue
+		}
+		props, _ := comp["properties"].(map[string]interface{})
+		objects, _ := props["objects"].([]interface{})
+		for _, o := range objects {
+			if obj, ok := o.(map[string]interface{}); ok {
+				out = append(out, crate.Installed{Auxiliary: true, Placement: class, Object: deepCopyMap(obj)})
+			}
+		}
+	}
+	return out
+}
+
 // auxiliaryTierLine is the line a tier named <line>-aux, or <line>-aux-hub,
 // below the crate's name installs the auxiliary objects of, and where it
 // installs them; empty for any other tier.

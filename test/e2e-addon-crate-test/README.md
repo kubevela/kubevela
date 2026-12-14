@@ -72,7 +72,7 @@ synchronized setup materializes private copies and publishes initial versions
 before tests can render. Each worker has its own `VELA_HOME`.
 
 Scenarios 08 and 07 stay together because the first publishes versions the
-second uses. Scenarios 05, 09, 15 and 18 use `Serial, Ordered`: they change
+second uses. Scenarios 05, 09, 12g, 15 and 18 use `Serial, Ordered`: they change
 default-registry resolution, restart the shared controller or toggle gates.
 With `E2E_ADDON_CRATE_SERIAL_KUBECONFIG` set to a second cluster prepared the
 same way, `make e2e-addon-crate-test` runs them there (the labels in
@@ -109,8 +109,15 @@ nothing uses it. Scenario 35 installs an addon whose trait declares it
 replaces an older trait's name: an Application naming the old trait renders
 through the new one on a fresh install, and across the upgrade from the
 version that shipped the old trait, which collects it although it is in use.
-This leaves 171 specs in parallel-capable scenarios
-and 13 serial specs. The same observation windows and parameter/version/line
+Scenarios 10 and 10i upgrade an addon to a version that no longer installs a
+crate an Application uses: the crate stays, with its CRD and every custom
+resource of it, its lines deprecated, and the addon collects it on its next
+render once nothing uses it. Scenario 12g turns `GuardInUseCrateRemoval` on
+and checks that deleting the Application that installs an addon, or the
+addon's own, is refused while its crate is in use, and goes ahead once the
+Application is annotated `app.oam.dev/allow-in-use-removal: "true"`.
+This leaves 173 specs in parallel-capable scenarios
+and 16 serial specs. The same observation windows and parameter/version/line
 contracts are retained.
 
 Use `E2E_PROCS=1` for serial execution or `E2E_PROCS=auto` (the default)

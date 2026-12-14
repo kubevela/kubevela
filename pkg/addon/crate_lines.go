@@ -170,9 +170,14 @@ func ReferencedInstalledCrate(refs []string) crate.InstalledReader {
 }
 
 // KeepCrateLinesInUse keeps the crate lines and members Applications on
-// cli's cluster use; see KeepCrateLinesUsed.
+// cli's cluster use, see KeepCrateLinesUsed, and the crates the installed
+// addon has that pkg no longer installs while Applications use them, see
+// KeptCrate.
 func KeepCrateLinesInUse(ctx context.Context, cli client.Client, pkg *InstallPackage) error {
-	return KeepCrateLinesUsed(ctx, pkg, ClusterCrateUsage(cli))
+	if err := KeepCrateLinesUsed(ctx, pkg, ClusterCrateUsage(cli)); err != nil {
+		return err
+	}
+	return keepDroppedCrates(ctx, cli, pkg)
 }
 
 // KeepCrateLinesUsed records on pkg's plan each crate line, and each member

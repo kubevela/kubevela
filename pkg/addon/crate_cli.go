@@ -40,7 +40,7 @@ import (
 // for inline crates' conditions and requirements and the installed addon
 // Application for its crate components' names.
 func (h *Installer) withCrateComponents(ctx context.Context, app *v1beta1.Application, addon *InstallPackage) (*v1beta1.Application, error) {
-	if len(addon.Imports) == 0 && len(addon.InlineCrates) == 0 {
+	if len(addon.Imports) == 0 && len(addon.InlineCrates) == 0 && len(addon.KeptCrates) == 0 {
 		return app, nil
 	}
 	installed, err := InstalledCrateComponents(ctx, h.cli, app.Name)
@@ -60,9 +60,10 @@ func (h *Installer) withCrateComponents(ctx context.Context, app *v1beta1.Applic
 // the name of the component the installed addon Application installs it
 // with. modules fetches the modules crate lines name, from the default crate
 // registry when a source names none; compile compiles an inline DefKit
-// crate's Go lines. An addon with no crates comes back as it went in.
+// crate's Go lines. The crates addon.KeptCrates keeps are added too. An
+// addon with no crates comes back as it went in.
 func AddCrateComponents(ctx context.Context, app *v1beta1.Application, addon *InstallPackage, args map[string]interface{}, hub HubReader, held crate.InstalledReader, installed map[string]string, modules crate.ModuleFetcher, compile crate.DefKitCompiler) (*v1beta1.Application, error) {
-	if len(addon.Imports) == 0 && len(addon.InlineCrates) == 0 {
+	if len(addon.Imports) == 0 && len(addon.InlineCrates) == 0 && len(addon.KeptCrates) == 0 {
 		return app, nil
 	}
 	resources, err := RenderResources(addon, args)
@@ -85,8 +86,12 @@ func AddCrateComponents(ctx context.Context, app *v1beta1.Application, addon *In
 	if err != nil {
 		return nil, fmt.Errorf("render inline crate components for addon %s: %w", addon.Name, err)
 	}
+	kept, err := RenderKeptCrateComponents(addon, append(append(append([]common2.ApplicationComponent{}, app.Spec.Components...), imported...), inline...), dependsOn, "", app.Spec.Policies)
+	if err != nil {
+		return nil, err
+	}
 	var crateNames []string
-	for _, c := range append(imported, inline...) {
+	for _, c := range append(append(imported, inline...), kept...) {
 		app.Spec.Components = append(app.Spec.Components, c)
 		crateNames = append(crateNames, c.Name)
 	}

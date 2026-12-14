@@ -79,6 +79,33 @@ func TestInstalledAuxiliaryReadsEachLinesTier(t *testing.T) {
 	assert.Empty(t, InstalledAuxiliary(map[string]interface{}{}, "s3"), "no Application, nothing installed")
 }
 
+func TestInstalledCrateAuxiliaryReadsTheCratesOwnTier(t *testing.T) {
+	t.Run("flat: every object on the hub", func(t *testing.T) {
+		c := fixtureCrate()
+		c.Placement = oam.PlacementHub
+		app, err := RenderApplication(c, "", nil)
+		require.NoError(t, err)
+		assert.Equal(t, []crate.Installed{{Auxiliary: true, Placement: oam.PlacementHub,
+			Object: withNamespace(auxObject("CompositeResourceDefinition", "xbuckets.aws.platform.io"), "vela-system")}}, InstalledCrateAuxiliary(app, "s3"),
+			"a line's auxiliary tier is not the crate's")
+	})
+
+	t.Run("partitioned: each object where it installed", func(t *testing.T) {
+		c := fixtureCrate()
+		hubObj := auxObject("ConfigMap", "on-hub")
+		hubObj["metadata"].(map[string]interface{})["annotations"] = map[string]interface{}{oam.AnnotationPlacement: oam.PlacementHub}
+		c.Auxiliary = append(c.Auxiliary, hubObj)
+		app, err := RenderApplication(c, "team-a", nil)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []crate.Installed{
+			{Auxiliary: true, Placement: oam.PlacementRuntime, Object: withNamespace(auxObject("CompositeResourceDefinition", "xbuckets.aws.platform.io"), "team-a")},
+			{Auxiliary: true, Placement: oam.PlacementHub, Object: withNamespace(hubObj, "team-a")},
+		}, InstalledCrateAuxiliary(app, "s3"))
+	})
+
+	assert.Empty(t, InstalledCrateAuxiliary(map[string]interface{}{}, "s3"), "no Application, nothing installed")
+}
+
 // The crate render service keeps a dropped line's auxiliary objects with its
 // definitions while an Application uses them, as the last render installed
 // them.

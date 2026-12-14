@@ -528,8 +528,8 @@ func (r *rendererImpl) renderEntry(ctx context.Context, req api.AddonRequest, pk
 // and scenarios its most recent parameter change came from, the hub's
 // versions and feature gates, the plan, which records the crate lines and
 // members kept while in use, each inline crate as decided, with what
-// Applications use of it kept, and the definitions kept deprecated while in
-// use.
+// Applications use of it kept, the crates the addon no longer installs kept
+// while in use, and the definitions kept deprecated while in use.
 func (r *rendererImpl) clusterFacts(ctx context.Context, req api.AddonRequest, pkg *pkgaddon.InstallPackage) (string, error) {
 	var facts struct {
 		Previous           string               `json:"previous,omitempty"`
@@ -538,6 +538,7 @@ func (r *rendererImpl) clusterFacts(ctx context.Context, req api.AddonRequest, p
 		Hub                *pkgaddon.HubContext `json:"hub,omitempty"`
 		Plan               *pkgaddon.Plan       `json:"plan,omitempty"`
 		Crates             []*crate.Crate       `json:"crates,omitempty"`
+		KeptCrates         []pkgaddon.KeptCrate `json:"keptCrates,omitempty"`
 		Kept               []string             `json:"kept,omitempty"`
 	}
 	previous, err := pkgaddon.PreviousAddonVersion(ctx, r.client(), pkg.Name, pkg.Version)
@@ -560,6 +561,7 @@ func (r *rendererImpl) clusterFacts(ctx context.Context, req api.AddonRequest, p
 		return "", err
 	}
 	facts.Plan = planned.Plan
+	facts.KeptCrates = planned.KeptCrates
 	rendered, err := pkgaddon.RenderDefinitions(planned, r.restConfig())
 	if err != nil {
 		return "", err
@@ -726,6 +728,13 @@ func (r *rendererImpl) renderPackage(ctx context.Context, req api.AddonRequest, 
 	if err != nil {
 		return nil, fmt.Errorf("render inline crate components for addon %q: %w", req.Name, err)
 	}
+	keptCrateComps, err := pkgaddon.RenderKeptCrateComponents(installPkg,
+		append(append(append([]common2.ApplicationComponent{}, app.Spec.Components...), crateComps...), inlineCrateComps...),
+		dependsOn, req.Namespace, app.Spec.Policies)
+	if err != nil {
+		return nil, err
+	}
+	crateComps = append(crateComps, keptCrateComps...)
 	if len(aux) > 0 {
 		// The addon template's own outputs: block (wrapped into addon-auxiliaries
 		// below) can carry arbitrary objects -- including operators/CRDs a
