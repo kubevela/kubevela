@@ -26,6 +26,21 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# Linux refuses a single argument over 128 KiB (MAX_ARG_STRLEN) where macOS does not, so the check
+# runs with a jq that refuses one everywhere.
+real_jq="$(command -v jq)"
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/jq" <<EOF
+#!/usr/bin/env bash
+export LC_ALL=C
+for a in "\$@"; do
+	if [ "\${#a}" -gt 131072 ]; then echo "jq: an argument of \${#a} bytes, over Linux's 131072" >&2; exit 126; fi
+done
+exec "$real_jq" "\$@"
+EOF
+chmod +x "$tmp/bin/jq"
+PATH="$tmp/bin:$PATH"
+
 passed=0
 failed=0
 skipped=0

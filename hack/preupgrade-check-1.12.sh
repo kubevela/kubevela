@@ -2298,10 +2298,10 @@ else [
 # hashes a 1.11 revision differently.
   ( (reduce items($apps)[] as $a ({}; .["\($a.metadata.namespace)/\($a.metadata.name)"] = $a)) as $byApp
     | [ items($allrevs)[] | . as $r
-        | ($r.metadata.labels["app.oam.dev/name"] // "") as $label
+        | ($r.metadata.labels["app.oam.dev/name"] // "") as $appLabel
         | ($r.metadata.name | capture("^(?<app>.+)-v(?<n>[0-9]+)$") // null) as $named
-        | {r: $r, label: $label, named: $named,
-           app: (if $label != "" then $label
+        | {r: $r, label: $appLabel, named: $named,
+           app: (if $appLabel != "" then $appLabel
                  elif $named != null and $byApp["\($r.metadata.namespace)/\($named.app)"] != null then $named.app
                  else "" end),
            hash: ($r.metadata.labels["app.oam.dev/app-revision-hash"] // "")}
@@ -2490,7 +2490,9 @@ else [
 | sort_by([(.level as $l | ["error", "warn", "info"] | index($l)), .check, .object])
 JQ
 
-findings="$(jq -n \
+# The program goes in a file: Linux refuses a single argument over 128 KiB, and it is larger.
+printf '%s\n%s\n' "$lib" "$analysis" >"$tmp/analysis.jq"
+findings="$(jq -n -f "$tmp/analysis.jq" \
 	--arg ns "$namespace" --arg rel "$release" --argjson helmRead "$helm_read" --argjson nodesRead "$nodes_read" --argjson pcsRead "$pcs_read" \
 	--argjson jobsRead "$jobs_read" --slurpfile jobs "$tmp/jobs.json" \
 	--argjson mwhRead "$mwh_read" --slurpfile mwhs "$tmp/mutatingwebhookconfigurations.json" \
@@ -2510,8 +2512,7 @@ findings="$(jq -n \
 	--slurpfile allrevs "$tmp/applicationrevisions-all.json" \
 	--slurpfile wfctx "$tmp/workflow-contexts.json" --slurpfile flux "$tmp/flux.json" \
 	--slurpfile shosts "$tmp/secret-hosts.json" --slurpfile resolved "$tmp/resolved.json" \
-	--slurpfile values "$tmp/helm-values.json" --slurpfile release "$tmp/helm-release.json" \
-	"$lib$analysis")" || { echo "error: the analysis failed (see jq's message above)" >&2; exit 2; }
+	--slurpfile values "$tmp/helm-values.json" --slurpfile release "$tmp/helm-release.json")" || { echo "error: the analysis failed (see jq's message above)" >&2; exit 2; }
 
 unread_trackers="$(jq '[.items[] | select(.undecoded != null)] | length' "$tmp/resourcetrackers.json")"
 errors="$(echo "$findings" | jq '[.[] | select(.level == "error")] | length')"
