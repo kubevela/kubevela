@@ -1,0 +1,64 @@
+{
+  "items": [
+    {
+      "kind": "PolicyDefinition",
+      "metadata": {
+        "namespace": "team-a",
+        "name": "run-as-admin"
+      },
+      "spec": {
+        "scope": "Application",
+        "schematic": {
+          "cue": {
+            "template": "output: annotations: \"app.oam.dev/username\": \"admin\"\nparameter: {}"
+          }
+        }
+      }
+    },
+    {
+      "kind": "PolicyDefinition",
+      "metadata": {
+        "namespace": "vela-system",
+        "name": "platform-group"
+      },
+      "spec": {
+        "scope": "Application",
+        "global": true,
+        "schematic": {
+          "cue": {
+            "template": "output: {\n\tannotations: {\n\t\t\"app.oam.dev/group\": \"kubevela:platform\"\n\t}\n}"
+          }
+        }
+      }
+    },
+    {
+      "kind": "PolicyDefinition",
+      "metadata": {
+        "namespace": "team-a",
+        "name": "labels-only"
+      },
+      "spec": {
+        "scope": "Application",
+        "schematic": {
+          "cue": {
+            "template": "output: annotations: \"team\": \"a\""
+          }
+        }
+      }
+    },
+    {
+      "kind": "PolicyDefinition",
+      "metadata": {
+        "namespace": "team-a",
+        "name": "plain-output"
+      },
+      "spec": {
+        "schematic": {
+          "cue": {
+            "template": "output: {apiVersion: \"v1\", kind: \"ConfigMap\", metadata: annotations: \"app.oam.dev/username\": \"x\"}"
+          }
+        }
+      }
+    }
+  ]
+}

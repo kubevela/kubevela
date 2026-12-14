@@ -1,0 +1,2 @@
+warn authentication MutatingWebhookConfiguration kubevela-vela-core-admission
+match objectSelector

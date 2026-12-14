@@ -1,0 +1,31 @@
+{
+ "items": [
+  {
+   "apiVersion": "core.oam.dev/v1beta1",
+   "kind": "DefinitionRevision",
+   "metadata": {
+    "namespace": "vela-system",
+    "name": "service-account-v1"
+   },
+   "spec": {
+    "definitionType": "Trait",
+    "revision": 1,
+    "traitDefinition": {
+     "apiVersion": "core.oam.dev/v1beta1",
+     "kind": "TraitDefinition",
+     "metadata": {
+      "namespace": "vela-system",
+      "name": "service-account"
+     },
+     "spec": {
+      "schematic": {
+       "cue": {
+        "template": "patch: {}"
+       }
+      }
+     }
+    }
+   }
+  }
+ ]
+}

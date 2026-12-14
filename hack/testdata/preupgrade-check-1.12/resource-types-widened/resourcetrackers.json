@@ -1,0 +1,106 @@
+{
+  "items": [
+    {
+      "metadata": {
+        "name": "scaled-default",
+        "labels": {
+          "app.oam.dev/name": "scaled",
+          "app.oam.dev/namespace": "default"
+        }
+      },
+      "spec": {
+        "managedResources": [
+          {
+            "apiVersion": "autoscaling/v1",
+            "kind": "HorizontalPodAutoscaler",
+            "namespace": "default",
+            "name": "web"
+          },
+          {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "namespace": "default",
+            "name": "web"
+          }
+        ],
+        "compression": null
+      }
+    },
+    {
+      "metadata": {
+        "name": "scaled-v2-default",
+        "labels": {
+          "app.oam.dev/name": "scaled-v2",
+          "app.oam.dev/namespace": "default"
+        }
+      },
+      "spec": {
+        "managedResources": [
+          {
+            "apiVersion": "autoscaling/v2",
+            "kind": "HorizontalPodAutoscaler",
+            "namespace": "default",
+            "name": "web"
+          }
+        ],
+        "compression": null
+      }
+    },
+    {
+      "metadata": {
+        "name": "keeps-secret-default",
+        "labels": {
+          "app.oam.dev/name": "keeps-secret",
+          "app.oam.dev/namespace": "default"
+        }
+      },
+      "spec": {
+        "managedResources": [
+          {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "namespace": "default",
+            "name": "s"
+          }
+        ],
+        "compression": null
+      }
+    },
+    {
+      "metadata": {
+        "name": "gone-default",
+        "labels": {
+          "app.oam.dev/name": "gone",
+          "app.oam.dev/namespace": "default"
+        }
+      },
+      "spec": {
+        "managedResources": [
+          {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "namespace": "default",
+            "name": "old",
+            "deleted": true
+          }
+        ],
+        "compression": null
+      }
+    },
+    {
+      "metadata": {
+        "name": "packed-default",
+        "labels": {
+          "app.oam.dev/name": "packed",
+          "app.oam.dev/namespace": "default"
+        }
+      },
+      "spec": {
+        "managedResources": [],
+        "compression": {
+          "type": "zstd"
+        }
+      }
+    }
+  ]
+}

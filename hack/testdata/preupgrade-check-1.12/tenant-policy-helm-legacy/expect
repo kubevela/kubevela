@@ -1,0 +1,5 @@
+error tenant-policy-packages PolicyDefinition team-a/charted
+info tenant-policy-packages PolicyDefinition vela-system/charted
+warn tenant-definitions Definitions outside vela-system
+match legacy.platformPolicyHelm keeps that working for now
+exit 1

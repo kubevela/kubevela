@@ -1,0 +1,50 @@
+{
+  "items": [
+    {
+      "kind": "PolicyDefinition",
+      "metadata": {
+        "namespace": "vela-system",
+        "name": "platform-labels"
+      },
+      "spec": {
+        "scope": "Application",
+        "global": true,
+        "schematic": {
+          "cue": {
+            "template": "output: labels: team: \"a\"\nparameter: {}"
+          }
+        }
+      }
+    },
+    {
+      "kind": "PolicyDefinition",
+      "metadata": {
+        "namespace": "team-a",
+        "name": "platform-labels"
+      },
+      "spec": {
+        "scope": "Application",
+        "schematic": {
+          "cue": {
+            "template": "output: labels: team: \"a\"\nparameter: {}"
+          }
+        }
+      }
+    },
+    {
+      "kind": "PolicyDefinition",
+      "metadata": {
+        "namespace": "team-a",
+        "name": "my-policy"
+      },
+      "spec": {
+        "scope": "Application",
+        "schematic": {
+          "cue": {
+            "template": "output: labels: team: \"a\"\nparameter: {}"
+          }
+        }
+      }
+    }
+  ]
+}

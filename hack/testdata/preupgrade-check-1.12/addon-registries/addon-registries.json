@@ -1,0 +1,7 @@
+{"items": [
+ {"key": "KubeVela", "name": "KubeVela", "refs": {}, "inline": false, "helmPassword": false},
+ {"key": "private", "name": "private", "refs": {"git": "addon-registry-private"}, "inline": false, "helmPassword": false},
+ {"key": "renamed", "name": "old-name", "refs": {"git": "addon-registry-old-name"}, "inline": false, "helmPassword": false},
+ {"key": "shared", "name": "shared", "refs": {"gitlab": "team-token"}, "inline": false, "helmPassword": false},
+ {"key": "charts", "name": "charts", "refs": {}, "inline": true, "helmPassword": true}
+]}

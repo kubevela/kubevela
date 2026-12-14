@@ -1,0 +1,3 @@
+exit 1
+error service-account-role-verbs Application team-a/escalates
+match grants \* on roles, escalate in namespace team-a

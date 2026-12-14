@@ -1,0 +1,5 @@
+info restart-interval Application default/every-5s
+info restart-interval Application default/zero
+info restart-interval Application default/negative
+info restart-interval Application default/fraction
+match at least 10s

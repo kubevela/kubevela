@@ -1,0 +1,48 @@
+{
+ "items": [
+  {
+   "metadata": {
+    "namespace": "team-a",
+    "name": "workflow-orphan-context",
+    "ownerReferences": []
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "team-a",
+    "name": "workflow-own-context-ab12c",
+    "ownerReferences": [
+     {
+      "apiVersion": "core.oam.dev/v1beta1",
+      "kind": "Application",
+      "name": "x",
+      "uid": "u-own",
+      "controller": true
+     }
+    ]
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "team-a",
+    "name": "workflow-bare-context",
+    "ownerReferences": [
+     {
+      "apiVersion": "core.oam.dev/v1beta1",
+      "kind": "Application",
+      "name": "x",
+      "uid": "u-bare",
+      "controller": true
+     }
+    ]
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "team-a",
+    "name": "workflow-hidden-context"
+   },
+   "error": "Error from server (Forbidden): configmaps \"workflow-hidden-context\" is forbidden"
+  }
+ ]
+}
