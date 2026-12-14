@@ -426,11 +426,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		if workflowInstance.Status.EndTime.IsZero() {
 			r.doWorkflowFinish(logCtx, app, handler, workflowState)
 		}
+		// The workflow will not run again, but the objects it applied can still
+		// change, so each service's health is refreshed rather than left at what
+		// it was when the workflow stopped.
+		evalStatus(logCtx, handler, appFile, appParser)
 		return r.gcResourceTrackers(logCtx, handler, common.ApplicationWorkflowTerminated, false, workflowUpdated)
 	case workflowv1alpha1.WorkflowStateFailed:
 		if workflowInstance.Status.EndTime.IsZero() {
 			r.doWorkflowFinish(logCtx, app, handler, workflowState)
 		}
+		// The workflow will not run again, but the objects it applied can still
+		// change, so each service's health is refreshed rather than left at what
+		// it was when the workflow stopped.
+		evalStatus(logCtx, handler, appFile, appParser)
 		return r.gcResourceTrackers(logCtx, handler, common.ApplicationWorkflowFailed, false, workflowUpdated)
 	case workflowv1alpha1.WorkflowStateExecuting:
 		if err := applyPostDispatchTraits(); err != nil {
