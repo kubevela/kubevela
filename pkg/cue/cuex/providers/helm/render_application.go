@@ -20,13 +20,19 @@ import (
 	"context"
 
 	"github.com/pkg/errors"
+	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/apiserver/pkg/endpoints/request"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
 
 	"github.com/oam-dev/kubevela/pkg/auth"
+	"github.com/oam-dev/kubevela/pkg/features"
 )
 
 // renderApp is the Application a render acts for.
 type renderApp struct {
 	name, namespace string
+	// user is the user to act as, nil for the controller's own identity.
+	user user.Info
 }
 
 // renderApplication returns the Application a render acts for. The controller and the webhook
@@ -52,8 +58,28 @@ func renderApplication(ctx context.Context, c *ContextParams) (renderApp, error)
 	if named != "" && named != id.Name {
 		return renderApp{}, errors.Errorf("refusing helm render: the template's context names Application %q but runs for %q", named, id.Name)
 	}
-	if c != nil {
-		c.AppName, c.AppNamespace = id.Name, id.Namespace
+	app := renderApp{name: id.Name, namespace: id.Namespace}
+	if id.User != nil && id.User.GetName() != "" {
+		app.user = id.User
 	}
-	return renderApp{name: id.Name, namespace: id.Namespace}, nil
+	if c != nil {
+		c.AppName, c.AppNamespace = app.name, app.namespace
+	}
+	return app, nil
+}
+
+// actAsApplication returns the context a real install runs with: acting as the Application's
+// user, as the controller dispatches its resources. Under AuthenticateApplication a render with
+// no recorded Application installs nothing, since acting as the controller would undo the gate.
+// A dry-run installs nothing and is returned as is.
+func actAsApplication(ctx context.Context, app renderApp, chartSource string) (context.Context, error) {
+	switch {
+	case isDryRun(ctx):
+		return ctx, nil
+	case app.user != nil:
+		return request.WithUser(ctx, app.user), nil
+	case utilfeature.DefaultMutableFeatureGate.Enabled(features.AuthenticateApplication):
+		return nil, errors.Errorf("refusing to install chart %s: AuthenticateApplication is on but no Application identity was recorded for this render", chartSource)
+	}
+	return ctx, nil
 }

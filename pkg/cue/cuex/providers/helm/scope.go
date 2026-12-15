@@ -65,6 +65,16 @@ func scopedAppNamespace(ctx context.Context, velaCtx *ContextParams) (string, bo
 	return s.AppNamespace, true, nil
 }
 
+// scopedRenderNamespace is the Application namespace a render acts for: the
+// one the render scope records, else fallback.
+func scopedRenderNamespace(ctx context.Context, velaCtx *ContextParams, fallback string) (string, error) {
+	ns, scoped, err := scopedAppNamespace(ctx, velaCtx)
+	if err != nil || !scoped {
+		return fallback, err
+	}
+	return ns, nil
+}
+
 // tenantRender reports whether ctx records a render by a tenant-tier
 // definition. A call with no render scope renders no definition (a test, a
 // tool) and is not confined by tier.

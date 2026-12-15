@@ -67,14 +67,11 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 			ctx = pkgmulticluster.WithCluster(ctx, cluster)
 		}
 	}
-	appNamespace := app.namespace
-
 	// Under a render scope the Application namespace is the one the controller
 	// recorded, never one the template wrote into its context (scope.go).
-	if scopedNs, scoped, err := scopedAppNamespace(ctx, renderParams.Context); err != nil {
+	appNamespace, err := scopedRenderNamespace(ctx, renderParams.Context, app.namespace)
+	if err != nil {
 		return nil, err
-	} else if scoped {
-		appNamespace = scopedNs
 	}
 
 	releaseName, releaseNamespace := releaseTarget(renderParams, appNamespace)
@@ -88,7 +85,9 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 		appNamespace = releaseNamespace
 	}
 
-	// Resolve the App's publishVersion annotation, if any. We pass it through
+	// Resolve the App's publishVersion annotation, if any. The controller reads its own
+	// Application, before the render starts acting as the Application's user, who may be
+	// allowed to create the Application without being allowed to get it. We pass it through
 	// ContextParams.PublishVersion so installOrUpgradeChart can short-circuit
 	// when the deployed release is already at the current pin and so
 	// velaOwnerLabels can stamp the pin onto the release at install time.
@@ -105,13 +104,11 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 	// publishVersion annotation is still in place.
 	if !isDryRun(ctx) && renderParams.Context != nil && app.name != "" && appNamespace != "" {
 		var obj v1beta1.Application
-		switch getErr := singleton.KubeClient.Get().Get(ctx, client.ObjectKey{Name: app.name, Namespace: appNamespace}, &obj); {
+		switch getErr := singleton.KubeClient.Get().Get(auth.ContextClearUserInfo(ctx), client.ObjectKey{Name: app.name, Namespace: appNamespace}, &obj); {
 		case getErr == nil:
 			if pin := obj.GetAnnotations()[oam.AnnotationPublishVersion]; pin != "" {
 				renderParams.Context.PublishVersion = pin
 			}
-			// Act as the Application's user, as the controller dispatches its resources.
-			ctx = auth.ContextWithUserInfo(ctx, &obj)
 		case apierrors.IsNotFound(getErr):
 			// App is gone (deletion in flight). Proceed without a pin.
 		default:
@@ -119,6 +116,10 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 				"failed to read Application %s/%s for publishVersion lookup; refusing to proceed without pin context",
 				appNamespace, app.name)
 		}
+	}
+
+	if ctx, err = actAsApplication(ctx, app, renderParams.Chart.Source); err != nil {
+		return nil, err
 	}
 
 	klog.V(3).Infof("Helm provider: Release name=%s, namespace=%s", releaseName, releaseNamespace)

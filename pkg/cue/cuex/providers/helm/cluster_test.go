@@ -48,6 +48,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -255,7 +256,9 @@ var _ = Describe("Render targets the component's cluster and user", func() {
 			}},
 		}), time.Hour)
 
-		_, err := Render(context.Background(), &providers.Params[RenderParams]{Params: RenderParams{
+		// The controller records the Application it reconciles; the render acts as its user.
+		ctx := auth.WithApplicationIdentity(context.Background(), app)
+		_, err := Render(ctx, &providers.Params[RenderParams]{Params: RenderParams{
 			Chart:   ChartSourceParams{Source: "render-target", Version: "1.0.0"},
 			Release: &ReleaseParams{Name: "rel", Namespace: "team-a"},
 			Context: &ContextParams{AppName: "shop", AppNamespace: "team-a", Name: "web", Namespace: "team-a", Cluster: "eu-west"},
