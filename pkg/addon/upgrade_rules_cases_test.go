@@ -210,6 +210,11 @@ func TestInstalledParameterVersion(t *testing.T) {
 	got, err = InstalledParameterVersion(ctx, &InstallPackage{Meta: Meta{Name: "x", Version: "1.0.0", Conditions: byAddon}}, nil, UpgradeInputs{})
 	require.NoError(t, err)
 	assert.Empty(t, got, "rules that compare the addon's version record nothing")
+
+	noDefault := *pkg
+	noDefault.Parameters = "parameter: version: string\n"
+	_, err = InstalledParameterVersion(ctx, &noDefault, nil, UpgradeInputs{})
+	assert.ErrorContains(t, err, "has no version")
 }
 
 func TestCheckUpgradeReadError(t *testing.T) {

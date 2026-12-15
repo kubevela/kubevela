@@ -261,6 +261,21 @@ func TestAddonUpgradeComparesParameter(t *testing.T) {
 	parameter: version:          "3.10.0"
 	expect: {}
 }
+
+"records the version when only previousParameters is set": test.#AddonRender & {
+	addon:              "."
+	previousParameters: version: "3.10.0"
+	parameter: version:          "3.9.2"
+	expect: error:               =~"downgrade is not allowed"
+}
+
+"rejects previousParameters that are not a version": test.#AddonRender & {
+	addon:              "."
+	previousVersion:    "1.0.0"
+	previousParameters: version: "banana"
+	parameter: version:          "3.10.0"
+	expect: error:               =~"previousParameters"
+}
 `)
 	s := loadOne(t, filepath.Join(dir, "addon_test.cue"))
 	for _, c := range s.Cases {
