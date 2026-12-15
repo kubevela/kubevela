@@ -86,7 +86,7 @@ func AddCrateComponents(ctx context.Context, app *v1beta1.Application, addon *In
 	if err != nil {
 		return nil, fmt.Errorf("render inline crate components for addon %s: %w", addon.Name, err)
 	}
-	kept, err := RenderKeptCrateComponents(addon, append(append(append([]common2.ApplicationComponent{}, app.Spec.Components...), imported...), inline...), dependsOn, "", app.Spec.Policies)
+	kept, err := RenderKeptCrateComponents(addon, append(append(append([]common2.ApplicationComponent{}, app.Spec.Components...), imported...), inline...), dependsOn, "")
 	if err != nil {
 		return nil, err
 	}

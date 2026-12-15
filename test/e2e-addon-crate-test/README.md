@@ -152,7 +152,7 @@ done
 ```
 
 Inspect process assignments and timestamps for overlapping independent
-scenarios, absence of overlap during the serial phase, all 166 specs passing,
+scenarios, absence of overlap during the serial phase, all 189 specs passing,
 and no scenario namespaces, CRDs, definitions, roles or Applications left
 after cleanup. A dry run proves discovery and scheduling configuration, not
 live concurrent execution or a runtime improvement.

@@ -730,7 +730,7 @@ func (r *rendererImpl) renderPackage(ctx context.Context, req api.AddonRequest, 
 	}
 	keptCrateComps, err := pkgaddon.RenderKeptCrateComponents(installPkg,
 		append(append(append([]common2.ApplicationComponent{}, app.Spec.Components...), crateComps...), inlineCrateComps...),
-		dependsOn, req.Namespace, app.Spec.Policies)
+		dependsOn, req.Namespace)
 	if err != nil {
 		return nil, err
 	}

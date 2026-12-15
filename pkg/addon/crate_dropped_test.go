@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -189,6 +190,32 @@ func TestCLIUpgradeKeepsADroppedInlineCrateInUse(t *testing.T) {
 	assert.Equal(t, "0.1.0", ownedMeta["annotations"].(map[string]interface{})[velatypes.AnnoCrateVersion])
 }
 
+// Whether a line in use is one the crate installed itself is read only from
+// its definitions in use: a member an earlier version left out and nothing
+// uses does not hide the line's own definitions.
+func TestUsedCrateLinesReadOnlyTheDefinitionsInUse(t *testing.T) {
+	def := func(name, line, by string) unstructured.Unstructured {
+		d := unstructured.Unstructured{}
+		d.SetKind(v1beta1.ComponentDefinitionKind)
+		d.SetName(name)
+		d.SetLabels(map[string]string{velatypes.LabelDefinitionCrateAPIVersion: line})
+		if by != "" {
+			d.SetAnnotations(map[string]string{oam.AnnotationDefinitionDeprecatedBy: by})
+		}
+		return d
+	}
+	user := []types.NamespacedName{{Namespace: "team-a", Name: "shop"}}
+	users := map[string][]types.NamespacedName{"ComponentDefinition/s3-v1-bucket": user, "ComponentDefinition/s3-v2-old": user}
+	lines := usedCrateLines([]unstructured.Unstructured{
+		def("s3-v1-bucket", "v1", ""), def("s3-v1-gone", "v1", "addon:storage@1.5.0"),
+		def("s3-v2-old", "v2", "addon:storage@1.5.0"), def("s3-v3-idle", "v3", ""),
+	}, users)
+	assert.Equal(t, map[string]usedCrateLine{
+		"v1": {fresh: true},
+		"v2": {deprecatedBy: "addon:storage@1.5.0"},
+	}, lines)
+}
+
 // A dropped inline crate kept from the cluster keeps installing its runtime
 // objects where its crate Application put them, whatever the new version's
 // policies say.
@@ -226,11 +253,11 @@ func TestCLIUpgradeKeepsADroppedCrateOfALegacyNamedAddon(t *testing.T) {
 func TestRenderKeptCrateComponentsLeavesACrateAComponentInstalls(t *testing.T) {
 	pkg := &InstallPackage{Meta: Meta{Name: "storage"}, KeptCrates: []KeptCrate{{Name: "aws-s3", ComponentName: "crate-aws-s3", Imported: map[string]interface{}{"crate": "aws-s3"}}}}
 	own := []common.ApplicationComponent{{Name: "s3", Type: "crate", Properties: rawProperties(t, map[string]interface{}{"crate": "aws-s3"})}}
-	comps, err := RenderKeptCrateComponents(pkg, own, nil, "", nil)
+	comps, err := RenderKeptCrateComponents(pkg, own, nil, "")
 	require.NoError(t, err)
 	assert.Empty(t, comps)
 
-	_, err = RenderKeptCrateComponents(pkg, []common.ApplicationComponent{{Name: "crate-aws-s3", Type: "webservice"}}, nil, "", nil)
+	_, err = RenderKeptCrateComponents(pkg, []common.ApplicationComponent{{Name: "crate-aws-s3", Type: "webservice"}}, nil, "")
 	require.ErrorContains(t, err, `component "crate-aws-s3" is the name of the component that keeps crate aws-s3`)
 }
 
@@ -307,6 +334,12 @@ func TestCratesRemovedBy(t *testing.T) {
 	crates, _, err = CratesRemovedBy(ctx, cli, crateApp)
 	require.NoError(t, err)
 	assert.Empty(t, crates, "a crate Application is restored by the one that dispatched it")
+
+	orphaned := fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithObjects(crateApp.DeepCopy()).Build()
+	crates, chain, err = CratesRemovedBy(ctx, orphaned, crateApp)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"aws-s3"}, crates, "a crate Application nothing restores removes its crate")
+	assert.Equal(t, chainOf(crateApp), chain)
 
 	labelled := user.DeepCopy()
 	labelled.Labels = map[string]string{velatypes.LabelDefinitionCrate: "aws-s3"}

@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -35,14 +36,18 @@ import (
 // an Application deletes what it dispatched, so app removes the crates
 // whose crate Applications it dispatched and those of the addon
 // Applications it dispatched; an addon's own Application removes the
-// crates whose crate Applications it dispatched. A crate Application, one
-// in the system namespace that another Application dispatched, is not the
-// top of that chain: deleting one removes nothing here, since the
-// Application that dispatched it restores it.
+// crates whose crate Applications it dispatched. A crate Application whose
+// dispatching Application still exists is not the top of that chain:
+// deleting one removes nothing here, since that Application restores it.
+// One with no such Application removes its own crate.
 func CratesRemovedBy(ctx context.Context, cli client.Reader, app *v1beta1.Application) ([]string, map[types.NamespacedName]bool, error) {
 	chain := map[types.NamespacedName]bool{{Namespace: app.Namespace, Name: app.Name}: true}
 	if isCrateApplication(app) {
-		return nil, chain, nil
+		restored, err := dispatcherExists(ctx, cli, app)
+		if err != nil || restored {
+			return nil, chain, err
+		}
+		return []string{app.Labels[velatypes.LabelDefinitionCrate]}, chain, nil
 	}
 	crates := map[string]bool{}
 	addons := []*v1beta1.Application{}
@@ -83,10 +88,26 @@ func CratesRemovedBy(ctx context.Context, cli client.Reader, app *v1beta1.Applic
 }
 
 // isCrateApplication reports whether app is a crate Application: one in the
-// system namespace, labelled with its crate, that another Application
-// dispatched. A label alone is anyone's to write.
+// system namespace labelled with its crate. A label alone is anyone's to
+// write elsewhere.
 func isCrateApplication(app *v1beta1.Application) bool {
-	return app.Namespace == velatypes.DefaultKubeVelaNS && app.Labels[velatypes.LabelDefinitionCrate] != "" && app.Labels[oam.LabelAppName] != ""
+	return app.Namespace == velatypes.DefaultKubeVelaNS && app.Labels[velatypes.LabelDefinitionCrate] != ""
+}
+
+// dispatcherExists reports whether the Application app's dispatch labels
+// name exists, which restores app once it is deleted.
+func dispatcherExists(ctx context.Context, cli client.Reader, app *v1beta1.Application) (bool, error) {
+	name, namespace := app.Labels[oam.LabelAppName], app.Labels[oam.LabelAppNamespace]
+	if name == "" || namespace == "" {
+		return false, nil
+	}
+	if err := cli.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &v1beta1.Application{}); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read Application %s/%s, which dispatched %s/%s: %w", namespace, name, app.Namespace, app.Name, err)
+	}
+	return true, nil
 }
 
 // dispatchedApplications are the Applications in the system namespace that
