@@ -245,7 +245,7 @@ func (up AddonUpgrade) installed(ctx context.Context, pkg *addon.InstallPackage)
 		app.Labels[oam.LabelAddonVersion] = up.PreviousVersion
 		app.Annotations = map[string]string{oam.AnnotationAddonPreviousVersion: up.PreviousVersion}
 	}
-	if v, err := addon.InstalledParameterVersion(pkg, up.PreviousParameters); err != nil {
+	if v, err := addon.InstalledParameterVersion(ctx, pkg, up.PreviousParameters, addon.UpgradeInputs{}); err != nil {
 		if up.PreviousParameters != nil {
 			return nil, fmt.Errorf("previousParameters: %w", err)
 		}
