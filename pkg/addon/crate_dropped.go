@@ -57,7 +57,8 @@ type KeptCrate struct {
 	// the addon no longer carries its source. Nil for an imported crate.
 	Inline *crate.Crate `json:"inline,omitempty"`
 	// Placement is where the installed crate Application of an inline crate
-	// put its runtime objects, so they stay there; nil when it records none.
+	// put its runtime objects, so they stay there; nil when it records none,
+	// as a flat crate Application, which installs on the hub, does not.
 	Placement *v1alpha1.Placement `json:"placement,omitempty"`
 }
 
@@ -150,33 +151,31 @@ func keepDroppedCrates(ctx context.Context, cli client.Client, pkg *InstallPacka
 }
 
 // usedCrateLine is a line of a crate in use: the deprecated-by of the
-// earliest version that deprecated any of its definitions, empty when none
-// has.
+// earliest version that deprecated any of its definitions in use, empty
+// when none has, and whether one in use is deprecated by none, so the crate
+// installed it itself.
 type usedCrateLine struct {
 	deprecatedBy string
+	fresh        bool
 }
 
 // usedCrateLines are the lines of an installed crate's definitions defs
 // that users use any of.
 func usedCrateLines(defs []unstructured.Unstructured, users map[string][]types.NamespacedName) map[string]usedCrateLine {
-	used := map[string]bool{}
-	first := map[string]string{}
+	out := map[string]usedCrateLine{}
 	for i := range defs {
 		d := &defs[i]
 		line := d.GetLabels()[velatypes.LabelDefinitionCrateAPIVersion]
-		if line == "" {
+		if line == "" || len(users[d.GetKind()+"/"+d.GetName()]) == 0 {
 			continue
 		}
-		if len(users[d.GetKind()+"/"+d.GetName()]) > 0 {
-			used[line] = true
+		l := out[line]
+		if v := d.GetAnnotations()[oam.AnnotationDefinitionDeprecatedBy]; v == "" {
+			l.fresh = true
+		} else if l.deprecatedBy == "" || deprecatedBefore(v, l.deprecatedBy) {
+			l.deprecatedBy = v
 		}
-		if v := d.GetAnnotations()[oam.AnnotationDefinitionDeprecatedBy]; v != "" && (first[line] == "" || deprecatedBefore(v, first[line])) {
-			first[line] = v
-		}
-	}
-	out := make(map[string]usedCrateLine, len(used))
-	for line := range used {
-		out[line] = usedCrateLine{deprecatedBy: first[line]}
+		out[line] = l
 	}
 	return out
 }
@@ -184,10 +183,12 @@ func usedCrateLines(defs []unstructured.Unstructured, users map[string][]types.N
 // keptImportProperties are the properties of the type: crate component
 // that keeps the lines of the imported crate name in use: comp's, pinned to
 // the version the crate Application installed, with every line off but
-// those. A line not yet deprecated is one the crate installed itself, so it
-// is kept as a deprecated line, by by; one already deprecated is kept by
-// the crate render as it keeps any used line it would leave out, with the
-// deprecated-by it has.
+// those. A line with a definition in use that no version deprecated is one
+// the crate installed itself, so it is kept as a deprecated line, by the
+// earliest version that deprecated another of its definitions in use, else
+// by; a line all of whose definitions in use are deprecated is kept by the
+// crate render as it keeps any used line it would leave out, with the
+// deprecated-by they have.
 func keptImportProperties(ctx context.Context, cli client.Client, name string, comp *common2.ApplicationComponent, lines map[string]usedCrateLine, by string) (map[string]interface{}, error) {
 	props := map[string]interface{}{}
 	if comp.Properties != nil && len(comp.Properties.Raw) > 0 {
@@ -202,7 +203,11 @@ func keptImportProperties(ctx context.Context, cli client.Client, name string, c
 	props["onlyLines"] = []string{}
 	deprecated := map[string]string{}
 	for line, l := range lines {
-		if l.deprecatedBy == "" {
+		if !l.fresh {
+			continue
+		}
+		deprecated[line] = l.deprecatedBy
+		if deprecated[line] == "" {
 			deprecated[line] = by
 		}
 	}
@@ -281,11 +286,11 @@ func componentNamed(app *v1beta1.Application, name string) *common2.ApplicationC
 // addon.KeptCrates, named as the installed addon Application names it: a
 // type: crate component for an imported crate, and a k8s-objects component
 // holding the crate Application for an inline one, which installs its
-// definitions in namespace and goes where the addon goes, read from
-// policies. A crate a component of existingComponents installs is not
-// kept, since that component installs it. Each depends on every name in
-// resourceComponentNames, as the crate components of the addon do.
-func RenderKeptCrateComponents(addon *InstallPackage, existingComponents []common2.ApplicationComponent, resourceComponentNames []string, namespace string, policies []v1beta1.AppPolicy) ([]common2.ApplicationComponent, error) {
+// definitions in namespace and its runtime objects where its installed crate
+// Application put them. A crate a component of existingComponents installs
+// is not kept, since that component installs it. Each depends on every name
+// in resourceComponentNames, as the crate components of the addon do.
+func RenderKeptCrateComponents(addon *InstallPackage, existingComponents []common2.ApplicationComponent, resourceComponentNames []string, namespace string) ([]common2.ApplicationComponent, error) {
 	if len(addon.KeptCrates) == 0 {
 		return nil, nil
 	}
@@ -309,14 +314,7 @@ func RenderKeptCrateComponents(addon *InstallPackage, existingComponents []commo
 			comp.Type = "crate"
 			props = k.Imported
 		case k.Inline != nil:
-			place := k.Placement
-			if place == nil {
-				var err error
-				if place, err = cratePlacement(addon.Name, inlineSource(k.Name), nil, policies); err != nil {
-					return nil, err
-				}
-			}
-			app, err := crateservice.RenderApplication(k.Inline, namespace, place)
+			app, err := crateservice.RenderApplication(k.Inline, namespace, k.Placement)
 			if err != nil {
 				return nil, fmt.Errorf("render crate %s, kept while Applications use it, for addon %s: %w", k.Name, addon.Name, err)
 			}

@@ -127,6 +127,12 @@ func TestDeleteRemovingACrateInUseIsRefused(t *testing.T) {
 		assert.Contains(t, resp.Result.Message, "aws-s3/v1/bucket (used by team-a/shop)")
 		assert.Contains(t, resp.Result.Message, oam.AnnotationAllowInUseRemoval+`="true"`)
 	}
+
+	h, _, addonApp, crateApp := removalCluster(t, true)
+	require.NoError(t, h.Client.Delete(context.Background(), addonApp))
+	resp := h.Handle(context.Background(), deleteRequest(t, crateApp, "alice"))
+	require.False(t, resp.Allowed, "a crate Application nothing restores is refused like any other installer")
+	assert.Contains(t, resp.Result.Message, "removes crate aws-s3")
 }
 
 func TestDeleteRemovingACrateInUseIsAdmitted(t *testing.T) {
