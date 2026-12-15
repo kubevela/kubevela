@@ -566,3 +566,22 @@ func TestStatusConcatEscapesItsText(t *testing.T) {
 		t.Fatalf("The concatenated status does not compile as CUE: %v (%s)", err, cue)
 	}
 }
+
+func TestStatusFormatEscapesWhitespace(t *testing.T) {
+	s := Status()
+	expr := s.Format("a\tb\nc\rd %v", s.SpecField("spec.replicas"))
+
+	cue := expr.ToCUE()
+	if _, err := parser.ParseFile("status.cue", "out: "+cue); err != nil {
+		t.Fatalf("A template with whitespace does not compile as CUE: %v (%s)", err, cue)
+	}
+	// A raw newline inside the quoted string would end it, so each one is escaped.
+	for _, want := range []string{`\t`, `\n`, `\r`} {
+		if !strings.Contains(cue, want) {
+			t.Errorf("Expected the template to contain %s, got: %s", want, cue)
+		}
+	}
+	if strings.ContainsAny(cue, "\t\r") || strings.Contains(cue, "\n") && !strings.Contains(cue, `\n`) {
+		t.Errorf("Expected no raw control characters in the CUE string, got: %s", cue)
+	}
+}
