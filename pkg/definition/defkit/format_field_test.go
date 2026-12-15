@@ -36,3 +36,17 @@ func TestFormatFieldToCUEGeneralTemplate(t *testing.T) {
 		t.Errorf("formatFieldToCUE = %s, want %s", got, want)
 	}
 }
+
+func TestFormatFieldToCUETextAfterArgument(t *testing.T) {
+	g := &CUEGenerator{}
+	// Text after a %v keeps its place after the formatted argument.
+	got := g.formatFieldToCUE(&FormatField{format: "svc-%v.local", args: []FieldValue{FieldRef("port")}})
+	if want := `"svc-" + strconv.FormatInt(v.port, 10) + ".local"`; got != want {
+		t.Errorf("formatFieldToCUE = %s, want %s", got, want)
+	}
+	// An empty template with no arguments is still a CUE string, not an empty expression.
+	got = g.formatFieldToCUE(&FormatField{format: ""})
+	if want := `""`; got != want {
+		t.Errorf("formatFieldToCUE = %s, want %s", got, want)
+	}
+}
