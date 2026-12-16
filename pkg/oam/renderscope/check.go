@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/pkg/legacy"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 // The --legacy-* flags that keep the behaviour before confinement.
@@ -101,13 +102,17 @@ func (t Target) describe() string {
 	return what
 }
 
-// CheckRead decides a read by any definition, platform or tenant: it must be
-// on the hub cluster, of a namespaced type, in the hub Application's
-// namespace or a namespace whose read grant lists it. A read with no scope
-// recorded is refused. A read of one Namespace object is a read in the
-// namespace it names. --legacy-cross-namespace-reads can keep the old
-// behaviour.
+// CheckRead decides a read by any definition, platform or tenant. A render for
+// an Application in the system definition namespace reads anything, as it may
+// already write anything. Any other read must be on the hub cluster, of a
+// namespaced type, in the hub Application's namespace or a namespace whose
+// read grant lists it. A read with no scope recorded is refused. A read of one
+// Namespace object is a read in the namespace it names.
+// --legacy-cross-namespace-reads can keep the old behaviour.
 func CheckRead(ctx context.Context, t Target) error {
+	if s, ok := From(ctx); ok && s.AppNamespace == oam.SystemDefinitionNamespace {
+		return nil
+	}
 	return check(ctx, DefaultGrants, Read, t)
 }
 
