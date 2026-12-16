@@ -18,6 +18,7 @@ package renderscope
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"time"
@@ -167,9 +168,13 @@ func WithRefusalRecord(ctx context.Context) (context.Context, *atomic.Bool) {
 }
 
 func decide(ctx context.Context, g *Grants, access Access, t Target) error {
-	reason, clusterScoped, grantable := refusal(ctx, g, access, t)
+	reason, clusterScoped, grantable, locked := refusal(ctx, g, access, t)
 	if reason == "" {
 		return nil
+	}
+	if locked {
+		// An isolated namespace is closed to every grant, the legacy flags included.
+		return errors.New(reason)
 	}
 	mode, flag := LegacyCrossNamespaceReads, FlagCrossNamespaceReads
 	switch {
@@ -190,19 +195,20 @@ func decide(ctx context.Context, g *Grants, access Access, t Target) error {
 }
 
 // refusal is why the access is refused, or empty when it is allowed, whether
-// it was refused for reaching a cluster-scoped object, and whether a grant
-// would allow it.
-func refusal(ctx context.Context, g *Grants, access Access, t Target) (string, bool, bool) {
-	r, grantable := refusalReason(ctx, g, access, t)
+// it was refused for reaching a cluster-scoped object, whether a grant would
+// allow it, and whether the target is locked against grants.
+func refusal(ctx context.Context, g *Grants, access Access, t Target) (string, bool, bool, bool) {
+	r, grantable, locked := refusalReason(ctx, g, access, t)
 	t = namespaceObjectRead(access, t)
 	s, ok := From(ctx)
 	scoped := ok && s.AppNamespace != ""
-	return r, r != "" && scoped && !t.Namespaced, grantable
+	return r, r != "" && scoped && !t.Namespaced, grantable, locked
 }
 
-// refusalReason is why the access is refused, or empty when it is allowed, and
-// whether an annotation an administrator adds (a grant) would allow it.
-func refusalReason(ctx context.Context, g *Grants, access Access, t Target) (string, bool) {
+// refusalReason is why the access is refused, or empty when it is allowed,
+// whether a grant (an annotation or an access rule) would allow it, and
+// whether the target namespace is isolated, which no grant or flag lifts.
+func refusalReason(ctx context.Context, g *Grants, access Access, t Target) (string, bool, bool) {
 	t = namespaceObjectRead(access, t)
 	s, ok := From(ctx)
 	who := "a definition"
@@ -225,37 +231,45 @@ func refusalReason(ctx context.Context, g *Grants, access Access, t Target) (str
 	}
 	switch {
 	case !ok || s.AppNamespace == "":
-		return fmt.Sprintf("%s may not %s %s: the render records no Application namespace", who, verb, t.describe()), false
+		return fmt.Sprintf("%s may not %s %s: the render records no Application namespace", who, verb, t.describe()), false, false
 	case !multicluster.IsLocal(t.Cluster) && !t.Namespaced:
-		return fmt.Sprintf("%s may not %s %s: %s", who, verb, t.describe(), outside), false
+		return fmt.Sprintf("%s may not %s %s: %s", who, verb, t.describe(), outside), false, false
 	case s.placedIn(t.Cluster, t.Namespace):
 		// A namespace the Application's topology places it into on this
 		// cluster is its own there, Secrets included.
-		return "", false
+		return "", false, false
 	case !multicluster.IsLocal(t.Cluster):
-		return fmt.Sprintf("%s may not %s %s: definitions reach the hub cluster only, and on another cluster only the namespaces the Application's topology places it into there", who, verb, t.describe()), false
+		return fmt.Sprintf("%s may not %s %s: definitions reach the hub cluster only, and on another cluster only the namespaces the Application's topology places it into there", who, verb, t.describe()), false, false
+	case !t.Namespaced && access == Read:
+		if g.ClusterScoped(ctx, Read, s.AppNamespace, t.GroupKind) == nil {
+			return "", false, false
+		}
+		return fmt.Sprintf("%s may not %s %s: %s; an administrator can allow reads of the kind for namespace %s with a cluster-scoped-access rule",
+			who, verb, t.describe(), outside, s.AppNamespace), true, false
 	case !t.Namespaced:
-		return fmt.Sprintf("%s may not %s %s: %s", who, verb, t.describe(), outside), false
+		return fmt.Sprintf("%s may not %s %s: %s", who, verb, t.describe(), outside), false, false
 	case t.Namespace == "":
-		return fmt.Sprintf("%s may not %s %s: name the namespace", who, verb, t.describe()), false
+		return fmt.Sprintf("%s may not %s %s: name the namespace", who, verb, t.describe()), false, false
 	case t.Namespace == s.AppNamespace:
-		return "", false
+		return "", false, false
+	case s.AppNamespace != oam.SystemDefinitionNamespace && g.Isolated(ctx, t.Namespace):
+		return fmt.Sprintf("%s for an Application in %s may not %s %s: %v", who, s.AppNamespace, verb, t.describe(), errIsolated(t.Namespace)), false, true
 	case access == Read && !t.List && t.Name != "" && GroupKindKey(t.GroupKind.Group, t.GroupKind.Kind) == GroupKindKey("", secretKind.Kind):
 		// A Secret is read across namespaces only with its own grant.
 		if err := g.SecretAllowed(ctx, s.AppNamespace, t.Namespace, t.Name); err != nil {
 			return fmt.Sprintf("%s for an Application in %s may not %s %s: %v; a Namespace grant never covers Secrets: "+
-				"annotate the Secret itself with %s: %s", who, s.AppNamespace, verb, t.describe(), err, AnnotationReadableFrom, s.AppNamespace), true
+				"annotate the Secret itself with %s: %s", who, s.AppNamespace, verb, t.describe(), err, AnnotationReadableFrom, s.AppNamespace), true, false
 		}
-		return "", false
+		return "", false, false
 	case excludedBuiltin(access, t.GroupKind):
 		return fmt.Sprintf("%s for an Application in %s may not %s %s: %s is never granted across namespaces", who, s.AppNamespace, verb, t.describe(),
-			describeGK(t.GroupKind)), false
+			describeGK(t.GroupKind)), false, false
 	}
 	if err := g.Allowed(ctx, access, s.AppNamespace, t.Namespace, t.GroupKind); err != nil {
 		return fmt.Sprintf("%s for an Application in %s may not %s %s: %v; %s", who, s.AppNamespace, verb, t.describe(), err,
-			grantHint(access, s.AppNamespace, t.Namespace)), true
+			grantHint(access, s.AppNamespace, t.Namespace)), true, false
 	}
-	return "", false
+	return "", false, false
 }
 
 // describe names d as a refusal does: its kind, name and, when known, the

@@ -88,3 +88,47 @@ func TestARefObjectSecretFromAnotherNamespaceNeedsItsGrant(t *testing.T) {
 	require.NoError(t, err, "--legacy-cross-namespace-reads=audit keeps the old behaviour")
 	require.Len(t, objs, 2)
 }
+
+// An isolated namespace grants nothing to ref-objects in another namespace:
+// not a Secret's own grant, not the cluster-wide ref-objects scope, and not
+// --legacy-cross-namespace-reads. Its own Applications and those in
+// vela-system still refer into it.
+func TestRefObjectsFromAnIsolatedNamespace(t *testing.T) {
+	ctx := context.Background()
+	require.NoError(t, client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name: "rs-locked", Annotations: map[string]string{renderscope.AnnotationIsolated: "true"}}})))
+	for _, ns := range []string{"rs-app", "vela-system"} {
+		require.NoError(t, client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})))
+	}
+	for _, obj := range []client.Object{
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "rs-locked", Name: "shared",
+			Annotations: map[string]string{renderscope.AnnotationReadableFrom: "rs-app"}}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "rs-locked", Name: "settings"}},
+	} {
+		require.NoError(t, client.IgnoreAlreadyExists(k8sClient.Create(ctx, obj)))
+	}
+	prev, prevMode, prevScope := renderscope.DefaultGrants, renderscope.LegacyCrossNamespaceReads, RefObjectsAvailableScope
+	renderscope.DefaultGrants = renderscope.NewGrants(func() client.Reader { return k8sClient }, 0)
+	t.Cleanup(func() {
+		renderscope.DefaultGrants, renderscope.LegacyCrossNamespaceReads, RefObjectsAvailableScope = prev, prevMode, prevScope
+	})
+	byName := func(resource, name string) v1alpha1.ObjectReferrer {
+		return v1alpha1.ObjectReferrer{ObjectTypeIdentifier: v1alpha1.ObjectTypeIdentifier{Resource: resource},
+			ObjectSelector: v1alpha1.ObjectSelector{Namespace: "rs-locked", Name: name}}
+	}
+
+	for _, scope := range []string{RefObjectsAvailableScopeGlobal, RefObjectsAvailableScopeCluster} {
+		for _, mode := range []legacy.Mode{legacy.Off, legacy.On} {
+			RefObjectsAvailableScope, renderscope.LegacyCrossNamespaceReads = scope, mode
+			for _, sel := range []v1alpha1.ObjectReferrer{byName("secret", "shared"), byName("configmap", "settings")} {
+				_, err := SelectRefObjectsForDispatch(ctx, k8sClient, "rs-app", "comp", sel)
+				require.ErrorContains(t, err, "is isolated", "%s scope, legacy reads %s, %s", scope, mode, sel.Resource)
+			}
+			for _, appNs := range []string{"rs-locked", "vela-system"} {
+				objs, err := SelectRefObjectsForDispatch(ctx, k8sClient, appNs, "comp", byName("configmap", "settings"))
+				require.NoError(t, err, appNs)
+				require.Len(t, objs, 1)
+			}
+		}
+	}
+}

@@ -25,10 +25,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
+	"github.com/oam-dev/kubevela/pkg/accessrules"
 	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
@@ -309,4 +313,72 @@ func TestAnApplicationIsNotWrittenWhereItGainsAGrant(t *testing.T) {
 	noClient := NewChecker(scopes(nil), func() client.Reader { return nil }, time.Second)
 	require.Error(t, check(noClient, "team-a", app("crds")), "a Namespace whose grant cannot be read")
 	require.NoError(t, check(noClient, "team-a", app("team-a")), "its own namespace")
+}
+
+// rulesFrom is an access-rule Store over cfgs, read with a fake client.
+func rulesFrom(t *testing.T, cfgs ...*configv1alpha1.Config) *accessrules.Store {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, configv1alpha1.AddToScheme(scheme))
+	b := fake.NewClientBuilder().WithScheme(scheme)
+	for _, c := range cfgs {
+		b = b.WithObjects(c)
+	}
+	cli := b.Build()
+	return accessrules.NewStore(func() client.Reader { return cli }, time.Second, nil)
+}
+
+func clusterScopedRule(props string) *configv1alpha1.Config {
+	return &configv1alpha1.Config{
+		ObjectMeta: metav1.ObjectMeta{Name: "crossplane", Namespace: oam.SystemDefinitionNamespace},
+		Spec: configv1alpha1.ConfigSpec{
+			TemplateRef: &configv1alpha1.ConfigTemplateReference{Name: accessrules.TemplateClusterScopedAccess},
+			Properties:  &runtime.RawExtension{Raw: []byte(props)},
+		},
+	}
+}
+
+func TestClusterScopedAccessRules(t *testing.T) {
+	withModes(t, legacy.Off, legacy.Off)
+	c := checker(t,
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a", Labels: map[string]string{"crossplane": "true"}}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-b"}})
+	c.Rules = rulesFrom(t, clusterScopedRule(`{"rules":[{"name":"crossplane","namespaces":{"matchLabels":{"crossplane":"true"}},
+		"write":["ClusterRoleBinding.v1.rbac.authorization.k8s.io"]}]}`))
+
+	require.NoError(t, check(c, "team-a", crb()), "allowed by the rule")
+	err := check(c, "team-b", crb())
+	require.ErrorContains(t, err, "cluster-scoped-access rule")
+	require.ErrorContains(t, check(c, "team-a", obj("rbac.authorization.k8s.io/v1", "ClusterRole", "", "x")), "neither its Namespace nor an access rule")
+
+	t.Run("an Application in another namespace gains nothing", func(t *testing.T) {
+		app := obj("core.oam.dev/v1beta1", "Application", "team-a", "climb")
+		require.ErrorContains(t, check(c, "team-b", app), "access rule crossplane")
+		require.NoError(t, check(c, "team-a", obj("core.oam.dev/v1beta1", "Application", "team-a", "own")))
+	})
+	t.Run("an Application gains nothing it holds already, whichever way it holds it", func(t *testing.T) {
+		crbKind := "ClusterRoleBinding.v1.rbac.authorization.k8s.io"
+		c := checker(t,
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "by-rule", Labels: map[string]string{"crossplane": "true"}}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "by-annotation", Annotations: map[string]string{AnnotationAllowedClusterScopedTypes: crbKind}}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "readers", Labels: map[string]string{"readers": "true"}}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "plain"}})
+		c.Rules = rulesFrom(t, clusterScopedRule(`{"rules":[
+			{"name":"crossplane","namespaces":{"matchLabels":{"crossplane":"true"}},"write":["`+crbKind+`"]},
+			{"name":"readers","namespaces":{"matchLabels":{"readers":"true"}},"read":["ResourceTracker.v1beta1.core.oam.dev"]}]}`))
+		app := func(ns string) *unstructured.Unstructured { return obj("core.oam.dev/v1beta1", "Application", ns, "x") }
+		require.NoError(t, check(c, "by-annotation", app("by-rule")), "the annotation holds what the rule gives")
+		require.NoError(t, check(c, "by-rule", app("by-annotation")), "the rule holds what the annotation gives")
+		require.ErrorContains(t, check(c, "plain", app("by-rule")), "access rule crossplane")
+		require.ErrorContains(t, check(c, "plain", app("by-annotation")), "which Namespace plain does not")
+		require.ErrorContains(t, check(c, "plain", app("readers")), "access rule readers", "a read is gained too")
+	})
+	t.Run("an admin rule outside vela-system grants nothing", func(t *testing.T) {
+		cfg := clusterScopedRule(`{"rules":[{"name":"r","namespaces":{"names":["team-b"]},"write":["ClusterRoleBinding.v1.rbac.authorization.k8s.io"]}]}`)
+		cfg.Namespace = "team-b"
+		c2 := checker(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-b"}})
+		c2.Rules = rulesFrom(t, cfg)
+		require.Error(t, check(c2, "team-b", crb()))
+	})
 }

@@ -24,8 +24,8 @@ limitations under the License.
 //   - the system namespace is never a target;
 //   - a cluster-scoped object, or one of a kind no cluster reports, is
 //     written only when the Application's Namespace lists its kind in
-//     app.oam.dev/allowed-cluster-scoped-types, or a system definition
-//     granted it (Mark).
+//     app.oam.dev/allowed-cluster-scoped-types, a cluster-scoped-access rule
+//     allows it (pkg/accessrules), or a system definition granted it (Mark).
 //
 // Applications in the system namespace, which install addons, are not
 // confined. --legacy-cross-namespace-writes and
@@ -47,6 +47,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/oam-dev/kubevela/pkg/accessrules"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
@@ -114,6 +115,10 @@ type ScopeFunc func(ctx context.Context, cluster string, gk schema.GroupKind) (n
 
 // Checker applies the rules. Build it with NewChecker.
 type Checker struct {
+	// Rules, when set, allows cluster-scoped kinds beside the Namespace
+	// annotation.
+	Rules *accessrules.Store
+
 	scope  ScopeFunc
 	reader func() client.Reader
 	ttl    time.Duration
@@ -130,7 +135,10 @@ type grantEntry struct {
 	// error but its absence), as opposed to a grant that does not parse,
 	// which grants nothing.
 	unread bool
-	at     time.Time
+	// ns is the Namespace as read, when found is true.
+	ns    renderscope.Namespace
+	found bool
+	at    time.Time
 }
 
 // NewChecker returns a Checker that tells namespaced kinds with scope and
@@ -241,7 +249,7 @@ func (c *Checker) checkOne(ctx context.Context, owner string, m *unstructured.Un
 	if err == nil {
 		return nil
 	}
-	detail := fmt.Sprintf("an Application in namespace %s may not write %s %s%s: %s, and %v; an administrator can allow the kind with the annotation %s on Namespace %s",
+	detail := fmt.Sprintf("an Application in namespace %s may not write %s %s%s: %s, and %v; an administrator can allow the kind with the annotation %s on Namespace %s or a cluster-scoped-access rule",
 		owner, describe(gk), m.GetName(), where, reason, err, AnnotationAllowedClusterScopedTypes, owner)
 	if err := renderscope.LegacyClusterScopedWrites.Check(ctx, nil, nil, renderscope.FlagClusterScopedWrites, detail); err != nil {
 		// A dispatch or a Helm release refused here fails the workflow, which the
@@ -261,13 +269,30 @@ func (c *Checker) noGrantGained(ctx context.Context, owner string, app *unstruct
 	if target.unread {
 		return target.err
 	}
+	own := c.lookup(ctx, owner)
+	if c.Rules != nil && target.found && own.found {
+		ownWrites := own.kinds
+		if own.err != nil {
+			ownWrites = nil
+		}
+		if src := c.Rules.ClusterScopedGained(ctx, own.ns, target.ns, ownWrites); src != nil {
+			detail := fmt.Sprintf("an Application in namespace %s may not write Application %s/%s: access rule %s in Config %s allows Namespace %s cluster-scoped kinds it does not allow Namespace %s",
+				owner, app.GetNamespace(), app.GetName(), src.Rule, src.Config, app.GetNamespace(), owner)
+			if err := renderscope.LegacyCrossNamespaceWrites.Check(ctx, nil, nil, renderscope.FlagCrossNamespaceWrites, detail); err != nil {
+				return fmt.Errorf("%w; %s", err, renderscope.RestartAfterGrant)
+			}
+			return nil
+		}
+	}
 	if len(target.kinds) == 0 {
 		// a Namespace that does not exist yet, or whose grant does not parse, grants nothing
 		return nil
 	}
-	own := c.lookup(ctx, owner)
 	for gk := range target.kinds {
 		if _, ok := own.kinds[gk]; ok && own.err == nil {
+			continue
+		}
+		if c.Rules != nil && own.found && c.Rules.ClusterScoped(ctx, renderscope.Write, own.ns, gk) {
 			continue
 		}
 		detail := fmt.Sprintf("an Application in namespace %s may not write Application %s/%s: Namespace %s allows %s, which Namespace %s does not",
@@ -280,16 +305,22 @@ func (c *Checker) noGrantGained(ctx context.Context, owner string, app *unstruct
 	return nil
 }
 
-// granted returns nil when owner's Namespace lists gk.
+// granted returns nil when owner's Namespace lists gk, or an access rule
+// allows it for owner.
 func (c *Checker) granted(ctx context.Context, owner string, gk schema.GroupKind) error {
 	e := c.lookup(ctx, owner)
+	if e.err == nil {
+		if _, ok := e.kinds[renderscope.GroupKindKey(gk.Group, gk.Kind)]; ok {
+			return nil
+		}
+	}
+	if c.Rules != nil && e.found && c.Rules.ClusterScoped(ctx, renderscope.Write, e.ns, gk) {
+		return nil
+	}
 	if e.err != nil {
 		return e.err
 	}
-	if _, ok := e.kinds[renderscope.GroupKindKey(gk.Group, gk.Kind)]; !ok {
-		return errors.New("its Namespace does not allow the kind")
-	}
-	return nil
+	return errors.New("neither its Namespace nor an access rule allows the kind")
 }
 
 func (c *Checker) lookup(ctx context.Context, namespace string) grantEntry {
@@ -313,6 +344,8 @@ func (c *Checker) lookup(ctx context.Context, namespace string) grantEntry {
 		return grantEntry{err: errors.Wrap(err, "its Namespace's grant cannot be read"), unread: !apierrors.IsNotFound(err)}
 	}
 	e := parseGrant(ns.GetAnnotations()[AnnotationAllowedClusterScopedTypes])
+	e.ns = renderscope.Namespace{Name: namespace, Labels: ns.GetLabels(), Annotations: ns.GetAnnotations()}
+	e.found = true
 	e.at = c.now()
 	c.mu.Lock()
 	if len(c.grants) > 10000 {

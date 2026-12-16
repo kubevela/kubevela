@@ -317,6 +317,17 @@ func compileKinds(list []string, field string) (kinds, error) {
 // ownedGroups are the groups a group pattern may not reach into.
 var ownedGroups = []string{"k8s.io", "oam.dev", "kubevela.io"}
 
+// holdsGroup reports whether k covers every group the pattern group (a
+// suffix starting with ".") covers.
+func (k kinds) holdsGroup(group string) bool {
+	for _, g := range k.groups {
+		if strings.HasSuffix(group, g) {
+			return true
+		}
+	}
+	return false
+}
+
 func (k kinds) has(gk schema.GroupKind) bool {
 	key := renderscope.GroupKindKey(gk.Group, gk.Kind)
 	if _, ok := k.exact[key]; ok {
