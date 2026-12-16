@@ -511,3 +511,26 @@ func TestRefusalRecord(t *testing.T) {
 	require.Error(t, CheckRead(ctx, Target{Namespace: "vela-system", Name: "x", GroupKind: configMap, Namespaced: true}))
 	require.True(t, refused.Load())
 }
+
+// An Application in the system definition namespace reads what it may already
+// write: cluster-scoped objects, every namespace, other clusters. A tenant
+// Application rendered by the same system definition stays confined.
+func TestSystemApplicationReads(t *testing.T) {
+	withGrants(t, nsWith("team-a", nil), nsWith("vela-system", nil))
+	def := DefinitionRef{Kind: "WorkflowStepDefinition", Name: "annotate-namespaces", Namespace: "vela-system"}
+	system := WithDefinition(WithAppNamespace(context.Background(), "vela-system"), def)
+	tenant := WithDefinition(WithAppNamespace(context.Background(), "team-a"), def)
+	listNamespaces := Target{GroupKind: schema.GroupKind{Kind: "Namespace"}, List: true}
+	for _, target := range []Target{
+		listNamespaces,
+		{Name: "team-a", GroupKind: schema.GroupKind{Kind: "Namespace"}},
+		{Name: "pv", GroupKind: schema.GroupKind{Kind: "PersistentVolume"}},
+		{GroupKind: configMap, Namespaced: true, List: true},
+		{Namespace: "team-a", Name: "x", GroupKind: secret, Namespaced: true},
+		{Cluster: "edge", Namespace: "team-a", Name: "x", GroupKind: configMap, Namespaced: true},
+	} {
+		require.NoError(t, CheckRead(system, target), target.describe())
+	}
+	require.ErrorContains(t, CheckRead(tenant, listNamespaces), "cluster-scoped")
+	require.ErrorContains(t, CheckRead(tenant, Target{Namespace: "vela-system", Name: "x", GroupKind: configMap, Namespaced: true}), "readable-from")
+}
