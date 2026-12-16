@@ -330,6 +330,19 @@ definitionRestrictions:
     vela-cli:
       namespaces: ["vela-system"]
 
+## @section Access rule parameters
+
+## @descriptionStart
+## Access rules loosen the 1.12 confinement for the namespaces they match, without a --legacy-* flag:
+## namespace-access and cluster-scoped-access Configs, written by an administrator in the system
+## definition namespace, and namespace-sharing Configs, written in a tenant's own namespace by
+## someone who may update that Namespace. Without a Config of these templates nothing changes.
+## @descriptionEnd
+
+## @param accessRules.installConfigTemplates Install the namespace-access, cluster-scoped-access and namespace-sharing ConfigTemplates into the system definition namespace
+accessRules:
+  installConfigTemplates: true
+
 ## @section Legacy behaviour parameters
 
 ## @descriptionStart
