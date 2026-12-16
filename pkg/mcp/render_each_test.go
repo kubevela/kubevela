@@ -142,8 +142,8 @@ func TestRenderEachReportsEachUnnamedPolicyRedacted(t *testing.T) {
 	}
 }
 
-// A policy vela mcp could not render is rated as a component it could not render is: HIGH,
-// since what it changes is not in the change set.
+// A policy vela mcp could not render is rated HIGH, as a component it could not render is:
+// what it writes is not in the change set.
 func TestAPolicyNotRenderedIsHighRisk(t *testing.T) {
 	empty := func() *rendered {
 		return &rendered{app: appWith("a"), objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}}
@@ -159,4 +159,28 @@ func TestAPolicyNotRenderedIsHighRisk(t *testing.T) {
 		rules = append(rules, r.Rule)
 	}
 	require.Contains(t, rules, "policy-not-rendered")
+}
+
+// A component or policy left out of a change set is named as every other
+// name in it is: cleaned, and kept apart from a name that cleans the same.
+func TestNamesLeftOutAreShownCleaned(t *testing.T) {
+	hidden := "web\u200b"
+	app := appWith("web", hidden)
+	app.Spec.Policies = []v1beta1.AppPolicy{{Name: "pol\u200b", Type: "p"}}
+	empty := func() *rendered {
+		return &rendered{app: app, objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}}
+	}
+	base, target := empty(), empty()
+	target.notRendered = map[string]string{hidden: "refused"}
+	target.policiesNotRendered = map[string]string{"pol\u200b": "refused"}
+	cs := buildChangeSet(base, target)
+
+	comps := displayNames([]string{"web", hidden, "web", hidden})
+	require.Equal(t, []string{comps[hidden]}, cs.NotRendered)
+	require.NotEqual(t, "web", cs.NotRendered[0], "kept apart from the component named web")
+	require.Equal(t, []string{ident("pol\u200b")}, cs.PoliciesNotRendered)
+
+	for _, w := range notRenderedWarnings(target) {
+		require.NotContains(t, w, "\u200b", w)
+	}
 }

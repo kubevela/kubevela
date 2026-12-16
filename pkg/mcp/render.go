@@ -276,7 +276,7 @@ func notRenderedWarnings(rs ...*rendered) []string {
 				continue
 			}
 			seen[name] = true
-			out = append(out, fmt.Sprintf("component %s was not rendered in vela mcp, so its objects are not shown: %s", name, r.notRendered[name]))
+			out = append(out, fmt.Sprintf("component %s was not rendered in vela mcp, so its objects are not shown: %s", ident(name), r.notRendered[name]))
 		}
 	}
 	for _, r := range rs {
@@ -288,7 +288,7 @@ func notRenderedWarnings(rs ...*rendered) []string {
 				continue
 			}
 			seen["policy/"+name] = true
-			out = append(out, fmt.Sprintf("policy %s was not rendered: %s", name, r.policiesNotRendered[name]))
+			out = append(out, fmt.Sprintf("policy %s was not rendered: %s", ident(name), r.policiesNotRendered[name]))
 		}
 	}
 	return out

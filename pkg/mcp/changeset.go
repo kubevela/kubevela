@@ -256,6 +256,8 @@ func buildChangeSet(base, target *rendered) ChangeSet {
 	cs.ComponentsRemoved = displayEach(compNames, cs.ComponentsRemoved)
 	cs.ComponentsChanged = displayEach(compNames, cs.ComponentsChanged)
 	cs.PoliciesChanged = displayEach(policyNames, cs.PoliciesChanged)
+	cs.NotRendered = displayEach(compNames, cs.NotRendered)
+	cs.PoliciesNotRendered = displayEach(policyNames, cs.PoliciesNotRendered)
 	// Each resource names its owner the same way, so the risk rules match
 	// a changed render to its changed component.
 	for i := range cs.Resources {
