@@ -35,9 +35,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"time"
+
 	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
 	apitypes "github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/accessrules"
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/utils/common"
 )
 
@@ -146,4 +150,76 @@ func TestAllowConfigAccessIgnoresTheUserWithTheGateOff(t *testing.T) {
 		},
 	}).Build()
 	require.ErrorContains(t, AllowConfigAccess(asAlice, cli, "get", "team-b", "db", "", "team-a"), "feature gate is off")
+}
+
+// A namespace-sharing Config lets named namespaces read its namespace's Configs, legacy
+// Secrets and Config CRs alike, with no user to ask. Sensitive templates, and Configs whose
+// properties come from a Secret, are never shared, and writes never are.
+func TestAllowConfigAccessThroughSharing(t *testing.T) {
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.AuthenticateApplication, false)
+	ctx := context.Background()
+	template := func(name string, sensitive bool) *configv1alpha1.ConfigTemplate {
+		return &configv1alpha1.ConfigTemplate{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "vela-system"},
+			Spec: configv1alpha1.ConfigTemplateSpec{Sensitive: sensitive, Scope: configv1alpha1.ConfigTemplateScopeSystem}}
+	}
+	cfg := func(name, tmpl string) *configv1alpha1.Config {
+		return &configv1alpha1.Config{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team-b"},
+			Spec: configv1alpha1.ConfigSpec{TemplateRef: &configv1alpha1.ConfigTemplateReference{Name: tmpl},
+				Properties: &runtime.RawExtension{Raw: []byte(`{}`)}}}
+	}
+	fromSecret := cfg("from-secret", "image-registry")
+	fromSecret.Spec.Properties = nil
+	fromSecret.Spec.PropertiesFrom = &configv1alpha1.PropertiesReference{SecretRef: configv1alpha1.SecretKeySelector{Name: "s"}}
+	sharing := cfg("sharing", accessrules.TemplateNamespaceSharing)
+	sharing.Spec.Properties = &runtime.RawExtension{Raw: []byte(`{"readableBy":{"namespaces":{"names":["team-a"]}},
+		"configs":[{"namespaces":{"names":["team-a"]},"templates":["image-registry","creds","dns"]}]}`)}
+	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-b"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-c"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "platform-config", Labels: map[string]string{"platform": "true"}}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "locked", Annotations: map[string]string{accessrules.AnnotationIsolated: "true"}}},
+		template("image-registry", false), template("creds", true), template("dns", false),
+		cfg("registry", "image-registry"), cfg("token", "creds"), fromSecret, sharing,
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "legacy-dns", Namespace: "team-b",
+			Labels: map[string]string{apitypes.LabelConfigType: "dns"}}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "legacy-sensitive-dns", Namespace: "team-b",
+			Labels:      map[string]string{apitypes.LabelConfigType: "dns"},
+			Annotations: map[string]string{apitypes.AnnotationConfigSensitive: SensitiveAnnotationValue}}},
+		inNamespace(cfg("registry", "image-registry"), "locked"),
+		inNamespace(cfg("sharing", accessrules.TemplateNamespaceSharing), "locked", `{"configs":[{"namespaces":{"names":["team-a"]},"templates":["image-registry"]}]}`),
+		inNamespace(cfg("platform", accessrules.TemplateNamespaceAccess), "vela-system", `{"configs":{"rules":[{"name":"registry",
+			"namespaces":{"names":["team-b"]},"readableFrom":{"matchLabels":{"platform":"true"}},"templates":["image-registry"]}]}}`),
+	).Build()
+	prevRules, prevGrants := accessrules.Default, renderscope.DefaultGrants
+	accessrules.Default = accessrules.NewStore(func() client.Reader { return cli }, time.Second, nil)
+	renderscope.DefaultGrants = renderscope.NewGrants(func() client.Reader { return cli }, time.Second)
+	t.Cleanup(func() { accessrules.Default, renderscope.DefaultGrants = prevRules, prevGrants })
+
+	require.NoError(t, AllowConfigAccess(ctx, cli, "get", "team-b", "registry", "", "team-a"))
+	require.NoError(t, AllowConfigAccess(ctx, cli, "list", "team-b", "", "image-registry", "team-a"))
+	require.NoError(t, AllowConfigAccess(ctx, cli, "get", "team-b", "legacy-dns", "", "team-a"), "a legacy config Secret")
+	require.Error(t, AllowConfigAccess(ctx, cli, "get", "team-b", "token", "", "team-a"), "a sensitive template")
+	require.Error(t, AllowConfigAccess(ctx, cli, "list", "team-b", "", "creds", "team-a"), "a sensitive template")
+	require.Error(t, AllowConfigAccess(ctx, cli, "get", "team-b", "from-secret", "", "team-a"), "properties from a Secret")
+	require.Error(t, AllowConfigAccess(ctx, cli, "get", "team-b", "registry", "", "team-c"), "not named")
+	require.Error(t, AllowConfigAccess(ctx, cli, "get", "team-b", "missing", "", "team-a"))
+	require.Error(t, AllowConfigAccess(ctx, cli, "create", "team-b", "registry", "", "team-a"), "never a write")
+	require.Error(t, AllowConfigAccess(ctx, cli, "get", "team-b", "legacy-sensitive-dns", "", "team-a"), "a legacy Secret marked sensitive")
+
+	require.NoError(t, AllowConfigAccess(ctx, cli, "get", "team-b", "registry", "", "platform-config"), "an admin's namespace-access configs rule")
+	require.NoError(t, AllowConfigAccess(ctx, cli, "list", "team-b", "", "image-registry", "platform-config"))
+	require.Error(t, AllowConfigAccess(ctx, cli, "get", "team-b", "legacy-dns", "", "platform-config"), "the rule names image-registry only")
+
+	err := AllowConfigAccess(ctx, cli, "get", "locked", "registry", "", "team-a")
+	require.Error(t, err, "an isolated namespace shares nothing, its own sharing Config included")
+}
+
+// inNamespace moves cfg into namespace, with props when given.
+func inNamespace(cfg *configv1alpha1.Config, namespace string, props ...string) *configv1alpha1.Config {
+	cfg.Namespace = namespace
+	if len(props) > 0 {
+		cfg.Spec.Properties = &runtime.RawExtension{Raw: []byte(props[0])}
+	}
+	return cfg
 }
