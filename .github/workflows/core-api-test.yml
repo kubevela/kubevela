@@ -4,7 +4,8 @@ on:
     paths:
       - 'apis/**'
       - 'pkg/oam/**'
-      - 'pkg/legacy/**'
+      - 'pkg/legacy/*.go'
+      - 'pkg/legacy/legacytest/**'
       - 'pkg/utils/errors/**'
       - "hack/apis/**"
     branches:
