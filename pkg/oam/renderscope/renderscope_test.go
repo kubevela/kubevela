@@ -18,10 +18,12 @@ package renderscope
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kubevela/pkg/multicluster"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -31,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/oam-dev/kubevela/pkg/legacy"
 )
@@ -326,7 +329,7 @@ func TestSecretGrantsAreCachedForTTL(t *testing.T) {
 	s := secretWith("vault", "x", map[string]string{AnnotationReadableFrom: "team-a"})
 	scheme := runtime.NewScheme()
 	_ = corev1.AddToScheme(scheme)
-	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(s).Build()
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(nsWith("vault", nil), s).Build()
 	g := NewGrants(func() client.Reader { return cli }, time.Minute)
 	now := time.Now()
 	g.now = func() time.Time { return now }
@@ -474,7 +477,7 @@ func TestWithReader(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, TierPlatform, s.Tier, "the tier stays the consumer's")
 	cli := fake.NewClientBuilder().WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system"}}).Build()
-	reason, _ := refusalReason(ctx, NewGrants(func() client.Reader { return cli }, 0), Read,
+	reason, _, _ := refusalReason(ctx, NewGrants(func() client.Reader { return cli }, 0), Read,
 		Target{Namespace: "kube-system", Name: "x", GroupKind: configMap, Namespaced: true})
 	require.True(t, strings.HasPrefix(reason, "SourceDefinition vela-addon, resolved for ComponentDefinition web (namespace vela-system), for an Application in team-a may not read ConfigMap kube-system/x"), reason)
 }
@@ -533,4 +536,115 @@ func TestSystemApplicationReads(t *testing.T) {
 	}
 	require.ErrorContains(t, CheckRead(tenant, listNamespaces), "cluster-scoped")
 	require.ErrorContains(t, CheckRead(tenant, Target{Namespace: "vela-system", Name: "x", GroupKind: configMap, Namespaced: true}), "readable-from")
+}
+
+// fakeRules grants what its maps list.
+type fakeRules struct {
+	cross   map[string]bool // access/consumer/target
+	cluster map[string]bool // access/app/kind
+}
+
+func (f fakeRules) CrossNamespace(_ context.Context, access Access, consumer, target Namespace, _ schema.GroupKind) bool {
+	return f.cross[string(access)+"/"+consumer.Name+"/"+target.Name]
+}
+
+func (f fakeRules) ClusterScoped(_ context.Context, access Access, app Namespace, gk schema.GroupKind) bool {
+	return f.cluster[string(access)+"/"+app.Name+"/"+gk.Kind]
+}
+
+func TestRuleGrants(t *testing.T) {
+	withGrants(t, nsWith("team-a", nil), nsWith("ruled", nil), nsWith("plain", nil))
+	DefaultGrants.Rules = fakeRules{
+		cross:   map[string]bool{"read/team-a/ruled": true, "write/team-a/ruled": true},
+		cluster: map[string]bool{"read/team-a/Namespace": true, "write/team-a/ClusterRole": true},
+	}
+	tenant := WithDefinition(WithAppNamespace(context.Background(), "team-a"), DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "team-a"})
+	get := func(ns string, gk schema.GroupKind) Target {
+		return Target{Namespace: ns, Name: "x", GroupKind: gk, Namespaced: true}
+	}
+
+	require.NoError(t, CheckRead(tenant, get("ruled", configMap)))
+	require.NoError(t, CheckWrite(tenant, get("ruled", configMap)))
+	require.ErrorContains(t, CheckRead(tenant, get("plain", configMap)), "namespace-access rule")
+	require.ErrorContains(t, CheckRead(tenant, get("ruled", secret)), "never covers Secrets", "a rule never covers Secrets")
+	require.ErrorContains(t, CheckWrite(tenant, get("ruled", role)), "never granted", "nor the built-in write exclusions")
+
+	require.NoError(t, CheckRead(tenant, Target{GroupKind: schema.GroupKind{Kind: "Namespace"}, List: true}), "cluster-scoped read by rule")
+	err := CheckRead(tenant, Target{Name: "pv", GroupKind: schema.GroupKind{Kind: "PersistentVolume"}})
+	require.ErrorContains(t, err, "cluster-scoped-access rule")
+	require.ErrorContains(t, err, RestartAfterGrant)
+	require.Error(t, CheckWrite(tenant, Target{Name: "x", GroupKind: schema.GroupKind{Group: "rbac.authorization.k8s.io", Kind: "ClusterRole"}}),
+		"a tenant definition's cluster-scoped write is not lifted here; dispatch decides the Application's")
+}
+
+func TestIsolatedNamespace(t *testing.T) {
+	locked := map[string]string{AnnotationIsolated: "true", AnnotationReadableFrom: "*", AnnotationWritableFrom: "*"}
+	shared := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "locked", Annotations: map[string]string{AnnotationReadableFrom: "team-a"}}}
+	withGrants(t, nsWith("team-a", nil), nsWith("locked", locked), shared)
+	DefaultGrants.Rules = fakeRules{cross: map[string]bool{"read/team-a/locked": true}}
+	tenant := WithDefinition(WithAppNamespace(context.Background(), "team-a"), DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "team-a"})
+	get := func(ns string, gk schema.GroupKind) Target {
+		return Target{Namespace: ns, Name: "x", GroupKind: gk, Namespaced: true}
+	}
+
+	require.ErrorContains(t, CheckRead(tenant, get("locked", configMap)), "is isolated")
+	require.ErrorContains(t, CheckWrite(tenant, get("locked", configMap)), "is isolated")
+	require.ErrorContains(t, CheckRead(tenant, Target{Namespace: "locked", Name: "s", GroupKind: secret, Namespaced: true}), "is isolated")
+	require.ErrorContains(t, CheckRead(tenant, Target{Name: "locked", GroupKind: schema.GroupKind{Kind: "Namespace"}}), "is isolated")
+
+	withMode(t, &LegacyCrossNamespaceReads, legacy.On)
+	withMode(t, &LegacyCrossNamespaceWrites, legacy.On)
+	require.ErrorContains(t, CheckRead(tenant, get("locked", configMap)), "is isolated", "the legacy flags do not lift it")
+	require.ErrorContains(t, CheckWrite(tenant, get("locked", configMap)), "is isolated")
+
+	inside := WithDefinition(WithAppNamespace(context.Background(), "locked"), DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "locked"})
+	require.NoError(t, CheckRead(inside, get("locked", configMap)), "its own Applications")
+	require.NoError(t, CheckRead(inside, get("team-a", configMap)), "inbound only: with the flag on, it still reads out")
+	system := WithAppNamespace(context.Background(), "vela-system")
+	require.NoError(t, CheckRead(system, get("locked", configMap)), "vela-system Applications still reach it")
+	require.NoError(t, CheckWriteFor(context.Background(), "vela-system",
+		Provenance{Definition: DefinitionRef{Name: "t", Namespace: "team-a"}, Tier: TierTenant}, get("locked", configMap)),
+		"vela-system Applications still reach it, through a tenant definition too, with the flag on")
+}
+
+// TestGrantsReadTheHub: a render for a component placed on a managed cluster
+// carries that cluster in its context; grants, isolation and Secret grants
+// are always read from the hub's objects.
+func TestGrantsReadTheHub(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	shared := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "open", Annotations: map[string]string{AnnotationReadableFrom: "team-a"}}}
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(nsWith("open", map[string]string{AnnotationReadableFrom: "team-a"}), shared).Build()
+	var clusters []string
+	cli := interceptor.NewClient(base, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		cluster, _ := multicluster.ClusterFrom(ctx)
+		clusters = append(clusters, cluster)
+		return c.Get(ctx, key, obj, opts...)
+	}})
+	g := NewGrants(func() client.Reader { return cli }, time.Minute)
+	ctx := multicluster.WithCluster(context.Background(), "spoke")
+	require.NoError(t, g.Allowed(ctx, Read, "team-a", "open", configMap))
+	require.NoError(t, g.SecretAllowed(ctx, "team-a", "open", "s"))
+	require.NotEmpty(t, clusters)
+	for _, c := range clusters {
+		require.True(t, multicluster.IsLocal(c), "read on cluster %q", c)
+	}
+}
+
+// TestSecretGrantNeedsTheNamespace: whether a namespace is isolated is read
+// from its Namespace, so a Secret grant into a namespace that cannot be read
+// is refused rather than taken as not isolated.
+func TestSecretGrantNeedsTheNamespace(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	shared := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "locked", Annotations: map[string]string{AnnotationReadableFrom: "team-a"}}}
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(nsWith("locked", map[string]string{AnnotationIsolated: "true"}), shared).Build()
+	cli := interceptor.NewClient(base, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*corev1.Namespace); ok {
+			return errors.New("apiserver unreachable")
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+	g := NewGrants(func() client.Reader { return cli }, time.Minute)
+	require.ErrorContains(t, g.SecretAllowed(context.Background(), "team-a", "locked", "s"), "apiserver unreachable")
 }

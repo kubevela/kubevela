@@ -27,11 +27,7 @@ import (
 )
 
 // Namespace is what the rules see of a namespace.
-type Namespace struct {
-	Name        string
-	Labels      map[string]string
-	Annotations map[string]string
-}
+type Namespace = renderscope.Namespace
 
 // Source is the rule that granted an access.
 type Source struct {
@@ -408,6 +404,65 @@ func (s *Set) ClusterScoped(now time.Time, access renderscope.Access, app Namesp
 		}
 		if live(r.expires, now) && r.namespaces.matches(app) && k.has(gk) {
 			return &r.src
+		}
+	}
+	return nil
+}
+
+// ClusterScopedGained returns a live rule that gives Applications in target
+// a cluster-scoped kind, to write, read or refer to, that owner does not
+// hold, or nil. ownerWrites are the kinds owner's Namespace annotation lets
+// it write.
+func (s *Set) ClusterScopedGained(now time.Time, owner, target Namespace, ownerWrites map[schema.GroupKind]struct{}) *Source {
+	if s == nil {
+		return nil
+	}
+	var held [3][]kinds // write, read, refs of the rules owner has
+	for i := range s.clusterRules {
+		r := &s.clusterRules[i]
+		if live(r.expires, now) && r.namespaces.matches(owner) {
+			held[0] = append(held[0], r.write)
+			held[1] = append(held[1], r.read)
+			held[2] = append(held[2], r.refs)
+		}
+	}
+	holds := func(which int, gk schema.GroupKind) bool {
+		if which == 0 {
+			if _, ok := ownerWrites[gk]; ok {
+				return true
+			}
+		}
+		for _, k := range held[which] {
+			if k.has(gk) {
+				return true
+			}
+		}
+		return false
+	}
+	holdsGroup := func(which int, group string) bool {
+		for _, k := range held[which] {
+			if k.holdsGroup(group) {
+				return true
+			}
+		}
+		return false
+	}
+	for i := range s.clusterRules {
+		r := &s.clusterRules[i]
+		if !live(r.expires, now) || !r.namespaces.matches(target) || r.namespaces.matches(owner) {
+			continue
+		}
+		for which, k := range [3]kinds{r.write, r.read, r.refs} {
+			for gk := range k.exact {
+				if !holds(which, gk) {
+					return &r.src
+				}
+			}
+			for _, g := range k.groups {
+				if !holdsGroup(which, g) {
+					return &r.src
+				}
+			}
 		}
 	}
 	return nil

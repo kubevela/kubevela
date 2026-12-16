@@ -252,6 +252,48 @@ func TestExpiry(t *testing.T) {
 	}, s.Expired(nextDay))
 }
 
+func TestClusterScopedGained(t *testing.T) {
+	s := NewSet(part(t, "vela-system", TemplateClusterScopedAccess, `{"rules":[
+		{"name":"writes","namespaces":{"names":["team-*"]},"write":["ClusterRole.v1.rbac.authorization.k8s.io"]},
+		{"name":"reads","namespaces":{"names":["readers"]},"read":["ResourceTracker.v1beta1.core.oam.dev"]},
+		{"name":"refs","namespaces":{"names":["referrers"]},"refObjects":["PersistentVolume.v1"]},
+		{"name":"old","namespaces":{"names":["legacy"]},"write":["PersistentVolume.v1"],"expires":"2027-01-01"},
+		{"name":"ops-roles","namespaces":{"names":["ops"]},"write":["ClusterRole.v1.rbac.authorization.k8s.io"]},
+		{"name":"ops-aws","namespaces":{"names":["ops"]},"write":["*.aws.upbound.io"]},
+		{"name":"aws-s3","namespaces":{"names":["s3-team"]},"write":["*.s3.aws.upbound.io"]},
+		{"name":"aws-all","namespaces":{"names":["aws-team"]},"write":["*.upbound.io"]}]}`))
+	other := ns("other", nil)
+	none := map[schema.GroupKind]struct{}{}
+
+	src := s.ClusterScopedGained(now, other, ns("team-a", nil), none)
+	require.NotNil(t, src)
+	require.Equal(t, "writes", src.Rule)
+	require.Nil(t, s.ClusterScopedGained(now, ns("team-b", nil), ns("team-a", nil), none), "the owner has the rule already")
+	require.NotNil(t, s.ClusterScopedGained(now, other, ns("readers", nil), none), "reads are gained too")
+	require.NotNil(t, s.ClusterScopedGained(now, other, ns("referrers", nil), none), "and refObjects")
+	require.Nil(t, s.ClusterScopedGained(now, other, ns("legacy", nil), none), "expired")
+	require.NotNil(t, s.ClusterScopedGained(now.AddDate(-1, 0, 0), other, ns("legacy", nil), none))
+
+	t.Run("an owner holding the same kinds by another rule gains nothing", func(t *testing.T) {
+		require.Nil(t, s.ClusterScopedGained(now, ns("ops", nil), ns("team-a", nil), none))
+		require.NotNil(t, s.ClusterScopedGained(now, ns("team-a", nil), ns("ops", nil), none), "team-a has no aws rule")
+		require.Nil(t, s.ClusterScopedGained(now, ns("ops", nil), ns("s3-team", nil), none), "a narrower group pattern")
+		require.NotNil(t, s.ClusterScopedGained(now, ns("ops", nil), ns("aws-team", nil), none), "a broader group pattern")
+		require.NotNil(t, s.ClusterScopedGained(now, ns("readers", nil), ns("team-a", nil), none), "a read does not hold a write")
+	})
+	t.Run("or by its Namespace annotation", func(t *testing.T) {
+		roles := map[schema.GroupKind]struct{}{renderscope.GroupKindKey("rbac.authorization.k8s.io", "ClusterRole"): {}}
+		require.Nil(t, s.ClusterScopedGained(now, other, ns("team-a", nil), roles))
+		require.NotNil(t, s.ClusterScopedGained(now, other, ns("s3-team", nil), roles), "an annotation lists kinds, never a group pattern")
+	})
+
+	require.Nil(t, (*Set)(nil).ClusterScopedGained(now, other, ns("team-a", nil), none))
+	require.Nil(t, (*Set)(nil).RefObjects(now, ns("readers", nil), pv))
+	require.Nil(t, (*Set)(nil).CrossNamespace(now, renderscope.Read, other, ns("team-a", nil), deployment))
+	require.Nil(t, (*Set)(nil).ConfigRead(now, other, ns("team-a", nil), "dns", ""))
+	require.Nil(t, (*Set)(nil).Expired(now))
+}
+
 func TestLabelsNeverMatchSystemNamespaces(t *testing.T) {
 	s := NewSet(part(t, "vela-system", TemplateNamespaceAccess, `{"rules":[
 		{"name":"prod","namespaces":{"matchLabels":{"env":"prod"}},"writableFrom":{"namespaces":{"matchLabels":{"env":"prod"}}}}],
