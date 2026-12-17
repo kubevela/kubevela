@@ -24,7 +24,7 @@ import (
 							// an empty name matches any resource of the kind
 							_targetName: [if criterion.resource.name != _|_ {criterion.resource.name}, ""][0]
 							_conditionType: criterion.condition.type
-							_conditionStatus: *"True" | criterion.condition.status
+							_conditionStatus: [if criterion.condition.status != _|_ {criterion.condition.status}, "True"][0]
 							// Search through all outputs for matching resource
 							_matchingResources: [ for outputKey, resource in context.outputs 
 								if resource.kind == _targetKind && 
