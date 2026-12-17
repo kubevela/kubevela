@@ -180,7 +180,11 @@ func TestNamesLeftOutAreShownCleaned(t *testing.T) {
 	require.NotEqual(t, "web", cs.NotRendered[0], "kept apart from the component named web")
 	require.Equal(t, []string{ident("pol\u200b")}, cs.PoliciesNotRendered)
 
-	for _, w := range notRenderedWarnings(target) {
+	warnings := notRenderedWarnings(base, target)
+	require.Len(t, warnings, 2)
+	require.True(t, strings.HasPrefix(warnings[0], "component "+comps[hidden]+" was not rendered"), warnings[0])
+	require.NotContains(t, warnings[0], "component web was", "kept apart from the component named web")
+	for _, w := range warnings {
 		require.NotContains(t, w, "\u200b", w)
 	}
 }

@@ -237,21 +237,7 @@ func buildChangeSet(base, target *rendered) ChangeSet {
 		cs.SourcesChanged = !reflect.DeepEqual(base.app.Spec.Sources, target.app.Spec.Sources)
 		cs.GateRemoved = hasGate(base.app) && !hasGate(target.app)
 	}
-	// Names are shown cleaned, and kept apart when two clean to the same
-	// text, like everywhere else the model reads them.
-	var comps, pols []string
-	for _, r := range []*rendered{base, target} {
-		if r == nil {
-			continue
-		}
-		for _, c := range r.app.Spec.Components {
-			comps = append(comps, c.Name)
-		}
-		for _, p := range r.app.Spec.Policies {
-			pols = append(pols, p.Name)
-		}
-	}
-	compNames, policyNames := displayNames(comps), displayNames(pols)
+	compNames, policyNames := renderedDisplayNames(base, target)
 	cs.ComponentsAdded = displayEach(compNames, cs.ComponentsAdded)
 	cs.ComponentsRemoved = displayEach(compNames, cs.ComponentsRemoved)
 	cs.ComponentsChanged = displayEach(compNames, cs.ComponentsChanged)
