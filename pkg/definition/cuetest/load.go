@@ -442,6 +442,11 @@ func (l *loader) suite(file string) (*Suite, error) {
 			*hooks[h.When] = append(*hooks[h.When], h)
 			continue
 		case !isCase:
+			if !hidden {
+				if err := nestedCase(name, it.Value()); err != nil {
+					return nil, err
+				}
+			}
 			continue
 		}
 		c, err := l.testCase(file, name, it.Value(), fileAttrs)
@@ -459,6 +464,32 @@ func (l *loader) suite(file string) (*Suite, error) {
 		return nil, fmt.Errorf("hooks run against the cluster only step and source cases have, and this file has none")
 	}
 	return s, nil
+}
+
+// nestedCase reports a case declared below the top-level field group: only
+// top-level fields are cases, so one nested in a grouping struct would never
+// run, and the suite would still pass. Hidden fields and definitions are left
+// alone, since cases are often built from templates kept in them.
+func nestedCase(group string, v cue.Value) error {
+	var children []cue.Value
+	switch v.IncompleteKind() {
+	case cue.StructKind:
+		for it, _ := v.Fields(); it.Next(); {
+			children = append(children, it.Value())
+		}
+	case cue.ListKind:
+		children = listElems(v)
+	default:
+	}
+	for _, c := range children {
+		if c.LookupPath(cue.MakePath(cue.Str("$test"))).Exists() {
+			return fmt.Errorf("%s: a case nested under %q is never run; declare it as a top-level field", c.Path(), group)
+		}
+		if err := nestedCase(group, c); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (l *loader) testCase(file, name string, v cue.Value, fileAttrs []cue.Attribute) (*Case, error) {

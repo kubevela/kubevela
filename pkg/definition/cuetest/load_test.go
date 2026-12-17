@@ -351,3 +351,80 @@ x: test.#ComponentRender & {definition: "d", expect: output: #Crate}
 	require.Equal(t, "x", suites[0].Cases[0].Name)
 	require.Empty(t, suites[0].Cases[0].Run())
 }
+
+func TestLoadRejectsNestedCases(t *testing.T) {
+	const cm = `cm: {
+	type: "component"
+	attributes: workload: definition: {apiVersion: "v1", kind: "ConfigMap"}
+}
+template: {
+	output: {apiVersion: "v1", kind: "ConfigMap", data: value: parameter.value}
+	parameter: value: string
+}`
+	const flat = `"flat case passes": test.#ComponentRender & {
+	definition: "cm"
+	parameter: value: "a"
+	expect: output: data: value: "a"
+}
+`
+	const nested = `test.#ComponentRender & {
+		definition: "cm"
+		parameter: value: "a"
+		expect: output: data: value: "WRONG"
+	}`
+	cases := map[string]struct {
+		src string
+		err string
+	}{
+		"beside a top-level case": {
+			src: flat + "\"group\": {\n\t\"nested case would fail\": " + nested + "\n}\n",
+			err: `group."nested case would fail": a case nested under "group" is never run; declare it as a top-level field`,
+		},
+		"with no top-level case": {
+			src: "\"group\": {\n\t\"nested case would fail\": " + nested + "\n}\n",
+			err: `group."nested case would fail": a case nested under "group" is never run`,
+		},
+		"two levels down": {
+			src: flat + "outer: inner: deep: " + nested + "\n",
+			err: `outer.inner.deep: a case nested under "outer" is never run`,
+		},
+		"in a list": {
+			src: flat + "cases: [" + nested + "]\n",
+			err: `a case nested under "cases" is never run`,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, "cm.cue", cm)
+			write(t, dir, "cm_test.cue", "import \"vela/test\"\n\n"+tc.src)
+			suites, err := Load(dir)
+			require.NoError(t, err, "a file that fails to load is reported on its suite")
+			require.Len(t, suites, 1)
+			require.Empty(t, suites[0].Cases, "no case of a file with a nested case runs")
+			require.ErrorContains(t, suites[0].Err, tc.err)
+		})
+	}
+}
+
+func TestLoadAllowsCaseTemplatesInHiddenFields(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "d.cue", "d: type: \"component\"\ntemplate: {output: {apiVersion: \"v1\", kind: \"ConfigMap\", data: value: parameter.value}, parameter: value: string}")
+	write(t, dir, "a_test.cue", `import "vela/test"
+
+_base: test.#ComponentRender & {definition: "d"}
+helpers: {
+	_template: test.#ComponentRender & {definition: "d"}
+	values: ["a", "b"]
+}
+x: _base & {parameter: value: "a", expect: output: data: value: "a"}
+y: helpers._template & {parameter: value: "b", expect: output: data: value: "b"}
+`)
+	suites, err := Load(filepath.Join(dir, "a_test.cue"))
+	require.NoError(t, err)
+	require.NoError(t, suites[0].Err, "a case template in a hidden field is not a nested case")
+	require.Len(t, suites[0].Cases, 2)
+	for _, c := range suites[0].Cases {
+		require.Empty(t, c.Run(), c.Name)
+	}
+}
