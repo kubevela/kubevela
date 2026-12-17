@@ -138,12 +138,9 @@ func RenderAddonWith(dir string, in AddonInput) (*RenderedAddon, error) {
 		return nil, err
 	}
 	cli := fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithObjects(append(clusterSecrets(parameter), installed...)...).Build()
-	compared, note, err := addon.CheckUpgrade(ctx, cli, pkg, parameter, addon.UpgradeInputs{Acknowledged: in.Acknowledge})
+	compared, _, err := addon.CheckUpgrade(ctx, cli, pkg, parameter, addon.UpgradeInputs{Acknowledged: in.Acknowledge, RequireInstalledVersion: true})
 	if err != nil {
 		return nil, err
-	}
-	if strings.Contains(note, "upgrade rules are not applied") {
-		return nil, fmt.Errorf("%s", note)
 	}
 	pkg.Plan.UpgradeVersion = compared
 	if pkg.PreviousVersion, err = addon.PreviousAddonVersion(ctx, cli, pkg.Name, pkg.Version); err != nil {

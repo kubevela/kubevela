@@ -578,6 +578,9 @@ type UpgradeInputs struct {
 	// ChartVersions lists a chart's published versions; nil reads the
 	// repository's index.
 	ChartVersions func(ctx context.Context, repo, chart string) ([]string, error)
+	// RequireInstalledVersion makes an installed addon whose compared version
+	// is not recorded an error instead of a note that the rules are skipped.
+	RequireInstalledVersion bool
 }
 
 // CheckUpgrade applies pkg's upgrade rules to the move from the installed
@@ -611,6 +614,9 @@ func CheckUpgrade(ctx context.Context, cli client.Client, pkg *InstallPackage, a
 		skipped := fmt.Sprintf("the installed %s is not recorded, so the upgrade rules are not applied to this upgrade", comparedName(rules))
 		if note != "" {
 			skipped = note + "; " + skipped
+		}
+		if in.RequireInstalledVersion {
+			return "", "", errors.New(skipped)
 		}
 		return compared, skipped, nil
 	}
