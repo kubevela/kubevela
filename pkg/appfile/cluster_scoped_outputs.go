@@ -105,7 +105,7 @@ func confineSystemOutputs(pCtx process.Context, comp *Component, m *types.Compon
 			continue
 		}
 		gk := o.obj.GroupVersionKind().GroupKind()
-		namespaced, known := checker.Namespaced(ctx, "", gk)
+		namespaced, known := checker.NamespacedAmong(ctx, "", gk, objs)
 		switch {
 		case !known:
 		case !namespaced && scopeconfine.DefinitionGrants(definitionAnnotations(o.tmpl), gk):

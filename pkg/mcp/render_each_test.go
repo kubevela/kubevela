@@ -141,3 +141,50 @@ func TestRenderEachReportsEachUnnamedPolicyRedacted(t *testing.T) {
 		require.NotContains(t, why, "hunter2", "the reason is redacted")
 	}
 }
+
+// A policy vela mcp could not render is rated HIGH, as a component it could not render is:
+// what it writes is not in the change set.
+func TestAPolicyNotRenderedIsHighRisk(t *testing.T) {
+	empty := func() *rendered {
+		return &rendered{app: appWith("a"), objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}}
+	}
+	base, target := empty(), empty()
+	target.policiesNotRendered = map[string]string{"badpol": "refused"}
+	cs := buildChangeSet(base, target)
+	require.Equal(t, []string{"badpol"}, cs.PoliciesNotRendered)
+	risk := classify(cs)
+	require.Equal(t, RiskHigh, risk.Class)
+	var rules []string
+	for _, r := range risk.Rules {
+		rules = append(rules, r.Rule)
+	}
+	require.Contains(t, rules, "policy-not-rendered")
+}
+
+// A component or policy left out of a change set is named as every other
+// name in it is: cleaned, and kept apart from a name that cleans the same.
+func TestNamesLeftOutAreShownCleaned(t *testing.T) {
+	hidden := "web\u200b"
+	app := appWith("web", hidden)
+	app.Spec.Policies = []v1beta1.AppPolicy{{Name: "pol\u200b", Type: "p"}}
+	empty := func() *rendered {
+		return &rendered{app: app, objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}}
+	}
+	base, target := empty(), empty()
+	target.notRendered = map[string]string{hidden: "refused"}
+	target.policiesNotRendered = map[string]string{"pol\u200b": "refused"}
+	cs := buildChangeSet(base, target)
+
+	comps := displayNames([]string{"web", hidden, "web", hidden})
+	require.Equal(t, []string{comps[hidden]}, cs.NotRendered)
+	require.NotEqual(t, "web", cs.NotRendered[0], "kept apart from the component named web")
+	require.Equal(t, []string{ident("pol\u200b")}, cs.PoliciesNotRendered)
+
+	warnings := notRenderedWarnings(base, target)
+	require.Len(t, warnings, 2)
+	require.True(t, strings.HasPrefix(warnings[0], "component "+comps[hidden]+" was not rendered"), warnings[0])
+	require.NotContains(t, warnings[0], "component web was", "kept apart from the component named web")
+	for _, w := range warnings {
+		require.NotContains(t, w, "\u200b", w)
+	}
+}

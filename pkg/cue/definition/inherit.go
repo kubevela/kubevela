@@ -37,6 +37,9 @@ type rendered struct {
 	value cue.Value
 	// userErrors are the authored `errs:` from every level of the chain.
 	userErrors []string
+	// legacyErrs are the authored `legacyErrs:` from every level of the chain,
+	// by flag name.
+	legacyErrs map[string][]string
 	// levels is each level's compiled value, root first, empty when nothing was
 	// extended. The trait engine uses it to recover a patch strategy.
 	levels []cue.Value
@@ -67,7 +70,7 @@ func (d *def) renderChain(ctx process.Context, abstractTemplate, paramFile, cont
 	if err != nil {
 		return nil, err
 	}
-	return &rendered{value: res.Value, userErrors: res.Errs, levels: res.Levels}, nil
+	return &rendered{value: res.Value, userErrors: res.Errs, legacyErrs: res.LegacyErrs, levels: res.Levels}, nil
 }
 
 // patchOptionsFromLevels recovers a patch strategy declared anywhere in a chain.

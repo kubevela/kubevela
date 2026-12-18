@@ -70,7 +70,8 @@ func renderClusterScoped(t *testing.T, appNS, compType string, traits []string, 
 		switch gk {
 		case schema.GroupKind{Kind: "ConfigMap"}, schema.GroupKind{Group: "core.oam.dev", Kind: "Application"}:
 			return true, true
-		case schema.GroupKind{Group: "rbac.authorization.k8s.io", Kind: "ClusterRoleBinding"}:
+		case schema.GroupKind{Group: "rbac.authorization.k8s.io", Kind: "ClusterRoleBinding"},
+			schema.GroupKind{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}:
 			return false, true
 		}
 		return false, false
@@ -232,4 +233,27 @@ func TestAGrantedOutputATraitPatchesIsNotMarked(t *testing.T) {
 
 	_, err = renderClusterScoped(t, "vela-system", "crate", []string{"patching"}, nil, crate, patching)
 	require.NoError(t, err, "an Application in vela-system")
+}
+
+// A kind whose CustomResourceDefinition the component renders too is judged by that CRD, both
+// when the grant is marked and when the render is checked, so the definition's grant covers it.
+func TestASystemDefinitionGrantsAKindItsOwnCRDDefines(t *testing.T) {
+	withDefinitionGrants(t, true)
+	tmpl := `output: {apiVersion: "apiextensions.k8s.io/v1", kind: "CustomResourceDefinition", metadata: name: "widgets.example.com"
+	spec: {group: "example.com", scope: "Cluster", names: kind: "Widget"}}
+outputs: w: {apiVersion: "example.com/v1", kind: "Widget", metadata: name: "w"}`
+	granting := annotated(tenantCompDef("c", "vela-system", tmpl), map[string]string{
+		scopeconfine.AnnotationDefinitionAllowedClusterScopedTypes: "CustomResourceDefinition.v1.apiextensions.k8s.io,Widget.v1.example.com"})
+	objs, err := renderClusterScoped(t, "team-a", "c", nil, nil, granting)
+	require.NoError(t, err)
+	require.Len(t, objs, 2)
+	for _, o := range objs {
+		require.Contains(t, o.GetAnnotations(), scopeconfine.AnnotationClusterScopedGrant, "%s marked for dispatch", o.GetKind())
+	}
+	require.NoError(t, dispatchAdmits("team-a", objs))
+
+	other := annotated(tenantCompDef("c", "vela-system", tmpl), map[string]string{
+		scopeconfine.AnnotationDefinitionAllowedClusterScopedTypes: "CustomResourceDefinition.v1.apiextensions.k8s.io"})
+	_, err = renderClusterScoped(t, "team-a", "c", nil, nil, other)
+	require.ErrorContains(t, err, "Widget", "a kind the definition does not list is still refused")
 }

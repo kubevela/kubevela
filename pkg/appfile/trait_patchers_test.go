@@ -20,6 +20,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 )
 
 // patches reports whether tmpl patches anything.
@@ -70,4 +74,22 @@ if parameter.on {patch: metadata: labels: a: "b"}`), "if clause")
 	require.True(t, patches(`for k, v in {patch: {}} {(k): v}`), "for clause")
 	require.False(t, patches(`// patch: metadata: labels: a: "b"
 note: "patch"`))
+}
+
+// A trait inherits patch and patchOutputs from the definitions it extends, so a parent that
+// patches makes the trait a patcher of what the parent reaches.
+func TestInheritedPatchMakesATraitAPatcher(t *testing.T) {
+	trait := func(parent string) *Trait {
+		return &Trait{Name: "labels", Template: `parameter: {}`, FullTemplate: &Template{
+			TraitDefinition: &v1beta1.TraitDefinition{ObjectMeta: metav1.ObjectMeta{Name: "labels", Namespace: "team-a"}},
+			Ancestors:       []inherit.Level{{Name: "base-labels", Template: parent}},
+		}}
+	}
+	comp := &Component{Traits: []*Trait{trait(`patch: metadata: labels: a: "b"`)}}
+	require.Len(t, comp.patchers(true, nil), 1, "the parent's patch reaches the workload")
+	require.Empty(t, comp.patchers(false, nil))
+
+	comp = &Component{Traits: []*Trait{trait(`patchOutputs: svc: metadata: labels: a: "b"`)}}
+	require.Empty(t, comp.patchers(true, nil))
+	require.Len(t, comp.patchers(false, nil), 1, "the parent's patchOutputs reaches the outputs")
 }
