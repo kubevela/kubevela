@@ -122,6 +122,18 @@ _chart: {
 	expect: {healthy: false, message: "Deploying"}
 }
 
+"healthy when a criterion's expected False status holds": test.#ComponentStatus & _chart & {
+	parameter: healthStatus: [{resource: {kind: "StatefulSet", name: "redis"}, condition: {type: "Progressing", status: "False"}}]
+	observed: outputs: "helm-resource-0": status: conditions: [{type: "Progressing", status: "False"}]
+	expect: {healthy: true, message: "Deployed"}
+}
+
+"not healthy while a condition expected False is True": test.#ComponentStatus & _chart & {
+	parameter: healthStatus: [{resource: {kind: "StatefulSet", name: "redis"}, condition: {type: "Progressing", status: "False"}}]
+	observed: outputs: "helm-resource-0": status: conditions: [{type: "Progressing", status: "True"}]
+	expect: {healthy: false, message: "Deploying"}
+}
+
 "not healthy when no rendered resource matches a criterion": test.#ComponentStatus & _chart & {
 	parameter: healthStatus: [{resource: {kind: "Deployment", name: "redis"}, condition: type: "Available"}]
 	expect: healthy: false
