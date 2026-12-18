@@ -578,6 +578,9 @@ type UpgradeInputs struct {
 	// ChartVersions lists a chart's published versions; nil reads the
 	// repository's index.
 	ChartVersions func(ctx context.Context, repo, chart string) ([]string, error)
+	// RequireInstalledVersion makes an installed addon whose compared version
+	// is not recorded an error instead of a note that the rules are skipped.
+	RequireInstalledVersion bool
 }
 
 // CheckUpgrade applies pkg's upgrade rules to the move from the installed
@@ -611,6 +614,9 @@ func CheckUpgrade(ctx context.Context, cli client.Client, pkg *InstallPackage, a
 		skipped := fmt.Sprintf("the installed %s is not recorded, so the upgrade rules are not applied to this upgrade", comparedName(rules))
 		if note != "" {
 			skipped = note + "; " + skipped
+		}
+		if in.RequireInstalledVersion {
+			return "", "", errors.New(skipped)
 		}
 		return compared, skipped, nil
 	}
@@ -748,6 +754,25 @@ func parameterString(pkg *InstallPackage, args map[string]any, path []string) (s
 		return "", fmt.Errorf("addon %s: parameter.%s has no version: %w", pkg.Name, strings.Join(path, "."), err)
 	}
 	return s, nil
+}
+
+// InstalledParameterVersion resolves the version a parameter-comparing upgrade
+// rule compares for an installed addon with args over parameter.cue's defaults,
+// resolving a range through the same published versions CheckUpgrade reads.
+// Returns "" when pkg has no parameter-comparing upgrade rules.
+func InstalledParameterVersion(ctx context.Context, pkg *InstallPackage, args map[string]any, in UpgradeInputs) (string, error) {
+	if pkg.Conditions == nil || pkg.Conditions.Upgrades == nil || len(pkg.Conditions.Upgrades.Version) == 0 {
+		return "", nil
+	}
+	value, err := parameterString(pkg, args, pkg.Conditions.Upgrades.Version)
+	if err != nil {
+		return "", err
+	}
+	compared, _, err := ResolveVersion(value, publishedVersions(ctx, pkg, in))
+	if err != nil {
+		return "", fmt.Errorf("addon %s: %s: %w", pkg.Name, comparedName(pkg.Conditions.Upgrades), err)
+	}
+	return compared, nil
 }
 
 // AddonVersionsIn lists an addon's versions in a registry, or nil when the

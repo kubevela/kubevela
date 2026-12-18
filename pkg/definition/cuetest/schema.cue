@@ -148,8 +148,9 @@ package test
 	//   if context.addon.previousVersion != _|_ {
 	//     if context.addon.previousVersion.major < 2 {...}
 	//   }
-	// metadata.cue's upgrades rules apply to the move, as on an upgrade,
-	// except those comparing a parameter; without it, the render is a
+	// metadata.cue's upgrades rules apply to the move, as on an upgrade.
+	// An addon is also installed when previousParameters is set without
+	// it, and the rules apply to that too; with neither, the render is a
 	// fresh install and no rules apply.
 	previousVersion?: string
 	// previousParameters are the parameters the addon is installed with.
