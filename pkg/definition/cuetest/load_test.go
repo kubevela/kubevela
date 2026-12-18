@@ -423,6 +423,29 @@ template: {
 	}
 }
 
+func TestLoadAllowsOptionalAndOpenFieldsWithoutCases(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "d.cue", "d: type: \"component\"\ntemplate: {output: {apiVersion: \"v1\", kind: \"ConfigMap\", data: value: parameter.value}, parameter: value: string}")
+	write(t, dir, "a_test.cue", `import "vela/test"
+
+_template?: test.#ComponentRender & {definition: "d"}
+notes?: {owner: "platform"}
+settings: {replicas: 1} | [...int]
+
+"renders": test.#ComponentRender & {
+	definition: "d"
+	parameter: value: "a"
+	expect: output: data: value: "a"
+}
+`)
+	suites, err := Load(dir)
+	require.NoError(t, err)
+	require.Len(t, suites, 1)
+	require.NoError(t, suites[0].Err, "optional, hidden and open fields with no case in them are not cases")
+	require.Len(t, suites[0].Cases, 1)
+	require.Empty(t, suites[0].Cases[0].Run())
+}
+
 func TestLoadAllowsCaseTemplatesInHiddenFields(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "d.cue", "d: type: \"component\"\ntemplate: {output: {apiVersion: \"v1\", kind: \"ConfigMap\", data: value: parameter.value}, parameter: value: string}")
