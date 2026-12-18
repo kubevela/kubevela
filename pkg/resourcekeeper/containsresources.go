@@ -254,3 +254,15 @@ func overwriteKeys(current, values map[string]string) (map[string]string, bool) 
 	}
 	return current, changed
 }
+
+// ComponentResources is every resource the tracked Application has applied for a
+// component and not since deleted. Only trackers already loaded are read: a
+// tracker that does not exist yet holds nothing applied.
+//
+// Held under the keeper's lock, since a deploy step records into the trackers
+// from parallel tasks; the entries are copied out, without the stored manifest.
+func (h *resourceKeeper) ComponentResources(component string) []v1beta1.ManagedResource {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return componentResourcesIn(component, h._currentRT, h._rootRT)
+}

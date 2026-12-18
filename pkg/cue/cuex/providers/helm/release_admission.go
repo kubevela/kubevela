@@ -269,6 +269,17 @@ func (a *releaseAdmission) checkRelease(rel *release.Release) error {
 	return a.check(docs...)
 }
 
+// checkDeleteHooks checks the delete hooks of rel, which an uninstall runs.
+func (a *releaseAdmission) checkDeleteHooks(rel *release.Release) error {
+	var docs []string
+	for _, h := range rel.Hooks {
+		if isDeleteHook(h) {
+			docs = append(docs, h.Manifest)
+		}
+	}
+	return a.check(docs...)
+}
+
 func isDeleteHook(h *release.Hook) bool {
 	for _, e := range h.Events {
 		if e == release.HookPreDelete || e == release.HookPostDelete {

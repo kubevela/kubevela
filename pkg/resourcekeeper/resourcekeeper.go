@@ -43,6 +43,9 @@ type ResourceKeeper interface {
 	GarbageCollect(context.Context, ...GCOption) (bool, []v1beta1.ManagedResource, error)
 	StateKeep(context.Context) error
 	ContainsResources([]*unstructured.Unstructured) bool
+	// ComponentResources is every resource applied for a component and not since deleted. See
+	// the implementation.
+	ComponentResources(component string) []v1beta1.ManagedResource
 	ManifestMetadataChanged([]*unstructured.Unstructured) bool
 	RefreshRecordedMetadata(ctx context.Context, labels, annotations map[string]string, removed MetadataRemoval) (bool, error)
 	// RecordedComponentResources is what the current, root and earlier
