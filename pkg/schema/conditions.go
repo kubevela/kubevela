@@ -309,58 +309,14 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 	if !w.budget(ds) {
 		return fields, nil, false
 	}
-	outcomes := combinations(ds)
 	var own []Condition
 	for _, d := range ds {
 		own = addConditions(own, d.conds...)
 	}
 
-	type variant struct {
-		name  string
-		shape string
-		sel   cue.Selector
-		value cue.Value
-		prev  string
-		in    [][]outcome
-		// sub is the struct of the first outcome that produced it.
-		sub cue.Value
-	}
-	var order []string
-	variants := map[string]*variant{}
-	evaluated := 0
-	for _, combo := range outcomes {
-		if w.ctx != nil && w.ctx.Err() != nil {
-			// One discriminator may have many values; stop between them.
-			w.err = w.ctx.Err()
-			return fields, nil, false
-		}
-		sub := lookupShape(w.evaluate(ds, combo), path)
-		if !sub.Exists() {
-			continue
-		}
-		it, err := sub.Fields(cue.Optional(true))
-		if err != nil {
-			continue
-		}
-		evaluated++
-		prev := ""
-		for it.Next() {
-			sel := it.Selector()
-			name := labelName(sel)
-			if reads(ds, pathJoin(path, name)) {
-				prev = name
-				continue
-			}
-			key := name + "|" + shapeOf(it.Value()) + w.scalarKey(sub, sel, it.Value(), path, refs, depth)
-			vr, ok := variants[key]
-			if !ok {
-				vr = &variant{name: name, shape: key, sel: sel, value: it.Value(), prev: prev, sub: sub}
-				variants[key] = vr
-				order = append(order, key)
-			}
-			vr.in = append(vr.in, combo)
-			prev = name
-		}
+	variants, order, evaluated, ok := w.variantsOf(ds, path, refs, depth)
+	if !ok {
+		return fields, nil, false
 	}
 
 	shapes := map[string]int{}
@@ -401,21 +357,7 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 			conds = append(conds, d.condition(in))
 		}
 		if existing == nil && len(conds) == 0 && len(ds) > 1 && !everywhere {
-			// The combinations the field appears in are not a cross product of
-			// the discriminators, such as one guarded by `k == "a" && m == "x"`
-			// and by `k == "b" && m == "y"`: no condition per discriminator
-			// says that, so each copy carries the combination it applies to.
-			for _, combo := range vr.in {
-				var cc []Condition
-				for i, d := range ds {
-					cc = append(cc, d.condition([]outcome{combo[i]}))
-				}
-				fl := w.branchField(vr.sub, vr.sel, vr.value, path, refs, depth)
-				fl.pos = vr.value.Pos()
-				fl.Conditions = addConditions(append([]Condition(nil), own...), cc...)
-				fields = insertAfter(fields, fl, vr.prev)
-				split[fl.Name] = true
-			}
+			fields = w.splitByCombination(vr, ds, own, fields, path, refs, depth, split)
 			conditional = true
 			continue
 		}
@@ -440,9 +382,91 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 		}
 		conditional = conditional || !everywhere
 	}
-	// A field declared outside the bodies and refined in each of them is read
-	// first with every body's constraints at once. Once every outcome gives
-	// it a field of its own, that read stands for no outcome.
+	return dropShadowed(fields, unconditional, matched, split, produced, evaluated), found, conditional
+}
+
+// variant is one field of one shape and scalar key that some outcome of the
+// discriminators produces, with the combinations that produce it.
+type variant struct {
+	name  string
+	shape string
+	sel   cue.Selector
+	value cue.Value
+	prev  string
+	in    [][]outcome
+	// sub is the struct of the first outcome that produced it.
+	sub cue.Value
+}
+
+// variantsOf evaluates the object for every combination of the discriminators
+// and groups the fields it finds by name, shape and scalar key, in the order
+// they first appear. It reports the number of combinations that produced a
+// field, and false when the walk has to stop.
+func (w *walker) variantsOf(ds []*discriminator, path cue.Path, refs []string, depth int) (map[string]*variant, []string, int, bool) {
+	var order []string
+	variants := map[string]*variant{}
+	evaluated := 0
+	for _, combo := range combinations(ds) {
+		if w.ctx != nil && w.ctx.Err() != nil {
+			// One discriminator may have many values; stop between them.
+			w.err = w.ctx.Err()
+			return nil, nil, 0, false
+		}
+		sub := lookupShape(w.evaluate(ds, combo), path)
+		if !sub.Exists() {
+			continue
+		}
+		it, err := sub.Fields(cue.Optional(true))
+		if err != nil {
+			continue
+		}
+		evaluated++
+		prev := ""
+		for it.Next() {
+			sel := it.Selector()
+			name := labelName(sel)
+			if reads(ds, pathJoin(path, name)) {
+				prev = name
+				continue
+			}
+			key := name + "|" + shapeOf(it.Value()) + w.scalarKey(sub, sel, it.Value(), path, refs, depth)
+			vr, ok := variants[key]
+			if !ok {
+				vr = &variant{name: name, shape: key, sel: sel, value: it.Value(), prev: prev, sub: sub}
+				variants[key] = vr
+				order = append(order, key)
+			}
+			vr.in = append(vr.in, combo)
+			prev = name
+		}
+	}
+	return variants, order, evaluated, true
+}
+
+// splitByCombination adds one copy of the field for each combination it
+// appears in, when those combinations are not a cross product of the
+// discriminators, such as one guarded by `k == "a" && m == "x"` and by
+// `k == "b" && m == "y"`: no condition per discriminator says that, so each
+// copy carries the combination it applies to.
+func (w *walker) splitByCombination(vr *variant, ds []*discriminator, own []Condition, fields []*Field, path cue.Path, refs []string, depth int, split map[string]bool) []*Field {
+	for _, combo := range vr.in {
+		var cc []Condition
+		for i, d := range ds {
+			cc = append(cc, d.condition([]outcome{combo[i]}))
+		}
+		fl := w.branchField(vr.sub, vr.sel, vr.value, path, refs, depth)
+		fl.pos = vr.value.Pos()
+		fl.Conditions = addConditions(append([]Condition(nil), own...), cc...)
+		fields = insertAfter(fields, fl, vr.prev)
+		split[fl.Name] = true
+	}
+	return fields
+}
+
+// dropShadowed removes a field read before the split that no outcome gives a
+// copy of its own, once every outcome gives one under its name: the read with
+// every body's constraints at once then stands for no outcome.
+func dropShadowed(fields []*Field, unconditional, matched, split map[string]bool, produced map[string]int, evaluated int) []*Field {
 	kept := fields[:0]
 	for _, f := range fields {
 		if unconditional[f] && !matched[f] && split[f.Name] && produced[f.Name] == evaluated {
@@ -450,7 +474,7 @@ func (w *walker) branch(ds []*discriminator, fields []*Field, path cue.Path, ref
 		}
 		kept = append(kept, f)
 	}
-	return kept, found, conditional
+	return kept
 }
 
 // ErrSchemaBudget marks a template whose conditional fields take more
