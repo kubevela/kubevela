@@ -505,3 +505,55 @@ func TestGenerateEnumNarrowedInAnIfBodyByAPattern(t *testing.T) {
 	}
 	assert.Equal(t, []any{"px"}, narrowed, "the pattern rules out the other choice")
 }
+
+func TestGenerateFieldInSomeCombinationsOfTwoDiscriminators(t *testing.T) {
+	src := `parameter: {
+	k: "a" | "b"
+	m: "x" | "y"
+	if k == "a" && m == "x" {v?: =~"^p"}
+	if k == "b" && m == "y" {v?: =~"^p"}
+	if k == "a" && m == "y" {v?: =~"^q"}
+	if k == "b" && m == "x" {v?: =~"^q"}
+}`
+	ps := generate(t, src)
+
+	v := ps.OpenAPI.Properties["v"].Value
+	require.NotNil(t, v)
+	require.Len(t, v.AnyOf, 4, "one copy per combination")
+
+	// Each copy carries the combination it applies to, as k and m together
+	// cannot be said one condition at a time.
+	got := map[string][]string{}
+	for _, s := range v.AnyOf {
+		conds, ok := s.Value.Extensions[ExtensionConditions].([]map[string]any)
+		require.True(t, ok, "a copy with no condition shows for every value of k and m")
+		require.Len(t, conds, 2)
+		key := conds[0]["field"].(string) + "=" + conds[0]["value"].(string) +
+			"," + conds[1]["field"].(string) + "=" + conds[1]["value"].(string)
+		got[key] = append(got[key], s.Value.Pattern)
+	}
+	assert.Equal(t, []string{"^p"}, got["k=a,m=x"])
+	assert.Equal(t, []string{"^p"}, got["k=b,m=y"])
+	assert.Equal(t, []string{"^q"}, got["k=a,m=y"])
+	assert.Equal(t, []string{"^q"}, got["k=b,m=x"])
+}
+
+func TestGenerateFieldInSomeCombinationsOfThreeDiscriminators(t *testing.T) {
+	src := `parameter: {
+	k: "a" | "b"
+	m: "x" | "y"
+	n: "p" | "q"
+	if k == "a" && m == "x" && n == "p" {v?: string}
+	if k == "b" && m == "y" && n == "q" {v?: string}
+}`
+	ps := generate(t, src)
+
+	v := ps.OpenAPI.Properties["v"].Value
+	require.NotNil(t, v)
+	require.Len(t, v.AnyOf, 2, "one copy per combination")
+	for _, s := range v.AnyOf {
+		conds, ok := s.Value.Extensions[ExtensionConditions].([]map[string]any)
+		require.True(t, ok)
+		assert.Len(t, conds, 3, "every discriminator of the combination is checked")
+	}
+}
