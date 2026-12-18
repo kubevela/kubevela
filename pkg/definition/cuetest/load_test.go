@@ -392,6 +392,22 @@ template: {
 			src: flat + "cases: [" + nested + "]\n",
 			err: `a case nested under "cases" is never run`,
 		},
+		"as an optional field": {
+			src: flat + "group: {\n\t\"nested case would fail\"?: " + nested + "\n}\n",
+			err: `group."nested case would fail": a case nested under "group" is never run`,
+		},
+		"under an optional group": {
+			src: flat + "group?: {\n\t\"nested case would fail\": " + nested + "\n}\n",
+			err: `group."nested case would fail": a case nested under "group" is never run`,
+		},
+		"in a group that may be a struct or a list": {
+			src: flat + "group: {\n\t\"nested case would fail\": " + nested + "\n} | [...]\n",
+			err: `group."nested case would fail": a case nested under "group" is never run`,
+		},
+		"as an optional top-level field": {
+			src: flat + "\"optional case would fail\"?: " + nested + "\n",
+			err: `case "optional case would fail" is optional and is never run; remove the "?" after its name`,
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
