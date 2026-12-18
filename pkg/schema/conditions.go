@@ -466,7 +466,7 @@ func (w *walker) splitByCombination(vr *variant, ds []*discriminator, own []Cond
 // dropShadowed removes a field read before the split that no outcome gives a
 // copy of its own, once every outcome gives one under its name: the read with
 // every body's constraints at once then stands for no outcome.
-func dropShadowed(fields []*Field, unconditional, matched, split map[string]bool, produced map[string]int, evaluated int) []*Field {
+func dropShadowed(fields []*Field, unconditional, matched map[*Field]bool, split map[string]bool, produced map[string]int, evaluated int) []*Field {
 	kept := fields[:0]
 	for _, f := range fields {
 		if unconditional[f] && !matched[f] && split[f.Name] && produced[f.Name] == evaluated {
