@@ -408,7 +408,7 @@ func (l *loader) suite(file string) (*Suite, error) {
 	}
 	s := &Suite{File: file}
 	fileAttrs := v.Attributes(cue.DeclAttr)
-	it, err := v.Fields(cue.Hidden(true))
+	it, err := v.Fields(cue.Hidden(true), cue.Optional(true))
 	if err != nil {
 		return nil, err
 	}
@@ -417,6 +417,21 @@ func (l *loader) suite(file string) (*Suite, error) {
 	for it.Next() {
 		// A definition is a schema the cases use, never a case or a hook.
 		if it.Selector().IsDefinition() {
+			continue
+		}
+		// An optional field is never a case or a hook, so a case declared
+		// as one, or nested in one, would never run.
+		if it.IsOptional() {
+			if it.Selector().LabelType() == cue.HiddenLabel {
+				continue
+			}
+			name := it.Selector().Unquoted()
+			if it.Value().LookupPath(cue.MakePath(cue.Str("$test"))).Exists() {
+				return nil, fmt.Errorf("case %q is optional and is never run; remove the \"?\" after its name", name)
+			}
+			if err := nestedCase(name, it.Value()); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		if err := nestedHookMark(it.Value()); err != nil {
@@ -439,9 +454,18 @@ func (l *loader) suite(file string) (*Suite, error) {
 		}
 		switch {
 		case h != nil:
+			// A hook runs its provider calls, never a case inside it.
+			if err := nestedCase(name, it.Value()); err != nil {
+				return nil, err
+			}
 			*hooks[h.When] = append(*hooks[h.When], h)
 			continue
 		case !isCase:
+			if !hidden {
+				if err := nestedCase(name, it.Value()); err != nil {
+					return nil, err
+				}
+			}
 			continue
 		}
 		c, err := l.testCase(file, name, it.Value(), fileAttrs)
@@ -459,6 +483,44 @@ func (l *loader) suite(file string) (*Suite, error) {
 		return nil, fmt.Errorf("hooks run against the cluster only step and source cases have, and this file has none")
 	}
 	return s, nil
+}
+
+// nestedCase reports a case declared below the top-level field group: only
+// top-level fields are cases, so one nested in a grouping struct would never
+// run, and the suite would still pass. Hidden fields and definitions are left
+// alone, since cases are often built from templates kept in them.
+func nestedCase(group string, v cue.Value) error {
+	var children []cue.Value
+	// A grouping value left open between alternatives may hold a case in any
+	// of them, so each alternative is checked on its own.
+	if op, alts := v.Expr(); op == cue.OrOp {
+		for _, alt := range alts {
+			if err := nestedCase(group, alt); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	k := v.IncompleteKind()
+	if k&cue.StructKind != 0 {
+		// Optional fields are included, since a case declared as one would
+		// never run either. Hidden fields and definitions stay excluded.
+		for it, _ := v.Fields(cue.Optional(true)); it.Next(); {
+			children = append(children, it.Value())
+		}
+	}
+	if k&cue.ListKind != 0 {
+		children = append(children, listElems(v)...)
+	}
+	for _, c := range children {
+		if c.LookupPath(cue.MakePath(cue.Str("$test"))).Exists() {
+			return fmt.Errorf("%s: a case nested under %q is never run; declare it as a top-level field", c.Path(), group)
+		}
+		if err := nestedCase(group, c); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (l *loader) testCase(file, name string, v cue.Value, fileAttrs []cue.Attribute) (*Case, error) {
