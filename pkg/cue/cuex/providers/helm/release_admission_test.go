@@ -290,7 +290,7 @@ var _ = Describe("Helm releases under the controller's admission flags", func() 
 		p := NewProvider()
 		saveConfig := p.actionConfigFactory
 		defer func() { p.actionConfigFactory = saveConfig }()
-		p.actionConfigFactory = func(string) (*action.Configuration, error) {
+		p.actionConfigFactory = func(context.Context, string) (*action.Configuration, error) {
 			Fail("nothing is installed")
 			return nil, nil
 		}

@@ -28,6 +28,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"gopkg.in/yaml.v3"
+	"k8s.io/klog/v2"
 
 	"github.com/oam-dev/kubevela/pkg/definition/defkit/placement"
 )
@@ -234,6 +235,59 @@ type ModuleLoadOptions struct {
 	IncludeTests bool
 	// ResolveDependencies resolves and loads dependencies
 	ResolveDependencies bool
+}
+
+// workflowstepsCounterpart returns the "workflowsteps/" file that supersedes
+// the legacy "workflows/" file (same relative path), or "" when there is none.
+// Workflow steps live in "workflowsteps/"; older modules may still keep them
+// in "workflows/". Both directories are scanned, and precedence is decided
+// per definition file: for the same relative path the "workflowsteps/" copy
+// wins and the legacy copy is skipped with a warning, while legacy-only steps
+// still load.
+func workflowstepsCounterpart(modulePath, file string) string {
+	rel, err := filepath.Rel(filepath.Join(modulePath, "workflows"), file)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return ""
+	}
+	counterpart := filepath.Join(modulePath, "workflowsteps", rel)
+	if _, err := os.Stat(counterpart); err != nil {
+		return ""
+	}
+	return counterpart
+}
+
+// supersededByWorkflowSteps reports whether file is a legacy "workflows/"
+// definition that is superseded by a same-named "workflowsteps/" file, logging
+// a warning for the collision. Precedence is decided per definition file, so a
+// legacy step without a workflowsteps counterpart still loads.
+func supersededByWorkflowSteps(modulePath, file string) bool {
+	counterpart := workflowstepsCounterpart(modulePath, file)
+	if counterpart == "" {
+		return false
+	}
+	klog.Warningf("workflow definition %s collides with %s; loading only the workflowsteps/ copy", file, counterpart)
+	return true
+}
+
+// hasSupersededLegacyWorkflowSteps reports whether the module has any legacy
+// "workflows/" definition file superseded by a "workflowsteps/" counterpart.
+// Registry output carries no file paths, so modules with such collisions are
+// loaded through the file-based path, where the per-file precedence rule and
+// its warning can be applied.
+func hasSupersededLegacyWorkflowSteps(modulePath string) bool {
+	files, err := DiscoverDefinitions(filepath.Join(modulePath, "workflows"))
+	if err != nil {
+		return false
+	}
+	for _, file := range files {
+		if workflowstepsCounterpart(modulePath, file) != "" {
+			// The file-based pass warns about each collision and applies the
+			// workflowsteps/ precedence, so this check stays quiet to avoid
+			// logging the same collision twice.
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultModuleLoadOptions returns default options
@@ -478,7 +532,10 @@ func discoverAndLoadDefinitions(ctx context.Context, modulePath string, opts Mod
 	// This works when the module uses defkit.Register() in init() functions
 	if SupportsRegistry(modulePath) {
 		results, err := LoadFromModuleWithRegistry(modulePath)
-		if err == nil && len(results) > 0 {
+		// Registry output carries no file paths, so a module with legacy
+		// workflow collisions is loaded through the file-based path below,
+		// which applies the workflowsteps/ precedence rule.
+		if err == nil && len(results) > 0 && !hasSupersededLegacyWorkflowSteps(modulePath) {
 			// Filter results by type if specified
 			if len(opts.Types) > 0 {
 				var filtered []LoadResult
@@ -514,6 +571,7 @@ func discoverAndLoadDefinitions(ctx context.Context, modulePath string, opts Mod
 		{"components", []string{"component"}},
 		{"traits", []string{"trait"}},
 		{"policies", []string{"policy"}},
+		{"workflowsteps", []string{"workflow-step"}},
 		{"workflows", []string{"workflow-step"}},
 		{".", nil}, // Also scan root for mixed definitions
 	}
@@ -553,6 +611,12 @@ func discoverAndLoadDefinitions(ctx context.Context, modulePath string, opts Mod
 		}
 
 		for _, file := range files {
+			// Per-file precedence: the workflowsteps/ copy wins on collision,
+			// legacy-only steps still load.
+			if supersededByWorkflowSteps(modulePath, file) {
+				continue
+			}
+
 			// Skip files we've already processed (from overlapping directory scans)
 			if seenFiles[file] {
 				continue
@@ -613,6 +677,7 @@ func discoverAndLoadDefinitionsFallback(ctx context.Context, modulePath string, 
 		{"components", []string{"component"}},
 		{"traits", []string{"trait"}},
 		{"policies", []string{"policy"}},
+		{"workflowsteps", []string{"workflow-step"}},
 		{"workflows", []string{"workflow-step"}},
 		{".", nil},
 	}
@@ -657,6 +722,12 @@ func discoverAndLoadDefinitionsFallback(ctx context.Context, modulePath string, 
 			case <-ctx.Done():
 				return allResults, ctx.Err()
 			default:
+			}
+
+			// Per-file precedence: the workflowsteps/ copy wins on collision,
+			// legacy-only steps still load.
+			if supersededByWorkflowSteps(modulePath, file) {
+				continue
 			}
 
 			// Skip files we've already processed (from overlapping directory scans)
@@ -723,8 +794,9 @@ func ListModuleDefinitions(ctx context.Context, moduleRef string, opts ModuleLoa
 
 	// Find all definition files
 	var allDefs []DefinitionInfo
+	seenFiles := make(map[string]bool) // Track files to avoid duplicates from overlapping scans
 
-	conventionalDirs := []string{"components", "traits", "policies", "workflows", "."}
+	conventionalDirs := []string{"components", "traits", "policies", "workflowsteps", "workflows", "."}
 	for _, dir := range conventionalDirs {
 		dirPath := filepath.Join(modulePath, dir)
 		if _, err := os.Stat(dirPath); os.IsNotExist(err) {
@@ -737,6 +809,16 @@ func ListModuleDefinitions(ctx context.Context, moduleRef string, opts ModuleLoa
 		}
 
 		for _, file := range files {
+			// Per-file precedence: the workflowsteps/ copy wins on collision,
+			// legacy-only steps still load.
+			if supersededByWorkflowSteps(modulePath, file) {
+				continue
+			}
+			if seenFiles[file] {
+				continue
+			}
+			seenFiles[file] = true
+
 			if strings.HasSuffix(file, "_test.go") {
 				continue
 			}

@@ -38,7 +38,7 @@ var _ = Describe("helm release locking", func() {
 		p := installProviderWithFake(cfg)
 		entered, release := make(chan struct{}), make(chan struct{})
 		var once sync.Once
-		p.actionConfigFactory = func(ns string) (*action.Configuration, error) {
+		p.actionConfigFactory = func(_ context.Context, ns string) (*action.Configuration, error) {
 			if ns == "stuck" {
 				once.Do(func() { close(entered) })
 				<-release

@@ -179,10 +179,9 @@ func (a *releaseAdmission) check(docs ...string) error {
 		return nil
 	}
 	if a.tenant != nil {
-		// Helm installs only on the hub cluster on this release line.
 		cli := singleton.KubeClient.Get()
 		for _, u := range objs {
-			t := renderscope.TargetOf(cli, "", u)
+			t := renderscope.TargetOf(cli, clusterFrom(a.tenant), u)
 			if t.Namespaced && t.Namespace == "" {
 				t.Namespace = a.releaseNamespace // as Helm installs it
 			}
@@ -270,6 +269,17 @@ func (a *releaseAdmission) checkRelease(rel *release.Release) error {
 	return a.check(docs...)
 }
 
+// checkDeleteHooks checks the delete hooks of rel, which an uninstall runs.
+func (a *releaseAdmission) checkDeleteHooks(rel *release.Release) error {
+	var docs []string
+	for _, h := range rel.Hooks {
+		if isDeleteHook(h) {
+			docs = append(docs, h.Manifest)
+		}
+	}
+	return a.check(docs...)
+}
+
 func isDeleteHook(h *release.Hook) bool {
 	for _, e := range h.Events {
 		if e == release.HookPreDelete || e == release.HookPostDelete {
@@ -329,9 +339,7 @@ func namespaceCreationAdmitted(namespace string) bool {
 // confineLookups reports whether a chart's template-time reads (lookup) must keep to the
 // Application's namespace: under namespace confinement, whoever the render acts as. Both flags
 // are platform rules, not grants a user's own rights can widen, as ref-objects reads also keep
-// to the namespace under --ref-objects-available-scope=namespace. (Helm's client is not
-// impersonated on this branch, so a named user's lookup would otherwise read with the
-// controller's rights.)
+// to the namespace under --ref-objects-available-scope=namespace.
 func confineLookups() bool {
 	return !resourcekeeper.AllowCrossNamespaceResource || component.RefObjectsAvailableScope == component.RefObjectsAvailableScopeNamespace
 }

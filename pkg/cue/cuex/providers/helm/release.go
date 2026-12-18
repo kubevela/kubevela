@@ -86,7 +86,7 @@ func computeReleaseFingerprint(ch *chart.Chart, values map[string]interface{}) s
 // finishes rendering still holds. The operation gives its slot back while Helm only waits
 // (release_wait.go), keeping the release's lock.
 func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, releaseName, releaseNamespace string, values map[string]interface{}, options *RenderOptionsParams, velaCtx *ContextParams) (string, string, int, error) {
-	key := releaseNamespace + "/" + releaseName
+	key := releaseCacheKey(clusterFrom(ctx), releaseNamespace, releaseName)
 	unlock, err := p.releaseLocks.acquire(ctx, key)
 	if err != nil {
 		return "", "", 0, err
@@ -119,7 +119,7 @@ func (p *Provider) installOrUpgradeChart(ctx context.Context, ch *chart.Chart, r
 func (p *Provider) installOrUpgradeLocked(ctx context.Context, slot *heldSlot, ch *chart.Chart, releaseName, releaseNamespace string, values map[string]interface{}, options *RenderOptionsParams, velaCtx *ContextParams) (string, string, int, error) {
 	fingerprint := computeReleaseFingerprint(ch, values)
 
-	actionConfig, err := p.actionConfigFactory(releaseNamespace)
+	actionConfig, err := p.actionConfigFactory(ctx, releaseNamespace)
 	if err != nil {
 		return "", "", 0, err
 	}
@@ -182,7 +182,7 @@ func (p *Provider) installOrUpgradeLocked(ctx context.Context, slot *heldSlot, c
 			klog.Infof("Helm provider [%s]: Release %s exists but was not installed by KubeVela (missing ownership labels), forcing upgrade to adopt", velaContextStr(velaCtx), releaseName)
 			// Label all existing release secrets with KubeVela ownership so they
 			// can be tracked by the ResourceTracker and cleaned up on App deletion.
-			p.labelReleaseSecrets(releaseNamespace, releaseName, velaCtx)
+			p.labelReleaseSecrets(ctx, releaseNamespace, releaseName, velaCtx)
 		}
 
 		// publishVersion pin short-circuit: when the App is at a stable

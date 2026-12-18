@@ -65,6 +65,16 @@ func scopedAppNamespace(ctx context.Context, velaCtx *ContextParams) (string, bo
 	return s.AppNamespace, true, nil
 }
 
+// scopedRenderNamespace is the Application namespace a render acts for: the
+// one the render scope records, else fallback.
+func scopedRenderNamespace(ctx context.Context, velaCtx *ContextParams, fallback string) (string, error) {
+	ns, scoped, err := scopedAppNamespace(ctx, velaCtx)
+	if err != nil || !scoped {
+		return fallback, err
+	}
+	return ns, nil
+}
+
 // tenantRender reports whether ctx records a render by a tenant-tier
 // definition. A call with no render scope renders no definition (a test, a
 // tool) and is not confined by tier.
@@ -81,7 +91,7 @@ func checkReleaseScope(ctx context.Context, releaseName, releaseNamespace string
 		return nil
 	}
 	if err := renderscope.CheckWrite(ctx, renderscope.Target{
-		Namespace: releaseNamespace, Name: releaseName, GroupKind: releaseGroupKind, Namespaced: true,
+		Cluster: clusterFrom(ctx), Namespace: releaseNamespace, Name: releaseName, GroupKind: releaseGroupKind, Namespaced: true,
 	}); err != nil {
 		return err
 	}
@@ -150,7 +160,7 @@ func (r *scopePostRenderer) Run(renderedManifests *bytes.Buffer) (*bytes.Buffer,
 			return nil, err
 		}
 		for _, item := range items {
-			t := renderscope.TargetOf(cli, "", item)
+			t := renderscope.TargetOf(cli, clusterFrom(r.ctx), item)
 			if t.Namespaced && t.Namespace == "" {
 				t.Namespace = r.releaseNamespace // as Helm installs it
 			}
