@@ -147,11 +147,7 @@ func (p *Parser) GenerateAppFileFromApp(ctx context.Context, app *v1beta1.Applic
 		appFile.AppRevisionName = app.Status.LatestRevision.Name
 	}
 
-	if monCtx, ok := ctx.(monitorContext.Context); ok {
-		appFile.Context = monCtx.GetContext()
-	} else {
-		appFile.Context = ctx
-	}
+	appFile.Context = renderContextOf(ctx)
 
 	var err error
 	if err = p.parseComponents(ctx, appFile); err != nil {
@@ -283,6 +279,16 @@ func inheritLabelAndAnnotationFromAppRev(appRev *v1beta1.ApplicationRevision) {
 	appRev.Spec.Application.SetAnnotations(annotations)
 }
 
+// renderContextOf is the context an Appfile's components render on: the
+// caller's, so what it carries (a dry-run's marker, its deadline) reaches the
+// render.
+func renderContextOf(ctx context.Context) context.Context {
+	if monCtx, ok := ctx.(monitorContext.Context); ok {
+		return monCtx.GetContext()
+	}
+	return ctx
+}
+
 // GenerateAppFileFromRevision converts an application revision to an Appfile
 func (p *Parser) GenerateAppFileFromRevision(ctx context.Context, appRev *v1beta1.ApplicationRevision) (*Appfile, error) {
 	return p.generateAppFileFromRevision(ctx, appRev, nil)
@@ -317,6 +323,7 @@ func (p *Parser) generateAppFileFromRevision(ctx context.Context, appRev *v1beta
 		auth.CarryIdentity(runsAs, &appfile.app.ObjectMeta)
 	}
 	appfile.KubeClient = p.client
+	appfile.Context = renderContextOf(ctx)
 	appfile.AppRevision = appRev
 	appfile.AppRevisionName = appRev.Name
 	appfile.AppRevisionHash = appRev.Labels[oam.LabelAppRevisionHash]
