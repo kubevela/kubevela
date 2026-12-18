@@ -454,6 +454,10 @@ func (l *loader) suite(file string) (*Suite, error) {
 		}
 		switch {
 		case h != nil:
+			// A hook runs its provider calls, never a case inside it.
+			if err := nestedCase(name, it.Value()); err != nil {
+				return nil, err
+			}
 			*hooks[h.When] = append(*hooks[h.When], h)
 			continue
 		case !isCase:
