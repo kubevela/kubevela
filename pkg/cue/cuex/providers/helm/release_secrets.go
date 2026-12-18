@@ -107,7 +107,7 @@ func (p *Provider) labelReleaseSecrets(ctx context.Context, namespace, releaseNa
 			continue
 		}
 		// Only a release with no owner, or one whose Application is gone, is taken over.
-		if err := p.checkOwnerLabels(context.Background(), s.Labels, namespace, releaseName, velaCtx); err != nil {
+		if err := p.checkOwnerLabels(ctx, s.Labels, namespace, releaseName, velaCtx); err != nil {
 			klog.Warningf("Helm provider [%s]: Not labelling release secret %s/%s: %v", velaContextStr(velaCtx), namespace, s.Name, err)
 			continue
 		}
@@ -145,7 +145,7 @@ func (p *Provider) deleteReleaseSecretsDirect(ctx context.Context, namespace, re
 	// A release Helm cannot read still names its owner on its Secrets, and one another Application
 	// owns is not this component's to clear.
 	for _, secret := range secretList.Items {
-		if err := p.checkOwnerLabels(context.Background(), secret.Labels, namespace, releaseName, velaCtx); err != nil {
+		if err := p.checkOwnerLabels(ctx, secret.Labels, namespace, releaseName, velaCtx); err != nil {
 			return err
 		}
 	}
