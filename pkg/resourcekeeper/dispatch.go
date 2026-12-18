@@ -24,6 +24,7 @@ import (
 	velaslices "github.com/kubevela/pkg/util/slices"
 	"github.com/pkg/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -159,8 +160,27 @@ func (h *resourceKeeper) noteRefusal(ctx context.Context, err error) error {
 	return err
 }
 
+func isNamespace(manifest *unstructured.Unstructured) bool {
+	return manifest != nil && manifest.GroupVersionKind().GroupKind() == (schema.GroupKind{Kind: "Namespace"})
+}
+
+// dispatch applies the manifests, Namespaces first so the objects in them are not refused.
 func (h *resourceKeeper) dispatch(ctx context.Context, manifests []*unstructured.Unstructured, applyOpts []apply.ApplyOption) error {
-	errs := velaslices.ParMap(manifests, func(manifest *unstructured.Unstructured) error {
+	var namespaces, others []*unstructured.Unstructured
+	for _, manifest := range manifests {
+		if isNamespace(manifest) {
+			namespaces = append(namespaces, manifest)
+		} else {
+			others = append(others, manifest)
+		}
+	}
+	errs := h.applyAll(ctx, namespaces, applyOpts)
+	return velaerrors.AggregateErrors(append(errs, h.applyAll(ctx, others, applyOpts)...))
+}
+
+// applyAll applies the manifests in parallel and returns the error of each, at its index.
+func (h *resourceKeeper) applyAll(ctx context.Context, manifests []*unstructured.Unstructured, applyOpts []apply.ApplyOption) []error {
+	return velaslices.ParMap(manifests, func(manifest *unstructured.Unstructured) error {
 		applyCtx := pkgmulticluster.WithCluster(ctx, oam.GetCluster(manifest))
 		applyCtx = h.asRequester(applyCtx)
 		ao := append(h.policyApplyOptions(manifest), applyOpts...)
@@ -176,5 +196,4 @@ func (h *resourceKeeper) dispatch(ctx context.Context, manifests []*unstructured
 		h.owner.Stamp(manifest)
 		return h.applicator.Apply(applyCtx, manifest, ao...)
 	}, velaslices.Parallelism(MaxDispatchConcurrent))
-	return velaerrors.AggregateErrors(errs)
 }
