@@ -413,10 +413,23 @@ func (af *Appfile) filterAndSetAnnotations(obj *unstructured.Unstructured) {
 		allFilterAnnotation = append(allFilterAnnotation, strings.Split(passedFilterAnnotation, ",")...)
 	}
 
+	// The "-"/"skip" value of app.oam.dev/last-applied-configuration is a statement an object
+	// makes about itself (see pkg/utils/apply): an Application dispatched with it, because it
+	// is over the annotation size limit, must not turn off the three-way merge of everything it
+	// renders. Read before the merge below, which lets the Application's value win.
+	own := obj.GetAnnotations()[oam.AnnotationLastAppliedConfig]
 	// pass application's all annotations
 	util.AddAnnotations(obj, af.AppAnnotations)
 	// remove useless annotations for workload/trait
 	util.RemoveAnnotations(obj, allFilterAnnotation)
+	ann := obj.GetAnnotations()
+	switch inherited := ann[oam.AnnotationLastAppliedConfig]; {
+	case own != "":
+		ann[oam.AnnotationLastAppliedConfig] = own
+	case inherited == "-" || inherited == "skip":
+		delete(ann, oam.AnnotationLastAppliedConfig)
+	}
+	obj.SetAnnotations(ann)
 }
 
 func (af *Appfile) setNamespace(obj *unstructured.Unstructured) {
