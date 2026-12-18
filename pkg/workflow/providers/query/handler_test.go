@@ -18,10 +18,14 @@ package query
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
 
+	"cuelang.org/go/cue"
+	"github.com/kubevela/pkg/cue/cuex"
+	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v1 "k8s.io/api/apps/v1"
@@ -32,6 +36,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
@@ -241,6 +247,39 @@ var _ = Describe("Test Query Provider", func() {
 	})
 
 	Context("Test ListAppliedResources", func() {
+		It("exposes application read errors in CUE returns", func() {
+			readErr := errors.New("failed to read application")
+			kubeClient := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+					return readErr
+				},
+				List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+					return readErr
+				},
+			}).Build()
+			queryPackage, err := cuexruntime.NewInternalPackage("query", GetTemplate(), GetProviders())
+			Expect(err).NotTo(HaveOccurred())
+			compiler := cuex.NewCompilerWithInternalPackages(queryPackage)
+			queryContext := oamprovidertypes.WithRuntimeParams(ctx, oamprovidertypes.RuntimeParams{
+				KubeClient: kubeClient,
+			})
+
+			result, err := compiler.CompileString(queryContext, `
+import "vela/query"
+
+r: query.#ListAppliedResources & {
+	$params: app: {
+		name: "test"
+		namespace: "default"
+	}
+}
+`)
+			Expect(err).NotTo(HaveOccurred())
+			value, err := result.LookupPath(cue.MakePath(cue.Str("r"), cue.Str("$returns"), cue.Str("err"))).String()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(value).To(Equal(readErr.Error()))
+		})
+
 		It("Test list applied resources created by application", func() {
 			// create test app
 			app := v1beta1.Application{
