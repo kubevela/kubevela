@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
@@ -68,6 +67,12 @@ func (v *LogView) Init() {
 	v.SetInputCapture(v.keyboard)
 }
 
+// printLogOfPod is a seam for tests
+var printLogOfPod = model.PrintLogOfPod
+
+// maxLogBatch bounds how many lines are written in a single UI update
+const maxLogBatch = 512
+
 // Start the log view
 func (v *LogView) Start() {
 	var ctx context.Context
@@ -76,25 +81,51 @@ func (v *LogView) Start() {
 	cluster := v.ctx.Value(&model.CtxKeyCluster).(string)
 	pod := v.ctx.Value(&model.CtxKeyPod).(string)
 	namespace := v.ctx.Value(&model.CtxKeyNamespace).(string)
+	// set when the view is opened from the container view
+	container, _ := v.ctx.Value(&model.CtxKeyContainer).(string)
 
-	logC, err := model.PrintLogOfPod(ctx, v.app.config.RestConfig, cluster, namespace, pod, "")
+	logC, err := printLogOfPod(ctx, v.app.config.RestConfig, cluster, namespace, pod, container)
 	if err != nil {
 		return
 	}
-	go func() {
-		for {
+	go pumpLogs(ctx, logC, v.app.Application.QueueUpdateDraw, func(lines []string) {
+		for _, line := range lines {
+			_, _ = v.writer.Write([]byte(line))
+		}
+	})
+}
+
+// pumpLogs moves lines from logC to the view, in order, until ctx is done.
+// Lines that are already waiting are batched into one UI update, so a long
+// backlog does not cost one redraw per line. queueUpdate must run its
+// callback on the UI goroutine, in submission order (tview's
+// Application.QueueUpdateDraw does); write runs inside that callback and is
+// skipped once ctx is done, so a closed view is not written to.
+func pumpLogs(ctx context.Context, logC <-chan string, queueUpdate func(func()) *tview.Application, write func([]string)) {
+	for {
+		var batch []string
+		select {
+		case <-ctx.Done():
+			return
+		case line := <-logC:
+			batch = append(batch, line)
+		}
+	collect:
+		for len(batch) < maxLogBatch {
 			select {
-			case <-ctx.Done():
-				return
 			case line := <-logC:
-				v.app.QueueUpdateDraw(func() {
-					_, _ = v.writer.Write([]byte(line))
-				})
+				batch = append(batch, line)
 			default:
-				time.Sleep(time.Second)
+				break collect
 			}
 		}
-	}()
+		queueUpdate(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			write(batch)
+		})
+	}
 }
 
 // Stop the log view

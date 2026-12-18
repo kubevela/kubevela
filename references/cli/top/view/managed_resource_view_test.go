@@ -113,7 +113,18 @@ func TestManagedResourceView(t *testing.T) {
 	})
 
 	t.Run("pod view", func(t *testing.T) {
+		row := []string{"web-deploy", "default", "Deployment", "apps/v1", "local", "web", "Healthy"}
+		for j, text := range row {
+			resourceView.Table.SetCell(1, j, tview.NewTableCell(text))
+		}
 		resourceView.Table.Table = resourceView.Table.Select(1, 1)
 		assert.Empty(t, resourceView.podView(nil))
+		podView, ok := ResourceViewMap["pod"].(*PodView)
+		assert.True(t, ok)
+		// pods are filtered by component, so the Component column must be
+		// used, not the resource name
+		assert.Equal(t, "web", podView.ctx.Value(&model.CtxKeyComponentName))
+		assert.Equal(t, "local", podView.ctx.Value(&model.CtxKeyCluster))
+		assert.Equal(t, "default", podView.ctx.Value(&model.CtxKeyClusterNamespace))
 	})
 }

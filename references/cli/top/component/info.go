@@ -18,8 +18,6 @@ package component
 
 import (
 	"github.com/rivo/tview"
-	"k8s.io/client-go/rest"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/references/cli/top/config"
 	"github.com/oam-dev/kubevela/references/cli/top/model"
@@ -40,11 +38,20 @@ func NewInfo(config *config.ThemeConfig) *InfoBoard {
 	return c
 }
 
-// Init info component init
-func (board *InfoBoard) Init(c client.Client, restConf *rest.Config) {
+// Init lays out the info board. Values are filled in by UpdateInfo once
+// they have been collected (off the UI goroutine).
+func (board *InfoBoard) Init() {
 	board.layout()
-	board.UpdateInfo(c, restConf)
+	board.UpdateInfo(model.SystemInfo{
+		Context: loading, K8SVersion: loading, VelaCLIVersion: model.VelaCLIVersion(), VelaCoreVersion: loading,
+		ClusterNum: loading, RunningApps: loading,
+		VelaCore: model.ResourceRatios{CPURequest: loading, CPULimit: loading, MemRequest: loading, MemLimit: loading},
+		Gateway:  model.ResourceRatios{CPURequest: loading, CPULimit: loading, MemRequest: loading, MemLimit: loading},
+	})
 }
+
+// loading is shown until the first collection finishes
+const loading = "..."
 
 func (board *InfoBoard) layout() {
 	titleColor := board.style.Info.Title.Color()
@@ -101,52 +108,23 @@ func (board *InfoBoard) layout() {
 	board.SetCell(row, 6, infoCell("|").SetTextColor(titleColor))
 }
 
-// UpdateInfo update the info of system info board
-func (board *InfoBoard) UpdateInfo(c client.Client, restConf *rest.Config) {
+// UpdateInfo renders info on the board. It touches tview state, so it must
+// run on the UI goroutine (e.g. inside QueueUpdateDraw) once the app runs.
+func (board *InfoBoard) UpdateInfo(info model.SystemInfo) {
 	textColor := board.style.Info.Text.Color()
-	row := 0
-	info := model.NewInfo()
-	board.SetCell(row, 1, infoCell(info.CurrentContext()).SetTextColor(textColor))
-	row++
-
-	k8s := model.K8SVersion(restConf)
-	board.SetCell(row, 1, infoCell(k8s).SetTextColor(textColor))
-	row++
-
-	velaCLI := model.VelaCLIVersion()
-	board.SetCell(row, 1, infoCell(velaCLI).SetTextColor(textColor))
-	row++
-
-	velaCore := model.VelaCoreVersion()
-	board.SetCell(row, 1, infoCell(velaCore).SetTextColor(textColor))
-	row++
-
-	clusterNum := info.ClusterNum()
-	board.SetCell(row, 1, infoCell(clusterNum).SetTextColor(textColor))
-	row++
-
-	appNum := model.ApplicationRunningNum(restConf)
-	board.SetCell(row, 1, infoCell(appNum).SetTextColor(textColor))
-
-	velaCoreCPULimit, velaCoreMEMLimit, velaCoreCPURequest, velaCoreMEMRequest := model.VelaCoreRatio(c, restConf)
-	gatewayCPULimit, gatewayMEMLimit, gatewayCPURequest, gatewayMEMRequest := model.CLusterGatewayRatio(c, restConf)
-
-	row = 2
-
-	board.SetCell(row, 4, infoCell(velaCoreCPURequest).SetTextColor(textColor).SetAlign(tview.AlignCenter))
-	board.SetCell(row, 5, infoCell(gatewayCPURequest).SetTextColor(textColor).SetAlign(tview.AlignCenter))
-	row++
-
-	board.SetCell(row, 4, infoCell(velaCoreCPULimit).SetTextColor(textColor).SetAlign(tview.AlignCenter))
-	board.SetCell(row, 5, infoCell(gatewayCPULimit).SetTextColor(textColor).SetAlign(tview.AlignCenter))
-	row++
-
-	board.SetCell(row, 4, infoCell(velaCoreMEMRequest).SetTextColor(textColor).SetAlign(tview.AlignCenter))
-	board.SetCell(row, 5, infoCell(gatewayMEMRequest).SetTextColor(textColor).SetAlign(tview.AlignCenter))
-	row++
-
-	board.SetCell(row, 4, infoCell(velaCoreMEMLimit).SetTextColor(textColor).SetAlign(tview.AlignCenter))
-	board.SetCell(row, 5, infoCell(gatewayMEMLimit).SetTextColor(textColor).SetAlign(tview.AlignCenter))
+	for row, text := range []string{info.Context, info.K8SVersion, info.VelaCLIVersion, info.VelaCoreVersion, info.ClusterNum, info.RunningApps} {
+		board.SetCell(row, 1, infoCell(text).SetTextColor(textColor))
+	}
+	ratios := [][2]string{
+		{info.VelaCore.CPURequest, info.Gateway.CPURequest},
+		{info.VelaCore.CPULimit, info.Gateway.CPULimit},
+		{info.VelaCore.MemRequest, info.Gateway.MemRequest},
+		{info.VelaCore.MemLimit, info.Gateway.MemLimit},
+	}
+	for i, r := range ratios {
+		board.SetCell(i+2, 4, infoCell(r[0]).SetTextColor(textColor).SetAlign(tview.AlignCenter))
+		board.SetCell(i+2, 5, infoCell(r[1]).SetTextColor(textColor).SetAlign(tview.AlignCenter))
+	}
 }
 
 func (board *InfoBoard) sectionCell(t string) *tview.TableCell {

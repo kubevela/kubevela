@@ -228,6 +228,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	logCtx.Info("Successfully apply application revision")
 
+	if err := handler.KeepRevisionTracker(logCtx); err != nil {
+		logCtx.Error(err, "Failed to keep the revision's resource tracker")
+		return r.endWithNegativeCondition(logCtx, app, condition.ReconcileError(err), common.ApplicationRendering)
+	}
+
 	if err := handler.ApplyPolicies(logCtx, appFile); err != nil {
 		logCtx.Error(err, "[handle ApplyPolicies]")
 		r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedApply, err))

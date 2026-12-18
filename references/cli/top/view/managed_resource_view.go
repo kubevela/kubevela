@@ -48,9 +48,7 @@ func (v *ManagedResourceView) Init() {
 
 // Start the managed resource view
 func (v *ManagedResourceView) Start() {
-	v.Clear()
-	v.Update(func() {})
-	v.CommonResourceView.AutoRefresh(v.Update)
+	v.StartTable(v.ctx, v)
 }
 
 // Stop the managed resource view
@@ -86,12 +84,13 @@ func (v *ManagedResourceView) InitView(ctx context.Context, app *App) {
 
 // Refresh the view content
 func (v *ManagedResourceView) Refresh(_ *tcell.EventKey) *tcell.EventKey {
-	v.CommonResourceView.Refresh(true, v.Update)
+	v.Reload(v.ctx, v)
 	return nil
 }
 
 // Update refresh the content of body of view
 func (v *ManagedResourceView) Update(timeoutCancel func()) {
+	v.Clear()
 	v.BuildHeader()
 	v.BuildBody()
 	timeoutCancel()
@@ -105,13 +104,20 @@ func (v *ManagedResourceView) BuildHeader() {
 
 // BuildBody render the body of table
 func (v *ManagedResourceView) BuildBody() {
-	resourceList, err := model.ListManagedResource(v.ctx, v.app.client)
+	v.LoadNow(v.ctx, v)
+}
+
+// rows fetches the table body. It runs off the UI goroutine.
+func (v *ManagedResourceView) rows(ctx context.Context) ([][]string, error) {
+	resourceList, err := model.ListManagedResource(ctx, v.app.client)
 	if err != nil {
-		return
+		return nil, err
 	}
-	resourceInfos := resourceList.ToTableBody()
-	v.CommonResourceView.BuildBody(resourceInfos)
-	rowNum := len(resourceInfos)
+	return resourceList.ToTableBody(), nil
+}
+
+// colorize highlights the status column of the first rowNum rows
+func (v *ManagedResourceView) colorize(rowNum int) {
 	v.ColorizeStatusText(rowNum)
 }
 
@@ -164,11 +170,13 @@ func (v *ManagedResourceView) podView(event *tcell.EventKey) *tcell.EventKey {
 	if row == 0 {
 		return event
 	}
-	name, namespace, cluster := v.GetCell(row, 0).Text, v.GetCell(row, 1).Text, v.GetCell(row, 4).Text
+	// pods are looked up by component, so pass the Component column rather
+	// than the resource name (they differ for most component types)
+	namespace, cluster, component := v.GetCell(row, 1).Text, v.GetCell(row, 4).Text, v.GetCell(row, 5).Text
 
 	ctx := context.WithValue(v.ctx, &model.CtxKeyCluster, cluster)
 	ctx = context.WithValue(ctx, &model.CtxKeyClusterNamespace, namespace)
-	ctx = context.WithValue(ctx, &model.CtxKeyComponentName, name)
+	ctx = context.WithValue(ctx, &model.CtxKeyComponentName, component)
 	v.app.command.run(ctx, "pod")
 	return nil
 }

@@ -43,7 +43,7 @@ type ManagedResourceList []ManagedResource
 func ListManagedResource(ctx context.Context, c client.Client) (ManagedResourceList, error) {
 	name := ctx.Value(&CtxKeyAppName).(string)
 	namespace := ctx.Value(&CtxKeyNamespace).(string)
-	appResList, err := common.ListApplicationResource(c, name, namespace)
+	appResList, err := common.ListApplicationResource(ctx, c, name, namespace)
 	if err != nil {
 		return ManagedResourceList{}, err
 	}

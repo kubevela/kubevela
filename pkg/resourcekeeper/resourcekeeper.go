@@ -159,3 +159,34 @@ func NewResourceKeeper(ctx context.Context, cli client.Client, app *v1beta1.Appl
 	}
 	return h, nil
 }
+
+// NewResourceKeeperWithCurrent is NewResourceKeeper for an app whose current ResourceTracker was
+// just written. A cached client can still list the copy from before that write, which may not
+// read as current, so current takes the place of whatever copy of it the list returns.
+func NewResourceKeeperWithCurrent(ctx context.Context, cli client.Client, app *v1beta1.Application, current *v1beta1.ResourceTracker) (_ ResourceKeeper, err error) {
+	h := &resourceKeeper{
+		Client:     cli,
+		app:        app,
+		applicator: apply.NewAPIApplicator(cli),
+		cache:      newResourceCache(cli, app),
+	}
+	if err = h.loadResourceTrackers(ctx); err != nil {
+		return nil, errors.Wrapf(err, "failed to load resourcetrackers")
+	}
+	// Another tracker reading as current means the app moved on meanwhile. Making either one
+	// history would have GC delete what it records, so leave the decision to a later reconcile.
+	if h._currentRT != nil && h._currentRT.Name != current.Name {
+		return nil, errors.Errorf("resourcetracker %s is current, not %s", h._currentRT.Name, current.Name)
+	}
+	var history []*v1beta1.ResourceTracker
+	for _, rt := range h._historyRTs {
+		if rt.Name != current.Name {
+			history = append(history, rt)
+		}
+	}
+	h._currentRT, h._historyRTs = current.DeepCopy(), resourcetracker.SortResourceTrackersByVersion(history, false)
+	if err = h.parseApplicationResourcePolicy(); err != nil {
+		return nil, errors.Wrapf(err, "failed to parse resource policy")
+	}
+	return h, nil
+}
