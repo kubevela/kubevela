@@ -187,6 +187,10 @@ func TestAllowConfigAccessThroughSharing(t *testing.T) {
 			Labels:      map[string]string{apitypes.LabelConfigType: "dns"},
 			Annotations: map[string]string{apitypes.AnnotationConfigSensitive: SensitiveAnnotationValue}}},
 		inNamespace(cfg("registry", "image-registry"), "locked"),
+		&configv1alpha1.ConfigTemplate{ObjectMeta: metav1.ObjectMeta{Name: "image-registry", Namespace: "team-b"}},
+		&configv1alpha1.Config{ObjectMeta: metav1.ObjectMeta{Name: "local-registry", Namespace: "team-b"},
+			Spec: configv1alpha1.ConfigSpec{TemplateRef: &configv1alpha1.ConfigTemplateReference{Name: "image-registry", Namespace: "team-b"},
+				Properties: &runtime.RawExtension{Raw: []byte(`{}`)}}},
 		inNamespace(cfg("sharing", accessrules.TemplateNamespaceSharing), "locked", `{"configs":[{"namespaces":{"names":["team-a"]},"templates":["image-registry"]}]}`),
 		inNamespace(cfg("platform", accessrules.TemplateNamespaceAccess), "vela-system", `{"configs":{"rules":[{"name":"registry",
 			"namespaces":{"names":["team-b"]},"readableFrom":{"matchLabels":{"platform":"true"}},"templates":["image-registry"]}]}}`),
@@ -206,6 +210,9 @@ func TestAllowConfigAccessThroughSharing(t *testing.T) {
 	require.Error(t, AllowConfigAccess(ctx, cli, "get", "team-b", "missing", "", "team-a"))
 	require.Error(t, AllowConfigAccess(ctx, cli, "create", "team-b", "registry", "", "team-a"), "never a write")
 	require.Error(t, AllowConfigAccess(ctx, cli, "get", "team-b", "legacy-sensitive-dns", "", "team-a"), "a legacy Secret marked sensitive")
+	require.Error(t, AllowConfigAccess(ctx, cli, "get", "team-b", "local-registry", "", "team-a"),
+		"a rule's templates are vela-system's: a template of the same name in another namespace is not one of them")
+	require.Error(t, AllowConfigAccess(ctx, cli, "list", "team-b", "", "team-b/image-registry", "team-a"))
 
 	require.NoError(t, AllowConfigAccess(ctx, cli, "get", "team-b", "registry", "", "platform-config"), "an admin's namespace-access configs rule")
 	require.NoError(t, AllowConfigAccess(ctx, cli, "list", "team-b", "", "image-registry", "platform-config"))
