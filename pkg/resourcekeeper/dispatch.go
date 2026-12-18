@@ -23,6 +23,7 @@ import (
 	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	velaslices "github.com/kubevela/pkg/util/slices"
 	"github.com/pkg/errors"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -72,9 +73,7 @@ func (h *resourceKeeper) Dispatch(ctx context.Context, manifests []*unstructured
 	// object (apply.TakeOverIf) has to run before it, as the policy options do in dispatch.
 	opts := append(append([]apply.ApplyOption{}, applyOpts...), h.mustBeControlled(), apply.NotUpdateRenderHashEqual())
 	if h.preDispatchDryRun() {
-		if err = h.dispatch(ctx,
-			velaslices.Map(manifests, func(manifest *unstructured.Unstructured) *unstructured.Unstructured { return manifest.DeepCopy() }),
-			append([]apply.ApplyOption{apply.DryRunAll()}, opts...)); err != nil {
+		if err = h.dryRun(ctx, manifests, opts); err != nil {
 			return fmt.Errorf("pre-dispatch dryrun failed: %w", err)
 		}
 	}
@@ -160,8 +159,53 @@ func (h *resourceKeeper) noteRefusal(ctx context.Context, err error) error {
 	return err
 }
 
+// dryRun checks that the API server would accept the manifests. A dry run persists nothing, so an
+// object whose Namespace is created by the same batch is refused for that Namespace not existing:
+// that refusal is ignored, and the real apply still checks the object. The API server refuses such an
+// object for its Namespace before it validates it, so an invalid one is only refused by the real
+// apply, after the Namespace and the rest of the batch were applied.
+func (h *resourceKeeper) dryRun(ctx context.Context, manifests []*unstructured.Unstructured, applyOpts []apply.ApplyOption) error {
+	copies := velaslices.Map(manifests, func(manifest *unstructured.Unstructured) *unstructured.Unstructured { return manifest.DeepCopy() })
+	errs := h.applyAll(ctx, copies, append([]apply.ApplyOption{apply.DryRunAll()}, applyOpts...))
+	namespaces := map[clusterNamespace]bool{}
+	for _, manifest := range manifests {
+		if isNamespace(manifest) {
+			namespaces[clusterNamespace{clusterOf(manifest), manifest.GetName()}] = true
+		}
+	}
+	for i, err := range errs {
+		if err != nil && namespaces[clusterNamespace{clusterOf(manifests[i]), manifests[i].GetNamespace()}] &&
+			isNamespaceNotFound(err, manifests[i].GetNamespace()) {
+			errs[i] = nil
+		}
+	}
+	return velaerrors.AggregateErrors(errs)
+}
+
+// clusterNamespace is a namespace in a cluster.
+type clusterNamespace struct{ cluster, namespace string }
+
+// clusterOf returns the cluster a manifest goes to; one without a cluster goes to the local one.
+func clusterOf(manifest *unstructured.Unstructured) string {
+	if cluster := oam.GetCluster(manifest); cluster != "" {
+		return cluster
+	}
+	return pkgmulticluster.Local
+}
+
 func isNamespace(manifest *unstructured.Unstructured) bool {
 	return manifest != nil && manifest.GroupVersionKind().GroupKind() == (schema.GroupKind{Kind: "Namespace"})
+}
+
+// isNamespaceNotFound reports whether err is the API server refusing an object because the given
+// namespace does not exist, as opposed to anything else not being found.
+func isNamespaceNotFound(err error, namespace string) bool {
+	var status kerrors.APIStatus
+	if !kerrors.IsNotFound(err) || !errors.As(err, &status) {
+		return false
+	}
+	details := status.Status().Details
+	return details != nil && details.Group == "" && details.Kind == "namespaces" && details.Name == namespace
 }
 
 // dispatch applies the manifests, Namespaces first so the objects in them are not refused.
