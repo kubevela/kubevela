@@ -113,6 +113,11 @@ const (
 	// definitions an Application may start using.
 	AnnotationAllowDeprecated = "app.oam.dev/allow-deprecated"
 
+	// AnnotationAllowInUseRemoval set "true" on an Application lets it be
+	// deleted although that removes crates other Applications still use,
+	// while the GuardInUseCrateRemoval feature gate is on.
+	AnnotationAllowInUseRemoval = "app.oam.dev/allow-in-use-removal"
+
 	// LabelAddonAuxiliaryName indicates the name of the auxiliary resource in addon app template
 	LabelAddonAuxiliaryName = "addons.oam.dev/auxiliary-name"
 

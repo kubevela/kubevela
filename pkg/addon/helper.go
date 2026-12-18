@@ -36,6 +36,7 @@ import (
 	commontypes "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/registry/component"
@@ -102,9 +103,35 @@ func DisableAddon(ctx context.Context, cli client.Client, name string, config *r
 		if len(usingAddonApp) != 0 {
 			return errors.New(appsDependsOnAddonErrInfo(usingAddonApp))
 		}
+	} else if err := allowInUseRemoval(ctx, cli, app); err != nil {
+		return err
 	}
 
 	return cli.Delete(ctx, app)
+}
+
+// allowInUseRemoval annotates app so that admission lets it be deleted
+// although Applications still use crates it installs, when vela-core
+// publishes GuardInUseCrateRemoval on; otherwise it leaves app as it is.
+func allowInUseRemoval(ctx context.Context, cli client.Client, app *v1beta1.Application) error {
+	gates, err := publishedGates(ctx, cli)
+	if err != nil {
+		return err
+	}
+	if gates == nil || gates.Data[string(features.GuardInUseCrateRemoval)] != "true" || app.Annotations[oam.AnnotationAllowInUseRemoval] == "true" {
+		return nil
+	}
+	patch := client.MergeFrom(app.DeepCopy())
+	annotations := app.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[oam.AnnotationAllowInUseRemoval] = "true"
+	app.SetAnnotations(annotations)
+	if err := cli.Patch(ctx, app, patch); err != nil {
+		return fmt.Errorf("annotate the addon Application %s to remove it although Applications use its crates: %w", app.Name, err)
+	}
+	return nil
 }
 
 // LoadLocalInstallPackage reads the addon in dir, as enabling it from there
