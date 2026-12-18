@@ -137,6 +137,18 @@ func (r *velaLabelPostRenderer) Run(renderedManifests *bytes.Buffer) (*bytes.Buf
 			annotations["meta.helm.sh/release-namespace"] = r.releaseNamespace
 		}
 		obj.SetAnnotations(annotations)
+		// Helm adopts an object only when it is also labelled as managed by Helm. A chart's own
+		// value is kept.
+		if r.releaseName != "" {
+			labels := obj.GetLabels()
+			if _, ok := labels[helmManagedByLabel]; !ok {
+				if labels == nil {
+					labels = map[string]string{}
+				}
+				labels[helmManagedByLabel] = "Helm"
+				obj.SetLabels(labels)
+			}
+		}
 
 		// Serialize back to YAML
 		data, err := yaml.Marshal(obj.Object)

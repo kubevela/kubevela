@@ -250,6 +250,35 @@ var _ = Describe("release_secrets", func() {
 			err := p.deleteReleaseSecretsDirect(context.Background(), ns, "r", &ContextParams{AppName: "app", AppNamespace: ns, Name: "comp"})
 			Expect(err).To(MatchError(ContainSubstring("delete refused")))
 		})
+
+		It("deletes this component's placeholder release Secrets, which carry no owner label", func() {
+			ns := "rel-ns"
+			placeholder := func(name, comp string) *corev1.Secret {
+				return &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: name, Namespace: ns,
+						Labels: map[string]string{"app.oam.dev/name": "app", "app.oam.dev/namespace": ns, "app.oam.dev/component": comp},
+					},
+					Type: "helm.sh/release.v1",
+				}
+			}
+			p, cs := providerWithFakeClientset(
+				placeholder("sh.helm.release.v1.r.v1", "comp"),
+				placeholder("sh.helm.release.v1.r.v2", "comp"),
+				placeholder("sh.helm.release.v1.r.v3", "other-comp"),
+				placeholder("sh.helm.release.v1.rr.v1", "comp"),
+			)
+			velaCtx := &ContextParams{AppName: "app", AppNamespace: ns, Name: "comp"}
+			Expect(p.deleteReleaseSecretsDirect(context.Background(), ns, "r", velaCtx)).To(Succeed())
+
+			remaining, err := cs.CoreV1().Secrets(ns).List(GinkgoT().Context(), metav1.ListOptions{})
+			Expect(err).ShouldNot(HaveOccurred())
+			names := make([]string, 0, len(remaining.Items))
+			for _, s := range remaining.Items {
+				names = append(names, s.Name)
+			}
+			Expect(names).To(ConsistOf("sh.helm.release.v1.r.v3", "sh.helm.release.v1.rr.v1"))
+		})
 	})
 
 })
