@@ -27,6 +27,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -50,6 +51,19 @@ var _ = Describe("Trait conflict validation", func() {
 				Reference: common.DefinitionReference{Name: "ingresses.networking.k8s.io"},
 			},
 		}
+		crateTrait := &v1beta1.TraitDefinition{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "keda-v1alpha1-autoscaler",
+				Annotations: map[string]string{
+					types.AnnoDefinitionCrateFullName: "keda-v1alpha1-autoscaler",
+				},
+				Labels: map[string]string{
+					types.LabelDefinitionCrate:           "keda",
+					types.LabelDefinitionCrateAPIVersion: "v1alpha1",
+					types.LabelDefinitionName:            "autoscaler",
+				},
+			},
+		}
 
 		DescribeTable("rule matching",
 			func(rule string, target *v1beta1.TraitDefinition, want bool) {
@@ -64,6 +78,9 @@ var _ = Describe("Trait conflict validation", func() {
 			Entry("group wildcard does not match nested group suffix", "*.k8s.io", nestedGroupTrait, false),
 			Entry("group wildcard miss", "*.networking.k8s.io", crdTrait, false),
 			Entry("group wildcard ignored for empty reference", "*.k8s.io", cueTrait, false),
+			Entry("crate full-name match", "keda/v1alpha1/autoscaler", crateTrait, true),
+			Entry("crate stored-name match", "keda-v1alpha1-autoscaler", crateTrait, true),
+			Entry("crate full-name miss", "keda/v1alpha1/scaler", crateTrait, false),
 			Entry("label selector match", "labelSelector:team=platform", cueTrait, true),
 			Entry("label selector miss", "labelSelector:team=edge", cueTrait, false),
 			Entry("invalid label selector fails closed", "labelSelector:@@@", cueTrait, true),
