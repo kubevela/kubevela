@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kubevela/pkg/multicluster"
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,6 +32,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 // The annotations a Namespace carries to open itself to Applications in other
@@ -48,6 +51,24 @@ const (
 	AnnotationWritableFrom   = "definition.oam.dev/writable-from"
 	AnnotationWritableExcept = "definition.oam.dev/writable-except"
 )
+
+// Namespace is what grants see of a namespace.
+type Namespace struct {
+	Name        string
+	Labels      map[string]string
+	Annotations map[string]string
+}
+
+// RuleGrants are grants from access rules (pkg/accessrules), beside the
+// Namespace annotations. Rules only grant.
+type RuleGrants interface {
+	// CrossNamespace reports whether a rule lets an Application in consumer
+	// read or write objects of gk in target.
+	CrossNamespace(ctx context.Context, access Access, consumer, target Namespace, gk schema.GroupKind) bool
+	// ClusterScoped reports whether a rule lets an Application in app read or
+	// write cluster-scoped objects of gk.
+	ClusterScoped(ctx context.Context, access Access, app Namespace, gk schema.GroupKind) bool
+}
 
 // Access is what a definition asks to do in a namespace.
 type Access string
@@ -196,16 +217,35 @@ func parseGrant(ann map[string]string, fromKey, exceptKey string) grant {
 
 type grantEntry struct {
 	read, write grant
-	at          time.Time
+	// ns is the Namespace as read, when found is true.
+	ns    Namespace
+	found bool
+	at    time.Time
 }
 
-// Grants decides cross-namespace access from Namespace annotations. Lookups
-// are cached for TTL, so a grant or a revocation takes up to TTL to apply.
+// isolated reports whether the Namespace is locked against grants
+// (app.oam.dev/isolated: "true").
+func (e grantEntry) isolated() bool {
+	return e.found && e.ns.Annotations[AnnotationIsolated] == "true"
+}
+
+// AnnotationIsolated set to "true" on a Namespace stops every grant into it:
+// access rules, its readable-from and writable-from annotations, per-Secret
+// grants and the --legacy-cross-namespace-* flags. Its own Applications keep
+// what others grant them, and Applications in the system definition namespace
+// still reach it.
+const AnnotationIsolated = "app.oam.dev/isolated"
+
+// Grants decides cross-namespace access from Namespace annotations and, when
+// Rules is set, access rules. Lookups are cached for TTL, so a grant or a
+// revocation takes up to TTL to apply.
 type Grants struct {
 	// Reader returns the client Namespaces are read with.
 	Reader func() client.Reader
 	// TTL is how long a Namespace's grants are cached.
 	TTL time.Duration
+	// Rules, when set, grants beside the annotations.
+	Rules RuleGrants
 
 	mu      sync.Mutex
 	cache   map[string]grantEntry
@@ -253,7 +293,7 @@ func (g *Grants) lookup(ctx context.Context, namespace string) grantEntry {
 	if r == nil {
 		err := errors.New("no client to read the namespace's grants with")
 		e = grantEntry{read: grant{err: err}, write: grant{err: err}}
-	} else if err := r.Get(ctx, client.ObjectKey{Name: namespace}, ns); err != nil {
+	} else if err := r.Get(multicluster.WithCluster(ctx, multicluster.Local), client.ObjectKey{Name: namespace}, ns); err != nil {
 		// Not found, forbidden or unreachable: no grant can be shown, so none
 		// applies. Not cached, so a transient error does not stick.
 		err = errors.Wrap(err, "cannot read the namespace's grants")
@@ -263,6 +303,8 @@ func (g *Grants) lookup(ctx context.Context, namespace string) grantEntry {
 		e = grantEntry{
 			read:  parseGrant(ann, AnnotationReadableFrom, AnnotationReadableExcept),
 			write: parseGrant(ann, AnnotationWritableFrom, AnnotationWritableExcept),
+			ns:    Namespace{Name: namespace, Labels: ns.GetLabels(), Annotations: ann},
+			found: true,
 		}
 	}
 	e.at = g.now()
@@ -275,9 +317,26 @@ func (g *Grants) lookup(ctx context.Context, namespace string) grantEntry {
 	return e
 }
 
+// Namespace returns what grants see of the Namespace name, read through the
+// same cache.
+func (g *Grants) Namespace(ctx context.Context, name string) (Namespace, error) {
+	e := g.lookup(ctx, name)
+	if !e.found {
+		return Namespace{Name: name}, e.read.err
+	}
+	return e.ns, nil
+}
+
+// Isolated reports whether the Namespace name is locked against grants. A
+// Namespace that cannot be read is not reported isolated: Allowed refuses
+// every grant into it, and SecretAllowed reads it itself.
+func (g *Grants) Isolated(ctx context.Context, name string) bool {
+	return g.lookup(ctx, name).isolated()
+}
+
 // Allowed returns nil when target grants consumer access of kind access to
-// objects of gk, and an error saying why not otherwise. A namespace always
-// has access to itself.
+// objects of gk, by its annotations or by an access rule, and an error saying
+// why not otherwise. A namespace always has access to itself.
 func (g *Grants) Allowed(ctx context.Context, access Access, consumer, target string, gk schema.GroupKind) error {
 	if consumer != "" && consumer == target {
 		return nil
@@ -286,11 +345,41 @@ func (g *Grants) Allowed(ctx context.Context, access Access, consumer, target st
 		return errors.Errorf("%s is never granted across namespaces", describeGK(gk))
 	}
 	e := g.lookup(ctx, target)
+	if e.isolated() && consumer != oam.SystemDefinitionNamespace {
+		return errIsolated(target)
+	}
 	gr := e.read
 	if access == Write {
 		gr = e.write
 	}
-	return gr.covers(consumer, gk)
+	err := gr.covers(consumer, gk)
+	if err == nil || g.Rules == nil || !e.found {
+		return err
+	}
+	if c := g.lookup(ctx, consumer); c.found && g.Rules.CrossNamespace(ctx, access, c.ns, e.ns, gk) {
+		return nil
+	}
+	return err
+}
+
+// ClusterScoped returns nil when an access rule lets an Application in app
+// read or write cluster-scoped objects of gk.
+func (g *Grants) ClusterScoped(ctx context.Context, access Access, app string, gk schema.GroupKind) error {
+	if g.Rules == nil {
+		return errors.New("no access rule allows the kind")
+	}
+	e := g.lookup(ctx, app)
+	if !e.found {
+		return e.read.err
+	}
+	if !g.Rules.ClusterScoped(ctx, access, e.ns, gk) {
+		return errors.New("no access rule allows the kind")
+	}
+	return nil
+}
+
+func errIsolated(namespace string) error {
+	return errors.Errorf("Namespace %s is isolated (%s), so nothing is granted into it", namespace, AnnotationIsolated)
 }
 
 // secretKind is the core Secret type.
@@ -307,9 +396,22 @@ type secretGrantEntry struct {
 // Secret's own annotation does, so its owner consents to each Secret shared.
 // The annotation lists namespaces, comma separated; "*" grants nothing.
 // Only the Secret's metadata is read, with the grants' client on the hub,
-// and cached for TTL; an error reading it denies. A missing Secret is refused
-// with the same message as one that does not list consumer.
+// and cached for TTL; an error reading it, or its Namespace, denies. A
+// missing Secret is refused with the same message as one that does not list
+// consumer.
 func (g *Grants) SecretAllowed(ctx context.Context, consumer, namespace, name string) error {
+	if consumer != namespace && consumer != oam.SystemDefinitionNamespace {
+		// The Namespace says whether it is isolated, so it must be read.
+		e := g.lookup(ctx, namespace)
+		switch {
+		case !e.found && apierrors.IsNotFound(e.read.err):
+			return secretNotGranted(consumer)
+		case !e.found:
+			return e.read.err
+		case e.isolated():
+			return errIsolated(namespace)
+		}
+	}
 	key := namespace + "/" + name
 	g.mu.Lock()
 	e, ok := g.secrets[key]
@@ -327,7 +429,7 @@ func (g *Grants) SecretAllowed(ctx context.Context, consumer, namespace, name st
 		}
 		meta := &metav1.PartialObjectMetadata{}
 		meta.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-		if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, meta); err != nil {
+		if err := r.Get(multicluster.WithCluster(ctx, multicluster.Local), client.ObjectKey{Namespace: namespace, Name: name}, meta); err != nil {
 			// Not cached, so a transient error does not stick, and a Secret
 			// created later is seen.
 			if apierrors.IsNotFound(err) {
@@ -372,11 +474,12 @@ func describeGK(gk schema.GroupKind) string {
 	return gk.Kind + "." + gk.Group
 }
 
-// grantHint is how an administrator grants what was refused.
+// grantHint is how what was refused can be granted.
 func grantHint(access Access, consumer, target string) string {
-	key := AnnotationReadableFrom
+	key, field := AnnotationReadableFrom, "readableBy"
 	if access == Write {
-		key = AnnotationWritableFrom
+		key, field = AnnotationWritableFrom, "writableBy"
 	}
-	return fmt.Sprintf("an administrator can grant it with the annotation %s: %q on Namespace %s", key, consumer, target)
+	return fmt.Sprintf("an administrator can grant it with the annotation %s: %q on Namespace %s or a namespace-access rule, "+
+		"or Namespace %s can share it with a namespace-sharing Config (%s)", key, consumer, target, target, field)
 }
