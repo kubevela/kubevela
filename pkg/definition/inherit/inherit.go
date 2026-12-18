@@ -19,6 +19,7 @@ package inherit
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"cuelang.org/go/cue"
@@ -34,6 +35,9 @@ const (
 	ParameterField = "parameter"
 	// ErrsField is where a template states why it refused.
 	ErrsField = "errs"
+	// LegacyErrsField is where a template states, by --legacy-* flag name, a
+	// refusal that flag may let through.
+	LegacyErrsField = "legacyErrs"
 )
 
 // superPath is where the chain fills `$super`: the parent's schema and results.
@@ -91,6 +95,9 @@ type Result struct {
 	Value cue.Value
 	// Errs are the authored `errs:` from every level, root first.
 	Errs []string
+	// LegacyErrs are the authored `legacyErrs:` from every level, by flag name,
+	// each flag's messages root first.
+	LegacyErrs map[string][]string
 	// Levels is each level's own compiled value, root first. A merged value
 	// drops the doc comments its fields came with, so a caller needing one, such
 	// as a trait's `+patchStrategy`, asks the level that declared it.
@@ -133,7 +140,7 @@ func renderFrom(ctx context.Context, chain []Level, paramFile, contextFile strin
 		if err != nil {
 			return nil, fmt.Errorf("compile %s %s: %w", s.Kind, at, err)
 		}
-		return &Result{Value: val, Errs: authoredErrs(val), Levels: []cue.Value{val}}, nil
+		return &Result{Value: val, Errs: authoredErrs(val), LegacyErrs: addLegacyErrs(nil, val), Levels: []cue.Value{val}}, nil
 	}
 
 	// Compile with the parent's results absent, to read what the child supplies.
@@ -238,8 +245,9 @@ func renderFrom(ctx context.Context, chain []Level, paramFile, contextFile strin
 	}
 
 	return &Result{
-		Value: val,
-		Errs:  append(parentResult.Errs, authoredErrs(val)...),
+		Value:      val,
+		Errs:       append(parentResult.Errs, authoredErrs(val)...),
+		LegacyErrs: addLegacyErrs(parentResult.LegacyErrs, val),
 		// This level's own value, before its surfaces were merged onto the
 		// parent's, so a caller reading a field's doc comments sees the ones it
 		// was declared with.
@@ -441,6 +449,31 @@ func join(parts ...string) string {
 		}
 	}
 	return strings.Join(kept, "\n")
+}
+
+// addLegacyErrs adds a template's `legacyErrs:` to into, skipping a message the
+// flag already holds. A malformed field adds nothing, as for `errs:`.
+func addLegacyErrs(into map[string][]string, val cue.Value) map[string][]string {
+	v := val.LookupPath(cue.ParsePath(LegacyErrsField))
+	if !v.Exists() {
+		return into
+	}
+	var byFlag map[string][]string
+	if err := v.Decode(&byFlag); err != nil {
+		return into
+	}
+	out := make(map[string][]string, len(into)+len(byFlag))
+	for flag, msgs := range into {
+		out[flag] = append([]string{}, msgs...)
+	}
+	for flag, msgs := range byFlag {
+		for _, m := range msgs {
+			if !slices.Contains(out[flag], m) {
+				out[flag] = append(out[flag], m)
+			}
+		}
+	}
+	return out
 }
 
 // authoredErrs reads a template's `errs:` field, the way a definition says why

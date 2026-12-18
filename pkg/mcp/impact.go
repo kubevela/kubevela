@@ -247,7 +247,7 @@ func (d *deps) assessImpact(ctx context.Context, app *v1beta1.Application, propo
 		return impact
 	}
 	cs := buildChangeSet(base, target)
-	if len(cs.Resources) == 0 && len(cs.NotRendered) == 0 {
+	if len(cs.Resources) == 0 && len(cs.NotRendered) == 0 && len(cs.PoliciesNotRendered) == 0 {
 		impact.Unchanged = true
 		return impact
 	}

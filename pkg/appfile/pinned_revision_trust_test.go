@@ -153,3 +153,28 @@ func TestRevisionDefinitionsAreDepthChecked(t *testing.T) {
 		require.ErrorContains(t, err, "nested deeper than", string(capType))
 	}
 }
+
+// A revision's ancestors are compiled from the revision too, so a definition reached through
+// spec.extends gets the same nesting limit as the one the component or trait names.
+func TestRevisionAncestorsAreDepthChecked(t *testing.T) {
+	withInheritance(t)
+	deep := strings.Repeat("{a: ", 1200) + "1" + strings.Repeat("}", 1200)
+	cueOf := func(tmpl string) *common.Schematic { return &common.Schematic{CUE: &common.CUE{Template: tmpl}} }
+	apprev := &v1beta1.ApplicationRevision{ObjectMeta: metav1.ObjectMeta{Name: "shop-v3", Namespace: "team-a"}}
+	apprev.Spec.ComponentDefinitions = map[string]*v1beta1.ComponentDefinition{
+		"web": {ObjectMeta: metav1.ObjectMeta{Name: "web"}, Spec: v1beta1.ComponentDefinitionSpec{
+			Extends: "base", Schematic: cueOf("output: {}")}},
+		"base": {ObjectMeta: metav1.ObjectMeta{Name: "base"}, Spec: v1beta1.ComponentDefinitionSpec{
+			Schematic: cueOf("output: {}"), Status: &common.Status{HealthPolicy: "isHealth: " + deep}}},
+	}
+	apprev.Spec.TraitDefinitions = map[string]*v1beta1.TraitDefinition{
+		"scaler": {ObjectMeta: metav1.ObjectMeta{Name: "scaler"}, Spec: v1beta1.TraitDefinitionSpec{
+			Extends: "base-scaler", Schematic: cueOf("patch: {}")}},
+		"base-scaler": {ObjectMeta: metav1.ObjectMeta{Name: "base-scaler"}, Spec: v1beta1.TraitDefinitionSpec{
+			Schematic: cueOf("patch: {}"), Status: &common.Status{CustomStatus: "message: " + deep}}},
+	}
+	_, err := LoadTemplateFromRevision("web", types.TypeComponentDefinition, apprev, nil)
+	require.ErrorContains(t, err, "nested deeper than")
+	_, err = LoadTemplateFromRevision("scaler", types.TypeTrait, apprev, nil)
+	require.ErrorContains(t, err, "nested deeper than")
+}

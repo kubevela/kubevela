@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/oam-dev/kubevela/pkg/cue/process"
+	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/legacy/legacytest"
 )
@@ -152,4 +153,41 @@ func TestServiceAccountTraitJudgesTheApplicationsNamespace(t *testing.T) {
 		"the bind verb may not be granted", "a tenant Application placed into vela-system")
 	require.NoError(t, renderServiceAccountPlaced(t, context.Background(), "vela-system", "shop", bind),
 		"a vela-system Application placed elsewhere")
+}
+
+// A trait that extends service-account renders with the parent's refusals, as the parent would.
+func TestServiceAccountTraitRefusalsReachATraitExtendingIt(t *testing.T) {
+	require.Equal(t, legacy.Off, LegacyServiceAccountRoleVerbs, "off by default")
+	ctx := process.NewContext(process.ContextData{
+		AppName: "shop", CompName: "web", Namespace: "shop", AppNamespace: "shop", AppRevisionName: "shop-v1",
+	})
+	require.NoError(t, NewWorkloadAbstractEngine("webservice").Complete(ctx, `
+output: {
+	apiVersion: "apps/v1"
+	kind:       "Deployment"
+	metadata: name: context.name
+	spec: template: spec: containers: [{name: "web", image: "shop:1.0"}]
+}`, map[string]interface{}{}))
+	child := `
+parameter: {
+	name: string
+	privileges: [...{...}]
+}
+$super: properties: {name: parameter.name, create: true, privileges: parameter.privileges}
+`
+	engine := NewTraitAbstractEngine("team-service-account",
+		inherit.Level{Name: "service-account", Template: shippedTraitTemplate(t, "service-account")})
+	params := map[string]interface{}{"name": "shop-reader", "privileges": []interface{}{
+		map[string]interface{}{"scope": "namespace", "verbs": []interface{}{"get", "bind"}, "apiGroups": []interface{}{"*"}, "resources": []interface{}{"roles"}},
+	}}
+	err := engine.Complete(ctx, child, params)
+	require.ErrorContains(t, err, "the bind verb may not be granted to a ServiceAccount in namespace shop")
+	require.ErrorContains(t, err, "--legacy-service-account-role-verbs=audit or on")
+
+	prev := LegacyServiceAccountRoleVerbs
+	t.Cleanup(func() { LegacyServiceAccountRoleVerbs = prev })
+	LegacyServiceAccountRoleVerbs = legacy.Audit
+	before := testutil.ToFloat64(legacy.Uses.WithLabelValues(FlagServiceAccountRoleVerbs))
+	require.NoError(t, engine.Complete(ctx, child, params))
+	require.Equal(t, before+1, testutil.ToFloat64(legacy.Uses.WithLabelValues(FlagServiceAccountRoleVerbs)), "counted once")
 }
