@@ -32,6 +32,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/accessrules"
 	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
@@ -211,7 +212,13 @@ func sharedByRule(ctx context.Context, cli client.Client, namespace, name, templ
 	if err != nil {
 		return false, err
 	}
-	return accessrules.Default.ConfigRead(ctx, consumer, target, ref.Name, name), nil
+	// A rule's templates are the shipped ones in vela-system; a template of
+	// the same name elsewhere is a different template.
+	templateName := ""
+	if TemplateRefNamespace(ref) == oam.SystemDefinitionNamespace {
+		templateName = ref.Name
+	}
+	return accessrules.Default.ConfigRead(ctx, consumer, target, templateName, name), nil
 }
 
 // configTemplateRef returns the template the config at key was made from: a Config CR's
