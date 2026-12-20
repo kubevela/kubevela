@@ -158,11 +158,11 @@ func (s *Store) Rules(ctx context.Context) *Set {
 // parse reads one Config. One that does not parse grants nothing, with a
 // Warning Event on it and a log line; admission refuses such a Config, so
 // this is one written while the webhook was off, or with an older one. A
-// namespace-access Config may limit sharing, so one that does not parse
-// turns sharing off: a limit fails closed.
+// namespace-access Config in vela-system may limit sharing, so one there that
+// does not parse turns sharing off: a limit fails closed.
 func (s *Store) parse(ctx context.Context, cfg *configv1alpha1.Config, template string) *Part {
 	broken := func(msg string) *Part {
-		if template != TemplateNamespaceAccess {
+		if template != TemplateNamespaceAccess || cfg.Namespace != oam.SystemDefinitionNamespace {
 			s.warn(ctx, cfg, msg)
 			return nil
 		}

@@ -328,6 +328,12 @@ func TestBrokenLimitClosesSharing(t *testing.T) {
 			require.Contains(t, <-events.Events, "namespace-sharing is off until it is fixed")
 		})
 	}
+	t.Run("a namespace-access Config outside vela-system leaves sharing alone", func(t *testing.T) {
+		misplaced := config("team-x", "limits", TemplateNamespaceAccess, `{"sharing":{"enabled":false}}`)
+		s := NewStore(func() client.Reader { return fakeClient(t, sharing, misplaced) }, time.Second, nil)
+		require.True(t, s.CrossNamespace(ctx, renderscope.Read, b, a, cm), "only vela-system's Configs are rules, limits included")
+		require.True(t, s.ConfigRead(ctx, b, a, "dns", ""))
+	})
 	t.Run("a broken cluster-scoped-access Config leaves sharing alone", func(t *testing.T) {
 		broken := config("vela-system", "cs", TemplateClusterScopedAccess, `{"typo":1}`)
 		s := NewStore(func() client.Reader { return fakeClient(t, sharing, broken) }, time.Second, nil)
