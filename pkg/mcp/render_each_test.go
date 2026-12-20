@@ -211,3 +211,24 @@ func TestUnnamedPolicyLeftOutIsKeptApartFromANameThatCleansTheSame(t *testing.T)
 	require.Len(t, warnings, 2)
 	require.NotEqual(t, warnings[0], warnings[1], "two policies never read the same")
 }
+
+// A policy refused on one side only leaves its objects in the change set as
+// added or removed: a policy object does not record which policy wrote it, so
+// leaving them out would hide another policy's change too.
+func TestPolicyRefusedOnOneSideKeepsItsObjects(t *testing.T) {
+	app := appWith("a")
+	app.Spec.Policies = []v1beta1.AppPolicy{{Name: "badpol", Type: "reader"}}
+	base := &rendered{app: app, objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}}
+	obj := &unstructured.Unstructured{Object: map[string]interface{}{}}
+	obj.SetAPIVersion("rbac.authorization.k8s.io/v1")
+	obj.SetKind("ClusterRole")
+	obj.SetName("x")
+	base.policyResources = append(base.policyResources, base.keep("x", "policy", "default", obj))
+	target := &rendered{app: app, objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}, policiesNotRendered: map[string]string{"badpol": "refused"}}
+
+	cs := buildChangeSet(base, target)
+	require.Equal(t, []string{"badpol"}, cs.PoliciesNotRendered)
+	require.Len(t, cs.Resources, 1)
+	require.Equal(t, ActionRemove, cs.Resources[0].Action)
+	require.Equal(t, RiskHigh, classify(cs).Class)
+}

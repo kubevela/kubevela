@@ -112,8 +112,9 @@ type ChangeSet struct {
 	// side, so their objects are left out of Resources.
 	NotRendered []string `json:"notRendered,omitempty" jsonschema:"Components vela mcp could not render (a helmchart, a source-using component, or a definition reaching outside its namespace); their changes are not in this change set."`
 	// PoliciesNotRendered lists policies vela mcp could not render on
-	// either side, so the objects they write are not in Resources.
-	PoliciesNotRendered []string `json:"policiesNotRendered,omitempty" jsonschema:"Policies vela mcp could not render (a definition reaching outside its namespace, or no component rendered to give it context); the objects they write are not in this change set."`
+	// either side. A rendered policy object does not record which policy
+	// wrote it, so one the other side rendered stays in Resources.
+	PoliciesNotRendered []string `json:"policiesNotRendered,omitempty" jsonschema:"Policies vela mcp could not render on either side (a definition reaching outside its namespace, or no component rendered to give it context); what they write on that side is not in this change set, so an object the other side rendered for one may show as ADD or REMOVE."`
 }
 
 // ignoredLeaf lists paths that differ between every render and carry no
