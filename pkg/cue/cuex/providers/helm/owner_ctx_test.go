@@ -27,7 +27,7 @@ import (
 
 type ownerCtxKey struct{}
 
-// A release Secret's owner is looked up on the render's context, so a cancelled render stops it.
+// A release Secret's owner is looked up on the render's context, not a fresh one.
 func TestReleaseOwnersAreLookedUpOnTheCallersContext(t *testing.T) {
 	ns := "rel-ns"
 	secret := func() *corev1.Secret {
