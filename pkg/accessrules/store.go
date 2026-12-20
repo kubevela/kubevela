@@ -149,6 +149,12 @@ func (s *Store) Rules(ctx context.Context) *Set {
 			delete(s.parsed, key)
 		}
 	}
+	// A use last reported reportEvery ago is due again, as one never reported is.
+	for key, at := range s.reported {
+		if s.now().Sub(at) >= reportEvery {
+			delete(s.reported, key)
+		}
+	}
 	s.set = NewSet(parts...)
 	s.builtAt = s.now()
 	s.warnExpired(ctx, list)

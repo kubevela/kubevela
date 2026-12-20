@@ -367,3 +367,16 @@ func TestExpiryWarnedAgainAfterAnExtension(t *testing.T) {
 	require.Len(t, events.Events, 1, "warned again once the extension runs out")
 	require.Contains(t, <-events.Events, "rule r has expired")
 }
+
+// TestReportedUsesArePruned: a use reported long enough ago is due again, so
+// the record of it is dropped when the rules are listed again.
+func TestReportedUsesArePruned(t *testing.T) {
+	s := NewStore(func() client.Reader { return fakeClient(t) }, time.Second, nil)
+	clock := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return clock }
+	s.used(context.Background(), &Source{Config: "vela-system/c", Rule: "r", Report: true}, "read", "x")
+	require.Len(t, s.reported, 1)
+	clock = clock.Add(reportEvery)
+	s.Rules(context.Background())
+	require.Empty(t, s.reported)
+}
