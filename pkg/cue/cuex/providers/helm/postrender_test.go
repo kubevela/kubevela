@@ -90,7 +90,7 @@ metadata:
 			Expect(resourceCount).To(Equal(2))
 		})
 
-		It("marks every resource managed by Helm, keeping a chart's own value", func() {
+		It("marks every resource managed by Helm, replacing a chart's own value Helm would refuse", func() {
 			manifest := `apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -121,7 +121,7 @@ metadata:
 					managedBy[obj.GetName()] = obj.GetLabels()["app.kubernetes.io/managed-by"]
 				}
 			}
-			Expect(managedBy).To(Equal(map[string]string{"plain": "Helm", "labelled": "Something"}))
+			Expect(managedBy).To(Equal(map[string]string{"plain": "Helm", "labelled": "Helm"}))
 		})
 
 		It("should return original buffer when context is nil", func() {
