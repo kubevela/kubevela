@@ -110,6 +110,7 @@ func TestNamespaceScopeRefusesClusterScopedKinds(t *testing.T) {
 		require.NoError(t, configv1alpha1.AddToScheme(scheme))
 		rules := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test", Labels: map[string]string{"refs": "yes"}}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "other", Labels: map[string]string{"refs": "no"}}},
 			&configv1alpha1.Config{
 				ObjectMeta: metav1.ObjectMeta{Name: "refs", Namespace: oam.SystemDefinitionNamespace},
 				Spec: configv1alpha1.ConfigSpec{

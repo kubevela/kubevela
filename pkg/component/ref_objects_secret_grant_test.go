@@ -118,7 +118,7 @@ func TestRefObjectsFromAnIsolatedNamespace(t *testing.T) {
 	}
 
 	for _, scope := range []string{RefObjectsAvailableScopeGlobal, RefObjectsAvailableScopeCluster} {
-		for _, mode := range []legacy.Mode{legacy.Off, legacy.On} {
+		for _, mode := range []legacy.Mode{legacy.Off, legacy.Audit, legacy.On} {
 			RefObjectsAvailableScope, renderscope.LegacyCrossNamespaceReads = scope, mode
 			for _, sel := range []v1alpha1.ObjectReferrer{byName("secret", "shared"), byName("configmap", "settings")} {
 				_, err := SelectRefObjectsForDispatch(ctx, k8sClient, "rs-app", "comp", sel)
