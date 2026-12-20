@@ -290,7 +290,7 @@ var grantAnnotations = []string{
 func (c *Checker) noGrantChanged(ctx context.Context, owner string, ns *unstructured.Unstructured) error {
 	live := c.lookup(ctx, ns.GetName())
 	if live.unread {
-		return fmt.Errorf("an Application in namespace %s may not write Namespace %s: %v, so whether it changes the Namespace's grants is unknown",
+		return fmt.Errorf("an Application in namespace %s may not write Namespace %s: %w, so whether it changes the Namespace's grants is unknown",
 			owner, ns.GetName(), live.err)
 	}
 	have, want := live.ns.Annotations, ns.GetAnnotations()
