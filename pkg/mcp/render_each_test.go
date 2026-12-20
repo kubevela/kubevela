@@ -192,7 +192,7 @@ func TestNamesLeftOutAreShownCleaned(t *testing.T) {
 // An unnamed policy left out is shown by its type and place, kept apart from a
 // declared name that cleans to the same text.
 func TestUnnamedPolicyLeftOutIsKeptApartFromANameThatCleansTheSame(t *testing.T) {
-	spoof := "quota (policy 1)​"
+	spoof := "quota (policy 1)\u200b"
 	app := appWith("a")
 	app.Spec.Policies = []v1beta1.AppPolicy{{Type: "quota"}, {Name: spoof, Type: "quota"}}
 	empty := func() *rendered {
