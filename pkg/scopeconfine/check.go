@@ -25,7 +25,10 @@ limitations under the License.
 //   - a cluster-scoped object, or one of a kind no cluster reports, is
 //     written only when the Application's Namespace lists its kind in
 //     app.oam.dev/allowed-cluster-scoped-types, a cluster-scoped-access rule
-//     allows it (pkg/accessrules), or a system definition granted it (Mark).
+//     allows it (pkg/accessrules), or a system definition granted it (Mark);
+//   - a hub Namespace it writes keeps its grant and isolation annotations as
+//     they are, though it may isolate one, whatever grant let it write
+//     Namespaces and whatever the legacy flags say.
 //
 // Applications in the system namespace, which install addons, are not
 // confined. --legacy-cross-namespace-writes and
@@ -34,6 +37,7 @@ package scopeconfine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -238,6 +242,11 @@ func (c *Checker) checkOne(ctx context.Context, owner string, m *unstructured.Un
 		return renderscope.LegacyCrossNamespaceWrites.Check(ctx, nil, nil, renderscope.FlagCrossNamespaceWrites, detail)
 	}
 
+	if gk == namespaceKind && multicluster.IsLocal(cluster) {
+		if err := c.noGrantChanged(ctx, owner, m); err != nil {
+			return err
+		}
+	}
 	if marked.clusterScoped {
 		return nil
 	}
@@ -260,6 +269,72 @@ func (c *Checker) checkOne(ctx context.Context, owner string, m *unstructured.Un
 }
 
 var applicationKind = schema.GroupKind{Group: "core.oam.dev", Kind: "Application"}
+
+var namespaceKind = schema.GroupKind{Kind: "Namespace"}
+
+// grantAnnotations on a hub Namespace say what other namespaces may do in it
+// or as it: its cluster-scoped grant, its cross-namespace grants and its
+// isolation.
+var grantAnnotations = []string{
+	AnnotationAllowedClusterScopedTypes,
+	renderscope.AnnotationReadableFrom, renderscope.AnnotationReadableExcept,
+	renderscope.AnnotationWritableFrom, renderscope.AnnotationWritableExcept,
+	renderscope.AnnotationIsolated,
+}
+
+// noGrantChanged refuses ns, a hub Namespace an Application in owner writes,
+// when the write sets, changes or drops one of its grantAnnotations: only an
+// administrator, or an Application in the system namespace, grants. Isolating
+// a Namespace is allowed. Whatever grant let owner write Namespaces, and the
+// legacy flags, do not lift this.
+func (c *Checker) noGrantChanged(ctx context.Context, owner string, ns *unstructured.Unstructured) error {
+	live := c.lookup(ctx, ns.GetName())
+	if live.unread {
+		return fmt.Errorf("an Application in namespace %s may not write Namespace %s: %v, so whether it changes the Namespace's grants is unknown",
+			owner, ns.GetName(), live.err)
+	}
+	have, want := live.ns.Annotations, ns.GetAnnotations()
+	applied, readable := lastAppliedAnnotations(have)
+	for _, key := range grantAnnotations {
+		v, set := want[key]
+		old, had := have[key]
+		_, wasApplied := applied[key]
+		wasApplied = wasApplied || !readable
+		changed := false
+		switch {
+		case set && key == renderscope.AnnotationIsolated && v == "true":
+		case set:
+			changed = v != old || (!had && v != "")
+		default:
+			// The apply removes an annotation it applied before and no longer renders.
+			changed = had && wasApplied
+		}
+		if changed {
+			return fmt.Errorf("an Application in namespace %s may not change annotation %s on Namespace %s: it says what other namespaces may do there, which only an administrator or an Application in %s may change",
+				owner, key, ns.GetName(), oam.SystemDefinitionNamespace)
+		}
+	}
+	return nil
+}
+
+// lastAppliedAnnotations returns the annotations of the last-applied record
+// in annotations, nil when there is none, and readable false when the record
+// does not parse.
+func lastAppliedAnnotations(annotations map[string]string) (applied map[string]string, readable bool) {
+	raw := annotations[oam.AnnotationLastAppliedConfig]
+	if raw == "" || oam.IsSkipLastAppliedConfig(raw) {
+		return nil, true
+	}
+	var record struct {
+		Metadata struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal([]byte(raw), &record); err != nil {
+		return nil, false
+	}
+	return record.Metadata.Annotations, true
+}
 
 // noGrantGained refuses app, an Application an Application in owner writes
 // into another namespace, when that namespace allows a cluster-scoped kind

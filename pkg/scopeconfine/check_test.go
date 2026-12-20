@@ -382,3 +382,47 @@ func TestClusterScopedAccessRules(t *testing.T) {
 		require.Error(t, check(c2, "team-b", crb()))
 	})
 }
+
+// TestANamespaceWriteChangesNoGrant: a Namespace's grant and isolation
+// annotations say what other namespaces may do, so an Application outside the
+// system namespace that may write Namespaces writes them as they are: it sets
+// none, changes none and drops none it applied, whichever grant let it write
+// the Namespace and whatever the legacy flags say. It may isolate one.
+func TestANamespaceWriteChangesNoGrant(t *testing.T) {
+	withModes(t, legacy.On, legacy.On)
+	owner := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a", Annotations: map[string]string{
+		AnnotationAllowedClusterScopedTypes: "Namespace.v1",
+	}}}
+	other := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "other", Annotations: map[string]string{
+		renderscope.AnnotationIsolated:       "true",
+		renderscope.AnnotationReadableExcept: "team-a",
+		oam.AnnotationLastAppliedConfig:      `{"metadata":{"annotations":{"app.oam.dev/isolated":"true"}}}`,
+	}}}
+	c := checker(t, owner, other)
+	ns := func(name string, ann map[string]string) *unstructured.Unstructured {
+		u := obj("v1", "Namespace", "", name)
+		u.SetAnnotations(ann)
+		return u
+	}
+
+	require.NoError(t, check(c, "team-a", ns("sub", nil)), "a new Namespace with no grant")
+	require.NoError(t, check(c, "team-a", ns("sub", map[string]string{renderscope.AnnotationIsolated: "true"})), "isolating one")
+	require.NoError(t, check(c, "team-a", ns("team-a", map[string]string{AnnotationAllowedClusterScopedTypes: "Namespace.v1"})),
+		"a grant written as it is")
+	require.NoError(t, check(c, "team-a", ns("other", map[string]string{renderscope.AnnotationIsolated: "true", "note": "x"})),
+		"other annotations, and the grants it applied kept")
+
+	for name, write := range map[string]*unstructured.Unstructured{
+		"granting itself a kind":          ns("team-a", map[string]string{AnnotationAllowedClusterScopedTypes: "Namespace.v1,ClusterRole.v1.rbac.authorization.k8s.io"}),
+		"granting a new Namespace a kind": ns("sub", map[string]string{AnnotationAllowedClusterScopedTypes: "ClusterRole.v1.rbac.authorization.k8s.io"}),
+		"opening another namespace":       ns("other", map[string]string{renderscope.AnnotationIsolated: "true", renderscope.AnnotationReadableFrom: "team-a"}),
+		"narrowing an exception":          ns("other", map[string]string{renderscope.AnnotationIsolated: "true", renderscope.AnnotationReadableExcept: ""}),
+		"lifting isolation":               ns("other", map[string]string{renderscope.AnnotationIsolated: "false"}),
+		"dropping isolation it applied":   ns("other", nil),
+	} {
+		require.ErrorContains(t, check(c, "team-a", write), "may not change", name)
+		require.ErrorContains(t, c.CheckRendered(context.Background(), "team-a", []*unstructured.Unstructured{write}), "may not change", name)
+	}
+	require.NoError(t, check(c, oam.SystemDefinitionNamespace, ns("team-a", map[string]string{AnnotationAllowedClusterScopedTypes: "*"})),
+		"the system namespace's Applications are not confined")
+}
