@@ -241,7 +241,8 @@ func refusalReason(ctx context.Context, g *Grants, access Access, t Target) (str
 	case !multicluster.IsLocal(t.Cluster):
 		return fmt.Sprintf("%s may not %s %s: definitions reach the hub cluster only, and on another cluster only the namespaces the Application's topology places it into there", who, verb, t.describe()), false, false
 	case !t.Namespaced && access == Read:
-		if g.ClusterScoped(ctx, Read, s.AppNamespace, t.GroupKind) == nil {
+		// A rule names cluster-scoped kinds, so a kind the cluster cannot place is not one.
+		if !t.Unmapped && g.ClusterScoped(ctx, Read, s.AppNamespace, t.GroupKind) == nil {
 			return "", false, false
 		}
 		return fmt.Sprintf("%s may not %s %s: %s; an administrator can allow reads of the kind for namespace %s with a cluster-scoped-access rule",

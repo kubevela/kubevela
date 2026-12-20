@@ -570,6 +570,8 @@ func TestRuleGrants(t *testing.T) {
 	require.ErrorContains(t, CheckWrite(tenant, get("ruled", role)), "never granted", "nor the built-in write exclusions")
 
 	require.NoError(t, CheckRead(tenant, Target{GroupKind: schema.GroupKind{Kind: "Namespace"}, List: true}), "cluster-scoped read by rule")
+	require.ErrorContains(t, CheckRead(tenant, Target{GroupKind: schema.GroupKind{Kind: "Namespace"}, List: true, Unmapped: true}),
+		"cannot tell whether", "a rule names cluster-scoped kinds: one the cluster cannot place is not one")
 	err := CheckRead(tenant, Target{Name: "pv", GroupKind: schema.GroupKind{Kind: "PersistentVolume"}})
 	require.ErrorContains(t, err, "cluster-scoped-access rule")
 	require.ErrorContains(t, err, RestartAfterGrant)
