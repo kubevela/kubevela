@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/require"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -370,4 +372,25 @@ func TestLastAppliedRecordLeavesOutLiveAnnotationsThePatchRemoves(t *testing.T) 
 	require.Nil(t, annotations["example.com/notes"])
 	got, _ := annotations[oam.AnnotationLastAppliedConfig].(string)
 	require.NotEqual(t, oam.SkipLastAppliedConfigDash, got, "the annotation the patch removes is not counted")
+}
+
+func TestLastAppliedRecordSizeUsesFormattedTimestamp(t *testing.T) {
+	obj := &unstructured.Unstructured{}
+	obj.SetAPIVersion("v1")
+	obj.SetKind("ConfigMap")
+	obj.SetName("edge")
+
+	tsLen := len(time.Now().Format(time.RFC3339))
+	overhead := len(oam.AnnotationLastAppliedConfig) + len(oam.AnnotationLastAppliedTime) + tsLen
+	atLimit := make([]byte, apivalidation.TotalAnnotationSizeLimitB-overhead)
+	for i := range atLimit {
+		atLimit[i] = 'a'
+	}
+
+	got := lastAppliedRecord(obj, nil, nil, atLimit)
+	require.Equal(t, string(atLimit), got, "record at the exact annotation size limit should be kept")
+
+	overLimit := append(atLimit, 'a')
+	got = lastAppliedRecord(obj, nil, nil, overLimit)
+	require.Equal(t, oam.SkipLastAppliedConfigDash, got, "record 1 byte over the annotation size limit should be skipped")
 }

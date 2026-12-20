@@ -169,7 +169,7 @@ func addLastAppliedConfigAnnotation(obj runtime.Object) error {
 func lastAppliedRecord(obj runtime.Object, annots, live map[string]string, config []byte) string {
 	config = withoutFields(config, serverFields)
 	// The last-applied time is stamped alongside the record.
-	size := len(oam.AnnotationLastAppliedConfig) + len(config) + len(oam.AnnotationLastAppliedTime) + len(time.RFC3339)
+	size := len(oam.AnnotationLastAppliedConfig) + len(config) + len(oam.AnnotationLastAppliedTime) + len(time.Now().Format(time.RFC3339))
 	for k, v := range annots {
 		if k != oam.AnnotationLastAppliedConfig && k != oam.AnnotationLastAppliedTime {
 			size += len(k) + len(v)
