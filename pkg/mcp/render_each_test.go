@@ -188,3 +188,26 @@ func TestNamesLeftOutAreShownCleaned(t *testing.T) {
 		require.NotContains(t, w, "\u200b", w)
 	}
 }
+
+// An unnamed policy left out is shown by its type and place, kept apart from a
+// declared name that cleans to the same text.
+func TestUnnamedPolicyLeftOutIsKeptApartFromANameThatCleansTheSame(t *testing.T) {
+	spoof := "quota (policy 1)​"
+	app := appWith("a")
+	app.Spec.Policies = []v1beta1.AppPolicy{{Type: "quota"}, {Name: spoof, Type: "quota"}}
+	empty := func() *rendered {
+		return &rendered{app: app, objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}}
+	}
+	base, target := empty(), empty()
+	unnamed := policyName(app.Spec.Policies[0], 0)
+	target.policiesNotRendered = map[string]string{unnamed: "refused", spoof: "refused"}
+	cs := buildChangeSet(base, target)
+
+	require.Len(t, cs.PoliciesNotRendered, 2)
+	require.NotEqual(t, cs.PoliciesNotRendered[0], cs.PoliciesNotRendered[1], "two policies never read the same")
+	require.Contains(t, cs.PoliciesNotRendered, unnamed, "the unnamed policy keeps its plain form")
+
+	warnings := notRenderedWarnings(base, target)
+	require.Len(t, warnings, 2)
+	require.NotEqual(t, warnings[0], warnings[1], "two policies never read the same")
+}

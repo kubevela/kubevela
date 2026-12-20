@@ -266,6 +266,7 @@ func (r *rendered) drop(components map[string]bool) {
 // renderedDisplayNames are displayNames over the component and the policy
 // names of every rendered Application: names are shown cleaned, and kept apart
 // when two clean to the same text, like everywhere else the model reads them.
+// A policy is named by policyName, as its warnings name it.
 func renderedDisplayNames(rs ...*rendered) (components, policies map[string]string) {
 	var comps, pols []string
 	for _, r := range rs {
@@ -275,8 +276,8 @@ func renderedDisplayNames(rs ...*rendered) (components, policies map[string]stri
 		for _, c := range r.app.Spec.Components {
 			comps = append(comps, c.Name)
 		}
-		for _, p := range r.app.Spec.Policies {
-			pols = append(pols, p.Name)
+		for i, p := range r.app.Spec.Policies {
+			pols = append(pols, policyName(p, i))
 		}
 	}
 	return displayNames(comps), displayNames(pols)
