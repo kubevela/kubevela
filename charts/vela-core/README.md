@@ -182,6 +182,7 @@ Access rules loosen the 1.12 confinement for the namespaces they match, without 
 namespace-access and cluster-scoped-access Configs, written by an administrator in the system
 definition namespace, and namespace-sharing Configs, written in a tenant's own namespace by
 someone who may update that Namespace. Without a Config of these templates nothing changes.
+Access rules need the system definition namespace to be vela-system: only rules there take effect.
 
 | Name                                 | Description                                                                                                                    | Value  |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ | ------ |
