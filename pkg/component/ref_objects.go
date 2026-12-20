@@ -166,9 +166,11 @@ func SelectRefObjectsForDispatch(ctx context.Context, cli client.Client, appNs s
 	// An isolated namespace grants nothing into it, the cluster-wide ref-objects
 	// scopes and the legacy flags included.
 	onHub := selector.Cluster == "" || selector.Cluster == multicluster.ClusterLocalName
-	if isNamespaced && onHub && ns != appNs && appNs != oam.SystemDefinitionNamespace && renderscope.DefaultGrants.Isolated(ctx, ns) {
-		return nil, errors.Errorf("component %s of an Application in namespace %s may not refer to %s objects in namespace %s: Namespace %s is isolated (%s), so nothing is granted into it",
-			compName, appNs, gvk.Kind, ns, ns, renderscope.AnnotationIsolated)
+	if isNamespaced && onHub && ns != appNs && appNs != oam.SystemDefinitionNamespace {
+		if err := renderscope.DefaultGrants.Isolation(ctx, ns); err != nil {
+			return nil, errors.Errorf("component %s of an Application in namespace %s may not refer to %s objects in namespace %s: %v",
+				compName, appNs, gvk.Kind, ns, err)
+		}
 	}
 	// In namespace scope a selector resolves only namespaced objects in the Application's own
 	// namespace. A cluster-scoped kind has no namespace to confine it to, and the read runs as

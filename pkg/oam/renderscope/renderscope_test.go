@@ -648,3 +648,28 @@ func TestSecretGrantNeedsTheNamespace(t *testing.T) {
 	g := NewGrants(func() client.Reader { return cli }, time.Minute)
 	require.ErrorContains(t, g.SecretAllowed(context.Background(), "team-a", "locked", "s"), "apiserver unreachable")
 }
+
+// TestLegacyFlagsNeedTheNamespace: the legacy cross-namespace flags never lift
+// isolation, so with the Namespace unreadable a read or write into it is refused
+// whatever the flags say, as for a Namespace that says it is isolated.
+func TestLegacyFlagsNeedTheNamespace(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(nsWith("locked", map[string]string{AnnotationIsolated: "true"})).Build()
+	cli := interceptor.NewClient(base, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*corev1.Namespace); ok {
+			return errors.New("apiserver unreachable")
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+	prev := DefaultGrants
+	DefaultGrants = NewGrants(func() client.Reader { return cli }, time.Minute)
+	t.Cleanup(func() { DefaultGrants = prev })
+	withMode(t, &LegacyCrossNamespaceReads, legacy.On)
+	withMode(t, &LegacyCrossNamespaceWrites, legacy.On)
+	tenant := WithDefinition(WithAppNamespace(context.Background(), "team-a"), DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "team-a"})
+	target := Target{Namespace: "locked", Name: "x", GroupKind: configMap, Namespaced: true}
+
+	require.ErrorContains(t, CheckRead(tenant, target), "apiserver unreachable")
+	require.ErrorContains(t, CheckWrite(tenant, target), "apiserver unreachable")
+}

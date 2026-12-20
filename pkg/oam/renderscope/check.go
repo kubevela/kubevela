@@ -252,8 +252,13 @@ func refusalReason(ctx context.Context, g *Grants, access Access, t Target) (str
 		return fmt.Sprintf("%s may not %s %s: name the namespace", who, verb, t.describe()), false, false
 	case t.Namespace == s.AppNamespace:
 		return "", false, false
-	case s.AppNamespace != oam.SystemDefinitionNamespace && g.Isolated(ctx, t.Namespace):
-		return fmt.Sprintf("%s for an Application in %s may not %s %s: %v", who, s.AppNamespace, verb, t.describe(), errIsolated(t.Namespace)), false, true
+	}
+	if s.AppNamespace != oam.SystemDefinitionNamespace {
+		if err := g.Isolation(ctx, t.Namespace); err != nil {
+			return fmt.Sprintf("%s for an Application in %s may not %s %s: %v", who, s.AppNamespace, verb, t.describe(), err), false, true
+		}
+	}
+	switch {
 	case access == Read && !t.List && t.Name != "" && GroupKindKey(t.GroupKind.Group, t.GroupKind.Kind) == GroupKindKey("", secretKind.Kind):
 		// A Secret is read across namespaces only with its own grant.
 		if err := g.SecretAllowed(ctx, s.AppNamespace, t.Namespace, t.Name); err != nil {

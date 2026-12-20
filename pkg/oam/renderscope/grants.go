@@ -327,11 +327,20 @@ func (g *Grants) Namespace(ctx context.Context, name string) (Namespace, error) 
 	return e.ns, nil
 }
 
-// Isolated reports whether the Namespace name is locked against grants. A
-// Namespace that cannot be read is not reported isolated: Allowed refuses
-// every grant into it, and SecretAllowed reads it itself.
-func (g *Grants) Isolated(ctx context.Context, name string) bool {
-	return g.lookup(ctx, name).isolated()
+// Isolation returns an error when the Namespace name is locked against grants,
+// or when it cannot be read to tell; a Namespace that does not exist is not
+// locked. Isolation is the one refusal the legacy flags never lift.
+func (g *Grants) Isolation(ctx context.Context, name string) error {
+	e := g.lookup(ctx, name)
+	switch {
+	case !e.found && apierrors.IsNotFound(e.read.err):
+		return nil
+	case !e.found:
+		return e.read.err
+	case e.isolated():
+		return errIsolated(name)
+	}
+	return nil
 }
 
 // Allowed returns nil when target grants consumer access of kind access to
