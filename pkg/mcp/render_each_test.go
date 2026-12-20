@@ -199,7 +199,7 @@ func TestUnnamedPolicyLeftOutIsKeptApartFromANameThatCleansTheSame(t *testing.T)
 		return &rendered{app: app, objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}}
 	}
 	base, target := empty(), empty()
-	unnamed := policyName(app.Spec.Policies[0], 0)
+	unnamed := policyNames(app.Spec.Policies)[0]
 	target.policiesNotRendered = map[string]string{unnamed: "refused", spoof: "refused"}
 	cs := buildChangeSet(base, target)
 
@@ -231,4 +231,16 @@ func TestPolicyRefusedOnOneSideKeepsItsObjects(t *testing.T) {
 	require.Len(t, cs.Resources, 1)
 	require.Equal(t, ActionRemove, cs.Resources[0].Action)
 	require.Equal(t, RiskHigh, classify(cs).Class)
+}
+
+// An unnamed policy's key never equals a declared policy's name, so the two are
+// recorded, warned about and listed apart.
+func TestUnnamedPolicyKeyNeverTakesADeclaredName(t *testing.T) {
+	policies := []v1beta1.AppPolicy{{Type: "quota"}, {Name: "quota (policy 1)", Type: "quota"}, {Type: "quota"}}
+	keys := policyNames(policies)
+	require.Len(t, keys, 3)
+	require.Equal(t, "quota (policy 1)", keys[1], "a declared name is its own key")
+	require.NotEqual(t, keys[0], keys[1])
+	require.NotEqual(t, keys[0], keys[2])
+	require.Equal(t, "quota (policy 3)", keys[2], "an unnamed policy with no clash keeps its plain form")
 }
