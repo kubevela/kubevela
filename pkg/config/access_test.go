@@ -88,7 +88,7 @@ func TestSharedSystemConfig(t *testing.T) {
 		}
 	}
 	legacy := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "legacy-registry", Namespace: sys,
-		Labels: map[string]string{apitypes.LabelConfigType: "registry"}}}
+		Labels: map[string]string{apitypes.LabelConfigCatalog: apitypes.VelaCoreConfig, apitypes.LabelConfigType: "registry"}}}
 	cli := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(
 		template("registry", configv1alpha1.ConfigTemplateScopeSystem),
 		template("tenant-db", configv1alpha1.ConfigTemplateScopeNamespace),
@@ -182,9 +182,14 @@ func TestAllowConfigAccessThroughSharing(t *testing.T) {
 		template("image-registry", false), template("creds", true), template("dns", false),
 		cfg("registry", "image-registry"), cfg("token", "creds"), fromSecret, sharing,
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "legacy-dns", Namespace: "team-b",
+			Labels: map[string]string{apitypes.LabelConfigCatalog: apitypes.VelaCoreConfig, apitypes.LabelConfigType: "dns"}}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "legacy-local-registry", Namespace: "team-b",
+			Labels:      map[string]string{apitypes.LabelConfigCatalog: apitypes.VelaCoreConfig, apitypes.LabelConfigType: "image-registry"},
+			Annotations: map[string]string{apitypes.AnnotationConfigTemplateNamespace: "team-b"}}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "typed-only", Namespace: "team-b",
 			Labels: map[string]string{apitypes.LabelConfigType: "dns"}}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "legacy-sensitive-dns", Namespace: "team-b",
-			Labels:      map[string]string{apitypes.LabelConfigType: "dns"},
+			Labels:      map[string]string{apitypes.LabelConfigCatalog: apitypes.VelaCoreConfig, apitypes.LabelConfigType: "dns"},
 			Annotations: map[string]string{apitypes.AnnotationConfigSensitive: SensitiveAnnotationValue}}},
 		inNamespace(cfg("registry", "image-registry"), "locked"),
 		&configv1alpha1.ConfigTemplate{ObjectMeta: metav1.ObjectMeta{Name: "image-registry", Namespace: "team-b"}},
@@ -212,6 +217,10 @@ func TestAllowConfigAccessThroughSharing(t *testing.T) {
 	require.Error(t, AllowConfigAccess(ctx, cli, "get", "team-b", "legacy-sensitive-dns", "", "team-a"), "a legacy Secret marked sensitive")
 	require.Error(t, AllowConfigAccess(ctx, cli, "get", "team-b", "local-registry", "", "team-a"),
 		"a rule's templates are vela-system's: a template of the same name in another namespace is not one of them")
+	require.Error(t, AllowConfigAccess(ctx, cli, "get", "team-b", "legacy-local-registry", "", "team-a"),
+		"a legacy config made from team-b's own image-registry template")
+	require.Error(t, AllowConfigAccess(ctx, cli, "get", "team-b", "typed-only", "", "team-a"),
+		"a Secret with a config type label but not the config catalog label is not a config")
 	require.Error(t, AllowConfigAccess(ctx, cli, "list", "team-b", "", "team-b/image-registry", "team-a"))
 
 	require.NoError(t, AllowConfigAccess(ctx, cli, "get", "team-b", "registry", "", "platform-config"), "an admin's namespace-access configs rule")

@@ -222,7 +222,8 @@ func sharedByRule(ctx context.Context, cli client.Client, namespace, name, templ
 }
 
 // configTemplateRef returns the template the config at key was made from: a Config CR's
-// templateRef, or a legacy config Secret's config.oam.dev/type label. fromSecret is set for a
+// templateRef, or for a Secret in the config catalog its config.oam.dev/type label and
+// config.oam.dev/template-namespace annotation. fromSecret is set for a
 // Config whose properties come from a Secret, or a Secret marked sensitive.
 func configTemplateRef(ctx context.Context, cli client.Client, key client.ObjectKey) (ref *configv1alpha1.ConfigTemplateReference, found, fromSecret bool, err error) {
 	var cfg configv1alpha1.Config
@@ -241,9 +242,9 @@ func configTemplateRef(ctx context.Context, cli client.Client, key client.Object
 		return nil, false, false, err
 	}
 	t := secret.Labels[apitypes.LabelConfigType]
-	if t == "" {
+	if t == "" || secret.Labels[apitypes.LabelConfigCatalog] != apitypes.VelaCoreConfig {
 		return nil, false, false, nil
 	}
-	return &configv1alpha1.ConfigTemplateReference{Name: t}, true,
+	return &configv1alpha1.ConfigTemplateReference{Name: t, Namespace: secret.Annotations[apitypes.AnnotationConfigTemplateNamespace]}, true,
 		secret.Annotations[apitypes.AnnotationConfigSensitive] == SensitiveAnnotationValue, nil
 }
