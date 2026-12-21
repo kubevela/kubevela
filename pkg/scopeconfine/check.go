@@ -27,8 +27,8 @@ limitations under the License.
 //     app.oam.dev/allowed-cluster-scoped-types, a cluster-scoped-access rule
 //     allows it (pkg/accessrules), or a system definition granted it (Mark);
 //   - a hub Namespace it writes keeps its grant and isolation annotations as
-//     they are, though it may isolate one, whatever grant let it write
-//     Namespaces and whatever the legacy flags say.
+//     they are, though it may isolate its own and one it creates, whatever
+//     grant let it write Namespaces and whatever the legacy flags say.
 //
 // Applications in the system namespace, which install addons, are not
 // confined. --legacy-cross-namespace-writes and
