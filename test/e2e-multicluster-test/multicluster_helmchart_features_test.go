@@ -230,6 +230,13 @@ var _ = Describe("Test helmchart features on managed clusters", Ordered, Continu
 
 	BeforeAll(func(ctx SpecContext) {
 		deployChartFixtures(ctx)
+		// Helm never deletes a CRD it installed from crds/, and each spec on the worker
+		// installs it again if it is missing, so remove it once they have all run.
+		DeferCleanup(func() {
+			_, worker := initializeContext()
+			crd := &apiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: widgetsCRD}}
+			Expect(client.IgnoreNotFound(k8sClient.Delete(worker, crd))).Should(Succeed())
+		})
 	})
 
 	BeforeEach(func() {
