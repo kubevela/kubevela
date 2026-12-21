@@ -50,6 +50,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/auth"
 	velacache "github.com/oam-dev/kubevela/pkg/cache"
 	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
+	"github.com/oam-dev/kubevela/pkg/crate/naming"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/validation"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
 	"github.com/oam-dev/kubevela/pkg/definition/celexpr"
@@ -962,6 +963,7 @@ func traitConflictsWith(def, target *v1beta1.TraitDefinition) bool {
 // Supported rule forms (see TraitDefinitionSpec.ConflictsWith docs):
 //   - "*"                    matches any trait
 //   - "<definition-name>"    matches the trait definition's name
+//   - "<crate>/<v>/<name>"   matches the crate definition that reference names
 //   - "<crd-name>"           matches the trait's referenced CRD name (definitionRef.name)
 //   - "*.<group>"            matches any CRD in the given API group
 //   - "labelSelector:<expr>" matches the trait definition's labels against a label selector
@@ -975,7 +977,7 @@ func traitConflictRuleMatches(rule string, target *v1beta1.TraitDefinition) bool
 			return false
 		}
 		return selector.Matches(labels.Set(target.GetLabels()))
-	case rule == target.Name:
+	case rule == target.Name, naming.DefinitionNameOf(rule) == target.Name:
 		return true
 	case target.Spec.Reference.Name != "" && rule == target.Spec.Reference.Name:
 		return true
