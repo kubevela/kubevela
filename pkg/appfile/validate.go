@@ -118,6 +118,11 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 			if err != nil {
 				return replacedTypeError(wl.Reference, wl.FullTemplate, err)
 			}
+			if utilfeature.DefaultMutableFeatureGate.Enabled(features.ValidateUndeclaredTraitParameters) {
+				if err := validateTraitParams(ctxData, wl, a); err != nil {
+					return err
+				}
+			}
 		}
 
 		// Collect workflow-supplied params for this component upfront
@@ -569,24 +574,7 @@ func filterMissing(keys []string, provided map[string]any) ([]string, error) {
 // judged against. One that extends another declares only part of its own
 // parameters, so the chain is what says which fields are valid.
 func componentParameterSchema(ctx context.Context, wl *Component, templateStr, baseCtx string) (cue.Value, error) {
-	if len(wl.FullTemplate.Ancestors) == 0 {
-		root, err := velacuex.WorkloadCompilerFor(ctx).CompileString(ctx, strings.Join([]string{
-			renderTemplate(templateStr),
-			baseCtx,
-		}, "\n"))
-		if err != nil {
-			return cue.Value{}, err
-		}
-		return root.LookupPath(value.FieldPath(velaprocess.ParameterFieldName)), nil
-	}
-
-	root, err := inherit.SchemaValue(ctx,
-		inherit.Level{Name: wl.Name, Template: templateStr},
-		baseCtx, inherit.ComponentSurface, compileSchemaLevel)
-	if err != nil {
-		return cue.Value{}, err
-	}
-	return root.LookupPath(value.FieldPath(velaprocess.ParameterFieldName)), nil
+	return parameterSchema(ctx, wl.Name, wl.FullTemplate.Ancestors, inherit.ComponentSurface, templateStr, baseCtx)
 }
 
 // componentParameterRoot is componentParameterSchema before the lookup, for a

@@ -17,13 +17,21 @@ limitations under the License.
 package appfile
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
 
 	"cuelang.org/go/cue"
+	"github.com/kubevela/workflow/pkg/cue/model/value"
+	"github.com/pkg/errors"
+	"k8s.io/klog/v2"
 
+	"github.com/oam-dev/kubevela/apis/types"
 	cueutils "github.com/oam-dev/kubevela/pkg/cue"
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
+	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
+	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 )
 
 // undeclaredParams lists the paths of params that the schema schemaOf reads does
@@ -224,4 +232,67 @@ func listElemSchema(list cue.Value, i int) cue.Value {
 func undeclaredError(undeclared []string) error {
 	sort.Strings(undeclared)
 	return fmt.Errorf("undeclared parameters: %s", strings.Join(undeclared, ","))
+}
+
+// validateTraitParams rejects trait properties that their TraitDefinition's
+// parameter stanza does not declare.
+func validateTraitParams(ctxData velaprocess.ContextData, wl *Component, app *Appfile) error {
+	for _, tr := range wl.Traits {
+		if tr.CapabilityCategory != types.CUECategory || tr.FullTemplate == nil || len(tr.Params) == 0 {
+			continue
+		}
+		ctx := validationContext(ctxData, wl)
+		ctx.PushData(velaprocess.ContextComponentName, wl.Name)
+		ctx.PushData(velaprocess.ContextComponentType, wl.Type)
+		ctx.PushData(velaprocess.ContextTraitType, tr.Name)
+		baseCtx, err := ctx.BaseContextFile()
+		if err != nil {
+			return errors.WithStack(err)
+		}
+		templateStr := tr.Template
+		if view := app.PolicyContext; view != nil {
+			if len(tr.FullTemplate.Ancestors) > 0 {
+				baseCtx += "\n" + view.SourceWithoutImports()
+			} else {
+				imports, custom := view.Source()
+				templateStr = withImports(templateStr, imports)
+				baseCtx += "\n" + custom
+			}
+		}
+		baseCtx += contextCustomPlaceholders(templateStr)
+
+		schemaOf := func(extra string) (cue.Value, error) {
+			return parameterSchema(ctx.GetCtx(), tr.Name, tr.FullTemplate.Ancestors, inherit.TraitSurface,
+				strings.Join([]string{templateStr, extra}, "\n"), baseCtx)
+		}
+		undeclared, err := undeclaredParams(schemaOf, tr.Params)
+		if err != nil {
+			klog.V(4).Infof("component %q: trait %q: skipping undeclared parameter check: %v", wl.Name, tr.Name, err)
+			continue
+		}
+		if len(undeclared) > 0 {
+			return errors.WithMessagef(undeclaredError(undeclared), "component %q: trait %q", wl.Name, tr.Name)
+		}
+	}
+	return nil
+}
+
+// parameterSchema reads the parameter declaration a component or trait is
+// judged against.
+func parameterSchema(ctx context.Context, name string, ancestors []inherit.Level, s inherit.Surface, templateStr, baseCtx string) (cue.Value, error) {
+	if len(ancestors) == 0 {
+		root, err := velacuex.WorkloadCompilerFor(ctx).CompileString(ctx, strings.Join([]string{
+			renderTemplate(templateStr),
+			baseCtx,
+		}, "\n"))
+		if err != nil {
+			return cue.Value{}, err
+		}
+		return root.LookupPath(value.FieldPath(velaprocess.ParameterFieldName)), nil
+	}
+	root, err := inherit.SchemaValue(ctx, inherit.Level{Name: name, Template: templateStr}, baseCtx, s, compileSchemaLevel)
+	if err != nil {
+		return cue.Value{}, err
+	}
+	return root.LookupPath(value.FieldPath(velaprocess.ParameterFieldName)), nil
 }

@@ -28,6 +28,7 @@ import (
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	featuregatetesting "k8s.io/component-base/featuregate/testing"
 
+	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/features"
 )
 
@@ -214,4 +215,36 @@ func TestValidateComponentParamsReportsNestedTypos(t *testing.T) {
 
 	require.NoError(t, check(map[string]any{"image": "nginx", "mode": "x", "xonly": "v",
 		"nested": map[string]any{"inner": "x"}, "items": []any{map[string]any{"name": "a", "value": "b"}}}))
+}
+
+func TestValidateTraitParams(t *testing.T) {
+	const traitTpl = `
+parameter: {
+	replicas: *1 | int
+	mode:     *"a" | "x"
+	if mode == "x" {xonly?: string}
+	sidecar?: {name: string, image?: string}
+	labels?: [string]: string
+}
+patch: spec: replicas: parameter.replicas
+`
+	check := func(params map[string]any) error {
+		tr := &Trait{Name: "demo-trait", CapabilityCategory: types.CUECategory, Template: traitTpl,
+			FullTemplate: &Template{TemplateStr: traitTpl}, Params: params}
+		wl := &Component{Name: "web", Type: "webservice", Traits: []*Trait{tr},
+			FullTemplate: &Template{TemplateStr: undeclaredTemplate}}
+		app := &Appfile{Name: "app", Namespace: "default"}
+		return validateTraitParams(GenerateContextDataFromAppFile(app, wl.Name), wl, app)
+	}
+
+	require.NoError(t, check(map[string]any{"replicas": 3, "labels": map[string]any{"a": "b"}}))
+	require.NoError(t, check(map[string]any{"mode": "x", "xonly": "v"}))
+
+	err := check(map[string]any{"replicsa": 3})
+	require.Error(t, err)
+	assert.Equal(t, `component "web": trait "demo-trait": undeclared parameters: replicsa`, err.Error())
+
+	err = check(map[string]any{"sidecar": map[string]any{"name": "s", "imgae": "x"}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "undeclared parameters: sidecar.imgae")
 }
