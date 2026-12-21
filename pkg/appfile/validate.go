@@ -105,10 +105,9 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 		// its remote registry while the apiserver holds the admission request
 		// open.
 		//
-		// Not redundant with the caller that already marks the ctx it passes to
-		// GenerateAppFile: GenerateAppFileFromRevision takes no ctx and never
-		// sets Appfile.Context, so for a PublishVersion Application the render
-		// runs under this function's ctx, which need not carry the marker.
+		// Marked here as well as by the webhook's call to GenerateAppFile: the
+		// render runs on the context the Appfile was built with, which this
+		// function does not choose.
 		ctxData.Ctx = validation.WithValidationOnly(ctxData.Ctx)
 		// Covers every render this validation performs: the component's and
 		// each of its traits'.
