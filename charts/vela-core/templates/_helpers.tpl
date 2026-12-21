@@ -51,6 +51,16 @@ app.kubernetes.io/name: {{ include "kubevela.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
+{{/*
+A worker shard's selector labels: an instance of its own, so the webhook Service and the master's selector never match
+its pods, as the vela-core-shard-manager addon labelled them. Takes the root context with Shard set.
+*/}}
+{{- define "kubevela.shardSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "kubevela.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}-slave
+controller.core.oam.dev/shard-id: {{ .Shard }}
+{{- end -}}
+
 {{- define "kubevela-cluster-gateway.selectorLabels" -}}
 app.kubernetes.io/name: {{ include "kubevela.name" . }}-cluster-gateway
 app.kubernetes.io/instance: {{ .Release.Name }}-cluster-gateway

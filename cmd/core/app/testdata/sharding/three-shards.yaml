@@ -1,0 +1,977 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kubevela-vela-core
+  namespace: vela-system
+  labels:
+    controller.oam.dev/name: vela-core
+    helm.sh/chart: vela-core-0.1.0
+    app.kubernetes.io/name: vela-core
+    app.kubernetes.io/instance: kubevela
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vela-core
+      app.kubernetes.io/instance: kubevela
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vela-core
+        app.kubernetes.io/instance: kubevela
+        
+        controller.core.oam.dev/shard-id: master
+        
+      annotations:
+          prometheus.io/path: /metrics
+          prometheus.io/port: "8080"
+          prometheus.io/scrape: "true"
+    spec:
+      serviceAccountName: kubevela-vela-core
+      securityContext:
+        {}
+      containers:
+        - name: kubevela
+          securityContext:
+            {}
+          args:
+            - "--metrics-addr=:8080"
+            - "--enable-leader-election"
+            
+            
+            - "--admission-eval-isolation=true"
+            - "--admission-eval-memory=256Mi"
+            - "--admission-eval-timeout=5s"
+            - "--admission-eval-application-threshold=64Ki"
+            - "--admission-render-budget=0"
+            
+            - "--use-webhook=true"
+            - "--webhook-port=9443"
+            - "--webhook-cert-dir=/etc/k8s-webhook-certs"
+            
+            - "--webhook-tls-secret=vela-system/kubevela-vela-core-admission"
+            - "--webhook-configuration=kubevela-vela-core-admission"
+            - "--webhook-failure-policy=Fail"
+            
+            
+            
+            
+            
+            - "--optimize-mark-with-prob=0.1"
+            
+            
+            - "--optimize-disable-component-revision"
+            
+            
+            
+            
+            
+            - "--health-addr=:9440"
+            - "--system-definition-namespace=vela-system"
+            - "--application-revision-limit=2"
+            - "--definition-revision-limit=2"
+            
+            - "--enable-cluster-gateway"
+            
+            - "--cluster-gateway-tls-secret=vela-system/kubevela-vela-core-cluster-gateway-tls-v2"
+            - "--cluster-gateway-service=vela-system/kubevela-cluster-gateway-service"
+            
+            
+            - "--cluster-gateway-url=kubevela-cluster-gateway-service:9443"
+            
+            
+            - "--cluster-gateway-ca-file=/cluster-gateway-tls-cert/ca"
+            
+            
+            
+            
+            
+            - "--application-re-sync-period=5m"
+            - "--application-default-auto-revision=false"
+            - "--application-default-apply-policy-updates=false"
+            - "--application-default-apply-data-changes=false"
+            - "--legacy-definition-revision-pins=false"
+            - "--allow-crate-revision-pins=false"
+            - "--application-default-auto-update=false"
+            - "--allow-namespace-global-policies=false"
+            - "--allow-skip-global-policies=false"
+            - "--legacy-cross-namespace-reads=off"
+            - "--legacy-cross-namespace-writes=off"
+            - "--legacy-cluster-scoped-reads=off"
+            - "--legacy-cluster-scoped-writes=off"
+            - "--enable-definition-cluster-scoped-types=false"
+            - "--legacy-workload-read-providers=off"
+            - "--legacy-namespaced-packages=off"
+            - "--legacy-package-provider-insecure-tls=off"
+            - "--legacy-ref-objects-cluster-scoped=off"
+            - "--legacy-revision-writes=off"
+            - "--legacy-pinned-revision-owner=off"
+            - "--legacy-platform-policy-helm=off"
+            - "--legacy-flux-tree-labels=off"
+            - "--legacy-service-account-role-verbs=off"
+            - "--legacy-terraform-shared-cache=off"
+            - "--legacy-workflow-context-reference=off"
+            - "--concurrent-reconciles=4"
+            - "--kube-api-qps=400"
+            - "--kube-api-burst=600"
+            - "--max-workflow-wait-backoff-time=60"
+            - "--max-workflow-failed-backoff-time=300"
+            - "--max-workflow-step-error-retry-times=10"
+            - "--max-for-each-items=50"
+            - "--max-workflow-http-timeout=60s"
+            - "--max-workflow-http-response-bytes=1048576"
+            - "--workflow-http-deny-config-template-name=vela-core-http-deny"
+            - "--enable-external-package-for-default-compiler=true"
+            - "--enable-external-package-watch-for-default-compiler=false"
+            - "--enable-cue-version-compatibility=true"
+            - "--cue-compatibility-cache-size=512"
+            - "--cue-upgrade-list-concat-enabled=true"
+            - "--cue-upgrade-error-field-label-enabled=true"
+            - "--cue-upgrade-bool-default-guard-enabled=false"
+            - "--cue-upgrade-generic-default-guard-enabled=false"
+            - "--cue-upgrade-keepvalidators-singleton-enabled=false"
+            - "--cue-upgrade-evalv3-selfref-guard-enabled=false"
+            - "--helm-chart-max-bytes=33554432"
+            - "--helm-cache-max-bytes=268435456"
+            - "--helm-cache-sweep-interval=60s"
+            - "--helm-cache-immutable-ttl=24h"
+            - "--helm-cache-mutable-ttl=5m"
+            - "--source-cache-max-bytes=67108864"
+            - "--max-decompressed-spec-bytes=64Mi"
+            - "--feature-gates=EnableSuspendOnFailure=false"
+            - "--feature-gates=GzipResourceTracker=false"
+            - "--feature-gates=AuthenticateApplication=false"
+            - "--feature-gates=ZstdResourceTracker=true"
+            - "--feature-gates=ApplyOnce=false"
+            - "--feature-gates=MultiStageComponentApply=true"
+            - "--feature-gates=GzipApplicationRevision=false"
+            - "--feature-gates=ZstdApplicationRevision=true"
+            - "--feature-gates=PreDispatchDryRun=true"
+            - "--feature-gates=DisableBootstrapClusterInfo=false"
+            - "--feature-gates=InformerCacheFilterUnnecessaryFields=true"
+            - "--feature-gates=SharedDefinitionStorageForApplicationRevision=true"
+            - "--feature-gates=DisableWorkflowContextConfigMapCache=true"
+            - "--feature-gates=EnableCueValidation=false"
+            - "--feature-gates=EnableApplicationStatusMetrics=false"
+            - "--feature-gates=ValidateResourcesExist=false"
+            - "--feature-gates=EnableApplicationScopedPolicies=false"
+            - "--feature-gates=EnableGlobalPolicies=false"
+            - "--feature-gates=EnableAddonComponent=false"
+            - "--feature-gates=EnableCrateComponent=false"
+            - "--feature-gates=RestrictDefinitionNamespaces=true"
+            - "--feature-gates=EnableSourceAutoUpdate=false"
+            - "--feature-gates=EnableCelExpressions=false"
+            - "--feature-gates=RequireCelExpressionOptIn=true"
+            - "--feature-gates=ValidateUndeclaredParameters=false"
+            - "--feature-gates=EnableDefinitionInheritance=false"
+            - "--feature-gates=AutoMigrateLegacyConfigs=false"
+            - "--feature-gates=DisableWorkflowHTTP=false"
+            - "--feature-gates=BlockPrivateHTTPAddresses=false"
+            - "--feature-gates=ValidateDefinitionPermissions=false"
+            
+            
+            - "--enable-sharding"
+            - "--schedulable-shards=shard-0,shard-1,shard-2"
+            - "--feature-gates=ValidateComponentWhenSharding=false"
+            - "--feature-gates=DisableWebhookAutoSchedule=false"
+            
+            - "--dev-logs=false"
+          image: oamdev/vela-core:latest
+          imagePullPolicy: "Always"
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.namespace
+            - name: CUE_EXPERIMENT
+              value: "evalv3=0,keepvalidators=0"
+          resources:
+            limits:
+              cpu: 500m
+              memory: 1Gi
+            requests:
+              cpu: 50m
+              memory: 20Mi
+          
+          ports:
+            - containerPort: 9443
+              name: webhook-server
+              protocol: TCP
+            - containerPort: 9440
+              name: healthz
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: healthz
+            initialDelaySeconds: 30
+            periodSeconds: 5
+            timeoutSeconds: 1
+            failureThreshold: 3
+            successThreshold: 1
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz
+            initialDelaySeconds: 90
+            periodSeconds: 5
+            timeoutSeconds: 1
+            failureThreshold: 3
+            successThreshold: 1
+          
+          
+          volumeMounts:
+            
+            - mountPath: /etc/k8s-webhook-certs
+              name: tls-cert-vol
+            
+            
+            - mountPath: /cluster-gateway-tls-cert
+              name: tls-cert-vol-cg
+            
+          
+      
+      volumes:
+        
+        - name: tls-cert-vol
+          emptyDir: {}
+        
+        
+        - name: tls-cert-vol-cg
+          emptyDir: {}
+      
+      
+      affinity:
+      
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: vela-core
+                    app.kubernetes.io/instance: kubevela
+                topologyKey: kubernetes.io/hostname
+              weight: 100
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kubevela-vela-core-shard-0
+  namespace: vela-system
+  labels:
+    controller.oam.dev/name: vela-core
+    helm.sh/chart: vela-core-0.1.0
+    app.kubernetes.io/name: vela-core
+    app.kubernetes.io/instance: kubevela
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    controller.core.oam.dev/shard-id: shard-0
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vela-core
+      app.kubernetes.io/instance: kubevela-slave
+      controller.core.oam.dev/shard-id: shard-0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vela-core
+        app.kubernetes.io/instance: kubevela-slave
+        controller.core.oam.dev/shard-id: shard-0
+      annotations:
+          prometheus.io/path: /metrics
+          prometheus.io/port: "8080"
+          prometheus.io/scrape: "true"
+    spec:
+      serviceAccountName: kubevela-vela-core
+      securityContext:
+        {}
+      containers:
+        - name: kubevela
+          securityContext:
+            {}
+          args:
+            - "--metrics-addr=:8080"
+            - "--enable-leader-election"
+            
+            
+            - "--admission-eval-isolation=true"
+            - "--admission-eval-memory=256Mi"
+            - "--admission-eval-timeout=5s"
+            - "--admission-eval-application-threshold=64Ki"
+            - "--admission-render-budget=0"
+            
+            
+            
+            - "--optimize-mark-with-prob=0.1"
+            
+            
+            - "--optimize-disable-component-revision"
+            
+            
+            
+            
+            
+            - "--health-addr=:9440"
+            - "--system-definition-namespace=vela-system"
+            - "--application-revision-limit=2"
+            - "--definition-revision-limit=2"
+            
+            - "--enable-cluster-gateway"
+            
+            - "--cluster-gateway-tls-secret=vela-system/kubevela-vela-core-cluster-gateway-tls-v2"
+            - "--cluster-gateway-service=vela-system/kubevela-cluster-gateway-service"
+            
+            
+            - "--cluster-gateway-url=kubevela-cluster-gateway-service:9443"
+            
+            
+            - "--cluster-gateway-ca-file=/cluster-gateway-tls-cert/ca"
+            
+            
+            
+            
+            
+            - "--application-re-sync-period=5m"
+            - "--application-default-auto-revision=false"
+            - "--application-default-apply-policy-updates=false"
+            - "--application-default-apply-data-changes=false"
+            - "--legacy-definition-revision-pins=false"
+            - "--allow-crate-revision-pins=false"
+            - "--application-default-auto-update=false"
+            - "--allow-namespace-global-policies=false"
+            - "--allow-skip-global-policies=false"
+            - "--legacy-cross-namespace-reads=off"
+            - "--legacy-cross-namespace-writes=off"
+            - "--legacy-cluster-scoped-reads=off"
+            - "--legacy-cluster-scoped-writes=off"
+            - "--enable-definition-cluster-scoped-types=false"
+            - "--legacy-workload-read-providers=off"
+            - "--legacy-namespaced-packages=off"
+            - "--legacy-package-provider-insecure-tls=off"
+            - "--legacy-ref-objects-cluster-scoped=off"
+            - "--legacy-revision-writes=off"
+            - "--legacy-pinned-revision-owner=off"
+            - "--legacy-platform-policy-helm=off"
+            - "--legacy-flux-tree-labels=off"
+            - "--legacy-service-account-role-verbs=off"
+            - "--legacy-terraform-shared-cache=off"
+            - "--legacy-workflow-context-reference=off"
+            - "--concurrent-reconciles=4"
+            - "--kube-api-qps=400"
+            - "--kube-api-burst=600"
+            - "--max-workflow-wait-backoff-time=60"
+            - "--max-workflow-failed-backoff-time=300"
+            - "--max-workflow-step-error-retry-times=10"
+            - "--max-for-each-items=50"
+            - "--max-workflow-http-timeout=60s"
+            - "--max-workflow-http-response-bytes=1048576"
+            - "--workflow-http-deny-config-template-name=vela-core-http-deny"
+            - "--enable-external-package-for-default-compiler=true"
+            - "--enable-external-package-watch-for-default-compiler=false"
+            - "--enable-cue-version-compatibility=true"
+            - "--cue-compatibility-cache-size=512"
+            - "--cue-upgrade-list-concat-enabled=true"
+            - "--cue-upgrade-error-field-label-enabled=true"
+            - "--cue-upgrade-bool-default-guard-enabled=false"
+            - "--cue-upgrade-generic-default-guard-enabled=false"
+            - "--cue-upgrade-keepvalidators-singleton-enabled=false"
+            - "--cue-upgrade-evalv3-selfref-guard-enabled=false"
+            - "--helm-chart-max-bytes=33554432"
+            - "--helm-cache-max-bytes=268435456"
+            - "--helm-cache-sweep-interval=60s"
+            - "--helm-cache-immutable-ttl=24h"
+            - "--helm-cache-mutable-ttl=5m"
+            - "--source-cache-max-bytes=67108864"
+            - "--max-decompressed-spec-bytes=64Mi"
+            - "--feature-gates=EnableSuspendOnFailure=false"
+            - "--feature-gates=GzipResourceTracker=false"
+            - "--feature-gates=AuthenticateApplication=false"
+            - "--feature-gates=ZstdResourceTracker=true"
+            - "--feature-gates=ApplyOnce=false"
+            - "--feature-gates=MultiStageComponentApply=true"
+            - "--feature-gates=GzipApplicationRevision=false"
+            - "--feature-gates=ZstdApplicationRevision=true"
+            - "--feature-gates=PreDispatchDryRun=true"
+            - "--feature-gates=DisableBootstrapClusterInfo=false"
+            - "--feature-gates=InformerCacheFilterUnnecessaryFields=true"
+            - "--feature-gates=SharedDefinitionStorageForApplicationRevision=true"
+            - "--feature-gates=DisableWorkflowContextConfigMapCache=true"
+            - "--feature-gates=EnableCueValidation=false"
+            - "--feature-gates=EnableApplicationStatusMetrics=false"
+            - "--feature-gates=ValidateResourcesExist=false"
+            - "--feature-gates=EnableApplicationScopedPolicies=false"
+            - "--feature-gates=EnableGlobalPolicies=false"
+            - "--feature-gates=EnableAddonComponent=false"
+            - "--feature-gates=EnableCrateComponent=false"
+            - "--feature-gates=RestrictDefinitionNamespaces=true"
+            - "--feature-gates=EnableSourceAutoUpdate=false"
+            - "--feature-gates=EnableCelExpressions=false"
+            - "--feature-gates=RequireCelExpressionOptIn=true"
+            - "--feature-gates=ValidateUndeclaredParameters=false"
+            - "--feature-gates=EnableDefinitionInheritance=false"
+            - "--feature-gates=AutoMigrateLegacyConfigs=false"
+            - "--feature-gates=DisableWorkflowHTTP=false"
+            - "--feature-gates=BlockPrivateHTTPAddresses=false"
+            - "--feature-gates=ValidateDefinitionPermissions=false"
+            
+            
+            - "--enable-sharding"
+            - "--shard-id=shard-0"
+            - "--feature-gates=ValidateComponentWhenSharding=false"
+            - "--feature-gates=DisableWebhookAutoSchedule=false"
+            
+            - "--dev-logs=false"
+          image: oamdev/vela-core:latest
+          imagePullPolicy: "Always"
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.namespace
+            - name: CUE_EXPERIMENT
+              value: "evalv3=0,keepvalidators=0"
+          resources:
+            limits:
+              cpu: 500m
+              memory: 1Gi
+            requests:
+              cpu: 50m
+              memory: 20Mi
+          
+          ports:
+            - containerPort: 9440
+              name: healthz
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: healthz
+            initialDelaySeconds: 30
+            periodSeconds: 5
+            timeoutSeconds: 1
+            failureThreshold: 3
+            successThreshold: 1
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz
+            initialDelaySeconds: 90
+            periodSeconds: 5
+            timeoutSeconds: 1
+            failureThreshold: 3
+            successThreshold: 1
+          
+          
+          volumeMounts:
+            
+            
+            - mountPath: /cluster-gateway-tls-cert
+              name: tls-cert-vol-cg
+            
+          
+      
+      volumes:
+        
+        
+        - name: tls-cert-vol-cg
+          emptyDir: {}
+      
+      
+      affinity:
+      
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: vela-core
+                    app.kubernetes.io/instance: kubevela-slave
+                    controller.core.oam.dev/shard-id: shard-0
+                topologyKey: kubernetes.io/hostname
+              weight: 100
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kubevela-vela-core-shard-1
+  namespace: vela-system
+  labels:
+    controller.oam.dev/name: vela-core
+    helm.sh/chart: vela-core-0.1.0
+    app.kubernetes.io/name: vela-core
+    app.kubernetes.io/instance: kubevela
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    controller.core.oam.dev/shard-id: shard-1
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vela-core
+      app.kubernetes.io/instance: kubevela-slave
+      controller.core.oam.dev/shard-id: shard-1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vela-core
+        app.kubernetes.io/instance: kubevela-slave
+        controller.core.oam.dev/shard-id: shard-1
+      annotations:
+          prometheus.io/path: /metrics
+          prometheus.io/port: "8080"
+          prometheus.io/scrape: "true"
+    spec:
+      serviceAccountName: kubevela-vela-core
+      securityContext:
+        {}
+      containers:
+        - name: kubevela
+          securityContext:
+            {}
+          args:
+            - "--metrics-addr=:8080"
+            - "--enable-leader-election"
+            
+            
+            - "--admission-eval-isolation=true"
+            - "--admission-eval-memory=256Mi"
+            - "--admission-eval-timeout=5s"
+            - "--admission-eval-application-threshold=64Ki"
+            - "--admission-render-budget=0"
+            
+            
+            
+            - "--optimize-mark-with-prob=0.1"
+            
+            
+            - "--optimize-disable-component-revision"
+            
+            
+            
+            
+            
+            - "--health-addr=:9440"
+            - "--system-definition-namespace=vela-system"
+            - "--application-revision-limit=2"
+            - "--definition-revision-limit=2"
+            
+            - "--enable-cluster-gateway"
+            
+            - "--cluster-gateway-tls-secret=vela-system/kubevela-vela-core-cluster-gateway-tls-v2"
+            - "--cluster-gateway-service=vela-system/kubevela-cluster-gateway-service"
+            
+            
+            - "--cluster-gateway-url=kubevela-cluster-gateway-service:9443"
+            
+            
+            - "--cluster-gateway-ca-file=/cluster-gateway-tls-cert/ca"
+            
+            
+            
+            
+            
+            - "--application-re-sync-period=5m"
+            - "--application-default-auto-revision=false"
+            - "--application-default-apply-policy-updates=false"
+            - "--application-default-apply-data-changes=false"
+            - "--legacy-definition-revision-pins=false"
+            - "--allow-crate-revision-pins=false"
+            - "--application-default-auto-update=false"
+            - "--allow-namespace-global-policies=false"
+            - "--allow-skip-global-policies=false"
+            - "--legacy-cross-namespace-reads=off"
+            - "--legacy-cross-namespace-writes=off"
+            - "--legacy-cluster-scoped-reads=off"
+            - "--legacy-cluster-scoped-writes=off"
+            - "--enable-definition-cluster-scoped-types=false"
+            - "--legacy-workload-read-providers=off"
+            - "--legacy-namespaced-packages=off"
+            - "--legacy-package-provider-insecure-tls=off"
+            - "--legacy-ref-objects-cluster-scoped=off"
+            - "--legacy-revision-writes=off"
+            - "--legacy-pinned-revision-owner=off"
+            - "--legacy-platform-policy-helm=off"
+            - "--legacy-flux-tree-labels=off"
+            - "--legacy-service-account-role-verbs=off"
+            - "--legacy-terraform-shared-cache=off"
+            - "--legacy-workflow-context-reference=off"
+            - "--concurrent-reconciles=4"
+            - "--kube-api-qps=400"
+            - "--kube-api-burst=600"
+            - "--max-workflow-wait-backoff-time=60"
+            - "--max-workflow-failed-backoff-time=300"
+            - "--max-workflow-step-error-retry-times=10"
+            - "--max-for-each-items=50"
+            - "--max-workflow-http-timeout=60s"
+            - "--max-workflow-http-response-bytes=1048576"
+            - "--workflow-http-deny-config-template-name=vela-core-http-deny"
+            - "--enable-external-package-for-default-compiler=true"
+            - "--enable-external-package-watch-for-default-compiler=false"
+            - "--enable-cue-version-compatibility=true"
+            - "--cue-compatibility-cache-size=512"
+            - "--cue-upgrade-list-concat-enabled=true"
+            - "--cue-upgrade-error-field-label-enabled=true"
+            - "--cue-upgrade-bool-default-guard-enabled=false"
+            - "--cue-upgrade-generic-default-guard-enabled=false"
+            - "--cue-upgrade-keepvalidators-singleton-enabled=false"
+            - "--cue-upgrade-evalv3-selfref-guard-enabled=false"
+            - "--helm-chart-max-bytes=33554432"
+            - "--helm-cache-max-bytes=268435456"
+            - "--helm-cache-sweep-interval=60s"
+            - "--helm-cache-immutable-ttl=24h"
+            - "--helm-cache-mutable-ttl=5m"
+            - "--source-cache-max-bytes=67108864"
+            - "--max-decompressed-spec-bytes=64Mi"
+            - "--feature-gates=EnableSuspendOnFailure=false"
+            - "--feature-gates=GzipResourceTracker=false"
+            - "--feature-gates=AuthenticateApplication=false"
+            - "--feature-gates=ZstdResourceTracker=true"
+            - "--feature-gates=ApplyOnce=false"
+            - "--feature-gates=MultiStageComponentApply=true"
+            - "--feature-gates=GzipApplicationRevision=false"
+            - "--feature-gates=ZstdApplicationRevision=true"
+            - "--feature-gates=PreDispatchDryRun=true"
+            - "--feature-gates=DisableBootstrapClusterInfo=false"
+            - "--feature-gates=InformerCacheFilterUnnecessaryFields=true"
+            - "--feature-gates=SharedDefinitionStorageForApplicationRevision=true"
+            - "--feature-gates=DisableWorkflowContextConfigMapCache=true"
+            - "--feature-gates=EnableCueValidation=false"
+            - "--feature-gates=EnableApplicationStatusMetrics=false"
+            - "--feature-gates=ValidateResourcesExist=false"
+            - "--feature-gates=EnableApplicationScopedPolicies=false"
+            - "--feature-gates=EnableGlobalPolicies=false"
+            - "--feature-gates=EnableAddonComponent=false"
+            - "--feature-gates=EnableCrateComponent=false"
+            - "--feature-gates=RestrictDefinitionNamespaces=true"
+            - "--feature-gates=EnableSourceAutoUpdate=false"
+            - "--feature-gates=EnableCelExpressions=false"
+            - "--feature-gates=RequireCelExpressionOptIn=true"
+            - "--feature-gates=ValidateUndeclaredParameters=false"
+            - "--feature-gates=EnableDefinitionInheritance=false"
+            - "--feature-gates=AutoMigrateLegacyConfigs=false"
+            - "--feature-gates=DisableWorkflowHTTP=false"
+            - "--feature-gates=BlockPrivateHTTPAddresses=false"
+            - "--feature-gates=ValidateDefinitionPermissions=false"
+            
+            
+            - "--enable-sharding"
+            - "--shard-id=shard-1"
+            - "--feature-gates=ValidateComponentWhenSharding=false"
+            - "--feature-gates=DisableWebhookAutoSchedule=false"
+            
+            - "--dev-logs=false"
+          image: oamdev/vela-core:latest
+          imagePullPolicy: "Always"
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.namespace
+            - name: CUE_EXPERIMENT
+              value: "evalv3=0,keepvalidators=0"
+          resources:
+            limits:
+              cpu: 500m
+              memory: 1Gi
+            requests:
+              cpu: 50m
+              memory: 20Mi
+          
+          ports:
+            - containerPort: 9440
+              name: healthz
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: healthz
+            initialDelaySeconds: 30
+            periodSeconds: 5
+            timeoutSeconds: 1
+            failureThreshold: 3
+            successThreshold: 1
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz
+            initialDelaySeconds: 90
+            periodSeconds: 5
+            timeoutSeconds: 1
+            failureThreshold: 3
+            successThreshold: 1
+          
+          
+          volumeMounts:
+            
+            
+            - mountPath: /cluster-gateway-tls-cert
+              name: tls-cert-vol-cg
+            
+          
+      
+      volumes:
+        
+        
+        - name: tls-cert-vol-cg
+          emptyDir: {}
+      
+      
+      affinity:
+      
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: vela-core
+                    app.kubernetes.io/instance: kubevela-slave
+                    controller.core.oam.dev/shard-id: shard-1
+                topologyKey: kubernetes.io/hostname
+              weight: 100
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kubevela-vela-core-shard-2
+  namespace: vela-system
+  labels:
+    controller.oam.dev/name: vela-core
+    helm.sh/chart: vela-core-0.1.0
+    app.kubernetes.io/name: vela-core
+    app.kubernetes.io/instance: kubevela
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    controller.core.oam.dev/shard-id: shard-2
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vela-core
+      app.kubernetes.io/instance: kubevela-slave
+      controller.core.oam.dev/shard-id: shard-2
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vela-core
+        app.kubernetes.io/instance: kubevela-slave
+        controller.core.oam.dev/shard-id: shard-2
+      annotations:
+          prometheus.io/path: /metrics
+          prometheus.io/port: "8080"
+          prometheus.io/scrape: "true"
+    spec:
+      serviceAccountName: kubevela-vela-core
+      securityContext:
+        {}
+      containers:
+        - name: kubevela
+          securityContext:
+            {}
+          args:
+            - "--metrics-addr=:8080"
+            - "--enable-leader-election"
+            
+            
+            - "--admission-eval-isolation=true"
+            - "--admission-eval-memory=256Mi"
+            - "--admission-eval-timeout=5s"
+            - "--admission-eval-application-threshold=64Ki"
+            - "--admission-render-budget=0"
+            
+            
+            
+            - "--optimize-mark-with-prob=0.1"
+            
+            
+            - "--optimize-disable-component-revision"
+            
+            
+            
+            
+            
+            - "--health-addr=:9440"
+            - "--system-definition-namespace=vela-system"
+            - "--application-revision-limit=2"
+            - "--definition-revision-limit=2"
+            
+            - "--enable-cluster-gateway"
+            
+            - "--cluster-gateway-tls-secret=vela-system/kubevela-vela-core-cluster-gateway-tls-v2"
+            - "--cluster-gateway-service=vela-system/kubevela-cluster-gateway-service"
+            
+            
+            - "--cluster-gateway-url=kubevela-cluster-gateway-service:9443"
+            
+            
+            - "--cluster-gateway-ca-file=/cluster-gateway-tls-cert/ca"
+            
+            
+            
+            
+            
+            - "--application-re-sync-period=5m"
+            - "--application-default-auto-revision=false"
+            - "--application-default-apply-policy-updates=false"
+            - "--application-default-apply-data-changes=false"
+            - "--legacy-definition-revision-pins=false"
+            - "--allow-crate-revision-pins=false"
+            - "--application-default-auto-update=false"
+            - "--allow-namespace-global-policies=false"
+            - "--allow-skip-global-policies=false"
+            - "--legacy-cross-namespace-reads=off"
+            - "--legacy-cross-namespace-writes=off"
+            - "--legacy-cluster-scoped-reads=off"
+            - "--legacy-cluster-scoped-writes=off"
+            - "--enable-definition-cluster-scoped-types=false"
+            - "--legacy-workload-read-providers=off"
+            - "--legacy-namespaced-packages=off"
+            - "--legacy-package-provider-insecure-tls=off"
+            - "--legacy-ref-objects-cluster-scoped=off"
+            - "--legacy-revision-writes=off"
+            - "--legacy-pinned-revision-owner=off"
+            - "--legacy-platform-policy-helm=off"
+            - "--legacy-flux-tree-labels=off"
+            - "--legacy-service-account-role-verbs=off"
+            - "--legacy-terraform-shared-cache=off"
+            - "--legacy-workflow-context-reference=off"
+            - "--concurrent-reconciles=4"
+            - "--kube-api-qps=400"
+            - "--kube-api-burst=600"
+            - "--max-workflow-wait-backoff-time=60"
+            - "--max-workflow-failed-backoff-time=300"
+            - "--max-workflow-step-error-retry-times=10"
+            - "--max-for-each-items=50"
+            - "--max-workflow-http-timeout=60s"
+            - "--max-workflow-http-response-bytes=1048576"
+            - "--workflow-http-deny-config-template-name=vela-core-http-deny"
+            - "--enable-external-package-for-default-compiler=true"
+            - "--enable-external-package-watch-for-default-compiler=false"
+            - "--enable-cue-version-compatibility=true"
+            - "--cue-compatibility-cache-size=512"
+            - "--cue-upgrade-list-concat-enabled=true"
+            - "--cue-upgrade-error-field-label-enabled=true"
+            - "--cue-upgrade-bool-default-guard-enabled=false"
+            - "--cue-upgrade-generic-default-guard-enabled=false"
+            - "--cue-upgrade-keepvalidators-singleton-enabled=false"
+            - "--cue-upgrade-evalv3-selfref-guard-enabled=false"
+            - "--helm-chart-max-bytes=33554432"
+            - "--helm-cache-max-bytes=268435456"
+            - "--helm-cache-sweep-interval=60s"
+            - "--helm-cache-immutable-ttl=24h"
+            - "--helm-cache-mutable-ttl=5m"
+            - "--source-cache-max-bytes=67108864"
+            - "--max-decompressed-spec-bytes=64Mi"
+            - "--feature-gates=EnableSuspendOnFailure=false"
+            - "--feature-gates=GzipResourceTracker=false"
+            - "--feature-gates=AuthenticateApplication=false"
+            - "--feature-gates=ZstdResourceTracker=true"
+            - "--feature-gates=ApplyOnce=false"
+            - "--feature-gates=MultiStageComponentApply=true"
+            - "--feature-gates=GzipApplicationRevision=false"
+            - "--feature-gates=ZstdApplicationRevision=true"
+            - "--feature-gates=PreDispatchDryRun=true"
+            - "--feature-gates=DisableBootstrapClusterInfo=false"
+            - "--feature-gates=InformerCacheFilterUnnecessaryFields=true"
+            - "--feature-gates=SharedDefinitionStorageForApplicationRevision=true"
+            - "--feature-gates=DisableWorkflowContextConfigMapCache=true"
+            - "--feature-gates=EnableCueValidation=false"
+            - "--feature-gates=EnableApplicationStatusMetrics=false"
+            - "--feature-gates=ValidateResourcesExist=false"
+            - "--feature-gates=EnableApplicationScopedPolicies=false"
+            - "--feature-gates=EnableGlobalPolicies=false"
+            - "--feature-gates=EnableAddonComponent=false"
+            - "--feature-gates=EnableCrateComponent=false"
+            - "--feature-gates=RestrictDefinitionNamespaces=true"
+            - "--feature-gates=EnableSourceAutoUpdate=false"
+            - "--feature-gates=EnableCelExpressions=false"
+            - "--feature-gates=RequireCelExpressionOptIn=true"
+            - "--feature-gates=ValidateUndeclaredParameters=false"
+            - "--feature-gates=EnableDefinitionInheritance=false"
+            - "--feature-gates=AutoMigrateLegacyConfigs=false"
+            - "--feature-gates=DisableWorkflowHTTP=false"
+            - "--feature-gates=BlockPrivateHTTPAddresses=false"
+            - "--feature-gates=ValidateDefinitionPermissions=false"
+            
+            
+            - "--enable-sharding"
+            - "--shard-id=shard-2"
+            - "--feature-gates=ValidateComponentWhenSharding=false"
+            - "--feature-gates=DisableWebhookAutoSchedule=false"
+            
+            - "--dev-logs=false"
+          image: oamdev/vela-core:latest
+          imagePullPolicy: "Always"
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.namespace
+            - name: CUE_EXPERIMENT
+              value: "evalv3=0,keepvalidators=0"
+          resources:
+            limits:
+              cpu: 500m
+              memory: 1Gi
+            requests:
+              cpu: 50m
+              memory: 20Mi
+          
+          ports:
+            - containerPort: 9440
+              name: healthz
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: healthz
+            initialDelaySeconds: 30
+            periodSeconds: 5
+            timeoutSeconds: 1
+            failureThreshold: 3
+            successThreshold: 1
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz
+            initialDelaySeconds: 90
+            periodSeconds: 5
+            timeoutSeconds: 1
+            failureThreshold: 3
+            successThreshold: 1
+          
+          
+          volumeMounts:
+            
+            
+            - mountPath: /cluster-gateway-tls-cert
+              name: tls-cert-vol-cg
+            
+          
+      
+      volumes:
+        
+        
+        - name: tls-cert-vol-cg
+          emptyDir: {}
+      
+      
+      affinity:
+      
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: vela-core
+                    app.kubernetes.io/instance: kubevela-slave
+                    controller.core.oam.dev/shard-id: shard-2
+                topologyKey: kubernetes.io/hostname
+              weight: 100
