@@ -52,7 +52,7 @@ func compilePeers(p *Peers, field string) (*peers, error) {
 	if err != nil {
 		return nil, err
 	}
-	except, err := compileKinds(p.Except, field+".except")
+	except, err := compileKinds(p.Except, field+".except", true)
 	if err != nil {
 		return nil, err
 	}
@@ -227,13 +227,13 @@ func (p *Part) parseClusterScopedAccess(raw []byte, src Source) error {
 			return err
 		}
 		cr := clusterRule{src: c.src, namespaces: c.namespaces, expires: c.expires}
-		if cr.write, err = compileKinds(r.Write, field+".write"); err != nil {
+		if cr.write, err = compileKinds(r.Write, field+".write", false); err != nil {
 			return err
 		}
-		if cr.read, err = compileKinds(r.Read, field+".read"); err != nil {
+		if cr.read, err = compileKinds(r.Read, field+".read", false); err != nil {
 			return err
 		}
-		if cr.refs, err = compileKinds(r.RefObjects, field+".refObjects"); err != nil {
+		if cr.refs, err = compileKinds(r.RefObjects, field+".refObjects", false); err != nil {
 			return err
 		}
 		if cr.write.empty() && cr.read.empty() && cr.refs.empty() {

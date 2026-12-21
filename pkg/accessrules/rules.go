@@ -36,6 +36,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"regexp"
 	"strings"
 	"time"
 
@@ -302,7 +303,16 @@ type kinds struct {
 	groups []string // suffixes, each starting with "."
 }
 
-func compileKinds(list []string, field string) (kinds, error) {
+// resourceTracker is never in a rule: a ResourceTracker records every object
+// its Application renders, Secrets included.
+var resourceTracker = schema.GroupKind{Group: "core.oam.dev", Kind: "ResourceTracker"}
+
+// versionSegment is a Kubernetes API version, such as v1 or v2beta1.
+var versionSegment = regexp.MustCompile(`^v[0-9]+((alpha|beta)[0-9]+)?$`)
+
+// compileKinds validates a kind list. except is set for a list that only
+// narrows a grant, which may name any group.
+func compileKinds(list []string, field string, except bool) (kinds, error) {
 	out := kinds{exact: map[schema.GroupKind]struct{}{}}
 	for _, e := range list {
 		e = strings.TrimSpace(e)
@@ -310,8 +320,11 @@ func compileKinds(list []string, field string) (kinds, error) {
 			if strings.Count(rest, ".") < 1 || len(validation.IsDNS1123Subdomain(strings.ToLower(rest))) > 0 {
 				return out, errors.Errorf("%s: %q: a group pattern is *. followed by a group of at least two parts (*.aws.upbound.io)", field, e)
 			}
+			if first, _, _ := strings.Cut(rest, "."); versionSegment.MatchString(first) {
+				return out, errors.Errorf("%s: %q: a group pattern names a group, not a version (*.aws.upbound.io)", field, e)
+			}
 			for _, owned := range ownedGroups {
-				if l := strings.ToLower(rest); l == owned || strings.HasSuffix(l, "."+owned) {
+				if l := strings.ToLower(rest); !except && (l == owned || strings.HasSuffix(l, "."+owned)) {
 					return out, errors.Errorf("%s: %q: the groups under %s are Kubernetes' and KubeVela's own (RBAC, admission, core.oam.dev): list their kinds one by one", field, e, owned)
 				}
 			}
@@ -326,6 +339,9 @@ func compileKinds(list []string, field string) (kinds, error) {
 			return out, errors.Wrap(err, field)
 		}
 		for gk := range parsed {
+			if !except && gk == renderscope.GroupKindKey(resourceTracker.Group, resourceTracker.Kind) {
+				return out, errors.Errorf("%s: %q: a ResourceTracker holds every Application's rendered objects, Secrets included, so no rule covers it", field, e)
+			}
 			out.exact[gk] = struct{}{}
 		}
 	}

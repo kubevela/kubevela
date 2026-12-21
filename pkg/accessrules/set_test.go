@@ -102,6 +102,12 @@ func TestParseRefuses(t *testing.T) {
 			`{"rules":[{"name":"r","namespaces":{"names":["[a-z\\]]*"]},"read":["Namespace.v1"]}]}`, "matches every namespace"},
 		"glob of a class starting with an escaped bracket": {"vela-system", TemplateClusterScopedAccess,
 			`{"rules":[{"name":"r","namespaces":{"names":["[\\]a-z]*"]},"read":["Namespace.v1"]}]}`, "matches every namespace"},
+		"ResourceTracker read": {"vela-system", TemplateClusterScopedAccess,
+			`{"rules":[{"name":"r","namespaces":{"names":["a"]},"read":["ResourceTracker.v1beta1.core.oam.dev"]}]}`, "every Application's rendered objects"},
+		"ResourceTracker refObjects": {"vela-system", TemplateClusterScopedAccess,
+			`{"rules":[{"name":"r","namespaces":{"names":["a"]},"refObjects":["ResourceTracker.v1beta1.core.oam.dev"]}]}`, "every Application's rendered objects"},
+		"group pattern of a version": {"vela-system", TemplateClusterScopedAccess,
+			`{"rules":[{"name":"r","namespaces":{"names":["a"]},"read":["*.v1.apps"]}]}`, "names a group, not a version"},
 		"group pattern over k8s.io": {"vela-system", TemplateClusterScopedAccess,
 			`{"rules":[{"name":"r","namespaces":{"names":["a"]},"write":["*.k8s.io"]}]}`, "list their kinds one by one"},
 		"group pattern over authorization.k8s.io": {"vela-system", TemplateClusterScopedAccess,
@@ -263,7 +269,7 @@ func TestExpiry(t *testing.T) {
 func TestClusterScopedGained(t *testing.T) {
 	s := NewSet(part(t, "vela-system", TemplateClusterScopedAccess, `{"rules":[
 		{"name":"writes","namespaces":{"names":["team-*"]},"write":["ClusterRole.v1.rbac.authorization.k8s.io"]},
-		{"name":"reads","namespaces":{"names":["readers"]},"read":["ResourceTracker.v1beta1.core.oam.dev"]},
+		{"name":"reads","namespaces":{"names":["readers"]},"read":["StorageClass.v1.storage.k8s.io"]},
 		{"name":"refs","namespaces":{"names":["referrers"]},"refObjects":["PersistentVolume.v1"]},
 		{"name":"old","namespaces":{"names":["legacy"]},"write":["PersistentVolume.v1"],"expires":"2027-01-01"},
 		{"name":"ops-roles","namespaces":{"names":["ops"]},"write":["ClusterRole.v1.rbac.authorization.k8s.io"]},
@@ -372,4 +378,12 @@ func TestGlobHasLiteral(t *testing.T) {
 	} {
 		require.Equal(t, want, globHasLiteral(glob), glob)
 	}
+}
+
+// An except list only narrows a grant, so it may name the protected groups.
+func TestExceptNamesAnyGroup(t *testing.T) {
+	s := NewSet(part(t, "vela-system", TemplateNamespaceAccess, `{"rules":[
+		{"name":"ops","namespaces":{"names":["shop-*"]},"writableFrom":{"namespaces":{"names":["platform-ops"]},"except":["*.k8s.io"]}}]}`))
+	require.NotNil(t, s.CrossNamespace(now, renderscope.Write, ns("platform-ops", nil), ns("shop-eu", nil), deployment))
+	require.Nil(t, s.CrossNamespace(now, renderscope.Write, ns("platform-ops", nil), ns("shop-eu", nil), schema.GroupKind{Group: "rbac.authorization.k8s.io", Kind: "ClusterRoleBinding"}), "excepted")
 }

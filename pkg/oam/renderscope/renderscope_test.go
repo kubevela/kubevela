@@ -675,3 +675,18 @@ func TestLegacyFlagsNeedTheNamespace(t *testing.T) {
 	require.ErrorContains(t, CheckRead(tenant, target), "apiserver unreachable")
 	require.ErrorContains(t, CheckWrite(tenant, target), "apiserver unreachable")
 }
+
+// A namespace grant never covers Config CRs: reading another namespace's
+// Configs is Config sharing, its own permission, through config.#ReadConfig.
+func TestANamespaceGrantNeverCoversConfigs(t *testing.T) {
+	withGrants(t, nsWith("shared", map[string]string{AnnotationReadableFrom: "*"}))
+	tenant := WithDefinition(WithAppNamespace(context.Background(), "team-a"), DefinitionRef{Kind: "WorkflowStepDefinition", Name: "s", Namespace: "team-a"})
+	config := schema.GroupKind{Group: "config.oam.dev", Kind: "Config"}
+
+	require.NoError(t, CheckRead(tenant, Target{Namespace: "shared", Name: "cm", GroupKind: schema.GroupKind{Kind: "ConfigMap"}, Namespaced: true}),
+		"the grant covers other kinds")
+	require.ErrorContains(t, CheckRead(tenant, Target{Namespace: "shared", Name: "dns", GroupKind: config, Namespaced: true}),
+		"Config.config.oam.dev is never granted across namespaces")
+	require.ErrorContains(t, CheckRead(tenant, Target{Namespace: "shared", GroupKind: config, Namespaced: true, List: true}),
+		"never granted across namespaces", "a list")
+}
