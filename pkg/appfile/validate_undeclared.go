@@ -62,7 +62,7 @@ func splitDeclared(schema cue.Value, params map[string]any, prefix string) ([]st
 		declared[cueutils.GetSelectorLabel(it.Selector())] = it.Value()
 	}
 	// A pattern constraint ([string]: T) declares every other string key, with T as its schema.
-	pattern := schema.LookupPath(cue.MakePath(cue.AnyString))
+	pattern := schemaAt(schema, cue.AnyString)
 
 	var undeclared []string
 	kept := make(map[string]any, len(params))
@@ -91,16 +91,16 @@ func splitDeclared(schema cue.Value, params map[string]any, prefix string) ([]st
 func splitValue(schema cue.Value, val any, path string) ([]string, any) {
 	switch v := val.(type) {
 	case map[string]any:
-		if schema.IncompleteKind() == cue.StructKind {
-			return splitDeclared(schema, v, path)
+		if st, ok := ofKind(schema, cue.StructKind); ok {
+			return splitDeclared(st, v, path)
 		}
 	case []any:
-		if schema.IncompleteKind() == cue.ListKind {
+		if list, ok := ofKind(schema, cue.ListKind); ok {
 			var undeclared []string
 			items := make([]any, len(v))
 			for i, item := range v {
 				items[i] = item
-				if elem := listElemSchema(schema, i); elem.Exists() {
+				if elem := listElemSchema(list, i); elem.Exists() {
 					u, k := splitValue(elem, item, fmt.Sprintf("%s[%d]", path, i))
 					undeclared = append(undeclared, u...)
 					items[i] = k
@@ -112,13 +112,42 @@ func splitValue(schema cue.Value, val any, path string) ([]string, any) {
 	return nil, val
 }
 
+// ofKind is schema as kind k, taking the non-null branch of k | null.
+func ofKind(schema cue.Value, k cue.Kind) (cue.Value, bool) {
+	kind := schema.IncompleteKind()
+	if kind == k {
+		return schema, true
+	}
+	if kind != k|cue.NullKind {
+		return schema, false
+	}
+	if op, args := schema.Expr(); op == cue.OrOp {
+		for _, a := range args {
+			if a.IncompleteKind() == k {
+				return a, true
+			}
+		}
+	}
+	return schema, false
+}
+
+// schemaAt is the schema under sel, or a value that does not exist when there
+// is none or it is in error, so a broken schema declares nothing.
+func schemaAt(schema cue.Value, sel cue.Selector) cue.Value {
+	v := schema.LookupPath(cue.MakePath(sel))
+	if v.Err() != nil {
+		return cue.Value{}
+	}
+	return v
+}
+
 // listElemSchema is the schema of a list's i-th element. Once values are
 // unified in, the list is concrete and has no element pattern left.
 func listElemSchema(list cue.Value, i int) cue.Value {
-	if v := list.LookupPath(cue.MakePath(cue.Index(i))); v.Exists() {
+	if v := schemaAt(list, cue.Index(i)); v.Exists() {
 		return v
 	}
-	return list.LookupPath(cue.MakePath(cue.AnyIndex))
+	return schemaAt(list, cue.AnyIndex)
 }
 
 func undeclaredError(undeclared []string) error {

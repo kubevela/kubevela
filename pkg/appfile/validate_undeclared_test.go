@@ -50,6 +50,8 @@ parameter: {
 	labels?: [string]: string
 	objects?: [string]: {name: string}
 	matrix?: [...[...{x: int}]]
+	maybe?: {name?: string} | null
+	maybeList?: [...{x?: int}] | null
 	open?: {...}
 }
 output: {
@@ -86,6 +88,27 @@ func TestUndeclaredParamsWalkPatternValuesAndNestedLists(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"objects.b.nmae", "matrix[1][1].y"}, got)
+}
+
+func TestUndeclaredParamsWalkNullableStructsAndLists(t *testing.T) {
+	schemaOf := undeclaredSchemaOf(t, undeclaredTemplate)
+	got, err := undeclaredParams(schemaOf, map[string]any{
+		"image":     "nginx",
+		"maybe":     map[string]any{"name": "a", "nmae": "b"},
+		"maybeList": []any{map[string]any{"x": 1, "y": 2}},
+	})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"maybe.nmae", "maybeList[0].y"}, got)
+
+	got, err = undeclaredParams(schemaOf, map[string]any{"image": "nginx", "maybe": nil, "maybeList": nil})
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
+func TestSplitDeclaredBrokenPatternDeclaresNothing(t *testing.T) {
+	schema := cuecontext.New().CompileString(`objects: [string]: {name: string & 1}`)
+	got, _ := splitDeclared(schema, map[string]any{"objects": map[string]any{"a": map[string]any{"nmae": 2}}}, "")
+	assert.Equal(t, []string{"objects.a"}, got)
 }
 
 func TestUndeclaredParamsResolvesConditionals(t *testing.T) {
