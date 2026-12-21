@@ -160,6 +160,16 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 				return errors.WithMessagef(err, "cannot evaluate trait %q", tr.Name)
 			}
 		}
+		// A PostDispatch trait is not rendered here, but its parameters do not
+		// depend on the live workload, so they are judged now rather than left
+		// to fail in the controller once the Application is accepted
+		// (kubevela/kubevela#8085).
+		for _, tr := range postDispatchTraits(wl) {
+			pCtx.PushData(velaprocess.ContextTraitType, tr.Name)
+			if err := tr.ValidateParams(pCtx); err != nil {
+				return errors.WithMessagef(err, "cannot evaluate trait %q", tr.Name)
+			}
+		}
 
 		if checkOutputs {
 			if err := confineAdmissionOutputs(pCtx, scopeCli, wl, placements); err != nil {
@@ -195,6 +205,19 @@ func validatedTraits(wl *Component) []*Trait {
 			continue
 		}
 		out = append(out, tr)
+	}
+	return out
+}
+
+// postDispatchTraits returns the CUE traits validatedTraits leaves out for
+// their stage, whose parameters admission still judges.
+func postDispatchTraits(wl *Component) []*Trait {
+	var out []*Trait
+	for _, tr := range wl.Traits {
+		if tr.CapabilityCategory == types.CUECategory && tr.FullTemplate != nil &&
+			tr.FullTemplate.TraitDefinition.Spec.Stage == v1beta1.PostDispatch {
+			out = append(out, tr)
+		}
 	}
 	return out
 }

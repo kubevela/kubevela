@@ -259,6 +259,51 @@ var _ = Describe("PostDispatch Trait tests", Label("core-application"), Ordered,
 			}).WithTimeout(time.Minute).WithPolling(time.Second).Should(Succeed())
 		})
 	})
+
+	Context("Parameters", func() {
+		// Admission does not render a PostDispatch trait, but it still judges
+		// the trait's parameters against their declaration (#8085).
+		It("Should refuse an Application whose PostDispatch trait parameter is out of bound, and accept one in bound", func() {
+			name := "test-bounded-trait" + randomNamespaceName("")
+			def := postDispatchTrait(name, `
+outputs: marker: {
+	apiVersion: "v1"
+	kind: "ConfigMap"
+	metadata: {
+		name: context.name + "-bounded"
+		namespace: context.namespace
+	}
+	data: count: "\(parameter.count)"
+}
+parameter: count: int & >=1 & <=5
+`, "")
+			Expect(k8sClient.Create(ctx, def)).Should(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, def) })
+
+			component := func(count int) common.ApplicationComponent {
+				return common.ApplicationComponent{
+					Name:       "bounded-component",
+					Type:       defs.workerComp,
+					Properties: rawJSON(`{"name":"bounded-worker","image":"nginx:1.21"}`),
+					Traits: []common.ApplicationTrait{
+						{Type: name, Properties: rawJSON(fmt.Sprintf(`{"count":%d}`, count))},
+					},
+				}
+			}
+
+			refused := postDispatchApp(namespace, "app-postdispatch-out-of-bound", component(9))
+			err := k8sClient.Create(ctx, refused)
+			Expect(err).Should(HaveOccurred())
+			Expect(err.Error()).Should(And(
+				ContainSubstring(fmt.Sprintf(`cannot evaluate trait %q`, name)),
+				ContainSubstring("parameter.count: invalid value 9 (out of bound <=5)"),
+			))
+
+			accepted := postDispatchApp(namespace, "app-postdispatch-in-bound", component(3))
+			Expect(k8sClient.Create(ctx, accepted)).Should(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, accepted) })
+		})
+	})
 })
 
 // postDispatchDefs names the definitions the PostDispatch specs share. Names

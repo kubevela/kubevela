@@ -1073,7 +1073,9 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 			}
 		})
 		if err != nil {
-			errs = append(errs, postDispatchManifestError(err, comp.Name, noLiveOutput))
+			err = postDispatchManifestError(err, comp.Name, noLiveOutput)
+			errs = append(errs, err)
+			h.addServiceStatus(true, withFailedPostDispatchTraits(svc, postDispatchTraits, err.Error()))
 			continue
 		}
 
@@ -1121,6 +1123,29 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 		}
 	}
 	return velaerrors.AggregateErrors(errs)
+}
+
+// withFailedPostDispatchTraits returns svc with each of traits recorded as
+// unhealthy, carrying msg, in place of any status they had. A PostDispatch
+// trait that fails to render is otherwise missing from status.services, and the
+// component that owns it reads as healthy (kubevela/kubevela#8085).
+func withFailedPostDispatchTraits(svc common.ApplicationComponentStatus, traits []*appfile.Trait, msg string) common.ApplicationComponentStatus {
+	failed := make(map[string]bool, len(traits))
+	for _, tr := range traits {
+		failed[tr.Name] = true
+	}
+	statuses := make([]common.ApplicationTraitStatus, 0, len(svc.Traits)+len(traits))
+	for _, ts := range svc.Traits {
+		if !failed[ts.Type] {
+			statuses = append(statuses, ts)
+		}
+	}
+	for _, tr := range traits {
+		statuses = append(statuses, common.ApplicationTraitStatus{Type: tr.Name, Healthy: false, Message: msg})
+	}
+	svc.Traits = statuses
+	svc.Healthy = false
+	return svc
 }
 
 // postDispatchManifestError is the failure to generate a component's PostDispatch

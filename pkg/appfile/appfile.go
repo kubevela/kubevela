@@ -201,6 +201,18 @@ func (trait *Trait) EvalContext(ctx process.Context) error {
 	return replacedTypeError(trait.Reference, trait.FullTemplate, trait.engine.Complete(ctx, trait.Template, trait.Params))
 }
 
+// ValidateParams judges the trait's properties against its parameter
+// declaration alone, without rendering its outputs. It is for a trait
+// admission does not render, such as a PostDispatch one.
+func (trait *Trait) ValidateParams(ctx process.Context) error {
+	v, ok := trait.engine.(definition.ParameterValidator)
+	if !ok {
+		return nil
+	}
+	defer withDefinitionScope(ctx, trait.FullTemplate, trait.Name)()
+	return replacedTypeError(trait.Reference, trait.FullTemplate, v.ValidateParameters(ctx, trait.Template, trait.Params))
+}
+
 // GetTemplateContext get trait template context, it will be used to eval status and health
 func (trait *Trait) GetTemplateContext(ctx process.Context, client client.Client, accessor util.NamespaceAccessor) (map[string]interface{}, error) {
 	templateContext, err := trait.engine.GetTemplateContext(ctx, client, accessor)
