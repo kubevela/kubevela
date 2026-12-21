@@ -147,6 +147,25 @@ func AllowConfigAccess(ctx context.Context, cli client.Client, verb, namespace, 
 	return nil
 }
 
+// ReadableConfigs returns those of names, configs listed in namespace, that a
+// workflow step or source for an Application in fromNamespace may read one by
+// one. A list is allowed by template, and a config of a shared template may
+// still be one no rule shares: its properties come from a Secret, or it was
+// made from a template of the same name in namespace. A config that cannot be
+// checked is left out.
+func ReadableConfigs(ctx context.Context, cli client.Client, namespace, fromNamespace string, names []string) []string {
+	if namespace == fromNamespace {
+		return names
+	}
+	out := []string{}
+	for _, name := range names {
+		if AllowConfigAccess(ctx, cli, "get", namespace, name, "", fromNamespace) == nil {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // legacyAccess turns a review of Configs into the same review of the Secrets legacy configs are.
 func legacyAccess(access ConfigAccess, verb, namespace, fromNamespace string) ConfigAccess {
 	review := *access.Review

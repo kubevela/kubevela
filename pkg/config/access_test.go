@@ -229,6 +229,11 @@ func TestAllowConfigAccessThroughSharing(t *testing.T) {
 
 	err := AllowConfigAccess(ctx, cli, "get", "locked", "registry", "", "team-a")
 	require.Error(t, err, "an isolated namespace shares nothing, its own sharing Config included")
+
+	// A list shared by template holds each config to what a read of it is.
+	require.Equal(t, []string{"registry"}, ReadableConfigs(ctx, cli, "team-b", "team-a",
+		[]string{"registry", "from-secret", "local-registry", "legacy-local-registry", "legacy-sensitive-dns"}))
+	require.Equal(t, []string{"a", "b"}, ReadableConfigs(ctx, cli, "team-a", "team-a", []string{"a", "b"}), "its own namespace")
 }
 
 // inNamespace moves cfg into namespace, with props when given.
