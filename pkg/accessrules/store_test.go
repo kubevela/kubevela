@@ -166,6 +166,13 @@ func TestStoreKeepsRulesWhenAListFails(t *testing.T) {
 	mu.Unlock()
 	clock = clock.Add(11 * time.Second)
 	require.True(t, s.ClusterScoped(ctx, renderscope.Read, teamA, coreKind("Namespace")), "the last rules stand")
+	clock = clock.Add(maxStale)
+	require.False(t, s.ClusterScoped(ctx, renderscope.Read, teamA, coreKind("Namespace")), "but not past maxStale")
+	mu.Lock()
+	reader = good
+	mu.Unlock()
+	clock = clock.Add(11 * time.Second)
+	require.True(t, s.ClusterScoped(ctx, renderscope.Read, teamA, coreKind("Namespace")), "a list that works again restores them")
 
 	none := NewStore(func() client.Reader { return nil }, time.Second, nil)
 	require.False(t, none.ClusterScoped(ctx, renderscope.Read, teamA, coreKind("Namespace")), "no client, no rules")

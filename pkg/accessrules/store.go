@@ -64,6 +64,7 @@ type Store struct {
 	mu       sync.Mutex
 	set      *Set
 	builtAt  time.Time
+	listedAt time.Time
 	parsed   map[types.NamespacedName]parsedConfig
 	reported map[string]time.Time
 	warned   map[string]bool
@@ -98,8 +99,13 @@ func templateOf(cfg *configv1alpha1.Config) string {
 	return ref.Name
 }
 
+// maxStale is how long the last rules stand while the Configs cannot be
+// listed. Past it there are no rules, which grant nothing.
+const maxStale = 5 * time.Minute
+
 // Rules returns the current rules, listing the Configs again when the last
-// list is older than the TTL. A list that fails keeps the last rules.
+// list is older than the TTL. A list that fails keeps the last rules for up
+// to maxStale.
 func (s *Store) Rules(ctx context.Context) *Set {
 	if s == nil {
 		return nil
@@ -122,11 +128,16 @@ func (s *Store) Rules(ctx context.Context) *Set {
 	if err := r.List(multicluster.WithCluster(ctx, multicluster.Local), list); err != nil {
 		if !meta.IsNoMatchError(err) {
 			// Without the Config kind there are no rules to read.
-			klog.ErrorS(err, "Cannot list Configs for access rules; keeping the last rules")
+			klog.ErrorS(err, "Cannot list Configs for access rules; keeping the last rules", "listedAt", s.listedAt)
 		}
 		s.builtAt = s.now()
+		if s.set != nil && s.now().Sub(s.listedAt) >= maxStale {
+			klog.ErrorS(err, "Access rules dropped: the Configs have not been listed since", "listedAt", s.listedAt)
+			s.set, s.parsed = nil, map[types.NamespacedName]parsedConfig{}
+		}
 		return s.set
 	}
+	s.listedAt = s.now()
 	seen := map[types.NamespacedName]bool{}
 	var parts []*Part
 	for i := range list.Items {
