@@ -1,0 +1,130 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package appfile
+
+import (
+	"testing"
+
+	"cuelang.org/go/cue"
+	"cuelang.org/go/cue/cuecontext"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	featuregatetesting "k8s.io/component-base/featuregate/testing"
+
+	"github.com/oam-dev/kubevela/pkg/features"
+)
+
+const undeclaredTemplate = `
+parameter: {
+	image: string
+	mode:  *"a" | "a" | "x"
+	if mode == "x" {
+		xonly?: string
+	}
+	nested?: {
+		inner?: string
+		kind:   *"p" | "p" | "q"
+		if kind == "q" {
+			qonly?: string
+		}
+	}
+	items?: [...{
+		name:   string
+		value?: string
+	}]
+	labels?: [string]: string
+	open?: {...}
+}
+output: {
+	apiVersion: "v1"
+	kind:       "ConfigMap"
+}
+`
+
+func undeclaredSchemaOf(t *testing.T, tpl string) func(string) (cue.Value, error) {
+	return func(extra string) (cue.Value, error) {
+		v := cuecontext.New().CompileString(tpl + "\n" + extra)
+		require.NoError(t, v.Err())
+		return v.LookupPath(cue.ParsePath("parameter")), nil
+	}
+}
+
+func TestUndeclaredParamsKeepsNestedAndListTypos(t *testing.T) {
+	got, err := undeclaredParams(undeclaredSchemaOf(t, undeclaredTemplate), map[string]any{
+		"image":  "nginx",
+		"nested": map[string]any{"innr": "x"},
+		"items":  []any{map[string]any{"name": "a", "valu": "b"}, map[string]any{"name": "b", "value": "c"}},
+		"typo":   1,
+	})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"items[0].valu", "nested.innr", "typo"}, got)
+}
+
+func TestUndeclaredParamsResolvesConditionals(t *testing.T) {
+	schemaOf := undeclaredSchemaOf(t, undeclaredTemplate)
+	cases := map[string]struct {
+		params map[string]any
+		want   []string
+	}{
+		"top-level branch taken": {
+			params: map[string]any{"image": "nginx", "mode": "x", "xonly": "v"},
+		},
+		"top-level branch not taken": {
+			params: map[string]any{"image": "nginx", "xonly": "v"},
+			want:   []string{"xonly"},
+		},
+		"nested branch taken, nested typo beside it": {
+			params: map[string]any{"image": "nginx", "nested": map[string]any{"kind": "q", "qonly": "v", "innr": "x"}},
+			want:   []string{"nested.innr"},
+		},
+		"branch taken, typo beside it": {
+			params: map[string]any{"image": "nginx", "mode": "x", "xonly": "v", "xonyl": "v"},
+			want:   []string{"xonyl"},
+		},
+		"open structs and patterns": {
+			params: map[string]any{"image": "nginx", "labels": map[string]any{"any": "v"}, "open": map[string]any{"deep": map[string]any{"x": 1}}},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := undeclaredParams(schemaOf, tc.params)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tc.want, got)
+		})
+	}
+}
+
+func TestValidateComponentParamsReportsNestedTypos(t *testing.T) {
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.EnableCueValidation, true)
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.ValidateUndeclaredParameters, true)
+
+	check := func(params map[string]any) error {
+		wl := &Component{Name: "c", Type: "repro", Params: params,
+			FullTemplate: &Template{TemplateStr: undeclaredTemplate}}
+		app := &Appfile{Name: "app", Namespace: "default"}
+		return (&Parser{}).ValidateComponentParams(GenerateContextDataFromAppFile(app, wl.Name), wl, app)
+	}
+
+	err := check(map[string]any{"image": "nginx", "aaa": 1, "nested": map[string]any{"mmm": 1},
+		"items": []any{map[string]any{"name": "a", "valu": "b"}}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `component "c": undeclared parameters: aaa,items[0].valu,nested.mmm`)
+
+	require.NoError(t, check(map[string]any{"image": "nginx", "mode": "x", "xonly": "v",
+		"nested": map[string]any{"inner": "x"}, "items": []any{map[string]any{"name": "a", "value": "b"}}}))
+}
