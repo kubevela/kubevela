@@ -967,9 +967,21 @@ func TestNotFoundErrorsNameSearchedNamespaces(t *testing.T) {
 	_, err = GetCapabilityFromDefinitionRevision(ctx, c, "vela-system", "webservice", 99)
 	require.Error(t, err)
 	assert.Equal(t, "no webservice with revision 99 found in namespace vela-system", err.Error())
-	_, err = GetCapabilityFromDefinitionRevision(ctx, c, "my-team", "webservice", 99)
+
+	// A revision only in vela-system: default searches vela-system as well and finds it, my-team
+	// does not search it, so its message names my-team alone.
+	t.Cleanup(func() { singleton.KubeConfig.Set(nil) })
+	singleton.KubeConfig.Set(&rest.Config{Host: "http://127.0.0.1:1"})
+	systemOnly := newTraitRevision("vela-system", "webservice", "", "p", 1)
+	systemOnly.Name = "webservice-v1"
+	seeded := common.Args{}
+	seeded.SetClient(fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(systemOnly).Build())
+	capability, err := GetCapabilityFromDefinitionRevision(ctx, seeded, "default", "webservice", 1)
+	require.NoError(t, err)
+	assert.Equal(t, "webservice", capability.Name)
+	_, err = GetCapabilityFromDefinitionRevision(ctx, seeded, "my-team", "webservice", 1)
 	require.Error(t, err)
-	assert.Equal(t, "no webservice with revision 99 found in namespace my-team", err.Error())
+	assert.Equal(t, "no webservice with revision 1 found in namespace my-team", err.Error())
 }
 
 func TestVersionsMarkdown(t *testing.T) {

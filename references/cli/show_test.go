@@ -134,6 +134,23 @@ func TestGenerateSideBar(t *testing.T) {
 				"  - [trait1](trait/trait1.md)\n    - [3.1.2](trait/trait1-v3.1.2.md)\n    - [3.1.0](trait/trait1-v3.1.0.md)\n- Workflow Steps\n",
 			},
 		},
+		"CrossTypeRevisionPageAlsoAVersion": {
+			reason: "a resolved page of another type that is also a version of that type is listed once, in version order",
+			capabilities: []types.Capability{
+				{Name: traitName, Type: types.TypeTrait},
+				{Name: traitName, Type: types.TypePolicy},
+				{Name: "trait2", Type: types.TypePolicy},
+			},
+			versions: []*docgen.VersionDocs{
+				{Name: traitName, Type: types.TypeTrait, Versions: []string{"3.1.0"},
+					Page: "trait1-v2.0.0", PageType: types.TypePolicy},
+				{Name: traitName, Type: types.TypePolicy, Versions: []string{"3.0.0", "2.0.0"}},
+			},
+			wantEntries: []string{
+				"  - [trait1](trait/trait1.md)\n    - [3.1.0](trait/trait1-v3.1.0.md)\n- Workflow Steps\n",
+				"  - [trait1](policy/trait1.md)\n    - [3.0.0](policy/trait1-v3.0.0.md)\n    - [2.0.0](policy/trait1-v2.0.0.md)\n  - [trait2](policy/trait2.md)\n",
+			},
+		},
 	}
 
 	for name, tc := range cases {

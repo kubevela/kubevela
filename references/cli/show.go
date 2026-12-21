@@ -349,9 +349,19 @@ func createVersionDocs(ctx context.Context, ref *docgen.MarkdownReference, c com
 			continue
 		}
 		if err := appendVersionsSection(docsPath, docs); err != nil {
-			return nil, nil, err
+			if isRequested {
+				return nil, nil, err
+			}
+			// As above: one main page that cannot take the list must not stop the docs of all the others.
+			// Its version pages are written, so the sidebar still lists them.
+			ioStreams.Infof("skipping the versions list of %s %s: %v\n", cp.Type, cp.Name, err)
 		}
 		versionDocs = append(versionDocs, docs)
+	}
+	// The named definition's type is taken from capabilities, so it is always matched above. Should it
+	// not be, fail rather than open its main page for a --revision that was never looked up.
+	if capabilityName != "" && requested == nil {
+		return nil, nil, fmt.Errorf("%s %s is not among the definitions found", capabilityType, capabilityName)
 	}
 	return versionDocs, requested, nil
 }
@@ -462,23 +472,29 @@ func writeSideBarEntry(f *os.File, name string, capType types.CapType, versionDo
 	if _, err := fmt.Fprintf(f, "  - [%s](%s/%s.md)\n", name, capType, name); err != nil {
 		return err
 	}
+	// The pages listed under this entry. Definitions of other types can share the name, so the
+	// page --revision resolved to can also be a version page of this entry: list each page once.
+	listed := map[string]bool{}
+	for _, docs := range versionDocs {
+		if docs.Name != name || docs.Type != capType {
+			continue
+		}
+		for _, v := range docs.Versions {
+			page := docgen.VersionPageName(name, v)
+			if _, err := fmt.Fprintf(f, "    - [%s](%s/%s.md)\n", v, capType, page); err != nil {
+				return err
+			}
+			listed[page] = true
+		}
+	}
 	for _, docs := range versionDocs {
 		if docs.Name != name {
 			continue
 		}
-		pageListed := false
-		if docs.Type == capType {
-			for _, v := range docs.Versions {
-				page := docgen.VersionPageName(name, v)
-				if _, err := fmt.Fprintf(f, "    - [%s](%s/%s.md)\n", v, capType, page); err != nil {
-					return err
-				}
-				pageListed = pageListed || page == docs.Page
-			}
-		}
 		// The page --revision resolved to can be of another type with the same name, or a
 		// revision number without spec.version; list it under its own entry so it is reachable.
-		if docs.Page != "" && docs.PageType == capType && (docs.Type != capType || !pageListed) {
+		if docs.Page != "" && docs.PageType == capType && !listed[docs.Page] {
+			listed[docs.Page] = true
 			label := strings.TrimPrefix(docs.Page, name+"-v")
 			if _, err := fmt.Fprintf(f, "    - [%s](%s/%s.md)\n", label, capType, docs.Page); err != nil {
 				return err
