@@ -281,6 +281,11 @@ func describeGK(gk schema.GroupKind) string {
 	return gk.Kind + "." + gk.Group
 }
 
+// SelectorLabels returns the label keys the current rules match namespaces on.
+func (s *Store) SelectorLabels(ctx context.Context) map[string]bool {
+	return s.Rules(ctx).SelectorLabels()
+}
+
 // CrossNamespace reports whether a rule lets an Application in consumer read
 // or write objects of gk in target. It is renderscope.RuleGrants.
 func (s *Store) CrossNamespace(ctx context.Context, access renderscope.Access, consumer, target renderscope.Namespace, gk schema.GroupKind) bool {

@@ -238,6 +238,11 @@ func (c *Checker) checkOne(ctx context.Context, owner string, m *unstructured.Un
 			m.GetNamespace() != oam.SystemDefinitionNamespace {
 			return c.noGrantGained(ctx, owner, m)
 		}
+		if ns := m.GetNamespace(); multicluster.IsLocal(cluster) && ns != "" && ns != owner && ns != oam.SystemDefinitionNamespace {
+			if err := c.notIsolated(ctx, owner, m, gk); err != nil {
+				return err
+			}
+		}
 		if m.GetNamespace() != oam.SystemDefinitionNamespace || marked.systemNamespace {
 			return nil
 		}
@@ -286,12 +291,30 @@ var grantAnnotations = []string{
 	renderscope.AnnotationIsolated,
 }
 
+// notIsolated refuses m, an object an Application in owner writes into another
+// hub namespace, when that namespace is isolated: isolation closes it to every
+// other namespace's Applications, however their objects were placed there.
+func (c *Checker) notIsolated(ctx context.Context, owner string, m *unstructured.Unstructured, gk schema.GroupKind) error {
+	e := c.lookup(ctx, m.GetNamespace())
+	switch {
+	case e.unread:
+		return fmt.Errorf("an Application in namespace %s may not write %s %s/%s: %w, so whether it is isolated is unknown",
+			owner, describe(gk), m.GetNamespace(), m.GetName(), e.err)
+	case e.found && renderscope.IsolatedValue(e.ns.Annotations[renderscope.AnnotationIsolated]):
+		return fmt.Errorf("an Application in namespace %s may not write %s %s/%s: namespace %s is isolated (%s), closed to every other namespace's Applications",
+			owner, describe(gk), m.GetNamespace(), m.GetName(), m.GetNamespace(), renderscope.AnnotationIsolated)
+	}
+	return nil
+}
+
 // noGrantChanged refuses ns, a hub Namespace an Application in owner writes,
 // when the write sets, changes or drops one of its grantAnnotations: only an
 // administrator, or an Application in the system namespace, grants. owner may
 // isolate its own Namespace and one it creates; lifting isolation is an
 // administrator's. Whatever grant let owner write Namespaces, and the legacy
-// flags, do not lift this. The Namespace is read live where LiveReader is set.
+// flags, do not lift this. Nor may it set a label an access rule selects
+// namespaces on. The Namespace is read live where LiveReader is set, and the
+// grants owner leaves unrendered are written back as they are.
 func (c *Checker) noGrantChanged(ctx context.Context, owner string, ns *unstructured.Unstructured) error {
 	var live grantEntry
 	if c.LiveReader != nil {
@@ -323,6 +346,30 @@ func (c *Checker) noGrantChanged(ctx context.Context, owner string, ns *unstruct
 			return fmt.Errorf("an Application in namespace %s may not change annotation %s on Namespace %s: it says what other namespaces may do there, which only an administrator or an Application in %s may change",
 				owner, key, ns.GetName(), oam.SystemDefinitionNamespace)
 		}
+	}
+	if c.Rules != nil {
+		liveLabels := live.ns.Labels
+		for key := range c.Rules.SelectorLabels(ctx) {
+			v, set := ns.GetLabels()[key]
+			if old, had := liveLabels[key]; set && (!had || v != old) {
+				return fmt.Errorf("an Application in namespace %s may not set label %s on Namespace %s: an access rule selects namespaces on it, so only an administrator or an Application in %s may set it",
+					owner, key, ns.GetName(), oam.SystemDefinitionNamespace)
+			}
+		}
+	}
+	// A grant left unrendered is carried into the write, so a full update (a
+	// replace strategy) keeps it as a patch does.
+	for _, key := range grantAnnotations {
+		old, had := have[key]
+		if _, set := want[key]; had && !set {
+			if want == nil {
+				want = map[string]string{}
+			}
+			want[key] = old
+		}
+	}
+	if len(want) > 0 {
+		ns.SetAnnotations(want)
 	}
 	return nil
 }

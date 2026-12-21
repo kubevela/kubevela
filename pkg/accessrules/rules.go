@@ -303,6 +303,16 @@ func systemNamespace(name string) bool {
 	return name == oam.SystemDefinitionNamespace || strings.HasPrefix(name, "kube-")
 }
 
+// labelKeys adds the label keys s matches on to out.
+func (s *selector) labelKeys(out map[string]bool) {
+	for k := range s.labels {
+		out[k] = true
+	}
+	for _, a := range s.all {
+		a.labelKeys(out)
+	}
+}
+
 // matches reports whether the namespace name with labels is selected.
 func (s selector) matches(ns Namespace) bool {
 	if len(s.all) > 0 {

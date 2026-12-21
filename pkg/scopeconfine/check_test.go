@@ -472,3 +472,60 @@ func TestTheGrantGuardReadsTheNamespaceLive(t *testing.T) {
 	write.SetAnnotations(granted.Annotations)
 	require.ErrorContains(t, check(c, "team-a", write), "may not change annotation "+AnnotationAllowedClusterScopedTypes)
 }
+
+// An isolated hub namespace takes no object from another namespace's
+// Application, whatever placed it there: a topology, an override or a
+// component that names the namespace.
+func TestNoDispatchIntoAnIsolatedNamespace(t *testing.T) {
+	withModes(t, legacy.On, legacy.On)
+	c := checker(t,
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "payments", Annotations: map[string]string{renderscope.AnnotationIsolated: "true"}}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "open"}})
+
+	require.ErrorContains(t, check(c, "team-a", deployment("payments")), "namespace payments is isolated")
+	require.ErrorContains(t, c.CheckRendered(context.Background(), "team-a", []*unstructured.Unstructured{deployment("payments")}), "namespace payments is isolated")
+	require.NoError(t, check(c, "payments", deployment("payments")), "its own Applications")
+	require.NoError(t, check(c, "team-a", deployment("open")))
+	require.NoError(t, check(c, oam.SystemDefinitionNamespace, deployment("payments")), "Applications in vela-system")
+	onCluster := deployment("payments")
+	oam.SetCluster(onCluster, "edge")
+	require.NoError(t, check(c, "team-a", onCluster), "isolation is the hub namespace's")
+}
+
+// A tenant Application may not set a Namespace label an access rule selects
+// namespaces on, so it cannot match itself into a rule.
+func TestANamespaceWriteSetsNoRuleLabel(t *testing.T) {
+	withModes(t, legacy.On, legacy.On)
+	grant := map[string]string{AnnotationAllowedClusterScopedTypes: "Namespace.v1"}
+	c := checker(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a", Annotations: grant, Labels: map[string]string{"tier": "tenant"}}})
+	c.Rules = rulesFrom(t, clusterScopedRule(`{"rules":[{"name":"platform","namespaces":{"matchLabels":{"team":"platform"}},
+		"write":["ClusterRole.v1.rbac.authorization.k8s.io"]}]}`))
+	ns := func(name string, labels map[string]string) *unstructured.Unstructured {
+		u := obj("v1", "Namespace", "", name)
+		u.SetAnnotations(grant)
+		u.SetLabels(labels)
+		return u
+	}
+
+	require.NoError(t, check(c, "team-a", ns("team-a", map[string]string{"tier": "tenant", "istio-injection": "enabled"})), "labels no rule selects on")
+	require.ErrorContains(t, check(c, "team-a", ns("team-a", map[string]string{"team": "platform"})), "may not set label team on Namespace team-a")
+	sub := obj("v1", "Namespace", "", "team-a-sub")
+	sub.SetLabels(map[string]string{"team": "platform"})
+	require.ErrorContains(t, check(c, "team-a", sub), "may not set label team", "a Namespace it creates")
+}
+
+// A grant annotation the tenant does not render is carried into its write, so
+// a full update (a replace strategy) keeps it as a patch would.
+func TestANamespaceWriteKeepsTheGrantsItDoesNotRender(t *testing.T) {
+	withModes(t, legacy.On, legacy.On)
+	c := checker(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a", Annotations: map[string]string{
+		AnnotationAllowedClusterScopedTypes:   "Namespace.v1",
+		renderscope.AnnotationWritableExcept: "ConfigMap.v1",
+	}}})
+	write := obj("v1", "Namespace", "", "team-a")
+	write.SetAnnotations(map[string]string{AnnotationAllowedClusterScopedTypes: "Namespace.v1", "note": "x"})
+	require.NoError(t, check(c, "team-a", write))
+	require.Equal(t, "ConfigMap.v1", write.GetAnnotations()[renderscope.AnnotationWritableExcept])
+	require.Equal(t, "x", write.GetAnnotations()["note"])
+}

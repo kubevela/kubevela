@@ -342,6 +342,49 @@ func NewSet(parts ...*Part) *Set {
 	return s
 }
 
+// SelectorLabels returns the label keys any rule, sharing or limit matches
+// namespaces on.
+func (s *Set) SelectorLabels() map[string]bool {
+	out := map[string]bool{}
+	if s == nil {
+		return out
+	}
+	addPeers := func(p *peers) {
+		if p != nil {
+			p.from.labelKeys(out)
+		}
+	}
+	for i := range s.namespaceRules {
+		r := &s.namespaceRules[i]
+		r.namespaces.labelKeys(out)
+		addPeers(r.read)
+		addPeers(r.write)
+	}
+	for i := range s.configRules {
+		s.configRules[i].namespaces.labelKeys(out)
+		s.configRules[i].from.labelKeys(out)
+	}
+	for i := range s.clusterRules {
+		s.clusterRules[i].namespaces.labelKeys(out)
+	}
+	for _, list := range s.sharing {
+		for _, sh := range list {
+			addPeers(sh.read)
+			addPeers(sh.write)
+			for i := range sh.configs {
+				sh.configs[i].from.labelKeys(out)
+			}
+		}
+	}
+	if s.limit.within != nil {
+		s.limit.within.labelKeys(out)
+	}
+	if s.configLimit.within != nil {
+		s.configLimit.within.labelKeys(out)
+	}
+	return out
+}
+
 // allOf is a selector matching what every one of sels matches, as a
 // predicate wrapped in a selector-shaped value.
 func allOf(sels []*selector) *selector {
