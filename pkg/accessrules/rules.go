@@ -81,7 +81,7 @@ func AdminTemplate(name string) bool {
 // Isolated reports whether a Namespace with annotations is locked against
 // grants.
 func Isolated(annotations map[string]string) bool {
-	return annotations[AnnotationIsolated] == "true"
+	return renderscope.IsolatedValue(annotations[AnnotationIsolated])
 }
 
 // Selector picks namespaces. Both fields must match when both are set; at

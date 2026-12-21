@@ -312,7 +312,7 @@ func (c *Checker) noGrantChanged(ctx context.Context, owner string, ns *unstruct
 		wasApplied = wasApplied || !readable
 		changed := false
 		switch {
-		case set && key == renderscope.AnnotationIsolated && v == "true" && (ns.GetName() == owner || !live.found):
+		case set && key == renderscope.AnnotationIsolated && renderscope.IsolatedValue(v) && (ns.GetName() == owner || !live.found):
 		case set:
 			changed = v != old || (!had && v != "")
 		default:

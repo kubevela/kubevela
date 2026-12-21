@@ -366,7 +366,7 @@ func TestClusterScopedAccessRules(t *testing.T) {
 			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "plain"}})
 		c.Rules = rulesFrom(t, clusterScopedRule(`{"rules":[
 			{"name":"crossplane","namespaces":{"matchLabels":{"crossplane":"true"}},"write":["`+crbKind+`"]},
-			{"name":"readers","namespaces":{"matchLabels":{"readers":"true"}},"read":["ResourceTracker.v1beta1.core.oam.dev"]}]}`))
+			{"name":"readers","namespaces":{"matchLabels":{"readers":"true"}},"read":["StorageClass.v1.storage.k8s.io"]}]}`))
 		app := func(ns string) *unstructured.Unstructured { return obj("core.oam.dev/v1beta1", "Application", ns, "x") }
 		require.NoError(t, check(c, "by-annotation", app("by-rule")), "the annotation holds what the rule gives")
 		require.NoError(t, check(c, "by-rule", app("by-annotation")), "the rule holds what the annotation gives")

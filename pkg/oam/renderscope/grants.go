@@ -19,6 +19,7 @@ package renderscope
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -226,9 +227,20 @@ type grantEntry struct {
 }
 
 // isolated reports whether the Namespace is locked against grants
-// (app.oam.dev/isolated: "true").
+// (app.oam.dev/isolated, see IsolatedValue).
 func (e grantEntry) isolated() bool {
-	return e.found && e.ns.Annotations[AnnotationIsolated] == "true"
+	return e.found && IsolatedValue(e.ns.Annotations[AnnotationIsolated])
+}
+
+// IsolatedValue reports whether v, an app.oam.dev/isolated value, isolates:
+// every value but empty or one strconv.ParseBool reads as false, so a typo
+// locks the namespace rather than leaving it open.
+func IsolatedValue(v string) bool {
+	if v == "" {
+		return false
+	}
+	b, err := strconv.ParseBool(v)
+	return err != nil || b
 }
 
 // AnnotationIsolated set to "true" on a Namespace stops every grant into it:

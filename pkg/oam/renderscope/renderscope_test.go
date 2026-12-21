@@ -690,3 +690,12 @@ func TestANamespaceGrantNeverCoversConfigs(t *testing.T) {
 	require.ErrorContains(t, CheckRead(tenant, Target{Namespace: "shared", GroupKind: config, Namespaced: true, List: true}),
 		"never granted across namespaces", "a list")
 }
+
+// Any app.oam.dev/isolated value but empty or false isolates, so a typo locks
+// the namespace rather than leaving it open.
+func TestIsolatedValue(t *testing.T) {
+	for v, want := range map[string]bool{"": false, "false": false, "False": false, "0": false,
+		"true": true, "True": true, "TRUE": true, "1": true, "yes": true} {
+		require.Equal(t, want, IsolatedValue(v), v)
+	}
+}
