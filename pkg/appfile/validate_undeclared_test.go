@@ -218,9 +218,10 @@ func TestValidateComponentParamsReportsNestedTypos(t *testing.T) {
 		"nested": map[string]any{"inner": "x"}, "items": []any{map[string]any{"name": "a", "value": "b"}}}))
 }
 
-func TestWithoutConditionalPaths(t *testing.T) {
-	tpl := `
-parameter: {
+func TestUndeclaredUnderAnyBranch(t *testing.T) {
+	const tpl = `
+parameter: #Params
+#Params: {
 	mode: *"a" | "x"
 	if mode == "x" {
 		xonly?: string
@@ -232,12 +233,25 @@ parameter: {
 	}]
 }
 `
-	got := withoutConditionalPaths(
-		[]string{"xonly", "sub.deep", "items[2].bonly", "items[0].bnoly", "typo"},
-		[]string{tpl})
-	assert.Equal(t, []string{"items[0].bnoly", "typo"}, got)
+	schemaOf := func(src string) (cue.Value, error) {
+		v := cuecontext.New().CompileString(src)
+		return v.LookupPath(cue.ParsePath("parameter")), v.Err()
+	}
+	params := map[string]any{
+		"xonly": "v",
+		"sub":   map[string]any{"deep": 1, "dpe": 2},
+		"items": []any{map[string]any{"bonly": "v", "bnoly": "v"}},
+		"typo":  1,
+	}
+	resolved, err := schemaOf(tpl)
+	require.NoError(t, err)
+	undeclared, _ := splitDeclared(resolved, params, "")
+	require.ElementsMatch(t, []string{"xonly", "sub", "items[0].bonly", "items[0].bnoly", "typo"}, undeclared)
 
-	assert.Equal(t, []string{"xonly"}, withoutConditionalPaths([]string{"xonly"}, []string{"not cue {"}))
+	got := undeclaredUnderAnyBranch(undeclared, tpl, params, schemaOf)
+	assert.ElementsMatch(t, []string{"sub.dpe", "items[0].bnoly", "typo"}, got)
+
+	assert.Equal(t, []string{"xonly"}, undeclaredUnderAnyBranch([]string{"xonly"}, "not cue {", params, schemaOf))
 }
 
 func TestValidateComponentParamsConditionalFedAtRuntime(t *testing.T) {
@@ -258,6 +272,10 @@ func TestValidateComponentParamsConditionalFedAtRuntime(t *testing.T) {
 	err := check(map[string]any{"image": "nginx", "xonly": "v", "xonyl": "v"}, fromInput)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "undeclared parameters: xonyl")
+
+	err = check(map[string]any{"image": "nginx", "nested": map[string]any{"qonly": "v", "qnoly": "v"}}, fromInput)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "undeclared parameters: nested.qnoly")
 
 	err = check(map[string]any{"image": "nginx", "xonly": "v"}, nil)
 	require.Error(t, err)

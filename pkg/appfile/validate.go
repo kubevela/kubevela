@@ -354,7 +354,9 @@ func (p *Parser) ValidateComponentParams(ctxData velaprocess.ContextData, wl *Co
 			klog.V(4).Infof("component %q: skipping undeclared parameter check: schema compilation failed: %v", wl.Name, schemaErr)
 		}
 		if len(undeclared) > 0 && HasComponentParamsSuppliedAtRuntime(app, wl.Name) {
-			undeclared = withoutConditionalPaths(undeclared, componentTemplates(wl, templateStr))
+			undeclared = undeclaredUnderAnyBranch(undeclared, templateStr, wl.Params, func(all string) (cue.Value, error) {
+				return componentParameterSchema(ctx.GetCtx(), wl, all, baseCtx)
+			})
 		}
 		if len(undeclared) > 0 {
 			return errors.WithMessagef(undeclaredError(undeclared), "component %q", wl.Name)

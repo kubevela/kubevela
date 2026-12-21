@@ -18,12 +18,12 @@ package appfile
 
 import (
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/ast"
+	"cuelang.org/go/cue/format"
 	"cuelang.org/go/cue/parser"
 
 	cueutils "github.com/oam-dev/kubevela/pkg/cue"
@@ -225,108 +225,110 @@ func listElemSchema(list cue.Value, i int) cue.Value {
 	return schemaAt(list, cue.AnyIndex)
 }
 
-var listIndex = regexp.MustCompile(`\[\d+\]`)
-
-// withoutConditionalPaths drops the undeclared paths that templates declare
-// under an `if`. Admission cannot decide such a condition when a parameter it
-// reads is supplied only at runtime, but a typo is declared under no branch.
-func withoutConditionalPaths(undeclared []string, templates []string) []string {
-	conditional := conditionalParamPaths(templates)
-	if len(conditional) == 0 {
+// undeclaredUnderAnyBranch keeps, of the paths under those undeclared, the ones
+// that no branch of templateStr's conditionals declares either. Admission cannot
+// decide such a condition when a parameter it reads is supplied only at runtime,
+// but a typo is declared under no branch.
+func undeclaredUnderAnyBranch(undeclared []string, templateStr string, params map[string]any,
+	schemaOf func(templateStr string) (cue.Value, error)) []string {
+	all, ok := allBranchesTemplate(templateStr)
+	if !ok {
 		return undeclared
 	}
+	schema, err := schemaOf(all)
+	if err != nil {
+		return undeclared
+	}
+	anyBranch, _ := splitDeclared(schema, params, "")
 	var out []string
-	for _, p := range undeclared {
-		if !conditional[listIndex.ReplaceAllString(p, "")] {
-			out = append(out, p)
+	for _, p := range anyBranch {
+		for _, u := range undeclared {
+			if p == u || strings.HasPrefix(p, u+".") || strings.HasPrefix(p, u+"[") {
+				out = append(out, p)
+				break
+			}
 		}
 	}
 	return out
 }
 
-// conditionalParamPaths returns the paths, with list indexes left out, of the
-// parameters templates declare inside an `if` comprehension.
-func conditionalParamPaths(templates []string) map[string]bool {
-	out := map[string]bool{}
-	for _, tmpl := range templates {
-		f, err := parser.ParseFile("", tmpl)
-		if err != nil {
+// allBranchesTemplate rewrites templateStr so that every `if` in its parameter
+// and its definitions is taken, and reports whether there was any.
+func allBranchesTemplate(templateStr string) (string, bool) {
+	f, err := parser.ParseFile("", templateStr)
+	if err != nil {
+		return "", false
+	}
+	changed := false
+	for _, d := range f.Decls {
+		field, ok := d.(*ast.Field)
+		if !ok {
 			continue
 		}
-		for _, d := range f.Decls {
-			field, ok := d.(*ast.Field)
-			if !ok {
-				continue
-			}
-			if name, _, err := ast.LabelName(field.Label); err != nil || name != velaprocess.ParameterFieldName {
-				continue
-			}
-			collectConditional(field.Value, "", false, out)
+		name, _, err := ast.LabelName(field.Label)
+		if err != nil || (name != velaprocess.ParameterFieldName && !strings.HasPrefix(name, "#")) {
+			continue
+		}
+		if takeBranches(field.Value) {
+			changed = true
 		}
 	}
-	return out
+	if !changed {
+		return "", false
+	}
+	b, err := format.Node(f)
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
 }
 
-func collectConditional(expr ast.Expr, prefix string, under bool, out map[string]bool) {
+func takeBranches(expr ast.Expr) bool {
+	changed := false
 	switch x := expr.(type) {
 	case *ast.StructLit:
-		for _, e := range x.Elts {
+		for i, e := range x.Elts {
 			switch d := e.(type) {
 			case *ast.Field:
-				name, _, err := ast.LabelName(d.Label)
-				if err != nil {
-					continue
-				}
-				path := name
-				if prefix != "" {
-					path = prefix + "." + name
-				}
-				if under {
-					out[path] = true
-				}
-				collectConditional(d.Value, path, under, out)
+				changed = takeBranches(d.Value) || changed
 			case *ast.Comprehension:
-				cond := under
-				for _, c := range d.Clauses {
-					if _, ok := c.(*ast.IfClause); ok {
-						cond = true
-					}
+				changed = takeBranches(d.Value) || changed
+				if onlyIfClauses(d) {
+					x.Elts[i] = &ast.EmbedDecl{Expr: d.Value}
+					changed = true
 				}
-				collectConditional(d.Value, prefix, cond, out)
 			case *ast.EmbedDecl:
-				collectConditional(d.Expr, prefix, under, out)
+				changed = takeBranches(d.Expr) || changed
 			}
 		}
 	case *ast.ListLit:
 		for _, e := range x.Elts {
 			if el, ok := e.(*ast.Ellipsis); ok {
 				if el.Type != nil {
-					collectConditional(el.Type, prefix, under, out)
+					changed = takeBranches(el.Type) || changed
 				}
 				continue
 			}
-			collectConditional(e, prefix, under, out)
+			changed = takeBranches(e) || changed
 		}
 	case *ast.BinaryExpr:
-		collectConditional(x.X, prefix, under, out)
-		collectConditional(x.Y, prefix, under, out)
+		changed = takeBranches(x.X) || changed
+		changed = takeBranches(x.Y) || changed
 	case *ast.UnaryExpr:
-		collectConditional(x.X, prefix, under, out)
+		changed = takeBranches(x.X) || changed
 	case *ast.ParenExpr:
-		collectConditional(x.X, prefix, under, out)
+		changed = takeBranches(x.X) || changed
 	}
+	return changed
 }
 
-// componentTemplates are the templates that declare a component's parameters:
-// its own and those of the definitions it extends.
-func componentTemplates(wl *Component, templateStr string) []string {
-	out := []string{templateStr}
-	if wl.FullTemplate != nil {
-		for _, a := range wl.FullTemplate.Ancestors {
-			out = append(out, a.Template)
+func onlyIfClauses(c *ast.Comprehension) bool {
+	for _, cl := range c.Clauses {
+		if _, ok := cl.(*ast.IfClause); !ok {
+			return false
 		}
 	}
-	return out
+	return len(c.Clauses) > 0
 }
 
 func undeclaredError(undeclared []string) error {
