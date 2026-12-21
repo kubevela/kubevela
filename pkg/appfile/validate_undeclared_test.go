@@ -17,6 +17,8 @@ limitations under the License.
 package appfile
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"cuelang.org/go/cue"
@@ -140,6 +142,18 @@ func TestSplitValueDistributesEveryDisjunction(t *testing.T) {
 		got, _ := splitValue(schema, tc.val, "x")
 		assert.ElementsMatch(t, tc.want, got, "%v", tc.val)
 	}
+
+	// 9 x 9 combinations pass the limit, so the value is left unjudged.
+	var one, other []string
+	for i := 0; i < 9; i++ {
+		one = append(one, fmt.Sprintf("{a%d?: int}", i))
+		other = append(other, fmt.Sprintf("{b%d?: int}", i))
+	}
+	wide := cuecontext.New().CompileString("x: (" + strings.Join(one, " | ") + ") & (" + strings.Join(other, " | ") + ")").
+		LookupPath(cue.ParsePath("x"))
+	_, args := wide.Expr()
+	_, ok := distribute(args, cue.StructKind)
+	assert.False(t, ok)
 }
 
 func TestSplitDeclaredBrokenPatternDeclaresNothing(t *testing.T) {

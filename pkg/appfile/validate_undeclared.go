@@ -188,13 +188,14 @@ func distribute(conjuncts []cue.Value, k cue.Kind) ([]cue.Value, bool) {
 				if x.Exists() {
 					u = x.Unify(o)
 				}
-				if u.Err() == nil {
-					next = append(next, u)
+				if u.Err() != nil {
+					continue
 				}
+				if len(next) == maxBranches {
+					return nil, false
+				}
+				next = append(next, u)
 			}
-		}
-		if len(next) > maxBranches {
-			return nil, false
 		}
 		combos = next
 	}
