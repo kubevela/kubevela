@@ -53,6 +53,7 @@ parameter: {
 	maybe?: {name?: string} | null
 	maybeList?: [...{x?: int}] | null
 	either?: {name?: string} | string | null
+	oneOf?: {name?: string} | {port?: int} | [...{x?: int}] | [...string] | null
 	open?: {...}
 }
 output: {
@@ -101,6 +102,22 @@ func TestUndeclaredParamsWalkNullableStructsAndLists(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"maybe.nmae", "maybeList[0].y", "either.nmae"}, got)
+
+	for _, tc := range []struct {
+		val  any
+		want []string
+	}{
+		{val: map[string]any{"name": "a"}},
+		{val: map[string]any{"port": 80}},
+		{val: map[string]any{"prot": 80}, want: []string{"oneOf.prot"}},
+		{val: []any{map[string]any{"x": 1}}},
+		{val: []any{map[string]any{"y": 1}}, want: []string{"oneOf[0].y"}},
+		{val: []any{"s"}},
+	} {
+		got, err := undeclaredParams(schemaOf, map[string]any{"image": "nginx", "oneOf": tc.val})
+		require.NoError(t, err)
+		assert.ElementsMatch(t, tc.want, got, "%v", tc.val)
+	}
 
 	got, err = undeclaredParams(schemaOf, map[string]any{"image": "nginx", "maybe": nil, "maybeList": nil, "either": "s"})
 	require.NoError(t, err)

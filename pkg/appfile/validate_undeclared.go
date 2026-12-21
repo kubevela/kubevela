@@ -89,51 +89,95 @@ func splitDeclared(schema cue.Value, params map[string]any, prefix string) ([]st
 // splitValue is splitDeclared for a value of any kind: structs and lists are
 // walked, anything else is kept as it is.
 func splitValue(schema cue.Value, val any, path string) ([]string, any) {
-	switch v := val.(type) {
-	case map[string]any:
-		if st, ok := ofKind(schema, cue.StructKind); ok {
-			return splitDeclared(st, v, path)
-		}
-	case []any:
-		if list, ok := ofKind(schema, cue.ListKind); ok {
-			var undeclared []string
-			items := make([]any, len(v))
-			for i, item := range v {
-				items[i] = item
-				if elem := listElemSchema(list, i); elem.Exists() {
-					u, k := splitValue(elem, item, fmt.Sprintf("%s[%d]", path, i))
-					undeclared = append(undeclared, u...)
-					items[i] = k
-				}
-			}
-			return undeclared, items
-		}
-	}
-	return nil, val
+	u, k, _ := fitValue(schema, val, path)
+	return u, k
 }
 
-// ofKind is schema as kind k, taking the one branch of kind k from a
-// disjunction such as k | string | null.
-func ofKind(schema cue.Value, k cue.Kind) (cue.Value, bool) {
-	kind := schema.IncompleteKind()
-	if kind == k {
-		return schema, true
+// fitValue is splitValue, also reporting whether every map and list in val met
+// a schema of its kind. Against a disjunction with several struct or list
+// branches, val is judged by the branch it fits, with the fewest undeclared.
+func fitValue(schema cue.Value, val any, path string) ([]string, any, bool) {
+	var kind cue.Kind
+	switch val.(type) {
+	case map[string]any:
+		kind = cue.StructKind
+	case []any:
+		kind = cue.ListKind
+	default:
+		return nil, val, true
 	}
-	if kind&k == 0 {
-		return schema, false
-	}
-	var match []cue.Value
-	if op, args := schema.Expr(); op == cue.OrOp {
-		for _, a := range args {
-			if a.IncompleteKind() == k {
-				match = append(match, a)
-			}
+	var best []string
+	kept, found, fits := val, false, false
+	for _, b := range branchesOfKind(schema, kind) {
+		var u []string
+		var k any
+		ok := true
+		if v, isMap := val.(map[string]any); isMap {
+			u, k = splitDeclared(b, v, path)
+		} else {
+			u, k, ok = fitList(b, val.([]any), path)
+		}
+		if !found || (ok && !fits) || (ok == fits && len(u) < len(best)) {
+			best, kept, found, fits = u, k, true, ok
 		}
 	}
-	if len(match) != 1 {
-		return schema, false
+	return best, kept, fits
+}
+
+func fitList(list cue.Value, v []any, path string) ([]string, any, bool) {
+	var undeclared []string
+	items := make([]any, len(v))
+	fits := true
+	for i, item := range v {
+		items[i] = item
+		if elem := listElemSchema(list, i); elem.Exists() {
+			u, k, ok := fitValue(elem, item, fmt.Sprintf("%s[%d]", path, i))
+			undeclared = append(undeclared, u...)
+			items[i] = k
+			fits = fits && ok
+		}
 	}
-	return match[0], true
+	return undeclared, items, fits
+}
+
+// branchesOfKind is the branches of kind k of schema: schema itself, or those
+// of a disjunction such as {a?: int} | {b?: int} | string | null.
+func branchesOfKind(schema cue.Value, k cue.Kind) []cue.Value {
+	kind := schema.IncompleteKind()
+	if kind&k == 0 {
+		return nil
+	}
+	var out []cue.Value
+	switch op, args := schema.Expr(); op {
+	case cue.OrOp:
+		for _, a := range args {
+			out = append(out, branchesOfKind(a, k)...)
+		}
+		return out
+	case cue.AndOp:
+		// Values unified in leave (A | B) & C: judge A & C and B & C.
+		for i, a := range args {
+			if aop, _ := a.Expr(); aop != cue.OrOp {
+				continue
+			}
+			for _, b := range branchesOfKind(a, k) {
+				for j, c := range args {
+					if j != i {
+						b = b.Unify(c)
+					}
+				}
+				if b.Err() == nil {
+					out = append(out, b)
+				}
+			}
+			return out
+		}
+	default:
+	}
+	if kind == k {
+		out = append(out, schema)
+	}
+	return out
 }
 
 // schemaAt is the schema under sel, or a value that does not exist when there
