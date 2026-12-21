@@ -209,6 +209,14 @@ func TestLastAppliedRecordCountsTheTimeAsWritten(t *testing.T) {
 			require.True(t, got == oam.SkipLastAppliedConfigDash, "recorded %d bytes one byte past the limit", len(got))
 		})
 	}
+	t.Run("a patch keeps the time on the server", func(t *testing.T) {
+		now, kept := "2026-12-21T10:00:00Z", "2026-12-20T11:00:00+01:00"
+		live := map[string]string{oam.AnnotationLastAppliedTime: kept}
+		free := apivalidation.TotalAnnotationSizeLimitB - len(oam.AnnotationLastAppliedConfig) - len(oam.AnnotationLastAppliedTime) - len(kept) - len("note") - len("kept")
+		require.NotEqual(t, oam.SkipLastAppliedConfigDash, lastAppliedRecord(obj, annots, live, config(free-3), now), "a record 3 bytes under the limit is kept")
+		got := lastAppliedRecord(obj, annots, live, config(free+1), now)
+		require.True(t, got == oam.SkipLastAppliedConfigDash, "recorded %d bytes one byte past the limit with the time on the server", len(got))
+	})
 }
 
 // readBack is obj as a workflow step that patches it hands it on: read from

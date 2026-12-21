@@ -168,8 +168,11 @@ func addLastAppliedConfigAnnotation(obj runtime.Object) error {
 // past the API server's 256 KiB limit, which would refuse the whole object.
 func lastAppliedRecord(obj runtime.Object, annots, live map[string]string, config []byte, appliedTime string) string {
 	config = withoutFields(config, serverFields)
-	// The last-applied time is stamped alongside the record.
-	size := len(oam.AnnotationLastAppliedConfig) + len(config) + len(oam.AnnotationLastAppliedTime) + len(appliedTime)
+	// The last-applied time is stamped alongside the record. A patch does not
+	// send it, so the object can keep the time it carries or the one on the
+	// server instead.
+	timeSize := max(len(appliedTime), len(annots[oam.AnnotationLastAppliedTime]), len(live[oam.AnnotationLastAppliedTime]))
+	size := len(oam.AnnotationLastAppliedConfig) + len(config) + len(oam.AnnotationLastAppliedTime) + timeSize
 	for k, v := range annots {
 		if k != oam.AnnotationLastAppliedConfig && k != oam.AnnotationLastAppliedTime {
 			size += len(k) + len(v)
