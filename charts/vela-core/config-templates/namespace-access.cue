@@ -47,17 +47,19 @@ template: {
 		// +usage=Opens the matched namespaces to others
 		rules?: [...{
 			#Rule
+
 			// +usage=Who may read objects in the matched namespaces
 			readableFrom?: #Peers
 			// +usage=Who may write objects in the matched namespaces
 			writableFrom?: #Peers
 		}]
-		// +usage=What tenants may share through namespace-sharing
+		// +usage=What tenants may share of their objects through namespace-sharing; Config sharing has its own limit, configs.sharing
 		sharing?: #Limit
 		// +usage=The reading of Configs, a permission of its own
 		configs?: {
 			rules?: [...{
 				#Rule
+
 				// +usage=Who may read Configs in the matched namespaces
 				readableFrom: #Selector
 				// +usage=Config templates covered
@@ -65,6 +67,7 @@ template: {
 				// +usage=Config names covered
 				configs?: [...string]
 			}]
+			// +usage=What tenants may share of their Configs through namespace-sharing, apart from the objects limit
 			sharing?: #Limit
 		}
 	}
