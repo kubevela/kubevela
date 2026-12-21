@@ -4,6 +4,9 @@ on:
     paths:
       - 'apis/**'
       - 'pkg/oam/**'
+      - 'pkg/legacy/*.go'
+      - 'pkg/legacy/legacytest/**'
+      - 'pkg/utils/errors/**'
     tags:
       - "v*"
 

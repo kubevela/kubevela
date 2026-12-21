@@ -263,8 +263,28 @@ func (r *rendered) drop(components map[string]bool) {
 	r.resources = keep
 }
 
+// renderedDisplayNames are displayNames over the component and the policy
+// names of every rendered Application: names are shown cleaned, and kept apart
+// when two clean to the same text, like everywhere else the model reads them.
+func renderedDisplayNames(rs ...*rendered) (components, policies map[string]string) {
+	var comps, pols []string
+	for _, r := range rs {
+		if r == nil || r.app == nil {
+			continue
+		}
+		for _, c := range r.app.Spec.Components {
+			comps = append(comps, c.Name)
+		}
+		for _, p := range r.app.Spec.Policies {
+			pols = append(pols, p.Name)
+		}
+	}
+	return displayNames(comps), displayNames(pols)
+}
+
 // notRenderedWarnings say which components and policies a plan leaves out, and why.
 func notRenderedWarnings(rs ...*rendered) []string {
+	compNames, policyNames := renderedDisplayNames(rs...)
 	seen := map[string]bool{}
 	var out []string
 	for _, r := range rs {
@@ -276,7 +296,7 @@ func notRenderedWarnings(rs ...*rendered) []string {
 				continue
 			}
 			seen[name] = true
-			out = append(out, fmt.Sprintf("component %s was not rendered in vela mcp, so its objects are not shown: %s", name, r.notRendered[name]))
+			out = append(out, fmt.Sprintf("component %s was not rendered in vela mcp, so its objects are not shown: %s", displayName(compNames, name), r.notRendered[name]))
 		}
 	}
 	for _, r := range rs {
@@ -288,7 +308,7 @@ func notRenderedWarnings(rs ...*rendered) []string {
 				continue
 			}
 			seen["policy/"+name] = true
-			out = append(out, fmt.Sprintf("policy %s was not rendered: %s", name, r.policiesNotRendered[name]))
+			out = append(out, fmt.Sprintf("policy %s was not rendered: %s", displayName(policyNames, name), r.policiesNotRendered[name]))
 		}
 	}
 	return out

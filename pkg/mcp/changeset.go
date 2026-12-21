@@ -111,6 +111,9 @@ type ChangeSet struct {
 	// NotRendered lists components vela mcp could not render on either
 	// side, so their objects are left out of Resources.
 	NotRendered []string `json:"notRendered,omitempty" jsonschema:"Components vela mcp could not render (a helmchart, a source-using component, or a definition reaching outside its namespace); their changes are not in this change set."`
+	// PoliciesNotRendered lists policies vela mcp could not render on
+	// either side, so the objects they write are not in Resources.
+	PoliciesNotRendered []string `json:"policiesNotRendered,omitempty" jsonschema:"Policies vela mcp could not render (a definition reaching outside its namespace, or no component rendered to give it context); the objects they write are not in this change set."`
 }
 
 // ignoredLeaf lists paths that differ between every render and carry no
@@ -152,6 +155,18 @@ func buildChangeSet(base, target *rendered) ChangeSet {
 		}
 		sort.Strings(cs.NotRendered)
 	}
+	policiesUnseen := map[string]bool{}
+	for _, r := range []*rendered{base, target} {
+		if r != nil {
+			for name := range r.policiesNotRendered {
+				policiesUnseen[name] = true
+			}
+		}
+	}
+	for name := range policiesUnseen {
+		cs.PoliciesNotRendered = append(cs.PoliciesNotRendered, name)
+	}
+	sort.Strings(cs.PoliciesNotRendered)
 	if base == nil {
 		cs.NewApplication = true
 	}
@@ -222,25 +237,13 @@ func buildChangeSet(base, target *rendered) ChangeSet {
 		cs.SourcesChanged = !reflect.DeepEqual(base.app.Spec.Sources, target.app.Spec.Sources)
 		cs.GateRemoved = hasGate(base.app) && !hasGate(target.app)
 	}
-	// Names are shown cleaned, and kept apart when two clean to the same
-	// text, like everywhere else the model reads them.
-	var comps, pols []string
-	for _, r := range []*rendered{base, target} {
-		if r == nil {
-			continue
-		}
-		for _, c := range r.app.Spec.Components {
-			comps = append(comps, c.Name)
-		}
-		for _, p := range r.app.Spec.Policies {
-			pols = append(pols, p.Name)
-		}
-	}
-	compNames, policyNames := displayNames(comps), displayNames(pols)
+	compNames, policyNames := renderedDisplayNames(base, target)
 	cs.ComponentsAdded = displayEach(compNames, cs.ComponentsAdded)
 	cs.ComponentsRemoved = displayEach(compNames, cs.ComponentsRemoved)
 	cs.ComponentsChanged = displayEach(compNames, cs.ComponentsChanged)
 	cs.PoliciesChanged = displayEach(policyNames, cs.PoliciesChanged)
+	cs.NotRendered = displayEach(compNames, cs.NotRendered)
+	cs.PoliciesNotRendered = displayEach(policyNames, cs.PoliciesNotRendered)
 	// Each resource names its owner the same way, so the risk rules match
 	// a changed render to its changed component.
 	for i := range cs.Resources {
