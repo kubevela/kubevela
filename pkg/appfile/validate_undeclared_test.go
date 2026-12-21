@@ -252,6 +252,8 @@ parameter: #Params
 	assert.ElementsMatch(t, []string{"sub.dpe", "items[0].bnoly", "typo"}, got)
 
 	assert.Equal(t, []string{"xonly"}, undeclaredUnderAnyBranch([]string{"xonly"}, "not cue {", params, schemaOf))
+	notStruct := func(string) (cue.Value, error) { return cuecontext.New().CompileString(`"s"`), nil }
+	assert.Equal(t, []string{"xonly"}, undeclaredUnderAnyBranch([]string{"xonly"}, tpl, params, notStruct))
 }
 
 func TestValidateComponentParamsConditionalFedAtRuntime(t *testing.T) {

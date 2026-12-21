@@ -239,6 +239,10 @@ func undeclaredUnderAnyBranch(undeclared []string, templateStr string, params ma
 	if err != nil {
 		return undeclared
 	}
+	// splitDeclared admits what it cannot enumerate, which here would drop every flagged path.
+	if _, err := schema.Fields(cue.Optional(true)); err != nil {
+		return undeclared
+	}
 	anyBranch, _ := splitDeclared(schema, params, "")
 	var out []string
 	for _, p := range anyBranch {
