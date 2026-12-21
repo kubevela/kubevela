@@ -387,3 +387,28 @@ func TestReportedUsesArePruned(t *testing.T) {
 	s.Rules(context.Background())
 	require.Empty(t, s.reported)
 }
+
+// While the Configs cannot be listed, the store lists at most once a TTL,
+// with rules or without, so an outage is not met with a list per check.
+func TestStoreListsOnceATTLWhileListsFail(t *testing.T) {
+	ctx := context.Background()
+	var lists int
+	failing := interceptor.NewClient(fakeClient(t).(client.WithWatch), interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			lists++
+			return errors.New("apiserver unreachable")
+		},
+	})
+	s := NewStore(func() client.Reader { return failing }, 10*time.Second, nil)
+	clock := time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return clock }
+	teamA := renderscope.Namespace{Name: "team-a"}
+
+	for i := 0; i < 3; i++ {
+		require.False(t, s.ClusterScoped(ctx, renderscope.Read, teamA, coreKind("Namespace")))
+	}
+	require.Equal(t, 1, lists)
+	clock = clock.Add(11 * time.Second)
+	s.ClusterScoped(ctx, renderscope.Read, teamA, coreKind("Namespace"))
+	require.Equal(t, 2, lists)
+}

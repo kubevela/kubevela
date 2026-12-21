@@ -89,8 +89,9 @@ var PodLogs = schema.GroupKind{Kind: "pods/log"}
 // builtinExclusions are the types no grant covers. Cross-namespace
 // credentials go through Configs, or are distributed into the consumer's
 // namespace. Reading another namespace's Configs is Config sharing, its own
-// permission, so an object read grant never covers Config CRs. A write grant covering RBAC, ServiceAccounts, NetworkPolicies,
-// quotas or Secrets would make its holder an administrator of the namespace.
+// permission, so an object read grant never covers Config CRs. A write grant
+// covering RBAC, ServiceAccounts, NetworkPolicies, quotas or Secrets would
+// make its holder an administrator of the namespace.
 //
 // Kinds that create pods (Pods, Deployments, Jobs and the like) are not
 // excluded, but a write grant for them lets those pods run as the target

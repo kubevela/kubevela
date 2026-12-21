@@ -112,7 +112,7 @@ func (s *Store) Rules(ctx context.Context) *Set {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.set != nil && s.now().Sub(s.builtAt) < s.ttl {
+	if !s.builtAt.IsZero() && s.now().Sub(s.builtAt) < s.ttl {
 		return s.set
 	}
 	var r client.Reader
