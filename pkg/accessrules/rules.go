@@ -190,10 +190,48 @@ type NamespaceSharing struct {
 
 // strictUnmarshal decodes raw into out, refusing fields out does not have, so
 // a misspelt field is an error rather than a rule that grants less than meant.
+// Field names match without regard to case, so two that differ only in case
+// are refused too, rather than the last one silently winning.
 func strictUnmarshal(raw []byte, out interface{}) error {
+	var generic interface{}
+	if err := json.Unmarshal(raw, &generic); err != nil {
+		return err
+	}
+	if err := noCaseClash(generic, ""); err != nil {
+		return err
+	}
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
 	return dec.Decode(out)
+}
+
+// noCaseClash refuses an object in v holding two field names that differ only
+// in case. matchLabels holds label keys, which are case-sensitive.
+func noCaseClash(v interface{}, path string) error {
+	switch v := v.(type) {
+	case map[string]interface{}:
+		seen := map[string]string{}
+		for k, child := range v {
+			l := strings.ToLower(k)
+			if other, ok := seen[l]; ok {
+				return errors.Errorf("%sfields %q and %q differ only in case: set one", path, other, k)
+			}
+			seen[l] = k
+			if l == "matchlabels" {
+				continue
+			}
+			if err := noCaseClash(child, path+k+"."); err != nil {
+				return err
+			}
+		}
+	case []interface{}:
+		for i, child := range v {
+			if err := noCaseClash(child, fmt.Sprintf("%s%d.", path, i)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // selector is a validated Selector.

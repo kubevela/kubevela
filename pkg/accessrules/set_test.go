@@ -106,6 +106,8 @@ func TestParseRefuses(t *testing.T) {
 			`{"rules":[{"name":"r","namespaces":{"names":["a"]},"read":["ResourceTracker.v1beta1.core.oam.dev"]}]}`, "every Application's rendered objects"},
 		"ResourceTracker refObjects": {"vela-system", TemplateClusterScopedAccess,
 			`{"rules":[{"name":"r","namespaces":{"names":["a"]},"refObjects":["ResourceTracker.v1beta1.core.oam.dev"]}]}`, "every Application's rendered objects"},
+		"fields differing only in case": {"vela-system", TemplateClusterScopedAccess,
+			`{"rules":[{"name":"r","namespaces":{"names":["a"],"Names":["b"]},"read":["Namespace.v1"]}]}`, "differ only in case"},
 		"group pattern of a version": {"vela-system", TemplateClusterScopedAccess,
 			`{"rules":[{"name":"r","namespaces":{"names":["a"]},"read":["*.v1.apps"]}]}`, "names a group, not a version"},
 		"group pattern over k8s.io": {"vela-system", TemplateClusterScopedAccess,
@@ -159,6 +161,13 @@ func TestGlobsNeverMatchSystemNamespaces(t *testing.T) {
 	require.Nil(t, s.CrossNamespace(now, renderscope.Read, a, ns("kube-system", nil), configMap))
 	require.NotNil(t, s.CrossNamespace(now, renderscope.Read, a, ns("cert-system", nil), configMap))
 	require.NotNil(t, s.CrossNamespace(now, renderscope.Read, a, ns("kube-public", nil), configMap), "an exact name matches")
+}
+
+// Label keys are case-sensitive, so two that differ only in case are two keys.
+func TestMatchLabelsKeepCase(t *testing.T) {
+	s := NewSet(part(t, "vela-system", TemplateClusterScopedAccess,
+		`{"rules":[{"name":"r","namespaces":{"matchLabels":{"Team":"a","team":"b"}},"read":["Namespace.v1"]}]}`))
+	require.NotNil(t, s.ClusterScoped(now, renderscope.Read, ns("x", map[string]string{"Team": "a", "team": "b"}), schema.GroupKind{Kind: "Namespace"}))
 }
 
 func TestCrossNamespace(t *testing.T) {
