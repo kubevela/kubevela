@@ -124,6 +124,24 @@ func TestUndeclaredParamsWalkNullableStructsAndLists(t *testing.T) {
 	assert.Empty(t, got)
 }
 
+func TestSplitValueDistributesEveryDisjunction(t *testing.T) {
+	schema := cuecontext.New().CompileString(`x: ({a?: string} | {b?: string}) & ({c?: string} | {d?: string})`).
+		LookupPath(cue.ParsePath("x"))
+	op, _ := schema.Expr()
+	require.Equal(t, cue.AndOp, op)
+	for _, tc := range []struct {
+		val  map[string]any
+		want []string
+	}{
+		{val: map[string]any{"a": "1", "c": "1"}},
+		{val: map[string]any{"b": "1", "d": "1"}},
+		{val: map[string]any{"b": "1", "c": "1", "e": "1"}, want: []string{"x.e"}},
+	} {
+		got, _ := splitValue(schema, tc.val, "x")
+		assert.ElementsMatch(t, tc.want, got, "%v", tc.val)
+	}
+}
+
 func TestSplitDeclaredBrokenPatternDeclaresNothing(t *testing.T) {
 	schema := cuecontext.New().CompileString(`objects: [string]: {name: string & 1}`)
 	got, _ := splitDeclared(schema, map[string]any{"objects": map[string]any{"a": map[string]any{"nmae": 2}}}, "")

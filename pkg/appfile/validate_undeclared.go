@@ -155,22 +155,9 @@ func branchesOfKind(schema cue.Value, k cue.Kind) []cue.Value {
 		}
 		return out
 	case cue.AndOp:
-		// Values unified in leave (A | B) & C: judge A & C and B & C.
-		for i, a := range args {
-			if aop, _ := a.Expr(); aop != cue.OrOp {
-				continue
-			}
-			for _, b := range branchesOfKind(a, k) {
-				for j, c := range args {
-					if j != i {
-						b = b.Unify(c)
-					}
-				}
-				if b.Err() == nil {
-					out = append(out, b)
-				}
-			}
-			return out
+		// Values unified in leave (A | B) & (C | D) & E: judge each A & C & E, and so on.
+		if combos, ok := distribute(args, k); ok {
+			return combos
 		}
 	default:
 	}
@@ -178,6 +165,40 @@ func branchesOfKind(schema cue.Value, k cue.Kind) []cue.Value {
 		out = append(out, schema)
 	}
 	return out
+}
+
+// maxBranches bounds the branches distribute builds, so admission stays cheap.
+const maxBranches = 64
+
+// distribute unifies one branch of kind k from each disjunction among conjuncts
+// with the other conjuncts, in every combination. It is false when no conjunct
+// is a disjunction or there are more than maxBranches combinations.
+func distribute(conjuncts []cue.Value, k cue.Kind) ([]cue.Value, bool) {
+	combos := []cue.Value{{}}
+	split := false
+	for _, c := range conjuncts {
+		opts := []cue.Value{c}
+		if op, _ := c.Expr(); op == cue.OrOp {
+			opts, split = branchesOfKind(c, k), true
+		}
+		var next []cue.Value
+		for _, x := range combos {
+			for _, o := range opts {
+				u := o
+				if x.Exists() {
+					u = x.Unify(o)
+				}
+				if u.Err() == nil {
+					next = append(next, u)
+				}
+			}
+		}
+		if len(next) > maxBranches {
+			return nil, false
+		}
+		combos = next
+	}
+	return combos, split
 }
 
 // schemaAt is the schema under sel, or a value that does not exist when there
