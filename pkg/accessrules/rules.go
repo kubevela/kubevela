@@ -36,7 +36,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
-	"regexp"
 	"strings"
 	"time"
 
@@ -226,20 +225,39 @@ func compileSelector(s Selector, field string) (selector, error) {
 			out.exact[n] = true
 			continue
 		}
-		if globLiterals.ReplaceAllString(n, "") == "" {
-			return out, errors.Errorf("%s.names: %q matches every namespace; name them, or match on labels", field, n)
-		}
 		if _, err := path.Match(n, ""); err != nil {
 			return out, errors.Errorf("%s.names: %q is not a valid glob", field, n)
+		}
+		if !globHasLiteral(n) {
+			return out, errors.Errorf("%s.names: %q matches every namespace; name them, or match on labels", field, n)
 		}
 		out.globs = append(out.globs, n)
 	}
 	return out, nil
 }
 
-// globLiterals is what a glob matches without a literal character: bracket
-// expressions, wildcards and escapes.
-var globLiterals = regexp.MustCompile(`\[[^\]]*\]?|[*?\\]`)
+// globHasLiteral reports whether glob, in path.Match syntax, holds a character
+// it matches only as itself: outside every bracket expression, plain or
+// escaped. Wildcards and bracket expressions, escapes inside them included,
+// are not literals.
+func globHasLiteral(glob string) bool {
+	for i := 0; i < len(glob); i++ {
+		switch glob[i] {
+		case '*', '?':
+		case '\\':
+			return i+1 < len(glob)
+		case '[':
+			for i++; i < len(glob) && glob[i] != ']'; i++ {
+				if glob[i] == '\\' {
+					i++
+				}
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
 
 // systemNamespace reports whether name is matched by its exact name only.
 func systemNamespace(name string) bool {

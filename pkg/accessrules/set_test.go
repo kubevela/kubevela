@@ -94,6 +94,10 @@ func TestParseRefuses(t *testing.T) {
 			`{"rules":[{"name":"r","namespaces":{"names":["?*"]},"read":["Namespace.v1"]}]}`, "matches every namespace"},
 		"glob of a class only": {"vela-system", TemplateClusterScopedAccess,
 			`{"rules":[{"name":"r","namespaces":{"names":["[a-z]*"]},"read":["Namespace.v1"]}]}`, "matches every namespace"},
+		"glob of a class with an escaped bracket": {"vela-system", TemplateClusterScopedAccess,
+			`{"rules":[{"name":"r","namespaces":{"names":["[a-z\\]]*"]},"read":["Namespace.v1"]}]}`, "matches every namespace"},
+		"glob of a class starting with an escaped bracket": {"vela-system", TemplateClusterScopedAccess,
+			`{"rules":[{"name":"r","namespaces":{"names":["[\\]a-z]*"]},"read":["Namespace.v1"]}]}`, "matches every namespace"},
 		"group pattern over k8s.io": {"vela-system", TemplateClusterScopedAccess,
 			`{"rules":[{"name":"r","namespaces":{"names":["a"]},"write":["*.k8s.io"]}]}`, "list their kinds one by one"},
 		"group pattern over authorization.k8s.io": {"vela-system", TemplateClusterScopedAccess,
@@ -355,4 +359,13 @@ func TestStrictestLimit(t *testing.T) {
 			"rules":[{"name":"r","namespaces":{"names":["team-a"]},"readableFrom":{"namespaces":{"names":["team-c"]}}}]}`))
 		require.NotNil(t, s.CrossNamespace(now, renderscope.Read, c, a, deployment))
 	})
+}
+
+func TestGlobHasLiteral(t *testing.T) {
+	for glob, want := range map[string]bool{
+		"team-*": true, "*-prod": true, `\*`: true, "[ab]x": true, "x[ab]": true,
+		"*": false, "?*": false, "[a-z]*": false, `[a-z\]]*`: false, `[\]a-z]*`: false, `[^a]*`: false, `[\\]*`: false,
+	} {
+		require.Equal(t, want, globHasLiteral(glob), glob)
+	}
 }
