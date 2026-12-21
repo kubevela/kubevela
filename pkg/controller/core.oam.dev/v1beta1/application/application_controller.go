@@ -1893,10 +1893,6 @@ func applyComponentHealthToServices(ctx monitorContext.Context, handler *AppHand
 	}
 }
 
-// setupScopeCatalogue sets up the catalogue of which kinds are namespaced on
-// each cluster, and the dispatch check that uses it. Every replica looks kinds
-// up in it; the leader also refreshes every cluster on a schedule and writes
-// the ConfigMaps.
 // installAccessRules makes store the rules every check reads: the render and
 // step checks, the dispatch check, ref-objects and Config reads.
 func installAccessRules(store *accessrules.Store) {
@@ -1905,10 +1901,15 @@ func installAccessRules(store *accessrules.Store) {
 	renderscope.DefaultGrants.Rules = store
 }
 
+// setupScopeCatalogue sets up the catalogue of which kinds are namespaced on
+// each cluster, and the dispatch check that uses it. Every replica looks kinds
+// up in it; the leader also refreshes every cluster on a schedule and writes
+// the ConfigMaps.
 func setupScopeCatalogue(mgr ctrl.Manager) error {
 	scopecatalog.Default = scopecatalog.NewStore(scopecatalog.NewDiscoverer(mgr.GetConfig()), mgr.GetClient(), oam.SystemDefinitionNamespace)
 	scopeconfine.Default = scopeconfine.NewChecker(scopecatalog.Default.Lookup,
 		func() client.Reader { return mgr.GetClient() }, 10*time.Second)
+	scopeconfine.Default.LiveReader = func() client.Reader { return mgr.GetAPIReader() }
 	// Access rules ride on the same 10s as the Namespace grants they add to.
 	installAccessRules(accessrules.NewStore(func() client.Reader { return mgr.GetClient() }, 10*time.Second,
 		mgr.GetEventRecorderFor("AccessRules")))

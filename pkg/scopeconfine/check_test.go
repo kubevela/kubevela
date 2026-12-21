@@ -426,3 +426,49 @@ func TestANamespaceWriteChangesNoGrant(t *testing.T) {
 	require.NoError(t, check(c, oam.SystemDefinitionNamespace, ns("team-a", map[string]string{AnnotationAllowedClusterScopedTypes: "*"})),
 		"the system namespace's Applications are not confined")
 }
+
+// A tenant isolates only its own namespace or one it creates, never another
+// tenant's or a system namespace, and lifting isolation stays an administrator's.
+func TestATenantIsolatesOnlyItsOwnNamespace(t *testing.T) {
+	withModes(t, legacy.On, legacy.On)
+	grant := map[string]string{AnnotationAllowedClusterScopedTypes: "Namespace.v1"}
+	c := checker(t,
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a", Annotations: grant}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-c"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system"}},
+	)
+	isolated := func(name string, extra map[string]string) *unstructured.Unstructured {
+		u := obj("v1", "Namespace", "", name)
+		ann := map[string]string{renderscope.AnnotationIsolated: "true"}
+		for k, v := range extra {
+			ann[k] = v
+		}
+		u.SetAnnotations(ann)
+		return u
+	}
+
+	require.NoError(t, check(c, "team-a", isolated("team-a", grant)), "its own namespace")
+	require.NoError(t, check(c, "team-a", isolated("team-a-sub", nil)), "a namespace it creates")
+	for _, name := range []string{"team-c", "kube-system"} {
+		require.ErrorContains(t, check(c, "team-a", isolated(name, nil)), "may not change annotation app.oam.dev/isolated on Namespace "+name)
+	}
+}
+
+// The guard reads the Namespace as it is now, not as the checker cached it: a
+// grant an administrator has just removed is not written back.
+func TestTheGrantGuardReadsTheNamespaceLive(t *testing.T) {
+	withModes(t, legacy.On, legacy.On)
+	granted := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a", Annotations: map[string]string{
+		AnnotationAllowedClusterScopedTypes: "Namespace.v1,ClusterRole.v1.rbac.authorization.k8s.io",
+	}}}
+	cached := fake.NewClientBuilder().WithObjects(granted.DeepCopy()).Build()
+	live := fake.NewClientBuilder().WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a", Annotations: map[string]string{
+		AnnotationAllowedClusterScopedTypes: "Namespace.v1",
+	}}}).Build()
+	c := NewChecker(scopes(nil), func() client.Reader { return cached }, time.Minute)
+	c.LiveReader = func() client.Reader { return live }
+
+	write := obj("v1", "Namespace", "", "team-a")
+	write.SetAnnotations(granted.Annotations)
+	require.ErrorContains(t, check(c, "team-a", write), "may not change annotation "+AnnotationAllowedClusterScopedTypes)
+}

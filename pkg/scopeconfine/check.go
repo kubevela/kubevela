@@ -123,6 +123,10 @@ type Checker struct {
 	// annotation.
 	Rules *accessrules.Store
 
+	// LiveReader, when set, reads a Namespace an Application writes uncached,
+	// for the grant guard; the cached reader serves it otherwise.
+	LiveReader func() client.Reader
+
 	scope  ScopeFunc
 	reader func() client.Reader
 	ttl    time.Duration
@@ -284,11 +288,17 @@ var grantAnnotations = []string{
 
 // noGrantChanged refuses ns, a hub Namespace an Application in owner writes,
 // when the write sets, changes or drops one of its grantAnnotations: only an
-// administrator, or an Application in the system namespace, grants. Isolating
-// a Namespace is allowed. Whatever grant let owner write Namespaces, and the
-// legacy flags, do not lift this.
+// administrator, or an Application in the system namespace, grants. owner may
+// isolate its own Namespace and one it creates; lifting isolation is an
+// administrator's. Whatever grant let owner write Namespaces, and the legacy
+// flags, do not lift this. The Namespace is read live where LiveReader is set.
 func (c *Checker) noGrantChanged(ctx context.Context, owner string, ns *unstructured.Unstructured) error {
-	live := c.lookup(ctx, ns.GetName())
+	var live grantEntry
+	if c.LiveReader != nil {
+		live = readGrant(ctx, c.LiveReader(), ns.GetName())
+	} else {
+		live = c.lookup(ctx, ns.GetName())
+	}
 	if live.unread {
 		return fmt.Errorf("an Application in namespace %s may not write Namespace %s: %w, so whether it changes the Namespace's grants is unknown",
 			owner, ns.GetName(), live.err)
@@ -302,7 +312,7 @@ func (c *Checker) noGrantChanged(ctx context.Context, owner string, ns *unstruct
 		wasApplied = wasApplied || !readable
 		changed := false
 		switch {
-		case set && key == renderscope.AnnotationIsolated && v == "true":
+		case set && key == renderscope.AnnotationIsolated && v == "true" && (ns.GetName() == owner || !live.found):
 		case set:
 			changed = v != old || (!had && v != "")
 		default:
@@ -398,6 +408,21 @@ func (c *Checker) granted(ctx context.Context, owner string, gk schema.GroupKind
 	return errors.New("neither its Namespace nor an access rule allows the kind")
 }
 
+// readGrant reads the hub Namespace namespace through r and parses its grant.
+func readGrant(ctx context.Context, r client.Reader, namespace string) grantEntry {
+	if r == nil {
+		return grantEntry{err: errors.New("there is no client to read its Namespace's grant with"), unread: true}
+	}
+	ns := &corev1.Namespace{}
+	if err := r.Get(multicluster.WithCluster(ctx, multicluster.Local), client.ObjectKey{Name: namespace}, ns); err != nil {
+		return grantEntry{err: errors.Wrap(err, "its Namespace's grant cannot be read"), unread: !apierrors.IsNotFound(err)}
+	}
+	e := parseGrant(ns.GetAnnotations()[AnnotationAllowedClusterScopedTypes])
+	e.ns = renderscope.Namespace{Name: namespace, Labels: ns.GetLabels(), Annotations: ns.GetAnnotations()}
+	e.found = true
+	return e
+}
+
 func (c *Checker) lookup(ctx context.Context, namespace string) grantEntry {
 	c.mu.Lock()
 	if e, ok := c.grants[namespace]; ok && c.now().Sub(e.at) < c.ttl {
@@ -410,17 +435,11 @@ func (c *Checker) lookup(ctx context.Context, namespace string) grantEntry {
 	if c.reader != nil {
 		r = c.reader()
 	}
-	if r == nil {
-		return grantEntry{err: errors.New("there is no client to read its Namespace's grant with"), unread: true}
-	}
-	ns := &corev1.Namespace{}
-	if err := r.Get(multicluster.WithCluster(ctx, multicluster.Local), client.ObjectKey{Name: namespace}, ns); err != nil {
+	e := readGrant(ctx, r, namespace)
+	if !e.found {
 		// not cached, so a transient error does not stick
-		return grantEntry{err: errors.Wrap(err, "its Namespace's grant cannot be read"), unread: !apierrors.IsNotFound(err)}
+		return e
 	}
-	e := parseGrant(ns.GetAnnotations()[AnnotationAllowedClusterScopedTypes])
-	e.ns = renderscope.Namespace{Name: namespace, Labels: ns.GetLabels(), Annotations: ns.GetAnnotations()}
-	e.found = true
 	e.at = c.now()
 	c.mu.Lock()
 	if len(c.grants) > 10000 {
