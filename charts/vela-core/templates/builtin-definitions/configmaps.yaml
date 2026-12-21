@@ -1,3 +1,8 @@
+{{- $enabled := true -}}
+{{- if and .Values.builtinDefinitions (hasKey .Values.builtinDefinitions "enabled") -}}
+{{- $enabled = .Values.builtinDefinitions.enabled -}}
+{{- end -}}
+{{- if $enabled }}
 {{- $byKind := dict -}}
 {{- range $path, $_ := .Files.Glob "definitions/*.yaml" -}}
 {{-   $content := tpl ($.Files.Get $path) $ -}}
@@ -20,4 +25,5 @@ metadata:
     {{- include "kubevela.labels" $ | nindent 4 }}
 data:
   {{- toYaml (get $byKind $kind) | nindent 2 }}
+{{- end }}
 {{- end }}
