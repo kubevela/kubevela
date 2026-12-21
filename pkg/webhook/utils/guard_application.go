@@ -547,7 +547,7 @@ func renderApplication(ctx context.Context, r *appRender) error {
 			renderComponentOnce(newRenderContext(data, c, ""), c, c.Template, c.Params)
 		}
 		for i := 0; i < traitParamCompiles(r); i++ {
-			renderTraitsOnce(newRenderContext(data, c, ""), c)
+			renderTraitParamSchemas(data, c, r.PolicyContext)
 		}
 		params := c.Params
 		if c.HasTraits && len(r.SuppliedParams) > 0 {
@@ -601,11 +601,24 @@ func traitParamCompiles(r *appRender) int {
 	return 2
 }
 
-func renderTraitsOnce(pCtx wfprocess.Context, c renderComponent) {
+// renderTraitParamSchemas renders each trait admission reads the parameter
+// schema of, under the policy context view that read is given.
+func renderTraitParamSchemas(data velaprocess.ContextData, c renderComponent, pc *policyContextSource) {
 	for _, tr := range c.Traits {
+		if len(tr.Params) == 0 {
+			continue
+		}
+		imports, extra := "", ""
+		if pc != nil {
+			imports, extra = pc.Imports, pc.Custom
+			if len(tr.Ancestors) > 0 {
+				imports, extra = "", pc.Plain
+			}
+		}
+		pCtx := newRenderContext(data, c, extra)
 		pCtx.PushData(velaprocess.ContextTraitType, tr.Name)
 		_ = definition.NewTraitAbstractEngineWithTypeLabel(tr.Name, tr.TypeLabel, inheritLevels(tr.Ancestors)...).
-			Complete(pCtx, tr.Template, tr.Params)
+			Complete(pCtx, appfile.WithPolicyContextImports(tr.Template, imports), tr.Params)
 	}
 }
 

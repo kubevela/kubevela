@@ -17,6 +17,7 @@ limitations under the License.
 package appfile
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -28,7 +29,9 @@ import (
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	featuregatetesting "k8s.io/component-base/featuregate/testing"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
+	"github.com/oam-dev/kubevela/pkg/cue/definition"
 	"github.com/oam-dev/kubevela/pkg/features"
 )
 
@@ -247,4 +250,47 @@ patch: spec: replicas: parameter.replicas
 	err = check(map[string]any{"sidecar": map[string]any{"name": "s", "imgae": "x"}})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "undeclared parameters: sidecar.imgae")
+}
+
+func TestUndeclaredTraitParamsGate(t *testing.T) {
+	const compTpl = `
+parameter: {image: string}
+output: {
+	apiVersion: "apps/v1"
+	kind:       "Deployment"
+	spec: replicas: 1
+}
+`
+	const traitTpl = `
+parameter: {replicas: *1 | int}
+patch: spec: replicas: parameter.replicas
+`
+	validate := func() error {
+		tr := &Trait{Name: "demo-trait", CapabilityCategory: types.CUECategory, Template: traitTpl,
+			FullTemplate: &Template{TemplateStr: traitTpl, TraitDefinition: &v1beta1.TraitDefinition{}},
+			Params:       map[string]any{"replicsa": 3},
+			engine:       definition.NewTraitAbstractEngine("demo-trait")}
+		wl := &Component{Name: "web", Type: "webservice", CapabilityCategory: types.CUECategory,
+			Params: map[string]any{"image": "nginx"}, FullTemplate: &Template{TemplateStr: compTpl},
+			engine: definition.NewWorkloadAbstractEngine("web"), Traits: []*Trait{tr}}
+		app := &Appfile{Name: "app", Namespace: "default", ParsedComponents: []*Component{wl}}
+		return (&Parser{}).ValidateCUESchematicAppfile(context.Background(), app)
+	}
+	for _, tc := range []struct {
+		cue, trait, reject bool
+	}{
+		{cue: true, trait: false},
+		{cue: false, trait: true},
+		{cue: true, trait: true, reject: true},
+	} {
+		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.EnableCueValidation, tc.cue)
+		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.ValidateUndeclaredTraitParameters, tc.trait)
+		err := validate()
+		if !tc.reject {
+			assert.NoError(t, err, "EnableCueValidation=%t ValidateUndeclaredTraitParameters=%t", tc.cue, tc.trait)
+			continue
+		}
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `component "web": trait "demo-trait": undeclared parameters: replicsa`)
+	}
 }

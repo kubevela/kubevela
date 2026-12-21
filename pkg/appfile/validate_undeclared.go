@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"cuelang.org/go/cue"
+	"github.com/kubevela/pkg/cue/cuex"
 	"github.com/kubevela/workflow/pkg/cue/model/value"
 	"github.com/pkg/errors"
 	"k8s.io/klog/v2"
@@ -31,6 +32,7 @@ import (
 	cueutils "github.com/oam-dev/kubevela/pkg/cue"
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
+	"github.com/oam-dev/kubevela/pkg/cue/upgrade"
 	"github.com/oam-dev/kubevela/pkg/definition/inherit"
 )
 
@@ -249,7 +251,7 @@ func validateTraitParams(ctxData velaprocess.ContextData, wl *Component, app *Ap
 		if err != nil {
 			return errors.WithStack(err)
 		}
-		templateStr := tr.Template
+		templateStr, _ := upgrade.EnsureCueVersionCompatibility(tr.Template, tr.Name, upgrade.TraitKind, upgrade.TemplateAreaMain)
 		if view := app.PolicyContext; view != nil {
 			if len(tr.FullTemplate.Ancestors) > 0 {
 				baseCtx += "\n" + view.SourceWithoutImports()
@@ -281,10 +283,11 @@ func validateTraitParams(ctxData velaprocess.ContextData, wl *Component, app *Ap
 // judged against.
 func parameterSchema(ctx context.Context, name string, ancestors []inherit.Level, s inherit.Surface, templateStr, baseCtx string) (cue.Value, error) {
 	if len(ancestors) == 0 {
-		root, err := velacuex.WorkloadCompilerFor(ctx).CompileString(ctx, strings.Join([]string{
+		// Reading the parameter needs no provider to run.
+		root, err := velacuex.WorkloadCompilerFor(ctx).CompileStringWithOptions(ctx, strings.Join([]string{
 			renderTemplate(templateStr),
 			baseCtx,
-		}, "\n"))
+		}, "\n"), cuex.DisableResolveProviderFunctions{})
 		if err != nil {
 			return cue.Value{}, err
 		}
