@@ -31,10 +31,12 @@ import (
 
 	"github.com/kubevela/pkg/cue/cuex/providers"
 	cuexruntime "github.com/kubevela/pkg/cue/cuex/runtime"
+	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	"github.com/kubevela/pkg/util/runtime"
 	"github.com/kubevela/pkg/util/singleton"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
@@ -59,14 +61,17 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 	if err != nil {
 		return nil, err
 	}
-	appNamespace := app.namespace
-
+	if renderParams.Context != nil {
+		// The render's Go context is the Application's, so the cluster comes from the template.
+		if cluster := renderParams.Context.Cluster; cluster != "" {
+			ctx = pkgmulticluster.WithCluster(ctx, cluster)
+		}
+	}
 	// Under a render scope the Application namespace is the one the controller
 	// recorded, never one the template wrote into its context (scope.go).
-	if scopedNs, scoped, err := scopedAppNamespace(ctx, renderParams.Context); err != nil {
+	appNamespace, err := scopedRenderNamespace(ctx, renderParams.Context, app.namespace)
+	if err != nil {
 		return nil, err
-	} else if scoped {
-		appNamespace = scopedNs
 	}
 
 	releaseName, releaseNamespace := releaseTarget(renderParams, appNamespace)
@@ -80,7 +85,9 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 		appNamespace = releaseNamespace
 	}
 
-	// Resolve the App's publishVersion annotation, if any. We pass it through
+	// Resolve the App's publishVersion annotation, if any. The controller reads its own
+	// Application, before the render starts acting as the Application's user, who may be
+	// allowed to create the Application without being allowed to get it. We pass it through
 	// ContextParams.PublishVersion so installOrUpgradeChart can short-circuit
 	// when the deployed release is already at the current pin and so
 	// velaOwnerLabels can stamp the pin onto the release at install time.
@@ -97,7 +104,7 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 	// publishVersion annotation is still in place.
 	if !isDryRun(ctx) && renderParams.Context != nil && app.name != "" && appNamespace != "" {
 		var obj v1beta1.Application
-		switch getErr := singleton.KubeClient.Get().Get(ctx, client.ObjectKey{Name: app.name, Namespace: appNamespace}, &obj); {
+		switch getErr := singleton.KubeClient.Get().Get(auth.ContextClearUserInfo(ctx), client.ObjectKey{Name: app.name, Namespace: appNamespace}, &obj); {
 		case getErr == nil:
 			if pin := obj.GetAnnotations()[oam.AnnotationPublishVersion]; pin != "" {
 				renderParams.Context.PublishVersion = pin
@@ -109,6 +116,10 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 				"failed to read Application %s/%s for publishVersion lookup; refusing to proceed without pin context",
 				appNamespace, app.name)
 		}
+	}
+
+	if ctx, err = actAsApplication(ctx, app, renderParams.Chart.Source); err != nil {
+		return nil, err
 	}
 
 	klog.V(3).Infof("Helm provider: Release name=%s, namespace=%s", releaseName, releaseNamespace)
@@ -175,9 +186,10 @@ func Render(ctx context.Context, params *providers.Params[RenderParams]) (*provi
 	// ResourceTracker records them and GC deletes them on Application deletion.
 	// The skeleton intentionally omits the data field — KubeVela's merge-patch
 	// strategy preserves unspecified fields, so Helm's data.release blob is
-	// untouched. No special dispatcher changes needed.
-	if renderParams.Context != nil {
-		releaseSecretNames := p.listReleaseSecretNames(releaseNamespace, releaseName)
+	// untouched. No special dispatcher changes needed. A dry-run installs
+	// nothing, so it has no release Secrets to track.
+	if renderParams.Context != nil && !isDryRun(ctx) {
+		releaseSecretNames := p.listReleaseSecretNames(ctx, releaseNamespace, releaseName)
 		for _, secName := range releaseSecretNames {
 			secretMeta := map[string]interface{}{
 				"name":      secName,

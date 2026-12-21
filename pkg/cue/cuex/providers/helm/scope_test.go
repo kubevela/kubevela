@@ -83,11 +83,11 @@ var _ = Describe("helm releases follow the definition confinement rules", func()
 		DeferCleanup(func() { p.actionConfigFactory, p.kubeClientFactory = saveConfig, saveClient })
 		releaseNamespaces = nil
 		cfg = fakeActionConfig()
-		p.actionConfigFactory = func(ns string) (*action.Configuration, error) {
+		p.actionConfigFactory = func(_ context.Context, ns string) (*action.Configuration, error) {
 			releaseNamespaces = append(releaseNamespaces, ns)
 			return cfg, nil
 		}
-		p.kubeClientFactory = func() (kubernetes.Interface, error) { return clientsetfake.NewSimpleClientset(), nil }
+		p.kubeClientFactory = func(context.Context) (kubernetes.Interface, error) { return clientsetfake.NewSimpleClientset(), nil }
 	})
 
 	// chartWith caches a chart holding templates under a fresh name.
@@ -230,5 +230,24 @@ var _ = Describe("helm releases follow the definition confinement rules", func()
 
 	It("leaves a platform release to the admission flags", func() {
 		Expect(render(platformCtx("team-a"), chartWith(configMap, quota, crb), "shop", "team-a", "vela-system", nil)).Should(Succeed())
+	})
+})
+
+var _ = Describe("The Application namespace a render acts for", func() {
+	It("is the one the render scope records", func() {
+		ns, err := scopedRenderNamespace(renderscope.WithAppNamespace(context.Background(), "team-a"), &ContextParams{}, "fallback")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ns).To(Equal("team-a"))
+	})
+
+	It("is the fallback without a render scope, not the namespace the template names", func() {
+		ns, err := scopedRenderNamespace(context.Background(), &ContextParams{AppNamespace: "team-b"}, "team-c")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ns).To(Equal("team-c"))
+	})
+
+	It("refuses a template that names another namespace", func() {
+		_, err := scopedRenderNamespace(renderscope.WithAppNamespace(context.Background(), "team-a"), &ContextParams{AppNamespace: "vela-system"}, "")
+		Expect(err).To(MatchError(ContainSubstring(`names Application namespace "vela-system"`)))
 	})
 })

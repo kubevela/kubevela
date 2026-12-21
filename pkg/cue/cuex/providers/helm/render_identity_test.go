@@ -56,7 +56,7 @@ var _ = Describe("Render takes the Application from the controller, not the temp
 		}).Build())
 		p := NewProvider()
 		saveConfig := p.actionConfigFactory
-		p.actionConfigFactory = func(string) (*action.Configuration, error) {
+		p.actionConfigFactory = func(context.Context, string) (*action.Configuration, error) {
 			called = true
 			return fakeActionConfig(), nil
 		}

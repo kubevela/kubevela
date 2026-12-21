@@ -260,9 +260,12 @@ template: {
 	// (self-reference) instead of KubeVela's runtime context object.
 	_velaContext: {
 		appName:      context.appName
-		appNamespace: context.namespace
+		appNamespace: context.appNamespace
 		name:         context.name
 		namespace:    context.namespace
+		if context.cluster != _|_ {
+			cluster: context.cluster
+		}
 	}
 
 	// Render the Helm chart using the provider

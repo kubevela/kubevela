@@ -335,6 +335,122 @@ var _ = Describe("test generate revision ", func() {
 		Expect(curApp.Status.LatestRevision.RevisionHash).Should(Equal(appHash3))
 	})
 
+	It("Test a new spec after returning to an older one gets a fresh revision", func() {
+		appParser := appfile.NewApplicationParser(reconciler.Client)
+		ctx = util.SetNamespaceInCtx(ctx, app.Namespace)
+		curApp := &v1beta1.Application{}
+		applyImage := func(tag string) {
+			Expect(handler.Get(ctx, types.NamespacedName{Namespace: ns.Name, Name: app.Name}, curApp)).Should(Succeed())
+			app.ResourceVersion = curApp.ResourceVersion
+			app.Status = curApp.Status
+			app.Spec.Components[0].Properties = &runtime.RawExtension{
+				Raw: []byte(`{"image": "oamdev/testapp:` + tag + `", "cmd": ["node", "server.js"]}`),
+			}
+			Expect(k8sClient.Update(ctx, &app)).Should(Succeed())
+			generatedAppfile, err := appParser.GenerateAppFile(ctx, &app)
+			Expect(err).Should(Succeed())
+			handler.app = &app
+			Expect(handler.PrepareCurrentAppRevision(ctx, generatedAppfile)).Should(Succeed())
+			Expect(handler.FinalizeAndApplyAppRevision(ctx)).Should(Succeed())
+			Expect(handler.UpdateAppLatestRevisionStatus(ctx, reconciler.patchStatus)).Should(Succeed())
+			Expect(handler.Get(ctx, types.NamespacedName{Namespace: ns.Name, Name: app.Name}, curApp)).Should(Succeed())
+		}
+		revisionHash := func(name string) string {
+			rev := &v1beta1.ApplicationRevision{}
+			Expect(handler.Get(ctx, types.NamespacedName{Namespace: ns.Name, Name: name}, rev)).Should(Succeed())
+			return rev.GetLabels()[oam.LabelAppRevisionHash]
+		}
+
+		applyImage("v1")
+		Expect(curApp.Status.LatestRevision.Revision).Should(BeEquivalentTo(1))
+		applyImage("v2")
+		Expect(curApp.Status.LatestRevision.Revision).Should(BeEquivalentTo(2))
+		v2Name, v2Hash := curApp.Status.LatestRevision.Name, curApp.Status.LatestRevision.RevisionHash
+
+		By("Going back to the v1 spec reuses revision 1")
+		applyImage("v1")
+		Expect(curApp.Status.LatestRevision.Revision).Should(BeEquivalentTo(1))
+
+		By("A new spec must not take revision 2 again")
+		applyImage("v3")
+		Expect(curApp.Status.LatestRevision.Revision).Should(BeEquivalentTo(3))
+		Expect(revisionHash(v2Name)).Should(Equal(v2Hash), "revision 2 is not overwritten")
+	})
+
+	It("Test a new publishVersion after returning to an older spec gets a fresh revision", func() {
+		appParser := appfile.NewApplicationParser(reconciler.Client)
+		ctx = util.SetNamespaceInCtx(ctx, app.Namespace)
+		curApp := &v1beta1.Application{}
+		apply := func(tag, publishVersion string) {
+			Expect(handler.Get(ctx, types.NamespacedName{Namespace: ns.Name, Name: app.Name}, curApp)).Should(Succeed())
+			app.ResourceVersion = curApp.ResourceVersion
+			app.Status = curApp.Status
+			if publishVersion != "" {
+				oam.SetPublishVersion(&app, publishVersion)
+			}
+			app.Spec.Components[0].Properties = &runtime.RawExtension{
+				Raw: []byte(`{"image": "oamdev/testapp:` + tag + `", "cmd": ["node", "server.js"]}`),
+			}
+			Expect(k8sClient.Update(ctx, &app)).Should(Succeed())
+			generatedAppfile, err := appParser.GenerateAppFile(ctx, &app)
+			Expect(err).Should(Succeed())
+			handler.app = &app
+			Expect(handler.PrepareCurrentAppRevision(ctx, generatedAppfile)).Should(Succeed())
+			Expect(handler.FinalizeAndApplyAppRevision(ctx)).Should(Succeed())
+			Expect(handler.UpdateAppLatestRevisionStatus(ctx, reconciler.patchStatus)).Should(Succeed())
+			Expect(handler.Get(ctx, types.NamespacedName{Namespace: ns.Name, Name: app.Name}, curApp)).Should(Succeed())
+		}
+
+		apply("v1", "")
+		apply("v2", "")
+		v2Name, v2Hash := curApp.Status.LatestRevision.Name, curApp.Status.LatestRevision.RevisionHash
+		apply("v1", "")
+		Expect(curApp.Status.LatestRevision.Revision).Should(BeEquivalentTo(1))
+
+		By("Pinning a publishVersion must not take revision 2 again")
+		apply("v1", "p1")
+		Expect(curApp.Status.LatestRevision.Revision).Should(BeEquivalentTo(3))
+		rev := &v1beta1.ApplicationRevision{}
+		Expect(handler.Get(ctx, types.NamespacedName{Namespace: ns.Name, Name: v2Name}, rev)).Should(Succeed())
+		Expect(rev.GetLabels()[oam.LabelAppRevisionHash]).Should(Equal(v2Hash), "revision 2 is not overwritten")
+	})
+
+	It("Test an app whose status was lost numbers new revisions after the existing ones", func() {
+		appParser := appfile.NewApplicationParser(reconciler.Client)
+		ctx = util.SetNamespaceInCtx(ctx, app.Namespace)
+		curApp := &v1beta1.Application{}
+		applyImage := func(tag string) {
+			Expect(handler.Get(ctx, types.NamespacedName{Namespace: ns.Name, Name: app.Name}, curApp)).Should(Succeed())
+			app.ResourceVersion = curApp.ResourceVersion
+			app.Status = curApp.Status
+			app.Spec.Components[0].Properties = &runtime.RawExtension{
+				Raw: []byte(`{"image": "oamdev/testapp:` + tag + `", "cmd": ["node", "server.js"]}`),
+			}
+			Expect(k8sClient.Update(ctx, &app)).Should(Succeed())
+			generatedAppfile, err := appParser.GenerateAppFile(ctx, &app)
+			Expect(err).Should(Succeed())
+			handler.app = &app
+			Expect(handler.PrepareCurrentAppRevision(ctx, generatedAppfile)).Should(Succeed())
+			Expect(handler.FinalizeAndApplyAppRevision(ctx)).Should(Succeed())
+			Expect(handler.UpdateAppLatestRevisionStatus(ctx, reconciler.patchStatus)).Should(Succeed())
+			Expect(handler.Get(ctx, types.NamespacedName{Namespace: ns.Name, Name: app.Name}, curApp)).Should(Succeed())
+		}
+
+		applyImage("v1")
+		v1Name, v1Hash := curApp.Status.LatestRevision.Name, curApp.Status.LatestRevision.RevisionHash
+		applyImage("v2")
+
+		By("Losing the status, as a restore that skips it does, while the revisions remain")
+		curApp.Status.LatestRevision = nil
+		Expect(k8sClient.Status().Update(ctx, curApp)).Should(Succeed())
+
+		applyImage("v3")
+		Expect(curApp.Status.LatestRevision.Revision).Should(BeEquivalentTo(3))
+		rev := &v1beta1.ApplicationRevision{}
+		Expect(handler.Get(ctx, types.NamespacedName{Namespace: ns.Name, Name: v1Name}, rev)).Should(Succeed())
+		Expect(rev.GetLabels()[oam.LabelAppRevisionHash]).Should(Equal(v1Hash), "revision 1 is not overwritten")
+	})
+
 	It("Test apply passes all label and annotation from app to appRevision", func() {
 		By("Apply the application")
 		appParser := appfile.NewApplicationParser(reconciler.Client)

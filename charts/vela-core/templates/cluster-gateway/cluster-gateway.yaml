@@ -51,7 +51,7 @@ spec:
         # cluster-gateway reads its proxy config only at startup.
         checksum/config: {{ include "kubevela-cluster-gateway.proxyConfig" . | sha256sum }}
         prometheus.io/path: /metrics
-        prometheus.io/port: "9443"
+        prometheus.io/port: {{ .Values.multicluster.clusterGateway.port | quote }}
         prometheus.io/scrape: "true"
         prometheus.io/scheme: "https"
       labels:
