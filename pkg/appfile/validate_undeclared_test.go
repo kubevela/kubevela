@@ -52,6 +52,7 @@ parameter: {
 	matrix?: [...[...{x: int}]]
 	maybe?: {name?: string} | null
 	maybeList?: [...{x?: int}] | null
+	either?: {name?: string} | string | null
 	open?: {...}
 }
 output: {
@@ -96,11 +97,12 @@ func TestUndeclaredParamsWalkNullableStructsAndLists(t *testing.T) {
 		"image":     "nginx",
 		"maybe":     map[string]any{"name": "a", "nmae": "b"},
 		"maybeList": []any{map[string]any{"x": 1, "y": 2}},
+		"either":    map[string]any{"nmae": "c"},
 	})
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"maybe.nmae", "maybeList[0].y"}, got)
+	assert.ElementsMatch(t, []string{"maybe.nmae", "maybeList[0].y", "either.nmae"}, got)
 
-	got, err = undeclaredParams(schemaOf, map[string]any{"image": "nginx", "maybe": nil, "maybeList": nil})
+	got, err = undeclaredParams(schemaOf, map[string]any{"image": "nginx", "maybe": nil, "maybeList": nil, "either": "s"})
 	require.NoError(t, err)
 	assert.Empty(t, got)
 }

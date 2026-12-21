@@ -112,23 +112,28 @@ func splitValue(schema cue.Value, val any, path string) ([]string, any) {
 	return nil, val
 }
 
-// ofKind is schema as kind k, taking the non-null branch of k | null.
+// ofKind is schema as kind k, taking the one branch of kind k from a
+// disjunction such as k | string | null.
 func ofKind(schema cue.Value, k cue.Kind) (cue.Value, bool) {
 	kind := schema.IncompleteKind()
 	if kind == k {
 		return schema, true
 	}
-	if kind != k|cue.NullKind {
+	if kind&k == 0 {
 		return schema, false
 	}
+	var match []cue.Value
 	if op, args := schema.Expr(); op == cue.OrOp {
 		for _, a := range args {
 			if a.IncompleteKind() == k {
-				return a, true
+				match = append(match, a)
 			}
 		}
 	}
-	return schema, false
+	if len(match) != 1 {
+		return schema, false
+	}
+	return match[0], true
 }
 
 // schemaAt is the schema under sel, or a value that does not exist when there
