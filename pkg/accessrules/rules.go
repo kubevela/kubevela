@@ -351,9 +351,12 @@ type kinds struct {
 	groups []string // suffixes, each starting with "."
 }
 
-// resourceTracker is never in a rule: a ResourceTracker records every object
-// its Application renders, Secrets included.
-var resourceTracker = schema.GroupKind{Group: "core.oam.dev", Kind: "ResourceTracker"}
+// refusedKinds are never in a rule, each for the reason given: what it holds
+// is never another namespace's to read.
+var refusedKinds = map[schema.GroupKind]string{
+	{Group: "core.oam.dev", Kind: "ResourceTracker"}:        "a ResourceTracker holds every Application's rendered objects, Secrets included",
+	{Group: "cluster.core.oam.dev", Kind: "ClusterGateway"}: "a ClusterGateway holds a managed cluster's credentials",
+}
 
 // versionSegment is a Kubernetes API version, such as v1 or v2beta1.
 var versionSegment = regexp.MustCompile(`^v[0-9]+((alpha|beta)[0-9]+)?$`)
@@ -387,8 +390,12 @@ func compileKinds(list []string, field string, except bool) (kinds, error) {
 			return out, errors.Wrap(err, field)
 		}
 		for gk := range parsed {
-			if !except && gk == renderscope.GroupKindKey(resourceTracker.Group, resourceTracker.Kind) {
-				return out, errors.Errorf("%s: %q: a ResourceTracker holds every Application's rendered objects, Secrets included, so no rule covers it", field, e)
+			if !except {
+				for refused, why := range refusedKinds {
+					if gk == renderscope.GroupKindKey(refused.Group, refused.Kind) {
+						return out, errors.Errorf("%s: %q: %s, so no rule covers it", field, e, why)
+					}
+				}
 			}
 			out.exact[gk] = struct{}{}
 		}

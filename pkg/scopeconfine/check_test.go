@@ -520,7 +520,7 @@ func TestANamespaceWriteSetsNoRuleLabel(t *testing.T) {
 func TestANamespaceWriteKeepsTheGrantsItDoesNotRender(t *testing.T) {
 	withModes(t, legacy.On, legacy.On)
 	c := checker(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a", Annotations: map[string]string{
-		AnnotationAllowedClusterScopedTypes:   "Namespace.v1",
+		AnnotationAllowedClusterScopedTypes:  "Namespace.v1",
 		renderscope.AnnotationWritableExcept: "ConfigMap.v1",
 	}}})
 	write := obj("v1", "Namespace", "", "team-a")

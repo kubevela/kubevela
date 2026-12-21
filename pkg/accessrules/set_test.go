@@ -104,6 +104,8 @@ func TestParseRefuses(t *testing.T) {
 			`{"rules":[{"name":"r","namespaces":{"names":["[\\]a-z]*"]},"read":["Namespace.v1"]}]}`, "matches every namespace"},
 		"ResourceTracker read": {"vela-system", TemplateClusterScopedAccess,
 			`{"rules":[{"name":"r","namespaces":{"names":["a"]},"read":["ResourceTracker.v1beta1.core.oam.dev"]}]}`, "every Application's rendered objects"},
+		"ClusterGateway read": {"vela-system", TemplateClusterScopedAccess,
+			`{"rules":[{"name":"r","namespaces":{"names":["a"]},"read":["ClusterGateway.v1alpha1.cluster.core.oam.dev"]}]}`, "a managed cluster's credentials"},
 		"ResourceTracker refObjects": {"vela-system", TemplateClusterScopedAccess,
 			`{"rules":[{"name":"r","namespaces":{"names":["a"]},"refObjects":["ResourceTracker.v1beta1.core.oam.dev"]}]}`, "every Application's rendered objects"},
 		"fields differing only in case": {"vela-system", TemplateClusterScopedAccess,
