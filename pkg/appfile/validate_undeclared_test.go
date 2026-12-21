@@ -48,6 +48,8 @@ parameter: {
 		value?: string
 	}]
 	labels?: [string]: string
+	objects?: [string]: {name: string}
+	matrix?: [...[...{x: int}]]
 	open?: {...}
 }
 output: {
@@ -73,6 +75,17 @@ func TestUndeclaredParamsKeepsNestedAndListTypos(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"items[0].valu", "nested.innr", "typo"}, got)
+}
+
+func TestUndeclaredParamsWalkPatternValuesAndNestedLists(t *testing.T) {
+	got, err := undeclaredParams(undeclaredSchemaOf(t, undeclaredTemplate), map[string]any{
+		"image":   "nginx",
+		"objects": map[string]any{"a": map[string]any{"name": "x"}, "b": map[string]any{"nmae": "y"}},
+		"matrix":  []any{[]any{map[string]any{"x": 1}}, []any{map[string]any{"x": 2}, map[string]any{"y": 3}}},
+		"labels":  map[string]any{"any.key/x": "v"},
+	})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"objects.b.nmae", "matrix[1][1].y"}, got)
 }
 
 func TestUndeclaredParamsResolvesConditionals(t *testing.T) {

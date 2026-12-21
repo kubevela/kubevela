@@ -22,7 +22,6 @@ import (
 	"strings"
 
 	"cuelang.org/go/cue"
-	"k8s.io/klog/v2"
 
 	cueutils "github.com/oam-dev/kubevela/pkg/cue"
 )
@@ -41,27 +40,18 @@ func undeclaredParams(schemaOf func(extra string) (cue.Value, error), params map
 	if len(undeclared) == 0 {
 		return nil, nil
 	}
-	snippet, err := cueParamBlock(declared)
-	if err != nil {
-		return undeclared, nil
+	// A failed read leaves the first result; its error is not logged, as it can quote the values.
+	if snippet, err := cueParamBlock(declared); err == nil {
+		if resolved, err := schemaOf(snippet); err == nil {
+			undeclared, _ = splitDeclared(resolved, params, "")
+		}
 	}
-	resolved, err := schemaOf(snippet)
-	if err != nil {
-		klog.V(4).Infof("judging undeclared parameters without resolving conditionals: %v", err)
-		return undeclared, nil
-	}
-	undeclared, _ = splitDeclared(resolved, params, "")
 	return undeclared, nil
 }
 
 // splitDeclared walks params against schema and returns the paths the schema
 // does not declare, and params with those paths left out, at every depth.
 func splitDeclared(schema cue.Value, params map[string]any, prefix string) ([]string, map[string]any) {
-	// A pattern constraint ([string]: T) declares every string-keyed field at this level.
-	if schema.LookupPath(cue.MakePath(cue.AnyString)).Exists() {
-		return nil, params
-	}
-
 	declared := make(map[string]cue.Value)
 	it, err := schema.Fields(cue.Optional(true), cue.Definitions(false), cue.Hidden(false))
 	if err != nil {
@@ -71,6 +61,8 @@ func splitDeclared(schema cue.Value, params map[string]any, prefix string) ([]st
 	for it.Next() {
 		declared[cueutils.GetSelectorLabel(it.Selector())] = it.Value()
 	}
+	// A pattern constraint ([string]: T) declares every other string key, with T as its schema.
+	pattern := schema.LookupPath(cue.MakePath(cue.AnyString))
 
 	var undeclared []string
 	kept := make(map[string]any, len(params))
@@ -81,41 +73,43 @@ func splitDeclared(schema cue.Value, params map[string]any, prefix string) ([]st
 		}
 		fieldSchema, ok := declared[key]
 		if !ok {
-			undeclared = append(undeclared, path)
-			continue
-		}
-		switch v := val.(type) {
-		case map[string]any:
-			if fieldSchema.IncompleteKind() == cue.StructKind {
-				u, k := splitDeclared(fieldSchema, v, path)
-				undeclared = append(undeclared, u...)
-				kept[key] = k
+			if !pattern.Exists() {
+				undeclared = append(undeclared, path)
 				continue
 			}
-		case []any:
-			if fieldSchema.IncompleteKind() == cue.ListKind {
-				items := make([]any, len(v))
-				for i, item := range v {
-					items[i] = item
-					m, isMap := item.(map[string]any)
-					if !isMap {
-						continue
-					}
-					elem := listElemSchema(fieldSchema, i)
-					if !elem.Exists() || elem.IncompleteKind() != cue.StructKind {
-						continue
-					}
-					u, k := splitDeclared(elem, m, fmt.Sprintf("%s[%d]", path, i))
+			fieldSchema = pattern
+		}
+		u, k := splitValue(fieldSchema, val, path)
+		undeclared = append(undeclared, u...)
+		kept[key] = k
+	}
+	return undeclared, kept
+}
+
+// splitValue is splitDeclared for a value of any kind: structs and lists are
+// walked, anything else is kept as it is.
+func splitValue(schema cue.Value, val any, path string) ([]string, any) {
+	switch v := val.(type) {
+	case map[string]any:
+		if schema.IncompleteKind() == cue.StructKind {
+			return splitDeclared(schema, v, path)
+		}
+	case []any:
+		if schema.IncompleteKind() == cue.ListKind {
+			var undeclared []string
+			items := make([]any, len(v))
+			for i, item := range v {
+				items[i] = item
+				if elem := listElemSchema(schema, i); elem.Exists() {
+					u, k := splitValue(elem, item, fmt.Sprintf("%s[%d]", path, i))
 					undeclared = append(undeclared, u...)
 					items[i] = k
 				}
-				kept[key] = items
-				continue
 			}
+			return undeclared, items
 		}
-		kept[key] = val
 	}
-	return undeclared, kept
+	return nil, val
 }
 
 // listElemSchema is the schema of a list's i-th element. Once values are
