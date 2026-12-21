@@ -26,7 +26,7 @@ import (
 )
 
 // A PostDispatch trait that fails to render is listed as unhealthy with the
-// error, and its component is unhealthy (kubevela/kubevela#8085).
+// error, and its component is unhealthy.
 func TestWithFailedPostDispatchTraits(t *testing.T) {
 	const msg = "failed to generate manifest for PostDispatch traits of component cm: parameter.count: invalid value 9"
 	traitByType := func(svc common.ApplicationComponentStatus, typ string) []common.ApplicationTraitStatus {

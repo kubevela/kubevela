@@ -1125,10 +1125,9 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 	return velaerrors.AggregateErrors(errs)
 }
 
-// withFailedPostDispatchTraits returns svc with each of traits recorded as
-// unhealthy, carrying msg, in place of any status they had. A PostDispatch
-// trait that fails to render is otherwise missing from status.services, and the
-// component that owns it reads as healthy (kubevela/kubevela#8085).
+// withFailedPostDispatchTraits returns svc with traits recorded as unhealthy
+// with msg, in place of any status they had, so a trait that fails to render
+// shows in status.services instead of being left out.
 func withFailedPostDispatchTraits(svc common.ApplicationComponentStatus, traits []*appfile.Trait, msg string) common.ApplicationComponentStatus {
 	failed := make(map[string]bool, len(traits))
 	for _, tr := range traits {

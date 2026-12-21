@@ -201,9 +201,8 @@ func (trait *Trait) EvalContext(ctx process.Context) error {
 	return replacedTypeError(trait.Reference, trait.FullTemplate, trait.engine.Complete(ctx, trait.Template, trait.Params))
 }
 
-// ValidateParams judges the trait's properties against its parameter
-// declaration alone, without rendering its outputs. It is for a trait
-// admission does not render, such as a PostDispatch one.
+// ValidateParams checks the trait's properties against its parameter block
+// without rendering it, for traits admission does not render.
 func (trait *Trait) ValidateParams(ctx process.Context) error {
 	v, ok := trait.engine.(definition.ParameterValidator)
 	if !ok {

@@ -261,32 +261,15 @@ var _ = Describe("PostDispatch Trait tests", Label("core-application"), Ordered,
 	})
 
 	Context("Parameters", func() {
-		// Admission does not render a PostDispatch trait, but it still judges
-		// the trait's parameters against their declaration (#8085).
+		// Admission does not render PostDispatch traits, but checks their parameters.
 		It("Should refuse an Application whose PostDispatch trait parameter is out of bound, and accept one in bound", func() {
-			name := "test-bounded-trait" + randomNamespaceName("")
-			def := postDispatchTrait(name, `
-outputs: marker: {
-	apiVersion: "v1"
-	kind: "ConfigMap"
-	metadata: {
-		name: context.name + "-bounded"
-		namespace: context.namespace
-	}
-	data: count: "\(parameter.count)"
-}
-parameter: count: int & >=1 & <=5
-`, "")
-			Expect(k8sClient.Create(ctx, def)).Should(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, def) })
-
 			component := func(count int) common.ApplicationComponent {
 				return common.ApplicationComponent{
 					Name:       "bounded-component",
 					Type:       defs.workerComp,
 					Properties: rawJSON(`{"name":"bounded-worker","image":"nginx:1.21"}`),
 					Traits: []common.ApplicationTrait{
-						{Type: name, Properties: rawJSON(fmt.Sprintf(`{"count":%d}`, count))},
+						{Type: defs.boundedTrait, Properties: rawJSON(fmt.Sprintf(`{"count":%d}`, count))},
 					},
 				}
 			}
@@ -295,7 +278,7 @@ parameter: count: int & >=1 & <=5
 			err := k8sClient.Create(ctx, refused)
 			Expect(err).Should(HaveOccurred())
 			Expect(err.Error()).Should(And(
-				ContainSubstring(fmt.Sprintf(`cannot evaluate trait %q`, name)),
+				ContainSubstring(fmt.Sprintf(`cannot evaluate trait %q`, defs.boundedTrait)),
 				ContainSubstring("parameter.count: invalid value 9 (out of bound <=5)"),
 			))
 
@@ -314,6 +297,7 @@ type postDispatchDefs struct {
 	flipTrait       string
 	statusTrait     string
 	markerTrait     string
+	boundedTrait    string
 	workerComp      string
 	slowComp        string
 	noHealthComp    string
@@ -327,6 +311,7 @@ func createPostDispatchDefs(ctx context.Context) postDispatchDefs {
 		flipTrait:       "test-flip-trait" + suffix,
 		statusTrait:     "test-status-trait" + suffix,
 		markerTrait:     "test-marker-trait" + suffix,
+		boundedTrait:    "test-bounded-trait" + suffix,
 		workerComp:      "test-worker" + suffix,
 		slowComp:        "test-slow-worker" + suffix,
 		noHealthComp:    "test-no-health" + suffix,
@@ -349,6 +334,18 @@ outputs: marker: {
 	}
 	data: status: "deployed"
 }
+`, ""),
+		postDispatchTrait(defs.boundedTrait, `
+outputs: marker: {
+	apiVersion: "v1"
+	kind: "ConfigMap"
+	metadata: {
+		name: context.name + "-bounded"
+		namespace: context.namespace
+	}
+	data: count: "\(parameter.count)"
+}
+parameter: count: int & >=1 & <=5
 `, ""),
 		deploymentComponent(defs.workerComp, "", `isHealth: context.output.status.readyReplicas > 0`),
 		deploymentComponent(defs.slowComp, `

@@ -27,8 +27,37 @@ import (
 	"github.com/oam-dev/kubevela/pkg/cue/definition"
 )
 
-// A PostDispatch trait is not rendered at admission, but its parameters are
-// judged there (kubevela/kubevela#8085).
+// postDispatchTestAppfile returns an Appfile with one component carrying one
+// CUE trait named label at the given stage.
+func postDispatchTestAppfile(stage v1beta1.StageType, template string, params map[string]any) *Appfile {
+	return &Appfile{
+		Name:      "app",
+		Namespace: "ns",
+		ParsedComponents: []*Component{{
+			Name:               "cm",
+			Type:               "worker",
+			CapabilityCategory: types.CUECategory,
+			Params:             map[string]any{"image": "nginx"},
+			FullTemplate: &Template{TemplateStr: `
+parameter: image: string
+output: {apiVersion: "v1", kind: "ConfigMap", data: image: parameter.image}
+`},
+			engine: definition.NewWorkloadAbstractEngine("cm"),
+			Traits: []*Trait{{
+				Name:               "label",
+				CapabilityCategory: types.CUECategory,
+				Template:           template,
+				Params:             params,
+				FullTemplate: &Template{TraitDefinition: &v1beta1.TraitDefinition{
+					Spec: v1beta1.TraitDefinitionSpec{Stage: stage},
+				}},
+				engine: definition.NewTraitAbstractEngine("label"),
+			}},
+		}},
+	}
+}
+
+// Admission does not render PostDispatch traits, but checks their parameters.
 func TestValidateCUESchematicAppfilePostDispatchTraitParams(t *testing.T) {
 	const countTemplate = `
 outputs: marker: {
@@ -76,58 +105,50 @@ parameter: {
 `
 	cases := []struct {
 		name     string
-		stage    v1beta1.StageType
 		template string
 		params   map[string]any
 		wantErr  []string
 	}{
 		{
 			name:     "an out-of-bound value is refused",
-			stage:    v1beta1.PostDispatch,
 			template: countTemplate,
 			params:   map[string]any{"count": 9},
 			wantErr: []string{
-				`cannot evaluate trait "post-label"`,
-				"validation failed for trait post-label:",
+				`cannot evaluate trait "label"`,
+				"validation failed for trait label:",
 				"Parameter errors:",
 				"parameter.count: invalid value 9 (out of bound <=5)",
 			},
 		},
 		{
 			name:     "a value of the wrong type is refused",
-			stage:    v1beta1.PostDispatch,
 			template: countTemplate,
 			params:   map[string]any{"count": "three"},
-			wantErr:  []string{`cannot evaluate trait "post-label"`, "parameter.count"},
+			wantErr:  []string{`cannot evaluate trait "label"`, "parameter.count"},
 		},
 		{
 			name:     "a valid value is accepted",
-			stage:    v1beta1.PostDispatch,
 			template: countTemplate,
 			params:   map[string]any{"count": 3},
 		},
 		{
 			name:     "an output reading the live workload does not stop a valid value",
-			stage:    v1beta1.PostDispatch,
 			template: readsOutputStatus,
 			params:   map[string]any{"count": 3},
 		},
 		{
 			name:     "an output reading the live workload does not hide an invalid value",
-			stage:    v1beta1.PostDispatch,
 			template: readsOutputStatus,
 			params:   map[string]any{"count": 9},
 			wantErr:  []string{"parameter.count: invalid value 9 (out of bound <=5)"},
 		},
 		{
 			name:     "a template with a provider call accepts a valid value",
-			stage:    v1beta1.PostDispatch,
 			template: callsProvider,
 			params:   map[string]any{"count": 3},
 		},
 		{
 			name:     "a template with a provider call refuses an invalid value",
-			stage:    v1beta1.PostDispatch,
 			template: callsProvider,
 			params:   map[string]any{"count": 0},
 			wantErr:  []string{"parameter.count: invalid value 0 (out of bound >=1)"},
@@ -135,31 +156,7 @@ parameter: {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			af := &Appfile{
-				Name:      "app",
-				Namespace: "ns",
-				ParsedComponents: []*Component{{
-					Name:               "cm",
-					Type:               "worker",
-					CapabilityCategory: types.CUECategory,
-					Params:             map[string]any{"image": "nginx"},
-					FullTemplate: &Template{TemplateStr: `
-parameter: image: string
-output: {apiVersion: "v1", kind: "ConfigMap", data: image: parameter.image}
-`},
-					engine: definition.NewWorkloadAbstractEngine("cm"),
-					Traits: []*Trait{{
-						Name:               "post-label",
-						CapabilityCategory: types.CUECategory,
-						Template:           tc.template,
-						Params:             tc.params,
-						FullTemplate: &Template{TraitDefinition: &v1beta1.TraitDefinition{
-							Spec: v1beta1.TraitDefinitionSpec{Stage: tc.stage},
-						}},
-						engine: definition.NewTraitAbstractEngine("post-label"),
-					}},
-				}},
-			}
+			af := postDispatchTestAppfile(v1beta1.PostDispatch, tc.template, tc.params)
 			err := (&Parser{}).ValidateCUESchematicAppfile(context.Background(), af)
 			if len(tc.wantErr) == 0 {
 				assert.NoError(t, err)
@@ -174,31 +171,15 @@ output: {apiVersion: "v1", kind: "ConfigMap", data: image: parameter.image}
 	}
 }
 
-// The parameter check reports the same message the full render of a
-// default-stage trait does, so users see one format whatever the stage.
+// The parameter check gives the same message as the render of a
+// default-stage trait.
 func TestPostDispatchParamErrorMatchesDefaultStage(t *testing.T) {
 	const tmpl = `
 outputs: marker: {apiVersion: "v1", kind: "ConfigMap", data: count: "\(parameter.count)"}
 parameter: count: int & >=1 & <=5
 `
 	run := func(stage v1beta1.StageType) error {
-		af := &Appfile{
-			Name: "app", Namespace: "ns",
-			ParsedComponents: []*Component{{
-				Name: "cm", Type: "worker", CapabilityCategory: types.CUECategory,
-				Params:       map[string]any{"image": "nginx"},
-				FullTemplate: &Template{TemplateStr: "parameter: image: string\noutput: {apiVersion: \"v1\", kind: \"ConfigMap\"}\n"},
-				engine:       definition.NewWorkloadAbstractEngine("cm"),
-				Traits: []*Trait{{
-					Name: "label", CapabilityCategory: types.CUECategory,
-					Template: tmpl, Params: map[string]any{"count": 9},
-					FullTemplate: &Template{TraitDefinition: &v1beta1.TraitDefinition{
-						Spec: v1beta1.TraitDefinitionSpec{Stage: stage},
-					}},
-					engine: definition.NewTraitAbstractEngine("label"),
-				}},
-			}},
-		}
+		af := postDispatchTestAppfile(stage, tmpl, map[string]any{"count": 9})
 		return (&Parser{}).ValidateCUESchematicAppfile(context.Background(), af)
 	}
 	post, def := run(v1beta1.PostDispatch), run(v1beta1.DefaultDispatch)
