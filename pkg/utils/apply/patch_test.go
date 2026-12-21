@@ -30,6 +30,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/require"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -185,6 +186,27 @@ func TestLastAppliedRecordStaysUnderTheAnnotationLimit(t *testing.T) {
 				}
 			}
 			require.Equal(t, "kept", created.GetAnnotations()["note"])
+		})
+	}
+}
+
+func TestLastAppliedRecordCountsTheTimeAsWritten(t *testing.T) {
+	obj := &unstructured.Unstructured{}
+	obj.SetAPIVersion("v1")
+	obj.SetKind("ConfigMap")
+	obj.SetName("near-the-limit")
+	annots := map[string]string{"note": "kept"}
+	config := func(size int) []byte {
+		empty := `{"data":{"payload":""}}`
+		return []byte(`{"data":{"payload":"` + strings.Repeat("x", size-len(empty)) + `"}}`)
+	}
+	// The time is local: RFC3339 writes it with Z in UTC and with an offset elsewhere.
+	for _, appliedTime := range []string{"2026-12-21T10:00:00Z", "2026-12-21T11:00:00+01:00"} {
+		t.Run(appliedTime, func(t *testing.T) {
+			free := apivalidation.TotalAnnotationSizeLimitB - len(oam.AnnotationLastAppliedConfig) - len(oam.AnnotationLastAppliedTime) - len(appliedTime) - len("note") - len("kept")
+			require.NotEqual(t, oam.SkipLastAppliedConfigDash, lastAppliedRecord(obj, annots, nil, config(free-3), appliedTime), "a record 3 bytes under the limit is kept")
+			got := lastAppliedRecord(obj, annots, nil, config(free+1), appliedTime)
+			require.True(t, got == oam.SkipLastAppliedConfigDash, "recorded %d bytes one byte past the limit", len(got))
 		})
 	}
 }
