@@ -49,6 +49,11 @@ var _ = Describe("claimPatch", func() {
 		Expect(ok).To(BeFalse())
 	})
 
+	It("marks an object whose Helm annotations are empty, as if unset", func() {
+		_, ok := claimPatch(ours(), map[string]string{"meta.helm.sh/release-name": "", "meta.helm.sh/release-namespace": ""}, velaCtx, "redis", "team-a")
+		Expect(ok).To(BeTrue())
+	})
+
 	It("leaves an object marked for another release", func() {
 		_, ok := claimPatch(ours(), map[string]string{"meta.helm.sh/release-name": "other"}, velaCtx, "redis", "team-a")
 		Expect(ok).To(BeFalse())
@@ -70,5 +75,12 @@ var _ = Describe("claimPatch", func() {
 	It("claims nothing without a KubeVela context", func() {
 		_, ok := claimPatch(ours(), nil, nil, "redis", "team-a")
 		Expect(ok).To(BeFalse())
+		// An unlabelled object matches a context missing any of the three, so none is claimed.
+		for _, partial := range []*ContextParams{
+			{AppNamespace: "team-a", Name: "cache"}, {AppName: "shop", Name: "cache"}, {AppName: "shop", AppNamespace: "team-a"},
+		} {
+			_, ok = claimPatch(map[string]string{"app.oam.dev/name": partial.AppName, "app.oam.dev/namespace": partial.AppNamespace, "app.oam.dev/component": partial.Name}, nil, partial, "redis", "team-a")
+			Expect(ok).To(BeFalse(), "%+v", *partial)
+		}
 	})
 })

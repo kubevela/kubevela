@@ -22,12 +22,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
+	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/cli-runtime/pkg/resource"
 	"k8s.io/klog/v2"
 )
@@ -43,14 +45,16 @@ const (
 // KubeVela dispatches a chart's rendered objects itself, so they can exist without the
 // metadata Helm requires before it adopts an object.
 func claimPatch(labels, annotations map[string]string, velaCtx *ContextParams, releaseName, releaseNamespace string) ([]byte, bool) {
-	if velaCtx == nil ||
+	// Without all three, an unlabelled object would match the missing ones.
+	if velaCtx == nil || velaCtx.AppName == "" || velaCtx.AppNamespace == "" || velaCtx.Name == "" ||
 		labels["app.oam.dev/name"] != velaCtx.AppName ||
 		labels["app.oam.dev/namespace"] != velaCtx.AppNamespace ||
 		labels["app.oam.dev/component"] != velaCtx.Name {
 		return nil, false
 	}
-	name, hasName := annotations[helmReleaseNameAnnotation]
-	namespace, hasNamespace := annotations[helmReleaseNamespaceAnnotation]
+	// An empty annotation is as good as none.
+	name, namespace := annotations[helmReleaseNameAnnotation], annotations[helmReleaseNamespaceAnnotation]
+	hasName, hasNamespace := name != "", namespace != ""
 	if (hasName && name != releaseName) || (hasNamespace && namespace != releaseNamespace) {
 		return nil, false
 	}
@@ -81,30 +85,42 @@ func (p *Provider) claimOwnedResources(ctx context.Context, actionConfig *action
 	if err != nil {
 		return err
 	}
-	return resources.Visit(func(info *resource.Info, err error) error {
+	// One object that cannot be read or marked does not stop the others being marked.
+	var errs []error
+	visitErr := resources.Visit(func(info *resource.Info, err error) error {
 		if err != nil {
-			return err
-		}
-		live, err := resource.NewHelper(info.Client, info.Mapping).Get(info.Namespace, info.Name)
-		if apierrors.IsNotFound(err) {
+			errs = append(errs, err)
 			return nil
 		}
-		if err != nil {
-			return err
+		if err := claimObject(info, velaCtx, releaseName, releaseNamespace); err != nil {
+			errs = append(errs, fmt.Errorf("%s %s/%s: %w", info.Mapping.GroupVersionKind.Kind, info.Namespace, info.Name, err))
 		}
-		accessor, err := meta.Accessor(live)
-		if err != nil {
-			return err
-		}
-		patch, ok := claimPatch(accessor.GetLabels(), accessor.GetAnnotations(), velaCtx, releaseName, releaseNamespace)
-		if !ok {
-			return nil
-		}
-		if _, err := resource.NewHelper(info.Client, info.Mapping).Patch(info.Namespace, info.Name, types.MergePatchType, patch, nil); err != nil {
-			return err
-		}
-		klog.Infof("Helm provider [%s]: Marked %s %s/%s for adoption by release %s",
-			velaContextStr(velaCtx), info.Mapping.GroupVersionKind.Kind, info.Namespace, info.Name, releaseName)
 		return nil
 	})
+	return utilerrors.NewAggregate(append(errs, visitErr))
+}
+
+// claimObject marks one live object for adoption by the release, if this component owns it.
+func claimObject(info *resource.Info, velaCtx *ContextParams, releaseName, releaseNamespace string) error {
+	live, err := resource.NewHelper(info.Client, info.Mapping).Get(info.Namespace, info.Name)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	accessor, err := meta.Accessor(live)
+	if err != nil {
+		return err
+	}
+	patch, ok := claimPatch(accessor.GetLabels(), accessor.GetAnnotations(), velaCtx, releaseName, releaseNamespace)
+	if !ok {
+		return nil
+	}
+	if _, err := resource.NewHelper(info.Client, info.Mapping).Patch(info.Namespace, info.Name, types.MergePatchType, patch, nil); err != nil {
+		return err
+	}
+	klog.Infof("Helm provider [%s]: Marked %s %s/%s for adoption by release %s",
+		velaContextStr(velaCtx), info.Mapping.GroupVersionKind.Kind, info.Namespace, info.Name, releaseName)
+	return nil
 }

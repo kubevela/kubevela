@@ -54,7 +54,8 @@ func (p *Provider) freshInstall(ctx context.Context, actionConfig *action.Config
 	}
 
 	if claimErr := p.claimOwnedResources(ctx, actionConfig, ch, releaseName, releaseNamespace, values, options, velaCtx); claimErr != nil {
-		klog.Warningf("Helm provider [%s]: Failed to mark existing objects for adoption by %s: %v", velaContextStr(velaCtx), releaseName, claimErr)
+		// Not logged verbatim: the error can carry rendered chart values, credentials included.
+		klog.Warningf("Helm provider [%s]: Failed to mark existing objects for adoption by %s", velaContextStr(velaCtx), releaseName)
 	}
 
 	retry := p.newInstallAction(actionConfig, releaseName, releaseNamespace, options, postRenderer, releaseLabels)
