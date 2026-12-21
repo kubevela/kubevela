@@ -367,12 +367,15 @@ func parseExpiry(s, field string) (time.Time, error) {
 	if s == "" {
 		return time.Time{}, nil
 	}
-	if d, err := time.Parse(time.DateOnly, s); err == nil {
-		return d.Add(24 * time.Hour), nil
-	}
-	t, err := time.Parse(time.RFC3339, s)
-	if err != nil {
+	t, err := time.Parse(time.DateOnly, s)
+	if err == nil {
+		t = t.Add(24 * time.Hour)
+	} else if t, err = time.Parse(time.RFC3339, s); err != nil {
 		return t, errors.Errorf("%s: %q is neither a date (2027-03-01) nor an RFC 3339 time", field, s)
+	}
+	// The zero time is how a rule with no expiry reads.
+	if !t.After(time.Time{}) {
+		return t, errors.Errorf("%s: %q is at or before the start of year 1", field, s)
 	}
 	return t, nil
 }
