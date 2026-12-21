@@ -143,6 +143,16 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 			return errors.WithMessagef(err, "cannot create the validation process context of app=%s in namespace=%s", a.Name, a.Namespace)
 		}
 
+		// PostDispatch traits are not rendered here. Their parameters depend on
+		// neither the live workload nor the component's content, so they are
+		// checked even for a component that renders a placeholder below.
+		for _, tr := range postDispatchTraits(wl) {
+			pCtx.PushData(velaprocess.ContextTraitType, tr.Name)
+			if err := tr.ValidateParams(pCtx); err != nil {
+				return errors.WithMessagef(err, "cannot evaluate trait %q", tr.Name)
+			}
+		}
+
 		// Under a validation-only context the addon and crate providers return a
 		// placeholder Application instead of fetching the real one, so any trait
 		// evaluated here would be checked against content that does not exist yet
@@ -157,14 +167,6 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 			// Trait.Name is the TraitDefinition's name - the trait's type.
 			pCtx.PushData(velaprocess.ContextTraitType, tr.Name)
 			if err := tr.EvalContext(pCtx); err != nil {
-				return errors.WithMessagef(err, "cannot evaluate trait %q", tr.Name)
-			}
-		}
-		// PostDispatch traits are not rendered here, but their parameters do
-		// not depend on the live workload, so they are checked now.
-		for _, tr := range postDispatchTraits(wl) {
-			pCtx.PushData(velaprocess.ContextTraitType, tr.Name)
-			if err := tr.ValidateParams(pCtx); err != nil {
 				return errors.WithMessagef(err, "cannot evaluate trait %q", tr.Name)
 			}
 		}

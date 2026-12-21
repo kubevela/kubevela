@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/apis/types"
@@ -185,5 +186,28 @@ parameter: count: int & >=1 & <=5
 	post, def := run(v1beta1.PostDispatch), run(v1beta1.DefaultDispatch)
 	if assert.Error(t, post) && assert.Error(t, def) {
 		assert.Equal(t, def.Error(), post.Error())
+	}
+}
+
+// A crate or addon component renders a placeholder at admission, so its
+// default-stage traits are not evaluated there, but PostDispatch trait
+// parameters still are.
+func TestPostDispatchParamsCheckedOnPlaceholderComponents(t *testing.T) {
+	const tmpl = `
+outputs: marker: {apiVersion: "v1", kind: "ConfigMap", data: count: "\(parameter.count)"}
+parameter: count: int & >=1 & <=5
+`
+	for _, typ := range []string{"crate", "addon"} {
+		t.Run(typ, func(t *testing.T) {
+			af := postDispatchTestAppfile(v1beta1.PostDispatch, tmpl, map[string]any{"count": 9})
+			af.ParsedComponents[0].Type = typ
+			require.True(t, rendersPlaceholderDuringValidation(af.ParsedComponents[0]))
+			err := (&Parser{}).ValidateCUESchematicAppfile(context.Background(), af)
+			assert.ErrorContains(t, err, "parameter.count: invalid value 9 (out of bound <=5)")
+
+			af = postDispatchTestAppfile(v1beta1.PostDispatch, tmpl, map[string]any{"count": 3})
+			af.ParsedComponents[0].Type = typ
+			assert.NoError(t, (&Parser{}).ValidateCUESchematicAppfile(context.Background(), af))
+		})
 	}
 }
