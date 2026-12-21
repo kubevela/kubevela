@@ -353,6 +353,9 @@ func (p *Parser) ValidateComponentParams(ctxData velaprocess.ContextData, wl *Co
 		if schemaErr != nil {
 			klog.V(4).Infof("component %q: skipping undeclared parameter check: schema compilation failed: %v", wl.Name, schemaErr)
 		}
+		if len(undeclared) > 0 && HasComponentParamsSuppliedAtRuntime(app, wl.Name) {
+			undeclared = withoutConditionalPaths(undeclared, componentTemplates(wl, templateStr))
+		}
 		if len(undeclared) > 0 {
 			return errors.WithMessagef(undeclaredError(undeclared), "component %q", wl.Name)
 		}

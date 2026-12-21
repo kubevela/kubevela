@@ -18,12 +18,16 @@ package appfile
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
 	"cuelang.org/go/cue"
+	"cuelang.org/go/cue/ast"
+	"cuelang.org/go/cue/parser"
 
 	cueutils "github.com/oam-dev/kubevela/pkg/cue"
+	velaprocess "github.com/oam-dev/kubevela/pkg/cue/process"
 )
 
 // undeclaredParams lists the paths of params that the schema schemaOf reads does
@@ -219,6 +223,110 @@ func listElemSchema(list cue.Value, i int) cue.Value {
 		return v
 	}
 	return schemaAt(list, cue.AnyIndex)
+}
+
+var listIndex = regexp.MustCompile(`\[\d+\]`)
+
+// withoutConditionalPaths drops the undeclared paths that templates declare
+// under an `if`. Admission cannot decide such a condition when a parameter it
+// reads is supplied only at runtime, but a typo is declared under no branch.
+func withoutConditionalPaths(undeclared []string, templates []string) []string {
+	conditional := conditionalParamPaths(templates)
+	if len(conditional) == 0 {
+		return undeclared
+	}
+	var out []string
+	for _, p := range undeclared {
+		if !conditional[listIndex.ReplaceAllString(p, "")] {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// conditionalParamPaths returns the paths, with list indexes left out, of the
+// parameters templates declare inside an `if` comprehension.
+func conditionalParamPaths(templates []string) map[string]bool {
+	out := map[string]bool{}
+	for _, tmpl := range templates {
+		f, err := parser.ParseFile("", tmpl)
+		if err != nil {
+			continue
+		}
+		for _, d := range f.Decls {
+			field, ok := d.(*ast.Field)
+			if !ok {
+				continue
+			}
+			if name, _, err := ast.LabelName(field.Label); err != nil || name != velaprocess.ParameterFieldName {
+				continue
+			}
+			collectConditional(field.Value, "", false, out)
+		}
+	}
+	return out
+}
+
+func collectConditional(expr ast.Expr, prefix string, under bool, out map[string]bool) {
+	switch x := expr.(type) {
+	case *ast.StructLit:
+		for _, e := range x.Elts {
+			switch d := e.(type) {
+			case *ast.Field:
+				name, _, err := ast.LabelName(d.Label)
+				if err != nil {
+					continue
+				}
+				path := name
+				if prefix != "" {
+					path = prefix + "." + name
+				}
+				if under {
+					out[path] = true
+				}
+				collectConditional(d.Value, path, under, out)
+			case *ast.Comprehension:
+				cond := under
+				for _, c := range d.Clauses {
+					if _, ok := c.(*ast.IfClause); ok {
+						cond = true
+					}
+				}
+				collectConditional(d.Value, prefix, cond, out)
+			case *ast.EmbedDecl:
+				collectConditional(d.Expr, prefix, under, out)
+			}
+		}
+	case *ast.ListLit:
+		for _, e := range x.Elts {
+			if el, ok := e.(*ast.Ellipsis); ok {
+				if el.Type != nil {
+					collectConditional(el.Type, prefix, under, out)
+				}
+				continue
+			}
+			collectConditional(e, prefix, under, out)
+		}
+	case *ast.BinaryExpr:
+		collectConditional(x.X, prefix, under, out)
+		collectConditional(x.Y, prefix, under, out)
+	case *ast.UnaryExpr:
+		collectConditional(x.X, prefix, under, out)
+	case *ast.ParenExpr:
+		collectConditional(x.X, prefix, under, out)
+	}
+}
+
+// componentTemplates are the templates that declare a component's parameters:
+// its own and those of the definitions it extends.
+func componentTemplates(wl *Component, templateStr string) []string {
+	out := []string{templateStr}
+	if wl.FullTemplate != nil {
+		for _, a := range wl.FullTemplate.Ancestors {
+			out = append(out, a.Template)
+		}
+	}
+	return out
 }
 
 func undeclaredError(undeclared []string) error {

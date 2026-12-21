@@ -23,11 +23,13 @@ import (
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/cuecontext"
+	wfv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	featuregatetesting "k8s.io/component-base/featuregate/testing"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/pkg/features"
 )
 
@@ -214,4 +216,50 @@ func TestValidateComponentParamsReportsNestedTypos(t *testing.T) {
 
 	require.NoError(t, check(map[string]any{"image": "nginx", "mode": "x", "xonly": "v",
 		"nested": map[string]any{"inner": "x"}, "items": []any{map[string]any{"name": "a", "value": "b"}}}))
+}
+
+func TestWithoutConditionalPaths(t *testing.T) {
+	tpl := `
+parameter: {
+	mode: *"a" | "x"
+	if mode == "x" {
+		xonly?: string
+		sub?: {deep?: int}
+	}
+	items?: [...{
+		k: *"a" | "b"
+		if k == "b" {bonly?: string}
+	}]
+}
+`
+	got := withoutConditionalPaths(
+		[]string{"xonly", "sub.deep", "items[2].bonly", "items[0].bnoly", "typo"},
+		[]string{tpl})
+	assert.Equal(t, []string{"items[0].bnoly", "typo"}, got)
+
+	assert.Equal(t, []string{"xonly"}, withoutConditionalPaths([]string{"xonly"}, []string{"not cue {"}))
+}
+
+func TestValidateComponentParamsConditionalFedAtRuntime(t *testing.T) {
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.EnableCueValidation, true)
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.ValidateUndeclaredParameters, true)
+
+	check := func(params map[string]any, inputs wfv1alpha1.StepInputs) error {
+		wl := &Component{Name: "consumer", Type: "cond", Params: params,
+			FullTemplate: &Template{TemplateStr: undeclaredTemplate}}
+		app := &Appfile{Name: "app", Namespace: "default",
+			Components: []common.ApplicationComponent{{Name: "consumer", Inputs: inputs}}}
+		return (&Parser{}).ValidateComponentParams(GenerateContextDataFromAppFile(app, wl.Name), wl, app)
+	}
+	fromInput := wfv1alpha1.StepInputs{{From: "v", ParameterKey: "mode"}}
+
+	require.NoError(t, check(map[string]any{"image": "nginx", "xonly": "v"}, fromInput))
+
+	err := check(map[string]any{"image": "nginx", "xonly": "v", "xonyl": "v"}, fromInput)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "undeclared parameters: xonyl")
+
+	err = check(map[string]any{"image": "nginx", "xonly": "v"}, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "undeclared parameters: xonly")
 }
