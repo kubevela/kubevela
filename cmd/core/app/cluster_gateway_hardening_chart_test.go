@@ -63,7 +63,7 @@ func TestClusterGatewaySecurityContextOverrides(t *testing.T) {
 	values["securityContext"] = map[string]interface{}{"readOnlyRootFilesystem": false, "privileged": false}
 
 	spec := clusterGatewayPodSpec(t, values)
-	require.Nil(t, spec.SecurityContext.RunAsUser, "null removes a field")
+	require.Nil(t, spec.SecurityContext.RunAsUser, "null removes the default, and there is no chart-wide value")
 	require.Equal(t, ptr.To(int64(7)), spec.SecurityContext.RunAsGroup, "the gateway's own value wins")
 	require.Equal(t, ptr.To(int64(9)), spec.SecurityContext.FSGroup, "the chart-wide value fills in")
 	require.Equal(t, ptr.To(true), spec.Containers[0].SecurityContext.ReadOnlyRootFilesystem)
@@ -77,6 +77,7 @@ func TestClusterGatewayRendersWithReusedValues(t *testing.T) {
 	})
 	spec := clusterGatewayPodSpec(t, values)
 	require.Equal(t, &corev1.PodSecurityContext{}, spec.SecurityContext)
+	require.Equal(t, &corev1.SecurityContext{}, spec.Containers[0].SecurityContext)
 }
 
 // Without secure TLS the gateway writes a self-signed certificate, which a read-only root
