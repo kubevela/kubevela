@@ -485,6 +485,9 @@ func TestNoDispatchIntoAnIsolatedNamespace(t *testing.T) {
 
 	require.ErrorContains(t, check(c, "team-a", deployment("payments")), "namespace payments is isolated")
 	require.ErrorContains(t, c.CheckRendered(context.Background(), "team-a", []*unstructured.Unstructured{deployment("payments")}), "namespace payments is isolated")
+	app := obj("core.oam.dev/v1beta1", "Application", "payments", "web")
+	require.ErrorContains(t, check(c, "team-a", app), "namespace payments is isolated", "an Application too")
+	require.ErrorContains(t, c.CheckRendered(context.Background(), "team-a", []*unstructured.Unstructured{app}), "namespace payments is isolated")
 	require.NoError(t, check(c, "payments", deployment("payments")), "its own Applications")
 	require.NoError(t, check(c, "team-a", deployment("open")))
 	require.NoError(t, check(c, oam.SystemDefinitionNamespace, deployment("payments")), "Applications in vela-system")
@@ -528,4 +531,20 @@ func TestANamespaceWriteKeepsTheGrantsItDoesNotRender(t *testing.T) {
 	require.NoError(t, check(c, "team-a", write))
 	require.Equal(t, "ConfigMap.v1", write.GetAnnotations()[renderscope.AnnotationWritableExcept])
 	require.Equal(t, "x", write.GetAnnotations()["note"])
+}
+
+// A label an access rule selects on that the tenant leaves out is carried into
+// its write, as the grant annotations are.
+func TestANamespaceWriteKeepsTheRuleLabelsItDoesNotRender(t *testing.T) {
+	withModes(t, legacy.On, legacy.On)
+	grant := map[string]string{AnnotationAllowedClusterScopedTypes: "Namespace.v1"}
+	c := checker(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a", Annotations: grant,
+		Labels: map[string]string{"team": "payments", "other": "y"}}})
+	c.Rules = rulesFrom(t, clusterScopedRule(`{"rules":[{"name":"payments","namespaces":{"matchLabels":{"team":"payments"}},
+		"read":["ClusterRole.v1.rbac.authorization.k8s.io"]}]}`))
+	write := obj("v1", "Namespace", "", "team-a")
+	write.SetAnnotations(grant)
+	write.SetLabels(map[string]string{"note": "x"})
+	require.NoError(t, check(c, "team-a", write))
+	require.Equal(t, map[string]string{"team": "payments", "note": "x"}, write.GetLabels())
 }

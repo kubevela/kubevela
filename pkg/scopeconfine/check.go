@@ -234,13 +234,12 @@ func (c *Checker) checkOne(ctx context.Context, owner string, m *unstructured.Un
 	}
 
 	if known && namespaced {
-		if gk == applicationKind && multicluster.IsLocal(cluster) && m.GetNamespace() != "" && m.GetNamespace() != owner &&
-			m.GetNamespace() != oam.SystemDefinitionNamespace {
-			return c.noGrantGained(ctx, owner, m)
-		}
 		if ns := m.GetNamespace(); multicluster.IsLocal(cluster) && ns != "" && ns != owner && ns != oam.SystemDefinitionNamespace {
 			if err := c.notIsolated(ctx, owner, m, gk); err != nil {
 				return err
+			}
+			if gk == applicationKind {
+				return c.noGrantGained(ctx, owner, m)
 			}
 		}
 		if m.GetNamespace() != oam.SystemDefinitionNamespace || marked.systemNamespace {
@@ -314,7 +313,7 @@ func (c *Checker) notIsolated(ctx context.Context, owner string, m *unstructured
 // administrator's. Whatever grant let owner write Namespaces, and the legacy
 // flags, do not lift this. Nor may it set a label an access rule selects
 // namespaces on. The Namespace is read live where LiveReader is set, and the
-// grants owner leaves unrendered are written back as they are.
+// grants and rule labels owner leaves unrendered are written back as they are.
 func (c *Checker) noGrantChanged(ctx context.Context, owner string, ns *unstructured.Unstructured) error {
 	var live grantEntry
 	if c.LiveReader != nil {
@@ -349,16 +348,27 @@ func (c *Checker) noGrantChanged(ctx context.Context, owner string, ns *unstruct
 	}
 	if c.Rules != nil {
 		liveLabels := live.ns.Labels
+		labels := ns.GetLabels()
 		for key := range c.Rules.SelectorLabels(ctx) {
-			v, set := ns.GetLabels()[key]
-			if old, had := liveLabels[key]; set && (!had || v != old) {
+			v, set := labels[key]
+			old, had := liveLabels[key]
+			switch {
+			case set && (!had || v != old):
 				return fmt.Errorf("an Application in namespace %s may not set label %s on Namespace %s: an access rule selects namespaces on it, so only an administrator or an Application in %s may set it",
 					owner, key, ns.GetName(), oam.SystemDefinitionNamespace)
+			case had && !set:
+				if labels == nil {
+					labels = map[string]string{}
+				}
+				labels[key] = old
 			}
+		}
+		if len(labels) > 0 {
+			ns.SetLabels(labels)
 		}
 	}
 	// A grant left unrendered is carried into the write, so a full update (a
-	// replace strategy) keeps it as a patch does.
+	// replace strategy) keeps it as a patch does. Rule labels are carried above.
 	for _, key := range grantAnnotations {
 		old, had := have[key]
 		if _, set := want[key]; had && !set {
