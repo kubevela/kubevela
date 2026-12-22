@@ -97,7 +97,7 @@ func (h *AppHandler) GenerateApplicationSteps(ctx monitorContext.Context,
 	ctxWithRuntimeParams := oamprovidertypes.WithRuntimeParams(ctx.GetContext(), oamprovidertypes.RuntimeParams{
 		ComponentApply:       h.applyComponentFunc(appParser, af),
 		ComponentRender:      h.renderComponentFunc(appParser, af),
-		ComponentHealthCheck: h.checkComponentHealth(appParser, af),
+		ComponentHealthCheck: h.checkComponentHealthForDeploy(appParser, af),
 		WorkloadRender: func(ctx context.Context, comp common.ApplicationComponent) (*appfile.Component, error) {
 			return appParser.ParseComponentFromRevisionAndClient(ctx, comp, appRev)
 		},
@@ -327,6 +327,21 @@ func (h *AppHandler) renderComponentFunc(appParser *appfile.Parser, af *appfile.
 }
 
 func (h *AppHandler) checkComponentHealth(appParser *appfile.Parser, af *appfile.Appfile) oamprovidertypes.ComponentHealthCheck {
+	return h.checkComponentHealthWith(appParser, af, false)
+}
+
+// checkComponentHealthForDeploy is the ComponentHealthCheck passed to the
+// deploy workflow step. When a component is covered by redispatchOnRun (it
+// reads another component, its definition requests redispatch on every run,
+// or auto-update is enabled), it also checks whether the new render differs
+// from the live object's render hash so the deploy step does not skip a
+// healthy component whose render changed while still letting dependents
+// proceed once the rendered hash is live.
+func (h *AppHandler) checkComponentHealthForDeploy(appParser *appfile.Parser, af *appfile.Appfile) oamprovidertypes.ComponentHealthCheck {
+	return h.checkComponentHealthWith(appParser, af, true)
+}
+
+func (h *AppHandler) checkComponentHealthWith(appParser *appfile.Parser, af *appfile.Appfile, checkRedispatch bool) oamprovidertypes.ComponentHealthCheck {
 	return func(baseCtx context.Context, comp common.ApplicationComponent, patcher *cue.Value, clusterName string, overrideNamespace string) (bool, *common.ApplicationComponentStatus, *unstructured.Unstructured, []*unstructured.Unstructured, error) {
 		ctx := multicluster.ContextWithClusterName(h.withRenderScope(baseCtx, af), clusterName)
 		ctx = contextWithComponentNamespace(ctx, overrideNamespace)
@@ -354,6 +369,27 @@ func (h *AppHandler) checkComponentHealth(appParser *appfile.Parser, af *appfile
 		}
 		if !h.resourceKeeper.ContainsResources(dispatchResources) {
 			return false, nil, nil, nil, err
+		}
+		if checkRedispatch && redispatchOnRun(wl, util.IsAutoUpdate(af.AppAnnotations)) {
+			var checkManifests []*unstructured.Unstructured
+			if !wl.SkipApplyWorkload && readyWorkload != nil {
+				workloadCopy := readyWorkload.DeepCopy()
+				if utilfeature.DefaultMutableFeatureGate.Enabled(features.MultiStageComponentApply) {
+					if resolvedHashes, consumesSource := resolvedSourceHashes(wl); consumesSource {
+						stampResolvedSourceHashes(workloadCopy, resolvedHashes)
+					}
+				}
+				checkManifests = append(checkManifests, workloadCopy)
+			}
+			for _, tr := range readyTraits {
+				if tr != nil {
+					checkManifests = append(checkManifests, tr.DeepCopy())
+				}
+			}
+			checkManifests = multicluster.ResourcesWithClusterName(clusterName, checkManifests...)
+			if h.resourceKeeper.RenderHashChanged(ctx, checkManifests) {
+				return false, nil, nil, nil, nil
+			}
 		}
 
 		status, output, outputs, isHealth, err := h.collectHealthStatus(auth.ContextWithUserInfo(ctx, h.app), wl, overrideNamespace, false)
