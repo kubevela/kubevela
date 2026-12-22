@@ -480,6 +480,14 @@ var _ = Describe("Test the config provider", func() {
 		_, err = List(asAlice, shared, ListVars{Namespace: "vela-system", Template: "shared-read"})
 		Expect(err).ToNot(HaveOccurred())
 
+		By("a user allowed to read another namespace's configs lists them")
+		var readReviews []authorizationv1.ResourceAttributes
+		allowRead := reviewingClient(true, &readReviews)
+		listed, err := List(asAlice, Deps{Factory: config.NewConfigFactory(allowRead), Client: allowRead, AppLabels: map[string]string{oam.LabelAppNamespace: "default"}}, ListVars{Namespace: "wf-b", Template: "shared-read"})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(listed).Should(HaveLen(1))
+		Expect(listed[0]).Should(HaveKeyWithValue("name", "tenant-db"))
+
 		By("a write elsewhere creates or overwrites, so it is reviewed for both")
 		reviews = nil
 		allowing := reviewingClient(true, &reviews)

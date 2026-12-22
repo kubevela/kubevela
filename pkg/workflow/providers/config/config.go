@@ -445,6 +445,9 @@ func List(ctx context.Context, deps Deps, vars ListVars) ([]map[string]any, erro
 	if err := configAllowed(ctx, deps, "list", vars.Namespace, "", vars.Template); err != nil {
 		return nil, err
 	}
+	// Each config is checked as the list was, for the Application's user;
+	// the list itself is read as the controller.
+	authCtx := ctx
 	ctx = readContext(ctx, deps, vars.Namespace)
 	template := config.ParseTemplateRef(vars.Template).Name
 	configs, err := deps.Factory.ListAllConfigs(ctx, vars.Namespace, template)
@@ -452,7 +455,7 @@ func List(ctx context.Context, deps Deps, vars ListVars) ([]map[string]any, erro
 		return nil, err
 	}
 	if from := deps.AppLabels[oam.LabelAppNamespace]; from != "" {
-		configs = readableConfigs(ctx, deps, vars.Namespace, from, configs)
+		configs = readableConfigs(authCtx, deps, vars.Namespace, from, configs)
 	}
 	contents := []map[string]any{}
 	for _, c := range configs {
