@@ -113,7 +113,10 @@ type ChangeSet struct {
 	NotRendered []string `json:"notRendered,omitempty" jsonschema:"Components vela mcp could not render (a helmchart, a source-using component, or a definition reaching outside its namespace); their changes are not in this change set."`
 	// PoliciesNotRendered lists policies vela mcp could not render on
 	// either side. A rendered policy object does not record which policy
-	// wrote it, so one the other side rendered stays in Resources.
+	// wrote it, so one the other side rendered stays in Resources. Each
+	// side names its own policies, so where a name on one side is the same
+	// text as another policy's on the other, they are one entry, with one
+	// side's reason.
 	PoliciesNotRendered []string `json:"policiesNotRendered,omitempty" jsonschema:"Policies vela mcp could not render on either side (a definition reaching outside its namespace, or no component rendered to give it context); what they write on that side is not in this change set, so an object the other side rendered for one may show as ADD or REMOVE."`
 }
 
@@ -618,15 +621,18 @@ func policiesOfType(app *v1beta1.Application, t string) map[string]string {
 	return out
 }
 
+// policiesChanged lists the policies, named by policyNames, whose type or
+// properties differ between oldApp and newApp.
 func policiesChanged(oldApp, newApp *v1beta1.Application) []string {
 	index := func(app *v1beta1.Application) map[string]string {
 		out := map[string]string{}
-		for _, p := range app.Spec.Policies {
+		names := policyNames(app.Spec.Policies)
+		for i, p := range app.Spec.Policies {
 			props := ""
 			if p.Properties != nil {
 				props = string(p.Properties.Raw)
 			}
-			out[p.Name] = p.Type + ":" + props
+			out[names[i]] = p.Type + ":" + props
 		}
 		return out
 	}

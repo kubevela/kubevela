@@ -24,6 +24,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
@@ -243,4 +244,31 @@ func TestUnnamedPolicyKeyNeverTakesADeclaredName(t *testing.T) {
 	require.NotEqual(t, keys[0], keys[1])
 	require.NotEqual(t, keys[0], keys[2])
 	require.Equal(t, "quota (policy 3)", keys[2], "an unnamed policy with no clash keeps its plain form")
+}
+
+// An unnamed policy's name stays its own when declared policies hold both the
+// plain and the marked form.
+func TestUnnamedPolicyNameNeverMatchesADeclaredOne(t *testing.T) {
+	names := policyNames([]v1beta1.AppPolicy{{Type: "quota"}, {Name: "quota (policy 1)", Type: "quota"}, {Name: "quota (policy 1, unnamed)", Type: "quota"}})
+	require.Equal(t, []string{"quota (policy 1, unnamed)#2", "quota (policy 1)", "quota (policy 1, unnamed)"}, names)
+}
+
+// Policies are keyed as policyNames keys them, so two changed unnamed
+// policies are two entries, not one empty name.
+func TestTwoChangedUnnamedPoliciesAreTwoEntries(t *testing.T) {
+	props := func(s string) *runtime.RawExtension { return &runtime.RawExtension{Raw: []byte(s)} }
+	oldApp, newApp := appWith("a"), appWith("a")
+	oldApp.Spec.Policies = []v1beta1.AppPolicy{{Type: "quota", Properties: props(`{"a":1}`)}, {Type: "quota", Properties: props(`{"b":1}`)}}
+	newApp.Spec.Policies = []v1beta1.AppPolicy{{Type: "quota", Properties: props(`{"a":2}`)}, {Type: "quota", Properties: props(`{"b":2}`)}}
+	require.Equal(t, []string{"quota (policy 1)", "quota (policy 2)"}, policiesChanged(oldApp, newApp))
+}
+
+// The confirm prompt finds each policy's type under the name the change set
+// shows, a quoted twin and an unnamed policy included.
+func TestPolicyLabelsKeepTheTypeOfEveryShownName(t *testing.T) {
+	app := appWith("a")
+	app.Spec.Policies = []v1beta1.AppPolicy{{Type: "quota"}, {Name: "quota (policy 1)\u200b", Type: "topology"}}
+	_, dn := renderedDisplayNames(&rendered{app: app})
+	shown := displayEach(dn, policyNames(app.Spec.Policies))
+	require.Equal(t, []string{shown[0] + " (quota)", shown[1] + " (topology)"}, policyLabels(app, shown))
 }

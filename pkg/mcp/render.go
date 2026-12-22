@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -244,24 +245,31 @@ func renderEach(ctx context.Context, render renderFunc, app *v1beta1.Application
 
 // policyNames are how warnings name policies, in order: a policy's name, or when it has none
 // its type and place in the list, so two unnamed policies of one type stay apart. An unnamed
-// policy's name is marked unnamed when a declared policy already has it.
+// policy's name is marked unnamed when a declared policy already has it, and numbered while
+// that is taken too.
 func policyNames(policies []v1beta1.AppPolicy) []string {
-	declared := map[string]bool{}
+	taken := map[string]bool{}
 	for _, p := range policies {
 		if p.Name != "" {
-			declared[p.Name] = true
+			taken[p.Name] = true
 		}
 	}
 	names := make([]string, len(policies))
 	for i, p := range policies {
-		switch name := fmt.Sprintf("%s (policy %d)", p.Type, i+1); {
-		case p.Name != "":
+		if p.Name != "" {
 			names[i] = p.Name
-		case declared[name]:
-			names[i] = fmt.Sprintf("%s (policy %d, unnamed)", p.Type, i+1)
-		default:
-			names[i] = name
+			continue
 		}
+		name := fmt.Sprintf("%s (policy %d)", p.Type, i+1)
+		if taken[name] {
+			marked := fmt.Sprintf("%s (policy %d, unnamed)", p.Type, i+1)
+			name = marked
+			for n := 2; taken[name]; n++ {
+				name = marked + "#" + strconv.Itoa(n)
+			}
+		}
+		taken[name] = true
+		names[i] = name
 	}
 	return names
 }
