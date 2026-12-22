@@ -25,8 +25,9 @@ import (
 )
 
 const (
-	minPostDispatchWait = 3 * time.Second
-	maxPostDispatchWait = 60 * time.Second
+	minPostDispatchWait     = 3 * time.Second
+	maxPostDispatchWait     = 60 * time.Second
+	postDispatchWaitDivisor = 4
 )
 
 // postDispatchWait is how soon to check an Application again while a
@@ -47,7 +48,7 @@ func postDispatchWait(services []common.ApplicationComponentStatus, postDispatch
 	if elapsed >= resync {
 		return 0
 	}
-	wait := elapsed / 4
+	wait := elapsed / postDispatchWaitDivisor
 	if wait < minPostDispatchWait {
 		wait = minPostDispatchWait
 	}

@@ -56,8 +56,12 @@ func TestPostDispatchWait(t *testing.T) {
 		"a healthy trait needs no early check": {
 			services: service(true, common.ApplicationTraitStatus{Type: "post-job", Healthy: true}),
 		},
-		"a pending trait waits for its workload": {
-			services: service(false, common.ApplicationTraitStatus{Type: "post-job", Pending: true}),
+		"a pending trait on a healthy workload is not dispatched yet": {
+			services: service(true, common.ApplicationTraitStatus{Type: "post-job", Pending: true}),
+		},
+		"a component without a health policy counts as healthy": {
+			services: []common.ApplicationComponentStatus{{Name: "cm", Healthy: true, Traits: []common.ApplicationTraitStatus{waiting}}},
+			want:     3 * time.Second,
 		},
 		"an unhealthy workload keeps the resync": {
 			services: service(false, waiting),
