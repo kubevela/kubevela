@@ -45,6 +45,9 @@ import (
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/transport/spdy"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 )
 
 const (
@@ -222,7 +225,40 @@ func injectAuthTestCA(ctx context.Context, k8sClient client.Client) error {
 		}
 	}
 
-	return waitForDeploymentsAvailable(ctx, k8sClient, velaNS, "controller.oam.dev/name", appLabel, 3*time.Minute)
+	if err := waitForDeploymentsAvailable(ctx, k8sClient, velaNS, "controller.oam.dev/name", appLabel, 3*time.Minute); err != nil {
+		return err
+	}
+	return waitForControllerReconciling(ctx, k8sClient, velaNS, 3*time.Minute)
+}
+
+// waitForControllerReconciling waits until vela-core reconciles again after a
+// rollout: a new pod is Available before it holds the leader lease and has
+// synced its caches, so specs that start then wait on a controller that is not
+// running yet. It writes a ComponentDefinition and waits for its
+// DefinitionRevision, then deletes it.
+func waitForControllerReconciling(ctx context.Context, k8sClient client.Client, ns string, timeout time.Duration) error {
+	const name = "e2e-controller-ready"
+	canary := &v1beta1.ComponentDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+		Spec: v1beta1.ComponentDefinitionSpec{
+			Workload:  common.WorkloadTypeDescriptor{Definition: common.WorkloadGVK{APIVersion: "v1", Kind: "ConfigMap"}},
+			Schematic: &common.Schematic{CUE: &common.CUE{Template: "output: {\n\tapiVersion: \"v1\"\n\tkind: \"ConfigMap\"\n}\nparameter: {}\n"}},
+		},
+	}
+	defer func() { _ = k8sClient.Delete(context.Background(), canary) }()
+	if err := k8sClient.Create(ctx, canary); err != nil && !apierrIsAlreadyExists(err) {
+		return fmt.Errorf("creating controller readiness ComponentDefinition: %w", err)
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name + "-v1"}, &v1beta1.DefinitionRevision{}); err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out waiting for vela-core to reconcile ComponentDefinition %s/%s after its rollout", ns, name)
+		}
+		time.Sleep(2 * time.Second)
+	}
 }
 
 // waitForDeploymentsAvailable polls until every Deployment in `ns` matching
