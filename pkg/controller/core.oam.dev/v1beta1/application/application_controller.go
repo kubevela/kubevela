@@ -855,6 +855,9 @@ func withoutKeys(values map[string]string, keys []string) map[string]string {
 	return out
 }
 
+// stateKeepCondition reports whether drifted resources could be put back.
+const stateKeepCondition = "StateKeep"
+
 func (r *Reconciler) stateKeep(logCtx monitorContext.Context, handler *AppHandler, app *v1beta1.Application) {
 	if feature.DefaultMutableFeatureGate.Enabled(features.ApplyOnce) {
 		return
@@ -866,7 +869,21 @@ func (r *Reconciler) stateKeep(logCtx monitorContext.Context, handler *AppHandle
 	if err := handler.resourceKeeper.StateKeep(logCtx); err != nil {
 		logCtx.Error(err, "Failed to run prevent-configuration-drift")
 		r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedStateKeep, err))
-		app.Status.SetConditions(condition.ErrorCondition("StateKeep", err))
+		recordStateKeep(&app.Status, err)
+		return
+	}
+	recordStateKeep(&app.Status, nil)
+}
+
+// recordStateKeep sets the StateKeep condition from the latest repair. An
+// Application whose repairs never failed carries no such condition.
+func recordStateKeep(status *common.AppStatus, err error) {
+	if err != nil {
+		status.SetConditions(condition.ErrorCondition(stateKeepCondition, err))
+		return
+	}
+	if status.GetCondition(stateKeepCondition).Status == corev1.ConditionFalse {
+		status.SetConditions(condition.ReadyCondition(stateKeepCondition))
 	}
 }
 
