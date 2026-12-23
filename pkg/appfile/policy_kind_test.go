@@ -17,10 +17,19 @@ limitations under the License.
 package appfile
 
 import (
+	"context"
 	"os"
 	"regexp"
 	"sort"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	common2 "github.com/oam-dev/kubevela/pkg/utils/common"
 )
 
 // IsBuiltinPolicyType must agree with the switch that decides which policies are
@@ -85,4 +94,23 @@ func mustRead(t *testing.T, name string) []byte {
 		t.Fatalf("reading %s: %v", name, err)
 	}
 	return b
+}
+
+// An Application pinned to a revision is parsed from it on every reconcile, and
+// a built-in policy has no PolicyDefinition there to be found.
+func TestParsePoliciesFromRevisionAcceptsBuiltinTypes(t *testing.T) {
+	p := NewApplicationParser(fake.NewClientBuilder().WithScheme(common2.Scheme).Build())
+	for policyType := range builtinPolicyTypes {
+		t.Run(policyType, func(t *testing.T) {
+			app := &v1beta1.Application{
+				ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
+				Spec: v1beta1.ApplicationSpec{Policies: []v1beta1.AppPolicy{{
+					Name: "p", Type: policyType, Properties: &runtime.RawExtension{Raw: []byte(`{}`)},
+				}}},
+			}
+			af := &Appfile{Name: "a", Namespace: "ns", app: app, AppRevision: &v1beta1.ApplicationRevision{ObjectMeta: metav1.ObjectMeta{Name: "a-v1"}}}
+			require.NoError(t, p.parsePoliciesFromRevision(context.Background(), af))
+			require.Empty(t, af.ParsedPolicies, "a built-in policy renders nothing")
+		})
+	}
 }
