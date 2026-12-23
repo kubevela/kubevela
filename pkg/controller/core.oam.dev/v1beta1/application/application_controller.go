@@ -404,7 +404,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	// Apply PostDispatch traits for healthy components if not already done in workflow requeue branch
 	if err := applyPostDispatchTraits(); err != nil {
-		return r.endWithNegativeCondition(logCtx, app, condition.ReconcileError(err), phase)
+		// The workflow is done, so a PostDispatch trait that fails leaves the
+		// app unhealthy, not running.
+		app.Status.Services = handler.services
+		return r.endWithNegativeCondition(logCtx, app, condition.ReconcileError(err), common.ApplicationUnhealthy)
 	}
 
 	// The workflow does not re-run once it has succeeded, so changed policy metadata on an

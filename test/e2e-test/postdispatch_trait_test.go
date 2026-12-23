@@ -18,6 +18,7 @@ package controllers_test
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -1664,6 +1665,58 @@ isHealth: *_isHealth | bool
 					}
 				}
 			}, 240*time.Second, 5*time.Second).Should(Succeed())
+		})
+	})
+
+	Context("Test PostDispatch trait parameters", func() {
+		// Admission does not render PostDispatch traits, but checks their parameters.
+		It("Should refuse an Application whose PostDispatch trait parameter is out of bound, and accept one in bound", func() {
+			traitDefName := "test-bounded-trait-" + randomNamespaceName("")
+			traitDef := &v1beta1.TraitDefinition{
+				ObjectMeta: metav1.ObjectMeta{Name: traitDefName, Namespace: "vela-system"},
+				Spec: v1beta1.TraitDefinitionSpec{
+					Stage: v1beta1.PostDispatch,
+					Schematic: &common.Schematic{CUE: &common.CUE{Template: `
+outputs: marker: {
+	apiVersion: "v1"
+	kind: "ConfigMap"
+	metadata: {
+		name: context.name + "-bounded"
+		namespace: context.namespace
+	}
+	data: count: "\(parameter.count)"
+}
+parameter: count: int & >=1 & <=5
+`}},
+				},
+			}
+			Expect(k8sClient.Create(ctx, traitDef)).Should(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, traitDef) })
+
+			app := func(name string, count int) *v1beta1.Application {
+				return &v1beta1.Application{
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+					Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{{
+						Name:       "bounded-component",
+						Type:       "webservice",
+						Properties: &runtime.RawExtension{Raw: []byte(`{"image":"nginx:1.21","port":80}`)},
+						Traits: []common.ApplicationTrait{
+							{Type: traitDefName, Properties: &runtime.RawExtension{Raw: []byte(fmt.Sprintf(`{"count":%d}`, count))}},
+						},
+					}}},
+				}
+			}
+
+			err := k8sClient.Create(ctx, app("app-postdispatch-out-of-bound", 9))
+			Expect(err).Should(HaveOccurred())
+			Expect(err.Error()).Should(And(
+				ContainSubstring(fmt.Sprintf(`cannot evaluate trait %q`, traitDefName)),
+				ContainSubstring("parameter.count: invalid value 9 (out of bound <=5)"),
+			))
+
+			accepted := app("app-postdispatch-in-bound", 3)
+			Expect(k8sClient.Create(ctx, accepted)).Should(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, accepted) })
 		})
 	})
 })
