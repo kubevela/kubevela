@@ -28,7 +28,6 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
@@ -132,14 +131,10 @@ func TestTopologyView(t *testing.T) {
 // empty tree until it expires.
 func TestTopologyView_CachesOnlyCompleteLoads(t *testing.T) {
 	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "cached-app", Namespace: "default"}}
-	c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(app).Build(), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
+	// The fake client ignores the context, so both fetches succeed even when it
+	// is cancelled. The cancelled load then reaches the ctx.Err() guard in load
+	// with no fetch error; if the guard goes, the tree is cached and this fails.
+	c := fake.NewClientBuilder().WithScheme(common.Scheme).WithObjects(app).Build()
 	ctx := context.WithValue(context.Background(), &model.CtxKeyAppName, "cached-app")
 	ctx = context.WithValue(ctx, &model.CtxKeyNamespace, "default")
 	v := NewTopologyView(ctx, NewApp(c, &rest.Config{Host: "http://127.0.0.1:1"}, "")).(*TopologyView)
@@ -148,8 +143,14 @@ func TestTopologyView_CachesOnlyCompleteLoads(t *testing.T) {
 
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
+	// precondition: neither fetch reports an error under the cancelled context,
+	// so only the ctx.Err() check can keep the tree out of the cache
+	_, err := v.NewAppTopologyView(cancelled)
+	assert.NoError(t, err)
+	_, err = v.NewResourceTopologyView(cancelled)
+	assert.NoError(t, err)
 	v.load(cancelled)
-	_, err := v.cache.Get(key)
+	_, err = v.cache.Get(key)
 	assert.Error(t, err, "a tree built from a cancelled fetch must not be cached")
 
 	v.load(context.Background())
