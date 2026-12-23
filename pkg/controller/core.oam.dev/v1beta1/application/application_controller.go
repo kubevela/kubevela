@@ -404,7 +404,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	// Apply PostDispatch traits for healthy components if not already done in workflow requeue branch
 	if err := applyPostDispatchTraits(); err != nil {
-		return r.endWithNegativeCondition(logCtx, app, condition.ReconcileError(err), phase)
+		// The workflow is done, so a PostDispatch trait that fails leaves the
+		// app unhealthy, not running.
+		app.Status.Services = handler.services
+		return r.endWithNegativeCondition(logCtx, app, condition.ReconcileError(err), common.ApplicationUnhealthy)
 	}
 
 	// The workflow does not re-run once it has succeeded, so changed policy metadata on an
@@ -438,7 +441,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	})
 	r.Recorder.Event(app, event.Normal(velatypes.ReasonDeployed, velatypes.MessageDeployed))
 	// Use Update instead of Patch when components were removed to properly clear status arrays
-	return r.gcResourceTrackers(logCtx, handler, phase, true, componentsRemoved)
+	result, gcErr := r.gcResourceTrackers(logCtx, handler, phase, true, componentsRemoved)
+	// Nothing else requeues a finished workflow before the resync, so a
+	// PostDispatch trait still waiting on its output is checked sooner.
+	if gcErr == nil && feature.DefaultMutableFeatureGate.Enabled(features.MultiStageComponentApply) {
+		resync := r.result(nil).forApp(app).defaultResync
+		wait := postDispatchWait(handler.services, postDispatchTraitTypes(appFile),
+			app.Status.Workflow.EndTime.Time, time.Now(), resync)
+		if wait > 0 && wait < result.RequeueAfter {
+			result.RequeueAfter = wait
+		}
+	}
+	return result, gcErr
 }
 
 // refreshPolicyMetadata brings changed policy labels and annotations to the app's resources
@@ -479,6 +493,9 @@ func withoutKeys(values map[string]string, keys []string) map[string]string {
 	return out
 }
 
+// stateKeepCondition reports whether drifted resources could be put back.
+const stateKeepCondition = "StateKeep"
+
 func (r *Reconciler) stateKeep(logCtx monitorContext.Context, handler *AppHandler, app *v1beta1.Application) {
 	if feature.DefaultMutableFeatureGate.Enabled(features.ApplyOnce) {
 		return
@@ -490,7 +507,21 @@ func (r *Reconciler) stateKeep(logCtx monitorContext.Context, handler *AppHandle
 	if err := handler.resourceKeeper.StateKeep(logCtx); err != nil {
 		logCtx.Error(err, "Failed to run prevent-configuration-drift")
 		r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedStateKeep, err))
-		app.Status.SetConditions(condition.ErrorCondition("StateKeep", err))
+		recordStateKeep(&app.Status, err)
+		return
+	}
+	recordStateKeep(&app.Status, nil)
+}
+
+// recordStateKeep sets the StateKeep condition from the latest repair. An
+// Application whose repairs never failed carries no such condition.
+func recordStateKeep(status *common.AppStatus, err error) {
+	if err != nil {
+		status.SetConditions(condition.ErrorCondition(stateKeepCondition, err))
+		return
+	}
+	if status.GetCondition(stateKeepCondition).Status == corev1.ConditionFalse {
+		status.SetConditions(condition.ReadyCondition(stateKeepCondition))
 	}
 }
 

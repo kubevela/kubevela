@@ -609,6 +609,13 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 			continue
 		}
 
+		// The traits render and dispatch together, so a failure is recorded on
+		// each of them.
+		fail := func(err error) {
+			errs = append(errs, err)
+			h.addServiceStatus(true, withFailedPostDispatchTraits(svc, postDispatchTraits, err.Error()))
+		}
+
 		wl.Traits = postDispatchTraits
 
 		// Generate manifest with context that includes live workload status.
@@ -643,14 +650,14 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 			}
 		})
 		if err != nil {
-			errs = append(errs, postDispatchManifestError(err, comp.Name, noLiveOutput))
+			fail(postDispatchManifestError(err, comp.Name, noLiveOutput))
 			continue
 		}
 
 		// Render traits
 		_, readyTraits, err := renderComponentsAndTraits(manifest, h.currentAppRev, svc.Cluster, svc.Namespace)
 		if err != nil {
-			errs = append(errs, errors.WithMessagef(err, "failed to render PostDispatch traits for component %s", comp.Name))
+			fail(errors.WithMessagef(err, "failed to render PostDispatch traits for component %s", comp.Name))
 			continue
 		}
 
@@ -665,7 +672,7 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 		// Dispatch the traits
 		dispatchCtx := multicluster.ContextWithClusterName(ctx.GetContext(), svc.Cluster)
 		if err := h.Dispatch(dispatchCtx, h.Client, svc.Cluster, common.WorkflowResourceCreator, readyTraits...); err != nil {
-			errs = append(errs, errors.WithMessagef(err, "failed to dispatch PostDispatch traits for component %s", comp.Name))
+			fail(errors.WithMessagef(err, "failed to dispatch PostDispatch traits for component %s", comp.Name))
 			continue
 		}
 		// Restore all traits and collect health status to update the application status.
@@ -691,6 +698,28 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 		}
 	}
 	return velaerrors.AggregateErrors(errs)
+}
+
+// withFailedPostDispatchTraits returns svc with traits recorded as unhealthy
+// with msg, in place of any status they had, so a trait that fails to render
+// or dispatch shows in status.services instead of being left out.
+func withFailedPostDispatchTraits(svc common.ApplicationComponentStatus, traits []*appfile.Trait, msg string) common.ApplicationComponentStatus {
+	failed := make(map[string]bool, len(traits))
+	for _, tr := range traits {
+		failed[tr.Name] = true
+	}
+	statuses := make([]common.ApplicationTraitStatus, 0, len(svc.Traits)+len(traits))
+	for _, ts := range svc.Traits {
+		if !failed[ts.Type] {
+			statuses = append(statuses, ts)
+		}
+	}
+	for _, tr := range traits {
+		statuses = append(statuses, common.ApplicationTraitStatus{Type: tr.Name, Healthy: false, Message: msg})
+	}
+	svc.Traits = statuses
+	svc.Healthy = false
+	return svc
 }
 
 // postDispatchManifestError is the failure to generate a component's PostDispatch
