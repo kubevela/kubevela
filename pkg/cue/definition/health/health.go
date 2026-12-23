@@ -118,7 +118,26 @@ func isHealthOf(val cue.Value) (bool, error) {
 	return healthy, nil
 }
 
+// GetStatus evaluates the health, message and details of the objects in
+// templateContext. A result is remembered and reused for the same input, while
+// there is room for it; an evaluation that failed is always run again.
 func GetStatus(templateContext map[string]interface{}, request *StatusRequest) (*StatusResult, error) {
+	key, ok := resultKeyOf(templateContext, request)
+	if !ok {
+		return evaluateStatus(templateContext, request)
+	}
+	if result, ok := results.get(key); ok {
+		return result, nil
+	}
+	result, err := evaluateStatus(templateContext, request)
+	if err == nil {
+		results.add(key, result)
+	}
+	return result, err
+}
+
+func evaluateStatus(templateContext map[string]interface{}, request *StatusRequest) (*StatusResult, error) {
+	results.evaluated()
 	if templateContext["status"] == nil {
 		templateContext["status"] = make(map[string]interface{})
 	}
