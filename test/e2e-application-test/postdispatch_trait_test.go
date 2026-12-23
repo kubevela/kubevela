@@ -258,13 +258,20 @@ var _ = Describe("PostDispatch Trait tests", Label("core-application"), Ordered,
 			Expect(k8sClient.Create(ctx, app)).Should(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, app) })
 
+			By("The workflow ends")
+			Eventually(func(g Gomega) {
+				current := getApp(g, app)
+				g.Expect(current.Status.Workflow).ShouldNot(BeNil())
+				g.Expect(string(current.Status.Workflow.Phase)).Should(Equal("succeeded"))
+			}).WithTimeout(2 * time.Minute).WithPolling(time.Second).Should(Succeed())
+
 			By("The trait's output turns ready")
 			Eventually(func(g Gomega) {
 				expectReadyDeployment(g, "trait-deployment-late", 1)
 			}).WithTimeout(2 * time.Minute).WithPolling(time.Second).Should(Succeed())
 
-			// No reconcile is requested here: the resync is a minute, so only the
-			// controller's own early check can report the trait in time.
+			// No reconcile is requested here: the e2e controller resyncs every
+			// minute, so only its own early check can report the trait in time.
 			By("The Application reports it well before the resync")
 			Eventually(func(g Gomega) {
 				current := getApp(g, app)

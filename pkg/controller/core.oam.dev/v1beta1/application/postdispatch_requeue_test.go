@@ -39,6 +39,7 @@ func TestPostDispatchWait(t *testing.T) {
 	testCases := map[string]struct {
 		services []common.ApplicationComponentStatus
 		ended    time.Duration
+		resync   time.Duration
 		want     time.Duration
 	}{
 		"a trait just dispatched is checked at the base wait": {
@@ -48,10 +49,16 @@ func TestPostDispatchWait(t *testing.T) {
 			services: service(true, waiting), ended: 2 * time.Minute, want: 30 * time.Second,
 		},
 		"the wait is capped": {
-			services: service(true, waiting), ended: 4*time.Minute + 50*time.Second, want: 60 * time.Second,
+			services: service(true, waiting), ended: 6 * time.Minute, resync: 10 * time.Minute, want: 60 * time.Second,
+		},
+		"the last wait ends at the resync": {
+			services: service(true, waiting), ended: 4*time.Minute + 50*time.Second, want: 10 * time.Second,
 		},
 		"after a resync the trait is left to the resync": {
 			services: service(true, waiting), ended: resync,
+		},
+		"a shorter per-application interval ends the checks sooner": {
+			services: service(true, waiting), ended: 40 * time.Second, resync: 30 * time.Second,
 		},
 		"a healthy trait needs no early check": {
 			services: service(true, common.ApplicationTraitStatus{Type: "post-job", Healthy: true}),
@@ -75,7 +82,11 @@ func TestPostDispatchWait(t *testing.T) {
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, postDispatchWait(tc.services, postDispatch, now.Add(-tc.ended), now, resync))
+			period := resync
+			if tc.resync != 0 {
+				period = tc.resync
+			}
+			assert.Equal(t, tc.want, postDispatchWait(tc.services, postDispatch, now.Add(-tc.ended), now, period))
 		})
 	}
 

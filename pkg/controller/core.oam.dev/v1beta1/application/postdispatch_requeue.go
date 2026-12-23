@@ -39,7 +39,8 @@ const (
 //
 // The wait grows with the time since the workflow ended, as the garbage
 // collection backoff does, and stops once a resync has passed: a trait still
-// unhealthy by then is left to the resync like any other.
+// unhealthy by then is left to the resync like any other. resync is the
+// Application's own interval, so the last wait ends at that point.
 func postDispatchWait(services []common.ApplicationComponentStatus, postDispatch map[string]map[string]bool, workflowEnd, now time.Time, resync time.Duration) time.Duration {
 	if workflowEnd.IsZero() || !postDispatchTraitWaiting(services, postDispatch) {
 		return 0
@@ -54,6 +55,9 @@ func postDispatchWait(services []common.ApplicationComponentStatus, postDispatch
 	}
 	if wait > maxPostDispatchWait {
 		wait = maxPostDispatchWait
+	}
+	if remaining := resync - elapsed; wait > remaining {
+		wait = remaining
 	}
 	return wait
 }

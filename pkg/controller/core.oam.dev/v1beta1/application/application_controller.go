@@ -531,8 +531,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	// Nothing else requeues a finished workflow before the resync, so a
 	// PostDispatch trait still waiting on its output is checked sooner.
 	if gcErr == nil && feature.DefaultMutableFeatureGate.Enabled(features.MultiStageComponentApply) {
+		resync := r.result(nil).forApp(app).defaultResync
 		wait := postDispatchWait(handler.services, postDispatchTraitTypes(appFile),
-			app.Status.Workflow.EndTime.Time, time.Now(), common2.ApplicationReSyncPeriod)
+			app.Status.Workflow.EndTime.Time, time.Now(), resync)
 		if wait > 0 && wait < result.RequeueAfter {
 			result.RequeueAfter = wait
 		}
