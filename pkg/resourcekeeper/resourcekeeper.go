@@ -46,6 +46,9 @@ type ResourceKeeper interface {
 	// RecordedComponentResources adds what earlier revisions recorded. See the
 	// implementation.
 	RecordedComponentResources(component string) []v1beta1.ManagedResource
+	// ComponentManifestLabels is ComponentResources with the labels each manifest
+	// was applied with. See the implementation.
+	ComponentManifestLabels(component string) []LabelledResource
 	// AppliesOver reports whether the apply-time ownership check accepts a live
 	// object. rendered is the owner's manifest for mr, used for the policies when
 	// the tracker stores none; it may be nil. See the implementation.
