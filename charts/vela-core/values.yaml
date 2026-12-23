@@ -682,10 +682,16 @@ authorization:
   definitionValidationEnabled: false
 
 ## @param sharding.enabled When sharding enabled, the controller will run as master mode. Refer to https://github.com/kubevela/kubevela/blob/master/design/vela-core/sharding.md for details.
-## @param sharding.schedulableShards The shards available for scheduling. If empty, dynamic discovery will be used.
+## @param sharding.schedulableShards The shards available for scheduling. If empty, the names in sharding.shards, or dynamic discovery without them.
+## @param sharding.shards Names of the worker shards to run beside the master, each a Deployment <fullname>-<name> with --shard-id=<name>, from the master's own template. Needs sharding.enabled.
+## @param sharding.shardReplicas Replicas of each worker shard.
+## @param sharding.shardResources Resources of each worker shard. If empty, the master's resources.
 sharding:
   enabled: false
   schedulableShards: ""
+  shards: []
+  shardReplicas: 1
+  shardResources: {}
 
 ## @param core.metrics.enabled Enable metrics for vela-core
 ## @param core.metrics.serviceMonitor.enabled Enable service monitor for metrics

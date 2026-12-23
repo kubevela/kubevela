@@ -74,17 +74,17 @@ same here.)
 
 Breakpoints pause the process, sometimes for a long time. If leader election
 or the readiness/liveness probes are active, Kubernetes will fail them and
-restart the pod mid-debug-session. `charts/vela-core/templates/kubevela-controller.yaml`
+restart the pod mid-debug-session. `charts/vela-core/templates/_controller_deployment.tpl`
 hardcodes `--enable-leader-election` with no `values.yaml` flag to disable
 it, so temporarily edit the chart the same way `hack/e2e/modify_charts.sh`
 already does for the same reason (see [`testing.md`](./testing.md#coverage-instrumented-main-e2e-make-e2e-test-main-local)):
 
 ```bash
-cp charts/vela-core/templates/kubevela-controller.yaml{,.bak}
-trap 'mv charts/vela-core/templates/kubevela-controller.yaml.bak charts/vela-core/templates/kubevela-controller.yaml' EXIT
+cp charts/vela-core/templates/_controller_deployment.tpl{,.bak}
+trap 'mv charts/vela-core/templates/_controller_deployment.tpl.bak charts/vela-core/templates/_controller_deployment.tpl' EXIT
 
 # Remove the "--enable-leader-election" line and the readinessProbe/livenessProbe
-# blocks from charts/vela-core/templates/kubevela-controller.yaml before continuing.
+# blocks from charts/vela-core/templates/_controller_deployment.tpl before continuing.
 ```
 
 ## 3. Deploy the debug image
@@ -177,7 +177,7 @@ kubectl apply -f your-componentdefinition.yaml
 
 ```bash
 helm uninstall vela-core -n vela-system
-mv charts/vela-core/templates/kubevela-controller.yaml.bak charts/vela-core/templates/kubevela-controller.yaml
+mv charts/vela-core/templates/_controller_deployment.tpl.bak charts/vela-core/templates/_controller_deployment.tpl
 ```
 
 Restore the chart file explicitly here rather than relying on the step 2
