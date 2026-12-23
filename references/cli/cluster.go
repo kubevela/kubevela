@@ -204,6 +204,9 @@ func NewClusterJoinCommand(c *common.Args, ioStreams cmdutil.IOStreams) *cobra.C
 
 			managedClusterKubeConfig := args[0]
 			ctx := context.WithValue(context.Background(), multicluster.KubeConfigContext, restConfig)
+			// declinedCluster records the name of the existing cluster the user refused to
+			// overwrite, it may differ from clusterName when the name comes from the kubeconfig.
+			declinedCluster := ""
 			clusterConfig, err := multicluster.JoinClusterByKubeConfig(ctx, client, managedClusterKubeConfig, clusterName,
 				multicluster.JoinClusterCreateNamespaceOption(createNamespace),
 				multicluster.JoinClusterEngineOption(clusterManagementType),
@@ -215,12 +218,18 @@ func NewClusterJoinCommand(c *common.Args, ioStreams cmdutil.IOStreams) *cobra.C
 				},
 				multicluster.JoinClusterAlreadyExistCallback(func(name string) bool {
 					if !NewUserInput().AskBool(fmt.Sprintf("Cluster %s already exists, do you want to overwrite it?", name), &UserInputOptions{AssumeYes: assumeYes}) {
-						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Terminated.\n")
+						declinedCluster = name
 						return false
 					}
 					return true
 				}))
 			if err != nil {
+				// The user declined to overwrite the existing cluster, so stop here: don't add
+				// labels, update topology policy apps or print success. Return an error so the
+				// command exits non-zero and scripts can tell a declined join from a real one.
+				if errors.Is(err, multicluster.ErrClusterExistsDeclined) {
+					return fmt.Errorf("cancelled, cluster %s was not changed", declinedCluster)
+				}
 				return err
 			}
 

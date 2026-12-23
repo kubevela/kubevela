@@ -17,6 +17,8 @@ limitations under the License.
 package cli
 
 import (
+	"bufio"
+	"bytes"
 	"strings"
 	"testing"
 
@@ -262,6 +264,36 @@ spec:
 				assert.Equal(t, tc.exp.err, err.Error())
 			}
 			assert.Contains(t, out, tc.exp.out)
+		})
+	}
+}
+
+func TestAskBool(t *testing.T) {
+	testCases := map[string]struct {
+		input     string
+		assumeYes bool
+		expected  bool
+	}{
+		"y":                   {input: "y\n", expected: true},
+		"yes":                 {input: "yes\n", expected: true},
+		"uppercase Y":         {input: "Y\n", expected: true},
+		"y with spaces":       {input: "  y  \n", expected: true},
+		"y with CRLF":         {input: "y\r\n", expected: true},
+		"n":                   {input: "n\n", expected: false},
+		"unrecognised answer": {input: "maybe\n", expected: false},
+		"empty line":          {input: "\n", expected: false},
+		// stdin can end without a trailing newline, e.g. `printf n | vela ...`
+		"y without newline": {input: "y", expected: true},
+		"n without newline": {input: "n", expected: false},
+		"empty stdin":       {input: "", expected: false},
+		"assume yes":        {input: "", assumeYes: true, expected: true},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			out := &bytes.Buffer{}
+			ui := &UserInput{Writer: out, Reader: bufio.NewReader(strings.NewReader(tc.input))}
+			assert.Equal(t, tc.expected, ui.AskBool("Continue?", &UserInputOptions{AssumeYes: tc.assumeYes}))
+			assert.Equal(t, "Continue? (y/n)", out.String())
 		})
 	}
 }

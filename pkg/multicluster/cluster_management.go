@@ -65,7 +65,10 @@ type KubeClusterConfig struct {
 	*clientcmdapi.AuthInfo
 
 	// ClusterAlreadyExistCallback callback for handling cluster already exist,
-	// if no error returned, the logic will pass through
+	// it should report whether the existing cluster can be overwritten. If it
+	// returns false, the registration is aborted and ErrClusterExistsDeclined
+	// is returned so that callers can tell a declined overwrite from a
+	// successful registration.
 	ClusterAlreadyExistCallback func(string) bool
 
 	// Logs records intermediate logs (which do not return error) during running
@@ -176,7 +179,7 @@ func (clusterConfig *KubeClusterConfig) RegisterByVelaSecret(ctx context.Context
 			return fmt.Errorf("cluster %s already exists", cluster.Name)
 		}
 		if !clusterConfig.ClusterAlreadyExistCallback(clusterConfig.ClusterName) {
-			return nil
+			return ErrClusterExistsDeclined
 		}
 		if cluster.Spec.CredentialType == clusterv1alpha1.CredentialTypeInternal || cluster.Spec.CredentialType == clusterv1alpha1.CredentialTypeOCMManagedCluster {
 			return fmt.Errorf("cannot override %s typed cluster", cluster.Spec.CredentialType)
