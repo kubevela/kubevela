@@ -43,9 +43,18 @@ func TestBuiltinPolicyTypesMatchParser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading parser.go: %v", err)
 	}
-	fn := regexp.MustCompile(`(?s)func \(p \*Parser\) parsePolicies\(.*?\n}`).Find(src)
+	for _, parser := range []string{"parsePolicies", "parsePoliciesFromRevision"} {
+		t.Run(parser, func(t *testing.T) { requireBuiltinPolicyTypes(t, src, parser) })
+	}
+}
+
+// requireBuiltinPolicyTypes fails unless the switch in the named function of src
+// lists the types in builtinPolicyTypes and no others.
+func requireBuiltinPolicyTypes(t *testing.T, src []byte, parser string) {
+	t.Helper()
+	fn := regexp.MustCompile(`(?s)func \(p \*Parser\) ` + parser + `\(.*?\n}`).Find(src)
 	if fn == nil {
-		t.Fatal("could not find parsePolicies")
+		t.Fatalf("could not find %s", parser)
 	}
 
 	var inSwitch []string
@@ -78,12 +87,12 @@ func TestBuiltinPolicyTypesMatchParser(t *testing.T) {
 	sort.Strings(missing)
 	sort.Strings(extra)
 	if len(missing) > 0 {
-		t.Errorf("parsePolicies treats %v as built-in but builtinPolicyTypes does not; "+
-			"they would be given the rendered policy's expression rules", missing)
+		t.Errorf("%s treats %v as built-in but builtinPolicyTypes does not; "+
+			"they would be given the rendered policy's expression rules", parser, missing)
 	}
 	if len(extra) > 0 {
-		t.Errorf("builtinPolicyTypes lists %v but parsePolicies renders them; "+
-			"their expressions would be substituted twice", extra)
+		t.Errorf("builtinPolicyTypes lists %v but %s renders them; "+
+			"their expressions would be substituted twice", extra, parser)
 	}
 }
 
