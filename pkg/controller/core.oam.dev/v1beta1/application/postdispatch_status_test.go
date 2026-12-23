@@ -17,13 +17,78 @@ limitations under the License.
 package application
 
 import (
+	"context"
+	"errors"
 	"testing"
 
+	monitorContext "github.com/kubevela/pkg/monitor/context"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/appfile"
+	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
+	"github.com/oam-dev/kubevela/pkg/utils/apply"
+	common2 "github.com/oam-dev/kubevela/pkg/utils/common"
 )
+
+// refusingKeeper dispatches nothing and returns err.
+type refusingKeeper struct {
+	resourcekeeper.ResourceKeeper
+	err error
+}
+
+func (k refusingKeeper) Dispatch(context.Context, []*unstructured.Unstructured, []apply.ApplyOption, ...resourcekeeper.DispatchOption) error {
+	return k.err
+}
+
+// An object the API server refuses is recorded on the PostDispatch trait that
+// rendered it, and its component is unhealthy.
+func TestApplyPostDispatchTraitsRecordsRefusedDispatch(t *testing.T) {
+	schematic := func(template string) *common.Schematic {
+		return &common.Schematic{CUE: &common.CUE{Template: template}}
+	}
+	comp := common.ApplicationComponent{Name: "cm", Type: "worker",
+		Traits: []common.ApplicationTrait{{Type: "post-svc", Properties: &runtime.RawExtension{Raw: []byte(`{}`)}}}}
+	app := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "ns"},
+		Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{comp}}}
+	rev := &v1beta1.ApplicationRevision{Spec: v1beta1.ApplicationRevisionSpec{ApplicationRevisionCompressibleFields: v1beta1.ApplicationRevisionCompressibleFields{
+		ComponentDefinitions: map[string]*v1beta1.ComponentDefinition{"worker": {
+			ObjectMeta: metav1.ObjectMeta{Name: "worker"},
+			Spec: v1beta1.ComponentDefinitionSpec{
+				Workload:  common.WorkloadTypeDescriptor{Definition: common.WorkloadGVK{APIVersion: "v1", Kind: "ConfigMap"}},
+				Schematic: schematic(`output: {apiVersion: "v1", kind: "ConfigMap"}` + "\nparameter: {}"),
+			},
+		}},
+		TraitDefinitions: map[string]*v1beta1.TraitDefinition{"post-svc": {
+			ObjectMeta: metav1.ObjectMeta{Name: "post-svc"},
+			Spec: v1beta1.TraitDefinitionSpec{Stage: v1beta1.PostDispatch,
+				Schematic: schematic(`outputs: svc: {apiVersion: "v1", kind: "Service", metadata: name: "Not_Valid"}` + "\nparameter: {}")},
+		}},
+	}}}
+	cli := fake.NewClientBuilder().WithScheme(common2.Scheme).Build()
+	h := &AppHandler{Client: cli, app: app, currentAppRev: rev,
+		resourceKeeper: refusingKeeper{err: errors.New(`Service "Not_Valid" is invalid`)},
+		services:       []common.ApplicationComponentStatus{{Name: "cm", Namespace: "ns", Healthy: true, WorkloadHealthy: true}},
+	}
+
+	err := h.applyPostDispatchTraits(monitorContext.NewTraceContext(context.Background(), "test"), appfile.NewApplicationParser(cli), &appfile.Appfile{Name: "app", Namespace: "ns"})
+	require.ErrorContains(t, err, "failed to dispatch PostDispatch traits for component cm")
+
+	require.Len(t, h.services, 1)
+	svc := h.services[0]
+	assert.False(t, svc.Healthy, "the component is unhealthy")
+	assert.True(t, svc.WorkloadHealthy, "the workload itself is untouched, so the next reconcile tries again")
+	require.Len(t, svc.Traits, 1)
+	assert.Equal(t, "post-svc", svc.Traits[0].Type)
+	assert.False(t, svc.Traits[0].Healthy)
+	assert.Contains(t, svc.Traits[0].Message, `Service "Not_Valid" is invalid`)
+}
 
 // A PostDispatch trait that fails to render is listed as unhealthy with the
 // error, and its component is unhealthy.
