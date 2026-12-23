@@ -758,8 +758,21 @@ func settleNamespace(ctx context.Context, namespace string, ready bool) {
 		Expect(k8sClient.Status().Update(ctx, d)).Should(Succeed())
 	}
 	for i := range jobs.Items {
-		jobs.Items[i].Status = batchv1.JobStatus{Succeeded: n(1), Active: 1 - n(1)}
-		Expect(k8sClient.Status().Update(ctx, &jobs.Items[i])).Should(Succeed())
+		j := &jobs.Items[i]
+		if !ready && j.Status.Succeeded > 0 {
+			// The API server refuses to lower a Job's succeeded count.
+			again := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: j.Name, Namespace: j.Namespace, Labels: j.Labels, Annotations: j.Annotations, OwnerReferences: j.OwnerReferences}, Spec: j.Spec}
+			again.Spec.Selector = nil
+			for _, l := range []string{"controller-uid", "job-name", batchv1.ControllerUidLabel, batchv1.JobNameLabel} {
+				delete(again.Spec.Template.Labels, l)
+				delete(again.Labels, l)
+			}
+			Expect(k8sClient.Delete(ctx, j, client.PropagationPolicy(metav1.DeletePropagationBackground))).Should(Succeed())
+			Expect(k8sClient.Create(ctx, again)).Should(Succeed())
+			j = again
+		}
+		j.Status = batchv1.JobStatus{Succeeded: n(1), Active: 1 - n(1)}
+		Expect(k8sClient.Status().Update(ctx, j)).Should(Succeed())
 	}
 	for i := range ingresses.Items {
 		ingresses.Items[i].Status = networkingv1.IngressStatus{}
