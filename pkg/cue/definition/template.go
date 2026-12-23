@@ -389,16 +389,11 @@ func (td *traitDef) Complete(ctx process.Context, abstractTemplate string, param
 	}()
 
 	abstractTemplate, _ = upgrade.EnsureCueVersionCompatibility(abstractTemplate, td.name, upgrade.TraitKind, upgrade.TemplateAreaMain)
-	buff := abstractTemplate + "\n"
-	if params != nil {
-		bt, err := json.Marshal(params)
-		if err != nil {
-			return errors.WithMessagef(err, "marshal parameter of trait %s", td.name)
-		}
-		if string(bt) != "null" {
-			buff += fmt.Sprintf("%s: %s\n", velaprocess.ParameterFieldName, string(bt))
-		}
+	paramFile, err := td.paramFile(params)
+	if err != nil {
+		return err
 	}
+	buff := abstractTemplate + "\n" + paramFile
 
 	multiStageEnabled := feature.DefaultMutableFeatureGate.Enabled(features.MultiStageComponentApply)
 	var statusBytes []byte
