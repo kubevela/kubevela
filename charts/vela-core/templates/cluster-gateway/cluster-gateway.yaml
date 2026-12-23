@@ -61,12 +61,13 @@ spec:
       {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "kubevela.serviceAccountName" . }}
+      {{- /* The gateway's own settings win; the chart-wide ones fill in what it does not set. */}}
       securityContext:
-      {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- toYaml (merge (dict) (.Values.multicluster.clusterGateway.podSecurityContext | default dict) (.Values.podSecurityContext | default dict)) | nindent 8 }}
       containers:
         - name: {{ include "kubevela.fullname" . }}-cluster-gateway
           securityContext:
-          {{- toYaml .Values.securityContext | nindent 12 }}
+          {{- toYaml (merge (dict) (.Values.multicluster.clusterGateway.securityContext | default dict) (.Values.securityContext | default dict)) | nindent 12 }}
           args:
             - "apiserver"
             - "--secure-port={{ .Values.multicluster.clusterGateway.port }}"
@@ -77,6 +78,8 @@ spec:
             {{- if .Values.multicluster.clusterGateway.secureTLS.enabled }}
             - "--tls-cert-file={{ .Values.multicluster.clusterGateway.secureTLS.certPath }}/tls.crt"
             - "--tls-private-key-file={{ .Values.multicluster.clusterGateway.secureTLS.certPath }}/tls.key"
+            {{- else }}
+            - "--cert-dir=/var/run/cluster-gateway"
             {{- end }}
             - "--authorization-always-allow-paths=/healthz,/readyz,/livez,/metrics"
           image: {{ .Values.imageRegistry }}{{ .Values.multicluster.clusterGateway.image.repository }}:{{ .Values.multicluster.clusterGateway.image.tag }}
@@ -92,6 +95,10 @@ spec:
             - mountPath: {{ .Values.multicluster.clusterGateway.secureTLS.certPath }}
               name: tls-cert-vol
               readOnly: true
+          {{- else }}
+            # its self-signed certificate
+            - mountPath: /var/run/cluster-gateway
+              name: self-signed-cert
           {{- end }}
       volumes:
         - configMap:
@@ -110,6 +117,9 @@ spec:
                 path: tls.crt
               - key: tls.key
                 path: tls.key
+      {{ else }}
+        - name: self-signed-cert
+          emptyDir: {}
       {{ end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

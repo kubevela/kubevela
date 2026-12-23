@@ -411,6 +411,13 @@ builtinDefinitions:
 ## @param multicluster.clusterGateway.resources.requests.memory ClusterGateway memory request
 ## @param multicluster.clusterGateway.resources.limits.cpu ClusterGateway cpu limit
 ## @param multicluster.clusterGateway.resources.limits.memory ClusterGateway memory limit
+## @param multicluster.clusterGateway.podSecurityContext.runAsNonRoot Refuse to run cluster-gateway as root. For any field of this pod security context that is unset or null, the chart-wide podSecurityContext applies
+## @param multicluster.clusterGateway.podSecurityContext.runAsUser User ID of cluster-gateway. Set it to null where the platform assigns one, as OpenShift does
+## @param multicluster.clusterGateway.podSecurityContext.runAsGroup Group ID of cluster-gateway. Set it to null where the platform assigns one
+## @param multicluster.clusterGateway.podSecurityContext.seccompProfile.type Seccomp profile of cluster-gateway
+## @param multicluster.clusterGateway.securityContext.allowPrivilegeEscalation Whether cluster-gateway can gain privileges. For any field of this container security context that is unset or null, the chart-wide securityContext applies
+## @param multicluster.clusterGateway.securityContext.readOnlyRootFilesystem Mount cluster-gateway's root filesystem read-only
+## @param multicluster.clusterGateway.securityContext.capabilities.drop Capabilities to drop from cluster-gateway
 ## @param multicluster.clusterGateway.secureTLS.enabled Whether to enable secure TLS. When secure TLS and multicluster.enabled are on and cert-manager is off, the chart starts vela-core with --cluster-gateway-tls-secret, so vela-core generates the cluster-gateway serving cert at startup and sets the APIService caBundle when the APIService points at the chart's cluster-gateway Service
 ## @param multicluster.clusterGateway.secureTLS.certPath Path to the certificate file
 ## @param multicluster.clusterGateway.secureTLS.certManager.enabled Whether to enable cert-manager
@@ -439,6 +446,17 @@ multicluster:
       limits:
         cpu: 500m
         memory: 200Mi
+    podSecurityContext:
+      runAsNonRoot: true
+      runAsUser: 65532
+      runAsGroup: 65532
+      seccompProfile:
+        type: RuntimeDefault
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
     secureTLS:
       enabled: true
       certManager:
