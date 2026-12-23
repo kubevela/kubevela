@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/pkg/multicluster"
+	"github.com/oam-dev/kubevela/pkg/oam/appstatus"
 	querytypes "github.com/oam-dev/kubevela/pkg/utils/types"
 )
 
@@ -289,7 +290,7 @@ func (d *deps) diagnoseApplication(ctx context.Context, _ *sdk.CallToolRequest, 
 			break
 		}
 	}
-	out.Healthy = applicationHealthy(app) && allReady
+	out.Healthy = appstatus.Healthy(app) && allReady
 	sortFindings(out.Findings)
 	warnings := out.Meta.Warnings
 	truncated := out.Meta.Truncated || eventsCut || len(info.untraced) > 0

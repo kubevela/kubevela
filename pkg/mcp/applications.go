@@ -29,6 +29,7 @@ import (
 
 	oamcommon "github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/oam/appstatus"
 )
 
 // ApplicationRef names an Application. Namespace is required so a tool
@@ -431,7 +432,7 @@ func summarizeApplication(app *v1beta1.Application) ApplicationSummary {
 		Name:       app.Name,
 		Namespace:  app.Namespace,
 		Phase:      string(app.Status.Phase),
-		Healthy:    applicationHealthy(app),
+		Healthy:    appstatus.Healthy(app),
 		Components: make([]ComponentRef, 0, len(app.Spec.Components)),
 		// A status no controller has written yet is stale too.
 		StatusStale: app.Status.ObservedGeneration < app.Generation,
@@ -460,48 +461,6 @@ func summarizeWorkflow(wf *oamcommon.WorkflowStatus) WorkflowSummary {
 		Finished:   wf.Finished,
 		Message:    text(wf.Message),
 	}
-}
-
-// applicationHealthy mirrors the controller's health rollup (pending traits
-// are skipped), which vela status follows except for pending traits. A
-// terminal or unhealthy phase, a failed step or sub-step, missing service
-// status, or any unhealthy service or non-pending trait means not healthy.
-func applicationHealthy(app *v1beta1.Application) bool {
-	switch app.Status.Phase {
-	case oamcommon.ApplicationWorkflowFailed,
-		oamcommon.ApplicationWorkflowTerminated,
-		oamcommon.ApplicationUnhealthy,
-		oamcommon.ApplicationDeleting:
-		return false
-	default:
-	}
-	if wf := app.Status.Workflow; wf != nil {
-		for i := range wf.Steps {
-			if wf.Steps[i].Phase == workflowv1alpha1.WorkflowStepPhaseFailed {
-				return false
-			}
-			for _, sub := range wf.Steps[i].SubStepsStatus {
-				if sub.Phase == workflowv1alpha1.WorkflowStepPhaseFailed {
-					return false
-				}
-			}
-		}
-	}
-	if len(app.Status.Services) == 0 {
-		return false
-	}
-	for _, s := range app.Status.Services {
-		if !s.Healthy {
-			return false
-		}
-		for _, t := range s.Traits {
-			// The controller's own health evaluation skips pending traits.
-			if !t.Pending && !t.Healthy {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 func viewApplicationSpec(app *v1beta1.Application) ApplicationSpecView {
