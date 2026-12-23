@@ -218,6 +218,12 @@ spec:
                 x-kubernetes-map-type: atomic
             type: object
         type: object
+        x-kubernetes-validations:
+        - message: 'spec.templateRef is immutable: delete and recreate the config
+            to use a different template'
+          rule: 'has(self.spec) && has(self.spec.templateRef) ? has(oldSelf.spec)
+            && has(oldSelf.spec.templateRef) && self.spec.templateRef == oldSelf.spec.templateRef
+            : !(has(oldSelf.spec) && has(oldSelf.spec.templateRef))'
     served: true
     storage: true
     subresources:
