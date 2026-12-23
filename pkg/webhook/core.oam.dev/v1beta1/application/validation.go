@@ -55,15 +55,15 @@ func (h *ValidatingHandler) ValidateWorkflow(_ context.Context, app *v1beta1.App
 			}
 			stepName[step.Name] = nil
 			if step.Timeout != "" {
-				errs = append(errs, h.ValidateTimeout(step.Name, step.Timeout)...)
+				errs = append(errs, h.ValidateTimeout(field.NewPath("spec", "workflow", "steps").Child("timeout"), step.Name, step.Timeout)...)
 			}
 			for _, sub := range step.SubSteps {
 				if _, ok := stepName[sub.Name]; ok {
 					errs = append(errs, field.Invalid(field.NewPath("spec", "workflow", "steps", "subSteps"), sub.Name, "duplicated step name"))
 				}
 				stepName[sub.Name] = nil
-				if step.Timeout != "" {
-					errs = append(errs, h.ValidateTimeout(step.Name, step.Timeout)...)
+				if sub.Timeout != "" {
+					errs = append(errs, h.ValidateTimeout(field.NewPath("spec", "workflow", "steps").Child("subSteps", "timeout"), sub.Name, sub.Timeout)...)
 				}
 			}
 		}
@@ -71,12 +71,12 @@ func (h *ValidatingHandler) ValidateWorkflow(_ context.Context, app *v1beta1.App
 	return errs
 }
 
-// ValidateTimeout validates the timeout of steps
-func (h *ValidatingHandler) ValidateTimeout(name, timeout string) field.ErrorList {
+// ValidateTimeout validates the timeout of the step or sub-step called name, whose field is at path
+func (h *ValidatingHandler) ValidateTimeout(path *field.Path, name, timeout string) field.ErrorList {
 	var errs field.ErrorList
 	_, err := time.ParseDuration(timeout)
 	if err != nil {
-		errs = append(errs, field.Invalid(field.NewPath("spec", "workflow", "steps", "timeout"), name, "invalid timeout, please use the format of timeout like 1s, 1m, 1h or 1d"))
+		errs = append(errs, field.Invalid(path, name, "invalid timeout, please use the format of timeout like 1s, 1m or 1h"))
 	}
 	return errs
 }
