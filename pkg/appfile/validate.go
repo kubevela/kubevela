@@ -369,42 +369,20 @@ func (p *Parser) ValidateComponentParams(ctxData velaprocess.ContextData, wl *Co
 	// 4. Reject undeclared parameters (feature-gated)
 	// ---------------------------------------------------------------------
 	if utilfeature.DefaultMutableFeatureGate.Enabled(features.ValidateUndeclaredParameters) {
-		// Read the schema WITHOUT user params, so it is the declaration alone.
-		paramSchema, schemaErr := componentParameterSchema(ctx.GetCtx(), wl, templateStr, baseCtx)
+		schemaOf := func(extra string) (cue.Value, error) {
+			return componentParameterSchema(ctx.GetCtx(), wl, strings.Join([]string{templateStr, extra}, "\n"), baseCtx)
+		}
+		undeclared, schemaErr := undeclaredParams(schemaOf, wl.Params)
 		if schemaErr != nil {
 			klog.V(4).Infof("component %q: skipping undeclared parameter check: schema compilation failed: %v", wl.Name, schemaErr)
-		} else {
-			undeclared := findUndeclaredFields(paramSchema, wl.Params, "")
-
-			// Second pass: resolve conditional parameter declarations by
-			// re-compiling with only the base-declared params so CUE
-			// conditionals (e.g. if mode == "x" { field?: T }) evaluate.
-			if len(undeclared) > 0 {
-				baseDeclared := getDeclaredFieldNames(paramSchema)
-				if len(baseDeclared) > 0 {
-					filteredParams := make(map[string]any)
-					for k, v := range wl.Params {
-						if baseDeclared[k] {
-							filteredParams[k] = v
-						}
-					}
-					condSnippet, fErr := cueParamBlock(filteredParams)
-					if fErr == nil {
-						condSchema, condErr := componentParameterSchema(ctx.GetCtx(), wl,
-							strings.Join([]string{templateStr, condSnippet}, "\n"), baseCtx)
-						if condErr == nil {
-							undeclared = findUndeclaredFields(condSchema, wl.Params, "")
-						}
-					}
-				}
-			}
-
-			if len(undeclared) > 0 {
-				sort.Strings(undeclared)
-				return errors.WithMessagef(
-					fmt.Errorf("undeclared parameters: %s", strings.Join(undeclared, ",")),
-					"component %q", wl.Name)
-			}
+		}
+		if len(undeclared) > 0 && HasComponentParamsSuppliedAtRuntime(app, wl.Name) {
+			undeclared = undeclaredUnderAnyBranch(undeclared, templateStr, wl.Params, func(all string) (cue.Value, error) {
+				return componentParameterSchema(ctx.GetCtx(), wl, all, baseCtx)
+			})
+		}
+		if len(undeclared) > 0 {
+			return errors.WithMessagef(undeclaredError(undeclared), "component %q", wl.Name)
 		}
 	}
 
@@ -414,13 +392,8 @@ func (p *Parser) ValidateComponentParams(ctxData velaprocess.ContextData, wl *Co
 // checkUndeclaredParams verifies that every key in params is declared in the
 // CUE parameter schema. Returns an error listing any undeclared field paths.
 func checkUndeclaredParams(schema cue.Value, params map[string]any) error {
-	if len(params) == 0 {
-		return nil
-	}
-	undeclared := findUndeclaredFields(schema, params, "")
-	if len(undeclared) > 0 {
-		sort.Strings(undeclared)
-		return fmt.Errorf("undeclared parameters: %s", strings.Join(undeclared, ","))
+	if undeclared := findUndeclaredFields(schema, params, ""); len(undeclared) > 0 {
+		return undeclaredError(undeclared)
 	}
 	return nil
 }
@@ -428,52 +401,7 @@ func checkUndeclaredParams(schema cue.Value, params map[string]any) error {
 // findUndeclaredFields recursively walks the user-provided params and collects
 // field paths that are not declared in the CUE schema (including optional fields).
 func findUndeclaredFields(schema cue.Value, params map[string]any, prefix string) []string {
-	// If the schema has a pattern constraint ([string]: T), all string-keyed
-	// fields are valid at this level (e.g., labels?: [string]: string).
-	if schema.LookupPath(cue.MakePath(cue.AnyString)).Exists() {
-		return nil
-	}
-
-	// Collect declared field names from the schema (required + optional).
-	declared := make(map[string]cue.Value)
-	it, err := schema.Fields(cue.Optional(true), cue.Definitions(false), cue.Hidden(false))
-	if err != nil {
-		// Cannot enumerate schema fields; skip undeclared check at this level
-		// to avoid false positives when field iteration fails.
-		return nil
-	}
-	for it.Next() {
-		declared[cueutils.GetSelectorLabel(it.Selector())] = it.Value()
-	}
-
-	var undeclared []string
-	for key, val := range params {
-		path := key
-		if prefix != "" {
-			path = prefix + "." + key
-		}
-		fieldSchema, ok := declared[key]
-		if !ok {
-			undeclared = append(undeclared, path)
-			continue
-		}
-		// Recurse into nested structs.
-		if nested, isMap := val.(map[string]any); isMap && fieldSchema.IncompleteKind() == cue.StructKind {
-			undeclared = append(undeclared, findUndeclaredFields(fieldSchema, nested, path)...)
-		}
-		// Recurse into list elements that contain structs.
-		if items, isList := val.([]any); isList && fieldSchema.IncompleteKind() == cue.ListKind {
-			elemSchema := fieldSchema.LookupPath(cue.MakePath(cue.AnyIndex))
-			if elemSchema.Exists() && elemSchema.IncompleteKind() == cue.StructKind {
-				for i, item := range items {
-					if nested, isMap := item.(map[string]any); isMap {
-						elemPath := fmt.Sprintf("%s[%d]", path, i)
-						undeclared = append(undeclared, findUndeclaredFields(elemSchema, nested, elemPath)...)
-					}
-				}
-			}
-		}
-	}
+	undeclared, _ := splitDeclared(schema, params, prefix)
 	return undeclared
 }
 
