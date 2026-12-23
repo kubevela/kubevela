@@ -268,20 +268,20 @@ metadata:
     app.kubernetes.io/instance: kubevela
     app.kubernetes.io/version: "0.1.0"
     app.kubernetes.io/managed-by: Helm
-    controller.core.oam.dev/shard-id: shard-0
+    controller.core.oam.dev/shard-id: "shard-0"
 spec:
   replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: vela-core
       app.kubernetes.io/instance: kubevela-slave
-      controller.core.oam.dev/shard-id: shard-0
+      controller.core.oam.dev/shard-id: "shard-0"
   template:
     metadata:
       labels:
         app.kubernetes.io/name: vela-core
         app.kubernetes.io/instance: kubevela-slave
-        controller.core.oam.dev/shard-id: shard-0
+        controller.core.oam.dev/shard-id: "shard-0"
       annotations:
           prometheus.io/path: /metrics
           prometheus.io/port: "8080"
@@ -492,7 +492,7 @@ spec:
                   matchLabels:
                     app.kubernetes.io/name: vela-core
                     app.kubernetes.io/instance: kubevela-slave
-                    controller.core.oam.dev/shard-id: shard-0
+                    controller.core.oam.dev/shard-id: "shard-0"
                 topologyKey: kubernetes.io/hostname
               weight: 100
 ---
@@ -508,20 +508,20 @@ metadata:
     app.kubernetes.io/instance: kubevela
     app.kubernetes.io/version: "0.1.0"
     app.kubernetes.io/managed-by: Helm
-    controller.core.oam.dev/shard-id: shard-1
+    controller.core.oam.dev/shard-id: "shard-1"
 spec:
   replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: vela-core
       app.kubernetes.io/instance: kubevela-slave
-      controller.core.oam.dev/shard-id: shard-1
+      controller.core.oam.dev/shard-id: "shard-1"
   template:
     metadata:
       labels:
         app.kubernetes.io/name: vela-core
         app.kubernetes.io/instance: kubevela-slave
-        controller.core.oam.dev/shard-id: shard-1
+        controller.core.oam.dev/shard-id: "shard-1"
       annotations:
           prometheus.io/path: /metrics
           prometheus.io/port: "8080"
@@ -732,7 +732,7 @@ spec:
                   matchLabels:
                     app.kubernetes.io/name: vela-core
                     app.kubernetes.io/instance: kubevela-slave
-                    controller.core.oam.dev/shard-id: shard-1
+                    controller.core.oam.dev/shard-id: "shard-1"
                 topologyKey: kubernetes.io/hostname
               weight: 100
 ---
@@ -748,20 +748,20 @@ metadata:
     app.kubernetes.io/instance: kubevela
     app.kubernetes.io/version: "0.1.0"
     app.kubernetes.io/managed-by: Helm
-    controller.core.oam.dev/shard-id: shard-2
+    controller.core.oam.dev/shard-id: "shard-2"
 spec:
   replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: vela-core
       app.kubernetes.io/instance: kubevela-slave
-      controller.core.oam.dev/shard-id: shard-2
+      controller.core.oam.dev/shard-id: "shard-2"
   template:
     metadata:
       labels:
         app.kubernetes.io/name: vela-core
         app.kubernetes.io/instance: kubevela-slave
-        controller.core.oam.dev/shard-id: shard-2
+        controller.core.oam.dev/shard-id: "shard-2"
       annotations:
           prometheus.io/path: /metrics
           prometheus.io/port: "8080"
@@ -972,6 +972,6 @@ spec:
                   matchLabels:
                     app.kubernetes.io/name: vela-core
                     app.kubernetes.io/instance: kubevela-slave
-                    controller.core.oam.dev/shard-id: shard-2
+                    controller.core.oam.dev/shard-id: "shard-2"
                 topologyKey: kubernetes.io/hostname
               weight: 100

@@ -13,7 +13,7 @@ metadata:
     controller.oam.dev/name: vela-core
   {{- include "kubevela.labels" . | nindent 4 }}
     {{- if .Shard }}
-    controller.core.oam.dev/shard-id: {{ .Shard }}
+    controller.core.oam.dev/shard-id: {{ .Shard | quote }}
     {{- end }}
 spec:
   {{- if .Shard }}

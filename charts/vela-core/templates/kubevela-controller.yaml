@@ -276,13 +276,17 @@ subjects:
   - kind: Group
     name: template-reader
 ---
-{{- $shards := dig "sharding" "shards" (list) .Values.AsMap }}
+{{- /* A name may arrive as a number or a boolean (--set 'sharding.shards={1}'), so they are compared as strings. */}}
+{{- $shards := list }}
+{{- range dig "sharding" "shards" (list) .Values.AsMap }}
+{{- $shards = append $shards (toString .) }}
+{{- end }}
 {{- if and $shards (not .Values.sharding.enabled) }}
 {{- fail "sharding.shards needs sharding.enabled: the shards take only the Applications the master schedules to them" }}
 {{- end }}
 {{- range $i, $s := $shards }}
-{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" (toString $s)) }}
-{{- fail (printf "sharding.shards: %v is not a lower-case DNS label" $s) }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $s) }}
+{{- fail (printf "sharding.shards: %s is not a lower-case DNS label" $s) }}
 {{- end }}
 {{- if eq $s "master" }}
 {{- fail "sharding.shards: master is the scheduling controller's own shard id; name the shards otherwise" }}

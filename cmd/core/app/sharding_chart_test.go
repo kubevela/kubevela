@@ -18,6 +18,7 @@ package app
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -183,12 +184,68 @@ func TestChartRefusesShardsItCantRun(t *testing.T) {
 			"sharding.shards lists a twice"},
 		"not a name": {shardingValues(map[string]interface{}{"shards": []interface{}{"Shard_0"}}),
 			"sharding.shards: Shard_0 is not a lower-case DNS label"},
+		"twice, as a number and a string": {shardingValues(map[string]interface{}{"shards": []interface{}{int64(1), "1"}}),
+			"sharding.shards lists 1 twice"},
+		"too long": {shardingValues(map[string]interface{}{"shards": []interface{}{strings.Repeat("a", 45)}}),
+			"sharding.shards: kubevela-vela-core-" + strings.Repeat("a", 45) + " is longer than a Deployment name may be (63)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := renderSharding(t, c.values)
 			require.ErrorContains(t, err, c.err)
 		})
 	}
+}
+
+// A name YAML reads as a number or a boolean stays a string in the labels, whether --set or --set-string gave it, and
+// one that fills a Deployment name is accepted.
+func TestChartShardNamesStayStrings(t *testing.T) {
+	longest := strings.Repeat("a", 44)
+	out, err := renderSharding(t, shardingValues(map[string]interface{}{"shards": []interface{}{"123", int64(0), "true", false, longest}}))
+	require.NoError(t, err)
+	ds := controllerDeployments(t, out)
+	require.Len(t, ds, 6)
+	for _, s := range []string{"123", "0", "true", "false", longest} {
+		d := ds["kubevela-vela-core-"+s]
+		require.NotNil(t, d, s)
+		for _, labels := range []map[string]string{d.Labels, d.Spec.Selector.MatchLabels, d.Spec.Template.Labels} {
+			require.Equal(t, s, labels["controller.core.oam.dev/shard-id"])
+		}
+		require.Contains(t, d.Spec.Template.Spec.Containers[0].Args, "--shard-id="+s)
+	}
+	require.Contains(t, ds["kubevela-vela-core"].Spec.Template.Spec.Containers[0].Args, "--schedulable-shards=123,0,true,false,"+longest)
+	// Reading a Deployment turns a number into a string, which the API server doesn't, so the raw values are checked.
+	var ids int
+	for _, line := range strings.Split(out, "\n") {
+		if id, ok := strings.CutPrefix(strings.TrimSpace(line), "controller.core.oam.dev/shard-id: "); ok && id != "master" {
+			var v interface{}
+			require.NoError(t, yaml.Unmarshal([]byte(id), &v))
+			require.IsType(t, "", v, line)
+			ids++
+		}
+	}
+	require.Equal(t, 5*4, ids)
+}
+
+// hack/e2e/modify_charts.sh adds the e2e binary's arguments under the controller's args.
+func TestE2EScriptPatchesTheController(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.CopyFS(filepath.Join(dir, "charts", "vela-core"), os.DirFS("../../../charts/vela-core")))
+	script, err := filepath.Abs("../../../hack/e2e/modify_charts.sh")
+	require.NoError(t, err)
+	cmd := exec.Command("sh", script)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	chart, err := loader.Load(filepath.Join(dir, "charts", "vela-core"))
+	require.NoError(t, err)
+	vals, err := chartutil.ToRenderValues(chart, nil,
+		chartutil.ReleaseOptions{Name: "kubevela", Namespace: "vela-system", IsInstall: true}, chartutil.DefaultCapabilities)
+	require.NoError(t, err)
+	rendered, err := engine.Render(chart, vals)
+	require.NoError(t, err)
+	args := controllerDeployments(t, rendered["vela-core/templates/kubevela-controller.yaml"])["kubevela-vela-core"].Spec.Template.Spec.Containers[0].Args
+	require.Contains(t, args, "__DEVEL__E2E")
+	require.Contains(t, args, "-test.run=E2EMain")
 }
 
 // A release whose values predate sharding.shards upgrades with --reuse-values and runs the master alone.

@@ -428,7 +428,7 @@ e2e-test-main-local:
 	k3d image import vela-core:e2e-main-test -c kubevela-e2e-main
 	@echo "==> Modifying Helm charts to enable e2e test..."
 	# Backup original chart
-	@cp ./charts/vela-core/templates/kubevela-controller.yaml ./charts/vela-core/templates/kubevela-controller.yaml.bak || true
+	@cp ./charts/vela-core/templates/_controller_deployment.tpl ./charts/vela-core/templates/_controller_deployment.tpl.bak || true
 	# Modify charts to add test flags
 	sh ./hack/e2e/modify_charts.sh
 	@echo "==> Deploying vela-core with embedded test..."
@@ -460,7 +460,7 @@ e2e-test-main-local:
 		kubectl cp vela-system/$$POD:/workspace/data/e2e-profile.out ./e2e-main-coverage.out 2>/dev/null || \
 		echo "Coverage data not yet available or test still running"
 	# Restore original chart
-	@mv ./charts/vela-core/templates/kubevela-controller.yaml.bak ./charts/vela-core/templates/kubevela-controller.yaml 2>/dev/null || true
+	@mv ./charts/vela-core/templates/_controller_deployment.tpl.bak ./charts/vela-core/templates/_controller_deployment.tpl 2>/dev/null || true
 	@echo "==> Done. Check pod logs for detailed test output:"
 	@echo "    kubectl logs -n vela-system -l app.kubernetes.io/name=vela-core -f"
 	@$(OK) main_e2e_test setup complete
@@ -471,7 +471,7 @@ e2e-test-main-clean:
 	@echo "==> Cleaning up k3d cluster for main_e2e_test..."
 	k3d cluster delete kubevela-e2e-main || true
 	# Restore original chart if backup exists
-	@mv ./charts/vela-core/templates/kubevela-controller.yaml.bak ./charts/vela-core/templates/kubevela-controller.yaml 2>/dev/null || true
+	@mv ./charts/vela-core/templates/_controller_deployment.tpl.bak ./charts/vela-core/templates/_controller_deployment.tpl 2>/dev/null || true
 	@echo "==> Cleanup complete"
 
 

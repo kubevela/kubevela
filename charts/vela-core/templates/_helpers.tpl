@@ -58,7 +58,7 @@ its pods, as the vela-core-shard-manager addon labelled them. Takes the root con
 {{- define "kubevela.shardSelectorLabels" -}}
 app.kubernetes.io/name: {{ include "kubevela.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}-slave
-controller.core.oam.dev/shard-id: {{ .Shard }}
+controller.core.oam.dev/shard-id: {{ .Shard | quote }}
 {{- end -}}
 
 {{- define "kubevela-cluster-gateway.selectorLabels" -}}
