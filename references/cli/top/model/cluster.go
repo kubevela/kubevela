@@ -64,6 +64,10 @@ func ListClusters(ctx context.Context, c client.Client) (ClusterList, error) {
 		}
 		cluster, err := multicluster.NewClusterClient(c).Get(ctx, key)
 		if err != nil {
+			// a spent deadline would otherwise look like a complete (shorter) list
+			if ctx.Err() != nil {
+				return ClusterList{}, ctx.Err()
+			}
 			continue
 		}
 		clusterInfo.alias = cluster.Spec.Alias
