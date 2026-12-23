@@ -24,6 +24,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
@@ -187,4 +188,87 @@ func TestNamesLeftOutAreShownCleaned(t *testing.T) {
 	for _, w := range warnings {
 		require.NotContains(t, w, "\u200b", w)
 	}
+}
+
+// An unnamed policy left out is shown by its type and place, kept apart from a
+// declared name that cleans to the same text.
+func TestUnnamedPolicyLeftOutIsKeptApartFromANameThatCleansTheSame(t *testing.T) {
+	spoof := "quota (policy 1)\u200b"
+	app := appWith("a")
+	app.Spec.Policies = []v1beta1.AppPolicy{{Type: "quota"}, {Name: spoof, Type: "quota"}}
+	empty := func() *rendered {
+		return &rendered{app: app, objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}}
+	}
+	base, target := empty(), empty()
+	unnamed := policyNames(app.Spec.Policies)[0]
+	target.policiesNotRendered = map[string]string{unnamed: "refused", spoof: "refused"}
+	cs := buildChangeSet(base, target)
+
+	require.Len(t, cs.PoliciesNotRendered, 2)
+	require.NotEqual(t, cs.PoliciesNotRendered[0], cs.PoliciesNotRendered[1], "two policies never read the same")
+	require.Contains(t, cs.PoliciesNotRendered, unnamed, "the unnamed policy keeps its plain form")
+
+	warnings := notRenderedWarnings(base, target)
+	require.Len(t, warnings, 2)
+	require.NotEqual(t, warnings[0], warnings[1], "two policies never read the same")
+}
+
+// A policy refused on one side only leaves its objects in the change set as
+// added or removed: a policy object does not record which policy wrote it, so
+// leaving them out would hide another policy's change too.
+func TestPolicyRefusedOnOneSideKeepsItsObjects(t *testing.T) {
+	app := appWith("a")
+	app.Spec.Policies = []v1beta1.AppPolicy{{Name: "badpol", Type: "reader"}}
+	base := &rendered{app: app, objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}}
+	obj := &unstructured.Unstructured{Object: map[string]interface{}{}}
+	obj.SetAPIVersion("rbac.authorization.k8s.io/v1")
+	obj.SetKind("ClusterRole")
+	obj.SetName("x")
+	base.policyResources = append(base.policyResources, base.keep("x", "policy", "default", obj))
+	target := &rendered{app: app, objects: map[string]*unstructured.Unstructured{}, resources: []RenderedResource{}, policiesNotRendered: map[string]string{"badpol": "refused"}}
+
+	cs := buildChangeSet(base, target)
+	require.Equal(t, []string{"badpol"}, cs.PoliciesNotRendered)
+	require.Len(t, cs.Resources, 1)
+	require.Equal(t, ActionRemove, cs.Resources[0].Action)
+	require.Equal(t, RiskHigh, classify(cs).Class)
+}
+
+// An unnamed policy's key never equals a declared policy's name, so the two are
+// recorded, warned about and listed apart.
+func TestUnnamedPolicyKeyNeverTakesADeclaredName(t *testing.T) {
+	policies := []v1beta1.AppPolicy{{Type: "quota"}, {Name: "quota (policy 1)", Type: "quota"}, {Type: "quota"}}
+	keys := policyNames(policies)
+	require.Len(t, keys, 3)
+	require.Equal(t, "quota (policy 1)", keys[1], "a declared name is its own key")
+	require.NotEqual(t, keys[0], keys[1])
+	require.NotEqual(t, keys[0], keys[2])
+	require.Equal(t, "quota (policy 3)", keys[2], "an unnamed policy with no clash keeps its plain form")
+}
+
+// An unnamed policy's name stays its own when declared policies hold both the
+// plain and the marked form.
+func TestUnnamedPolicyNameNeverMatchesADeclaredOne(t *testing.T) {
+	names := policyNames([]v1beta1.AppPolicy{{Type: "quota"}, {Name: "quota (policy 1)", Type: "quota"}, {Name: "quota (policy 1, unnamed)", Type: "quota"}})
+	require.Equal(t, []string{"quota (policy 1, unnamed)#2", "quota (policy 1)", "quota (policy 1, unnamed)"}, names)
+}
+
+// Policies are keyed as policyNames keys them, so two changed unnamed
+// policies are two entries, not one empty name.
+func TestTwoChangedUnnamedPoliciesAreTwoEntries(t *testing.T) {
+	props := func(s string) *runtime.RawExtension { return &runtime.RawExtension{Raw: []byte(s)} }
+	oldApp, newApp := appWith("a"), appWith("a")
+	oldApp.Spec.Policies = []v1beta1.AppPolicy{{Type: "quota", Properties: props(`{"a":1}`)}, {Type: "quota", Properties: props(`{"b":1}`)}}
+	newApp.Spec.Policies = []v1beta1.AppPolicy{{Type: "quota", Properties: props(`{"a":2}`)}, {Type: "quota", Properties: props(`{"b":2}`)}}
+	require.Equal(t, []string{"quota (policy 1)", "quota (policy 2)"}, policiesChanged(oldApp, newApp))
+}
+
+// The confirm prompt finds each policy's type under the name the change set
+// shows, a quoted twin and an unnamed policy included.
+func TestPolicyLabelsKeepTheTypeOfEveryShownName(t *testing.T) {
+	app := appWith("a")
+	app.Spec.Policies = []v1beta1.AppPolicy{{Type: "quota"}, {Name: "quota (policy 1)\u200b", Type: "topology"}}
+	_, dn := renderedDisplayNames(&rendered{app: app})
+	shown := displayEach(dn, policyNames(app.Spec.Policies))
+	require.Equal(t, []string{shown[0] + " (quota)", shown[1] + " (topology)"}, policyLabels(app, shown))
 }
