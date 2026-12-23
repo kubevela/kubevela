@@ -18,6 +18,7 @@ package resourcekeeper
 
 import (
 	"context"
+	"encoding/json"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -55,6 +56,57 @@ func (h *resourceKeeper) ComponentResources(component string) []v1beta1.ManagedR
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return componentResourcesIn(component, h._currentRT, h._rootRT)
+}
+
+// LabelledResource is a tracked resource with the labels of the manifest recorded
+// for it, nil when the tracker stores no manifest (apply-once keeps only the
+// reference) or one that cannot be read.
+type LabelledResource struct {
+	v1beta1.ManagedResource
+	Labels map[string]string
+}
+
+// ComponentManifestLabels is ComponentResources, each with the labels its
+// manifest was applied with: the revision that rendered it, and the outputs
+// name it was rendered under.
+func (h *resourceKeeper) ComponentManifestLabels(component string) []LabelledResource {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []LabelledResource
+	for _, rt := range []*v1beta1.ResourceTracker{h._currentRT, h._rootRT} {
+		if rt == nil {
+			continue
+		}
+		for _, mr := range rt.Spec.ManagedResources {
+			if mr.Deleted || mr.Component != component {
+				continue
+			}
+			labels := manifestLabels(mr.Data)
+			mr.Data = nil
+			out = append(out, LabelledResource{ManagedResource: mr, Labels: labels})
+		}
+	}
+	return out
+}
+
+// manifestLabels reads the labels of a recorded manifest: still an object when it
+// was recorded in this reconcile, raw JSON when it was read back from the API.
+func manifestLabels(data *runtime.RawExtension) map[string]string {
+	if data == nil {
+		return nil
+	}
+	if obj, ok := data.Object.(client.Object); ok {
+		return obj.GetLabels()
+	}
+	manifest := struct {
+		Metadata struct {
+			Labels map[string]string `json:"labels"`
+		} `json:"metadata"`
+	}{}
+	if len(data.Raw) == 0 || json.Unmarshal(data.Raw, &manifest) != nil {
+		return nil
+	}
+	return manifest.Metadata.Labels
 }
 
 // RecordedComponentResources is ComponentResources together with what the

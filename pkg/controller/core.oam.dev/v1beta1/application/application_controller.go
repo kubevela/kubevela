@@ -472,10 +472,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 
 	var phase = common.ApplicationRunning
 	isHealthy := evalStatus(logCtx, handler, appFile, appParser)
-	// Again, now evalStatus has re-rendered every component for its health check.
-	// On a succeeded workflow that render is the only one this reconcile performs,
-	// so the earlier call above saw an empty accumulator and reported every
-	// binding Unused.
+	// Again, now evalStatus has rendered every component of an Application with
+	// sources for its health check. On a succeeded workflow that render is the only
+	// one this reconcile performs, so the earlier call above saw an empty
+	// accumulator and reported every binding Unused.
 	app.Status.Sources = handler.sourceStatusList()
 	if !isHealthy {
 		phase = common.ApplicationUnhealthy
@@ -1860,7 +1860,7 @@ func filterRemovedComponentsFromStatus(
 }
 
 func evalStatus(ctx monitorContext.Context, handler *AppHandler, appFile *appfile.Appfile, appParser *appfile.Parser) bool {
-	healthCheck := handler.checkComponentHealth(appParser, appFile)
+	healthCheck := handler.checkAppliedComponentHealth(appParser, appFile)
 	if !hasHealthCheckPolicy(appFile.ParsedPolicies) {
 		// Build component map once for efficient lookup
 		componentMap := make(map[string]common.ApplicationComponent, len(handler.app.Spec.Components))

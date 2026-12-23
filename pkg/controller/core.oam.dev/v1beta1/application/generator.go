@@ -507,6 +507,33 @@ func redirectTraitToLocalIfNeed(appRev *v1beta1.ApplicationRevision, readyTraits
 	return traits
 }
 
+// renderedTraits is the traits a render of comp evaluates: all of them, except
+// that with MultiStageComponentApply on, a post-dispatch trait is left out until
+// the component is healthy, since it may read fields only a healthy one has. It
+// stays in when another component takes one of its outputs.
+func (h *AppHandler) renderedTraits(comp common.ApplicationComponent, traits []*appfile.Trait, af *appfile.Appfile) []*appfile.Trait {
+	if !utilfeature.DefaultMutableFeatureGate.Enabled(features.MultiStageComponentApply) ||
+		componentOutputsConsumed(comp, af.Components) {
+		return traits
+	}
+	for _, svc := range h.services {
+		if svc.Name != comp.Name {
+			continue
+		}
+		if svc.WorkloadHealthy || svc.Healthy {
+			return traits
+		}
+		break
+	}
+	rendered := []*appfile.Trait{}
+	for _, trait := range traits {
+		if trait.FullTemplate.TraitDefinition.Spec.Stage != v1beta1.PostDispatch {
+			rendered = append(rendered, trait)
+		}
+	}
+	return rendered
+}
+
 func (h *AppHandler) prepareWorkloadAndManifests(ctx context.Context,
 	appParser *appfile.Parser,
 	comp common.ApplicationComponent,
@@ -519,31 +546,7 @@ func (h *AppHandler) prepareWorkloadAndManifests(ctx context.Context,
 	wl.Patch = patcher
 	allTraits := wl.Traits
 
-	// Add all traits to the workload if MultiStageComponentApply is disabled
-	if utilfeature.DefaultMutableFeatureGate.Enabled(features.MultiStageComponentApply) {
-		serviceHealthy := false
-		needPostDispatchOutputs := componentOutputsConsumed(comp, af.Components)
-		for _, svc := range h.services {
-			if svc.Name == comp.Name {
-				serviceHealthy = svc.WorkloadHealthy
-				if !serviceHealthy && svc.Healthy {
-					serviceHealthy = true
-				}
-				break
-			}
-		}
-		// not including PostDispatch type traits in the workload if the component service is not healthy
-		// because PostDispatch type traits might have references to fields that are only populated when the service is healthy
-		if !serviceHealthy && !needPostDispatchOutputs {
-			nonPostDispatchTraits := []*appfile.Trait{}
-			for _, trait := range wl.Traits {
-				if trait.FullTemplate.TraitDefinition.Spec.Stage != v1beta1.PostDispatch {
-					nonPostDispatchTraits = append(nonPostDispatchTraits, trait)
-				}
-			}
-			wl.Traits = nonPostDispatchTraits
-		}
-	}
+	wl.Traits = h.renderedTraits(comp, wl.Traits, af)
 
 	readNamespace, _ := readPlacementFrom(ctx)
 	scope, err := h.componentReads().deliver(ctx, withRenderedTraits(comp, allTraits, wl.Traits), af.Components,

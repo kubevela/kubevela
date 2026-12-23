@@ -53,6 +53,36 @@ var _ = Describe("Resources recorded for a component", func() {
 		By("ComponentResources, which other callers use, still reads only the current and root trackers")
 		Expect(names(h.ComponentResources("db"))).Should(ConsistOf("db-shared"))
 	})
+
+	It("give the labels each manifest was applied with, or none where there is no manifest to read", func() {
+		with := func(name string, data *runtime.RawExtension) v1beta1.ManagedResource {
+			mr := managed("db", name, false)
+			mr.Data = data
+			return mr
+		}
+		object := &unstructured.Unstructured{Object: map[string]interface{}{}}
+		object.SetLabels(map[string]string{"from": "object"})
+		h := &resourceKeeper{
+			_currentRT: tracker(
+				with("just-recorded", &runtime.RawExtension{Object: object}),
+				with("read-back", &runtime.RawExtension{Raw: []byte(`{"metadata":{"labels":{"from":"json"}}}`)}),
+				with("unlabelled", &runtime.RawExtension{Raw: []byte(`{"metadata":{}}`)}),
+				with("reference-only", nil),
+				with("empty", &runtime.RawExtension{}),
+				with("broken", &runtime.RawExtension{Raw: []byte(`{"metadata":`)}),
+				managed("db", "deleted", true), managed("api", "other", false)),
+			_rootRT:     tracker(with("in-root", &runtime.RawExtension{Raw: []byte(`{"metadata":{"labels":{"from":"root"}}}`)})),
+			_historyRTs: []*v1beta1.ResourceTracker{tracker(managed("db", "earlier", false))},
+		}
+		got := map[string]string{}
+		for _, r := range h.ComponentManifestLabels("db") {
+			Expect(r.Data).Should(BeNil())
+			got[r.Name] = r.Labels["from"]
+		}
+		Expect(got).Should(Equal(map[string]string{"just-recorded": "object", "read-back": "json", "unlabelled": "",
+			"reference-only": "", "empty": "", "broken": "", "in-root": "root"}))
+		Expect(h._currentRT.Spec.ManagedResources[0].Data).ShouldNot(BeNil(), "the tracker keeps its manifests")
+	})
 })
 
 var _ = Describe("Whether the keeper applies over a live object", func() {
