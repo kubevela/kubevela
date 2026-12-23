@@ -245,6 +245,42 @@ var _ = Describe("PostDispatch Trait tests", Label("core-application"), Ordered,
 		})
 	})
 
+	Context("After the workflow ends", func() {
+		It("Should report a PostDispatch trait healthy soon after its output turns ready, without waiting for the resync", func() {
+			app := postDispatchApp(namespace, "app-postdispatch-late", common.ApplicationComponent{
+				Name:       "late-component",
+				Type:       "webservice",
+				Properties: rawJSON(`{"image":"nginx:1.21","port":80,"cpu":"100m","memory":"128Mi"}`),
+				Traits: []common.ApplicationTrait{
+					{Type: defs.lateTrait, Properties: rawJSON(`{"name":"trait-deployment-late","image":"nginx:1.21"}`)},
+				},
+			})
+			Expect(k8sClient.Create(ctx, app)).Should(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, app) })
+
+			By("The workflow ends")
+			Eventually(func(g Gomega) {
+				current := getApp(g, app)
+				g.Expect(current.Status.Workflow).ShouldNot(BeNil())
+				g.Expect(string(current.Status.Workflow.Phase)).Should(Equal("succeeded"))
+			}).WithTimeout(2 * time.Minute).WithPolling(time.Second).Should(Succeed())
+
+			By("The trait's output turns ready")
+			Eventually(func(g Gomega) {
+				expectReadyDeployment(g, "trait-deployment-late", 1)
+			}).WithTimeout(2 * time.Minute).WithPolling(time.Second).Should(Succeed())
+
+			// No reconcile is requested here: the e2e controller resyncs every
+			// minute, so only its own early check can report the trait in time.
+			By("The Application reports it well before the resync")
+			Eventually(func(g Gomega) {
+				current := getApp(g, app)
+				g.Expect(findTraitStatus(g, current, "late-component", defs.lateTrait).Healthy).Should(BeTrue())
+				g.Expect(current.Status.Phase).Should(Equal(common.ApplicationRunning))
+			}).WithTimeout(20 * time.Second).WithPolling(time.Second).Should(Succeed())
+		})
+	})
+
 	Context("Component without a health policy", func() {
 		It("Should render a PostDispatch trait from the component's status once the workload reports it", func() {
 			EventuallyReconciled(ctx, noHealthApp, func(g Gomega) {
@@ -295,6 +331,7 @@ type postDispatchDefs struct {
 	deploymentTrait string
 	cmTrait         string
 	flipTrait       string
+	lateTrait       string
 	statusTrait     string
 	markerTrait     string
 	boundedTrait    string
@@ -309,6 +346,7 @@ func createPostDispatchDefs(ctx context.Context) postDispatchDefs {
 		deploymentTrait: "test-deployment-trait" + suffix,
 		cmTrait:         "test-cm-trait" + suffix,
 		flipTrait:       "test-flip-trait" + suffix,
+		lateTrait:       "test-late-trait" + suffix,
 		statusTrait:     "test-status-trait" + suffix,
 		markerTrait:     "test-marker-trait" + suffix,
 		boundedTrait:    "test-bounded-trait" + suffix,
@@ -323,6 +361,7 @@ func createPostDispatchDefs(ctx context.Context) postDispatchDefs {
 isHealth: cm.data.readyReplicas != "2"
 `),
 		postDispatchTrait(defs.flipTrait, traitDeploymentTemplate(flipContainer), deploymentHealthPolicy),
+		postDispatchTrait(defs.lateTrait, traitDeploymentTemplate(lateContainer), deploymentHealthPolicy),
 		postDispatchTrait(defs.statusTrait, statusConfigMapTemplate, ""),
 		postDispatchTrait(defs.markerTrait, `
 outputs: marker: {
@@ -459,6 +498,15 @@ parameter: {
 // lands.
 const flipContainer = `
 				command: ["sh", "-c", "touch /tmp/ready && sleep 3600"]
+				readinessProbe: {
+					exec: command: ["cat", "/tmp/ready"]
+					periodSeconds: 1
+				}`
+
+// lateContainer turns ready some seconds after it starts, after the workflow
+// that dispatched it has ended.
+const lateContainer = `
+				command: ["sh", "-c", "sleep 10 && touch /tmp/ready && sleep 3600"]
 				readinessProbe: {
 					exec: command: ["cat", "/tmp/ready"]
 					periodSeconds: 1
