@@ -17,49 +17,30 @@ limitations under the License.
 package application
 
 import (
-	"context"
 	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
-	monitorContext "github.com/kubevela/pkg/monitor/context"
-
-	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
-	"github.com/oam-dev/kubevela/pkg/resourcekeeper"
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 )
-
-type stateKeeperStub struct {
-	resourcekeeper.ResourceKeeper
-	err error
-}
-
-func (s *stateKeeperStub) StateKeep(context.Context) error { return s.err }
 
 // The condition follows the latest repair, and appears only once one has failed.
 func TestStateKeepConditionFollowsTheLatestRepair(t *testing.T) {
-	r := &Reconciler{Recorder: event.NewNopRecorder()}
-	app := &v1beta1.Application{}
-	keeper := &stateKeeperStub{}
-	handler := &AppHandler{app: app, resourceKeeper: keeper}
-	run := func(err error) {
-		keeper.err = err
-		r.stateKeep(monitorContext.NewTraceContext(context.Background(), ""), handler, app)
-	}
+	status := &common.AppStatus{}
 
-	run(nil)
-	require.Empty(t, app.Status.Conditions, "an app whose repairs never failed gains no condition")
+	recordStateKeep(status, nil)
+	require.Empty(t, status.Conditions, "an app whose repairs never failed gains no condition")
 
-	run(errors.New("quota exceeded"))
-	got := app.Status.GetCondition(stateKeepCondition)
+	recordStateKeep(status, errors.New("quota exceeded"))
+	got := status.GetCondition(stateKeepCondition)
 	require.Equal(t, corev1.ConditionFalse, got.Status)
 	require.Contains(t, got.Message, "quota exceeded")
 
-	run(nil)
-	got = app.Status.GetCondition(stateKeepCondition)
+	recordStateKeep(status, nil)
+	got = status.GetCondition(stateKeepCondition)
 	require.Equal(t, corev1.ConditionTrue, got.Status)
 	require.Empty(t, got.Message)
-	require.Len(t, app.Status.Conditions, 1)
+	require.Len(t, status.Conditions, 1)
 }

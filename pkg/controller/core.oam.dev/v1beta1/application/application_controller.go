@@ -859,12 +859,21 @@ func (r *Reconciler) stateKeep(logCtx monitorContext.Context, handler *AppHandle
 	if err := handler.resourceKeeper.StateKeep(logCtx); err != nil {
 		logCtx.Error(err, "Failed to run prevent-configuration-drift")
 		r.Recorder.Event(app, event.Warning(velatypes.ReasonFailedStateKeep, err))
-		app.Status.SetConditions(condition.ErrorCondition(stateKeepCondition, err))
+		recordStateKeep(&app.Status, err)
 		return
 	}
-	// An Application whose repairs never failed carries no such condition.
-	if app.Status.GetCondition(stateKeepCondition).Status == corev1.ConditionFalse {
-		app.Status.SetConditions(condition.ReadyCondition(stateKeepCondition))
+	recordStateKeep(&app.Status, nil)
+}
+
+// recordStateKeep sets the StateKeep condition from the latest repair. An
+// Application whose repairs never failed carries no such condition.
+func recordStateKeep(status *common.AppStatus, err error) {
+	if err != nil {
+		status.SetConditions(condition.ErrorCondition(stateKeepCondition, err))
+		return
+	}
+	if status.GetCondition(stateKeepCondition).Status == corev1.ConditionFalse {
+		status.SetConditions(condition.ReadyCondition(stateKeepCondition))
 	}
 }
 
