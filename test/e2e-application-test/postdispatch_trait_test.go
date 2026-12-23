@@ -259,6 +259,34 @@ var _ = Describe("PostDispatch Trait tests", Label("core-application"), Ordered,
 			}).WithTimeout(time.Minute).WithPolling(time.Second).Should(Succeed())
 		})
 	})
+
+	Context("Parameters", func() {
+		// Admission does not render PostDispatch traits, but checks their parameters.
+		It("Should refuse an Application whose PostDispatch trait parameter is out of bound, and accept one in bound", func() {
+			component := func(count int) common.ApplicationComponent {
+				return common.ApplicationComponent{
+					Name:       "bounded-component",
+					Type:       defs.workerComp,
+					Properties: rawJSON(`{"name":"bounded-worker","image":"nginx:1.21"}`),
+					Traits: []common.ApplicationTrait{
+						{Type: defs.boundedTrait, Properties: rawJSON(fmt.Sprintf(`{"count":%d}`, count))},
+					},
+				}
+			}
+
+			refused := postDispatchApp(namespace, "app-postdispatch-out-of-bound", component(9))
+			err := k8sClient.Create(ctx, refused)
+			Expect(err).Should(HaveOccurred())
+			Expect(err.Error()).Should(And(
+				ContainSubstring(fmt.Sprintf(`cannot evaluate trait %q`, defs.boundedTrait)),
+				ContainSubstring("parameter.count: invalid value 9 (out of bound <=5)"),
+			))
+
+			accepted := postDispatchApp(namespace, "app-postdispatch-in-bound", component(3))
+			Expect(k8sClient.Create(ctx, accepted)).Should(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, accepted) })
+		})
+	})
 })
 
 // postDispatchDefs names the definitions the PostDispatch specs share. Names
@@ -269,6 +297,7 @@ type postDispatchDefs struct {
 	flipTrait       string
 	statusTrait     string
 	markerTrait     string
+	boundedTrait    string
 	workerComp      string
 	slowComp        string
 	noHealthComp    string
@@ -282,6 +311,7 @@ func createPostDispatchDefs(ctx context.Context) postDispatchDefs {
 		flipTrait:       "test-flip-trait" + suffix,
 		statusTrait:     "test-status-trait" + suffix,
 		markerTrait:     "test-marker-trait" + suffix,
+		boundedTrait:    "test-bounded-trait" + suffix,
 		workerComp:      "test-worker" + suffix,
 		slowComp:        "test-slow-worker" + suffix,
 		noHealthComp:    "test-no-health" + suffix,
@@ -304,6 +334,18 @@ outputs: marker: {
 	}
 	data: status: "deployed"
 }
+`, ""),
+		postDispatchTrait(defs.boundedTrait, `
+outputs: marker: {
+	apiVersion: "v1"
+	kind: "ConfigMap"
+	metadata: {
+		name: context.name + "-bounded"
+		namespace: context.namespace
+	}
+	data: count: "\(parameter.count)"
+}
+parameter: count: int & >=1 & <=5
 `, ""),
 		deploymentComponent(defs.workerComp, "", `isHealth: context.output.status.readyReplicas > 0`),
 		deploymentComponent(defs.slowComp, `

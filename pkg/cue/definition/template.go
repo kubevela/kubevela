@@ -443,19 +443,9 @@ func (td *traitDef) Complete(ctx process.Context, abstractTemplate string, param
 
 	abstractTemplate, _ = upgrade.EnsureCueVersionCompatibility(abstractTemplate, td.name, upgrade.TraitKind, upgrade.TemplateAreaMain)
 
-	var paramFile string
-	if params != nil {
-		resolved, err := sources.ResolveSourceExpressions(ctx, params, sources.SurfaceTrait)
-		if err != nil {
-			return errors.WithMessagef(err, "resolve source expressions for trait %s", td.name)
-		}
-		bt, err := renderParams(ctx, params, resolved)
-		if err != nil {
-			return errors.WithMessagef(err, "marshal parameter of trait %s", td.name)
-		}
-		if bt != "null" {
-			paramFile = fmt.Sprintf("%s: %s\n", velaprocess.ParameterFieldName, bt)
-		}
+	paramFile, err := td.paramFile(ctx, params)
+	if err != nil {
+		return err
 	}
 	buff := abstractTemplate + "\n" + paramFile
 
