@@ -1024,6 +1024,13 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 			continue
 		}
 
+		// The traits render and dispatch together, so a failure is recorded on
+		// each of them.
+		fail := func(err error) {
+			errs = append(errs, err)
+			h.addServiceStatus(true, withFailedPostDispatchTraits(svc, postDispatchTraits, err.Error()))
+		}
+
 		// Rendered from the stored spec, so its component reads are answered here,
 		// for the traits rendered. One that cannot be answered holds back this
 		// component's traits only, and is not a failure.
@@ -1033,7 +1040,7 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 			if sources.IsComponentReadNotReady(err) {
 				h.recordWaiting(comp, svc.Cluster, svc.Namespace, err)
 			} else {
-				errs = append(errs, errors.WithMessagef(err, "failed to deliver component reads to %s for PostDispatch traits", svc.Name))
+				fail(errors.WithMessagef(err, "failed to deliver component reads to %s for PostDispatch traits", svc.Name))
 			}
 			continue
 		}
@@ -1073,16 +1080,14 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 			}
 		})
 		if err != nil {
-			err = postDispatchManifestError(err, comp.Name, noLiveOutput)
-			errs = append(errs, err)
-			h.addServiceStatus(true, withFailedPostDispatchTraits(svc, postDispatchTraits, err.Error()))
+			fail(postDispatchManifestError(err, comp.Name, noLiveOutput))
 			continue
 		}
 
 		// Render traits
 		_, readyTraits, err := renderComponentsAndTraits(manifest, h.currentAppRev, svc.Cluster, svc.Namespace)
 		if err != nil {
-			errs = append(errs, errors.WithMessagef(err, "failed to render PostDispatch traits for component %s", comp.Name))
+			fail(errors.WithMessagef(err, "failed to render PostDispatch traits for component %s", comp.Name))
 			continue
 		}
 
@@ -1097,7 +1102,7 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 		// Dispatch the traits
 		dispatchCtx := multicluster.ContextWithClusterName(ctx.GetContext(), svc.Cluster)
 		if err := h.Dispatch(dispatchCtx, h.Client, svc.Cluster, common.WorkflowResourceCreator, readyTraits...); err != nil {
-			errs = append(errs, errors.WithMessagef(err, "failed to dispatch PostDispatch traits for component %s", comp.Name))
+			fail(errors.WithMessagef(err, "failed to dispatch PostDispatch traits for component %s", comp.Name))
 			continue
 		}
 		// Restore all traits and collect health status to update the application status.
@@ -1127,7 +1132,7 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 
 // withFailedPostDispatchTraits returns svc with traits recorded as unhealthy
 // with msg, in place of any status they had, so a trait that fails to render
-// shows in status.services instead of being left out.
+// or dispatch shows in status.services instead of being left out.
 func withFailedPostDispatchTraits(svc common.ApplicationComponentStatus, traits []*appfile.Trait, msg string) common.ApplicationComponentStatus {
 	failed := make(map[string]bool, len(traits))
 	for _, tr := range traits {
