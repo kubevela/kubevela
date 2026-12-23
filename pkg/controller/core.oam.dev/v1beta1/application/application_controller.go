@@ -441,7 +441,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	})
 	r.Recorder.Event(app, event.Normal(velatypes.ReasonDeployed, velatypes.MessageDeployed))
 	// Use Update instead of Patch when components were removed to properly clear status arrays
-	return r.gcResourceTrackers(logCtx, handler, phase, true, componentsRemoved)
+	result, gcErr := r.gcResourceTrackers(logCtx, handler, phase, true, componentsRemoved)
+	// Nothing else requeues a finished workflow before the resync, so a
+	// PostDispatch trait still waiting on its output is checked sooner.
+	if gcErr == nil && feature.DefaultMutableFeatureGate.Enabled(features.MultiStageComponentApply) {
+		resync := r.result(nil).forApp(app).defaultResync
+		wait := postDispatchWait(handler.services, postDispatchTraitTypes(appFile),
+			app.Status.Workflow.EndTime.Time, time.Now(), resync)
+		if wait > 0 && wait < result.RequeueAfter {
+			result.RequeueAfter = wait
+		}
+	}
+	return result, gcErr
 }
 
 // refreshPolicyMetadata brings changed policy labels and annotations to the app's resources
