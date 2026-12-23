@@ -42,13 +42,8 @@ import (
 // builtinPolicyTypes are the policy types KubeVela consumes directly rather than
 // rendering.
 //
-// Taken from the switch in parsePolicies. Note that parsePoliciesFromRevision
-// carries a *different* list - it omits replication - so an Application parsed
-// from a revision classifies that one policy differently from the same
-// Application parsed fresh. That inconsistency predates this file and is not
-// resolved here; the fresh-parse list is used because it is the one that governs
-// admission, which is where the expression rules are enforced. TestBuiltinPolicyTypesMatchParser
-// pins the agreement so the two cannot drift further apart unnoticed.
+// The switches in parsePolicies and parsePoliciesFromRevision carry the same list;
+// the tests in policy_kind_test.go hold all three together.
 var builtinPolicyTypes = map[string]bool{
 	v1alpha1.GarbageCollectPolicyType: true,
 	v1alpha1.ApplyOncePolicyType:      true,
