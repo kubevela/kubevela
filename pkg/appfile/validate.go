@@ -143,6 +143,16 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 			return errors.WithMessagef(err, "cannot create the validation process context of app=%s in namespace=%s", a.Name, a.Namespace)
 		}
 
+		// PostDispatch traits are not rendered here. Their parameters depend on
+		// neither the live workload nor the component's content, so they are
+		// checked even for a component that renders a placeholder below.
+		for _, tr := range postDispatchTraits(wl) {
+			pCtx.PushData(velaprocess.ContextTraitType, tr.Name)
+			if err := tr.ValidateParams(pCtx); err != nil {
+				return errors.WithMessagef(err, "cannot evaluate trait %q", tr.Name)
+			}
+		}
+
 		// Under a validation-only context the addon and crate providers return a
 		// placeholder Application instead of fetching the real one, so any trait
 		// evaluated here would be checked against content that does not exist yet
@@ -195,6 +205,19 @@ func validatedTraits(wl *Component) []*Trait {
 			continue
 		}
 		out = append(out, tr)
+	}
+	return out
+}
+
+// postDispatchTraits returns the CUE traits validatedTraits leaves out for
+// their stage. Admission checks only their parameters.
+func postDispatchTraits(wl *Component) []*Trait {
+	var out []*Trait
+	for _, tr := range wl.Traits {
+		if tr.CapabilityCategory == types.CUECategory && tr.FullTemplate != nil &&
+			tr.FullTemplate.TraitDefinition.Spec.Stage == v1beta1.PostDispatch {
+			out = append(out, tr)
+		}
 	}
 	return out
 }
