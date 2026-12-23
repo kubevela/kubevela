@@ -805,3 +805,25 @@ func TestGenerateOneOfRepeatedBranch(t *testing.T) {
 	assert.Equal(t, []string{"X", "Y"}, labels, "a repeated branch is one option, and the others stand")
 	assert.Len(t, uiParam(t, ps.UI, "w").SubParameterGroupOption, 2, "field names are compared whole, whatever they hold")
 }
+
+func TestCheckHintsForAdditionalValues(t *testing.T) {
+	mode := &Field{Name: "enabled", Kind: KindBool}
+	child := &Field{Name: "name", Kind: KindString, Optional: true}
+	child.UI.ShowWhen = []string{"enabled", "../known", "missing"}
+	value := &Field{Kind: KindString, Optional: true, Enum: []any{"argo"}}
+	value.UI.OptionLabels = map[string]string{"argo": "Argo CD", "missing": "Invalid"}
+	value.UI.OptionsRequireAddon = map[string]string{"argo": "argo-cd", "missing": "invalid"}
+	value.UI.ShowWhen = []string{"enabled"}
+	root := &Field{Kind: KindObject, Fields: []*Field{
+		{Name: "labels", Kind: KindMap, Values: value},
+		{Name: "gates", Kind: KindObject, Fields: []*Field{{Name: "known", Kind: KindBool}},
+			Values: &Field{Kind: KindObject, Fields: []*Field{mode, child}}},
+	}}
+
+	root.checkHints()
+
+	assert.Equal(t, map[string]string{"argo": "Argo CD"}, value.UI.OptionLabels)
+	assert.Equal(t, map[string]string{"argo": "argo-cd"}, value.UI.OptionsRequireAddon)
+	assert.Empty(t, value.UI.ShowWhen)
+	assert.Equal(t, []string{"enabled", "../known"}, child.UI.ShowWhen)
+}
