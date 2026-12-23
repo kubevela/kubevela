@@ -43,6 +43,7 @@ import (
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamprovidertypes "github.com/oam-dev/kubevela/pkg/workflow/providers/types"
+	wfsteps "github.com/oam-dev/kubevela/pkg/workflow/step"
 )
 
 // checkAppliedComponentHealth is checkComponentHealth for a component whose
@@ -165,18 +166,18 @@ func (h *AppHandler) appliedObjects(wl *appfile.Component, allTraits []*appfile.
 }
 
 // appliedWithOtherParameters is whether comp may have been applied with
-// parameters its spec does not hold: a workflow input or a step run per item
-// fills them in, or an override policy patches them.
+// parameters its spec does not hold: a workflow input, a step run per item or a
+// custom step fills them in, or an override policy patches them.
 func appliedWithOtherParameters(comp common.ApplicationComponent, af *appfile.Appfile) bool {
 	if len(comp.Inputs) > 0 {
 		return true
 	}
 	for _, step := range af.WorkflowSteps {
-		if step.ForEach != nil || inputsReach(comp.Name, step.WorkflowStepBase) {
+		if step.ForEach != nil || mayChangeParameters(comp.Name, step.WorkflowStepBase) {
 			return true
 		}
 		for _, sub := range step.SubSteps {
-			if inputsReach(comp.Name, sub) {
+			if mayChangeParameters(comp.Name, sub) {
 				return true
 			}
 		}
@@ -193,14 +194,21 @@ func appliedWithOtherParameters(comp common.ApplicationComponent, af *appfile.Ap
 	return false
 }
 
-// inputsReach is whether step's inputs can end up in the named component. An
-// apply-component step's reach the one it applies; any other type of step may
-// apply any component.
-func inputsReach(component string, step wfTypesv1alpha1.WorkflowStepBase) bool {
+// mayChangeParameters is whether step may apply the named component with
+// parameters its spec does not hold: through the step's inputs, or in the
+// template of a step of any type but those that apply a component as written.
+func mayChangeParameters(component string, step wfTypesv1alpha1.WorkflowStepBase) bool {
+	switch step.Type {
+	case wfTypes.WorkflowStepTypeSuspend, wfTypes.WorkflowStepTypeStepGroup, wfsteps.DeployWorkflowStep:
+		return len(step.Inputs) > 0
+	case wfTypes.WorkflowStepTypeApplyComponent, wfTypes.WorkflowStepTypeBuiltinApplyComponent:
+	default:
+		return true
+	}
 	if len(step.Inputs) == 0 {
 		return false
 	}
-	if step.Type != wfTypes.WorkflowStepTypeApplyComponent || step.Properties == nil {
+	if step.Properties == nil {
 		return true
 	}
 	applies := struct {

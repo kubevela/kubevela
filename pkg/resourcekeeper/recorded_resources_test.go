@@ -74,6 +74,7 @@ var _ = Describe("Resources recorded for a component", func() {
 			_rootRT:     tracker(with("in-root", &runtime.RawExtension{Raw: []byte(`{"metadata":{"labels":{"from":"root"}}}`)})),
 			_historyRTs: []*v1beta1.ResourceTracker{tracker(managed("db", "earlier", false))},
 		}
+		current, root := h._currentRT.DeepCopy(), h._rootRT.DeepCopy()
 		got := map[string]string{}
 		for _, r := range h.ComponentManifestLabels("db") {
 			Expect(r.Data).Should(BeNil())
@@ -81,7 +82,8 @@ var _ = Describe("Resources recorded for a component", func() {
 		}
 		Expect(got).Should(Equal(map[string]string{"just-recorded": "object", "read-back": "json", "unlabelled": "",
 			"reference-only": "", "empty": "", "broken": "", "in-root": "root"}))
-		Expect(h._currentRT.Spec.ManagedResources[0].Data).ShouldNot(BeNil(), "the tracker keeps its manifests")
+		Expect(h._currentRT).Should(Equal(current))
+		Expect(h._rootRT).Should(Equal(root))
 	})
 })
 

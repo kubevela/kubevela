@@ -670,6 +670,27 @@ spec:
 		}
 	})
 
+	It("renders a component a custom step applies with properties of its own, when its health reads parameters", func() {
+		install("ComponentDefinition", "reads", `
+spec:
+  workload: {type: autodetects.core.oam.dev}
+  status: {healthPolicy: "isHealth: context.output.data.v == parameter.v"}
+  schematic: {cue: {template: "output: {apiVersion: \"v1\", kind: \"ConfigMap\", metadata: name: context.name, data: v: parameter.v}\nparameter: v: string"}}`)
+		install("WorkflowStepDefinition", "patched", `
+spec:
+  schematic: {cue: {template: "import \"vela/op\"\nload: op.#Load\napply: op.#ApplyComponent & {value: {name: \"reads\", type: \"reads\", properties: v: \"x\"}, waitHealthy: false}\nparameter: {}"}}`)
+		app := runToEnd(create("app", `
+  components:
+  - {name: reads, type: reads, properties: {}}
+  workflow:
+    steps:
+    - {name: go, type: patched}`))
+		reconcileOnce(app)
+		app = get(app)
+		Expect(app.Status.Phase).Should(Equal(common.ApplicationRunning), "%+v", app.Status.Services)
+		Expect(app.Status.Services).Should(HaveLen(1))
+	})
+
 	It("does not render for an override policy that only selects", func() {
 		installShipped("webservice", "gateway", "deploy")
 		app := runToEnd(create("app", `
@@ -876,7 +897,10 @@ func TestAppliedWithOtherParameters(t *testing.T) {
 		"inputs of an unreadable step":         {web, steps(step("apply-component", `{"component":`, 1)), true},
 		"inputs of a step naming no component": {web, steps(step("apply-component", `{}`, 1)), true},
 		"inputs of a step with no properties":  {web, steps(step("apply-component", "", 1)), true},
-		"inputs of another type of step":       {web, steps(step("custom", "", 1)), true},
+		"another type of step, with no inputs": {web, steps(step("custom", "", 0)), true},
+		"another type of sub-step":             {web, steps(step("step-group", "", 0, step("custom", "", 0).WorkflowStepBase)), true},
+		"steps that apply it as written":       {web, steps(step("deploy", "", 0), step("step-group", "", 0, step("builtin-apply-component", `{"component":"web"}`, 0).WorkflowStepBase)), false},
+		"inputs of a deploy step":              {web, steps(step("deploy", "", 1)), true},
 		"inputs of a sub-step":                 {web, steps(step("step-group", "", 0, step("apply-component", `{"component":"web"}`, 1).WorkflowStepBase)), true},
 		"a step run per item":                  {web, steps(perItem), true},
 		"an override that patches":             {web, policy("override", `{"components":[{"name":"web"}]}`), true},
