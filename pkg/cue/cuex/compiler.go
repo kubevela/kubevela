@@ -31,6 +31,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/addon"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/application"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/config"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/crate"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/guardedhttp"
@@ -76,6 +77,7 @@ func SourcePackages() []cuexruntime.Package {
 		base64.Package,
 		registry.Package,
 		velaconfig.Package,
+		application.Package,
 		cueext.Package,
 	}
 }

@@ -138,7 +138,7 @@ func TestSourceCompilerKeepsFetchingPackages(t *testing.T) {
 // the new package is a fetch or an action.
 func TestSourceCompilerPackageSetIsDeliberate(t *testing.T) {
 	require.ElementsMatch(t, []string{
-		"base64", "cue", "http", "kube", "registry", "velaconfig",
+		"base64", "cue", "http", "kube", "registry", "velaconfig", "application",
 	}, sourceCompilerPackageNames(),
 		"the source package set changed; a source may fetch, not act")
 }
