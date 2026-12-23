@@ -17,10 +17,19 @@ limitations under the License.
 package appfile
 
 import (
+	"context"
 	"os"
 	"regexp"
 	"sort"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	common2 "github.com/oam-dev/kubevela/pkg/utils/common"
 )
 
 // IsBuiltinPolicyType must agree with the switch that decides which policies are
@@ -34,9 +43,18 @@ func TestBuiltinPolicyTypesMatchParser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading parser.go: %v", err)
 	}
-	fn := regexp.MustCompile(`(?s)func \(p \*Parser\) parsePolicies\(.*?\n}`).Find(src)
+	for _, parser := range []string{"parsePolicies", "parsePoliciesFromRevision"} {
+		t.Run(parser, func(t *testing.T) { requireBuiltinPolicyTypes(t, src, parser) })
+	}
+}
+
+// requireBuiltinPolicyTypes fails unless the switch in the named function of src
+// lists the types in builtinPolicyTypes and no others.
+func requireBuiltinPolicyTypes(t *testing.T, src []byte, parser string) {
+	t.Helper()
+	fn := regexp.MustCompile(`(?s)func \(p \*Parser\) ` + parser + `\(.*?\n}`).Find(src)
 	if fn == nil {
-		t.Fatal("could not find parsePolicies")
+		t.Fatalf("could not find %s", parser)
 	}
 
 	var inSwitch []string
@@ -69,12 +87,12 @@ func TestBuiltinPolicyTypesMatchParser(t *testing.T) {
 	sort.Strings(missing)
 	sort.Strings(extra)
 	if len(missing) > 0 {
-		t.Errorf("parsePolicies treats %v as built-in but builtinPolicyTypes does not; "+
-			"they would be given the rendered policy's expression rules", missing)
+		t.Errorf("%s treats %v as built-in but builtinPolicyTypes does not; "+
+			"they would be given the rendered policy's expression rules", parser, missing)
 	}
 	if len(extra) > 0 {
-		t.Errorf("builtinPolicyTypes lists %v but parsePolicies renders them; "+
-			"their expressions would be substituted twice", extra)
+		t.Errorf("builtinPolicyTypes lists %v but %s renders them; "+
+			"their expressions would be substituted twice", extra, parser)
 	}
 }
 
@@ -85,4 +103,23 @@ func mustRead(t *testing.T, name string) []byte {
 		t.Fatalf("reading %s: %v", name, err)
 	}
 	return b
+}
+
+// An Application pinned to a revision is parsed from it on every reconcile, and
+// a built-in policy has no PolicyDefinition there to be found.
+func TestParsePoliciesFromRevisionAcceptsBuiltinTypes(t *testing.T) {
+	p := NewApplicationParser(fake.NewClientBuilder().WithScheme(common2.Scheme).Build())
+	for policyType := range builtinPolicyTypes {
+		t.Run(policyType, func(t *testing.T) {
+			app := &v1beta1.Application{
+				ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
+				Spec: v1beta1.ApplicationSpec{Policies: []v1beta1.AppPolicy{{
+					Name: "p", Type: policyType, Properties: &runtime.RawExtension{Raw: []byte(`{}`)},
+				}}},
+			}
+			af := &Appfile{Name: "a", Namespace: "ns", app: app, AppRevision: &v1beta1.ApplicationRevision{ObjectMeta: metav1.ObjectMeta{Name: "a-v1"}}}
+			require.NoError(t, p.parsePoliciesFromRevision(context.Background(), af))
+			require.Empty(t, af.ParsedPolicies, "a built-in policy renders nothing")
+		})
+	}
 }
