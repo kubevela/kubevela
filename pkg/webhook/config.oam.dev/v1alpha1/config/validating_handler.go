@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	configv1alpha1 "github.com/oam-dev/kubevela/apis/config.oam.dev/v1alpha1"
+	"github.com/oam-dev/kubevela/pkg/accessrules"
 	"github.com/oam-dev/kubevela/pkg/auth"
 	legacyconfig "github.com/oam-dev/kubevela/pkg/config"
 	icontext "github.com/oam-dev/kubevela/pkg/config/context"
@@ -99,6 +100,10 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 		return admission.ValidationResponse(true, "")
 	}
 
+	if resp := h.checkAccessRules(ctx, req, obj, asController); resp != nil {
+		return *resp
+	}
+
 	creating := req.Operation == admissionv1.Create
 	templateNS := legacyconfig.TemplateRefNamespace(obj.Spec.TemplateRef)
 	// Who the Config is used from: its own namespace, or for the controller writing on behalf
@@ -161,6 +166,62 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 		return admission.Denied(fmt.Sprintf("%s (requestUID=%s)", err.Error(), req.UID))
 	}
 	return admission.ValidationResponse(true, "")
+}
+
+// checkAccessRules refuses a Config of an access-rule template (the chart's, in the system
+// definition namespace) that would not be honoured as written, and a namespace-sharing Config
+// its author may not write. Sharing opens the namespace, so it needs update on the Namespace,
+// a namespace administrator's right, not only the right to write Configs there. The controller
+// has no user to ask, so it may write one only for an Application in the system definition
+// namespace. Properties must be inline: a propertiesFrom Secret is editable by anyone with edit
+// in the namespace.
+func (h *ValidatingHandler) checkAccessRules(ctx context.Context, req admission.Request, obj *configv1alpha1.Config, asController bool) *admission.Response {
+	ref := obj.Spec.TemplateRef
+	if !accessrules.IsTemplate(ref.Name) || legacyconfig.TemplateRefNamespace(ref) != oam.SystemDefinitionNamespace {
+		return nil
+	}
+	deny := func(format string, args ...interface{}) *admission.Response {
+		resp := admission.Denied(fmt.Sprintf("%s (requestUID=%s)", fmt.Sprintf(format, args...), req.UID))
+		return &resp
+	}
+	if obj.Spec.PropertiesFrom != nil {
+		return deny("a %s Config takes its rules from spec.properties only, not spec.propertiesFrom", ref.Name)
+	}
+	var raw []byte
+	if obj.Spec.Properties != nil {
+		raw = obj.Spec.Properties.Raw
+	}
+	if _, err := accessrules.Parse(obj.Namespace, obj.Name, ref.Name, raw); err != nil {
+		return deny("%s Config %s/%s: %v", ref.Name, obj.Namespace, obj.Name, err)
+	}
+	if ref.Name != accessrules.TemplateNamespaceSharing {
+		return nil
+	}
+	ns := &corev1.Namespace{}
+	if err := h.Client.Get(ctx, client.ObjectKey{Name: obj.Namespace}, ns); err != nil {
+		resp := admission.Errored(http.StatusInternalServerError, fmt.Errorf("cannot read Namespace %s: %w", obj.Namespace, err))
+		return &resp
+	}
+	if accessrules.Isolated(ns.Annotations) {
+		return deny("Namespace %s is isolated (%s), so it cannot be shared", obj.Namespace, accessrules.AnnotationIsolated)
+	}
+	if asController {
+		if obj.Labels[oam.LabelAppNamespace] == oam.SystemDefinitionNamespace {
+			return nil
+		}
+		return deny("a %s Config opens Namespace %s, which needs update on it; the controller writes this config with no user to ask, so only an Application in %s may",
+			ref.Name, obj.Namespace, oam.SystemDefinitionNamespace)
+	}
+	allowed, err := auth.UserCan(ctx, h.Client, req.UserInfo, authorizationv1.ResourceAttributes{Verb: "update", Resource: "namespaces", Name: obj.Namespace})
+	if err != nil {
+		resp := admission.Errored(http.StatusInternalServerError, err)
+		return &resp
+	}
+	if !allowed {
+		return deny("a %s Config opens Namespace %s, so it needs update on that Namespace: %s may not update Namespace %s",
+			ref.Name, obj.Namespace, req.UserInfo.Username, obj.Namespace)
+	}
+	return nil
 }
 
 // checkPropertiesSecretAccess refuses a Config whose properties come from a Secret its author

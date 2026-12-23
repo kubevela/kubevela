@@ -325,21 +325,25 @@ var _ = Describe("Test the config provider", func() {
 		setStatus(ctx, "hub-kubevela", configv1alpha1.ConfigPhaseAvailable, "")
 	})
 
-	// reviewingClient answers every SubjectAccessReview with allowed and records what it was
-	// asked; every other call goes to the suite's API server.
-	reviewingClient := func(allowed bool, reviews *[]authorizationv1.ResourceAttributes) client.Client {
+	// verbReviewingClient answers each SubjectAccessReview with whether allows its verb and
+	// records what it was asked; every other call goes to the suite's API server.
+	verbReviewingClient := func(allows func(verb string) bool, reviews *[]authorizationv1.ResourceAttributes) client.Client {
 		watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 		Expect(err).ToNot(HaveOccurred())
 		return interceptor.NewClient(watching, interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				if review, ok := obj.(*authorizationv1.SubjectAccessReview); ok {
 					*reviews = append(*reviews, *review.Spec.ResourceAttributes)
-					review.Status.Allowed = allowed
+					review.Status.Allowed = allows(review.Spec.ResourceAttributes.Verb)
 					return nil
 				}
 				return c.Create(ctx, obj, opts...)
 			},
 		})
+	}
+	// reviewingClient answers every SubjectAccessReview with allowed.
+	reviewingClient := func(allowed bool, reviews *[]authorizationv1.ResourceAttributes) client.Client {
+		return verbReviewingClient(func(string) bool { return allowed }, reviews)
 	}
 	asAlice := request.WithUser(ctx, &user.DefaultInfo{Name: "alice", Groups: []string{"scope-users"}})
 
@@ -479,6 +483,24 @@ var _ = Describe("Test the config provider", func() {
 		Expect(got).Should(HaveKeyWithValue("registry", "platform-registry.example"))
 		_, err = List(asAlice, shared, ListVars{Namespace: "vela-system", Template: "shared-read"})
 		Expect(err).ToNot(HaveOccurred())
+
+		By("a user allowed to read another namespace's configs lists them")
+		var readReviews []authorizationv1.ResourceAttributes
+		allowRead := reviewingClient(true, &readReviews)
+		listed, err := List(asAlice, Deps{Factory: config.NewConfigFactory(allowRead), Client: allowRead, AppLabels: map[string]string{oam.LabelAppNamespace: "default"}}, ListVars{Namespace: "wf-b", Template: "shared-read"})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(listed).Should(HaveLen(1))
+		Expect(listed[0]).Should(HaveKeyWithValue("name", "tenant-db"))
+		Expect(readReviews).Should(ContainElement(authorizationv1.ResourceAttributes{Verb: "list", Group: "config.oam.dev", Version: "v1alpha1", Resource: "configs", Namespace: "wf-b"}))
+		Expect(readReviews).Should(ContainElement(authorizationv1.ResourceAttributes{Verb: "get", Group: "config.oam.dev", Version: "v1alpha1", Resource: "configs", Namespace: "wf-b", Name: "tenant-db"}))
+
+		By("a user who may list another namespace's configs but not read them lists none")
+		var listOnly []authorizationv1.ResourceAttributes
+		listNotGet := verbReviewingClient(func(verb string) bool { return verb == "list" }, &listOnly)
+		listed, err = List(asAlice, Deps{Factory: config.NewConfigFactory(listNotGet), Client: listNotGet, AppLabels: map[string]string{oam.LabelAppNamespace: "default"}}, ListVars{Namespace: "wf-b", Template: "shared-read"})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(listed).Should(BeEmpty())
+		Expect(listOnly).Should(ContainElement(authorizationv1.ResourceAttributes{Verb: "get", Group: "config.oam.dev", Version: "v1alpha1", Resource: "configs", Namespace: "wf-b", Name: "tenant-db"}))
 
 		By("a write elsewhere creates or overwrites, so it is reviewed for both")
 		reviews = nil

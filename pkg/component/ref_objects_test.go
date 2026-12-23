@@ -37,6 +37,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/pkg/features"
+	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
 
 func TestGetLabelSelectorFromRefObjectSelector(t *testing.T) {
@@ -460,6 +461,9 @@ func TestSelectRefObjectsForDispatch(t *testing.T) {
 			IsClusterRole: true,
 		},
 	}
+	prevGrants := renderscope.DefaultGrants
+	renderscope.DefaultGrants = renderscope.NewGrants(func() client.Reader { return k8sClient }, 0)
+	t.Cleanup(func() { renderscope.DefaultGrants = prevGrants })
 	for name, tt := range testcases {
 		t.Run(name, func(t *testing.T) {
 			if tt.Scope == "" {

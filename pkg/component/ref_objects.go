@@ -38,6 +38,7 @@ import (
 
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/common"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
+	"github.com/oam-dev/kubevela/pkg/accessrules"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/legacy"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
@@ -106,6 +107,16 @@ func ValidateRefObjectSelector(selector v1alpha1.ObjectReferrer) error {
 	return nil
 }
 
+// refObjectsRuleAllows reports whether a cluster-scoped-access rule lets
+// ref-objects components of Applications in appNs refer to objects of gk.
+func refObjectsRuleAllows(ctx context.Context, appNs string, gk schema.GroupKind) bool {
+	if accessrules.Default == nil {
+		return false
+	}
+	ns, err := renderscope.DefaultGrants.Namespace(ctx, appNs)
+	return err == nil && accessrules.Default.RefObjects(ctx, ns, gk)
+}
+
 // ClearRefObjectForDispatch reset the objects for dispatch
 func ClearRefObjectForDispatch(un *unstructured.Unstructured) {
 	un.SetResourceVersion("")
@@ -152,11 +163,20 @@ func SelectRefObjectsForDispatch(ctx context.Context, cli client.Client, appNs s
 	if err != nil {
 		return nil, err
 	}
+	// An isolated namespace grants nothing into it, the cluster-wide ref-objects
+	// scopes and the legacy flags included.
+	onHub := selector.Cluster == "" || selector.Cluster == multicluster.ClusterLocalName
+	if isNamespaced && onHub && ns != appNs && appNs != oam.SystemDefinitionNamespace {
+		if err := renderscope.DefaultGrants.Isolation(ctx, ns); err != nil {
+			return nil, errors.Errorf("component %s of an Application in namespace %s may not refer to %s objects in namespace %s: %v",
+				compName, appNs, gvk.Kind, ns, err)
+		}
+	}
 	// In namespace scope a selector resolves only namespaced objects in the Application's own
 	// namespace. A cluster-scoped kind has no namespace to confine it to, and the read runs as
 	// the controller, so it would reach every object of that kind on the hub: ResourceTrackers
 	// hold other tenants' rendered manifests, Secrets included. It is refused before any read.
-	if !isNamespaced && RefObjectsAvailableScope == RefObjectsAvailableScopeNamespace {
+	if !isNamespaced && RefObjectsAvailableScope == RefObjectsAvailableScopeNamespace && !refObjectsRuleAllows(ctx, appNs, gvk.GroupKind()) {
 		if err := LegacyRefObjectsClusterScoped.Check(ctx, nil, nil, "ref-objects-cluster-scoped",
 			fmt.Sprintf("component %s of an Application in namespace %s may not refer to cluster-scoped %s objects when ref-objects are limited to the application's namespace", compName, appNs, gvk.Kind)); err != nil {
 			return nil, err
@@ -190,8 +210,7 @@ func SelectRefObjectsForDispatch(ctx context.Context, cli client.Client, appNs s
 		}
 		objs = append(objs, un)
 	}
-	if isNamespaced && gvk.Group == "" && gvk.Kind == "Secret" && ns != appNs && appNs != oam.SystemDefinitionNamespace &&
-		(selector.Cluster == "" || selector.Cluster == multicluster.ClusterLocalName) {
+	if isNamespaced && gvk.Group == "" && gvk.Kind == "Secret" && ns != appNs && appNs != oam.SystemDefinitionNamespace && onHub {
 		if err := secretsGranted(ctx, appNs, compName, objs); err != nil {
 			return nil, err
 		}

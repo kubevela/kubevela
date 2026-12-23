@@ -176,6 +176,18 @@ helm install --create-namespace -n vela-system kubevela kubevela/vela-core --wai
 | `definitionRestrictions.overrides.addon.namespaces`    | Namespaces whose Applications may use the `addon` component type                                                                                    | `["vela-system"]` |
 | `definitionRestrictions.overrides.vela-cli.namespaces` | Namespaces whose Applications may use the `vela-cli` workflow step                                                                                  | `["vela-system"]` |
 
+### Access rule parameters
+
+Access rules loosen the 1.12 confinement for the namespaces they match, without a --legacy-* flag:
+namespace-access and cluster-scoped-access Configs, written by an administrator in the system
+definition namespace, and namespace-sharing Configs, written in a tenant's own namespace by
+someone who may update that Namespace. Without a Config of these templates nothing changes.
+Access rules need the system definition namespace to be vela-system: only rules there take effect.
+
+| Name                                 | Description                                                                                                                    | Value  |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ | ------ |
+| `accessRules.installConfigTemplates` | Install the namespace-access, cluster-scoped-access and namespace-sharing ConfigTemplates into the system definition namespace | `true` |
+
 ### Legacy behaviour parameters
 
 Each setting keeps, for a while, a behaviour a security fix removed:

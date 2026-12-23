@@ -354,13 +354,11 @@ var kubeChecks = map[string]kubeCheck{
 			return err
 		}
 		if c.Filter != nil {
-			// deletes every object of the type matching the filter: for an
-			// Application outside vela-system, only where it may also list them
+			// deletes every object of the type matching the filter: only where
+			// it may also list them
 			t := renderscope.ListTargetOf(cli, c.Cluster, obj, c.Filter.Namespace)
-			if s, _ := renderscope.From(ctx); s.AppNamespace != oam.SystemDefinitionNamespace {
-				if err := renderscope.CheckRead(ctx, t); err != nil {
-					return err
-				}
+			if err := renderscope.CheckRead(ctx, t); err != nil {
+				return err
 			}
 			return renderscope.CheckWrite(ctx, t)
 		}
