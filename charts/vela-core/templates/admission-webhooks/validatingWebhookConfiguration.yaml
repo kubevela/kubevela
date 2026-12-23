@@ -54,6 +54,9 @@ webhooks:
         operations:
           - CREATE
           - UPDATE
+          {{- if .Values.featureGates.guardInUseCrateRemoval }}
+          - DELETE
+          {{- end }}
         resources:
           - applications
     timeoutSeconds: {{ .Values.admissionWebhookTimeout }}

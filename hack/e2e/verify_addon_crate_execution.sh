@@ -20,7 +20,7 @@ go test ./test/e2e-addon-crate-test -run '^TestAddonCrateE2E$' -count=1 \
   -ginkgo.dry-run -ginkgo.fail-on-empty -ginkgo.json-report="$report_dir/all.json"
 
 # Update when addon/crate coverage changes intentionally.
-expected_specs=184
+expected_specs=189
 
 jq -e -r --argjson expected "$expected_specs" '
   .[0].SpecReports | map(select(.LeafNodeType == "It")) as $specs |
@@ -35,7 +35,7 @@ jq -e -r --argjson expected "$expected_specs" '
 
 # make e2e-addon-crate-test can split the suite across two clusters with this
 # filter and its negation; together they must still run every spec once.
-expected_serial_specs=13
+expected_serial_specs=16
 serial_filter=$(<test/e2e-addon-crate-test/serial-label-filter)
 for part in serial rest; do
   filter=$serial_filter
