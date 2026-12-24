@@ -272,6 +272,10 @@ func workflowstepsCounterpart(modulePath, file string) string {
 	if _, err := os.Stat(counterpart); err != nil {
 		return ""
 	}
+	// Only a counterpart that is itself a definition supersedes the legacy file.
+	if isDef, err := IsGoDefinitionFile(counterpart); err != nil || !isDef {
+		return ""
+	}
 	return counterpart
 }
 
@@ -630,17 +634,17 @@ func discoverAndLoadDefinitions(ctx context.Context, modulePath string, opts Mod
 		}
 
 		for _, file := range files {
-			// Per-file precedence: the workflowsteps/ copy wins on collision,
-			// legacy-only steps still load.
-			if supersededByWorkflowSteps(modulePath, file) {
-				continue
-			}
-
 			// Skip files we've already processed (from overlapping directory scans)
 			if seenFiles[file] {
 				continue
 			}
 			seenFiles[file] = true
+
+			// Per-file precedence: the workflowsteps/ copy wins on collision,
+			// legacy-only steps still load.
+			if supersededByWorkflowSteps(modulePath, file) {
+				continue
+			}
 
 			// Skip test files unless requested
 			if !opts.IncludeTests && strings.HasSuffix(file, "_test.go") {
@@ -731,17 +735,17 @@ func discoverAndLoadDefinitionsFallback(ctx context.Context, modulePath string, 
 			default:
 			}
 
-			// Per-file precedence: the workflowsteps/ copy wins on collision,
-			// legacy-only steps still load.
-			if supersededByWorkflowSteps(modulePath, file) {
-				continue
-			}
-
 			// Skip files we've already processed (from overlapping directory scans)
 			if seenFiles[file] {
 				continue
 			}
 			seenFiles[file] = true
+
+			// Per-file precedence: the workflowsteps/ copy wins on collision,
+			// legacy-only steps still load.
+			if supersededByWorkflowSteps(modulePath, file) {
+				continue
+			}
 
 			if !opts.IncludeTests && strings.HasSuffix(file, "_test.go") {
 				continue
@@ -872,15 +876,15 @@ func ListModule(ctx context.Context, moduleRef string, opts ModuleLoadOptions) (
 			return nil, fmt.Errorf("failed to discover definitions in %s: %w", dirPath, err)
 		}
 		for _, file := range files {
+			if seenFiles[file] || (!opts.IncludeTests && strings.HasSuffix(file, "_test.go")) {
+				continue
+			}
+			seenFiles[file] = true
 			// Per-file precedence: the workflowsteps/ copy wins on collision,
 			// legacy-only steps still load.
 			if supersededByWorkflowSteps(modulePath, file) {
 				continue
 			}
-			if seenFiles[file] || (!opts.IncludeTests && strings.HasSuffix(file, "_test.go")) {
-				continue
-			}
-			seenFiles[file] = true
 			defs, err := analyzeGoFileStatic(file)
 			if err != nil {
 				module.Definitions = append(module.Definitions, LoadResult{
