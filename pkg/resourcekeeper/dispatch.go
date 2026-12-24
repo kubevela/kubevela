@@ -164,6 +164,9 @@ func (h *resourceKeeper) dispatch(ctx context.Context, manifests []*unstructured
 		applyCtx := pkgmulticluster.WithCluster(ctx, oam.GetCluster(manifest))
 		applyCtx = h.asRequester(applyCtx)
 		ao := append(h.policyApplyOptions(manifest), applyOpts...)
+		if ignorePaths := h.getApplyOnceIgnorePaths(manifest, v1alpha1.ApplyOnceStrategyOnAppUpdate); len(ignorePaths) > 0 {
+			ao = append([]apply.ApplyOption{apply.IgnorePaths(ignorePaths)}, ao...)
+		}
 		manifest, err := applyStrategies(applyCtx, h, manifest, v1alpha1.ApplyOnceStrategyOnAppUpdate)
 		if err != nil {
 			return errors.Wrapf(err, "failed to apply once policy for %s", h.owner.Name())

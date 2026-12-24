@@ -33,6 +33,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/resourcetracker"
+	"github.com/oam-dev/kubevela/pkg/utils/apply"
 	velaerrors "github.com/oam-dev/kubevela/pkg/utils/errors"
 )
 
@@ -78,6 +79,7 @@ func (h *resourceKeeper) StateKeep(ctx context.Context) error {
 				return errors.Wrapf(err, "failed to decode resource %s from resourcetracker", mr.ResourceKey())
 			}
 			applyCtx := pkgmulticluster.WithCluster(ctx, mr.Cluster)
+			ignorePaths := h.getApplyOnceIgnorePaths(manifest, v1alpha1.ApplyOnceStrategyOnAppStateKeep)
 			manifest, err = applyStrategies(applyCtx, h, manifest, v1alpha1.ApplyOnceStrategyOnAppStateKeep)
 			if err != nil {
 				return errors.Wrapf(err, "failed to apply once resource %s from resourcetracker %s", mr.ResourceKey(), rt.Name)
@@ -96,6 +98,9 @@ func (h *resourceKeeper) StateKeep(ctx context.Context) error {
 			}
 
 			ao := append(h.policyApplyOptions(manifest), h.mustBeControlled())
+			if len(ignorePaths) > 0 {
+				ao = append([]apply.ApplyOption{apply.IgnorePaths(ignorePaths)}, ao...)
+			}
 			if err = h.applicator.Apply(applyCtx, manifest, ao...); err != nil {
 				return errors.Wrapf(err, "failed to re-apply resource %s from resourcetracker %s", mr.ResourceKey(), rt.Name)
 			}
@@ -175,6 +180,17 @@ func applyStrategies(ctx context.Context, h *resourceKeeper, manifest *unstructu
 
 	}
 	return manifest, nil
+}
+
+func (h *resourceKeeper) getApplyOnceIgnorePaths(manifest *unstructured.Unstructured, matchedAffectStage v1alpha1.ApplyOnceAffectStrategy) []string {
+	if h.policies.ApplyOnce == nil {
+		return nil
+	}
+	strategy := h.policies.ApplyOnce.FindStrategy(manifest)
+	if strategy == nil || !shouldMerge(strategy.ApplyOnceAffectStrategy, matchedAffectStage) {
+		return nil
+	}
+	return strategy.Path
 }
 
 func shouldMerge(affectStage v1alpha1.ApplyOnceAffectStrategy, matchedAffectType v1alpha1.ApplyOnceAffectStrategy) bool {
