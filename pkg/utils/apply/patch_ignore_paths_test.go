@@ -141,4 +141,21 @@ func TestAPIApplicator_IgnorePathsPreservesInitialCreateAndConcurrentScale(t *te
 	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: "default", Name: "demo-app"}, live))
 	require.Equal(t, rvBefore, live.ResourceVersion)
 	require.Equal(t, hashBefore, live.Labels[LabelRenderHash])
+
+	// 4. Typed client.Object and missing path in existing object are also synchronized safely
+	typedExisting := testDeploymentObj(10, "app:v2", "")
+	typedExisting.Spec.Replicas = nil
+	typedDesired := testDeploymentObj(35, "app:v3", "")
+	require.NoError(t, syncIgnoredPathsFromExisting(typedExisting, typedDesired, []string{"spec.replicas"}))
+	require.Nil(t, typedDesired.Spec.Replicas)
+
+	// 5. Wildcard, empty, and indexed paths are skipped by stripIgnoredPathsFromPatch without error
+	rawPatch := []byte(`{"spec":{"replicas":35,"template":{"spec":{"containers":[{"name":"app","image":"app:v2"}]}}}}`)
+	unchanged, err := stripIgnoredPathsFromPatch(rawPatch, []string{"", "*", "spec.template.spec.containers[0].resources", "spec.missing"})
+	require.NoError(t, err)
+	require.Equal(t, string(rawPatch), string(unchanged))
+
+	emptyRes, err := stripIgnoredPathsFromPatch([]byte("{}"), []string{"spec.replicas"})
+	require.NoError(t, err)
+	require.Equal(t, "{}", string(emptyRes))
 }

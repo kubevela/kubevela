@@ -181,8 +181,7 @@ func needRecreate(recreateFields []string, existing, desired client.Object) (boo
 
 // Apply applies new state to an object or create it if not exist
 func (a *APIApplicator) Apply(ctx context.Context, desired client.Object, ao ...ApplyOption) error {
-	_, err := generateRenderHash(desired)
-	if err != nil {
+	if err := generateRenderHash(desired); err != nil {
 		return err
 	}
 	applyAct := &applyAction{updateAnnotation: trimLastAppliedConfigurationForSpecialResources(desired)}
@@ -330,18 +329,18 @@ func ComputeSpecHash(spec interface{}) (string, error) {
 	return specHashLabel, nil
 }
 
-func generateRenderHash(desired client.Object) (string, error) {
+func generateRenderHash(desired client.Object) error {
 	if desired == nil {
-		return "", nil
+		return nil
 	}
 	desiredHash, err := ComputeSpecHash(desired)
 	if err != nil {
-		return "", errors.Wrap(err, "compute desired hash")
+		return errors.Wrap(err, "compute desired hash")
 	}
 	kubeutil.AddLabels(desired, map[string]string{
 		LabelRenderHash: desiredHash,
 	})
-	return desiredHash, nil
+	return nil
 }
 
 func getRenderHash(existing client.Object) string {
@@ -506,8 +505,7 @@ func IgnorePaths(paths []string) ApplyOption {
 				desired.SetLabels(labels)
 			}
 		}
-		_, err := generateRenderHash(desired)
-		return err
+		return generateRenderHash(desired)
 	}
 }
 
