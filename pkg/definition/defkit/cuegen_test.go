@@ -3843,4 +3843,36 @@ var _ = Describe("CUEGenerator", func() {
 			Expect(cue).To(ContainSubstring(`for v in parameter.privileges if v.scope == "cluster"`))
 		})
 	})
+
+	Describe("StructParam with WithSchemaRef", func() {
+		It("emits #SchemaRef instead of an empty struct", func() {
+			s := defkit.Struct("s").WithSchemaRef("Foo")
+			c := defkit.NewComponent("svc").
+				Workload("apps/v1", "Deployment").
+				Params(s).
+				Template(func(tpl *defkit.Template) {
+					tpl.Output(defkit.NewResource("apps/v1", "Deployment"))
+				})
+
+			cue := c.ToCue()
+			Expect(cue).To(ContainSubstring("\ts: #Foo\n"))
+			Expect(cue).NotTo(ContainSubstring("\ts: {}"))
+		})
+
+		It("intersects #SchemaRef with declared fields when both are set", func() {
+			s := defkit.Struct("s").WithSchemaRef("Foo").WithFields(
+				defkit.Field("extra", defkit.ParamTypeString).Optional(),
+			)
+			c := defkit.NewComponent("svc").
+				Workload("apps/v1", "Deployment").
+				Params(s).
+				Template(func(tpl *defkit.Template) {
+					tpl.Output(defkit.NewResource("apps/v1", "Deployment"))
+				})
+
+			cue := c.ToCue()
+			Expect(cue).To(ContainSubstring("s: #Foo & {"))
+			Expect(cue).To(ContainSubstring("extra?: string"))
+		})
+	})
 })

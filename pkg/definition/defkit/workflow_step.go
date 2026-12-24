@@ -434,9 +434,10 @@ func (wt *WorkflowStepTemplate) GetSuspendMessage() string { return wt.suspendMs
 
 // BuiltinActionBuilder builds a builtin action.
 type BuiltinActionBuilder struct {
-	template *WorkflowStepTemplate
-	action   *BuiltinAction
-	varName  string
+	template  *WorkflowStepTemplate
+	action    *BuiltinAction
+	varName   string
+	condAdded bool
 }
 
 // WithParams sets parameters for the builtin.
@@ -465,18 +466,21 @@ func (b *BuiltinActionBuilder) WithDirectFields() *BuiltinActionBuilder {
 
 // Build finalizes the action and adds it to the template.
 func (b *BuiltinActionBuilder) Build() *WorkflowStepTemplate {
+	if b.condAdded {
+		return b.template
+	}
 	b.template.actions = append(b.template.actions, b.action)
 	return b.template
 }
 
 // If makes this action conditional.
 func (b *BuiltinActionBuilder) If(cond Condition) *BuiltinActionBuilder {
-	// Replace action with conditional version
 	condAction := &ConditionalAction{
 		cond:   cond,
 		action: b.action,
 	}
 	b.template.actions = append(b.template.actions, condAction)
+	b.condAdded = true
 	return b
 }
 
@@ -738,6 +742,15 @@ func (g *WorkflowStepCUEGenerator) GenerateTemplate(w *WorkflowStepDefinition) s
 func (g *WorkflowStepCUEGenerator) writeActions(sb *strings.Builder, wt *WorkflowStepTemplate, depth int) {
 	indent := strings.Repeat(g.indent, depth)
 	gen := NewCUEGenerator()
+
+	if msg := wt.GetSuspendMessage(); msg != "" {
+		g.writeBuiltinAction(sb, &BuiltinAction{
+			name: "builtin.#Suspend",
+			params: map[string]Value{
+				"message": Lit(msg),
+			},
+		}, "", indent, gen)
+	}
 
 	for _, action := range wt.GetActions() {
 		switch a := action.(type) {

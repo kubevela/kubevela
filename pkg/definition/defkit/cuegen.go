@@ -949,15 +949,26 @@ func (g *CUEGenerator) WriteHelperDefinition(sb *strings.Builder, def HelperDefi
 func (g *CUEGenerator) writeHelperDefFromParam(sb *strings.Builder, param Param, depth int) {
 	switch p := param.(type) {
 	case *StructParam:
-		// For struct types defined with defkit.Struct(), write the fields as a struct schema
+		// For struct types defined with defkit.Struct(), emit schemaRef when set
+		// and/or the declared fields as a struct schema.
 		fields := p.GetFields()
-		if len(fields) > 0 {
+		schemaRef := p.GetSchemaRef()
+		switch {
+		case schemaRef != "" && len(fields) > 0:
+			sb.WriteString(fmt.Sprintf("#%s & {\n", schemaRef))
+			for _, field := range fields {
+				g.writeStructFieldForHelper(sb, field, depth+1)
+			}
+			sb.WriteString(fmt.Sprintf("%s}\n", strings.Repeat(g.indent, depth)))
+		case schemaRef != "":
+			sb.WriteString(fmt.Sprintf("#%s\n", schemaRef))
+		case len(fields) > 0:
 			sb.WriteString("{\n")
 			for _, field := range fields {
 				g.writeStructFieldForHelper(sb, field, depth+1)
 			}
 			sb.WriteString(fmt.Sprintf("%s}\n", strings.Repeat(g.indent, depth)))
-		} else {
+		default:
 			sb.WriteString("{}\n")
 		}
 	case *MapParam:
@@ -4409,8 +4420,21 @@ func (g *CUEGenerator) writeStringKeyMapParam(sb *strings.Builder, _ *StringKeyM
 
 // writeStructParam writes a struct parameter.
 func (g *CUEGenerator) writeStructParam(sb *strings.Builder, p *StructParam, indent, name, optional string, depth int) {
+	fields := p.GetFields()
+	if schemaRef := p.GetSchemaRef(); schemaRef != "" {
+		if len(fields) == 0 {
+			sb.WriteString(fmt.Sprintf("%s%s%s: #%s\n", indent, name, optional, schemaRef))
+			return
+		}
+		sb.WriteString(fmt.Sprintf("%s%s%s: #%s & {\n", indent, name, optional, schemaRef))
+		for _, field := range fields {
+			g.writeStructField(sb, field, depth+1)
+		}
+		sb.WriteString(fmt.Sprintf("%s}\n", indent))
+		return
+	}
 	sb.WriteString(fmt.Sprintf("%s%s%s: {\n", indent, name, optional))
-	for _, field := range p.GetFields() {
+	for _, field := range fields {
 		g.writeStructField(sb, field, depth+1)
 	}
 	sb.WriteString(fmt.Sprintf("%s}\n", indent))
