@@ -41,6 +41,7 @@ var (
 )
 
 func main() {
+	// Before listening: e2e setup takes an answer on the port to mean the registry list is written.
 	err := utils.ApplyMockServerConfig()
 	if err != nil {
 		log.Fatal(err)
