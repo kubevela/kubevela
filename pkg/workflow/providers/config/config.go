@@ -43,6 +43,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/auth"
 	"github.com/oam-dev/kubevela/pkg/config"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/configread"
 	"github.com/oam-dev/kubevela/pkg/features"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	oamprovidertypes "github.com/oam-dev/kubevela/pkg/workflow/providers/types"
@@ -599,9 +600,10 @@ func DeleteConfig(ctx context.Context, params *oamprovidertypes.Params[config.Na
 //go:embed config.cue
 var template string
 
-// GetTemplate returns the cue template.
+// GetTemplate returns the cue template: the reads every definition has, and
+// the steps' own functions.
 func GetTemplate() string {
-	return template
+	return configread.GetTemplate() + template
 }
 
 // GetProviders returns the cue providers.

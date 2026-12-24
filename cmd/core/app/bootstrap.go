@@ -24,6 +24,8 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/oam-dev/kubevela/pkg/addon"
+	cuexconfigread "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/configread"
+	configreader "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/configread/reader"
 	cuexplatform "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/platform"
 	platformreader "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/platform/reader"
 	cuexregistry "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/registry"
@@ -99,6 +101,11 @@ func bootstrapProviderRegistry() {
 	// Cycle: pkg/cue/cuex -> providers/velaconfig -> pkg/config ->
 	//        pkg/cue/script -> pkg/cue/cuex
 	registry.RegisterAs[cuexvelaconfig.Reader](velaconfigreader.Config{})
+
+	// configread.Reader - lets a definition read Configs and ConfigTemplates.
+	// Cycle: pkg/cue/cuex -> providers/configread -> pkg/config ->
+	//        pkg/cue/script -> pkg/cue/cuex
+	registry.RegisterAs[cuexconfigread.Reader](configreader.Reader{})
 
 	// platform.Catalogue - lets a definition read the installed definitions and
 	// crates.

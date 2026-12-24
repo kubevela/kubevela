@@ -36,6 +36,7 @@ import (
 	addonprovider "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/addon"
 	applicationprovider "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/application"
 	clusterprovider "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/cluster"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/configread"
 	crateprovider "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/crate"
 	platformprovider "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/platform"
 	velaregistry "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/registry"
@@ -79,7 +80,7 @@ func WorkflowPackages() []cuexruntime.Package {
 
 		// kubevela internal packages
 		runtime.Must(cuexruntime.NewInternalPackage("multicluster", multicluster.GetTemplate(), multicluster.GetProviders())),
-		runtime.Must(cuexruntime.NewInternalPackage("config", config.GetTemplate(), config.GetProviders())),
+		runtime.Must(cuexruntime.NewInternalPackage("config", config.GetTemplate(), withReads(config.GetProviders(), asStep(configread.GetProviders())))),
 		runtime.Must(cuexruntime.NewInternalPackage("helm", helm.GetTemplate(), helm.GetProviders())),
 		runtime.Must(cuexruntime.NewInternalPackage("oam", oam.GetTemplate(), oam.GetProviders())),
 		runtime.Must(cuexruntime.NewInternalPackage("query", query.GetTemplate(), confineQuery(query.GetProviders(), false))),
@@ -101,6 +102,15 @@ func WorkflowPackages() []cuexruntime.Package {
 		runtime.Must(cuexruntime.NewInternalPackage(clusterprovider.ProviderName, clusterprovider.GetTemplate(), asStep(clusterprovider.GetProviders()))),
 		runtime.Must(cuexruntime.NewInternalPackage(platformprovider.ProviderName, platformprovider.GetTemplate(), asStep(platformprovider.GetProviders()))),
 	}
+}
+
+// withReads returns a step package's functions with the reads it shares with
+// other definitions.
+func withReads(own, reads map[string]cuexruntime.ProviderFn) map[string]cuexruntime.ProviderFn {
+	for do, fn := range reads {
+		own[do] = fn
+	}
+	return own
 }
 
 // compiler is the workflow default compiler

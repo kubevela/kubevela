@@ -56,9 +56,9 @@ func TestPlatformPolicyPackageSetIsDeliberate(t *testing.T) {
 	for _, p := range TenantPolicyPackages() {
 		tenant = append(tenant, p)
 	}
-	require.ElementsMatch(t, []string{"addon", "crate", "base64", "cue", "util", "kube", "velaconfig", "http", "helm"}, names(platform),
+	require.ElementsMatch(t, []string{"addon", "crate", "base64", "cue", "util", "kube", "velaconfig", "config", "http", "helm"}, names(platform),
 		"vela/helm only while --legacy-platform-policy-helm allows it")
-	require.ElementsMatch(t, []string{"addon", "crate", "base64", "cue", "util", "kube", "velaconfig"}, names(tenant),
+	require.ElementsMatch(t, []string{"addon", "crate", "base64", "cue", "util", "kube", "velaconfig", "config"}, names(tenant),
 		"no network and no Helm releases for policies outside the system definition namespace")
 }
 

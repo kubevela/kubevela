@@ -32,6 +32,7 @@ import (
 	"github.com/kubevela/pkg/util/singleton"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/configread"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/guardedhttp"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/kuberead"
@@ -72,7 +73,7 @@ func PlatformPolicyPackages() []cuexruntime.Package {
 		}
 		out = append(out, p)
 	}
-	return append(out, platformKubeReads, velaconfig.Package, guardedhttp.Package)
+	return append(out, platformKubeReads, velaconfig.Package, configread.Package, guardedhttp.Package)
 }
 
 // PlatformPolicyCompiler compiles Application-scoped policies installed in
@@ -100,8 +101,8 @@ var sandboxPlatformPolicyCompiler = singleton.NewSingleton[*cuex.Compiler](func(
 
 // TenantPolicyPackages are what an Application-scoped PolicyDefinition
 // installed outside the system definition namespace compiles with: the
-// workload packages, with vela/kube #Get and #List and vela/velaconfig #Read
-// callable without --legacy-workload-read-providers, since these policies
+// workload packages, with the reads of vela/config, and vela/kube #Get and
+// #List and vela/velaconfig #Read callable without --legacy-workload-read-providers, since these policies
 // are documented to read. The reads follow the same rule as every other
 // definition's: the Application's namespace, or a namespace whose
 // definition.oam.dev/readable-from annotation lists it. No vela/http, no
@@ -117,7 +118,7 @@ func TenantPolicyPackages() []cuexruntime.Package {
 		}
 		out = append(out, p)
 	}
-	return append(out, kuberead.Package, velaconfig.Package)
+	return append(out, kuberead.Package, velaconfig.Package, configread.Package)
 }
 
 // refusedPolicyImports are the workload packages no Application-scoped or

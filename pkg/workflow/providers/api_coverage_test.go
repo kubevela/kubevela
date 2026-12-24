@@ -34,14 +34,14 @@ var apiCoverage = map[string]struct {
 }{
 	"Application":         {pkg: "application"},
 	"ApplicationRevision": {pkg: "application"},
-	"Config":              {pkg: "velaconfig"},
+	"Config":              {pkg: "config"},
 
 	"ResourceTracker": {without: "internal: vela/query reads what an Application deployed"},
 	"Package":         {without: "a template imports a Package rather than reading it"},
 	"Policy":          {without: "an Application's input, with no state of its own: vela/kube reads it"},
 	"Workflow":        {without: "an Application's input, with no state of its own: vela/kube reads it"},
 
-	"ConfigTemplate":         {without: "not covered yet"},
+	"ConfigTemplate":         {pkg: "config"},
 	"ComponentDefinition":    {pkg: "platform"},
 	"DefinitionRevision":     {without: "vela/platform names the latest of each definition"},
 	"PolicyDefinition":       {pkg: "platform"},

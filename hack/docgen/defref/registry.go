@@ -182,6 +182,36 @@ func wrappedPackage(srcs [][]byte) string {
 	return ""
 }
 
+// extendedPackage is the import path of the provider package whose template a package's own GetTemplate adds to
+// (it calls x.GetTemplate()), or "".
+func extendedPackage(srcs [][]byte) string {
+	for _, src := range srcs {
+		f, err := goparser.ParseFile(gotoken.NewFileSet(), "provider.go", src, 0)
+		if err != nil {
+			continue
+		}
+		imps, found := goImports(f), ""
+		for _, d := range f.Decls {
+			fn, ok := d.(*goast.FuncDecl)
+			if !ok || fn.Name.Name != "GetTemplate" || fn.Body == nil {
+				continue
+			}
+			goast.Inspect(fn.Body, func(n goast.Node) bool {
+				if s, ok := n.(*goast.SelectorExpr); ok && s.Sel.Name == "GetTemplate" {
+					if x, ok := s.X.(*goast.Ident); ok {
+						found = imps[x.Name]
+					}
+				}
+				return true
+			})
+		}
+		if found != "" {
+			return found
+		}
+	}
+	return ""
+}
+
 // goImports maps each import's name in a Go file to its path.
 func goImports(f *goast.File) map[string]string {
 	out := map[string]string{}

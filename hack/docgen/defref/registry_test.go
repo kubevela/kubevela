@@ -131,3 +131,15 @@ var Package = runtime.Must(cuexruntime.NewInternalPackage(kvhttp.ProviderName,
 		t.Errorf("a package with its own template: got %q", got)
 	}
 }
+
+func TestExtendedPackage(t *testing.T) {
+	src := func(body string) [][]byte {
+		return [][]byte{[]byte("package application\nimport reads \"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/application\"\n" + body)}
+	}
+	if got := extendedPackage(src("func GetTemplate() string { return reads.GetTemplate() + actions }")); got != "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/application" {
+		t.Errorf("a template added to another's: got %q", got)
+	}
+	if got := extendedPackage(src("func GetTemplate() string { return actions }\nfunc other() { reads.GetTemplate() }")); got != "" {
+		t.Errorf("a template of its own: got %q", got)
+	}
+}

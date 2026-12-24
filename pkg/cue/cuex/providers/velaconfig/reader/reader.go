@@ -49,20 +49,37 @@ func (r Config) ReadConfig(ctx context.Context, namespace, name string) (*velaco
 	if cli == nil {
 		cli = singleton.KubeClient.Get()
 	}
-	// A source resolves as the controller; the Application it resolves for may read only what
-	// config.AllowConfigAccess allows it, asked about the Application's user under authentication.
-	// With no Application recorded the read is a CLI's, as its caller.
-	if consumer, ok := velaconfig.ConsumerNamespaceFrom(ctx); ok {
-		checkCtx := ctx
-		if _, named := auth.NamedUserFrom(ctx); !named {
-			if u, recorded := velaconfig.ConsumerUserFrom(ctx); recorded {
-				checkCtx = request.WithUser(ctx, u)
-			}
-		}
-		if err := config.AllowConfigAccess(checkCtx, cli, "get", namespace, name, "", consumer); err != nil {
-			return nil, err
+	if err := Allow(ctx, cli, "get", namespace, name, ""); err != nil {
+		return nil, err
+	}
+	return Read(ctx, cli, namespace, name)
+}
+
+// Allow decides a read of Configs. A source resolves as the controller; the Application it
+// resolves for may read only what config.AllowConfigAccess allows it, asked about the
+// Application's user under authentication. With no Application recorded the read is a CLI's, as
+// its caller. name is empty for a list, which names the template instead.
+func Allow(ctx context.Context, cli client.Client, verb, namespace, name, template string) error {
+	consumer, ok := velaconfig.ConsumerNamespaceFrom(ctx)
+	if !ok {
+		return nil
+	}
+	return config.AllowConfigAccess(WithConsumer(ctx), cli, verb, namespace, name, template, consumer)
+}
+
+// WithConsumer returns ctx with the user an access check asks about: the one it already carries,
+// else the consuming Application's.
+func WithConsumer(ctx context.Context) context.Context {
+	if _, named := auth.NamedUserFrom(ctx); !named {
+		if u, recorded := velaconfig.ConsumerUserFrom(ctx); recorded {
+			return request.WithUser(ctx, u)
 		}
 	}
+	return ctx
+}
+
+// Read reads a Config that Allow has allowed.
+func Read(ctx context.Context, cli client.Client, namespace, name string) (*velaconfig.ReadResult, error) {
 	factory := config.NewConfigFactory(cli)
 
 	// ReadConfig first, and deliberately: it is the call that returns
