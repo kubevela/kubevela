@@ -150,3 +150,28 @@ func TestCrateSourceReadRefusalNamesTheInstalledSourceDefinition(t *testing.T) {
 	_, err := renderWithSourceType(t, "kit/v1/reader", src)
 	require.ErrorContains(t, err, "SourceDefinition kit-v1-reader (namespace vela-system), resolved for ComponentDefinition plain")
 }
+
+// The definition a source is resolved for lends it nothing: vela/platform
+// answers the SourceDefinition by where that one is installed.
+func TestAPlatformPackageIsRefusedToATenantSourceBehindAPlatformComponent(t *testing.T) {
+	info := func(namespace string) *v1beta1.SourceDefinition {
+		src := readerSource(namespace, "", "", "", "")
+		readerSources++
+		src.Spec.Schematic.CUE.Template = `
+import "vela/platform"
+schema: {v: string}
+$internal: {key: "reader", keyInputs: []}
+parameter: {}
+_i: platform.#Info & {$params: {}}
+output: v: _i.$returns.namespace
+// case ` + fmt.Sprint(readerSources) + `
+`
+		return src
+	}
+	got, err := renderWithSource(t, info("vela-system"))
+	require.NoError(t, err)
+	require.Equal(t, "vela-system", got)
+
+	_, err = renderWithSource(t, info("team-a"))
+	require.ErrorContains(t, err, "SourceDefinition reader (namespace team-a) may not call vela/platform #Info")
+}

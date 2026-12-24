@@ -162,6 +162,19 @@ func stepScope(ctx context.Context) (context.Context, bool) {
 	return renderscope.WithDefinition(ctx, sd.For(name)), true
 }
 
+// asStep returns fns with the running step's definition recorded in each call's
+// scope, for providers that make their own checks by it.
+func asStep(fns map[string]cuexruntime.ProviderFn) map[string]cuexruntime.ProviderFn {
+	out := make(map[string]cuexruntime.ProviderFn, len(fns))
+	for do, fn := range fns {
+		out[do] = cuexruntime.NativeProviderFn(func(ctx context.Context, v cue.Value) (cue.Value, error) {
+			ctx, _ = stepScope(ctx)
+			return fn.Call(ctx, v)
+		})
+	}
+	return out
+}
+
 // TenantStep reports whether ctx is a call from a workflow step of an
 // Application whose definition is tenant tier.
 func TenantStep(ctx context.Context) bool {

@@ -42,12 +42,12 @@ var apiCoverage = map[string]struct {
 	"Workflow":        {without: "an Application's input, with no state of its own: vela/kube reads it"},
 
 	"ConfigTemplate":         {without: "not covered yet"},
-	"ComponentDefinition":    {without: "not covered yet"},
-	"DefinitionRevision":     {without: "not covered yet"},
-	"PolicyDefinition":       {without: "not covered yet"},
-	"SourceDefinition":       {without: "not covered yet"},
-	"TraitDefinition":        {without: "not covered yet"},
-	"WorkflowStepDefinition": {without: "not covered yet"},
+	"ComponentDefinition":    {pkg: "platform"},
+	"DefinitionRevision":     {without: "vela/platform names the latest of each definition"},
+	"PolicyDefinition":       {pkg: "platform"},
+	"SourceDefinition":       {pkg: "platform"},
+	"TraitDefinition":        {pkg: "platform"},
+	"WorkflowStepDefinition": {pkg: "platform"},
 	"WorkloadDefinition":     {without: "deprecated"},
 }
 

@@ -38,6 +38,8 @@ import (
 
 	"github.com/oam-dev/kubevela/pkg/config"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/kuberead"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/platform"
+	platformreader "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/platform/reader"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
 	velaconfigreader "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig/reader"
 	"github.com/oam-dev/kubevela/pkg/registry"
@@ -175,6 +177,9 @@ func (c *TestCluster) runtimeContext(ctx context.Context) context.Context {
 	// The controller registers how vela/velaconfig reads a Config at startup.
 	if _, ok := registry.Get[velaconfig.Reader](); !ok {
 		registry.RegisterAs[velaconfig.Reader](velaconfigreader.Config{Client: c.Client})
+	}
+	if _, ok := registry.Get[platform.Catalogue](); !ok {
+		registry.RegisterAs[platform.Catalogue](platformreader.Catalogue{Client: c.Client})
 	}
 	return oamprovidertypes.WithRuntimeParams(ctx, oamprovidertypes.RuntimeParams{
 		KubeClient:    c.Client,

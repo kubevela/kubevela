@@ -24,6 +24,8 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/oam-dev/kubevela/pkg/addon"
+	cuexplatform "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/platform"
+	platformreader "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/platform/reader"
 	cuexregistry "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/registry"
 	cuexvelaconfig "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
 	velaconfigreader "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig/reader"
@@ -97,6 +99,11 @@ func bootstrapProviderRegistry() {
 	// Cycle: pkg/cue/cuex -> providers/velaconfig -> pkg/config ->
 	//        pkg/cue/script -> pkg/cue/cuex
 	registry.RegisterAs[cuexvelaconfig.Reader](velaconfigreader.Config{})
+
+	// platform.Catalogue - lets a definition read the installed definitions and
+	// crates.
+	// Cycle: pkg/cue/cuex -> providers/platform -> pkg/schema -> pkg/cue/cuex
+	registry.RegisterAs[cuexplatform.Catalogue](platformreader.Catalogue{})
 
 	klog.V(2).InfoS("Provider registry bootstrap complete")
 }

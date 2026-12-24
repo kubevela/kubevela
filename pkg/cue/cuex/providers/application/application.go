@@ -177,13 +177,20 @@ type (
 //go:embed application.cue
 var template string
 
-// Package is `vela/application`.
-var Package = runtime.Must(cuexruntime.NewInternalPackage(ProviderName, template,
-	map[string]cuexruntime.ProviderFn{
+// GetTemplate returns the package's CUE template.
+func GetTemplate() string { return template }
+
+// GetProviders returns the package's functions.
+func GetProviders() map[string]cuexruntime.ProviderFn {
+	return map[string]cuexruntime.ProviderFn{
 		"get":       cuexruntime.GenericProviderFn[GetParams, GetReturns](Get),
 		"list":      cuexruntime.GenericProviderFn[ListParams, ListReturns](List),
 		"revisions": cuexruntime.GenericProviderFn[GetParams, RevisionsReturns](Revisions),
-	}))
+	}
+}
+
+// Package is `vela/application`.
+var Package = runtime.Must(cuexruntime.NewInternalPackage(ProviderName, template, GetProviders()))
 
 // Get reads one Application.
 func Get(ctx context.Context, p *GetParams) (*GetReturns, error) {

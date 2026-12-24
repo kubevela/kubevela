@@ -35,7 +35,9 @@ import (
 
 	addonprovider "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/addon"
 	applicationprovider "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/application"
+	clusterprovider "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/cluster"
 	crateprovider "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/crate"
+	platformprovider "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/platform"
 	velaregistry "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/registry"
 	velaconfig "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
 	"github.com/oam-dev/kubevela/pkg/cue/externalpackages"
@@ -95,7 +97,9 @@ func WorkflowPackages() []cuexruntime.Package {
 		// may import belong here as well as in WorkloadCompiler.
 		velaregistry.Package,
 		velaconfig.Package,
-		applicationprovider.Package,
+		runtime.Must(cuexruntime.NewInternalPackage(applicationprovider.ProviderName, applicationprovider.GetTemplate(), asStep(applicationprovider.GetProviders()))),
+		runtime.Must(cuexruntime.NewInternalPackage(clusterprovider.ProviderName, clusterprovider.GetTemplate(), asStep(clusterprovider.GetProviders()))),
+		runtime.Must(cuexruntime.NewInternalPackage(platformprovider.ProviderName, platformprovider.GetTemplate(), asStep(platformprovider.GetProviders()))),
 	}
 }
 
