@@ -276,6 +276,10 @@ func workflowstepsCounterpart(modulePath, file string) string {
 	if isDef, err := IsGoDefinitionFile(counterpart); err != nil || !isDef {
 		return ""
 	}
+	// The import check is only a heuristic; require an actual definition.
+	if defs, err := AnalyzeGoFile(counterpart); err != nil || len(defs) == 0 {
+		return ""
+	}
 	return counterpart
 }
 
