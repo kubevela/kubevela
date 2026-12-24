@@ -24,6 +24,8 @@
 	}
 }
 
+// #ReadConfig reads a config's properties, and fails when it does not exist.
+// #Get also says whether the config exists and has been rendered.
 #ReadConfig: {
 	#do:       "read"
 	#provider: "config"
@@ -38,6 +40,8 @@
 	}
 }
 
+// #ListConfig reads the configs of one template in a namespace. #List can read
+// those of every template, and gives the phase of each.
 #ListConfig: {
 	#do:       "list"
 	#provider: "config"

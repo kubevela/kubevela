@@ -15,6 +15,9 @@ package velaconfig
 // Secrets, so materialising them is left to the definition - see
 // docs/examples/source-library/vela-config-outputs.cue, which ranges over these
 // references with kube.#Get.
+//
+// It fails when the Config does not exist. vela/config's #Get says so instead,
+// and defaults to the namespace of the Application rather than vela-system.
 #Read: {
 	#do:       "read"
 	#provider: "velaconfig"
