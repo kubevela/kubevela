@@ -18,7 +18,7 @@ output:
     strategy:
       rollingUpdate:
         maxSurge: 50%
-        maxUnavailable: "0"
+        maxUnavailable: 0
       type: RollingUpdate
     template:
       spec:

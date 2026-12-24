@@ -82,7 +82,6 @@ spec:
             strategy:
               type: RollingUpdate
               rollingStrategy:
-                maxSurge: 20%
                 maxUnavailable: 30%
 
 
