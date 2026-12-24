@@ -98,6 +98,13 @@ func TestHooksLoadErrors(t *testing.T) {
 			src:  `setup: {inner: test.#Seed & {$params: objects: []} @afterEach()} @before()` + publishCase,
 			want: `setup.inner: @afterEach marks a nested field; mark the top-level field instead`,
 		},
+		"a case inside a hook": {
+			src: `setup: {
+	seed: test.#Seed & {$params: objects: []}
+	"never runs": test.#ComponentRender & {definition: "web", parameter: image: "nginx"}
+} @before()` + publishCase,
+			want: `setup."never runs": a case nested under "setup" is never run; declare it as a top-level field`,
+		},
 		"a nested mark in a case": {
 			src:  strings.Replace(publishCase, `parameter: {`, `parameter: x: {} @before()`+"\n\tparameter: {", 1),
 			want: `publishes.parameter.x: @before marks a nested field`,
