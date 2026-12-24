@@ -33,6 +33,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/types"
 	"github.com/oam-dev/kubevela/pkg/definition/nsrestrict"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/schema"
 )
 
 const (
@@ -212,7 +213,7 @@ func (d *deps) explainDefinition(ctx context.Context, _ *sdk.CallToolRequest, in
 		out.Meta.Warnings = append(out.Meta.Warnings, nonCUESchemaWarning(facts.schematic))
 	}
 	var schemaWarning string
-	out.Parameters, out.Required, _, schemaWarning, err = parameterSchema(ctx, facts.template)
+	out.Parameters, out.Required, _, schemaWarning, err = schema.DescribeParameters(ctx, facts.template)
 	if schemaWarning != "" {
 		out.Meta.Warnings = append(out.Meta.Warnings, schemaWarning)
 	}
