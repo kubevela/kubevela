@@ -182,6 +182,8 @@ func (r *sourceResolver) inputs() sourceInputs {
 		Sensitive: r.sensitivePaths,
 		Store:     r.cacheStore,
 		Compiler:  r.compiler,
+
+		Namespaces: r.sourceNamespaces,
 	}
 }
 

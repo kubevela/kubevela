@@ -30,6 +30,7 @@ import (
 
 	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
 	"github.com/oam-dev/kubevela/pkg/definition/propexpr"
+	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 	"github.com/oam-dev/kubevela/pkg/sources"
 	"github.com/oam-dev/kubevela/pkg/webhook/core.oam.dev/v1beta1/sourcedefinition"
@@ -171,7 +172,9 @@ func ResolveSource(s Subject, in SourceInput, parameter map[string]any, mocks Mo
 		Bindings:  map[string]map[string]any{binding: parameter},
 		Types:     map[string]string{binding: s.Name},
 		Templates: map[string]string{s.Name: s.Template},
-		Compiler:  cuex.NewCompilerWithInternalPackages(pkgs...),
+		// The definition under test is taken to be the platform's own.
+		Namespaces: map[string]string{s.Name: oam.SystemDefinitionNamespace},
+		Compiler:   cuex.NewCompilerWithInternalPackages(pkgs...),
 	})
 	if err != nil {
 		return nil, err

@@ -64,6 +64,11 @@ type SourceEngineOptions struct {
 	// would otherwise get silent under-redaction.
 	Sensitive map[string][]string
 
+	// Namespaces maps a definition type to the namespace the definition is
+	// installed in. A type missing here is treated as installed outside the
+	// system definition namespace.
+	Namespaces map[string]string
+
 	// Store persists resolved values between reconciles. Nil resolves correctly
 	// and simply re-fetches every time.
 	Store velaprocess.SourceCacheStore
@@ -178,6 +183,8 @@ func (e *SourceEngine) CachePolicy(ctx context.Context, binding string) (CachePo
 		Sensitive: e.opts.Sensitive,
 		Store:     NewReadOnlySourceCacheStore(e.opts.Store),
 		Compiler:  e.opts.Compiler,
+
+		Namespaces: e.opts.Namespaces,
 	})
 	sourceType := e.opts.Types[binding]
 	if sourceType == "" {
@@ -222,6 +229,7 @@ func (e *SourceEngine) Resolve(ctx context.Context, properties interface{}) (Sou
 		Store:     e.opts.Store,
 		Compiler:  e.opts.Compiler,
 
+		Namespaces:     e.opts.Namespaces,
 		ComponentReads: e.opts.ComponentReads,
 	})
 	// Overlap the round trips before walking. Behaviour-neutral: it only

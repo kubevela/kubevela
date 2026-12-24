@@ -49,6 +49,8 @@ const (
 	ContextAppSourceTemplates = "appSourceTemplates"
 	// ContextAppSourceSensitivePaths maps source definition type to platform-sensitive paths.
 	ContextAppSourceSensitivePaths = "appSourceSensitivePaths"
+	// ContextAppSourceNamespaces maps source definition type to the namespace the definition is installed in.
+	ContextAppSourceNamespaces = "appSourceNamespaces"
 	// ContextAppSourceCacheStore stores the source cache store used for source cache access.
 	ContextAppSourceCacheStore = "appSourceCacheStore"
 	// ContextNamespace is the namespace being rendered for: the Application's, or the one a

@@ -284,6 +284,8 @@ excluded: {
 	// +reason=internal plumbing for source resolution, not user-facing context
 	appSourceSensitivePaths: _
 	// +reason=internal plumbing for source resolution, not user-facing context
+	appSourceNamespaces: _
+	// +reason=internal plumbing for source resolution, not user-facing context
 	appSourceCacheStore: _
 	// +reason=internal plumbing for source resolution, not user-facing context
 	sourceResolutionStatuses: _

@@ -299,13 +299,14 @@ type appRender struct {
 	Annotations     map[string]string `json:"annotations,omitempty"`
 	WorkflowName    string            `json:"workflowName,omitempty"`
 	PublishVersion  string            `json:"publishVersion,omitempty"`
-	// AppComponents, Sources, SourceTypes, SourceTemplates and
-	// SourceSensitivePaths are the ContextData fields of the same names.
+	// AppComponents, Sources, SourceTypes, SourceTemplates,
+	// SourceSensitivePaths and SourceNamespaces are the ContextData fields of the same names.
 	AppComponents        []common.ApplicationComponent     `json:"appComponents,omitempty"`
 	Sources              map[string]map[string]interface{} `json:"sources,omitempty"`
 	SourceTypes          map[string]string                 `json:"sourceTypes,omitempty"`
 	SourceTemplates      map[string]string                 `json:"sourceTemplates,omitempty"`
 	SourceSensitivePaths map[string][]string               `json:"sourceSensitivePaths,omitempty"`
+	SourceNamespaces     map[string]string                 `json:"sourceNamespaces,omitempty"`
 	// Custom is the policies' additional context (context.custom).
 	Custom map[string]interface{} `json:"custom,omitempty"`
 	// SuppliedParams are the parameter keys workflow steps and override
@@ -377,7 +378,8 @@ func GuardApplication(ctx context.Context, app *v1beta1.Application, af *appfile
 		Labels: af.AppLabels, Annotations: af.AppAnnotations,
 		WorkflowName: data.WorkflowName, PublishVersion: data.PublishVersion,
 		AppComponents: data.Components, Sources: data.Sources, SourceTypes: data.SourceTypes,
-		SourceTemplates: data.SourceTemplates, SourceSensitivePaths: data.SourceSensitivePaths}
+		SourceTemplates: data.SourceTemplates, SourceSensitivePaths: data.SourceSensitivePaths,
+		SourceNamespaces: data.SourceNamespaces}
 	if af.Context != nil {
 		if custom, ok := af.Context.Value(oam.PolicyAdditionalContextKey).(map[string]interface{}); ok {
 			r.Custom = custom
@@ -538,6 +540,7 @@ func renderApplication(ctx context.Context, r *appRender) error {
 			WorkflowName: r.WorkflowName, PublishVersion: r.PublishVersion,
 			Components: r.AppComponents, Sources: r.Sources, SourceTypes: r.SourceTypes,
 			SourceTemplates: r.SourceTemplates, SourceSensitivePaths: r.SourceSensitivePaths,
+			SourceNamespaces: r.SourceNamespaces,
 		}
 		for i := 0; i < paramCompiles(r, c); i++ {
 			renderComponentOnce(newRenderContext(data, c, ""), c, c.Template, c.Params)

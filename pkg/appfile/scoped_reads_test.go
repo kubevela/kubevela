@@ -136,7 +136,7 @@ func TestSourceReadsAreConfinedToTheApplicationNamespace(t *testing.T) {
 // and the definition it was resolved for.
 func TestSourceReadRefusalNamesTheSourceDefinition(t *testing.T) {
 	_, err := renderWithSource(t, readerSource("vela-system", "ConfigMap", "vela-system", "settings", "v"))
-	require.ErrorContains(t, err, "SourceDefinition reader, resolved for ComponentDefinition plain (namespace vela-system), for an Application in team-a may not read ConfigMap vela-system/settings")
+	require.ErrorContains(t, err, "SourceDefinition reader (namespace vela-system), resolved for ComponentDefinition plain (namespace vela-system), for an Application in team-a may not read ConfigMap vela-system/settings")
 }
 
 // A crate's source is referred to as crate/v<N>/name and installed as crate-v<N>-name; a refusal
@@ -148,5 +148,5 @@ func TestCrateSourceReadRefusalNamesTheInstalledSourceDefinition(t *testing.T) {
 	src.Annotations = map[string]string{naming.AnnoFullNameKey: naming.FullName("kit", "v1", "reader")}
 	src.Spec.Crate, src.Spec.APIVersion = "kit", "v1"
 	_, err := renderWithSourceType(t, "kit/v1/reader", src)
-	require.ErrorContains(t, err, "SourceDefinition kit-v1-reader, resolved for ComponentDefinition plain")
+	require.ErrorContains(t, err, "SourceDefinition kit-v1-reader (namespace vela-system), resolved for ComponentDefinition plain")
 }
