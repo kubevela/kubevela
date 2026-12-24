@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -211,8 +212,8 @@ func renderEach(ctx context.Context, render renderFunc, app *v1beta1.Application
 	}
 	if len(notRendered) > 0 && len(notRendered) == len(app.Spec.Components) {
 		// nothing rendered to give policies context
-		for i, p := range app.Spec.Policies {
-			policiesNotRendered[policyName(p, i)] = "no component rendered to give it context.artifacts"
+		for _, name := range policyNames(app.Spec.Policies) {
+			policiesNotRendered[name] = "no component rendered to give it context.artifacts"
 		}
 		return comps, nil, notRendered, policiesNotRendered, nil
 	}
@@ -228,12 +229,13 @@ func renderEach(ctx context.Context, render renderFunc, app *v1beta1.Application
 		return comps, policies, notRendered, policiesNotRendered, nil
 	}
 	var policies []*unstructured.Unstructured
+	names := policyNames(app.Spec.Policies)
 	for i, p := range app.Spec.Policies {
 		one := rest.DeepCopy()
 		one.Spec.Policies = []v1beta1.AppPolicy{p}
 		_, got, err := render(ctx, one)
 		if err != nil {
-			policiesNotRendered[policyName(p, i)] = redactLine(err.Error()) + sandboxHint(err)
+			policiesNotRendered[names[i]] = redactLine(err.Error()) + sandboxHint(err)
 			continue
 		}
 		policies = append(policies, got...)
@@ -241,13 +243,35 @@ func renderEach(ctx context.Context, render renderFunc, app *v1beta1.Application
 	return comps, policies, notRendered, policiesNotRendered, nil
 }
 
-// policyName is how a warning names p, the i-th policy: its name, or when it has none its
-// type and place in the list, so two unnamed policies of one type stay apart.
-func policyName(p v1beta1.AppPolicy, i int) string {
-	if p.Name != "" {
-		return p.Name
+// policyNames are how warnings name policies, in order: a policy's name, or when it has none
+// its type and place in the list, so two unnamed policies of one type stay apart. An unnamed
+// policy's name is marked unnamed when a declared policy already has it, and numbered while
+// that is taken too.
+func policyNames(policies []v1beta1.AppPolicy) []string {
+	taken := map[string]bool{}
+	for _, p := range policies {
+		if p.Name != "" {
+			taken[p.Name] = true
+		}
 	}
-	return fmt.Sprintf("%s (policy %d)", p.Type, i+1)
+	names := make([]string, len(policies))
+	for i, p := range policies {
+		if p.Name != "" {
+			names[i] = p.Name
+			continue
+		}
+		name := fmt.Sprintf("%s (policy %d)", p.Type, i+1)
+		if taken[name] {
+			marked := fmt.Sprintf("%s (policy %d, unnamed)", p.Type, i+1)
+			name = marked
+			for n := 2; taken[name]; n++ {
+				name = marked + "#" + strconv.Itoa(n)
+			}
+		}
+		taken[name] = true
+		names[i] = name
+	}
+	return names
 }
 
 // drop removes the objects of the named components.
@@ -266,6 +290,7 @@ func (r *rendered) drop(components map[string]bool) {
 // renderedDisplayNames are displayNames over the component and the policy
 // names of every rendered Application: names are shown cleaned, and kept apart
 // when two clean to the same text, like everywhere else the model reads them.
+// A policy is named by policyNames, as its warnings name it.
 func renderedDisplayNames(rs ...*rendered) (components, policies map[string]string) {
 	var comps, pols []string
 	for _, r := range rs {
@@ -275,9 +300,7 @@ func renderedDisplayNames(rs ...*rendered) (components, policies map[string]stri
 		for _, c := range r.app.Spec.Components {
 			comps = append(comps, c.Name)
 		}
-		for _, p := range r.app.Spec.Policies {
-			pols = append(pols, p.Name)
-		}
+		pols = append(pols, policyNames(r.app.Spec.Policies)...)
 	}
 	return displayNames(comps), displayNames(pols)
 }

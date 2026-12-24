@@ -572,14 +572,11 @@ func confirmationText(app *v1beta1.Application, rec diffRecord) string {
 func policyLabels(app *v1beta1.Application, names []string) []string {
 	// names are the change set's display names, so the policies are keyed
 	// the same way.
-	declared := make([]string, 0, len(app.Spec.Policies))
-	for _, p := range app.Spec.Policies {
-		declared = append(declared, p.Name)
-	}
-	dn := displayNames(declared)
+	keys := policyNames(app.Spec.Policies)
+	dn := displayNames(keys)
 	types := map[string]string{}
-	for _, p := range app.Spec.Policies {
-		types[dn[p.Name]] = ident(p.Type)
+	for i, p := range app.Spec.Policies {
+		types[dn[keys[i]]] = ident(p.Type)
 	}
 	out := make([]string, 0, len(names))
 	for _, n := range names {
