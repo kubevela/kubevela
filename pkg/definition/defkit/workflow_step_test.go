@@ -714,6 +714,19 @@ template: {
 			Expect(cue).To(ContainSubstring(`message: "Waiting for approval"`))
 		})
 
+		It("should emit builtin.#Suspend when Suspend is called with an empty message", func() {
+			ws := defkit.NewWorkflowStep("wait-empty").
+				Description("wait with empty message").
+				WithImports("vela/builtin").
+				Template(func(tpl *defkit.WorkflowStepTemplate) {
+					tpl.Suspend("")
+				})
+
+			cue := ws.ToCue()
+			Expect(cue).To(ContainSubstring("suspend: builtin.#Suspend & {"))
+			Expect(cue).To(ContainSubstring(`message: ""`))
+		})
+
 		It("should not emit a duplicate unconditional action when Builtin().If().Build() is used", func() {
 			auto := defkit.Bool("auto").Default(true)
 			ws := defkit.NewWorkflowStep("conditional-suspend").

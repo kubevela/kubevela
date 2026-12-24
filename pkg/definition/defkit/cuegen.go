@@ -952,7 +952,7 @@ func (g *CUEGenerator) writeHelperDefFromParam(sb *strings.Builder, param Param,
 		// For struct types defined with defkit.Struct(), emit schemaRef when set
 		// and/or the declared fields as a struct schema.
 		fields := p.GetFields()
-		schemaRef := p.GetSchemaRef()
+		schemaRef := strings.TrimPrefix(p.GetSchemaRef(), "#")
 		switch {
 		case schemaRef != "" && len(fields) > 0:
 			sb.WriteString(fmt.Sprintf("#%s & {\n", schemaRef))
@@ -4421,7 +4421,7 @@ func (g *CUEGenerator) writeStringKeyMapParam(sb *strings.Builder, _ *StringKeyM
 // writeStructParam writes a struct parameter.
 func (g *CUEGenerator) writeStructParam(sb *strings.Builder, p *StructParam, indent, name, optional string, depth int) {
 	fields := p.GetFields()
-	if schemaRef := p.GetSchemaRef(); schemaRef != "" {
+	if schemaRef := strings.TrimPrefix(p.GetSchemaRef(), "#"); schemaRef != "" {
 		if len(fields) == 0 {
 			sb.WriteString(fmt.Sprintf("%s%s%s: #%s\n", indent, name, optional, schemaRef))
 			return

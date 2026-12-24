@@ -3859,6 +3859,20 @@ var _ = Describe("CUEGenerator", func() {
 			Expect(cue).NotTo(ContainSubstring("\ts: {}"))
 		})
 
+		It("normalizes a leading # in WithSchemaRef", func() {
+			s := defkit.Struct("s").WithSchemaRef("#Foo")
+			c := defkit.NewComponent("svc").
+				Workload("apps/v1", "Deployment").
+				Params(s).
+				Template(func(tpl *defkit.Template) {
+					tpl.Output(defkit.NewResource("apps/v1", "Deployment"))
+				})
+
+			cue := c.ToCue()
+			Expect(cue).To(ContainSubstring("\ts: #Foo\n"))
+			Expect(cue).NotTo(ContainSubstring("##Foo"))
+		})
+
 		It("intersects #SchemaRef with declared fields when both are set", func() {
 			s := defkit.Struct("s").WithSchemaRef("Foo").WithFields(
 				defkit.Field("extra", defkit.ParamTypeString).Optional(),

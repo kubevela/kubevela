@@ -46,6 +46,7 @@ type WorkflowStepDefinition struct {
 type WorkflowStepTemplate struct {
 	actions    []WorkflowAction
 	suspendMsg string // for suspend steps
+	hasSuspend bool   // distinguishes Suspend("") from no Suspend call
 }
 
 // WorkflowAction represents an action in a workflow step.
@@ -408,6 +409,7 @@ func (wt *WorkflowStepTemplate) SetGuardedBlock(cond Condition, name string, val
 // Example: tpl.Suspend("Waiting for approval")
 func (wt *WorkflowStepTemplate) Suspend(message string) *WorkflowStepTemplate {
 	wt.suspendMsg = message
+	wt.hasSuspend = true
 	return wt
 }
 
@@ -431,6 +433,9 @@ func (wt *WorkflowStepTemplate) GetActions() []WorkflowAction { return wt.action
 
 // GetSuspendMessage returns the suspend message.
 func (wt *WorkflowStepTemplate) GetSuspendMessage() string { return wt.suspendMsg }
+
+// HasSuspend reports whether Suspend was called on this template.
+func (wt *WorkflowStepTemplate) HasSuspend() bool { return wt.hasSuspend }
 
 // BuiltinActionBuilder builds a builtin action.
 type BuiltinActionBuilder struct {
@@ -743,11 +748,11 @@ func (g *WorkflowStepCUEGenerator) writeActions(sb *strings.Builder, wt *Workflo
 	indent := strings.Repeat(g.indent, depth)
 	gen := NewCUEGenerator()
 
-	if msg := wt.GetSuspendMessage(); msg != "" {
+	if wt.HasSuspend() {
 		g.writeBuiltinAction(sb, &BuiltinAction{
 			name: "builtin.#Suspend",
 			params: map[string]Value{
-				"message": Lit(msg),
+				"message": Lit(wt.GetSuspendMessage()),
 			},
 		}, "", indent, gen)
 	}
