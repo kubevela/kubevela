@@ -21,7 +21,7 @@ output:
           name: agent
     updateStrategy:
       rollingUpdate:
-        maxSurge: "1"
-        maxUnavailable: "0"
+        maxSurge: 1
+        maxUnavailable: 0
       type: RollingUpdate
 outputs: {}
