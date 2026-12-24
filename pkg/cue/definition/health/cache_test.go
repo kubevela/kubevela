@@ -21,7 +21,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -120,35 +119,50 @@ func TestGetStatusDoesNotRememberAnError(t *testing.T) {
 }
 
 // kstatus reads the clock: a Pod nothing can schedule fails once it is old
-// enough, though the Pod itself has not changed.
-func TestGetStatusFollowsTheClockForKStatus(t *testing.T) {
-	n := evaluations(t, 1<<20)
-	pod := func(created time.Time) map[string]interface{} {
-		return map[string]interface{}{"output": map[string]interface{}{
-			"apiVersion": "v1", "kind": "Pod",
-			"metadata": map[string]interface{}{"name": "p", "creationTimestamp": created.UTC().Format(time.RFC3339)},
-			"status": map[string]interface{}{"phase": "Pending", "conditions": []interface{}{
-				map[string]interface{}{"type": "PodScheduled", "status": "False", "reason": "Unschedulable"}}},
-		}}
+// enough, though the Pod itself has not changed. So it is evaluated every time.
+func TestGetStatusDoesNotRememberKStatus(t *testing.T) {
+	for name, req := range map[string]*StatusRequest{
+		"its own":   {Health: "kstatus: enabled: true"},
+		"inherited": {Health: "isHealth: true", Ancestors: []Snippets{{Health: "kstatus: enabled: true"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := evaluations(t, 1<<20)
+			for i := 1; i <= 2; i++ {
+				_, err := GetStatus(benchContext(), req)
+				require.NoError(t, err)
+				require.Equal(t, i, *n)
+			}
+			require.Zero(t, results.used)
+		})
 	}
-	// One second short of the 15 kstatus allows a Pod to be scheduled in.
-	created := time.Now().Add(-14 * time.Second)
-	req := &StatusRequest{Health: "kstatus: enabled: true"}
-	first, err := GetStatus(pod(created), req)
-	require.NoError(t, err)
-	require.False(t, first.Healthy)
-	require.Eventually(t, func() bool {
-		later, err := GetStatus(pod(created), req)
-		return err == nil && later.Message != first.Message
-	}, 5*time.Second, 200*time.Millisecond, "still %q", first.Message)
-	require.Greater(t, *n, 1)
+}
 
-	inherited := &StatusRequest{Health: "isHealth: true", Ancestors: []Snippets{{Health: "kstatus: enabled: true"}}}
-	before := *n
-	for i := 0; i < 2; i++ {
-		_, _ = GetStatus(pod(created), inherited)
+func TestGetStatusLeavesItsContextAlone(t *testing.T) {
+	for name, status := range map[string]interface{}{
+		"no status": nil,
+		"a status":  map[string]interface{}{"phase": "running"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := evaluations(t, 1<<20)
+			build := func() map[string]interface{} {
+				ctx := benchContext()
+				if status != nil {
+					ctx["status"] = maps.Clone(status.(map[string]interface{}))
+				}
+				return ctx
+			}
+			ctx := build()
+			for i := 0; i < 2; i++ {
+				_, err := GetStatus(ctx, readyRequest())
+				require.NoError(t, err)
+				require.Equal(t, build(), ctx)
+			}
+			require.Equal(t, 1, *n, "a context used again is the same input")
+			_, err := GetStatus(ctx, &StatusRequest{Health: "kstatus: enabled: true"})
+			require.NoError(t, err)
+			require.Equal(t, build(), ctx)
+		})
 	}
-	require.Equal(t, before+2, *n, "an inherited kstatus block counts too")
 }
 
 func TestResultCacheKeepsToItsSize(t *testing.T) {
