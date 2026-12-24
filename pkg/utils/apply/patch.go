@@ -19,8 +19,10 @@ package apply
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"time"
 
+	"github.com/crossplane/crossplane-runtime/v2/pkg/fieldpath"
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/pkg/errors"
@@ -94,7 +96,62 @@ func threeWayMergePatch(currentObj, modifiedObj client.Object, a *applyAction) (
 			return nil, err
 		}
 	}
+	if a != nil && len(a.ignorePaths) > 0 {
+		patchData, err = stripIgnoredPathsFromPatch(patchData, a.ignorePaths)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return client.RawPatch(patchType, patchData), nil
+}
+
+// stripIgnoredPathsFromPatch removes non-indexed protected field paths from a merge patch
+// JSON payload and prunes any parent maps that become empty as a result. Indexed paths
+// (containing '[') are omitted here because StrategicMergePatch keys list entries by merge
+// key rather than positional index; those are already aligned via syncIgnoredPathsFromExisting.
+func stripIgnoredPathsFromPatch(patchData []byte, paths []string) ([]byte, error) {
+	if len(patchData) == 0 || string(patchData) == "{}" || len(paths) == 0 {
+		return patchData, nil
+	}
+	patchMap := map[string]interface{}{}
+	decoder := json.NewDecoder(bytes.NewReader(patchData))
+	decoder.UseNumber() // keep large integers exact
+	if err := decoder.Decode(&patchMap); err != nil {
+		return nil, errors.Wrap(err, "unmarshal patch data before stripping ignored paths")
+	}
+	mutated := false
+	paved := fieldpath.Pave(patchMap)
+	for _, path := range paths {
+		if path == "" || path == "*" || strings.Contains(path, "[") {
+			continue
+		}
+		if _, err := paved.GetValue(path); err != nil {
+			if fieldpath.IsNotFound(err) {
+				continue
+			}
+			return nil, errors.Wrapf(err, "inspect ignored field path %q in patch", path)
+		}
+		if err := paved.DeleteField(path); err != nil && !fieldpath.IsNotFound(err) {
+			return nil, errors.Wrapf(err, "delete ignored field path %q from patch", path)
+		}
+		mutated = true
+	}
+	if !mutated {
+		return patchData, nil
+	}
+	pruneEmptyMaps(patchMap)
+	return json.Marshal(patchMap)
+}
+
+func pruneEmptyMaps(m map[string]interface{}) {
+	for k, v := range m {
+		if child, ok := v.(map[string]interface{}); ok {
+			pruneEmptyMaps(child)
+			if len(child) == 0 {
+				delete(m, k)
+			}
+		}
+	}
 }
 
 // keptAnnotations are the live annotations a patch made from original leaves
