@@ -138,7 +138,8 @@ func (h *MutatingHandler) mutate(obj *v1beta1.ComponentDefinition, dryRun bool) 
 					if dryRun {
 						opts = append(opts, client.DryRunAll)
 					}
-					return h.Client.Create(context.TODO(), workloadDef, opts...)
+					// A request handled at the same time may have created it since the read above.
+					return client.IgnoreAlreadyExists(h.Client.Create(context.TODO(), workloadDef, opts...))
 				}
 
 				return fmt.Errorf("workloadDefinition %s referenced by componentDefinition is not found, please create the workloadDefinition first", defRef.Name)
