@@ -727,6 +727,18 @@ template: {
 			Expect(cue).To(ContainSubstring(`message: ""`))
 		})
 
+		It("should auto-import vela/builtin when Suspend is called without WithImports", func() {
+			ws := defkit.NewWorkflowStep("wait-auto-import").
+				Description("wait without explicit import").
+				Template(func(tpl *defkit.WorkflowStepTemplate) {
+					tpl.Suspend("Waiting")
+				})
+
+			cue := ws.ToCue()
+			Expect(cue).To(ContainSubstring(`"vela/builtin"`))
+			Expect(cue).To(ContainSubstring("suspend: builtin.#Suspend & {"))
+		})
+
 		It("should not emit a duplicate unconditional action when Builtin().If().Build() is used", func() {
 			auto := defkit.Bool("auto").Default(true)
 			ws := defkit.NewWorkflowStep("conditional-suspend").

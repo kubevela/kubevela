@@ -531,6 +531,9 @@ func (g *WorkflowStepCUEGenerator) detectRequiredImports(w *WorkflowStepDefiniti
 	if w.stepTemplate != nil {
 		wt := NewWorkflowStepTemplate()
 		w.stepTemplate(wt)
+		if wt.HasSuspend() {
+			scan.imports = append(scan.imports, "vela/builtin")
+		}
 		for _, action := range wt.GetActions() {
 			collectImportsFromWorkflowAction(scan, action)
 		}
