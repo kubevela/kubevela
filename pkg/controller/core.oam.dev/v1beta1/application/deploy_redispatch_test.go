@@ -90,7 +90,9 @@ func deployTestComp(name, defType string, props map[string]interface{}, dependsO
 	}
 }
 
-func setupDeployHandler(t *testing.T, cli client.Client, app *v1beta1.Application, defs ...*v1beta1.ComponentDefinition) (*AppHandler, *appfile.Parser, *appfile.Appfile) {
+// setupDeployHandler builds the revision from the definitions the parser resolves
+// from the cluster, as the controller does.
+func setupDeployHandler(t *testing.T, cli client.Client, app *v1beta1.Application) (*AppHandler, *appfile.Parser, *appfile.Appfile) {
 	t.Helper()
 	singleton.KubeClient.Set(cli)
 	t.Cleanup(func() { singleton.KubeClient.Set(nil) })
@@ -99,15 +101,11 @@ func setupDeployHandler(t *testing.T, cli client.Client, app *v1beta1.Applicatio
 	af, err := parser.GenerateAppFile(ctx, app)
 	require.NoError(t, err)
 
-	compDefs := make(map[string]*v1beta1.ComponentDefinition, len(defs))
-	for _, d := range defs {
-		compDefs[d.Name] = d.DeepCopy()
-	}
 	appRev := &v1beta1.ApplicationRevision{
 		ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-v1", Namespace: app.Namespace},
 		Spec: v1beta1.ApplicationRevisionSpec{
 			Application:          *app.DeepCopy(),
-			ComponentDefinitions: compDefs,
+			ComponentDefinitions: af.RelatedComponentDefinitions,
 		},
 	}
 	rk, err := appkeeper.New(ctx, cli, app)
@@ -122,11 +120,11 @@ func setupDeployHandler(t *testing.T, cli client.Client, app *v1beta1.Applicatio
 	return h, parser, af
 }
 
-func runDeployToCompletion(t *testing.T, cli client.Client, app *v1beta1.Application, defs []*v1beta1.ComponentDefinition, maxTicks int) {
+func runDeployToCompletion(t *testing.T, cli client.Client, app *v1beta1.Application, maxTicks int) {
 	t.Helper()
 	ctx := context.Background()
 	for i := 0; i < maxTicks; i++ {
-		h, parser, af := setupDeployHandler(t, cli, app, defs...)
+		h, parser, af := setupDeployHandler(t, cli, app)
 		exec := multicluster.NewDeployWorkflowStepExecutor(
 			cli,
 			af,
@@ -185,7 +183,7 @@ func TestDeployStepReappliesComponentReadOnProducerChange(t *testing.T) {
 
 	// Seed the producer ConfigMap first by running one deploy tick (db is created,
 	// reader waits for db to be ready with the annotation).
-	h, parser, af := setupDeployHandler(t, cli, app, cmDef)
+	h, parser, af := setupDeployHandler(t, cli, app)
 	exec := multicluster.NewDeployWorkflowStepExecutor(
 		cli, af, h.applyComponentFunc(parser, af), h.checkComponentHealthForDeploy(parser, af),
 		func(ctx context.Context, comp common.ApplicationComponent) (*appfile.Component, error) {
@@ -207,7 +205,7 @@ func TestDeployStepReappliesComponentReadOnProducerChange(t *testing.T) {
 	dbCM.Annotations["example.com/host"] = "db-1"
 	require.NoError(t, cli.Update(ctx, &dbCM))
 
-	runDeployToCompletion(t, cli, app, []*v1beta1.ComponentDefinition{cmDef}, 5)
+	runDeployToCompletion(t, cli, app, 5)
 
 	var readerCM corev1.ConfigMap
 	require.NoError(t, cli.Get(ctx, client.ObjectKey{Namespace: "dsr", Name: "explicit-reader"}, &readerCM))
@@ -221,7 +219,7 @@ func TestDeployStepReappliesComponentReadOnProducerChange(t *testing.T) {
 
 	// Status health check still reports the live reader healthy; the deploy
 	// step's health check detects the changed render hash and asks for apply.
-	h, parser, af = setupDeployHandler(t, cli, app, cmDef)
+	h, parser, af = setupDeployHandler(t, cli, app)
 	readerComp := af.Components[1]
 	statusHealthy, _, _, _, err := h.checkComponentHealth(parser, af)(ctx, readerComp, nil, "local", "")
 	require.NoError(t, err)
@@ -232,7 +230,7 @@ func TestDeployStepReappliesComponentReadOnProducerChange(t *testing.T) {
 	require.False(t, deployHealthy, "deploy health check must request re-apply when render changed")
 
 	// Running the deploy step again updates explicit-reader to db-2.
-	runDeployToCompletion(t, cli, app, []*v1beta1.ComponentDefinition{cmDef}, 5)
+	runDeployToCompletion(t, cli, app, 5)
 
 	require.NoError(t, cli.Get(ctx, client.ObjectKey{Namespace: "dsr", Name: "explicit-reader"}, &readerCM))
 	require.Equal(t, "db-2", readerCM.Data["host"])
@@ -280,7 +278,7 @@ func TestDeployStepReappliesChainedComponentReads(t *testing.T) {
 	cli := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(ns, cmDef, app).Build()
 
 	// Create db on tick 1.
-	h, parser, af := setupDeployHandler(t, cli, app, cmDef)
+	h, parser, af := setupDeployHandler(t, cli, app)
 	exec := multicluster.NewDeployWorkflowStepExecutor(
 		cli, af, h.applyComponentFunc(parser, af), h.checkComponentHealthForDeploy(parser, af),
 		func(ctx context.Context, comp common.ApplicationComponent) (*appfile.Component, error) {
@@ -297,7 +295,7 @@ func TestDeployStepReappliesChainedComponentReads(t *testing.T) {
 	dbCM.Annotations = map[string]string{"example.com/host": "db-1"}
 	require.NoError(t, cli.Update(ctx, &dbCM))
 
-	runDeployToCompletion(t, cli, app, []*v1beta1.ComponentDefinition{cmDef}, 6)
+	runDeployToCompletion(t, cli, app, 6)
 
 	var middleCM, leafCM corev1.ConfigMap
 	require.NoError(t, cli.Get(ctx, client.ObjectKey{Namespace: "dsr", Name: "chain-middle"}, &middleCM))
@@ -310,7 +308,7 @@ func TestDeployStepReappliesChainedComponentReads(t *testing.T) {
 	dbCM.Annotations["example.com/host"] = "db-2"
 	require.NoError(t, cli.Update(ctx, &dbCM))
 
-	runDeployToCompletion(t, cli, app, []*v1beta1.ComponentDefinition{cmDef}, 6)
+	runDeployToCompletion(t, cli, app, 6)
 
 	require.NoError(t, cli.Get(ctx, client.ObjectKey{Namespace: "dsr", Name: "chain-middle"}, &middleCM))
 	require.NoError(t, cli.Get(ctx, client.ObjectKey{Namespace: "dsr", Name: "chain-leaf"}, &leafCM))
@@ -319,7 +317,8 @@ func TestDeployStepReappliesChainedComponentReads(t *testing.T) {
 }
 
 // Explicit deploy step must also honour definition-level redispatch-on-workflow-run
-// and Application auto-update, including when components depend on one another.
+// and Application auto-update, including when components depend on one another. A
+// healthy component with neither is skipped, although its render changed too.
 func TestDeployStepReappliesDefinitionRedispatchAndAutoUpdate(t *testing.T) {
 	ctx := context.Background()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "dsr"}}
@@ -347,14 +346,21 @@ parameter: { name: string }
 		name           string
 		defAnnotations map[string]string
 		appAnnotations map[string]string
+		wantVersion    string
 	}{
 		{
 			name:           "definition redispatch-on-workflow-run",
 			defAnnotations: map[string]string{velatypes.AnnoDefinitionRedispatchOnWorkflowRun: "true"},
+			wantVersion:    "v2",
 		},
 		{
 			name:           "application auto-update",
 			appAnnotations: map[string]string{oam.AnnotationAutoUpdate: "true"},
+			wantVersion:    "v2",
+		},
+		{
+			name:        "neither",
+			wantVersion: "v1",
 		},
 	}
 
@@ -377,7 +383,7 @@ parameter: { name: string }
 			}
 
 			cli := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(ns, def, app).Build()
-			runDeployToCompletion(t, cli, app, []*v1beta1.ComponentDefinition{def}, 6)
+			runDeployToCompletion(t, cli, app, 6)
 
 			var firstCM, secondCM corev1.ConfigMap
 			require.NoError(t, cli.Get(ctx, client.ObjectKey{Namespace: "dsr", Name: "first-cm"}, &firstCM))
@@ -390,12 +396,12 @@ parameter: { name: string }
 			defV2.Spec.Schematic.CUE.Template = tmplV2
 			require.NoError(t, cli.Update(ctx, defV2))
 
-			runDeployToCompletion(t, cli, app, []*v1beta1.ComponentDefinition{defV2}, 6)
+			runDeployToCompletion(t, cli, app, 6)
 
 			require.NoError(t, cli.Get(ctx, client.ObjectKey{Namespace: "dsr", Name: "first-cm"}, &firstCM))
 			require.NoError(t, cli.Get(ctx, client.ObjectKey{Namespace: "dsr", Name: "second-cm"}, &secondCM))
-			require.Equal(t, "v2", firstCM.Data["version"])
-			require.Equal(t, "v2", secondCM.Data["version"])
+			require.Equal(t, tc.wantVersion, firstCM.Data["version"])
+			require.Equal(t, tc.wantVersion, secondCM.Data["version"])
 		})
 	}
 }

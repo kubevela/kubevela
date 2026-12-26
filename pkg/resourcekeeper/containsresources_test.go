@@ -558,3 +558,58 @@ func TestRenderHashChanged(t *testing.T) {
 	// Nil client fails open to changed so dispatch handles it.
 	require.True(t, (&resourceKeeper{}).RenderHashChanged(ctx, []*unstructured.Unstructured{makeCM("db-2")}))
 }
+
+// An apply-once policy can put live fields, or the whole live object, into what
+// Dispatch applies. The check has to settle once that is written.
+func TestRenderHashChangedWithApplyOnce(t *testing.T) {
+	ctx := context.Background()
+	owner := resourcetracker.NewBase(resourcetracker.Owner{
+		Kind: "Component", Namespace: "default", Name: "app", UID: "uid-app", Generation: 1,
+	})
+	makeCM := func(host, size string) *unstructured.Unstructured {
+		cm := newUnstructured("cfg")
+		cm.SetNamespace("default")
+		cm.Object["data"] = map[string]interface{}{"host": host, "size": size}
+		return cm
+	}
+
+	cases := []struct {
+		name          string
+		path          []string
+		affect        v1alpha1.ApplyOnceAffectStrategy
+		renderChanged bool
+		wantHost      string
+	}{
+		{name: "whole object", path: []string{"*"}, renderChanged: false, wantHost: "db-1"},
+		{name: "one field", path: []string{"data.size"}, renderChanged: true, wantHost: "db-2"},
+		{name: "whole object on state keep only", path: []string{"*"}, affect: v1alpha1.ApplyOnceStrategyOnAppStateKeep, renderChanged: true, wantHost: "db-2"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cli := fake.NewClientBuilder().WithScheme(common.Scheme).Build()
+			rk, err := New(ctx, cli, owner, Policies{ApplyOnce: &v1alpha1.ApplyOncePolicySpec{
+				Enable: true,
+				Rules: []v1alpha1.ApplyOncePolicyRule{{
+					Selector: v1alpha1.ResourcePolicyRuleSelector{ResourceNames: []string{"cfg"}},
+					Strategy: &v1alpha1.ApplyOnceStrategy{Path: tc.path, ApplyOnceAffectStrategy: tc.affect},
+				}},
+			}}, Options{})
+			require.NoError(t, err)
+			k := rk.(*resourceKeeper)
+
+			require.True(t, k.RenderHashChanged(ctx, []*unstructured.Unstructured{makeCM("db-1", "1")}), "absent from the cluster")
+			require.NoError(t, k.Dispatch(ctx, []*unstructured.Unstructured{makeCM("db-1", "1")}, nil))
+			require.False(t, k.RenderHashChanged(ctx, []*unstructured.Unstructured{makeCM("db-1", "1")}), "same render")
+
+			require.Equal(t, tc.renderChanged, k.RenderHashChanged(ctx, []*unstructured.Unstructured{makeCM("db-2", "1")}))
+			require.NoError(t, k.Dispatch(ctx, []*unstructured.Unstructured{makeCM("db-2", "1")}, nil))
+			require.False(t, k.RenderHashChanged(ctx, []*unstructured.Unstructured{makeCM("db-2", "1")}), "settled after the dispatch")
+
+			live := newUnstructured("cfg")
+			require.NoError(t, cli.Get(ctx, client.ObjectKey{Namespace: "default", Name: "cfg"}, live))
+			host, _, err := unstructured.NestedString(live.Object, "data", "host")
+			require.NoError(t, err)
+			require.Equal(t, tc.wantHost, host)
+		})
+	}
+}

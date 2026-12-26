@@ -18,6 +18,7 @@ package resourcekeeper
 
 import (
 	"context"
+	"slices"
 
 	pkgmulticluster "github.com/kubevela/pkg/multicluster"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -305,7 +306,8 @@ func (h *resourceKeeper) SetPolicyContextHash(ctx context.Context, hash string) 
 // absent from the cluster. It mirrors Dispatch's owner stamping and
 // apply-once strategy step on copies of resources so the caller's manifests
 // are left untouched. Read-only, shared and generateName resources are left
-// alone because Dispatch never rewrites them by render hash.
+// alone because Dispatch never rewrites them by render hash, and so are live
+// objects an apply-once policy keeps whole.
 func (h *resourceKeeper) RenderHashChanged(ctx context.Context, resources []*unstructured.Unstructured) bool {
 	if h.Client == nil {
 		return true
@@ -324,6 +326,14 @@ func (h *resourceKeeper) RenderHashChanged(ctx context.Context, resources []*uns
 		}
 		applyCtx := pkgmulticluster.WithCluster(ctx, oam.GetCluster(desired))
 		applyCtx = h.asRequester(applyCtx)
+		existing := &unstructured.Unstructured{}
+		existing.SetGroupVersionKind(desired.GroupVersionKind())
+		if err := h.Client.Get(applyCtx, client.ObjectKeyFromObject(desired), existing); err != nil {
+			return true
+		}
+		if h.keepsLiveObject(desired) {
+			continue
+		}
 		var err error
 		desired, err = applyStrategies(applyCtx, h, desired, v1alpha1.ApplyOnceStrategyOnAppUpdate)
 		if err != nil {
@@ -339,14 +349,23 @@ func (h *resourceKeeper) RenderHashChanged(ctx context.Context, resources []*uns
 		if err != nil {
 			return true
 		}
-		existing := &unstructured.Unstructured{}
-		existing.SetGroupVersionKind(desired.GroupVersionKind())
-		if err := h.Client.Get(applyCtx, client.ObjectKeyFromObject(desired), existing); err != nil {
-			return true
-		}
 		if existing.GetLabels()[apply.LabelRenderHash] != desiredHash {
 			return true
 		}
 	}
 	return false
+}
+
+// keepsLiveObject reports whether an apply-once policy makes a dispatch on app
+// update apply the live object in place of manifest. None of the render is
+// applied then, and the live object carries the hash of its last write, so
+// hashing it again never matches.
+func (h *resourceKeeper) keepsLiveObject(manifest *unstructured.Unstructured) bool {
+	if h.policies.ApplyOnce == nil {
+		return false
+	}
+	strategy := h.policies.ApplyOnce.FindStrategy(manifest)
+	return strategy != nil &&
+		shouldMerge(strategy.ApplyOnceAffectStrategy, v1alpha1.ApplyOnceStrategyOnAppUpdate) &&
+		slices.Contains(strategy.Path, "*")
 }
