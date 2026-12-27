@@ -205,13 +205,13 @@ you skip with `--set admissionWebhooks.enabled=false`, there's no values flag
 for the controller `Deployment` in `charts/vela-core/templates/kubevela-controller.yaml`,
 it's unconditional. Temporarily remove it the same way
 [`ide-remote-cluster-debugging.md`](./ide-remote-cluster-debugging.md#2-disable-leader-election-and-health-probes-for-this-deployment)
-edits the same file:
+edits the chart:
 
 ```bash
 cp charts/vela-core/templates/kubevela-controller.yaml{,.bak}
 trap 'mv charts/vela-core/templates/kubevela-controller.yaml.bak charts/vela-core/templates/kubevela-controller.yaml' EXIT
 
-# Remove the "Deployment" block from
+# Remove the line that includes "kubevela.controllerDeployment" from
 # charts/vela-core/templates/kubevela-controller.yaml before continuing.
 # Leave the ServiceAccount/ClusterRole/Role/RoleBinding resources above it
 # alone, the controller running in your IDE still needs that RBAC.
