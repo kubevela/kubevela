@@ -157,7 +157,7 @@ func addLastAppliedConfigAnnotation(obj runtime.Object) error {
 	if annots == nil {
 		annots = make(map[string]string)
 	}
-	annots[oam.AnnotationLastAppliedConfig] = lastAppliedRecord(obj, annots, nil, config)
+	annots[oam.AnnotationLastAppliedConfig] = lastAppliedRecord(obj, annots, nil, config, annots[oam.AnnotationLastAppliedTime])
 	return metadataAccessor.SetAnnotations(obj, annots)
 }
 
@@ -166,10 +166,13 @@ func addLastAppliedConfigAnnotation(obj runtime.Object) error {
 // a patch keeps when annots lacks them: config without the fields the server
 // owns, or the opt-out sentinel when the record would take the annotations
 // past the API server's 256 KiB limit, which would refuse the whole object.
-func lastAppliedRecord(obj runtime.Object, annots, live map[string]string, config []byte) string {
+func lastAppliedRecord(obj runtime.Object, annots, live map[string]string, config []byte, appliedTime string) string {
 	config = withoutFields(config, serverFields)
-	// The last-applied time is stamped alongside the record.
-	size := len(oam.AnnotationLastAppliedConfig) + len(config) + len(oam.AnnotationLastAppliedTime) + len(time.RFC3339)
+	// The last-applied time is stamped alongside the record. A patch does not
+	// send it, so the object can keep the time it carries or the one on the
+	// server instead.
+	timeSize := max(len(appliedTime), len(annots[oam.AnnotationLastAppliedTime]), len(live[oam.AnnotationLastAppliedTime]))
+	size := len(oam.AnnotationLastAppliedConfig) + len(config) + len(oam.AnnotationLastAppliedTime) + timeSize
 	for k, v := range annots {
 		if k != oam.AnnotationLastAppliedConfig && k != oam.AnnotationLastAppliedTime {
 			size += len(k) + len(v)
@@ -260,8 +263,9 @@ func getModifiedConfiguration(obj runtime.Object, updateAnnotation bool, live ma
 		return nil, err
 	}
 
+	appliedTime := time.Now().Format(time.RFC3339)
 	if updateAnnotation {
-		annots[oam.AnnotationLastAppliedConfig] = lastAppliedRecord(obj, annots, live, modified)
+		annots[oam.AnnotationLastAppliedConfig] = lastAppliedRecord(obj, annots, live, modified, appliedTime)
 		err = metadataAccessor.SetAnnotations(obj, annots)
 		if err != nil {
 			return nil, err
@@ -276,7 +280,7 @@ func getModifiedConfiguration(obj runtime.Object, updateAnnotation bool, live ma
 
 	// restore original annotations back to the object
 	annots[oam.AnnotationLastAppliedConfig] = original
-	annots[oam.AnnotationLastAppliedTime] = time.Now().Format(time.RFC3339)
+	annots[oam.AnnotationLastAppliedTime] = appliedTime
 	_ = metadataAccessor.SetAnnotations(obj, annots)
 	return modified, nil
 }
