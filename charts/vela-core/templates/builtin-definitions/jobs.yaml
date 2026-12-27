@@ -5,8 +5,14 @@ for the controller rollout. When vela-core manages the webhook cert
 (--webhook-tls-secret), it sets the CA bundle at startup, before it becomes
 ready. With cert-manager, the Job waits for cainjector to set it.
 */ -}}
+{{- $enabled := true -}}
+{{- if and .Values.builtinDefinitions (hasKey .Values.builtinDefinitions "enabled") -}}
+{{- $enabled = .Values.builtinDefinitions.enabled -}}
+{{- end -}}
+{{- if $enabled }}
 {{ include "kubevela.builtinDefinitionsJob" (dict "root" . "action" "keep" "hook" "pre-upgrade" "weight" 0) }}
 ---
 {{ include "kubevela.builtinDefinitionsJob" (dict "root" . "action" "apply" "hook" "post-install,post-upgrade,post-rollback" "weight" 10) }}
 ---
 {{ include "kubevela.builtinDefinitionsJob" (dict "root" . "action" "delete" "hook" "pre-delete" "weight" 0) }}
+{{- end }}
