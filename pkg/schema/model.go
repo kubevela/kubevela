@@ -605,7 +605,7 @@ func narrowedEnum(args []cue.Value) ([]any, Kind) {
 		return nil, KindUnknown
 	}
 	for _, a := range others {
-		enum, kinds = intersect(enum, kinds, func(v any) bool { return accepts(a, v) }, nil)
+		enum, kinds = intersect(enum, kinds, func(v any) bool { return allowsValue(a, v) }, nil)
 	}
 	if len(enum) == 0 {
 		return nil, KindUnknown
@@ -630,8 +630,8 @@ func intersect(enum []any, kinds []cue.Kind, keep func(any) bool, vals []any) ([
 	return kept, keptKinds
 }
 
-// accepts reports whether the conjunct a allows the value v.
-func accepts(a cue.Value, v any) bool {
+// allowsValue reports whether the conjunct a allows the value v.
+func allowsValue(a cue.Value, v any) bool {
 	lit := a.Context().Encode(v)
 	return lit.Err() == nil && lit.Unify(a).Err() == nil
 }
