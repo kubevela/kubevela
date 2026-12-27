@@ -171,9 +171,15 @@ func TestFollowTargetsEndsWithTheContextOnly(t *testing.T) {
 	added <- &stern.Target{Namespace: "default", Pod: "web", Container: "main"}
 	tail := receive(t, tails, "the tail to start")
 
+	// followTargets goes on taking from removed after added is closed, however often it finds added closed first.
 	close(added)
-	close(removed)
-	time.Sleep(100 * time.Millisecond)
+	for i := 0; i < 100; i++ {
+		select {
+		case removed <- &stern.Target{Pod: "another"}:
+		case <-done:
+			require.FailNow(t, "followTargets returned as the watch ended")
+		}
+	}
 	require.NoError(t, tail.Err(), "a tail outlives the watch that found its pod")
 
 	cancel()
