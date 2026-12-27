@@ -231,22 +231,21 @@ func unionKeys(a, b map[string]bool) map[string]bool {
 // the CLI makes, or, for an addon an Application's addon component
 // installs, at that Application's next workflow run.
 func appliesAt(ctx context.Context, cli client.Client, app *v1beta1.Application, name string) ([]RenderTrigger, error) {
-	ownerName, ownerNamespace := app.GetLabels()[oam.LabelAppName], app.GetLabels()[oam.LabelAppNamespace]
-	if ownerName == "" || (ownerName == app.Name && ownerNamespace == app.Namespace) {
+	ref := managingApplication(app)
+	if ref == nil {
 		return []RenderTrigger{{Kind: TriggerAddonUpgrade}, {Kind: TriggerAddonEnableChangedParameters}}, nil
 	}
-	ref := &ApplicationRef{Namespace: ownerNamespace, Name: ownerName}
 	out := []RenderTrigger{
 		{Kind: TriggerComponentChange, Application: ref},
 		{Kind: TriggerApplicationRestart, Application: ref},
 	}
 	o := &v1beta1.Application{}
-	err := cli.Get(ctx, client.ObjectKey{Namespace: ownerNamespace, Name: ownerName}, o)
+	err := cli.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, o)
 	switch {
 	case apierrors.IsNotFound(err):
 		return out, nil
 	case err != nil:
-		return nil, fmt.Errorf("read Application %s/%s, which installs addon %s: %w", ownerNamespace, ownerName, name, err)
+		return nil, fmt.Errorf("read Application %s/%s, which installs addon %s: %w", ref.Namespace, ref.Name, name, err)
 	}
 	if util.IsAutoUpdate(o.GetAnnotations()) {
 		out = append(out, RenderTrigger{Kind: TriggerDefinitionChange, Application: ref})
