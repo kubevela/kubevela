@@ -700,5 +700,63 @@ template: {
 				Expect(build()).To(Equal(first), "CUE output differed on iteration %d", i)
 			}
 		})
+
+		It("should emit builtin.#Suspend when Suspend is called", func() {
+			ws := defkit.NewWorkflowStep("wait-approval").
+				Description("wait for approval").
+				WithImports("vela/builtin").
+				Template(func(tpl *defkit.WorkflowStepTemplate) {
+					tpl.Suspend("Waiting for approval")
+				})
+
+			cue := ws.ToCue()
+			Expect(cue).To(ContainSubstring("suspend: builtin.#Suspend & {"))
+			Expect(cue).To(ContainSubstring(`message: "Waiting for approval"`))
+		})
+
+		It("should emit builtin.#Suspend when Suspend is called with an empty message", func() {
+			ws := defkit.NewWorkflowStep("wait-empty").
+				Description("wait with empty message").
+				WithImports("vela/builtin").
+				Template(func(tpl *defkit.WorkflowStepTemplate) {
+					tpl.Suspend("")
+				})
+
+			cue := ws.ToCue()
+			Expect(cue).To(ContainSubstring("suspend: builtin.#Suspend & {"))
+			Expect(cue).To(ContainSubstring(`message: ""`))
+		})
+
+		It("should auto-import vela/builtin when Suspend is called without WithImports", func() {
+			ws := defkit.NewWorkflowStep("wait-auto-import").
+				Description("wait without explicit import").
+				Template(func(tpl *defkit.WorkflowStepTemplate) {
+					tpl.Suspend("Waiting")
+				})
+
+			cue := ws.ToCue()
+			Expect(cue).To(ContainSubstring(`"vela/builtin"`))
+			Expect(cue).To(ContainSubstring("suspend: builtin.#Suspend & {"))
+		})
+
+		It("should not emit a duplicate unconditional action when Builtin().If().Build() is used", func() {
+			auto := defkit.Bool("auto").Default(true)
+			ws := defkit.NewWorkflowStep("conditional-suspend").
+				Description("conditional suspend").
+				WithImports("vela/builtin").
+				Params(auto).
+				Template(func(tpl *defkit.WorkflowStepTemplate) {
+					tpl.Builtin("suspend", "builtin.#Suspend").
+						WithParams(map[string]defkit.Value{
+							"message": defkit.Lit("paused"),
+						}).
+						If(defkit.Not(auto.IsTrue())).
+						Build()
+				})
+
+			cue := ws.ToCue()
+			Expect(strings.Count(cue, "suspend: builtin.#Suspend & {")).To(Equal(1))
+			Expect(cue).To(ContainSubstring("if !(parameter.auto) {"))
+		})
 	})
 })
