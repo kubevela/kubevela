@@ -1,0 +1,28 @@
+{{- if .Values.accessRules.installConfigTemplates }}
+{{- $ns := include "systemDefinitionNamespace" . }}
+{{- /* namespace-access and cluster-scoped-access are namespace-scoped: only Configs
+       beside them, in the system definition namespace, are honoured. namespace-sharing
+       is usable from every namespace, which a system scope allows only in vela-system. */}}
+{{- $templates := list
+  (dict "name" "namespace-access" "scope" "namespace" "alias" "Namespace Access"
+        "description" "Lets matched namespaces read and write into other namespaces, and limits what tenants may share.")
+  (dict "name" "cluster-scoped-access" "scope" "namespace" "alias" "Cluster-scoped Access"
+        "description" "Lets matched namespaces write, read or refer to cluster-scoped kinds.")
+  (dict "name" "namespace-sharing" "scope" (ternary "system" "namespace" (eq $ns "vela-system")) "alias" "Namespace Sharing"
+        "description" "Lets named namespaces read or write this namespace's objects, or read its Configs.") }}
+{{- range $templates }}
+---
+apiVersion: config.oam.dev/v1alpha1
+kind: ConfigTemplate
+metadata:
+  name: {{ .name }}
+  namespace: {{ $ns }}
+spec:
+  scope: {{ .scope }}
+  sensitive: false
+  alias: {{ .alias }}
+  description: {{ .description | quote }}
+  template: |
+{{ $.Files.Get (printf "config-templates/%s.cue" .name) | indent 4 }}
+{{- end }}
+{{- end }}

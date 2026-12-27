@@ -24,8 +24,11 @@ limitations under the License.
 //   - the system namespace is never a target;
 //   - a cluster-scoped object, or one of a kind no cluster reports, is
 //     written only when the Application's Namespace lists its kind in
-//     app.oam.dev/allowed-cluster-scoped-types, or a system definition
-//     granted it (Mark).
+//     app.oam.dev/allowed-cluster-scoped-types, a cluster-scoped-access rule
+//     allows it (pkg/accessrules), or a system definition granted it (Mark);
+//   - a hub Namespace it writes keeps its grant and isolation annotations as
+//     they are, though it may isolate its own and one it creates, whatever
+//     grant let it write Namespaces and whatever the legacy flags say.
 //
 // Applications in the system namespace, which install addons, are not
 // confined. --legacy-cross-namespace-writes and
@@ -34,6 +37,7 @@ package scopeconfine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -47,6 +51,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/oam-dev/kubevela/pkg/accessrules"
 	"github.com/oam-dev/kubevela/pkg/oam"
 	"github.com/oam-dev/kubevela/pkg/oam/renderscope"
 )
@@ -114,6 +119,14 @@ type ScopeFunc func(ctx context.Context, cluster string, gk schema.GroupKind) (n
 
 // Checker applies the rules. Build it with NewChecker.
 type Checker struct {
+	// Rules, when set, allows cluster-scoped kinds beside the Namespace
+	// annotation.
+	Rules *accessrules.Store
+
+	// LiveReader, when set, reads a Namespace an Application writes uncached,
+	// for the grant guard; the cached reader serves it otherwise.
+	LiveReader func() client.Reader
+
 	scope  ScopeFunc
 	reader func() client.Reader
 	ttl    time.Duration
@@ -130,7 +143,10 @@ type grantEntry struct {
 	// error but its absence), as opposed to a grant that does not parse,
 	// which grants nothing.
 	unread bool
-	at     time.Time
+	// ns is the Namespace as read, when found is true.
+	ns    renderscope.Namespace
+	found bool
+	at    time.Time
 }
 
 // NewChecker returns a Checker that tells namespaced kinds with scope and
@@ -234,9 +250,13 @@ func (c *Checker) checkOne(ctx context.Context, owner string, m *unstructured.Un
 	}
 
 	if known && namespaced {
-		if gk == applicationKind && multicluster.IsLocal(cluster) && m.GetNamespace() != "" && m.GetNamespace() != owner &&
-			m.GetNamespace() != oam.SystemDefinitionNamespace {
-			return c.noGrantGained(ctx, owner, m)
+		if ns := m.GetNamespace(); multicluster.IsLocal(cluster) && ns != "" && ns != owner && ns != oam.SystemDefinitionNamespace {
+			if err := c.notIsolated(ctx, owner, m, gk); err != nil {
+				return err
+			}
+			if gk == applicationKind {
+				return c.noGrantGained(ctx, owner, m)
+			}
 		}
 		if m.GetNamespace() != oam.SystemDefinitionNamespace || marked.systemNamespace {
 			return nil
@@ -246,6 +266,11 @@ func (c *Checker) checkOne(ctx context.Context, owner string, m *unstructured.Un
 		return renderscope.LegacyCrossNamespaceWrites.Check(ctx, nil, nil, renderscope.FlagCrossNamespaceWrites, detail)
 	}
 
+	if gk == namespaceKind && multicluster.IsLocal(cluster) {
+		if err := c.noGrantChanged(ctx, owner, m); err != nil {
+			return err
+		}
+	}
 	if marked.clusterScoped {
 		return nil
 	}
@@ -257,7 +282,7 @@ func (c *Checker) checkOne(ctx context.Context, owner string, m *unstructured.Un
 	if err == nil {
 		return nil
 	}
-	detail := fmt.Sprintf("an Application in namespace %s may not write %s %s%s: %s, and %v; an administrator can allow the kind with the annotation %s on Namespace %s",
+	detail := fmt.Sprintf("an Application in namespace %s may not write %s %s%s: %s, and %v; an administrator can allow the kind with the annotation %s on Namespace %s or a cluster-scoped-access rule",
 		owner, describe(gk), m.GetName(), where, reason, err, AnnotationAllowedClusterScopedTypes, owner)
 	if err := renderscope.LegacyClusterScopedWrites.Check(ctx, nil, nil, renderscope.FlagClusterScopedWrites, detail); err != nil {
 		// A dispatch or a Helm release refused here fails the workflow, which the
@@ -269,6 +294,131 @@ func (c *Checker) checkOne(ctx context.Context, owner string, m *unstructured.Un
 
 var applicationKind = schema.GroupKind{Group: "core.oam.dev", Kind: "Application"}
 
+var namespaceKind = schema.GroupKind{Kind: "Namespace"}
+
+// grantAnnotations on a hub Namespace say what other namespaces may do in it
+// or as it: its cluster-scoped grant, its cross-namespace grants and its
+// isolation.
+var grantAnnotations = []string{
+	AnnotationAllowedClusterScopedTypes,
+	renderscope.AnnotationReadableFrom, renderscope.AnnotationReadableExcept,
+	renderscope.AnnotationWritableFrom, renderscope.AnnotationWritableExcept,
+	renderscope.AnnotationIsolated,
+}
+
+// notIsolated refuses m, an object an Application in owner writes into another
+// hub namespace, when that namespace is isolated: isolation closes it to every
+// other namespace's Applications, however their objects were placed there.
+func (c *Checker) notIsolated(ctx context.Context, owner string, m *unstructured.Unstructured, gk schema.GroupKind) error {
+	e := c.lookup(ctx, m.GetNamespace())
+	switch {
+	case e.unread:
+		return fmt.Errorf("an Application in namespace %s may not write %s %s/%s: %w, so whether it is isolated is unknown",
+			owner, describe(gk), m.GetNamespace(), m.GetName(), e.err)
+	case e.found && renderscope.IsolatedValue(e.ns.Annotations[renderscope.AnnotationIsolated]):
+		return fmt.Errorf("an Application in namespace %s may not write %s %s/%s: namespace %s is isolated (%s), closed to every other namespace's Applications",
+			owner, describe(gk), m.GetNamespace(), m.GetName(), m.GetNamespace(), renderscope.AnnotationIsolated)
+	}
+	return nil
+}
+
+// noGrantChanged refuses ns, a hub Namespace an Application in owner writes,
+// when the write sets, changes or drops one of its grantAnnotations: only an
+// administrator, or an Application in the system namespace, grants. owner may
+// isolate its own Namespace and one it creates; lifting isolation is an
+// administrator's. Whatever grant let owner write Namespaces, and the legacy
+// flags, do not lift this. Nor may it set a label an access rule selects
+// namespaces on. The Namespace is read live where LiveReader is set, and the
+// grants and rule labels owner leaves unrendered are written back as they are.
+func (c *Checker) noGrantChanged(ctx context.Context, owner string, ns *unstructured.Unstructured) error {
+	var live grantEntry
+	if c.LiveReader != nil {
+		live = readGrant(ctx, c.LiveReader(), ns.GetName())
+	} else {
+		live = c.lookup(ctx, ns.GetName())
+	}
+	if live.unread {
+		return fmt.Errorf("an Application in namespace %s may not write Namespace %s: %w, so whether it changes the Namespace's grants is unknown",
+			owner, ns.GetName(), live.err)
+	}
+	have, want := live.ns.Annotations, ns.GetAnnotations()
+	applied, readable := lastAppliedAnnotations(have)
+	for _, key := range grantAnnotations {
+		v, set := want[key]
+		old, had := have[key]
+		_, wasApplied := applied[key]
+		wasApplied = wasApplied || !readable
+		changed := false
+		switch {
+		case set && key == renderscope.AnnotationIsolated && renderscope.IsolatedValue(v) && (ns.GetName() == owner || !live.found):
+		case set:
+			changed = v != old || (!had && v != "")
+		default:
+			// The apply removes an annotation it applied before and no longer renders.
+			changed = had && wasApplied
+		}
+		if changed {
+			return fmt.Errorf("an Application in namespace %s may not change annotation %s on Namespace %s: it says what other namespaces may do there, which only an administrator or an Application in %s may change",
+				owner, key, ns.GetName(), oam.SystemDefinitionNamespace)
+		}
+	}
+	if c.Rules != nil {
+		liveLabels := live.ns.Labels
+		labels := ns.GetLabels()
+		for key := range c.Rules.SelectorLabels(ctx) {
+			v, set := labels[key]
+			old, had := liveLabels[key]
+			switch {
+			case set && (!had || v != old):
+				return fmt.Errorf("an Application in namespace %s may not set label %s on Namespace %s: an access rule selects namespaces on it, so only an administrator or an Application in %s may set it",
+					owner, key, ns.GetName(), oam.SystemDefinitionNamespace)
+			case had && !set:
+				if labels == nil {
+					labels = map[string]string{}
+				}
+				labels[key] = old
+			}
+		}
+		if len(labels) > 0 {
+			ns.SetLabels(labels)
+		}
+	}
+	// A grant left unrendered is carried into the write, so a full update (a
+	// replace strategy) keeps it as a patch does. Rule labels are carried above.
+	for _, key := range grantAnnotations {
+		old, had := have[key]
+		if _, set := want[key]; had && !set {
+			if want == nil {
+				want = map[string]string{}
+			}
+			want[key] = old
+		}
+	}
+	if len(want) > 0 {
+		ns.SetAnnotations(want)
+	}
+	return nil
+}
+
+// lastAppliedAnnotations returns the annotations of the last-applied record
+// in annotations, nil when there is none, and readable false when the record
+// does not parse.
+func lastAppliedAnnotations(annotations map[string]string) (applied map[string]string, readable bool) {
+	raw := annotations[oam.AnnotationLastAppliedConfig]
+	if raw == "" || oam.IsSkipLastAppliedConfig(raw) {
+		return nil, true
+	}
+	var record struct {
+		Metadata struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal([]byte(raw), &record); err != nil {
+		return nil, false
+	}
+	return record.Metadata.Annotations, true
+}
+
 // noGrantGained refuses app, an Application an Application in owner writes
 // into another namespace, when that namespace allows a cluster-scoped kind
 // owner's does not: app is judged by the grant of the namespace it is in.
@@ -277,13 +427,30 @@ func (c *Checker) noGrantGained(ctx context.Context, owner string, app *unstruct
 	if target.unread {
 		return target.err
 	}
+	own := c.lookup(ctx, owner)
+	if c.Rules != nil && target.found && own.found {
+		ownWrites := own.kinds
+		if own.err != nil {
+			ownWrites = nil
+		}
+		if src := c.Rules.ClusterScopedGained(ctx, own.ns, target.ns, ownWrites); src != nil {
+			detail := fmt.Sprintf("an Application in namespace %s may not write Application %s/%s: access rule %s in Config %s allows Namespace %s cluster-scoped kinds it does not allow Namespace %s",
+				owner, app.GetNamespace(), app.GetName(), src.Rule, src.Config, app.GetNamespace(), owner)
+			if err := renderscope.LegacyCrossNamespaceWrites.Check(ctx, nil, nil, renderscope.FlagCrossNamespaceWrites, detail); err != nil {
+				return fmt.Errorf("%w; %s", err, renderscope.RestartAfterGrant)
+			}
+			return nil
+		}
+	}
 	if len(target.kinds) == 0 {
 		// a Namespace that does not exist yet, or whose grant does not parse, grants nothing
 		return nil
 	}
-	own := c.lookup(ctx, owner)
 	for gk := range target.kinds {
 		if _, ok := own.kinds[gk]; ok && own.err == nil {
+			continue
+		}
+		if c.Rules != nil && own.found && c.Rules.ClusterScoped(ctx, renderscope.Write, own.ns, gk) {
 			continue
 		}
 		detail := fmt.Sprintf("an Application in namespace %s may not write Application %s/%s: Namespace %s allows %s, which Namespace %s does not",
@@ -296,16 +463,37 @@ func (c *Checker) noGrantGained(ctx context.Context, owner string, app *unstruct
 	return nil
 }
 
-// granted returns nil when owner's Namespace lists gk.
+// granted returns nil when owner's Namespace lists gk, or an access rule
+// allows it for owner.
 func (c *Checker) granted(ctx context.Context, owner string, gk schema.GroupKind) error {
 	e := c.lookup(ctx, owner)
+	if e.err == nil {
+		if _, ok := e.kinds[renderscope.GroupKindKey(gk.Group, gk.Kind)]; ok {
+			return nil
+		}
+	}
+	if c.Rules != nil && e.found && c.Rules.ClusterScoped(ctx, renderscope.Write, e.ns, gk) {
+		return nil
+	}
 	if e.err != nil {
 		return e.err
 	}
-	if _, ok := e.kinds[renderscope.GroupKindKey(gk.Group, gk.Kind)]; !ok {
-		return errors.New("its Namespace does not allow the kind")
+	return errors.New("neither its Namespace nor an access rule allows the kind")
+}
+
+// readGrant reads the hub Namespace namespace through r and parses its grant.
+func readGrant(ctx context.Context, r client.Reader, namespace string) grantEntry {
+	if r == nil {
+		return grantEntry{err: errors.New("there is no client to read its Namespace's grant with"), unread: true}
 	}
-	return nil
+	ns := &corev1.Namespace{}
+	if err := r.Get(multicluster.WithCluster(ctx, multicluster.Local), client.ObjectKey{Name: namespace}, ns); err != nil {
+		return grantEntry{err: errors.Wrap(err, "its Namespace's grant cannot be read"), unread: !apierrors.IsNotFound(err)}
+	}
+	e := parseGrant(ns.GetAnnotations()[AnnotationAllowedClusterScopedTypes])
+	e.ns = renderscope.Namespace{Name: namespace, Labels: ns.GetLabels(), Annotations: ns.GetAnnotations()}
+	e.found = true
+	return e
 }
 
 func (c *Checker) lookup(ctx context.Context, namespace string) grantEntry {
@@ -320,15 +508,11 @@ func (c *Checker) lookup(ctx context.Context, namespace string) grantEntry {
 	if c.reader != nil {
 		r = c.reader()
 	}
-	if r == nil {
-		return grantEntry{err: errors.New("there is no client to read its Namespace's grant with"), unread: true}
-	}
-	ns := &corev1.Namespace{}
-	if err := r.Get(multicluster.WithCluster(ctx, multicluster.Local), client.ObjectKey{Name: namespace}, ns); err != nil {
+	e := readGrant(ctx, r, namespace)
+	if !e.found {
 		// not cached, so a transient error does not stick
-		return grantEntry{err: errors.Wrap(err, "its Namespace's grant cannot be read"), unread: !apierrors.IsNotFound(err)}
+		return e
 	}
-	e := parseGrant(ns.GetAnnotations()[AnnotationAllowedClusterScopedTypes])
 	e.at = c.now()
 	c.mu.Lock()
 	if len(c.grants) > 10000 {
