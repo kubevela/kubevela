@@ -180,7 +180,7 @@ func NewCapabilityShowCommand(c common.Args, order string, ioStreams cmdutil.IOS
 	return cmd
 }
 
-func generateWebsiteDocs(capabilities []types.Capability, docsPath string, versionDocs *docgen.VersionDocs) error {
+func generateWebsiteDocs(capabilities []types.Capability, docsPath string, versionDocs []*docgen.VersionDocs) error {
 	if err := generateSideBar(capabilities, docsPath, versionDocs); err != nil {
 		return err
 	}
@@ -249,12 +249,9 @@ func startReferenceDocsSite(ctx context.Context, ns string, c common.Args, ioStr
 		return err
 	}
 
-	// Pages for each spec.version of the named definition, and the page --revision selects.
-	var versionDocs *docgen.VersionDocs
-	if capabilityName != "" {
-		if versionDocs, err = ref.CreateVersionMarkdown(ctx, c, ns, capabilityName, capabilityType, docsPath, rev, version); err != nil {
-			return err
-		}
+	versionDocs, requested, err := createVersionDocs(ctx, ref, c, ioStreams, ns, capabilities, docsPath, capabilityName, capabilityType, rev, version)
+	if err != nil {
+		return err
 	}
 
 	if err = generateWebsiteDocs(capabilities, docsPath, versionDocs); err != nil {
@@ -271,9 +268,9 @@ func startReferenceDocsSite(ctx context.Context, ns string, c common.Args, ioStr
 	}
 	suffix := capabilityName
 	pageType := capabilityType
-	if versionDocs != nil && versionDocs.Page != "" {
-		suffix = versionDocs.Page
-		pageType = versionDocs.PageType
+	if requested != nil && requested.Page != "" {
+		suffix = requested.Page
+		pageType = requested.PageType
 	}
 	if suffix != "" {
 		suffix = "/" + suffix
@@ -307,6 +304,66 @@ func startReferenceDocsSite(ctx context.Context, ns string, c common.Args, ioStr
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	return server.Shutdown(ctx)
+}
+
+// createVersionDocs writes the pages for each spec.version of every definition, plus the page --revision
+// selects of the named one, and appends the "## Versions" list to the main page of each versioned definition.
+// It returns the version pages of the definitions that have any, and those of the named definition.
+func createVersionDocs(ctx context.Context, ref *docgen.MarkdownReference, c common.Args, ioStreams cmdutil.IOStreams,
+	ns string, capabilities []types.Capability, docsPath, capabilityName string, capabilityType types.CapType,
+	rev int64, version string) ([]*docgen.VersionDocs, *docgen.VersionDocs, error) {
+	var versionDocs []*docgen.VersionDocs
+	var requested *docgen.VersionDocs
+	// The same definition can be listed twice (in the requested namespace and in vela-system); handle it once.
+	seen := map[string]bool{}
+	for _, cp := range capabilities {
+		key := string(cp.Type) + "/" + cp.Name
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		isRequested := capabilityName != "" && cp.Name == capabilityName && cp.Type == capabilityType
+		r, v := int64(0), ""
+		if isRequested {
+			r, v = rev, version
+		}
+		// Look in the namespace the definition was listed from: the capabilities include those of
+		// vela-system, which a custom namespace would not find.
+		lookupNS := ns
+		if cp.Namespace != "" {
+			lookupNS = cp.Namespace
+		}
+		docs, err := ref.CreateVersionMarkdown(ctx, c, lookupNS, cp.Name, cp.Type, docsPath, r, v)
+		if err != nil {
+			if isRequested {
+				return nil, nil, err
+			}
+			// One definition with broken revisions must not stop the docs of all the others.
+			ioStreams.Infof("skipping the version pages of %s %s: %v\n", cp.Type, cp.Name, err)
+			continue
+		}
+		if isRequested {
+			requested = docs
+		}
+		if len(docs.Versions) == 0 && docs.Page == "" {
+			continue
+		}
+		if err := appendVersionsSection(docsPath, docs); err != nil {
+			if isRequested {
+				return nil, nil, err
+			}
+			// As above: one main page that cannot take the list must not stop the docs of all the others.
+			// Its version pages are written, so the sidebar still lists them.
+			ioStreams.Infof("skipping the versions list of %s %s: %v\n", cp.Type, cp.Name, err)
+		}
+		versionDocs = append(versionDocs, docs)
+	}
+	// The named definition's type is taken from capabilities, so it is always matched above. Should it
+	// not be, fail rather than open its main page for a --revision that was never looked up.
+	if capabilityName != "" && requested == nil {
+		return nil, nil, fmt.Errorf("%s %s is not among the definitions found", capabilityType, capabilityName)
+	}
+	return versionDocs, requested, nil
 }
 
 // referenceDocsAddr returns the address the docs server listens on for host
@@ -343,8 +400,26 @@ func launch(server *http.Server, errChan chan<- error) {
 	}()
 }
 
-// generateSideBar writes the docsify sidebar; versionDocs, if set, adds the version pages of one definition under its entry.
-func generateSideBar(capabilities []types.Capability, docsPath string, versionDocs *docgen.VersionDocs) error {
+// appendVersionsSection adds the "## Versions" list to the end of the main page of a definition with spec.version.
+func appendVersionsSection(docsPath string, docs *docgen.VersionDocs) error {
+	section := docs.VersionsMarkdown()
+	if section == "" {
+		return nil
+	}
+	mainPage := filepath.Join(docsPath, string(docs.Type), docs.Name+".md")
+	f, err := os.OpenFile(filepath.Clean(mainPage), os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(section); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// generateSideBar writes the docsify sidebar; versionDocs adds the version pages of each definition under its entry.
+func generateSideBar(capabilities []types.Capability, docsPath string, versionDocs []*docgen.VersionDocs) error {
 	sideBar := filepath.Join(docsPath, SideBar)
 	components, traits, workflowSteps, policies := getDefinitions(capabilities)
 	f, err := os.Create(sideBar) // nolint
@@ -393,29 +468,37 @@ func generateSideBar(capabilities []types.Capability, docsPath string, versionDo
 	return nil
 }
 
-func writeSideBarEntry(f *os.File, name string, capType types.CapType, versionDocs *docgen.VersionDocs) error {
+func writeSideBarEntry(f *os.File, name string, capType types.CapType, versionDocs []*docgen.VersionDocs) error {
 	if _, err := fmt.Fprintf(f, "  - [%s](%s/%s.md)\n", name, capType, name); err != nil {
 		return err
 	}
-	if versionDocs == nil || versionDocs.Name != name {
-		return nil
-	}
-	pageListed := false
-	if versionDocs.Type == capType {
-		for _, v := range versionDocs.Versions {
+	// The pages listed under this entry. Definitions of other types can share the name, so the
+	// page --revision resolved to can also be a version page of this entry: list each page once.
+	listed := map[string]bool{}
+	for _, docs := range versionDocs {
+		if docs.Name != name || docs.Type != capType {
+			continue
+		}
+		for _, v := range docs.Versions {
 			page := docgen.VersionPageName(name, v)
 			if _, err := fmt.Fprintf(f, "    - [%s](%s/%s.md)\n", v, capType, page); err != nil {
 				return err
 			}
-			pageListed = pageListed || page == versionDocs.Page
+			listed[page] = true
 		}
 	}
-	// The page --revision resolved to can be of another type with the same name, or a
-	// revision number without spec.version; list it under its own entry so it is reachable.
-	if versionDocs.Page != "" && versionDocs.PageType == capType && (versionDocs.Type != capType || !pageListed) {
-		label := strings.TrimPrefix(versionDocs.Page, name+"-v")
-		if _, err := fmt.Fprintf(f, "    - [%s](%s/%s.md)\n", label, capType, versionDocs.Page); err != nil {
-			return err
+	for _, docs := range versionDocs {
+		if docs.Name != name {
+			continue
+		}
+		// The page --revision resolved to can be of another type with the same name, or a
+		// revision number without spec.version; list it under its own entry so it is reachable.
+		if docs.Page != "" && docs.PageType == capType && !listed[docs.Page] {
+			listed[docs.Page] = true
+			label := strings.TrimPrefix(docs.Page, name+"-v")
+			if _, err := fmt.Fprintf(f, "    - [%s](%s/%s.md)\n", label, capType, docs.Page); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
