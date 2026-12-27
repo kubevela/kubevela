@@ -253,6 +253,10 @@ func TestCheckUpgradeReadsAnOlderInstall(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "1.20.0", compared)
 	assert.Equal(t, "the installed parameter.version is not recorded, so the upgrade rules are not applied to this upgrade", note)
+	required := none
+	required.RequireInstalledVersion = true
+	_, _, err = CheckUpgrade(context.Background(), cli, crossplanePackage(t, "3.0.0"), map[string]any{"version": "1.20.0"}, required)
+	assert.EqualError(t, err, note, "an input that requires the installed version fails instead")
 
 	byAddon, err := ParseConditions("x", `upgrades: defaults: downgrade: "deny"`, "")
 	require.NoError(t, err)

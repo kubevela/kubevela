@@ -181,6 +181,42 @@ func TestCheckUpgradeComparesTheDefault(t *testing.T) {
 	assert.Empty(t, note)
 }
 
+// The installed version a parameter range stands for is resolved through the
+// same published versions CheckUpgrade reads for the target.
+func TestInstalledParameterVersion(t *testing.T) {
+	ctx := context.Background()
+	pkg := crossplanePackage(t, "3.0.0")
+	published := func(context.Context, string, string) ([]string, error) {
+		return []string{"1.19.3", "1.20.0", "1.20.3", "2.0.0", "2.0.2"}, nil
+	}
+
+	got, err := InstalledParameterVersion(ctx, pkg, map[string]any{"version": "^1.20"}, UpgradeInputs{ChartVersions: published})
+	require.NoError(t, err)
+	assert.Equal(t, "1.20.3", got, "a range is the highest published version it allows")
+
+	got, err = InstalledParameterVersion(ctx, pkg, map[string]any{"version": "^1.20"}, UpgradeInputs{ChartVersions: urNoCharts})
+	require.NoError(t, err)
+	assert.Equal(t, "1.20.0", got, "without published versions a range is its lower bound")
+
+	got, err = InstalledParameterVersion(ctx, pkg, nil, UpgradeInputs{ChartVersions: urNoCharts})
+	require.NoError(t, err)
+	assert.Equal(t, "2.0.2", got, "no arguments compare the parameter's default")
+
+	_, err = InstalledParameterVersion(ctx, pkg, map[string]any{"version": "^3"}, UpgradeInputs{ChartVersions: published})
+	assert.ErrorContains(t, err, "no published version is in ^3")
+
+	byAddon, err := ParseConditions("x", `upgrades: defaults: downgrade: "deny"`, "")
+	require.NoError(t, err)
+	got, err = InstalledParameterVersion(ctx, &InstallPackage{Meta: Meta{Name: "x", Version: "1.0.0", Conditions: byAddon}}, nil, UpgradeInputs{})
+	require.NoError(t, err)
+	assert.Empty(t, got, "rules that compare the addon's version record nothing")
+
+	noDefault := *pkg
+	noDefault.Parameters = "parameter: version: string\n"
+	_, err = InstalledParameterVersion(ctx, &noDefault, nil, UpgradeInputs{})
+	assert.ErrorContains(t, err, "has no version")
+}
+
 func TestCheckUpgradeReadError(t *testing.T) {
 	cli := fake.NewClientBuilder().WithScheme(httpoption.Scheme).WithInterceptorFuncs(interceptor.Funcs{
 		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
