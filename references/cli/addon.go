@@ -726,7 +726,10 @@ func enableAddon(ctx context.Context, k8sClient client.Client, dc *discovery.Dis
 		if len(registryName) != 0 && registryName != registry.Name {
 			continue
 		}
-		additionalInfo, err = pkgaddon.EnableAddon(ctx, addonName, version, k8sClient, dc, apply.NewAPIApplicator(k8sClient), config, registry, args, nil, pkgaddon.FilterDependencyRegistries(i, registries), opts...)
+		enable := func(version string) (string, error) {
+			return pkgaddon.EnableAddon(ctx, addonName, version, k8sClient, dc, apply.NewAPIApplicator(k8sClient), config, registry, args, nil, pkgaddon.FilterDependencyRegistries(i, registries), opts...)
+		}
+		additionalInfo, err = enable(version)
 		if errors.Is(err, pkgaddon.ErrFetch) {
 			klog.Warningf("skip registry %s: %v", registry.Name, err)
 			unreadable = append(unreadable, fmt.Sprintf("%s: %v", registry.Name, err))
@@ -737,16 +740,16 @@ func enableAddon(ctx context.Context, k8sClient client.Client, dc *discovery.Dis
 		}
 		if unMatchErr := new(pkgaddon.VersionUnMatchError); errors.As(err, unMatchErr) {
 			// Get available version of the addon
-			availableVersion, err := unMatchErr.GetAvailableVersion()
-			if err != nil {
-				return "", err
+			availableVersion, versionErr := unMatchErr.GetAvailableVersion()
+			if versionErr != nil {
+				return "", versionErr
 			}
 			input := NewUserInput()
-			if input.AskBool(unMatchErr.Error(), &UserInputOptions{AssumeYes: false}) {
-				return pkgaddon.EnableAddon(ctx, addonName, availableVersion, k8sClient, dc, apply.NewAPIApplicator(k8sClient), config, registry, args, nil, pkgaddon.FilterDependencyRegistries(i, registries), dependencySourceOption())
+			if !input.AskBool(unMatchErr.Error(), &UserInputOptions{AssumeYes: false}) {
+				// The user does not agree to use the version provided by us
+				return "", fmt.Errorf("you can try another version by command: \"vela addon enable %s --version <version> \" ", addonName)
 			}
-			// The user does not agree to use the version provided by us
-			return "", fmt.Errorf("you can try another version by command: \"vela addon enable %s --version <version> \" ", addonName)
+			additionalInfo, err = enable(availableVersion)
 		}
 		if err != nil {
 			return "", err
