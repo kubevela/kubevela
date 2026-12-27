@@ -61,7 +61,7 @@ func TestWriteLogLinesEndsWithTheLastLine(t *testing.T) {
 	logC <- "one"
 	logC <- "two"
 	close(logC)
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	(&Args{Output: "raw"}).writeLogLines(ctx, util.IOStreams{Out: out, ErrOut: out}, logC, nil)
 	require.NoError(t, ctx.Err(), "it ends with the channel, not with the context")

@@ -318,7 +318,7 @@ func GetPodsLogs(ctx context.Context, config *rest.Config, containerName string,
 
 	// The tails share a channel that is never closed, as stern does not say when a tail has sent its last line.
 	lines := make(chan string)
-	go followTargets(ctx, added, removed, func(ctx context.Context, p *stern.Target) {
+	start := func(ctx context.Context, p *stern.Target) {
 		stern.NewTail(p.Namespace, p.Pod, p.Container, template, &stern.TailOptions{
 			Timestamps:   true,
 			SinceSeconds: int64(logSince.Seconds()),
@@ -327,8 +327,11 @@ func GetPodsLogs(ctx context.Context, config *rest.Config, containerName string,
 			Namespace:    false,
 			TailLines:    tailLines, // default for all logs
 		}).Start(ctx, clientSet.CoreV1().Pods(p.Namespace), lines)
-	})
-	defer func() { go drainLines(lines) }()
+	}
+	go func() {
+		followTargets(ctx, added, removed, start)
+		drainLines(lines)
+	}()
 	defer close(logC)
 	for {
 		select {
@@ -389,10 +392,13 @@ func followTargets(ctx context.Context, added, removed <-chan *stern.Target, sta
 
 // drainLines discards lines until none has come for a while, so that no tail stays blocked on sending one.
 func drainLines(lines <-chan string) {
+	quiet := time.NewTimer(drainQuietPeriod)
+	defer quiet.Stop()
 	for {
 		select {
 		case <-lines:
-		case <-time.After(drainQuietPeriod):
+			quiet.Reset(drainQuietPeriod)
+		case <-quiet.C:
 			return
 		}
 	}
