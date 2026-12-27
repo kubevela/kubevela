@@ -323,6 +323,34 @@ func (e *statusExistsExpr) ToCUECondition() string {
 
 // --- Message Building Expressions ---
 
+// cueEscape quotes a literal as the body of a CUE string. Go's %q is not enough here: CUE
+// has no \x escape, so a control character Go would write that way becomes \uXXXX, and a
+// backslash stays a backslash instead of starting an interpolation.
+func cueEscape(s string) string {
+	var sb strings.Builder
+	for _, r := range s {
+		switch r {
+		case '\\':
+			sb.WriteString(`\\`)
+		case '"':
+			sb.WriteString(`\"`)
+		case '\n':
+			sb.WriteString(`\n`)
+		case '\r':
+			sb.WriteString(`\r`)
+		case '\t':
+			sb.WriteString(`\t`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				sb.WriteString(fmt.Sprintf(`\u%04x`, r))
+			} else {
+				sb.WriteRune(r)
+			}
+		}
+	}
+	return sb.String()
+}
+
 // statusLiteralExpr is a literal string value.
 type statusLiteralExpr struct {
 	value string
@@ -363,7 +391,7 @@ func (c *statusConcatExpr) ToCUE() string {
 	for _, part := range c.parts {
 		switch p := part.(type) {
 		case string:
-			sb.WriteString(p)
+			sb.WriteString(cueEscape(p))
 		case *StatusFieldExpr:
 			if p.hasDefault {
 				sb.WriteString(fmt.Sprintf(`\(%s)`, p.getVarName()))
@@ -408,17 +436,21 @@ func (f *statusFormatExpr) Preamble() string {
 }
 
 func (f *statusFormatExpr) ToCUE() string {
-	// Replace %v with CUE interpolations
-	result := f.template
-	for _, arg := range f.args {
-		cue := arg.ToCUE()
-		// Remove surrounding quotes
-		cue = strings.TrimPrefix(cue, `"`)
-		cue = strings.TrimSuffix(cue, `"`)
-		// Replace first %v with the interpolation
-		result = strings.Replace(result, "%v", cue, 1)
+	// Replace %v with CUE interpolations, escaping the text between them so a
+	// backslash or a quote in the template stays part of the string.
+	parts := strings.Split(f.template, "%v")
+	var sb strings.Builder
+	for i, part := range parts {
+		if i > 0 && i-1 < len(f.args) {
+			cue := f.args[i-1].ToCUE()
+			// Remove surrounding quotes
+			cue = strings.TrimPrefix(cue, `"`)
+			cue = strings.TrimSuffix(cue, `"`)
+			sb.WriteString(cue)
+		}
+		sb.WriteString(cueEscape(part))
 	}
-	return fmt.Sprintf(`"%s"`, result)
+	return `"` + sb.String() + `"`
 }
 
 func (f *statusFormatExpr) IsStringExpr() bool {

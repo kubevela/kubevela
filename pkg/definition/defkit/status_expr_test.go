@@ -19,6 +19,8 @@ package defkit
 import (
 	"strings"
 	"testing"
+
+	"cuelang.org/go/cue/parser"
 )
 
 func TestStatusFieldDefault(t *testing.T) {
@@ -528,5 +530,58 @@ func TestFix_StatusPolicyHealthAware(t *testing.T) {
 	}
 	if !strings.Contains(cue, `message: "All systems operational"`) {
 		t.Errorf("Expected healthy message inside override, got: %s", cue)
+	}
+}
+
+func TestStatusFormatEscapesItsText(t *testing.T) {
+	s := Status()
+	expr := s.Format("path C:\\data \"%v\"", s.SpecField("spec.replicas"))
+
+	cue := expr.ToCUE()
+	if _, err := parser.ParseFile("status.cue", "out: "+cue); err != nil {
+		t.Fatalf("The formatted status does not compile as CUE: %v (%s)", err, cue)
+	}
+	if !strings.Contains(cue, `\\data`) {
+		t.Errorf("Expected the backslash in the template to be escaped, got: %s", cue)
+	}
+}
+
+func TestStatusFormatEscapesControlCharacters(t *testing.T) {
+	s := Status()
+	expr := s.Format("a\u0007b %v", s.SpecField("spec.replicas"))
+
+	cue := expr.ToCUE()
+	if _, err := parser.ParseFile("status.cue", "out: "+cue); err != nil {
+		t.Fatalf("A control character in the template does not compile as CUE: %v (%s)", err, cue)
+	}
+}
+
+func TestStatusConcatEscapesItsText(t *testing.T) {
+	s := Status()
+	// A literal backslash-parenthesis would open a CUE interpolation.
+	expr := s.Concat("literal \\(x) ", s.Field("status.ready").Default(0))
+
+	cue := expr.ToCUE()
+	if _, err := parser.ParseFile("status.cue", "out: "+cue); err != nil {
+		t.Fatalf("The concatenated status does not compile as CUE: %v (%s)", err, cue)
+	}
+}
+
+func TestStatusFormatEscapesWhitespace(t *testing.T) {
+	s := Status()
+	expr := s.Format("a\tb\nc\rd %v", s.SpecField("spec.replicas"))
+
+	cue := expr.ToCUE()
+	if _, err := parser.ParseFile("status.cue", "out: "+cue); err != nil {
+		t.Fatalf("A template with whitespace does not compile as CUE: %v (%s)", err, cue)
+	}
+	// A raw newline inside the quoted string would end it, so each one is escaped.
+	for _, want := range []string{`\t`, `\n`, `\r`} {
+		if !strings.Contains(cue, want) {
+			t.Errorf("Expected the template to contain %s, got: %s", want, cue)
+		}
+	}
+	if strings.ContainsAny(cue, "\t\r") || strings.Contains(cue, "\n") && !strings.Contains(cue, `\n`) {
+		t.Errorf("Expected no raw control characters in the CUE string, got: %s", cue)
 	}
 }

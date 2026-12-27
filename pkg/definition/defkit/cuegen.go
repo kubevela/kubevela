@@ -3545,13 +3545,35 @@ func (g *CUEGenerator) fieldValueToCUE(fv FieldValue) string {
 }
 
 // formatFieldToCUE converts a FormatField to CUE syntax.
+//
+// Each %v becomes the argument rendered as a number, so "port-%v" gives
+// "port-" + strconv.FormatInt(v.port, 10) and any other template with one %v per argument
+// does the same. A template whose %v count does not match its arguments is left as text:
+// the Go side would not format it either.
 func (g *CUEGenerator) formatFieldToCUE(ff *FormatField) string {
-	// Simple case: "port-%v" with one arg
-	if ff.format == "port-%v" && len(ff.args) == 1 {
-		arg := g.fieldValueToCUE(ff.args[0])
-		return fmt.Sprintf(`"port-" + strconv.FormatInt(%s, 10)`, arg)
+	parts := strings.Split(ff.format, "%v")
+	if len(parts)-1 != len(ff.args) {
+		return fmt.Sprintf("%q", ff.format)
 	}
-	return fmt.Sprintf("%q", ff.format)
+	var sb strings.Builder
+	for i, part := range parts {
+		if i > 0 {
+			if sb.Len() > 0 {
+				sb.WriteString(" + ")
+			}
+			sb.WriteString(fmt.Sprintf("strconv.FormatInt(%s, 10)", g.fieldValueToCUE(ff.args[i-1])))
+		}
+		if part != "" {
+			if sb.Len() > 0 {
+				sb.WriteString(" + ")
+			}
+			sb.WriteString(fmt.Sprintf("%q", part))
+		}
+	}
+	if sb.Len() == 0 {
+		return fmt.Sprintf("%q", ff.format)
+	}
+	return sb.String()
 }
 
 // nestedFieldToCUE converts a NestedField to CUE syntax.
