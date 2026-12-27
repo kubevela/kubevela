@@ -19,6 +19,7 @@ package health
 import (
 	"encoding/json"
 	goerrors "errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -118,7 +119,40 @@ func isHealthOf(val cue.Value) (bool, error) {
 	return healthy, nil
 }
 
+// GetStatus evaluates the health, message and details of the objects in
+// templateContext. A result is remembered and reused for the same input, while
+// there is room for it; an evaluation that failed is always run again.
+// templateContext itself is left as it was.
 func GetStatus(templateContext map[string]interface{}, request *StatusRequest) (*StatusResult, error) {
+	key, ok := resultKeyOf(templateContext, request)
+	if !ok {
+		return evaluateStatus(contextCopy(templateContext), request)
+	}
+	if result, ok := results.get(key); ok {
+		return result, nil
+	}
+	result, err := evaluateStatus(contextCopy(templateContext), request)
+	if err == nil {
+		results.add(key, result)
+	}
+	return result, err
+}
+
+// contextCopy is templateContext for an evaluation to write its status to, so
+// the caller's is the same whether or not the result was remembered.
+func contextCopy(templateContext map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(templateContext)+1)
+	maps.Copy(out, templateContext)
+	if status, ok := out["status"].(map[string]interface{}); ok {
+		out["status"] = maps.Clone(status)
+	}
+	return out
+}
+
+// evaluateStatus is GetStatus without the cache. It writes what the snippets
+// read back to templateContext's status.
+func evaluateStatus(templateContext map[string]interface{}, request *StatusRequest) (*StatusResult, error) {
+	results.evaluated()
 	if templateContext["status"] == nil {
 		templateContext["status"] = make(map[string]interface{})
 	}

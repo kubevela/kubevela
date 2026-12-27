@@ -813,7 +813,7 @@ func TestContextPassing(t *testing.T) {
 				ctx[k] = v
 			}
 
-			result, err := GetStatus(ctx, &tc.request)
+			result, err := evaluateStatus(ctx, &tc.request)
 			assert.NoError(t, err)
 			assert.Equal(t, tc.expMessage, result.Message)
 			assert.Equal(t, tc.expDetails, result.Details)
