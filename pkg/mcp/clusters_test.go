@@ -59,6 +59,16 @@ func clusterFixtures() []client.Object {
 			ObjectMeta: metav1.ObjectMeta{Name: "addon-fluxcd", Namespace: types.DefaultKubeVelaNS, Labels: map[string]string{oam.LabelAddonName: "fluxcd", oam.LabelAddonVersion: "2.4.0"}},
 			Status:     oamcommon.AppStatus{Phase: oamcommon.ApplicationWorkflowFailed},
 		},
+		// KubeVela 1.1 named an addon's Application after the addon alone.
+		&v1beta1.Application{
+			ObjectMeta: metav1.ObjectMeta{Name: "legacy", Namespace: types.DefaultKubeVelaNS, Labels: map[string]string{oam.LabelAddonName: "legacy", oam.LabelAddonVersion: "1.0.0"}},
+			Status:     oamcommon.AppStatus{Phase: oamcommon.ApplicationRunning},
+		},
+		// What an addon renders carries its labels too.
+		&v1beta1.Application{
+			ObjectMeta: metav1.ObjectMeta{Name: "crate-fluxcd", Namespace: types.DefaultKubeVelaNS, Labels: map[string]string{oam.LabelAddonName: "fluxcd", oam.LabelAddonVersion: "2.4.0"}},
+			Status:     oamcommon.AppStatus{Phase: oamcommon.ApplicationRunning},
+		},
 	)
 }
 
@@ -116,11 +126,12 @@ var _ = Describe("cluster and addon tools", func() {
 		h = startHarness(Options{}, clusterFixtures()...)
 		var out ListAddonsOutput
 		h.call("list_addons", nil, &out)
-		Expect(out.Addons).To(HaveLen(2))
+		Expect(out.Addons).To(HaveLen(3))
 		Expect(out.Addons[0].Name).To(Equal("fluxcd"))
 		Expect(out.Addons[0].Healthy).To(BeFalse())
 		Expect(out.Addons[0].Phase).To(Equal("workflowFailed"))
-		velaux := out.Addons[1]
+		Expect(out.Addons[1].Application).To(Equal("vela-system/legacy"))
+		velaux := out.Addons[2]
 		Expect(velaux.Version).To(Equal("v1.11.0"))
 		Expect(velaux.Registry).To(Equal("KubeVela"))
 		Expect(velaux.Healthy).To(BeTrue())

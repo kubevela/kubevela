@@ -1287,13 +1287,23 @@ func listAddons(ctx context.Context, clt client.Client, registry string) (*uitab
 
 	// get locally installed addons first
 	locallyInstalledAddons := map[string]bool{}
+	// A registry may itself be named "local": what it lists is shown as its own row below.
+	fromLocalRegistry := map[string]bool{}
+	for _, addon := range addons {
+		if addon.RegistryName == pkgaddon.LocalAddonRegistryName {
+			fromLocalRegistry[addon.Name] = true
+		}
+	}
 	appList := v1beta1.ApplicationList{}
-	if err := clt.List(ctx, &appList, client.MatchingLabels{oam.LabelAddonRegistry: pkgaddon.LocalAddonRegistryName}); err != nil {
+	if err := clt.List(ctx, &appList, client.InNamespace(types.DefaultKubeVelaNS), client.MatchingLabels{oam.LabelAddonRegistry: pkgaddon.LocalAddonRegistryName}); err != nil {
 		return table, err
 	}
-	for _, app := range appList.Items {
+	for _, app := range addonutil.AddonApplications(appList.Items) {
 		labels := app.GetLabels()
 		addonName := labels[oam.LabelAddonName]
+		if fromLocalRegistry[addonName] {
+			continue
+		}
 		addonVersion := labels[oam.LabelAddonVersion]
 		table.AddRow(enabledAddonColor.Sprintf("%s", tl(addonName)), tl(app.GetLabels()[oam.LabelAddonRegistry]), "", genAvailableVersionInfo([]string{addonVersion}, addonVersion, 3), enabledAddonColor.Sprintf("%s", statusEnabled))
 		locallyInstalledAddons[addonName] = true
