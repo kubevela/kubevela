@@ -72,22 +72,33 @@ func TestApplyPostDispatchTraitsRecordsRefusedDispatch(t *testing.T) {
 		}},
 	}}}
 	cli := fake.NewClientBuilder().WithScheme(common2.Scheme).Build()
-	h := &AppHandler{Client: cli, app: app, currentAppRev: rev,
-		resourceKeeper: refusingKeeper{err: errors.New(`Service "Not_Valid" is invalid`)},
-		services:       []common.ApplicationComponentStatus{{Name: "cm", Namespace: "ns", Healthy: true, WorkloadHealthy: true}},
+	for name, svc := range map[string]common.ApplicationComponentStatus{
+		"workload health recorded": {Name: "cm", Namespace: "ns", Healthy: true, WorkloadHealthy: true},
+		// As with a component whose workload a manageWorkload trait renders.
+		"only component health recorded": {Name: "cm", Namespace: "ns", Healthy: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := &AppHandler{Client: cli, app: app, currentAppRev: rev,
+				resourceKeeper: refusingKeeper{err: errors.New(`Service "Not_Valid" is invalid`)},
+				services:       []common.ApplicationComponentStatus{svc},
+			}
+
+			// The second pass is the next reconcile, which has to try again.
+			for range 2 {
+				err := h.applyPostDispatchTraits(monitorContext.NewTraceContext(context.Background(), "test"), appfile.NewApplicationParser(cli), &appfile.Appfile{Name: "app", Namespace: "ns"})
+				require.ErrorContains(t, err, "failed to dispatch PostDispatch traits for component cm")
+
+				require.Len(t, h.services, 1)
+				got := h.services[0]
+				assert.False(t, got.Healthy, "the component is unhealthy")
+				assert.True(t, got.WorkloadHealthy, "the workload itself is untouched, so the next reconcile tries again")
+				require.Len(t, got.Traits, 1)
+				assert.Equal(t, "post-svc", got.Traits[0].Type)
+				assert.False(t, got.Traits[0].Healthy)
+				assert.Contains(t, got.Traits[0].Message, `Service "Not_Valid" is invalid`)
+			}
+		})
 	}
-
-	err := h.applyPostDispatchTraits(monitorContext.NewTraceContext(context.Background(), "test"), appfile.NewApplicationParser(cli), &appfile.Appfile{Name: "app", Namespace: "ns"})
-	require.ErrorContains(t, err, "failed to dispatch PostDispatch traits for component cm")
-
-	require.Len(t, h.services, 1)
-	svc := h.services[0]
-	assert.False(t, svc.Healthy, "the component is unhealthy")
-	assert.True(t, svc.WorkloadHealthy, "the workload itself is untouched, so the next reconcile tries again")
-	require.Len(t, svc.Traits, 1)
-	assert.Equal(t, "post-svc", svc.Traits[0].Type)
-	assert.False(t, svc.Traits[0].Healthy)
-	assert.Contains(t, svc.Traits[0].Message, `Service "Not_Valid" is invalid`)
 }
 
 // A PostDispatch trait that fails to render is listed as unhealthy with the

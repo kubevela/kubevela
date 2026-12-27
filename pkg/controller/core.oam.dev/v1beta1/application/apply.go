@@ -1025,10 +1025,13 @@ func (h *AppHandler) applyPostDispatchTraits(ctx monitorContext.Context, appPars
 		}
 
 		// The traits render and dispatch together, so a failure is recorded on
-		// each of them.
+		// each of them. The workload stays healthy, as judged above, so that the
+		// next reconcile tries the traits again.
 		fail := func(err error) {
 			errs = append(errs, err)
-			h.addServiceStatus(true, withFailedPostDispatchTraits(svc, postDispatchTraits, err.Error()))
+			failed := withFailedPostDispatchTraits(svc, postDispatchTraits, err.Error())
+			failed.WorkloadHealthy = workloadHealthy
+			h.addServiceStatus(true, failed)
 		}
 
 		// Rendered from the stored spec, so its component reads are answered here,
