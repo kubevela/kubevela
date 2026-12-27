@@ -144,29 +144,7 @@ func (l *Args) printPodLogs(ctx context.Context, ioStreams util.IOStreams, selec
 	case "json":
 		t = "{{json .}}\n"
 	}
-	go func() {
-		for {
-			select {
-			case str := <-logC:
-				show := true
-				for _, filter := range filters {
-					if !strings.Contains(str, filter) {
-						show = false
-						break
-					}
-				}
-				if show {
-					match := re.FindStringSubmatch(str)
-					if len(match) > 1 {
-						str = strings.ReplaceAll(match[1], "\\n", "\n")
-					}
-					writeLogLine(ioStreams, l.Output, str)
-				}
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
+	go l.writeLogLines(ctx, ioStreams, logC, filters)
 
 	err = utils.GetPodsLogs(ctx, config, l.ContainerName, []*querytypes.PodBase{selectPod}, t, logC, nil)
 	if err != nil {
@@ -174,6 +152,34 @@ func (l *Args) printPodLogs(ctx context.Context, ioStreams util.IOStreams, selec
 	}
 
 	return nil
+}
+
+// writeLogLines prints the lines that contain every filter, until logC is closed or ctx ends.
+func (l *Args) writeLogLines(ctx context.Context, ioStreams util.IOStreams, logC <-chan string, filters []string) {
+	for {
+		select {
+		case str, open := <-logC:
+			if !open {
+				return
+			}
+			show := true
+			for _, filter := range filters {
+				if !strings.Contains(str, filter) {
+					show = false
+					break
+				}
+			}
+			if show {
+				match := re.FindStringSubmatch(str)
+				if len(match) > 1 {
+					str = strings.ReplaceAll(match[1], "\\n", "\n")
+				}
+				writeLogLine(ioStreams, l.Output, str)
+			}
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // Run refer to the implementation at https://github.com/oam-dev/stern/blob/master/stern/main.go

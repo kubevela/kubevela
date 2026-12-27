@@ -256,7 +256,7 @@ func IsClusterScope(gvk schema.GroupVersionKind, mapper meta.RESTMapper) (bool, 
 	return isClusterScope, err
 }
 
-// GetPodsLogs get logs from pods
+// GetPodsLogs sends the logs of the pods to logC until the context ends, and then closes logC.
 func GetPodsLogs(ctx context.Context, config *rest.Config, containerName string, selectPods []*querytypes.PodBase, tmpl string, logC chan<- string, tailLines *int64) error {
 	if err := verifyPods(selectPods); err != nil {
 		return err
@@ -298,7 +298,6 @@ func GetPodsLogs(ctx context.Context, config *rest.Config, containerName string,
 	if err != nil {
 		return err
 	}
-	tails := make(map[string]*stern.Tail)
 
 	funs := map[string]interface{}{
 		"json": func(in interface{}) (string, error) {
@@ -317,42 +316,95 @@ func GetPodsLogs(ctx context.Context, config *rest.Config, containerName string,
 		return errors.Wrap(err, "unable to parse template")
 	}
 
+	// The tails share a channel that is never closed, as stern does not say when a tail has sent its last line.
+	lines := make(chan string)
+	start := func(ctx context.Context, p *stern.Target) {
+		stern.NewTail(p.Namespace, p.Pod, p.Container, template, &stern.TailOptions{
+			Timestamps:   true,
+			SinceSeconds: int64(logSince.Seconds()),
+			Exclude:      nil,
+			Include:      nil,
+			Namespace:    false,
+			TailLines:    tailLines, // default for all logs
+		}).Start(ctx, clientSet.CoreV1().Pods(p.Namespace), lines)
+	}
 	go func() {
-		for p := range added {
-			id := p.GetID()
-			if tails[id] != nil {
-				continue
+		followTargets(ctx, added, removed, start)
+		drainLines(lines)
+	}()
+	defer close(logC)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case line := <-lines:
+			select {
+			case logC <- line:
+			case <-ctx.Done():
+				return nil
 			}
-			// 48h
-			dur, _ := time.ParseDuration("48h")
-			tail := stern.NewTail(p.Namespace, p.Pod, p.Container, template, &stern.TailOptions{
-				Timestamps:   true,
-				SinceSeconds: int64(dur.Seconds()),
-				Exclude:      nil,
-				Include:      nil,
-				Namespace:    false,
-				TailLines:    tailLines, // default for all logs
-			})
-			tails[id] = tail
+		}
+	}
+}
 
-			tail.Start(ctx, clientSet.CoreV1().Pods(p.Namespace), logC)
+const (
+	// logSince is how far back the logs start.
+	logSince = 48 * time.Hour
+	// drainQuietPeriod is how long the tails must stay quiet before their channel is let go.
+	drainQuietPeriod = time.Second
+)
+
+// followTargets starts a tail for each container added, and stops it once the container is removed or ctx ends. A tail is
+// stopped through its context alone: stern's Tail.Close closes a channel that the end of the context closes too.
+// It returns only once ctx has ended, even if the watch ends sooner.
+func followTargets(ctx context.Context, added, removed <-chan *stern.Target, start func(context.Context, *stern.Target)) {
+	tails := make(map[string]context.CancelFunc)
+	defer func() {
+		for _, stop := range tails {
+			stop()
 		}
 	}()
-
-	go func() {
-		for p := range removed {
-			id := p.GetID()
-			if tails[id] == nil {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case p, ok := <-added:
+			if !ok {
+				added = nil
 				continue
 			}
-			tails[id].Close()
-			delete(tails, id)
+			if tails[p.GetID()] != nil {
+				continue
+			}
+			tailCtx, stop := context.WithCancel(ctx)
+			tails[p.GetID()] = stop
+			start(tailCtx, p)
+		case p, ok := <-removed:
+			if !ok {
+				removed = nil
+				continue
+			}
+			if stop := tails[p.GetID()]; stop != nil {
+				stop()
+				delete(tails, p.GetID())
+				_, _ = fmt.Fprintf(os.Stderr, "%s %s\n", color.New(color.FgHiRed, color.Bold).Sprint("-"), p.Pod)
+			}
 		}
-	}()
+	}
+}
 
-	<-ctx.Done()
-	close(logC)
-	return nil
+// drainLines discards lines until none has come for a while, so that no tail stays blocked on sending one.
+func drainLines(lines <-chan string) {
+	quiet := time.NewTimer(drainQuietPeriod)
+	defer quiet.Stop()
+	for {
+		select {
+		case <-lines:
+			quiet.Reset(drainQuietPeriod)
+		case <-quiet.C:
+			return
+		}
+	}
 }
 
 func getPodRegex(pods []*querytypes.PodBase) string {

@@ -18,8 +18,10 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -51,4 +53,17 @@ func TestWriteLogLineRawEscapesOnTerminal(t *testing.T) {
 	var out bytes.Buffer
 	writeLogLine(util.IOStreams{Out: &out}, "raw", "\x1b[32mok\x1b[0m\r\x1b[2K\x1b]0;t\x07done\r\n")
 	require.Equal(t, "\x1b[32mok\x1b[0m\\u000d\\u001b[2K\\u001b]0;t\\u0007done\r\n", out.String())
+}
+
+func TestWriteLogLinesEndsWithTheLastLine(t *testing.T) {
+	out := &bytes.Buffer{}
+	logC := make(chan string, 2)
+	logC <- "one"
+	logC <- "two"
+	close(logC)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	(&Args{Output: "raw"}).writeLogLines(ctx, util.IOStreams{Out: out, ErrOut: out}, logC, nil)
+	require.NoError(t, ctx.Err(), "it ends with the channel, not with the context")
+	require.Equal(t, "onetwo", out.String())
 }
