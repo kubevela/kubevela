@@ -164,6 +164,7 @@ const (
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // Config is the CRD-native replacement for the legacy labeled-Secret config convention.
+// +kubebuilder:validation:XValidation:rule="has(self.spec) && has(self.spec.templateRef) ? has(oldSelf.spec) && has(oldSelf.spec.templateRef) && self.spec.templateRef == oldSelf.spec.templateRef : !(has(oldSelf.spec) && has(oldSelf.spec.templateRef))",message="spec.templateRef is immutable: delete and recreate the config to use a different template"
 type Config struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
