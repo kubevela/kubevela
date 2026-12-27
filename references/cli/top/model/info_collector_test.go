@@ -91,6 +91,17 @@ func TestComponentRatios_NoPods(t *testing.T) {
 	assert.Equal(t, naRatios, got)
 }
 
+// Metrics for a pod that is not in the pod list must not be summed into the
+// ratios: with nothing matched the board shows N/A, via the matched == 0 path
+// (the empty-fake test above returns before it).
+func TestComponentRatios_MetricsWithoutMatchingPod(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(velacommon.Scheme).WithObjects(corePod("core-a")).Build()
+	m := metricsFor(corePodMetrics("core-gone"))
+
+	got := componentRatios(context.Background(), c, m, VelaCoreAppName)
+	assert.Equal(t, naRatios, got)
+}
+
 func TestApplicationRunningNum(t *testing.T) {
 	app := func(name string, phase common.ApplicationPhase) *v1beta1.Application {
 		a := &v1beta1.Application{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
