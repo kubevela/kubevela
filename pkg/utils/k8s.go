@@ -356,6 +356,7 @@ const (
 
 // followTargets starts a tail for each container added, and stops it once the container is removed or ctx ends. A tail is
 // stopped through its context alone: stern's Tail.Close closes a channel that the end of the context closes too.
+// It returns only once ctx has ended, even if the watch ends sooner.
 func followTargets(ctx context.Context, added, removed <-chan *stern.Target, start func(context.Context, *stern.Target)) {
 	tails := make(map[string]context.CancelFunc)
 	defer func() {
@@ -369,7 +370,8 @@ func followTargets(ctx context.Context, added, removed <-chan *stern.Target, sta
 			return
 		case p, ok := <-added:
 			if !ok {
-				return
+				added = nil
+				continue
 			}
 			if tails[p.GetID()] != nil {
 				continue
@@ -379,7 +381,8 @@ func followTargets(ctx context.Context, added, removed <-chan *stern.Target, sta
 			start(tailCtx, p)
 		case p, ok := <-removed:
 			if !ok {
-				return
+				removed = nil
+				continue
 			}
 			if stop := tails[p.GetID()]; stop != nil {
 				stop()

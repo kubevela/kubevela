@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wercker/stern/stern"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
@@ -156,4 +157,26 @@ func TestGetPodsLogsStopsAfterAPodWasDeleted(t *testing.T) {
 	receive(t, s.logsClosed, "the new pod's log stream to be let go")
 	// What a tail does as its context ends happens just after GetPodsLogs returns.
 	time.Sleep(200 * time.Millisecond)
+}
+
+func TestFollowTargetsEndsWithTheContextOnly(t *testing.T) {
+	added, removed := make(chan *stern.Target), make(chan *stern.Target)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tails, done := make(chan context.Context, 1), make(chan struct{})
+	go func() {
+		defer close(done)
+		followTargets(ctx, added, removed, func(ctx context.Context, _ *stern.Target) { tails <- ctx })
+	}()
+	added <- &stern.Target{Namespace: "default", Pod: "web", Container: "main"}
+	tail := receive(t, tails, "the tail to start")
+
+	close(added)
+	close(removed)
+	time.Sleep(100 * time.Millisecond)
+	require.NoError(t, tail.Err(), "a tail outlives the watch that found its pod")
+
+	cancel()
+	receive(t, done, "followTargets to return")
+	require.Error(t, tail.Err())
 }
