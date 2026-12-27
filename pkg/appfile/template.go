@@ -18,6 +18,7 @@ package appfile
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -29,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/lru"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/oam-dev/kubevela/pkg/cue/definition/health"
@@ -253,6 +255,39 @@ func checkPinnedRevisionCopy(written, capName string, capType types.CapType, app
 		written, apprev.Name, def.GetName(), base)
 }
 
+// definitionsWithinDepthSize is how many definitions are remembered as within the
+// CUE nesting limit, at some 200 bytes each. Every Application using the same
+// version of a definition shares its entry.
+const definitionsWithinDepthSize = 4096
+
+var definitionsWithinDepth = newDepthChecked(definitionsWithinDepthSize, func(raw []byte) error {
+	return nesting.CheckJSONStrings(raw, nesting.MaxDepth)
+})
+
+// depthChecked runs a check once for each content that passes it. It goes by a
+// hash of the content alone: the name, UID or resourceVersion of what holds the
+// content do not say that it was checked. A refusal is not remembered.
+type depthChecked struct {
+	passed *lru.Cache
+	run    func(raw []byte) error
+}
+
+func newDepthChecked(size int, run func(raw []byte) error) *depthChecked {
+	return &depthChecked{passed: lru.New(size), run: run}
+}
+
+func (c *depthChecked) check(raw []byte) error {
+	key := sha256.Sum256(raw)
+	if _, ok := c.passed.Get(key); ok {
+		return nil
+	}
+	if err := c.run(raw); err != nil {
+		return err
+	}
+	c.passed.Add(key, struct{}{})
+	return nil
+}
+
 // revisionDefinitionDepth applies the CUE nesting limit to every string of the definition apprev
 // holds under capName (template, status, health and the rest), as admission does for
 // definitions in the cluster. A revision's definitions are compiled from the revision, which
@@ -293,7 +328,7 @@ func revisionDefinitionDepth(capName string, capType types.CapType, apprev *v1be
 	if err != nil {
 		return errors.Wrapf(err, "encode definition [%s] of app revision %s", capName, apprev.Name)
 	}
-	if err := nesting.CheckJSONStrings(raw, nesting.MaxDepth); err != nil {
+	if err := definitionsWithinDepth.check(raw); err != nil {
 		return errors.Wrapf(err, "definition [%s] in app revision %s", capName, apprev.Name)
 	}
 	return nil
