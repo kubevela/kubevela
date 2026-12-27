@@ -59,6 +59,11 @@ func clusterFixtures() []client.Object {
 			ObjectMeta: metav1.ObjectMeta{Name: "addon-fluxcd", Namespace: types.DefaultKubeVelaNS, Labels: map[string]string{oam.LabelAddonName: "fluxcd", oam.LabelAddonVersion: "2.4.0"}},
 			Status:     oamcommon.AppStatus{Phase: oamcommon.ApplicationWorkflowFailed},
 		},
+		// What an addon renders carries its labels too.
+		&v1beta1.Application{
+			ObjectMeta: metav1.ObjectMeta{Name: "crate-fluxcd", Namespace: types.DefaultKubeVelaNS, Labels: map[string]string{oam.LabelAddonName: "fluxcd", oam.LabelAddonVersion: "2.4.0"}},
+			Status:     oamcommon.AppStatus{Phase: oamcommon.ApplicationRunning},
+		},
 	)
 }
 

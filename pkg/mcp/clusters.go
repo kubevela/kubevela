@@ -33,6 +33,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	addonutil "github.com/oam-dev/kubevela/pkg/utils/addon"
 	velaerrors "github.com/oam-dev/kubevela/pkg/utils/errors"
 )
 
@@ -204,7 +205,8 @@ func enabledAddons(ctx context.Context, cli client.Client, systemNamespace strin
 	for i := range list.Items {
 		app := &list.Items[i]
 		name := app.Labels[oam.LabelAddonName]
-		if name == "" {
+		// Whatever an addon renders carries its labels too, a crate's Application included.
+		if name == "" || app.Name != addonutil.Addon2AppName(name) {
 			continue
 		}
 		clusters := map[string]bool{}
