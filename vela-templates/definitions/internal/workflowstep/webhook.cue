@@ -10,7 +10,7 @@ import (
 "webhook": {
 	type: "workflow-step"
 	annotations: {
-		"category": "External Intergration"
+		"category": "External Integration"
 	}
 	labels: {}
 	description: "Send a POST request to the specified Webhook URL. If no request body is specified, the current Application body will be sent by default."
