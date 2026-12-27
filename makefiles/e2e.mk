@@ -21,7 +21,7 @@ e2e-setup-core-pre-hook:
 e2e-setup-core-post-hook:
 	kubectl wait --for=condition=Available deployment/kubevela-vela-core -n vela-system --timeout=180s
 	helm install kruise https://github.com/openkruise/charts/releases/download/kruise-1.1.0/kruise-1.1.0.tgz --set featureGates="PreDownloadImageForInPlaceUpdate=true" --set daemon.socketLocation=/run/k3s/containerd/
-	kill -9 $(lsof -it:9098) || true
+	kill -9 $$(lsof -t -iTCP:9098 -sTCP:LISTEN) || true
 	go run ./e2e/addon/mock &
 	bin/vela addon enable ./e2e/addon/mock/testdata/fluxcd
 	bin/vela addon enable ./e2e/addon/mock/testdata/terraform
@@ -33,6 +33,9 @@ e2e-setup-core-post-hook:
 	kubectl wait --for=condition=Ready pod -l app.kubernetes.io/name=vela-core,app.kubernetes.io/instance=kubevela -n vela-system --timeout=600s
 	kubectl wait --for=condition=Ready pod -l app=source-controller -n flux-system --timeout=600s
 	kubectl wait --for=condition=Ready pod -l app=helm-controller -n flux-system --timeout=600s
+	# The mock server replaces the addon registry list before it listens. Started any later, it would
+	# drop the registries a suite has added.
+	timeout 600s bash -c -- 'until curl -fs -o /dev/null http://127.0.0.1:9098/; do sleep 2; done'
 
 .PHONY: e2e-setup-core-wo-auth
 # The suites run type: addon components from their own namespaces, so the install lifts the chart's
