@@ -73,6 +73,7 @@ type applyAction struct {
 	dryRun           bool
 	quiet            bool
 	updateStrategy   v1alpha1.ResourceUpdateStrategy
+	ignorePaths      []string
 }
 
 // ApplyOption is called before applying state to the object.
@@ -180,8 +181,7 @@ func needRecreate(recreateFields []string, existing, desired client.Object) (boo
 
 // Apply applies new state to an object or create it if not exist
 func (a *APIApplicator) Apply(ctx context.Context, desired client.Object, ao ...ApplyOption) error {
-	_, err := generateRenderHash(desired)
-	if err != nil {
+	if err := generateRenderHash(desired); err != nil {
 		return err
 	}
 	applyAct := &applyAction{updateAnnotation: trimLastAppliedConfigurationForSpecialResources(desired)}
@@ -329,18 +329,18 @@ func ComputeSpecHash(spec interface{}) (string, error) {
 	return specHashLabel, nil
 }
 
-func generateRenderHash(desired client.Object) (string, error) {
+func generateRenderHash(desired client.Object) error {
 	if desired == nil {
-		return "", nil
+		return nil
 	}
 	desiredHash, err := ComputeSpecHash(desired)
 	if err != nil {
-		return "", errors.Wrap(err, "compute desired hash")
+		return errors.Wrap(err, "compute desired hash")
 	}
 	kubeutil.AddLabels(desired, map[string]string{
 		LabelRenderHash: desiredHash,
 	})
-	return desiredHash, nil
+	return nil
 }
 
 func getRenderHash(existing client.Object) string {
@@ -473,6 +473,86 @@ func WithUpdateStrategy(strategy v1alpha1.ResourceUpdateStrategy) ApplyOption {
 		act.updateStrategy = strategy
 		return nil
 	}
+}
+
+// IgnorePaths excludes the specified field paths (such as "spec.replicas") from updates
+// to an existing object. It synchronizes those paths from the freshly fetched existing
+// object before hash/diff evaluation and strips non-indexed paths from the generated
+// merge patch payload, preventing TOCTOU overwrites against external controllers (e.g. HPA/CronHPA).
+func IgnorePaths(paths []string) ApplyOption {
+	var filtered []string
+	for _, p := range paths {
+		if p != "" && p != "*" {
+			filtered = append(filtered, p)
+		}
+	}
+	return func(act *applyAction, existing, desired client.Object) error {
+		if len(filtered) == 0 {
+			return nil
+		}
+		act.ignorePaths = filtered
+		if existing == nil || desired == nil {
+			return nil
+		}
+		if err := syncIgnoredPathsFromExisting(existing, desired, filtered); err != nil {
+			return err
+		}
+		if labels := desired.GetLabels(); labels != nil {
+			delete(labels, LabelRenderHash)
+			if len(labels) == 0 {
+				desired.SetLabels(nil)
+			} else {
+				desired.SetLabels(labels)
+			}
+		}
+		return generateRenderHash(desired)
+	}
+}
+
+func syncIgnoredPathsFromExisting(existing, desired client.Object, paths []string) error {
+	existingMap, err := objectToUnstructuredMap(existing)
+	if err != nil {
+		return err
+	}
+	desiredUn, desiredIsUnstructured := desired.(*unstructured.Unstructured)
+	var desiredMap map[string]interface{}
+	if desiredIsUnstructured {
+		desiredMap = desiredUn.UnstructuredContent()
+	} else {
+		desiredMap, err = runtime.DefaultUnstructuredConverter.ToUnstructured(desired)
+		if err != nil {
+			return err
+		}
+	}
+
+	existingPaved := fieldpath.Pave(existingMap)
+	desiredPaved := fieldpath.Pave(desiredMap)
+	for _, path := range paths {
+		val, err := existingPaved.GetValue(path)
+		if err != nil {
+			if fieldpath.IsNotFound(err) {
+				if delErr := desiredPaved.DeleteField(path); delErr != nil && !fieldpath.IsNotFound(delErr) {
+					return delErr
+				}
+				continue
+			}
+			return err
+		}
+		if err := desiredPaved.SetValue(path, val); err != nil {
+			return err
+		}
+	}
+	if !desiredIsUnstructured {
+		return runtime.DefaultUnstructuredConverter.FromUnstructured(desiredMap, desired)
+	}
+	return nil
+}
+
+func objectToUnstructuredMap(obj client.Object) (map[string]interface{}, error) {
+	if un, ok := obj.(*unstructured.Unstructured); ok {
+		return un.DeepCopy().UnstructuredContent(), nil
+	}
+	return runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
 }
 
 // MustBeControllableBy requires that the new object is controllable by an
