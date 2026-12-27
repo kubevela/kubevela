@@ -39,6 +39,7 @@ type ResourceKeeper interface {
 	StateKeep(context.Context) error
 	ContainsResources([]*unstructured.Unstructured) bool
 	ManifestMetadataChanged([]*unstructured.Unstructured) bool
+	RenderHashChanged(ctx context.Context, resources []*unstructured.Unstructured) bool
 	RefreshRecordedMetadata(ctx context.Context, labels, annotations map[string]string, removed MetadataRemoval) (bool, error)
 	PolicyContextHash() (string, bool)
 	SetPolicyContextHash(ctx context.Context, hash string) error
