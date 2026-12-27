@@ -196,6 +196,25 @@ func makeBaseClusterConfig(clusterName string) *KubeClusterConfig {
 	}
 }
 
+// existingClusterSecret builds a cluster secret as it would exist for an already joined cluster
+func existingClusterSecret(clusterName string, endpoint string, token string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      clusterName,
+			Namespace: ClusterGatewaySecretNamespace,
+			Labels: map[string]string{
+				clustercommon.LabelKeyClusterCredentialType: string(clusterv1alpha1.CredentialTypeServiceAccountToken),
+				"env": "prod",
+			},
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{
+			"endpoint": []byte(endpoint),
+			"token":    []byte(token),
+		},
+	}
+}
+
 func TestRegisterByVelaSecret(t *testing.T) {
 	ctx := context.Background()
 	scheme := newTestScheme()
@@ -204,11 +223,12 @@ func TestRegisterByVelaSecret(t *testing.T) {
 	t.Cleanup(func() { ClusterGatewaySecretNamespace = oldNS })
 
 	testCases := []struct {
-		name      string
-		cfg       *KubeClusterConfig
-		cli       client.Client
-		expectErr bool
-		verify    func(t *testing.T, cli client.Client, cfg *KubeClusterConfig)
+		name        string
+		cfg         *KubeClusterConfig
+		cli         client.Client
+		expectErr   bool
+		expectErrIs error
+		verify      func(t *testing.T, cli client.Client, cfg *KubeClusterConfig)
 	}{
 		{
 			name: "Token and endpoint",
@@ -292,6 +312,42 @@ func TestRegisterByVelaSecret(t *testing.T) {
 			},
 		},
 		{
+			name: "Existing cluster and overwrite declined",
+			cfg: func() *KubeClusterConfig {
+				cfg := makeBaseClusterConfig("c-declined")
+				cfg.Cluster.Server = "https://new-endpoint:6443"
+				cfg.AuthInfo.Token = "new-token"
+				cfg.ClusterAlreadyExistCallback = func(string) bool { return false }
+				return cfg
+			}(),
+			cli:         fake.NewClientBuilder().WithScheme(scheme).WithObjects(existingClusterSecret("c-declined", "https://old-endpoint:6443", "old-token")).Build(),
+			expectErrIs: ErrClusterExistsDeclined,
+			verify: func(t *testing.T, cli client.Client, cfg *KubeClusterConfig) {
+				var sec corev1.Secret
+				require.NoError(t, cli.Get(ctx, client.ObjectKey{Name: cfg.ClusterName, Namespace: ClusterGatewaySecretNamespace}, &sec))
+				require.Equal(t, []byte("https://old-endpoint:6443"), sec.Data["endpoint"])
+				require.Equal(t, []byte("old-token"), sec.Data["token"])
+				require.Equal(t, existingClusterSecret("c-declined", "", "").Labels, sec.Labels)
+			},
+		},
+		{
+			name: "Existing cluster and overwrite accepted",
+			cfg: func() *KubeClusterConfig {
+				cfg := makeBaseClusterConfig("c-accepted")
+				cfg.Cluster.Server = "https://new-endpoint:6443"
+				cfg.AuthInfo.Token = "new-token"
+				cfg.ClusterAlreadyExistCallback = func(string) bool { return true }
+				return cfg
+			}(),
+			cli: fake.NewClientBuilder().WithScheme(scheme).WithObjects(existingClusterSecret("c-accepted", "https://old-endpoint:6443", "old-token")).Build(),
+			verify: func(t *testing.T, cli client.Client, cfg *KubeClusterConfig) {
+				var sec corev1.Secret
+				require.NoError(t, cli.Get(ctx, client.ObjectKey{Name: cfg.ClusterName, Namespace: ClusterGatewaySecretNamespace}, &sec))
+				require.Equal(t, []byte("https://new-endpoint:6443"), sec.Data["endpoint"])
+				require.Equal(t, []byte("new-token"), sec.Data["token"])
+			},
+		},
+		{
 			name: "Get error from createOrUpdate",
 			cfg: func() *KubeClusterConfig {
 				cfg := makeBaseClusterConfig("c-get-err")
@@ -319,9 +375,12 @@ func TestRegisterByVelaSecret(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.cfg.RegisterByVelaSecret(ctx, tc.cli)
-			if tc.expectErr {
+			switch {
+			case tc.expectErrIs != nil:
+				require.ErrorIs(t, err, tc.expectErrIs)
+			case tc.expectErr:
 				require.Error(t, err)
-			} else {
+			default:
 				require.NoError(t, err)
 			}
 			if tc.verify != nil {
