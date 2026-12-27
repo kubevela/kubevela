@@ -162,6 +162,7 @@ func NewAddonEnableCommand(c common.Args, ioStream cmdutil.IOStreams) *cobra.Com
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var additionalInfo string
+			var suspended bool
 			if len(args) < 1 {
 				return fmt.Errorf("must specify addon name")
 			}
@@ -212,9 +213,10 @@ func NewAddonEnableCommand(c common.Args, ioStream cmdutil.IOStreams) *cobra.Com
 					}
 				}
 				additionalInfo, err = enableAddonByLocal(ctx, addonName, addonOrDir, k8sClient, dc, config, addonArgs)
-				if err != nil {
+				if err != nil && !isSuspended(err) {
 					return err
 				}
+				suspended = isSuspended(err)
 			} else {
 				if filepath.IsAbs(addonOrDir) || strings.HasPrefix(addonOrDir, ".") || strings.HasSuffix(addonOrDir, "/") {
 					return fmt.Errorf("addon directory %s not found in local file system", addonOrDir)
@@ -229,14 +231,15 @@ func NewAddonEnableCommand(c common.Args, ioStream cmdutil.IOStreams) *cobra.Com
 					}
 				}
 				additionalInfo, err = enableAddon(ctx, k8sClient, dc, config, name, addonVersion, addonArgs)
-				if err != nil {
+				if err != nil && !isSuspended(err) {
 					return err
 				}
+				suspended = isSuspended(err)
 			}
 			if dryRun {
 				return nil
 			}
-			fmt.Printf("Addon %s enabled successfully.\n", addonName)
+			fmt.Println(enabledMessage(addonName, suspended))
 			fmt.Print(cmdutil.SanitizeTerminalKeepSGR(enableReport(ctx, k8sClient, addonName, ioStream.ErrOut)))
 			AdditionalEndpointPrinter(ctx, c, k8sClient, addonName, additionalInfo, false)
 			return nil
@@ -331,6 +334,7 @@ non-empty new arg
 			}
 
 			var name, additionalInfo string
+			var suspended bool
 			if file, err := os.Stat(addonOrDir); err == nil {
 				if !file.IsDir() {
 					return fmt.Errorf("%s is not addon dir", addonOrDir)
@@ -351,9 +355,10 @@ non-empty new arg
 					return err
 				}
 				additionalInfo, err = enableAddonByLocal(ctx, name, addonOrDir, k8sClient, dc, config, addonArgs)
-				if err != nil {
+				if err != nil && !isSuspended(err) {
 					return err
 				}
+				suspended = isSuspended(err)
 			} else {
 				if filepath.IsAbs(addonOrDir) || strings.HasPrefix(addonOrDir, ".") || strings.HasSuffix(addonOrDir, "/") {
 					return fmt.Errorf("addon directory %s not found in local", addonOrDir)
@@ -371,12 +376,13 @@ non-empty new arg
 					return err
 				}
 				additionalInfo, err = enableAddon(ctx, k8sClient, dc, config, addonOrDir, addonVersion, addonArgs)
-				if err != nil {
+				if err != nil && !isSuspended(err) {
 					return err
 				}
+				suspended = isSuspended(err)
 			}
 
-			fmt.Printf("Addon %s enabled successfully.\n", name)
+			fmt.Println(enabledMessage(name, suspended))
 			fmt.Print(cmdutil.SanitizeTerminalKeepSGR(enableReport(ctx, k8sClient, name, ioStream.ErrOut)))
 			AdditionalEndpointPrinter(ctx, c, k8sClient, name, additionalInfo, true)
 			return nil
@@ -752,7 +758,7 @@ func enableAddon(ctx context.Context, k8sClient client.Client, dc *discovery.Dis
 			return "", err
 		}
 		if err = waitApplicationRunning(k8sClient, addonName); err != nil {
-			return "", err
+			return additionalInfo, err
 		}
 		return additionalInfo, nil
 	}
@@ -862,7 +868,7 @@ func enableAddonByLocal(ctx context.Context, name string, dir string, k8sClient 
 		return "", err
 	}
 	if err = waitApplicationRunning(k8sClient, name); err != nil {
-		return "", err
+		return info, err
 	}
 	return info, nil
 }
@@ -1324,6 +1330,21 @@ func listAddons(ctx context.Context, clt client.Client, registry string) (*uitab
 	return table, nil
 }
 
+// errAddonSuspended is what waiting for an addon returns when its workflow
+// stops at a suspend step, for someone to resume.
+var errAddonSuspended = errors.New("the addon's workflow is suspended")
+
+func isSuspended(err error) bool { return errors.Is(err, errAddonSuspended) }
+
+// enabledMessage is what enable and upgrade say once addon name is applied.
+func enabledMessage(name string, suspended bool) string {
+	if suspended {
+		return fmt.Sprintf("Addon %s is not enabled yet: its workflow is suspended.\nTo continue: vela workflow resume %s -n %s",
+			name, addonutil.Addon2AppName(name), types.DefaultKubeVelaNS)
+	}
+	return fmt.Sprintf("Addon %s enabled successfully.", name)
+}
+
 func waitApplicationRunning(k8sClient client.Client, addonName string) error {
 	if dryRun {
 		return nil
@@ -1351,8 +1372,7 @@ func waitApplicationRunning(k8sClient client.Client, addonName string) error {
 			case common2.ApplicationRunning:
 				return nil
 			case common2.ApplicationWorkflowSuspending:
-				fmt.Printf("Enabling suspend, please run \"vela workflow resume %s -n vela-system\" to continue", addonutil.Addon2AppName(addonName))
-				return nil
+				return errAddonSuspended
 			case common2.ApplicationWorkflowTerminated, common2.ApplicationWorkflowFailed:
 				return errors.Errorf("Enabling failed, please run \"vela status %s -n vela-system\" to check the status of the addon", addonutil.Addon2AppName(addonName))
 			default:
