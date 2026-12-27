@@ -934,6 +934,17 @@ func (h *Installer) enableAddon(ctx context.Context, addon *InstallPackage) (str
 	}
 	var upgradeNote string
 	if h.cli != nil {
+		if !h.dryRun {
+			app, err := FetchAddonRelatedApp(ctx, h.cli, addon.Name)
+			if client.IgnoreNotFound(err) != nil {
+				return "", err
+			}
+			if err == nil {
+				if err = checkUnmanaged(ctx, h.cli, addon.Name, app); err != nil {
+					return "", err
+				}
+			}
+		}
 		if _, err = CheckImportedCrateParameters(ctx, addon, h.fetchCrate()); err != nil {
 			return "", err
 		}

@@ -456,7 +456,7 @@ func NewAddonDisableCommand(c common.Args, _ cmdutil.IOStreams) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVarP(&forceDisable, "force", "f", false, "skip checking if applications are still using this addon, or other addons depend on it")
+	cmd.Flags().BoolVarP(&forceDisable, "force", "f", false, "skip checking if an application manages this addon, applications are still using it, or other addons depend on it")
 	return cmd
 }
 

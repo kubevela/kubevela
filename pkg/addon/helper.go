@@ -71,7 +71,7 @@ func EnableAddon(ctx context.Context, name string, version string, cli client.Cl
 }
 
 // DisableAddon will disable addon from cluster. Unless force, it refuses
-// while another addon's recorded plan depends on it, or an Application uses
+// while an Application manages the addon, another addon's recorded plan depends on it, or an Application uses
 // a definition it installed.
 func DisableAddon(ctx context.Context, cli client.Client, name string, config *rest.Config, force bool) error {
 	app, err := FetchAddonRelatedApp(ctx, cli, name)
@@ -87,6 +87,9 @@ func DisableAddon(ctx context.Context, cli client.Client, name string, config *r
 	}
 
 	if !force {
+		if err := checkUnmanaged(ctx, cli, name, app); err != nil {
+			return err
+		}
 		dependents, err := addonDependents(ctx, cli, name)
 		if err != nil {
 			return err
