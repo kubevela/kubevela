@@ -127,8 +127,11 @@ func (p *Parser) ValidateCUESchematicAppfile(ctx context.Context, a *Appfile) er
 			}
 			if tr.FullTemplate != nil &&
 				tr.FullTemplate.TraitDefinition.Spec.Stage == v1beta1.PostDispatch {
-				// PostDispatch type trait validation at this point might fail as they could have
-				// references to fields that are populated/injected during runtime only
+				// Not rendered here, as it may read fields populated only at runtime.
+				// Its parameters depend on none of them, so they are checked.
+				if err := tr.ValidateParams(pCtx); err != nil {
+					return errors.WithMessagef(err, "cannot evaluate trait %q", tr.Name)
+				}
 				continue
 			}
 			if err := tr.EvalContext(pCtx); err != nil {

@@ -165,6 +165,17 @@ func (trait *Trait) EvalContext(ctx process.Context) error {
 	return trait.engine.Complete(ctx, trait.Template, trait.Params)
 }
 
+// ValidateParams checks the trait's properties against its parameter block
+// without rendering it, for traits admission does not render.
+func (trait *Trait) ValidateParams(ctx process.Context) error {
+	v, ok := trait.engine.(definition.ParameterValidator)
+	if !ok {
+		return nil
+	}
+	defer withDefinitionScope(ctx, trait.FullTemplate, trait.Name)()
+	return v.ValidateParameters(ctx, trait.Template, trait.Params)
+}
+
 // GetTemplateContext get trait template context, it will be used to eval status and health
 func (trait *Trait) GetTemplateContext(ctx process.Context, client client.Client, accessor util.NamespaceAccessor) (map[string]interface{}, error) {
 	templateContext, err := trait.engine.GetTemplateContext(ctx, client, accessor)
