@@ -17,11 +17,15 @@ limitations under the License.
 package cuetest
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	velacuex "github.com/oam-dev/kubevela/pkg/cue/cuex"
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 func TestApplicationPolicyRenderCases(t *testing.T) {
@@ -64,12 +68,23 @@ func writeCase(t *testing.T, dir, src string) string {
 	return file
 }
 
-// An Application-scoped policy is given exactly the packages the controller
-// compiles one with: CueX's internal packages, external ones being off.
+// An Application-scoped policy is mocked in the compiler the controller renders
+// it with, which its definition's namespace decides.
 func TestScopedPolicyProvidersAreTheControllers(t *testing.T) {
-	var got []string
-	for _, p := range scopedPolicyProviders.packages() {
-		got = append(got, p.GetPath())
+	for _, ns := range []string{oam.SystemDefinitionNamespace, "team-a"} {
+		t.Run(ns, func(t *testing.T) {
+			policies := scopedPoliciesIn(ns)
+			compiler := velacuex.ApplicationPolicyCompilerFor(context.Background(), ns)
+			require.Same(t, compiler, policies.compiler.Get())
+			var want, got []string
+			for _, p := range compiler.PackageManager.GetPackages() {
+				want = append(want, p.GetPath())
+			}
+			for _, p := range policies.providers.packages() {
+				got = append(got, p.GetPath())
+			}
+			require.Contains(t, got, "vela/kube")
+			require.ElementsMatch(t, want, got)
+		})
 	}
-	require.ElementsMatch(t, []string{"vela/base64", "vela/cue", "vela/http", "vela/kube", "vela/util"}, got)
 }

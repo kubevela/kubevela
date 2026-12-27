@@ -53,3 +53,18 @@ _spec: components: [
 	spec: components: [{name: "web", type: "webservice", properties: {image: "shop:1.0", replicas: 2}}]
 	expect: application: spec: components: [{properties: replicas: 2}]
 }
+
+"a mock answers a cluster read": test.#ApplicationPolicyRender & {
+	definition: "namespace-owner"
+	context: namespace: "shop"
+	mocks: "vela/kube": "#Get": {
+		$params: resource: {kind: "Namespace", metadata: name: "shop"}
+		$returns: metadata: labels: owner: "team-shop"
+	}
+	expect: output: labels: owner: "team-shop"
+}
+
+"a cluster read with no mock fails rather than reaching a cluster": test.#ApplicationPolicyRender & {
+	definition: "namespace-owner"
+	expect: error: =~"mock"
+}
