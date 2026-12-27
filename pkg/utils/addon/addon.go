@@ -16,7 +16,12 @@ limitations under the License.
 
 package addon
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
+	"github.com/oam-dev/kubevela/pkg/oam"
+)
 
 // AddonSecPrefix is the prefix for secret of addons
 const AddonSecPrefix = "addon-secret-"
@@ -50,4 +55,28 @@ func AppName2Addon(appName string) string {
 	}
 
 	return appName[len(AddonAppPrefix):]
+}
+
+// AddonApplications picks out of apps, all in one namespace, the Application
+// each addon is installed as. What an addon renders carries its labels too, a
+// crate's Application included, so the name decides: addon-<name>, or <name>
+// alone for an addon KubeVela 1.1 installed.
+func AddonApplications(apps []v1beta1.Application) []*v1beta1.Application {
+	current := map[string]bool{}
+	for i := range apps {
+		if name := apps[i].Labels[oam.LabelAddonName]; name != "" && apps[i].Name == Addon2AppName(name) {
+			current[name] = true
+		}
+	}
+	var own []*v1beta1.Application
+	for i := range apps {
+		name := apps[i].Labels[oam.LabelAddonName]
+		if name == "" {
+			continue
+		}
+		if apps[i].Name == Addon2AppName(name) || (apps[i].Name == name && !current[name]) {
+			own = append(own, &apps[i])
+		}
+	}
+	return own
 }

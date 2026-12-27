@@ -1295,21 +1295,13 @@ func listAddons(ctx context.Context, clt client.Client, registry string) (*uitab
 		}
 	}
 	appList := v1beta1.ApplicationList{}
-	if err := clt.List(ctx, &appList, client.MatchingLabels{oam.LabelAddonRegistry: pkgaddon.LocalAddonRegistryName}); err != nil {
+	if err := clt.List(ctx, &appList, client.InNamespace(types.DefaultKubeVelaNS), client.MatchingLabels{oam.LabelAddonRegistry: pkgaddon.LocalAddonRegistryName}); err != nil {
 		return table, err
 	}
-	for _, app := range appList.Items {
+	for _, app := range addonutil.AddonApplications(appList.Items) {
 		labels := app.GetLabels()
 		addonName := labels[oam.LabelAddonName]
 		if fromLocalRegistry[addonName] {
-			continue
-		}
-		// Whatever the addon renders carries its labels too, a crate's Application included.
-		own, err := pkgaddon.FetchAddonRelatedApp(ctx, clt, addonName)
-		if client.IgnoreNotFound(err) != nil {
-			return table, err
-		}
-		if err != nil || own.Name != app.Name || own.Namespace != app.Namespace {
 			continue
 		}
 		addonVersion := labels[oam.LabelAddonVersion]

@@ -202,19 +202,13 @@ func enabledAddons(ctx context.Context, cli client.Client, systemNamespace strin
 		return nil, false, fmt.Errorf("list addon applications in %s: %w", systemNamespace, err)
 	}
 	addons := []AddonSummary{}
-	for i := range list.Items {
-		app := &list.Items[i]
-		name := app.Labels[oam.LabelAddonName]
-		// Whatever an addon renders carries its labels too, a crate's Application included.
-		if name == "" || app.Name != addonutil.Addon2AppName(name) {
-			continue
-		}
+	for _, app := range addonutil.AddonApplications(list.Items) {
 		clusters := map[string]bool{}
 		for _, r := range app.Status.AppliedResources {
 			clusters[clusterName(r.Cluster)] = true
 		}
 		a := AddonSummary{
-			Name:        name,
+			Name:        app.Labels[oam.LabelAddonName],
 			Version:     app.Labels[oam.LabelAddonVersion],
 			Registry:    app.Labels[oam.LabelAddonRegistry],
 			Phase:       string(app.Status.Phase),
