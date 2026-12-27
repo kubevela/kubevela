@@ -156,6 +156,10 @@ const (
 	// parameter stanza will cause a validation error at admission time.
 	ValidateUndeclaredParameters = "ValidateUndeclaredParameters"
 
+	// ValidateUndeclaredTraitParameters rejects, at admission, trait properties that the
+	// TraitDefinition's parameter stanza does not declare. It applies with EnableCueValidation.
+	ValidateUndeclaredTraitParameters = "ValidateUndeclaredTraitParameters"
+
 	// EnableAddonComponent enables installing an addon as an Application component via the
 	// type: addon ComponentDefinition. The ComponentDefinition and its vela/addon CueX
 	// package always ship, because the definition cannot compile without the package; this
@@ -248,6 +252,7 @@ var defaultFeatureGates = map[featuregate.Feature]featuregate.FeatureSpec{
 	EnableGlobalPolicies:                          {Default: false, PreRelease: featuregate.Alpha},
 	EnableApplicationScopedPolicies:               {Default: false, PreRelease: featuregate.Alpha},
 	ValidateUndeclaredParameters:                  {Default: false, PreRelease: featuregate.Alpha},
+	ValidateUndeclaredTraitParameters:             {Default: false, PreRelease: featuregate.Alpha},
 	EnableAddonComponent:                          {Default: false, PreRelease: featuregate.Alpha},
 	EnableSourceAutoUpdate:                        {Default: false, PreRelease: featuregate.Alpha},
 	EnableCelExpressions:                          {Default: false, PreRelease: featuregate.Alpha},

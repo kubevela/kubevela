@@ -320,9 +320,12 @@ type appRender struct {
 	// each component's parameters first (ValidateComponentParams), and with
 	// UndeclaredParams (ValidateUndeclaredParameters) its parameter schema
 	// twice more.
-	CueValidation    bool              `json:"cueValidation,omitempty"`
-	UndeclaredParams bool              `json:"undeclaredParams,omitempty"`
-	Components       []renderComponent `json:"components"`
+	CueValidation    bool `json:"cueValidation,omitempty"`
+	UndeclaredParams bool `json:"undeclaredParams,omitempty"`
+	// UndeclaredTraitParams (ValidateUndeclaredTraitParameters) reads each
+	// CUE trait's parameter schema up to twice more.
+	UndeclaredTraitParams bool              `json:"undeclaredTraitParams,omitempty"`
+	Components            []renderComponent `json:"components"`
 }
 
 // policyContextSource is a policy context view's CUE (ctxschema.View): the
@@ -390,6 +393,7 @@ func GuardApplication(ctx context.Context, app *v1beta1.Application, af *appfile
 	}
 	r.CueValidation = utilfeature.DefaultMutableFeatureGate.Enabled(features.EnableCueValidation)
 	r.UndeclaredParams = utilfeature.DefaultMutableFeatureGate.Enabled(features.ValidateUndeclaredParameters)
+	r.UndeclaredTraitParams = utilfeature.DefaultMutableFeatureGate.Enabled(features.ValidateUndeclaredTraitParameters)
 	for _, wl := range af.ParsedComponents {
 		// As ValidateCUESchematicAppfile: only CUE components render.
 		if !rendersInProcess(wl) {
@@ -542,6 +546,9 @@ func renderApplication(ctx context.Context, r *appRender) error {
 		for i := 0; i < paramCompiles(r, c); i++ {
 			renderComponentOnce(newRenderContext(data, c, ""), c, c.Template, c.Params)
 		}
+		for i := 0; i < traitParamCompiles(r); i++ {
+			renderTraitParamSchemas(data, c, r.PolicyContext)
+		}
 		params := c.Params
 		if c.HasTraits && len(r.SuppliedParams) > 0 {
 			wl := &appfile.Component{Name: c.Name, Type: c.Type, Params: c.Params,
@@ -583,6 +590,36 @@ func paramCompiles(r *appRender, c renderComponent) int {
 		n += 2
 	}
 	return n
+}
+
+// traitParamCompiles is how many times admission compiles each trait's
+// template for its parameter schema: twice under ValidateUndeclaredTraitParameters.
+func traitParamCompiles(r *appRender) int {
+	if !r.CueValidation || !r.UndeclaredTraitParams {
+		return 0
+	}
+	return 2
+}
+
+// renderTraitParamSchemas renders each trait admission reads the parameter
+// schema of, under the policy context view that read is given.
+func renderTraitParamSchemas(data velaprocess.ContextData, c renderComponent, pc *policyContextSource) {
+	for _, tr := range c.Traits {
+		if len(tr.Params) == 0 {
+			continue
+		}
+		imports, extra := "", ""
+		if pc != nil {
+			imports, extra = pc.Imports, pc.Custom
+			if len(tr.Ancestors) > 0 {
+				imports, extra = "", pc.Plain
+			}
+		}
+		pCtx := newRenderContext(data, c, extra)
+		pCtx.PushData(velaprocess.ContextTraitType, tr.Name)
+		_ = definition.NewTraitAbstractEngineWithTypeLabel(tr.Name, tr.TypeLabel, inheritLevels(tr.Ancestors)...).
+			Complete(pCtx, appfile.WithPolicyContextImports(tr.Template, imports), tr.Params)
+	}
 }
 
 // newRenderContext is the process context admission renders c in, with extra

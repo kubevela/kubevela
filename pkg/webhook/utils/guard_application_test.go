@@ -290,6 +290,8 @@ func TestGuardApplicationCountsTheParameterCompiles(t *testing.T) {
 	require.Equal(t, 1, paramCompiles(&appRender{CueValidation: true}, plain))
 	require.Equal(t, 2, paramCompiles(&appRender{CueValidation: true}, chainedComp))
 	require.Equal(t, 4, paramCompiles(&appRender{CueValidation: true, UndeclaredParams: true}, chainedComp))
+	require.Zero(t, traitParamCompiles(&appRender{UndeclaredTraitParams: true}), "needs EnableCueValidation")
+	require.Equal(t, 2, traitParamCompiles(&appRender{CueValidation: true, UndeclaredTraitParams: true}))
 
 	// With the gate on, an Application within budget still passes.
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultMutableFeatureGate, features.EnableCueValidation, true)
