@@ -33,6 +33,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -870,6 +871,66 @@ func setFeatureGates(ctx context.Context, addon, crate bool) {
 		return k8sClient.Update(ctx, d)
 	}, 30*time.Second, time.Second).Should(Succeed())
 	waitVelaCoreRolledOut(ctx)
+}
+
+// applicationsWebhook is the chart's validating webhook for Applications.
+const applicationsWebhook = "validating.core.oam.dev.v1beta1.applications"
+
+// setCrateRemovalGuard turns GuardInUseCrateRemoval on or off as the chart
+// does: the controller's gate argument, then DELETE on the Application
+// webhook's rule, which the chart registers only while the gate is on.
+func setCrateRemovalGuard(ctx context.Context, on bool) {
+	Eventually(func() error {
+		d := getVelaCore(ctx)
+		container := &d.Spec.Template.Spec.Containers[0]
+		arg := fmt.Sprintf("--feature-gates=GuardInUseCrateRemoval=%t", on)
+		set := false
+		for i, a := range container.Args {
+			if strings.HasPrefix(a, "--feature-gates=GuardInUseCrateRemoval=") {
+				container.Args[i], set = arg, true
+			}
+		}
+		if !set {
+			container.Args = append(container.Args, arg)
+		}
+		return k8sClient.Update(ctx, d)
+	}, 30*time.Second, time.Second).Should(Succeed())
+	waitVelaCoreRolledOut(ctx)
+	Eventually(func() error {
+		list := &admissionregistrationv1.ValidatingWebhookConfigurationList{}
+		if err := k8sClient.List(ctx, list); err != nil {
+			return err
+		}
+		for i := range list.Items {
+			cfg := &list.Items[i]
+			changed := false
+			for w := range cfg.Webhooks {
+				if cfg.Webhooks[w].Name != applicationsWebhook {
+					continue
+				}
+				for r := range cfg.Webhooks[w].Rules {
+					rule := &cfg.Webhooks[w].Rules[r]
+					ops := []admissionregistrationv1.OperationType{}
+					for _, op := range rule.Operations {
+						if op != admissionregistrationv1.Delete {
+							ops = append(ops, op)
+						}
+					}
+					if on {
+						ops = append(ops, admissionregistrationv1.Delete)
+					}
+					rule.Operations = ops
+					changed = true
+				}
+			}
+			if changed {
+				if err := k8sClient.Update(ctx, cfg); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}, 30*time.Second, time.Second).Should(Succeed())
 }
 
 // featureGateArgs returns the controller's EnableAddonComponent and

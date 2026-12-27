@@ -665,7 +665,7 @@ var _ = Describe("Addons that bundle crates inline", func() {
 	})
 
 	// --- Scenario 10i ---
-	Context("removing an inline crate from an addon deletes its CRDs and every custom resource of them (scenario 10i)", Ordered, Label("addon-crate-scenario-10i"), func() {
+	Context("removing an inline crate from an addon keeps it while it is used, then collects it with its CRDs (scenario 10i)", Ordered, Label("addon-crate-scenario-10i"), func() {
 		scope := scenarioScopes["10i"]
 		var crateWidgetKit string
 		var crateGadgetKit string
@@ -675,7 +675,6 @@ var _ = Describe("Addons that bundle crates inline", func() {
 		gadgetGVK := gadgetGVK
 		addonApplication := scope.addonApplication
 		setAddonVersion := scope.setAddonVersion
-		expectConsumerOfRemovedDefinition := scope.expectInlineConsumerOfRemovedDefinition
 		testdataPath := scope.Path
 		uninstall :=
 			func(app, addon string, crates ...string) {
@@ -713,8 +712,38 @@ var _ = Describe("Addons that bundle crates inline", func() {
 			Expect(err).ShouldNot(HaveOccurred())
 		})
 
-		It("2.0.0 drops gadget-kit-inline: crate Application, definitions, auxiliary objects, CRD and Gadgets go; widget-kit-inline is untouched", func() {
+		It("2.0.0 drops gadget-kit-inline while the consumer uses it: the crate stays, rebuilt from the cluster, its line deprecated by the addon, with its CRD, Gadgets and auxiliary objects", func() {
 			setAddonVersion(ctx, scope.Text("kit-suite-inline"), "2.0.0")
+			waitAppRunning(ctx, testNS, scope.Text("kit-suite-inline"), installWait)
+			Eventually(func(g Gomega) {
+				g.Expect(componentNames(mustGetApp(ctx, systemNS, scope.Text("addon-kit-suite-inline")))).Should(ConsistOf(scope.Text("kit-suite-inline-resources"), crateWidgetKit, crateGadgetKit))
+				def, err := getComponentDefinition(ctx, testNS, scope.Text("gadget-kit-inline-v1-gadget"))
+				g.Expect(err).ShouldNot(HaveOccurred())
+				g.Expect(def.Labels).Should(HaveKeyWithValue(oam.LabelDefinitionDeprecated, "true"))
+				g.Expect(def.Annotations).Should(HaveKeyWithValue(oam.AnnotationDefinitionDeprecatedBy, oam.DeprecatedByAddon(scope.Text("kit-suite-inline"), "2.0.0")))
+			}, installWait, pollInterval).Should(Succeed())
+			waitAppRunning(ctx, systemNS, crateGadgetKit, installWait)
+			Expect(isNotFound(ctx, crd(gadgetsCRD))).Should(BeFalse(), "the Gadget kind stays served")
+			Expect(isNotFound(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: scope.Text("gadget-kit-inline-editor")}})).Should(BeFalse())
+			Expect(isNotFound(ctx, configMapObj(testNS, scope.Text("gadget-kit-inline-v1-defaults")))).Should(BeFalse())
+			_, err := getUnstructured(ctx, gadgetGVK, testNS, "doomed-gadget")
+			Expect(err).ShouldNot(HaveOccurred(), "no Gadget is deleted with its kind")
+			_, err = getUnstructured(ctx, widgetGVK, testNS, "keep-widget")
+			Expect(err).ShouldNot(HaveOccurred())
+			waitAppRunning(ctx, systemNS, crateWidgetKit, shortWait)
+		})
+
+		It("keeps the consumer working: it renders again with the deprecated definition it already uses", func() {
+			bumpPublishVersion(ctx, testNS, "suite-consumer-inline", "after-drop")
+			waitAppRunning(ctx, testNS, "suite-consumer-inline", reconcileWait)
+			_, err := getUnstructured(ctx, gadgetGVK, testNS, "doomed-gadget")
+			Expect(err).ShouldNot(HaveOccurred())
+		})
+
+		It("collects the dropped crate, its definitions, auxiliary objects, CRD and Gadgets once nothing uses it", func() {
+			deleteApp(ctx, testNS, "suite-consumer-inline")
+			waitAppGone(ctx, testNS, "suite-consumer-inline", reconcileWait)
+			restartWorkflow(ctx, testNS, scope.Text("kit-suite-inline"), "true")
 			waitAppGone(ctx, systemNS, crateGadgetKit, installWait)
 			waitAppRunning(ctx, testNS, scope.Text("kit-suite-inline"), installWait)
 			Expect(componentNames(mustGetApp(ctx, systemNS, scope.Text("addon-kit-suite-inline")))).Should(Equal([]string{scope.Text("kit-suite-inline-resources"), crateWidgetKit}))
@@ -722,27 +751,19 @@ var _ = Describe("Addons that bundle crates inline", func() {
 			Expect(isNotFound(ctx, componentDefinitionObj(testNS, scope.Text("gadget-kit-inline-v1-gadget")))).Should(BeTrue())
 			Expect(isNotFound(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: scope.Text("gadget-kit-inline-editor")}})).Should(BeTrue())
 			Expect(isNotFound(ctx, configMapObj(testNS, scope.Text("gadget-kit-inline-v1-defaults")))).Should(BeTrue())
-			_, err := getUnstructured(ctx, widgetGVK, testNS, "keep-widget")
-			Expect(err).ShouldNot(HaveOccurred())
 			waitAppRunning(ctx, systemNS, crateWidgetKit, shortWait)
 		})
 
-		It("leaves the consumer broken: its Gadget is gone with the kind and a new render finds no definition", func() {
-			// Deleting the CRD deleted every Gadget, so unlike scenario 07 the
-			// consumer's applied object of the removed crate is gone too.
-			expectConsumerOfRemovedDefinition(ctx, "suite-consumer-inline", scope.Text("gadget-kit-inline/v1/gadget"), "", "after-removal")
-			Expect(isNotFound(ctx, crd(gadgetsCRD))).Should(BeTrue(), "the Gadget kind no longer exists")
-			_, err := getUnstructured(ctx, widgetGVK, testNS, "keep-widget")
-			Expect(err).ShouldNot(HaveOccurred(), "the other crate's object is untouched")
-		})
-
-		It("downgrading to 1.0.0 brings the crate, the CRD and, on the consumer's next run, the Gadget back", func() {
+		It("downgrading to 1.0.0 brings the crate and the CRD back, not deprecated, for a new consumer", func() {
 			setAddonVersion(ctx, scope.Text("kit-suite-inline"), "1.0.0")
 			waitAppRunning(ctx, systemNS, crateGadgetKit, installWait)
-			bumpPublishVersion(ctx, testNS, "suite-consumer-inline", "after-restore")
+			def, err := getComponentDefinition(ctx, testNS, scope.Text("gadget-kit-inline-v1-gadget"))
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(def.Labels).ShouldNot(HaveKey(oam.LabelDefinitionDeprecated))
+			Expect(applyManifestFile(ctx, testdataPath("apps", "consumer-suite-keep-doomed-inline.yaml"))).Should(Succeed())
 			waitAppRunning(ctx, testNS, "suite-consumer-inline", reconcileWait)
-			_, err := getUnstructured(ctx, gadgetGVK, testNS, "doomed-gadget")
-			Expect(err).ShouldNot(HaveOccurred(), "a new Gadget; the old one was deleted with the CRD")
+			_, err = getUnstructured(ctx, gadgetGVK, testNS, "doomed-gadget")
+			Expect(err).ShouldNot(HaveOccurred())
 		})
 	})
 

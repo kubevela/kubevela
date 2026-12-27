@@ -27,7 +27,7 @@ import (
 
 func TestAddonCrateScheduling(t *testing.T) {
 	report := ginkgo.PreviewSpecs("Addon/crate scheduling")
-	serialScenarios := map[string]bool{"05": true, "09": true, "15": true, "18": true}
+	serialScenarios := map[string]bool{"05": true, "09": true, "12g": true, "15": true, "18": true}
 	versionLocations := map[string][]types.CodeLocation{}
 	independentOutermost := map[types.CodeLocation]bool{}
 	serial, parallel := 0, 0

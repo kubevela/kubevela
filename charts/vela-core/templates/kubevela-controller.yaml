@@ -489,6 +489,10 @@ spec:
             - "--feature-gates=EnableGlobalPolicies={{- .Values.featureGates.enableGlobalPolicies | toString -}}"
             - "--feature-gates=EnableAddonComponent={{- .Values.featureGates.enableAddonComponent | toString -}}"
             - "--feature-gates=EnableCrateComponent={{- .Values.featureGates.enableCrateComponent | toString -}}"
+            {{- if and .Values.featureGates.guardInUseCrateRemoval (not .Values.admissionWebhooks.enabled) }}
+            {{- fail "featureGates.guardInUseCrateRemoval needs admissionWebhooks.enabled=true: the Application webhook enforces it" }}
+            {{- end }}
+            - "--feature-gates=GuardInUseCrateRemoval={{- .Values.featureGates.guardInUseCrateRemoval | toString -}}"
             - "--feature-gates=RestrictDefinitionNamespaces={{- .Values.featureGates.restrictDefinitionNamespaces | toString -}}"
             - "--feature-gates=EnableSourceAutoUpdate={{- .Values.featureGates.enableSourceAutoUpdate | toString -}}"
             - "--feature-gates=EnableCelExpressions={{- .Values.featureGates.enableCelExpressions | toString -}}"

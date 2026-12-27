@@ -111,6 +111,11 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 
 	logger.WithStep("start").Debug("Starting admission validation for Application resource", "operation", req.Operation, "applicationName", req.Name, "namespace", req.Namespace)
 
+	// A delete carries the Application only as the old object.
+	if req.Operation == admissionv1.Delete {
+		return h.validateDelete(ctx, req)
+	}
+
 	// Decode the application
 	app := &v1beta1.Application{}
 	if err := h.Decoder.Decode(req, app); err != nil {
@@ -183,9 +188,6 @@ func (h *ValidatingHandler) Handle(ctx context.Context, req admission.Request) a
 		default:
 			logger.WithStep("skip-validation").Debug("Skipping Application validation - resource is being deleted and validation is not required", "reason", "deletion-in-progress", "deletionTimestamp", app.DeletionTimestamp)
 		}
-
-	case admissionv1.Delete:
-		logger.WithStep("skip-validation").Debug("Skipping Application validation - DELETE operations do not require content validation", "reason", "delete-operation-no-validation-needed")
 
 	default:
 		logger.WithStep("skip-validation").Debug("Skipping Application validation - operation type is not supported by validator", "operation", req.Operation, "reason", "only CREATE, UPDATE, and DELETE operations are handled")

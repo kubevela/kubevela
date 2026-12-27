@@ -231,6 +231,7 @@ optimize:
 ##@param featureGates.restrictDefinitionNamespaces enforce a definition's spec.restrictions or definition.oam.dev/restrict-namespaces annotation when an Application is created or updated (Beta, on by default; a no-op until a definition declares a restriction)
 ##@param featureGates.enableDefinitionInheritance enable spec.extends on ComponentDefinition and TraitDefinition
 ##@param featureGates.enableCrateComponent enable installing a crate as an Application component via the type: crate ComponentDefinition (Alpha)
+##@param featureGates.guardInUseCrateRemoval refuse deleting an Application that removes crates other Applications use; needs admissionWebhooks.enabled, best-effort while failurePolicy is Ignore; bypass: app.oam.dev/allow-in-use-removal (Alpha)
 ##@param featureGates.autoMigrateLegacyConfigs adopt legacy config templates and configs into ConfigTemplate and Config CRs once at controller startup, the same as running vela config-template migrate --all in every namespace; legacy objects are kept (Alpha)
 ##@param featureGates.disableWorkflowHTTP disable outbound HTTP from workflow request/webhook steps
 ##@param featureGates.blockPrivateHTTPAddresses block workflow outbound HTTP to RFC-1918 and ULA destinations
@@ -261,6 +262,7 @@ featureGates:
   enableCueExpVariable: true
   enableAddonComponent: false
   enableCrateComponent: false
+  guardInUseCrateRemoval: false
   restrictDefinitionNamespaces: true
   enableDefinitionInheritance: false
   autoMigrateLegacyConfigs: false

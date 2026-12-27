@@ -90,6 +90,11 @@ type InstallPackage struct {
 	// Plan is what this enable installs, set once the arguments are planned.
 	Plan *Plan `json:"-"`
 
+	// KeptCrates are the crates the installed addon Application installs
+	// that this version does not, kept while Applications use them; set by
+	// KeepCrateLinesInUse.
+	KeptCrates []KeptCrate `json:"-"`
+
 	// PreviousVersion is the version the addon's most recent version change
 	// came from, read from the installed addon Application; empty on a fresh
 	// install.

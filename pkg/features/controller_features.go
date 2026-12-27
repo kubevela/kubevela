@@ -206,6 +206,17 @@ const (
 	// message. An addon's inline crates install either way: an admin installs the addon.
 	EnableCrateComponent featuregate.Feature = "EnableCrateComponent"
 
+	// GuardInUseCrateRemoval refuses deleting an Application that would remove
+	// crates whose definitions other Applications still use: one that installs
+	// an addon or a crate, or an addon's own Application. Removing a crate
+	// deletes its CRDs and so every custom resource of them. vela-core's own
+	// deletes, such as the cascade from an Application already deleted, are
+	// not refused, nor is a delete in a namespace being deleted, nor one of an
+	// Application annotated app.oam.dev/allow-in-use-removal: "true". The
+	// Application webhook sees deletes only when the chart registers it for
+	// them, which it does while this gate is on.
+	GuardInUseCrateRemoval featuregate.Feature = "GuardInUseCrateRemoval"
+
 	// AutoMigrateLegacyConfigs runs one adoption sweep when the controller starts:
 	// every legacy config template (config-template-* ConfigMap) and legacy config
 	// (velacore-config Secret) in the cluster is adopted into a ConfigTemplate or
@@ -254,6 +265,7 @@ var defaultFeatureGates = map[featuregate.Feature]featuregate.FeatureSpec{
 	RequireCelExpressionOptIn:                     {Default: true, PreRelease: featuregate.Alpha},
 	EnableDefinitionInheritance:                   {Default: false, PreRelease: featuregate.Alpha},
 	EnableCrateComponent:                          {Default: false, PreRelease: featuregate.Alpha},
+	GuardInUseCrateRemoval:                        {Default: false, PreRelease: featuregate.Alpha},
 	AutoMigrateLegacyConfigs:                      {Default: false, PreRelease: featuregate.Alpha},
 }
 

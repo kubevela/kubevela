@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1alpha1"
 	"github.com/oam-dev/kubevela/pkg/crate"
 	"github.com/oam-dev/kubevela/pkg/crate/service/api"
 	"github.com/oam-dev/kubevela/pkg/oam"
@@ -77,6 +78,46 @@ func TestInstalledAuxiliaryReadsEachLinesTier(t *testing.T) {
 	})
 
 	assert.Empty(t, InstalledAuxiliary(map[string]interface{}{}, "s3"), "no Application, nothing installed")
+}
+
+func TestInstalledCrateAuxiliaryReadsTheCratesOwnTier(t *testing.T) {
+	t.Run("flat: every object on the hub", func(t *testing.T) {
+		c := fixtureCrate()
+		c.Placement = oam.PlacementHub
+		app, err := RenderApplication(c, "", nil)
+		require.NoError(t, err)
+		assert.Equal(t, []crate.Installed{{Auxiliary: true, Placement: oam.PlacementHub,
+			Object: withNamespace(auxObject("CompositeResourceDefinition", "xbuckets.aws.platform.io"), "vela-system")}}, InstalledCrateAuxiliary(app, "s3"),
+			"a line's auxiliary tier is not the crate's")
+	})
+
+	t.Run("partitioned: each object where it installed", func(t *testing.T) {
+		c := fixtureCrate()
+		hubObj := auxObject("ConfigMap", "on-hub")
+		hubObj["metadata"].(map[string]interface{})["annotations"] = map[string]interface{}{oam.AnnotationPlacement: oam.PlacementHub}
+		c.Auxiliary = append(c.Auxiliary, hubObj)
+		app, err := RenderApplication(c, "team-a", nil)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []crate.Installed{
+			{Auxiliary: true, Placement: oam.PlacementRuntime, Object: withNamespace(auxObject("CompositeResourceDefinition", "xbuckets.aws.platform.io"), "team-a")},
+			{Auxiliary: true, Placement: oam.PlacementHub, Object: withNamespace(hubObj, "team-a")},
+		}, InstalledCrateAuxiliary(app, "s3"))
+	})
+
+	assert.Empty(t, InstalledCrateAuxiliary(map[string]interface{}{}, "s3"), "no Application, nothing installed")
+}
+
+func TestInstalledPlacementReadsTheRuntimeTopology(t *testing.T) {
+	place := &v1alpha1.Placement{ClusterLabelSelector: map[string]string{"tier": "edge"}}
+	app, err := RenderApplication(fixtureCrate(), "", place)
+	require.NoError(t, err)
+	assert.Equal(t, place, InstalledPlacement(app))
+
+	c := fixtureCrate()
+	c.Placement = oam.PlacementHub
+	flat, err := RenderApplication(c, "", nil)
+	require.NoError(t, err)
+	assert.Nil(t, InstalledPlacement(flat), "a flat crate Application records no placement")
 }
 
 // The crate render service keeps a dropped line's auxiliary objects with its
