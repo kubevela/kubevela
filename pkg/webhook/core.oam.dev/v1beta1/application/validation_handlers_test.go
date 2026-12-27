@@ -32,6 +32,7 @@ import (
 	authv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/client-go/rest"
 	featuregatetesting "k8s.io/component-base/featuregate/testing"
@@ -362,7 +363,7 @@ func TestValidateTimeout(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			errs := handler.ValidateTimeout("test-step", tc.timeout)
+			errs := handler.ValidateTimeout(field.NewPath("timeout"), "test-step", tc.timeout)
 			if tc.expectedError {
 				assert.NotEmpty(t, errs, "Expected validation error for timeout %s", tc.timeout)
 			} else {
