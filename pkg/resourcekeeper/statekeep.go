@@ -123,6 +123,9 @@ func (h *resourceKeeper) cleanupStaleEntries(ctx context.Context, entries []stal
 	if len(entries) == 0 {
 		return nil
 	}
+	// StateKeep runs as the requester to re-apply the owner's resources. The trackers are the
+	// keeper's own records, so they are written as the keeper, as Dispatch does.
+	ctx = asSelf(ctx)
 	// Group by ResourceTracker to batch updates
 	rtUpdates := make(map[string]*v1beta1.ResourceTracker)
 	rtRemovals := make(map[string][]v1beta1.ManagedResource)

@@ -93,17 +93,20 @@ func (h *resourceKeeper) delete(ctx context.Context, manifest *unstructured.Unst
 		}
 	}
 
-	// 1. mark manifests as deleted in resourcetracker
+	// 1. mark manifests as deleted in resourcetracker. The caller's ctx can carry the requester,
+	// as a workflow step's does. The trackers are the keeper's own records, so they are written
+	// as the keeper, as Dispatch does.
+	selfCtx := asSelf(ctx)
 	var rt *v1beta1.ResourceTracker
 	if cfg.useRoot || cfg.skipGC {
-		rt, err = h.getRootRT(ctx)
+		rt, err = h.getRootRT(selfCtx)
 	} else {
-		rt, err = h.getCurrentRT(ctx)
+		rt, err = h.getCurrentRT(selfCtx)
 	}
 	if err != nil {
 		return errors.Wrapf(err, "failed to get resourcetracker")
 	}
-	if err = resourcetracker.DeletedManifestInResourceTracker(localCluster(ctx), h.Client, rt, manifest, false); err != nil {
+	if err = resourcetracker.DeletedManifestInResourceTracker(localCluster(selfCtx), h.Client, rt, manifest, false); err != nil {
 		return errors.Wrapf(err, "failed to delete resources in resourcetracker")
 	}
 	if live == nil {
