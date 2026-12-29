@@ -178,6 +178,9 @@ func checkPatchedTraits(comp *common.ApplicationComponent, stored map[string]int
 	return nil
 }
 
+// Keep the existing unanchored check for adding an unmatched component.
+var fallbackComponentName = regexp.MustCompile("[a-z]([a-z-]{0,61}[a-z])?")
+
 // PatchComponents patch base components with patch and selector. A patch carrying more than
 // MaxTraitsPerComponent traits, or one that takes a component past it, is refused with a
 // *TraitCountError before the component is rendered (see checkPatchedTraits for the allowance a
@@ -224,12 +227,12 @@ func PatchComponents(baseComponents []common.ApplicationComponent, patchComponen
 			// 1. if the component type is not specified in the patch, the matched component will be merged with the patch
 			// 2. if the matched component uses the same type, the matched component will be merged with the patch
 			// 3. if the matched component uses a different type, the matched component will be overridden by the patch
-			// 4. if no component matches, and the component name is a valid kubernetes name, a new component will be added
-			addComponent := regexp.MustCompile("[a-z]([a-z-]{0,61}[a-z])?").MatchString(comp.Name)
+			// 4. if no component matches, apply the fallback name check before adding it
+			matched := false
 			if re, err := regexp.Compile(strings.ReplaceAll(comp.Name, "*", ".*")); err == nil {
 				for compName, baseComp := range compMaps {
 					if re.MatchString(compName) {
-						addComponent = false
+						matched = true
 						if comp.Type != "" && !sameType(baseComp.Type, comp.Type) {
 							compMaps[compName] = comp.ToApplicationComponent()
 						} else {
@@ -244,7 +247,7 @@ func PatchComponents(baseComponents []common.ApplicationComponent, patchComponen
 					}
 				}
 			}
-			if addComponent {
+			if !matched && fallbackComponentName.MatchString(comp.Name) {
 				compMaps[comp.Name] = comp.ToApplicationComponent()
 				compOrders = append(compOrders, comp.Name)
 			}

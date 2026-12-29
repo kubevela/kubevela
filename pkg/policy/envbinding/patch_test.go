@@ -18,6 +18,7 @@ package envbinding
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -569,6 +570,64 @@ var baseApp = &v1beta1.Application{
 			}},
 		}},
 	},
+}
+
+func TestPatchComponentsNamedFallback(t *testing.T) {
+	image := func(tag string) *runtime.RawExtension {
+		return &runtime.RawExtension{Raw: []byte(`{"image":"` + tag + `"}`)}
+	}
+	for _, tc := range []struct {
+		name    string
+		pattern string
+		want    []string
+	}{
+		{"exact match", "web-api", []string{"web:v1", "web-api:v2"}},
+		{"unanchored match", "web", []string{"web:v2", "web-api:v2"}},
+		{"wildcard match", "web-*", []string{"web:v1", "web-api:v2"}},
+		{"new component", "worker", []string{"web:v1", "web-api:v1", "worker:v2"}},
+		{"no lowercase letter", "123", []string{"web:v1", "web-api:v1"}},
+		{"invalid pattern with lowercase letter", "[a", []string{"web:v1", "web-api:v1", "[a:v2"}},
+		{"invalid pattern without lowercase letter", "[", []string{"web:v1", "web-api:v1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := &v1beta1.Application{Spec: v1beta1.ApplicationSpec{Components: []common.ApplicationComponent{
+				{Name: "web", Type: "webservice", Properties: image("v1")},
+				{Name: "web-api", Type: "webservice", Properties: image("v1")},
+			}}}
+			patch := &v1alpha1.EnvPatch{Components: []v1alpha1.EnvComponentPatch{
+				{Name: tc.pattern, Type: "webservice", Properties: image("v2")},
+			}}
+			originalBase, originalPatch := base.DeepCopy(), patch.DeepCopy()
+			got, err := PatchComponents(base.Spec.Components, patch.Components, nil)
+			require.NoError(t, err)
+			require.Equal(t, originalBase, base)
+			require.Equal(t, originalPatch, patch)
+			require.Len(t, got, len(tc.want))
+			for i, want := range tc.want {
+				name, tag, _ := strings.Cut(want, ":")
+				require.Equal(t, name, got[i].Name)
+				require.Equal(t, image(tag), got[i].Properties)
+			}
+		})
+	}
+}
+
+func BenchmarkPatchComponentsNamedOverride(b *testing.B) {
+	for _, name := range []string{"express-server", "express-*", "worker"} {
+		b.Run(name, func(b *testing.B) {
+			patch := []v1alpha1.EnvComponentPatch{{
+				Name:       name,
+				Type:       "webservice",
+				Properties: &runtime.RawExtension{Raw: []byte(`{"image":"crccheck/hello-world:latest"}`)},
+			}}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := PatchComponents(baseApp.Spec.Components, patch, nil); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }
 
 // A patch's type selects the components and traits of the definition it names,
