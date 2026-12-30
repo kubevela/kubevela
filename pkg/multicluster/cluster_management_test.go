@@ -1115,56 +1115,140 @@ func TestDetachClusterThatFailsKeepsResourceTrackers(t *testing.T) {
 	scheme := newTestScheme()
 	ClusterGatewaySecretNamespace = "vela-system"
 
-	secret := func(name string, credential clusterv1alpha1.CredentialType) *corev1.Secret {
-		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: ClusterGatewaySecretNamespace,
-			Labels:    map[string]string{clustercommon.LabelKeyClusterCredentialType: string(credential)},
-		}}
-	}
 	testCases := map[string]struct {
 		cluster   string
 		secret    *corev1.Secret
 		deleteErr error
 		options   []DetachClusterOption
+		wantErr   string
 	}{
 		"the local cluster can't be detached": {
 			cluster: ClusterLocalName,
+			wantErr: "reserved",
 		},
 		"an OCM cluster needs its kubeconfig": {
 			cluster: "ocm-cluster",
-			secret:  secret("ocm-cluster", clusterv1alpha1.CredentialTypeOCMManagedCluster),
+			secret:  joinedClusterSecret("ocm-cluster", clusterv1alpha1.CredentialTypeOCMManagedCluster),
+			wantErr: "kubeconfig-path must be set",
 		},
 		"an OCM cluster's kubeconfig is not there": {
 			cluster: "ocm-cluster",
-			secret:  secret("ocm-cluster", clusterv1alpha1.CredentialTypeOCMManagedCluster),
+			secret:  joinedClusterSecret("ocm-cluster", clusterv1alpha1.CredentialTypeOCMManagedCluster),
 			options: []DetachClusterOption{DetachClusterManagedClusterKubeConfigPathOption("non-existent-path")},
+			wantErr: "non-existent-path",
 		},
 		"the cluster's Secret can't be deleted": {
 			cluster:   "prod",
-			secret:    secret("prod", clusterv1alpha1.CredentialTypeX509Certificate),
+			secret:    joinedClusterSecret("prod", clusterv1alpha1.CredentialTypeX509Certificate),
 			deleteErr: errors.New("secrets \"prod\" is forbidden"),
+			wantErr:   "is forbidden",
+		},
+		"the cluster's credential is of a type this release doesn't know": {
+			cluster: "prod",
+			secret:  joinedClusterSecret("prod", "Unheard-Of"),
+			wantErr: "unknown credential type",
 		},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			rt := &v1beta1.ResourceTracker{
-				ObjectMeta: metav1.ObjectMeta{Name: "rt-1"},
-				Spec: v1beta1.ResourceTrackerSpec{ManagedResources: []v1beta1.ManagedResource{
-					{ClusterObjectReference: common.ClusterObjectReference{Cluster: tc.cluster}},
-				}},
-			}
-			builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(rt)
+			builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(trackerOf(tc.cluster))
 			if tc.secret != nil {
 				builder = builder.WithObjects(tc.secret)
 			}
 			cli := &mockClient{Client: builder.Build(), deleteErr: tc.deleteErr}
 
-			require.Error(t, DetachCluster(ctx, cli, tc.cluster, tc.options...))
+			require.ErrorContains(t, DetachCluster(ctx, cli, tc.cluster, tc.options...), tc.wantErr)
 
-			got := &v1beta1.ResourceTracker{}
-			require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(rt), got))
-			require.Len(t, got.Spec.ManagedResources, 1, "the tracker forgot what is in %s, which is still joined", tc.cluster)
+			require.Equal(t, []string{tc.cluster}, clustersTracked(ctx, t, cli), "the tracker forgot what is in %s, which is still joined", tc.cluster)
 		})
 	}
+}
+
+func trackerOf(clusters ...string) *v1beta1.ResourceTracker {
+	rt := &v1beta1.ResourceTracker{ObjectMeta: metav1.ObjectMeta{Name: "rt-1"}}
+	for _, cluster := range clusters {
+		rt.Spec.ManagedResources = append(rt.Spec.ManagedResources,
+			v1beta1.ManagedResource{ClusterObjectReference: common.ClusterObjectReference{Cluster: cluster}})
+	}
+	return rt
+}
+
+func clustersTracked(ctx context.Context, t *testing.T, cli client.Client) []string {
+	rt := &v1beta1.ResourceTracker{}
+	require.NoError(t, cli.Get(ctx, client.ObjectKey{Name: "rt-1"}, rt))
+	var clusters []string
+	for _, mr := range rt.Spec.ManagedResources {
+		clusters = append(clusters, mr.Cluster)
+	}
+	return clusters
+}
+
+func joinedClusterSecret(name string, credential clusterv1alpha1.CredentialType) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: ClusterGatewaySecretNamespace,
+			Labels:    map[string]string{clustercommon.LabelKeyClusterCredentialType: string(credential)},
+		},
+		Data: map[string][]byte{"endpoint": []byte("https://" + name + ":6443")},
+	}
+}
+
+// A detached cluster is gone from both the hub's cluster list and the resource trackers, whatever its credential.
+func TestDetachClusterClearsResourceTrackers(t *testing.T) {
+	ctx := context.Background()
+	ClusterGatewaySecretNamespace = "vela-system"
+	for _, credential := range []clusterv1alpha1.CredentialType{
+		clusterv1alpha1.CredentialTypeX509Certificate,
+		clusterv1alpha1.CredentialTypeServiceAccountToken,
+		clusterv1alpha1.CredentialTypeDynamic,
+	} {
+		t.Run(string(credential), func(t *testing.T) {
+			secret := joinedClusterSecret("prod", credential)
+			cli := fake.NewClientBuilder().WithScheme(newTestScheme()).WithObjects(secret, trackerOf("prod", "staging")).Build()
+
+			require.NoError(t, DetachCluster(ctx, cli, "prod"))
+
+			require.True(t, apierrors.IsNotFound(cli.Get(ctx, client.ObjectKeyFromObject(secret), &corev1.Secret{})), "prod is still joined")
+			require.Equal(t, []string{"staging"}, clustersTracked(ctx, t, cli))
+		})
+	}
+}
+
+// Clearing the trackers can fail once the cluster has gone; the same command run again finishes the detach.
+func TestDetachClusterRunAgainFinishesClearing(t *testing.T) {
+	ctx := context.Background()
+	ClusterGatewaySecretNamespace = "vela-system"
+	secret := joinedClusterSecret("prod", clusterv1alpha1.CredentialTypeX509Certificate)
+	cli := &mockClient{
+		Client:    fake.NewClientBuilder().WithScheme(newTestScheme()).WithObjects(secret, trackerOf("prod", "staging")).Build(),
+		updateErr: errors.New("the server is busy"),
+	}
+
+	err := DetachCluster(ctx, cli, "prod")
+	require.ErrorContains(t, err, "the server is busy")
+	require.ErrorContains(t, err, "run the detach again")
+	require.Equal(t, []string{"prod", "staging"}, clustersTracked(ctx, t, cli))
+
+	cli.updateErr = nil
+	require.NoError(t, DetachCluster(ctx, cli, "prod"))
+	require.Equal(t, []string{"staging"}, clustersTracked(ctx, t, cli))
+
+	require.True(t, apierrors.IsNotFound(DetachCluster(ctx, cli, "prod")), "nothing is left to finish")
+}
+
+// A tracker that can't be read can't be cleared, so the detach stops while the cluster is still joined.
+func TestDetachClusterStopsBeforeAnUndecodableTracker(t *testing.T) {
+	ctx := context.Background()
+	ClusterGatewaySecretNamespace = "vela-system"
+	bad := &v1beta1.ResourceTracker{}
+	require.NoError(t, json.Unmarshal([]byte(`{"apiVersion":"core.oam.dev/v1beta1","kind":"ResourceTracker",`+
+		`"metadata":{"name":"rt-bad"},"spec":{"compression":{"type":"gzip","data":"eHh4"}}}`), bad))
+	secret := joinedClusterSecret("prod", clusterv1alpha1.CredentialTypeX509Certificate)
+	cli := fake.NewClientBuilder().WithScheme(newTestScheme()).WithObjects(secret, trackerOf("prod"), bad).Build()
+
+	require.ErrorContains(t, DetachCluster(ctx, cli, "prod"), "rt-bad")
+
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(secret), &corev1.Secret{}), "prod was detached")
+	require.Equal(t, []string{"prod"}, clustersTracked(ctx, t, cli))
 }
