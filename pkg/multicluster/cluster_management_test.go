@@ -1108,3 +1108,63 @@ func TestRemoveClusterFromResourceTrackersRefusesAnUndecodableTracker(t *testing
 	err = DetachCluster(ctx, cli, "cluster-to-remove")
 	require.ErrorContains(t, err, "rt-bad")
 }
+
+// A detach that is refused or fails leaves the cluster joined, so what the resource trackers record there must stay.
+func TestDetachClusterThatFailsKeepsResourceTrackers(t *testing.T) {
+	ctx := context.Background()
+	scheme := newTestScheme()
+	ClusterGatewaySecretNamespace = "vela-system"
+
+	secret := func(name string, credential clusterv1alpha1.CredentialType) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: ClusterGatewaySecretNamespace,
+			Labels:    map[string]string{clustercommon.LabelKeyClusterCredentialType: string(credential)},
+		}}
+	}
+	testCases := map[string]struct {
+		cluster   string
+		secret    *corev1.Secret
+		deleteErr error
+		options   []DetachClusterOption
+	}{
+		"the local cluster can't be detached": {
+			cluster: ClusterLocalName,
+		},
+		"an OCM cluster needs its kubeconfig": {
+			cluster: "ocm-cluster",
+			secret:  secret("ocm-cluster", clusterv1alpha1.CredentialTypeOCMManagedCluster),
+		},
+		"an OCM cluster's kubeconfig is not there": {
+			cluster: "ocm-cluster",
+			secret:  secret("ocm-cluster", clusterv1alpha1.CredentialTypeOCMManagedCluster),
+			options: []DetachClusterOption{DetachClusterManagedClusterKubeConfigPathOption("non-existent-path")},
+		},
+		"the cluster's Secret can't be deleted": {
+			cluster:   "prod",
+			secret:    secret("prod", clusterv1alpha1.CredentialTypeX509Certificate),
+			deleteErr: errors.New("secrets \"prod\" is forbidden"),
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			rt := &v1beta1.ResourceTracker{
+				ObjectMeta: metav1.ObjectMeta{Name: "rt-1"},
+				Spec: v1beta1.ResourceTrackerSpec{ManagedResources: []v1beta1.ManagedResource{
+					{ClusterObjectReference: common.ClusterObjectReference{Cluster: tc.cluster}},
+				}},
+			}
+			builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(rt)
+			if tc.secret != nil {
+				builder = builder.WithObjects(tc.secret)
+			}
+			cli := &mockClient{Client: builder.Build(), deleteErr: tc.deleteErr}
+
+			require.Error(t, DetachCluster(ctx, cli, tc.cluster, tc.options...))
+
+			got := &v1beta1.ResourceTracker{}
+			require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(rt), got))
+			require.Len(t, got.Spec.ManagedResources, 1, "the tracker forgot what is in %s, which is still joined", tc.cluster)
+		})
+	}
+}
