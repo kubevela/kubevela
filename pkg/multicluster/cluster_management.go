@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -485,22 +486,38 @@ func (op DetachClusterManagedClusterKubeConfigPathOption) ApplyToArgs(args *Deta
 	args.managedClusterKubeConfigPath = string(op)
 }
 
-// DetachCluster detach cluster by name, if cluster is using by application, it will return error
+// DetachCluster detaches the named cluster, then clears it from the ResourceTrackers. A detach that is refused or fails
+// leaves the trackers as they were. If only the clearing fails, detaching the same cluster again finishes it.
 func DetachCluster(ctx context.Context, cli client.Client, clusterName string, options ...DetachClusterOption) error {
-	if err := removeClusterFromResourceTrackers(ctx, cli, clusterName); err != nil {
-		return fmt.Errorf("error in removing cluster references from resourcetrackers: %w", err)
-	}
-	args := newDetachClusterArgs(options...)
 	if clusterName == ClusterLocalName {
 		return ErrReservedLocalClusterName
 	}
-	vc, err := NewClusterClient(cli).Get(ctx, clusterName)
+	// Trackers that can't be read can't be cleared, so stop on them while the cluster is still joined.
+	tracked, err := resourceTrackersWithCluster(ctx, cli, clusterName)
 	if err != nil {
 		return err
 	}
+	vc, err := NewClusterClient(cli).Get(ctx, clusterName)
+	switch {
+	case err == nil:
+		if err := unregisterCluster(ctx, cli, vc, newDetachClusterArgs(options...)); err != nil {
+			return err
+		}
+	case !apierrors.IsNotFound(err) || len(tracked) == 0:
+		return err
+	}
+	if err := removeClusterFromResourceTrackers(ctx, cli, clusterName); err != nil {
+		return fmt.Errorf("cluster %s is detached, but some resourcetrackers still refer to it, run the detach again to clear them: %w", clusterName, err)
+	}
+	return nil
+}
 
+// unregisterCluster removes the cluster's credential, or its OCM registration, from the hub.
+func unregisterCluster(ctx context.Context, cli client.Client, vc *clusterv1alpha1.VirtualCluster, args *DetachClusterArgs) error {
+	clusterName := vc.Name
 	switch vc.Spec.CredentialType {
-	case clusterv1alpha1.CredentialTypeX509Certificate, clusterv1alpha1.CredentialTypeServiceAccountToken:
+	case clusterv1alpha1.CredentialTypeX509Certificate, clusterv1alpha1.CredentialTypeServiceAccountToken,
+		clusterv1alpha1.CredentialTypeDynamic:
 		clusterSecret, err := getMutableClusterSecret(ctx, cli, clusterName)
 		if err != nil {
 			return errors.Wrapf(err, "cluster %s is not mutable now", clusterName)
@@ -533,8 +550,8 @@ func DetachCluster(ctx context.Context, cli client.Client, clusterName string, o
 		}
 	case clusterv1alpha1.CredentialTypeInternal:
 		return fmt.Errorf("cannot detach internal cluster `local`")
-	case clusterv1alpha1.CredentialTypeDynamic:
-		// added for lint
+	default:
+		return fmt.Errorf("cannot detach cluster %s: unknown credential type %q", clusterName, vc.Spec.CredentialType)
 	}
 	return nil
 }
@@ -616,30 +633,41 @@ func getMutableClusterSecret(ctx context.Context, c client.Client, clusterName s
 	return clusterSecret, nil
 }
 
-// removeClusterFromResourceTrackers removes cluster references from all resource trackers.
-func removeClusterFromResourceTrackers(ctx context.Context, cli client.Client, clusterName string) error {
+// resourceTrackersWithCluster lists the resource trackers that record resources in the cluster.
+func resourceTrackersWithCluster(ctx context.Context, cli client.Client, clusterName string) ([]v1beta1.ResourceTracker, error) {
 	rts := v1beta1.ResourceTrackerList{}
 	if err := cli.List(ctx, &rts); err != nil {
-		return fmt.Errorf("unable to list resourcetrackers due to error: %w", err)
+		return nil, fmt.Errorf("unable to list resourcetrackers due to error: %w", err)
 	}
+	var tracked []v1beta1.ResourceTracker
 	for i := range rts.Items {
 		// An undecodable tracker reads as managing nothing; skipping it would leave its
 		// references to the cluster behind.
 		if err := rts.Items[i].Spec.DecodeError(); err != nil {
-			return fmt.Errorf("resourcetracker %s: %w", rts.Items[i].Name, err)
+			return nil, fmt.Errorf("resourcetracker %s: %w", rts.Items[i].Name, err)
 		}
-		managedResources := rts.Items[i].Spec.ManagedResources
-		var result []v1beta1.ManagedResource
-		for _, mr := range managedResources {
-			if mr.ClusterObjectReference.Cluster != clusterName {
-				result = append(result, mr)
-			}
+		if slices.ContainsFunc(rts.Items[i].Spec.ManagedResources, inCluster(clusterName)) {
+			tracked = append(tracked, rts.Items[i])
 		}
-		if len(rts.Items[i].Spec.ManagedResources) != len(result) {
-			rts.Items[i].Spec.ManagedResources = result
-			if err := cli.Update(ctx, &rts.Items[i]); err != nil {
-				return fmt.Errorf("error in updating resourcetracker %s: %w", rts.Items[i].Name, err)
-			}
+	}
+	return tracked, nil
+}
+
+func inCluster(clusterName string) func(v1beta1.ManagedResource) bool {
+	return func(mr v1beta1.ManagedResource) bool { return mr.Cluster == clusterName }
+}
+
+// removeClusterFromResourceTrackers removes cluster references from all resource trackers.
+func removeClusterFromResourceTrackers(ctx context.Context, cli client.Client, clusterName string) error {
+	tracked, err := resourceTrackersWithCluster(ctx, cli, clusterName)
+	if err != nil {
+		return err
+	}
+	for i := range tracked {
+		rt := &tracked[i]
+		rt.Spec.ManagedResources = slices.DeleteFunc(rt.Spec.ManagedResources, inCluster(clusterName))
+		if err := cli.Update(ctx, rt); err != nil {
+			return fmt.Errorf("error in updating resourcetracker %s: %w", rt.Name, err)
 		}
 	}
 	return nil
