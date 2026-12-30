@@ -383,9 +383,12 @@ func addonDependentsErrInfo(name string, dependents []addonDependent) string {
 	return strings.Join(lines, "\n")
 }
 
-// IsLocalRegistry checks if the registry is local
+// IsLocalRegistry reports whether r is the directory pseudo-registry used when
+// an addon is enabled from a folder. The name "local" alone is not enough: a
+// Helm, Git, OSS, Gitee or Gitlab registry may be registered under that name.
 func IsLocalRegistry(r Registry) bool {
-	return r.Name == LocalAddonRegistryName
+	return r.Name == LocalAddonRegistryName &&
+		r.Helm == nil && r.Git == nil && r.OSS == nil && r.Gitee == nil && r.Gitlab == nil
 }
 
 // IsVersionRegistry check the repo source if support multi-version addon. Both

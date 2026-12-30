@@ -591,6 +591,11 @@ func TestIsRegistryFuncs(t *testing.T) {
 	t.Run("IsLocalRegistry", func(t *testing.T) {
 		assert.True(t, IsLocalRegistry(Registry{Name: "local"}))
 		assert.False(t, IsLocalRegistry(Registry{Name: "KubeVela"}))
+		assert.False(t, IsLocalRegistry(Registry{Name: "local", Helm: &HelmSource{URL: "http://127.0.0.1"}}))
+		assert.False(t, IsLocalRegistry(Registry{Name: "local", Git: &GitAddonSource{URL: "https://github.com/kubevela/catalog"}}))
+		assert.False(t, IsLocalRegistry(Registry{Name: "local", OSS: &OSSAddonSource{Endpoint: "oss.example.com", Bucket: "addons"}}))
+		assert.False(t, IsLocalRegistry(Registry{Name: "local", Gitee: &GiteeAddonSource{URL: "https://gitee.com/kubevela/catalog"}}))
+		assert.False(t, IsLocalRegistry(Registry{Name: "local", Gitlab: &GitlabAddonSource{URL: "https://gitlab.com/kubevela/catalog"}}))
 	})
 	t.Run("IsVersionRegistry", func(t *testing.T) {
 		assert.True(t, IsVersionRegistry(Registry{Helm: &HelmSource{}}))

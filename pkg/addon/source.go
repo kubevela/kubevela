@@ -85,7 +85,7 @@ type itemInfoMap map[string]ItemInfo
 func ListAddonInfo(r *Registry) (map[string]ItemInfo, error) {
 	addonInfoMap := make(map[string]ItemInfo)
 
-	// local registry doesn't support listing addons
+	// A directory install has no registry to list.
 	if IsLocalRegistry(*r) {
 		return addonInfoMap, nil
 	}
