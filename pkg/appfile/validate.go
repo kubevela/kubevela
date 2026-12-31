@@ -353,7 +353,7 @@ func (p *Parser) ValidateComponentParams(ctxData velaprocess.ContextData, wl *Co
 			required = root
 		}
 	}
-	if err := withoutContextDefaulted(enforceRequiredParams(required, resolvedParams, app), contextDefaultedParams(templateStr)); err != nil {
+	if err := withoutContextDefaulted(enforceRequiredParams(required, resolvedParams, app, wl.Name), contextDefaultedParams(templateStr)); err != nil {
 		return errors.WithMessagef(explainMissingParams(ctx, wl, err), "component %q", wl.Name)
 	}
 
@@ -508,7 +508,46 @@ func cueParamBlock(params map[string]any) (string, error) {
 // template’s `parameter:` stanza is satisfied either directly (Params) or
 // indirectly (workflow‑step inputs). It returns an error describing any
 // missing keys.
-func enforceRequiredParams(root cue.Value, params map[string]any, app *Appfile) error {
+// inputParamKey returns the parameter an input's parameterKey fills, the way
+// the apply-component step reads it (convertStepProperties in the
+// application controller): surrounding space is dropped and `properties.x`
+// means `x`. A bare `properties` fills every parameter, returned as "". A
+// `traits[...]` key fills a trait, not a parameter, so it reports false.
+func inputParamKey(parameterKey string) (string, bool) {
+	k := strings.TrimSpace(parameterKey)
+	switch {
+	case k == "" || strings.HasPrefix(k, "traits["):
+		return "", false
+	case k == "properties":
+		return "", true
+	}
+	return strings.TrimPrefix(k, "properties."), true
+}
+
+// suppliedByKey reports whether key, or a struct containing it, is among the
+// supplied keys. An input whose parameterKey is `data` fills the whole struct,
+// so it supplies `data.key` too, and one on `properties` (stored as "")
+// supplies everything.
+func suppliedByKey(supplied map[string]bool, key string) bool {
+	if supplied[""] {
+		return true
+	}
+	for {
+		if supplied[key] {
+			return true
+		}
+		i := strings.LastIndex(key, ".")
+		if i < 0 {
+			return false
+		}
+		key = key[:i]
+	}
+}
+
+// enforceRequiredParams reports the required parameters of component compName
+// that nothing supplies: not its properties, not a workflow step's or its own
+// inputs, and not an override policy.
+func enforceRequiredParams(root cue.Value, params map[string]any, app *Appfile, compName string) error {
 	requiredParams, err := requiredFields(root.LookupPath(value.FieldPath(velaprocess.ParameterFieldName)))
 	if err != nil {
 		return err
@@ -526,7 +565,21 @@ func enforceRequiredParams(root cue.Value, params map[string]any, app *Appfile) 
 		wfInitParams := make(map[string]bool)
 		for _, step := range app.WorkflowSteps {
 			for _, in := range step.Inputs {
-				wfInitParams[in.ParameterKey] = true
+				if k, ok := inputParamKey(in.ParameterKey); ok {
+					wfInitParams[k] = true
+				}
+			}
+		}
+		// A component's own inputs fill its parameters when its generated step
+		// runs, so they count for that component only.
+		for _, comp := range app.Components {
+			if comp.Name != compName {
+				continue
+			}
+			for _, in := range comp.Inputs {
+				if k, ok := inputParamKey(in.ParameterKey); ok {
+					wfInitParams[k] = true
+				}
 			}
 		}
 
@@ -541,7 +594,7 @@ func enforceRequiredParams(root cue.Value, params map[string]any, app *Appfile) 
 		// collect required params that were not initialized even in workflow steps
 		var missingParams []string
 		for _, key := range requiredParams {
-			if !wfInitParams[key] {
+			if !suppliedByKey(wfInitParams, key) {
 				missingParams = append(missingParams, key)
 			}
 		}

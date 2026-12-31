@@ -504,7 +504,7 @@ func TestEnforceRequiredParams(t *testing.T) {
 			},
 		}
 		app := &Appfile{}
-		err := enforceRequiredParams(root, params, app)
+		err := enforceRequiredParams(root, params, app, "web")
 		assert.NoError(t, err)
 	})
 
@@ -513,9 +513,65 @@ func TestEnforceRequiredParams(t *testing.T) {
 			"image": "nginx",
 		}
 		app := &Appfile{}
-		err := enforceRequiredParams(root, params, app)
+		err := enforceRequiredParams(root, params, app, "web")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "missing parameters: replicas,port,data.key,data.value")
+	})
+
+	inputs := func(keys ...string) wfTypesv1alpha1.StepInputs {
+		var in wfTypesv1alpha1.StepInputs
+		for _, k := range keys {
+			in = append(in, wfTypesv1alpha1.InputItem{From: "src-" + k, ParameterKey: k})
+		}
+		return in
+	}
+	given := map[string]any{"image": "nginx", "data": map[string]any{"value": "v"}}
+
+	t.Run("should count the component's own inputs as supplied", func(t *testing.T) {
+		app := &Appfile{Components: []common.ApplicationComponent{
+			{Name: "web", Inputs: inputs("replicas", "port", "data.key")},
+		}}
+		assert.NoError(t, enforceRequiredParams(root, given, app, "web"))
+	})
+
+	t.Run("should count an input that fills a whole struct", func(t *testing.T) {
+		app := &Appfile{
+			Components:    []common.ApplicationComponent{{Name: "web", Inputs: inputs("data")}},
+			WorkflowSteps: []wfTypesv1alpha1.WorkflowStep{{WorkflowStepBase: wfTypesv1alpha1.WorkflowStepBase{Inputs: inputs("replicas")}}},
+		}
+		err := enforceRequiredParams(root, map[string]any{"image": "nginx"}, app, "web")
+		assert.EqualError(t, err, "missing parameters: port")
+
+		app.WorkflowSteps[0].Inputs = inputs("replicas", "port", "data")
+		app.Components[0].Inputs = nil
+		assert.NoError(t, enforceRequiredParams(root, map[string]any{"image": "nginx"}, app, "web"))
+	})
+
+	t.Run("should not take a key that only shares a prefix as a struct", func(t *testing.T) {
+		app := &Appfile{Components: []common.ApplicationComponent{{Name: "web", Inputs: inputs("replicas", "port", "dat")}}}
+		err := enforceRequiredParams(root, map[string]any{"image": "nginx"}, app, "web")
+		assert.EqualError(t, err, "missing parameters: data.key,data.value")
+	})
+
+	t.Run("should read an input's key the way the apply-component step does", func(t *testing.T) {
+		app := &Appfile{Components: []common.ApplicationComponent{{Name: "web", Inputs: inputs(" properties.replicas ", "properties.port", "properties.data")}}}
+		assert.NoError(t, enforceRequiredParams(root, map[string]any{"image": "nginx"}, app, "web"))
+
+		app.Components[0].Inputs = inputs("properties")
+		assert.NoError(t, enforceRequiredParams(root, map[string]any{}, app, "web"))
+
+		app.Components[0].Inputs = inputs("traits[0].properties.replicas", "port", "data")
+		err := enforceRequiredParams(root, map[string]any{"image": "nginx"}, app, "web")
+		assert.EqualError(t, err, "missing parameters: replicas")
+	})
+
+	t.Run("should not count another component's inputs", func(t *testing.T) {
+		app := &Appfile{Components: []common.ApplicationComponent{
+			{Name: "web", Inputs: inputs("replicas")},
+			{Name: "db", Inputs: inputs("port", "data.key")},
+		}}
+		err := enforceRequiredParams(root, given, app, "web")
+		assert.EqualError(t, err, "missing parameters: port,data.key")
 	})
 }
 
@@ -666,6 +722,45 @@ func TestParser_ValidateCUESchematicAppfile(t *testing.T) {
 		p := &Parser{}
 		err := p.ValidateCUESchematicAppfile(context.Background(), appfile)
 		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "missing parameters: image")
+	})
+
+	t.Run("should accept a required parameter the component takes from its own inputs", func(t *testing.T) {
+		comp := func(name string) *Component {
+			return &Component{
+				Name:               name,
+				Type:               "worker",
+				CapabilityCategory: types.CUECategory,
+				Params:             map[string]any{},
+				FullTemplate: &Template{TemplateStr: `
+					parameter: {
+						image: string
+					}
+					output: {
+						apiVersion: "apps/v1"
+						kind: "Deployment"
+					}
+				`},
+				engine: definition.NewWorkloadAbstractEngine(name),
+			}
+		}
+		appfile := &Appfile{
+			Name:             "test-app",
+			Namespace:        "test-ns",
+			ParsedComponents: []*Component{comp("target")},
+			Components: []common.ApplicationComponent{{
+				Name:   "target",
+				Inputs: wfTypesv1alpha1.StepInputs{{From: "source-image", ParameterKey: "image"}},
+			}},
+		}
+		p := &Parser{}
+		assert.NoError(t, p.ValidateCUESchematicAppfile(context.Background(), appfile))
+
+		appfile.ParsedComponents = append(appfile.ParsedComponents, comp("other"))
+		appfile.Components = append(appfile.Components, common.ApplicationComponent{Name: "other"})
+		err := p.ValidateCUESchematicAppfile(context.Background(), appfile)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), `component "other"`)
 		assert.Contains(t, err.Error(), "missing parameters: image")
 	})
 
