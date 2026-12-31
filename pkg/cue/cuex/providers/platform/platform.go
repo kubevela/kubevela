@@ -298,6 +298,9 @@ func ListCrates(ctx context.Context, _ *NoParams) (*CratesReturns, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(crates) > MaxListItems {
+		return nil, fmt.Errorf("more than %d crates are installed, the most one call may return", MaxListItems)
+	}
 	out := CratesResult{Crates: append([]Crate{}, crates...)}
 	return &CratesReturns{Returns: out}, readbudget.Reserve(ctx, readbudget.JSONSize(out))
 }

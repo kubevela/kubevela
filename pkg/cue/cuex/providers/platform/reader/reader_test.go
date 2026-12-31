@@ -275,3 +275,12 @@ func TestListsRefuseMoreThanTheMost(t *testing.T) {
 		require.ErrorContains(t, err, "more than 1", fn)
 	}
 }
+
+func TestCratesRefusesMoreThanTheMost(t *testing.T) {
+	old := platform.MaxListItems
+	platform.MaxListItems = 0
+	t.Cleanup(func() { platform.MaxListItems = old })
+	serve(t, ofCrate("vela-system", "bucket"))
+	_, err := run[platform.CratesResult](t, as("vela-system"), calls["#Crates"])
+	require.ErrorContains(t, err, "more than 0 crates are installed")
+}

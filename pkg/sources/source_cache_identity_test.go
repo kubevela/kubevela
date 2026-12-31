@@ -302,3 +302,26 @@ func TestCacheIdentityWithoutGroupsIsUnchanged(t *testing.T) {
 		t.Fatalf("identity changed for an input without groups: %s, want %s", got, want)
 	}
 }
+
+// Some functions answer only a source installed in the system definition namespace, so a source
+// elsewhere, or one whose namespace is not known, with the same template does not share its value.
+func TestCacheIdentitySeparatesPlatformSources(t *testing.T) {
+	key := func(namespaces map[string]string) string {
+		pCtx := policyCtx(t, "team-a")
+		in := sourceInputsFromContext(pCtx)
+		in.Namespaces = namespaces
+		r := newSourceResolver(pCtx.GetCtx(), contextValuesFor(pCtx), SurfaceComponent, in)
+		policy, _, err := r.keyedCachePolicy("a", "pol", policyTemplate, map[string]interface{}{"name": "alpha"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return policy.Key
+	}
+	platform := key(map[string]string{"pol": "vela-system"})
+	if tenant := key(map[string]string{"pol": "team-a"}); tenant == platform {
+		t.Fatalf("a tenant source shares the platform source's entry %s", platform)
+	}
+	if unknown := key(nil); unknown == platform {
+		t.Fatalf("a source of unknown namespace shares the platform source's entry %s", platform)
+	}
+}

@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubevela/pkg/controller/sharding"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apiserver/pkg/util/feature"
@@ -37,6 +38,9 @@ import (
 	"github.com/oam-dev/kubevela/cmd/core/app/config"
 	"github.com/oam-dev/kubevela/cmd/core/app/options"
 	commonconfig "github.com/oam-dev/kubevela/pkg/controller/common"
+	cuexconfigread "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/configread"
+	cuexplatform "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/platform"
+	"github.com/oam-dev/kubevela/pkg/registry"
 	"github.com/oam-dev/kubevela/version"
 )
 
@@ -611,6 +615,23 @@ var _ = Describe("Server Tests", func() {
 				// Note: In production, setupControllers is only called after successful
 				// createControllerManager, so nil manager should never occur
 			})
+		})
+
+		It("registers what providers read through on a worker shard too", func() {
+			snapshot, enabled, id := registry.Snapshot(), sharding.EnableSharding, sharding.ShardID
+			DeferCleanup(func() {
+				registry.Restore(snapshot)
+				sharding.EnableSharding, sharding.ShardID = enabled, id
+			})
+			registry.Restore(registry.RegistrySnapshot{})
+			sharding.EnableSharding, sharding.ShardID = true, "shard-1"
+			Expect(sharding.IsMaster()).To(BeFalse())
+			// The nil manager stops it at application.Setup.
+			Expect(func() { _ = setupControllers(ctx, nil, coreOpts) }).To(Panic())
+			_, ok := registry.Get[cuexconfigread.Reader]()
+			Expect(ok).To(BeTrue(), "vela/config")
+			_, ok = registry.Get[cuexplatform.Catalogue]()
+			Expect(ok).To(BeTrue(), "vela/platform")
 		})
 
 		// Note: Full integration tests with real manager require:

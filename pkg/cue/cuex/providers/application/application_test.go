@@ -195,16 +195,19 @@ func TestList(t *testing.T) {
 }
 
 func TestListRefusesAPartialAnswer(t *testing.T) {
-	var limit int64
+	var limit, calls int64
 	serve(t, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
 		limit = (&client.ListOptions{}).ApplyOptions(opts).Limit
+		calls++
 		l.SetContinue("more")
 		return nil
 	}})
 	for _, call := range []string{`#List & {$params: {}}`, `#Revisions & {$params: name: "shop"}`} {
+		calls = 0
 		_, err := run(in("team-a"), "r: application."+call)
 		require.ErrorContains(t, err, "more than 500")
 		require.EqualValues(t, maxListItems, limit)
+		require.EqualValues(t, 1, calls, "no further page is read")
 	}
 }
 

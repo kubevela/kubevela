@@ -283,3 +283,25 @@ out: helm.#Render
 	}
 	require.NoError(t, CheckPlatformPolicyHelm(context.Background(), "import \"vela/kube\"\nout: 1\n"), "other imports are unaffected")
 }
+
+// Application-scoped policies read Configs wherever they are installed; writes stay refused.
+func TestApplicationPoliciesMayReadConfigs(t *testing.T) {
+	const reads = `import "vela/config"
+_db: config.#Get & {$params: name: "db"}
+`
+	const writes = `import "vela/kube"
+_w: kube.#Apply & {}
+`
+	for name, check := range map[string]func(string) error{
+		"platform": func(s string) error { return CheckPlatformPolicyTemplate(context.Background(), s) },
+		"tenant":   CheckTenantPolicyCalls,
+	} {
+		require.NoError(t, check(reads), name)
+		require.ErrorContains(t, check(writes), "kube.#Apply", name)
+		require.ErrorContains(t, check("import \"vela/config\"\n_c: config.#ImageRegistry & {}\n"), "config.#ImageRegistry", name)
+	}
+	require.NoError(t, CheckTenantPolicyTemplate(reads))
+	require.ErrorContains(t, CheckTenantPolicyCalls(`import "vela/http"
+`), "may not reach the network")
+	require.ErrorContains(t, CheckWorkloadTemplate(reads), "vela/config", "a component, trait or default-scope policy may not")
+}

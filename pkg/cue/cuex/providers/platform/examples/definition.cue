@@ -8,6 +8,6 @@ webservice: platform.#Definition & {
 	}
 }
 
-if webservice.$returns != _|_ {
+if webservice.$returns != _|_ if webservice.$returns.found {
 	output: required: webservice.$returns.required
 }

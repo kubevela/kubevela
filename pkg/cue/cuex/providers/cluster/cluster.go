@@ -42,6 +42,10 @@ import (
 // ProviderName is the name a template imports as `vela/cluster`.
 const ProviderName = "cluster"
 
+// maxListItems is the most clusters one call may return. A variable so tests
+// can lower it.
+var maxListItems = 500
+
 // GetVars are the inputs of #Get.
 type GetVars struct {
 	Name string `json:"name"`
@@ -139,6 +143,9 @@ func List(ctx context.Context, p *ListParams) (*ListReturns, error) {
 		if c := describe(&clusters[i]); carries(c.Labels, p.Params.Labels) {
 			out.Clusters = append(out.Clusters, c)
 		}
+	}
+	if len(out.Clusters) > maxListItems {
+		return nil, fmt.Errorf("more than %d clusters match, the most one call may return; narrow it with labels", maxListItems)
 	}
 	sort.SliceStable(out.Clusters, func(i, j int) bool {
 		a, b := out.Clusters[i].Name, out.Clusters[j].Name

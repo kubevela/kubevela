@@ -35,9 +35,18 @@ var refusedWorkloadImports = map[string]string{
 	"vela/registry": "templates may not reach the network; resolve the data with a SourceDefinition",
 }
 
-// refusedKubeSelectors are the vela/kube functions those templates may not
-// call.
-var refusedKubeSelectors = map[string]bool{"#Apply": true, "#Patch": true}
+// refusedSelectors are the functions those templates may not call of the
+// packages they may import, and why.
+var refusedSelectors = map[string]map[string]string{
+	"vela/kube": {
+		"#Apply": "templates may not write to the cluster; use a workflow step",
+		"#Patch": "templates may not write to the cluster; use a workflow step",
+	},
+	"vela/config": {
+		"#ImageRegistry":  refusedWorkloadImports["vela/config"],
+		"#HelmRepository": refusedWorkloadImports["vela/config"],
+	},
+}
 
 // CheckWorkloadTemplate refuses a component, trait or policy template that
 // writes to the cluster or reaches the network: one that imports vela/http,
@@ -58,7 +67,7 @@ func checkTemplate(src string, allowed map[string]bool) error {
 		// its position; this check has nothing to add.
 		return nil //nolint:nilerr
 	}
-	kubeNames := map[string]bool{}
+	refused := map[string]map[string]string{}
 	var problems []string
 	for _, spec := range f.Imports {
 		p, err := strconv.Unquote(spec.Path.Value)
@@ -69,12 +78,12 @@ func checkTemplate(src string, allowed map[string]bool) error {
 			problems = append(problems, fmt.Sprintf("import %q: %s", p, why))
 			continue
 		}
-		if p == "vela/kube" {
+		if selectors, ok := refusedSelectors[p]; ok {
 			name := path.Base(p)
 			if spec.Name != nil {
 				name = spec.Name.Name
 			}
-			kubeNames[name] = true
+			refused[name] = selectors
 		}
 	}
 	seen := map[string]bool{}
@@ -84,13 +93,13 @@ func checkTemplate(src string, allowed map[string]bool) error {
 			return true
 		}
 		x, ok := sel.X.(*ast.Ident)
-		if !ok || !kubeNames[x.Name] {
+		if !ok || refused[x.Name] == nil {
 			return true
 		}
 		label, _, _ := ast.LabelName(sel.Sel)
-		if refusedKubeSelectors[label] && !seen[label] {
-			seen[label] = true
-			problems = append(problems, fmt.Sprintf("kube.%s: templates may not write to the cluster; use a workflow step", label))
+		if why, ok := refused[x.Name][label]; ok && !seen[x.Name+label] {
+			seen[x.Name+label] = true
+			problems = append(problems, fmt.Sprintf("%s.%s: %s", x.Name, label, why))
 		}
 		return true
 	}, nil)
@@ -98,7 +107,7 @@ func checkTemplate(src string, allowed map[string]bool) error {
 		return nil
 	}
 	sort.Strings(problems)
-	if len(allowed) > 0 {
+	if allowed["vela/http"] {
 		return fmt.Errorf("policy templates may not write to the cluster: %s", strings.Join(problems, "; "))
 	}
 	return fmt.Errorf("component, trait and policy templates may not write or reach the network: %s", strings.Join(problems, "; "))

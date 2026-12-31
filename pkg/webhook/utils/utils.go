@@ -152,7 +152,7 @@ func checkPolicyTemplate(ctx context.Context, scope v1beta1.PolicyScope, namespa
 	if renderscope.TierOf(namespace) == renderscope.TierPlatform {
 		return velacuex.CheckPlatformPolicyTemplate(ctx, cueTemplate)
 	}
-	if err := velacuex.CheckWorkloadTemplate(cueTemplate); err != nil {
+	if err := velacuex.CheckTenantPolicyCalls(cueTemplate); err != nil {
 		return err
 	}
 	return velacuex.CheckTenantPolicyTemplate(cueTemplate)

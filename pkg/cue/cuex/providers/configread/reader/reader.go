@@ -75,6 +75,8 @@ func (r Reader) Get(ctx context.Context, in configread.GetVars) (*configread.Get
 	switch exists, err := config.ObjectExists(ctx, cli, key, cr); {
 	case err != nil:
 		return nil, err
+	case exists && ofSource(cr):
+		return nil, nil
 	case exists:
 		sensitive, err := sensitiveConfig(ctx, cli, cr)
 		if err != nil {
@@ -199,6 +201,9 @@ func (r Reader) Template(ctx context.Context, in configread.GetVars) (*configrea
 	if err != nil {
 		return nil, err
 	}
+	if exists && ofSource(cr) {
+		return nil, nil
+	}
 	if exists {
 		out := &configread.TemplateResult{Template: templateOf(cr), Found: true}
 		if err := allowTemplate(ctx, cli, out.Template, out.Scope); err != nil {
@@ -316,10 +321,16 @@ func tooMany(n int, namespace string) error {
 	return nil
 }
 
+// ofSource reports whether a SourceDefinition keeps the object: a cached
+// result, or a template generated for one.
+func ofSource(o client.Object) bool {
+	return o.GetLabels()[types.LabelSourceDefinitionName] != ""
+}
+
 // isConfig tells a config's Secret from any other, a source's cached result
 // among them.
 func isConfig(s *corev1.Secret) bool {
-	return s.Labels[types.LabelConfigCatalog] == types.VelaCoreConfig && s.Labels[types.LabelSourceDefinitionName] == ""
+	return s.Labels[types.LabelConfigCatalog] == types.VelaCoreConfig && !ofSource(s)
 }
 
 // sensitiveConfig reports whether a Config's properties may not be read back.

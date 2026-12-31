@@ -139,6 +139,9 @@ func TestExtendedPackage(t *testing.T) {
 	if got := extendedPackage(src("func GetTemplate() string { return reads.GetTemplate() + actions }")); got != "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/application" {
 		t.Errorf("a template added to another's: got %q", got)
 	}
+	if got := extendedPackage(src("func GetTemplate() string { return reads.Template }")); got != "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/application" {
+		t.Errorf("another's template: got %q", got)
+	}
 	if got := extendedPackage(src("func GetTemplate() string { return actions }\nfunc other() { reads.GetTemplate() }")); got != "" {
 		t.Errorf("a template of its own: got %q", got)
 	}

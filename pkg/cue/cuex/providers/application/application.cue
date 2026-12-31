@@ -17,7 +17,7 @@ package application
 	// +usage=The Application
 	$returns?: {
 		#Summary
-		// +usage=Whether the Application exists. Every other field is empty when it does not
+		// +usage=Whether the Application exists. When it does not, only its name and namespace are set
 		found: bool
 		// +usage=The components of its spec, in order
 		components: [...{

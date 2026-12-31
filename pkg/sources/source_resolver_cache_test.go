@@ -176,6 +176,8 @@ func TestResolveWithTheSecretStoreLeavesAPlantedSecretAlone(t *testing.T) {
 	key, err := cacheIdentity("cache-entry", identityInputs{
 		Template:   templateFingerprint(resolver_cache_entry_template),
 		Properties: freshProps,
+
+		OutsideSystem: true,
 	})
 	require.NoError(t, err)
 	planted := &corev1.Secret{

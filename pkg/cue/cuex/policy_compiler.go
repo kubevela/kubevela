@@ -180,7 +180,7 @@ func ApplicationPolicyCompilerFor(ctx context.Context, namespace string) *cuex.C
 // or a CueX Package, saying why and, for a Package, where it can be used.
 // Without it the template fails to compile with CUE's "builtin package ...
 // undefined", which does not say why. Admission applies
-// CheckWorkloadTemplate as well.
+// CheckTenantPolicyCalls as well.
 //
 // An import is a Package's when a Package loaded into the workload compiler
 // (the Packages in the system definition namespace) has its path. An import
@@ -227,14 +227,20 @@ func CheckTenantPolicyTemplate(src string) error {
 }
 
 // CheckPlatformPolicyTemplate refuses what PlatformPolicyPackages does not
-// offer and validation would not report: kube writes, vela/config and
-// vela/registry. vela/helm follows --legacy-platform-policy-helm
+// offer and validation would not report: kube writes and vela/registry. vela/helm follows --legacy-platform-policy-helm
 // (CheckPlatformPolicyHelm).
 func CheckPlatformPolicyTemplate(ctx context.Context, src string) error {
 	if err := CheckPlatformPolicyHelm(ctx, src); err != nil {
 		return err
 	}
-	return checkTemplate(src, map[string]bool{"vela/http": true})
+	return checkTemplate(src, map[string]bool{"vela/http": true, "vela/config": true})
+}
+
+// CheckTenantPolicyCalls is CheckWorkloadTemplate for an Application-scoped
+// policy outside the system definition namespace, which may read Configs with
+// vela/config.
+func CheckTenantPolicyCalls(src string) error {
+	return checkTemplate(src, map[string]bool{"vela/config": true})
 }
 
 // FlagPlatformPolicyHelm is --legacy-platform-policy-helm: whether an

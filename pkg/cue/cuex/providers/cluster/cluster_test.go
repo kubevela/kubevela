@@ -155,3 +155,14 @@ func TestResultsAreChargedToTheReadBudget(t *testing.T) {
 		require.ErrorContains(t, err, context.DeadlineExceeded.Error(), call)
 	}
 }
+
+func TestListRefusesMoreThanTheMost(t *testing.T) {
+	serve(t)
+	old := maxListItems
+	maxListItems = 2
+	t.Cleanup(func() { maxListItems = old })
+	_, err := run(as("vela-system"), `r: cluster.#List & {$params: {}}`)
+	require.ErrorContains(t, err, "more than 2 clusters match")
+	_, err = run(as("vela-system"), `r: cluster.#List & {$params: labels: region: "eu"}`)
+	require.NoError(t, err, "only what matches counts")
+}

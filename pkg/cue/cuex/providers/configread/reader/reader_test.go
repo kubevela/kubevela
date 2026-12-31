@@ -451,3 +451,18 @@ func TestAListCutShortByTheClusterIsRefused(t *testing.T) {
 	_, err = r.Templates(in("team-a"), configread.TemplatesVars{Namespace: "vela-system"})
 	require.ErrorContains(t, err, "namespace vela-system has more than 500")
 }
+
+// What a source keeps is not found one by one either, as the lists leave it out.
+func TestWhatSourcesKeepIsNotFound(t *testing.T) {
+	ofSource := map[string]string{types.LabelSourceDefinitionName: "s"}
+	newCluster(t,
+		crTemplate("team-a", "generated", func(ct *configv1alpha1.ConfigTemplate) { ct.Labels = ofSource }),
+		cr("team-a", "kept", "team-a", "generated", func(c *configv1alpha1.Config) { c.Labels = ofSource }))
+	for _, src := range []string{`#Get & {$params: name: "kept"}`, `#Template & {$params: {name: "generated", namespace: "team-a"}}`} {
+		v, err := eval(in("team-a"), src)
+		require.NoError(t, err, src)
+		found, err := v.LookupPath(cue.ParsePath("found")).Bool()
+		require.NoError(t, err, src)
+		require.False(t, found, src)
+	}
+}

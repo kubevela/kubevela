@@ -6,5 +6,6 @@ template: config.#Template & {
 }
 
 if template.$returns != _|_ if template.$returns.schema != _|_ {
-	output: required: template.$returns.schema.required
+	// A template with nothing required has no such list.
+	output: required: [if template.$returns.schema.required != _|_ {template.$returns.schema.required}, []][0]
 }

@@ -43,7 +43,10 @@ func TestRequirePlatform(t *testing.T) {
 		"a platform source behind a tenant definition": {definition: component("team-a"), reader: source("vela-system")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx := WithDefinition(WithAppNamespace(context.Background(), "team-a"), tc.definition)
+			ctx := WithAppNamespace(context.Background(), "team-a")
+			if tc.definition != (DefinitionRef{}) {
+				ctx = WithDefinition(ctx, tc.definition)
+			}
 			if tc.reader != nil {
 				ctx = WithReader(ctx, *tc.reader)
 			}
