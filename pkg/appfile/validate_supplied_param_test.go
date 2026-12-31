@@ -121,7 +121,7 @@ func TestRequiredParamsReadADeepOverridePolicyCheaply(t *testing.T) {
 	app := &Appfile{Policies: []v1beta1.AppPolicy{deep}}
 
 	var err error
-	bytes := allocated(func() { err = enforceRequiredParams(root, map[string]any{}, app) })
+	bytes := allocated(func() { err = enforceRequiredParams(root, map[string]any{}, app, "c") })
 	t.Logf("%d bytes allocated", bytes)
 	require.Less(t, bytes, uint64(16<<20))
 	require.ErrorContains(t, err, "image")
@@ -129,7 +129,7 @@ func TestRequiredParamsReadADeepOverridePolicyCheaply(t *testing.T) {
 	supplied := v1beta1.AppPolicy{Type: "override", Properties: &k8sruntime.RawExtension{
 		Raw: []byte(`{"components":[{"name":"c","properties":{"image":"x","env":{"host":"h"}}}]}`)}}
 	app.Policies = append(app.Policies, supplied, v1beta1.AppPolicy{Type: "override"})
-	require.NoError(t, enforceRequiredParams(root, map[string]any{}, app))
+	require.NoError(t, enforceRequiredParams(root, map[string]any{}, app, "c"))
 }
 
 // A long key within the nesting bound is kept; what is capped is the bytes of all the keys one

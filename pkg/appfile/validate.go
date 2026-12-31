@@ -353,7 +353,7 @@ func (p *Parser) ValidateComponentParams(ctxData velaprocess.ContextData, wl *Co
 			required = root
 		}
 	}
-	if err := withoutContextDefaulted(enforceRequiredParams(required, resolvedParams, app), contextDefaultedParams(templateStr)); err != nil {
+	if err := withoutContextDefaulted(enforceRequiredParams(required, resolvedParams, app, wl.Name), contextDefaultedParams(templateStr)); err != nil {
 		return errors.WithMessagef(explainMissingParams(ctx, wl, err), "component %q", wl.Name)
 	}
 
@@ -508,7 +508,10 @@ func cueParamBlock(params map[string]any) (string, error) {
 // template’s `parameter:` stanza is satisfied either directly (Params) or
 // indirectly (workflow‑step inputs). It returns an error describing any
 // missing keys.
-func enforceRequiredParams(root cue.Value, params map[string]any, app *Appfile) error {
+// enforceRequiredParams reports the required parameters of component compName
+// that nothing supplies: not its properties, not a workflow step's or its own
+// inputs, and not an override policy.
+func enforceRequiredParams(root cue.Value, params map[string]any, app *Appfile, compName string) error {
 	requiredParams, err := requiredFields(root.LookupPath(value.FieldPath(velaprocess.ParameterFieldName)))
 	if err != nil {
 		return err
@@ -526,6 +529,16 @@ func enforceRequiredParams(root cue.Value, params map[string]any, app *Appfile) 
 		wfInitParams := make(map[string]bool)
 		for _, step := range app.WorkflowSteps {
 			for _, in := range step.Inputs {
+				wfInitParams[in.ParameterKey] = true
+			}
+		}
+		// A component's own inputs fill its parameters when its generated step
+		// runs, so they count for that component only.
+		for _, comp := range app.Components {
+			if comp.Name != compName {
+				continue
+			}
+			for _, in := range comp.Inputs {
 				wfInitParams[in.ParameterKey] = true
 			}
 		}

@@ -504,7 +504,7 @@ func TestEnforceRequiredParams(t *testing.T) {
 			},
 		}
 		app := &Appfile{}
-		err := enforceRequiredParams(root, params, app)
+		err := enforceRequiredParams(root, params, app, "web")
 		assert.NoError(t, err)
 	})
 
@@ -513,9 +513,35 @@ func TestEnforceRequiredParams(t *testing.T) {
 			"image": "nginx",
 		}
 		app := &Appfile{}
-		err := enforceRequiredParams(root, params, app)
+		err := enforceRequiredParams(root, params, app, "web")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "missing parameters: replicas,port,data.key,data.value")
+	})
+
+	inputs := func(keys ...string) wfTypesv1alpha1.StepInputs {
+		var in wfTypesv1alpha1.StepInputs
+		for _, k := range keys {
+			in = append(in, wfTypesv1alpha1.InputItem{From: "src-" + k, ParameterKey: k})
+		}
+		return in
+	}
+	given := map[string]any{"image": "nginx", "data": map[string]any{"value": "v"}}
+
+	t.Run("should count the component's own inputs as supplied", func(t *testing.T) {
+		app := &Appfile{Components: []common.ApplicationComponent{
+			{Name: "web", Inputs: inputs("replicas", "port", "data.key")},
+		}}
+		assert.NoError(t, enforceRequiredParams(root, given, app, "web"))
+	})
+
+	t.Run("should not count another component's inputs", func(t *testing.T) {
+		app := &Appfile{Components: []common.ApplicationComponent{
+			{Name: "web", Inputs: inputs("replicas")},
+			{Name: "db", Inputs: inputs("port", "data.key")},
+		}}
+		err := enforceRequiredParams(root, given, app, "web")
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "missing parameters: port,data.key")
 	})
 }
 
@@ -666,6 +692,45 @@ func TestParser_ValidateCUESchematicAppfile(t *testing.T) {
 		p := &Parser{}
 		err := p.ValidateCUESchematicAppfile(context.Background(), appfile)
 		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "missing parameters: image")
+	})
+
+	t.Run("should accept a required parameter the component takes from its own inputs", func(t *testing.T) {
+		comp := func(name string) *Component {
+			return &Component{
+				Name:               name,
+				Type:               "worker",
+				CapabilityCategory: types.CUECategory,
+				Params:             map[string]any{},
+				FullTemplate: &Template{TemplateStr: `
+					parameter: {
+						image: string
+					}
+					output: {
+						apiVersion: "apps/v1"
+						kind: "Deployment"
+					}
+				`},
+				engine: definition.NewWorkloadAbstractEngine(name),
+			}
+		}
+		appfile := &Appfile{
+			Name:             "test-app",
+			Namespace:        "test-ns",
+			ParsedComponents: []*Component{comp("target")},
+			Components: []common.ApplicationComponent{{
+				Name:   "target",
+				Inputs: wfTypesv1alpha1.StepInputs{{From: "source-image", ParameterKey: "image"}},
+			}},
+		}
+		p := &Parser{}
+		assert.NoError(t, p.ValidateCUESchematicAppfile(context.Background(), appfile))
+
+		appfile.ParsedComponents = append(appfile.ParsedComponents, comp("other"))
+		appfile.Components = append(appfile.Components, common.ApplicationComponent{Name: "other"})
+		err := p.ValidateCUESchematicAppfile(context.Background(), appfile)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), `component "other"`)
 		assert.Contains(t, err.Error(), "missing parameters: image")
 	})
 
