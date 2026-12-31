@@ -166,6 +166,8 @@ func TestResolveSourceUsesStaleCacheOnRefreshFailure(t *testing.T) {
 	cacheKey, err := cacheIdentity("stale-cache-use", identityInputs{
 		Template:   templateFingerprint(resolver_stale_cache_use_template),
 		Properties: staleProps,
+
+		OutsideSystem: true,
 	})
 	require.NoError(t, err)
 	secret := &corev1.Secret{
@@ -212,6 +214,8 @@ func TestResolveSourceFailsOnStaleRefreshFailureWhenPolicyFail(t *testing.T) {
 	cacheKey, err := cacheIdentity("stale-cache-fail", identityInputs{
 		Template:   templateFingerprint(resolver_stale_cache_fail_template),
 		Properties: staleProps,
+
+		OutsideSystem: true,
 	})
 	require.NoError(t, err)
 	secret := &corev1.Secret{

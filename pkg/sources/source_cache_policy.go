@@ -57,6 +57,8 @@ func (r *sourceResolver) keyedCachePolicy(sourceName, sourceType, sourceTemplate
 		Template:   templateFingerprint(sourceTemplate),
 		Properties: props,
 		Context:    identityContext(r.ctxValues, sourceName, policy.KeyInputs),
+
+		OutsideSystem: renderscope.TierOf(r.sourceNamespaces[sourceType]) != renderscope.TierPlatform,
 	}
 	if u, ok := velaconfig.ConsumerUserFrom(r.goCtx); ok {
 		identity.setConsumer(u)

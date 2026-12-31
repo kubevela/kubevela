@@ -68,6 +68,10 @@ type identityInputs struct {
 	Groups []string            `json:"groups,omitempty"`
 	UID    string              `json:"uid,omitempty"`
 	Extra  map[string][]string `json:"extra,omitempty"`
+	// OutsideSystem is whether the SourceDefinition is installed outside the system definition
+	// namespace, or where is not known. What a source may call depends on it, so the same
+	// template in both places does not share a value.
+	OutsideSystem bool `json:"outsideSystem,omitempty"`
 }
 
 // setConsumer records the whole identity of the user a source is resolved for.

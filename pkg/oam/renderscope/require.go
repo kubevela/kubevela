@@ -20,6 +20,8 @@ import (
 	"context"
 	"fmt"
 	"sync/atomic"
+
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 // scopeRequired is set in vela-core, where every kube call a CUE provider
@@ -50,4 +52,27 @@ func CheckUnscoped(ctx context.Context, access Access, what string) error {
 	}
 	return mode.Check(ctx, nil, nil, flag,
 		fmt.Sprintf("kube %s of %s outside an Application render is not allowed in vela-core", access, what))
+}
+
+// RequirePlatform refuses a call unless the definition whose template makes it
+// is platform tier: the source being resolved, when there is one, else the
+// definition being rendered or the step being run. A source whose namespace
+// was not recorded is refused. With no scope in ctx the call is the CLI's own,
+// allowed unless a scope is required. what names the call for the message.
+func RequirePlatform(ctx context.Context, what string) error {
+	s, ok := From(ctx)
+	if !ok {
+		if ScopeRequired() {
+			return fmt.Errorf("%s is not available outside an Application render in vela-core", what)
+		}
+		return nil
+	}
+	caller := s.Definition
+	if s.Reader != (DefinitionRef{}) {
+		caller = s.Reader
+	}
+	if TierOf(caller.Namespace) == TierPlatform {
+		return nil
+	}
+	return fmt.Errorf("%s may not call %s: only definitions installed in %s may", caller.describe(), what, oam.SystemDefinitionNamespace)
 }

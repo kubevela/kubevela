@@ -37,7 +37,11 @@ import (
 	"github.com/kubevela/pkg/util/singleton"
 
 	"github.com/oam-dev/kubevela/pkg/config"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/configread"
+	configreader "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/configread/reader"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/kuberead"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/platform"
+	platformreader "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/platform/reader"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
 	velaconfigreader "github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig/reader"
 	"github.com/oam-dev/kubevela/pkg/registry"
@@ -172,9 +176,15 @@ func (c *TestCluster) runtimeContext(ctx context.Context) context.Context {
 	singleton.KubeClient.Set(c.Client)
 	singleton.KubeConfig.Set(c.Config)
 	kuberead.ClusterClient.Set(c.Client)
-	// The controller registers how vela/velaconfig reads a Config at startup.
+	// The controller registers how vela/velaconfig and vela/config read a Config at startup.
 	if _, ok := registry.Get[velaconfig.Reader](); !ok {
 		registry.RegisterAs[velaconfig.Reader](velaconfigreader.Config{Client: c.Client})
+	}
+	if _, ok := registry.Get[configread.Reader](); !ok {
+		registry.RegisterAs[configread.Reader](configreader.Reader{Client: c.Client})
+	}
+	if _, ok := registry.Get[platform.Catalogue](); !ok {
+		registry.RegisterAs[platform.Catalogue](platformreader.Catalogue{Client: c.Client})
 	}
 	return oamprovidertypes.WithRuntimeParams(ctx, oamprovidertypes.RuntimeParams{
 		KubeClient:    c.Client,

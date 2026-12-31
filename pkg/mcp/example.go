@@ -23,6 +23,8 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"sigs.k8s.io/yaml"
+
+	"github.com/oam-dev/kubevela/pkg/schema"
 )
 
 const (
@@ -114,7 +116,7 @@ func exampleObject(sch *openapi3.Schema, path string, placeholders *[]string, de
 		}
 		return nil
 	}
-	fields := mustSupply(sch)
+	fields := schema.MustSupply(sch)
 	if branch != nil {
 		// A struct disjunction encodes as the union of its fields with a oneOf
 		// of required sets, so one branch's set is needed for a valid example.

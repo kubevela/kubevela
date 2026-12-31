@@ -233,8 +233,26 @@ func providerFunctions(kv, wf, pk repo, tag string) (*providers, error) {
 			if name == "" {
 				name = path.Base(s.dir)
 			}
-			var srcs [][]byte
+			type cueFile struct {
+				s    source
+				path string
+			}
+			var all []cueFile
 			for _, f := range cues {
+				all = append(all, cueFile{s, f})
+			}
+			if e := extendedPackage(gos); e != "" {
+				base, more, _, err := packageSources(resolve, e, tag)
+				if err != nil {
+					return nil, err
+				}
+				for _, f := range more {
+					all = append(all, cueFile{base, f})
+				}
+			}
+			var srcs [][]byte
+			for _, c := range all {
+				s, f := c.s, c.path
 				b, err := s.r.show(s.ref, f)
 				if err != nil {
 					return nil, err

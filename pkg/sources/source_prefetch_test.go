@@ -209,3 +209,11 @@ func (c *slowCompiler) CompileStringWithOptions(ctx gocontext.Context, src strin
 	defer done()
 	return c.inner.CompileStringWithOptions(ctx, src, opts...)
 }
+
+// A sub-resolver that lost a namespace would have its call refused, and the
+// lazy path would make it again.
+func TestPrefetchKeepsWhereADefinitionIsInstalled(t *testing.T) {
+	namespaces := map[string]string{"fleet": "vela-system"}
+	r := newSourceResolver(gocontext.Background(), map[string]interface{}{}, SurfaceComponent, sourceInputs{Namespaces: namespaces})
+	require.Equal(t, namespaces, r.inputs().Namespaces)
+}

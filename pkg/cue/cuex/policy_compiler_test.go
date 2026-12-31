@@ -56,9 +56,9 @@ func TestPlatformPolicyPackageSetIsDeliberate(t *testing.T) {
 	for _, p := range TenantPolicyPackages() {
 		tenant = append(tenant, p)
 	}
-	require.ElementsMatch(t, []string{"addon", "crate", "base64", "cue", "util", "kube", "velaconfig", "http", "helm"}, names(platform),
+	require.ElementsMatch(t, []string{"addon", "crate", "base64", "cue", "util", "kube", "velaconfig", "config", "http", "helm"}, names(platform),
 		"vela/helm only while --legacy-platform-policy-helm allows it")
-	require.ElementsMatch(t, []string{"addon", "crate", "base64", "cue", "util", "kube", "velaconfig"}, names(tenant),
+	require.ElementsMatch(t, []string{"addon", "crate", "base64", "cue", "util", "kube", "velaconfig", "config"}, names(tenant),
 		"no network and no Helm releases for policies outside the system definition namespace")
 }
 
@@ -282,4 +282,26 @@ out: helm.#Render
 		require.ErrorContains(t, err, "--legacy-platform-policy-helm", name)
 	}
 	require.NoError(t, CheckPlatformPolicyHelm(context.Background(), "import \"vela/kube\"\nout: 1\n"), "other imports are unaffected")
+}
+
+// Application-scoped policies read Configs wherever they are installed; writes stay refused.
+func TestApplicationPoliciesMayReadConfigs(t *testing.T) {
+	const reads = `import "vela/config"
+_db: config.#Get & {$params: name: "db"}
+`
+	const writes = `import "vela/kube"
+_w: kube.#Apply & {}
+`
+	for name, check := range map[string]func(string) error{
+		"platform": func(s string) error { return CheckPlatformPolicyTemplate(context.Background(), s) },
+		"tenant":   CheckTenantPolicyCalls,
+	} {
+		require.NoError(t, check(reads), name)
+		require.ErrorContains(t, check(writes), "kube.#Apply", name)
+		require.ErrorContains(t, check("import \"vela/config\"\n_c: config.#ImageRegistry & {}\n"), "config.#ImageRegistry", name)
+	}
+	require.NoError(t, CheckTenantPolicyTemplate(reads))
+	require.ErrorContains(t, CheckTenantPolicyCalls(`import "vela/http"
+`), "policy templates outside vela-system may not write or reach the network")
+	require.ErrorContains(t, CheckWorkloadTemplate(reads), "vela/config", "a component, trait or default-scope policy may not")
 }

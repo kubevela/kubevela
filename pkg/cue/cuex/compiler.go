@@ -31,11 +31,15 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/addon"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/application"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/cluster"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/config"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/configread"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/crate"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/guardedhttp"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/helm"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/kuberead"
+	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/platform"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/registry"
 	"github.com/oam-dev/kubevela/pkg/cue/cuex/providers/velaconfig"
 	"github.com/oam-dev/kubevela/pkg/cue/externalpackages"
@@ -59,8 +63,8 @@ var ConfigCompiler = singleton.NewSingleton[*cuex.Compiler](func() *cuex.Compile
 // helm and addon are excluded for that reason rather than for tidiness.
 // helm.#Render calls installOrUpgradeChart outside dry-run, and the render path
 // sets no dry-run, so a source importing vela/helm would install a real release
-// on every cache miss. config is excluded too: it validates registry
-// credentials, which is not a fetch.
+// on every cache miss. vela/config's registry checks and
+// its writes are left out too; configread.Package is its reads.
 //
 // Adding one here widens what every SourceDefinition on the cluster can do.
 // TestSourceCompilerPackageSetIsDeliberate fails when this drifts from
@@ -76,6 +80,10 @@ func SourcePackages() []cuexruntime.Package {
 		base64.Package,
 		registry.Package,
 		velaconfig.Package,
+		configread.Package,
+		application.Package,
+		cluster.Package,
+		platform.Package,
 		cueext.Package,
 	}
 }

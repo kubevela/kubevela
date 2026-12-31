@@ -105,8 +105,8 @@ type Scope struct {
 	// Tier is the tier of Definition.
 	Tier Tier
 	// Reader is, when it is not Definition, the definition whose template is
-	// making the reads: a SourceDefinition resolved for Definition. It only
-	// names the reader in a refusal; the rules do not depend on it.
+	// making the reads: a SourceDefinition resolved for Definition. The read
+	// and write rules only name it in a refusal; RequirePlatform decides by it.
 	Reader DefinitionRef
 	// Placements are, for each managed cluster, the namespaces the
 	// Application's topology places it into there. On that cluster they count

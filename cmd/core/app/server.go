@@ -916,6 +916,8 @@ func createControllerManager(ctx context.Context, kubeConfig *rest.Config, coreO
 
 // setupControllers sets up controllers based on sharding configuration
 func setupControllers(ctx context.Context, manager ctrl.Manager, coreOptions *options.CoreOptions) error {
+	// Before either path below: a worker shard renders and runs workflows too.
+	bootstrapProviderRegistry()
 	if !sharding.EnableSharding {
 		return prepareRun(ctx, manager, coreOptions)
 	}
@@ -995,10 +997,6 @@ func prepareRunInShardingMode(ctx context.Context, manager manager.Manager, core
 // - Runs pre-start validation hooks to ensure system readiness
 // This function is used in single-instance mode or by the master shard in sharding mode.
 func prepareRun(ctx context.Context, manager manager.Manager, coreOptions *options.CoreOptions) error {
-	// Bootstrap provider registry early before other initialization
-	klog.V(2).InfoS("Initializing provider registry")
-	bootstrapProviderRegistry()
-
 	// The controllers learn whether the webhook server will run; the config migration
 	// sweep only borrows its started checker when it does.
 	args := coreOptions.Controller.Args

@@ -33,6 +33,7 @@ import (
 	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/multicluster"
 	"github.com/oam-dev/kubevela/pkg/oam"
+	"github.com/oam-dev/kubevela/pkg/oam/appstatus"
 	velaerrors "github.com/oam-dev/kubevela/pkg/utils/errors"
 )
 
@@ -216,7 +217,7 @@ func enabledAddons(ctx context.Context, cli client.Client, systemNamespace strin
 			Version:     app.Labels[oam.LabelAddonVersion],
 			Registry:    app.Labels[oam.LabelAddonRegistry],
 			Phase:       string(app.Status.Phase),
-			Healthy:     applicationHealthy(app),
+			Healthy:     appstatus.Healthy(app),
 			Application: app.Namespace + "/" + app.Name,
 		}
 		for c := range clusters {

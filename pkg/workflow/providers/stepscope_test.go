@@ -635,3 +635,24 @@ func TestStepCallRefusesCaseVariantParameterKeys(t *testing.T) {
 		"an object's own fields are the API server's to read, exactly as written")
 	require.Equal(t, []string{"apply", "listAppliedResources", "read"}, ran)
 }
+
+func TestPlatformPackagesAreForPlatformSteps(t *testing.T) {
+	steps := []workflowv1alpha1.WorkflowStep{
+		{WorkflowStepBase: workflowv1alpha1.WorkflowStepBase{Name: "tenant", Type: "mine"}},
+		{WorkflowStepBase: workflowv1alpha1.WorkflowStepBase{Name: "platform", Type: "fleet"}},
+	}
+	defs := map[string]*v1beta1.WorkflowStepDefinition{"mine": stepDef("mine", "team-a"), "fleet": stepDef("fleet", "vela-system")}
+	c := cuex.NewCompilerWithInternalPackages(WorkflowPackages()...)
+	info := func(step string) error {
+		v, err := c.CompileString(stepCtx(scopeTestClient(), step, steps, defs), "import \"vela/platform\"\nr: platform.#Info & {$params: {}}")
+		if err != nil {
+			return err
+		}
+		return v.Validate(cue.Concrete(true))
+	}
+	require.NoError(t, info("platform"))
+	require.ErrorContains(t, info("tenant"), "WorkflowStepDefinition mine (namespace team-a) may not call vela/platform")
+	require.ErrorContains(t, info("unheard-of"), "may not call vela/platform", "a step of no known definition")
+	_, err := c.CompileString(stepCtx(scopeTestClient(), "tenant", steps, defs), "import \"vela/cluster\"\nr: cluster.#List & {$params: {}}")
+	require.ErrorContains(t, err, "WorkflowStepDefinition mine (namespace team-a) may not call vela/cluster")
+}
