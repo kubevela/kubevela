@@ -27,6 +27,9 @@ const (
 	// ReasonTypeRedirected is an Application rendering a type no definition
 	// has through the definition that replaces it: the type is redirected.
 	ReasonTypeRedirected = "TypeRedirected"
+	// ReasonWaitingForTombstone: a dispatched Component's delete waits on vela-agent
+	// collecting its resources.
+	ReasonWaitingForTombstone = "WaitingForTombstone"
 
 	ReasonFailedParse     = "FailedParse"
 	ReasonFailedRevision  = "FailedRevision"

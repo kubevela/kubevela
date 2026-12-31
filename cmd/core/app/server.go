@@ -925,6 +925,9 @@ func prepareManager(ctx context.Context, kubeConfig *rest.Config, manager ctrl.M
 		klog.ErrorS(err, "Failed to set up identity signing")
 		return fmt.Errorf("failed to set up identity signing: %w", err)
 	}
+	if utilfeature.DefaultMutableFeatureGate.Enabled(features.EnableComponentDispatch) {
+		coreOptions.Controller.Args.ComponentKeysNamespace = controllerNamespace
+	}
 	httpguard.SetEnhancer(controllerHTTPPolicy)
 	resourcetracker.APIReader = manager.GetAPIReader()
 	// Use APIReader: GetClient() is cache-backed and is not ready before mgr.Start.

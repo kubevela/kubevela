@@ -50,6 +50,8 @@ type ResourceKeeper interface {
 	// object. rendered is the owner's manifest for mr, used for the policies when
 	// the tracker stores none; it may be nil. See the implementation.
 	AppliesOver(mr v1beta1.ManagedResource, rendered, live *unstructured.Unstructured) bool
+	TrackedComponentResources(component string) []v1beta1.ManagedResource
+	ForgetTakenOver(context.Context, []v1beta1.ManagedResource) ([]v1beta1.ManagedResource, error)
 	// PruneComponentResources deletes what a component no longer renders. See
 	// the implementation for why this is not part of Dispatch.
 	PruneComponentResources(context.Context, string, []*unstructured.Unstructured) ([]v1beta1.ManagedResource, error)

@@ -65,6 +65,8 @@ const (
 	// IP from the kube-public/cluster-info configmap, otherwise the endpoint in the
 	// hub kubeconfig will be used for registration.
 	FlagInClusterBootstrap = "in-cluster-boostrap"
+	// FlagDispatchOnly joins a cluster with a credential that may only dispatch Components to it.
+	FlagDispatchOnly = "dispatch-only"
 
 	// CreateNamespace specifies the namespace need to create in managedCluster
 	CreateNamespace = "create-namespace"
@@ -202,11 +204,16 @@ func NewClusterJoinCommand(c *common.Args, ioStreams cmdutil.IOStreams) *cobra.C
 				inClusterBootstrap = ptr.To(_inClusterBootstrap)
 			}
 
+			dispatchOnly, err := cmd.Flags().GetBool(FlagDispatchOnly)
+			if err != nil {
+				return err
+			}
 			managedClusterKubeConfig := args[0]
 			ctx := context.WithValue(context.Background(), multicluster.KubeConfigContext, restConfig)
 			clusterConfig, err := multicluster.JoinClusterByKubeConfig(ctx, client, managedClusterKubeConfig, clusterName,
 				multicluster.JoinClusterCreateNamespaceOption(createNamespace),
 				multicluster.JoinClusterEngineOption(clusterManagementType),
+				multicluster.JoinClusterDispatchOnlyOption(dispatchOnly),
 				multicluster.JoinClusterOCMOptions{
 					InClusterBootstrap:     inClusterBootstrap,
 					IoStreams:              ioStreams,
@@ -240,6 +247,9 @@ func NewClusterJoinCommand(c *common.Args, ioStreams cmdutil.IOStreams) *cobra.C
 	cmd.Flags().StringP(FlagClusterName, "n", "", "Specify the cluster name. If empty, it will use the cluster name in config file. Default to be empty.")
 	cmd.Flags().StringP(FlagClusterManagementEngine, "t", multicluster.ClusterGateWayEngine, "Specify the cluster management engine. If empty, it will use cluster-gateway cluster management solution. Default to be empty.")
 	cmd.Flags().StringP(CreateNamespace, "", types.DefaultKubeVelaNS, "Specifies the namespace need to create in managedCluster")
+	cmd.Flags().Bool(FlagDispatchOnly, false, "Reach the cluster only to dispatch Components to its vela-agent: set up a ServiceAccount there, over this kubeconfig, "+
+		"that may write Components and their payload Secrets and nothing else, and hold its token instead of the kubeconfig's credential. "+
+		"vela-agent on the cluster must list "+multicluster.DispatchUsername()+" in agent.producers. Only Applications dispatched as Components can deploy to it.")
 	cmd.Flags().BoolP(FlagInClusterBootstrap, "", true, "If true, the registering managed cluster "+
 		`will use the internal endpoint prescribed in the hub cluster's configmap "kube-public/cluster-info to register "`+
 		"itself to the hub cluster. Otherwise use the original endpoint from the hub kubeconfig.")

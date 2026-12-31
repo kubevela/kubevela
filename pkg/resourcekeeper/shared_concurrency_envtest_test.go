@@ -62,7 +62,7 @@ var _ = Describe("Test shared resources under concurrent share and delete", func
 			},
 		})
 		owner := newAppOwner(&v1beta1.Application{ObjectMeta: v12.ObjectMeta{Name: "a", Namespace: "default"}})
-		Expect(deleteManagedResourceWithRetry(ctx, cli, v1beta1.ManagedResource{}, obj.DeepCopy(), owner, nil, true)).Should(Succeed())
+		Expect(deleteManagedResourceWithRetry(ctx, cli, v1beta1.ManagedResource{}, obj.DeepCopy(), owner, nil, true, nil)).Should(BeFalse())
 		Expect(raced).Should(BeTrue())
 		live := &v1.ConfigMap{}
 		Expect(testClient.Get(ctx, client.ObjectKeyFromObject(obj), live)).Should(Succeed())

@@ -68,6 +68,9 @@ func (h *AppHandler) liveWorkloadOutput(ctx context.Context, wl *appfile.Compone
 	// Dispatch labels the workload with its type, and ownership policies may
 	// select on it.
 	util.AddLabels(workload, map[string]string{oam.WorkloadTypeLabel: wl.WorkloadTypeLabel()})
+	if !h.delivery().readsLiveWorkload() {
+		return nil, "", nil
+	}
 	return h.readTrackedWorkload(ctx, tempCtx, workload, ctxData)
 }
 

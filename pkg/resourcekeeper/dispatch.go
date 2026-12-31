@@ -162,7 +162,7 @@ func (h *resourceKeeper) noteRefusal(ctx context.Context, err error) error {
 func (h *resourceKeeper) dispatch(ctx context.Context, manifests []*unstructured.Unstructured, applyOpts []apply.ApplyOption) error {
 	errs := velaslices.ParMap(manifests, func(manifest *unstructured.Unstructured) error {
 		applyCtx := pkgmulticluster.WithCluster(ctx, oam.GetCluster(manifest))
-		applyCtx = h.asRequester(applyCtx)
+		applyCtx = h.asOwnerOf(applyCtx, manifest)
 		ao := append(h.policyApplyOptions(manifest), applyOpts...)
 		manifest, err := applyStrategies(applyCtx, h, manifest, v1alpha1.ApplyOnceStrategyOnAppUpdate)
 		if err != nil {
