@@ -534,14 +534,32 @@ func TestEnforceRequiredParams(t *testing.T) {
 		assert.NoError(t, enforceRequiredParams(root, given, app, "web"))
 	})
 
+	t.Run("should count an input that fills a whole struct", func(t *testing.T) {
+		app := &Appfile{
+			Components:    []common.ApplicationComponent{{Name: "web", Inputs: inputs("data")}},
+			WorkflowSteps: []wfTypesv1alpha1.WorkflowStep{{WorkflowStepBase: wfTypesv1alpha1.WorkflowStepBase{Inputs: inputs("replicas")}}},
+		}
+		err := enforceRequiredParams(root, map[string]any{"image": "nginx"}, app, "web")
+		assert.EqualError(t, err, "missing parameters: port")
+
+		app.WorkflowSteps[0].Inputs = inputs("replicas", "port", "data")
+		app.Components[0].Inputs = nil
+		assert.NoError(t, enforceRequiredParams(root, map[string]any{"image": "nginx"}, app, "web"))
+	})
+
+	t.Run("should not take a key that only shares a prefix as a struct", func(t *testing.T) {
+		app := &Appfile{Components: []common.ApplicationComponent{{Name: "web", Inputs: inputs("replicas", "port", "dat")}}}
+		err := enforceRequiredParams(root, map[string]any{"image": "nginx"}, app, "web")
+		assert.EqualError(t, err, "missing parameters: data.key,data.value")
+	})
+
 	t.Run("should not count another component's inputs", func(t *testing.T) {
 		app := &Appfile{Components: []common.ApplicationComponent{
 			{Name: "web", Inputs: inputs("replicas")},
 			{Name: "db", Inputs: inputs("port", "data.key")},
 		}}
 		err := enforceRequiredParams(root, given, app, "web")
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "missing parameters: port,data.key")
+		assert.EqualError(t, err, "missing parameters: port,data.key")
 	})
 }
 

@@ -508,6 +508,22 @@ func cueParamBlock(params map[string]any) (string, error) {
 // template’s `parameter:` stanza is satisfied either directly (Params) or
 // indirectly (workflow‑step inputs). It returns an error describing any
 // missing keys.
+// suppliedByKey reports whether key, or a struct containing it, is among the
+// supplied keys. An input whose parameterKey is `data` fills the whole struct,
+// so it supplies `data.key` too.
+func suppliedByKey(supplied map[string]bool, key string) bool {
+	for {
+		if supplied[key] {
+			return true
+		}
+		i := strings.LastIndex(key, ".")
+		if i < 0 {
+			return false
+		}
+		key = key[:i]
+	}
+}
+
 // enforceRequiredParams reports the required parameters of component compName
 // that nothing supplies: not its properties, not a workflow step's or its own
 // inputs, and not an override policy.
@@ -554,7 +570,7 @@ func enforceRequiredParams(root cue.Value, params map[string]any, app *Appfile, 
 		// collect required params that were not initialized even in workflow steps
 		var missingParams []string
 		for _, key := range requiredParams {
-			if !wfInitParams[key] {
+			if !suppliedByKey(wfInitParams, key) {
 				missingParams = append(missingParams, key)
 			}
 		}
