@@ -508,10 +508,30 @@ func cueParamBlock(params map[string]any) (string, error) {
 // template’s `parameter:` stanza is satisfied either directly (Params) or
 // indirectly (workflow‑step inputs). It returns an error describing any
 // missing keys.
+// inputParamKey returns the parameter an input's parameterKey fills, the way
+// the apply-component step reads it (convertStepProperties in the
+// application controller): surrounding space is dropped and `properties.x`
+// means `x`. A bare `properties` fills every parameter, returned as "". A
+// `traits[...]` key fills a trait, not a parameter, so it reports false.
+func inputParamKey(parameterKey string) (string, bool) {
+	k := strings.TrimSpace(parameterKey)
+	switch {
+	case k == "" || strings.HasPrefix(k, "traits["):
+		return "", false
+	case k == "properties":
+		return "", true
+	}
+	return strings.TrimPrefix(k, "properties."), true
+}
+
 // suppliedByKey reports whether key, or a struct containing it, is among the
 // supplied keys. An input whose parameterKey is `data` fills the whole struct,
-// so it supplies `data.key` too.
+// so it supplies `data.key` too, and one on `properties` (stored as "")
+// supplies everything.
 func suppliedByKey(supplied map[string]bool, key string) bool {
+	if supplied[""] {
+		return true
+	}
 	for {
 		if supplied[key] {
 			return true
@@ -545,7 +565,9 @@ func enforceRequiredParams(root cue.Value, params map[string]any, app *Appfile, 
 		wfInitParams := make(map[string]bool)
 		for _, step := range app.WorkflowSteps {
 			for _, in := range step.Inputs {
-				wfInitParams[in.ParameterKey] = true
+				if k, ok := inputParamKey(in.ParameterKey); ok {
+					wfInitParams[k] = true
+				}
 			}
 		}
 		// A component's own inputs fill its parameters when its generated step
@@ -555,7 +577,9 @@ func enforceRequiredParams(root cue.Value, params map[string]any, app *Appfile, 
 				continue
 			}
 			for _, in := range comp.Inputs {
-				wfInitParams[in.ParameterKey] = true
+				if k, ok := inputParamKey(in.ParameterKey); ok {
+					wfInitParams[k] = true
+				}
 			}
 		}
 

@@ -553,6 +553,18 @@ func TestEnforceRequiredParams(t *testing.T) {
 		assert.EqualError(t, err, "missing parameters: data.key,data.value")
 	})
 
+	t.Run("should read an input's key the way the apply-component step does", func(t *testing.T) {
+		app := &Appfile{Components: []common.ApplicationComponent{{Name: "web", Inputs: inputs(" properties.replicas ", "properties.port", "properties.data")}}}
+		assert.NoError(t, enforceRequiredParams(root, map[string]any{"image": "nginx"}, app, "web"))
+
+		app.Components[0].Inputs = inputs("properties")
+		assert.NoError(t, enforceRequiredParams(root, map[string]any{}, app, "web"))
+
+		app.Components[0].Inputs = inputs("traits[0].properties.replicas", "port", "data")
+		err := enforceRequiredParams(root, map[string]any{"image": "nginx"}, app, "web")
+		assert.EqualError(t, err, "missing parameters: replicas")
+	})
+
 	t.Run("should not count another component's inputs", func(t *testing.T) {
 		app := &Appfile{Components: []common.ApplicationComponent{
 			{Name: "web", Inputs: inputs("replicas")},
