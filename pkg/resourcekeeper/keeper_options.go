@@ -18,10 +18,14 @@ package resourcekeeper
 
 import (
 	"context"
+	"errors"
 	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"k8s.io/apiserver/pkg/endpoints/request"
 
+	"github.com/oam-dev/kubevela/apis/core.oam.dev/v1beta1"
 	"github.com/oam-dev/kubevela/pkg/resourcetracker"
 )
 
@@ -40,6 +44,14 @@ type Options struct {
 	// run with their permissions. Default: ctx unchanged, the keeper's own identity
 	// (KubeVela: the user recorded on the Application).
 	Requester func(context.Context) context.Context
+	// OwnObject names the objects the owner makes for itself rather than on the requester's
+	// behalf, which the keeper applies and deletes as itself whatever Requester says. It is
+	// asked with the manifest being applied, or the live object being deleted. Default: none
+	// (KubeVela: a dispatched Application's own Components and their payload Secrets).
+	OwnObject func(context.Context, *unstructured.Unstructured) bool
+	// OwnRecord is OwnObject asked of a tracked record, before its object is read: the keeper
+	// reads the objects it names as itself. Default: none.
+	OwnRecord func(context.Context, v1beta1.ManagedResource) bool
 	// ObserveStage records how long a garbage-collection stage took. Default: nothing
 	// (KubeVela: the reconcile stage duration histogram).
 	ObserveStage func(stage string, took time.Duration)
@@ -54,7 +66,16 @@ type Options struct {
 	// garbage collection deletes dependents first. Default: none, so dependency order is
 	// plain order (KubeVela: from the Application's dependsOn, inputs and outputs).
 	Dependents func(component string) []string
+	// BeforeDelete runs before the keeper deletes a resource, and holds the delete until it
+	// reports ready: garbage collection leaves the resource for a later pass, and Delete
+	// returns ErrDeletePending. It is not run when a resource is handed to another sharer or
+	// released rather than deleted. Default: delete at once (KubeVela: Components get a
+	// signed tombstone first).
+	BeforeDelete func(ctx context.Context, obj *unstructured.Unstructured) (ready bool, err error)
 }
+
+// ErrDeletePending is returned by Delete when Options.BeforeDelete holds a delete.
+var ErrDeletePending = errors.New("delete is waiting on BeforeDelete")
 
 // CollectState is what the keeper knows at the end of a garbage-collection pass, for
 // Options.Collect.
@@ -85,6 +106,22 @@ func (h *resourceKeeper) asRequester(ctx context.Context) context.Context {
 		return asSelf(ctx) // no requester: act as the keeper, never as whoever called it
 	}
 	return h.opts.Requester(ctx)
+}
+
+// asOwnerOf acts as the keeper for an object the owner names as its own, else as the requester.
+func (h *resourceKeeper) asOwnerOf(ctx context.Context, obj *unstructured.Unstructured) context.Context {
+	if obj != nil && h.opts.OwnObject != nil && h.opts.OwnObject(asSelf(ctx), obj) {
+		return asSelf(ctx)
+	}
+	return h.asRequester(ctx)
+}
+
+// asReaderOf acts as the keeper for a record the owner names as its own, else as the requester.
+func (h *resourceKeeper) asReaderOf(ctx context.Context, mr v1beta1.ManagedResource) context.Context {
+	if h.opts.OwnRecord != nil && h.opts.OwnRecord(asSelf(ctx), mr) {
+		return asSelf(ctx)
+	}
+	return h.asRequester(ctx)
 }
 
 // asSelf drops any requester identity from ctx, so the keeper writes its own

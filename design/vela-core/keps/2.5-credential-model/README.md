@@ -4,6 +4,7 @@
 
 **Status:** Drafting (Not ready for consumption)
 **Parent:** [vNext Roadmap](../README.md)
+The build reference, with the files, types, flows, settings, messages and tests as built, is [implementation.md](implementation.md).
 
 Communication between hub and spoke is entirely hub-initiated. The hub reads and writes to spoke clusters via cluster-gateway; the spoke never opens a connection to the hub. The spoke "responds" to hub requests by writing to its own local API, which the hub reads back through cluster-gateway. No persistent outbound connection from spoke to hub is required.
 
@@ -84,26 +85,92 @@ If the long-lived shared symmetric key needs manual rotation the operator trigge
 | Token delivery | RSA-OAEP (2048-bit) | Token readable only by hub even if symmetric key is later compromised |
 | Key material storage | Kubernetes Secret | Standard; can be KMS-backed (see Open Questions) |
 
-## Dispatch Integrity
+## Dispatch Integrity: Hub Signing
 
-The shared AES-256-GCM symmetric key doubles as a dispatch integrity mechanism. Every Component CR dispatched by the hub carries an HMAC-SHA256 signature annotation computed over the Component's key fields. The spoke component-controller validates this signature before processing — rejecting any Component that cannot be authenticated as originating from the hub.
+Every `Component` the hub dispatches is signed. vela-agent verifies the signature before it applies anything, and refuses on failure: there is no fail-open mode. Signing gives provenance; it is separate from keeping the payload private ([KEP-2.1](../2.1-core-api/README.md#payload)).
 
-The annotation:
+### What is signed
 
-```yaml
-metadata:
-  annotations:
-    oam.dev/dispatch-sig: <HMAC-SHA256(canonicalPayload, sharedSymmetricKey)>
-```
+The Component's namespace and name, and every `Component.spec` field but `signature`: target cluster, revision, tombstone flag, resource index with per-resource sha256, apply options, health, PostDispatch traits (`postRender`), observations (`observe`), payload reference and payload sha256, and the requester. The signature and its key ID sit in `spec.signature`, outside what they cover. The signed message is `core.oam.dev/v1alpha1 Component\n` followed by the canonical JSON below.
 
-The canonical payload is a deterministic serialisation of the fields the hub commits to:
+The signed bytes are canonical JSON as the API server hands an object back (keys sorted, whole numbers as integers, null fields dropped), so a Component still verifies after a round trip through the API server rewrites its raw fields. Namespace and name are covered so a valid Component copied elsewhere in the same cluster does not verify.
 
-```
-componentName + namespace + definitionName + definitionRevision + propertiesHash + resourceVersion
-```
+| Attack | Defence |
+|---|---|
+| Create a Component directly | Unsigned or badly signed Components are refused. Admission also refuses writes from anyone but the configured producers. The chart puts vela-core's service account first; the flag alone has no default, and then every write is refused |
+| Keep a valid payload, flip a plaintext field (e.g. `takeOver: true`) | The whole spec is signed |
+| Copy a valid Component into another namespace or under another name | Namespace and name are signed |
+| Swap or edit the payload Secret | Its sha256 is in the signed spec; the controller re-hashes what it reads |
+| Replay a Component signed for another cluster | `spec.target.cluster` is signed; the controller refuses anything not addressed to it |
+| Replay an older Component (forced rollback) | `spec.revision` is signed and monotonic; the controller refuses anything lower than it last applied |
+| Delete a Component to garbage-collect what it manages | Resources are collected only on a signed tombstone ([KEP-2.2](../2.2-spoke-controller/README.md#deletion)) |
+| Use dispatch to write what the requester may not on the target cluster | `spec.requester` is signed, and vela-agent applies as it |
+| Dispatch what the Application may not write (`vela-system`, a cluster-scoped kind nobody granted) | The hub runs its admission checks on every resource before it signs ([KEP-2.3](../2.3-hub-controller/README.md#dispatching-component-crs)). PostDispatch outputs rendered on the spoke are not checked until the spoke's apply policy exists |
+| Compromise cluster-gateway | On a cluster joined `--dispatch-only`: the gateway holds a credential for Components and their payloads only, cannot change what vela-agent trusts, and cannot forge a Component's status ([below](#a-compromised-cluster-gateway)). On any other cluster, not defended |
 
-The spoke recomputes the HMAC from the same fields using its copy of the shared symmetric key. If the values match, the Component is authentic and unmodified. If they don't, the spoke rejects the Component, emits a warning event, and does not proceed with rendering.
+**What signing does not cover.** A compromised hub or signing key. And anyone who may legitimately create Applications on the hub: they get whatever they render that the hub's admission checks admit and, with authentication on, that the target cluster lets them write, correctly signed. Spoke-side guardrails ([KEP-2.3](../2.3-hub-controller/README.md)) are what bound that. The signature proves *where* a request came from, not that it is *allowed*.
 
-Since the shared symmetric key is **per-spoke**, a Component signed for `spoke-a` will always fail validation on `spoke-b` — cross-spoke replay is structurally prevented without any additional nonce or audience field.
+### The signing key
 
-The hub refreshes the signature on every reconcile that modifies the Component (properties change, definition upgrade, trait injection). The spoke treats a missing or invalid signature as a hard rejection — there is no fail-open mode for dispatch integrity.
+An Ed25519 key pair, generated by vela-core into the Secret `vela-component-signing-keys` in `vela-system` on first use: the first trust push pass or the first delivery, whichever comes first. Each key has an ID, `hub-<yyyymmdd>-<6 hex>`, carried on every Component it signs.
+
+### Sealing keys
+
+Some values vela-agent reports back must not be readable by whoever can read a Component: a `$(component.<name>)` read of a resource whose kind is `Secret` ([KEP-2.2](../2.2-spoke-controller/README.md#observations)). A `+sensitive` marker for other paths is proposed, not built. vela-agent seals those to the hub.
+
+Each signing key has a sibling X25519 **sealing key**, derived from the signing seed with HKDF-SHA256 under its own label. The hub holds no second secret, and the two keys are never the same key used two ways. The public half travels in the trust Secret beside the signing key, as `<key ID>.seal`, and is pushed, rotated and retired with it.
+
+vela-agent seals each sensitive value to the sealing key of the key that signed the Component (`spec.signature.keyID`), as an anonymous NaCl box, and records that key ID in `status.sealedWith`. Only the hub can open it. A key is retired only once no Component carries its ID, so the hub can always open what was sealed to it.
+
+Sealing gives confidentiality, not authenticity. On a cluster joined `--dispatch-only`, vela-agent signs the whole status with a key of its own ([below](#a-compromised-cluster-gateway)); on any other, the hub cannot prove which agent wrote a value, as for every other status field.
+
+### Trust: the hub keeps it pushed
+
+Each vela-agent trusts a list of hub public keys (and their sealing keys), held in the Secret `vela-component-trust` in `vela-system` in its own cluster. The hub **continuously reconciles** that list onto every joined cluster: it writes the current keys, reads them back each pass, and reverts any drift, recording a `ForeignTrustedKey` warning event on the hub's signing keys Secret when it finds a key it did not issue.
+
+Trust therefore rests on write access to `vela-system` in the target cluster. Anyone with that access can already change vela-agent itself, so the list is no weaker than what it protects. Pull delivery is proposed, not built. Under it, where the hub cannot write to the spoke, the list would travel the same way Components do.
+
+### A compromised cluster-gateway
+
+Everything above holds for a compromised hub's peers, not for a compromised cluster-gateway. The trust list travels through the gateway, and the gateway's credential on each spoke is whatever the join gave it, usually admin: it can write its own key into the list, or skip Components altogether, and it proxies every status read the hub makes. Fixing one without the others buys nothing, so a cluster is hardened as a whole, by joining it with `vela cluster join --dispatch-only`. A cluster joined otherwise behaves as described above.
+
+| | What the join and vela-agent do |
+|---|---|
+| R1: trust is rooted at the join | The hub holds a **trust-root** Ed25519 key in `vela-component-trust-root` in `vela-system`, publishing its public half in a ConfigMap of the same name. The join copies that ConfigMap to the spoke over the operator's kubeconfig, never through the gateway. The hub reads its own published ConfigMap as pinned, so the hub's own vela-agent trusts only root-signed lists too |
+| R2: the root signs every trust list | Each list the hub pushes carries `trust.version`, `trust.root` and `trust.signature`, over a domain line `vela-component-trust/v1`, the version, and the sorted keys with each value base64-encoded. The root's Secret keeps the last version and a digest of the keys, so the version goes up only when the keys change. With a root pinned, vela-agent takes signing and sealing keys only from the last list the root signed, kept in `vela-component-trust-accepted`, and refuses an unsigned list, one from another root, or one older than it holds |
+| R3: the gateway's credential is narrow | The hub holds a token for the `vela-system/vela-dispatch` ServiceAccount in place of the join kubeconfig. Its RBAC is a ClusterRole with all verbs on Components and Secrets, cluster-wide; a ValidatingAdmissionPolicy holds it to Components outside `vela-system`, to Opaque `<name>-payload` Secrets carrying `component.oam.dev/cluster` before and after each write, and to the trust Secret. It cannot write the pinned root, the accepted list, RBAC, webhooks or vela-agent. The join labels what it writes, the spoke's `vela-system` Namespace included, `app.kubernetes.io/managed-by: vela-cluster-join` |
+| R4: status is signed | vela-agent signs each status it writes with its own Ed25519 key (`vela-agent-status-key`), over the Component's UID and the status as canonical JSON (nulls kept), into `status.signature`. The join records the public half on the hub's cluster Secret; the hub empties any status from that cluster that does not verify, so it reads as not yet applied, and records an `UnverifiedComponentStatus` event |
+
+Only the root signs trust lists, so a leaked signing key cannot sign itself back in; a leaked root needs the cluster joined again. The root never signs Components, so it can move offline later. RBAC cannot tell Secret types apart, which is why R3 is an admission policy: a `kubernetes.io/service-account-token` Secret the credential could create and read back would yield a token for any ServiceAccount in its namespace.
+
+What it costs: the dispatch credential serves dispatched Applications only. In-process Applications and live reads (logs, exec, raw VelaQL) need another credential, and a dispatch-only cluster's namespaces are made by its own operator. vela-agent must list `system:serviceaccount:vela-system:vela-dispatch` among its producers.
+
+Still open:
+
+- The dispatch credential can read every Secret on the spoke: the resource keeper reads before it patches, and RBAC cannot narrow a read by label.
+- The dispatch token is a long-lived ServiceAccount token, outside any rotation: the [Token Rotation Protocol](#token-rotation-protocol) above is not built, and the signing-key rotation below never covered tokens.
+- Retirement reads which keys are in use (`spec.signature.keyID`, `status.sealedWith`) through the gateway without checking the status signature, so a forged answer could make the hub hold a key longer or retire it early: availability, not secrecy.
+
+### Rotation
+
+On request or on a schedule, with an overlap window:
+
+1. An operator annotates `vela-component-signing-keys` with `component.oam.dev/rotate-signing-key`. On its next pass the trust push generates a new key, makes it the active one, removes the annotation and pushes both keys everywhere.
+2. The application controller watches the signing keys Secret and, once another key is active, reconciles every dispatched Application, which re-signs its Components with the new key at the same revision, since the spec is unchanged.
+3. On a later pass, a key that is not active and that no Component on any cluster is signed with, or has sealed values to (`status.sealedWith`), is retired: deleted from the signing keys and dropped from every cluster's trust. A cluster the hub cannot list holds every key in use; a cluster without the Component API holds none.
+
+With `--component-signing-key-max-age` set (off by default), the trust push sets the same annotation itself once the active key has been active for longer, going by `component.oam.dev/active-since` on the signing keys Secret. A Secret without that annotation starts its clock when first seen, so turning the schedule on never rotates at once. While a cluster cannot be listed, scheduled rotations add keys that none retire until it can.
+
+The hub holds the active key and, during a rotation, the one it replaces. When it holds more, an earlier rotation has not retired its key: the trust push records a `SigningKeysPilingUp` warning on the signing keys Secret, naming each old key and the Components that carry it (or the cluster it could not list), and reports `kubevela_component_signing_keys` and `kubevela_component_signing_key_age_seconds`.
+
+The keys the hub retired or revoked, until every cluster has dropped them, are listed in `component.oam.dev/removed-keys` on the signing keys Secret, so their leaving a cluster's trust is never reported as foreign, whichever replica pushes next.
+
+### Revocation
+
+A key that may have leaked cannot wait for its Components to move off it. An operator annotates `vela-component-signing-keys` with `component.oam.dev/revoke-signing-key: <key ID>`, and on its next pass the trust push:
+
+1. makes a new key active first, if the revoked key is the active one;
+2. deletes the revoked key, whatever still carries it, removes the annotation, and pushes, so no cluster trusts the key from then on;
+3. and, as a key has left the Secret, the application controller reconciles every dispatched Application, which re-signs its Components with the active key.
+
+Until a Component is re-signed, vela-agent refuses its spec (`UntrustedKey`) and leaves its applied resources as they are. Values sealed to the revoked key cannot be opened by the hub until vela-agent observes them again and seals them to the new one. A request naming a key the hub does not hold is spent, and recorded as a `RevokeSigningKeyFailed` warning.

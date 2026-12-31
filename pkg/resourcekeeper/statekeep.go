@@ -41,7 +41,6 @@ func (h *resourceKeeper) StateKeep(ctx context.Context) error {
 	if h.policies.ApplyOnce != nil && h.policies.ApplyOnce.Enable && h.policies.ApplyOnce.Rules == nil {
 		return nil
 	}
-	ctx = h.asRequester(ctx)
 	mrs := make(map[string]v1beta1.ManagedResource)
 	belongs := make(map[string]*v1beta1.ResourceTracker)
 	for _, rt := range []*v1beta1.ResourceTracker{h._currentRT, h._rootRT} {
@@ -57,13 +56,19 @@ func (h *resourceKeeper) StateKeep(ctx context.Context) error {
 	var staleEntries []staleEntry
 	errs := slices.ParMap(maps.Values(mrs), func(mr v1beta1.ManagedResource) error {
 		rt := belongs[mr.ResourceKey()]
-		entry := h.cache.get(ctx, mr)
+		entry := h.cache.get(h.asReaderOf(ctx, mr), mr)
 		if entry.err != nil {
 			return entry.err
 		}
 		if mr.Deleted {
 			if entry.exists && entry.obj != nil && entry.obj.GetDeletionTimestamp() == nil {
-				deleteCtx := pkgmulticluster.WithCluster(ctx, mr.Cluster)
+				deleteCtx := pkgmulticluster.WithCluster(h.asOwnerOf(ctx, entry.obj), mr.Cluster)
+				if h.opts.BeforeDelete != nil {
+					ready, err := h.opts.BeforeDelete(deleteCtx, entry.obj)
+					if err != nil || !ready {
+						return err
+					}
+				}
 				if err := h.Client.Delete(deleteCtx, entry.obj); err != nil {
 					return errors.Wrapf(err, "failed to delete outdated resource %s in resourcetracker %s", mr.ResourceKey(), rt.Name)
 				}
@@ -77,7 +82,7 @@ func (h *resourceKeeper) StateKeep(ctx context.Context) error {
 			if err != nil {
 				return errors.Wrapf(err, "failed to decode resource %s from resourcetracker", mr.ResourceKey())
 			}
-			applyCtx := pkgmulticluster.WithCluster(ctx, mr.Cluster)
+			applyCtx := pkgmulticluster.WithCluster(h.asOwnerOf(ctx, manifest), mr.Cluster)
 			manifest, err = applyStrategies(applyCtx, h, manifest, v1alpha1.ApplyOnceStrategyOnAppStateKeep)
 			if err != nil {
 				return errors.Wrapf(err, "failed to apply once resource %s from resourcetracker %s", mr.ResourceKey(), rt.Name)
@@ -102,7 +107,7 @@ func (h *resourceKeeper) StateKeep(ctx context.Context) error {
 		}
 		return nil
 	}, slices.Parallelism(MaxDispatchConcurrent))
-	if err := h.cleanupStaleEntries(ctx, staleEntries); err != nil {
+	if err := h.cleanupStaleEntries(h.asRequester(ctx), staleEntries); err != nil {
 		errs = append(errs, err)
 	}
 	return velaerrors.AggregateErrors(errs)

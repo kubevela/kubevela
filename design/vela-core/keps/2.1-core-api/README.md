@@ -4,12 +4,15 @@
 
 **Status:** Drafting (Not ready for consumption)
 **Parent:** [vNext Roadmap](../README.md)
+The build reference, with the files, types, flows, settings, messages and tests as built, is [implementation.md](implementation.md).
 
 ---
 
 ## Overview
 
-KEP-2.1 defines `core.oam.dev/v2alpha1` — a new *version* of KubeVela's existing `core.oam.dev` API group, not a new group. The Definition types are not new resources: `ComponentDefinition`, `TraitDefinition`, and `WorkflowStepDefinition` already exist under `core.oam.dev/v1beta1` and are carried into `v2alpha1` with **structural changes** (the unified `outputs` list, directory/blueprint authoring, annotation-driven behaviour). One primitive is genuinely added at this version: `Component`, elevated to a first-class instance CR. This KEP establishes the `v2alpha1` structure and the conventions shared across the Definition types.
+KEP-2.1 defines `core.oam.dev/v2alpha1`: a new *version* of KubeVela's existing `core.oam.dev` API group, not a new group. The Definition types are not new resources: `ComponentDefinition`, `TraitDefinition`, and `WorkflowStepDefinition` already exist under `core.oam.dev/v1beta1` and are carried into `v2alpha1` with **structural changes** (the unified `outputs` list, directory/blueprint authoring, annotation-driven behaviour). It also defines `Component`, the rendered, signed unit the hub dispatches, which is a new kind under `core.oam.dev/v1alpha1` rather than part of `v2alpha1` (see [Component CRD](#component-crd)). This KEP establishes the `v2alpha1` structure and the conventions shared across the Definition types.
+
+Of this, only `Component` is built. The `v2alpha1` Definition changes are proposed, not built.
 
 > **API versioning note:** v2 uses `core.oam.dev/v2alpha1` — the same API group as KubeVela v1 (`core.oam.dev`), but a new version. This is intentional: it enables coexistence of v1.x and v2.x types in the same cluster without group conflicts, and simplifies migration tooling since both generations share a common group. The v1.x `Application` and related types continue to live under `core.oam.dev/v1beta1`; the new v2 primitives are introduced under `core.oam.dev/v2alpha1`.
 
@@ -21,16 +24,20 @@ KEP-2.1 defines `core.oam.dev/v2alpha1` — a new *version* of KubeVela's existi
 
 | Resource | Scope | Runs on | Role |
 |---|---|---|---|
-| `ComponentDefinition` | Cluster | Hub + Spoke | Template: CUE package + schema |
-| `TraitDefinition` | Cluster | Hub + Spoke | Template: named trait with phase |
-| `WorkflowStepDefinition` | Cluster | Spoke | Template: reusable workflow step |
-| `Component` | Namespace | Spoke (dispatched by hub) | Instance of a ComponentDefinition |
+| `ComponentDefinition` | Cluster | Hub | Template: CUE package + schema |
+| `TraitDefinition` | Cluster | Hub | Template: named trait with phase |
+| `WorkflowStepDefinition` | Cluster | Hub | Template: reusable workflow step |
+| `Component` (`v1alpha1`) | Namespace | Wherever its resources go (dispatched by hub) | One component's rendered resources for one cluster, signed by the hub |
+
+The three `v2alpha1` Definition types are proposed, not built. `Component` is built.
 
 ---
 
 ## What Changes in v2alpha1
 
 ### Definition types: carried forward, restructured
+
+**Proposed, not built.** Today's definitions read `parameter` at the top level, and so do the health and PostDispatch templates a Component carries; there is no `context.parameter`.
 
 `ComponentDefinition`, `TraitDefinition`, `WorkflowStepDefinition`, `PolicyDefinition`, and `ApplicationDefinition` are all CUE-authored, and all use the same input-schema identifier: **`parameter`** (singular), read at evaluation time as **`context.parameter`**. They differ only in packaging shape, not in that convention:
 
@@ -39,31 +46,31 @@ KEP-2.1 defines `core.oam.dev/v2alpha1` — a new *version* of KubeVela's existi
 
 In both shapes the schema field is `parameter` (singular); it is never pluralised.
 
-### Component is a First-Class Instance CR
+### Component is a First-Class CR
 
-`Component` can be deployed standalone without an Application. It manages its own full lifecycle on the spoke.
+`Component` is the contract between the hub, which renders, and vela-agent, which applies, tracks and checks health ([KEP-2.2](../2.2-spoke-controller/README.md)). Controllers produce Components: vela-core for Applications, and cluster management for cluster planes. Users do not create them directly; whether they may later, and in what shape, is left open.
 
 ### `outputs: []` Replaces `output:`/`outputs:`
 
-The new unified `outputs` field is a named list with `type` (defaults to `resource`), `value`, and `statusPaths` per entry. It supports `type: component` for nested Component instances.
+**Proposed, not built.** The new unified `outputs` field is a named list with `type` (defaults to `resource`), `value`, and `statusPaths` per entry. It supports `type: component` for nested Component instances.
 
 **Output types:**
-- `resource` (default, can be omitted) — a Kubernetes object, applied via SSA on the spoke
-- `component` — a nested `Component` instance, created on the spoke, managed independently
+- `resource` (default, can be omitted): a Kubernetes object, applied via SSA by vela-agent in the target cluster
+- `component`: a nested component; the hub renders it and dispatches it as a `Component` of its own, managed independently
 
 ### Annotations as Behaviour Contract
 
-`component.oam.dev/apply-strategy`, `component.oam.dev/ownership`, `component.oam.dev/gc-strategy` replace feature flags, policy-driven apply options, and per-manifest cluster routing labels.
+**Proposed, not built.** `component.oam.dev/apply-strategy`, `component.oam.dev/ownership`, `component.oam.dev/gc-strategy` replace feature flags, policy-driven apply options, and per-manifest cluster routing labels.
 
 ### Definition Authoring as Directories
 
-Like Terraform modules: `metadata.cue` is the required entrypoint, all other files merged via CUE unification; supports inline and OCI source modes.
+**Proposed, not built.** Like Terraform modules: `metadata.cue` is the required entrypoint, all other files merged via CUE unification; supports inline and OCI source modes.
 
 ---
 
 ## Definition Authoring: Directory Structure
 
-A `ComponentDefinition` is authored as a directory of CUE files, merged via CUE unification before evaluation. This is analogous to Terraform modules — the directory is the unit of authorship, reuse, and versioning.
+**Proposed, not built.** A `ComponentDefinition` is authored as a directory of CUE files, merged via CUE unification before evaluation. This is analogous to Terraform modules: the directory is the unit of authorship, reuse, and versioning.
 
 ```
 postgres-database/
@@ -140,7 +147,7 @@ outputs: [
 ### Example: health.cue
 
 ```cue
-// Evaluated against live resources on the spoke — full in-cluster access, no feedback rules needed
+// Rendered by the hub; evaluated by vela-agent against live resources
 isHealthy:
   context.status.database.readyReplicas == context.status.database.replicas &&
   context.status.database.replicas > 0
@@ -161,6 +168,8 @@ exports: {
 ---
 
 ## ComponentDefinition CRD
+
+**Proposed, not built.** `ComponentDefinition` is upstream's `v1beta1` kind, unchanged.
 
 ```yaml
 apiVersion: core.oam.dev/v2alpha1
@@ -183,79 +192,139 @@ spec:
 
 ## Component CRD
 
-Namespace-scoped. In standalone mode, created directly by the user on the spoke. In application-driven mode, dispatched by the hub application-controller.
+**API version: `core.oam.dev/v1alpha1`.** `Component` is a new kind, not a new version of an existing one, and `v2alpha1` would imply a v2 API that does not exist yet.
+
+Namespace-scoped. One `Component` per component, per target cluster, named `<app>-<component>[-<replica>]-<cluster>-<hash>`. It lives on the target cluster in the component's namespace: the topology policy's namespace override, else the Application's namespace. The readable parts are trimmed to keep the name within 63 characters. The hash is 8 hex characters of a sha256 over the Application's namespace, the Application, the component, the replica key and the cluster; the component's own namespace is not in it.
+
+When a placement off the hub carries control-plane-only trait resources, a second Component holds them on the hub, in the Application's namespace, named `<app>-<component>[-<replica>]-<cluster>-<namespace>-<hash>-cp`. Its hash is taken with the cluster as `local`, plus the placement's cluster and namespace. For Application `shop` in `team-a`, component `backend` on cluster `prod-use1`, the names are `shop-backend-prod-use1-eb8daf62` and `shop-backend-prod-use1-team-a-622eae69-cp`. Tools find a Component by its labels, never by rebuilding its name.
+
+The hub renders it ([KEP-2.3](../2.3-hub-controller/README.md)); vela-agent in the target cluster reconciles it ([KEP-2.2](../2.2-spoke-controller/README.md)).
 
 ```yaml
-apiVersion: core.oam.dev/v2alpha1
+apiVersion: core.oam.dev/v1alpha1
 kind: Component
 metadata:
-  name: my-postgres
+  name: shop-backend-prod-use1-eb8daf62
   namespace: team-a
-  annotations:
-    component.oam.dev/snapshot-signature: "<sig>"  # hub-signed; spoke verifies before executing
+  labels:
+    app.oam.dev/name: shop
+    app.oam.dev/namespace: team-a
+    app.oam.dev/component: backend
+    component.oam.dev/cluster: prod-use1
 spec:
-  type: postgres-database         # resolves ComponentDefinition
-  properties:
-    version: "14"
-    storage: "10Gi"
-    dbName:  "appdb"
-  traits:                         # resolved and injected by hub before dispatch
-    - type: apply-once
-      properties:
-        selector: { resourceTypes: ["StatefulSet"] }
-  dependsOn:
-    - name: my-config-service
-      imports:
-        dbPassword: secretValue
-
-  # Present only when dispatched by hub application-controller
-  # Absent in standalone mode — component-controller loads Definition from local cluster
-  definitionSnapshot:
-    revision: 3                   # included in dispatch integrity HMAC
-    inline: "<AES-256-GCM ciphertext of Definition CUE, encrypted with per-spoke symmetric key>"
-
+  target:
+    cluster: prod-use1             # refused anywhere else
+  revision: 7                      # monotonic; refused if lower than status.observedRevision
+  delete: false                    # true marks a signed tombstone (see KEP-2.2, Deletion)
+  resources:                       # plaintext index of what will be applied
+    - {apiVersion: apps/v1, kind: Deployment, namespace: team-a, name: backend, role: output,
+       definition: {kind: Component, type: webservice}, sha256: 9f2c...}
+    - {apiVersion: v1, kind: Service, namespace: team-a, name: backend, role: outputs.service,
+       definition: {kind: Trait, type: gateway}, sha256: 41ab...}
+  apply:                           # the Application's apply-time policies, in their policy-spec shapes
+    takeOver: {rules: [...]}
+    readOnly: {rules: [...]}
+    applyOnce: {enable: false}
+    garbageCollect: {keepLegacyResource: false}
+    adoptFrom: Application/team-a/shop   # during a handover: take over that owner's resources in place
+  health:                          # evaluated against live resources
+    context: {name: backend, appName: shop, appRevision: shop-v3}
+    workload:
+      healthPolicy: |
+        isHealth: context.output.status.readyReplicas == parameter.replicas
+      customStatus: |
+        message: "Ready: \(context.output.status.readyReplicas)"
+      parameter: {replicas: 2}
+    traits:
+      - type: gateway
+        healthPolicy: |
+          isHealth: len(context.outputs.ingress.status.loadBalancer.ingress) > 0
+  observe:                         # live fields the hub needs back
+    - {resource: output, name: '["status","readyReplicas"]', path: .status.readyReplicas}   # named by the JSON list of its fields
+  postRender:                      # PostDispatch traits, rendered by vela-agent once the workload is healthy
+    context: {name: backend, namespace: team-a, appName: shop, appRevision: shop-v3, ...}
+    traits:
+      - type: expose               # the trait-type label its resources carry
+        templates:                 # its own, then what it extends, nearest parent first
+          - {name: expose, template: "outputs: service: {...}"}
+        parameter: {port: [8080]}  # $(source.x) and $(component.x) already resolved
+        labels: {app.oam.dev/name: shop, ...}
+        annotations: {...}
+        filterAnnotationKeys: [...]  # dropped from every rendered resource, as the hub drops them
+  payload:
+    secretRef: {name: shop-backend-prod-use1-eb8daf62-payload}
+    format: gzip+json/v1
+    sha256: 5be0...
+  requester:                       # whom vela-agent applies the payload as; absent when the Application acts as the controller
+    user: bob
+    groups: [kubevela:shop-devs]
+  signature:
+    keyID: hub-20261101-a1b2c3     # hub-<yyyymmdd>-<6 hex>
+    value: <Ed25519 signature over namespace, name and spec>
 status:
-  observedGeneration: 3
-  isHealthy: true
-  exports:
-    connectionString: "postgresql://10.0.0.5:5432/appdb"
-    host: "10.0.0.5"
-    port: 5432
-  conditions: [...]
+  observedGeneration: 4            # the metadata.generation the conditions describe
+  observedRevision: 7
+  conditions: [...]                # a stage each, then Healthy, Ready, Reconciling, Stalled (see KEP-2.2, Status)
+  health:                          # common.ApplicationComponentStatus, copied into Application.status.services
+    healthy: true
+    workloadHealthy: true
+    message: "Ready: 2"
+    traits: [{type: gateway, healthy: true}]
+  observed:                        # the fields spec.observe asked for; sensitive ones sealed, in sealedObserved
+    output: {'["status","readyReplicas"]': 2}
+  resources:                       # what vela-agent applied and tracks for observedRevision
+    - {apiVersion: apps/v1, kind: Deployment, namespace: team-a, name: backend, role: output,
+       definition: {kind: Component, type: webservice}}
+    - {apiVersion: v1, kind: Service, namespace: team-a, name: backend, role: outputs.service,
+       definition: {kind: Trait, type: gateway}}
+  signature:                       # vela-agent's Ed25519 signature over the rest of the status and the Component's UID
+    keyID: agent-<6 hex>
+    value: ...
 ```
 
----
+`status.resources` holds what vela-agent rendered from `spec.postRender` as well as what the payload carried.
 
-## Definition Snapshot Security
+`spec.requester` is the identity the Application acts as in process: the user and groups the hub's webhook recorded under authentication, or the service account it names. vela-agent applies what the Component carries as that identity ([KEP-2.2](../2.2-spoke-controller/README.md#apply-behaviour)), so the target cluster's RBAC bounds it. The tombstone the hub writes keeps `target`, `apply` and `requester`, so vela-agent collects as that identity too.
 
-When the hub dispatches a `Component` CR with a `definitionSnapshot`, the snapshot is encrypted using the per-spoke AES-256-GCM symmetric key established at spoke registration (KEP-2.5). The `inline` field contains ciphertext — not plaintext CUE. A user with write access to Component CRs on the spoke cannot inject arbitrary CUE — they do not hold the symmetric key required to produce valid ciphertext, and any tampering causes decryption to fail.
+Each resource names its `definition`: the ComponentDefinition that rendered it (the workload and any auxiliary outputs) or the TraitDefinition. `status.resources` is how tools list a dispatched Application's resources (`vela status --tree`, VelaQL, VelaUX): from the Component, never from the ResourceTrackers in the target cluster, which the hub cannot reach once spokes pull.
 
-Definitions are stored on the hub only. The spoke has no access to the hub API and does not fetch definitions independently — `spec.definitionSnapshot.inline` is the sole source of truth for rendering.
+### Payload
 
-### Encryption
+The rendered resources travel out of the spec, compressed, because rendered `Secret` data would otherwise sit in plain view in a non-Secret object, and because etcd caps an object at about 1.5MiB.
 
-The hub encrypts the full Definition snapshot (Component CUE template, trait CUE, and any referenced WorkflowStepDefinition CUE) with the **per-spoke AES-256-GCM symmetric key**:
+| Phases | Payload | Protected by |
+|---|---|---|
+| Local and push (cluster-gateway) | A Secret beside the Component, `<Component name>-payload`, overwritten per revision. It has no owner reference: the Application's ResourceTracker on the hub records it | Secret RBAC in the Component's cluster |
+| Before OCM or pull (proposed, not built) | Encrypted to a key vela-agent holds, carried in `spec.payload` | The key; an OCM `ManifestWork` on the hub only ever holds ciphertext |
 
-```
-ciphertext = AES-256-GCM-Encrypt(definitionCUE, perSpokeSymmetricKey)
-```
+The payload's sha256 is in the signed spec, so a swapped or edited payload fails verification. A compressed payload over about 900KiB is refused at dispatch, naming the component and its size.
 
-AES-256-GCM provides both confidentiality and authenticated integrity in a single operation — any modification to the ciphertext causes decryption to fail. The dispatch integrity HMAC annotation (KEP-2.5) additionally covers `definitionSnapshot.revision`, binding the revision into the per-Component signature so it cannot be tampered with independently.
+### PostDispatch traits
 
-### Decryption & Rendering
+A PostDispatch trait renders against the live workload once it is healthy (an `expose` reading the Deployment it fronts, say). Rendering it on the hub would mean a second signed revision per placement, and another every time the status it reads moves. So the hub ships the trait instead, in `spec.postRender`, and vela-agent renders it against the workload it applied:
 
-The spoke component-controller:
-1. Decrypts `spec.definitionSnapshot.inline` using its copy of the per-spoke AES-256-GCM symmetric key
-2. If decryption succeeds — uses the decrypted Definition CUE for rendering
-3. If decryption fails — rejects the Component, emits a warning event, does not render
+| Field | What it holds |
+|---|---|
+| `context` | The component's render context, without `output` and `outputs`, which vela-agent fills from the workload with its live status and the component's other outputs |
+| `namespace` | A topology override's namespace, which every rendered resource goes to; unset, a resource that names none goes to the context's |
+| `traits[].templates` | The trait's own template, named as the Application names the trait, then those of the definitions it extends |
+| `traits[].parameter` | The trait's parameters, with `$(source.x)` and `$(component.x)` resolved at dispatch |
+| `traits[].labels`, `annotations` | What the hub stamps on a trait's output, so a rendered resource carries the same metadata either way |
+| `traits[].filterAnnotationKeys` | The annotations the hub drops from a trait's output (the defaults and `app.oam.dev/filter-annotation-keys`), dropped even when the template sets them |
 
-### Standalone Mode
+vela-agent finishes each output with the same functions the hub uses: the labels, the name of an output its template left unnamed, the annotations and the namespace, which a `Namespace` never gets.
 
-Standalone Components (no `definitionSnapshot`) do not use this mechanism — the component-controller loads `ComponentDefinition` resources from the local spoke cluster. Definition execution is gated by RBAC on `ComponentDefinition` resources on that cluster.
+vela-agent renders only the CUE standard library. A PostDispatch trait that imports a provider package, declares `processing`, is `controlPlaneOnly` or `podDisruptive`, sets `workloadRefPath`, or is patched by an override policy is refused at dispatch, naming the trait. So is a component with PostDispatch traits whose workload it does not apply, and one where another component reads an output of its PostDispatch traits. [KEP-2.3](../2.3-hub-controller/README.md#postdispatch-traits) lists each, with why.
+
+### Signing
+
+The hub signs the Component's namespace and name and every spec field but `signature`: target, revision, tombstone flag, resource index, apply options, health, post render, observations (`observe`), the payload reference and digest, and the requester. The message is `core.oam.dev/v1alpha1 Component\n` followed by canonical JSON of the three, with nulls dropped. Metadata (labels, annotations, finalizers) is not signed. vela-agent verifies before it applies anything. Keys, trust distribution and rotation are in [KEP-2.5](../2.5-credential-model/README.md).
 
 ---
 
 ## TraitDefinition CRD
+
+**Proposed, not built.** Built traits pick their stage with today's `TraitDefinition.spec.stage` (`PreDispatch`, `DefaultDispatch`, `PostDispatch`).
 
 ```yaml
 apiVersion: core.oam.dev/v2alpha1
@@ -275,7 +344,7 @@ spec:
 
 ## WorkflowStepDefinition CRD
 
-Spoke-side only. Executed by the component-controller with full in-cluster access.
+**Proposed, not built.** Executed on the hub by the Application workflow. A step that needs a component's live state reads it through `statusPaths`.
 
 ```yaml
 apiVersion: core.oam.dev/v2alpha1
@@ -297,7 +366,7 @@ spec:
 
 ## CUE Context
 
-The same `context` object is available across all CUE evaluation phases. On the spoke, all fields are available without constraint — the component-controller has full in-cluster access.
+**Proposed, not built.** The same `context` object is available across all CUE evaluation phases. Rendering runs on the hub; `context.status` comes from the live fields each Component reports in `status.observed`.
 
 ```cue
 context: {
@@ -311,7 +380,7 @@ context: {
   // available after dispatch and health check:
   status: {
     [outputName]: {
-      [fieldName]: _        // resolved from live resources on spoke
+      [fieldName]: _        // from Component.status.observed, per the output's statusPaths
     }
   }
 }
@@ -321,7 +390,9 @@ context: {
 
 ## Behaviour Annotations
 
-Traits set well-known `component.oam.dev/` annotations on output resources. The spoke component-controller reads these when applying resources. (Note: these annotation keys retain the `component.oam.dev/` prefix as stable, well-known annotation names; they are not API group references.)
+**Proposed, not built.** Nothing reads these annotations today; apply options are `spec.apply` fields carrying the Application's policies.
+
+Traits set well-known `component.oam.dev/` annotations on output resources. vela-agent reads these when applying resources. (Note: these annotation keys retain the `component.oam.dev/` prefix as stable, well-known annotation names; they are not API group references.)
 
 | Annotation | Values | Effect |
 |---|---|---|
@@ -329,15 +400,17 @@ Traits set well-known `component.oam.dev/` annotations on output resources. The 
 | `component.oam.dev/ownership` | `read-only`, `take-over`, `shared` | Resource ownership semantics |
 | `component.oam.dev/gc-strategy` | `retain`, `delete` | Garbage collection on Component deletion |
 
-Note: `component.oam.dev/force-local` is no longer needed — the component-controller always runs on the spoke and always has local access.
+Note: `component.oam.dev/force-local` is no longer needed: vela-agent always runs in the cluster its resources go to.
 
 ---
 
 ## Status & Health
 
-### Spoke-side: context.status
+### statusPaths
 
-The spoke component-controller reads live resources directly from the spoke API server. `statusPaths` declared on each output define which fields to extract and surface into `context.status` for use in `isHealthy`, `exports`, and workflow steps:
+**Proposed, not built.** What is built: the hub writes `spec.observe` from the component reads (`$(component.x)`) its renders make, and vela-agent reports the values in `status.observed`.
+
+`statusPaths` declared on each output name the live fields that rendering, `isHealthy`, `exports` and workflow steps read back:
 
 ```cue
 {
@@ -350,11 +423,13 @@ The spoke component-controller reads live resources directly from the spoke API 
 }
 ```
 
-The spoke controller does a direct `client.Get` on each output resource and extracts the declared paths into `context.status.database.readyReplicas` etc.
+The hub copies them into `Component.spec.observe`. vela-agent reads each resource in its own cluster and writes the values to `Component.status.observed` (sensitive ones sealed, in `status.sealedObserved`), which the hub reads as `context.status.database.readyReplicas` and so on.
 
 ### isHealthy
 
-Evaluated on the spoke against `context.status`:
+**Proposed, not built.** What is built: `spec.health` carries today's health CUE (`healthPolicy` setting `isHealth`, `customStatus`, `details`), read against `context.output` and `context.outputs.<name>` of the live resources, as in the Component example above.
+
+The hub renders the health expression into `Component.spec.health`; vela-agent evaluates it against live resources:
 
 ```cue
 isHealthy:
@@ -362,35 +437,36 @@ isHealthy:
   context.status.database.replicas > 0
 ```
 
-Written to `Component.status.isHealthy`, which the hub reads to track Component health.
+The result is `Component.status.health`, which the hub reads to track Component health.
 
 ---
 
 ## Exports & Dependencies
 
-`exports` are evaluated on the spoke after `isHealthy` is true, written to `Component.status.exports`.
+**Proposed, not built.** `exports` are evaluated on the hub once the Component reports healthy, from the values in `Component.status.observed`. Their inputs reach the hub through `statusPaths`.
 
-The hub reads `Component.status.exports` and injects imported values into dependent Component specs before dispatching them. Dependent Components receive their imports in `context.parameter` — transparent to the Definition template.
+The hub injects imported values into dependent Components before rendering them. Dependent Components receive their imports in `context.parameter`, transparent to the Definition template.
 
-For OCM, exports are declared as ManifestWork feedback rules on `Component.status.exports.*` fields. The hub reads them from ManifestWork status.
+For OCM, `statusPaths` map onto `ManifestWork` feedback rules, so the hub reads `status.observed` from `ManifestWork` status.
 
 ---
 
 ## Upgrade & Drift
 
-- **Drift correction** — the spoke component-controller continuously reconciles diverged resources via SSA
-- **Re-render** — triggered when `Component.spec` changes or `definitionSnapshot` hash changes
-- **Rollback** — revert `Component.spec` on the hub; hub re-dispatches updated Component CR to spoke
-- **Revision tracking** — `Component.status.observedGeneration` tracks the last successfully reconciled generation
+- **Drift correction**: vela-agent continuously reconciles diverged resources, whether or not the hub is reachable
+- **Re-render**: on the hub, when the Application, its definitions or its inputs change; a changed render is dispatched as the next `revision`
+- **Rollback**: revert the Application on the hub; the hub renders and dispatches the older state as a new, higher revision
+- **Revision tracking**: `Component.status.observedRevision` is the last revision verified and applied
+- **Version skew**: upgrade vela-agent before the hub. An older vela-agent prunes a spec field it does not know, so the signature no longer matches and nothing is applied (`BadSignature`): it fails closed, never half-applied. This follows from the mechanism, but no test exercises it yet
 
-No `ComponentDefinitionRevision` CRD needed. Definition versioning is managed at the source level (git, OCI) and pinned via `ComponentDefinition.spec.source`.
+Proposed, not built: no `ComponentDefinitionRevision` CRD needed. Definition versioning is managed at the source level (git, OCI) and pinned via `ComponentDefinition.spec.source`.
 
 ---
 
 ## Cross-KEP References
 
 - **`from*` family** (`fromParameter`, `fromSource`, `fromDependency`) — render-time value resolution directives that operate inline within `properties`. These are cross-KEP concerns spanning KEP-2.3 (hub), KEP-2.16 (`fromSource`), and KEP-2.17 (`fromDependency`). Not duplicated here; see those KEPs.
-- **Spoke reconcile pipeline** — the ordered execution sequence for the spoke component-controller is defined in [KEP-2.2](../2.2-spoke-controller/README.md).
-- **Hub reconcile pipeline** — how the hub resolves Definitions, snapshots, injects traits, and dispatches is defined in [KEP-2.3](../2.3-hub-controller/README.md).
-- **Credential model** — the AES-256-GCM symmetric key, HMAC dispatch integrity, and per-spoke signing key are defined in [KEP-2.5](../2.5-credential-model/README.md).
-- **Dispatcher implementations** — local, cluster-gateway, and OCM Dispatcher types are detailed in [KEP-2.4](../2.4-dispatchers/README.md).
+- **vela-agent pipeline**: what happens to a Component once it lands is defined in [KEP-2.2](../2.2-spoke-controller/README.md).
+- **Hub reconcile pipeline**: how the hub renders, signs and dispatches Components is defined in [KEP-2.3](../2.3-hub-controller/README.md).
+- **Signing and keys**: the hub signing key, trust distribution and rotation are defined in [KEP-2.5](../2.5-credential-model/README.md).
+- **Dispatcher implementations**: local, cluster-gateway, and OCM Dispatcher types are detailed in [KEP-2.4](../2.4-dispatchers/README.md). Delivery through cluster-gateway and to the hub itself is built; the Dispatcher types and OCM are proposed.

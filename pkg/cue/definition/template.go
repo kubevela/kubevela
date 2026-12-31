@@ -658,6 +658,36 @@ func GetBaseContextLabels(ctx process.Context) map[string]string {
 
 	return baseLabels
 }
+
+// TraitOutputs is what each of assists rendered in ctx, labelled with ctx's common labels, the
+// trait type and the output's name, as every renderer of traits labels them.
+func TraitOutputs(ctx process.Context, assists []process.Auxiliary) ([]*unstructured.Unstructured, error) {
+	common := GetCommonLabels(GetBaseContextLabels(ctx))
+	objs := make([]*unstructured.Unstructured, 0, len(assists))
+	for _, assist := range assists {
+		obj, err := TraitOutput(common, assist)
+		if err != nil {
+			return nil, fmt.Errorf("output %s: %w", assist.Name, err)
+		}
+		objs = append(objs, obj)
+	}
+	return objs, nil
+}
+
+// TraitOutput is one of a trait's outputs, labelled with common, its trait type and its name.
+func TraitOutput(common map[string]string, assist process.Auxiliary) (*unstructured.Unstructured, error) {
+	obj, err := assist.Ins.Unstructured()
+	if err != nil {
+		return nil, err
+	}
+	labels := util.MergeMapOverrideWithDst(common, map[string]string{oam.TraitTypeLabel: assist.Type})
+	if assist.Name != "" {
+		labels[oam.TraitResource] = assist.Name
+	}
+	util.AddLabels(obj, labels)
+	return obj, nil
+}
+
 func initRoot(contextLabels map[string]string) map[string]interface{} {
 	var root = map[string]interface{}{}
 	for k, v := range contextLabels {

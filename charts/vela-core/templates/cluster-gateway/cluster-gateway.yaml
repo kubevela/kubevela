@@ -28,7 +28,7 @@ this chart does not run with clientIdentityPenetration. A tag that is not a vers
 {{- if or (semverCompare "<1.10.0" $core) (and (eq $core "1.10.0") (ne $v.Prerelease "")) -}}true{{- end -}}
 {{- end -}}
 {{- end -}}
-{{ if .Values.multicluster.enabled }}
+{{ if include "kubevela.multicluster" . }}
 {{- if and (ne (toString .Values.multicluster.clusterGateway.clientGroupIdentityPenetration) "false") (include "kubevela-cluster-gateway.ignoresPenetration" .) }}
 {{- fail (printf "multicluster.clusterGateway.image.tag %s: multicluster.clusterGateway.clientGroupIdentityPenetration needs cluster-gateway v1.10.0 or later. Set the tag to v1.10.0 or later (an upgrade with --reuse-values keeps the previous chart's tag), or set multicluster.clusterGateway.clientGroupIdentityPenetration=false" (toString .Values.multicluster.clusterGateway.image.tag)) }}
 {{- end }}

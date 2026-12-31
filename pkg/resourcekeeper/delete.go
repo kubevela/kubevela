@@ -68,7 +68,6 @@ func (h *resourceKeeper) Delete(ctx context.Context, manifests []*unstructured.U
 
 func (h *resourceKeeper) delete(ctx context.Context, manifest *unstructured.Unstructured, cfg *deleteConfig) (err error) {
 	clusterCtx := pkgmulticluster.WithCluster(ctx, oam.GetCluster(manifest))
-	deleteCtx := h.asRequester(clusterCtx)
 
 	// A caller can pass only the identity of a resource, which is all a workflow kube.#Delete step
 	// has. What protects the resource, such as its sharer list and the labels a garbage-collect rule
@@ -125,5 +124,9 @@ func (h *resourceKeeper) delete(ctx context.Context, manifest *unstructured.Unst
 		},
 		SkipGC: cfg.skipGC,
 	}
-	return DeleteManagedResource(deleteCtx, h.Client, mr, live, h.owner, h.policies.GarbageCollect)
+	pending, err := deleteManagedResourceWithRetry(h.asOwnerOf(clusterCtx, live), h.Client, mr, live, h.owner, h.policies.GarbageCollect, false, h.opts.BeforeDelete)
+	if err == nil && pending {
+		return errors.Wrapf(ErrDeletePending, "resource %s", mr.ResourceKey())
+	}
+	return err
 }

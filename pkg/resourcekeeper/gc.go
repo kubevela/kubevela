@@ -264,7 +264,7 @@ func (h *gcHandler) scan(ctx context.Context) (inactiveRTs []*v1beta1.ResourceTr
 				if rt != nil {
 					inactive := true
 					for _, mr := range rt.Spec.ManagedResources {
-						entry := h.cache.get(h.asRequester(ctx), mr)
+						entry := h.cache.get(h.asReaderOf(ctx, mr), mr)
 						if entry.err == nil && (entry.gcExecutorRT != rt || !entry.exists) {
 							continue
 						}
@@ -311,7 +311,7 @@ func (h *gcHandler) Mark(ctx context.Context) error {
 // checkAndRemoveResourceTrackerFinalizer return (all resource recycled, error)
 func (h *gcHandler) checkAndRemoveResourceTrackerFinalizer(ctx context.Context, rt *v1beta1.ResourceTracker) (bool, v1beta1.ManagedResource, error) {
 	for _, mr := range rt.Spec.ManagedResources {
-		entry := h.cache.get(h.asRequester(ctx), mr)
+		entry := h.cache.get(h.asReaderOf(ctx, mr), mr)
 		if entry.err != nil {
 			return false, entry.mr, entry.err
 		}
@@ -356,7 +356,6 @@ func (h *gcHandler) Sweep(ctx context.Context) (finished bool, waiting []v1beta1
 }
 
 func (h *gcHandler) recycleResourceTracker(ctx context.Context, rt *v1beta1.ResourceTracker) error {
-	ctx = h.asRequester(ctx)
 	switch h.cfg.order {
 	case v1alpha1.OrderDependency:
 		// Without dependency information, dependency order is plain order.
@@ -389,7 +388,7 @@ func (h *gcHandler) deleteIndependentComponent(ctx context.Context, mr v1beta1.M
 		dependentClear := true
 		for _, mr := range rt.Spec.ManagedResources {
 			if slices.Contains(dependent, mr.Component) {
-				entry := h.cache.get(ctx, mr)
+				entry := h.cache.get(h.asReaderOf(ctx, mr), mr)
 				if entry.gcExecutorRT != rt {
 					continue
 				}
@@ -429,7 +428,7 @@ func UpdateSharedManagedResourceOwner(ctx context.Context, cli client.Client, ma
 }
 
 func (h *gcHandler) deleteManagedResource(ctx context.Context, mr v1beta1.ManagedResource, rt *v1beta1.ResourceTracker) error {
-	entry := h.cache.get(ctx, mr)
+	entry := h.cache.get(h.asReaderOf(ctx, mr), mr)
 	if entry.gcExecutorRT != rt {
 		return nil
 	}
@@ -439,8 +438,10 @@ func (h *gcHandler) deleteManagedResource(ctx context.Context, mr v1beta1.Manage
 	if !entry.exists {
 		return nil
 	}
-	// a copy: a retry overwrites it
-	if err := deleteManagedResourceWithRetry(ctx, h.Client, mr, entry.obj.DeepCopy(), h.owner, h.policies.GarbageCollect, true); err != nil {
+	// a copy: a retry overwrites it. A delete held by BeforeDelete leaves the resource, so its
+	// tracker keeps its finalizer and garbage collection reports unfinished until a later pass
+	// deletes it.
+	if _, err := deleteManagedResourceWithRetry(h.asOwnerOf(ctx, entry.obj), h.Client, mr, entry.obj.DeepCopy(), h.owner, h.policies.GarbageCollect, true, h.opts.BeforeDelete); err != nil {
 		return err
 	}
 	// Keep this pass's dependency snapshot stable. The next Sweep must read
@@ -455,18 +456,23 @@ func (h *gcHandler) deleteManagedResource(ctx context.Context, mr v1beta1.Manage
 // is deleted. garbageCollectPolicy may be nil. On a conflict, obj is read again and the
 // decision retaken.
 func DeleteManagedResource(ctx context.Context, cli client.Client, mr v1beta1.ManagedResource, obj *unstructured.Unstructured, owner resourcetracker.Tracked, garbageCollectPolicy *v1alpha1.GarbageCollectPolicySpec) error {
-	return deleteManagedResourceWithRetry(ctx, cli, mr, obj, owner, garbageCollectPolicy, false)
+	_, err := deleteManagedResourceWithRetry(ctx, cli, mr, obj, owner, garbageCollectPolicy, false, nil)
+	return err
 }
 
 // GC must recheck management after a refresh. Explicit workflow deletes also allow
 // unmanaged resources, so for those the recheck applies only if owner managed it at first.
-func deleteManagedResourceWithRetry(ctx context.Context, cli client.Client, mr v1beta1.ManagedResource, obj *unstructured.Unstructured, owner resourcetracker.Tracked, garbageCollectPolicy *v1alpha1.GarbageCollectPolicySpec, managedOnly bool) error {
+// beforeDelete, when set, runs only when the resource is to be deleted; pending reports that
+// it held the delete.
+func deleteManagedResourceWithRetry(ctx context.Context, cli client.Client, mr v1beta1.ManagedResource, obj *unstructured.Unstructured, owner resourcetracker.Tracked,
+	garbageCollectPolicy *v1alpha1.GarbageCollectPolicySpec, managedOnly bool, beforeDelete func(context.Context, *unstructured.Unstructured) (bool, error)) (pending bool, err error) {
 	_ctx := pkgmulticluster.WithCluster(ctx, mr.Cluster)
 	uid := obj.GetUID()
 	// an explicit delete of a resource owner manages must not delete it once another takes it over
 	managedOnly = managedOnly || IsResourceManaged(obj, owner)
 	refresh := false
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		pending = false
 		if refresh {
 			// as the keeper: the requester may not be allowed to get
 			latest := &unstructured.Unstructured{}
@@ -486,19 +492,23 @@ func deleteManagedResourceWithRetry(ctx context.Context, cli client.Client, mr v
 			return nil
 		}
 		refresh = true
-		return deleteManagedResource(_ctx, cli, mr, obj, owner, garbageCollectPolicy)
+		var derr error
+		pending, derr = deleteManagedResource(_ctx, cli, mr, obj, owner, garbageCollectPolicy, beforeDelete)
+		return derr
 	})
+	return pending, err
 }
 
-func deleteManagedResource(ctx context.Context, cli client.Client, mr v1beta1.ManagedResource, obj *unstructured.Unstructured, owner resourcetracker.Tracked, garbageCollectPolicy *v1alpha1.GarbageCollectPolicySpec) error {
+func deleteManagedResource(ctx context.Context, cli client.Client, mr v1beta1.ManagedResource, obj *unstructured.Unstructured, owner resourcetracker.Tracked,
+	garbageCollectPolicy *v1alpha1.GarbageCollectPolicySpec, beforeDelete func(context.Context, *unstructured.Unstructured) (bool, error)) (pending bool, err error) {
 	var lastSharer bool
 	if annotations := obj.GetAnnotations(); annotations != nil && annotations[oam.AnnotationAppSharedBy] != "" {
 		sharedBy := apply.RemoveSharer(annotations[oam.AnnotationAppSharedBy], owner.Key())
 		if sharedBy != "" {
 			if err := UpdateSharedManagedResourceOwner(ctx, cli, obj, sharedBy); err != nil {
-				return errors.Wrapf(err, "failed to remove sharer from resource %s", mr.ResourceKey())
+				return false, errors.Wrapf(err, "failed to remove sharer from resource %s", mr.ResourceKey())
 			}
-			return nil
+			return false, nil
 		}
 		lastSharer = true
 		kubeutil.RemoveAnnotations(obj, []string{oam.AnnotationAppSharedBy})
@@ -512,7 +522,17 @@ func deleteManagedResource(ctx context.Context, cli client.Client, mr v1beta1.Ma
 
 	if mr.SkipGC || owner.Orphaning() || isOrphan {
 		owner.Release(obj)
-		return errors.Wrapf(cli.Update(ctx, obj), "skipping deletion for resource")
+		return false, errors.Wrapf(cli.Update(ctx, obj), "skipping deletion for resource")
+	}
+
+	if beforeDelete != nil {
+		ready, err := beforeDelete(ctx, obj)
+		if err != nil {
+			return false, errors.Wrapf(err, "before deleting resource %s", mr.ResourceKey())
+		}
+		if !ready {
+			return true, nil
+		}
 	}
 
 	// guard against a replaced object, and a sharer joining the last one
@@ -525,9 +545,9 @@ func deleteManagedResource(ctx context.Context, cli client.Client, mr v1beta1.Ma
 	}
 	opts = append(opts, preconditions)
 	if err := cli.Delete(ctx, obj, opts...); err != nil && !kerrors.IsNotFound(err) {
-		return errors.Wrapf(err, "failed to delete resource %s", mr.ResourceKey())
+		return false, errors.Wrapf(err, "failed to delete resource %s", mr.ResourceKey())
 	}
-	return nil
+	return false, nil
 }
 
 func (h *gcHandler) Finalize(ctx context.Context) error {
