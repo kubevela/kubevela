@@ -30,6 +30,8 @@ test-cli-gen:
 unit-test-core:
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test -coverprofile=coverage.txt $(shell go list ./pkg/... ./cmd/... ./apis/... ./references/... | grep -v apiserver | grep -v applicationconfiguration)
 	go test ./hack/downgradetest/
+	# -count=1: a cached pass would hide a certificate that has since come close to expiry
+	go test -count=1 ./test/e2e-framework
 
 ## test-definitions: Run the shipped definitions' tests (failing any @pending case that now passes), then check every definition and parameter is covered
 test-definitions: envtest
