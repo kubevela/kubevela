@@ -302,6 +302,6 @@ _w: kube.#Apply & {}
 	}
 	require.NoError(t, CheckTenantPolicyTemplate(reads))
 	require.ErrorContains(t, CheckTenantPolicyCalls(`import "vela/http"
-`), "may not reach the network")
+`), "policy templates outside vela-system may not write or reach the network")
 	require.ErrorContains(t, CheckWorkloadTemplate(reads), "vela/config", "a component, trait or default-scope policy may not")
 }

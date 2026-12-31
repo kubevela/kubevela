@@ -19,7 +19,7 @@ package config
 	$returns?: {
 		#Summary
 
-		// +usage=Whether the Config exists. When it does not, only its name and namespace are set
+		// +usage=Whether the Config exists. When it does not, its name and namespace are set and the rest is empty
 		found: bool
 		// +usage=Why the controller could not render it, when the phase is Error
 		message: string
@@ -72,7 +72,7 @@ package config
 	$returns?: {
 		#TemplateSummary
 
-		// +usage=Whether the template exists. When it does not, only its name and namespace are set
+		// +usage=Whether the template exists. When it does not, its name and namespace are set and the rest is empty
 		found: bool
 		// +usage=Why the controller could not read it, when the phase is Error
 		message: string

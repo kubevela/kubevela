@@ -25,6 +25,8 @@ import (
 
 	"cuelang.org/go/cue/ast"
 	"cuelang.org/go/cue/parser"
+
+	"github.com/oam-dev/kubevela/pkg/oam"
 )
 
 // refusedWorkloadImports are packages component, trait and policy templates
@@ -107,8 +109,11 @@ func checkTemplate(src string, allowed map[string]bool) error {
 		return nil
 	}
 	sort.Strings(problems)
-	if allowed["vela/http"] {
+	switch {
+	case allowed["vela/http"]:
 		return fmt.Errorf("policy templates may not write to the cluster: %s", strings.Join(problems, "; "))
+	case len(allowed) > 0:
+		return fmt.Errorf("policy templates outside %s may not write or reach the network: %s", oam.SystemDefinitionNamespace, strings.Join(problems, "; "))
 	}
 	return fmt.Errorf("component, trait and policy templates may not write or reach the network: %s", strings.Join(problems, "; "))
 }

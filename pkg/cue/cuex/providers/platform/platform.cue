@@ -66,7 +66,7 @@ package platform
 	$returns?: {
 		#InstalledDefinition
 
-		// +usage=Whether the definition is installed. When it is not, only what was asked for is set
+		// +usage=Whether the definition is installed. When it is not, what was asked for is set and the rest is empty
 		found: bool
 		// +usage=The JSON Schema of its parameters. Absent when it could not be read, and message says why
 		parameters?: {...}
@@ -108,7 +108,7 @@ package platform
 	$returns?: {
 		#EnabledAddon
 
-		// +usage=Whether the addon is enabled. When it is not, only its name is set
+		// +usage=Whether the addon is enabled. When it is not, its name is set and the rest is empty
 		found: bool
 	}
 }

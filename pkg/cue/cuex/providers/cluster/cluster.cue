@@ -17,7 +17,7 @@ package cluster
 	$returns?: {
 		#Cluster
 
-		// +usage=Whether the cluster is joined. When it is not, only its name is set
+		// +usage=Whether the cluster is joined. When it is not, its name is set and the rest is empty
 		found: bool
 	}
 }
