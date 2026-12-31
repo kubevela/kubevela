@@ -3,11 +3,14 @@
 # KEP-2.4: Dispatcher Implementations
 
 **Status:** Drafting (Not ready for consumption)  
-**Parent:** [vNext Roadmap](../README.md)
+**Parent:** [vNext Roadmap](../README.md)  
+The build reference, with the files, types, flows, settings, messages and tests as built, is [implementation.md](implementation.md).
 
 A `Dispatcher` is the pluggable delivery mechanism the hub application-controller uses to place rendered resources onto target clusters. Each Dispatcher implementation handles a different cluster connectivity model.
 
-This KEP defines the dispatcher feature contract first, then maps it to current baseline behavior and planned architecture.
+This KEP defines the dispatcher feature contract first, then maps it to current baseline behavior and planned architecture. Under Component dispatch ([KEP-2.3](../2.3-hub-controller/README.md)), what a Dispatcher delivers is a signed `Component` and its payload rather than loose rendered resources; see [Dispatchers Deliver Components](#dispatchers-deliver-components).
+
+**What is built.** No `Dispatcher` CR, `DispatcherDefinition`, dispatcher selection or OCM delivery exists, on upstream master or on the component dispatch branch. What is built is delivery in Go: the Application controller picks one of two implementations of a `componentDelivery` interface. It applies rendered resources in process through cluster-gateway, as today, unless the Application carries `app.oam.dev/dispatch: component` and the `EnableComponentDispatch` gate is on. Then it writes one signed `Component` and its payload Secret per component per placement, through cluster-gateway, the hub's own cluster included, where vela-agent runs inside vela-core.
 
 ## Feature Scope
 
@@ -26,7 +29,9 @@ Core feature responsibilities:
 
 ## Feature Contract (Current Baseline)
 
-Current baseline uses a `Dispatcher` CR with CUE templates evaluated at runtime by the deploy workflow step.
+**Proposed, not built.** No `Dispatcher` CR exists on upstream master or on the component dispatch branch, so "baseline" here and below names the proposal's starting point, not shipped behaviour.
+
+The baseline uses a `Dispatcher` CR with CUE templates evaluated at runtime by the deploy workflow step.
 
 Contracted template fields:
 
@@ -45,7 +50,7 @@ Contracted runtime behavior:
 
 ## Architecture flow (code-informed)
 
-The diagrams below describe the dispatcher flow as implemented in the reference implementation branch, and the code surface typically touched to evolve it.
+**Proposed, not built.** The diagrams below describe the dispatcher flow as implemented in the reference implementation branch, and the code surface typically touched to evolve it. That branch is not on upstream master, and none of it is on the component dispatch branch.
 
 ### Dispatcher-enabled flow
 
@@ -181,9 +186,40 @@ As a result, dispatchers can start using new policy properties by updating CUE t
 
 This keeps platform extensibility high while maintaining a stable dispatch runtime contract.
 
+## Dispatchers Deliver Components
+
+With Component dispatch, packaging and delivery are two layers:
+
+| Layer | Owns | Written in |
+|---|---|---|
+| Component packaging (KEP-2.3) | One `Component` per component per target: resource index, apply options, health, observations, payload Secret, signature, revision, tombstones | Go, in the application-controller. Never in a template, so no template can alter what is signed |
+| Dispatcher (this KEP) | Which targets (`targetsTemplate`), and how the Component and its payload reach each one (`dispatchTemplate`): written locally, written through cluster-gateway, or wrapped in a `ManifestWork` | CUE |
+| vela-agent (KEP-2.2) | Verifying, applying, tracking, health | Go, in the target cluster |
+
+The split is built, but today the Dispatcher layer is Go too, with cluster-gateway as the only transport. The CUE `dispatchTemplate` below is proposed, not built; it would sit where the Go delivery writes the pair today. For the built path, status mapping needs no template: the hub reads `Component.status` straight back through cluster-gateway.
+
+For a Component-dispatching Application, `dispatchTemplate` receives the packaged objects instead of the rendered outputs:
+
+```cue
+context: {
+  component: {...}     // the signed Component
+  payload:   {...}     // its payload Secret (ciphertext once payloads are encrypted)
+  target: {clusterName: string, namespace: string}
+}
+output: {...}          // what to write: the pair itself, or an envelope around it
+```
+
+A template may wrap the pair but must not change it: anything it alters fails verification at vela-agent.
+
+`statusMappingTemplate` and `healthOverrideTemplate` read the delivered `Component.status` (directly, or from envelope feedback such as `ManifestWork` status) and map it to `observedRevision`, health and `status.observed`. Since every Component has the same status shape, one mapping serves every component type.
+
+Which path an Application takes is still its own choice: the per-Application opt-in in KEP-2.3. Dispatcher selection, below, is unchanged by it.
+
 ## Dispatcher Selection
 
 ### Current precedence
+
+**Proposed, not built.** What is built: the delivery is chosen by the Application's `app.oam.dev/dispatch` annotation alone.
 
 Dispatcher used by deploy workflow step:
 
@@ -197,6 +233,8 @@ Dispatcher used by deploy workflow step:
 - Component-level dispatcher preference (future enhancement candidate)
 
 ## Compatibility and migration guarantees
+
+**Proposed, not built.** These guarantees apply once Dispatchers exist.
 
 ### Default behavior compatibility
 
@@ -219,6 +257,8 @@ The `default` dispatcher is the compatibility anchor for migration.
 - Dispatcher validation should reject malformed templates before they can affect runtime paths.
 
 ## Failure semantics (current baseline)
+
+**Proposed, not built.** 
 
 | Stage | Failure behavior | Fallback |
 |---|---|---|
@@ -259,7 +299,7 @@ Therefore, dispatcher management is a platform-trust operation.
 
 ## Target Architecture (Planned): DispatcherDefinition CRD
 
-Each dispatcher is planned to become a `DispatcherDefinition` custom resource (similar extensibility model to `ComponentDefinition` and `TraitDefinition`), with behavior expressed in CUE and loaded dynamically.
+**Proposed, not built.** Each dispatcher is planned to become a `DispatcherDefinition` custom resource (similar extensibility model to `ComponentDefinition` and `TraitDefinition`), with behavior expressed in CUE and loaded dynamically.
 
 ```yaml
 apiVersion: core.oam.dev/v1beta1
@@ -295,7 +335,7 @@ spec:
 
 ## Topology Schema Registration (Planned)
 
-Each DispatcherDefinition is planned to ship a `topology.cue` schema that the operator registers as a `ConfigTemplate`. Teams then create named `Config` instances from those templates.
+**Proposed, not built.** Each DispatcherDefinition is planned to ship a `topology.cue` schema that the operator registers as a `ConfigTemplate`. Teams then create named `Config` instances from those templates.
 
 ```
 cluster-gateway-dispatcher/
@@ -316,13 +356,15 @@ The migration objective remains unchanged: swap topology template + properties w
 
 The long-term contract remains: topology resolution should be dispatcher-agnostic, so hub dependency ordering can call a dispatcher-owned resolver to map named topology groups to target clusters before waiting on cross-cluster exports.
 
-The current baseline partially prepares this path (dispatcher-driven target resolution via templates), while full `ResolveTopologyGroup` + ConfigTemplate-backed topology remains planned.
+The proposed baseline partially prepares this path (dispatcher-driven target resolution via templates), while full `ResolveTopologyGroup` + ConfigTemplate-backed topology remains planned.
 
 ## Relationship to KEP-2.18 (ConfigTemplate & Config CRDs)
 
 This KEP still depends on KEP-2.18 for the full dispatcher-owned topology template lifecycle. In the target design, the operator ensures required topology templates exist before dispatcher processing proceeds, and surfaces degraded conditions when required topology templates are missing.
 
 ## OCM rationale and examples
+
+**Proposed, not built.** OCM delivery is not part of the component dispatch build.
 
 ### Why dispatcher abstraction matters for OCM
 
@@ -370,6 +412,8 @@ In this model, OCM concerns (work namespace, naming, feedback rules, condition i
 
 ### Health/status implication
 
+> With Component dispatch, the `ManifestWork` carries one `Component` and its payload, and feedback rules only ever need the Component's own status fields (`observedRevision`, health, `status.observed`). vela-agent evaluates health against the real resources on the managed cluster, and the hub asks for specific live fields through `spec.observe`. That removes both constraints below: no per-kind status recovery, and no JSONPaths against CUE-shaped resources. The rest of this section describes the baseline without Component dispatch.
+
 When dispatch target is `ManifestWork`, native workload health (`Deployment` status, etc.) is not always directly available in the same shape expected by default component health templates.
 
 Dispatcher-level status mapping and health override exist to bridge this gap:
@@ -409,9 +453,9 @@ The following examples illustrate the contract, but are not the feature definiti
 
 | Example Dispatcher | Mechanism | Topology resolution | Status |
 |---|---|---|---|
-| `local` | Direct API server write (same cluster) | Namespace selector only | Planned |
-| `default` (cluster-gateway style) | Direct/cluster-gateway dispatch templates | Policy-derived placements via `targetsTemplate` | Available |
-| `ocm-manifestwork` | OCM `ManifestWork` API | Hub target + OCM policy properties | Available |
+| `local` | Direct API server write (same cluster) | Namespace selector only | Proposed. Delivery to the hub's own cluster is built in Go, with no Dispatcher |
+| `default` (cluster-gateway style) | Direct/cluster-gateway dispatch templates | Policy-derived placements via `targetsTemplate` | Proposed. Delivery through cluster-gateway is built in Go, with no Dispatcher |
+| `ocm-manifestwork` | OCM `ManifestWork` API | Hub target + OCM policy properties | Proposed |
 
 ### Example: custom dispatcher with `internal-topology` policy groups
 
@@ -518,3 +562,4 @@ With this default:
 - Define lifecycle and validation model for dispatcher-owned topology templates (`ConfigTemplate` integration).
 - Specify protected-baseline policy for `default` dispatcher mutation prevention in production installs.
 - Evaluate component-level dispatcher preference model and precedence contract.
+- Ship built-in Component-delivering templates for local, cluster-gateway and OCM `ManifestWork`, with a shared status mapping for `Component.status`.
