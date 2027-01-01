@@ -416,8 +416,9 @@ func (t *Template) GetPatchContainerConfig() *PatchContainerConfig {
 	return t.patchContainerConfig
 }
 
-// SetRawPatchBlock sets a raw CUE block for the patch section.
-// This allows traits to define complex patch structures directly in CUE.
+// SetRawPatchBlock sets a raw CUE block for a trait's patch section. It
+// replaces the patch built with Patch(); the rest of the template is still
+// generated. Components ignore it.
 func (t *Template) SetRawPatchBlock(block string) *Template {
 	t.rawPatchBlock = block
 	return t
@@ -428,8 +429,10 @@ func (t *Template) GetRawPatchBlock() string {
 	return t.rawPatchBlock
 }
 
-// SetRawParameterBlock sets a raw CUE block for the parameter section.
-// This allows traits to define complex parameter schemas directly in CUE.
+// SetRawParameterBlock sets a raw CUE block for a trait's parameter section.
+// It replaces the block generated from Params(...) or by UsePatchContainer,
+// so those parameters are not written. Use it for markers or constraints the
+// parameter builders can't express. Components ignore it.
 func (t *Template) SetRawParameterBlock(block string) *Template {
 	t.rawParameterBlock = block
 	return t
@@ -440,9 +443,9 @@ func (t *Template) GetRawParameterBlock() string {
 	return t.rawParameterBlock
 }
 
-// SetRawOutputsBlock sets a raw CUE block for the outputs section.
-// This allows traits to define K8s resources to create directly in CUE.
-// Use this for traits that generate Services, Ingresses, HPAs, PVCs, etc.
+// SetRawOutputsBlock sets a raw CUE block for a trait's outputs section.
+// It replaces the outputs built with Outputs() and OutputsGroupIf(); the rest
+// of the template is still generated. Components ignore it.
 func (t *Template) SetRawOutputsBlock(block string) *Template {
 	t.rawOutputsBlock = block
 	return t
@@ -453,9 +456,9 @@ func (t *Template) GetRawOutputsBlock() string {
 	return t.rawOutputsBlock
 }
 
-// SetRawHeaderBlock sets a raw CUE block for let bindings and pre-output declarations.
-// This allows traits to define local variables and helper expressions in CUE.
-// Use this for let bindings, helper lists, and other declarations that come before outputs.
+// SetRawHeaderBlock sets a raw CUE block for let bindings and other
+// declarations written at the top of the template, before any fluent let
+// bindings, patch and outputs. Traits and components both use it.
 func (t *Template) SetRawHeaderBlock(block string) *Template {
 	t.rawHeaderBlock = block
 	return t
