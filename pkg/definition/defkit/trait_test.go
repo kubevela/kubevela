@@ -19,6 +19,10 @@ package defkit_test
 import (
 	"strings"
 
+	"cuelang.org/go/cue"
+	"cuelang.org/go/cue/cuecontext"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -1246,7 +1250,7 @@ template: {
 			Expect(cue).To(ContainSubstring("command: [...string]"))
 		})
 
-		It("should still use full raw mode when raw parameter block is set", func() {
+		It("writes a raw parameter block once, in place of the generated one", func() {
 			trait := defkit.NewTrait("raw-all").
 				Description("test").
 				AppliesTo("deployments.apps").
@@ -1261,8 +1265,90 @@ template: {
 
 			Expect(cue).To(ContainSubstring("replicas: parameter.replicas"))
 			Expect(cue).To(ContainSubstring("replicas: *1 | int"))
-			// Should NOT have a duplicate parameter block
-			Expect(strings.Count(cue, "parameter:")).To(Equal(2)) // one in patch ref, one in param block
+			Expect(strings.Count(cue, "parameter:")).To(Equal(1))
+		})
+	})
+
+	Context("Raw blocks mixed with the fluent API", func() {
+		// template returns the trait's template as valid CUE, or fails the spec.
+		template := func(trait *defkit.TraitDefinition) cue.Value {
+			spec := fromCUE(trait.ToCue())
+			tmpl, _, err := unstructured.NestedString(spec, "schematic", "cue", "template")
+			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+			v := cuecontext.New().CompileString(tmpl)
+			ExpectWithOffset(1, v.Err()).NotTo(HaveOccurred(), tmpl)
+			return v
+		}
+		exists := func(v cue.Value, path string) bool {
+			return v.LookupPath(cue.ParsePath(path)).Exists()
+		}
+		service := defkit.NewResource("v1", "Service").Set("spec.type", defkit.Lit("ClusterIP"))
+
+		It("keeps fluent outputs and patch when the parameter block is raw", func() {
+			v := template(defkit.NewTrait("raw-param").
+				Template(func(tpl *defkit.Template) {
+					tpl.Patch().Set("metadata.labels.app", defkit.Lit("web"))
+					tpl.Outputs("svc", service)
+					tpl.SetRawParameterBlock(`parameter: port: *80 | int`)
+				}))
+
+			Expect(exists(v, "patch.metadata.labels.app")).To(BeTrue())
+			Expect(exists(v, "outputs.svc.spec.type")).To(BeTrue())
+			Expect(exists(v, "parameter.port")).To(BeTrue())
+		})
+
+		It("keeps fluent outputs and params when the patch block is raw", func() {
+			v := template(defkit.NewTrait("raw-patch").
+				Params(defkit.Int("replicas").Default(1)).
+				Template(func(tpl *defkit.Template) {
+					tpl.SetRawPatchBlock(`patch: spec: replicas: parameter.replicas`)
+					tpl.Outputs("svc", service)
+				}))
+
+			Expect(exists(v, "patch.spec.replicas")).To(BeTrue())
+			Expect(exists(v, "outputs.svc.spec.type")).To(BeTrue())
+			Expect(exists(v, "parameter.replicas")).To(BeTrue())
+		})
+
+		It("keeps the fluent patch and params when the outputs block is raw", func() {
+			v := template(defkit.NewTrait("raw-outputs").
+				Params(defkit.String("name")).
+				Template(func(tpl *defkit.Template) {
+					tpl.Patch().Set("metadata.labels.app", defkit.Lit("web"))
+					tpl.SetRawOutputsBlock(`outputs: cm: {apiVersion: "v1", kind: "ConfigMap"}`)
+				}))
+
+			Expect(exists(v, "patch.metadata.labels.app")).To(BeTrue())
+			Expect(exists(v, "outputs.cm.kind")).To(BeTrue())
+			Expect(exists(v, "parameter.name")).To(BeTrue())
+		})
+
+		It("writes a raw header before the fluent patch and outputs", func() {
+			cueStr := defkit.NewTrait("raw-header").
+				Template(func(tpl *defkit.Template) {
+					tpl.SetRawHeaderBlock(`let _app = "web"`)
+					tpl.Patch().Set("metadata.labels.app", defkit.Reference("_app"))
+					tpl.Outputs("svc", service)
+				}).ToCue()
+
+			Expect(cueStr).To(ContainSubstring(`let _app = "web"`))
+			Expect(strings.Index(cueStr, "let _app")).To(BeNumerically("<", strings.Index(cueStr, "patch:")))
+			Expect(cueStr).To(ContainSubstring("outputs:"))
+		})
+
+		It("uses the raw block when the same section is also set fluently", func() {
+			v := template(defkit.NewTrait("raw-wins").
+				Params(defkit.String("ignored")).
+				Template(func(tpl *defkit.Template) {
+					tpl.Outputs("svc", service)
+					tpl.SetRawOutputsBlock(`outputs: cm: {apiVersion: "v1", kind: "ConfigMap"}`)
+					tpl.SetRawParameterBlock(`parameter: port: *80 | int`)
+				}))
+
+			Expect(exists(v, "outputs.cm")).To(BeTrue())
+			Expect(exists(v, "outputs.svc")).To(BeFalse())
+			Expect(exists(v, "parameter.port")).To(BeTrue())
+			Expect(exists(v, "parameter.ignored")).To(BeFalse())
 		})
 	})
 

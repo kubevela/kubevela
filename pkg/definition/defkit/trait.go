@@ -746,17 +746,24 @@ func (g *TraitCUEGenerator) GenerateTemplate(t *TraitDefinition) string {
 
 	// Check if using Template API
 	usedPatchContainer := false
+	rawParam := ""
 	if t.HasTemplate() {
 		// Check if PatchContainer is configured (it generates its own parameter block)
 		tpl := NewTemplate()
 		t.GetTemplate()(tpl)
 		usedPatchContainer = tpl.GetPatchContainerConfig() != nil
+		rawParam = tpl.GetRawParameterBlock()
 
 		g.writeUnifiedTemplate(&sb, t, 1)
 	}
 
-	// Generate parameter section (skip if PatchContainer already generated it)
-	if !usedPatchContainer {
+	// Generate parameter section. PatchContainer writes its own, and a raw
+	// parameter block replaces the one built from Params.
+	switch {
+	case usedPatchContainer:
+	case rawParam != "":
+		g.writeRawBlock(&sb, rawParam, 1)
+	default:
 		sb.WriteString(g.generateParameterBlock(t, 1))
 	}
 
@@ -790,14 +797,9 @@ func (g *TraitCUEGenerator) writeUnifiedTemplate(sb *strings.Builder, t *TraitDe
 		return
 	}
 
-	// Handle raw blocks (for init-container, expose, hpa and similar traits)
-	// Check if any raw block is set
-	hasRawBlocks := tpl.GetRawPatchBlock() != "" || tpl.GetRawOutputsBlock() != "" ||
-		tpl.GetRawParameterBlock() != "" || tpl.GetRawHeaderBlock() != ""
-	if hasRawBlocks {
-		g.writeRawBlocks(sb, tpl, depth)
-		return
-	}
+	// A raw block replaces only its own section; the rest still comes from the
+	// fluent API. The raw parameter block is written by GenerateTemplate.
+	g.writeRawBlock(sb, tpl.GetRawHeaderBlock(), depth)
 
 	// Render let bindings before patch/outputs
 	for _, lb := range tpl.GetLetBindings() {
@@ -806,7 +808,9 @@ func (g *TraitCUEGenerator) writeUnifiedTemplate(sb *strings.Builder, t *TraitDe
 	}
 
 	// Generate patch block if present
-	if tpl.HasPatch() {
+	if rawPatch := tpl.GetRawPatchBlock(); rawPatch != "" {
+		g.writeRawBlock(sb, rawPatch, depth)
+	} else if tpl.HasPatch() {
 		// Write patch strategy comment if set
 		if tpl.GetPatchStrategy() != "" {
 			sb.WriteString(fmt.Sprintf("%s// +patchStrategy=%s\n", indent, tpl.GetPatchStrategy()))
@@ -822,7 +826,9 @@ func (g *TraitCUEGenerator) writeUnifiedTemplate(sb *strings.Builder, t *TraitDe
 	// trait that uses only OutputsGroupIf with no plain Outputs sibling.
 	outputs := tpl.GetOutputs()
 	outputGroups := tpl.GetOutputGroups()
-	if len(outputs) > 0 || len(outputGroups) > 0 {
+	if rawOutputs := tpl.GetRawOutputsBlock(); rawOutputs != "" {
+		g.writeRawBlock(sb, rawOutputs, depth)
+	} else if len(outputs) > 0 || len(outputGroups) > 0 {
 		sb.WriteString(fmt.Sprintf("%soutputs: {\n", indent))
 		if len(outputs) > 0 {
 			for _, name := range sortedKeys(outputs) {
@@ -843,39 +849,15 @@ func (g *TraitCUEGenerator) writeUnifiedTemplate(sb *strings.Builder, t *TraitDe
 	}
 }
 
-// writeRawBlocks writes raw CUE blocks for header, patch, outputs, and parameter.
-// This is used for traits with complex structures that cannot be
-// expressed using the fluent API (like init-container, expose, hpa, etc.).
-// Order: header (let bindings) -> patch -> outputs -> parameter
-func (g *TraitCUEGenerator) writeRawBlocks(sb *strings.Builder, tpl *Template, depth int) {
+// writeRawBlock writes a raw CUE block at the given depth. An empty block
+// writes nothing.
+func (g *TraitCUEGenerator) writeRawBlock(sb *strings.Builder, block string, depth int) {
+	if block == "" {
+		return
+	}
 	indent := strings.Repeat(g.indent, depth)
-
-	// Write raw header block (let bindings and pre-output declarations)
-	if rawHeader := tpl.GetRawHeaderBlock(); rawHeader != "" {
-		for _, line := range strings.Split(strings.TrimSpace(rawHeader), "\n") {
-			sb.WriteString(fmt.Sprintf("%s%s\n", indent, line))
-		}
-	}
-
-	// Write raw patch block
-	if rawPatch := tpl.GetRawPatchBlock(); rawPatch != "" {
-		for _, line := range strings.Split(strings.TrimSpace(rawPatch), "\n") {
-			sb.WriteString(fmt.Sprintf("%s%s\n", indent, line))
-		}
-	}
-
-	// Write raw outputs block
-	if rawOutputs := tpl.GetRawOutputsBlock(); rawOutputs != "" {
-		for _, line := range strings.Split(strings.TrimSpace(rawOutputs), "\n") {
-			sb.WriteString(fmt.Sprintf("%s%s\n", indent, line))
-		}
-	}
-
-	// Write raw parameter block
-	if rawParam := tpl.GetRawParameterBlock(); rawParam != "" {
-		for _, line := range strings.Split(strings.TrimSpace(rawParam), "\n") {
-			sb.WriteString(fmt.Sprintf("%s%s\n", indent, line))
-		}
+	for _, line := range strings.Split(strings.TrimSpace(block), "\n") {
+		sb.WriteString(fmt.Sprintf("%s%s\n", indent, line))
 	}
 }
 
