@@ -1350,6 +1350,27 @@ template: {
 			Expect(tmpl).To(ContainSubstring("outputs:"))
 		})
 
+		It("replaces the parameter block PatchContainer generates", func() {
+			trait := defkit.NewTrait("raw-param-patch-container").
+				Template(func(tpl *defkit.Template) {
+					tpl.UsePatchContainer(defkit.PatchContainerConfig{
+						ContainerNameParam:   "containerName",
+						DefaultToContextName: true,
+						PatchFields: defkit.PatchFields(
+							defkit.PatchField("image"),
+						),
+					})
+					tpl.SetRawParameterBlock("parameter: {\n\t// +immutable\n\tcontainerName: *\"\" | string\n\timage?: string\n}")
+				})
+			// PatchContainer refers to context, so the template is checked as text.
+			tmpl, _, err := unstructured.NestedString(fromCUE(trait.ToCue()), "schematic", "cue", "template")
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(strings.Count(tmpl, "parameter:")).To(Equal(1))
+			Expect(schema.ImmutableFieldsFromTemplate(tmpl)).To(Equal(map[string]bool{"containerName": true}))
+			Expect(tmpl).To(ContainSubstring("patch: spec: template: spec:"))
+		})
+
 		It("uses the raw block when the same section is also set fluently", func() {
 			v := template(defkit.NewTrait("raw-wins").
 				Params(defkit.String("ignored")).

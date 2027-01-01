@@ -430,8 +430,8 @@ func (t *Template) GetRawPatchBlock() string {
 }
 
 // SetRawParameterBlock sets a raw CUE block for a trait's parameter section.
-// It replaces the block generated from Params(...), so parameters declared
-// with Params are not written. Use it for markers or constraints the
+// It replaces the block generated from Params(...) or by UsePatchContainer,
+// so those parameters are not written. Use it for markers or constraints the
 // parameter builders can't express. Components ignore it.
 func (t *Template) SetRawParameterBlock(block string) *Template {
 	t.rawParameterBlock = block

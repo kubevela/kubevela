@@ -757,8 +757,8 @@ func (g *TraitCUEGenerator) GenerateTemplate(t *TraitDefinition) string {
 		g.writeUnifiedTemplate(&sb, t, 1)
 	}
 
-	// Generate parameter section. PatchContainer writes its own, and a raw
-	// parameter block replaces the one built from Params.
+	// Generate parameter section. PatchContainer writes its own (or the raw
+	// one), and a raw parameter block replaces the one built from Params.
 	switch {
 	case usedPatchContainer:
 	case rawParam != "":
@@ -793,7 +793,7 @@ func (g *TraitCUEGenerator) writeUnifiedTemplate(sb *strings.Builder, t *TraitDe
 
 	// Generate PatchContainer pattern if configured
 	if config := tpl.GetPatchContainerConfig(); config != nil {
-		g.writePatchContainerPattern(sb, config, depth)
+		g.writePatchContainerPattern(sb, config, tpl.GetRawParameterBlock(), depth)
 		return
 	}
 
@@ -1353,7 +1353,9 @@ func (g *TraitCUEGenerator) generateParameterBlock(t *TraitDefinition, depth int
 // writePatchContainerPattern generates the complete PatchContainer pattern in CUE.
 // This generates the #PatchParams helper, PatchContainer definition, patch block,
 // parameter schema, and errs aggregation.
-func (g *TraitCUEGenerator) writePatchContainerPattern(sb *strings.Builder, config *PatchContainerConfig, depth int) {
+// A non-empty rawParameter replaces the parameter block PatchContainer would
+// generate, as a raw parameter block does for any other trait.
+func (g *TraitCUEGenerator) writePatchContainerPattern(sb *strings.Builder, config *PatchContainerConfig, rawParameter string, depth int) {
 	indent := strings.Repeat(g.indent, depth)
 	innerIndent := strings.Repeat(g.indent, depth+1)
 	deepIndent := strings.Repeat(g.indent, depth+2)
@@ -1544,6 +1546,8 @@ func (g *TraitCUEGenerator) writePatchContainerPattern(sb *strings.Builder, conf
 
 	// Generate parameter block
 	switch {
+	case rawParameter != "":
+		g.writeRawBlock(sb, rawParameter, depth)
 	case config.CustomParameterBlock != "":
 		// Use custom parameter block
 		sb.WriteString(fmt.Sprintf("%sparameter: ", indent))
