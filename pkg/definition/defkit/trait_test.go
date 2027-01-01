@@ -27,6 +27,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/oam-dev/kubevela/pkg/definition/defkit"
+	"github.com/oam-dev/kubevela/pkg/schema"
 )
 
 var _ = Describe("TraitDefinition", func() {
@@ -1334,6 +1335,19 @@ template: {
 			Expect(cueStr).To(ContainSubstring(`let _app = "web"`))
 			Expect(strings.Index(cueStr, "let _app")).To(BeNumerically("<", strings.Index(cueStr, "patch:")))
 			Expect(cueStr).To(ContainSubstring("outputs:"))
+		})
+
+		It("keeps an +immutable marker from a raw parameter block for the webhook", func() {
+			spec := fromCUE(defkit.NewTrait("claim").
+				Template(func(tpl *defkit.Template) {
+					tpl.Outputs("svc", service)
+					tpl.SetRawParameterBlock("parameter: {\n\t// +immutable\n\tname: string\n}")
+				}).ToCue())
+			tmpl, _, err := unstructured.NestedString(spec, "schematic", "cue", "template")
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(schema.ImmutableFieldsFromTemplate(tmpl)).To(Equal(map[string]bool{"name": true}))
+			Expect(tmpl).To(ContainSubstring("outputs:"))
 		})
 
 		It("uses the raw block when the same section is also set fluently", func() {
