@@ -1360,7 +1360,7 @@ template: {
 							defkit.PatchField("image"),
 						),
 					})
-					tpl.SetRawParameterBlock("parameter: {\n\t// +immutable\n\tcontainerName: *\"\" | string\n\timage?: string\n}")
+					tpl.SetRawParameterBlock("parameter: {\n\t// +immutable\n\tcontainerName: *\"\" | string\n\timage: string\n}")
 				})
 			// PatchContainer refers to context, so the template is checked as text.
 			tmpl, _, err := unstructured.NestedString(fromCUE(trait.ToCue()), "schematic", "cue", "template")
