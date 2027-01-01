@@ -18,6 +18,7 @@ package utils
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"path"
 	"regexp"
@@ -27,37 +28,26 @@ import (
 // ParseAPIServerEndpoint automatically construct the full url of APIServer
 // It will patch port and scheme if not exists
 func ParseAPIServerEndpoint(server string) (string, error) {
-	r := regexp.MustCompile(`^((?P<scheme>http|https)://)?(?P<host>[^:\s]+)(:(?P<port>[0-9]+))?$`)
-	if !r.MatchString(server) {
+	raw := server
+	if !strings.Contains(server, "://") {
+		raw = "https://" + server
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", fmt.Errorf("invalid endpoint url: %s", server)
 	}
-	var scheme, port, host string
-	results := r.FindStringSubmatch(server)
-	for i, name := range r.SubexpNames() {
-		switch name {
-		case "scheme":
-			scheme = results[i]
-		case "host":
-			host = results[i]
-		case "port":
-			port = results[i]
-		}
-	}
-	if scheme == "" {
-		if port == "80" {
-			scheme = "http"
-		} else {
-			scheme = "https"
-		}
+	port := u.Port()
+	if raw != server && port == "80" {
+		u.Scheme = "http"
 	}
 	if port == "" {
-		if scheme == "http" {
+		port = "443"
+		if u.Scheme == "http" {
 			port = "80"
-		} else {
-			port = "443"
 		}
 	}
-	return fmt.Sprintf("%s://%s:%s", scheme, host, port), nil
+	u.Host = net.JoinHostPort(u.Hostname(), port)
+	return u.String(), nil
 }
 
 // IsValidURL checks whether the given string is a valid URL or not

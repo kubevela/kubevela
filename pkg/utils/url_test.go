@@ -49,6 +49,24 @@ func TestParseEndpoint(t *testing.T) {
 		Input:  "https://worker-control-plane:6443",
 		Output: "https://worker-control-plane:6443",
 	}, {
+		Input:  "https://rancher.example.com/k8s/clusters/c-m-abc",
+		Output: "https://rancher.example.com:443/k8s/clusters/c-m-abc",
+	}, {
+		Input:  "https://rancher.example.com:8443/k8s/clusters/c-m-abc",
+		Output: "https://rancher.example.com:8443/k8s/clusters/c-m-abc",
+	}, {
+		Input:  "https://[fd00::1]",
+		Output: "https://[fd00::1]:443",
+	}, {
+		Input:  "https://[fd00::1]:6443/k8s/clusters/c-m-abc",
+		Output: "https://[fd00::1]:6443/k8s/clusters/c-m-abc",
+	}, {
+		Input:  "http://rancher.example.com/k8s/clusters/c-m-abc",
+		Output: "http://rancher.example.com:80/k8s/clusters/c-m-abc",
+	}, {
+		Input:    "ftp://127.0.0.1",
+		HasError: true,
+	}, {
 		Input:    "invalid url",
 		HasError: true,
 	}}
